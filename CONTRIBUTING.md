@@ -24,3 +24,5 @@ The PR template has the fields: What, Damage path, Residuals, Null control, Smok
 ## Data
 
 Synthetic data only. No real names, numbers, dates or messages in the repo, commits, PRs or issues.
+
+The leak-check hooks (`.githooks/`, see `docs/leakcheck.md`) are mandatory. CI runs the same check over all history and the PR title; a hit turns `check` red.

@@ -441,6 +441,55 @@ def test_add_reminder_refuses(tmp_path: Path, name: str, over: dict[str, object]
     assert c.execute("SELECT count(*) FROM reminder").fetchone() == (0,)
 
 
+# one character of every Unicode category a text may contain: only C*, Zl, Zp and Zs other than U+0020 are refused
+ACCEPTED_BY_CATEGORY = {
+    "Lu": "A", "Ll": "a", "Lt": "\u01c5", "Lm": "\u02b0", "Lo": "\u4e2d",
+    "Mn": "\u0301", "Mc": "\u0903", "Me": "\u20dd",
+    "Nd": "7", "Nl": "\u2160", "No": "\u00b2",
+    "Pc": "_", "Pd": "-", "Ps": "(", "Pe": ")", "Pi": "\u00ab", "Pf": "\u00bb", "Po": "!",
+    "Sm": "+", "Sc": "$", "Sk": "^", "So": "\u00a9",
+    "Zs": " ",
+}  # fmt: skip
+
+
+def test_accepted_characters_cover_every_allowed_category() -> None:
+    import unicodedata
+
+    assert {unicodedata.category(c) for c in ACCEPTED_BY_CATEGORY.values()} == set(ACCEPTED_BY_CATEGORY)
+    all_cats = {unicodedata.category(chr(i)) for i in range(0x110000)}
+    assert all_cats - set(ACCEPTED_BY_CATEGORY) == {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+
+
+@pytest.mark.parametrize("cat", sorted(ACCEPTED_BY_CATEGORY))
+def test_add_reminder_accepts_every_non_control_category(tmp_path: Path, cat: str) -> None:
+    c = mkdb(tmp_path)
+    text = "a" + ACCEPTED_BY_CATEGORY[cat] + "b"
+    add_reminder(c, 7351, text, AT)
+    assert c.execute("SELECT text FROM reminder").fetchone() == (text,)
+
+
+@pytest.mark.parametrize("cat", ["Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"])
+def test_add_reminder_refuses_every_special_category(tmp_path: Path, cat: str) -> None:
+    import unicodedata
+
+    chars = [chr(i) for i in range(0x110000) if unicodedata.category(chr(i)) == cat]
+    c = mkdb(tmp_path)
+    for ch in (chars[0], chars[-1]):
+        with pytest.raises(ReminderError):
+            add_reminder(c, 7351, "a" + ch + "b", AT)
+
+
+def test_add_reminder_refuses_every_space_separator_but_the_plain_one(tmp_path: Path) -> None:
+    import unicodedata
+
+    c = mkdb(tmp_path)
+    spaces = [chr(i) for i in range(0x110000) if unicodedata.category(chr(i)) == "Zs" and chr(i) != " "]
+    assert len(spaces) >= 6
+    for ch in spaces:
+        with pytest.raises(ReminderError):
+            add_reminder(c, 7351, "a" + ch + "b", AT)
+
+
 def test_add_reminder_refuses_disabled_member(tmp_path: Path) -> None:
     c = mkdb(tmp_path)
     c.execute("UPDATE member SET active = 0 WHERE id = 7351")

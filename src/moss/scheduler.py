@@ -76,7 +76,7 @@ def render(text: str, due_at: int, kind: Due) -> str:
     raise ValueError("a waiting reminder is never rendered")
 
 
-def _text_ok(text: str) -> bool:
+def text_ok(text: str) -> bool:
     if not text or len(text) > MAX_TEXT or text != text.strip():
         return False
     for c in text:
@@ -96,7 +96,7 @@ def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: dateti
         due_at = math.floor(at.timestamp())
     except OverflowError, ValueError, OSError:
         raise ReminderError from None
-    if not 0 <= due_at <= MAX_DUE_AT or not _text_ok(text):
+    if not 0 <= due_at <= MAX_DUE_AT or not text_ok(text):
         raise ReminderError from None
     try:
         if conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is None:

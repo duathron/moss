@@ -778,3 +778,18 @@ def test_send_failure_is_logged_as_warning_and_done_as_info(tmp_path: Path, capl
         (logging.INFO, "reminders done: 1"),
     ]
     assert all(r.exc_info is None and r.exc_text is None for r in caplog.records)
+
+
+def test_text_ok_is_public_and_keeps_the_rules() -> None:
+    assert not hasattr(scheduler, "_text_ok")
+    assert scheduler.text_ok("Zahnarzt Muster")
+    assert scheduler.text_ok("x" * scheduler.MAX_TEXT)
+    assert not scheduler.text_ok("x" * (scheduler.MAX_TEXT + 1))
+    assert not scheduler.text_ok("")
+    assert not scheduler.text_ok(" x")
+    assert not scheduler.text_ok("x ")
+    assert not scheduler.text_ok("a‮b")
+    assert not scheduler.text_ok("a​b")
+    assert not scheduler.text_ok("a b")
+    assert not scheduler.text_ok("a b")
+    assert scheduler.text_ok("a b")

@@ -1149,3 +1149,19 @@ def test_d1_create_false_other_checks_unchanged(tmp_path: Path) -> None:
     with pytest.raises(StoreError) as info:
         open_store(tmp_path / "nodir" / "m.db", create=False)
     assert str(info.value) == "database directory missing"
+
+
+@pytest.mark.parametrize(
+    ("err", "create"),
+    [(errno.EACCES, False), (errno.EIO, False), (errno.ENOENT, True), (errno.EACCES, True)],
+)
+def test_d1_only_enoent_without_create_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int, create: bool
+) -> None:
+    def fail(*a: object, **k: object) -> int:
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "open", fail)
+    with pytest.raises(StoreError) as info:
+        open_store(fresh(tmp_path), create=create)
+    assert str(info.value) == "database file unusable"

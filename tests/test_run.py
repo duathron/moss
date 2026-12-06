@@ -204,6 +204,13 @@ def test_a11e_drop_failures_do_not_count() -> None:
     assert len(ch.sent) == 2
 
 
+def test_a11f_failing_stranger_writes_do_not_inflate_the_member_count() -> None:
+    audit = Audit(lambda event, n: event == "dropped_unlisted" or n == 4)
+    ch = FakeChannel([*hilfe(3, STRANGER), *hilfe(2)])  # call 4 is the first member write and fails once
+    assert run(ch, member_for=member_only, audit=audit) == 0
+    assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
 def test_a12_drop_and_gate_audit_failures_never_stop_moss(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     audit = Audit(lambda event, n: True)

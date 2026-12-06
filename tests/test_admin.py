@@ -1,11 +1,16 @@
+import io
 import os
 import sqlite3
 import stat
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
+
+from moss import admin
+from moss.auth import AuthError, Member
 
 
 def run_admin(args: list[str], data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
@@ -55,28 +60,38 @@ def test_address_is_never_read_from_argv(db: Path) -> None:
     assert not db.exists()
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        b"",
-        b"a\rb\n",
-        b"local\nx\n",
-        b" local\n",
-        b"\xff\xfe\n",
-        b"a" * 257 + b"\n",
-        b"a" * 1027,
-        b"local\r\r\n",
-        b"\n",
-        b"a\x00b\n",
-        b"local \n",
-        b"a\xe2\x80\x8bb\n",  # zero width space: category Cf
-    ],
-)
+FOUR_BYTE_256 = ("\U0001f600" * 256).encode()
+
+# invalid before the store is opened: no db file may appear
+INVALID_BEFORE_STORE = [
+    b"",
+    b"a\rb\n",
+    b"local\nx\n",
+    b" local\n",
+    b"\xff\xfe\n",
+    b"a" * 1027,
+    b"local\r\r\n",
+    b"\n",
+    b"a\x00b\n",
+    b"local \n",
+    b"a\xe2\x80\x8bb\n",  # zero width space: category Cf
+    FOUR_BYTE_256 + b"\r\r",  # 1026 bytes: a read cut at 1025 would turn it into a valid address
+    FOUR_BYTE_256 + b"\n\n",
+]
+
+
+@pytest.mark.parametrize("data", INVALID_BEFORE_STORE)
 def test_a18b_invalid_stdin(db: Path, data: bytes) -> None:
     r = add(db, data)
     assert (r.returncode, r.stdout, r.stderr) == (4, b"", b"moss-admin: member invalid\n")
     assert b"Traceback" not in r.stderr
-    assert addresses(db) == [] if db.exists() else True
+    assert not db.exists()
+
+
+def test_a18b_257_ascii_chars_pass_the_reader_and_fail_the_db_check(db: Path) -> None:
+    r = add(db, b"a" * 257 + b"\n")
+    assert (r.returncode, r.stdout, r.stderr) == (4, b"", b"moss-admin: member invalid\n")
+    assert addresses(db) == []
 
 
 @pytest.mark.parametrize("data", [b"local\r\n", b"local\n", b"local"])
@@ -95,11 +110,9 @@ def test_a18b_1026_bytes_of_four_byte_chars_accepted(db: Path) -> None:
     assert addresses(db) == [("cli", address)]
 
 
-def test_a18b_256_chars_accepted_and_257_chars_rejected_by_db(db: Path) -> None:
+def test_a18b_256_chars_accepted(db: Path) -> None:
     assert add(db, b"a" * 256 + b"\n").returncode == 0
-    r = add(db, b"a" * 257 + b"\n")
-    assert (r.returncode, r.stderr) == (4, b"moss-admin: member invalid\n")
-    assert len(addresses(db)) == 1
+    assert addresses(db) == [("cli", "a" * 256)]
 
 
 def test_a18_duplicate(db: Path) -> None:
@@ -161,3 +174,116 @@ def test_admin_creates_the_db_but_moss_does_not(db: Path) -> None:
     assert not db.exists()
     assert add(db, b"local\n").returncode == 0
     assert db.exists()
+
+
+def test_usage_and_error_without_arguments() -> None:
+    r = run_admin([])
+    assert (r.returncode, r.stdout) == (2, b"")
+    assert r.stderr == (
+        b"usage: moss-admin [-h] --db DB {add-member,disable-member} ...\n"
+        b"moss-admin: error: the following arguments are required: --db, command\n"
+    )
+
+
+def test_add_member_requires_channel_and_role_in_that_order(db: Path) -> None:
+    r = run_admin(["--db", str(db), "add-member"], b"local\n")
+    assert r.returncode == 2
+    assert r.stderr == (
+        b"usage: moss-admin add-member [-h] --channel {cli,signal} --role {parent}\n"
+        b"moss-admin add-member: error: the following arguments are required: --channel, --role\n"
+    )
+    assert not db.exists()
+
+
+def test_disable_member_requires_id(db: Path) -> None:
+    r = run_admin(["--db", str(db), "disable-member"])
+    assert r.returncode == 2
+    assert r.stderr.splitlines()[-1] == b"moss-admin disable-member: error: the following arguments are required: --id"
+    assert not db.exists()
+
+
+# in-process: the pieces a subprocess run cannot see
+
+
+class FakeConn:
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def stdin_of(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+
+@pytest.mark.parametrize(
+    "data", [b"a" * 1027, b"\xff\n", b"", b"a\rb\n"], ids=["too-long", "decode", "empty", "control-char"]
+)
+def test_read_address_errors_hide_their_context(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    stdin_of(monkeypatch, data)
+    with pytest.raises(AuthError) as info:
+        admin.read_address()
+    assert str(info.value) == "member invalid"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+
+
+def test_read_address_reads_at_most_one_byte_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Spy(io.BytesIO):
+        sizes: list[int | None]
+
+        def read(self, size: int | None = -1) -> bytes:
+            self.sizes.append(size)
+            return super().read(size)
+
+    spy = Spy(b"local\n")
+    spy.sizes = []
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(buffer=spy))
+    assert admin.read_address() == "local"
+    assert spy.sizes == [1027]
+
+
+def run_main(monkeypatch: pytest.MonkeyPatch, argv: list[str], data: bytes = b"") -> int:
+    monkeypatch.setattr(sys, "argv", ["moss-admin", *argv])
+    stdin_of(monkeypatch, data)
+    return admin.main()
+
+
+def test_main_returns_0_and_closes_the_connection(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conn = FakeConn()
+    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "add_member", lambda c, ch, a, r: Member(5, "parent"))
+    assert run_main(monkeypatch, ["--db", "x", "add-member", "--channel", "cli", "--role", "parent"], b"a\n") == 0
+    assert capsys.readouterr().out == "member 5\n"
+    assert conn.closed == 1
+
+
+def test_main_closes_the_connection_on_auth_error_and_maps_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conn = FakeConn()
+
+    def refuse(c: object, member_id: int) -> None:
+        raise AuthError("member unknown")
+
+    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "disable_member", refuse)
+    assert run_main(monkeypatch, ["--db", "x", "disable-member", "--id", "3"]) == 4
+    assert capsys.readouterr().err == "moss-admin: member unknown\n"
+    assert conn.closed == 1
+
+
+def test_main_does_not_swallow_unexpected_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = FakeConn()
+
+    def boom(c: object, member_id: int) -> None:
+        raise RuntimeError("SECRET")
+
+    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "disable_member", boom)
+    with pytest.raises(RuntimeError, match="SECRET"):
+        run_main(monkeypatch, ["--db", "x", "disable-member", "--id", "3"])
+    assert conn.closed == 1

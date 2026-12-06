@@ -44,12 +44,6 @@ def run(
             failures = 0
         return True
 
-    def _stop() -> bool:
-        if failures >= MAX_AUDIT_FAILURES:
-            log.error("audit unavailable, stopping")
-            return True
-        return False
-
     for msg in channel.receive():
         try:
             member = member_for(msg.sender)
@@ -62,7 +56,10 @@ def run(
             _audit("dropped_unlisted", None)
             continue
         if not _audit("accepted", member.id):
-            if _stop():
+            # Only here can the count reach the limit: "accepted" just succeeded (reset to 0) before any
+            # "handler_failed" write, so that one can leave the count at 1 at most.
+            if failures >= MAX_AUDIT_FAILURES:
+                log.error("audit unavailable, stopping")
                 return 5
             continue
         try:
@@ -73,6 +70,4 @@ def run(
         except Exception as exc:
             log.warning("handler failed: %s", type(exc).__name__)
             _audit("handler_failed", member.id)
-            if _stop():
-                return 5
     return 0

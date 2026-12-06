@@ -1,3 +1,4 @@
+import dataclasses
 import sqlite3
 from pathlib import Path
 
@@ -128,3 +129,30 @@ def test_member_for_is_a_single_select(conn: sqlite3.Connection) -> None:
     member_for(conn, LOCAL)
     assert len(seen) == 1
     assert seen[0].startswith("SELECT id, role FROM member")
+
+
+def test_member_is_frozen() -> None:
+    m = Member(1, "parent")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        m.id = 2  # type: ignore[misc]
+
+
+class BrokenConn:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+    def execute(self, *a: object) -> object:
+        raise self.exc
+
+
+def test_add_member_maps_only_integrity_errors() -> None:
+    boom = sqlite3.OperationalError("SECRET disk I/O error")
+    with pytest.raises(sqlite3.OperationalError) as info:
+        add_member(BrokenConn(boom), "cli", "x", "parent")  # type: ignore[arg-type]
+    assert info.value is boom
+
+
+def test_add_member_integrity_error_without_a_name_is_invalid() -> None:
+    with pytest.raises(AuthError) as info:
+        add_member(BrokenConn(sqlite3.IntegrityError("x")), "cli", "x", "parent")  # type: ignore[arg-type]
+    assert str(info.value) == "member invalid"

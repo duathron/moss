@@ -166,27 +166,47 @@ def test_s4b_hard_link(tmp_path: Path) -> None:
     refused(p.parent / "h.db", "database file unusable")
 
 
-def test_s4b_foreign_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def skewed(s: os.stat_result, *, uid: int | None = None, nlink: int | None = None) -> os.stat_result:
+    f = list(tuple(s))
+    if uid is not None:
+        f[4] = uid
+    if nlink is not None:
+        f[3] = nlink
+    return os.stat_result(f)
+
+
+@pytest.mark.parametrize("delta", [1, -1])
+def test_s4b_foreign_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delta: int) -> None:
     p = fresh(tmp_path)
     p.write_bytes(b"")
     os.chmod(p, 0o600)
     real = os.fstat
+    other = os.getuid() + delta if os.getuid() + delta >= 0 else os.getuid() + 2
 
     def other_owner(fd: int) -> os.stat_result:
-        s = real(fd)
-        return os.stat_result((s.st_mode, s.st_ino, s.st_dev, s.st_nlink, s.st_uid + 1, *tuple(s)[5:]))
+        return skewed(real(fd), uid=other)
 
     monkeypatch.setattr(os, "fstat", other_owner)
     refused(p, "database file unusable")
 
 
-def test_s2b_foreign_directory_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_s4b_unlinked_file_nlink_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    real = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: skewed(real(fd), nlink=0))
+    refused(p, "database file unusable")
+
+
+@pytest.mark.parametrize("delta", [1, -1])
+def test_s2b_foreign_directory_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delta: int) -> None:
     p = fresh(tmp_path)
     real = os.stat
+    other = os.getuid() + delta if os.getuid() + delta >= 0 else os.getuid() + 2
 
     def other_owner(path: object, *a: object, **k: object) -> os.stat_result:
-        s = real(path, *a, **k)  # type: ignore[arg-type]
-        return os.stat_result((s.st_mode, s.st_ino, s.st_dev, s.st_nlink, s.st_uid + 1, *tuple(s)[5:]))
+        return skewed(real(path, *a, **k), uid=other)  # type: ignore[arg-type]
 
     monkeypatch.setattr(os, "stat", other_owner)
     refused(p, "database directory permissions too open")
@@ -604,6 +624,10 @@ def patched(path: Path, offset: int, value: int) -> None:
     path.write_bytes(bytes(raw))
 
 
+def no_connect(*a: object, **k: object) -> None:
+    raise AssertionError("sqlite3.connect must not be called")
+
+
 def test_header_refuses_foreign_wal_database_without_touching_it(tmp_path: Path) -> None:
     src = tmp_path / "src"
     src.mkdir()
@@ -634,14 +658,17 @@ def test_header_refuses_foreign_wal_database_without_touching_it(tmp_path: Path)
         (lambda p: patched(p, 68, 42), "application_id 42"),
         (lambda p: patched(p, 68, 0xFFFFFFFF), "application_id -1"),
         (lambda p: patched(p, 60, 3), "user_version 3 with application_id 0"),
+        (lambda p: patched(p, 60, 0x01000000), "user_version high byte with application_id 0"),
+        (lambda p: patched(p, 68, 0x7FFFFFFF), "application_id above moss"),
         (lambda p: patched(p, 28, 2), "page count 2 with application_id 0"),
     ],
 )
-def test_header_cases(tmp_path: Path, edit: object, case: str) -> None:
+def test_header_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: object, case: str) -> None:
     p = fresh(tmp_path)
     make_db(p, "CREATE VIEW v AS SELECT 1")
     assert p.stat().st_size == 4096
     edit(p)  # type: ignore[operator]
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
     os.chmod(p, 0o600)
     before = sha(p)
     refused(p, "not a moss database")
@@ -752,3 +779,85 @@ def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.
         open_store(fresh(tmp_path))
     assert info.value is boom
     assert [b.closed for b in box] == [1]
+
+
+def test_header_one_byte_wal_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = vacuumed(tmp_path)
+    Path(f"{p}-wal").write_bytes(b"x")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    refused(p, "not a moss database")
+    assert Path(f"{p}-wal").read_bytes() == b"x"
+
+
+def vacuumed(tmp_path: Path) -> Path:
+    p = fresh(tmp_path)
+    make_db(p, "CREATE TABLE t (x)", "DROP TABLE t", "VACUUM")
+    assert p.stat().st_size == 4096
+    return p
+
+
+def test_header_unknown_page_count_is_accepted(tmp_path: Path) -> None:
+    p = vacuumed(tmp_path)
+    patched(p, 28, 0)
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 1
+    assert scalar(c, "PRAGMA application_id") == MOSS_APP_ID
+    c.close()
+
+
+def test_header_accepts_vacuumed_empty_database(tmp_path: Path) -> None:
+    c = open_store(vacuumed(tmp_path))
+    assert scalar(c, "PRAGMA user_version") == 1
+    c.close()
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [
+        (["PRAGMA application_id = 42"], "not a moss database"),
+        (["PRAGMA application_id = -1"], "not a moss database"),
+        (["PRAGMA application_id = 2147483647"], "not a moss database"),
+        (["CREATE VIEW v AS SELECT 1"], "not a moss database"),
+        (["PRAGMA application_id = 42", "PRAGMA user_version = 1"], "not a moss database"),
+        (["PRAGMA application_id = 2147483647", "PRAGMA user_version = 1"], "not a moss database"),
+        (["PRAGMA application_id = 1", "PRAGMA user_version = 1"], "not a moss database"),
+    ],
+)
+def test_migrate_refuses_foreign_database_itself(tmp_path: Path, setup: list[str], message: str) -> None:
+    p = fresh(tmp_path)
+    c = sqlite3.connect(p, autocommit=True)
+    for st in setup:
+        c.execute(st)
+    before = (scalar(c, "PRAGMA application_id"), scalar(c, "PRAGMA user_version"))
+    with pytest.raises(StoreError) as info:
+        store.migrate(c)
+    assert str(info.value) == message
+    assert c.in_transaction is False
+    assert (scalar(c, "PRAGMA application_id"), scalar(c, "PRAGMA user_version")) == before
+    c.close()
+
+
+def test_migrate_schema_version_errors_itself(tmp_path: Path) -> None:
+    for v, message in ((-1, "database schema invalid"), (2, "database schema is newer than this moss")):
+        c = sqlite3.connect(tmp_path / f"v{v}.db", autocommit=True)
+        c.execute(f"PRAGMA user_version = {v}")
+        with pytest.raises(StoreError) as info:
+            store.migrate(c)
+        assert str(info.value) == message
+        c.close()
+
+
+@pytest.mark.parametrize("err", [errno.EACCES, errno.EIO, errno.ENOSPC, errno.EOVERFLOW, errno.ENAMETOOLONG])
+def test_open_errors_unusable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int) -> None:
+    def fail(*a: object, **k: object) -> int:
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "open", fail)
+    refused(fresh(tmp_path), "database file unusable")
+
+
+def test_header_reads_user_version_exactly_four_bytes(tmp_path: Path) -> None:
+    # byte 64 (incremental-vacuum flag) is not part of user_version: SQLite itself calls this file damaged
+    p = vacuumed(tmp_path)
+    patched(p, 64, 1)
+    refused(p, "database damaged")

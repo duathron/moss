@@ -191,3 +191,13 @@ def test_db_option_pinned() -> None:
     assert actions[0].required is False
     assert actions[0].default is None
     assert actions[0].option_strings == ["--db"]
+
+
+def test_unexpected_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(path: object) -> None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
+    monkeypatch.setattr(entry, "open_store", broken)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        entry.main()

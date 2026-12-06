@@ -490,3 +490,14 @@ def test_parse_at_hides_the_value_error() -> None:
         admin._parse_at("morgen")
     assert info.value.__cause__ is None
     assert info.value.__suppress_context__ is True
+
+
+def test_keyboard_interrupt_while_parsing_the_time_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stub:
+        @staticmethod
+        def fromisoformat(value: str) -> None:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(admin, "datetime", Stub)
+    with pytest.raises(KeyboardInterrupt):
+        admin._parse_at("2027-01-15T10:00+01:00")

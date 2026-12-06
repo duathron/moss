@@ -829,3 +829,58 @@ def test_a_failed_tick_after_a_message_still_moves_the_deadline(monkeypatch: pyt
     assert real_run(ch, member_for=member_only, audit=h.audit(30), tick=ticker, interval=10) == 0
     # initial tick at 100, message 1 at 130: tick fails, one failure counted, loop goes on
     assert len(ticker.seen) >= 2
+
+
+# --- fix round r1: E15 pinned with a sleep before the record, and KeyboardInterrupt is never swallowed ---
+
+
+def test_e15_first_tick_sees_nothing_consumed_even_after_it_slept() -> None:
+    ch = FakeChannel(hilfe(2))
+    seen: list[int] = []
+
+    def tick() -> None:
+        time.sleep(0.2)  # a reader that was asked too early has consumed an item by now
+        seen.append(ch.consumed)
+
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=tick, interval=60) == 0
+    assert seen == [0]
+
+
+def test_e15_first_tick_broken_pipe_after_sleeping_returns_1_with_nothing_consumed() -> None:
+    ch = FakeChannel(hilfe(2))
+
+    def tick() -> None:
+        time.sleep(0.2)
+        raise BrokenPipeError
+
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=tick, interval=60) == 1
+    time.sleep(0.1)
+    assert ch.consumed == 0
+
+
+def _interrupt(*args: object) -> None:
+    raise KeyboardInterrupt
+
+
+def test_keyboard_interrupt_in_the_tick_is_not_counted() -> None:
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=member_only, audit=Audit(), tick=_interrupt, interval=60)
+
+
+def test_keyboard_interrupt_in_the_audit_is_not_counted() -> None:
+    def audit(event: str, member_id: int | None) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=member_only, audit=audit, tick=lambda: None, interval=60)
+
+
+def test_keyboard_interrupt_in_the_gate_is_not_swallowed() -> None:
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=_interrupt, audit=Audit(), tick=lambda: None, interval=60)
+
+
+def test_keyboard_interrupt_in_a_handler_send_is_not_swallowed() -> None:
+    ch = FakeChannel(hilfe(), send_hook=_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)

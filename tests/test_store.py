@@ -900,3 +900,52 @@ def test_fresh_file_runs_all_migrations_before_wal(tmp_path: Path, monkeypatch: 
     refused(p, "wal mode unavailable")
     assert int.from_bytes(p.read_bytes()[60:64], "big") == 2
     assert [b.closed for b in box] == [1]
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("dangling", [True, False])
+def test_sidecar_symlink_counts_as_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: str, dangling: bool
+) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    target = p.parent / "target"
+    if not dangling:
+        target.write_bytes(b"")
+    link = Path(f"{p}{sidecar}")
+    link.symlink_to(target)
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    refused(p, "not a moss database")
+    assert link.is_symlink()
+    assert p.stat().st_size == 0
+    assert target.exists() is (not dangling)
+
+
+def test_migrate_notadb_error_is_mapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(conn: object) -> int:
+        raise Err("SQLITE_NOTADB")
+
+    monkeypatch.setattr(store, "migrate", fail)
+    box = proxied(monkeypatch, {})
+    with pytest.raises(StoreError) as info:
+        open_store(fresh(tmp_path))
+    assert str(info.value) == "not a moss database"
+    assert [b.closed for b in box] == [1]
+
+
+def test_sidecar_name_too_long_counts_as_absent(tmp_path: Path) -> None:
+    d = tmp_path / "d"
+    d.mkdir(mode=0o700)
+    p = d / ("n" * 252)  # "-wal" makes 256 characters: lstat fails with ENAMETOOLONG, which counts as absent
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    refused(p, "database error")  # SQLite cannot create its own -journal / -wal files: pinned, not hidden
+    assert p.stat().st_size == 0
+    assert [x.name for x in d.iterdir()] == ["n" * 252]
+
+
+def test_db_name_too_long_is_unusable(tmp_path: Path) -> None:
+    d = tmp_path / "d"
+    d.mkdir(mode=0o700)
+    refused(d / ("n" * 256), "database file unusable")

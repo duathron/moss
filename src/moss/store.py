@@ -94,10 +94,10 @@ def _check_header(fd: int, path: Path) -> None:
     if not ours:
         for suffix in ("-wal", "-shm", "-journal"):
             try:
-                size = os.stat(f"{path}{suffix}").st_size
+                st = os.lstat(f"{path}{suffix}")  # lstat: a symlink, even a dangling one, counts as present
             except OSError:
                 continue
-            if size > 0:
+            if stat.S_ISLNK(st.st_mode) or st.st_size > 0:
                 raise StoreError("not a moss database")
         if os.fstat(fd).st_size != 0:
             raise StoreError("not a moss database")

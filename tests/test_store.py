@@ -48,6 +48,7 @@ class Proxy:
         self.answers = answers
         self.raises = raises or {}
         self.closed = 0
+        self.defensive: bool | None = None
 
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
         if sql in self.raises:
@@ -56,6 +57,9 @@ class Proxy:
 
     def setconfig(self, *args: object) -> None:
         self.conn.setconfig(*args)
+
+    def getconfig(self, op: int) -> bool:
+        return self.conn.getconfig(op) if self.defensive is None else self.defensive
 
     def close(self) -> None:
         self.closed += 1
@@ -118,11 +122,13 @@ def test_s2b_directory_too_open(tmp_path: Path, m: int) -> None:
     assert list(d.iterdir()) == []
 
 
-@pytest.mark.parametrize("m", [0o644, 0o640, 0o604, 0o4600])
+@pytest.mark.parametrize("m", [0o644, 0o640, 0o604, 0o4600, 0o2600, 0o1600])
 def test_s3_file_too_open(tmp_path: Path, m: int) -> None:
     p = fresh(tmp_path)
     p.write_bytes(b"")
+    os.chown(p, -1, os.getgid())  # setgid survives chmod only for a file in one of our groups
     os.chmod(p, m)
+    assert mode(p) == m
     refused(p, "database file permissions too open")
     assert mode(p) == m
     assert p.read_bytes() == b""
@@ -361,7 +367,10 @@ def test_s11_reopen_is_idempotent(tmp_path: Path) -> None:
 
 def test_s11d_notadb_closes_and_chains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = fresh(tmp_path)
-    p.write_bytes(os.urandom(100))
+    head = bytearray(b"\xff" * 4096)
+    head[:16] = b"SQLite format 3\x00"
+    head[68:72] = MOSS_APP_ID.to_bytes(4, "big")
+    p.write_bytes(bytes(head))
     os.chmod(p, 0o600)
     box = proxied(monkeypatch, {})
     with pytest.raises(StoreError) as info:
@@ -579,3 +588,167 @@ def test_interrupt_inside_migrate_rolls_back(tmp_path: Path) -> None:
         store.migrate(proxy)  # type: ignore[arg-type]
     assert real.in_transaction is False
     real.close()
+
+
+def make_db(path: Path, *statements: str) -> None:
+    c = sqlite3.connect(path, autocommit=True)
+    for st in statements:
+        c.execute(st)
+    c.close()
+    os.chmod(path, 0o600)
+
+
+def patched(path: Path, offset: int, value: int) -> None:
+    raw = bytearray(path.read_bytes())
+    raw[offset : offset + 4] = value.to_bytes(4, "big")
+    path.write_bytes(bytes(raw))
+
+
+def test_header_refuses_foreign_wal_database_without_touching_it(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    holder = sqlite3.connect(src / "f.db", autocommit=True)
+    assert scalar(holder, "PRAGMA journal_mode=WAL") == "wal"
+    holder.execute("CREATE TABLE t (x)")
+    holder.execute("INSERT INTO t VALUES (1)")
+    assert (src / "f.db-wal").stat().st_size > 0
+    p = fresh(tmp_path)
+    wal = Path(f"{p}-wal")
+    p.write_bytes((src / "f.db").read_bytes())
+    wal.write_bytes((src / "f.db-wal").read_bytes())
+    holder.close()
+    os.chmod(p, 0o600)
+    os.chmod(wal, 0o600)
+    before = (sha(p), sha(wal))
+    refused(p, "not a moss database")
+    assert (sha(p), sha(wal)) == before
+    assert sorted(x.name for x in p.parent.iterdir()) == ["m.db", "m.db-wal"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "case"),
+    [
+        (lambda p: p.write_bytes(b"X" + p.read_bytes()[1:]), "bad magic"),
+        (lambda p: p.write_bytes(p.read_bytes()[:50]), "50 bytes"),
+        (lambda p: p.write_bytes(p.read_bytes()[:99]), "99 bytes"),
+        (lambda p: patched(p, 68, 42), "application_id 42"),
+        (lambda p: patched(p, 68, 0xFFFFFFFF), "application_id -1"),
+        (lambda p: patched(p, 60, 3), "user_version 3 with application_id 0"),
+        (lambda p: patched(p, 28, 2), "page count 2 with application_id 0"),
+    ],
+)
+def test_header_cases(tmp_path: Path, edit: object, case: str) -> None:
+    p = fresh(tmp_path)
+    make_db(p, "CREATE VIEW v AS SELECT 1")
+    assert p.stat().st_size == 4096
+    edit(p)  # type: ignore[operator]
+    os.chmod(p, 0o600)
+    before = sha(p)
+    refused(p, "not a moss database")
+    assert sha(p) == before, case
+    assert sorted(x.name for x in p.parent.iterdir()) == ["m.db"]
+
+
+def test_header_accepts_single_page_database_without_wal_then_owner_check_refuses_schema(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    make_db(p, "CREATE VIEW v AS SELECT 1")
+    before = sha(p)
+    refused(p, "not a moss database")
+    assert sha(p) == before
+
+
+def test_header_wal_file_empty_is_ignored(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    make_db(p, "PRAGMA application_id = 0")
+    Path(f"{p}-wal").write_bytes(b"")
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 1
+    c.close()
+
+
+def test_header_moss_application_id_is_accepted(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA application_id") == MOSS_APP_ID
+    c.close()
+
+
+def test_header_oversized_user_version_with_moss_id_reaches_owner_check(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    c = sqlite3.connect(p, autocommit=True)
+    c.execute("PRAGMA user_version = 9")
+    c.close()
+    refused(p, "database schema is newer than this moss")
+
+
+@pytest.mark.parametrize(
+    ("sql", "wrong"),
+    [
+        ("PRAGMA trusted_schema", 1),
+        ("PRAGMA cell_size_check", 0),
+        ("PRAGMA secure_delete", 0),
+        ("PRAGMA foreign_keys", 0),
+        ("PRAGMA synchronous", 1),
+    ],
+)
+def test_pragma_read_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str, wrong: int) -> None:
+    box = proxied(monkeypatch, {sql: f"SELECT {wrong}"})
+    refused(fresh(tmp_path), "database error")
+    assert [b.closed for b in box] == [1]
+
+
+def test_defensive_read_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = sqlite3.connect
+
+    def fake(*a: object, **k: object) -> Proxy:
+        px = Proxy(real(*a, **k), {})
+        px.defensive = False
+        box.append(px)
+        return px
+
+    box: list[Proxy] = []
+    monkeypatch.setattr(sqlite3, "connect", fake)
+    refused(fresh(tmp_path), "database error")
+    assert [b.closed for b in box] == [1]
+
+
+def test_directory_stat_error_other_than_missing(tmp_path: Path) -> None:
+    f = tmp_path / "f"
+    f.write_bytes(b"")
+    refused(f / "d" / "m.db", "database directory missing")
+
+
+def test_open_flags_and_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int, int]] = []
+    real = os.open
+
+    def spy(path: object, flags: int, mode: int = 0o777, **k: object) -> int:
+        calls.append((flags, mode))
+        return real(path, flags, mode, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", spy)
+    open_store(fresh(tmp_path)).close()
+    want = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    assert calls == [(want, 0o600)]
+
+
+def test_connection_is_autocommit(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert c.autocommit is True
+    c.close()
+
+
+def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    boom = StoreError("database schema invalid")
+
+    def fail(conn: object) -> int:
+        raise boom
+
+    monkeypatch.setattr(store, "migrate", fail)
+    box = proxied(monkeypatch, {})
+    with pytest.raises(StoreError) as info:
+        open_store(fresh(tmp_path))
+    assert info.value is boom
+    assert [b.closed for b in box] == [1]

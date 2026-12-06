@@ -22,6 +22,15 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
 )
 
 
+HARDENING: Final = (  # (pragma, value to set, value read back)
+    ("trusted_schema", "OFF", 0),
+    ("cell_size_check", "ON", 1),
+    ("secure_delete", "ON", 1),
+    ("foreign_keys", "ON", 1),
+    ("synchronous", "FULL", 2),
+)
+
+
 class StoreError(Exception):
     """str(exc) is always one of the fixed messages in this module: never a path or data."""
 
@@ -71,6 +80,31 @@ def _open_file(path: Path) -> int:
     return fd
 
 
+def _check_header(fd: int, path: Path) -> None:
+    """Read the 100-byte header from the open descriptor, before SQLite touches the file.
+
+    SQLite would recover a foreign `-wal` on connect and so change that database; refuse it first.
+    """
+    if os.fstat(fd).st_size == 0:
+        return
+    head = os.pread(fd, 100, 0)
+    if len(head) < 100 or not head.startswith(b"SQLite format 3\x00"):
+        raise StoreError("not a moss database")
+    page_count = int.from_bytes(head[28:32], "big")
+    user_version = int.from_bytes(head[60:64], "big")
+    application_id = int.from_bytes(head[68:72], "big")
+    if application_id == MOSS_APP_ID:
+        return
+    if application_id != 0 or user_version != 0 or page_count > 1:
+        raise StoreError("not a moss database")
+    try:
+        wal_size = os.stat(f"{path}-wal").st_size
+    except OSError:
+        return
+    if wal_size > 0:
+        raise StoreError("not a moss database")
+
+
 def _check_owner(conn: sqlite3.Connection) -> int:
     """Plain reads only. Refuse a file that is not ours or not understood; return its schema version."""
     v = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -93,16 +127,15 @@ def open_store(path: Path) -> sqlite3.Connection:
     fd = _open_file(path)
     conn: sqlite3.Connection | None = None
     try:
+        _check_header(fd, path)
         conn = sqlite3.connect(path, autocommit=True, timeout=5.0)
         conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
-        for pragma in (
-            "PRAGMA trusted_schema=OFF",
-            "PRAGMA cell_size_check=ON",
-            "PRAGMA secure_delete=ON",
-            "PRAGMA foreign_keys=ON",
-            "PRAGMA synchronous=FULL",
-        ):
-            conn.execute(pragma)
+        for name, value, expected in HARDENING:
+            conn.execute(f"PRAGMA {name}={value}")
+            if conn.execute(f"PRAGMA {name}").fetchone()[0] != expected:
+                raise StoreError("database error")
+        if conn.getconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE) is not True:
+            raise StoreError("database error")
         _check_owner(conn)
         if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
             raise StoreError("wal mode unavailable")

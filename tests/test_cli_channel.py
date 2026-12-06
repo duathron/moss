@@ -3,8 +3,8 @@ import logging
 
 import pytest
 
-from moss.channel import MAX_TEXT, Inbound, Sender
-from moss.channels.cli import CLI_LOCAL, CliChannel, cli_allowed, sanitize
+from moss.channel import MAX_TEXT, Inbound
+from moss.channels.cli import CLI_LOCAL, CliChannel, sanitize
 
 
 def read_all(text: str) -> list[Inbound]:
@@ -72,12 +72,6 @@ def test_h4_no_content_in_log(caplog: pytest.LogCaptureFixture) -> None:
 def test_receive_defaults_to_sys_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("Hilfe\n"))
     assert list(CliChannel().receive()) == [Inbound(CLI_LOCAL, "Hilfe")]
-
-
-def test_h6a_cli_allowed() -> None:
-    assert cli_allowed(CLI_LOCAL) is True
-    assert cli_allowed(Sender("signal", "local")) is False
-    assert cli_allowed(Sender("cli", "x")) is False
 
 
 class SpyOut(io.StringIO):

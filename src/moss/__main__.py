@@ -3,36 +3,36 @@
 import argparse
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 from moss.app import run
-from moss.channels.cli import CliChannel, cli_allowed
+from moss.audit import record
+from moss.auth import member_for
+from moss.channels.cli import CliChannel
 from moss.store import StoreError, open_store
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="moss")
     parser.add_argument("--channel", choices=["cli"], required=True)
-    parser.add_argument("--db")
+    parser.add_argument("--db", required=True)
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
-    conn = None
-    if args.db is not None:
-        try:
-            conn = open_store(Path(args.db))
-        except StoreError as exc:
-            print(f"moss: {exc}", file=sys.stderr)
-            return 3
+    try:
+        conn = open_store(Path(args.db), create=False)
+    except StoreError as exc:
+        print(f"moss: {exc}", file=sys.stderr)
+        return 3
     sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
     sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     try:
-        rc = run(CliChannel(), is_allowed=cli_allowed)
+        rc = run(CliChannel(), member_for=partial(member_for, conn), audit=partial(record, conn))
     finally:
-        if conn is not None:
-            conn.close()
+        conn.close()
     if rc == 1:
         # Python docs, SIGPIPE note: keep interpreter shutdown from flushing into the dead pipe.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

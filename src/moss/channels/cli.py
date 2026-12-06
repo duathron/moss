@@ -13,10 +13,6 @@ log = logging.getLogger(__name__)
 CLI_LOCAL: Final = Sender("cli", "local")
 
 
-def cli_allowed(sender: Sender) -> bool:
-    return sender == CLI_LOCAL
-
-
 def sanitize(text: str) -> str:
     return "".join("�" if c != "\n" and unicodedata.category(c) == "Cc" else c for c in text)
 

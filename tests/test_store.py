@@ -1,6 +1,7 @@
 import errno
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -11,6 +12,8 @@ import pytest
 
 from moss import store
 from moss.store import MOSS_APP_ID, StoreError, open_store
+
+N = len(store.MIGRATIONS)  # schema version after all migrations; derived, never hard-coded
 
 
 def mode(p: Path | str) -> int:
@@ -98,7 +101,7 @@ def test_s1_fresh_database(tmp_path: Path) -> None:
         "secure_delete": 1,
         "busy_timeout": 5000,
         "application_id": MOSS_APP_ID,
-        "user_version": 1,
+        "user_version": 2,
     }
     got = {k: scalar(c, f"PRAGMA {k}") for k in want}
     assert got == want
@@ -217,7 +220,7 @@ def test_s2b_foreign_directory_owner(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_s5_schema_version(tmp_path: Path) -> None:
     p = fresh(tmp_path)
     open_store(p).close()
-    for v, message in ((2, "database schema is newer than this moss"), (-5, "database schema invalid")):
+    for v, message in ((N + 1, "database schema is newer than this moss"), (-5, "database schema invalid")):
         c = sqlite3.connect(p, autocommit=True)
         c.execute(f"PRAGMA user_version = {v}")
         c.close()
@@ -235,7 +238,7 @@ def test_s6_no_write_path(tmp_path: Path) -> None:
     c = sqlite3.connect(p, autocommit=True)
     seen: list[str] = []
     c.set_trace_callback(seen.append)
-    assert store.migrate(c) == 1
+    assert store.migrate(c) == N
     assert seen == ["BEGIN IMMEDIATE", "PRAGMA user_version", "PRAGMA application_id", "COMMIT"]
     c.close()
 
@@ -247,7 +250,7 @@ def test_s7_failed_migration_rolls_back(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(sqlite3.OperationalError) as info:
         store.migrate(c)
     assert str(info.value) == 'near "BOGUS": syntax error'
-    assert scalar(c, "PRAGMA user_version") == 1
+    assert scalar(c, "PRAGMA user_version") == N
     assert scalar(c, "SELECT count(*) FROM sqlite_schema WHERE name = 'a'") == 0
     assert c.in_transaction is False
     assert scalar(c, "SELECT 7") == 7
@@ -260,8 +263,8 @@ def test_s7_pending_migration_applies(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         store, "MIGRATIONS", (*store.MIGRATIONS, ("CREATE TABLE a (x INT) STRICT", "CREATE TABLE b (y INT) STRICT"))
     )
-    assert store.migrate(c) == 2
-    assert scalar(c, "PRAGMA user_version") == 2
+    assert store.migrate(c) == N + 1
+    assert scalar(c, "PRAGMA user_version") == N + 1
     assert scalar(c, "SELECT count(*) FROM sqlite_schema WHERE name IN ('a', 'b')") == 2
     c.close()
 
@@ -295,22 +298,16 @@ def test_s7b_racing_starter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     t = threading.Thread(target=run_b)
     t.start()
     assert b_started.wait(10)
-    assert store.migrate(conn_a) == 2
+    assert store.migrate(conn_a) == N + 1
     a_done.set()
     t.join(10)
     assert not t.is_alive()
     assert errors == []
-    assert result == [2]
+    assert result == [N + 1]
     assert not [s for s in seen if "CREATE" in s]
-    assert scalar(conn_b, "PRAGMA user_version") == 2
+    assert scalar(conn_b, "PRAGMA user_version") == N + 1
     conn_a.close()
     conn_b.close()
-
-
-def test_s8_migrations_pinned() -> None:
-    pins = ["585dfdbfc79381e9b6fb65d67e2b5ab88d4e7b844ca7effdb1e1037c3b43c8ad"]
-    got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
-    assert got == pins
 
 
 def test_s9_sqlite_too_old(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -372,7 +369,7 @@ def test_s11_empty_file_is_fresh(tmp_path: Path) -> None:
     p.write_bytes(b"")
     os.chmod(p, 0o600)
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 1
+    assert scalar(c, "PRAGMA user_version") == N
     assert scalar(c, "PRAGMA application_id") == MOSS_APP_ID
     assert scalar(c, "PRAGMA journal_mode") == "wal"
     c.close()
@@ -382,7 +379,7 @@ def test_s11_reopen_is_idempotent(tmp_path: Path) -> None:
     p = fresh(tmp_path)
     open_store(p).close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 1
+    assert scalar(c, "PRAGMA user_version") == N
     assert scalar(c, "SELECT count(*) FROM sqlite_schema WHERE name = 'app_meta'") == 1
     c.close()
 
@@ -803,7 +800,7 @@ def test_migrate_refuses_foreign_database_itself(tmp_path: Path, setup: list[str
 
 
 def test_migrate_schema_version_errors_itself(tmp_path: Path) -> None:
-    for v, message in ((-1, "database schema invalid"), (2, "database schema is newer than this moss")):
+    for v, message in ((-1, "database schema invalid"), (N + 1, "database schema is newer than this moss")):
         c = sqlite3.connect(tmp_path / f"v{v}.db", autocommit=True)
         c.execute(f"PRAGMA user_version = {v}")
         with pytest.raises(StoreError) as info:
@@ -854,7 +851,7 @@ def test_zero_byte_sidecar_is_ignored(tmp_path: Path, sidecar: str) -> None:
     os.chmod(p, 0o600)
     Path(f"{p}{sidecar}").write_bytes(b"")
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 1
+    assert scalar(c, "PRAGMA user_version") == N
     c.close()
 
 
@@ -872,7 +869,7 @@ def test_crash_copy_reopens(tmp_path: Path) -> None:
     os.chmod(f"{dst}-wal", 0o600)
     c.close()
     r = open_store(dst)
-    assert scalar(r, "PRAGMA user_version") == 1
+    assert scalar(r, "PRAGMA user_version") == N
     assert r.execute("SELECT key, value FROM app_meta").fetchall() == [("k", "v")]
     r.close()
 
@@ -884,7 +881,7 @@ def test_ownership_is_in_the_main_file_before_wal(tmp_path: Path, monkeypatch: p
     head = p.read_bytes()[:100]
     assert head[:16] == b"SQLite format 3\x00"
     assert int.from_bytes(head[68:72], "big") == MOSS_APP_ID
-    assert int.from_bytes(head[60:64], "big") == 1
+    assert int.from_bytes(head[60:64], "big") == N
     assert [b.closed for b in box] == [1]
 
 
@@ -893,7 +890,7 @@ def test_pending_migration_applied_after_wal(tmp_path: Path, monkeypatch: pytest
     open_store(p).close()
     monkeypatch.setattr(store, "MIGRATIONS", (*store.MIGRATIONS, ("CREATE TABLE later (x INT) STRICT",)))
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 2
+    assert scalar(c, "PRAGMA user_version") == N + 1
     assert scalar(c, "PRAGMA journal_mode") == "wal"
     assert scalar(c, "SELECT count(*) FROM sqlite_schema WHERE name = 'later'") == 1
     c.close()
@@ -904,7 +901,7 @@ def test_fresh_file_runs_all_migrations_before_wal(tmp_path: Path, monkeypatch: 
     box = proxied(monkeypatch, {"PRAGMA journal_mode=WAL": "PRAGMA journal_mode=DELETE"})
     p = fresh(tmp_path)
     refused(p, "wal mode unavailable")
-    assert int.from_bytes(p.read_bytes()[60:64], "big") == 2
+    assert int.from_bytes(p.read_bytes()[60:64], "big") == N + 1
     assert [b.closed for b in box] == [1]
 
 
@@ -1043,3 +1040,256 @@ def test_db_name_too_long_is_unusable(tmp_path: Path) -> None:
     d = tmp_path / "d"
     d.mkdir(mode=0o700)
     refused(d / ("n" * 256), "database file unusable")
+
+
+def columns(c: sqlite3.Connection, table: str) -> list[str]:
+    return [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+
+
+def test_a1_fresh_store_has_member_audit_tables(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert scalar(c, "PRAGMA user_version") == 2
+    assert columns(c, "member") == ["id", "channel", "address", "role", "active"]
+    assert columns(c, "audit") == ["id", "at", "event", "member_id"]
+    assert columns(c, "audit_drop") == ["hour", "event", "n"]
+    c.close()
+
+
+def test_a2_v1_database_migrates_to_v2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:1])
+        c = open_store(p)
+        c.execute("INSERT INTO app_meta VALUES ('k', 'v')")
+        assert scalar(c, "PRAGMA user_version") == 1
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 2
+    assert c.execute("SELECT key, value FROM app_meta").fetchall() == [("k", "v")]
+    assert (
+        scalar(
+            c, "SELECT (SELECT count(*) FROM member) + (SELECT count(*) FROM audit) + (SELECT count(*) FROM audit_drop)"
+        )
+        == 0
+    )
+    c.close()
+
+
+@pytest.mark.parametrize(
+    ("sql", "args"),
+    [
+        ("INSERT INTO audit (event, member_id) VALUES (?, ?)", ("gate_failed", 7351)),  # CHECK on event
+        ("INSERT INTO audit (event, member_id) VALUES (?, ?)", ("accepted", None)),  # NOT NULL
+        ("INSERT INTO audit (event, member_id) VALUES (?, ?)", ("accepted", 999)),  # FK
+    ],
+)
+def test_a7b_audit_constraints(tmp_path: Path, sql: str, args: tuple[object, ...]) -> None:
+    c = open_store(fresh(tmp_path))
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(sql, args)
+    assert scalar(c, "SELECT count(*) FROM audit") == 0
+    c.close()
+
+
+def test_a19_migrations_pinned_per_migration() -> None:
+    pins = [
+        "585dfdbfc79381e9b6fb65d67e2b5ab88d4e7b844ca7effdb1e1037c3b43c8ad",
+        "e37e3cdba2f6048f65dc549b9ffed82d9ac0e74c72dd34a5659bb881f5ee7e53",
+    ]
+    got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
+    assert got == pins
+
+
+def test_d1_missing_database_not_created(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    with pytest.raises(StoreError) as info:
+        open_store(p, create=False)
+    assert str(info.value) == "database missing"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+    assert list(p.parent.iterdir()) == []
+
+
+def test_d1_create_true_makes_store(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    open_store(p, create=True).close()
+    assert mode(p) == 0o600
+    c = open_store(p, create=False)
+    assert scalar(c, "PRAGMA user_version") == 2
+    c.close()
+
+
+def test_d1_create_false_flags_have_no_creat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    calls: list[tuple[int, int]] = []
+    real = os.open
+
+    def spy(path: object, flags: int, mode: int = 0o777, **k: object) -> int:
+        calls.append((flags, mode))
+        return real(path, flags, mode, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", spy)
+    open_store(p, create=False).close()
+    assert calls == [(os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)]
+
+
+def test_d1_create_false_other_checks_unchanged(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    os.chmod(p, 0o644)
+    with pytest.raises(StoreError) as info:
+        open_store(p, create=False)
+    assert str(info.value) == "database file permissions too open"
+    link = p.parent / "l.db"
+    link.symlink_to(p.parent / "nowhere")
+    with pytest.raises(StoreError) as info:
+        open_store(link, create=False)
+    assert str(info.value) == "database path is a symlink"
+    with pytest.raises(StoreError) as info:
+        open_store(tmp_path / "nodir" / "m.db", create=False)
+    assert str(info.value) == "database directory missing"
+
+
+@pytest.mark.parametrize(
+    ("err", "create"),
+    [(errno.EACCES, False), (errno.EIO, False), (errno.ENOENT, True), (errno.EACCES, True)],
+)
+def test_d1_only_enoent_without_create_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int, create: bool
+) -> None:
+    def fail(*a: object, **k: object) -> int:
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "open", fail)
+    with pytest.raises(StoreError) as info:
+        open_store(fresh(tmp_path), create=create)
+    assert str(info.value) == "database file unusable"
+
+
+# Behavioural pins for every clause of migration 2, on a real store (the hash test A19 only detects change).
+
+
+@pytest.fixture
+def real(tmp_path: Path) -> sqlite3.Connection:
+    c = open_store(fresh(tmp_path))
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    yield c  # type: ignore[misc]
+    c.close()
+
+
+def accepts(c: sqlite3.Connection, sql: str, *args: object) -> None:
+    c.execute(sql, args)
+
+
+def refuses(c: sqlite3.Connection, sql: str, *args: object) -> None:
+    before = c.total_changes
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(sql, args)
+    assert c.total_changes == before
+
+
+M = "INSERT INTO member (channel, address, role) VALUES (?, ?, ?)"
+MA = "INSERT INTO member (channel, address, role, active) VALUES ('cli', 'x', 'parent', ?)"
+A = "INSERT INTO audit (event, member_id) VALUES (?, ?)"
+D = "INSERT INTO audit_drop (hour, event, n) VALUES (?, ?, ?)"
+
+
+def test_member_channel_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "signal", "+49000000001", "parent")
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "b", "parent")  # two cli members: no UNIQUE on channel alone
+    for bad in ("whatsapp", "zz", "CLI", "Signal", "signal ", "", None):
+        refuses(real, M, bad, "x", "parent")
+
+
+def test_member_unique_is_the_pair(real: sqlite3.Connection) -> None:
+    refuses(real, M, "cli", "local", "parent")
+    accepts(real, M, "signal", "local", "parent")  # same address on another channel: no UNIQUE on address alone
+
+
+def test_member_address_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "a" * 256, "parent")
+    accepts(real, M, "cli", "a\x01b", "parent")
+    refuses(real, M, "cli", "", "parent")
+    refuses(real, M, "cli", "a" * 257, "parent")
+    refuses(real, M, "cli", "a\0b", "parent")
+    refuses(real, M, "cli", "\0", "parent")
+    refuses(real, M, "cli", None, "parent")
+    refuses(real, M, "cli", b"ab", "parent")  # STRICT: a blob is not TEXT
+
+
+def test_member_role_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    for bad in ("child", "admin", "zz", "Parent", "parent ", "", None):
+        refuses(real, M, "cli", "b", bad)
+
+
+def test_member_active_clause(real: sqlite3.Connection) -> None:
+    assert real.execute("SELECT active FROM member WHERE id = 7351").fetchone() == (1,)  # DEFAULT 1
+    accepts(real, MA, 0)
+    refuses(real, MA, 1)  # (cli, x) exists now: use a fresh address below
+    real.execute("DELETE FROM member WHERE address = 'x'")
+    accepts(real, MA, 1)
+    real.execute("DELETE FROM member WHERE address = 'x'")
+    for bad in (2, -1, None):
+        refuses(real, MA, bad)
+
+
+def test_member_id_is_the_rowid_key(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "b", "parent")
+    ids = [r[0] for r in real.execute("SELECT id FROM member ORDER BY id")]
+    assert ids == [7351, 7352, 7353]
+    refuses(real, "INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'q', 'parent')")
+
+
+def test_audit_event_and_foreign_key_clauses(real: sqlite3.Connection) -> None:
+    accepts(real, A, "accepted", 7351)
+    accepts(real, A, "handler_failed", 7351)
+    refuses(real, A, "gate_failed", 7351)
+    refuses(real, A, "dropped_unlisted", 7351)
+    refuses(real, A, "zz", 7351)
+    refuses(real, A, None, 7351)
+    refuses(real, A, "accepted", None)
+    refuses(real, A, "accepted", 999)
+    refuses(real, A, "accepted", "abc")  # STRICT
+
+
+def test_audit_at_is_not_null_strict_and_defaults_to_now(real: sqlite3.Connection) -> None:
+    refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (NULL, 'accepted', 7351)")
+    refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (X'00', 'accepted', 7351)")
+    # 'now' is fixed within one statement, so the default must equal the same format computed beside it
+    at, want = real.execute(
+        "INSERT INTO audit (event, member_id) VALUES ('accepted', 7351) RETURNING at, strftime(?, 'now')",
+        ("%Y-%m-%dT%H:%M:%SZ",),
+    ).fetchone()
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
+    assert at == want
+    assert at[5:7] == real.execute("SELECT strftime('%m', 'now')").fetchone()[0]
+
+
+def test_audit_id_is_a_key(real: sqlite3.Connection) -> None:
+    accepts(real, A, "accepted", 7351)
+    accepts(real, A, "accepted", 7351)
+    assert [r[0] for r in real.execute("SELECT id FROM audit ORDER BY id")] == [1, 2]
+    refuses(real, "INSERT INTO audit (id, event, member_id) VALUES (1, 'accepted', 7351)")
+
+
+def test_audit_drop_clauses(real: sqlite3.Connection) -> None:
+    accepts(real, D, "2026-12-06T14", "dropped_unlisted", 1)
+    accepts(real, D, "2026-12-06T14", "gate_failed", 1)  # same hour, other event
+    accepts(real, D, "2026-12-06T15", "dropped_unlisted", 5)  # same event, other hour
+    refuses(real, D, "2026-12-06T14", "dropped_unlisted", 1)  # primary key (hour, event)
+    refuses(real, D, "2026-12-06T16", "accepted", 1)
+    refuses(real, D, "2026-12-06T16", "handler_failed", 1)
+    refuses(real, D, "2026-12-06T16", "zz", 1)
+    refuses(real, D, "2026-12-06T16", None, 1)
+    refuses(real, D, "2026-12-06T16", "gate_failed", 0)
+    refuses(real, D, "2026-12-06T16", "gate_failed", -1)
+    refuses(real, D, "2026-12-06T16", "gate_failed", None)
+    refuses(real, D, "2026-12-06T16", "gate_failed", "abc")  # STRICT
+    refuses(real, D, None, "gate_failed", 1)
+    refuses(real, D, b"x", "gate_failed", 1)  # STRICT: a blob is not TEXT

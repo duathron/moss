@@ -1200,9 +1200,8 @@ def test_member_channel_clause(real: sqlite3.Connection) -> None:
     accepts(real, M, "signal", "+49000000001", "parent")
     accepts(real, M, "cli", "a", "parent")
     accepts(real, M, "cli", "b", "parent")  # two cli members: no UNIQUE on channel alone
-    refuses(real, M, "whatsapp", "x", "parent")
-    refuses(real, M, None, "x", "parent")
-    refuses(real, M, "", "x", "parent")
+    for bad in ("whatsapp", "zz", "CLI", "Signal", "signal ", "", None):
+        refuses(real, M, bad, "x", "parent")
 
 
 def test_member_unique_is_the_pair(real: sqlite3.Connection) -> None:
@@ -1224,9 +1223,8 @@ def test_member_address_clause(real: sqlite3.Connection) -> None:
 
 def test_member_role_clause(real: sqlite3.Connection) -> None:
     accepts(real, M, "cli", "a", "parent")
-    refuses(real, M, "cli", "b", "child")
-    refuses(real, M, "cli", "b", None)
-    refuses(real, M, "cli", "b", "")
+    for bad in ("child", "admin", "zz", "Parent", "parent ", "", None):
+        refuses(real, M, "cli", "b", bad)
 
 
 def test_member_active_clause(real: sqlite3.Connection) -> None:
@@ -1253,6 +1251,7 @@ def test_audit_event_and_foreign_key_clauses(real: sqlite3.Connection) -> None:
     accepts(real, A, "handler_failed", 7351)
     refuses(real, A, "gate_failed", 7351)
     refuses(real, A, "dropped_unlisted", 7351)
+    refuses(real, A, "zz", 7351)
     refuses(real, A, None, 7351)
     refuses(real, A, "accepted", None)
     refuses(real, A, "accepted", 999)
@@ -1262,15 +1261,13 @@ def test_audit_event_and_foreign_key_clauses(real: sqlite3.Connection) -> None:
 def test_audit_at_is_not_null_strict_and_defaults_to_now(real: sqlite3.Connection) -> None:
     refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (NULL, 'accepted', 7351)")
     refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (X'00', 'accepted', 7351)")
-    accepts(real, A, "accepted", 7351)
-    at = real.execute("SELECT at FROM audit").fetchone()[0]
+    # 'now' is fixed within one statement, so the default must equal the same format computed beside it
+    at, want = real.execute(
+        "INSERT INTO audit (event, member_id) VALUES ('accepted', 7351) RETURNING at, strftime(?, 'now')",
+        ("%Y-%m-%dT%H:%M:%SZ",),
+    ).fetchone()
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
-    fmt = "%Y-%m-%dT%H:%M:%SZ"
-    near = real.execute(
-        "SELECT at BETWEEN strftime(?, 'now', '-30 seconds') AND strftime(?, 'now', '+5 seconds') FROM audit",
-        (fmt, fmt),
-    ).fetchone()[0]
-    assert near == 1  # every format letter: month, minute, second, UTC
+    assert at == want
     assert at[5:7] == real.execute("SELECT strftime('%m', 'now')").fetchone()[0]
 
 
@@ -1288,6 +1285,7 @@ def test_audit_drop_clauses(real: sqlite3.Connection) -> None:
     refuses(real, D, "2026-12-06T14", "dropped_unlisted", 1)  # primary key (hour, event)
     refuses(real, D, "2026-12-06T16", "accepted", 1)
     refuses(real, D, "2026-12-06T16", "handler_failed", 1)
+    refuses(real, D, "2026-12-06T16", "zz", 1)
     refuses(real, D, "2026-12-06T16", None, 1)
     refuses(real, D, "2026-12-06T16", "gate_failed", 0)
     refuses(real, D, "2026-12-06T16", "gate_failed", -1)

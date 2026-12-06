@@ -222,7 +222,7 @@ def test_long_digit_run_is_not_expanded() -> None:
     assert has_long_run("7" * 4096 + " 7")  # joined by a gap: one run of 4097
     assert list(candidates("7" * 4097)) == ["7" * 4097]  # only its one-token window
     assert len(list(candidates("7" * 4096))) > 4096
-    assert "1234567" in list(candidates("7" * 4097 + " abc 1234567"))  # a long run does not hide a later run
+    assert "1234567" in list(candidates("7" * 4097 + " abc 12345 67"))  # a long run does not hide a later run
 
 
 # ---- L5: lines (reported line = line of the first character of the hit)

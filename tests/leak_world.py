@@ -120,3 +120,20 @@ def fake_git(bin_dir: Path, subcommand: str, script: str) -> dict[str, str]:
     wrapper.write_text(f'#!/bin/sh\nif [ "$1" = {subcommand} ]; then\n{script}\nfi\nexec {real} "$@"\n')
     wrapper.chmod(0o755)
     return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def tweak_raw_log(bin_dir: Path, append: bytes = b"", replace: tuple[bytes, bytes] | None = None) -> dict[str, str]:
+    """A `git` whose `log --raw` prints the real output with one change: the first `replace` and an `append`."""
+    real = shutil.which("git")
+    assert real is not None
+    pipe = f'{real} "$@" | {sys.executable} {bin_dir}/tweak.py; exit 0'
+    env = fake_git(bin_dir, "log", f'case "$*" in *--raw*) {pipe} ;; esac')
+    old, new = replace or (b"", b"")
+    code = (
+        "import sys\n"
+        "d = sys.stdin.buffer.read()\n"
+        f"d = d.replace({old!r}, {new!r}, 1) if {old!r} else d\n"
+        f"sys.stdout.buffer.write(d + {append!r})\n"
+    )
+    (bin_dir / "tweak.py").write_text(code)
+    return env

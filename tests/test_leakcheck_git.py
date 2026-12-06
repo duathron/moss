@@ -9,7 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
-from leak_world import HASHES, KEY, PHONE, SECRET_ENV, TERM, Repo, extra_hashes, fake_git, short
+from leak_world import HASHES, KEY, PHONE, SECRET_ENV, TERM, Repo, extra_hashes, fake_git, short, tweak_raw_log
 
 from moss import leakcheck
 
@@ -315,9 +315,9 @@ def test_cat_file_fails(repo: Repo, tmp_path: Path) -> None:
     [
         "printf '0000000000000000000000000000000000000000 missing\\n'; exit 0",  # object missing
         "read x; printf '%s blob nope\\n' $x; exit 0",  # size is not a number
-        "read x; printf 'x blob 3\\nabc\\n'; exit 0",  # answers for another object
+        "while read x; do printf 'x blob 3\\nabc\\n'; done",  # answers for another object
         "read x; printf '%s blob 5\\nab\\n' $x; exit 0",  # short content
-        "read x; printf '%s blob 2\\nabX' $x; exit 0",  # no newline after content
+        "while read x; do printf '%s blob 2\\nabX' $x; done",  # no newline after content
         "read x; printf '%s blob 2000000\\nab' $x; exit 0",  # short oversized content
         "exit 0",  # exits without answering
     ],
@@ -756,31 +756,57 @@ def test_cat_file_stderr_never_reaches_the_output(repo: Repo, tmp_path: Path) ->
 A40, B40 = "a" * 40, "b" * 40
 
 
+def record(
+    old: str = A40, new: str = B40, status: str = "A", path: str = "f.txt", modes: str = "100644 100644"
+) -> bytes:
+    return f":{modes} {old} {new} {status}\0{path}\0".encode()
+
+
 @pytest.mark.parametrize(
-    "raw",
+    "extra",
     [
-        f":100644 100644 {A40[:39]} {B40} A\\0f.txt\\0",
-        f":100644 100644 {A40} {B40[:39]} A\\0f.txt\\0",
-        f":100644 100644 {A40}a {B40} A\\0f.txt\\0",
-        f":100644 100644 {A40} {B40}b A\\0f.txt\\0",
-        f":100644 100644 {'a' * 63} {B40} A\\0f.txt\\0",
-        f":100644 100644 {A40} {'b' * 63} A\\0f.txt\\0",
-        f":100644 100644 {'a' * 65} {B40} A\\0f.txt\\0",
-        f":100644 100644 {A40} {'b' * 65} A\\0f.txt\\0",
-        f":100644 100644 {A40} {B40} Mjunk\\0f.txt\\0",
-        f":100644 100644 {A40} {B40} R100\\0only.txt\\0",
-        f":100644 100644 {A40} {B40} C75\\0only.txt\\0",
-        f":100644 100644 {A40} {B40}\\0f.txt\\0",
-        f":10064 100644 {A40} {B40} A\\0f.txt\\0",
-        f":100644 1006444 {A40} {B40} A\\0f.txt\\0",
-        f":100644 100644 {A40} {B40} A\\0\\0:100644 100644 {A40} {B40} A\\0g.txt\\0",
+        record(old=A40[:39]),
+        record(new=B40[:39]),
+        record(old=A40 + "a"),
+        record(new=B40 + "b"),
+        record(old="a" * 63),
+        record(new="b" * 63),
+        record(old="a" * 65),
+        record(new="b" * 65),
+        record(status="Mjunk"),
+        record(status="R100"),  # a rename needs two paths
+        record(status="C75"),
+        f":100644 100644 {A40} {B40}\0f.txt\0".encode(),
+        record(modes="10064 100644"),
+        record(modes="100644 1006444"),
+        record() + b"\0" + record(),  # an empty token between records
+        b"junk\0",
     ],
 )
-def test_raw_log_strictness(repo: Repo, tmp_path: Path, raw: str) -> None:
+def test_raw_log_strictness(repo: Repo, tmp_path: Path, extra: bytes) -> None:
     three(repo)
-    script = f"case \"$*\" in *--raw*) printf '{raw}'; exit 0 ;; esac"
-    r = ci(repo, env=fake_git(tmp_path / "bin", "log", script))
+    r = ci(repo, env=tweak_raw_log(tmp_path / "bin", append=extra))
     assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_raw_log_tweak_helper_is_neutral(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    r = ci(repo, env=tweak_raw_log(tmp_path / "bin"))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_raw_log_status_with_trailing_junk(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    r = ci(repo, env=tweak_raw_log(tmp_path / "bin", replace=(b" A\0", b" Ajunk\0")))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_ci_deleted_file_with_term_in_its_path(repo: Repo) -> None:
+    repo.commit({"erika-musterfrau.txt": "clean\n", "k.txt": "keep\n"})
+    blob = repo.rev("HEAD:erika-musterfrau.txt")
+    repo.git("rm", "-q", "erika-musterfrau.txt")
+    repo.git("commit", "-q", "-m", "drop it")
+    assert ci(repo).stderr == f"leak: path of {short(blob)}\n"
 
 
 def test_tag_sha_with_trailing_junk(repo: Repo, tmp_path: Path) -> None:

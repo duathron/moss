@@ -473,3 +473,20 @@ def test_add_member_does_not_read_a_reminder_text_and_add_reminder_does_not_read
 def run_main_bare(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
     monkeypatch.setattr(sys, "argv", ["moss-admin", *argv])
     return admin.main()
+
+
+@pytest.mark.parametrize("at", [" 2027-01-15T10:00+01:00", "2027-01-15T10:00+01:00 ", "2027-01-15T10:00+01:00\n"])
+def test_e21b_at_with_surrounding_whitespace_is_refused(db: Path, at: str) -> None:
+    enrol(db)
+    r = remind(db, TEXT, at=at)
+    assert (r.returncode, r.stderr) == (4, b"moss-admin: reminder invalid\n")
+    assert reminders(db) == []
+
+
+def test_parse_at_hides_the_value_error() -> None:
+    from moss.scheduler import ReminderError
+
+    with pytest.raises(ReminderError) as info:
+        admin._parse_at("morgen")
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True

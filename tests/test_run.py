@@ -1,7 +1,9 @@
 import logging
+import queue
 import sqlite3
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -695,3 +697,135 @@ def test_tick_runs_on_the_main_thread_and_receive_does_not() -> None:
     assert threads[0] is not threading.main_thread()
     assert threads[1] is threading.main_thread()
     assert ticks and all(t is threading.main_thread() for t in ticks)
+
+
+# --- part 1a: the loop's timing and its failure modes, with the reply always ready ---
+
+
+class Boom(BaseException):
+    pass
+
+
+def test_a_non_exception_error_from_receive_reaches_the_main_thread() -> None:
+    class Failing:
+        def receive(self) -> Iterator[Inbound]:
+            raise Boom
+            yield  # pragma: no cover
+
+        def send(self, msg: Outbound) -> None: ...
+
+    with pytest.raises(Boom):
+        real_run(Failing(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+def test_a_non_exception_error_after_a_message_reaches_the_main_thread() -> None:
+    class Failing:
+        def receive(self) -> Iterator[Inbound]:
+            yield Inbound(CLI_LOCAL, "Hilfe")
+            raise Boom
+
+        def send(self, msg: Outbound) -> None: ...
+
+    with pytest.raises(Boom):
+        real_run(Failing(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("x"), sqlite3.OperationalError("x"), KeyError("x"), ValueError("x")])
+def test_e17_any_exception_from_the_tick_counts(exc: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    ticker = Ticker(raises={1: exc, 2: exc, 3: exc})
+    assert real_run(BlockingChannel(5.0), member_for=member_only, audit=Audit(), tick=ticker, interval=0.01) == 6
+    assert [(lvl, m) for _, lvl, m in records(caplog)] == [
+        (logging.WARNING, f"tick failed: {type(exc).__name__}")
+    ] * 3 + [(logging.ERROR, "scheduler unavailable, stopping")]
+
+
+class Harness:
+    """Makes the reader's reply always ready when the main thread asks (so no tick can come from a timeout),
+    records every wait the main thread asks for, and replaces the clock by one the test moves."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, start: float = 100.0) -> None:
+        self.now = start
+        self.timeouts: list[float] = []
+        outer = self
+
+        class Q(queue.Queue):  # type: ignore[type-arg]
+            def get(self, block: bool = True, timeout: float | None = None) -> object:
+                if timeout is not None:
+                    outer.timeouts.append(timeout)
+                    time.sleep(0.05)  # the reader thread has answered by now
+                return super().get(block, timeout)
+
+        monkeypatch.setattr(moss.app, "queue", types.SimpleNamespace(Queue=Q, Empty=queue.Empty))
+        monkeypatch.setattr(moss.app, "time", types.SimpleNamespace(monotonic=lambda: outer.now))
+
+    def audit(self, step: float) -> Callable[[str, int | None], None]:
+        def audit(event: str, member_id: int | None) -> None:
+            self.now += step
+
+        return audit
+
+
+def test_wait_is_the_time_left_until_the_next_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ticker = Ticker()
+    ch = FakeChannel(hilfe(2))
+    assert real_run(ch, member_for=member_only, audit=h.audit(3), tick=ticker, interval=10) == 0
+    assert h.timeouts == [10.0, 7.0, 4.0]
+    assert len(ticker.seen) == 1
+
+
+def test_tick_after_a_message_once_the_deadline_has_passed_and_the_next_deadline_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = Harness(monkeypatch)
+    ticker = Ticker()
+    ch = FakeChannel(hilfe(3))
+    assert real_run(ch, member_for=member_only, audit=h.audit(3), tick=ticker, interval=5) == 0
+    # initial tick at 100; message 1 at 103 (no tick); message 2 at 106 (tick, next deadline 111); message 3 at 109
+    assert h.timeouts == [5.0, 2.0, 5.0, 2.0]
+    assert len(ticker.seen) == 2
+
+
+def test_the_deadline_after_a_late_tick_is_counted_from_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ch = FakeChannel(hilfe(1))
+    assert real_run(ch, member_for=member_only, audit=h.audit(50), tick=lambda: None, interval=5) == 0
+    assert h.timeouts == [5.0, 5.0]  # message at 150 is past the deadline 105: tick, next deadline 155
+
+
+def test_the_wait_is_never_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(moss.app, "time", types.SimpleNamespace(monotonic=lambda: 100.0 + next(ticks)))  # +1 per read
+    ch = FakeChannel(hilfe(2))
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=0.5) == 0
+    assert h.timeouts
+    assert all(t == 0.0 for t in h.timeouts)
+
+
+def test_a_broken_pipe_in_the_tick_after_a_message_returns_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    Harness(monkeypatch)
+    ch = FakeChannel(hilfe(3))
+    ticker = Ticker(raises={2: BrokenPipeError()})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0) == 1
+    assert len(ticker.seen) == 2
+    assert ch.consumed == 1
+
+
+def test_three_tick_failures_after_messages_return_6(monkeypatch: pytest.MonkeyPatch) -> None:
+    Harness(monkeypatch)
+    ch = FakeChannel(hilfe(8))
+    ticker = Ticker(raises={2: OSError("x"), 3: OSError("x"), 4: OSError("x")})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0) == 6
+    assert len(ticker.seen) == 4
+    assert ch.consumed == 3
+
+
+def test_a_failed_tick_after_a_message_still_moves_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ch = FakeChannel(hilfe(2))
+    ticker = Ticker(raises={2: OSError("x")})
+    assert real_run(ch, member_for=member_only, audit=h.audit(30), tick=ticker, interval=10) == 0
+    # initial tick at 100, message 1 at 130: tick fails, one failure counted, loop goes on
+    assert len(ticker.seen) >= 2

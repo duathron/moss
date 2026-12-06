@@ -626,3 +626,155 @@ def test_exit_6_does_not_crash_the_interpreter_while_the_reader_blocks_on_stdin(
     assert b"Fatal" not in err
     assert err.count(b"tick failed: OSError") == 3
     assert b"scheduler unavailable, stopping" in err
+
+
+# --- boundaries found by the sweep ---
+
+
+def test_due_rows_lists_only_open_due_rows_of_the_channel(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)  # open
+    put(c, 2, NOW - 10, claimed_at=NOW - 120)  # expired claim
+    put(c, 3, NOW - 10, claimed_at=NOW - 119)  # live claim
+    put(c, 4, NOW - 10, claimed_at=NOW + 121)  # claim in the future
+    put(c, 5, NOW - 10, claimed_at=NOW + 120)  # live claim of a later clock
+    put(c, 6, NOW + 1)  # not due
+    put(c, 7, NOW - 10)
+    c.execute("UPDATE reminder SET done_at = ?, outcome = 'sent' WHERE id = 7", (NOW - 5,))  # done
+    assert scheduler._due_rows(c, NOW, "cli", None) == [1, 2, 4]
+    assert scheduler._due_rows(c, NOW, "cli", "local") == [1, 2, 4]
+    assert scheduler._due_rows(c, NOW, "cli", "bob") == []
+    assert scheduler._due_rows(c, NOW, "signal", None) == []
+
+
+def test_due_rows_are_in_due_order_then_id_order(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    for rid, due_at in [(1, NOW - 30), (2, NOW - 10), (3, NOW - 20), (4, NOW - 10), (5, NOW - 30)]:
+        put(c, rid, due_at)
+    assert scheduler._due_rows(c, NOW, "cli", None) == [1, 5, 3, 2, 4]
+
+
+def test_due_rows_order_is_served_by_the_partial_index(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    plan = " ".join(
+        str(r[3])
+        for r in c.execute(
+            "EXPLAIN QUERY PLAN " + scheduler._DUE_ROWS,
+            {"now": NOW, "lease": 120, "channel": "cli", "only": None},
+        )
+    )
+    assert "reminder_open" in plan
+    assert "TEMP B-TREE" not in plan
+
+
+def test_add_reminder_accepts_the_largest_member_id(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    for mid in (2**62 + 5, 2**63 - 1):
+        c.execute("INSERT INTO member (id, channel, address, role) VALUES (?, 'signal', ?, 'parent')", (mid, str(mid)))
+        rid = add_reminder(c, mid, TEXT, AT)
+        assert c.execute("SELECT member_id FROM reminder WHERE id = ?", (rid,)).fetchone() == (mid,)
+
+
+def test_add_reminder_does_not_hide_other_database_errors(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        add_reminder(c, 7351, TEXT, AT)
+
+
+def test_add_reminder_does_not_hide_a_locked_database(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    other = open_store(tmp_path / "d" / "m.db")
+    other.execute("BEGIN IMMEDIATE")
+    c.execute("PRAGMA busy_timeout = 0")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            add_reminder(c, 7351, TEXT, AT)
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+
+
+@pytest.mark.parametrize("exc", [OverflowError, ValueError, OSError])
+def test_add_reminder_maps_a_failing_timestamp(tmp_path: Path, exc: type[Exception]) -> None:
+    class Bad(datetime):
+        def timestamp(self) -> float:
+            raise exc("SECRET")
+
+    c = mkdb(tmp_path)
+    bad = Bad(2027, 1, 15, 10, 0, tzinfo=UTC)
+    with pytest.raises(ReminderError) as info:
+        add_reminder(c, 7351, TEXT, bad)
+    assert str(info.value) == "reminder invalid"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+    assert c.execute("SELECT count(*) FROM reminder").fetchone() == (0,)
+
+
+def test_reminder_error_is_a_plain_exception() -> None:
+    assert ReminderError.__mro__[1] is Exception
+
+
+@pytest.mark.parametrize("mid", [0, -5])
+def test_add_reminder_refuses_member_ids_below_one_even_if_such_a_row_exists(tmp_path: Path, mid: int) -> None:
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (?, 'signal', 'x', 'parent')", (mid,))
+    with pytest.raises(ReminderError):
+        add_reminder(c, mid, TEXT, AT)
+    assert c.execute("SELECT count(*) FROM reminder").fetchone() == (0,)
+
+
+def test_e8_an_inactive_member_does_not_stop_the_other_rows(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role, active) VALUES (7352, 'cli', 'bob', 'parent', 0)")
+    put(c, 1, NOW - 20, member=7352)
+    put(c, 2, NOW - 10, text="zwei")
+    s = Sink()
+    assert run_tick(c, NOW, s, only=None) == Tick(2, 0)
+    assert texts(s) == ["Erinnerung: zwei"]
+    assert row(c, 1) == (NOW, NOW, "member_inactive")
+    assert row(c, 2) == (NOW, NOW, "sent")
+
+
+def test_e14_late_text_names_the_due_time_not_the_send_time(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 400)  # 08:53:20 Berlin
+    s = Sink()
+    run_tick(c, NOW, s)
+    assert texts(s) == ["Erinnerung (verspätet, fällig 15.01. 08:53): Zahnarzt Muster"]
+
+
+def test_render_uses_berlin_time_whatever_the_machine_zone_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.setenv("TZ", "Pacific/Auckland")
+    time.tzset()
+    try:
+        assert render(TEXT, 1774747800, "late") == "Erinnerung (verspätet, fällig 29.03. 03:30): Zahnarzt Muster"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_keyboard_interrupt_in_send_is_not_swallowed(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    put(c, 2, NOW - 10)
+    s = Sink(fail_on={1: KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        run_tick(c, NOW, s)
+    assert s.calls == 1
+    assert row(c, 1) == (NOW, None, None)
+
+
+def test_send_failure_is_logged_as_warning_and_done_as_info(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    put(c, 2, NOW - 10)
+    run_tick(c, NOW, Sink(fail_on={1: RuntimeError("x")}))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "moss.scheduler"] == [
+        (logging.WARNING, "reminder send failed: RuntimeError"),
+        (logging.INFO, "reminders done: 1"),
+    ]
+    assert all(r.exc_info is None and r.exc_text is None for r in caplog.records)

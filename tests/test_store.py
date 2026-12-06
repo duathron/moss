@@ -1385,6 +1385,27 @@ def test_e3_reminder_constraints_accept(tmp_path: Path, args: tuple[object, ...]
     c.close()
 
 
+@pytest.mark.parametrize("outcome", ["x", "", "failed", "SENT", "sent ", "Sent", "inactive", "member_inactive "])
+def test_e3_outcome_must_be_one_of_the_two_words_even_with_done_at(tmp_path: Path, outcome: str) -> None:
+    c = _reminder_conn(tmp_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(_INS, (7351, "x", 1, 5, outcome))
+    assert scalar(c, "SELECT count(*) FROM reminder") == 0
+    c.close()
+
+
+def test_e1_index_is_ascending_on_both_columns_and_ids_are_plain_rowids(tmp_path: Path) -> None:
+    c = _reminder_conn(tmp_path)
+    keys = [(r[2], r[3]) for r in c.execute("PRAGMA index_xinfo(reminder_open)") if r[5] == 1]
+    assert keys == [("due_at", 0), ("id", 0)]
+    assert scalar(c, "SELECT sql FROM sqlite_schema WHERE name = 'reminder_open'").endswith("WHERE done_at IS NULL")  # type: ignore[attr-defined]
+    c.execute("INSERT INTO reminder (id, member_id, text, due_at) VALUES (5, 7351, 'x', 1)")
+    c.execute("DELETE FROM reminder WHERE id = 5")
+    c.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (7351, 'x', 1)")
+    assert scalar(c, "SELECT id FROM reminder") == 1  # no AUTOINCREMENT: ids of deleted rows may come back
+    c.close()
+
+
 def test_e3_reminder_fk_checked_with_foreign_keys_on(tmp_path: Path) -> None:
     c = _reminder_conn(tmp_path)
     c.execute(_INS, (7351, "x", 1, None, None))

@@ -49,8 +49,10 @@ class Proxy:
         self.raises = raises or {}
         self.closed = 0
         self.defensive: bool | None = None
+        self.sql: list[str] = []
 
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+        self.sql.append(sql)
         if sql in self.raises:
             raise self.raises[sql]
         return self.conn.execute(self.answers.get(sql, sql), *args)
@@ -922,16 +924,103 @@ def test_sidecar_symlink_counts_as_present(
     assert target.exists() is (not dangling)
 
 
-def test_migrate_notadb_error_is_mapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("existing", [False, True])
+def test_migrate_notadb_error_is_mapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool) -> None:
+    p = fresh(tmp_path)
+    if existing:
+        open_store(p).close()
+    cause = Err("SQLITE_NOTADB")
+
     def fail(conn: object) -> int:
-        raise Err("SQLITE_NOTADB")
+        raise cause
 
     monkeypatch.setattr(store, "migrate", fail)
     box = proxied(monkeypatch, {})
     with pytest.raises(StoreError) as info:
-        open_store(fresh(tmp_path))
+        open_store(p)
     assert str(info.value) == "not a moss database"
+    assert info.value.__cause__ is cause
     assert [b.closed for b in box] == [1]
+
+
+def test_interrupt_in_second_migrate_closes_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    box = proxied(monkeypatch, {}, {"BEGIN IMMEDIATE": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        open_store(p)
+    assert [b.closed for b in box] == [1]
+
+
+def test_migration_order_around_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    box = proxied(monkeypatch, {})
+    p = fresh(tmp_path)
+    open_store(p).close()
+    fresh_log = box[0].sql
+    wal = fresh_log.index("PRAGMA journal_mode=WAL")
+    begins = [i for i, q in enumerate(fresh_log) if q == "BEGIN IMMEDIATE"]
+    assert len(begins) == 2 and begins[0] < wal < begins[1]
+    open_store(p).close()
+    again = box[1].sql
+    assert [i for i, q in enumerate(again) if q == "BEGIN IMMEDIATE"] == [again.index("PRAGMA quick_check") + 1]
+
+
+def test_version_check_comes_before_directory_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 2))
+    refused(tmp_path / "missing" / "m.db", "sqlite too old")
+
+
+def test_defensive_error_comes_before_ownership_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    c = sqlite3.connect(p, autocommit=True)
+    c.execute("PRAGMA user_version = 9")
+    c.close()
+    real = sqlite3.connect
+
+    def fake(*a: object, **k: object) -> Proxy:
+        px = Proxy(real(*a, **k), {})
+        px.defensive = False
+        return px
+
+    monkeypatch.setattr(sqlite3, "connect", fake)
+    refused(p, "database error")
+
+
+def test_wal_refusal_comes_before_damage_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proxied(
+        monkeypatch, {"PRAGMA journal_mode=WAL": "PRAGMA journal_mode=DELETE", "PRAGMA quick_check": "SELECT 'bad'"}
+    )
+    refused(fresh(tmp_path), "wal mode unavailable")
+
+
+def test_header_magic_is_checked_on_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    raw = bytearray(p.read_bytes())
+    raw[0:1] = b"X"
+    p.write_bytes(bytes(raw))
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    refused(p, "not a moss database")
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_one_byte_sidecar_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: str) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    Path(f"{p}{sidecar}").write_bytes(b"x")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    refused(p, "not a moss database")
+
+
+def test_one_character_symlink_sidecar_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    Path(f"{p}-wal").symlink_to("x")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    refused(p, "not a moss database")
 
 
 def test_sidecar_name_too_long_counts_as_absent(tmp_path: Path) -> None:

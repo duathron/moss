@@ -88,16 +88,16 @@ def _check_header(fd: int, path: Path) -> None:
     sidecar, because SQLite would replay or discard that sidecar on connect and so change the file.
     """
     head = os.pread(fd, 100, 0)
-    ours = (
-        len(head) == 100 and head[:16] == b"SQLite format 3\x00" and int.from_bytes(head[68:72], "big") == MOSS_APP_ID
-    )
+    # a header shorter than 72 bytes has no bytes 68:72, so it reads as application_id 0 and is not ours
+    ours = head[:16] == b"SQLite format 3\x00" and int.from_bytes(head[68:72], "big") == MOSS_APP_ID
     if not ours:
         for suffix in ("-wal", "-shm", "-journal"):
             try:
-                st = os.lstat(f"{path}{suffix}")  # lstat: a symlink, even a dangling one, counts as present
+                # lstat: a symlink counts as present (its size is the length of its target, never 0)
+                size = os.lstat(f"{path}{suffix}").st_size
             except OSError:
                 continue
-            if stat.S_ISLNK(st.st_mode) or st.st_size > 0:
+            if size > 0:
                 raise StoreError("not a moss database")
         if os.fstat(fd).st_size != 0:
             raise StoreError("not a moss database")

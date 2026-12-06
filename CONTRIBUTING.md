@@ -12,7 +12,10 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 - Merge by Claude only after the gates, with `gh pr merge <n> --squash --match-head-commit <sha>`, where `<sha>` is the head the gates saw.
 - Never use `gh pr merge --auto`; the gates must see the final head.
 - Merges are squash only.
-- A PR with an open CodeQL or Dependabot alert on its head does not merge. These scanners are not required checks; the gates read their results on every PR.
+- Code-scanning alerts are read for the PR at `code-scanning/alerts?ref=refs/pull/<n>/head`, not `/merge` (it returned empty in the 0c probe). A PR with an open alert there does not merge.
+- Dependabot alerts exist only for `main` and are read there.
+- For every PR that changes `uv.lock`, `pyproject.toml` or `.github/`, including Dependabot PRs, the gates read the dependency and lockfile diff.
+- This rule is enforced by the gates, not by a required check. Known-open, like R-0a-1.
 
 ## PR fields
 

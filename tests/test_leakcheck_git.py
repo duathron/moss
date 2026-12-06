@@ -315,9 +315,9 @@ def test_cat_file_fails(repo: Repo, tmp_path: Path) -> None:
     [
         "printf '0000000000000000000000000000000000000000 missing\\n'; exit 0",  # object missing
         "read x; printf '%s blob nope\\n' $x; exit 0",  # size is not a number
-        "while read x; do printf 'x blob 3\\nabc\\n'; done",  # answers for another object
+        "while read x; do printf 'x tree 3\\nabc\\n'; done",  # answers for another object
         "read x; printf '%s blob 5\\nab\\n' $x; exit 0",  # short content
-        "while read x; do printf '%s blob 2\\nabX' $x; done",  # no newline after content
+        "while read x; do printf '%s tree 2\\nabX' $x; done",  # no newline after content
         "read x; printf '%s blob 2000000\\nab' $x; exit 0",  # short oversized content
         "exit 0",  # exits without answering
     ],

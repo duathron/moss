@@ -751,7 +751,11 @@ def test_connection_is_autocommit(tmp_path: Path) -> None:
     c.close()
 
 
-def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("existing", [False, True])
+def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool) -> None:
+    p = fresh(tmp_path)
+    if existing:
+        open_store(p).close()
     boom = StoreError("database schema invalid")
 
     def fail(conn: object) -> int:
@@ -760,7 +764,7 @@ def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(store, "migrate", fail)
     box = proxied(monkeypatch, {})
     with pytest.raises(StoreError) as info:
-        open_store(fresh(tmp_path))
+        open_store(p)
     assert info.value is boom
     assert [b.closed for b in box] == [1]
 
@@ -994,11 +998,12 @@ def test_wal_refusal_comes_before_damage_report(tmp_path: Path, monkeypatch: pyt
     refused(fresh(tmp_path), "wal mode unavailable")
 
 
-def test_header_magic_is_checked_on_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("first", [b"X", b"A"])
+def test_header_magic_is_checked_on_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: bytes) -> None:
     p = fresh(tmp_path)
     open_store(p).close()
     raw = bytearray(p.read_bytes())
-    raw[0:1] = b"X"
+    raw[0:1] = first
     p.write_bytes(bytes(raw))
     monkeypatch.setattr(sqlite3, "connect", no_connect)
     refused(p, "not a moss database")

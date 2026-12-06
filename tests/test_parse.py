@@ -789,3 +789,25 @@ def test_connector_cut_is_at_the_first_whole_word() -> None:
     assert pr("Erinnere mich morgen um 9 dass Mann an Muster") == ok
     assert pr("Erinnere mich morgen um 9 an dass X") == ("2027-01-16T09:00:00+01:00", "dass X")
     assert pr("Erinnere mich morgen um 9 dass an X") == ("2027-01-16T09:00:00+01:00", "an X")
+
+
+def test_leading_zero_runs_do_not_widen_the_fields() -> None:
+    assert when("am 001.2. um 9") == T
+    assert when("am 1.002. um 9") == T
+    assert when("in 0005 Minuten") == T
+    assert when("um 009:05") == T
+    assert when("am 01.02.2027 um 09:05") == "2027-02-01T09:05:00+01:00"
+
+
+def test_result_does_not_depend_on_the_machine_time_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    for zone in ("Pacific/Auckland", "America/Los_Angeles"):
+        monkeypatch.setenv("TZ", zone)
+        time.tzset()
+        try:
+            assert when("morgen um 15 Uhr") == "2027-01-16T15:00:00+01:00"
+            assert when("am 28.03. um 2:30") == "2027-03-28T03:30:00+02:00"
+            assert when("Dienstag 7:15") == "2027-01-19T07:15:00+01:00"
+            assert when("in 3 Tagen") == "2027-01-18T09:00:00+01:00"
+        finally:
+            monkeypatch.undo()
+            time.tzset()

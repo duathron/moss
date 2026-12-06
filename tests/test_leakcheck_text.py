@@ -3,6 +3,7 @@
 import hmac
 import os
 import stat
+import subprocess
 import types
 from pathlib import Path
 
@@ -59,6 +60,14 @@ def arabic(digits: str) -> str:
         ("123456789012345", "123456789012345"),
         ("0123456789012345", "123456789012345"),
         (arabic("1510000000"), "1510000000"),
+        ("(0151) 0000000", "0151 0000000"),  # must start with + or a digit to be a phone term
+        (" 0151 0000000", "0151 0000000"),
+        ("0151,0000000", "0151 0000000"),  # a comma is not a phone separator
+        ("0151.0000000", "1510000000"),
+        ("0151 0000000 abc", "0151 0000000 abc"),  # letters: a word term
+        ("abc 1234567", "abc 1234567"),
+        ("4123456789", "4123456789"),  # starts with 4, not with the prefix 49
+        ("+4912345678", "12345678"),
     ],
 )
 def test_normalize_term_values(term: str, expected: str) -> None:
@@ -95,6 +104,12 @@ def test_fold_rules() -> None:
     assert fold("İ") == "i"  # NFKD first, then drop Mn, then casefold
     assert fold("a\x00b") == "a b"
     assert fold("a_b") == "a_b"
+    assert fold("\ufb01") == "fi"  # one character that decomposes into two
+    assert fold("a\ue000b") == "a\ue000b"  # Co is kept
+    assert fold("a\ud800b") == "a\ud800b"  # Cs is kept
+    assert fold("a\u0903b") == "a\u0903b"  # Mc is kept
+    assert fold("a\u20ddb") == "a\u20ddb"  # Me is kept
+    assert fold("a\u2028b") == "a\u2028b"  # Zl is kept
 
 
 # ---- L3 / L6: word terms
@@ -207,6 +222,7 @@ def test_long_digit_run_is_not_expanded() -> None:
     assert has_long_run("7" * 4096 + " 7")  # joined by a gap: one run of 4097
     assert list(candidates("7" * 4097)) == ["7" * 4097]  # only its one-token window
     assert len(list(candidates("7" * 4096))) > 4096
+    assert "1234567" in list(candidates("7" * 4097 + " abc 1234567"))  # a long run does not hide a later run
 
 
 # ---- L5: lines (reported line = line of the first character of the hit)
@@ -330,6 +346,56 @@ def test_env_file_rejects(tmp_path: Path) -> None:
     raises_config(env_file=str(bad))
     assert stat.S_IMODE(os.stat(real).st_mode) == 0o600
     load_config({}, real)  # control: the same content with the right mode loads
+
+
+@pytest.mark.parametrize("mode", [0o601, 0o602, 0o604, 0o610, 0o620, 0o640, 0o677])
+def test_env_file_any_group_or_other_bit_is_refused(tmp_path: Path, mode: int) -> None:
+    good = f"MOSS_LEAK_KEY={'ab' * 32}\nMOSS_LEAK_HASHES={H64}\n"
+    raises_config(env_file=write_env(tmp_path / "e", good, mode))
+
+
+def test_env_file_size_boundary(tmp_path: Path) -> None:
+    good = f"MOSS_LEAK_KEY={'ab' * 32}\nMOSS_LEAK_HASHES={H64}\n"
+    exact = good + "#" * (65536 - len(good))
+    assert len(exact) == 65536
+    load_config({}, write_env(tmp_path / "exact", exact))
+    raises_config(env_file=write_env(tmp_path / "over", exact + "#"))
+
+
+def test_env_file_lines(tmp_path: Path) -> None:
+    good = f"MOSS_LEAK_KEY={'ab' * 32}\nMOSS_LEAK_HASHES={H64}\n"
+    load_config({}, write_env(tmp_path / "a", "   # indented comment\n\t\n   \n" + good))
+    load_config({}, write_env(tmp_path / "b", f"  MOSS_LEAK_KEY = {'ab' * 32}  \n  MOSS_LEAK_HASHES = {H64} \n"))
+    raises_config(env_file=write_env(tmp_path / "c", good + "FOO=1=2\nFOO=3\n"))  # same name, values hold "="
+    load_config({}, write_env(tmp_path / "d", good + "FOO=1=2\nBAR=3\n"))
+
+
+def test_env_file_fifo_with_valid_content_is_refused(tmp_path: Path) -> None:
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo, 0o600)
+    fd = os.open(fifo, os.O_RDWR)  # keeps the pipe open and holds content a reader could read
+    try:
+        os.write(fd, f"MOSS_LEAK_KEY={'ab' * 32}\nMOSS_LEAK_HASHES={H64}\n".encode())
+        raises_config(env_file=str(fifo))
+    finally:
+        os.close(fd)
+
+
+def test_git_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "git"
+    fake.write_text("#!/bin/sh\nexec sleep 5\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(leakcheck, "GIT_TIMEOUT", 1)
+    with pytest.raises(subprocess.TimeoutExpired):
+        leakcheck._git(["log"])
+
+
+def test_safe_keeps_printable_and_escapes_the_rest() -> None:
+    assert leakcheck._safe("a b\u00fc\u20ac.txt") == "a b\u00fc\u20ac.txt"
+    assert leakcheck._safe("a\nb\x00c\u200bd") == "a\\nb\\x00c\\u200bd"
 
 
 def test_env_file_owner_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,17 +8,17 @@ Exit codes: 0 clean, 1 leak, 2 configuration / usage / git failure / any unexpec
 import argparse
 import contextlib
 import hmac
+import itertools
 import os
 import re
 import secrets
 import stat
 import subprocess
 import sys
-import threading
 import unicodedata
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Final, Self
+from typing import IO, Final, Self, cast
 
 MAX_BLOB: Final = 1024 * 1024
 MAX_RUN: Final = 4096
@@ -30,8 +30,9 @@ _TOKEN: Final = re.compile(r"[^\W_]+")
 _RUN: Final = re.compile(r"\d(?:[^\w]{0,3}\d)*")
 _PHONE_TERM: Final = re.compile(r"[+\d][\d \-/().]*")
 _HEX64: Final = re.compile(r"[0-9a-fA-F]{64}")
-_OID: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_RAW: Final = re.compile(r":(\d{6}) (\d{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ([A-Z])\d*")
+_OID_PATTERN: Final = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
+_OID: Final = re.compile(_OID_PATTERN)
+_RAW: Final = re.compile(rf":(\d{{6}}) (\d{{6}}) ({_OID_PATTERN}) ({_OID_PATTERN}) ([A-Z])\d*")
 
 
 class ConfigError(Exception):
@@ -42,6 +43,11 @@ class GitError(Exception):
     """git failed or printed something we cannot parse. Carries no message: main prints a constant."""
 
 
+def _text(data: bytes) -> str:
+    """Bytes as text. Invalid UTF-8 becomes U+FFFD (R-0g-4: other encodings are not caught)."""
+    return data.decode("utf-8", "replace")
+
+
 # ---------------------------------------------------------------- folding, terms, candidates
 
 
@@ -49,13 +55,11 @@ def _fold_char(char: str) -> str:
     out: list[str] = []
     for part in unicodedata.normalize("NFKD", char):
         category = unicodedata.category(part)
-        if category in ("Cf", "Mn"):
-            continue
         if category == "Cc":
             out.append(" ")
         elif category == "Nd":
             out.append(str(unicodedata.digit(part)))
-        else:
+        elif category not in ("Cf", "Mn"):
             out.append(part.casefold())
     return "".join(out)
 
@@ -143,20 +147,19 @@ def _hit_lines(text: str, key: bytes, hashes: frozenset[str]) -> tuple[set[int],
 # ---------------------------------------------------------------- configuration
 
 
+def _no_follow(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 def _read_env_file(path: str) -> dict[str, str]:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(path, "rb", opener=_no_follow) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ConfigError(CONFIG_MESSAGE)
+            data = handle.read(MAX_ENV_FILE + 1)
     except OSError:
         raise ConfigError(CONFIG_MESSAGE) from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ConfigError(CONFIG_MESSAGE)
-        data = os.read(fd, MAX_ENV_FILE + 1)
-    except OSError:
-        raise ConfigError(CONFIG_MESSAGE) from None
-    finally:
-        os.close(fd)
     if len(data) > MAX_ENV_FILE:
         raise ConfigError(CONFIG_MESSAGE)
     try:
@@ -209,7 +212,6 @@ def _git(args: list[str]) -> bytes:
         ["git", *args],  # noqa: S607 - git from PATH is the documented dependency
         capture_output=True,
         timeout=GIT_TIMEOUT,
-        check=False,
     )
     if done.returncode != 0:
         raise GitError()
@@ -226,66 +228,45 @@ class _Objects:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        self._timer = threading.Timer(GIT_TIMEOUT, self._proc.kill)
-        self._timer.daemon = True
-        self._timer.start()
+        self._stdin = cast(IO[bytes], self._proc.stdin)
+        self._stdout = cast(IO[bytes], self._proc.stdout)
         return self
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        self._timer.cancel()
-        if exc_type is not None:
-            self._proc.kill()
-        assert self._proc.stdin is not None  # noqa: S101
+    def __exit__(self, *exc: object) -> None:
         with contextlib.suppress(OSError):
-            self._proc.stdin.close()
+            self._stdin.close()
         self._proc.wait()
-        if exc_type is None and self._proc.returncode != 0:
+        if self._proc.returncode != 0:
             raise GitError()
 
-    def get(self, oid: str) -> tuple[str, bytes | None]:
-        """(type, content). The content is None for an object over MAX_BLOB bytes (skipped, not kept)."""
-        stdin, stdout = self._proc.stdin, self._proc.stdout
-        assert stdin is not None and stdout is not None  # noqa: S101
-        stdin.write(oid.encode() + b"\n")
-        stdin.flush()
-        parts = stdout.readline().split()
-        if len(parts) != 3 or parts[0].decode("ascii", "replace") != oid or not parts[2].isdigit():
+    def get(self, oid: str) -> tuple[bytes, bytes | None]:
+        """(type, content). The content is None for an object over MAX_BLOB bytes."""
+        self._stdin.write(oid.encode() + b"\n")
+        self._stdin.flush()
+        name, kind, size = self._stdout.readline().split()  # a `missing` answer has two words: ValueError
+        if name != oid.encode():
             raise GitError()
-        kind, size = parts[1].decode("ascii", "replace"), int(parts[2])
-        data: bytes | None = None
-        if size > MAX_BLOB:
-            left = size + 1
-            while left:
-                chunk = stdout.read(min(left, 65536))
-                if not chunk:
-                    raise GitError()
-                left -= len(chunk)
-        else:
-            data = stdout.read(size)
-            if len(data) != size or stdout.read(1) != b"\n":
-                raise GitError()
-        return kind, data
+        data = self._stdout.read(int(size))
+        if self._stdout.read(1) != b"\n":  # also catches a short read: it only happens at end of output
+            raise GitError()
+        return kind, (None if len(data) > MAX_BLOB else data)
 
 
 def _raw_entries(data: bytes) -> list[tuple[str, str, str]]:
     """Parse `--raw -z --no-abbrev`: (mode, object id, path). Renames and copies yield both paths."""
-    tokens = data.decode("utf-8", "replace").split("\0")
+    text = _text(data).removesuffix("\0")
+    tokens = iter(text.split("\0") if text else [])
     entries: list[tuple[str, str, str]] = []
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        i += 1
-        if not token:
-            continue
+    for token in tokens:
         meta = _RAW.fullmatch(token)
         if meta is None:
             raise GitError()
         old_mode, new_mode, old_oid, new_oid, status = meta.groups()
-        paths = tokens[i : i + (2 if status in "RC" else 1)]
-        i += len(paths)
-        if len(paths) != (2 if status in "RC" else 1):
+        count = 2 if status in "RC" else 1
+        paths = list(itertools.islice(tokens, count))
+        if len(paths) != count:
             raise GitError()
-        if status in "RC":
+        if count == 2:
             entries.append((old_mode, old_oid, paths[0]))  # the source keeps its own object
         mode, oid = (old_mode, old_oid) if status == "D" else (new_mode, new_oid)
         entries.append((mode, oid, paths[-1]))
@@ -296,7 +277,7 @@ def _raw_entries(data: bytes) -> list[tuple[str, str, str]]:
 
 
 def _safe(text: str) -> str:
-    return "".join(c if c.isprintable() and c != "\\" else ascii(c)[1:-1] for c in text)
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 class _Scan:
@@ -304,7 +285,6 @@ class _Scan:
         self.key = key
         self.hashes = hashes
         self.hits: set[str] = set()
-        self._paths: dict[str, bool] = {}
 
     def text(self, label: str, text: str) -> None:
         lines, long_run = _hit_lines(text, self.key, self.hashes)
@@ -314,9 +294,7 @@ class _Scan:
             self.hits.add(f"leak: {label} digit run too long")
 
     def path_hit(self, path: str) -> bool:
-        if path not in self._paths:
-            self._paths[path] = match(path, self.key, self.hashes)
-        return self._paths[path]
+        return match(path, self.key, self.hashes)
 
     def label(self, path: str, oid: str) -> str:
         """The path, or `path of <id>` when the path itself holds a term (the path is then never printed)."""
@@ -335,7 +313,7 @@ class _Scan:
         elif b"\0" in data:
             self.hits.add(f"leak: {label} binary")
         else:
-            lines, long_run = _hit_lines(data.decode("utf-8", "replace"), self.key, self.hashes)
+            lines, long_run = _hit_lines(_text(data), self.key, self.hashes)
             self.hits.update(f"leak: {label}:{n}" for n in lines)
             if long_run:
                 self.hits.add(f"leak: {label} digit run too long")
@@ -345,8 +323,8 @@ def _blobs(scan: _Scan, oids: list[str], names: dict[str, str]) -> None:
     with _Objects() as objects:
         for oid in oids:
             kind, data = objects.get(oid)
-            if kind == "blob":
-                scan.blob(scan.label(names[oid], oid) if oid in names else f"blob {oid[:12]}", data)
+            if kind == b"blob":
+                scan.blob(scan.label(names[oid], oid), data)  # a blob without a path in the log: KeyError, rc 2
 
 
 def _names(entries: list[tuple[str, str, str]]) -> dict[str, str]:
@@ -359,56 +337,46 @@ def _names(entries: list[tuple[str, str, str]]) -> dict[str, str]:
 def scan_ci(key: bytes, hashes: frozenset[str], title: str) -> set[str]:
     scan = _Scan(key, hashes)
     # --raw instead of --name-only: it carries the blob id (for `path of <id>`) and the mode (gitlinks).
-    raw = _git(["log", "-z", "--no-renames", "-m", "--root", "--raw", "--no-abbrev", "--format=", "HEAD"])
+    raw = _git(["log", "-z", "-m", "--root", "--raw", "--no-abbrev", "--format=", "HEAD"])
     entries = _raw_entries(raw)
     for mode, oid, path in entries:
         scan.entry(mode, oid, path)
     # --no-object-names: one object id per line, so a path with a newline cannot break the parse.
-    listing = _git(["rev-list", "--objects", "--no-object-names", "HEAD"]).decode("ascii", "replace").split("\n")
-    oids = [line for line in listing if line]
-    if not all(_OID.fullmatch(oid) for oid in oids):
-        raise GitError()
+    oids = _text(_git(["rev-list", "--objects", "--no-object-names", "HEAD"])).split()
     _blobs(scan, oids, _names(entries))
     fields = "%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B"
-    for record in _git(["log", "-z", f"--format={fields}", "HEAD"]).decode("utf-8", "replace").split("\0"):
-        if not record:
-            continue
-        parts = record.split("\x1f", 5)
-        if len(parts) != 6 or not _OID.fullmatch(parts[0]):
-            raise GitError()
-        sha, author, author_mail, committer, committer_mail, message = parts
+    log = _text(_git(["log", "-z", f"--format={fields}", "HEAD"])).removesuffix("\0")
+    for record in log.split("\0"):
+        sha, author, author_mail, committer, committer_mail, message = record.split("\x1f", 5)
         scan.text(f"commit {sha[:12]} message", message)
-        scan.text(f"commit {sha[:12]} author", author)
-        scan.text(f"commit {sha[:12]} author", author_mail)
-        scan.text(f"commit {sha[:12]} committer", committer)
-        scan.text(f"commit {sha[:12]} committer", committer_mail)
+        for who in (author, author_mail):
+            scan.text(f"commit {sha[:12]} author", who)
+        for who in (committer, committer_mail):
+            scan.text(f"commit {sha[:12]} committer", who)
     refs = _git(["for-each-ref", "refs/tags", "--format=%(objectname)%00%(contents)%00"])
-    tokens = refs.decode("utf-8", "replace").split("\0")
-    if len(tokens) % 2 != 1:
-        raise GitError()
-    for i in range(0, len(tokens) - 1, 2):
-        sha = tokens[i].strip()
+    tokens = _text(refs).split("\0")
+    for sha, contents in zip(tokens[0::2], tokens[1::2], strict=False):
+        sha = sha.strip()
         if not _OID.fullmatch(sha):
             raise GitError()
-        scan.text(f"tag {sha[:12]}", tokens[i + 1])
-    if title:
-        scan.text("pr title", title)
+        scan.text(f"tag {sha[:12]}", contents)
+    scan.text("pr title", title)
     return scan.hits
 
 
 def scan_staged(key: bytes, hashes: frozenset[str]) -> set[str]:
     scan = _Scan(key, hashes)
-    entries = _raw_entries(_git(["diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMR"]))
+    entries = _raw_entries(_git(["diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT"]))
     for mode, oid, path in entries:
         scan.entry(mode, oid, path)
-    oids = sorted({oid for mode, oid, _ in entries if mode != "160000"})
+    oids = list({oid for mode, oid, _ in entries if mode != "160000"})
     _blobs(scan, oids, _names(entries))
     return scan.hits
 
 
 def scan_message(key: bytes, hashes: frozenset[str], message: bytes) -> set[str]:
     scan = _Scan(key, hashes)
-    scan.text("commit message", message.decode("utf-8", "replace"))
+    scan.text("commit message", _text(message))
     return scan.hits
 
 
@@ -431,8 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _hash_terms(key: bytes, data: bytes) -> int:
     digests: set[str] = set()
     for number, line in enumerate(data.decode("utf-8").split("\n"), start=1):
-        line = line.removesuffix("\r")
-        if not line:
+        if not line.strip():
             continue
         try:
             digests.add(digest(key, normalize_term(line)))

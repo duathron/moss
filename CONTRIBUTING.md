@@ -12,6 +12,7 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 - Merge by Claude only after the gates, with `gh pr merge <n> --squash --match-head-commit <sha>`, where `<sha>` is the head the gates saw.
 - Never use `gh pr merge --auto`; the gates must see the final head.
 - Merges are squash only.
+- A PR with an open CodeQL or Dependabot alert on its head does not merge. These scanners are not required checks; the gates read their results on every PR.
 
 ## PR fields
 

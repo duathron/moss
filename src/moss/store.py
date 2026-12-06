@@ -19,6 +19,28 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
         "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
         f"PRAGMA application_id = {MOSS_APP_ID}",
     ),
+    (
+        """CREATE TABLE member (
+  id INTEGER PRIMARY KEY,
+  channel TEXT NOT NULL CHECK (channel IN ('cli', 'signal')),
+  address TEXT NOT NULL CHECK (length(address) BETWEEN 1 AND 256 AND instr(address, char(0)) = 0),
+  role TEXT NOT NULL CHECK (role IN ('parent')),
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  UNIQUE (channel, address)
+) STRICT""",
+        """CREATE TABLE audit (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  event TEXT NOT NULL CHECK (event IN ('accepted', 'handler_failed')),
+  member_id INTEGER NOT NULL REFERENCES member(id)
+) STRICT""",
+        """CREATE TABLE audit_drop (
+  hour TEXT NOT NULL,
+  event TEXT NOT NULL CHECK (event IN ('dropped_unlisted', 'gate_failed')),
+  n INTEGER NOT NULL CHECK (n >= 1),
+  PRIMARY KEY (hour, event)
+) STRICT""",
+    ),
 )
 
 
@@ -59,14 +81,18 @@ def _check_dir(directory: Path) -> None:
         raise StoreError("database directory permissions too open")
 
 
-def _open_file(path: Path) -> int:
+def _open_file(path: Path, create: bool) -> int:
     """Open the file once, check everything on that one descriptor, return it (caller closes)."""
-    flags = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    if create:
+        flags |= os.O_CREAT
     try:
         fd = os.open(path, flags, 0o600)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise StoreError("database path is a symlink") from None
+        if exc.errno == errno.ENOENT and not create:
+            raise StoreError("database missing") from None
         raise StoreError("database file unusable") from None
     try:
         st = os.fstat(fd)
@@ -118,11 +144,11 @@ def _check_owner(conn: sqlite3.Connection) -> int:
     return v
 
 
-def open_store(path: Path) -> sqlite3.Connection:
+def open_store(path: Path, *, create: bool = True) -> sqlite3.Connection:
     if sqlite3.sqlite_version_info < MIN_SQLITE:
         raise StoreError("sqlite too old")
     _check_dir(path.parent)
-    fd = _open_file(path)
+    fd = _open_file(path, create)
     conn: sqlite3.Connection | None = None
     try:
         _check_header(fd, path)

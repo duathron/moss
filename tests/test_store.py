@@ -661,6 +661,7 @@ def test_header_refuses_foreign_wal_database_without_touching_it(tmp_path: Path)
         (lambda p: patched(p, 60, 0x01000000), "user_version high byte with application_id 0"),
         (lambda p: patched(p, 68, 0x7FFFFFFF), "application_id above moss"),
         (lambda p: patched(p, 28, 2), "page count 2 with application_id 0"),
+        (lambda p: patched(p, 28, 0x01000000), "page count high byte with application_id 0"),
     ],
 )
 def test_header_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: object, case: str) -> None:
@@ -859,5 +860,5 @@ def test_open_errors_unusable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e
 def test_header_reads_user_version_exactly_four_bytes(tmp_path: Path) -> None:
     # byte 64 (incremental-vacuum flag) is not part of user_version: SQLite itself calls this file damaged
     p = vacuumed(tmp_path)
-    patched(p, 64, 1)
+    patched(p, 64, 0x01000000)
     refused(p, "database damaged")

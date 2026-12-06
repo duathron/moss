@@ -660,8 +660,6 @@ def test_header_refuses_foreign_wal_database_without_touching_it(tmp_path: Path)
         (lambda p: patched(p, 60, 3), "user_version 3 with application_id 0"),
         (lambda p: patched(p, 60, 0x01000000), "user_version high byte with application_id 0"),
         (lambda p: patched(p, 68, 0x7FFFFFFF), "application_id above moss"),
-        (lambda p: patched(p, 28, 2), "page count 2 with application_id 0"),
-        (lambda p: patched(p, 28, 0x01000000), "page count high byte with application_id 0"),
     ],
 )
 def test_header_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: object, case: str) -> None:
@@ -675,23 +673,6 @@ def test_header_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: obj
     refused(p, "not a moss database")
     assert sha(p) == before, case
     assert sorted(x.name for x in p.parent.iterdir()) == ["m.db"]
-
-
-def test_header_accepts_single_page_database_without_wal_then_owner_check_refuses_schema(tmp_path: Path) -> None:
-    p = fresh(tmp_path)
-    make_db(p, "CREATE VIEW v AS SELECT 1")
-    before = sha(p)
-    refused(p, "not a moss database")
-    assert sha(p) == before
-
-
-def test_header_wal_file_empty_is_ignored(tmp_path: Path) -> None:
-    p = fresh(tmp_path)
-    make_db(p, "PRAGMA application_id = 0")
-    Path(f"{p}-wal").write_bytes(b"")
-    c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 1
-    c.close()
 
 
 def test_header_moss_application_id_is_accepted(tmp_path: Path) -> None:
@@ -782,34 +763,11 @@ def test_migrate_store_error_passes_through(tmp_path: Path, monkeypatch: pytest.
     assert [b.closed for b in box] == [1]
 
 
-def test_header_one_byte_wal_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    p = vacuumed(tmp_path)
-    Path(f"{p}-wal").write_bytes(b"x")
-    monkeypatch.setattr(sqlite3, "connect", no_connect)
-    refused(p, "not a moss database")
-    assert Path(f"{p}-wal").read_bytes() == b"x"
-
-
 def vacuumed(tmp_path: Path) -> Path:
     p = fresh(tmp_path)
     make_db(p, "CREATE TABLE t (x)", "DROP TABLE t", "VACUUM")
     assert p.stat().st_size == 4096
     return p
-
-
-def test_header_unknown_page_count_is_accepted(tmp_path: Path) -> None:
-    p = vacuumed(tmp_path)
-    patched(p, 28, 0)
-    c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 1
-    assert scalar(c, "PRAGMA application_id") == MOSS_APP_ID
-    c.close()
-
-
-def test_header_accepts_vacuumed_empty_database(tmp_path: Path) -> None:
-    c = open_store(vacuumed(tmp_path))
-    assert scalar(c, "PRAGMA user_version") == 1
-    c.close()
 
 
 @pytest.mark.parametrize(
@@ -857,8 +815,88 @@ def test_open_errors_unusable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e
     refused(fresh(tmp_path), "database file unusable")
 
 
-def test_header_reads_user_version_exactly_four_bytes(tmp_path: Path) -> None:
-    # byte 64 (incremental-vacuum flag) is not part of user_version: SQLite itself calls this file damaged
+def test_header_empty_schema_on_non_empty_file_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = vacuumed(tmp_path)
-    patched(p, 64, 0x01000000)
-    refused(p, "database damaged")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    before = sha(p)
+    refused(p, "not a moss database")
+    assert sha(p) == before
+    assert sorted(x.name for x in p.parent.iterdir()) == ["m.db"]
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_zero_byte_db_next_to_foreign_sidecar_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: str
+) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    side = Path(f"{p}{sidecar}")
+    side.write_bytes(b"foreign sidecar bytes")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    before = sha(side)
+    refused(p, "not a moss database")
+    assert sha(side) == before
+    assert p.stat().st_size == 0
+    assert sorted(x.name for x in p.parent.iterdir()) == sorted(["m.db", f"m.db{sidecar}"])
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_zero_byte_sidecar_is_ignored(tmp_path: Path, sidecar: str) -> None:
+    p = fresh(tmp_path)
+    p.write_bytes(b"")
+    os.chmod(p, 0o600)
+    Path(f"{p}{sidecar}").write_bytes(b"")
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 1
+    c.close()
+
+
+def test_crash_copy_reopens(tmp_path: Path) -> None:
+    src = fresh(tmp_path)
+    c = open_store(src)
+    c.execute("INSERT INTO app_meta VALUES ('k', 'v')")
+    assert Path(f"{src}-wal").stat().st_size > 0
+    d = tmp_path / "copy"
+    d.mkdir(mode=0o700)
+    dst = d / "m.db"
+    dst.write_bytes(src.read_bytes())
+    Path(f"{dst}-wal").write_bytes(Path(f"{src}-wal").read_bytes())
+    os.chmod(dst, 0o600)
+    os.chmod(f"{dst}-wal", 0o600)
+    c.close()
+    r = open_store(dst)
+    assert scalar(r, "PRAGMA user_version") == 1
+    assert r.execute("SELECT key, value FROM app_meta").fetchall() == [("k", "v")]
+    r.close()
+
+
+def test_ownership_is_in_the_main_file_before_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    box = proxied(monkeypatch, {"PRAGMA journal_mode=WAL": "PRAGMA journal_mode=DELETE"})
+    p = fresh(tmp_path)
+    refused(p, "wal mode unavailable")
+    head = p.read_bytes()[:100]
+    assert head[:16] == b"SQLite format 3\x00"
+    assert int.from_bytes(head[68:72], "big") == MOSS_APP_ID
+    assert int.from_bytes(head[60:64], "big") == 1
+    assert [b.closed for b in box] == [1]
+
+
+def test_pending_migration_applied_after_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    monkeypatch.setattr(store, "MIGRATIONS", (*store.MIGRATIONS, ("CREATE TABLE later (x INT) STRICT",)))
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 2
+    assert scalar(c, "PRAGMA journal_mode") == "wal"
+    assert scalar(c, "SELECT count(*) FROM sqlite_schema WHERE name = 'later'") == 1
+    c.close()
+
+
+def test_fresh_file_runs_all_migrations_before_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "MIGRATIONS", (*store.MIGRATIONS, ("CREATE TABLE later (x INT) STRICT",)))
+    box = proxied(monkeypatch, {"PRAGMA journal_mode=WAL": "PRAGMA journal_mode=DELETE"})
+    p = fresh(tmp_path)
+    refused(p, "wal mode unavailable")
+    assert int.from_bytes(p.read_bytes()[60:64], "big") == 2
+    assert [b.closed for b in box] == [1]

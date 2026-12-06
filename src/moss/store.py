@@ -81,28 +81,26 @@ def _open_file(path: Path) -> int:
 
 
 def _check_header(fd: int, path: Path) -> None:
-    """Read the 100-byte header from the open descriptor, before SQLite touches the file.
+    """Decide from the open descriptor, before SQLite touches anything, whether this may be our file.
 
-    SQLite would recover a foreign `-wal` on connect and so change that database; refuse it first.
+    Ownership lives in the main file only (migration 1 commits `application_id` before WAL mode starts),
+    so moss's own database always identifies itself. Anything else is refused if it has a non-empty
+    sidecar, because SQLite would replay or discard that sidecar on connect and so change the file.
     """
-    if os.fstat(fd).st_size == 0:
-        return
     head = os.pread(fd, 100, 0)
-    if len(head) < 100 or not head.startswith(b"SQLite format 3\x00"):
-        raise StoreError("not a moss database")
-    page_count = int.from_bytes(head[28:32], "big")
-    user_version = int.from_bytes(head[60:64], "big")
-    application_id = int.from_bytes(head[68:72], "big")
-    if application_id == MOSS_APP_ID:
-        return
-    if application_id != 0 or user_version != 0 or page_count > 1:
-        raise StoreError("not a moss database")
-    try:
-        wal_size = os.stat(f"{path}-wal").st_size
-    except OSError:
-        return
-    if wal_size > 0:
-        raise StoreError("not a moss database")
+    ours = (
+        len(head) == 100 and head[:16] == b"SQLite format 3\x00" and int.from_bytes(head[68:72], "big") == MOSS_APP_ID
+    )
+    if not ours:
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                size = os.stat(f"{path}{suffix}").st_size
+            except OSError:
+                continue
+            if size > 0:
+                raise StoreError("not a moss database")
+        if os.fstat(fd).st_size != 0:
+            raise StoreError("not a moss database")
 
 
 def _check_owner(conn: sqlite3.Connection) -> int:
@@ -136,7 +134,8 @@ def open_store(path: Path) -> sqlite3.Connection:
                 raise StoreError("database error")
         if conn.getconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE) is not True:
             raise StoreError("database error")
-        _check_owner(conn)
+        if _check_owner(conn) == 0:
+            migrate(conn)  # still in rollback-journal mode: the main file gets application_id first
         if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
             raise StoreError("wal mode unavailable")
         if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:

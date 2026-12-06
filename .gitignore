@@ -15,6 +15,11 @@ build/
 .env.*
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+*.token
+.coverage.*
 secrets/
 /data/
 *.db

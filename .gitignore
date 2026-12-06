@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Secrets and personal data: never in this repository
+.env
+.env.*
+*.pem
+*.key
+secrets/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+signal-cli/
+token*.json
+credentials*.json
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

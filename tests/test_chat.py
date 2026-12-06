@@ -340,9 +340,9 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
 
 def scan(root: Path) -> list[str]:
     bad: list[str] = []
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text())
-        name = path.name
+        name = path.relative_to(root).as_posix()
         for node in ast.walk(tree):
             line = getattr(node, "lineno", 0)
             uses_add = (
@@ -361,6 +361,13 @@ def scan(root: Path) -> list[str]:
                     bad.append(f"{name}:{line}: reminder insert outside scheduler")
                 if name in ("chat.py", "confirm.py") and "reminder" in folded.lower():
                     bad.append(f"{name}:{line}: string mentions reminder")
+            if (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").endswith("scheduler")
+                and any(a.name == "*" for a in node.names)
+                and name not in ("scheduler.py", "admin.py")
+            ):
+                bad.append(f"{name}:{line}: star import of scheduler")
             answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
                 isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
             )
@@ -392,6 +399,15 @@ PLANTS = {
     "fstring": ("confirm.py", "\nT = 'reminder'\nQ = f'INSERT INTO {T}'\nZ = f'INSERT INTO reminder'\n"),
     "getattr": ("chat.py", "\nQ = getattr(object, 'add_reminder')\n"),
     "second call in confirm": ("confirm.py", "\n\ndef _y(c):\n    return scheduler.add_reminder(c, 1, 'x', None)\n"),
+    "channel adapter import": ("channels/cli.py", "\nfrom moss.scheduler import add_reminder\n"),
+    "channel adapter call": (
+        "channels/cli.py",
+        "\nimport moss.scheduler\nmoss.scheduler.add_reminder(None, 1, 'x', None)\n",
+    ),
+    "star import and call": (
+        "app.py",
+        "\nfrom moss.scheduler import *\n\n\ndef _z(c):\n    return add_reminder(c, 1, 'x', None)\n",
+    ),
     "answer elsewhere": ("app.py", "\nfrom moss.confirm import answer\n"),
     "answer attribute elsewhere": ("scheduler.py", "\nimport moss.confirm\nmoss.confirm.answer(None, 1, 'ja', 0)\n"),
     "answer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.answer(c, 1, 'ja', 0)\n"),
@@ -401,7 +417,7 @@ PLANTS = {
 @pytest.mark.parametrize("plant", list(PLANTS))
 def test_c14_null_control_each_plant_fails_the_scan(tmp_path: Path, plant: str) -> None:
     copy = tmp_path / "moss"
-    shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__", "channels"))
+    shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
     assert scan(copy) == []
     name, code = PLANTS[plant]
     with (copy / name).open("a") as f:

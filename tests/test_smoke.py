@@ -7,6 +7,8 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -241,7 +243,7 @@ def test_run_gets_member_for_and_record_bound_to_the_connection(monkeypatch: pyt
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     stdio(monkeypatch)
     assert entry.main() == 0
-    assert sorted(seen) == ["audit", "member_for"]
+    assert sorted(seen) == ["audit", "interval", "member_for", "tick"]
     assert (seen["member_for"].func, seen["member_for"].args) == (member_for, (conn,))  # type: ignore[attr-defined]
     assert (seen["audit"].func, seen["audit"].args) == (record, (conn,))  # type: ignore[attr-defined]
 
@@ -273,3 +275,71 @@ def test_unexpected_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(entry, "open_store", broken)
     with pytest.raises(RuntimeError, match="unexpected"):
         entry.main()
+
+
+def test_run_gets_a_tick_bound_to_the_cli_channel_and_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    chans: list[object] = []
+    conn = FakeConn([])
+    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
+    monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
+    monkeypatch.setattr(entry, "run", lambda ch, **k: (chans.append(ch), seen.update(k), 0)[2])
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(entry.scheduler, "tick", lambda *a: calls.append(a) or "result")
+    monkeypatch.setattr(entry.time, "time", lambda: 1_800_000_000.9)
+    stdio(monkeypatch)
+    assert entry.main() == 0
+    assert seen["interval"] == 30
+    assert seen["tick"]() == "result"  # type: ignore[operator]
+    assert len(calls) == 1
+    got_conn, now, channel, only, send = calls[0]
+    assert (got_conn, now, channel, only) == (conn, 1_800_000_000, "cli", "local")
+    assert send == chans[0].send  # type: ignore[attr-defined]
+    assert type(now) is int
+
+
+def reminder_row(path: str) -> tuple[object, ...]:
+    c = sqlite3.connect(path)
+    try:
+        return c.execute("SELECT done_at, outcome FROM reminder").fetchone()
+    finally:
+        c.close()
+
+
+def add_reminder_cli(path: str, at: str) -> None:
+    r = run_admin(["--db", path, "add-reminder", "--member", "1", "--at", at], b"Zahnarzt Muster\n")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"reminder 1\n", b"")
+
+
+def iso(offset_seconds: int) -> str:
+    return datetime.fromtimestamp(int(time.time()) + offset_seconds, UTC).isoformat(timespec="seconds")
+
+
+def test_e22_smoke_late_reminder_is_sent_at_start_then_the_message_is_answered(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-3600))
+    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
+    assert (r.returncode, r.stderr) == (0, b"")
+    lines = r.stdout.decode().split("\n")
+    assert lines[0].startswith("Erinnerung (verspätet, fällig ")
+    assert lines[0].endswith("): Zahnarzt Muster")
+    assert "\n".join(lines[1:]) == HELP_TEXT + "\n"
+    done_at, outcome = reminder_row(p)
+    assert outcome == "sent"
+    assert isinstance(done_at, int)
+
+
+def test_e22b_null_control_future_reminder_is_not_sent(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(3600))
+    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
+    assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
+    assert reminder_row(p) == (None, None)
+
+
+def test_e22_the_reminder_is_sent_once_over_two_starts(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-3600))
+    assert run_moss(["--channel", "cli", "--db", p], b"").stdout.startswith("Erinnerung (verspätet".encode())
+    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
+    assert (r.returncode, r.stdout) == (0, HELP)

@@ -1,12 +1,18 @@
 import logging
+import re
 import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from moss import scheduler
-from moss.channel import Outbound, Sender
+from moss.app import run
+from moss.channel import Inbound, Outbound, Sender
+from moss.channels.cli import CLI_LOCAL
 from moss.scheduler import ReminderError, Tick, add_reminder, due, render, tick
 from moss.store import open_store
 
@@ -463,3 +469,111 @@ def test_add_reminder_text_limit_follows_constant(tmp_path: Path, monkeypatch: p
 
 def test_add_reminder_message_is_fixed() -> None:
     assert str(ReminderError()) == "reminder invalid"
+
+
+# --- row E20: nothing about a reminder reaches a log record ---
+
+FORBIDDEN = ("Zahnarzt", "local", "bob", "7351", "7352", "SECRET")
+ALLOWED = re.compile(
+    r"reminder send failed: [A-Za-z]+|reminders done: \d+|tick failed: [A-Za-z]+|scheduler unavailable, stopping"
+    r"|audit failed: [A-Za-z]+|audit unavailable, stopping|gate failed: [A-Za-z]+|handler failed: [A-Za-z]+"
+    r"|dropped message from unlisted sender|dropped over-long line"
+)
+
+
+def offending(caplog: pytest.LogCaptureFixture) -> list[str]:
+    bad = []
+    for r in caplog.records:
+        text = r.getMessage() + repr(r.args) + str(r.exc_info) + str(r.exc_text)
+        if any(f in text for f in FORBIDDEN) or not ALLOWED.fullmatch(r.getMessage()):
+            bad.append(r.getMessage())
+    return bad
+
+
+class Chan:
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def receive(self) -> Iterator[Inbound]:
+        for _ in range(self.n):
+            yield Inbound(CLI_LOCAL, "Hilfe")
+
+    def send(self, msg: Outbound) -> None: ...
+
+
+def test_e20_no_log_record_carries_reminder_data(tmp_path, caplog: pytest.LogCaptureFixture) -> None:  # type: ignore[no-untyped-def]
+    caplog.set_level(logging.DEBUG)
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'bob', 'parent')")
+    for i in range(1, 6):
+        put(c, i, NOW - 400)
+    put(c, 6, NOW - 10, member=7352)
+    c.execute("UPDATE member SET active = 0 WHERE id = 7352")
+    tick(c, NOW, "cli", "local", Sink(fail_on={1: RuntimeError("SECRET Zahnarzt local 7351")}))
+    tick(c, NOW + 120, "cli", "local", Sink())
+    tick(c, NOW + 130, "cli", None, Sink(fail_on={1: OSError("SECRET")}))
+    boom = {1: OSError("SECRET Zahnarzt"), 2: OSError("SECRET"), 3: OSError("SECRET")}
+    calls = [0]
+
+    def bad_tick() -> None:
+        calls[0] += 1
+        if calls[0] in boom:
+            raise boom[calls[0]]
+
+    run(
+        Chan(2),
+        member_for=lambda s: None,
+        audit=lambda e, m: (_ for _ in ()).throw(OSError("SECRET")),
+        tick=bad_tick,
+        interval=0.0,
+    )
+    assert caplog.records, "the scenario must log something, else the check is vacuous"
+    assert any(r.name == "moss.scheduler" for r in caplog.records)
+    assert any(r.name == "moss.app" and r.getMessage().startswith("tick failed") for r in caplog.records)
+    assert offending(caplog) == []
+
+
+def test_e20_null_control_a_planted_log_call_is_caught(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    logging.getLogger("moss.scheduler").info("reminder %s due", "Zahnarzt Muster")
+    assert offending(caplog) == ["reminder Zahnarzt Muster due"]
+
+
+@pytest.mark.parametrize("planted", ["reminder 1 sent", "to local", "member 7351 done"])
+def test_e20_null_control_ids_addresses_and_members_are_caught(caplog: pytest.LogCaptureFixture, planted: str) -> None:
+    caplog.set_level(logging.DEBUG)
+    logging.getLogger("moss.scheduler").info(planted)
+    assert offending(caplog) == [planted]
+
+
+def test_scheduler_module_logs_under_its_own_name() -> None:
+    assert scheduler.log.name == "moss.scheduler"
+
+
+def test_exit_6_does_not_crash_the_interpreter_while_the_reader_blocks_on_stdin() -> None:
+    code = (
+        "import sys\n"
+        "from moss.app import run\n"
+        "from moss.channels.cli import CliChannel\n"
+        "n = [0]\n"
+        "def tick():\n"
+        "    n[0] += 1\n"
+        "    if n[0] > 1:\n"
+        "        raise OSError('x')\n"
+        "sys.exit(run(CliChannel(), member_for=lambda s: None, audit=lambda e, m: None, tick=tick, interval=0.01))\n"
+    )
+    p = subprocess.Popen(  # noqa: S603 - our own interpreter and a constant script
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        p.wait(timeout=20)  # stdin stays open: the reader thread is blocked in readline
+        assert p.stderr is not None
+        err = p.stderr.read()
+    finally:
+        if p.stdin is not None and not p.stdin.closed:
+            p.stdin.close()
+        p.kill()
+    assert p.returncode == 6
+    assert b"Fatal" not in err
+    assert err.count(b"tick failed: OSError") == 3
+    assert b"scheduler unavailable, stopping" in err

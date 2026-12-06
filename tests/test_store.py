@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import sqlite3
@@ -30,21 +31,27 @@ def fresh(tmp_path: Path) -> Path:
     return d / "m.db"
 
 
-def refused(p: Path, message: str) -> None:
+def refused(p: Path, message: str) -> StoreError:
     with pytest.raises(StoreError) as info:
         open_store(p)
     assert str(info.value) == message
+    return info.value
 
 
 class Proxy:
     """Connection wrapper: rewrites chosen statements, counts close()."""
 
-    def __init__(self, conn: sqlite3.Connection, answers: dict[str, str]) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, answers: dict[str, str], raises: dict[str, BaseException] | None = None
+    ) -> None:
         self.conn = conn
         self.answers = answers
+        self.raises = raises or {}
         self.closed = 0
 
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+        if sql in self.raises:
+            raise self.raises[sql]
         return self.conn.execute(self.answers.get(sql, sql), *args)
 
     def setconfig(self, *args: object) -> None:
@@ -55,12 +62,14 @@ class Proxy:
         self.conn.close()
 
 
-def proxied(monkeypatch: pytest.MonkeyPatch, answers: dict[str, str]) -> list[Proxy]:
+def proxied(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, str], raises: dict[str, BaseException] | None = None
+) -> list[Proxy]:
     box: list[Proxy] = []
     real = sqlite3.connect
 
     def fake(*args: object, **kwargs: object) -> Proxy:
-        box.append(Proxy(real(*args, **kwargs), answers))
+        box.append(Proxy(real(*args, **kwargs), answers, raises))
         return box[-1]
 
     monkeypatch.setattr(sqlite3, "connect", fake)
@@ -475,3 +484,98 @@ def test_migration_error_is_mapped_and_closed(tmp_path: Path, monkeypatch: pytes
     assert str(info.value) == "database error"
     assert isinstance(info.value.__cause__, sqlite3.OperationalError)
     assert [b.closed for b in box] == [1]
+
+
+def test_refusals_hide_the_cause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing = refused(tmp_path / "x" / "m.db", "database directory missing")
+    p = fresh(tmp_path)
+    link = p.parent / "l.db"
+    link.symlink_to(p.parent / "nowhere")
+    symlink = refused(link, "database path is a symlink")
+    real = os.open
+
+    def deny(path: object, *a: object, **k: object) -> int:
+        raise PermissionError(errno.EACCES, "denied", str(path))
+
+    monkeypatch.setattr(os, "open", deny)
+    other = refused(p, "database file unusable")
+    monkeypatch.setattr(os, "open", real)
+    for exc in (missing, symlink, other):
+        assert exc.__cause__ is None
+        assert exc.__suppress_context__ is True
+
+
+def test_open_error_other_than_symlink_is_unusable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def deny(path: object, *a: object, **k: object) -> int:
+        raise OSError(errno.EIO, "io")
+
+    monkeypatch.setattr(os, "open", deny)
+    refused(fresh(tmp_path), "database file unusable")
+
+
+def test_interrupt_during_fstat_closes_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = Closes(monkeypatch)
+
+    real = os.fstat
+
+    def interrupted(fd: int) -> os.stat_result:
+        if fd in spy.opened:
+            raise KeyboardInterrupt
+        return real(fd)
+
+    monkeypatch.setattr(os, "fstat", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        open_store(fresh(tmp_path))
+    assert spy.once()
+
+
+def test_connect_failure_is_mapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = Closes(monkeypatch)
+
+    def fail(*a: object, **k: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(sqlite3, "connect", fail)
+    with pytest.raises(StoreError) as info:
+        open_store(fresh(tmp_path))
+    assert str(info.value) == "database error"
+    assert spy.once()
+
+
+def test_connect_interrupt_propagates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = Closes(monkeypatch)
+
+    def fail(*a: object, **k: object) -> sqlite3.Connection:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sqlite3, "connect", fail)
+    with pytest.raises(KeyboardInterrupt):
+        open_store(fresh(tmp_path))
+    assert spy.once()
+
+
+def test_interrupt_during_setup_closes_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = Closes(monkeypatch)
+    box = proxied(monkeypatch, {}, {"PRAGMA synchronous=FULL": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        open_store(fresh(tmp_path))
+    assert [b.closed for b in box] == [1]
+    assert spy.once()
+
+
+def test_interrupt_during_migration_closes_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    box = proxied(monkeypatch, {}, {"BEGIN IMMEDIATE": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        open_store(fresh(tmp_path))
+    assert [b.closed for b in box] == [1]
+
+
+def test_interrupt_inside_migrate_rolls_back(tmp_path: Path) -> None:
+    p = fresh(tmp_path)
+    open_store(p).close()
+    real = sqlite3.connect(p, autocommit=True)
+    proxy = Proxy(real, {}, {"PRAGMA application_id": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        store.migrate(proxy)  # type: ignore[arg-type]
+    assert real.in_transaction is False
+    real.close()

@@ -1,0 +1,156 @@
+"""Null controls for scripts/check.sh.
+
+Each control plants one defect in a throw-away copy of the repository and asserts that
+check.sh fails at exactly the expected step (return code AND last output line).
+This file is never copied into the nested copy, so the nested run cannot recurse.
+"""
+
+import contextlib
+import os
+import shutil
+import signal
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.timeout(600)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SELF = "tests/test_check_script.py"
+ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR")
+
+
+def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
+    listing = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    ).stdout.decode("utf-8")
+    for rel in sorted({e for e in listing.split("\0") if e}):
+        if rel == SELF:
+            continue
+        src = root / rel
+        if src.is_symlink() or not src.is_file():
+            continue
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target, follow_symlinks=False)
+    return dst
+
+
+def run_check(
+    copy: Path,
+    timeout: float = 240,
+    on_start: Callable[[int], None] | None = None,
+) -> tuple[int, str]:
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    proc = subprocess.Popen(
+        ["sh", "scripts/check.sh"],
+        cwd=copy,
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        if on_start is not None:
+            on_start(os.getpgid(proc.pid))
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out.decode("utf-8", errors="replace")
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+
+
+def last_line(output: str) -> str:
+    lines = [ln for ln in output.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def assert_failed_at(copy: Path, step: str) -> None:
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == f"check.sh: FAILED at {step}", out
+
+
+@pytest.fixture
+def copy(tmp_path: Path) -> Path:
+    return make_copy(tmp_path / "copy")
+
+
+def test_check_green_on_clean_copy(copy: Path) -> None:
+    rc, out = run_check(copy)
+    assert rc == 0, out
+    assert last_line(out) == "check.sh: OK", out
+
+
+def test_check_red_on_format_error(copy: Path) -> None:
+    with (copy / "src/moss/__init__.py").open("a") as f:
+        f.write("x  =  1\n")
+    assert_failed_at(copy, "format")
+
+
+def test_check_red_on_lint_error(copy: Path) -> None:
+    with (copy / "src/moss/__init__.py").open("a") as f:
+        f.write("import os\n")
+    assert_failed_at(copy, "lint")
+
+
+def test_check_red_on_failing_test(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text('def test_planted() -> None:\n    raise AssertionError("planted")\n')
+    assert_failed_at(copy, "pytest")
+
+
+def test_check_red_on_empty_suite(copy: Path) -> None:
+    for f in (copy / "tests").glob("test_*.py"):
+        f.unlink()
+    assert_failed_at(copy, "pytest")
+
+
+def test_check_red_on_lock_drift(copy: Path) -> None:
+    pyproject = copy / "pyproject.toml"
+    text = pyproject.read_text()
+    assert "dependencies = []" in text
+    pyproject.write_text(text.replace("dependencies = []", 'dependencies = ["tomli"]', 1))
+    assert_failed_at(copy, "sync")
+
+
+def test_copy_excludes_ignored_and_self(tmp_path: Path) -> None:
+    # the real copy never contains this file
+    real = make_copy(tmp_path / "real")
+    assert not (real / SELF).exists()
+    assert (real / "scripts/check.sh").is_file()
+    # ignored files stay out; a plain copytree would take them
+    repo = tmp_path / "fixture"
+    repo.mkdir()
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / ".env").write_text("SECRET=synthetic\n")
+    (repo / "keep.txt").write_text("ok\n")
+    out = make_copy(tmp_path / "out", root=repo)
+    assert (out / "keep.txt").is_file()
+    assert not (out / ".env").exists()
+    naive = shutil.copytree(repo, tmp_path / "naive", ignore=shutil.ignore_patterns(".git"))
+    assert (naive / ".env").exists()
+
+
+def test_run_check_kills_group_on_timeout(copy: Path) -> None:
+    (copy / "scripts/check.sh").write_text("sleep 60 & sleep 60\n")
+    pgids: list[int] = []
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_check(copy, timeout=2, on_start=pgids.append)
+    assert len(pgids) == 1
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgids[0], 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    pytest.fail("process group survived")

@@ -16,7 +16,7 @@ build/
 *.pem
 *.key
 secrets/
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
@@ -29,3 +29,8 @@ credentials*.json
 .idea/
 .vscode/
 .DS_Store
+*.sqlite3
+*.log
+*.ics
+*.vcf
+.claude/settings.local.json

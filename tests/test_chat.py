@@ -4,6 +4,7 @@ import random
 import re
 import shutil
 import sqlite3
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -96,6 +97,17 @@ def test_c2_ja_saves_and_says_when(w: World) -> None:
     assert say(w, "ja", delay=60) == f"Gespeichert. Ich erinnere dich am {WHEN}."
     assert w.reminders() == [(M1, TEXT, DUE)]
     assert w.pending() == []
+
+
+def test_c2_the_reply_does_not_depend_on_the_process_timezone(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    say(w, SENTENCE)
+    monkeypatch.setenv("TZ", "Pacific/Auckland")
+    time.tzset()
+    try:
+        assert say(w, "ja", delay=60) == f"Gespeichert. Ich erinnere dich am {WHEN}."
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 # C4

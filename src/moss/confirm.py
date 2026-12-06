@@ -1,8 +1,8 @@
-"""The member's own `ja` (decision E6, spec section 4): the only chat path to `scheduler.add_reminder`.
+"""The member's own `ja` (decision E6, spec section 4): the only chat path that saves.
 
-`answer` reads the member's pending proposal, consumes it and acts in ONE transaction. The proposal is
-consumed by the member's very next message whatever it says, so no offer lingers and no old `ja` can save a
-later offer. A `ja` is a strict literal: no case folding beyond the listed forms, no Unicode normalisation.
+`answer` reads the member's pending proposal, consumes it and acts, all in ONE transaction and ONE function. The
+proposal is consumed by the member's very next message whatever it says, so no offer lingers and no old `ja` can
+save a later offer. A `ja` is a strict literal: no case folding beyond the listed forms, no Unicode normalisation.
 """
 
 import sqlite3
@@ -27,32 +27,30 @@ class Answer:
     due_at: int | None
 
 
-def _decide(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
-    row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
-    if row is None:
-        return Answer("none", None)
-    pending_text, due_at, created_at = row
-    conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
-    answer = text.strip()
-    if answer in YES:
-        if not 0 <= now - created_at <= TTL_SECONDS:
-            return Answer("expired", None)
-        if due_at <= now:
-            return Answer("past", None)
-        try:
-            scheduler.add_reminder(conn, member_id, pending_text, datetime.fromtimestamp(due_at, TZ))
-        except ReminderError, ValueError, OverflowError:
-            return Answer("failed", None)
-        return Answer("saved", due_at)
-    if answer in NO:
-        return Answer("discarded", None)
-    return Answer("dropped", None)
-
-
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
     conn.execute("BEGIN IMMEDIATE")  # outside the try: a busy database raises before any transaction exists
     try:
-        result = _decide(conn, member_id, text, now)
+        result = Answer("none", None)
+        row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
+        if row is not None:
+            conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))  # consumed whatever comes next
+            pending_text, due_at, created_at = row
+            reply = text.strip()
+            if reply in YES:
+                if not 0 <= now - created_at <= TTL_SECONDS:
+                    result = Answer("expired", None)
+                elif due_at <= now:
+                    result = Answer("past", None)
+                else:
+                    try:
+                        scheduler.add_reminder(conn, member_id, pending_text, datetime.fromtimestamp(due_at, TZ))
+                        result = Answer("saved", due_at)
+                    except ReminderError, ValueError, OverflowError:
+                        result = Answer("failed", None)
+            elif reply in NO:
+                result = Answer("discarded", None)
+            else:
+                result = Answer("dropped", None)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

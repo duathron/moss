@@ -1,6 +1,6 @@
-"""Chat path of a member's message (part 1c-2): answer a pending proposal, or propose a new reminder.
+"""Chat path of a member's message (part 1c-2): answer a pending proposal, or propose a new one.
 
-Nothing here writes a reminder: only `confirm.answer` does, and only for an exact `ja` as the very next message.
+Nothing here saves anything: only `confirm.answer` does, and only for an exact `ja` as the very next message.
 No log line carries a text, an address or an id.
 """
 

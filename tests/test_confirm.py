@@ -337,7 +337,7 @@ def test_c15d_busy_database_error_propagates(w: World) -> None:
     other = sqlite3.connect(w.path, autocommit=True)
     other.execute("BEGIN IMMEDIATE")
     try:
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
             confirm.answer(w.conn, M1, "ja", NOW + 1)
         assert w.conn.in_transaction is False
     finally:
@@ -354,7 +354,7 @@ def test_c15d_busy_error_does_not_roll_back_the_other_writer(w: World) -> None:
     other.execute("BEGIN IMMEDIATE")
     other.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (7352, 'kept', 1800000999)")
     try:
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
             confirm.answer(w.conn, M1, "ja", NOW + 1)
         assert other.in_transaction is True
     finally:

@@ -897,3 +897,37 @@ def test_keyboard_interrupt_in_a_handler_send_is_not_swallowed() -> None:
     ch = FakeChannel(hilfe(), send_hook=_interrupt)
     with pytest.raises(KeyboardInterrupt):
         real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+# --- 1c-2, row C18: the loop sends what `respond` returns ---
+
+
+def test_c18_respond_reply_is_sent_and_gets_the_member_and_the_message() -> None:
+    reply = [Outbound(CLI_LOCAL, "eins"), Outbound(CLI_LOCAL, "zwei")]
+    seen: list[tuple[Member, Inbound]] = []
+    audit = Audit()
+    msgs = hilfe(1)
+    ch = FakeChannel(msgs)
+    assert run(ch, member_for=member_only, audit=audit, respond=lambda m, msg: (seen.append((m, msg)), reply)[1]) == 0
+    assert ch.sent == reply
+    assert audit.calls == [("accepted", 7351)]
+    assert seen == [(MEMBER, msgs[0])]
+
+
+def test_c18_respond_is_never_called_for_a_stranger() -> None:
+    audit = Audit()
+    ch = FakeChannel(hilfe(2, STRANGER))
+    assert run(ch, member_for=member_only, audit=audit, respond=lambda m, msg: pytest.fail("called")) == 0
+    assert ch.sent == []
+    assert audit.calls == [("dropped_unlisted", None), ("dropped_unlisted", None)]
+
+
+def test_c18_respond_failure_is_audited_like_a_handler_failure() -> None:
+    def boom(m: Member, msg: Inbound) -> list[Outbound]:
+        raise RuntimeError("x")
+
+    audit = Audit()
+    ch = FakeChannel(hilfe(1))
+    assert run(ch, member_for=member_only, audit=audit, respond=boom) == 0
+    assert audit.calls == [("accepted", 7351), ("handler_failed", 7351)]
+    assert ch.sent == []

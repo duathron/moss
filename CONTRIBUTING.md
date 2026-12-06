@@ -5,12 +5,13 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 ## Process
 
 - Every PR is HIGH. There is no path filter. Exceptions only by owner decision per PR.
-- Plan gate: a plan is reviewed by an independent Skeptic before building.
+- Plan gate: a plan is reviewed by a Skeptic (independent reviewer) before building.
 - PR gates: Skeptic, code-security and adversarial review. All three must approve.
 - A mutation sweep over the changed code lines runs at part end. Parts without program code state that in the PR.
 - Merge only via PR with the required check `check` green. No direct push to `main`, no force-push.
 - Merge by Claude only after the gates, with `gh pr merge <n> --squash --match-head-commit <sha>`, where `<sha>` is the head the gates saw.
-- Never use `--auto`: never `--auto` merge, because the gates must see the final head.
+- Never use `gh pr merge --auto`; the gates must see the final head.
+- Merges are squash only.
 
 ## PR fields
 

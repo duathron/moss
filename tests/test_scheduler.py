@@ -782,14 +782,16 @@ def test_send_failure_is_logged_as_warning_and_done_as_info(tmp_path: Path, capl
 
 def test_text_ok_is_public_and_keeps_the_rules() -> None:
     assert not hasattr(scheduler, "_text_ok")
-    assert scheduler.text_ok("Zahnarzt Muster")
-    assert scheduler.text_ok("x" * scheduler.MAX_TEXT)
-    assert not scheduler.text_ok("x" * (scheduler.MAX_TEXT + 1))
-    assert not scheduler.text_ok("")
-    assert not scheduler.text_ok(" x")
-    assert not scheduler.text_ok("x ")
-    assert not scheduler.text_ok("a‮b")
-    assert not scheduler.text_ok("a​b")
-    assert not scheduler.text_ok("a b")
-    assert not scheduler.text_ok("a b")
-    assert scheduler.text_ok("a b")
+    assert scheduler.text_ok("Zahnarzt Muster") is True
+    assert scheduler.text_ok("x" * scheduler.MAX_TEXT) is True
+    assert scheduler.text_ok("x" * (scheduler.MAX_TEXT + 1)) is False
+    assert scheduler.text_ok("") is False
+    assert scheduler.text_ok(" x") is False
+    assert scheduler.text_ok("x ") is False
+    assert scheduler.text_ok("a\u202eb") is False
+    assert scheduler.text_ok("a\u200bb") is False
+    assert scheduler.text_ok("a\u00a0b") is False
+    assert scheduler.text_ok("a\u2028b") is False
+    assert scheduler.text_ok("a\u2029b") is False
+    assert scheduler.text_ok("a\x00b") is False
+    assert scheduler.text_ok("a b") is True

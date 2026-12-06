@@ -684,3 +684,108 @@ def test_P21_hostile_sizes_through_parse() -> None:
     assert parse(msgs[1], NOW) == T
     assert parse(msgs[2], NOW) == T
     assert parse(msgs[4], NOW) == Proposal(datetime(2027, 1, 16, 9, 0, tzinfo=TZ), "X")
+
+
+# ---- sweep witnesses: neighbours of every word set stay unclear ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "w",
+    [
+        "gestern um 9",
+        "vorgestern um 9",
+        "wochenende um 9",
+        "am wochenende um 9",
+        "werktag um 9",
+        "in 5 sekunde",
+        "in 5 sekunden",
+        "in 5 sek",
+        "in 5 h",
+        "in 1 woche",
+        "in 2 wochen",
+        "in 1 monat",
+        "in einen Tag",
+        "um 9 gestern",
+        "9uhr",
+        "um 9uhr",
+        "morgen um 9uhr",
+        "um9 Uhr",
+        "am1.2. um 9",
+        "am 1.2.um 9",
+        "am 1.2x um 9",
+        "am 1.2x2027 um 9",
+        "am 1.2.2027x um 9",
+        "am1.2.2027 um 9",
+    ],
+)
+def test_neighbouring_words_and_glue_are_unclear(w: str) -> None:
+    assert when(w) == T
+
+
+def test_digits_nine_are_accepted_everywhere() -> None:
+    assert when("am 1.9. um 9") == "2027-09-01T09:00:00+02:00"
+    assert when("am 9.9. um 9:09") == "2027-09-09T09:09:00+02:00"
+    assert when("am 19.12. um 19:59") == "2027-12-19T19:59:00+01:00"
+    assert when("am 1.2.2029 um 9") == "2029-02-01T09:00:00+01:00"
+    assert when("am 1.2.2030 um 19") == "2030-02-01T19:00:00+01:00"
+    assert when("am 1.2.2031 um 9") == "2031-02-01T09:00:00+01:00"
+    assert when("am 9.2.2027 um 9") == "2027-02-09T09:00:00+01:00"
+
+
+def test_rel_at_the_end_of_time_is_unclear() -> None:
+    last = datetime(9999, 12, 31, 23, 0, tzinfo=TZ)
+    assert when("in 2 Stunden", last) == T
+    assert when("in 30 Minuten", last) == "9999-12-31T23:30:00+01:00"
+    assert when("in 90 Minuten", last) == T
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        "Erinnere uns morgen um 9 an X",
+        "Merke dir morgen um 9 an X",
+        "Erinnern morgen um 9 an X",
+        "Bitte erinnere uns morgen um 9 an X",
+    ],
+)
+def test_neighbouring_trigger_words_are_none(m: str) -> None:
+    assert pr(m) is None
+
+
+def test_trigger_spacing_and_separators() -> None:
+    ok = ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Bitte  erinnere mich morgen um 9 an X") == ok
+    assert pr("Bitte,  erinnere mich morgen um 9 an X") == ok
+    assert pr("erinner  mich morgen um 9 an X") == ok
+    assert pr("erinnere  mich morgen um 9 an X") == ok
+    assert pr("Erinnerung  morgen um 9 an X") == ok
+    assert pr("Erinnerung;morgen um 9 an X") is None
+    assert pr("Erinnerung.morgen um 9 an X") is None
+    assert pr("Bitteerinnere mich morgen um 9 an X") is None
+    assert pr("Bitte,erinnere mich morgen um 9 an X") is None
+    assert pr("Erinnerung :morgen um 9 an X") == T  # a space then ':' leaves ':' in WHEN
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        "Erinnere mich morgen um 9 zu Hause anrufen",
+        "Erinnere mich morgen um 9 für Muster X",
+        "Erinnere mich morgen um 9 fuer Muster X",
+        "Erinnere mich morgen um 9 weil X",
+        "Erinnere mich morgen um 9 Uhran X",
+        "Erinnere mich morgen um 9 Uhr Plan X",
+        "Erinnere mich morgen um 9 Uhrdass X",
+        "Erinnere mich morgen um 9 an:X",
+    ],
+)
+def test_neighbouring_connectors_are_unclear(m: str) -> None:
+    assert pr(m) == T
+
+
+def test_connector_cut_is_at_the_first_whole_word() -> None:
+    ok = ("2027-01-16T09:00:00+01:00", "Mann an Muster")
+    assert pr("Erinnere mich morgen um 9 an Mann an Muster") == ok
+    assert pr("Erinnere mich morgen um 9 dass Mann an Muster") == ok
+    assert pr("Erinnere mich morgen um 9 an dass X") == ("2027-01-16T09:00:00+01:00", "dass X")
+    assert pr("Erinnere mich morgen um 9 dass an X") == ("2027-01-16T09:00:00+01:00", "an X")

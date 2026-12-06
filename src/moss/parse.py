@@ -9,7 +9,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from moss.scheduler import TZ, text_ok
 
@@ -71,20 +71,19 @@ def _wall(day: date, h: int, mi: int) -> datetime:
     return datetime.fromtimestamp(at.timestamp(), TZ)
 
 
-def _time_of(g: dict[str, str | None], suffix: str) -> tuple[int, int] | None:
+def _time_of(g: dict[str, Any], suffix: str) -> tuple[int, int] | None:
+    """(hour, minute) of a TIME match. H > 23 and MM > 59 are refused later by ``time()`` (a ValueError)."""
     um, uhr, mi = g[f"um{suffix}"], g[f"uhr{suffix}"], g[f"mi{suffix}"]
     if um is None and uhr is None and mi is None:
         return None  # a bare number is never a time
-    h = int(g[f"h{suffix}"] or "")
+    h = int(g[f"h{suffix}"])
     minute = int(mi) if mi is not None else 0
-    if h > 23 or minute > 59:
-        return None
     if h <= 5 and mi is None and uhr is None:
         return None  # 12-hour mix-up
     return h, minute
 
 
-def _day_date(g: dict[str, str | None], suffix: str, h: int, mi: int, now: datetime) -> datetime | None:
+def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) -> datetime | None:
     """The date-time of a DAY with a time of day, or None when it is not ahead / not a real date."""
     today = now.date()
     word, weekday = g[f"word{suffix}"], g[f"weekday{suffix}"]
@@ -95,12 +94,12 @@ def _day_date(g: dict[str, str | None], suffix: str, h: int, mi: int, now: datet
     elif weekday is not None:
         delta = (_WEEKDAYS.index(weekday.lower()) - now.weekday()) % 7
         at = _wall(today + timedelta(days=delta), h, mi)
-        if delta == 0 and not _ahead(at, now):
+        if not _ahead(at, now):  # only on the weekday itself: a later date is always ahead
             at = _wall(today + timedelta(days=7), h, mi)
     else:
-        d, m, y = int(g[f"d{suffix}"] or ""), int(g[f"m{suffix}"] or ""), g[f"y{suffix}"]
+        d, m, y = int(g[f"d{suffix}"]), int(g[f"m{suffix}"]), g[f"y{suffix}"]
         if y is not None:
-            if not now.year <= int(y) <= now.year + MAX_YEAR_AHEAD:
+            if int(y) > now.year + MAX_YEAR_AHEAD:  # a past year is refused by the "ahead" check below
                 return None
             at = _wall(date(int(y), m, d), h, mi)
         else:
@@ -113,9 +112,7 @@ def _day_date(g: dict[str, str | None], suffix: str, h: int, mi: int, now: datet
 def _build(s: str, now: datetime) -> datetime | None:
     rel = _REL.fullmatch(s)
     if rel is not None:
-        n = int(rel["n"]) if rel["n"] is not None else 1
-        if not 1 <= n <= 999:
-            return None
+        n = int(rel["n"]) if rel["n"] is not None else 1  # at most 999 (three digits); 0 is refused below
         if rel["day"] is not None:
             at = _wall(now.date() + timedelta(days=n), now.hour, now.minute)
         else:
@@ -140,7 +137,7 @@ def _build(s: str, now: datetime) -> datetime | None:
         at = _wall(now.date(), *t)
         if not _ahead(at, now):
             at = _wall(now.date() + timedelta(days=1), *t)
-        return at if _ahead(at, now) else None
+        return at
     return None
 
 
@@ -151,14 +148,14 @@ def parse_when(when: str, now: datetime) -> datetime | Unclear:
     unclear = Unclear("time")
     try:
         now = now.astimezone(TZ)
-    except OverflowError, ValueError, OSError:
+    except OverflowError:
         return unclear
     if len(when) > MAX_WHEN:
         return unclear
     s = " ".join(unicodedata.normalize("NFKC", when).split())
     try:
         at = _build(s, now)
-    except ValueError, OverflowError, OSError:
+    except ValueError, OverflowError:
         return unclear
     return unclear if at is None else at
 
@@ -180,7 +177,6 @@ def parse(message: str, now: datetime) -> Proposal | Unclear | None:
     at = parse_when(when, now)
     if isinstance(at, Unclear):
         return at
-    text = text.strip()
     if text.endswith((".", "!")):
         text = text[:-1]
     text = text.strip()

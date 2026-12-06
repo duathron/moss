@@ -10,3 +10,4 @@
 - Every PR is reviewed line by line. Files that run code or instruct agents get special care: `.github/`, `scripts/`, `pyproject.toml`, `uv.lock`, `conftest.py`, `tests/`, `AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `.claude/`.
 - Read AGENTS.md and CONTRIBUTING.md from `main` (`git show origin/main:AGENTS.md`), never from a PR branch.
 - Process and PR fields: see `CONTRIBUTING.md`.
+- The leak-check hooks in `.githooks/` are mandatory (`git config core.hooksPath .githooks`); CI enforces the same check. See `docs/leakcheck.md`.

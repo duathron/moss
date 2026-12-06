@@ -1,0 +1,2 @@
+#!/bin/sh
+exec uv run --frozen python -m moss.leakcheck msg --env-file "${MOSS_LEAK_ENV:-$HOME/.config/moss/leakcheck.env}" "$1"

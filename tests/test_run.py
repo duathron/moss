@@ -1,15 +1,28 @@
 import logging
+import queue
 import sqlite3
+import threading
+import time
+import types
 from collections.abc import Callable, Iterator
 
 import pytest
 
 import moss.app
-from moss.app import MAX_AUDIT_FAILURES, run
+from moss.app import MAX_AUDIT_FAILURES, MAX_TICK_FAILURES
+from moss.app import run as real_run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+
+
+def run(channel: object, *args: object, **kw: object) -> int:
+    """The 0f tests do not care about the scheduler: a no-op tick and a long interval."""
+    kw.setdefault("tick", lambda: None)
+    kw.setdefault("interval", 60)
+    return real_run(channel, *args, **kw)  # type: ignore[arg-type]
+
 
 STRANGER = Sender("signal", "+490000000000")
 MEMBER = Member(7351, "parent")
@@ -83,6 +96,15 @@ def test_member_for_and_audit_are_keyword_only_and_required() -> None:
         run(FakeChannel([]), member_for=member_only)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         run(FakeChannel([]), audit=Audit())  # type: ignore[call-arg]
+
+
+def test_tick_and_interval_are_keyword_only_and_required() -> None:
+    with pytest.raises(TypeError):
+        real_run(FakeChannel([]), member_for=member_only, audit=Audit(), interval=60)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        real_run(FakeChannel([]), member_for=member_only, audit=Audit(), tick=lambda: None)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        real_run(FakeChannel([]), member_only, Audit(), lambda: None, 60)  # type: ignore[misc]
 
 
 def test_a9_stranger_dropped(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -449,3 +471,416 @@ def test_a14_null_control_the_check_sees_a_planted_leak(caplog: pytest.LogCaptur
     caplog.clear()
     logging.getLogger("moss.app").info("text %s", "Zahnarzt")
     assert leaks(caplog)
+
+
+# --- part 1a: the tick, rows E15-E20 ---
+
+
+class Ticker:
+    """Fake tick: records the channel's consumed count at every call; can sleep and raise on chosen calls."""
+
+    def __init__(
+        self, ch: FakeChannel | None = None, *, sleep: float = 0.0, raises: dict[int, BaseException] | None = None
+    ):
+        self.ch = ch
+        self.sleep = sleep
+        self.raises = raises or {}
+        self.seen: list[int | None] = []
+
+    def __call__(self) -> None:
+        self.seen.append(self.ch.consumed if self.ch is not None else None)
+        if self.sleep:
+            time.sleep(self.sleep)
+        if len(self.seen) in self.raises:
+            raise self.raises[len(self.seen)]
+
+
+class BlockingChannel:
+    """Blocks `block` seconds in receive() before EOF."""
+
+    def __init__(self, block: float, items: list[Inbound] | None = None) -> None:
+        self.block = block
+        self.items = items or []
+        self.sent: list[Outbound] = []
+
+    def receive(self) -> Iterator[Inbound]:
+        yield from self.items
+        time.sleep(self.block)
+
+    def send(self, msg: Outbound) -> None:
+        self.sent.append(msg)
+
+
+def test_e15_first_tick_runs_before_any_message_is_read() -> None:
+    audit = Audit()
+    ch = FakeChannel(hilfe())
+    ticker = Ticker(ch, sleep=0.2)
+    assert real_run(ch, member_for=member_only, audit=audit, tick=ticker, interval=60) == 0
+    assert ticker.seen[0] == 0
+    assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+    assert audit.calls == [("accepted", 7351)]
+
+
+def test_e15_channel_is_never_read_ahead() -> None:
+    ch = FakeChannel(hilfe(3))
+    ticker = Ticker(ch)
+    seen_at_send: list[int] = []
+    ch.send_hook = lambda m: seen_at_send.append(ch.consumed)
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=60) == 0
+    assert seen_at_send == [1, 2, 3]
+    assert ticker.seen == [0]  # one catch-up tick before the first request, none while the interval runs
+
+
+def test_tick_runs_after_a_message_once_the_deadline_has_passed() -> None:
+    ch = FakeChannel(hilfe(2))
+    ticker = Ticker(ch)
+    ch.send_hook = lambda m: time.sleep(0.05)
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.01) == 0
+    assert ticker.seen[0] == 0
+    assert 1 in ticker.seen  # a tick between message 1 and message 2: no later than the first message's reply
+
+
+def test_e16_ticks_while_the_channel_blocks() -> None:
+    ch = BlockingChannel(0.5)
+    ticker = Ticker()
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.02) == 0
+    assert len(ticker.seen) >= 3
+
+
+def test_e16_interval_is_the_gap_between_ticks() -> None:
+    ch = BlockingChannel(0.35)
+    ticker = Ticker()
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.1) == 0
+    assert 3 <= len(ticker.seen) <= 5  # 1 initial + about 3 timer ticks; never one per loop pass
+
+
+def test_e16_message_after_a_wait_is_handled() -> None:
+    ch = BlockingChannel(0.0, hilfe())
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=0.01) == 0
+    assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
+def test_e17_three_tick_failures_in_a_row_stop_moss(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    boom = {1: OSError("SECRET"), 2: OSError("SECRET"), 3: OSError("SECRET"), 4: OSError("SECRET")}
+    ticker = Ticker(raises=boom)
+    ch = BlockingChannel(5.0)
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.01) == 6
+    assert len(ticker.seen) == 3
+    assert [m for _, _, m in records(caplog)] == ["tick failed: OSError"] * 3 + ["scheduler unavailable, stopping"]
+    assert records(caplog)[-1][1] == logging.ERROR
+    assert "SECRET" not in caplog.text
+    assert all(r.exc_info is None and r.exc_text is None for r in caplog.records)
+
+
+def test_max_tick_failures_is_three() -> None:
+    assert MAX_TICK_FAILURES == 3
+
+
+def test_e17_success_resets_the_tick_counter() -> None:
+    boom = {1: OSError("x"), 2: OSError("x"), 4: OSError("x"), 5: OSError("x")}
+    ticker = Ticker(raises=boom)
+    ch = BlockingChannel(0.3)
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.02) == 0
+    assert len(ticker.seen) >= 6
+
+
+def test_e17_tick_and_audit_counters_are_separate() -> None:
+    audit = Audit(lambda event, n: event == "accepted" and n <= 2)
+    ticker = Ticker(raises={1: OSError("x"), 2: OSError("x")})
+    ch = FakeChannel(hilfe(3))
+    # two audit failures + two tick failures: neither counter reaches 3 on its own
+    assert real_run(ch, member_for=member_only, audit=audit, tick=ticker, interval=0.0) == 0
+    assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
+def test_e18_broken_pipe_in_tick_returns_1_before_reading() -> None:
+    ch = FakeChannel(hilfe(2))
+    ticker = Ticker(ch, raises={1: BrokenPipeError()})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=60) == 1
+    assert ch.consumed == 0
+    assert len(ticker.seen) == 1
+
+
+def test_e18_broken_pipe_in_a_later_tick_returns_1() -> None:
+    ch = BlockingChannel(5.0)
+    ticker = Ticker(raises={2: BrokenPipeError()})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0.01) == 1
+
+
+def test_e18_a_broken_pipe_is_not_counted_as_a_tick_failure(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    ch = FakeChannel([])
+    assert (
+        real_run(ch, member_for=member_only, audit=Audit(), tick=Ticker(raises={1: BrokenPipeError()}), interval=1) == 1
+    )
+    assert records(caplog) == []
+
+
+def test_e19_receive_error_after_one_message_is_raised_in_the_main_thread() -> None:
+    class Failing:
+        def __init__(self) -> None:
+            self.sent: list[Outbound] = []
+
+        def receive(self) -> Iterator[Inbound]:
+            yield Inbound(CLI_LOCAL, "Hilfe")
+            raise OSError("read failed")
+
+        def send(self, msg: Outbound) -> None:
+            self.sent.append(msg)
+
+    ch = Failing()
+    with pytest.raises(OSError, match="read failed"):
+        real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+    assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
+def test_receive_error_before_the_first_message_is_raised() -> None:
+    class Failing:
+        def receive(self) -> Iterator[Inbound]:
+            raise OSError("read failed")
+            yield  # pragma: no cover
+
+        def send(self, msg: Outbound) -> None: ...
+
+    with pytest.raises(OSError, match="read failed"):
+        real_run(Failing(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+def test_reader_thread_is_a_daemon_and_does_not_outlive_eof() -> None:
+    before = threading.active_count()
+    assert real_run(FakeChannel(hilfe(2)), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60) == 0
+    deadline = time.monotonic() + 5
+    while threading.active_count() > before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert threading.active_count() == before
+
+
+def test_reader_thread_is_a_daemon_while_blocked() -> None:
+    seen: list[bool] = []
+
+    class Spy:
+        def receive(self) -> Iterator[Inbound]:
+            seen.append(threading.current_thread().daemon)
+            time.sleep(0.2)
+            return
+            yield  # pragma: no cover
+
+        def send(self, msg: Outbound) -> None: ...
+
+    assert real_run(Spy(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60) == 0
+    assert seen == [True]
+
+
+def test_tick_runs_on_the_main_thread_and_receive_does_not() -> None:
+    threads: list[threading.Thread] = []
+
+    class Spy:
+        def receive(self) -> Iterator[Inbound]:
+            threads.append(threading.current_thread())
+            yield Inbound(CLI_LOCAL, "Hilfe")
+
+        def send(self, msg: Outbound) -> None:
+            threads.append(threading.current_thread())
+
+    ticks: list[threading.Thread] = []
+    assert (
+        real_run(
+            Spy(),
+            member_for=member_only,
+            audit=Audit(),
+            tick=lambda: ticks.append(threading.current_thread()),
+            interval=0,
+        )
+        == 0
+    )
+    assert threads[0] is not threading.main_thread()
+    assert threads[1] is threading.main_thread()
+    assert ticks and all(t is threading.main_thread() for t in ticks)
+
+
+# --- part 1a: the loop's timing and its failure modes, with the reply always ready ---
+
+
+class Boom(BaseException):
+    pass
+
+
+def test_a_non_exception_error_from_receive_reaches_the_main_thread() -> None:
+    class Failing:
+        def receive(self) -> Iterator[Inbound]:
+            raise Boom
+            yield  # pragma: no cover
+
+        def send(self, msg: Outbound) -> None: ...
+
+    with pytest.raises(Boom):
+        real_run(Failing(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+def test_a_non_exception_error_after_a_message_reaches_the_main_thread() -> None:
+    class Failing:
+        def receive(self) -> Iterator[Inbound]:
+            yield Inbound(CLI_LOCAL, "Hilfe")
+            raise Boom
+
+        def send(self, msg: Outbound) -> None: ...
+
+    with pytest.raises(Boom):
+        real_run(Failing(), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("x"), sqlite3.OperationalError("x"), KeyError("x"), ValueError("x")])
+def test_e17_any_exception_from_the_tick_counts(exc: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    ticker = Ticker(raises={1: exc, 2: exc, 3: exc})
+    assert real_run(BlockingChannel(5.0), member_for=member_only, audit=Audit(), tick=ticker, interval=0.01) == 6
+    assert [(lvl, m) for _, lvl, m in records(caplog)] == [
+        (logging.WARNING, f"tick failed: {type(exc).__name__}")
+    ] * 3 + [(logging.ERROR, "scheduler unavailable, stopping")]
+
+
+class Harness:
+    """Makes the reader's reply always ready when the main thread asks (so no tick can come from a timeout),
+    records every wait the main thread asks for, and replaces the clock by one the test moves."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, start: float = 100.0) -> None:
+        self.now = start
+        self.timeouts: list[float] = []
+        outer = self
+
+        class Q(queue.Queue):  # type: ignore[type-arg]
+            def get(self, block: bool = True, timeout: float | None = None) -> object:
+                if timeout is not None:
+                    outer.timeouts.append(timeout)
+                    time.sleep(0.05)  # the reader thread has answered by now
+                return super().get(block, timeout)
+
+        monkeypatch.setattr(moss.app, "queue", types.SimpleNamespace(Queue=Q, Empty=queue.Empty))
+        monkeypatch.setattr(moss.app, "time", types.SimpleNamespace(monotonic=lambda: outer.now))
+
+    def audit(self, step: float) -> Callable[[str, int | None], None]:
+        def audit(event: str, member_id: int | None) -> None:
+            self.now += step
+
+        return audit
+
+
+def test_wait_is_the_time_left_until_the_next_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ticker = Ticker()
+    ch = FakeChannel(hilfe(2))
+    assert real_run(ch, member_for=member_only, audit=h.audit(3), tick=ticker, interval=10) == 0
+    assert h.timeouts == [10.0, 7.0, 4.0]
+    assert len(ticker.seen) == 1
+
+
+def test_tick_after_a_message_once_the_deadline_has_passed_and_the_next_deadline_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = Harness(monkeypatch)
+    ticker = Ticker()
+    ch = FakeChannel(hilfe(3))
+    assert real_run(ch, member_for=member_only, audit=h.audit(3), tick=ticker, interval=5) == 0
+    # initial tick at 100; message 1 at 103 (no tick); message 2 at 106 (tick, next deadline 111); message 3 at 109
+    assert h.timeouts == [5.0, 2.0, 5.0, 2.0]
+    assert len(ticker.seen) == 2
+
+
+def test_the_deadline_after_a_late_tick_is_counted_from_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ch = FakeChannel(hilfe(1))
+    assert real_run(ch, member_for=member_only, audit=h.audit(50), tick=lambda: None, interval=5) == 0
+    assert h.timeouts == [5.0, 5.0]  # message at 150 is past the deadline 105: tick, next deadline 155
+
+
+def test_the_wait_is_never_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(moss.app, "time", types.SimpleNamespace(monotonic=lambda: 100.0 + next(ticks)))  # +1 per read
+    ch = FakeChannel(hilfe(2))
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=0.5) == 0
+    assert h.timeouts
+    assert all(t == 0.0 for t in h.timeouts)
+
+
+def test_a_broken_pipe_in_the_tick_after_a_message_returns_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    Harness(monkeypatch)
+    ch = FakeChannel(hilfe(3))
+    ticker = Ticker(raises={2: BrokenPipeError()})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0) == 1
+    assert len(ticker.seen) == 2
+    assert ch.consumed == 1
+
+
+def test_three_tick_failures_after_messages_return_6(monkeypatch: pytest.MonkeyPatch) -> None:
+    Harness(monkeypatch)
+    ch = FakeChannel(hilfe(8))
+    ticker = Ticker(raises={2: OSError("x"), 3: OSError("x"), 4: OSError("x")})
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=ticker, interval=0) == 6
+    assert len(ticker.seen) == 4
+    assert ch.consumed == 3
+
+
+def test_a_failed_tick_after_a_message_still_moves_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    ch = FakeChannel(hilfe(2))
+    ticker = Ticker(raises={2: OSError("x")})
+    assert real_run(ch, member_for=member_only, audit=h.audit(30), tick=ticker, interval=10) == 0
+    # initial tick at 100, message 1 at 130: tick fails, one failure counted, loop goes on
+    assert len(ticker.seen) >= 2
+
+
+# --- fix round r1: E15 pinned with a sleep before the record, and KeyboardInterrupt is never swallowed ---
+
+
+def test_e15_first_tick_sees_nothing_consumed_even_after_it_slept() -> None:
+    ch = FakeChannel(hilfe(2))
+    seen: list[int] = []
+
+    def tick() -> None:
+        time.sleep(0.2)  # a reader that was asked too early has consumed an item by now
+        seen.append(ch.consumed)
+
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=tick, interval=60) == 0
+    assert seen == [0]
+
+
+def test_e15_first_tick_broken_pipe_after_sleeping_returns_1_with_nothing_consumed() -> None:
+    ch = FakeChannel(hilfe(2))
+
+    def tick() -> None:
+        time.sleep(0.2)
+        raise BrokenPipeError
+
+    assert real_run(ch, member_for=member_only, audit=Audit(), tick=tick, interval=60) == 1
+    time.sleep(0.1)
+    assert ch.consumed == 0
+
+
+def _interrupt(*args: object) -> None:
+    raise KeyboardInterrupt
+
+
+def test_keyboard_interrupt_in_the_tick_is_not_counted() -> None:
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=member_only, audit=Audit(), tick=_interrupt, interval=60)
+
+
+def test_keyboard_interrupt_in_the_audit_is_not_counted() -> None:
+    def audit(event: str, member_id: int | None) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=member_only, audit=audit, tick=lambda: None, interval=60)
+
+
+def test_keyboard_interrupt_in_the_gate_is_not_swallowed() -> None:
+    with pytest.raises(KeyboardInterrupt):
+        real_run(FakeChannel(hilfe()), member_for=_interrupt, audit=Audit(), tick=lambda: None, interval=60)
+
+
+def test_keyboard_interrupt_in_a_handler_send_is_not_swallowed() -> None:
+    ch = FakeChannel(hilfe(), send_hook=_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)

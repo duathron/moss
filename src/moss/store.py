@@ -41,6 +41,19 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
   PRIMARY KEY (hour, event)
 ) STRICT""",
     ),
+    (
+        """CREATE TABLE reminder (
+  id INTEGER PRIMARY KEY,
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 500),
+  due_at INTEGER NOT NULL CHECK (due_at BETWEEN 0 AND 253402300799),
+  claimed_at INTEGER,
+  done_at INTEGER,
+  outcome TEXT CHECK (outcome IN ('sent', 'member_inactive')),
+  CHECK ((done_at IS NULL) = (outcome IS NULL))
+) STRICT""",
+        "CREATE INDEX reminder_open ON reminder (due_at, id) WHERE done_at IS NULL",
+    ),
 )
 
 

@@ -3,13 +3,15 @@
 import argparse
 import os
 import sys
+import time
 from functools import partial
 from pathlib import Path
 
+from moss import scheduler
 from moss.app import run
 from moss.audit import record
 from moss.auth import member_for
-from moss.channels.cli import CliChannel
+from moss.channels.cli import CLI_LOCAL, CliChannel
 from moss.store import StoreError, open_store
 
 
@@ -30,7 +32,14 @@ def main() -> int:
     sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
     sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     try:
-        rc = run(CliChannel(), member_for=partial(member_for, conn), audit=partial(record, conn))
+        cli = CliChannel()
+        rc = run(
+            cli,
+            member_for=partial(member_for, conn),
+            audit=partial(record, conn),
+            tick=lambda: scheduler.tick(conn, int(time.time()), "cli", CLI_LOCAL.id, cli.send),
+            interval=scheduler.TICK_SECONDS,
+        )
     finally:
         conn.close()
     if rc == 1:

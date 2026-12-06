@@ -180,7 +180,7 @@ def test_usage_and_error_without_arguments() -> None:
     r = run_admin([])
     assert (r.returncode, r.stdout) == (2, b"")
     assert r.stderr == (
-        b"usage: moss-admin [-h] --db DB {add-member,disable-member} ...\n"
+        b"usage: moss-admin [-h] --db DB {add-member,disable-member,add-reminder} ...\n"
         b"moss-admin: error: the following arguments are required: --db, command\n"
     )
 
@@ -223,7 +223,7 @@ def stdin_of(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
 def test_read_address_errors_hide_their_context(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
     stdin_of(monkeypatch, data)
     with pytest.raises(AuthError) as info:
-        admin.read_address()
+        admin.read_line(admin.MAX_ADDRESS_BYTES, AuthError("member invalid"))
     assert str(info.value) == "member invalid"
     assert info.value.__cause__ is None
     assert info.value.__suppress_context__ is True
@@ -240,7 +240,7 @@ def test_read_address_reads_at_most_one_byte_past_the_limit(monkeypatch: pytest.
     spy = Spy(b"local\n")
     spy.sizes = []
     monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(buffer=spy))
-    assert admin.read_address() == "local"
+    assert admin.read_line(admin.MAX_ADDRESS_BYTES, AuthError("member invalid")) == "local"
     assert spy.sizes == [1027]
 
 
@@ -309,3 +309,195 @@ def test_only_add_member_opens_with_create(monkeypatch: pytest.MonkeyPatch, comm
     argv = ["--db", "x", command, *(["--channel", "cli", "--role", "parent"] if create else ["--id", "1"])]
     assert run_main(monkeypatch, argv, b"a\n") == 0
     assert seen == [{"create": create}]
+
+
+# --- add-reminder (part 1a, rows E21, E21b, E21c) ---
+
+NOW = 1_800_000_000
+TEXT = b"Zahnarzt Muster\n"
+
+
+def enrol(db: Path) -> None:
+    r = add(db, b"local\n")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"member 1\n", b"")
+
+
+def remind(
+    db: Path, data: bytes, *, at: str = "2027-01-15T10:00+01:00", member: str = "1"
+) -> subprocess.CompletedProcess[bytes]:
+    return run_admin(["--db", str(db), "add-reminder", "--member", member, "--at", at], data)
+
+
+def reminders(db: Path) -> list[tuple[int, int, str, int, object, object, object]]:
+    c = sqlite3.connect(db)
+    rows = c.execute("SELECT id, member_id, text, due_at, claimed_at, done_at, outcome FROM reminder ORDER BY id")
+    out = rows.fetchall()
+    c.close()
+    return out
+
+
+@pytest.mark.parametrize("at", ["2027-01-15T10:00+01:00", "2027-01-15T10:00:00.9+01:00"])
+def test_e21_add_reminder(db: Path, at: str) -> None:
+    enrol(db)
+    r = remind(db, TEXT, at=at)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"reminder 1\n", b"")
+    assert reminders(db) == [(1, 1, "Zahnarzt Muster", NOW + 3600, None, None, None)]
+
+
+def test_e21_second_reminder_gets_the_next_id_and_crlf_is_accepted(db: Path) -> None:
+    enrol(db)
+    assert remind(db, TEXT).stdout == b"reminder 1\n"
+    assert remind(db, b"Zahnarzt Muster\r\n").stdout == b"reminder 2\n"
+    assert [r[2] for r in reminders(db)] == ["Zahnarzt Muster", "Zahnarzt Muster"]
+
+
+def test_e21_text_without_newline_is_accepted(db: Path) -> None:
+    enrol(db)
+    assert remind(db, b"Zahnarzt Muster").returncode == 0
+
+
+def test_e21_text_of_500_characters_with_four_bytes_each_is_accepted(db: Path) -> None:
+    enrol(db)
+    r = remind(db, ("\U0001f600" * 500).encode() + b"\n")
+    assert (r.returncode, r.stderr) == (0, b"")
+    assert reminders(db)[0][2] == "\U0001f600" * 500
+
+
+E21B_TEXT = [
+    pytest.param(b"\n", id="empty"),
+    pytest.param(b"a" * 501 + b"\n", id="501"),
+    pytest.param(b"a\x07b\n", id="bell"),
+    pytest.param(b" a\n", id="lead-space"),
+    pytest.param(b"a \n", id="trail-space"),
+    pytest.param("a b".encode(), id="nbsp"),
+    pytest.param("a　b".encode(), id="ideographic-space"),
+    pytest.param("a b".encode(), id="line-separator"),
+    pytest.param("a‮b".encode(), id="rlo"),
+    pytest.param(b"a" * 2003, id="2003-bytes"),
+    pytest.param(b"\xff\n", id="not-utf8"),
+    pytest.param(b"a\nb\n", id="two-lines"),
+]
+
+
+@pytest.mark.parametrize("data", E21B_TEXT)
+def test_e21b_bad_text(db: Path, data: bytes) -> None:
+    enrol(db)
+    r = remind(db, data)
+    assert (r.returncode, r.stdout, r.stderr) == (4, b"", b"moss-admin: reminder invalid\n")
+    assert reminders(db) == []
+
+
+E21B_ARGS = [
+    pytest.param({"at": "2027-01-15T10:00"}, id="naive"),
+    pytest.param({"at": "morgen"}, id="not-a-date"),
+    pytest.param({"at": "1969-12-31T23:59+00:00"}, id="before-epoch"),
+    pytest.param({"at": "0001-01-01T00:00+01:00"}, id="year-1"),
+    pytest.param({"at": "9999-12-31T23:59:59.999999+00:00"}, id="floors-to-max-plus-1"),
+    pytest.param({"at": "9999-12-31T23:59:59-01:00"}, id="max-plus-offset"),
+    pytest.param({"member": "9999"}, id="member-unknown"),
+    pytest.param({"member": "99999999999999999999"}, id="member-huge"),
+    pytest.param({"member": "0"}, id="member-zero"),
+]
+
+
+@pytest.mark.parametrize("over", E21B_ARGS)
+def test_e21b_bad_arguments(db: Path, over: dict[str, str]) -> None:
+    enrol(db)
+    r = remind(db, TEXT, **over)
+    assert (r.returncode, r.stdout, r.stderr) == (4, b"", b"moss-admin: reminder invalid\n")
+    assert reminders(db) == []
+
+
+def test_e21b_disabled_member(db: Path) -> None:
+    enrol(db)
+    assert run_admin(["--db", str(db), "disable-member", "--id", "1"]).returncode == 0
+    r = remind(db, TEXT)
+    assert (r.returncode, r.stdout, r.stderr) == (4, b"", b"moss-admin: reminder invalid\n")
+    assert reminders(db) == []
+
+
+def test_e21b_accepted_range_ends(db: Path) -> None:
+    enrol(db)
+    assert remind(db, TEXT, at="1970-01-01T00:00:00+00:00").returncode == 0
+    assert remind(db, TEXT, at="9999-12-31T23:59:59+00:00").returncode == 0
+    assert [r[3] for r in reminders(db)] == [0, 253402300799]
+
+
+def test_e21c_missing_database_is_not_created(db: Path) -> None:
+    r = remind(db, TEXT)
+    assert (r.returncode, r.stdout, r.stderr) == (3, b"", b"moss-admin: database missing\n")
+    assert list(db.parent.iterdir()) == []
+
+
+def test_add_reminder_requires_member_and_at() -> None:
+    assert run_admin(["--db", "x", "add-reminder", "--at", "2027-01-15T10:00+01:00"]).returncode == 2
+    assert run_admin(["--db", "x", "add-reminder", "--member", "1"]).returncode == 2
+    assert run_admin(["--db", "x", "add-reminder", "--member", "abc", "--at", "x"]).returncode == 2
+
+
+def test_add_member_still_reads_the_address_not_a_reminder(db: Path) -> None:
+    r = run_admin(["--db", str(db), "add-member", "--channel", "cli", "--role", "parent"], b"local\n")
+    assert r.returncode == 0
+
+
+def test_read_line_raises_the_given_error_with_hidden_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    from moss.scheduler import ReminderError
+
+    stdin_of(monkeypatch, b"a" * 2004)
+    with pytest.raises(ReminderError) as info:
+        admin.read_line(2002, ReminderError())
+    assert str(info.value) == "reminder invalid"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+
+
+def test_max_reminder_bytes() -> None:
+    assert admin.MAX_REMINDER_BYTES == 2002
+
+
+def test_add_member_does_not_read_a_reminder_text_and_add_reminder_does_not_read_an_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[int] = []
+    monkeypatch.setattr(admin, "read_line", lambda n, e: (reads.append(n), "x")[1])
+    monkeypatch.setattr(admin, "open_store", lambda path, **kw: FakeConn())
+    monkeypatch.setattr(admin, "add_member", lambda c, ch, a, r: Member(5, "parent"))
+    monkeypatch.setattr(admin, "add_reminder", lambda c, m, t, a: 7)
+    run_main_bare(monkeypatch, ["--db", "x", "add-member", "--channel", "cli", "--role", "parent"])
+    assert reads == [1026]
+    reads.clear()
+    run_main_bare(monkeypatch, ["--db", "x", "add-reminder", "--member", "1", "--at", "2027-01-15T10:00+01:00"])
+    assert reads == [2002]
+
+
+def run_main_bare(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
+    monkeypatch.setattr(sys, "argv", ["moss-admin", *argv])
+    return admin.main()
+
+
+@pytest.mark.parametrize("at", [" 2027-01-15T10:00+01:00", "2027-01-15T10:00+01:00 ", "2027-01-15T10:00+01:00\n"])
+def test_e21b_at_with_surrounding_whitespace_is_refused(db: Path, at: str) -> None:
+    enrol(db)
+    r = remind(db, TEXT, at=at)
+    assert (r.returncode, r.stderr) == (4, b"moss-admin: reminder invalid\n")
+    assert reminders(db) == []
+
+
+def test_parse_at_hides_the_value_error() -> None:
+    from moss.scheduler import ReminderError
+
+    with pytest.raises(ReminderError) as info:
+        admin._parse_at("morgen")
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+
+
+def test_keyboard_interrupt_while_parsing_the_time_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stub:
+        @staticmethod
+        def fromisoformat(value: str) -> None:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(admin, "datetime", Stub)
+    with pytest.raises(KeyboardInterrupt):
+        admin._parse_at("2027-01-15T10:00+01:00")

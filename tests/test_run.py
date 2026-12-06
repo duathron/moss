@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -47,9 +48,6 @@ class Audit:
         self.calls.append((event, member_id))
         if self.fails is not None and self.fails(event, len(self.calls)):
             raise sqlite3.OperationalError("SECRET disk I/O error")
-
-
-import sqlite3  # noqa: E402  (kept next to its only user)
 
 
 def records(caplog: pytest.LogCaptureFixture) -> list[tuple[str, int, str]]:
@@ -209,6 +207,67 @@ def test_a11f_failing_stranger_writes_do_not_inflate_the_member_count() -> None:
     ch = FakeChannel([*hilfe(3, STRANGER), *hilfe(2)])  # call 4 is the first member write and fails once
     assert run(ch, member_for=member_only, audit=audit) == 0
     assert ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
+def gate_raises_on(*numbers: int) -> Callable[[Sender], Member | None]:
+    state = {"n": 0}
+
+    def gate(sender: Sender) -> Member | None:
+        state["n"] += 1
+        if state["n"] in numbers:
+            raise KeyError("x")
+        return MEMBER
+
+    return gate
+
+
+def test_a11g_failing_gate_writes_do_not_inflate_the_member_count() -> None:
+    audit = Audit(lambda event, n: event == "gate_failed" or n == 3)  # call 3 is the first member write
+    ch = FakeChannel(hilfe(4))
+    assert run(ch, member_for=gate_raises_on(1, 2), audit=audit) == 0
+    assert [e for e, _ in audit.calls][:3] == ["gate_failed", "gate_failed", "accepted"]
+
+
+def test_a11h_gate_writes_do_not_reset_the_member_count() -> None:
+    audit = Audit(lambda event, n: event == "accepted")
+    ch = FakeChannel(hilfe(8))
+    assert run(ch, member_for=gate_raises_on(3, 4, 5, 6, 7), audit=audit) == 5
+    assert ch.consumed == 8
+    assert [e for e, _ in audit.calls].count("gate_failed") == 5
+
+
+def log_and_audit_order(inbound: list[Inbound], gate: Callable[[Sender], Member | None]) -> list[str]:
+    order: list[str] = []
+
+    def audit(event: str, member_id: int | None) -> None:
+        order.append(f"audit {event}")
+
+    handler = logging.Handler()
+    handler.emit = lambda record: order.append(f"log {record.getMessage()}")  # type: ignore[method-assign]
+    logger = logging.getLogger("moss.app")
+    old = logger.level
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(handler)
+    try:
+        run(FakeChannel(inbound), member_for=gate, audit=audit)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old)
+    return order
+
+
+def test_a9_drop_log_comes_before_the_audit_write() -> None:
+    order = log_and_audit_order(hilfe(1, STRANGER), member_only)
+    assert order == ["log dropped message from unlisted sender", "audit dropped_unlisted"]
+
+
+def test_a13_handler_log_comes_before_the_audit_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(m: Inbound) -> list[Outbound]:
+        raise ValueError("x")
+
+    monkeypatch.setattr(moss.app, "handle", boom)
+    order = log_and_audit_order(hilfe(1), member_only)
+    assert order == ["audit accepted", "log handler failed: ValueError", "audit handler_failed"]
 
 
 def test_a12_drop_and_gate_audit_failures_never_stop_moss(caplog: pytest.LogCaptureFixture) -> None:

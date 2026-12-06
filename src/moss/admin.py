@@ -43,10 +43,11 @@ def read_address() -> str:
 
 
 def _run(args: argparse.Namespace) -> str:
-    address = read_address() if args.command == "add-member" else ""
-    conn = open_store(Path(args.db))
+    adding = args.command == "add-member"
+    address = read_address() if adding else ""
+    conn = open_store(Path(args.db), create=adding)  # only add-member may create the db (R-0f-5)
     try:
-        if args.command == "add-member":
+        if adding:
             role: Role = args.role
             return f"member {add_member(conn, args.channel, address, role).id}\n"
         disable_member(conn, args.id)

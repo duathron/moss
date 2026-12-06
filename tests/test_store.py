@@ -1,6 +1,7 @@
 import errno
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -1165,3 +1166,132 @@ def test_d1_only_enoent_without_create_is_missing(
     with pytest.raises(StoreError) as info:
         open_store(fresh(tmp_path), create=create)
     assert str(info.value) == "database file unusable"
+
+
+# Behavioural pins for every clause of migration 2, on a real store (the hash test A19 only detects change).
+
+
+@pytest.fixture
+def real(tmp_path: Path) -> sqlite3.Connection:
+    c = open_store(fresh(tmp_path))
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    yield c  # type: ignore[misc]
+    c.close()
+
+
+def accepts(c: sqlite3.Connection, sql: str, *args: object) -> None:
+    c.execute(sql, args)
+
+
+def refuses(c: sqlite3.Connection, sql: str, *args: object) -> None:
+    before = c.total_changes
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(sql, args)
+    assert c.total_changes == before
+
+
+M = "INSERT INTO member (channel, address, role) VALUES (?, ?, ?)"
+MA = "INSERT INTO member (channel, address, role, active) VALUES ('cli', 'x', 'parent', ?)"
+A = "INSERT INTO audit (event, member_id) VALUES (?, ?)"
+D = "INSERT INTO audit_drop (hour, event, n) VALUES (?, ?, ?)"
+
+
+def test_member_channel_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "signal", "+49000000001", "parent")
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "b", "parent")  # two cli members: no UNIQUE on channel alone
+    refuses(real, M, "whatsapp", "x", "parent")
+    refuses(real, M, None, "x", "parent")
+    refuses(real, M, "", "x", "parent")
+
+
+def test_member_unique_is_the_pair(real: sqlite3.Connection) -> None:
+    refuses(real, M, "cli", "local", "parent")
+    accepts(real, M, "signal", "local", "parent")  # same address on another channel: no UNIQUE on address alone
+
+
+def test_member_address_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "a" * 256, "parent")
+    accepts(real, M, "cli", "a\x01b", "parent")
+    refuses(real, M, "cli", "", "parent")
+    refuses(real, M, "cli", "a" * 257, "parent")
+    refuses(real, M, "cli", "a\0b", "parent")
+    refuses(real, M, "cli", "\0", "parent")
+    refuses(real, M, "cli", None, "parent")
+    refuses(real, M, "cli", b"ab", "parent")  # STRICT: a blob is not TEXT
+
+
+def test_member_role_clause(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    refuses(real, M, "cli", "b", "child")
+    refuses(real, M, "cli", "b", None)
+    refuses(real, M, "cli", "b", "")
+
+
+def test_member_active_clause(real: sqlite3.Connection) -> None:
+    assert real.execute("SELECT active FROM member WHERE id = 7351").fetchone() == (1,)  # DEFAULT 1
+    accepts(real, MA, 0)
+    refuses(real, MA, 1)  # (cli, x) exists now: use a fresh address below
+    real.execute("DELETE FROM member WHERE address = 'x'")
+    accepts(real, MA, 1)
+    real.execute("DELETE FROM member WHERE address = 'x'")
+    for bad in (2, -1, None):
+        refuses(real, MA, bad)
+
+
+def test_member_id_is_the_rowid_key(real: sqlite3.Connection) -> None:
+    accepts(real, M, "cli", "a", "parent")
+    accepts(real, M, "cli", "b", "parent")
+    ids = [r[0] for r in real.execute("SELECT id FROM member ORDER BY id")]
+    assert ids == [7351, 7352, 7353]
+    refuses(real, "INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'q', 'parent')")
+
+
+def test_audit_event_and_foreign_key_clauses(real: sqlite3.Connection) -> None:
+    accepts(real, A, "accepted", 7351)
+    accepts(real, A, "handler_failed", 7351)
+    refuses(real, A, "gate_failed", 7351)
+    refuses(real, A, "dropped_unlisted", 7351)
+    refuses(real, A, None, 7351)
+    refuses(real, A, "accepted", None)
+    refuses(real, A, "accepted", 999)
+    refuses(real, A, "accepted", "abc")  # STRICT
+
+
+def test_audit_at_is_not_null_strict_and_defaults_to_now(real: sqlite3.Connection) -> None:
+    refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (NULL, 'accepted', 7351)")
+    refuses(real, "INSERT INTO audit (at, event, member_id) VALUES (X'00', 'accepted', 7351)")
+    accepts(real, A, "accepted", 7351)
+    at = real.execute("SELECT at FROM audit").fetchone()[0]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    near = real.execute(
+        "SELECT at BETWEEN strftime(?, 'now', '-30 seconds') AND strftime(?, 'now', '+5 seconds') FROM audit",
+        (fmt, fmt),
+    ).fetchone()[0]
+    assert near == 1  # every format letter: month, minute, second, UTC
+    assert at[5:7] == real.execute("SELECT strftime('%m', 'now')").fetchone()[0]
+
+
+def test_audit_id_is_a_key(real: sqlite3.Connection) -> None:
+    accepts(real, A, "accepted", 7351)
+    accepts(real, A, "accepted", 7351)
+    assert [r[0] for r in real.execute("SELECT id FROM audit ORDER BY id")] == [1, 2]
+    refuses(real, "INSERT INTO audit (id, event, member_id) VALUES (1, 'accepted', 7351)")
+
+
+def test_audit_drop_clauses(real: sqlite3.Connection) -> None:
+    accepts(real, D, "2026-12-06T14", "dropped_unlisted", 1)
+    accepts(real, D, "2026-12-06T14", "gate_failed", 1)  # same hour, other event
+    accepts(real, D, "2026-12-06T15", "dropped_unlisted", 5)  # same event, other hour
+    refuses(real, D, "2026-12-06T14", "dropped_unlisted", 1)  # primary key (hour, event)
+    refuses(real, D, "2026-12-06T16", "accepted", 1)
+    refuses(real, D, "2026-12-06T16", "handler_failed", 1)
+    refuses(real, D, "2026-12-06T16", None, 1)
+    refuses(real, D, "2026-12-06T16", "gate_failed", 0)
+    refuses(real, D, "2026-12-06T16", "gate_failed", -1)
+    refuses(real, D, "2026-12-06T16", "gate_failed", None)
+    refuses(real, D, "2026-12-06T16", "gate_failed", "abc")  # STRICT
+    refuses(real, D, None, "gate_failed", 1)
+    refuses(real, D, b"x", "gate_failed", 1)  # STRICT: a blob is not TEXT

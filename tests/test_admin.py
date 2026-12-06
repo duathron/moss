@@ -254,7 +254,7 @@ def test_main_returns_0_and_closes_the_connection(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     conn = FakeConn()
-    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(admin, "add_member", lambda c, ch, a, r: Member(5, "parent"))
     assert run_main(monkeypatch, ["--db", "x", "add-member", "--channel", "cli", "--role", "parent"], b"a\n") == 0
     assert capsys.readouterr().out == "member 5\n"
@@ -269,7 +269,7 @@ def test_main_closes_the_connection_on_auth_error_and_maps_it(
     def refuse(c: object, member_id: int) -> None:
         raise AuthError("member unknown")
 
-    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(admin, "disable_member", refuse)
     assert run_main(monkeypatch, ["--db", "x", "disable-member", "--id", "3"]) == 4
     assert capsys.readouterr().err == "moss-admin: member unknown\n"
@@ -282,8 +282,30 @@ def test_main_does_not_swallow_unexpected_errors(monkeypatch: pytest.MonkeyPatch
     def boom(c: object, member_id: int) -> None:
         raise RuntimeError("SECRET")
 
-    monkeypatch.setattr(admin, "open_store", lambda path: conn)
+    monkeypatch.setattr(admin, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(admin, "disable_member", boom)
     with pytest.raises(RuntimeError, match="SECRET"):
         run_main(monkeypatch, ["--db", "x", "disable-member", "--id", "3"])
     assert conn.closed == 1
+
+
+def test_disable_member_does_not_create_a_missing_db(db: Path) -> None:
+    r = run_admin(["--db", str(db), "disable-member", "--id", "1"])
+    assert (r.returncode, r.stdout, r.stderr) == (3, b"", b"moss-admin: database missing\n")
+    assert list(db.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(("command", "create"), [("add-member", True), ("disable-member", False)])
+def test_only_add_member_opens_with_create(monkeypatch: pytest.MonkeyPatch, command: str, create: bool) -> None:
+    seen: list[dict[str, object]] = []
+
+    def opener(path: object, **kw: object) -> FakeConn:
+        seen.append(kw)
+        return FakeConn()
+
+    monkeypatch.setattr(admin, "open_store", opener)
+    monkeypatch.setattr(admin, "add_member", lambda c, ch, a, r: Member(1, "parent"))
+    monkeypatch.setattr(admin, "disable_member", lambda c, i: None)
+    argv = ["--db", "x", command, *(["--channel", "cli", "--role", "parent"] if create else ["--id", "1"])]
+    assert run_main(monkeypatch, argv, b"a\n") == 0
+    assert seen == [{"create": create}]

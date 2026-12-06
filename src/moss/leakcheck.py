@@ -281,13 +281,14 @@ def _raw_entries(data: bytes) -> list[tuple[str, str, str]]:
         if meta is None:
             raise GitError("unparsable git output")
         old_mode, new_mode, old_oid, new_oid, status = meta.groups()
-        count = 2 if status in "RC" else 1
-        paths = tokens[i : i + count]
-        i += count
-        if len(paths) != count:
+        paths = tokens[i : i + (2 if status in "RC" else 1)]
+        i += len(paths)
+        if len(paths) != (2 if status in "RC" else 1):
             raise GitError("unparsable git output")
+        if status in "RC":
+            entries.append((old_mode, old_oid, paths[0]))  # the source keeps its own object
         mode, oid = (old_mode, old_oid) if status == "D" else (new_mode, new_oid)
-        entries.extend((mode, oid, path) for path in paths)
+        entries.append((mode, oid, paths[-1]))
     return entries
 
 

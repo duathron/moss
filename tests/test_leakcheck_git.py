@@ -1,0 +1,587 @@
+"""Rows L8-L14, L16, L19: ci / staged / msg / hash / new-key against throw-away git repos."""
+
+import os
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+from leak_world import HASHES, KEY, PHONE, SECRET_ENV, TERM, Repo, fake_git, short
+
+from moss import leakcheck
+
+LEAK_LINE = "Erika Musterfrau\n"
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Repo:
+    return Repo(tmp_path)
+
+
+def three(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n"}, "first")
+    repo.commit({"b.txt": "two\n"}, "second")
+    repo.commit({"a.txt": "one\nthree\n"}, "third")
+
+
+def ci(repo: Repo, **kw: object):  # noqa: ANN201
+    return repo.run("ci", **kw)  # type: ignore[arg-type]
+
+
+# ---- L8
+
+
+def test_ci_clean(repo: Repo) -> None:
+    three(repo)
+    repo.git("tag", "-a", "v1", "-m", "release one")
+    r = ci(repo)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_ci_clean_with_merge(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n"})
+    repo.git("checkout", "-q", "-b", "side")
+    repo.commit({"s.txt": "side\n"})
+    repo.git("checkout", "-q", "main")
+    repo.commit({"m.txt": "main\n"})
+    repo.git("merge", "-q", "--no-ff", "side", "-m", "merge side")
+    r = ci(repo)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_ci_hit_on_a_side_branch_of_a_merge(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n"})
+    repo.git("checkout", "-q", "-b", "side")
+    repo.commit({"s.txt": LEAK_LINE})
+    repo.git("checkout", "-q", "main")
+    repo.commit({"m.txt": "main\n"})
+    repo.git("merge", "-q", "--no-ff", "side", "-m", "merge side")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: s.txt:1\n")
+
+
+# ---- L9
+
+
+def test_ci_term_in_blob_at_head(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n"})
+    repo.commit({"notes.txt": f"x\ny\n{LEAK_LINE}z\n"})
+    repo.commit({"c.txt": "c\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", "leak: notes.txt:3\n")
+
+
+def test_ci_term_only_in_deleted_blob(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n"})
+    repo.commit({"old.txt": f"x\n{LEAK_LINE}"})
+    repo.git("rm", "-q", "old.txt")
+    repo.git("commit", "-q", "-m", "drop")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: old.txt:2\n")
+
+
+def test_ci_every_hit_line_is_reported_once(repo: Repo) -> None:
+    repo.commit({"n.txt": f"{LEAK_LINE}x\n{LEAK_LINE}Tel 0151 0000000 {LEAK_LINE}y\n"})
+    r = ci(repo)
+    assert r.stderr == "leak: n.txt:1\nleak: n.txt:3\nleak: n.txt:4\n"
+
+
+def test_ci_term_in_commit_message(repo: Repo) -> None:
+    repo.commit({"a.txt": "1\n"}, "first")
+    second = repo.commit({"b.txt": "2\n"}, "about Erika Musterfrau")
+    repo.commit({"c.txt": "3\n"}, "third")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, f"leak: commit {short(second)} message\n")
+
+
+def test_ci_term_in_message_body_and_trailer(repo: Repo) -> None:
+    sha = repo.commit({"a.txt": "1\n"}, "subject\n\nbody line\nCo-Authored-By: Erika Musterfrau <e@example.invalid>")
+    r = ci(repo)
+    assert r.stderr == f"leak: commit {short(sha)} message\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "role"),
+    [
+        ({"GIT_AUTHOR_NAME": "Erika Musterfrau"}, "author"),
+        ({"GIT_AUTHOR_EMAIL": "erika.musterfrau@example.invalid"}, "author"),
+        ({"GIT_COMMITTER_NAME": "Erika Musterfrau"}, "committer"),
+        ({"GIT_COMMITTER_EMAIL": "erika.musterfrau@example.invalid"}, "committer"),
+    ],
+)
+def test_ci_term_in_identity(repo: Repo, env: dict[str, str], role: str) -> None:
+    repo.commit({"a.txt": "1\n"}, "first")
+    sha = repo.commit({"b.txt": "2\n"}, "second", env=env)
+    repo.commit({"c.txt": "3\n"}, "third")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, f"leak: commit {short(sha)} {role}\n")
+
+
+def test_ci_term_in_tag_message(repo: Repo) -> None:
+    three(repo)
+    repo.git("tag", "-a", "v1", "-m", "release one")
+    repo.git("tag", "-a", "v2", "-m", "release for Erika Musterfrau")
+    repo.git("tag", "light")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, f"leak: tag {short(repo.rev('v2'))}\n")
+
+
+def test_ci_term_in_path(repo: Repo) -> None:
+    repo.commit({"a.txt": "1\n"})
+    sha = repo.commit({"docs/erika-musterfrau.txt": "clean\n"})
+    r = ci(repo)
+    blob = repo.rev("HEAD:docs/erika-musterfrau.txt")
+    assert sha != blob
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", f"leak: path of {short(blob)}\n")
+
+
+def test_ci_term_in_pr_title(repo: Repo) -> None:
+    three(repo)
+    r = ci(repo, env={"MOSS_PR_TITLE": "Add Erika Musterfrau"})
+    assert (r.returncode, r.stderr) == (1, "leak: pr title\n")
+    r = ci(repo, env={"MOSS_PR_TITLE": "Add a thing"})
+    assert (r.returncode, r.stderr) == (0, "")
+    r = ci(repo, env={"MOSS_PR_TITLE": ""})
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_ci_space_and_umlaut_paths(repo: Repo) -> None:
+    repo.commit({"a b.txt": LEAK_LINE, "\u00fc.txt": "x\n" + LEAK_LINE, "clean.txt": "x\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: a b.txt:1\nleak: \u00fc.txt:2\n")
+
+
+def test_ci_one_blob_under_two_names_is_reported_once(repo: Repo) -> None:
+    repo.commit({"b.txt": LEAK_LINE, "a.txt": LEAK_LINE})
+    r = ci(repo)
+    assert r.stderr == "leak: a.txt:1\n"
+
+
+def test_ci_path_with_newline_is_escaped(repo: Repo) -> None:
+    repo.commit({"x\ny.txt": LEAK_LINE})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: x\\ny.txt:1\n")
+
+
+def test_ci_output_sorted(repo: Repo) -> None:
+    repo.commit({"z.txt": LEAK_LINE, "b.txt": "Erika Musterfrau\nErika Musterfrau\n"})
+    r = ci(repo)
+    assert r.stderr == "leak: b.txt:1\nleak: b.txt:2\nleak: z.txt:1\n"
+
+
+def test_ci_phone_number_in_blob(repo: Repo) -> None:
+    repo.commit({"p.txt": "x\nTel: +49 (151) 000-0000\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: p.txt:2\n")
+
+
+# ---- L9b
+
+
+def test_ci_term_in_old_name_of_renamed_file(repo: Repo) -> None:
+    repo.commit({"erika-musterfrau.txt": "clean\n"})
+    repo.git("mv", "erika-musterfrau.txt", "notes.txt")
+    repo.git("commit", "-q", "-m", "rename")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, f"leak: path of {short(repo.rev('HEAD:notes.txt'))}\n")
+
+
+def test_ci_term_in_path_of_second_copy_of_seen_blob(repo: Repo) -> None:
+    repo.commit({"a.txt": "same\n"})
+    repo.commit({"copy-erika-musterfrau.txt": "same\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, f"leak: path of {short(repo.rev('HEAD:a.txt'))}\n")
+
+
+def test_ci_blob_size_limit(repo: Repo) -> None:
+    repo.commit({"edge.txt": b"x" * 1048576, "big.txt": b"x" * 1048577})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: big.txt too large\n")
+
+
+def test_ci_big_blob_does_not_hide_a_later_hit(repo: Repo) -> None:
+    repo.commit({"a.txt": b"x" * 1048577, "z.txt": LEAK_LINE})
+    r = ci(repo)
+    assert r.stderr == "leak: a.txt too large\nleak: z.txt:1\n"
+
+
+# ---- L4c
+
+
+def test_ci_digit_run_limit(repo: Repo) -> None:
+    repo.commit({"ok.txt": "7" * 4096 + "\n", "long.txt": "7" * 4097 + "\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: long.txt digit run too long\n")
+    r = ci(repo, env={"MOSS_PR_TITLE": "7" * 4097})
+    assert "leak: pr title digit run too long\n" in r.stderr
+    repo.commit({"b.txt": "1\n"}, "7" * 4097)
+    assert re.search(r"leak: commit [0-9a-f]{12} message digit run too long\n", ci(repo).stderr)
+
+
+def test_ci_digit_run_limit_boundary(repo: Repo) -> None:
+    repo.commit({"ok.txt": "7" * 4096 + "\n"})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+# ---- L10
+
+
+def test_ci_reads_objects_not_the_working_copy(repo: Repo) -> None:
+    three(repo)
+    repo.write({"untracked.txt": LEAK_LINE})
+    assert ci(repo).returncode == 0
+    repo.write({"a.txt": LEAK_LINE})  # tracked file changed, not committed
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+# ---- L11
+
+
+def test_ci_binary_blob(repo: Repo) -> None:
+    repo.commit({"bin.dat": b"abc\x00def " + LEAK_LINE.encode()})
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: bin.dat binary\n")
+
+
+def test_ci_gitlink(repo: Repo) -> None:
+    repo.commit({"a.txt": "x\n"})
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{repo.rev('HEAD')},sub")
+    repo.git("commit", "-q", "-m", "gitlink")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: sub submodule\n")
+
+
+def test_ci_symlink_blob_is_text(repo: Repo) -> None:
+    repo.write({"a.txt": "x\n"})
+    os.symlink("Erika Musterfrau", repo.root / "ln")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "link")
+    r = ci(repo)
+    assert (r.returncode, r.stderr) == (1, "leak: ln:1\n")
+
+
+# ---- L12
+
+
+def test_no_key_or_hashes(repo: Repo) -> None:
+    three(repo)
+    expected = (2, "", "moss-leakcheck: leak list unavailable\n")
+    for env in ({"MOSS_LEAK_KEY": ""}, {"MOSS_LEAK_HASHES": ""}, {"MOSS_LEAK_HASHES": "  "}):
+        r = repo.run("ci", env=env)
+        assert (r.returncode, r.stdout, r.stderr) == expected
+    r = repo.run("ci", secrets=False)
+    assert (r.returncode, r.stdout, r.stderr) == expected
+
+
+CHECK_FAILED = (2, "", "moss-leakcheck: check failed\n")
+
+
+def test_git_not_on_path(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = ci(repo, env={"PATH": str(empty)})
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_outside_a_git_repo(repo: Repo, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    env = {"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    r = repo.run("ci", cwd=outside, env=env)
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+    r = repo.run("staged", cwd=outside, env=env)
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_empty_repo(repo: Repo) -> None:
+    r = ci(repo)  # no commit yet: git log fails
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_cat_file_fails(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    r = ci(repo, env=fake_git(tmp_path / "bin", "cat-file", "exit 1"))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "printf '0000000000000000000000000000000000000000 missing\\n'; exit 0",  # object missing
+        "read x; printf '%s blob nope\\n' $x; exit 0",  # size is not a number
+        "read x; printf 'x blob 3\\nabc\\n'; exit 0",  # answers for another object
+        "read x; printf '%s blob 5\\nab\\n' $x; exit 0",  # short content
+        "read x; printf '%s blob 2\\nabX' $x; exit 0",  # no newline after content
+        "read x; printf '%s blob 2000000\\nab' $x; exit 0",  # short oversized content
+        "exit 0",  # exits without answering
+    ],
+)
+def test_cat_file_bad_answers(repo: Repo, tmp_path: Path, script: str) -> None:
+    three(repo)
+    r = ci(repo, env=fake_git(tmp_path / "bin", "cat-file", script))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_cat_file_fails_after_answering(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    real = shutil.which("git")
+    r = ci(repo, env=fake_git(tmp_path / "bin", "cat-file", f'{real} "$@"; exit 3'))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+@pytest.mark.parametrize(
+    ("sub", "script"),
+    [
+        ("log", "printf 'garbage\\0'"),
+        ("log", "exit 1"),
+        ("rev-list", "echo 'not an id'"),
+        ("rev-list", "exit 1"),
+        ("for-each-ref", "printf 'a\\0'"),
+        ("for-each-ref", "printf 'nothex\\0body\\0\\n'"),
+        ("for-each-ref", "exit 1"),
+        ("diff", "printf ':100644 100644 aaaa bbbb M\\0'"),
+    ],
+)
+def test_other_git_failures(repo: Repo, tmp_path: Path, sub: str, script: str) -> None:
+    three(repo)
+    r = repo.run("staged" if sub == "diff" else "ci", env=fake_git(tmp_path / "bin", sub, script))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_second_log_unparsable(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    script = 'case "$*" in *%H*) printf "x\\0"; exit 0 ;; esac'
+    r = ci(repo, env=fake_git(tmp_path / "bin", "log", script))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+def test_unexpected_exception_is_check_failed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*args: object) -> None:
+        raise RuntimeError("secret detail")
+
+    for name in ("MOSS_LEAK_KEY", "MOSS_LEAK_HASHES"):
+        monkeypatch.setenv(name, SECRET_ENV[name])
+    monkeypatch.setattr(leakcheck, "scan_ci", boom)
+    assert leakcheck.main(["ci"]) == 2
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "moss-leakcheck: check failed\n")
+
+
+def test_usage_errors(repo: Repo) -> None:
+    for args in ([], ["nope"], ["msg"], ["ci", "--bogus"]):
+        r = repo.run(*args)
+        assert r.returncode == 2
+        assert r.stdout == ""
+
+
+def test_env_file_option(repo: Repo, tmp_path: Path) -> None:
+    three(repo)
+    env_file = tmp_path / "leak.env"
+    env_file.write_text(f"MOSS_LEAK_KEY={KEY}\nMOSS_LEAK_HASHES={' '.join(HASHES)}\n")
+    env_file.chmod(0o600)
+    repo.write({"n.txt": LEAK_LINE})
+    repo.git("add", "-A")
+    r = repo.run("staged", "--env-file", str(env_file), secrets=False)
+    assert (r.returncode, r.stderr) == (1, "leak: n.txt:1\n")
+    env_file.chmod(0o644)
+    r = repo.run("staged", "--env-file", str(env_file), secrets=False)
+    assert (r.returncode, r.stdout, r.stderr) == (2, "", "moss-leakcheck: leak list unavailable\n")
+
+
+# ---- L13
+
+
+def test_staged_blob_with_clean_working_copy(repo: Repo) -> None:
+    three(repo)
+    repo.write({"n.txt": f"x\n{LEAK_LINE}"})
+    repo.git("add", "n.txt")
+    repo.write({"n.txt": "clean now\n"})
+    r = repo.run("staged")
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", "leak: n.txt:2\n")
+
+
+def test_staged_term_only_in_working_copy(repo: Repo) -> None:
+    three(repo)
+    repo.write({"a.txt": LEAK_LINE})
+    assert repo.run("staged").returncode == 0
+    repo.write({"u.txt": LEAK_LINE})
+    assert repo.run("staged").returncode == 0
+    repo.git("add", "-N", "u.txt")  # intent to add: the index holds the empty blob, not the content
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_staged_nothing_staged(repo: Repo) -> None:
+    three(repo)
+    r = repo.run("staged")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_staged_in_a_repo_without_commits(repo: Repo) -> None:
+    repo.write({"n.txt": LEAK_LINE})
+    repo.git("add", "-A")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: n.txt:1\n")
+
+
+def test_staged_space_and_umlaut_paths(repo: Repo) -> None:
+    three(repo)
+    repo.write({"a b.txt": LEAK_LINE, "ü.txt": "x\n" + LEAK_LINE})
+    repo.git("add", "-A")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: a b.txt:1\nleak: ü.txt:2\n")
+
+
+def test_staged_symlink_target(repo: Repo) -> None:
+    three(repo)
+    os.symlink("Erika Musterfrau", repo.root / "ln")
+    repo.git("add", "-A")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: ln:1\n")
+
+
+def test_staged_gitlink(repo: Repo) -> None:
+    three(repo)
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{repo.rev('HEAD')},sub")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: sub submodule\n")
+
+
+def test_staged_path_with_term(repo: Repo) -> None:
+    three(repo)
+    repo.write({"erika-musterfrau.txt": "clean\n"})
+    repo.git("add", "-A")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, f"leak: path of {short(repo.rev(':erika-musterfrau.txt'))}\n")
+
+
+def test_staged_binary_and_big(repo: Repo) -> None:
+    three(repo)
+    repo.write({"bin.dat": b"\x00", "big.txt": b"x" * 1048577})
+    repo.git("add", "-A")
+    r = repo.run("staged")
+    assert r.stderr == "leak: big.txt too large\nleak: bin.dat binary\n"
+
+
+def test_staged_added_and_modified_files(repo: Repo) -> None:
+    three(repo)
+    repo.write({"new.txt": LEAK_LINE})
+    repo.git("add", "-A")
+    assert repo.run("staged").stderr == "leak: new.txt:1\n"
+    repo.write({"a.txt": f"one\nthree\n{LEAK_LINE}"})
+    repo.git("add", "a.txt")
+    assert repo.run("staged").stderr == "leak: a.txt:3\nleak: new.txt:1\n"
+
+
+def test_staged_deleted_file_is_not_checked(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n", "leaky.txt": LEAK_LINE})
+    repo.git("rm", "-q", "leaky.txt")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_staged_rename_is_checked(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n", "old.txt": "x\n" + LEAK_LINE + "y\nz\nw\n"})
+    repo.git("mv", "old.txt", "new.txt")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: new.txt:2\n")
+
+
+def test_staged_rename_with_term_in_the_old_name(repo: Repo) -> None:
+    repo.commit({"a.txt": "one\n", "erika-musterfrau.txt": "x\ny\nz\nw\nv\n"})
+    repo.git("mv", "erika-musterfrau.txt", "new.txt")
+    assert "R100" in repo.git("diff", "--cached", "--raw", "--no-abbrev")
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, f"leak: path of {short(repo.rev(':new.txt'))}\n")
+
+
+def test_staged_copy_is_checked(repo: Repo) -> None:
+    repo.git("config", "diff.renames", "copies")
+    original = "".join(f"line {n}\n" for n in range(20))
+    repo.commit({"a.txt": original})
+    repo.write({"a.txt": original + "changed\n", "b.txt": original + LEAK_LINE})
+    repo.git("add", "-A")
+    assert re.search(r" C\d+\t", repo.git("diff", "--cached", "--raw", "--no-abbrev"))
+    r = repo.run("staged")
+    assert (r.returncode, r.stderr) == (1, "leak: b.txt:21\n")
+
+
+# ---- L14
+
+
+def test_msg_with_term(repo: Repo, tmp_path: Path) -> None:
+    f = tmp_path / "COMMIT_EDITMSG"
+    f.write_text("subject\n\nabout Erika Musterfrau\n")
+    r = repo.run("msg", str(f))
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", "leak: commit message\n")
+    f.write_text("subject\n\nabout a thing\n# Please enter the commit message\n")
+    r = repo.run("msg", str(f))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_msg_phone_digits_long_run_and_stdin(repo: Repo, tmp_path: Path) -> None:
+    f = tmp_path / "m"
+    f.write_text("call 0151 0000000 now\n")
+    assert repo.run("msg", str(f)).stderr == "leak: commit message\n"
+    f.write_text("7" * 4097 + "\n")
+    assert repo.run("msg", str(f)).stderr == "leak: commit message digit run too long\n"
+    r = repo.run("msg", "/dev/stdin", data=b"Erika Musterfrau\n")
+    assert (r.returncode, r.stderr) == (1, "leak: commit message\n")
+
+
+def test_msg_missing_file(repo: Repo, tmp_path: Path) -> None:
+    r = repo.run("msg", str(tmp_path / "none"))
+    assert (r.returncode, r.stdout, r.stderr) == CHECK_FAILED
+
+
+# ---- L16 and new-key
+
+
+def test_hash_digests_sorted_and_deduplicated(repo: Repo) -> None:
+    data = b"Erika Musterfrau\n+49 151 0000000\n\nErika Musterfrau\n0151 0000000\n"
+    r = repo.run("hash", data=data, outputs_digests=True)
+    assert (r.returncode, r.stderr) == (0, "")
+    assert r.stdout.splitlines() == HASHES
+    assert r.stdout == "".join(f"{h}\n" for h in sorted(HASHES))
+    assert len(r.stdout.splitlines()) == 2
+
+
+def test_hash_crlf_and_empty(repo: Repo) -> None:
+    r = repo.run("hash", data=b"Erika Musterfrau\r\n\r\n", outputs_digests=True)
+    assert r.stdout == f"{leakcheck.digest(bytes.fromhex(KEY), TERM)}\n"
+    r = repo.run("hash", data=b"", outputs_digests=True)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_hash_bad_term_names_the_line_only(repo: Repo) -> None:
+    r = repo.run("hash", data=b"Erika Musterfrau\n\na b c d\n")
+    assert (r.returncode, r.stdout, r.stderr) == (2, "", "moss-leakcheck: term invalid on line 3\n")
+    r = repo.run("hash", data=b"0123456\n")
+    assert r.stderr == "moss-leakcheck: term invalid on line 1\n"
+
+
+def test_hash_needs_only_the_key(repo: Repo) -> None:
+    r = repo.run("hash", env={"MOSS_LEAK_HASHES": ""}, data=b"x\n", outputs_digests=True)
+    assert r.returncode == 0
+    r = repo.run("hash", secrets=False, data=b"x\n")
+    assert (r.returncode, r.stderr) == (2, "moss-leakcheck: leak list unavailable\n")
+    r = repo.run("hash", data=b"\xff\n")
+    assert (r.returncode, r.stderr) == (2, "moss-leakcheck: check failed\n")
+
+
+def test_hash_matches_what_ci_compares(repo: Repo) -> None:
+    key = bytes.fromhex(KEY)
+    assert HASHES == sorted({leakcheck.digest(key, leakcheck.normalize_term(t)) for t in (TERM, PHONE)})
+
+
+def test_new_key(repo: Repo) -> None:
+    first = repo.run("new-key", secrets=False)
+    second = repo.run("new-key", secrets=False)
+    assert re.fullmatch(r"[0-9a-f]{64}\n", first.stdout)
+    assert first.stdout != second.stdout
+    assert (first.returncode, first.stderr) == (0, "")

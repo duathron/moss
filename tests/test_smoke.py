@@ -146,7 +146,7 @@ def test_s12_db_start(tmp_path: Path) -> None:
     assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     c = sqlite3.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone() == (2,)
+    assert c.execute("PRAGMA user_version").fetchone() == (3,)
     c.close()
 
 

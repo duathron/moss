@@ -101,7 +101,7 @@ def test_s1_fresh_database(tmp_path: Path) -> None:
         "secure_delete": 1,
         "busy_timeout": 5000,
         "application_id": MOSS_APP_ID,
-        "user_version": 2,
+        "user_version": N,
     }
     got = {k: scalar(c, f"PRAGMA {k}") for k in want}
     assert got == want
@@ -1048,7 +1048,7 @@ def columns(c: sqlite3.Connection, table: str) -> list[str]:
 
 def test_a1_fresh_store_has_member_audit_tables(tmp_path: Path) -> None:
     c = open_store(fresh(tmp_path))
-    assert scalar(c, "PRAGMA user_version") == 2
+    assert scalar(c, "PRAGMA user_version") == N
     assert columns(c, "member") == ["id", "channel", "address", "role", "active"]
     assert columns(c, "audit") == ["id", "at", "event", "member_id"]
     assert columns(c, "audit_drop") == ["hour", "event", "n"]
@@ -1064,7 +1064,7 @@ def test_a2_v1_database_migrates_to_v2(tmp_path: Path, monkeypatch: pytest.Monke
         assert scalar(c, "PRAGMA user_version") == 1
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 2
+    assert scalar(c, "PRAGMA user_version") == N
     assert c.execute("SELECT key, value FROM app_meta").fetchall() == [("k", "v")]
     assert (
         scalar(
@@ -1096,6 +1096,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
     pins = [
         "585dfdbfc79381e9b6fb65d67e2b5ab88d4e7b844ca7effdb1e1037c3b43c8ad",
         "e37e3cdba2f6048f65dc549b9ffed82d9ac0e74c72dd34a5659bb881f5ee7e53",
+        "a196548e6bf6fb11c0e4fca67996e623833bd80e7c6ef73bdbf48c6f0da30be9",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1116,7 +1117,7 @@ def test_d1_create_true_makes_store(tmp_path: Path) -> None:
     open_store(p, create=True).close()
     assert mode(p) == 0o600
     c = open_store(p, create=False)
-    assert scalar(c, "PRAGMA user_version") == 2
+    assert scalar(c, "PRAGMA user_version") == N
     c.close()
 
 
@@ -1293,3 +1294,108 @@ def test_audit_drop_clauses(real: sqlite3.Connection) -> None:
     refuses(real, D, "2026-12-06T16", "gate_failed", "abc")  # STRICT
     refuses(real, D, None, "gate_failed", 1)
     refuses(real, D, b"x", "gate_failed", 1)  # STRICT: a blob is not TEXT
+
+
+# --- migration 3: reminder (part 1a, rows E1-E3) ---
+
+
+def test_e1_fresh_store_has_reminder_table_and_partial_index(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert scalar(c, "PRAGMA user_version") == 3
+    assert columns(c, "reminder") == ["id", "member_id", "text", "due_at", "claimed_at", "done_at", "outcome"]
+    idx = c.execute("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'reminder_open'").fetchall()
+    assert len(idx) == 1
+    assert "WHERE done_at IS NULL" in idx[0][0]
+    assert [r[2] for r in c.execute("PRAGMA index_xinfo(reminder_open)") if r[5] == 1] == ["due_at", "id"]
+    assert scalar(c, "SELECT [unique] FROM pragma_index_list('reminder') WHERE name = 'reminder_open'") == 0
+    assert scalar(c, "SELECT partial FROM pragma_index_list('reminder') WHERE name = 'reminder_open'") == 1
+    assert scalar(c, "SELECT strict FROM pragma_table_list WHERE name = 'reminder'") == 1
+    c.close()
+
+
+def test_e2_v2_database_migrates_to_v3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:2])
+        c = open_store(p)
+        c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+        c.execute("INSERT INTO audit (event, member_id) VALUES ('accepted', 7351)")
+        assert scalar(c, "PRAGMA user_version") == 2
+        assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'reminder'").fetchall() == []
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 3
+    assert c.execute("SELECT id, channel, address, role, active FROM member").fetchall() == [
+        (7351, "cli", "local", "parent", 1)
+    ]
+    assert c.execute("SELECT event, member_id FROM audit").fetchall() == [("accepted", 7351)]
+    assert scalar(c, "SELECT count(*) FROM reminder") == 0
+    c.close()
+
+
+def _reminder_conn(tmp_path: Path) -> sqlite3.Connection:
+    c = open_store(fresh(tmp_path))
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    return c
+
+
+_INS = "INSERT INTO reminder (member_id, text, due_at, done_at, outcome) VALUES (?, ?, ?, ?, ?)"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param((7351, "", 1, None, None), id="text-empty"),
+        pytest.param((7351, "a" * 501, 1, None, None), id="text-501"),
+        pytest.param((7351, "x", -1, None, None), id="due-negative"),
+        pytest.param((7351, "x", 253402300800, None, None), id="due-too-large"),
+        pytest.param((7351, "x", 1, None, "x"), id="outcome-bogus"),
+        pytest.param((7351, "x", 1, None, "sent"), id="outcome-without-done"),
+        pytest.param((7351, "x", 1, 5, None), id="done-without-outcome"),
+        pytest.param((9999, "x", 1, None, None), id="member-unknown"),
+        pytest.param((None, "x", 1, None, None), id="member-null"),
+        pytest.param((7351, "x", 1.5, None, None), id="due-float-strict"),
+        pytest.param((7351, None, 1, None, None), id="text-null"),
+        pytest.param((7351, "x", None, None, None), id="due-null"),
+    ],
+)
+def test_e3_reminder_constraints_refuse(tmp_path: Path, args: tuple[object, ...]) -> None:
+    c = _reminder_conn(tmp_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(_INS, args)
+    assert scalar(c, "SELECT count(*) FROM reminder") == 0
+    c.close()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param((7351, "a", 1, None, None), id="text-1"),
+        pytest.param((7351, "a" * 500, 1, None, None), id="text-500"),
+        pytest.param((7351, "x", 0, None, None), id="due-0"),
+        pytest.param((7351, "x", 253402300799, None, None), id="due-max"),
+        pytest.param((7351, "x", 1, 5, "sent"), id="done-sent"),
+        pytest.param((7351, "x", 1, 5, "member_inactive"), id="done-member-inactive"),
+    ],
+)
+def test_e3_reminder_constraints_accept(tmp_path: Path, args: tuple[object, ...]) -> None:
+    c = _reminder_conn(tmp_path)
+    c.execute(_INS, args)
+    assert scalar(c, "SELECT count(*) FROM reminder") == 1
+    c.close()
+
+
+def test_e3_reminder_fk_checked_with_foreign_keys_on(tmp_path: Path) -> None:
+    c = _reminder_conn(tmp_path)
+    c.execute(_INS, (7351, "x", 1, None, None))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("DELETE FROM member WHERE id = 7351")
+    c.close()
+
+
+def test_e3_claimed_at_is_optional_and_integer(tmp_path: Path) -> None:
+    c = _reminder_conn(tmp_path)
+    c.execute("INSERT INTO reminder (member_id, text, due_at, claimed_at) VALUES (7351, 'x', 1, 5)")
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO reminder (member_id, text, due_at, claimed_at) VALUES (7351, 'x', 1, 'abc')")
+    c.close()

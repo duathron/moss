@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from moss.parse import MAX_WHEN, Unclear, parse_when
+from moss.parse import MAX_WHEN, Proposal, Unclear, parse, parse_when
 from moss.scheduler import TZ
 
 NOW = datetime(2027, 1, 15, 9, 0, tzinfo=TZ)  # Friday; 1_800_000_000 is 2027-01-15 09:00 Berlin
@@ -403,3 +403,284 @@ def test_P22_parse_when_without_trigger() -> None:
     assert when("um 8") == "2027-01-16T08:00:00+01:00"
     assert when("morgen") == T
     assert when("") == T
+
+
+# ---- Task 2: parse -------------------------------------------------------------------------------
+
+X = Unclear("text")
+
+
+def pr(message: str, now: datetime = NOW) -> tuple[str, str] | Unclear | None:
+    r = parse(message, now)
+    if r is None or isinstance(r, Unclear):
+        return r
+    assert isinstance(r, Proposal)
+    return iso(r.at), r.text
+
+
+def test_proposal_is_frozen() -> None:
+    p = Proposal(NOW, "x")
+    assert (p.at, p.text) == (NOW, "x")
+    with pytest.raises(AttributeError):
+        p.text = "y"  # type: ignore[misc]
+
+
+def test_P1() -> None:
+    assert pr("Erinnere mich morgen um 15 Uhr an den Zahnarzt") == ("2027-01-16T15:00:00+01:00", "den Zahnarzt")
+
+
+def test_P2() -> None:
+    assert pr("Erinnerung: heute 18:30 an Muster anrufen") == ("2027-01-15T18:30:00+01:00", "Muster anrufen")
+    assert pr("erinnerung heute um 18:30 dass Muster anruft") == ("2027-01-15T18:30:00+01:00", "Muster anruft")
+
+
+def test_P3_to_P8_through_parse() -> None:
+    a = "Erinnere mich "
+    assert pr(a + "um 8 Uhr an Turnbeutel") == ("2027-01-16T08:00:00+01:00", "Turnbeutel")
+    assert pr(a + "um 10 Uhr an Turnbeutel") == ("2027-01-15T10:00:00+01:00", "Turnbeutel")
+    assert pr(a + "um 8 an Turnbeutel") == ("2027-01-16T08:00:00+01:00", "Turnbeutel")
+    assert pr(a + "am Dienstag um 7:15 an Elternabend") == ("2027-01-19T07:15:00+01:00", "Elternabend")
+    assert pr(a + "Dienstag 7:15 an Elternabend") == ("2027-01-19T07:15:00+01:00", "Elternabend")
+    assert pr(a + "Freitag um 10 an X") == ("2027-01-15T10:00:00+01:00", "X")
+    assert pr(a + "Freitag um 8 an X") == ("2027-01-22T08:00:00+01:00", "X")
+    assert pr(a + "nächsten Freitag um 10 an X") == T
+    assert pr(a + "am 24.12. um 15:00 an Geschenke") == ("2027-12-24T15:00:00+01:00", "Geschenke")
+    assert pr(a + "am 24.12 um 15 Uhr an Geschenke") == ("2027-12-24T15:00:00+01:00", "Geschenke")
+    assert pr(a + "am 10.01. um 9 an X") == ("2028-01-10T09:00:00+01:00", "X")
+    assert pr(a + "am 15.01. um 9 an X") == ("2028-01-15T09:00:00+01:00", "X")
+    assert pr(a + "am 1.2.2027 um 9 an X") == ("2027-02-01T09:00:00+01:00", "X")
+    for w in ("am 1.1.2027 um 9", "am 1.2.28 um 9", "am 1.1.0000 um 9"):
+        assert pr(f"{a}{w} an X") == T
+    assert pr(a + "in 20 Minuten an den Ofen") == ("2027-01-15T09:20:00+01:00", "den Ofen")
+    assert pr(a + "in 2 Stunden an den Ofen") == ("2027-01-15T11:00:00+01:00", "den Ofen")
+    assert pr(a + "in einer Stunde an den Ofen") == ("2027-01-15T10:00:00+01:00", "den Ofen")
+    assert pr(a + "in 3 Tagen an den Ofen") == ("2027-01-18T09:00:00+01:00", "den Ofen")
+
+
+def test_P8b_P8c_P14_P14b_P14c_P18_P18b_through_parse() -> None:
+    spring = datetime(2027, 3, 28, 1, 30, tzinfo=TZ)
+    assert pr("Erinnere mich in 2 Stunden an X", spring) == ("2027-03-28T04:30:00+02:00", "X")
+    autumn = datetime(2027, 10, 31, 1, 30, tzinfo=TZ)
+    assert pr("Erinnere mich in 2 Stunden an X", autumn) == ("2027-10-31T02:30:00+01:00", "X")
+    utc = datetime(2027, 1, 15, 23, 30, tzinfo=UTC)
+    assert pr("Erinnere mich heute um 10 an X", utc) == ("2027-01-16T10:00:00+01:00", "X")
+    assert pr("Erinnere mich am 28.03. um 2:30 an X") == ("2027-03-28T03:30:00+02:00", "X")
+    assert pr("Erinnere mich am 31.10. um 2:30 an X") == ("2027-10-31T02:30:00+02:00", "X")
+    fold = datetime(2027, 10, 31, 2, 15, fold=1, tzinfo=TZ)
+    assert pr("Erinnere mich um 2:30 Uhr an X", fold) == ("2027-11-01T02:30:00+01:00", "X")
+    assert pr("Erinnere mich in 3 Tagen an X", datetime(2027, 3, 25, 2, 30, tzinfo=TZ)) == (
+        "2027-03-28T03:30:00+02:00",
+        "X",
+    )
+    assert pr("Erinnere mich in 3 Tagen an X", datetime(2027, 1, 15, 9, 0, 45, tzinfo=TZ)) == (
+        "2027-01-18T09:00:00+01:00",
+        "X",
+    )
+    assert pr("Erinnere mich am 1.2.2032 um 9 an X") == ("2032-02-01T09:00:00+01:00", "X")
+    assert pr("Erinnere mich am 1.2.2033 um 9 an X") == T
+    assert pr("Erinnere mich um 9 an X", datetime(9999, 12, 31, 23, 30, tzinfo=UTC)) == T
+    new_year = datetime(2027, 12, 31, 23, 30, tzinfo=TZ)
+    assert pr("Erinnere mich morgen um 8 an X", new_year) == ("2028-01-01T08:00:00+01:00", "X")
+    assert pr("Erinnere mich am 1.1. um 8 an X", new_year) == ("2028-01-01T08:00:00+01:00", "X")
+    leap = "Erinnere mich am 29.02. um 9 an X"
+    assert pr(leap, datetime(2028, 3, 1, 9, 0, tzinfo=TZ)) == T
+    assert pr(leap, datetime(2027, 3, 1, 9, 0, tzinfo=TZ)) == T
+    assert pr(leap, datetime(2028, 1, 15, 9, 0, tzinfo=TZ)) == ("2028-02-29T09:00:00+01:00", "X")
+
+
+@pytest.mark.parametrize(
+    "m",
+    ["Erinnere mich morgen an den Müll", "Erinnere mich an den Müll", "Erinnere mich an den Müll morgen um 9"],
+)
+def test_P9(m: str) -> None:
+    assert pr(m) == T
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        "Erinnere mich morgen um 15 Uhr",
+        "Erinnere mich morgen um 15 Uhr an",
+        "Erinnere mich morgen um 15 Uhr dass",
+        "Erinnere mich morgen um 15 Uhr an  .",
+        "Erinnere mich morgen um 15 Uhr an !",
+        "Erinnere mich morgen um 15 Uhr daran, dass",
+        "Erinnere mich morgen um 15 Uhr an   ",
+    ],
+)
+def test_P10(m: str) -> None:
+    assert pr(m) == X
+
+
+def test_P10b() -> None:
+    assert pr("Erinnere mich morgen um 9 an Zahnarzt .") == ("2027-01-16T09:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere  mich, morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnerung:morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Bitte, erinnere mich morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnerung, morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnerung,morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("erinner mich morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich: morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 an X!") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 an X.") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 an X..") == ("2027-01-16T09:00:00+01:00", "X.")
+    assert pr("Erinnere mich morgen um 9 an X?") == ("2027-01-16T09:00:00+01:00", "X?")
+    assert pr("  Erinnere mich morgen um 9 an X  ") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9  an   Zahnarzt") == ("2027-01-16T09:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere mich\tmorgen um 9\tan\nX") == ("2027-01-16T09:00:00+01:00", "X")
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        "Erinnere mich 12 an Eier",
+        "Erinnere mich morgen 9 an X",
+        "Erinnere mich morgen um 9 Zahnarzt anrufen",
+        "Erinnere mich",
+        "Erinnerung",
+        "Erinnere mich an",
+        "Erinnere mich morgen um 9 Uhr, an X",
+        "Erinnere mich morgen anum 9 an X",
+        "Erinnere mich morgen um 9 Uhr bei X",
+    ],
+)
+def test_P10c(m: str) -> None:
+    assert pr(m) == T
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        "Wann kommt der Bus?",
+        "Hilfe",
+        "",
+        "   ",
+        "Zahnarzt morgen 15 Uhr",
+        "Kannst du mich morgen erinnern",
+        "Erinnerungen morgen um 9 an X",
+        "Erinnerungsdienst morgen um 9 an X",
+        "Erinnere mir morgen um 9 an X",
+        "Erinnere mich.morgen um 9 an X",
+        "Erinnermich morgen um 9 an X",
+        "Ich möchte eine Erinnerung morgen um 9 an X",
+        "Bitte, bitte erinnere mich morgen um 9 an X",
+        "Bitteerinnere mich morgen um 9 an X",
+    ],
+)
+def test_P11_none(m: str) -> None:
+    assert pr(m) is None
+
+
+def test_P11_bitte_alone_is_a_trigger_only_with_a_word() -> None:
+    assert pr("Bitte Erinnerung morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Bitte erinnere mich") == T
+    assert pr("Erinnere mich: ") == T
+
+
+@pytest.mark.parametrize(
+    "w",
+    ["um 24 Uhr", "um 15:60", "am 31.02.", "am 0.1.", "in 0 Minuten", "in 1000 Minuten", "um 3", "um 15.30"],
+)
+def test_P12_through_parse(w: str) -> None:
+    assert pr(f"Erinnere mich {w} an X") == T
+    assert pr("Erinnere mich um 3 Uhr an X") == ("2027-01-16T03:00:00+01:00", "X")
+
+
+@pytest.mark.parametrize(
+    "w",
+    [
+        "morgen um 15 Uhr um 16 Uhr",
+        "heute morgen um 9",
+        "morgen in 2 Stunden",
+        "heute um 8 abends",
+        "morgen um 9 Uhr 30",
+    ],
+)
+def test_P13_through_parse(w: str) -> None:
+    assert pr(f"Erinnere mich {w} an X") == T
+
+
+def test_P15() -> None:
+    assert pr("ERINNERE MICH MORGEN UM 15 UHR AN Zahnarzt") == ("2027-01-16T15:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere mich morgen um 15 Uhr AN Zahnarzt") == ("2027-01-16T15:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere mich morgen um 15 Uhr DASS Zahnarzt") == ("2027-01-16T15:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere mich morgen um 15 Uhr DARAN, DASS Zahnarzt") == ("2027-01-16T15:00:00+01:00", "Zahnarzt")
+    assert pr("Erinnere mich um \uff11\uff15 Uhr an X") == ("2027-01-15T15:00:00+01:00", "X")
+    assert pr("Erinnere mich um \u0661\u0665 Uhr an X") == T
+    assert pr("Bitte erinnere mich morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("BITTE, ERINNERE MICH morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("ERINNERUNG morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("ERINNER MICH morgen um 9 an X") == ("2027-01-16T09:00:00+01:00", "X")
+
+
+def test_P16_text_is_verbatim_and_not_searched() -> None:
+    assert pr("Erinnere mich morgen um 9 an Guten Morgen sagen") == ("2027-01-16T09:00:00+01:00", "Guten Morgen sagen")
+    assert pr("Erinnere mich um 15 Uhr an Mittwoch-Treffen") == ("2027-01-15T15:00:00+01:00", "Mittwoch-Treffen")
+    assert pr("Erinnere mich morgen um 9 an Maßnahmen für Straße") == (
+        "2027-01-16T09:00:00+01:00",
+        "Maßnahmen für Straße",
+    )
+    assert pr("Erinnere mich morgen um 9 an H\u2082O \u00bd m\u00b2") == (
+        "2027-01-16T09:00:00+01:00",
+        "H\u2082O \u00bd m\u00b2",
+    )
+    assert pr("Erinnere mich morgen um 9 an Anruf an Muster dass morgen") == (
+        "2027-01-16T09:00:00+01:00",
+        "Anruf an Muster dass morgen",
+    )
+
+
+def test_P16b() -> None:
+    assert pr("Erinnere mich morgen um 9 daran, dass X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 daran dass X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 an zu Hause anrufen") == ("2027-01-16T09:00:00+01:00", "zu Hause anrufen")
+    assert pr("Erinnere mich morgen um 9 dass X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 daran,   dass X") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr("Erinnere mich morgen um 9 daran, an X") == T  # 'daran,' alone is not a connector word
+    assert pr("Erinnere mich morgen um 9 dasselbe X") == T
+    assert pr("Erinnere mich morgen um 9 anrufen X") == T
+    assert pr("Erinnere mich morgen um 9 Zahnarzt dass X") == T
+    assert pr("Erinnere mich morgen um 9 X an") == T
+
+
+def test_P17_parse_naive_now_raises() -> None:
+    n = datetime(2027, 1, 15, 9, 0)
+    for m in ("Erinnere mich morgen um 9 an X", "Hilfe", ""):
+        with pytest.raises(ValueError):
+            parse(m, n)
+
+
+def test_P20_text_refused_by_text_ok() -> None:
+    base = "Erinnere mich morgen um 9 an "
+    assert pr(base + "x" * 500) == ("2027-01-16T09:00:00+01:00", "x" * 500)
+    assert pr(base + "x" * 501) == X
+    assert pr(base + "a\u202eb") == X
+    assert pr(base + "a\u200bb") == X
+    assert pr(base + "a\u00a0b") == X
+    assert pr(base + "a\x00b") == X
+    assert pr(base + "   X   ") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr(base + "X ! ") == ("2027-01-16T09:00:00+01:00", "X")
+    assert pr(base + "x" * 500 + ".") == ("2027-01-16T09:00:00+01:00", "x" * 500)
+
+
+def test_P21_hostile_sizes_through_parse() -> None:
+    pre = "Erinnere mich "
+    msgs = [
+        pre + "x" * (MAX_WHEN + 1) + " an X",
+        pre + "9" * 4000 + " an X",
+        pre + "\ufdfa" * 1365 + " an X",
+        (pre + "9" * 4000 + " an X")[:4096],
+        pre + " " * 4000 + "morgen um 9 an X",
+    ]
+    for m in msgs:
+        best = 1.0
+        for _ in range(5):
+            t0 = time.perf_counter()
+            r = parse(m, NOW)
+            best = min(best, time.perf_counter() - t0)
+        assert best < 0.05
+        assert r == T or (isinstance(r, Proposal) and r.text == "X")
+    assert parse(msgs[0], NOW) == T
+    assert parse(msgs[1], NOW) == T
+    assert parse(msgs[2], NOW) == T
+    assert parse(msgs[4], NOW) == Proposal(datetime(2027, 1, 16, 9, 0, tzinfo=TZ), "X")

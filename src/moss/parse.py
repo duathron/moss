@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final, Literal
 
-from moss.scheduler import TZ
+from moss.scheduler import TZ, text_ok
 
 Missing = Literal["time", "text"]
 
@@ -23,6 +23,17 @@ MAX_YEAR_AHEAD: Final = 5
 class Unclear:
     missing: Missing
 
+
+@dataclass(frozen=True)
+class Proposal:
+    at: datetime
+    text: str
+
+
+_TRIGGER: Final = re.compile(
+    r"(?:bitte,?\s+)?(?:erinnere\s+mich|erinner\s+mich|erinnerung)(?:[,:]\s*|\s+|\Z)", re.IGNORECASE
+)
+_CONNECTOR: Final = re.compile(r"(?:^|\s)(?:daran,?\s+dass|dass|an)(?:\s|\Z)", re.IGNORECASE)
 
 _WEEKDAYS: Final = ("montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag")
 
@@ -150,3 +161,29 @@ def parse_when(when: str, now: datetime) -> datetime | Unclear:
     except ValueError, OverflowError, OSError:
         return unclear
     return unclear if at is None else at
+
+
+def parse(message: str, now: datetime) -> Proposal | Unclear | None:
+    """Parse ``[bitte] TRIGGER WHEN CONNECTOR TEXT``. ``None`` when the message is no reminder sentence."""
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    message = message.strip()
+    trigger = _TRIGGER.match(message)
+    if trigger is None:
+        return None
+    rest = message[trigger.end() :]
+    connector = _CONNECTOR.search(rest)
+    if connector is None:
+        when, text = rest, ""
+    else:
+        when, text = rest[: connector.start()], rest[connector.end() :]
+    at = parse_when(when, now)
+    if isinstance(at, Unclear):
+        return at
+    text = text.strip()
+    if text.endswith((".", "!")):
+        text = text[:-1]
+    text = text.strip()
+    if not text_ok(text):
+        return Unclear("text")
+    return Proposal(at, text)

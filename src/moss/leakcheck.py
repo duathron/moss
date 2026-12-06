@@ -39,7 +39,7 @@ class ConfigError(Exception):
 
 
 class GitError(Exception):
-    """git failed or printed something we cannot parse."""
+    """git failed or printed something we cannot parse. Carries no message: main prints a constant."""
 
 
 # ---------------------------------------------------------------- folding, terms, candidates
@@ -212,7 +212,7 @@ def _git(args: list[str]) -> bytes:
         check=False,
     )
     if done.returncode != 0:
-        raise GitError("git failed")
+        raise GitError()
     return done.stdout
 
 
@@ -240,7 +240,7 @@ class _Objects:
             self._proc.stdin.close()
         self._proc.wait()
         if exc_type is None and self._proc.returncode != 0:
-            raise GitError("cat-file failed")
+            raise GitError()
 
     def get(self, oid: str) -> tuple[str, bytes | None]:
         """(type, content). The content is None for an object over MAX_BLOB bytes (skipped, not kept)."""
@@ -250,7 +250,7 @@ class _Objects:
         stdin.flush()
         parts = stdout.readline().split()
         if len(parts) != 3 or parts[0].decode("ascii", "replace") != oid or not parts[2].isdigit():
-            raise GitError("cat-file failed")
+            raise GitError()
         kind, size = parts[1].decode("ascii", "replace"), int(parts[2])
         data: bytes | None = None
         if size > MAX_BLOB:
@@ -258,12 +258,12 @@ class _Objects:
             while left:
                 chunk = stdout.read(min(left, 65536))
                 if not chunk:
-                    raise GitError("cat-file failed")
+                    raise GitError()
                 left -= len(chunk)
         else:
             data = stdout.read(size)
             if len(data) != size or stdout.read(1) != b"\n":
-                raise GitError("cat-file failed")
+                raise GitError()
         return kind, data
 
 
@@ -279,12 +279,12 @@ def _raw_entries(data: bytes) -> list[tuple[str, str, str]]:
             continue
         meta = _RAW.fullmatch(token)
         if meta is None:
-            raise GitError("unparsable git output")
+            raise GitError()
         old_mode, new_mode, old_oid, new_oid, status = meta.groups()
         paths = tokens[i : i + (2 if status in "RC" else 1)]
         i += len(paths)
         if len(paths) != (2 if status in "RC" else 1):
-            raise GitError("unparsable git output")
+            raise GitError()
         if status in "RC":
             entries.append((old_mode, old_oid, paths[0]))  # the source keeps its own object
         mode, oid = (old_mode, old_oid) if status == "D" else (new_mode, new_oid)
@@ -367,7 +367,7 @@ def scan_ci(key: bytes, hashes: frozenset[str], title: str) -> set[str]:
     listing = _git(["rev-list", "--objects", "--no-object-names", "HEAD"]).decode("ascii", "replace").split("\n")
     oids = [line for line in listing if line]
     if not all(_OID.fullmatch(oid) for oid in oids):
-        raise GitError("unparsable git output")
+        raise GitError()
     _blobs(scan, oids, _names(entries))
     fields = "%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B"
     for record in _git(["log", "-z", f"--format={fields}", "HEAD"]).decode("utf-8", "replace").split("\0"):
@@ -375,7 +375,7 @@ def scan_ci(key: bytes, hashes: frozenset[str], title: str) -> set[str]:
             continue
         parts = record.split("\x1f", 5)
         if len(parts) != 6 or not _OID.fullmatch(parts[0]):
-            raise GitError("unparsable git output")
+            raise GitError()
         sha, author, author_mail, committer, committer_mail, message = parts
         scan.text(f"commit {sha[:12]} message", message)
         scan.text(f"commit {sha[:12]} author", author)
@@ -385,11 +385,11 @@ def scan_ci(key: bytes, hashes: frozenset[str], title: str) -> set[str]:
     refs = _git(["for-each-ref", "refs/tags", "--format=%(objectname)%00%(contents)%00"])
     tokens = refs.decode("utf-8", "replace").split("\0")
     if len(tokens) % 2 != 1:
-        raise GitError("unparsable git output")
+        raise GitError()
     for i in range(0, len(tokens) - 1, 2):
         sha = tokens[i].strip()
         if not _OID.fullmatch(sha):
-            raise GitError("unparsable git output")
+            raise GitError()
         scan.text(f"tag {sha[:12]}", tokens[i + 1])
     if title:
         scan.text("pr title", title)

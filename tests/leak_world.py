@@ -22,7 +22,7 @@ PY = [sys.executable, "-m", "moss.leakcheck"]
 
 
 def base_env(home: Path) -> dict[str, str]:
-    return {
+    env = {
         "PATH": os.environ["PATH"],
         "HOME": str(home),
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -31,6 +31,9 @@ def base_env(home: Path) -> dict[str, str]:
         "GIT_COMMITTER_NAME": "Test Committer",
         "GIT_COMMITTER_EMAIL": "committer@example.invalid",
     }
+    if "PYTHONPATH" in os.environ:  # the mutation sweep points the subprocesses at its mutated copy
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    return env
 
 
 class Repo:

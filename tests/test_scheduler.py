@@ -1,0 +1,465 @@
+import logging
+import sqlite3
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from moss import scheduler
+from moss.channel import Outbound, Sender
+from moss.scheduler import ReminderError, Tick, add_reminder, due, render, tick
+from moss.store import open_store
+
+NOW = 1_800_000_000  # 2027-01-15T08:00:00Z, 09:00 Berlin
+TEXT = "Zahnarzt Muster"
+LOCAL = Sender("cli", "local")
+
+
+def mkdb(tmp_path: Path) -> sqlite3.Connection:
+    d = tmp_path / "d"
+    d.mkdir(mode=0o700, exist_ok=True)
+    conn = open_store(d / "m.db")
+    conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    return conn
+
+
+def put(
+    conn: sqlite3.Connection,
+    rid: int,
+    due_at: int,
+    *,
+    member: int = 7351,
+    claimed_at: int | None = None,
+    text: str = TEXT,
+) -> None:
+    conn.execute(
+        "INSERT INTO reminder (id, member_id, text, due_at, claimed_at) VALUES (?, ?, ?, ?, ?)",
+        (rid, member, text, due_at, claimed_at),
+    )
+
+
+def row(conn: sqlite3.Connection, rid: int) -> tuple[int | None, int | None, str | None]:
+    return conn.execute("SELECT claimed_at, done_at, outcome FROM reminder WHERE id = ?", (rid,)).fetchone()
+
+
+class Sink:
+    def __init__(self, fail_on: dict[int, BaseException] | None = None) -> None:
+        self.sent: list[Outbound] = []
+        self.fail_on = fail_on or {}
+        self.calls = 0
+
+    def __call__(self, msg: Outbound) -> None:
+        self.calls += 1
+        if self.calls in self.fail_on:
+            raise self.fail_on[self.calls]
+        self.sent.append(msg)
+
+
+def texts(sink: Sink) -> list[str]:
+    return [m.text for m in sink.sent]
+
+
+def run_tick(conn: sqlite3.Connection, now: int, sink: Sink, only: str | None = "local", channel: str = "cli") -> Tick:
+    return tick(conn, now, channel, only, sink)
+
+
+# E4
+
+
+@pytest.mark.parametrize(
+    ("delta", "want"), [(1, "wait"), (0, "now"), (-300, "now"), (-301, "late"), (-299, "now"), (-100000, "late")]
+)
+def test_e4_due(delta: int, want: str) -> None:
+    assert due(NOW + delta, NOW) == want
+
+
+def test_e4_constants() -> None:
+    assert (scheduler.TICK_SECONDS, scheduler.LEASE_SECONDS, scheduler.LATE_AFTER_SECONDS) == (30, 120, 300)
+    assert (scheduler.MAX_DUE_AT, scheduler.MAX_TEXT) == (253402300799, 500)
+    assert str(scheduler.TZ) == "Europe/Berlin"
+
+
+# E5
+
+
+def test_e5_render() -> None:
+    assert render(TEXT, NOW, "now") == "Erinnerung: Zahnarzt Muster"
+    assert render(TEXT, 1774747800, "late") == "Erinnerung (verspätet, fällig 29.03. 03:30): Zahnarzt Muster"
+    assert render(TEXT, 1798120800, "late") == "Erinnerung (verspätet, fällig 24.12. 15:00): Zahnarzt Muster"
+    with pytest.raises(ValueError):
+        render(TEXT, NOW, "wait")
+
+
+# E6
+
+
+def test_e6_sends_due_rows_in_order(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 2, NOW - 10, text="zwei")
+    put(c, 1, NOW - 10, text="eins")
+    put(c, 3, NOW + 1, text="drei")
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(2, 0)
+    assert texts(s) == ["Erinnerung: eins", "Erinnerung: zwei"]
+    assert [m.recipient for m in s.sent] == [LOCAL, LOCAL]
+    assert row(c, 1) == (NOW, NOW, "sent")
+    assert row(c, 2) == (NOW, NOW, "sent")
+    assert row(c, 3) == (None, None, None)
+
+
+def test_e6_orders_by_due_at_before_id(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 5, text="spaet")
+    put(c, 2, NOW - 20, text="frueh")
+    s = Sink()
+    run_tick(c, NOW, s)
+    assert texts(s) == ["Erinnerung: frueh", "Erinnerung: spaet"]
+
+
+def test_e6_due_exactly_now_is_sent(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW)
+    assert run_tick(c, NOW, Sink()) == Tick(1, 0)
+
+
+# E7
+
+
+def test_e7_idempotent(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(1, 0)
+    assert run_tick(c, NOW, s) == Tick(0, 0)
+    assert run_tick(c, NOW + 10_000, s) == Tick(0, 0)
+    assert len(s.sent) == 1
+
+
+# E8
+
+
+def test_e8_inactive_member_is_marked_without_send(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    c.execute("UPDATE member SET active = 0 WHERE id = 7351")
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(1, 0)
+    assert s.sent == []
+    assert row(c, 1) == (NOW, NOW, "member_inactive")
+
+
+def test_e8_member_disabled_inside_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    real = scheduler._claim
+
+    def disable_then_claim(conn: sqlite3.Connection, rid: int, now: int) -> bool:
+        conn.execute("UPDATE member SET active = 0 WHERE id = 7351")
+        return real(conn, rid, now)
+
+    monkeypatch.setattr(scheduler, "_claim", disable_then_claim)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(1, 0)
+    assert s.sent == []
+    assert row(c, 1) == (NOW, NOW, "member_inactive")
+
+
+# E9, E9b
+
+
+def test_e9_other_channel_untouched(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'signal', 'local', 'parent')")
+    put(c, 1, NOW - 10, member=7352)
+    s = Sink()
+    assert run_tick(c, NOW, s, only=None) == Tick(0, 0)
+    assert s.sent == []
+    assert row(c, 1) == (None, None, None)
+
+
+def test_e9b_only_address_is_served(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'bob', 'parent')")
+    put(c, 1, NOW - 10, member=7351, text="fuer local")
+    put(c, 2, NOW - 10, member=7352, text="fuer bob")
+    s = Sink()
+    assert run_tick(c, NOW, s, only="local") == Tick(1, 0)
+    assert texts(s) == ["Erinnerung: fuer local"]
+    assert row(c, 1) == (NOW, NOW, "sent")
+    assert row(c, 2) == (None, None, None)
+
+
+def test_e9b_no_only_address_serves_the_channel(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'bob', 'parent')")
+    put(c, 1, NOW - 10, member=7351)
+    put(c, 2, NOW - 10, member=7352)
+    s = Sink()
+    assert run_tick(c, NOW, s, only=None) == Tick(2, 0)
+    assert {m.recipient for m in s.sent} == {LOCAL, Sender("cli", "bob")}
+
+
+# E10, E10b, E10c, E10d
+
+
+def test_e10_failing_send_is_retried_after_lease(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10, text="eins")
+    put(c, 2, NOW - 10, text="zwei")
+    s = Sink(fail_on={1: RuntimeError("SECRET Zahnarzt")})
+    assert run_tick(c, NOW, s) == Tick(1, 1)
+    assert texts(s) == ["Erinnerung: zwei"]
+    assert row(c, 1) == (NOW, None, None)
+    assert row(c, 2) == (NOW, NOW, "sent")
+    assert [r.getMessage() for r in caplog.records if r.name == "moss.scheduler"] == [
+        "reminder send failed: RuntimeError",
+        "reminders done: 1",
+    ]
+    assert run_tick(c, NOW + 119, s) == Tick(0, 0)
+    assert texts(s) == ["Erinnerung: zwei"]
+    assert run_tick(c, NOW + 120, s) == Tick(1, 0)
+    assert texts(s) == ["Erinnerung: zwei", "Erinnerung: eins"]
+    assert row(c, 1) == (NOW + 120, NOW + 120, "sent")
+
+
+def test_e10_all_failing_logs_only_failures_and_no_done_line(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    s = Sink(fail_on={1: OSError("x")})
+    assert run_tick(c, NOW, s) == Tick(0, 1)
+    assert [r.getMessage() for r in caplog.records if r.name == "moss.scheduler"] == ["reminder send failed: OSError"]
+
+
+def test_e10b_claim_in_the_future_is_expired(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10, claimed_at=NOW + 3600)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(1, 0)
+    assert len(s.sent) == 1
+    assert row(c, 1) == (NOW, NOW, "sent")
+
+
+@pytest.mark.parametrize(("ahead", "sends"), [(60, 0), (120, 0), (121, 1)])
+def test_e10d_live_claim_of_a_later_clock_is_not_stolen(tmp_path: Path, ahead: int, sends: int) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10, claimed_at=NOW + ahead)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(sends, 0)
+    assert len(s.sent) == sends
+
+
+def test_e10c_broken_pipe_propagates(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    put(c, 2, NOW - 10)
+    s = Sink(fail_on={1: BrokenPipeError()})
+    with pytest.raises(BrokenPipeError):
+        run_tick(c, NOW, s)
+    assert s.calls == 1
+    assert row(c, 1) == (NOW, None, None)
+    assert row(c, 2) == (None, None, None)
+
+
+# E11
+
+
+def test_e11_crash_after_claim_is_sent_after_lease(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 200, claimed_at=NOW - 120)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(1, 0)
+    assert len(s.sent) == 1
+
+
+def test_e11_live_claim_waits(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 200, claimed_at=NOW - 119)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(0, 0)
+    assert s.sent == []
+
+
+def test_done_row_is_never_sent_again_even_with_old_claim(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 200, claimed_at=NOW - 500)
+    c.execute("UPDATE reminder SET done_at = ?, outcome = 'sent' WHERE id = 1", (NOW - 400,))
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(0, 0)
+    assert s.sent == []
+
+
+# E12
+
+
+def test_e12_lost_claim_race_skips_the_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = mkdb(tmp_path)
+    b = open_store(tmp_path / "d" / "m.db")
+    put(a, 1, NOW - 10, text="eins")
+    put(a, 2, NOW - 10, text="zwei")
+    assert scheduler._claim(a, 1, NOW) is True
+    monkeypatch.setattr(scheduler, "_due_rows", lambda *args: [1, 2])
+    s = Sink()
+    assert run_tick(b, NOW, s) == Tick(1, 0)
+    assert texts(s) == ["Erinnerung: zwei"]
+    assert row(a, 1) == (NOW, None, None)
+    assert row(a, 2) == (NOW, NOW, "sent")
+    b.close()
+
+
+def test_claim_returns_false_for_done_and_for_live_claim(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10, claimed_at=NOW - 60)
+    put(c, 2, NOW - 10)
+    c.execute("UPDATE reminder SET done_at = 1, outcome = 'sent' WHERE id = 2")
+    assert scheduler._claim(c, 1, NOW) is False
+    assert scheduler._claim(c, 2, NOW) is False
+    assert scheduler._claim(c, 3, NOW) is False
+
+
+# E13, E14
+
+
+def test_e13_no_batch_limit(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    for i in range(1, 26):
+        put(c, i, NOW - 10)
+    s = Sink()
+    assert run_tick(c, NOW, s) == Tick(25, 0)
+    assert len(s.sent) == 25
+    assert run_tick(c, NOW, s) == Tick(0, 0)
+
+
+def test_e14_late_reminder_is_marked(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 400)
+    s = Sink()
+    run_tick(c, NOW, s)
+    assert s.sent[0].text.startswith("Erinnerung (verspätet, fällig ")
+    assert s.sent[0].text.endswith("): Zahnarzt Muster")
+
+
+def test_e14_on_time_reminder_is_not_marked(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 300)
+    s = Sink()
+    run_tick(c, NOW, s)
+    assert texts(s) == ["Erinnerung: Zahnarzt Muster"]
+
+
+def test_sqlite_errors_propagate(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    put(c, 1, NOW - 10)
+    c.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        run_tick(c, NOW, Sink())
+
+
+# add_reminder (rows E21/E21b share the rules; direct tests)
+
+AT = datetime(2027, 1, 15, 10, 0, tzinfo=timezone(timedelta(hours=1)))
+
+
+def test_add_reminder_stores_floor_of_the_instant(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    rid = add_reminder(c, 7351, TEXT, AT)
+    assert rid == 1
+    assert c.execute("SELECT member_id, text, due_at, claimed_at, done_at, outcome FROM reminder").fetchall() == [
+        (7351, TEXT, NOW + 3600, None, None, None)
+    ]
+    rid2 = add_reminder(c, 7351, TEXT, AT.replace(microsecond=900_000))
+    assert c.execute("SELECT due_at FROM reminder WHERE id = ?", (rid2,)).fetchone() == (NOW + 3600,)
+    assert rid2 == 2
+
+
+def test_add_reminder_floors_negative_fractions(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    add_reminder(c, 7351, TEXT, datetime(1970, 1, 1, 0, 0, 0, 500_000, tzinfo=UTC))
+    add_reminder(c, 7351, TEXT, datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC))
+    assert c.execute("SELECT due_at FROM reminder ORDER BY id").fetchall() == [(0,), (1,)]
+    with pytest.raises(ReminderError):
+        add_reminder(c, 7351, TEXT, datetime(1969, 12, 31, 23, 59, 59, 500_000, tzinfo=UTC))
+
+
+def test_add_reminder_accepts_range_ends_and_control(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    add_reminder(c, 7351, "Zahnarzt Muster 15 Uhr", AT)
+    add_reminder(c, 7351, "a", datetime(1970, 1, 1, tzinfo=UTC))
+    add_reminder(c, 7351, "a" * 500, datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC))
+    assert c.execute("SELECT count(*) FROM reminder").fetchone() == (3,)
+    assert c.execute("SELECT max(due_at) FROM reminder").fetchone() == (253402300799,)
+
+
+def _bad_cases() -> list[tuple[str, dict[str, object]]]:
+    utc = UTC
+    return [
+        ("naive", {"at": datetime(2027, 1, 15, 10, 0)}),
+        ("before-epoch", {"at": datetime(1969, 12, 31, 23, 59, tzinfo=utc)}),
+        ("year-1", {"at": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))}),
+        ("above-max-fraction", {"at": datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=utc)}),
+        ("above-max-offset", {"at": datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-1)))}),
+        ("member-unknown", {"member_id": 9999}),
+        ("member-huge", {"member_id": 99999999999999999999}),
+        ("member-zero", {"member_id": 0}),
+        ("member-negative", {"member_id": -1}),
+        ("member-above-int64", {"member_id": 2**63}),
+        ("text-empty", {"text": ""}),
+        ("text-501", {"text": "a" * 501}),
+        ("bell", {"text": "a\x07b"}),
+        ("lead-space", {"text": " a"}),
+        ("trail-space", {"text": "a "}),
+        ("nbsp", {"text": "a b"}),
+        ("ideographic-space", {"text": "a　b"}),
+        ("line-sep", {"text": "a b"}),
+        ("para-sep", {"text": "a b"}),
+        ("rlo", {"text": "a‮b"}),
+        ("newline", {"text": "a\nb"}),
+        ("tab", {"text": "a\tb"}),
+        ("surrogate", {"text": "a\ud800b"}),
+        ("private-use", {"text": "ab"}),
+        ("unassigned", {"text": "a͸b"}),
+        ("format-zwsp", {"text": "a​b"}),
+    ]
+
+
+@pytest.mark.parametrize(("name", "over"), _bad_cases(), ids=[n for n, _ in _bad_cases()])
+def test_add_reminder_refuses(tmp_path: Path, name: str, over: dict[str, object]) -> None:
+    c = mkdb(tmp_path)
+    args: dict[str, object] = {"member_id": 7351, "text": TEXT, "at": AT} | over
+    with pytest.raises(ReminderError) as info:
+        add_reminder(c, **args)  # type: ignore[arg-type]
+    assert str(info.value) == "reminder invalid"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+    assert c.execute("SELECT count(*) FROM reminder").fetchone() == (0,)
+
+
+def test_add_reminder_refuses_disabled_member(tmp_path: Path) -> None:
+    c = mkdb(tmp_path)
+    c.execute("UPDATE member SET active = 0 WHERE id = 7351")
+    with pytest.raises(ReminderError):
+        add_reminder(c, 7351, TEXT, AT)
+    assert c.execute("SELECT count(*) FROM reminder").fetchone() == (0,)
+
+
+def test_add_reminder_maps_integrity_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = mkdb(tmp_path)
+    monkeypatch.setattr(scheduler, "MAX_TEXT", 1000)  # the Python check lets it through, the CHECK refuses it
+    with pytest.raises(ReminderError) as info:
+        add_reminder(c, 7351, "a" * 501, AT)
+    assert str(info.value) == "reminder invalid"
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+
+
+def test_add_reminder_text_limit_follows_constant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = mkdb(tmp_path)
+    monkeypatch.setattr(scheduler, "MAX_TEXT", 3)
+    add_reminder(c, 7351, "abc", AT)
+    with pytest.raises(ReminderError):
+        add_reminder(c, 7351, "abcd", AT)
+
+
+def test_add_reminder_message_is_fixed() -> None:
+    assert str(ReminderError()) == "reminder invalid"

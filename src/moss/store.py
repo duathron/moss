@@ -1,0 +1,145 @@
+"""SQLite store: WAL, hardened, private file, append-only expand/contract migrations.
+
+Migration rule (expand/contract): a migration only adds. Removing or renaming something
+comes in a later migration, after no code reads the old shape. Applied migrations are never
+edited (pinned by a test); the schema version is `PRAGMA user_version`.
+"""
+
+import errno
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from typing import Final
+
+MIN_SQLITE: Final = (3, 51, 3)  # sqlite.org/wal.html: WAL-reset bug in 3.7.0 to 3.51.2, fixed in 3.51.3
+MOSS_APP_ID: Final = 0x6D6F7373  # ASCII "moss"
+MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
+    (
+        "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
+        f"PRAGMA application_id = {MOSS_APP_ID}",
+    ),
+)
+
+
+class StoreError(Exception):
+    """str(exc) is always one of the fixed messages in this module: never a path or data."""
+
+
+def _message_for(exc: sqlite3.Error) -> str:
+    name = getattr(exc, "sqlite_errorname", None) or ""
+    if name == "SQLITE_NOTADB":
+        return "not a moss database"
+    if name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+        return "database busy"
+    if name == "SQLITE_FULL":
+        return "disk full"
+    if name.startswith("SQLITE_READONLY"):
+        return "database read-only"
+    return "database error"
+
+
+def _check_dir(directory: Path) -> None:
+    try:
+        st = os.stat(directory)
+    except OSError:
+        raise StoreError("database directory missing") from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise StoreError("database directory missing")
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise StoreError("database directory permissions too open")
+
+
+def _open_file(path: Path) -> int:
+    """Open the file once, check everything on that one descriptor, return it (caller closes)."""
+    flags = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise StoreError("database path is a symlink") from None
+        raise StoreError("database file unusable") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+            raise StoreError("database file unusable")
+        if st.st_mode & 0o7077:
+            raise StoreError("database file permissions too open")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _check_owner(conn: sqlite3.Connection) -> int:
+    """Plain reads only. Refuse a file that is not ours or not understood; return its schema version."""
+    v = conn.execute("PRAGMA user_version").fetchone()[0]
+    a = conn.execute("PRAGMA application_id").fetchone()[0]
+    if v < 0:
+        raise StoreError("database schema invalid")
+    if v > len(MIGRATIONS):
+        raise StoreError("database schema is newer than this moss")
+    if v == 0 and (a != 0 or conn.execute("SELECT count(*) FROM sqlite_schema").fetchone()[0] > 0):
+        raise StoreError("not a moss database")
+    if v > 0 and a != MOSS_APP_ID:
+        raise StoreError("not a moss database")
+    return v
+
+
+def open_store(path: Path) -> sqlite3.Connection:
+    if sqlite3.sqlite_version_info < MIN_SQLITE:
+        raise StoreError("sqlite too old")
+    _check_dir(path.parent)
+    fd = _open_file(path)
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(path, autocommit=True, timeout=5.0)
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+        for pragma in (
+            "PRAGMA trusted_schema=OFF",
+            "PRAGMA cell_size_check=ON",
+            "PRAGMA secure_delete=ON",
+            "PRAGMA foreign_keys=ON",
+            "PRAGMA synchronous=FULL",
+        ):
+            conn.execute(pragma)
+        _check_owner(conn)
+        if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise StoreError("wal mode unavailable")
+        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise StoreError("database damaged")
+    except sqlite3.Error as exc:
+        if conn is not None:
+            conn.close()
+        raise StoreError(_message_for(exc)) from exc
+    except BaseException:
+        if conn is not None:
+            conn.close()
+        raise
+    finally:
+        os.close(fd)
+    try:
+        migrate(conn)
+    except sqlite3.Error as exc:
+        conn.close()
+        raise StoreError(_message_for(exc)) from exc
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        v = _check_owner(conn)
+        if v < len(MIGRATIONS):
+            for migration in MIGRATIONS[v:]:
+                for statement in migration:
+                    conn.execute(statement)
+            conn.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return len(MIGRATIONS)

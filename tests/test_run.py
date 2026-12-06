@@ -10,18 +10,24 @@ import pytest
 
 import moss.app
 from moss.app import MAX_AUDIT_FAILURES, MAX_TICK_FAILURES
-from moss.app import run as real_run
+from moss.app import run as app_run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 
 
+def real_run(channel: object, *args: object, **kw: object) -> int:
+    """`app.run` with the 1c-2 `respond` defaulted to the 0f reply path; `handle` is looked up at call time."""
+    kw.setdefault("respond", lambda m, msg: moss.app.handle(msg))
+    return app_run(channel, *args, **kw)  # type: ignore[arg-type]
+
+
 def run(channel: object, *args: object, **kw: object) -> int:
     """The 0f tests do not care about the scheduler: a no-op tick and a long interval."""
     kw.setdefault("tick", lambda: None)
     kw.setdefault("interval", 60)
-    return real_run(channel, *args, **kw)  # type: ignore[arg-type]
+    return real_run(channel, *args, **kw)
 
 
 STRANGER = Sender("signal", "+490000000000")
@@ -96,6 +102,13 @@ def test_member_for_and_audit_are_keyword_only_and_required() -> None:
         run(FakeChannel([]), member_for=member_only)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         run(FakeChannel([]), audit=Audit())  # type: ignore[call-arg]
+
+
+def test_respond_is_keyword_only_and_required() -> None:
+    with pytest.raises(TypeError):
+        app_run(FakeChannel([]), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        app_run(FakeChannel([]), member_only, Audit(), lambda: None, 60, lambda m, msg: [])  # type: ignore[misc]
 
 
 def test_tick_and_interval_are_keyword_only_and_required() -> None:

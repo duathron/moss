@@ -34,6 +34,7 @@ def run(
     audit: Callable[[Event, int | None], None],
     tick: Callable[[], object],
     interval: float,
+    respond: Callable[[Member, Inbound], list[Outbound]],
 ) -> int:
     """0 at end of input, 1 on a closed output pipe, 5 when the member audit has failed too often in a row,
     6 when the scheduler tick has failed too often in a row.
@@ -94,7 +95,7 @@ def run(
                 return 5
             return None
         try:
-            for reply in handle(msg):
+            for reply in respond(member, msg):
                 channel.send(reply)
         except BrokenPipeError:
             return 1

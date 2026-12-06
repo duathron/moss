@@ -575,6 +575,7 @@ def test_e20_no_log_record_carries_reminder_data(tmp_path, caplog: pytest.LogCap
         audit=lambda e, m: (_ for _ in ()).throw(OSError("SECRET")),
         tick=bad_tick,
         interval=0.0,
+        respond=lambda m, msg: [],
     )
     assert caplog.records, "the scenario must log something, else the check is vacuous"
     assert any(r.name == "moss.scheduler" for r in caplog.records)
@@ -609,7 +610,8 @@ def test_exit_6_does_not_crash_the_interpreter_while_the_reader_blocks_on_stdin(
         "    n[0] += 1\n"
         "    if n[0] > 1:\n"
         "        raise OSError('x')\n"
-        "sys.exit(run(CliChannel(), member_for=lambda s: None, audit=lambda e, m: None, tick=tick, interval=0.01))\n"
+        "sys.exit(run(CliChannel(), member_for=lambda s: None, audit=lambda e, m: None, tick=tick, interval=0.01, "
+        "respond=lambda m, msg: []))\n"
     )
     p = subprocess.Popen(  # noqa: S603 - our own interpreter and a constant script
         [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE

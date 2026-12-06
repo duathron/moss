@@ -4,14 +4,16 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from moss import scheduler
+from moss import chat, scheduler
 from moss.app import run
 from moss.audit import record
 from moss.auth import member_for
 from moss.channels.cli import CLI_LOCAL, CliChannel
+from moss.scheduler import TZ
 from moss.store import StoreError, open_store
 
 
@@ -39,6 +41,7 @@ def main() -> int:
             audit=partial(record, conn),
             tick=lambda: scheduler.tick(conn, int(time.time()), "cli", CLI_LOCAL.id, cli.send),
             interval=scheduler.TICK_SECONDS,
+            respond=lambda member, msg: chat.respond(conn, member.id, msg, datetime.now(TZ)),
         )
     finally:
         conn.close()

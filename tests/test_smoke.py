@@ -148,7 +148,7 @@ def test_s12_db_start(tmp_path: Path) -> None:
     assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     c = sqlite3.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone() == (3,)
+    assert c.execute("PRAGMA user_version").fetchone() == (4,)
     c.close()
 
 
@@ -243,7 +243,7 @@ def test_run_gets_member_for_and_record_bound_to_the_connection(monkeypatch: pyt
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     stdio(monkeypatch)
     assert entry.main() == 0
-    assert sorted(seen) == ["audit", "interval", "member_for", "tick"]
+    assert sorted(seen) == ["audit", "interval", "member_for", "respond", "tick"]
     assert (seen["member_for"].func, seen["member_for"].args) == (member_for, (conn,))  # type: ignore[attr-defined]
     assert (seen["audit"].func, seen["audit"].args) == (record, (conn,))  # type: ignore[attr-defined]
 

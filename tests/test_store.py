@@ -1097,6 +1097,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "585dfdbfc79381e9b6fb65d67e2b5ab88d4e7b844ca7effdb1e1037c3b43c8ad",
         "e37e3cdba2f6048f65dc549b9ffed82d9ac0e74c72dd34a5659bb881f5ee7e53",
         "a196548e6bf6fb11c0e4fca67996e623833bd80e7c6ef73bdbf48c6f0da30be9",
+        "643b3b776224ca460a0b39718fedcf166e01fe17b493573f5e9decbdd036a370",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1301,7 +1302,7 @@ def test_audit_drop_clauses(real: sqlite3.Connection) -> None:
 
 def test_e1_fresh_store_has_reminder_table_and_partial_index(tmp_path: Path) -> None:
     c = open_store(fresh(tmp_path))
-    assert scalar(c, "PRAGMA user_version") == 3
+    assert scalar(c, "PRAGMA user_version") == N
     assert columns(c, "reminder") == ["id", "member_id", "text", "due_at", "claimed_at", "done_at", "outcome"]
     idx = c.execute("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'reminder_open'").fetchall()
     assert len(idx) == 1
@@ -1324,7 +1325,7 @@ def test_e2_v2_database_migrates_to_v3(tmp_path: Path, monkeypatch: pytest.Monke
         assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'reminder'").fetchall() == []
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 3
+    assert scalar(c, "PRAGMA user_version") == N
     assert c.execute("SELECT id, channel, address, role, active FROM member").fetchall() == [
         (7351, "cli", "local", "parent", 1)
     ]
@@ -1420,3 +1421,69 @@ def test_e3_claimed_at_is_optional_and_integer(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         c.execute("INSERT INTO reminder (member_id, text, due_at, claimed_at) VALUES (7351, 'x', 1, 'abc')")
     c.close()
+
+
+# --- migration 4: pending (part 1c-2, row C17) ---
+
+
+def test_c17_fresh_store_has_pending_table(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert scalar(c, "PRAGMA user_version") == 4
+    assert columns(c, "pending") == ["member_id", "text", "due_at", "created_at"]
+    assert scalar(c, "SELECT strict FROM pragma_table_list WHERE name = 'pending'") == 1
+    assert [r[1] for r in c.execute("PRAGMA table_info(pending)") if r[5] == 1] == ["member_id"]
+    c.close()
+
+
+def test_c17_v3_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:3])
+        c = open_store(p)
+        c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+        c.execute("INSERT INTO reminder (id, member_id, text, due_at) VALUES (5, 7351, 'X', 1800000000)")
+        assert scalar(c, "PRAGMA user_version") == 3
+        assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'pending'").fetchall() == []
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 4
+    assert c.execute("SELECT id, member_id, text, due_at, claimed_at, done_at, outcome FROM reminder").fetchall() == [
+        (5, 7351, "X", 1800000000, None, None, None)
+    ]
+    assert c.execute("SELECT count(*) FROM pending").fetchone() == (0,)
+    c.close()
+
+
+_P = "INSERT INTO pending (member_id, text, due_at, created_at) VALUES (?, ?, ?, ?)"
+
+
+def test_c17_pending_accepts_a_valid_row_and_the_bounds(real: sqlite3.Connection) -> None:
+    accepts(real, _P, 7351, "x", 0, 0)
+    real.execute("DELETE FROM pending")
+    accepts(real, _P, 7351, "y" * 500, 253402300799, 1)
+    assert real.execute("SELECT length(text), due_at, created_at FROM pending").fetchall() == [(500, 253402300799, 1)]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (7351, "", 1, 1),
+        (7351, "z" * 501, 1, 1),
+        (7351, "x", -1, 1),
+        (7351, "x", 253402300800, 1),
+        (7351, "x", 1, -1),
+        (9999, "x", 1, 1),
+        (None, "x", 1, 1),
+        (7351, None, 1, 1),
+        (7351, "x", None, 1),
+        (7351, "x", 1, None),
+        (7351, b"x", 1, 1),
+    ],
+)
+def test_c17_pending_refuses_bad_rows(real: sqlite3.Connection, args: tuple[object, ...]) -> None:
+    refuses(real, _P, *args)
+
+
+def test_c17_pending_one_row_per_member(real: sqlite3.Connection) -> None:
+    accepts(real, _P, 7351, "x", 1, 1)
+    refuses(real, _P, 7351, "y", 2, 2)

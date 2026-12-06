@@ -54,6 +54,14 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
 ) STRICT""",
         "CREATE INDEX reminder_open ON reminder (due_at, id) WHERE done_at IS NULL",
     ),
+    (
+        """CREATE TABLE pending (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 500),
+  due_at INTEGER NOT NULL CHECK (due_at BETWEEN 0 AND 253402300799),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0)
+) STRICT""",
+    ),
 )
 
 

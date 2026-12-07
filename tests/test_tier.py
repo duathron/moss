@@ -9,6 +9,7 @@ import importlib.util
 import os
 import re
 import signal
+import string
 import subprocess
 import sys
 import unicodedata
@@ -27,7 +28,6 @@ _spec.loader.exec_module(tier)
     [
         "CHANGELOG.md",
         "LICENSE",
-        "src/moss/parse.py",
         "src/moss/cli_text.py",
     ],
 )
@@ -35,28 +35,32 @@ def test_light_rule(path):
     assert tier.classify([path]) == ("LIGHT", [])
 
 
-# T4: the LIGHT list is exactly the four owner-signed names (owner 2026-12-07).
-LIGHT_NAMES = ["CHANGELOG.md", "LICENSE", "src/moss/parse.py", "src/moss/cli_text.py"]
+# T4: the LIGHT list is exactly the three owner-signed names (owner 2026-12-07; parse.py HIGH after PR gate).
+LIGHT_NAMES = ["CHANGELOG.md", "LICENSE", "src/moss/cli_text.py"]
 
 
-def test_light_list_is_exactly_the_four_names():
+def test_light_list_is_exactly_the_three_names():
     assert [glob for glob, _ in tier.LIGHT_RULES] == LIGHT_NAMES
 
 
-def test_null_control_fifth_light_rule_turns_the_pin_red(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/*.py", "x")))
+def test_null_control_fourth_light_rule_turns_the_pin_red(monkeypatch):
+    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/parse.py", "x")))
     assert [glob for glob, _ in tier.LIGHT_RULES] != LIGHT_NAMES
 
 
-# T2: lookalikes are HIGH; without the two moss rules both names are HIGH.
+# T2: parse.py and the lookalikes are HIGH; without the moss rule cli_text.py is HIGH too.
 @pytest.mark.parametrize(
     "path",
     [
+        "src/moss/parse.py",
         "src/moss/parse.py.orig",
         "src/moss/sub/parse.py",
-        "src/moss/Parse.py",
-        "src/moss/parse_py",
         "tests/test_parse.py",
+        "src/moss/cli_text.py.orig",
+        "src/moss/sub/cli_text.py",
+        "src/moss/Cli_text.py",
+        "src/moss/cli_text_py",
+        "tests/test_cli_text.py",
         "src/moss/cli_text.pyc",
     ],
 )
@@ -66,21 +70,21 @@ def test_parse_and_cli_text_lookalikes_are_high(path):
     assert [p for p, _ in why] == [path]
 
 
-def test_null_control_without_the_moss_rules_both_names_are_high(monkeypatch):
+def test_null_control_without_the_moss_rule_cli_text_is_high(monkeypatch):
+    assert tier.classify(["src/moss/cli_text.py"])[0] == "LIGHT"
     monkeypatch.setattr(tier, "LIGHT_RULES", (("CHANGELOG.md", "x"), ("LICENSE", "x")))
-    for path in ("src/moss/parse.py", "src/moss/cli_text.py"):
-        assert tier.classify([path])[0] == "HIGH"
+    assert tier.classify(["src/moss/cli_text.py"])[0] == "HIGH"
 
 
-# T3: a LIGHT module together with its test file is HIGH; only the test file is listed.
-def test_parse_with_its_test_file_is_high_listing_only_the_test():
-    level, why = tier.classify(["src/moss/parse.py", "tests/test_parse.py"])
+# T3: the LIGHT module together with a test file is HIGH; only the test file is listed.
+def test_cli_text_with_its_test_file_is_high_listing_only_the_test():
+    level, why = tier.classify(["src/moss/cli_text.py", "tests/test_cli_text.py"])
     assert level == "HIGH"
-    assert [p for p, _ in why] == ["tests/test_parse.py"]
+    assert [p for p, _ in why] == ["tests/test_cli_text.py"]
 
 
-def test_null_control_parse_without_the_test_file_is_light():
-    assert tier.classify(["src/moss/parse.py"]) == ("LIGHT", [])
+def test_null_control_cli_text_without_the_test_file_is_light():
+    assert tier.classify(["src/moss/cli_text.py"]) == ("LIGHT", [])
 
 
 def test_unknown_new_file_is_high():
@@ -563,7 +567,9 @@ def test_null_control_placeholder_pattern_matches_a_template_text():
 CONTRIBUTING = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("needle", ["core.hooksPath=/dev/null", "--merge-check", "python3 -I -", "src/moss/parse.py"])
+@pytest.mark.parametrize(
+    "needle", ["core.hooksPath=/dev/null", "--merge-check", "python3 -I -", "src/moss/cli_text.py"]
+)
 def test_contributing_names_the_merge_check_parts(needle):
     assert CONTRIBUTING.count(needle) >= 1
 
@@ -576,70 +582,101 @@ def test_null_control_a_text_without_the_merge_check_has_no_hits():
     assert "--merge-check" not in "Every PR is HIGH. There is no path filter."
 
 
-# T12: AST purity of the LIGHT modules.
-PURE_BAD_NAMES = frozenset(
-    {"open", "exec", "eval", "compile", "__import__", "getattr", "importlib", "globals", "vars", "__builtins__"}
-)
-PURE_BAD_ATTRS = frozenset(
-    {"__globals__", "__builtins__", "__import__", "__class__", "__subclasses__", "__dict__", "__code__"}
-)
-PARSE_IMPORTS = frozenset({"re", "unicodedata", "dataclasses", "datetime", "typing"})
-PARSE_FROM_MOSS = {"moss.scheduler": frozenset({"TZ", "text_ok"})}
+# T12b: cli_text.py holds constant text only, so a LIGHT edit of it cannot run code.
+# Parsed from bytes, as the import does. Allowed: an optional docstring, then `NAME = "<str>"` assignments.
+# Every format field is a bare lower-case name (no attribute, index, conversion or spec).
+FIELD_NAME = re.compile(r"[a-z_]+")
 
 
-def purity_violations(source: str, allowed: frozenset[str], from_moss: dict[str, frozenset[str]]) -> list[str]:
-    bad: list[str] = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            bad += [f"import {a.name}" for a in node.names if a.name not in allowed]
-        elif isinstance(node, ast.ImportFrom):
-            names = {a.name for a in node.names}
-            if node.level != 0 or node.module is None:
-                bad.append("relative import")
-            elif node.module in from_moss:
-                bad += [f"from {node.module} import {n}" for n in names - from_moss[node.module]]
-            elif node.module not in allowed:
-                bad.append(f"from {node.module} import ...")
-        elif isinstance(node, ast.Name) and node.id in PURE_BAD_NAMES:
-            bad.append(f"name {node.id}")
-        elif isinstance(node, ast.Attribute) and node.attr in PURE_BAD_ATTRS:
-            bad.append(f"attribute {node.attr}")
+def _field_violations(text: str) -> list[str]:
+    try:
+        parts = list(string.Formatter().parse(text))
+    except ValueError as exc:
+        return [f"bad format string: {exc}"]
+    bad = []
+    for _literal, name, spec, conversion in parts:
+        if name is None:
+            continue
+        if not FIELD_NAME.fullmatch(name) or spec or conversion is not None:
+            bad.append(f"format field {name!r} spec={spec!r} conversion={conversion!r}")
     return bad
 
 
-def _module_text(name: str) -> str:
-    return (ROOT / "src" / "moss" / name).read_text(encoding="utf-8")
+def cli_text_violations(source: bytes) -> list[str]:
+    bad: list[str] = []
+    if re.search(rb"coding[:=]", b"\n".join(source.split(b"\n")[:2])):
+        bad.append("coding cookie")
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError) as exc:
+        return [*bad, f"does not parse: {exc}"]
+    for index, node in enumerate(tree.body):
+        if (
+            index == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            continue
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            bad += _field_violations(node.value.value)
+            continue
+        bad.append(f"{type(node).__name__} at line {node.lineno}")
+    return bad
 
 
-def test_parse_module_is_pure():
-    assert purity_violations(_module_text("parse.py"), PARSE_IMPORTS, PARSE_FROM_MOSS) == []
+CLI_TEXT_BASE = b'"""doc"""\nA = "x {when} y {text_a}"\nB = (\n    "one "\n    "two {until}"\n)\n'
+
+# The adversarial no-import payload is only parsed here, never run.
+GETATTRIBUTE_POC = (
+    b'_obj = ().__getattribute__("__class__").__base__\n'
+    b'for _c in type.__getattribute__(_obj, "__subclasses__")():\n'
+    b"    pass\n"
+)
 
 
-def test_cli_text_module_is_pure():
-    assert purity_violations(_module_text("cli_text.py"), frozenset(), {}) == []
+def test_cli_text_module_holds_constant_text_only():
+    assert cli_text_violations((ROOT / "src" / "moss" / "cli_text.py").read_bytes()) == []
 
 
-def test_purity_baseline_allows_re_compile():
-    assert purity_violations("import re\nX = re.compile('a')\n", PARSE_IMPORTS, PARSE_FROM_MOSS) == []
+def test_cli_text_baseline_fixture_is_clean():
+    assert cli_text_violations(CLI_TEXT_BASE) == []
 
 
 @pytest.mark.parametrize(
     "plant",
     [
-        "import os\n",
-        "__import__('os')\n",
-        "from moss.store import x\n",
-        "from moss.scheduler import TZ, text_ok\ntext_ok.__globals__\n",
-        "import os.path\n",
-        "from . import x\n",
-        "open('f')\n",
-        "x = getattr(1, 'a')\n",
-        "().__class__.__subclasses__()\n",
+        GETATTRIBUTE_POC,
+        b"import os\n",
+        b'C = f"{1}"\n',
+        b'C = "a" + "b"\n',
+        b'C: str = "a"\n',
+        b'C = "{until.__class__}"\n',
+        b'C = "{0}"\n',
+        b'C = "{}"\n',
+        b'C = "{when!r}"\n',
+        b'C = "{when:>99}"\n',
+        b'C = "{unbalanced"\n',
+        b'C = D = "a"\n',
+        b'"second string statement"\n',
+        b'C = b"bytes"\n',
+        b"C = 1\n",
+        b'C = "a".upper()\n',
     ],
 )
-def test_null_control_planted_impurity_is_red(plant):
-    real = _module_text("parse.py")
-    assert purity_violations(real + "\n" + plant, PARSE_IMPORTS, PARSE_FROM_MOSS) != []
+def test_null_control_planted_statement_is_red(plant):
+    assert cli_text_violations(CLI_TEXT_BASE + plant) != []
+
+
+def test_null_control_coding_cookie_is_red():
+    assert cli_text_violations(b"# -*- coding: latin-1 -*-\n" + CLI_TEXT_BASE) == ["coding cookie"]
+    assert cli_text_violations(b"#!/x\n# coding=utf-8\n" + CLI_TEXT_BASE) == ["coding cookie"]
 
 
 # T17: filenames are escaped; no output line starts with `::`; one line per file.
@@ -650,6 +687,8 @@ HOSTILE = [
     "a\u200eb.py",
     "a\u2028b.py",
     "a\udcffb.py",
+    "a\u0378b.py",  # Cn: unassigned
+    "a\ue000b.py",  # Co: private use
     "::error::x",
 ]
 
@@ -750,7 +789,7 @@ def test_null_control_without_isolated_mode_the_planted_module_wins(tmp_path):
     assert out.splitlines() == ["LIGHT"]
 
 
-# T18: the PR template declares HIGH; the LIGHT population of the real tree is the four names.
+# T18: the PR template declares HIGH; the LIGHT population of the real tree is the three names.
 PR_TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 
 
@@ -776,10 +815,10 @@ def _light_population():
     return {p for p in _tree_paths() if tier.high_reason(p) is None}
 
 
-def test_light_population_of_the_tree_is_the_four_names_at_most():
+def test_light_population_of_the_tree_is_the_three_names_at_most():
     light = _light_population()
     assert light <= set(LIGHT_NAMES)
-    assert {"src/moss/parse.py", "src/moss/cli_text.py"} <= light
+    assert "src/moss/cli_text.py" in light
 
 
 def test_null_control_a_widened_rule_turns_the_population_red(monkeypatch):
@@ -813,6 +852,7 @@ def merge_world(tmp_path, monkeypatch, _git_env):
     commit_all(work, "main moves on")
     git(work, "push", "-q", "origin", "main")
     main_tip = _git_out(work, "rev-parse", "HEAD")
+    git(work, "push", "-q", "origin", "main:refs/pull/9/head")
     git(work, "checkout", "-q", "-b", "pr7")
     (work / "x.py").write_text("print(1)")
     commit_all(work, "pr change")
@@ -937,3 +977,75 @@ def test_merge_check_runs_no_hook_of_the_repo(merge_world, capsys):
     assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
     assert marker.read_text() == ""
     capsys.readouterr()
+
+
+# ---- fix round r1 ----------------------------------------------------------------------------------------
+
+
+# F5: the `--auto` ban covers every PR (moss is stricter than the template).
+def test_contributing_bans_auto_merge_for_every_pr():
+    assert "Never use `gh pr merge --auto` on any PR" in CONTRIBUTING
+
+
+def test_null_control_template_wording_limits_the_ban_to_high_prs():
+    assert "Never use `gh pr merge --auto` on any PR" not in "Never use `gh pr merge --auto` on a HIGH PR;"
+
+
+# F3: git error text reaches the log escaped and on one line.
+def test_git_error_text_is_escaped_on_one_line(monkeypatch, capsys):
+    def boom(*args):
+        raise subprocess.CalledProcessError(128, ["git"], stderr="x\x1b[31m\n::error::y")
+
+    monkeypatch.setattr(tier, "_git", boom)
+    assert tier.main(["main"]) == 2
+    err = capsys.readouterr().err
+    assert err == "tier.py: git failed: x\\x1b[31m\\n::error::y\n"
+    assert len(err.splitlines()) == 1
+
+
+# F6: a PR whose head is main's tip has an empty diff: HIGH plus a note, rc 0.
+def test_merge_check_empty_diff_is_high_with_a_note(merge_world, capsys):
+    assert tier.main(["--merge-check", "9", merge_world["main_tip"]]) == 0
+    assert capsys.readouterr().out.splitlines() == ["HIGH", "note: no changed files (wrong BASE or HEAD?)"]
+
+
+# F4: a local tag named `origin/main` must not change the result (the full ref name wins).
+def test_merge_check_ignores_a_local_tag_named_origin_main(merge_world, capsys):
+    local = merge_world["local"]
+    git(local, "fetch", "-q", "--no-tags", "origin", "+refs/pull/7/head:refs/control/7")
+    git(local, "tag", "origin/main", merge_world["pr_sha"])
+    assert _git_out(local, "rev-parse", "origin/main") == merge_world["pr_sha"]  # the lookalike wins by short name
+    assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
+    assert capsys.readouterr().out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]
+
+
+# D: the fetch checks objects, the diff does not ignore submodules; both pinned on the real argv.
+def test_merge_check_argv_pins(merge_world, monkeypatch, capsys):
+    seen = []
+    real = tier._git
+
+    def spy(*args):
+        seen.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(tier, "_git", spy)
+    assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
+    fetch = next(a for a in seen if "fetch" in a)
+    assert "transfer.fsckObjects=true" in fetch
+    assert fetch[fetch.index("transfer.fsckObjects=true") - 1] == "-c"
+    assert "core.hooksPath=/dev/null" in fetch
+    diff = next(a for a in seen if "diff" in a)
+    assert "--ignore-submodules=none" in diff
+    capsys.readouterr()
+
+
+def test_merger_side_ignore_submodules_config_does_not_hide_a_gitlink(tmp_path, monkeypatch, capsys, _git_env):
+    repo = make_repo(tmp_path)
+    git(repo, "update-index", "--add", "--cacheinfo", "160000," + "b" * 40 + ",sub")
+    git(repo, "commit", "-q", "-m", "gitlink")
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    monkeypatch.chdir(repo)
+    # control: the merger-side config really hides the gitlink from a plain raw diff
+    assert _git_out(repo, "diff", "--raw", "main...HEAD") == ""
+    assert tier.main(["main"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["HIGH", "file: sub  (symlink or submodule)"]

@@ -1,7 +1,7 @@
-"""T13: the leak-check secret step (`python -m moss.leakcheck ci`) loads no LIGHT module.
+"""T13: importing `moss.leakcheck` loads no LIGHT module (import time only).
 
-A LIGHT PR may change `src/moss/parse.py` and `src/moss/cli_text.py` without the HIGH gates. The leak-check step runs
-with the leak secrets in its environment, so it must never import them (directly or through another module).
+This pins the import graph of the leak-check module; it does not isolate the leak-check CI step from the workspace.
+The LIGHT module `cli_text.py` is held to constant text by a separate test (T12b in tests/test_tier.py).
 """
 
 import contextlib
@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 
-LIGHT_MODULES = ("moss.parse", "moss.cli_text")
+LIGHT_MODULES = ("moss.cli_text",)
 
 
 def loaded_after_import(module: str) -> list[str]:
@@ -37,5 +37,5 @@ def test_leakcheck_import_loads_no_light_module() -> None:
     assert loaded_after_import("moss.leakcheck") == []
 
 
-def test_null_control_chat_import_loads_both_light_modules() -> None:
+def test_null_control_chat_import_loads_the_light_module() -> None:
     assert sorted(loaded_after_import("moss.chat")) == sorted(LIGHT_MODULES)

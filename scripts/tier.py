@@ -21,7 +21,8 @@ import sys
 import unicodedata
 from fnmatch import fnmatchcase
 
-# LIGHT list: (glob, why it is safe). Four entries (owner 2026-12-07). Everything else is HIGH, on purpose:
+# LIGHT list: (glob, why it is safe). Three entries (owner 2026-12-07; parse.py HIGH after PR gate).
+# Everything else is HIGH, on purpose:
 #   - README.md and other markdown are read by agents (prompt injection),
 #   - the PR template holds the Tier and threat-model fields,
 #   - a test module can end the pytest process with exit code 0 and zero tests (os._exit(0)), so a
@@ -29,12 +30,11 @@ from fnmatch import fnmatchcase
 # Glob form (see _light_match): the path is split on `/`; each segment is matched with stdlib
 # fnmatch.fnmatchcase (so `*` never crosses `/`), and a segment `**` stands for one or more directories.
 #
-# moss adds LIGHT paths by owner decision, one test row each in tests/test_tier.py (pure-logic src
-# modules that only compute and touch no data, credentials, subprocess or network).
+# moss adds LIGHT paths by owner decision, one test row each in tests/test_tier.py. A LIGHT path must not be
+# able to run code: cli_text.py is pinned to constant text only (test T12b).
 LIGHT_RULES: tuple[tuple[str, str], ...] = (
     ("CHANGELOG.md", "changelog"),
     ("LICENSE", "license"),
-    ("src/moss/parse.py", "pure date parser, owner 2026-12-07"),
     ("src/moss/cli_text.py", "pure CLI text, owner 2026-12-07"),
 )
 # Checked first, against the lowercased path (fail-safe on case-insensitive file systems):
@@ -128,7 +128,7 @@ def resolve_base(base: str) -> str:
 def changed(base: str, head: str = "HEAD") -> tuple[list[str], frozenset[str]]:
     """Changed paths (old and new side, no rename detection) and the symlink/submodule ones."""
     sha = resolve_base(base)
-    tokens = _git("diff", "--raw", "-z", "--no-renames", f"{sha}...{head}").split("\0")
+    tokens = _git("diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", f"{sha}...{head}").split("\0")
     paths: list[str] = []
     special: set[str] = set()
     for meta, path in zip(tokens[0::2], tokens[1::2], strict=False):
@@ -185,6 +185,8 @@ def merge_head(number: str, sha: str) -> str:
     _git(
         "-c",
         "core.hooksPath=/dev/null",
+        "-c",
+        "transfer.fsckObjects=true",
         "fetch",
         "--no-tags",
         "origin",

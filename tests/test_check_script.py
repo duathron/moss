@@ -150,7 +150,7 @@ def test_run_check_kills_group_on_timeout(copy: Path) -> None:
     while time.monotonic() < deadline:
         try:
             os.killpg(pgids[0], 0)
-        except ProcessLookupError:
+        except ProcessLookupError, PermissionError:  # macOS: EPERM once the group is only zombies
             return
         time.sleep(0.1)
     pytest.fail("process group survived")

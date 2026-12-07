@@ -21,11 +21,12 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 
 The tier of a change comes from `python3 -I scripts/tier.py origin/main`. It prints LIGHT or HIGH from the changed files.
 
-- LIGHT: every changed file is on the LIGHT list in `scripts/tier.py`. The list is exactly four paths (owner decision
-  2026-12-07): `CHANGELOG.md`, `LICENSE`, `src/moss/parse.py`, `src/moss/cli_text.py`. Short plan, CI green, ONE
+- LIGHT: every changed file is on the LIGHT list in `scripts/tier.py`. The list is exactly three paths (owner decision
+  2026-12-07): `CHANGELOG.md`, `LICENSE`, `src/moss/cli_text.py`. `src/moss/parse.py` is HIGH; `cli_text.py` is pinned to
+  constant text by a test, so no LIGHT path can run code. Short plan, CI green, ONE
   independent review on the PR. It passes at 0 BLOCKER/MAJOR; after 3 review rounds, stop and ask the owner.
 - HIGH: anything else, and the default. This includes README.md, all other markdown, the PR template, every file
-  under `tests/`, and all of `src/` except the two LIGHT modules. An empty change set is HIGH too. Everything in
+  under `tests/`, and all of `src/` except `cli_text.py`. An empty change set is HIGH too. Everything in
   Process above applies. Every gate loop is capped at 5 rounds; at the 5th unclean round, stop and ask the owner.
   Root-cause rule: at the first same-class repeat, stop patching single findings. Check reachability from the real
   entry point, measure every bound in the unit the checker reads, run a mutation sweep over every changed line, then

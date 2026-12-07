@@ -60,6 +60,10 @@ def greeted_at(c: sqlite3.Connection, member: int = M1) -> int | None:
         "Pause. Bitte!",
         "Pause\tbitte",
         "Ｐａｕｓｅ",
+        "Pause,bitte",
+        "Pause…",  # NFKC makes the ellipsis three dots
+        "Pause!bitte",
+        "stopp.bitte",
         "pause,",
         "pause!.,  \t",
     ],
@@ -101,6 +105,16 @@ def test_p1_weiter_words(text: str) -> None:
         "weiter machen",
         "pause​",
         "pause bitte?",
+        "stoppp",
+        "ok",
+        "los",
+        "weiterr",
+        "pause;",
+        "pause:",
+        "pause-",
+        "pause~",
+        "pause; bitte?",
+        "pause bitte;",
     ],
 )
 def test_p1b_not_a_command(text: str) -> None:
@@ -112,13 +126,28 @@ def test_p1b_bitte_alone_after_separator_is_not_a_command() -> None:
     assert state.command(" , bitte") is None
 
 
+def _inputs(n: int) -> list[str]:
+    """The three adversarial shapes (a long run of separators with a non-separator behind it), about 2n chars each."""
+    return [" " * (2 * n), "pause" + " ." * n + "x", "," * (2 * n) + "bittex", "pause" + ", " * n + "bitte"]
+
+
+def _best(inputs: list[str]) -> float:
+    """Smallest of 3 timings of 5 rounds over all inputs: the minimum shrugs off a loaded machine."""
+    runs = []
+    for _ in range(3):
+        start = time.perf_counter()
+        for _ in range(5):
+            for text in inputs:
+                state.command(text)
+        runs.append(time.perf_counter() - start)
+    return min(runs)
+
+
 def test_p1c_long_inputs_are_linear() -> None:
-    inputs = [" " * 4096, "pause" + " ." * 2045 + "x", "," * 4090 + "bittex", "pause" + ", " * 2040 + "bitte"]
-    start = time.perf_counter()
-    got = [state.command(t) for t in inputs]
-    elapsed = time.perf_counter() - start
-    assert got == [None, None, None, "pause"]
-    assert elapsed < 0.05
+    long_inputs, short_inputs = _inputs(2048), _inputs(204)
+    assert [state.command(t) for t in long_inputs] == [None, None, None, "pause"]
+    # 10x the input: linear work costs about 10x, a quadratic scan about 100x; the line is 40x
+    assert _best(long_inputs) < 40 * _best(short_inputs)
 
 
 # --- live ---
@@ -185,6 +214,12 @@ def test_p4_resume_with_a_stale_value_in_the_future(conn: sqlite3.Connection) ->
     assert paused_at(conn) is None
 
 
+def test_p4_resume_with_a_start_one_second_ahead(conn: sqlite3.Connection) -> None:
+    state.pause(conn, M1, NOW + 1)
+    assert state.resume(conn, M1, NOW) is False
+    assert paused_at(conn) is None
+
+
 def test_p4_resume_touches_only_its_member_and_keeps_the_greeting(conn: sqlite3.Connection) -> None:
     state.first_contact(conn, M1, NOW - 5)
     state.pause(conn, M1, NOW)
@@ -207,6 +242,31 @@ def test_resume_rolls_back_and_reraises_on_error(conn: sqlite3.Connection) -> No
     conn.set_trace_callback(None)
     assert "ROLLBACK" in seen
     assert "COMMIT" not in seen
+    assert conn.in_transaction is False
+    assert paused_at(conn) == NOW
+
+
+class Interrupting:
+    """A connection whose UPDATE raises a non-Exception (KeyboardInterrupt), like a Ctrl-C in the middle."""
+
+    def __init__(self, real: sqlite3.Connection) -> None:
+        self.real = real
+        self.seen: list[str] = []
+
+    def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+        self.seen.append(sql)
+        if sql.startswith("UPDATE member_state"):
+            raise KeyboardInterrupt
+        return self.real.execute(sql, *args)
+
+
+def test_resume_rolls_back_on_a_keyboard_interrupt_too(conn: sqlite3.Connection) -> None:
+    state.pause(conn, M1, NOW)
+    wrapped = Interrupting(conn)
+    with pytest.raises(KeyboardInterrupt):
+        state.resume(wrapped, M1, NOW + 1)  # type: ignore[arg-type]
+    assert wrapped.seen[-1] == "ROLLBACK"
+    assert "COMMIT" not in wrapped.seen
     assert conn.in_transaction is False
     assert paused_at(conn) == NOW
 

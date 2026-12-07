@@ -194,6 +194,12 @@ def test_p7b_no_note_without_a_live_pause(w: World) -> None:
     assert say(w, "ja", delay=60) == SAVED
 
 
+def test_p7b_a_pause_started_in_the_future_gives_no_note(w: World) -> None:
+    state.pause(w.conn, M1, NOW + 1)  # a clock step back: not live now
+    offer(w, NOW + 3600, at=NOW)
+    assert say(w, "ja") == "Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr."
+
+
 def test_p7b_no_note_after_the_pause_ran_out(w: World) -> None:
     say(w, "Pause")
     offer(w, DUE, at=NOW + 7300)

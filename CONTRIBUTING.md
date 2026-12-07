@@ -4,7 +4,7 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 
 ## Process
 
-- Until the CI tier step is merged (part 0m-2), every PR is HIGH. Exceptions only by owner decision per PR.
+- The CI `tier` step runs main's `scripts/tier.py` and fails a PR whose body declares `Tier: LIGHT` while the changed files are HIGH. It catches an explicit false claim; it does not require a claim (R-0m-7). The merge check below chooses the gate set.
 - Plan gate (HIGH): a plan is reviewed by a Skeptic (independent reviewer) before building.
 - PR gates (HIGH): Skeptic, code-security and adversarial review. All three must approve.
 - A mutation sweep over the changed code lines runs at part end (HIGH). Parts without program code state that in the PR.
@@ -57,7 +57,7 @@ The merge check fetches PR `<n>` into `refs/moss-pr/<n>`, requires that ref to e
 
 The PR template has the fields: What, Damage path, Tier, Residuals, Null control, Smoke test (real entry point),
 Threat model (HIGH only), Mutation table (HIGH only, code PRs). Fill every field; the HIGH-only fields may be deleted
-for a LIGHT PR. The Tier line stays exactly `Tier: HIGH` until part 0m-2 is merged.
+for a LIGHT PR. The Tier line is line 1 of `python3 -I scripts/tier.py origin/main`, in the exact form `Tier: HIGH` or `Tier: LIGHT`.
 
 ## Data
 

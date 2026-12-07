@@ -20,7 +20,7 @@ pytestmark = pytest.mark.timeout(600)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SELF = "tests/test_check_script.py"
-ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR")
+ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR", "TMPDIR")
 
 
 def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
@@ -150,7 +150,72 @@ def test_run_check_kills_group_on_timeout(copy: Path) -> None:
     while time.monotonic() < deadline:
         try:
             os.killpg(pgids[0], 0)
-        except ProcessLookupError:
+        except ProcessLookupError, PermissionError:  # macOS: EPERM once the group is only zombies
             return
         time.sleep(0.1)
     pytest.fail("process group survived")
+
+
+# The check.sh of main before part 0m (no junit count step), kept literally as the null control of T5/T6.
+PRE_0M_CHECK_SH = """#!/bin/sh
+# The check list. CI and humans run only this script.
+set -eu
+
+step() {
+    name=$1
+    shift
+    echo "check.sh: step $name"
+    "$@" || {
+        echo "check.sh: FAILED at $name" >&2
+        exit 1
+    }
+}
+
+step sync uv sync --locked
+step format uv run ruff format --check .
+step lint uv run ruff check .
+step pytest uv run pytest
+
+echo "check.sh: OK"
+"""
+
+
+def install_pre_0m_check_script(copy: Path) -> None:
+    """The old script, and without the module that tests the new script's count step (it needs COUNT_PY)."""
+    (copy / "scripts/check.sh").write_text(PRE_0M_CHECK_SH)
+    (copy / "tests/test_count_step.py").write_text("")
+
+
+# T5: a test module that ends the process with exit code 0 (pytest returns 0 with zero tests).
+PLANT_EXIT = "import os\n\nos._exit(0)\n"
+# T6: a conftest that skips every test (pytest returns 0, junit shows tests == skipped).
+PLANT_SKIP = (
+    "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
+    "    for item in items:\n        item.add_marker(pytest.mark.skip)\n"
+)
+
+
+def test_check_red_at_count_on_planted_process_exit(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
+    assert_failed_at(copy, "count")
+
+
+def test_null_control_pre_0m_check_script_passes_the_planted_process_exit(copy: Path) -> None:
+    install_pre_0m_check_script(copy)
+    (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
+    rc, out = run_check(copy)
+    assert rc == 0, out
+    assert last_line(out) == "check.sh: OK", out
+
+
+def test_check_red_at_count_on_planted_skip_everything_conftest(copy: Path) -> None:
+    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    assert_failed_at(copy, "count")
+
+
+def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
+    install_pre_0m_check_script(copy)
+    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    rc, out = run_check(copy)
+    assert rc == 0, out
+    assert last_line(out) == "check.sh: OK", out

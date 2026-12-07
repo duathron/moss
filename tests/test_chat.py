@@ -110,6 +110,13 @@ def test_c2_the_reply_does_not_depend_on_the_process_timezone(w: World, monkeypa
         time.tzset()
 
 
+@pytest.mark.parametrize("text", ["jA", "jaa", "ｊａ", "Ja?", "jo"])
+def test_c3b_lookalikes_do_not_save_through_respond(w: World, text: str) -> None:
+    say(w, SENTENCE)
+    assert say(w, text, delay=1) == DROPPED + UNKNOWN_TEXT
+    assert w.reminders() == []
+
+
 # C4
 
 

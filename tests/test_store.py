@@ -1464,6 +1464,12 @@ def test_c17_pending_accepts_a_valid_row_and_the_bounds(real: sqlite3.Connection
     assert real.execute("SELECT length(text), due_at, created_at FROM pending").fetchall() == [(500, 253402300799, 1)]
 
 
+def test_c17_pending_text_limit_counts_characters_not_bytes(real: sqlite3.Connection) -> None:
+    accepts(real, _P, 7351, "ä" * 500, 1, 1)
+    real.execute("DELETE FROM pending")
+    refuses(real, _P, 7351, "ä" * 501, 1, 1)
+
+
 @pytest.mark.parametrize(
     "args",
     [

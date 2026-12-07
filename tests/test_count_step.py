@@ -5,6 +5,7 @@ The whole-script runs with a planted `os._exit(0)` test module and a planted ski
 rows T5/T6 in tests/test_check_script.py (they need a nested copy of the repo).
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -91,3 +92,97 @@ def test_null_control_without_the_zero_test_condition_an_all_skipped_run_is_gree
     assert run_count(tmp_path, suite(3, skipped=3), weakened).returncode == 0
     assert run_count(tmp_path, suite(0), weakened).returncode == 0
     assert run_count(tmp_path, suite(3, skipped=3)).returncode != 0
+
+
+# ---- 0m sweep pins (mutants that survived the first sweep) ----------------------------------------------------
+
+
+def test_sweep_missing_counters_count_as_zero(tmp_path: Path) -> None:
+    """A suite element without skipped/failures/errors attributes reads as 0, not as a failure."""
+    p = run_count(tmp_path, '<testsuite name="pytest" tests="2"></testsuite>')
+    assert p.returncode == 0
+    assert "junit: tests=2 skipped=0 failures+errors=0" in p.stdout
+    p = run_count(tmp_path, '<testsuites><testsuite name="a" tests="2"></testsuite></testsuites>')
+    assert p.returncode == 0
+
+
+def test_sweep_unreadable_junit_message_names_the_cause(tmp_path: Path) -> None:
+    p = run_count(tmp_path, "not xml")
+    assert "junit unreadable (pytest did not finish?): " in p.stderr
+    p = subprocess.run(
+        [sys.executable, "-I", "-c", COUNT_PY, str(tmp_path / "absent.xml")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert p.returncode == 1  # a clean exit with the message, not a traceback
+    assert (
+        p.stderr
+        == f"junit unreadable (pytest did not finish?): [Errno 2] No such file or directory: '{tmp_path}/absent.xml'\n"
+    )
+    assert "Traceback" not in p.stderr
+
+
+SHIM = """#!/bin/sh
+# stands in for uv: every step succeeds; `run pytest --junitxml=P` records P and writes a valid junit file
+for a in "$@"; do
+    case "$a" in
+    --junitxml=*)
+        p=${a#--junitxml=}
+        echo "$p" > "$SHIM_LOG"
+        if [ "${SHIM_MODE:-}" = drop ]; then
+            python3 -c "import os,sys; os.remove(sys.argv[1])" "$p"
+            exit 1
+        fi
+        printf '<testsuite tests="1" skipped="0" failures="0" errors="0"></testsuite>' > "$p"
+        ;;
+    esac
+done
+exit 0
+"""
+
+
+def run_check_with_shim(tmp_path: Path, mode: str = "") -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    uv = shim_dir / "uv"
+    uv.write_text(SHIM, encoding="utf-8")
+    uv.chmod(0o755)
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    log = tmp_path / "shim.log"
+    env = {
+        "PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(tmpdir),
+        "SHIM_LOG": str(log),
+        "SHIM_MODE": mode,
+        "HOME": str(tmp_path),
+    }
+    proc = subprocess.run(
+        ["/bin/sh", str(ROOT / "scripts" / "check.sh")],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return proc, tmpdir, log
+
+
+def test_sweep_check_sh_junit_file_lives_in_tmpdir_and_is_removed_on_exit(tmp_path: Path) -> None:
+    proc, tmpdir, log = run_check_with_shim(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines()[-1] == "check.sh: OK"
+    junit = log.read_text(encoding="utf-8").strip()
+    assert junit.startswith(f"{tmpdir}/check-junit."), junit
+    assert not Path(junit).exists()
+    assert list(tmpdir.iterdir()) == []
+
+
+def test_sweep_check_sh_exit_trap_stays_quiet_when_the_junit_file_is_already_gone(tmp_path: Path) -> None:
+    proc, tmpdir, log = run_check_with_shim(tmp_path, mode="drop")
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines() == ["check.sh: FAILED at pytest"]
+    assert list(tmpdir.iterdir()) == []

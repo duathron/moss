@@ -126,6 +126,12 @@ def test_p4_weiter_with_a_stale_value_in_the_future(w: World) -> None:
     assert w.state() == (None, 0)
 
 
+def test_p4_weiter_with_a_start_one_second_ahead(w: World) -> None:
+    say(w, "Pause", delay=1)
+    assert say(w, "Weiter") == NOT_PAUSED
+    assert w.state() == (None, 0)
+
+
 def test_p5_a_repeated_pause_renews(w: World) -> None:
     say(w, "Pause")
     assert say(w, "Pause", delay=3600) == paused("12:00")

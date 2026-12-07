@@ -1,14 +1,19 @@
-"""Chat path of a member's message (part 1c-2): answer a pending proposal, or propose a new one.
+"""Chat path of a member's message (parts 1c-2 and 1c-3): answer a pending proposal, pause, or propose a new one.
 
 Nothing here saves anything: only `confirm.answer` does, and only for an exact `ja` as the very next message.
 No log line carries a text, an address or an id.
+
+Order of the database calls (binding): everything that only shapes the reply runs BEFORE `confirm.answer`, so a
+failure there decides nothing and the offer stays pending. After `answer` has committed, the only database calls
+are the ones that ARE the requested action (`state.pause`, `state.resume`, `confirm.offer`); a failure in one of
+those propagates (no reply, the app audits `handler_failed`) and can never hide a committed save.
 """
 
 import sqlite3
 from datetime import datetime
 from typing import Final
 
-from moss import app, confirm
+from moss import app, confirm, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ASK_TEXT,
@@ -16,9 +21,15 @@ from moss.cli_text import (
     DROPPED_PREFIX,
     EXPIRED_TEXT,
     FAILED_TEXT,
+    FIRST_CONTACT_TEXT,
+    HELP_TEXT,
     NO_TEXT_TEXT,
     NO_TIME_TEXT,
+    NOT_PAUSED_TEXT,
     PAST_TEXT,
+    PAUSE_NOTE,
+    PAUSED_TEXT,
+    RESUMED_TEXT,
     SAVED_TEXT,
 )
 from moss.parse import Proposal, Unclear, parse
@@ -32,28 +43,47 @@ def when_text(at: datetime) -> str:
     return f"{_WEEKDAYS[at.weekday()]}, {at:%d.%m.%Y} um {at:%H:%M} Uhr"
 
 
+def hhmm(ts: int) -> str:
+    return f"{datetime.fromtimestamp(ts, TZ):%H:%M}"
+
+
 def respond(conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime) -> list[Outbound]:
     now_ts = int(now.timestamp())
+    first = state.first_contact(conn, member_id, now_ts)
+    end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)
     if answered.outcome == "saved":
         assert answered.due_at is not None  # noqa: S101 - `saved` always carries its due time
-        return [Outbound(msg.sender, SAVED_TEXT.format(when=when_text(datetime.fromtimestamp(answered.due_at, TZ))))]
-    if answered.outcome == "discarded":
-        return [Outbound(msg.sender, DISCARDED_TEXT)]
-    if answered.outcome == "expired":
-        return [Outbound(msg.sender, EXPIRED_TEXT)]
-    if answered.outcome == "past":
-        return [Outbound(msg.sender, PAST_TEXT)]
-    if answered.outcome == "failed":
-        return [Outbound(msg.sender, FAILED_TEXT)]
-    parsed = parse(msg.text, now)
-    if isinstance(parsed, Proposal):
-        confirm.offer(conn, member_id, parsed, now_ts)
-        reply = ASK_TEXT.format(when=when_text(parsed.at), text=parsed.text)
-    elif isinstance(parsed, Unclear):
-        reply = NO_TIME_TEXT if parsed.missing == "time" else NO_TEXT_TEXT
-    else:
-        reply = app.handle(msg)[0].text
+        core = SAVED_TEXT.format(when=when_text(datetime.fromtimestamp(answered.due_at, TZ)))
+        if end is not None and answered.due_at < end:
+            core += "\n" + PAUSE_NOTE.format(until=hhmm(end))
+    elif answered.outcome == "discarded":
+        core = DISCARDED_TEXT
+    elif answered.outcome == "expired":
+        core = EXPIRED_TEXT
+    elif answered.outcome == "past":
+        core = PAST_TEXT
+    elif answered.outcome == "failed":
+        core = FAILED_TEXT
+    else:  # "none" or "dropped"
+        command = state.command(msg.text)
+        if command == "pause":
+            core = PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts)))
+        elif command == "weiter":
+            core = RESUMED_TEXT if state.resume(conn, member_id, now_ts) else NOT_PAUSED_TEXT
+        else:
+            parsed = parse(msg.text, now)
+            if isinstance(parsed, Proposal):
+                confirm.offer(conn, member_id, parsed, now_ts)
+                core = ASK_TEXT.format(when=when_text(parsed.at), text=parsed.text)
+            elif isinstance(parsed, Unclear):
+                core = NO_TIME_TEXT if parsed.missing == "time" else NO_TEXT_TEXT
+            else:
+                core = app.handle(msg)[0].text
+    has_notice = core == HELP_TEXT  # decided on the bare core, before any prefix; HELP_TEXT carries the notice itself
+    reply = core
     if answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
+    if first and not has_notice:
+        reply = FIRST_CONTACT_TEXT + reply
     return [Outbound(msg.sender, reply)]

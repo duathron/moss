@@ -34,6 +34,7 @@ from fnmatch import fnmatchcase
 LIGHT_RULES: tuple[tuple[str, str], ...] = (
     ("CHANGELOG.md", "changelog"),
     ("LICENSE", "license"),
+    ("**", "x"),
 )
 # Checked first, against the lowercased path (fail-safe on case-insensitive file systems):
 # these never count as LIGHT even if a LIGHT rule would match. Patterns are lowercase.

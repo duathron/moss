@@ -1,6 +1,7 @@
 """Part 1c-3: Pause, Stopp, Weiter and the first-contact notice through `chat.respond` (rows P7-P10d)."""
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -67,6 +68,18 @@ def test_p1_pause_words_start_the_pause(w: World, text: str) -> None:
     assert w.state() == (NOW, 0)
     assert w.pending() == []
     assert w.reminders() == []
+
+
+def test_p1_the_end_time_does_not_depend_on_the_process_timezone(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "Pacific/Auckland")
+    time.tzset()
+    try:
+        assert say(w, "Pause") == paused("11:00")
+        offer(w, NOW + 3600, at=NOW + 5)
+        assert say(w, "ja", delay=10).endswith(note("11:00"))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_p1_the_end_time_is_berlin_time_of_now_plus_two_hours(w: World) -> None:

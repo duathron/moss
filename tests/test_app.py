@@ -1,5 +1,6 @@
 import pytest
 
+from moss import cli_text
 from moss.app import handle
 from moss.channel import Inbound, Outbound, Sender
 from moss.channels.cli import CLI_LOCAL
@@ -24,8 +25,10 @@ def test_reply_goes_to_sender() -> None:
 
 def test_help_text_exact() -> None:
     assert HELP_TEXT == (
-        "moss ist dein Familienassistent. Schreibe Hilfe, um diesen Text zu sehen.\n"
-        "Hinweis: Mit KI-Unterstützung. moss speichert nichts ohne deine Bestätigung."
+        "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+        "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
+        "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
+        "Hilfe: diese Übersicht."
     )
 
 
@@ -33,7 +36,19 @@ def test_unknown_text_exact() -> None:
     assert UNKNOWN_TEXT == "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
 
 
-def test_texts_have_no_tabs_and_ki_notice() -> None:
+def test_texts_have_no_tabs_and_say_computer_program() -> None:
     assert "\t" not in HELP_TEXT
     assert "\t" not in UNKNOWN_TEXT
-    assert "KI-Unterstützung" in HELP_TEXT
+    assert "Computerprogramm, kein Mensch" in HELP_TEXT
+
+
+def ki_claims(texts: dict[str, object]) -> list[str]:
+    """Names of the string constants that claim AI (the code has no AI yet: honesty rule of 1c-3)."""
+    return [k for k, v in texts.items() if isinstance(v, str) and "KI" in v]
+
+
+def test_p12_no_text_claims_ai() -> None:
+    texts = {k: v for k, v in vars(cli_text).items() if k.isupper()}
+    assert len(texts) >= 15  # positive control: the scan sees the real constants
+    assert ki_claims(texts) == []
+    assert ki_claims({**texts, "PLANT": "moss arbeitet mit KI-Unterstützung."}) == ["PLANT"]  # null control

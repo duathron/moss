@@ -20,6 +20,7 @@ from moss.auth import Member, member_for
 from moss.channel import Inbound, Sender
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
+from moss.store import MIGRATIONS
 
 USAGE = b"usage: moss [-h] --channel {cli} --db DB\n"
 
@@ -69,11 +70,12 @@ def enrolled(tmp_path: Path) -> str:
 
 HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
+FIRST_CONTACT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
 
 
 def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
     p = run_moss(["--channel", "cli", "--db", enrolled(tmp_path)], b"\xff\n")
-    assert (p.returncode, p.stdout, p.stderr) == (0, UNKNOWN, b"")
+    assert (p.returncode, p.stdout, p.stderr) == (0, FIRST_CONTACT.encode() + UNKNOWN, b"")  # the first message
 
 
 @pytest.mark.parametrize(
@@ -105,7 +107,7 @@ def test_h11_channel_choices_pinned() -> None:
     ("data", "out"),
     [
         (b"Hilfe\n", HELP),
-        (b"xyz\n", UNKNOWN),
+        (b"xyz\n", FIRST_CONTACT.encode() + UNKNOWN),
         (b"Hilfe\nxyz\n", HELP + UNKNOWN),
         (b"", b""),
     ],
@@ -150,7 +152,7 @@ def test_s12_db_start(tmp_path: Path) -> None:
     assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     c = sqlite3.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone() == (4,)
+    assert c.execute("PRAGMA user_version").fetchone() == (len(MIGRATIONS),)
     c.close()
 
 
@@ -398,3 +400,57 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     assert "Verworfen. Es wurde nichts gespeichert." in out
     assert "Gespeichert" not in out
     assert rows == []
+
+
+# --- part 1c-3 (row P13): the real entry point honours a pause across two runs ---
+
+PAUSED_RE = re.compile(
+    r"Pause bis (\d\d):(\d\d) Uhr\. Bis dahin schicke ich dir keine Erinnerungen\. "
+    r"Mit Weiter geht es sofort weiter\.\n"
+)
+
+
+def minutes_off(hh: str, mm: str, ts: float) -> int:
+    """How many minutes the printed HH:MM is away from the Berlin wall clock of `ts`, around midnight too."""
+    at = datetime.fromtimestamp(ts, TZ)
+    diff = abs((int(hh) * 60 + int(mm)) - (at.hour * 60 + at.minute))
+    return min(diff, 1440 - diff)
+
+
+def test_p13_pause_holds_the_reminder_in_the_next_run(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    t0 = time.time()
+    r = run_moss(["--channel", "cli", "--db", p], b"Pause\n")
+    assert (r.returncode, r.stderr) == (0, b"")
+    out = r.stdout.decode()
+    assert out.startswith(FIRST_CONTACT)
+    m = PAUSED_RE.fullmatch(out.removeprefix(FIRST_CONTACT))
+    assert m is not None
+    assert minutes_off(m.group(1), m.group(2), t0 + 7200) <= 1
+    add_reminder_cli(p, iso(-60))
+    r = run_moss(["--channel", "cli", "--db", p], b"")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    c = sqlite3.connect(p)
+    assert c.execute("SELECT claimed_at, done_at, outcome FROM reminder").fetchall() == [(None, None, None)]
+    c.close()
+
+
+def test_p13_null_control_without_the_pause_the_reminder_is_sent(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-60))
+    r = run_moss(["--channel", "cli", "--db", p], b"")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"Erinnerung: Zahnarzt Muster\n", b"")
+    c = sqlite3.connect(p)
+    assert c.execute("SELECT outcome FROM reminder").fetchall() == [("sent",)]
+    c.close()
+
+
+def test_p13_weiter_in_a_later_run_releases_the_reminder(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    assert run_moss(["--channel", "cli", "--db", p], b"Pause\n").returncode == 0
+    add_reminder_cli(p, iso(-60))
+    r = run_moss(["--channel", "cli", "--db", p], b"Weiter\n")
+    assert (r.returncode, r.stderr) == (0, b"")
+    assert r.stdout == b"Pause beendet. Wartende Erinnerungen schicke ich dir gleich.\n"
+    r = run_moss(["--channel", "cli", "--db", p], b"")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"Erinnerung: Zahnarzt Muster\n", b"")

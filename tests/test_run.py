@@ -10,18 +10,24 @@ import pytest
 
 import moss.app
 from moss.app import MAX_AUDIT_FAILURES, MAX_TICK_FAILURES
-from moss.app import run as real_run
+from moss.app import run as app_run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 
 
+def real_run(channel: object, *args: object, **kw: object) -> int:
+    """`app.run` with the 1c-2 `respond` defaulted to the 0f reply path; `handle` is looked up at call time."""
+    kw.setdefault("respond", lambda m, msg: moss.app.handle(msg))
+    return app_run(channel, *args, **kw)  # type: ignore[arg-type]
+
+
 def run(channel: object, *args: object, **kw: object) -> int:
     """The 0f tests do not care about the scheduler: a no-op tick and a long interval."""
     kw.setdefault("tick", lambda: None)
     kw.setdefault("interval", 60)
-    return real_run(channel, *args, **kw)  # type: ignore[arg-type]
+    return real_run(channel, *args, **kw)
 
 
 STRANGER = Sender("signal", "+490000000000")
@@ -96,6 +102,13 @@ def test_member_for_and_audit_are_keyword_only_and_required() -> None:
         run(FakeChannel([]), member_for=member_only)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         run(FakeChannel([]), audit=Audit())  # type: ignore[call-arg]
+
+
+def test_respond_is_keyword_only_and_required() -> None:
+    with pytest.raises(TypeError):
+        app_run(FakeChannel([]), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        app_run(FakeChannel([]), member_only, Audit(), lambda: None, 60, lambda m, msg: [])  # type: ignore[misc]
 
 
 def test_tick_and_interval_are_keyword_only_and_required() -> None:
@@ -884,3 +897,37 @@ def test_keyboard_interrupt_in_a_handler_send_is_not_swallowed() -> None:
     ch = FakeChannel(hilfe(), send_hook=_interrupt)
     with pytest.raises(KeyboardInterrupt):
         real_run(ch, member_for=member_only, audit=Audit(), tick=lambda: None, interval=60)
+
+
+# --- 1c-2, row C18: the loop sends what `respond` returns ---
+
+
+def test_c18_respond_reply_is_sent_and_gets_the_member_and_the_message() -> None:
+    reply = [Outbound(CLI_LOCAL, "eins"), Outbound(CLI_LOCAL, "zwei")]
+    seen: list[tuple[Member, Inbound]] = []
+    audit = Audit()
+    msgs = hilfe(1)
+    ch = FakeChannel(msgs)
+    assert run(ch, member_for=member_only, audit=audit, respond=lambda m, msg: (seen.append((m, msg)), reply)[1]) == 0
+    assert ch.sent == reply
+    assert audit.calls == [("accepted", 7351)]
+    assert seen == [(MEMBER, msgs[0])]
+
+
+def test_c18_respond_is_never_called_for_a_stranger() -> None:
+    audit = Audit()
+    ch = FakeChannel(hilfe(2, STRANGER))
+    assert run(ch, member_for=member_only, audit=audit, respond=lambda m, msg: pytest.fail("called")) == 0
+    assert ch.sent == []
+    assert audit.calls == [("dropped_unlisted", None), ("dropped_unlisted", None)]
+
+
+def test_c18_respond_failure_is_audited_like_a_handler_failure() -> None:
+    def boom(m: Member, msg: Inbound) -> list[Outbound]:
+        raise RuntimeError("x")
+
+    audit = Audit()
+    ch = FakeChannel(hilfe(1))
+    assert run(ch, member_for=member_only, audit=audit, respond=boom) == 0
+    assert audit.calls == [("accepted", 7351), ("handler_failed", 7351)]
+    assert ch.sent == []

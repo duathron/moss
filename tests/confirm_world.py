@@ -1,0 +1,47 @@
+"""Shared world of the 1c-2 tests: a real file store, two members, a second connection for reads."""
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from moss.parse import Proposal
+from moss.scheduler import TZ
+from moss.store import open_store
+
+NOW = 1_800_000_000  # 2027-01-15 09:00 Berlin, a Friday
+NOW_DT = datetime.fromtimestamp(NOW, TZ)
+DUE = int(datetime(2027, 1, 16, 15, 0, tzinfo=TZ).timestamp())  # Sa, 16.01.2027 15:00 Berlin
+TEXT = "den Zahnarzt"
+SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
+M1 = 7351
+M2 = 7352
+
+YES_LITERALS = ("ja", "Ja", "JA", "ja.", "Ja.", "JA.", "ja!", "Ja!", "JA!")
+NO_LITERALS = ("nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein!", "NEIN!")
+
+
+class World:
+    def __init__(self, tmp_path: Path) -> None:
+        d = tmp_path / "d"
+        d.mkdir(mode=0o700, exist_ok=True)
+        self.path = d / "m.db"
+        self.conn = open_store(self.path)
+        self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+        self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'other', 'parent')")
+        self.reader = sqlite3.connect(self.path, autocommit=True)
+
+    def reminders(self) -> list[tuple[int, str, int]]:
+        return self.reader.execute("SELECT member_id, text, due_at FROM reminder ORDER BY id").fetchall()
+
+    def pending(self) -> list[tuple[int, str, int, int]]:
+        return self.reader.execute(
+            "SELECT member_id, text, due_at, created_at FROM pending ORDER BY member_id"
+        ).fetchall()
+
+    def close(self) -> None:
+        self.reader.close()
+        self.conn.close()
+
+
+def proposal(due: int = DUE, text: str = TEXT) -> Proposal:
+    return Proposal(datetime.fromtimestamp(due, TZ), text)

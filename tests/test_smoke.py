@@ -16,8 +16,10 @@ import pytest
 from moss import __main__ as entry
 from moss.__main__ import build_parser
 from moss.audit import record
-from moss.auth import member_for
+from moss.auth import Member, member_for
+from moss.channel import Inbound, Sender
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.scheduler import TZ
 
 USAGE = b"usage: moss [-h] --channel {cli} --db DB\n"
 
@@ -148,7 +150,7 @@ def test_s12_db_start(tmp_path: Path) -> None:
     assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     c = sqlite3.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone() == (3,)
+    assert c.execute("PRAGMA user_version").fetchone() == (4,)
     c.close()
 
 
@@ -243,7 +245,7 @@ def test_run_gets_member_for_and_record_bound_to_the_connection(monkeypatch: pyt
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     stdio(monkeypatch)
     assert entry.main() == 0
-    assert sorted(seen) == ["audit", "interval", "member_for", "tick"]
+    assert sorted(seen) == ["audit", "interval", "member_for", "respond", "tick"]
     assert (seen["member_for"].func, seen["member_for"].args) == (member_for, (conn,))  # type: ignore[attr-defined]
     assert (seen["audit"].func, seen["audit"].args) == (record, (conn,))  # type: ignore[attr-defined]
 
@@ -343,3 +345,56 @@ def test_e22_the_reminder_is_sent_once_over_two_starts(tmp_path: Path) -> None:
     assert run_moss(["--channel", "cli", "--db", p], b"").stdout.startswith("Erinnerung (verspätet".encode())
     r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
     assert (r.returncode, r.stdout) == (0, HELP)
+
+
+def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    conn = FakeConn([])
+    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
+    monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
+    monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(entry.chat, "respond", lambda *a: calls.append(a) or "reply")
+    stdio(monkeypatch)
+    assert entry.main() == 0
+    msg = Inbound(Sender("cli", "local"), "ja")
+    assert seen["respond"](Member(7351, "parent"), msg) == "reply"  # type: ignore[operator]
+    assert len(calls) == 1
+    got_conn, member_id, got_msg, now = calls[0]
+    assert (got_conn, member_id, got_msg) == (conn, 7351, msg)
+    assert isinstance(now, datetime)
+    assert now.tzinfo is TZ
+    assert abs(now.timestamp() - time.time()) < 5
+
+
+def ask_and_answer(tmp_path: Path, answer: bytes) -> tuple[subprocess.CompletedProcess[bytes], list[tuple[str]]]:
+    p = enrolled(tmp_path)
+    r = run_moss(["--channel", "cli", "--db", p], b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\n" + answer)
+    c = sqlite3.connect(p)
+    rows = c.execute("SELECT text FROM reminder").fetchall()
+    pending = c.execute("SELECT count(*) FROM pending").fetchone()
+    c.close()
+    assert pending == (0,)
+    return r, rows
+
+
+def test_c20_smoke_ja_saves_through_the_real_entry(tmp_path: Path) -> None:
+    r, rows = ask_and_answer(tmp_path, b"ja\n")
+    out = r.stdout.decode()
+    assert (r.returncode, r.stderr) == (0, b"")
+    assert "Erinnerung am " in out
+    assert "Richtig? Antworte ja oder nein." in out
+    assert "Gespeichert. Ich erinnere dich am " in out
+    assert rows == [("den Zahnarzt",)]
+
+
+def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
+    r, rows = ask_and_answer(tmp_path, b"nein\n")
+    out = r.stdout.decode()
+    assert (r.returncode, r.stderr) == (0, b"")
+    assert "Richtig? Antworte ja oder nein." in out
+    assert "Verworfen. Es wurde nichts gespeichert." in out
+    assert "Gespeichert" not in out
+    assert rows == []

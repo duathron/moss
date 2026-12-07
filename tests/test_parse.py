@@ -811,3 +811,8 @@ def test_result_does_not_depend_on_the_machine_time_zone(monkeypatch: pytest.Mon
         finally:
             monkeypatch.undo()
             time.tzset()
+
+
+def test_c21_residual_r_1c1_8() -> None:
+    assert parse("Erinnert mich morgen um 9 an X", NOW) is None
+    assert parse_when("in 3 Tage", NOW) == Unclear("time")

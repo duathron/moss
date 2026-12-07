@@ -25,6 +25,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The tier step runs BEFORE any PR code is executed (check.sh runs the PR's tests).
+      # It runs main's copy of tier.py, so a PR cannot change how it is classified, and `python3 -I` so a file
+      # planted in the working directory (for example fnmatch.py) cannot shadow the standard library.
+      # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
+      # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
+      # branch of a PR is author-chosen. The PR body comes in through env, never through ${{ }} inside run:.
+      # It fails when the PR body declares `Tier: LIGHT` (exact line of the PR template) and tier.py says HIGH.
+      - name: tier
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -o pipefail
+          git -c core.fsmonitor=false show "refs/remotes/origin/main:scripts/tier.py" | python3 -I - "refs/remotes/origin/main" --declared-from-env PR_BODY | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"

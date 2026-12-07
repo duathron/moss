@@ -1098,6 +1098,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "e37e3cdba2f6048f65dc549b9ffed82d9ac0e74c72dd34a5659bb881f5ee7e53",
         "a196548e6bf6fb11c0e4fca67996e623833bd80e7c6ef73bdbf48c6f0da30be9",
         "643b3b776224ca460a0b39718fedcf166e01fe17b493573f5e9decbdd036a370",
+        "1bb3f97664d0cf7fb312c294c087f46060e5db7f8df7d94321e729c490b14a07",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1428,7 +1429,7 @@ def test_e3_claimed_at_is_optional_and_integer(tmp_path: Path) -> None:
 
 def test_c17_fresh_store_has_pending_table(tmp_path: Path) -> None:
     c = open_store(fresh(tmp_path))
-    assert scalar(c, "PRAGMA user_version") == 4
+    assert scalar(c, "PRAGMA user_version") == len(store.MIGRATIONS)
     assert columns(c, "pending") == ["member_id", "text", "due_at", "created_at"]
     assert scalar(c, "SELECT strict FROM pragma_table_list WHERE name = 'pending'") == 1
     assert [r[1] for r in c.execute("PRAGMA table_info(pending)") if r[5] == 1] == ["member_id"]
@@ -1446,7 +1447,7 @@ def test_c17_v3_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: py
         assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'pending'").fetchall() == []
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 4
+    assert scalar(c, "PRAGMA user_version") == len(store.MIGRATIONS)
     assert c.execute("SELECT id, member_id, text, due_at, claimed_at, done_at, outcome FROM reminder").fetchall() == [
         (5, 7351, "X", 1800000000, None, None, None)
     ]
@@ -1493,3 +1494,67 @@ def test_c17_pending_refuses_bad_rows(real: sqlite3.Connection, args: tuple[obje
 def test_c17_pending_one_row_per_member(real: sqlite3.Connection) -> None:
     accepts(real, _P, 7351, "x", 1, 1)
     refuses(real, _P, 7351, "y", 2, 2)
+
+
+# --- migration 5: member_state (part 1c-3, row P11) ---
+
+_S = "INSERT INTO member_state (member_id, paused_at, greeted_at) VALUES (?, ?, ?)"
+
+
+def test_p11_fresh_store_has_member_state_table(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert len(store.MIGRATIONS) == 5
+    assert scalar(c, "PRAGMA user_version") == 5
+    assert columns(c, "member_state") == ["member_id", "paused_at", "greeted_at"]
+    assert scalar(c, "SELECT strict FROM pragma_table_list WHERE name = 'member_state'") == 1
+    assert [r[1] for r in c.execute("PRAGMA table_info(member_state)") if r[5] == 1] == ["member_id"]
+    assert [r[1] for r in c.execute("PRAGMA table_info(member_state)") if r[3] == 1] == []  # both times optional
+    c.close()
+
+
+def test_p11_v4_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:4])
+        c = open_store(p)
+        c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+        c.execute("INSERT INTO pending (member_id, text, due_at, created_at) VALUES (7351, 'X', 5, 1)")
+        assert scalar(c, "PRAGMA user_version") == 4
+        assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'member_state'").fetchall() == []
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 5
+    assert c.execute("SELECT member_id, text, due_at, created_at FROM pending").fetchall() == [(7351, "X", 5, 1)]
+    assert c.execute("SELECT count(*) FROM member_state").fetchone() == (0,)
+    c.close()
+
+
+def test_p11_member_state_accepts_valid_rows_and_the_bounds(real: sqlite3.Connection) -> None:
+    accepts(real, _S, 7351, None, None)
+    real.execute("DELETE FROM member_state")
+    accepts(real, _S, 7351, 0, 0)
+    real.execute("DELETE FROM member_state")
+    accepts(real, _S, 7351, 253402300799, 2**62)
+    assert real.execute("SELECT paused_at, greeted_at FROM member_state").fetchall() == [(253402300799, 2**62)]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (7351, -1, None),
+        (7351, 253402300800, None),
+        (7351, None, -1),
+        (9999, None, None),
+        (None, None, None),
+        (7351, "x", None),
+        (7351, None, "x"),
+        (7351, 1.5, None),
+    ],
+)
+def test_p11_member_state_refuses_bad_rows(real: sqlite3.Connection, args: tuple[object, ...]) -> None:
+    refuses(real, _S, *args)
+
+
+def test_p11_member_state_one_row_per_member(real: sqlite3.Connection) -> None:
+    accepts(real, _S, 7351, 1, 1)
+    refuses(real, _S, 7351, 2, 2)

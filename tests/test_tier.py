@@ -3,13 +3,11 @@
 When you add LIGHT_RULES / HIGH_OVERRIDES entries in scripts/tier.py, add one test per entry here.
 """
 
-import ast
 import contextlib
 import importlib.util
 import os
 import re
 import signal
-import string
 import subprocess
 import sys
 import unicodedata
@@ -23,36 +21,30 @@ tier = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tier)
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "CHANGELOG.md",
-        "LICENSE",
-        "src/moss/cli_text.py",
-    ],
-)
+@pytest.mark.parametrize("path", ["CHANGELOG.md", "LICENSE"])
 def test_light_rule(path):
     assert tier.classify([path]) == ("LIGHT", [])
 
 
-# T4: the LIGHT list is exactly the three owner-signed names (owner 2026-12-07; parse.py HIGH after PR gate).
-LIGHT_NAMES = ["CHANGELOG.md", "LICENSE", "src/moss/cli_text.py"]
+# T4: the LIGHT list is exactly the two template names (owner 2026-12-07; parse.py and cli_text.py HIGH after PR gates).
+LIGHT_NAMES = ["CHANGELOG.md", "LICENSE"]
 
 
-def test_light_list_is_exactly_the_three_names():
+def test_light_list_is_exactly_the_two_names():
     assert [glob for glob, _ in tier.LIGHT_RULES] == LIGHT_NAMES
 
 
-def test_null_control_fourth_light_rule_turns_the_pin_red(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/parse.py", "x")))
+def test_null_control_third_light_rule_turns_the_pin_red(monkeypatch):
+    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/cli_text.py", "x")))
     assert [glob for glob, _ in tier.LIGHT_RULES] != LIGHT_NAMES
 
 
-# T2: parse.py and the lookalikes are HIGH; without the moss rule cli_text.py is HIGH too.
+# T2: parse.py, cli_text.py and their lookalikes are HIGH.
 @pytest.mark.parametrize(
     "path",
     [
         "src/moss/parse.py",
+        "src/moss/cli_text.py",
         "src/moss/parse.py.orig",
         "src/moss/sub/parse.py",
         "tests/test_parse.py",
@@ -64,27 +56,28 @@ def test_null_control_fourth_light_rule_turns_the_pin_red(monkeypatch):
         "src/moss/cli_text.pyc",
     ],
 )
-def test_parse_and_cli_text_lookalikes_are_high(path):
+def test_parse_and_cli_text_and_lookalikes_are_high(path):
     level, why = tier.classify([path])
     assert level == "HIGH"
     assert [p for p, _ in why] == [path]
 
 
-def test_null_control_without_the_moss_rule_cli_text_is_high(monkeypatch):
-    assert tier.classify(["src/moss/cli_text.py"])[0] == "LIGHT"
-    monkeypatch.setattr(tier, "LIGHT_RULES", (("CHANGELOG.md", "x"), ("LICENSE", "x")))
-    assert tier.classify(["src/moss/cli_text.py"])[0] == "HIGH"
+def test_null_control_a_rule_for_the_two_modules_would_make_them_light(monkeypatch):
+    extra = (("src/moss/parse.py", "x"), ("src/moss/cli_text.py", "x"))
+    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, *extra))
+    for path in ("src/moss/parse.py", "src/moss/cli_text.py"):
+        assert tier.classify([path])[0] == "LIGHT"
 
 
-# T3: the LIGHT module together with a test file is HIGH; only the test file is listed.
-def test_cli_text_with_its_test_file_is_high_listing_only_the_test():
-    level, why = tier.classify(["src/moss/cli_text.py", "tests/test_cli_text.py"])
+# T3: a LIGHT file together with a test file is HIGH; only the test file is listed.
+def test_changelog_with_a_test_file_is_high_listing_only_the_test():
+    level, why = tier.classify(["CHANGELOG.md", "tests/test_x.py"])
     assert level == "HIGH"
-    assert [p for p, _ in why] == ["tests/test_cli_text.py"]
+    assert [p for p, _ in why] == ["tests/test_x.py"]
 
 
-def test_null_control_cli_text_without_the_test_file_is_light():
-    assert tier.classify(["src/moss/cli_text.py"]) == ("LIGHT", [])
+def test_null_control_changelog_without_the_test_file_is_light():
+    assert tier.classify(["CHANGELOG.md"]) == ("LIGHT", [])
 
 
 def test_unknown_new_file_is_high():
@@ -568,7 +561,7 @@ CONTRIBUTING = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
-    "needle", ["core.hooksPath=/dev/null", "--merge-check", "python3 -I -", "src/moss/cli_text.py"]
+    "needle", ["core.hooksPath=/dev/null", "--merge-check", "python3 -I -", "PR code still runs in CI before review"]
 )
 def test_contributing_names_the_merge_check_parts(needle):
     assert CONTRIBUTING.count(needle) >= 1
@@ -580,103 +573,6 @@ def test_contributing_never_uses_fetch_head():
 
 def test_null_control_a_text_without_the_merge_check_has_no_hits():
     assert "--merge-check" not in "Every PR is HIGH. There is no path filter."
-
-
-# T12b: cli_text.py holds constant text only, so a LIGHT edit of it cannot run code.
-# Parsed from bytes, as the import does. Allowed: an optional docstring, then `NAME = "<str>"` assignments.
-# Every format field is a bare lower-case name (no attribute, index, conversion or spec).
-FIELD_NAME = re.compile(r"[a-z_]+")
-
-
-def _field_violations(text: str) -> list[str]:
-    try:
-        parts = list(string.Formatter().parse(text))
-    except ValueError as exc:
-        return [f"bad format string: {exc}"]
-    bad = []
-    for _literal, name, spec, conversion in parts:
-        if name is None:
-            continue
-        if not FIELD_NAME.fullmatch(name) or spec or conversion is not None:
-            bad.append(f"format field {name!r} spec={spec!r} conversion={conversion!r}")
-    return bad
-
-
-def cli_text_violations(source: bytes) -> list[str]:
-    bad: list[str] = []
-    if re.search(rb"coding[:=]", b"\n".join(source.split(b"\n")[:2])):
-        bad.append("coding cookie")
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError) as exc:
-        return [*bad, f"does not parse: {exc}"]
-    for index, node in enumerate(tree.body):
-        if (
-            index == 0
-            and isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-        ):
-            continue
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-        ):
-            bad += _field_violations(node.value.value)
-            continue
-        bad.append(f"{type(node).__name__} at line {node.lineno}")
-    return bad
-
-
-CLI_TEXT_BASE = b'"""doc"""\nA = "x {when} y {text_a}"\nB = (\n    "one "\n    "two {until}"\n)\n'
-
-# The adversarial no-import payload is only parsed here, never run.
-GETATTRIBUTE_POC = (
-    b'_obj = ().__getattribute__("__class__").__base__\n'
-    b'for _c in type.__getattribute__(_obj, "__subclasses__")():\n'
-    b"    pass\n"
-)
-
-
-def test_cli_text_module_holds_constant_text_only():
-    assert cli_text_violations((ROOT / "src" / "moss" / "cli_text.py").read_bytes()) == []
-
-
-def test_cli_text_baseline_fixture_is_clean():
-    assert cli_text_violations(CLI_TEXT_BASE) == []
-
-
-@pytest.mark.parametrize(
-    "plant",
-    [
-        GETATTRIBUTE_POC,
-        b"import os\n",
-        b'C = f"{1}"\n',
-        b'C = "a" + "b"\n',
-        b'C: str = "a"\n',
-        b'C = "{until.__class__}"\n',
-        b'C = "{0}"\n',
-        b'C = "{}"\n',
-        b'C = "{when!r}"\n',
-        b'C = "{when:>99}"\n',
-        b'C = "{unbalanced"\n',
-        b'C = D = "a"\n',
-        b'"second string statement"\n',
-        b'C = b"bytes"\n',
-        b"C = 1\n",
-        b'C = "a".upper()\n',
-    ],
-)
-def test_null_control_planted_statement_is_red(plant):
-    assert cli_text_violations(CLI_TEXT_BASE + plant) != []
-
-
-def test_null_control_coding_cookie_is_red():
-    assert cli_text_violations(b"# -*- coding: latin-1 -*-\n" + CLI_TEXT_BASE) == ["coding cookie"]
-    assert cli_text_violations(b"#!/x\n# coding=utf-8\n" + CLI_TEXT_BASE) == ["coding cookie"]
 
 
 # T17: filenames are escaped; no output line starts with `::`; one line per file.
@@ -789,7 +685,7 @@ def test_null_control_without_isolated_mode_the_planted_module_wins(tmp_path):
     assert out.splitlines() == ["LIGHT"]
 
 
-# T18: the PR template declares HIGH; the LIGHT population of the real tree is the three names.
+# T18: the PR template declares HIGH; the LIGHT population of the real tree is the two names.
 PR_TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 
 
@@ -815,10 +711,9 @@ def _light_population():
     return {p for p in _tree_paths() if tier.high_reason(p) is None}
 
 
-def test_light_population_of_the_tree_is_the_three_names_at_most():
+def test_light_population_of_the_tree_is_the_two_names_at_most():
     light = _light_population()
     assert light <= set(LIGHT_NAMES)
-    assert "src/moss/cli_text.py" in light
 
 
 def test_null_control_a_widened_rule_turns_the_population_red(monkeypatch):

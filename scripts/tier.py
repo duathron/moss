@@ -21,8 +21,8 @@ import sys
 import unicodedata
 from fnmatch import fnmatchcase
 
-# LIGHT list: (glob, why it is safe). Three entries (owner 2026-12-07; parse.py HIGH after PR gate).
-# Everything else is HIGH, on purpose:
+# LIGHT list: (glob, why it is safe). Two entries, the template default
+# (owner 2026-12-07; parse.py and cli_text.py HIGH after PR gates). Everything else is HIGH, on purpose:
 #   - README.md and other markdown are read by agents (prompt injection),
 #   - the PR template holds the Tier and threat-model fields,
 #   - a test module can end the pytest process with exit code 0 and zero tests (os._exit(0)), so a
@@ -30,12 +30,10 @@ from fnmatch import fnmatchcase
 # Glob form (see _light_match): the path is split on `/`; each segment is matched with stdlib
 # fnmatch.fnmatchcase (so `*` never crosses `/`), and a segment `**` stands for one or more directories.
 #
-# moss adds LIGHT paths by owner decision, one test row each in tests/test_tier.py. A LIGHT path must not be
-# able to run code: cli_text.py is pinned to constant text only (test T12b).
+# moss adds LIGHT paths by owner decision, one test row each in tests/test_tier.py. Program code is never LIGHT.
 LIGHT_RULES: tuple[tuple[str, str], ...] = (
     ("CHANGELOG.md", "changelog"),
     ("LICENSE", "license"),
-    ("src/moss/cli_text.py", "pure CLI text, owner 2026-12-07"),
 )
 # Checked first, against the lowercased path (fail-safe on case-insensitive file systems):
 # these never count as LIGHT even if a LIGHT rule would match. Patterns are lowercase.

@@ -62,6 +62,13 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
   created_at INTEGER NOT NULL CHECK (created_at >= 0)
 ) STRICT""",
     ),
+    (
+        """CREATE TABLE member_state (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  paused_at INTEGER CHECK (paused_at IS NULL OR paused_at BETWEEN 0 AND 253402300799),
+  greeted_at INTEGER CHECK (greeted_at IS NULL OR greeted_at >= 0)
+) STRICT""",
+    ),
 )
 
 

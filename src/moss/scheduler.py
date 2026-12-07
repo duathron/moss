@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
+from moss import state
 from moss.channel import Outbound, Sender
 
 log = logging.getLogger(__name__)
@@ -35,12 +36,21 @@ _OPEN: Final = (
     "r.done_at IS NULL AND (r.claimed_at IS NULL OR r.claimed_at <= :now - :lease OR r.claimed_at > :now + :lease)"
 )
 
+# A member in a live pause (started at `paused_at`, `state.PAUSE_SECONDS` long) gets nothing: the row is neither
+# claimed nor marked, so it stays open and goes out, in `due_at` order, once the pause is over. The same condition
+# sits in the due query and in the claim, so a pause committed in between still holds the row.
+_NOT_PAUSED: Final = (
+    "NOT EXISTS (SELECT 1 FROM member_state s WHERE s.member_id = r.member_id "
+    "AND s.paused_at <= :now AND :now < s.paused_at + :pause)"
+)
+
 _DUE_ROWS: Final = (
-    "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only the constant _OPEN
-    f"WHERE r.due_at <= :now AND {_OPEN} AND m.channel = :channel AND (:only IS NULL OR m.address = :only) "
+    "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only constants
+    f"WHERE r.due_at <= :now AND {_OPEN} AND {_NOT_PAUSED} AND m.channel = :channel "
+    "AND (:only IS NULL OR m.address = :only) "
     "ORDER BY r.due_at, r.id"
 )
-_CLAIM: Final = f"UPDATE reminder AS r SET claimed_at = :now WHERE r.id = :id AND {_OPEN}"  # noqa: S608
+_CLAIM: Final = f"UPDATE reminder AS r SET claimed_at = :now WHERE r.id = :id AND {_OPEN} AND {_NOT_PAUSED}"  # noqa: S608
 _FRESH: Final = (
     "SELECT r.text, r.due_at, m.channel, m.address, m.active FROM reminder r "
     "JOIN member m ON m.id = r.member_id WHERE r.id = ?"
@@ -109,12 +119,18 @@ def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: dateti
 
 
 def _due_rows(conn: sqlite3.Connection, now: int, channel: str, only_address: str | None) -> list[int]:
-    params = {"now": now, "lease": LEASE_SECONDS, "channel": channel, "only": only_address}
+    params = {
+        "now": now,
+        "lease": LEASE_SECONDS,
+        "pause": state.PAUSE_SECONDS,
+        "channel": channel,
+        "only": only_address,
+    }
     return [row[0] for row in conn.execute(_DUE_ROWS, params)]
 
 
 def _claim(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
-    cur = conn.execute(_CLAIM, {"now": now, "lease": LEASE_SECONDS, "id": reminder_id})
+    cur = conn.execute(_CLAIM, {"now": now, "lease": LEASE_SECONDS, "pause": state.PAUSE_SECONDS, "id": reminder_id})
     return cur.rowcount == 1
 
 

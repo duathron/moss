@@ -64,6 +64,15 @@ def test_texts_are_exact() -> None:
     assert cli_text.DROPPED_PREFIX == DROPPED
     assert cli_text.NO_TIME_TEXT == NO_TIME
     assert cli_text.NO_TEXT_TEXT == NO_TEXT
+    assert cli_text.FIRST_CONTACT_TEXT == (
+        "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+    )
+    assert cli_text.PAUSED_TEXT == (
+        "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    )
+    assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
+    assert cli_text.RESUMED_TEXT == "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+    assert cli_text.NOT_PAUSED_TEXT == "Es läuft gerade keine Pause."
 
 
 # C1

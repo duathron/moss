@@ -21,13 +21,18 @@ NO_LITERALS = ("nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein
 
 
 class World:
-    def __init__(self, tmp_path: Path) -> None:
+    """`greeted=True` (the default) marks both members as already greeted, so the 1c-2 reply texts stay bare."""
+
+    def __init__(self, tmp_path: Path, *, greeted: bool = True) -> None:
         d = tmp_path / "d"
         d.mkdir(mode=0o700, exist_ok=True)
         self.path = d / "m.db"
         self.conn = open_store(self.path)
         self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
         self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'other', 'parent')")
+        if greeted:
+            self.conn.execute("INSERT INTO member_state (member_id, greeted_at) VALUES (7351, 0)")
+            self.conn.execute("INSERT INTO member_state (member_id, greeted_at) VALUES (7352, 0)")
         self.reader = sqlite3.connect(self.path, autocommit=True)
 
     def reminders(self) -> list[tuple[int, str, int]]:
@@ -37,6 +42,12 @@ class World:
         return self.reader.execute(
             "SELECT member_id, text, due_at, created_at FROM pending ORDER BY member_id"
         ).fetchall()
+
+    def state(self, member: int = M1) -> tuple[int | None, int | None] | None:
+        """(paused_at, greeted_at) of the member, or None without a row."""
+        return self.reader.execute(
+            "SELECT paused_at, greeted_at FROM member_state WHERE member_id = ?", (member,)
+        ).fetchone()
 
     def close(self) -> None:
         self.reader.close()

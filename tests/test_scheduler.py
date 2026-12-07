@@ -662,7 +662,7 @@ def test_due_rows_order_is_served_by_the_partial_index(tmp_path: Path) -> None:
         str(r[3])
         for r in c.execute(
             "EXPLAIN QUERY PLAN " + scheduler._DUE_ROWS,
-            {"now": NOW, "lease": 120, "channel": "cli", "only": None},
+            {"now": NOW, "lease": 120, "pause": 7200, "channel": "cli", "only": None},
         )
     )
     assert "reminder_open" in plan

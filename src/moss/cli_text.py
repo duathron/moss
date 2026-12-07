@@ -1,9 +1,18 @@
 """Fixed German texts of the terminal channel (synthetic, no tabs)."""
 
 HELP_TEXT = (
-    "moss ist dein Familienassistent. Schreibe Hilfe, um diesen Text zu sehen.\n"
-    "Hinweis: Mit KI-Unterstützung. moss speichert nichts ohne deine Bestätigung."
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+    "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
+    "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
+    "Hilfe: diese Übersicht."
 )
+FIRST_CONTACT_TEXT = (
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+)
+PAUSED_TEXT = "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+PAUSE_NOTE = "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
+RESUMED_TEXT = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+NOT_PAUSED_TEXT = "Es läuft gerade keine Pause."
 
 UNKNOWN_TEXT = "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
 

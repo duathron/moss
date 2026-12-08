@@ -64,7 +64,7 @@ EXPECTED_DOCKERIGNORE = (
     "**/__pycache__\n"
 )
 
-# recorded: local OrbStack Docker 29.8.2 / Compose v5.5.0; replace with runner values (task 2b)
+# recorded: CI runner ubuntu-24.04-arm, Docker 28.0.4 / Compose v2.38.2 (run 48057031232)
 EXPECTED_CONTAINER = {
     "Config": {
         "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
@@ -113,13 +113,17 @@ EXPECTED_CONTAINER = {
 EXPECTED_IMAGE = {
     "Config": {
         "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
+        "Entrypoint": None,
         "Env": ["PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
+        "Labels": None,
+        "OnBuild": None,
         "User": "10001:10001",
+        "Volumes": None,
         "WorkingDir": "/app",
     }
 }
 # path -> one-line reason; keys of Config/HostConfig that may differ from the reference container.
-# recorded: local OrbStack Docker 29.8.2 / Compose v5.5.0; replace with runner values (task 2b)
+# recorded: CI runner ubuntu-24.04-arm, Docker 28.0.4 / Compose v2.38.2 (run 48057031232)
 _NULL_VS_EMPTY = "unset list: null from Compose's API client, [] from the docker CLI; nothing is set either way"
 IGNORED = {
     "Config.Hostname": "random per container (the container id prefix)",
@@ -129,8 +133,10 @@ IGNORED = {
     "HostConfig.BlkioDeviceWriteBps": _NULL_VS_EMPTY,
     "HostConfig.BlkioDeviceWriteIOps": _NULL_VS_EMPTY,
     "HostConfig.BlkioWeightDevice": _NULL_VS_EMPTY,
+    "HostConfig.Dns": _NULL_VS_EMPTY,
     "HostConfig.DnsOptions": _NULL_VS_EMPTY,
     "HostConfig.DnsSearch": _NULL_VS_EMPTY,
+    "HostConfig.Ulimits": _NULL_VS_EMPTY,
 }
 
 # Fields compared with the recorded model (everything else in Config/HostConfig is compared with the reference).

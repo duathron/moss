@@ -10,10 +10,8 @@ The main-copy step runs `main`'s container_check.sh and container_policy.py agai
 on that runner. A behaviour witness runs its real `run:` block in git fixtures (both files on main, none, one, and no
 origin/main at all).
 
-TEMPORARY (task 2b): the draft PR carries a record step (`TEMP-record-0h`, ending in `upload-artifact`) after the
-live step. The golden is compared WITHOUT that block (it starts at TEMP_MARKER and runs to the end of the file), and
-one test pins its absence. That test is xfail(strict) while the block exists. Task 2b removes the block and the
-xfail mark together; then the test must pass (strict xfail turns an unexpected pass red, so the mark cannot stay).
+Task 2b removed the temporary record step (`TEMP-record-0h`, ending in `upload-artifact`); one test pins its
+absence, and the helpers that split the file at TEMP_MARKER stay so that a re-added block is red.
 """
 
 import os
@@ -238,7 +236,6 @@ def test_null_control_temp_step_detector_sees_the_step():
     assert temp_step_absent(split_temp(CI)[0] + "\n")
 
 
-@pytest.mark.xfail(strict=True, reason="TEMP record step present until task 2b")
 def test_no_temp_record_step_and_no_upload_artifact():
     assert temp_step_absent(CI)
 

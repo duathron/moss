@@ -751,6 +751,25 @@ def test_a1_recorded_models_and_fixtures_satisfy_every_invariant():
     assert pol.invariant_violations("image", RECORDED["image"]) == []
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "line"),
+    [
+        ("Volumes", {"/app": {}}, "image: Config.Volumes: differs"),
+        ("Entrypoint", ["sh"], "image: Config.Entrypoint: differs"),
+        ("Healthcheck", {"Test": ["CMD", "true"]}, "image: Config.Healthcheck: unexpected"),
+        ("ExposedPorts", {"80/tcp": {}}, "image: Config.ExposedPorts: unexpected"),
+    ],
+)
+def test_runner_shape_null_keys_give_differs_not_unexpected(tmp_path, key, value, line):
+    # Docker 28 (the CI runner) lists unset keys as null, so the model pins them: setting one is `differs`; keys the
+    # runner leaves out stay `unexpected`. This is what the live L4 line sets derive from.
+    doc = recorded_copy("image")
+    doc["Config"][key] = value
+    rc, out, _err = run("image", write_json(tmp_path, doc, "i.json"))
+    assert rc == 1
+    assert line in lines(out)
+
+
 @pytest.mark.parametrize(("kind", "name", "path", "value"), FLIPS)
 def test_a1_null_control_flipped_recorded_fixture_names_the_invariant(tmp_path, kind, name, path, value):
     doc = recorded_copy(kind)

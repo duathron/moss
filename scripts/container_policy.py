@@ -577,7 +577,26 @@ def dockerfile_violations(text):
                     rules.add("final_instr")
             elif name == "RUN":
                 _check_builder_run(args, rules)
+    if stages:
+        _check_data_skel(stages, rules)
     return sorted(f"invariant {rule}" for rule in rules)
+
+
+_DATA_COPY = ["--from=builder", "/data-skel/", "/"]
+_DATA_BUILDER_RUN = "mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data"
+
+
+def _check_data_skel(stages, rules):
+    # /data must come from one directory copied as `COPY --from=builder /data-skel/ /`. BuildKit in Docker 28 ignores
+    # --chmod for a copied directory itself, so no final COPY may carry --chmod/--chown; the builder sets mode+owner.
+    final_copies = [args.split() for name, args in stages[-1]["instr"] if name == "COPY"]
+    if final_copies.count(_DATA_COPY) != 1 or any(
+        t.startswith(("--chmod", "--chown")) for tokens in final_copies for t in tokens
+    ):
+        rules.add("data_skel_copy")
+    builder_runs = [" ".join(args.split()) for stage in stages[:-1] for name, args in stage["instr"] if name == "RUN"]
+    if builder_runs.count(_DATA_BUILDER_RUN) != 1:
+        rules.add("data_skel_builder")
 
 
 def _check_copy(args, aliases, rules):

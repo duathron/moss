@@ -475,8 +475,14 @@ class Live(unittest.TestCase):
 
         self.addCleanup(restore)
         repo = copy_repo(self.workdir("l6"))
-        edit_file(repo / "Dockerfile", replace("--chown=10001:10001", "--chown=0:0"))
-        rc, out, err = run_check(repo)
+        # The dockerfile policy pins the builder line, so the mutant would stop there (rc 1). Run it against a policy
+        # copy that accepts the mutated line: this row proves the smoke step, not the dockerfile step.
+        edit_file(repo / "Dockerfile", replace("chown 10001:10001 /data-skel/data", "chown 0:0 /data-skel/data"))
+        policy = self.workdir("l6-policy") / "container_policy.py"
+        policy.parent.mkdir(parents=True)
+        shutil.copy2(POLICY, policy)
+        edit_file(policy, replace("chown 10001:10001 /data-skel/data", "chown 0:0 /data-skel/data"))
+        rc, out, err = run_check(repo, policy)
         want = "container_check: smoke mismatch rc=3 stderr=moss: database directory permissions too open"
         self.assertEqual((rc, result_lines(out + err)), (5, [want]), out + err)
         self.assert_nothing_left()

@@ -591,7 +591,7 @@ def final_tail(extra):
 
 
 def builder_extra(extra):
-    return GOOD_DOCKERFILE.replace("RUN mkdir -m 0700", extra + "\nRUN mkdir -m 0700")
+    return GOOD_DOCKERFILE.replace("RUN mkdir -p /data-skel", extra + "\nRUN mkdir -p /data-skel")
 
 
 U6_BAD = {
@@ -618,6 +618,37 @@ U6_BAD = {
     "final EXPOSE": (final_tail("EXPOSE 80"), "final_instr"),
     "final ARG": (final_tail("ARG X=1"), "final_instr"),
     "final COPY without --from": (final_tail("COPY a b"), "final_instr"),
+    # null control: the shape that Docker 28 BuildKit leaves at 0755 (--chmod ignored for the directory itself)
+    "old shape --chmod copy": (
+        GOOD_DOCKERFILE.replace(
+            "COPY --from=builder /data-skel/ /", "COPY --from=builder --chown=10001:10001 --chmod=0700 /data-skel /data"
+        ).replace(
+            "RUN mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data",
+            "RUN mkdir -m 0700 /data-skel",
+        ),
+        "data_skel_builder\ndockerfile: invariant data_skel_copy",
+    ),
+    "data copy with --chmod": (
+        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder --chmod=0700 /data-skel/ /"),
+        "data_skel_copy",
+    ),
+    "data copy with --chown": (
+        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder --chown=0:0 /data-skel/ /"),
+        "data_skel_copy",
+    ),
+    "data copy to /data": (
+        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder /data-skel /data"),
+        "data_skel_copy",
+    ),
+    "data copy missing": (GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /\n", ""), "data_skel_copy"),
+    "builder data mode 0755": (GOOD_DOCKERFILE.replace("chmod 0700", "chmod 0755"), "data_skel_builder"),
+    "builder data owner root": (GOOD_DOCKERFILE.replace("chown 10001:10001", "chown 0:0"), "data_skel_builder"),
+    "builder data line missing": (
+        GOOD_DOCKERFILE.replace(
+            "RUN mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data\n", ""
+        ),
+        "data_skel_builder",
+    ),
     "builder apt-get": (builder_extra("RUN apt-get install x"), "builder_fetch"),
     "builder apk": (builder_extra("RUN apk add x"), "builder_fetch"),
     "builder pip": (builder_extra("RUN pip install x"), "builder_fetch"),

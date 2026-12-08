@@ -107,6 +107,8 @@ def failed_pins(text: str) -> set[str]:
         "no check.sh or leakcheck in container": "check.sh" not in job.replace("container_check.sh", "")
         and "leakcheck" not in job,
         "no env in container": "env:" not in job,
+        # a workflow-level env/defaults reaches every job, `container` included (BASH_ENV, shell, LD_PRELOAD ...)
+        "no workflow-level env or defaults": not re.search(r"^(env|defaults)\s*:", text, re.MULTILINE),
         "no secrets in container": "secrets." not in job,
         "no expression in container": "${{" not in job,
         "no record call": "record" not in job,
@@ -182,6 +184,24 @@ MUTANTS = [
         "no env in container",
     ),
     (
+        "workflow env BASH_ENV after permissions",
+        "permissions:\n  contents: read\n",
+        "permissions:\n  contents: read\nenv:\n  BASH_ENV: /tmp/evil\n",
+        "no workflow-level env or defaults",
+    ),
+    (
+        "workflow env before on",
+        "name: ci\n",
+        "name: ci\nenv:\n  BASH_ENV: /tmp/evil\n",
+        "no workflow-level env or defaults",
+    ),
+    (
+        "workflow defaults shell",
+        "permissions:\n  contents: read\n",
+        "permissions:\n  contents: read\ndefaults:\n  run:\n    shell: sh\n",
+        "no workflow-level env or defaults",
+    ),
+    (
         "secret in container",
         "        shell: bash\n",
         "        shell: bash\n        env:\n          K: ${{ secrets.K }}\n",
@@ -210,6 +230,12 @@ def test_null_control_each_mutation_turns_its_pin_red(label, old, new, pin):
     assert split_temp(CI)[0].count(old) == 1, label
     mutated = CI.replace(old, new, 1)
     assert pin in failed_pins(mutated)
+
+
+def test_the_job_level_env_of_check_is_not_a_workflow_level_env():
+    # the existing `check` job has an indented `env:`; the pin must not trip on it (or the pin would be dead weight)
+    assert "\n    env:\n" in CI
+    assert "no workflow-level env or defaults" not in failed_pins(CI)
 
 
 def test_null_control_a_third_job_is_red():

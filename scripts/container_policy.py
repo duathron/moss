@@ -6,7 +6,8 @@ Modes: files <dir> | compose <json> | container <json> <ref-json> | image <json>
 dockerfile <path> | record <kind> <json>.
 
 Output: rc 0 `<mode> policy: OK`; rc 1 sorted lines `<mode>: <path>: missing|unexpected|differs` or
-`<mode>: invariant <name>` (values are never printed, except by `record`); rc 2 `<mode> policy: input unreadable`
+`<mode>: invariant <name>`, `dockerfile: differs` (values are never printed, except by `record`; at most 200 lines,
+then `<mode>: … N more`); rc 2 `<mode> policy: input unreadable`
 (or `not recorded`). A traceback is never printed.
 """
 
@@ -68,18 +69,14 @@ EXPECTED_DOCKERIGNORE = (
 EXPECTED_CONTAINER = {
     "Config": {
         "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
-        "Entrypoint": None,
         "Env": ["TZ=Europe/Berlin", "PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
         "User": "10001:10001",
         "WorkingDir": "/app",
     },
     "HostConfig": {
         "Binds": ["moss_moss-data:/data:rw"],
-        "CapAdd": None,
         "CapDrop": ["ALL"],
-        "Devices": None,
         "ExtraHosts": [],
-        "GroupAdd": None,
         "IpcMode": "private",
         "LogConfig": {"Config": {"max-file": "3", "max-size": "10m"}, "Type": "local"},
         "Memory": 268435456,
@@ -95,7 +92,6 @@ EXPECTED_CONTAINER = {
         "Tmpfs": {"/tmp": "size=16m,mode=1777"},  # noqa: S108
         "UTSMode": "",
         "UsernsMode": "",
-        "VolumesFrom": None,
     },
     "Mounts": [
         {
@@ -121,20 +117,23 @@ EXPECTED_IMAGE = {
 # path -> one-line reason; keys of Config/HostConfig that may differ from the reference container. Null is the same as
 # absent everywhere (`drop_unset`), so no entry exists for that; these differ in a real value.
 # recorded: CI runner ubuntu-24.04-arm, Docker 28.0.4 / Compose v2.38.2 (run 48057031232)
-_NULL_VS_EMPTY = "unset list: null from Compose's API client, [] from the docker CLI; nothing is set either way"
 IGNORED = {
     "Config.Hostname": "random per container (the container id prefix)",
     "Config.Labels": "compose labels hold the project path, config hash and image id; the reference has moss-check",
-    "HostConfig.BlkioDeviceReadBps": _NULL_VS_EMPTY,
-    "HostConfig.BlkioDeviceReadIOps": _NULL_VS_EMPTY,
-    "HostConfig.BlkioDeviceWriteBps": _NULL_VS_EMPTY,
-    "HostConfig.BlkioDeviceWriteIOps": _NULL_VS_EMPTY,
-    "HostConfig.BlkioWeightDevice": _NULL_VS_EMPTY,
-    "HostConfig.Dns": _NULL_VS_EMPTY,
-    "HostConfig.DnsOptions": _NULL_VS_EMPTY,
-    "HostConfig.DnsSearch": _NULL_VS_EMPTY,
-    "HostConfig.Ulimits": _NULL_VS_EMPTY,
 }
+# Keys where an empty list is unset: null from Compose's API client, [] from the docker CLI, nothing set either way.
+# `[]` and null count as absent on both sides (`drop_unset`); a non-empty value is compared like any other key.
+EMPTY_IS_UNSET = (
+    "HostConfig.BlkioDeviceReadBps",
+    "HostConfig.BlkioDeviceReadIOps",
+    "HostConfig.BlkioDeviceWriteBps",
+    "HostConfig.BlkioDeviceWriteIOps",
+    "HostConfig.BlkioWeightDevice",
+    "HostConfig.Dns",
+    "HostConfig.DnsOptions",
+    "HostConfig.DnsSearch",
+    "HostConfig.Ulimits",
+)
 
 # Fields compared with the recorded model (everything else in Config/HostConfig is compared with the reference).
 CONTAINER_HOSTCONFIG_FIELDS = (
@@ -389,19 +388,26 @@ def diff(expected, actual):
     return _diff(expected, actual, ())
 
 
-def drop_unset(node):
+def drop_unset(node, empty_unset=(), path=()):
     """Null means unset, like an absent key (Docker 28 lists unset keys as null, Docker 29 omits them): drop every
-    null-valued dict key, recursively. `[]`, `{}` and `""` are values and stay."""
+    null-valued dict key, recursively. At the dotted paths in `empty_unset` an empty list is unset as well. Other `[]`,
+    `{}` and `""` are values and stay."""
     if isinstance(node, dict):
-        return {k: drop_unset(v) for k, v in node.items() if v is not None}
+        out = {}
+        for key, value in node.items():
+            here = ".".join(str(p) for p in (*path, key))
+            if value is None or (isinstance(value, list) and not value and here in empty_unset):
+                continue
+            out[key] = drop_unset(value, empty_unset, (*path, key))
+        return out
     if isinstance(node, list):
-        return [drop_unset(v) for v in node]
+        return [drop_unset(v, empty_unset, path) for v in node]
     return node
 
 
-def diff_unset(expected, actual):
+def diff_unset(expected, actual, empty_unset=()):
     """`diff` of the two documents with null and absent treated alike; the one comparison of image/container mode."""
-    return diff(drop_unset(expected), drop_unset(actual))
+    return diff(drop_unset(expected, empty_unset), drop_unset(actual, empty_unset))
 
 
 # ------------------------------------------------------------------------------------------- projections
@@ -441,11 +447,12 @@ def _drop_ignored(rest, ignored):
     return rest
 
 
-def container_violations(doc, ref, expected, ignored):
-    out = diff_unset(expected, project("container", doc))
+def container_violations(doc, ref, expected, ignored, empty_unset=EMPTY_IS_UNSET):
+    out = diff_unset(expected, project("container", doc), empty_unset)
     out += diff_unset(
         _drop_ignored(_reference_rest(ref), ignored),
         _drop_ignored(_reference_rest(doc), ignored),
+        empty_unset,
     )
     out += invariant_violations("container", doc)
     return out
@@ -501,130 +508,45 @@ def dockerignore_violations(text):
 
 # ---------------------------------------------------------------------------------------- dockerfile
 
-_PINNED = re.compile(r"@sha256:[0-9a-f]{64}$")
-_SYNTAX = re.compile(r"^\s*#\s*syntax\s*=", re.IGNORECASE | re.MULTILINE)
-_ESCAPE_DIRECTIVE = re.compile(r"^\s*#\s*escape\s*=\s*(\S)\s*$", re.IGNORECASE)
-_FETCH_WORDS = re.compile(r"(?<![\w.-])(apt-get|apt|apk|pip|pip3|curl|wget|git)(?![\w-])")
-_UV_WORD = re.compile(r"(?<![\w.-])uv(?![\w.-])")
-_UV_ALLOWED = ("uv python install 3.14.10", "uv sync --frozen --no-dev --no-editable")
-_FINAL_ALLOWED = ("FROM", "COPY", "ENV", "WORKDIR", "USER", "CMD")
+# `dockerfile` mode is an exact compare: the file's raw bytes must equal one of these full texts, byte for byte (no
+# normalisation: a BOM, CRLF, a trailing space or another digest all differ). There is no parser to get around.
+#
+# How a Dockerfile change goes through (for example a digest bump). The main-copy step in CI judges each PR with
+# `main`'s list, so the list changes first:
+#   1. A PR adds the new text to ALLOWED_DOCKERFILES (the old text stays; `Dockerfile` is not touched).
+#   2. After that merge, a PR changes `Dockerfile` to the new text.
+#   3. Optionally, a PR removes the old text from the list.
+ALLOWED_DOCKERFILES = (
+    r"""FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
+COPY --from=ghcr.io/astral-sh/uv@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_PYTHON=3.14.10 \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_COMPILE_BYTECODE=0
+WORKDIR /app
+RUN uv python install 3.14.10
+COPY pyproject.toml uv.lock README.md ./
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
+# /data is made here with its final mode and owner and reaches the image via the directory copy below.
+RUN mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+COPY --from=builder /opt/python /opt/python
+COPY --from=builder /app/.venv /app/.venv
+# No --chmod/--chown here: BuildKit in Docker 28 ignores --chmod for the copied directory itself (/data stays 0755).
+COPY --from=builder /data-skel/ /
+ENV PATH=/app/.venv/bin:/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+USER 10001:10001
+CMD ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"]
+""",
+)
 
 
-def _logical_lines(text):
-    physical = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    escape_char = "\\"
-    for line in physical:  # parser directives: only the leading comment lines
-        if not line.strip().startswith("#"):
-            break
-        found = _ESCAPE_DIRECTIVE.match(line)
-        if found and found.group(1) in ("\\", "`"):
-            escape_char = found.group(1)
-    out = []
-    current = None
-    for line in physical:
-        stripped = line.strip()
-        if current is not None and (stripped.startswith("#") or not stripped):
-            continue  # comment and blank lines inside a continuation are dropped
-        if current is None and (stripped.startswith("#") or not stripped):
-            continue
-        body = line.rstrip()
-        if body.endswith(escape_char):
-            current = (current or "") + body[: -len(escape_char)]
-            continue
-        out.append((current or "") + line)
-        current = None
-    if current is not None:
-        out.append(current)
-    return out
-
-
-def _split_instruction(logical):
-    parts = logical.strip().split(None, 1)
-    return parts[0].upper(), (parts[1] if len(parts) > 1 else "")
-
-
-def dockerfile_violations(text):
-    rules = set()
-    if _SYNTAX.search(text):
-        rules.add("syntax")
-    stages = []  # each: {"alias": str|None, "instr": [(NAME, args)]}
-    aliases = set()
-    seen_from = False
-    for logical in _logical_lines(text):
-        name, args = _split_instruction(logical)
-        if name == "FROM":
-            seen_from = True
-            tokens = [t for t in args.split() if not t.startswith("--")]
-            alias = None
-            if len(tokens) >= 3 and tokens[1].upper() == "AS":
-                alias = tokens[2].lower()
-            if "$" in args:
-                rules.add("from_var")
-            elif not tokens or not (_PINNED.search(tokens[0]) or tokens[0].lower() in aliases):
-                rules.add("from_pinned")
-            stages.append({"alias": alias, "instr": [(name, args)]})
-            if alias:
-                aliases.add(alias)
-            continue
-        if not seen_from:
-            if name == "ARG":
-                rules.add("from_var")
-            continue
-        stages[-1]["instr"].append((name, args))
-    if not stages:
-        rules.add("from_pinned")
-    for position, stage in enumerate(stages):
-        final = position == len(stages) - 1
-        for name, args in stage["instr"]:
-            if name == "ADD":
-                rules.add("add")
-            elif name == "COPY":
-                _check_copy(args, aliases, rules)
-            if final:
-                if name == "RUN":
-                    rules.add("final_run")
-                elif name not in _FINAL_ALLOWED and name != "ADD":
-                    rules.add("final_instr")
-                elif name == "COPY" and not re.search(r"(^|\s)--from=", args):
-                    rules.add("final_instr")
-            elif name == "RUN":
-                _check_builder_run(args, rules)
-    if stages:
-        _check_data_skel(stages, rules)
-    return sorted(f"invariant {rule}" for rule in rules)
-
-
-_DATA_COPY = ["--from=builder", "/data-skel/", "/"]
-_DATA_BUILDER_RUN = "mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data"
-
-
-def _check_data_skel(stages, rules):
-    # /data must come from one directory copied as `COPY --from=builder /data-skel/ /`. BuildKit in Docker 28 ignores
-    # --chmod for a copied directory itself, so no final COPY may carry --chmod/--chown; the builder sets mode+owner.
-    final_copies = [args.split() for name, args in stages[-1]["instr"] if name == "COPY"]
-    if final_copies.count(_DATA_COPY) != 1 or any(
-        t.startswith(("--chmod", "--chown")) for tokens in final_copies for t in tokens
-    ):
-        rules.add("data_skel_copy")
-    builder_runs = [" ".join(args.split()) for stage in stages[:-1] for name, args in stage["instr"] if name == "RUN"]
-    if builder_runs.count(_DATA_BUILDER_RUN) != 1:
-        rules.add("data_skel_builder")
-
-
-def _check_copy(args, aliases, rules):
-    for token in args.split():
-        if token.startswith("--from="):
-            source = token[len("--from=") :]
-            if not (_PINNED.search(source) or source.lower() in aliases):
-                rules.add("copy_from")
-
-
-def _check_builder_run(args, rules):
-    if _FETCH_WORDS.search(args):
-        rules.add("builder_fetch")
-    for segment in re.split(r"[;&|\n]+", args):
-        if _UV_WORD.search(segment) and " ".join(segment.split()) not in _UV_ALLOWED:
-            rules.add("builder_fetch")
+def dockerfile_violations(raw):
+    """`raw` is the file's bytes. The only line is `differs`; what differs is never printed."""
+    return [] if any(raw == text.encode("utf-8") for text in ALLOWED_DOCKERFILES) else ["differs"]
 
 
 # ------------------------------------------------------------------------------------------------ input
@@ -701,12 +623,19 @@ def _emit(text, stream=None):
     out.flush()
 
 
+MAX_LINES = 200
+
+
 def _report(mode, violations):
     if not violations:
         _emit(f"{mode} policy: OK\n")
         return 0
     prefix = f"{mode}: "
-    _emit("".join(f"{prefix}{line}\n" for line in sorted(set(violations))))
+    found = sorted(set(violations))
+    text = "".join(f"{prefix}{line}\n" for line in found[:MAX_LINES])
+    if len(found) > MAX_LINES:
+        text += f"{prefix}\u2026 {len(found) - MAX_LINES} more\n"
+    _emit(text)
     return 1
 
 
@@ -745,7 +674,7 @@ def _run(mode, args):
     if mode == "dockerfile":
         if len(args) != 1:
             raise Unreadable
-        return _report(mode, dockerfile_violations(_read_bytes(args[0]).decode("utf-8")))
+        return _report(mode, dockerfile_violations(_read_bytes(args[0])))
     if mode == "record":
         if len(args) != 2 or args[0] not in ("compose", "container", "image"):
             raise Unreadable

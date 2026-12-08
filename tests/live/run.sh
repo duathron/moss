@@ -1,5 +1,5 @@
 #!/bin/sh
-# Live container tests (part 0h, rows L1-L11). Needs a Docker daemon; refuses if a moss project already exists.
+# Live container tests (part 0h, rows L1-L12). Needs a Docker daemon; refuses if a moss project already exists.
 # Stdlib only: the CI job `container` has no uv and no pytest. Fixed count, 0 skipped (checked in the test file).
 set -eu
 

@@ -1,6 +1,6 @@
-"""Live container tests, rows L1-L11 of part 0h. Stdlib only (no pytest, no uv), Python 3.12-compatible.
+"""Live container tests, rows L1-L12 of part 0h. Stdlib only (no pytest, no uv), Python 3.12-compatible.
 
-Run through `sh tests/live/run.sh`. Fixed count (12 named ids, L8 last), 0 skipped. Needs a Docker daemon, honours
+Run through `sh tests/live/run.sh`. Fixed count (13 named ids, L8 last), 0 skipped. Needs a Docker daemon, honours
 `DOCKER_HOST`, and REFUSES TO START if a moss project, a `moss_*` volume/network, a `moss-check=ref` container or one of
 the test's own image tags already exists. Every test removes only what it created, by recorded id or literal name.
 These tests are PR-controlled: they catch accidents. The boundary is `main`'s copy of container_check.sh.
@@ -44,6 +44,7 @@ EXPECTED_TESTS = (
     "test_l09_uv_hash_check",
     "test_l10_dead_docker_host",
     "test_l11_other_project_name",
+    "test_l12_barrier_planted_config_and_plugins",
     "test_l08_preflight_refuses",  # runs last
 )
 L4_TAGS = tuple(f"moss:l4-{n}" for n in range(8))
@@ -122,12 +123,12 @@ def image_id(tag):
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def run_check(repo, policy=POLICY, *, env_extra=None, args=None):
+def run_check(repo, policy=POLICY, *, env_extra=None, args=None, script=SCRIPT):
     env = {"PATH": "/usr/bin:/bin"}
     if os.environ.get("DOCKER_HOST"):
         env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
     env.update(env_extra or {})
-    argv = ["/bin/sh", str(SCRIPT), *(args if args is not None else [str(repo), str(policy)])]
+    argv = ["/bin/sh", str(script), *(args if args is not None else [str(repo), str(policy)])]
     proc = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", timeout=1500, check=False)  # noqa: S603
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -404,7 +405,9 @@ class Live(unittest.TestCase):
         rc, out = self.policy_container(base_cid, ref, work)
         self.assertEqual((rc, out), (0, ["container policy: OK"]))
         doc = json.loads((work / "variant.json").read_text(encoding="utf-8"))
-        self.assertEqual(policy.project("container", doc), policy.EXPECTED_CONTAINER)
+        self.assertEqual(
+            policy.drop_unset(policy.project("container", doc)), policy.drop_unset(policy.EXPECTED_CONTAINER)
+        )
         drop(base_cid)
 
         for label, edit, expected in L3_VARIANTS:
@@ -443,9 +446,17 @@ class Live(unittest.TestCase):
     # ------------------------------------------------------------------------------------------------ L5
 
     def test_l05_build_context(self):
+        # Canaries that only the re-exclude lines catch. `*` plus `!src/moss/**/*.py` already drops every name that
+        # does not end in .py, so a plain `.env` proves nothing about the lines after it. These end in .py (the `!`
+        # line re-includes them) and only `**/.env*`, `**/*.db*` and `**/*.sqlite*` exclude them.
+        # Not witnessable here (measured: the row stayed green with the lines removed): `*.pem`, `*.key`, `*.p12` (no
+        # name ends in both .py and .pem) and `**/.git`, `**/__pycache__` (a directory under src/moss is dropped by
+        # the `*` line whatever follows).
         ctx = copy_repo(self.workdir("l5"))
         package = ctx / "src" / "moss"
-        for name in (".env", "x.db", "k.pem", "K.PEM", ".ENV"):
+        plain = (".env", "x.db", "k.pem", "K.PEM", ".ENV")
+        reincluded = (".env.py", "x.db.py", "a.sqlite.py", ".env.local.py", "x.db-wal.py", "a.sqlite3.py")
+        for name in (*plain, *reincluded):
             (package / name).write_text(f"{CANARY}\n", encoding="utf-8")
         (package / "canary_ok.py").write_text("OK = True\n", encoding="utf-8")
         build = dk("build", "--pull=false", "-t", "moss:l5", str(ctx))
@@ -459,33 +470,59 @@ class Live(unittest.TestCase):
             names = tar.getnames()
         archive.unlink()
         self.assertTrue(any(n.endswith("moss/canary_ok.py") for n in names), "canary_ok.py missing")
-        for bad in (".env", "x.db", "k.pem", "K.PEM", ".ENV"):
+        for bad in (*plain, *reincluded):
             self.assertEqual([n for n in names if n.rsplit("/", 1)[-1] == bad], [], bad)
         history = dk("history", "--no-trunc", "moss:l5", check=True).stdout
         self.assertNotIn(CANARY, history)
 
     # ------------------------------------------------------------------------------------------------ L6
 
-    def test_l06_smoke_null_control(self):
+    def mutated_repo(self, label, old, new):
+        """A repo copy whose Dockerfile has one edit, and a policy copy that also allows that exact text.
+
+        `dockerfile` mode is an exact compare with ALLOWED_DOCKERFILES, so a mutated Dockerfile stops at step 1 (rc 1).
+        The rows that witness a LATER step run against this policy copy. Every assertion here guards against a
+        no-op: the Dockerfile changed, the policy changed, and the patched policy accepts the mutated file."""
+        repo = copy_repo(self.workdir(label))
+        edit_file(repo / "Dockerfile", replace(old, new))
+        text = (repo / "Dockerfile").read_text(encoding="utf-8")
+        original = POLICY.read_text(encoding="utf-8")
+        marker = '\nif __name__ == "__main__":'
+        self.assertEqual(original.count(marker), 1)
+        patched = original.replace(marker, f"\nALLOWED_DOCKERFILES = (*ALLOWED_DOCKERFILES, {text!r})\n{marker}", 1)
+        self.assertNotEqual(patched, original, "the policy patch changed nothing")
+        policy = self.workdir(f"{label}-policy") / "container_policy.py"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(patched, encoding="utf-8")
+        proc = subprocess.run(  # noqa: S603
+            [sys.executable, "-I", str(policy), "dockerfile", str(repo / "Dockerfile")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual((proc.returncode, proc.stdout), (0, "dockerfile policy: OK\n"), "the patched policy refuses")
+        return repo, policy
+
+    def smoke_null_control(self, label, old, new):
         original = image_id("moss:local")
         self.assertIsNotNone(original)
-
-        def restore():
-            dk("tag", original, "moss:local")
-
-        self.addCleanup(restore)
-        repo = copy_repo(self.workdir("l6"))
-        # The dockerfile policy pins the builder line, so the mutant would stop there (rc 1). Run it against a policy
-        # copy that accepts the mutated line: this row proves the smoke step, not the dockerfile step.
-        edit_file(repo / "Dockerfile", replace("chown 10001:10001 /data-skel/data", "chown 0:0 /data-skel/data"))
-        policy = self.workdir("l6-policy") / "container_policy.py"
-        policy.parent.mkdir(parents=True)
-        shutil.copy2(POLICY, policy)
-        edit_file(policy, replace("chown 10001:10001 /data-skel/data", "chown 0:0 /data-skel/data"))
+        self.addCleanup(lambda: dk("tag", original, "moss:local"))
+        repo, policy = self.mutated_repo(label, old, new)
         rc, out, err = run_check(repo, policy)
         want = "container_check: smoke mismatch rc=3 stderr=moss: database directory permissions too open"
         self.assertEqual((rc, result_lines(out + err)), (5, [want]), out + err)
         self.assert_nothing_left()
+
+    def test_l06_smoke_null_control(self):
+        # two variants, one row: the owner half (root-owned /data-skel/data) and the mode half (the Docker 28 bug that
+        # started this design: a 0755 /data). Both end in the same smoke message from `_check_dir`.
+        variants = (
+            ("owner", "chown 10001:10001 /data-skel/data", "chown 0:0 /data-skel/data"),
+            ("mode", "chmod 0700 /data-skel/data", "chmod 0755 /data-skel/data"),
+        )
+        for label, old, new in variants:
+            with self.subTest(variant=label):
+                self.smoke_null_control(f"l6-{label}", old, new)
 
     # ------------------------------------------------------------------------------------------------ L7
 
@@ -560,6 +597,50 @@ class Live(unittest.TestCase):
         self.assertIn("compose: name: differs", lines_of(out))
         self.assertEqual(dk("volume", "inspect", "signal_x").returncode, 0, "signal_x was removed")
         self.assert_nothing_left(volumes=("signal_x",))
+
+    # ----------------------------------------------------------------------------------------------- L12
+
+    def test_l12_barrier_planted_config_and_plugins(self):
+        # The barrier in container_check.sh (`env -i`, a fresh DOCKER_CONFIG, plugins linked from fixed paths): a
+        # planted config.json (bogus currentContext) and planted cli-plugins that write a marker must have no effect.
+        base = self.workdir("l12")
+        base.mkdir()
+
+        def plant(name, *, config):
+            home = base / name
+            (home / "cli-plugins").mkdir(parents=True)
+            marker = base / f"{name}.marker"
+            for plugin in ("docker-compose", "docker-buildx"):
+                path = home / "cli-plugins" / plugin
+                path.write_text(f"#!/bin/sh\necho ran > '{marker}'\nexit 1\n", encoding="utf-8")
+                path.chmod(0o755)
+            if config:
+                (home / "config.json").write_text('{"currentContext": "bogus-context-l12"}\n', encoding="utf-8")
+            return {"HOME": str(home), "DOCKER_CONFIG": str(home)}, marker
+
+        env, marker = plant("real", config=True)
+        rc, out, err = run_check(ROOT, env_extra=env)
+        self.assertEqual((rc, result_lines(out + err)), (0, ["container_check: OK"]), out + err)
+        self.assertFalse(marker.exists(), "a planted plugin ran inside the check")
+        self.assert_nothing_left()
+
+        # null controls: the same script with `env -i ...` replaced by a bare `env` lets the environment through
+        text = SCRIPT.read_text(encoding="utf-8")
+        line = 'env -i PATH=/usr/bin:/bin HOME="$tmp" DOCKER_CONFIG="$tmp/docker" \\\n'
+        self.assertEqual(text.count(line), 1)
+        loose = self.workdir("l12-loose")
+        loose.mkdir()
+        (loose / "container_check.sh").write_text(text.replace(line, "env \\\n", 1), encoding="utf-8")
+        self.assertNotEqual((loose / "container_check.sh").read_text(encoding="utf-8"), text)
+        env, marker = plant("loose-config", config=True)
+        rc, out, err = run_check(ROOT, env_extra=env, script=loose / "container_check.sh")
+        self.assertNotEqual(rc, 0, "the bogus currentContext did not break the loosened script: " + out + err)
+        self.assertNotIn("container_check: OK", out + err)
+        env, marker = plant("loose-plugins", config=False)
+        rc, out, err = run_check(ROOT, env_extra=env, script=loose / "container_check.sh")
+        self.assertTrue(marker.exists(), "the marker plant does not detect a leaking environment: " + out + err)
+        self.assertNotEqual(rc, 0)
+        self.assert_nothing_left()
 
     # ------------------------------------------------------------------------------------------------ L8
 
@@ -656,7 +737,7 @@ L4_VARIANTS = (
 
 def main():
     names = sorted(n for n in dir(Live) if n.startswith("test_"))
-    if sorted(EXPECTED_TESTS) != names or len(EXPECTED_TESTS) != 12:
+    if sorted(EXPECTED_TESTS) != names or len(EXPECTED_TESTS) != 13:
         print(f"test set changed: {names}", file=sys.stderr)
         return 3
     suite = unittest.TestSuite(Live(name) for name in EXPECTED_TESTS)

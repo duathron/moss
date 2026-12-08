@@ -10,6 +10,7 @@ import ast
 import copy
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +28,7 @@ assert _spec.loader is not None
 pol = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pol)
 
-GOOD_DOCKERFILE = (HAND / "Dockerfile.good").read_text(encoding="utf-8")
+REAL_DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 COMPOSE = json.loads((FIX / "compose.json").read_text(encoding="utf-8"))
 CONTAINER = json.loads((HAND / "container.json").read_text(encoding="utf-8"))
 IMAGE = json.loads((HAND / "image.json").read_text(encoding="utf-8"))
@@ -151,6 +152,27 @@ FLIPS = [
     ("container", "healthcheck", "Config.Healthcheck", {"Test": ["CMD", "true"]}),
     ("container", "entrypoint", "Config.Entrypoint", ["sh"]),
     ("container", "cgroupns", "HostConfig.CgroupnsMode", "host"),
+    # F6: values that differ only late or in the middle, so a prefix/slice compare in the invariant dies
+    ("container", "user", "Config.User", "10001:0"),
+    ("container", "user", "Config.User", "10001:100010"),
+    ("container", "network", "HostConfig.NetworkMode", "moss_default_x"),
+    ("container", "network", "HostConfig.NetworkMode", "Moss_default"),
+    ("container", "mounts", "Mounts", [{"Type": "volume", "Name": "moss_moss-data", "Destination": "/data/../etc"}]),
+    ("container", "mounts", "Mounts", [{"Type": "volume", "Name": "moss_moss-data", "Destination": "/data2"}]),
+    ("container", "mounts", "Mounts", [{"Type": "volumex", "Name": "moss_moss-data", "Destination": "/data"}]),
+    ("container", "mounts", "HostConfig.Mounts", [{"Type": "volumex", "Target": "/data"}]),
+    ("container", "mounts", "HostConfig.Mounts", [{"Type": "volume", "Target": "/data2"}]),
+    ("container", "mounts", "HostConfig.Mounts", [{"Type": "volume", "Target": "/data/../etc"}]),
+    ("container", "limits", "HostConfig.PidsLimit", True),
+    ("container", "cgroupns", "HostConfig.CgroupnsMode", "HOST"),
+    ("container", "cgroupns", "HostConfig.CgroupnsMode", " host"),
+    *[
+        ("container", "namespaces", f"HostConfig.{key}", value)
+        for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode")
+        for value in (" host", "HOST", "host ", "Container:abc", "x container:abc")
+    ],
+    ("image", "user", "Config.User", "10001:0"),
+    ("image", "user", "Config.User", "10001:100010"),
     ("image", "user", "Config.User", "0:0"),
     ("image", "healthcheck", "Config.Healthcheck", {"Test": ["CMD", "true"]}),
     ("image", "image_volumes", "Config.Volumes", {"/app": {}}),
@@ -208,6 +230,34 @@ def test_named_volume_bind_is_not_a_host_bind():
         doc = fixture_for("container")
         doc["HostConfig"]["Binds"] = binds
         assert pol.invariant_violations("container", doc) == [], binds
+
+
+def test_limits_reject_bool_in_every_slot():
+    # `_is_int(True)` must be False: True == 1, so a bool pair satisfies `swap == memory` and `> 0`
+    doc = fixture_for("container")
+    doc["HostConfig"]["Memory"] = True
+    doc["HostConfig"]["MemorySwap"] = True
+    assert pol.invariant_violations("container", doc) == ["invariant limits"]
+
+
+def test_is_int_and_empty_contracts():
+    MISSING = pol._MISSING
+    assert pol._is_int(1) is True
+    assert pol._is_int(0) is True
+    assert [pol._is_int(v) for v in (True, False, 1.0, "1", None)] == [False] * 5
+    for value in (MISSING, None, [], {}, ""):
+        assert pol._empty(value) is True, value
+    for value in (0, False, 0.0, "x", " ", [0], [[]], {"a": 1}, b""):
+        assert pol._empty(value) is False, value
+
+
+def test_empty_invariants_reject_non_str_scalars_that_look_falsy():
+    # `_empty` must not be `not value`: 0 and False are values, not "unset"
+    for path, name in (("Config.Entrypoint", "entrypoint"), ("Config.Healthcheck", "healthcheck")):
+        for value in (0, False):
+            doc = fixture_for("container")
+            set_path(doc, path, value)
+            assert pol.invariant_violations("container", doc) == [f"invariant {name}"], (path, value)
 
 
 # CgroupnsMode is not a pinned field: it is compared with the reference container (plan: `container` mode fields), so
@@ -448,7 +498,7 @@ def test_non_ascii_printable_is_kept_and_survives_a_c_locale(tmp_path):
 
 def clean_repo(root):
     (root / "compose.yaml").write_text("name: moss\nservices:\n  moss:\n    image: moss:local\n", encoding="utf-8")
-    (root / "Dockerfile").write_text(GOOD_DOCKERFILE, encoding="utf-8")
+    (root / "Dockerfile").write_text(REAL_DOCKERFILE, encoding="utf-8")
     (root / ".dockerignore").write_text(DOCKERIGNORE, encoding="utf-8")
     (root / "README.md").write_text("x\n", encoding="utf-8")
     (root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
@@ -479,6 +529,8 @@ FORBIDDEN = [
     "dockerfile.dev",
     "Dockerfile.dev",
     "DOCKERFILE2",
+    "X.DOCKERIGNORE",
+    "x.DockerIgnore",
     ".env\x1b[31m",
 ]
 
@@ -560,138 +612,202 @@ def test_files_not_a_directory(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- U6: dockerfile
+# `dockerfile` mode is an exact compare with ALLOWED_DOCKERFILES (full texts). No parser, so nothing to bypass: every
+# byte of difference (BOM, CRLF, a trailing blank, one digest character, a heredoc, a directive) is `differs`.
 
-BUILDER_FROM = "FROM debian:trixie-slim@sha256:" + "a" * 64 + " AS builder\n"
-FINAL_FROM = "FROM debian:trixie-slim@sha256:" + "a" * 64 + "\n"
+MUTANT_DIR = FIX / "dockerfile-mutants"  # the adversarial gate's three bypasses of the old line parser
+REAL_BYTES = REAL_DOCKERFILE.encode("utf-8")
 
 
-def df(tmp_path, text):
+def df_bytes(tmp_path, raw):
     path = tmp_path / "Dockerfile"
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(raw)
     return run("dockerfile", path)
 
 
-def test_good_dockerfile_fixture_is_ok(tmp_path):
-    assert df(tmp_path, GOOD_DOCKERFILE) == (0, "dockerfile policy: OK\n", "")
+def test_the_repo_dockerfile_is_ok(tmp_path):
+    assert df_bytes(tmp_path, REAL_BYTES) == (0, "dockerfile policy: OK\n", "")
 
 
-def test_good_dockerfile_survives_case_crlf_and_directive(tmp_path):
-    lowered = "\n".join(
-        (line.split(" ", 1)[0].lower() + " " + line.split(" ", 1)[1]) if line[:1].isupper() and " " in line else line
-        for line in GOOD_DOCKERFILE.split("\n")
-    )
-    assert df(tmp_path, lowered)[:2] == (0, "dockerfile policy: OK\n")
-    assert df(tmp_path, GOOD_DOCKERFILE.replace("\n", "\r\n"))[:2] == (0, "dockerfile policy: OK\n")
-    assert df(tmp_path, "# escape=`\n" + GOOD_DOCKERFILE)[:2] == (0, "dockerfile policy: OK\n")
+def test_the_first_allowed_text_is_the_repo_dockerfile_byte_for_byte():
+    assert pol.ALLOWED_DOCKERFILES[0].encode("utf-8") == REAL_BYTES
 
 
-def final_tail(extra):
-    # insert one instruction before the final CMD
-    return GOOD_DOCKERFILE.replace('CMD ["python"', extra + '\nCMD ["python"')
+def test_allowed_dockerfiles_is_a_tuple_of_texts_with_one_entry_today():
+    assert isinstance(pol.ALLOWED_DOCKERFILES, tuple)
+    assert len(pol.ALLOWED_DOCKERFILES) == 1
+    assert all(isinstance(t, str) for t in pol.ALLOWED_DOCKERFILES)
 
 
-def builder_extra(extra):
-    return GOOD_DOCKERFILE.replace("RUN mkdir -p /data-skel", extra + "\nRUN mkdir -p /data-skel")
+def digest_changed(raw):
+    at = raw.index(b"@sha256:") + len(b"@sha256:")
+    return raw[:at] + (b"9" if raw[at : at + 1] != b"9" else b"8") + raw[at + 1 :]
 
 
-U6_BAD = {
-    "unpinned FROM": (GOOD_DOCKERFILE.replace(BUILDER_FROM, "FROM debian:trixie-slim AS builder\n"), "from_pinned"),
-    "short digest": (GOOD_DOCKERFILE.replace(BUILDER_FROM, "FROM debian@sha256:abc AS builder\n"), "from_pinned"),
-    "FROM builder:latest": (GOOD_DOCKERFILE.replace(FINAL_FROM, "FROM builder:latest\n"), "from_pinned"),
-    "FROM unknown alias": (GOOD_DOCKERFILE.replace(FINAL_FROM, "FROM other\n"), "from_pinned"),
-    "FROM $X": (GOOD_DOCKERFILE.replace(FINAL_FROM, "FROM $X\n"), "from_var"),
-    "FROM ${X}": (GOOD_DOCKERFILE.replace(BUILDER_FROM, "FROM ${X} AS builder\n"), "from_var"),
-    "ARG before FROM": ("ARG X=1\n" + GOOD_DOCKERFILE, "from_var"),
-    "COPY --from=img:1": (final_tail("COPY --from=img:1 /a /b"), "copy_from"),
-    "COPY --from=numeric": (final_tail("COPY --from=0 /a /b"), "copy_from"),
-    "syntax directive": ("# syntax=x\n" + GOOD_DOCKERFILE, "syntax"),
-    "syntax directive spaced": ("#  Syntax = x\n" + GOOD_DOCKERFILE, "syntax"),
-    "ADD": (builder_extra("ADD a b"), "add"),
-    "add": (builder_extra("add a b"), "add"),
-    "final RUN": (final_tail("RUN true"), "final_run"),
-    "final run lower": (final_tail("run true"), "final_run"),
-    "final VOLUME": (final_tail("VOLUME /app"), "final_instr"),
-    "final ENTRYPOINT": (final_tail('ENTRYPOINT ["sh"]'), "final_instr"),
-    "final HEALTHCHECK": (final_tail("HEALTHCHECK CMD true"), "final_instr"),
-    "final ONBUILD": (final_tail("ONBUILD RUN true"), "final_instr"),
-    "final SHELL": (final_tail('SHELL ["/bin/sh", "-c"]'), "final_instr"),
-    "final EXPOSE": (final_tail("EXPOSE 80"), "final_instr"),
-    "final ARG": (final_tail("ARG X=1"), "final_instr"),
-    "final COPY without --from": (final_tail("COPY a b"), "final_instr"),
-    # null control: the shape that Docker 28 BuildKit leaves at 0755 (--chmod ignored for the directory itself)
-    "old shape --chmod copy": (
-        GOOD_DOCKERFILE.replace(
-            "COPY --from=builder /data-skel/ /", "COPY --from=builder --chown=10001:10001 --chmod=0700 /data-skel /data"
-        ).replace(
-            "RUN mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data",
-            "RUN mkdir -m 0700 /data-skel",
-        ),
-        "data_skel_builder\ndockerfile: invariant data_skel_copy",
-    ),
-    "data copy with --chmod": (
-        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder --chmod=0700 /data-skel/ /"),
-        "data_skel_copy",
-    ),
-    "data copy with --chown": (
-        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder --chown=0:0 /data-skel/ /"),
-        "data_skel_copy",
-    ),
-    "data copy to /data": (
-        GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /", "COPY --from=builder /data-skel /data"),
-        "data_skel_copy",
-    ),
-    "data copy missing": (GOOD_DOCKERFILE.replace("COPY --from=builder /data-skel/ /\n", ""), "data_skel_copy"),
-    "builder data mode 0755": (GOOD_DOCKERFILE.replace("chmod 0700", "chmod 0755"), "data_skel_builder"),
-    "builder data owner root": (GOOD_DOCKERFILE.replace("chown 10001:10001", "chown 0:0"), "data_skel_builder"),
-    "builder data line missing": (
-        GOOD_DOCKERFILE.replace(
-            "RUN mkdir -p /data-skel/data && chmod 0700 /data-skel/data && chown 10001:10001 /data-skel/data\n", ""
-        ),
-        "data_skel_builder",
-    ),
-    "builder apt-get": (builder_extra("RUN apt-get install x"), "builder_fetch"),
-    "builder apk": (builder_extra("RUN apk add x"), "builder_fetch"),
-    "builder pip": (builder_extra("RUN pip install x"), "builder_fetch"),
-    "builder uv pip": (builder_extra("RUN uv pip install x"), "builder_fetch"),
-    "builder curl": (builder_extra("RUN curl -O x"), "builder_fetch"),
-    "builder wget": (builder_extra("RUN wget x"), "builder_fetch"),
-    "builder git": (builder_extra("RUN git clone x"), "builder_fetch"),
-    "builder chained": (builder_extra("RUN true && pip install x"), "builder_fetch"),
-    "uv sync without --frozen": (
-        GOOD_DOCKERFILE.replace("uv sync --frozen --no-dev --no-editable", "uv sync --no-dev"),
-        "builder_fetch",
-    ),
-    "uv sync extra flag": (
-        GOOD_DOCKERFILE.replace("--no-editable", "--no-editable --index-url x"),
-        "builder_fetch",
-    ),
-    "uv python install 3.13": (GOOD_DOCKERFILE.replace("install 3.14.10", "install 3.13"), "builder_fetch"),
-    "uv run": (builder_extra("RUN uv run x"), "builder_fetch"),
-    "uv in env prefix": (builder_extra("RUN X=1 uv tool install y"), "builder_fetch"),
-    "continuation cu+rl": (builder_extra("RUN cu\\\nrl -O x"), "builder_fetch"),
-    "continuation with comment": (builder_extra("RUN true && \\\n# note\n  wget x"), "builder_fetch"),
-    "backtick escape": ("# escape=`\n" + builder_extra("RUN cu`\nrl -O x"), "builder_fetch"),
+def last_line_changed(raw):
+    body = raw.rstrip(b"\n")
+    head, _, last = body.rpartition(b"\n")
+    return head + b"\n" + last + b" --x\n"
+
+
+DF_MUTANTS = {
+    "dA heredoc builder curl": (MUTANT_DIR / "dA").read_bytes(),
+    "dB heredoc hides final RUN": (MUTANT_DIR / "dB").read_bytes(),
+    "dE_esc late escape directive": (MUTANT_DIR / "dE_esc").read_bytes(),
+    "BOM prefix": b"\xef\xbb\xbf" + REAL_BYTES,
+    "CRLF": REAL_BYTES.replace(b"\n", b"\r\n"),
+    "one digest character": digest_changed(REAL_BYTES),
+    "last line changed": last_line_changed(REAL_BYTES),
+    "trailing newline added": REAL_BYTES + b"\n",
+    "trailing space": REAL_BYTES.replace(b"WORKDIR /app\n", b"WORKDIR /app \n"),
+    "no final newline": REAL_BYTES.rstrip(b"\n"),
+    "empty": b"",
+    "syntax directive": b"# syntax=x\n" + REAL_BYTES,
 }
 
 
-@pytest.mark.parametrize("label", list(U6_BAD))
-def test_dockerfile_bad_variant_gives_exactly_its_rule(tmp_path, label):
-    text, rule = U6_BAD[label]
-    assert text != GOOD_DOCKERFILE
-    assert df(tmp_path, text) == (1, f"dockerfile: invariant {rule}\n", "")
+@pytest.mark.parametrize("label", list(DF_MUTANTS))
+def test_dockerfile_mutant_is_differs_and_nothing_more(tmp_path, label):
+    raw = DF_MUTANTS[label]
+    assert raw != REAL_BYTES
+    assert df_bytes(tmp_path, raw) == (1, "dockerfile: differs\n", "")
 
 
-def test_dockerfile_violations_function_and_two_rules(tmp_path):
-    assert pol.dockerfile_violations(GOOD_DOCKERFILE) == []
-    text = "# syntax=x\n" + builder_extra("ADD a b")
-    assert pol.dockerfile_violations(text) == ["invariant add", "invariant syntax"]
-    assert df(tmp_path, text)[1] == "dockerfile: invariant add\ndockerfile: invariant syntax\n"
+def test_dockerfile_oversize_and_missing_are_rc_2(tmp_path):
+    assert df_bytes(tmp_path, b"x" * (1024 * 1024 + 1)) == (2, "dockerfile policy: input unreadable\n", "")
+    assert run("dockerfile", tmp_path / "nope") == (2, "dockerfile policy: input unreadable\n", "")
+    assert run("dockerfile") == (2, "dockerfile policy: input unreadable\n", "")
 
 
-def test_dockerfile_without_from_is_red(tmp_path):
-    rc, out, _ = df(tmp_path, 'CMD ["x"]\n')
-    assert rc == 1
-    assert "invariant from_pinned" in out
+def test_a_second_allowed_text_is_accepted_and_the_first_still_is(tmp_path, monkeypatch):
+    extra = REAL_DOCKERFILE.replace("WORKDIR /app\n", "WORKDIR /app\n# x\n")
+    assert extra != REAL_DOCKERFILE
+    monkeypatch.setattr(pol, "ALLOWED_DOCKERFILES", (REAL_DOCKERFILE, extra))
+    assert pol.dockerfile_violations(REAL_BYTES) == []
+    assert pol.dockerfile_violations(extra.encode("utf-8")) == []
+    assert pol.dockerfile_violations(extra.encode("utf-8") + b"\n") == ["differs"]
+
+
+# ---- review aids on every allowed text (they run on PR code: accident guards, not the boundary) -----------------
+
+_SHA = re.compile(r"@sha256:[0-9a-f]{64}")
+DATA_COPY = "COPY --from=builder /data-skel/ /"
+_DIRECTIVE = re.compile(r"#\s*(syntax|escape|check)\s*=", re.IGNORECASE)
+
+
+def logical_lines(text):
+    """Tiny splitter for TRUSTED texts only: comments and blanks dropped, `\\` continuations joined."""
+    out, cur = [], ""
+    for line in text.split("\n"):
+        if not cur and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        if line.endswith("\\"):
+            cur += line[:-1]
+            continue
+        out.append((cur + line).strip())
+        cur = ""
+    return out
+
+
+def stages_of(text):
+    stages = [[]]  # stages[0] holds whatever precedes the first FROM (ARG, a BOM-glued line): none is allowed
+    for line in logical_lines(text):
+        if line.split()[0].upper() == "FROM":
+            stages.append([])
+        stages[-1].append(line)
+    return stages
+
+
+def allowed_problems(text):
+    """Names of the review-aid rules a Dockerfile text breaks."""
+    bad = set()
+    if not text.isascii() or "﻿" in text:
+        bad.add("ascii")
+    if "<<" in text:
+        bad.add("heredoc")
+    if _DIRECTIVE.search(text):
+        bad.add("directive")
+    pre, *stages = stages_of(text)
+    if pre:
+        bad.add("pre_from")
+    aliases = {s[0].split()[-1].lower() for s in stages if " AS " in s[0].upper()}
+    for stage in stages:
+        for line in stage:
+            words = line.split()
+            if words[0].upper() == "FROM" and not _SHA.search(next(w for w in words[1:] if not w.startswith("--"))):
+                bad.add("from_pin")
+            if words[0].upper() == "COPY":
+                for w in words[1:]:
+                    if w.startswith("--from=") and w[7:].lower() not in aliases and not _SHA.search(w):
+                        bad.add("copy_from_pin")
+    if len(stages) < 2:
+        bad.add("two_stages")
+        return bad
+    final, builders = stages[-1], stages[:-1]
+    if any(ln.split()[0].upper() in ("RUN", "ADD") for ln in final) or re.search(r"--ch(mod|own)", " ".join(final)):
+        bad.add("final_stage")
+    if sum(ln == DATA_COPY for ln in final) != 1 or sum("data-skel" in ln for ln in final) != 1:
+        bad.add("data_skel_copy")
+    builder_text = "\n".join(ln for stage in builders for ln in stage)
+    if "chmod 0700 /data-skel/data" not in builder_text or "chown 10001:10001 /data-skel/data" not in builder_text:
+        bad.add("data_skel_builder")
+    return bad
+
+
+@pytest.mark.parametrize("text", pol.ALLOWED_DOCKERFILES)
+def test_every_allowed_dockerfile_passes_the_review_aids(text):
+    assert allowed_problems(text) == set()
+
+
+AID_MUTANTS = {
+    "bom": ("ascii", lambda t: "\ufeff" + t),
+    "nbsp": ("ascii", lambda t: t.replace("WORKDIR /app", "WORKDIR\u00a0/app")),
+    "heredoc": ("heredoc", lambda t: t.replace("WORKDIR /app\n", "RUN <<EOF\nx\nEOF\n", 1)),
+    "syntax": ("directive", lambda t: "# syntax=x\n" + t),
+    "escape": ("directive", lambda t: t + "# Escape = `\n"),
+    "check": ("directive", lambda t: t + "# check=skip=all\n"),
+    "unpinned from": ("from_pin", lambda t: _SHA.sub("", t, count=1)),
+    "image copy from": ("copy_from_pin", lambda t: t.replace("--from=builder /opt/python", "--from=img:1 /opt/python")),
+    "final run": ("final_stage", lambda t: t.replace("USER 10001:10001\n", "RUN true\nUSER 10001:10001\n")),
+    "final add": ("final_stage", lambda t: t.replace("USER 10001:10001\n", "ADD a b\nUSER 10001:10001\n")),
+    "final chmod": (
+        "final_stage",
+        lambda t: t.replace("COPY --from=builder /opt/python", "COPY --chmod=4755 --from=builder /opt/python"),
+    ),
+    "final chown": (
+        "final_stage",
+        lambda t: t.replace("COPY --from=builder /opt/python", "COPY --chown=0:0 --from=builder /opt/python"),
+    ),
+    "data copy changed": ("data_skel_copy", lambda t: t.replace("/data-skel/ /\n", "/data-skel /data\n")),
+    "data copy duplicated": (
+        "data_skel_copy",
+        lambda t: t.replace(DATA_COPY + "\n", DATA_COPY + "\n" + DATA_COPY + "\n"),
+    ),
+    "data copy missing": ("data_skel_copy", lambda t: t.replace(DATA_COPY + "\n", "")),
+    "data copy extra mention": (
+        "data_skel_copy",
+        lambda t: t.replace("COPY --from=builder /app/.venv /app/.venv\n", "COPY --from=builder /data-skel/x /x\n"),
+    ),
+    "builder mode": ("data_skel_builder", lambda t: t.replace("chmod 0700", "chmod 0755")),
+    "builder owner": ("data_skel_builder", lambda t: t.replace("chown 10001:10001", "chown 0:0")),
+    "one stage": ("two_stages", lambda t: t[t.index("FROM", 10) :]),
+}
+
+
+@pytest.mark.parametrize("label", list(AID_MUTANTS))
+def test_null_control_each_review_aid_catches_its_mutant(label):
+    expected, fn = AID_MUTANTS[label]
+    text = fn(pol.ALLOWED_DOCKERFILES[0])
+    assert text != pol.ALLOWED_DOCKERFILES[0], label
+    assert expected in allowed_problems(text), (label, allowed_problems(text))
+
+
+def test_update_procedure_is_written_down_next_to_the_list():
+    source = POLICY.read_text(encoding="utf-8")
+    at = source.index("ALLOWED_DOCKERFILES = (")
+    comment = source[:at].rsplit("\n\n", 1)[-1]
+    for needle in ("adds the new text", "changes `Dockerfile`", "removes the old text", "main"):
+        assert needle in comment, needle
 
 
 # ----------------------------------------------------------------------------------------- U7: dockerignore
@@ -958,11 +1074,75 @@ def test_nested_null_in_the_reference_comparison():
 
 
 def test_null_and_empty_list_stay_different_for_the_reference_unless_ignored():
-    ref = cont({"Dns": []})
-    sub = cont({"Dns": None})
-    assert policy_lines(sub, ref) == ["HostConfig.Dns: missing"]
-    assert policy_lines(cont({"Dns": []}), cont({"Dns": None})) == ["HostConfig.Dns: unexpected"]
-    assert policy_lines(sub, ref, ignored={"HostConfig.Dns": "null vs []"}) == []
+    ref = cont({"XList": []})
+    sub = cont({"XList": None})
+    assert policy_lines(sub, ref) == ["HostConfig.XList: missing"]
+    assert policy_lines(cont({"XList": []}), cont({"XList": None})) == ["HostConfig.XList: unexpected"]
+    assert policy_lines(sub, ref, ignored={"HostConfig.XList": "null vs []"}) == []
+
+
+# ---- F2: nine keys where only EMPTY is unset (null, [] and absent are alike); a value is compared like any other
+EMPTY_IS_UNSET_VALUES = {
+    "Dns": ["1.1.1.1"],
+    "DnsOptions": ["ndots:1"],
+    "DnsSearch": ["example.invalid"],
+    "Ulimits": [{"Name": "nofile", "Hard": 1, "Soft": 1}],
+    "BlkioDeviceReadBps": [{"Path": "/dev/x", "Rate": 1}],
+    "BlkioDeviceReadIOps": [{"Path": "/dev/x", "Rate": 1}],
+    "BlkioDeviceWriteBps": [{"Path": "/dev/x", "Rate": 1}],
+    "BlkioDeviceWriteIOps": [{"Path": "/dev/x", "Rate": 1}],
+    "BlkioWeightDevice": [{"Path": "/dev/x", "Weight": 10}],
+}
+
+
+def test_ignored_keeps_only_hostname_and_labels_and_empty_is_unset_lists_the_nine():
+    assert set(pol.IGNORED) == {"Config.Hostname", "Config.Labels"}
+    assert set(pol.EMPTY_IS_UNSET) == {f"HostConfig.{key}" for key in EMPTY_IS_UNSET_VALUES}
+    assert len(pol.EMPTY_IS_UNSET) == 9
+
+
+@pytest.mark.parametrize("key", list(EMPTY_IS_UNSET_VALUES))
+def test_empty_is_unset_null_empty_list_and_absent_are_all_alike(key):
+    for reference in ([], None, MISSING):
+        for actual in ([], None, MISSING):
+            assert policy_lines(cont({key: actual}), cont({key: reference})) == [], (reference, actual)
+
+
+@pytest.mark.parametrize("key", list(EMPTY_IS_UNSET_VALUES))
+def test_empty_is_unset_a_value_where_the_reference_has_none_is_unexpected(key):
+    for reference in ([], None, MISSING):
+        got = policy_lines(cont({key: EMPTY_IS_UNSET_VALUES[key]}), cont({key: reference}))
+        assert got == [f"HostConfig.{key}: unexpected"], reference
+
+
+@pytest.mark.parametrize("key", list(EMPTY_IS_UNSET_VALUES))
+def test_empty_is_unset_none_where_the_reference_has_a_value_is_missing_and_other_value_differs(key):
+    ref = cont({key: EMPTY_IS_UNSET_VALUES[key]})
+    for actual in ([], None, MISSING):
+        assert policy_lines(cont({key: actual}), ref) == [f"HostConfig.{key}: missing"]
+    assert policy_lines(cont({key: [*EMPTY_IS_UNSET_VALUES[key], "more"]}), ref) == [f"HostConfig.{key}: differs"]
+    assert policy_lines(cont({key: EMPTY_IS_UNSET_VALUES[key]}), ref) == []
+
+
+@pytest.mark.parametrize("key", list(EMPTY_IS_UNSET_VALUES))
+def test_empty_is_unset_on_the_recorded_fixtures_through_the_cli(tmp_path, key):
+    # the null control: on 0f937f5 these rows were green-OK (`IGNORED` dropped the key, value and all)
+    ref = write_json(tmp_path, RECORDED["reference"], "r.json")
+    for empty in ([], None):
+        doc = recorded_copy("container")
+        doc["HostConfig"][key] = empty
+        assert run("container", write_json(tmp_path, doc, "c.json"), ref) == (0, "container policy: OK\n", "")
+    doc = recorded_copy("container")
+    doc["HostConfig"][key] = EMPTY_IS_UNSET_VALUES[key]
+    rc, out, err = run("container", write_json(tmp_path, doc, "c.json"), ref)
+    assert (rc, lines(out), err) == (1, [f"container: HostConfig.{key}: unexpected"], "")
+
+
+def test_empty_is_unset_does_not_make_other_empty_values_unset():
+    # `{}` and `""` are values; only `[]` and null count as unset, and only at the listed paths
+    assert policy_lines(cont({"Dns": {}}), cont({"Dns": []})) == ["HostConfig.Dns: unexpected"]
+    assert policy_lines(cont({"Dns": ""}), cont({"Dns": []})) == ["HostConfig.Dns: unexpected"]
+    assert policy_lines(cont({"XList": []}), cont({"XList": MISSING})) == ["HostConfig.XList: unexpected"]
 
 
 # invariants that read a key the daemon may list as null or leave out: green for both, red for a set value
@@ -1123,6 +1303,76 @@ def test_image_ok_and_deviations(tmp_path, capsys, recorded):
         "image: invariant image_volumes",
     ]
     assert "/data" not in out
+
+
+# ---------------------------------------------------------------------------------------------- output cap
+
+
+def many_keys(count):
+    doc = copy.deepcopy(COMPOSE)
+    for n in range(count):
+        doc[f"x{n:04d}"] = 1
+    return doc
+
+
+@pytest.mark.parametrize(("count", "shown", "more"), [(1, 1, 0), (200, 200, 0), (201, 200, 1), (250, 200, 50)])
+def test_output_is_capped_at_200_deviation_lines_then_n_more(tmp_path, count, shown, more):
+    rc, out, err = run("compose", write_json(tmp_path, many_keys(count)))
+    assert (rc, err) == (1, "")
+    got = lines(out)
+    want = [f"compose: x{n:04d}: unexpected" for n in range(shown)]
+    if more:
+        want.append(f"compose: \u2026 {more} more")
+    assert got == want
+
+
+# ------------------------------------------------ one candidate list in three files (check.sh, run.sh, live)
+
+CHECK_SH = (ROOT / "scripts" / "container_check.sh").read_text(encoding="utf-8")
+RUN_SH = (ROOT / "tests" / "live" / "run.sh").read_text(encoding="utf-8")
+LIVE_PY = (ROOT / "tests" / "live" / "test_container_live.py").read_text(encoding="utf-8")
+
+
+def sh_lists(text):
+    """(docker candidates, python candidates, plugin dirs) from a shell file, each a tuple or None."""
+    flat = re.sub(r"\\\n\s*", " ", text)
+    loops = re.findall(r"for (?:candidate|dir) in ([^;]+); do", flat)
+    docker = next((tuple(x.split()) for x in loops if "docker" in x and "cli-plugins" not in x), None)
+    python = next((tuple(x.split()) for x in loops if "python3" in x), None)
+    plugins = next((tuple(x.split()) for x in loops if "cli-plugins" in x), None)
+    return docker, python, plugins
+
+
+def py_lists(text):
+    found = {}
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in ("DOCKER_CANDIDATES", "PLUGIN_DIRS"):
+                found[node.targets[0].id] = ast.literal_eval(node.value)
+    return found.get("DOCKER_CANDIDATES"), found.get("PLUGIN_DIRS")
+
+
+def test_docker_python_and_plugin_candidate_lists_are_identical_in_all_three_files():
+    c_docker, c_python, c_plugins = sh_lists(CHECK_SH)
+    r_docker, r_python, r_plugins = sh_lists(RUN_SH)
+    l_docker, l_plugins = py_lists(LIVE_PY)
+    assert c_docker and c_python and c_plugins, "container_check.sh lists not found"
+    assert len(c_docker) == 3
+    assert len(c_plugins) == 6
+    assert c_python == r_python, "python candidates: container_check.sh vs run.sh"
+    assert r_docker is None
+    assert c_docker == l_docker, "docker candidates: container_check.sh vs test_container_live.py"
+    assert c_plugins == l_plugins, "plugin dirs: container_check.sh vs test_container_live.py"
+
+
+def test_null_control_candidate_list_extraction_sees_a_changed_entry():
+    c_docker, c_python, c_plugins = sh_lists(CHECK_SH)
+    assert sh_lists(CHECK_SH.replace("/usr/bin/docker ", "/usr/bin/docker2 ", 1))[0] != c_docker
+    assert sh_lists(CHECK_SH.replace("/opt/homebrew/bin/python3", "/opt/homebrew/bin/python4"))[1] != c_python
+    assert sh_lists(CHECK_SH.replace("/usr/lib/docker/cli-plugins", "/usr/lib/docker/cli-plugins2"))[2] != c_plugins
+    assert py_lists(LIVE_PY.replace('"/usr/local/bin/docker", ', ""))[0] != py_lists(LIVE_PY)[0]
+    assert py_lists(LIVE_PY.replace('"/usr/lib/docker/cli-plugins",', ""))[1] != py_lists(LIVE_PY)[1]
+    assert sh_lists(RUN_SH.replace("/usr/bin/python3", "/usr/bin/python9"))[1] != sh_lists(RUN_SH)[1]
 
 
 # ------------------------------------------------------------------------------------------------- record

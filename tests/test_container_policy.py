@@ -2,8 +2,8 @@
 
 The policy runs as `python3 -I scripts/container_policy.py <mode> ...`; where the output format matters the tests
 run it that way. Logic that needs recorded constants (`EXPECTED_CONTAINER`, `EXPECTED_IMAGE`, `IGNORED`) is driven
-in-process with `monkeypatch`, because those constants are recorded on the CI runner in task 2. Once task 2
-records them, `test_container_and_image_not_recorded` is replaced by the recorded-fixture rows.
+in-process with `monkeypatch`, because those constants are recorded on the CI runner in task 2. Task 2
+recorded them (local OrbStack values, to be replaced by runner values) and added the recorded-fixture rows U1 and A1.
 """
 
 import ast
@@ -115,6 +115,13 @@ FLIPS = [
     ("container", "security_opt", "HostConfig.SecurityOpt", ["no-new-privileges:true", "seccomp=unconfined"]),
     ("container", "read_only", "HostConfig.ReadonlyRootfs", False),
     ("container", "binds", "HostConfig.Binds", ["/etc:/data"]),
+    ("container", "binds", "HostConfig.Binds", ["/etc:/data:rw"]),
+    ("container", "binds", "HostConfig.Binds", ["./x:/data:rw"]),
+    ("container", "binds", "HostConfig.Binds", ["moss_moss-data:/etc:rw"]),
+    ("container", "binds", "HostConfig.Binds", ["moss_moss-data:/data:ro"]),
+    ("container", "binds", "HostConfig.Binds", ["moss_moss-data:/data:rw", "/etc:/x"]),
+    ("container", "binds", "HostConfig.Binds", ["moss_moss-data:/data:rw:z"]),
+    ("container", "binds", "HostConfig.Binds", ["moss_moss-data:/data:rw", "moss_moss-data:/data:rw"]),
     ("container", "devices", "HostConfig.Devices", [{"PathOnHost": "/dev/null"}]),
     ("container", "ports", "HostConfig.PortBindings", {"8080/tcp": [{"HostPort": "8080"}]}),
     ("container", "ports", "HostConfig.PublishAllPorts", True),
@@ -194,12 +201,24 @@ def test_removed_key_is_a_violation_not_a_crash(kind, doc_fix):
         assert pol.invariant_violations(kind, doc) != [], path
 
 
-def test_recorded_models_satisfy_invariants_when_recorded():
-    # Vacuous until task 2 records the constants; then A1 binds them to the hand-written intent.
-    if pol.EXPECTED_CONTAINER is not None:
-        assert pol.invariant_violations("container", pol.EXPECTED_CONTAINER) == []
-    if pol.EXPECTED_IMAGE is not None:
-        assert pol.invariant_violations("image", pol.EXPECTED_IMAGE) == []
+def test_named_volume_bind_is_not_a_host_bind():
+    # Measured (Docker 29.8.2, Compose 5.5.0): the daemon reports the named volume as HostConfig.Binds
+    # ["moss_moss-data:/data:rw"] (HostConfig.Mounts is null). Only that shape is allowed; host paths are not.
+    for binds in (["moss_moss-data:/data:rw"], ["moss_moss-data:/data"]):
+        doc = fixture_for("container")
+        doc["HostConfig"]["Binds"] = binds
+        assert pol.invariant_violations("container", doc) == [], binds
+
+
+# CgroupnsMode is not a pinned field: it is compared with the reference container (plan: `container` mode fields), so
+# the recorded model does not hold it and the model alone cannot satisfy that one invariant. Container mode checks it
+# on the real inspect document.
+UNPINNED_INVARIANTS = ["invariant cgroupns"]
+
+
+def test_recorded_models_satisfy_invariants():
+    assert pol.invariant_violations("container", pol.EXPECTED_CONTAINER) == UNPINNED_INVARIANTS
+    assert pol.invariant_violations("image", pol.EXPECTED_IMAGE) == []
 
 
 # ------------------------------------------------------------------------------------------------ U1: compose
@@ -683,16 +702,64 @@ def call_main(capsys, *args):
     return rc, out
 
 
-def test_container_and_image_not_recorded(tmp_path):
-    # Task 1 state: EXPECTED_CONTAINER / EXPECTED_IMAGE / IGNORED are None, so both modes refuse (rc 2).
-    assert pol.EXPECTED_CONTAINER is None
-    assert pol.EXPECTED_IMAGE is None
-    assert pol.IGNORED is None
-    c = write_json(tmp_path, CONTAINER, "c.json")
-    i = write_json(tmp_path, IMAGE, "i.json")
-    assert run("container", c, c) == (2, "container policy: not recorded\n", "")
-    assert run("image", i) == (2, "image policy: not recorded\n", "")
-    assert run("container", tmp_path / "nope", tmp_path / "nope") == (2, "container policy: not recorded\n", "")
+RECORDED = {
+    name: json.loads((FIX / f"{name}.json").read_text(encoding="utf-8")) for name in ("container", "image", "reference")
+}
+
+
+def recorded_copy(name):
+    return copy.deepcopy(RECORDED[name])
+
+
+def test_u1_recorded_container_fixture_is_ok(tmp_path):
+    c = write_json(tmp_path, RECORDED["container"], "c.json")
+    r = write_json(tmp_path, RECORDED["reference"], "r.json")
+    assert run("container", c, r) == (0, "container policy: OK\n", "")
+
+
+def test_u1_recorded_image_fixture_is_ok(tmp_path):
+    i = write_json(tmp_path, RECORDED["image"], "i.json")
+    assert run("image", i) == (0, "image policy: OK\n", "")
+
+
+def test_u1_recorded_constants_are_the_projection_of_the_fixtures():
+    assert pol.EXPECTED_CONTAINER == pol.project("container", RECORDED["container"])
+    assert pol.EXPECTED_IMAGE == pol.project("image", RECORDED["image"])
+
+
+def test_u1_every_ignored_entry_has_a_one_line_reason():
+    assert pol.IGNORED
+    for path, reason in pol.IGNORED.items():
+        assert path.startswith(("Config.", "HostConfig.")), path
+        assert isinstance(reason, str)
+        assert reason.strip()
+        assert "\n" not in reason
+
+
+def test_u1_record_of_the_fixtures_reproduces_the_constants(tmp_path):
+    for kind, expected in (("container", pol.EXPECTED_CONTAINER), ("image", pol.EXPECTED_IMAGE)):
+        path = write_json(tmp_path, RECORDED[kind], f"{kind}.json")
+        rc, out, _err = run("record", kind, path)
+        assert rc == 0
+        assert json.loads(out) == expected
+
+
+def test_a1_recorded_models_and_fixtures_satisfy_every_invariant():
+    assert pol.invariant_violations("container", pol.EXPECTED_CONTAINER) == UNPINNED_INVARIANTS
+    assert pol.invariant_violations("image", pol.EXPECTED_IMAGE) == []
+    assert pol.invariant_violations("container", RECORDED["container"]) == []
+    assert pol.invariant_violations("image", RECORDED["image"]) == []
+
+
+@pytest.mark.parametrize(("kind", "name", "path", "value"), FLIPS)
+def test_a1_null_control_flipped_recorded_fixture_names_the_invariant(tmp_path, kind, name, path, value):
+    doc = recorded_copy(kind)
+    set_path(doc, path, value)
+    subject = write_json(tmp_path, doc, "subject.json")
+    ref = write_json(tmp_path, RECORDED["reference"], "r.json")
+    rc, out, _err = run(*(["container", subject, ref] if kind == "container" else ["image", subject]))
+    assert rc == 1
+    assert f"{kind}: invariant {name}" in lines(out)
 
 
 @pytest.fixture

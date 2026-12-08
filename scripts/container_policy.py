@@ -64,11 +64,74 @@ EXPECTED_DOCKERIGNORE = (
     "**/__pycache__\n"
 )
 
-# Recorded on the CI runner in task 2. None = not recorded: `container` and `image` refuse with rc 2.
-EXPECTED_CONTAINER = None
-EXPECTED_IMAGE = None
+# recorded: local OrbStack Docker 29.8.2 / Compose v5.5.0; replace with runner values (task 2b)
+EXPECTED_CONTAINER = {
+    "Config": {
+        "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
+        "Entrypoint": None,
+        "Env": ["TZ=Europe/Berlin", "PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
+        "User": "10001:10001",
+        "WorkingDir": "/app",
+    },
+    "HostConfig": {
+        "Binds": ["moss_moss-data:/data:rw"],
+        "CapAdd": None,
+        "CapDrop": ["ALL"],
+        "Devices": None,
+        "ExtraHosts": [],
+        "GroupAdd": None,
+        "IpcMode": "private",
+        "LogConfig": {"Config": {"max-file": "3", "max-size": "10m"}, "Type": "local"},
+        "Memory": 268435456,
+        "MemorySwap": 268435456,
+        "NetworkMode": "moss_default",
+        "PidMode": "",
+        "PidsLimit": 64,
+        "PortBindings": {},
+        "Privileged": False,
+        "PublishAllPorts": False,
+        "ReadonlyRootfs": True,
+        "SecurityOpt": ["no-new-privileges:true"],
+        "Tmpfs": {"/tmp": "size=16m,mode=1777"},  # noqa: S108
+        "UTSMode": "",
+        "UsernsMode": "",
+        "VolumesFrom": None,
+    },
+    "Mounts": [
+        {
+            "Destination": "/data",
+            "Driver": "local",
+            "Mode": "rw",
+            "Name": "moss_moss-data",
+            "Propagation": "",
+            "RW": True,
+            "Source": "/var/lib/docker/volumes/moss_moss-data/_data",
+            "Type": "volume",
+        }
+    ],
+}
+EXPECTED_IMAGE = {
+    "Config": {
+        "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
+        "Env": ["PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
+        "User": "10001:10001",
+        "WorkingDir": "/app",
+    }
+}
 # path -> one-line reason; keys of Config/HostConfig that may differ from the reference container.
-IGNORED = None
+# recorded: local OrbStack Docker 29.8.2 / Compose v5.5.0; replace with runner values (task 2b)
+_NULL_VS_EMPTY = "unset list: null from Compose's API client, [] from the docker CLI; nothing is set either way"
+IGNORED = {
+    "Config.Hostname": "random per container (the container id prefix)",
+    "Config.Labels": "compose labels hold the project path, config hash and image id; the reference has moss-check",
+    "HostConfig.BlkioDeviceReadBps": _NULL_VS_EMPTY,
+    "HostConfig.BlkioDeviceReadIOps": _NULL_VS_EMPTY,
+    "HostConfig.BlkioDeviceWriteBps": _NULL_VS_EMPTY,
+    "HostConfig.BlkioDeviceWriteIOps": _NULL_VS_EMPTY,
+    "HostConfig.BlkioWeightDevice": _NULL_VS_EMPTY,
+    "HostConfig.DnsOptions": _NULL_VS_EMPTY,
+    "HostConfig.DnsSearch": _NULL_VS_EMPTY,
+}
 
 # Fields compared with the recorded model (everything else in Config/HostConfig is compared with the reference).
 CONTAINER_HOSTCONFIG_FIELDS = (
@@ -161,8 +224,20 @@ def _inv_read_only(doc):
     return _get(doc, "HostConfig", "ReadonlyRootfs") is True
 
 
+# Docker 29 reports the named volume as a bind string `<volume-name>:/data:rw`; a host path never matches (no `/`, `.`
+# or `~` in the name). The `mounts` invariant separately requires exactly one named volume at /data.
+_NAMED_VOLUME_BIND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*:/data(:rw)?")
+
+
 def _inv_binds(doc):
-    return _empty(_get(doc, "HostConfig", "Binds"))
+    binds = _get(doc, "HostConfig", "Binds")
+    if _empty(binds):
+        return True
+    return (
+        isinstance(binds, list)
+        and len(binds) == 1
+        and all(isinstance(b, str) and _NAMED_VOLUME_BIND.fullmatch(b) for b in binds)
+    )
 
 
 def _inv_devices(doc):

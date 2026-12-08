@@ -597,14 +597,14 @@ L3_VARIANTS = (
         insert("    privileged: true\n"),
         [
             "HostConfig.Privileged: differs",
-            "HostConfig.MaskedPaths: differs",
-            "HostConfig.ReadonlyPaths: differs",
+            "HostConfig.MaskedPaths: missing",
+            "HostConfig.ReadonlyPaths: missing",
             "HostConfig.SecurityOpt: differs",
             "invariant privileged",
             "invariant security_opt",
         ],
     ),
-    ("cap_add", insert("    cap_add: [NET_ADMIN]\n"), ["HostConfig.CapAdd: differs", "invariant cap_add"]),
+    ("cap_add", insert("    cap_add: [NET_ADMIN]\n"), ["HostConfig.CapAdd: unexpected", "invariant cap_add"]),
     (
         "read_only_false",
         replace("read_only: true", "read_only: false"),
@@ -633,28 +633,21 @@ L3_VARIANTS = (
         replace('volumes: ["moss-data:/data"]', 'volumes: ["/etc:/data"]'),
         ["HostConfig.Binds: differs", "Mounts: differs", "invariant binds", "invariant mounts"],
     ),
-    ("group_add", insert('    group_add: ["0"]\n'), ["HostConfig.GroupAdd: differs"]),
+    ("group_add", insert('    group_add: ["0"]\n'), ["HostConfig.GroupAdd: unexpected"]),
     (
         "devices",
         insert('    devices: ["/dev/null:/dev/nulltwo"]\n'),
-        ["HostConfig.Devices: differs", "invariant devices"],
+        ["HostConfig.Devices: unexpected", "invariant devices"],
     ),
 )
 
 
-def _set_line(key):
-    """Line for an image Config key an L4 variant sets: `unexpected` when the model leaves the key out (Docker 29 omits
-    unset keys), `differs` when the model pins it to null (Docker 28 lists them as null). Derived from the policy."""
-    pinned = key in load_policy().EXPECTED_IMAGE["Config"]
-    return f"Config.{key}: {'differs' if pinned else 'unexpected'}"
-
-
 L4_VARIANTS = (
     ("control_unchanged", None, []),
-    ("volume", "VOLUME /app", [_set_line("Volumes"), "invariant image_volumes"]),
+    ("volume", "VOLUME /app", ["Config.Volumes: unexpected", "invariant image_volumes"]),
     ("env_pythonpath", "ENV PYTHONPATH=/data", ["Config.Env: differs"]),
     ("user_root", "USER 0:0", ["Config.User: differs", "invariant user"]),
-    ("entrypoint", 'ENTRYPOINT ["sh"]', [_set_line("Entrypoint"), "invariant entrypoint"]),
+    ("entrypoint", 'ENTRYPOINT ["sh"]', ["Config.Entrypoint: unexpected", "invariant entrypoint"]),
     ("healthcheck", "HEALTHCHECK CMD true", ["Config.Healthcheck: unexpected", "invariant healthcheck"]),
     ("expose", "EXPOSE 80", ["Config.ExposedPorts: unexpected", "invariant image_ports"]),
     ("env_path", "ENV PATH=/data:$PATH", ["Config.Env: differs"]),

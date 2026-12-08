@@ -754,8 +754,9 @@ def test_u1_recorded_image_fixture_is_ok(tmp_path):
 
 
 def test_u1_recorded_constants_are_the_projection_of_the_fixtures():
-    assert pol.EXPECTED_CONTAINER == pol.project("container", RECORDED["container"])
-    assert pol.EXPECTED_IMAGE == pol.project("image", RECORDED["image"])
+    # null and absent are the same "unset" (`drop_unset`), so the models need not pin the runner's null keys.
+    assert pol.drop_unset(pol.EXPECTED_CONTAINER) == pol.drop_unset(pol.project("container", RECORDED["container"]))
+    assert pol.drop_unset(pol.EXPECTED_IMAGE) == pol.drop_unset(pol.project("image", RECORDED["image"]))
 
 
 def test_u1_every_ignored_entry_has_a_one_line_reason():
@@ -772,7 +773,7 @@ def test_u1_record_of_the_fixtures_reproduces_the_constants(tmp_path):
         path = write_json(tmp_path, RECORDED[kind], f"{kind}.json")
         rc, out, _err = run("record", kind, path)
         assert rc == 0
-        assert json.loads(out) == expected
+        assert pol.drop_unset(json.loads(out)) == pol.drop_unset(expected)
 
 
 def test_a1_recorded_models_and_fixtures_satisfy_every_invariant():
@@ -783,22 +784,219 @@ def test_a1_recorded_models_and_fixtures_satisfy_every_invariant():
 
 
 @pytest.mark.parametrize(
-    ("key", "value", "line"),
+    ("key", "value"),
     [
-        ("Volumes", {"/app": {}}, "image: Config.Volumes: differs"),
-        ("Entrypoint", ["sh"], "image: Config.Entrypoint: differs"),
-        ("Healthcheck", {"Test": ["CMD", "true"]}, "image: Config.Healthcheck: unexpected"),
-        ("ExposedPorts", {"80/tcp": {}}, "image: Config.ExposedPorts: unexpected"),
+        ("Volumes", {"/app": {}}),
+        ("Entrypoint", ["sh"]),
+        ("OnBuild", ["RUN true"]),
+        ("Labels", {"x": "y"}),
+        ("Healthcheck", {"Test": ["CMD", "true"]}),
+        ("ExposedPorts", {"80/tcp": {}}),
     ],
 )
-def test_runner_shape_null_keys_give_differs_not_unexpected(tmp_path, key, value, line):
-    # Docker 28 (the CI runner) lists unset keys as null, so the model pins them: setting one is `differs`; keys the
-    # runner leaves out stay `unexpected`. This is what the live L4 line sets derive from.
+def test_runner_shape_null_keys_give_unexpected(tmp_path, key, value):
+    # Docker 28 (the runner) lists unset keys as null, Docker 29 omits them: null is "unset" like absent, so setting
+    # one is `unexpected` whichever daemon wrote the document.
     doc = recorded_copy("image")
     doc["Config"][key] = value
     rc, out, _err = run("image", write_json(tmp_path, doc, "i.json"))
     assert rc == 1
-    assert line in lines(out)
+    assert f"image: Config.{key}: unexpected" in lines(out)
+    assert f"image: Config.{key}: differs" not in lines(out)
+
+
+def strip_nulls(node):
+    if isinstance(node, dict):
+        return {k: strip_nulls(v) for k, v in node.items() if v is not None}
+    return node
+
+
+def test_docker_29_shape_of_the_recorded_fixtures_is_ok(tmp_path):
+    # The same documents with every null key left out (what Docker 29 writes) give the same verdict, in all
+    # four combinations of container/reference shape.
+    for strip_c in (False, True):
+        for strip_r in (False, True):
+            c = recorded_copy("container")
+            r = recorded_copy("reference")
+            c = strip_nulls(c) if strip_c else c
+            r = strip_nulls(r) if strip_r else r
+            rc = run("container", write_json(tmp_path, c, "c.json"), write_json(tmp_path, r, "r.json"))
+            assert rc == (0, "container policy: OK\n", ""), (strip_c, strip_r)
+    stripped = write_json(tmp_path, strip_nulls(recorded_copy("image")), "i.json")
+    assert run("image", stripped) == (0, "image policy: OK\n", "")
+
+
+# ------------------------------------------------------------------------- null is absent (both modes, both sides)
+
+DATA = {"Config": {"User": "u"}}  # keys must be in IMAGE_CONFIG_FIELDS (`project` drops the rest)
+
+
+def dkey(value, key="StopSignal"):
+    doc = copy.deepcopy(DATA)
+    if value is not pol._MISSING:
+        doc["Config"][key] = value
+    return doc
+
+
+MISSING = pol._MISSING
+
+
+def test_drop_unset_rule():
+    got = pol.drop_unset({"a": None, "b": {"c": None, "d": 1}, "e": [], "f": {"g": None}, "h": [{"i": None, "j": 2}]})
+    assert got == {"b": {"d": 1}, "e": [], "f": {}, "h": [{"j": 2}]}
+
+
+@pytest.mark.parametrize("model", [MISSING, None])
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_unset_equals_unset_in_image_mode(model, actual):
+    # model/input: absent or null on either side -> no line (all four combinations)
+    expected = dkey(model)
+    got = [v for v in pol.image_violations(dkey(actual), expected) if not v.startswith("invariant")]
+    assert got == []
+
+
+@pytest.mark.parametrize("model", [MISSING, None])
+def test_model_unset_input_set_is_unexpected_in_image_mode(model):
+    assert [x for x in pol.image_violations(dkey("v"), dkey(model)) if not x.startswith("invariant")] == [
+        "Config.StopSignal: unexpected"
+    ]
+
+
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_model_set_input_unset_is_missing_in_image_mode(actual):
+    got = [x for x in pol.image_violations(dkey(actual), dkey("v")) if not x.startswith("invariant")]
+    assert got == ["Config.StopSignal: missing"]
+
+
+def test_nested_dicts_follow_the_same_rule_in_image_mode():
+    model = {"Config": {"Labels": {"x": "1", "y": None}}}
+    for actual in ({"x": "1"}, {"x": "1", "y": None}):
+        assert not [v for v in pol.image_violations({"Config": {"Labels": actual}}, model) if v[0] != "i"]
+    got = pol.image_violations({"Config": {"Labels": {"x": "1", "y": "5"}}}, model)
+    assert "Config.Labels.y: unexpected" in got
+    got = pol.image_violations({"Config": {"Labels": {"y": None}}}, {"Config": {"Labels": {"x": "1"}}})
+    assert "Config.Labels.x: missing" in got
+
+
+def test_null_and_empty_list_stay_different_in_image_mode():
+    model = {"Config": {"Cmd": []}}
+    got = [v for v in pol.image_violations({"Config": {"Cmd": None}}, model) if not v.startswith("invariant")]
+    assert got == ["Config.Cmd: missing"]
+    got = [v for v in pol.image_violations({"Config": {}}, model) if not v.startswith("invariant")]
+    assert got == ["Config.Cmd: missing"]
+    model = {"Config": {"Cmd": None}}
+    got = [v for v in pol.image_violations({"Config": {"Cmd": []}}, model) if not v.startswith("invariant")]
+    assert got == ["Config.Cmd: unexpected"]
+
+
+def cont(host=None, conf=None):
+    doc = copy.deepcopy(CONTAINER)
+    for key, value in (host or {}).items():
+        if value is MISSING:
+            doc["HostConfig"].pop(key, None)
+        else:
+            doc["HostConfig"][key] = value
+    for key, value in (conf or {}).items():
+        if value is MISSING:
+            doc["Config"].pop(key, None)
+        else:
+            doc["Config"][key] = value
+    return doc
+
+
+def policy_lines(doc, ref, model=None, ignored=None):
+    model = pol.project("container", CONTAINER) if model is None else model
+    return [v for v in pol.container_violations(doc, ref, model, ignored or {}) if not v.startswith("invariant")]
+
+
+@pytest.mark.parametrize("model", [MISSING, None])
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_unset_equals_unset_for_the_model_in_container_mode(model, actual):
+    expected = pol.project("container", cont({"CapAdd": model}))
+    if model is MISSING:
+        expected["HostConfig"].pop("CapAdd", None)
+    assert policy_lines(cont({"CapAdd": actual}), CONTAINER, expected) == []
+
+
+@pytest.mark.parametrize("model", [MISSING, None])
+def test_model_unset_input_set_is_unexpected_in_container_mode(model):
+    expected = pol.project("container", cont({"CapAdd": None}))
+    if model is MISSING:
+        expected["HostConfig"].pop("CapAdd")
+    assert policy_lines(cont({"CapAdd": ["NET_ADMIN"]}), CONTAINER, expected) == ["HostConfig.CapAdd: unexpected"]
+
+
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_model_set_input_unset_is_missing_in_container_mode(actual):
+    assert policy_lines(cont({"CapDrop": actual}), CONTAINER) == ["HostConfig.CapDrop: missing"]
+
+
+@pytest.mark.parametrize("reference", [MISSING, None])
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_unset_equals_unset_for_the_reference(reference, actual):
+    ref = cont({"Runtime": reference}, {"Tty": reference})
+    assert policy_lines(cont({"Runtime": actual}, {"Tty": actual}), ref) == []
+
+
+@pytest.mark.parametrize("reference", [MISSING, None])
+def test_reference_unset_input_set_is_unexpected(reference):
+    ref = cont({"Runtime": reference}, {"Tty": reference})
+    got = policy_lines(cont({"Runtime": "x"}, {"Tty": True}), ref)
+    assert got == ["Config.Tty: unexpected", "HostConfig.Runtime: unexpected"]
+
+
+@pytest.mark.parametrize("actual", [MISSING, None])
+def test_reference_set_input_unset_is_missing(actual):
+    got = policy_lines(cont({"Runtime": actual}, {"Tty": actual}), cont({"Runtime": "x"}, {"Tty": True}))
+    assert got == ["Config.Tty: missing", "HostConfig.Runtime: missing"]
+
+
+def test_nested_null_in_the_reference_comparison():
+    ref = cont({"LogConfigX": {"a": None, "b": 1}})
+    assert policy_lines(cont({"LogConfigX": {"b": 1}}), ref) == []
+    assert policy_lines(cont({"LogConfigX": {"a": 2, "b": 1}}), ref) == ["HostConfig.LogConfigX.a: unexpected"]
+
+
+def test_null_and_empty_list_stay_different_for_the_reference_unless_ignored():
+    ref = cont({"Dns": []})
+    sub = cont({"Dns": None})
+    assert policy_lines(sub, ref) == ["HostConfig.Dns: missing"]
+    assert policy_lines(cont({"Dns": []}), cont({"Dns": None})) == ["HostConfig.Dns: unexpected"]
+    assert policy_lines(sub, ref, ignored={"HostConfig.Dns": "null vs []"}) == []
+
+
+# invariants that read a key the daemon may list as null or leave out: green for both, red for a set value
+NULLABLE = [
+    ("container", "cap_add", "HostConfig.CapAdd", ["NET_ADMIN"]),
+    ("container", "devices", "HostConfig.Devices", [{"PathOnHost": "/dev/null"}]),
+    ("container", "ports", "HostConfig.PortBindings", {"8080/tcp": [{"HostPort": "8080"}]}),
+    ("container", "binds", "HostConfig.Binds", ["/etc:/data"]),
+    ("container", "mounts", "HostConfig.Mounts", [{"Type": "bind", "Source": "/etc", "Target": "/data"}]),
+    ("container", "healthcheck", "Config.Healthcheck", {"Test": ["CMD", "true"]}),
+    ("container", "entrypoint", "Config.Entrypoint", ["sh"]),
+    ("image", "healthcheck", "Config.Healthcheck", {"Test": ["CMD", "true"]}),
+    ("image", "entrypoint", "Config.Entrypoint", ["sh"]),
+    ("image", "image_volumes", "Config.Volumes", {"/app": {}}),
+    ("image", "image_ports", "Config.ExposedPorts", {"80/tcp": {}}),
+]
+
+
+@pytest.mark.parametrize(("kind", "name", "path", "value"), NULLABLE)
+def test_nullable_invariant_keys_absent_null_and_set(kind, name, path, value):
+    for shape in ("absent", "null"):
+        doc = fixture_for(kind)
+        parent = doc
+        *head, leaf = path.split(".")
+        for part in head:
+            parent = parent[part]
+        if shape == "absent":
+            parent.pop(leaf, None)
+        else:
+            parent[leaf] = None
+        assert f"invariant {name}" not in pol.invariant_violations(kind, doc), (shape, path)
+    doc = fixture_for(kind)
+    set_path(doc, path, value)
+    assert pol.invariant_violations(kind, doc) == [f"invariant {name}"]
 
 
 @pytest.mark.parametrize(("kind", "name", "path", "value"), FLIPS)
@@ -897,7 +1095,7 @@ def test_container_pinned_field_is_not_taken_from_reference(tmp_path, capsys, re
     r = write_json(tmp_path, ref, "r.json")
     rc, out = call_main(capsys, "container", c, r)
     assert rc == 1
-    assert lines(out) == ["container: HostConfig.CapDrop: differs", "container: invariant cap_drop"]
+    assert lines(out) == ["container: HostConfig.CapDrop: missing", "container: invariant cap_drop"]
 
 
 def test_container_wrong_shape_is_unreadable(tmp_path, capsys, recorded):

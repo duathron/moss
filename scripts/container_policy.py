@@ -113,16 +113,13 @@ EXPECTED_CONTAINER = {
 EXPECTED_IMAGE = {
     "Config": {
         "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
-        "Entrypoint": None,
         "Env": ["PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
-        "Labels": None,
-        "OnBuild": None,
         "User": "10001:10001",
-        "Volumes": None,
         "WorkingDir": "/app",
     }
 }
-# path -> one-line reason; keys of Config/HostConfig that may differ from the reference container.
+# path -> one-line reason; keys of Config/HostConfig that may differ from the reference container. Null is the same as
+# absent everywhere (`drop_unset`), so no entry exists for that; these differ in a real value.
 # recorded: CI runner ubuntu-24.04-arm, Docker 28.0.4 / Compose v2.38.2 (run 48057031232)
 _NULL_VS_EMPTY = "unset list: null from Compose's API client, [] from the docker CLI; nothing is set either way"
 IGNORED = {
@@ -392,6 +389,21 @@ def diff(expected, actual):
     return _diff(expected, actual, ())
 
 
+def drop_unset(node):
+    """Null means unset, like an absent key (Docker 28 lists unset keys as null, Docker 29 omits them): drop every
+    null-valued dict key, recursively. `[]`, `{}` and `""` are values and stay."""
+    if isinstance(node, dict):
+        return {k: drop_unset(v) for k, v in node.items() if v is not None}
+    if isinstance(node, list):
+        return [drop_unset(v) for v in node]
+    return node
+
+
+def diff_unset(expected, actual):
+    """`diff` of the two documents with null and absent treated alike; the one comparison of image/container mode."""
+    return diff(drop_unset(expected), drop_unset(actual))
+
+
 # ------------------------------------------------------------------------------------------- projections
 
 
@@ -430,8 +442,8 @@ def _drop_ignored(rest, ignored):
 
 
 def container_violations(doc, ref, expected, ignored):
-    out = diff(expected, project("container", doc))
-    out += diff(
+    out = diff_unset(expected, project("container", doc))
+    out += diff_unset(
         _drop_ignored(_reference_rest(ref), ignored),
         _drop_ignored(_reference_rest(doc), ignored),
     )
@@ -440,7 +452,7 @@ def container_violations(doc, ref, expected, ignored):
 
 
 def image_violations(doc, expected):
-    return diff(expected, project("image", doc)) + invariant_violations("image", doc)
+    return diff_unset(expected, project("image", doc)) + invariant_violations("image", doc)
 
 
 # --------------------------------------------------------------------------------------------- files

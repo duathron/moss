@@ -16,6 +16,7 @@ Agents and humans: read [AGENTS.md](AGENTS.md) first.
 - Dependabot alerts exist only for `main` and are read there.
 - For every PR that changes `uv.lock`, `pyproject.toml` or `.github/`, including Dependabot PRs, the gates read the dependency and lockfile diff.
 - This rule is enforced by the gates, not by a required check. Known-open, like R-0a-1.
+- Break-glass for the container check: if a runner update turns `container` red on `main`, fix it with a PR that only changes the expected values and test fixtures of the container policy, never its hard rules. It needs `check` green and all three gates to approve. Then the owner takes only `container` out of the ruleset, merges with `--match-head-commit`, puts `container` back, and reads the required checks back with `gh api`. The next scheduled run must be green.
 
 ## Tiers
 

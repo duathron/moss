@@ -5,6 +5,8 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
@@ -50,3 +52,73 @@ jobs:
           MOSS_LEAK_HASHES: ${{ secrets.MOSS_LEAK_HASHES }}
           MOSS_PR_TITLE: ${{ github.event.pull_request.title }}
         run: uv run --frozen python -m moss.leakcheck ci
+
+  container:
+    name: container
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The container check runs BEFORE any PR code is executed on this runner (the live step below runs the PR's
+      # tests/live code). It runs main's copies of container_check.sh and container_policy.py, so a PR cannot
+      # change how it is judged; the policy is a stdlib file run by the script as `python3 -I`.
+      # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
+      # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
+      # branch of a PR is author-chosen. No step env and no expression syntax inside run:.
+      # Both files absent on main = bootstrap (only while part 0h itself is open): the PR copies run instead.
+      # Exactly one present is red. Every failure of the next lines fails the step; nothing softens an exit code.
+      - name: container check (main's copy)
+        shell: bash
+        run: |
+          set -o pipefail
+          git -c core.fsmonitor=false rev-parse --verify refs/remotes/origin/main
+          listing=$(git -c core.fsmonitor=false ls-tree --name-only refs/remotes/origin/main -- scripts/container_check.sh scripts/container_policy.py)
+          both=$'scripts/container_check.sh\nscripts/container_policy.py'
+          if [ "$listing" = "$both" ]; then
+            tmp=$(mktemp -d)
+            git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_check.sh > "$tmp/container_check.sh"
+            git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_policy.py > "$tmp/container_policy.py"
+            /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"
+          elif [ -z "$listing" ]; then
+            echo "container_check: bootstrap (PR copy)"
+            /bin/sh scripts/container_check.sh "$GITHUB_WORKSPACE" scripts/container_policy.py
+          else
+            echo "container_check: exactly one of the two files is on main" >&2
+            exit 1
+          fi
+      - name: live tests
+        run: /bin/sh tests/live/run.sh
+
+      # TEMPORARY (task 2b): removed before ready-for-review; C1 pins its absence
+      # Records the real values of this runner for the fixtures and EXPECTED_* (plan task 2). Inline on purpose: no
+      # knob in container_check.sh. No `set -e`: the cleanup and the upload must run whatever happens before.
+      - name: TEMP-record-0h
+        if: always()
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/record-0h"
+          mkdir -p "$out"
+          docker version > "$out/docker-version.txt" 2>&1
+          docker compose version > "$out/compose-version.txt" 2>&1
+          docker build --no-cache -t moss:local . > "$out/build.log" 2>&1
+          d=$(mktemp -d)
+          cp compose.yaml "$d/compose.yaml"
+          docker compose -f "$d/compose.yaml" --project-directory "$d" --profile '*' config --format json --no-interpolate --no-env-resolution > "$out/compose.json"
+          docker compose -f "$d/compose.yaml" --project-directory "$d" -p moss --progress quiet create
+          cid=$(docker compose -f "$d/compose.yaml" --project-directory "$d" -p moss ps -aq)
+          docker inspect --format '{{json .}}' "$cid" > "$out/container.json"
+          docker image inspect --format '{{json .}}' moss:local > "$out/image.json"
+          refid=$(docker create --label moss-check=ref --network none moss:local)
+          docker inspect --format '{{json .}}' "$refid" > "$out/reference.json"
+          docker rm -f "$cid" "$refid"
+          docker volume rm moss_moss-data
+          docker network rm moss_default
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: record-0h
+          path: ${{ runner.temp }}/record-0h
+          if-no-files-found: error

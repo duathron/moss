@@ -115,7 +115,8 @@ def test_ci_step() -> None:
     assert "          fetch-depth: 0\n          persist-credentials: false\n" in text
     assert "pull_request_target" not in text
     assert "set -x" not in text
-    step = text[text.index("      - run: sh scripts/check.sh\n") :]
+    assert '  schedule:\n    - cron: "17 4 * * *"\n' in text  # daily: leakcheck runs with an empty PR title there
+    step = text[text.index("      - run: sh scripts/check.sh\n") : text.index("\n\n  container:\n") + 1]
     assert step == (
         "      - run: sh scripts/check.sh\n"
         "      - name: leakcheck\n"

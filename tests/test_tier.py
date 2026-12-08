@@ -1264,3 +1264,27 @@ def test_sweep_declared_light_on_high_change_message(monkeypatch, capsys):
     cap = capsys.readouterr()
     assert cap.err == "tier.py: declared Tier: LIGHT but the changed files are HIGH\n"
     assert cap.out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]
+
+
+# ---- 0m sweep pins, fix r1 ---------------------------------------------------------------------------------------
+
+
+def _with_char_changed(sha: str, index: int) -> str:
+    return sha[:index] + ("1" if sha[index] == "0" else "0") + sha[index + 1 :]
+
+
+@pytest.mark.parametrize("where", ["last", "middle"])
+def test_sweep_merge_check_rejects_a_sha_that_differs_only_late(merge_world, capsys, where):
+    real = merge_world["pr_sha"]
+    wrong = _with_char_changed(real, -1 % len(real) if where == "last" else 20)
+    assert wrong != real
+    assert wrong[:8] == real[:8]
+    assert tier.main(["--merge-check", "7", wrong]) == 2
+    assert capsys.readouterr().err == f"tier.py: PR 7 head is {real}, expected {wrong}\n"
+
+
+@pytest.mark.parametrize("path", ["CHANGELOG.md/evil.py", "LICENSE/x"])
+def test_sweep_paths_under_a_light_file_name_are_high(path):
+    level, why = tier.classify([path])
+    assert level == "HIGH"
+    assert [p for p, _ in why] == [path]

@@ -197,3 +197,24 @@ def test_sweep_nested_testsuite_is_not_counted_twice(tmp_path: Path) -> None:
     p = run_count(tmp_path, xml)
     assert p.returncode == 0
     assert "junit: tests=2 skipped=0 failures+errors=0" in p.stdout
+
+
+def nested(outer: int, outer_skipped: int, inner: int, inner_skipped: int) -> str:
+    return (
+        f'<testsuites><testsuite name="outer" tests="{outer}" skipped="{outer_skipped}" failures="0" errors="0">'
+        f'<testsuite name="inner" tests="{inner}" skipped="{inner_skipped}" failures="0" errors="0"></testsuite>'
+        "</testsuite></testsuites>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("xml", "code"),
+    [
+        (nested(3, 3, 1, 1), 1),  # all skipped, nested: still "no test ran"
+        (nested(2, 0, 1, 0), 0),  # a real test: green
+    ],
+    ids=["all-skipped-is-red", "one-real-test-is-green"],
+)
+def test_sweep_testsuites_root_with_nested_suites(tmp_path: Path, xml: str, code: int) -> None:
+    # counts may double for nested testsuites; only the red/green outcome is pinned
+    assert run_count(tmp_path, xml).returncode == code

@@ -994,16 +994,16 @@ def test_sweep_declared_from_env_option_is_not_mistaken_for_declared(tmp_path, m
 
 
 def test_sweep_declared_line_allows_only_space_tab_cr_before_the_end():
-    for tail in ("\x0c", "\x0b", " ", " "):
+    for tail in ("\x0c", "\x0b", "\u00a0", "\u2003"):
         assert tier.declared_tier("Tier: LIGHT" + tail) is None
     assert tier.declared_tier("Tier: LIGHT \t\r\nrest") == "LIGHT"
 
 
 def test_sweep_printable_escapes_paragraph_separator_and_keeps_zs_raw():
-    assert tier._printable("a b") == "a\\u2029b"
-    assert tier._printable("a b") == "a\\u2028b"
-    assert tier._printable("a b") == "a b"  # Zs: known-open, printed raw (see the _printable docstring)
-    assert tier._printable("a　b") == "a　b"
+    assert tier._printable("a\u2029b") == "a\\u2029b"
+    assert tier._printable("a\u2028b") == "a\\u2028b"
+    assert tier._printable("a\u00a0b") == "a\u00a0b"  # Zs: known-open, printed raw (see the _printable docstring)
+    assert tier._printable("a\u3000b") == "a\u3000b"
 
 
 def test_sweep_git_failure_text_is_stripped_and_a_missing_git_is_caught(monkeypatch, capsys):
@@ -1158,3 +1158,109 @@ def test_sweep_merge_check_accepts_rewound_main_and_pr_heads(merge_world, capsys
     git(remote, "update-ref", "refs/pull/7/head", merge_world["main_tip"])  # PR head rewound
     assert tier.main(["--merge-check", "7", merge_world["main_tip"]]) == 0
     assert capsys.readouterr().out.splitlines() == ["HIGH", "file: newmain.txt  (not on the LIGHT list)"]
+
+
+# ---- 0m sweep pins, fix round: tables and constants are compared with literals written here, never with the
+# module's own tables (a mutant of the table would otherwise move the expectation with it) ---------------------
+
+EXPECTED_OVERRIDES = [
+    ("claude.md", "agent instructions"),
+    ("agents.md", "agent instructions"),
+    ("contributing.md", "process rules"),
+    ("security.md", "security policy"),
+    ("x/claude.md", "agent instructions"),
+    ("x/agents.md", "agent instructions"),
+    ("gemini.md", "agent instructions"),
+    ("x/gemini.md", "agent instructions"),
+    ("x/.claude/y", "steers Claude Code (nested)"),
+    (".claude/y", "steers Claude Code (commands, agents, skills, hooks, settings)"),
+    ("skills/y", "skills steer agents"),
+    ("x/skills/y", "skills steer agents"),
+    (".github/copilot-instructions.md", "agent instructions (Copilot and similar)"),
+    ("conftest.py", "runs code at test time"),
+    ("x/conftest.py", "runs code at test time"),
+    ("features.json", "status flips only on a passing smoke test"),
+]
+
+
+@pytest.mark.parametrize(("path", "reason"), EXPECTED_OVERRIDES, ids=[p for p, _ in EXPECTED_OVERRIDES])
+def test_sweep_every_override_entry_beats_a_match_everything_light_rule(monkeypatch, path, reason):
+    """One row per HIGH_OVERRIDES entry: with a LIGHT rule that matches every path, the entry alone keeps the path
+    HIGH with its own reason (also for the upper-case spelling)."""
+    monkeypatch.setattr(tier, "LIGHT_RULES", (("**", "match everything"),))
+    assert tier.high_reason(path) == reason
+    assert tier.high_reason(path.upper()) == reason
+
+
+def test_sweep_override_table_has_exactly_the_expected_rows_and_the_null_control_is_light(monkeypatch):
+    monkeypatch.setattr(tier, "LIGHT_RULES", (("**", "match everything"),))
+    assert tier.high_reason("docs/y") is None  # null control: the match-everything rule does reach a plain path
+    assert len(tier.HIGH_OVERRIDES) == len(EXPECTED_OVERRIDES)
+
+
+def test_sweep_tables_and_reason_constants_are_pinned_by_value():
+    assert tier.LIGHT_RULES == (("CHANGELOG.md", "changelog"), ("LICENSE", "license"))
+    assert tier.HIGH_DEFAULT == "not on the LIGHT list"
+    assert tier.HIGH_SPECIAL == "symlink or submodule"
+    assert tier.HIGH_ODD_PATH == "absolute path or '..' segment"
+    assert tier.HIGH_NO_CHANGES == "no changed files (wrong BASE or HEAD?)"
+    assert tier.SPECIAL_MODES == frozenset({"120000", "160000"})
+    assert tier.UNPRINTABLE == frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
+    assert tier.MAIN_REF == "refs/remotes/origin/main"
+
+
+def test_sweep_double_star_needs_at_least_one_directory():
+    m = tier._light_match
+    assert not m("docs/**", "docs")
+    assert m("docs/**", "docs/a")
+    assert m("docs/**", "docs/a/b")
+
+
+def test_sweep_merge_check_malformed_input_message(tmp_path, monkeypatch, capsys):
+    def boom(*args):
+        raise AssertionError("git must not be called")
+
+    monkeypatch.setattr(tier, "_git", boom)
+    assert tier.main(["--merge-check", "7", "abc"]) == 2
+    cap = capsys.readouterr()
+    assert cap.out == ""
+    assert cap.err == ("tier.py: usage: tier.py --merge-check N SHA (N = PR number, SHA = 40 lowercase hex)\n")
+
+
+def test_sweep_main_diffs_against_head_and_git_runs_with_pinned_subprocess_options(monkeypatch):
+    seen = []
+
+    def fake_changed(base, head="HEAD"):
+        seen.append((base, head))
+        return [], frozenset()
+
+    monkeypatch.setattr(tier, "changed", fake_changed)
+    assert tier.main(["main"]) == 0
+    assert seen == [("main", "HEAD")]
+    monkeypatch.undo()
+    calls = []
+
+    class Done:
+        stdout = ""
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return Done()
+
+    monkeypatch.setattr(tier.subprocess, "run", fake_run)
+    tier._git("status")
+    cmd, kwargs = calls[0]
+    assert cmd == ["git", "-c", "core.fsmonitor=false", "status"]
+    assert kwargs["check"] is True
+    assert kwargs["capture_output"] is True
+    assert kwargs["encoding"] == "utf-8"
+    assert kwargs["errors"] == "surrogateescape"
+    assert kwargs["timeout"] == 60
+
+
+def test_sweep_declared_light_on_high_change_message(monkeypatch, capsys):
+    monkeypatch.setattr(tier, "changed", lambda base, head="HEAD": (["x.py"], frozenset()))
+    assert tier.main(["main", "--declared", "LIGHT"]) == 3
+    cap = capsys.readouterr()
+    assert cap.err == "tier.py: declared Tier: LIGHT but the changed files are HIGH\n"
+    assert cap.out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]

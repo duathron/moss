@@ -186,3 +186,14 @@ def test_sweep_check_sh_exit_trap_stays_quiet_when_the_junit_file_is_already_gon
     assert proc.returncode == 1
     assert proc.stderr.splitlines() == ["check.sh: FAILED at pytest"]
     assert list(tmpdir.iterdir()) == []
+
+
+def test_sweep_nested_testsuite_is_not_counted_twice(tmp_path: Path) -> None:
+    """A testsuite root is read as it is; its nested suites are already part of its own counters."""
+    xml = (
+        '<testsuite name="outer" tests="2" skipped="0" failures="0" errors="0">'
+        '<testsuite name="inner" tests="1" skipped="0" failures="0" errors="0"></testsuite></testsuite>'
+    )
+    p = run_count(tmp_path, xml)
+    assert p.returncode == 0
+    assert "junit: tests=2 skipped=0 failures+errors=0" in p.stdout

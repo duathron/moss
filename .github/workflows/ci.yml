@@ -62,9 +62,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The container check runs BEFORE any PR code is executed on this runner (the live step below runs the PR's
-      # tests/live code). It runs main's copies of container_check.sh and container_policy.py, so a PR cannot
+      # The check step below runs main's copies of container_check.sh and container_policy.py, so a PR cannot
       # change how it is judged; the policy is a stdlib file run by the script as `python3 -I`.
+      # PR content still executes inside Docker during that step: the builder's `uv sync` and build backend (with
+      # network) and the smoke container. The live step after it runs the PR's own tests/live Python on the
+      # runner host, without any secret.
       # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
       # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
       # branch of a PR is author-chosen. No step env and no expression syntax inside run:.

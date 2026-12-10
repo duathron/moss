@@ -629,14 +629,29 @@ def test_the_repo_dockerfile_is_ok(tmp_path):
     assert df_bytes(tmp_path, REAL_BYTES) == (0, "dockerfile policy: OK\n", "")
 
 
-def test_the_first_allowed_text_is_the_repo_dockerfile_byte_for_byte():
-    assert pol.ALLOWED_DOCKERFILES[0].encode("utf-8") == REAL_BYTES
-
-
-def test_allowed_dockerfiles_is_a_tuple_of_texts_with_one_entry_today():
+def test_the_repo_dockerfile_equals_an_allowed_text_byte_for_byte_and_entries_are_unique():
+    # Holds in every step of the update procedure (one entry, two entries, one entry again): no count, no index.
     assert isinstance(pol.ALLOWED_DOCKERFILES, tuple)
-    assert len(pol.ALLOWED_DOCKERFILES) == 1
     assert all(isinstance(t, str) for t in pol.ALLOWED_DOCKERFILES)
+    assert REAL_BYTES in [t.encode("utf-8") for t in pol.ALLOWED_DOCKERFILES]
+    assert len(set(pol.ALLOWED_DOCKERFILES)) == len(pol.ALLOWED_DOCKERFILES)
+
+
+def test_update_procedure_steps_each_stay_ok(monkeypatch):
+    old = REAL_DOCKERFILE
+    new = REAL_DOCKERFILE.replace("WORKDIR /app\n", "WORKDIR /app\n# new\n", 1)
+    assert new != old
+    old_b, new_b = old.encode("utf-8"), new.encode("utf-8")
+    # step 1: the list holds old and new, the repo still has old
+    monkeypatch.setattr(pol, "ALLOWED_DOCKERFILES", (old, new))
+    assert pol.dockerfile_violations(old_b) == []
+    # step 2: same list, the repo now has new
+    assert pol.dockerfile_violations(new_b) == []
+    # step 3: the list holds only new
+    monkeypatch.setattr(pol, "ALLOWED_DOCKERFILES", (new,))
+    assert pol.dockerfile_violations(new_b) == []
+    # null control: the old text against the list of step 3 is `differs`
+    assert pol.dockerfile_violations(old_b) == ["differs"]
 
 
 def digest_changed(raw):
@@ -661,6 +676,12 @@ DF_MUTANTS = {
     "trailing newline added": REAL_BYTES + b"\n",
     "trailing space": REAL_BYTES.replace(b"WORKDIR /app\n", b"WORKDIR /app \n"),
     "no final newline": REAL_BYTES.rstrip(b"\n"),
+    "invalid utf-8 byte in a comment": REAL_BYTES.replace(b"# /data is made", b"# \xff/data is made", 1),
+    "invalid utf-8 byte appended": REAL_BYTES + b"\xff",
+    "NUL byte in a line": REAL_BYTES.replace(b"WORKDIR /app\n", b"WORKDIR /app\x00\n", 1),
+    "NUL byte appended": REAL_BYTES + b"\x00",
+    "case only: from instead of FROM": REAL_BYTES.replace(b"FROM debian", b"from debian", 1),
+    "case only: upper-case hex digit": REAL_BYTES.replace(b"@sha256:8aa5", b"@sha256:8Aa5", 1),
     "empty": b"",
     "syntax directive": b"# syntax=x\n" + REAL_BYTES,
 }

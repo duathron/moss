@@ -6,9 +6,9 @@ comment) is red. Beside the literal, the pins cover what it cannot: the job `che
 `container` has no setup-uv, check.sh, leakcheck, env, secrets or `${{ }}`, no step calls `record`, and the workflow
 has `permissions: contents: read` and a daily schedule.
 
-The main-copy step runs `main`'s container_check.sh and container_policy.py against the PR BEFORE any PR code runs
-on that runner. A behaviour witness runs its real `run:` block in git fixtures (both files on main, none, one, and no
-origin/main at all).
+The main-copy step runs `main`'s container_check.sh and container_policy.py against the PR (PR content still runs
+inside Docker during that step; the live step after it runs the PR's tests/live Python on the host). A behaviour
+witness runs its real `run:` block in git fixtures (both files on main, none, one, and no origin/main at all).
 
 Task 2b removed the temporary record step (`TEMP-record-0h`, ending in `upload-artifact`); one test pins its
 absence, and the helpers that split the file at TEMP_MARKER stay so that a re-added block is red.
@@ -37,9 +37,11 @@ GOLDEN_JOB = r"""  container:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The container check runs BEFORE any PR code is executed on this runner (the live step below runs the PR's
-      # tests/live code). It runs main's copies of container_check.sh and container_policy.py, so a PR cannot
+      # The check step below runs main's copies of container_check.sh and container_policy.py, so a PR cannot
       # change how it is judged; the policy is a stdlib file run by the script as `python3 -I`.
+      # PR content still executes inside Docker during that step: the builder's `uv sync` and build backend (with
+      # network) and the smoke container. The live step after it runs the PR's own tests/live Python on the
+      # runner host, without any secret.
       # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
       # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
       # branch of a PR is author-chosen. No step env and no expression syntax inside run:.
@@ -108,7 +110,7 @@ def failed_pins(text: str) -> set[str]:
         and "leakcheck" not in job,
         "no env in container": "env:" not in job,
         # a workflow-level env/defaults reaches every job, `container` included (BASH_ENV, shell, LD_PRELOAD ...)
-        "no workflow-level env or defaults": not re.search(r"^(env|defaults)\s*:", text, re.MULTILINE),
+        "no workflow-level env or defaults": not re.search(r"""^["']?(env|defaults)["']?\s*:""", text, re.MULTILINE),
         "no secrets in container": "secrets." not in job,
         "no expression in container": "${{" not in job,
         "no record call": "record" not in job,
@@ -135,7 +137,7 @@ def test_golden_job_is_the_last_job_before_the_temp_block():
 
 MAIN_COPY_LINE = '            /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"'
 CHECK_SH = "      - run: sh scripts/check.sh\n"
-JOB_CHECKOUT = "          persist-credentials: false\n      # The container check runs"
+JOB_CHECKOUT = "          persist-credentials: false\n      # The check step below runs"
 
 # (label, old text, new text, the pin that must go red). `old` must occur in the real file, in the right job.
 MUTANTS = [
@@ -201,6 +203,16 @@ MUTANTS = [
         "permissions:\n  contents: read\ndefaults:\n  run:\n    shell: sh\n",
         "no workflow-level env or defaults",
     ),
+    *[
+        (
+            f"workflow {key} with a quoted key ({quote})",
+            "permissions:\n  contents: read\n",
+            f"permissions:\n  contents: read\n{quote}{key}{quote}:\n  X: y\n",
+            "no workflow-level env or defaults",
+        )
+        for key in ("env", "defaults")
+        for quote in ('"', "'")
+    ],
     (
         "secret in container",
         "        shell: bash\n",

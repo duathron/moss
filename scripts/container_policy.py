@@ -448,7 +448,7 @@ def _drop_ignored(rest, ignored):
 
 
 def container_violations(doc, ref, expected, ignored, empty_unset=EMPTY_IS_UNSET):
-    out = diff_unset(expected, project("container", doc), empty_unset)
+    out = diff_unset(expected, project("container", doc))
     out += diff_unset(
         _drop_ignored(_reference_rest(ref), ignored),
         _drop_ignored(_reference_rest(doc), ignored),
@@ -513,9 +513,14 @@ def dockerignore_violations(text):
 #
 # How a Dockerfile change goes through (for example a digest bump). The main-copy step in CI judges each PR with
 # `main`'s list, so the list changes first:
-#   1. A PR adds the new text to ALLOWED_DOCKERFILES (the old text stays; `Dockerfile` is not touched).
-#   2. After that merge, a PR changes `Dockerfile` to the new text.
-#   3. Optionally, a PR removes the old text from the list.
+#   1. PR 1 adds the new text to ALLOWED_DOCKERFILES and keeps the old text; `Dockerfile` is not touched. The list
+#      then holds old and new, and `Dockerfile` has the old text: check is green.
+#   2. After PR 1 is merged, PR 2 changes `Dockerfile` to the new text; the list is not touched. CI judges PR 2 with
+#      the list on main (old and new), so it is green. The list still holds old and new: check stays green.
+#   3. After PR 2 is merged, PR 3 removes the old text from the list. The list then holds only the new text and
+#      `Dockerfile` has the new text: check is green. PR 3 is optional; the old entry may stay.
+# Never change the list and `Dockerfile` in one PR: main's list judges that PR, and it does not hold the new text yet.
+# The tests hold in every step: the `Dockerfile` bytes equal at least one entry, and no entry is listed twice.
 ALLOWED_DOCKERFILES = (
     r"""FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 COPY --from=ghcr.io/astral-sh/uv@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /bin/uv

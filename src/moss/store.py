@@ -69,6 +69,18 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
   greeted_at INTEGER CHECK (greeted_at IS NULL OR greeted_at >= 0)
 ) STRICT""",
     ),
+    (
+        """CREATE TABLE receipt (
+  reminder_id INTEGER PRIMARY KEY REFERENCES reminder(id),
+  kind TEXT NOT NULL CHECK (kind IN ('done', 'later')),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799)
+) STRICT""",
+        """CREATE TABLE nudge (
+  reminder_id INTEGER PRIMARY KEY REFERENCES reminder(id),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799)
+) STRICT""",
+        "CREATE INDEX reminder_sent ON reminder (done_at) WHERE outcome = 'sent'",
+    ),
 )
 
 

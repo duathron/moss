@@ -1099,6 +1099,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "a196548e6bf6fb11c0e4fca67996e623833bd80e7c6ef73bdbf48c6f0da30be9",
         "643b3b776224ca460a0b39718fedcf166e01fe17b493573f5e9decbdd036a370",
         "1bb3f97664d0cf7fb312c294c087f46060e5db7f8df7d94321e729c490b14a07",
+        "bfc3d651786c7c447ff754a3c474ad1b365c83ffdc6c6181b317f1687f5f60be",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1503,8 +1504,7 @@ _S = "INSERT INTO member_state (member_id, paused_at, greeted_at) VALUES (?, ?, 
 
 def test_p11_fresh_store_has_member_state_table(tmp_path: Path) -> None:
     c = open_store(fresh(tmp_path))
-    assert len(store.MIGRATIONS) == 5
-    assert scalar(c, "PRAGMA user_version") == 5
+    assert scalar(c, "PRAGMA user_version") == len(store.MIGRATIONS)
     assert columns(c, "member_state") == ["member_id", "paused_at", "greeted_at"]
     assert scalar(c, "SELECT strict FROM pragma_table_list WHERE name = 'member_state'") == 1
     assert [r[1] for r in c.execute("PRAGMA table_info(member_state)") if r[5] == 1] == ["member_id"]
@@ -1523,7 +1523,7 @@ def test_p11_v4_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: py
         assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'member_state'").fetchall() == []
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 5
+    assert scalar(c, "PRAGMA user_version") == N
     assert c.execute("SELECT member_id, text, due_at, created_at FROM pending").fetchall() == [(7351, "X", 5, 1)]
     assert c.execute("SELECT count(*) FROM member_state").fetchone() == (0,)
     c.close()
@@ -1558,3 +1558,100 @@ def test_p11_member_state_refuses_bad_rows(real: sqlite3.Connection, args: tuple
 def test_p11_member_state_one_row_per_member(real: sqlite3.Connection) -> None:
     accepts(real, _S, 7351, 1, 1)
     refuses(real, _S, 7351, 2, 2)
+
+
+# --- migration 6: receipt, nudge, reminder_sent (part 1b, row B33) ---
+
+_R = "INSERT INTO receipt (reminder_id, kind, at) VALUES (?, ?, ?)"
+_NU = "INSERT INTO nudge (reminder_id, at) VALUES (?, ?)"
+
+
+def _reminder(c: sqlite3.Connection) -> int:
+    cur = c.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (7351, 'Zahnarzt Muster', 5)")
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def test_b33_fresh_store_has_receipt_nudge_and_the_sent_index(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    assert len(store.MIGRATIONS) == 6
+    assert scalar(c, "PRAGMA user_version") == 6
+    assert columns(c, "receipt") == ["reminder_id", "kind", "at"]
+    assert columns(c, "nudge") == ["reminder_id", "at"]
+    for table in ("receipt", "nudge"):
+        assert c.execute("SELECT strict FROM pragma_table_list WHERE name = ?", (table,)).fetchone() == (1,)
+        assert [r[1] for r in c.execute("SELECT * FROM pragma_table_info(?)", (table,)) if r[5] == 1] == ["reminder_id"]
+    assert [r[1] for r in c.execute("PRAGMA table_info(receipt)") if r[3] == 1] == ["kind", "at"]
+    assert [r[1] for r in c.execute("PRAGMA table_info(nudge)") if r[3] == 1] == ["at"]
+    idx = c.execute("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'reminder_sent'").fetchall()
+    assert len(idx) == 1
+    assert idx[0][0].endswith("WHERE outcome = 'sent'")
+    assert [r[2] for r in c.execute("PRAGMA index_xinfo(reminder_sent)") if r[5] == 1] == ["done_at"]
+    assert scalar(c, "SELECT [unique] FROM pragma_index_list('reminder') WHERE name = 'reminder_sent'") == 0
+    assert scalar(c, "SELECT partial FROM pragma_index_list('reminder') WHERE name = 'reminder_sent'") == 1
+    c.close()
+
+
+def test_b33_v5_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:5])
+        c = open_store(p)
+        c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+        c.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (7351, 'Zahnarzt Muster', 5)")
+        c.execute("INSERT INTO member_state (member_id, paused_at) VALUES (7351, 9)")
+        assert scalar(c, "PRAGMA user_version") == 5
+        assert c.execute("SELECT name FROM sqlite_schema WHERE name IN ('receipt', 'nudge')").fetchall() == []
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 6
+    assert c.execute("SELECT member_id, text, due_at FROM reminder").fetchall() == [(7351, "Zahnarzt Muster", 5)]
+    assert c.execute("SELECT member_id, paused_at FROM member_state").fetchall() == [(7351, 9)]
+    assert c.execute("SELECT count(*) FROM receipt").fetchone() == (0,)
+    assert c.execute("SELECT count(*) FROM nudge").fetchone() == (0,)
+    c.close()
+
+
+def test_b33_receipt_accepts_valid_rows_and_the_bounds(real: sqlite3.Connection) -> None:
+    rid = _reminder(real)
+    accepts(real, _R, rid, "done", 0)
+    real.execute("DELETE FROM receipt")
+    accepts(real, _R, rid, "later", 253402300799)
+    assert real.execute("SELECT reminder_id, kind, at FROM receipt").fetchall() == [(rid, "later", 253402300799)]
+
+
+@pytest.mark.parametrize(
+    "kind, at",
+    [("x", 1), ("", 1), (None, 1), ("done", -1), ("done", 253402300800), ("done", None), ("done", "x"), ("done", 1.5)],
+)
+def test_b33_receipt_refuses_bad_rows(real: sqlite3.Connection, kind: object, at: object) -> None:
+    refuses(real, _R, _reminder(real), kind, at)
+
+
+def test_b33_receipt_foreign_key_and_one_row_per_reminder(real: sqlite3.Connection) -> None:
+    refuses(real, _R, 9999, "done", 1)
+    refuses(real, _R, None, "done", 1)
+    rid = _reminder(real)
+    accepts(real, _R, rid, "done", 1)
+    refuses(real, _R, rid, "later", 2)
+    refuses(real, _R, rid, "done", 2)
+
+
+def test_b33_nudge_accepts_valid_rows_and_the_bounds(real: sqlite3.Connection) -> None:
+    rid = _reminder(real)
+    accepts(real, _NU, rid, 0)
+    real.execute("DELETE FROM nudge")
+    accepts(real, _NU, rid, 253402300799)
+    assert real.execute("SELECT reminder_id, at FROM nudge").fetchall() == [(rid, 253402300799)]
+
+
+@pytest.mark.parametrize("at", [-1, 253402300800, None, "x", 1.5])
+def test_b33_nudge_refuses_bad_rows(real: sqlite3.Connection, at: object) -> None:
+    refuses(real, _NU, _reminder(real), at)
+
+
+def test_b33_nudge_foreign_key_and_one_row_per_reminder(real: sqlite3.Connection) -> None:
+    refuses(real, _NU, 9999, 1)
+    rid = _reminder(real)
+    accepts(real, _NU, rid, 1)
+    refuses(real, _NU, rid, 2)

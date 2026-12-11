@@ -790,7 +790,7 @@ def test_every_digit_is_allowed_in_the_content_length() -> None:
 
 def test_no_other_byte_is_a_digit_in_the_content_length() -> None:
     body = b"x" * 55
-    for b in range(0x20, 0x7F):
+    for b in [0x09, *range(0x20, 0x7F)]:
         if chr(b).isdigit():
             continue
         value = b"5" + bytes([b]) + b"5"
@@ -836,3 +836,64 @@ def test_the_header_line_count_is_32_and_the_block_is_8192_bytes() -> None:
     pad = b"X-Pad: " + b"a" * (8192 - len(b"X-Pad: ") - 2 - len(b"Content-Length: 5"))
     assert run([with_status(pad, b"Content-Length: 5")])[0] == b"hello"
     assert run([with_status(pad + b"a", b"Content-Length: 5")])[0] == "http"
+
+
+def test_a_send_that_reports_a_negative_count_is_net() -> None:
+    result, sock, _ = run(send_result=-1, send_cost=1.0, timeout=5.0)
+    assert result == "net"
+    assert sock.send_calls == 1
+
+
+def test_the_first_blank_line_ends_the_head_even_when_the_body_holds_another() -> None:
+    body = b"he\r\n\r\nllo"
+    result, _, _ = run([with_status(b"Content-Length: 9", body=body)])
+    assert result == body
+
+
+def test_an_endless_head_in_full_reads_stops_after_the_read_that_passes_the_bound() -> None:
+    result, sock, _ = run(split_every(b"A" * 40000, 4096))
+    assert result == "http"
+    assert sock.bytes_read == 3 * 4096  # 4096, 8192 (below 8454), 12288 (past it)
+
+
+@pytest.mark.parametrize("last", [b"\x00", b"\x01", b"\x0b", b"\x7f", b"\x80", b"\xff", b"\r", b"\n"])
+def test_a_bad_last_byte_of_the_status_line_or_of_a_header_line_is_http(last: bytes) -> None:
+    status, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 OK" + last)])
+    header, _, _ = run([with_status(b"Content-Length: 5", b"X-V: ok" + last)])
+    value, _, _ = run([with_status(b"Content-Length: 5", b"X-V:" + last)])
+    assert (status, header, value) == ("http", "http", "http")
+
+
+def test_a_bare_line_feed_inside_the_header_block_is_http_not_two_headers() -> None:
+    assert run([with_status(b"Content-Length: 5", b"X: a\nY: b")])[0] == "http"
+    assert run([with_status(b"X: a\nContent-Length: 5")])[0] == "http"
+
+
+def test_headers_with_names_close_to_the_special_ones_are_ignored() -> None:
+    for extra in (
+        b"Content-Type: application/json",
+        b"Date: Mon, 01 Jan 2001 00:00:00 GMT",
+        b"Transfer: x",
+        b"Transfer-Encodings: x",
+        b"Transfer-Encodin: x",
+        b"Content-Enc: x",
+        b"Content-Encodings: x",
+        b"Content-Encodin: x",
+        b"Content-Lengths: 7",
+        b"Content-Lengt: 7",
+        b"X-Content-Length: 7",
+        b"X-Transfer-Encoding: chunked",
+        b"X-Content-Encoding: gzip",
+    ):
+        assert run([with_status(extra, b"Content-Length: 5")])[0] == b"hello", extra
+        assert run([with_status(b"Content-Length: 5", extra)])[0] == b"hello", extra
+
+
+def test_a_header_name_with_every_token_character_is_allowed() -> None:
+    name = _NAME_CHARS.encode()
+    assert run([with_status(b"Content-Length: 5", name + b": x")])[0] == b"hello"
+
+
+@pytest.mark.parametrize("value", [b":5", b"5:", b": 5", b"5 :", b"+5", b"5.0", b"0x5", b"5e0"])
+def test_a_content_length_value_that_is_not_plain_digits_is_http(value: bytes) -> None:
+    assert run([with_status(b"Content-Length: " + value)])[0] == "http"

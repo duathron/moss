@@ -31,6 +31,7 @@ class FakeSocket:
         recv_cost: float = 0.0,
         send_limit: int | None = None,
         send_zero: bool = False,
+        send_result: int | None = None,
         fail: dict[str, BaseException] | None = None,
     ) -> None:
         self.clock = clock
@@ -40,6 +41,7 @@ class FakeSocket:
         self.recv_cost = recv_cost
         self.send_limit = send_limit
         self.send_zero = send_zero
+        self.send_result = send_result
         self.fail = fail or {}
         self.timeouts: list[tuple[float | None, float]] = []  # (value, clock at the call)
         self.connected_to: object = None
@@ -71,6 +73,8 @@ class FakeSocket:
         self._maybe_fail("send")
         if self.send_zero:
             return 0
+        if self.send_result is not None:
+            return self.send_result
         n = len(data) if self.send_limit is None else min(self.send_limit, len(data))
         self.sent += data[:n]
         return n

@@ -143,8 +143,9 @@ def _close(sock: socket.socket) -> None:
         return
 
 
-def _printable(data: bytes, *, allow_tab: bool) -> bool:
-    return all(0x20 <= b <= 0x7E or (allow_tab and b == 0x09) for b in data)
+def _printable(data: bytes) -> bool:
+    """Printable ASCII and TAB: the only bytes a status line or a header line may hold."""
+    return all(0x20 <= b <= 0x7E or b == 0x09 for b in data)
 
 
 class SocketTransport:
@@ -237,9 +238,7 @@ class SocketTransport:
         status, _, block = head.partition(b"\r\n")  # no CRLF: the whole head is the status line, the block is empty
         if len(status) > MAX_STATUS_LINE or len(block) > MAX_HEADER_BYTES:
             raise _Abort("http")
-        if not (status == b"HTTP/1.1 200" or status.startswith(b"HTTP/1.1 200 ")) or not _printable(
-            status, allow_tab=True
-        ):
+        if not (status == b"HTTP/1.1 200" or status.startswith(b"HTTP/1.1 200 ")) or not _printable(status):
             raise _Abort("http")
         lines = block.split(b"\r\n")  # an empty block gives one empty line, which has no colon and fails below
         if len(lines) > MAX_HEADER_LINES:
@@ -247,7 +246,7 @@ class SocketTransport:
         lengths: list[str] = []
         transfer_encoding = content_encoding = False
         for line in lines:
-            if not _printable(line, allow_tab=True):
+            if not _printable(line):
                 raise _Abort("http")
             name, colon, value = line.partition(b":")
             text = name.decode("ascii")

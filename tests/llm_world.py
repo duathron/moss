@@ -1,8 +1,10 @@
 """Shared world of the 1d-1 tests: fake clock, fake socket, raw loopback server, fake transport."""
 
+import json
 import socket
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 
 class FakeClock:
@@ -173,3 +175,37 @@ class RawServer:
         self.stop.set()
         self.thread.join(timeout=5)
         self.sock.close()
+
+
+# ---- the fake transport and valid example answers (part 1d-1 task 3) ----
+
+
+class FakeTransport:
+    """Transport double for OllamaLlm: records every call and answers with scripted bytes or raises."""
+
+    def __init__(self, reply: bytes | BaseException | Callable[[bytes], bytes] = b"") -> None:
+        self.reply = reply
+        self.calls: list[dict[str, Any]] = []
+
+    def post(self, path: str, body: bytes, timeout: float, deadline: float) -> bytes:
+        self.calls.append({"path": path, "body": body, "timeout": timeout, "deadline": deadline})
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        if callable(self.reply):
+            return self.reply(body)
+        return self.reply
+
+
+def chat_reply(intent: str = "reminder", when: str = "", text: str = "", **overrides: Any) -> bytes:
+    """A valid /api/chat answer body (what a transport returns)."""
+    inner = json.dumps({"intent": intent, "when": when, "text": text}, ensure_ascii=False)
+    outer: dict[str, Any] = {
+        "model": "m",
+        "created_at": "2026-12-11T10:00:00Z",
+        "message": {"role": "assistant", "content": inner},
+        "done_reason": "stop",
+        "done": True,
+        "total_duration": 1,
+    }
+    outer.update(overrides)
+    return json.dumps(outer, ensure_ascii=False).encode()

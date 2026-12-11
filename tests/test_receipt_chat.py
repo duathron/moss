@@ -799,3 +799,28 @@ def test_b37_receipt_formats_only_the_shared_condition_into_sql() -> None:
 def test_b37_null_control_a_planted_message_value_in_an_fstring_is_caught() -> None:
     assert fstring_names('q = f"SELECT {text} FROM t"\n') == ["text"]
     assert fstring_names('q = f"SELECT {msg.text}"\n') == ["?"]
+
+
+# A snooze sentence is short: a long raw text is no snooze and is never normalised (NFKC can blow a text up)
+
+
+def test_a_huge_text_is_cut_before_the_normalisation(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+    real = state.normalize
+    monkeypatch.setattr(state, "normalize", lambda t: seen.append(len(t)) or real(t))
+    started = time.perf_counter()
+    assert snooze("ﷺ" * 1_000_000, CLOCK) is None  # one U+FDFA becomes 18 characters under NFKC
+    assert time.perf_counter() - started < 0.5
+    assert seen == []
+
+
+@pytest.mark.parametrize(("length", "is_snooze"), [(64, True), (65, False)])
+def test_the_text_cap_is_64_characters(length: int, is_snooze: bool) -> None:
+    text = "später 2 h".ljust(length)
+    assert len(text) == length
+    assert (snooze(text, CLOCK) is not None) is is_snooze
+
+
+def test_a_comma_after_the_first_word_is_no_snooze_sentence() -> None:
+    assert snooze("später, 2 h", CLOCK) is None  # kept as it is (pilot week: watch it)
+    assert snooze("später. 2 h", CLOCK) is None

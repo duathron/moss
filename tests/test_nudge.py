@@ -320,7 +320,9 @@ def test_b29_the_claim_is_one_insert_select_and_a_lost_race_is_skipped(w: World)
 # B30: a failing send gives the claim back
 
 
-def test_b30_a_failed_send_deletes_the_claim_and_the_next_tick_sends_again(w: World) -> None:
+def test_b30_a_failed_send_keeps_the_claim_so_there_is_no_second_try(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
     put_row(w.conn, 1, T0)
     put_row(w.conn, 2, T0, member=M2, text="Brot Muster")
     calls = {"n": 0}
@@ -335,13 +337,26 @@ def test_b30_a_failed_send_deletes_the_claim_and_the_next_tick_sends_again(w: Wo
     result, _ = run(w, T0 + 1800, flaky)
     assert result == Tick(0, 0)  # nudges are not counted as reminders
     assert len(sent) == 1  # the failure did not stop the other row
-    assert len(nudges(w)) == 1
-    again, sent2 = run(w, T0 + 1830)
-    assert len(sent2) == 1
-    assert len(nudges(w)) == 2
+    assert [r[0] for r in nudges(w)] == [1, 2]  # at most once, like after a crash (R-1b-3): the claim stays
+    for at in (T0 + 1830, T0 + 3600, T0 + 20000):
+        assert run(w, at, flaky)[1] == []
+    assert calls["n"] == 2  # no further attempt in any later tick
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["nudge send failed: RuntimeError"]  # exactly one line
 
 
-def test_b30_a_broken_pipe_propagates_and_gives_the_claim_back(w: World) -> None:
+def test_b30_after_a_failed_send_the_reminder_can_still_be_settled(w: World) -> None:
+    put_row(w.conn, 1, T0)
+
+    def boom(_msg: Outbound) -> None:
+        raise RuntimeError("x")
+
+    run(w, T0 + 1800, boom)
+    assert say(w, "erledigt", T0 + 1900) == f"Erledigt: „{MUSTER}“. Danke."
+    assert w.reader.execute("SELECT reminder_id, kind FROM receipt").fetchall() == [(1, "done")]
+
+
+def test_b30_a_broken_pipe_propagates_and_the_claim_stays(w: World) -> None:
     put_row(w.conn, 1, T0)
 
     def pipe(_msg: Outbound) -> None:
@@ -349,8 +364,52 @@ def test_b30_a_broken_pipe_propagates_and_gives_the_claim_back(w: World) -> None
 
     with pytest.raises(BrokenPipeError):
         run(w, T0 + 1800, pipe)
-    assert nudges(w) == []
-    assert texts(run(w, T0 + 1801)[1]) == [NUDGE]
+    assert nudges(w) == [(1, T0 + 1800)]
+    assert run(w, T0 + 1801)[1] == []
+
+
+def test_n11_a_member_deactivated_after_the_claim_gets_nothing(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    put_row(w.conn, 1, T0)
+    real = scheduler._claim_nudge
+
+    def claim_then_deactivate(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
+        got = real(conn, reminder_id, now)
+        conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
+        return got
+
+    monkeypatch.setattr(scheduler, "_claim_nudge", claim_then_deactivate)
+    _, sent = run(w, T0 + 1800)
+    assert sent == []
+    assert nudges(w) == [(1, T0 + 1800)]  # the claim stays: no nudge for a member who is gone
+
+
+class RefusingConnection:
+    def execute(self, *_args: object) -> object:
+        raise sqlite3.IntegrityError("UNIQUE constraint failed")
+
+
+def test_n12_an_integrity_error_on_the_claim_counts_as_skipped() -> None:
+    assert scheduler._claim_nudge(RefusingConnection(), 1, T0) is False  # type: ignore[arg-type]
+
+
+def test_n12_other_database_errors_are_not_swallowed() -> None:
+    class Locked:
+        def execute(self, *_args: object) -> object:
+            raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError):
+        scheduler._claim_nudge(Locked(), 1, T0)  # type: ignore[arg-type]
+
+
+def test_n10_the_day_limit_counts_each_member_alone(w: World) -> None:
+    for i in range(1, 4):
+        put_row(w.conn, i, T0, text=f"Nr {i}")
+    put_row(w.conn, 4, T0 + 6000, member=M2, text="Brot Muster")
+    for at in (T0 + 1800, T0 + 3600, T0 + 5400):
+        run(w, at)
+    assert [r[0] for r in nudges(w)] == [1, 2, 3]  # M1 is at the limit
+    _, sent = run(w, T0 + 7800)
+    assert [(m.recipient.id, m.text) for m in sent] == [("other", scheduler.render_nudge("Brot Muster"))]
 
 
 def test_b30_a_failure_is_logged_by_class_only(w: World, caplog: pytest.LogCaptureFixture) -> None:

@@ -208,7 +208,8 @@ def _claim_nudge(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
 def _nudge(
     conn: sqlite3.Connection, now: int, channel: str, only_address: str | None, send: Callable[[Outbound], None]
 ) -> None:
-    """The one nudge of a reminder that waits too long: claim (commit), send; a failed send gives the claim back."""
+    """The one nudge of a reminder that waits too long: claim (commit), send. A failed send keeps the claim:
+    at most once, like after a crash (R-1b-3), never a retry loop against a sender that is down."""
     nudged = 0
     for reminder_id in _nudge_rows(conn, now, channel, only_address):
         if not _claim_nudge(conn, reminder_id, now):
@@ -218,10 +219,9 @@ def _nudge(
             continue
         try:
             send(Outbound(Sender(member_channel, address), render_nudge(text)))
+        except BrokenPipeError:
+            raise
         except Exception as exc:
-            conn.execute("DELETE FROM nudge WHERE reminder_id = ?", (reminder_id,))
-            if isinstance(exc, BrokenPipeError):
-                raise
             log.warning("nudge send failed: %s", type(exc).__name__)
             continue
         nudged += 1

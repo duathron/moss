@@ -18,6 +18,7 @@ Missing = Literal["time", "text"]
 
 MAX_WHEN: Final = 64
 MAX_SNOOZE_REST: Final = 24
+MAX_SNOOZE_TEXT: Final = 64  # a snooze sentence is short; a longer raw text is cut before NFKC can inflate it
 MAX_YEAR_AHEAD: Final = 5
 
 
@@ -208,6 +209,8 @@ def snooze(text: str, now: datetime) -> datetime | Unclear | None:
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     unclear = Unclear("time")
+    if len(text) > MAX_SNOOZE_TEXT:
+        return None
     words = state.normalize(text).split(None, 1)
     if not words or words[0] not in _LATER_WORDS:
         return None

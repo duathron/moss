@@ -70,8 +70,8 @@ jobs:
       # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
       # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
       # branch of a PR is author-chosen. No step env and no expression syntax inside run:.
-      # Both files absent on main = bootstrap (only while part 0h itself is open): the PR copies run instead.
-      # Exactly one present is red. Every failure of the next lines fails the step; nothing softens an exit code.
+      # Both files must be on main; any other listing (none, or only one) is red. A PR never runs its own copy
+      # as the judge, even when it deletes the files. Every failure of the next lines fails the step; nothing softens an exit code.
       - name: container check (main's copy)
         shell: bash
         run: |
@@ -84,11 +84,8 @@ jobs:
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_check.sh > "$tmp/container_check.sh"
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_policy.py > "$tmp/container_policy.py"
             /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"
-          elif [ -z "$listing" ]; then
-            echo "container_check: bootstrap (PR copy)"
-            /bin/sh scripts/container_check.sh "$GITHUB_WORKSPACE" scripts/container_policy.py
           else
-            echo "container_check: exactly one of the two files is on main" >&2
+            echo "container_check: both container_check.sh and container_policy.py must be on main" >&2
             exit 1
           fi
       - name: live tests

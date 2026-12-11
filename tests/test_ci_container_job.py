@@ -45,8 +45,8 @@ GOLDEN_JOB = r"""  container:
       # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
       # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
       # branch of a PR is author-chosen. No step env and no expression syntax inside run:.
-      # Both files absent on main = bootstrap (only while part 0h itself is open): the PR copies run instead.
-      # Exactly one present is red. Every failure of the next lines fails the step; nothing softens an exit code.
+      # Both files must be on main; any other listing (none, or only one) is red. A PR never runs its own copy
+      # as the judge, even when it deletes the files. Every failure of the next lines fails the step; nothing softens an exit code.
       - name: container check (main's copy)
         shell: bash
         run: |
@@ -59,11 +59,8 @@ GOLDEN_JOB = r"""  container:
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_check.sh > "$tmp/container_check.sh"
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_policy.py > "$tmp/container_policy.py"
             /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"
-          elif [ -z "$listing" ]; then
-            echo "container_check: bootstrap (PR copy)"
-            /bin/sh scripts/container_check.sh "$GITHUB_WORKSPACE" scripts/container_policy.py
           else
-            echo "container_check: exactly one of the two files is on main" >&2
+            echo "container_check: both container_check.sh and container_policy.py must be on main" >&2
             exit 1
           fi
       - name: live tests
@@ -138,6 +135,12 @@ def test_golden_job_is_the_last_job_before_the_temp_block():
 MAIN_COPY_LINE = '            /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"'
 CHECK_SH = "      - run: sh scripts/check.sh\n"
 JOB_CHECKOUT = "          persist-credentials: false\n      # The check step below runs"
+ELSE_LINE = '          else\n            echo "container_check: both'
+BOOTSTRAP_BRANCH = (
+    '          elif [ -z "$listing" ]; then\n'
+    '            echo "container_check: bootstrap (PR copy)"\n'
+    '            /bin/sh scripts/container_check.sh "$GITHUB_WORKSPACE" scripts/container_policy.py\n'
+)
 
 # (label, old text, new text, the pin that must go red). `old` must occur in the real file, in the right job.
 MUTANTS = [
@@ -218,6 +221,12 @@ MUTANTS = [
         "        shell: bash\n",
         "        shell: bash\n        env:\n          K: ${{ secrets.K }}\n",
         "no secrets in container",
+    ),
+    (
+        "bootstrap fallback re-added",
+        ELSE_LINE,
+        BOOTSTRAP_BRANCH + ELSE_LINE,
+        "golden job",
     ),
     ("timeout changed", "timeout-minutes: 30", "timeout-minutes: 90", "golden job"),
     (
@@ -359,21 +368,26 @@ def test_block_runs_mains_copy_when_both_files_are_on_main(tmp_path):
 
 
 @pytest.mark.timeout(90)
-def test_block_bootstrap_runs_the_pr_copy_when_both_are_absent(tmp_path):
-    repo = make_repo(tmp_path, set())
-    rc, out, _ = run_block(main_copy_script(CI), repo)
-    assert rc == 0
-    assert out.splitlines()[1:] == ["container_check: bootstrap (PR copy)", f"PR {repo} scripts/container_policy.py"]
+@pytest.mark.parametrize("on_main", [set(), {"container_check.sh"}, {"container_policy.py"}], ids=["none", "sh", "py"])
+def test_block_is_red_unless_both_files_are_on_main(tmp_path, on_main):
+    """No fallback to the PR copy: an empty listing (a PR that deletes both files) is red like a one-file listing."""
+    repo = make_repo(tmp_path, on_main)
+    rc, out, err = run_block(main_copy_script(CI), repo)
+    assert rc == 1
+    assert len(out.splitlines()) == 1  # only the rev-parse sha; no MAIN or PR script ran
+    assert err == "container_check: both container_check.sh and container_policy.py must be on main\n"
 
 
 @pytest.mark.timeout(90)
-@pytest.mark.parametrize("only", sorted(BOTH))
-def test_block_is_red_when_exactly_one_file_is_on_main(tmp_path, only):
-    repo = make_repo(tmp_path, {only})
-    rc, out, err = run_block(main_copy_script(CI), repo)
-    assert rc == 1
-    assert len(out.splitlines()) == 1  # only the rev-parse sha
-    assert err == "container_check: exactly one of the two files is on main\n"
+def test_null_control_a_bootstrap_fallback_runs_the_pr_copy_on_an_empty_listing(tmp_path):
+    assert CI.count(ELSE_LINE) == 1
+    script = main_copy_script(CI.replace(ELSE_LINE, BOOTSTRAP_BRANCH + ELSE_LINE))
+    assert script != main_copy_script(CI)
+    repo = make_repo(tmp_path, set())
+    rc, out, _ = run_block(script, repo)
+    assert rc == 0
+    assert out.splitlines()[-1] == f"PR {repo} scripts/container_policy.py"
+    assert run_block(main_copy_script(CI), repo)[0] == 1
 
 
 @pytest.mark.timeout(90)

@@ -1288,3 +1288,29 @@ def test_sweep_paths_under_a_light_file_name_are_high(path):
     level, why = tier.classify([path])
     assert level == "HIGH"
     assert [p for p, _ in why] == [path]
+
+
+# Part 0h, row C2: the container files are HIGH (default rule; they are not on the LIGHT list).
+CONTAINER_PATHS = [
+    "Dockerfile",
+    "compose.yaml",
+    ".dockerignore",
+    "scripts/container_check.sh",
+    "scripts/container_policy.py",
+    "scripts/container_anything_new.sh",
+    "tests/live/run.sh",
+    "tests/live/test_container_live.py",
+    "tests/live/README.md",
+]
+
+
+@pytest.mark.parametrize("path", CONTAINER_PATHS, ids=[p.replace("/", "~") for p in CONTAINER_PATHS])
+def test_c2_container_files_are_high(path):
+    assert tier.classify([path])[0] == "HIGH"
+    assert tier.classify(["CHANGELOG.md", path])[0] == "HIGH"
+    assert tier.high_reason(path) is not None
+
+
+def test_c2_null_control_a_light_path_is_still_light():
+    assert tier.classify(["CHANGELOG.md"]) == ("LIGHT", [])
+    assert tier.high_reason("CHANGELOG.md") is None

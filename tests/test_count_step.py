@@ -20,11 +20,22 @@ assert MATCH, "COUNT_PY block not found in scripts/check.sh"
 COUNT_PY = MATCH.group(1)
 
 
-def run_count(tmp_path: Path, xml: str, code: str = COUNT_PY) -> subprocess.CompletedProcess[str]:
+def run_count(
+    tmp_path: Path, xml: str, code: str = COUNT_PY, ci: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """`ci` is the value of CI the snippet sees; None = unset (the outer CI value never leaks in)."""
     junit = tmp_path / "junit.xml"
     junit.write_text(xml, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "CI"}
+    if ci is not None:
+        env["CI"] = ci
     return subprocess.run(
-        [sys.executable, "-I", "-c", code, str(junit)], capture_output=True, text=True, timeout=30, check=False
+        [sys.executable, "-I", "-c", code, str(junit)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env=env,
     )
 
 
@@ -74,7 +85,7 @@ def test_bare_testsuite_root_is_read(tmp_path: Path) -> None:
 
 
 def test_check_script_runs_the_count_step_after_pytest() -> None:
-    assert SCRIPT.index('step pytest uv run pytest --junitxml="$junit"') < SCRIPT.index(
+    assert SCRIPT.index('step pytest uv run pytest -c pyproject.toml --junitxml="$junit"') < SCRIPT.index(
         'step count python3 -I -c "$COUNT_PY" "$junit"'
     )
 
@@ -92,6 +103,32 @@ def test_null_control_without_the_zero_test_condition_an_all_skipped_run_is_gree
     assert run_count(tmp_path, suite(3, skipped=3), weakened).returncode == 0
     assert run_count(tmp_path, suite(0), weakened).returncode == 0
     assert run_count(tmp_path, suite(3, skipped=3)).returncode != 0
+
+
+def test_ci_run_with_a_skipped_test_is_red_local_run_is_green(tmp_path: Path) -> None:
+    xml = suite(5, skipped=1)
+    local = run_count(tmp_path, xml)
+    assert local.returncode == 0
+    ci = run_count(tmp_path, xml, ci="true")
+    assert ci.returncode == 1
+    assert "a test was skipped in CI" in ci.stderr
+    assert "junit: tests=5 skipped=1 failures+errors=0" in ci.stdout
+
+
+@pytest.mark.parametrize("value", ["false", "1", "True", ""])
+def test_only_ci_true_exactly_forbids_skips(tmp_path: Path, value: str) -> None:
+    assert run_count(tmp_path, suite(5, skipped=1), ci=value).returncode == 0
+
+
+def test_ci_run_without_skips_is_green(tmp_path: Path) -> None:
+    assert run_count(tmp_path, suite(5), ci="true").returncode == 0
+
+
+def test_null_control_without_the_ci_skip_condition_a_ci_run_with_a_skip_is_green(tmp_path: Path) -> None:
+    weakened = COUNT_PY.replace('if skipped > 0 and os.environ.get("CI") == "true":', "if False:")
+    assert weakened != COUNT_PY
+    assert run_count(tmp_path, suite(5, skipped=1), weakened, ci="true").returncode == 0
+    assert run_count(tmp_path, suite(5, skipped=1), ci="true").returncode != 0
 
 
 # ---- 0m sweep pins (mutants that survived the first sweep) ----------------------------------------------------
@@ -131,11 +168,25 @@ for a in "$@"; do
     --junitxml=*)
         p=${a#--junitxml=}
         echo "$p" > "$SHIM_LOG"
+        echo "$*" > "$SHIM_LOG.args"
         if [ "${SHIM_MODE:-}" = drop ]; then
             python3 -c "import os,sys; os.remove(sys.argv[1])" "$p"
             exit 1
         fi
-        printf '<testsuite tests="1" skipped="0" failures="0" errors="0"></testsuite>' > "$p"
+        {
+            printf '<testsuite tests="1" skipped="0" failures="0" errors="0">'
+            i=0
+            while [ "$i" -lt 100 ]; do
+                printf '<testcase classname="tests.test_container_check_shell_pins" name="t%s"/>' "$i"
+                i=$((i + 1))
+            done
+            i=0
+            while [ "$i" -lt 88 ]; do
+                printf '<testcase classname="tests.test_container_policy_pins" name="t%s"/>' "$i"
+                i=$((i + 1))
+            done
+            printf '</testsuite>'
+        } > "$p"
         ;;
     esac
 done
@@ -179,6 +230,90 @@ def test_sweep_check_sh_junit_file_lives_in_tmpdir_and_is_removed_on_exit(tmp_pa
     assert junit.startswith(f"{tmpdir}/check-junit."), junit
     assert not Path(junit).exists()
     assert list(tmpdir.iterdir()) == []
+
+
+def test_check_sh_runs_pytest_with_the_one_config_and_then_the_pins_step(tmp_path: Path) -> None:
+    proc, _, log = run_check_with_shim(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    args = Path(f"{log}.args").read_text(encoding="utf-8").split()
+    assert args[:4] == ["run", "pytest", "-c", "pyproject.toml"]
+    assert "check.sh: step pins" in proc.stdout.splitlines()
+    assert proc.stdout.index("check.sh: step count") < proc.stdout.index("check.sh: step pins")
+
+
+MATCH_PINS = re.search(r"PINS_PY='\n(.*?)\n'\n", SCRIPT, re.DOTALL)
+assert MATCH_PINS, "PINS_PY block not found in scripts/check.sh"
+PINS_PY = MATCH_PINS.group(1)
+SHELL_MOD = "tests.test_container_check_shell_pins"
+POLICY_MOD = "tests.test_container_policy_pins"
+
+
+def cases(module: str, n: int, skipped: bool = False) -> str:
+    body = "<skipped/>" if skipped else ""
+    return "".join(f'<testcase classname="{module}" name="t{i}">{body}</testcase>' for i in range(n))
+
+
+def pins_xml(shell: int, policy: int, skipped: bool = False) -> str:
+    return (
+        f'<testsuites><testsuite name="pytest" tests="1">{cases(SHELL_MOD, shell, skipped)}'
+        f'{cases(POLICY_MOD, policy, skipped)}<testcase classname="tests.test_other" name="x"/>'
+        "</testsuite></testsuites>"
+    )
+
+
+def run_pins(tmp_path: Path, xml: str, code: str = PINS_PY) -> subprocess.CompletedProcess[str]:
+    return run_count(tmp_path, xml, code)
+
+
+def test_pins_exact_minimum_is_green_and_skipped_cases_still_count(tmp_path: Path) -> None:
+    p = run_pins(tmp_path, pins_xml(100, 88))
+    assert p.returncode == 0, p.stderr
+    assert p.stdout == f"pins: {SHELL_MOD}=100, {POLICY_MOD}=88\n"
+    assert run_pins(tmp_path, pins_xml(100, 88, skipped=True)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("shell", "policy", "named"),
+    [(99, 88, SHELL_MOD), (100, 87, POLICY_MOD), (0, 88, SHELL_MOD), (100, 0, POLICY_MOD), (99, 87, SHELL_MOD)],
+)
+def test_pins_a_module_below_its_minimum_is_red_and_named(tmp_path: Path, shell: int, policy: int, named: str) -> None:
+    p = run_pins(tmp_path, pins_xml(shell, policy))
+    assert p.returncode == 1
+    assert p.stderr.startswith("pin tests missing from the run: ")
+    assert named in p.stderr
+    assert (f"{SHELL_MOD}:" in p.stderr) is (shell < 100)
+    assert (f"{POLICY_MOD}:" in p.stderr) is (policy < 88)
+
+
+def test_pins_module_names_are_matched_exactly(tmp_path: Path) -> None:
+    xml = f"<testsuite>{cases(SHELL_MOD + '_x', 100)}{cases(POLICY_MOD, 88)}</testsuite>"
+    p = run_pins(tmp_path, xml)
+    assert p.returncode == 1
+    assert f"{SHELL_MOD}: 0 < 100" in p.stderr
+
+
+def test_pins_missing_junit_file_is_red_with_a_message_not_a_traceback(tmp_path: Path) -> None:
+    p = subprocess.run(
+        [sys.executable, "-I", "-c", PINS_PY, str(tmp_path / "absent.xml")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert p.returncode == 1
+    assert p.stderr.startswith("junit unreadable (pytest did not finish?): ")
+    assert "Traceback" not in p.stderr
+
+
+def test_check_sh_runs_the_pins_step_isolated_and_last() -> None:
+    assert SCRIPT.rstrip().endswith('step pins python3 -I -c "$PINS_PY" "$junit"\n\necho "check.sh: OK"'.rstrip())
+
+
+@pytest.mark.parametrize("xml", ["", "not xml"])
+def test_pins_unreadable_junit_is_red_and_says_so(tmp_path: Path, xml: str) -> None:
+    p = run_pins(tmp_path, xml)
+    assert p.returncode == 1
+    assert p.stderr.startswith("junit unreadable (pytest did not finish?): ")
 
 
 def test_sweep_check_sh_exit_trap_stays_quiet_when_the_junit_file_is_already_gone(tmp_path: Path) -> None:

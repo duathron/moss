@@ -1,0 +1,24 @@
+{
+  "Id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "RepoTags": ["moss:local"],
+  "Architecture": "arm64",
+  "Os": "linux",
+  "Config": {
+    "Hostname": "",
+    "Domainname": "",
+    "User": "10001:10001",
+    "AttachStdin": false,
+    "AttachStdout": false,
+    "AttachStderr": false,
+    "Tty": false,
+    "OpenStdin": false,
+    "StdinOnce": false,
+    "Env": ["PATH=/app/.venv/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"],
+    "Cmd": ["python", "-m", "moss", "--channel", "cli", "--db", "/data/moss.db"],
+    "WorkingDir": "/app",
+    "Entrypoint": null,
+    "OnBuild": null,
+    "Labels": null
+  },
+  "RootFS": {"Type": "layers", "Layers": ["sha256:2222222222222222222222222222222222222222222222222222222222222222"]}
+}

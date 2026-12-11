@@ -213,6 +213,39 @@ def test_check_red_at_count_on_planted_skip_everything_conftest(copy: Path) -> N
     assert_failed_at(copy, "count")
 
 
+# F2: a PR-added pytest config or conftest that drops the shell pins without a skip.
+# pytest.ini wins over pyproject.toml; tox.ini and setup.cfg rank below it, so only pytest.ini can override the options.
+# The planted file keeps `--ignore=tests/live` and `timeout = 30`, otherwise test_c3_addopts_ignores_live and
+# test_every_test_has_timeout (which run under the plain config) are red: a careful PR drops only the shell pins.
+DROP_PINS_INI = (
+    "[pytest]\ntimeout = 30\naddopts = --ignore=tests/live --ignore=tests/test_container_check_shell_pins.py\n"
+)
+DROP_PINS_CONFTEST = 'collect_ignore = ["test_container_check_shell_pins.py"]\n'
+
+
+def test_check_ignores_a_planted_pytest_ini(copy: Path) -> None:
+    (copy / "pytest.ini").write_text(DROP_PINS_INI)
+    rc, out = run_check(copy)
+    assert rc == 0, out
+    assert last_line(out) == "check.sh: OK", out
+    assert "pins: tests.test_container_check_shell_pins=" in out
+
+
+def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_pins_and_the_pins_step_is_red(copy: Path) -> None:
+    script = copy / "scripts/check.sh"
+    text = script.read_text()
+    assert "uv run pytest -c pyproject.toml --junitxml" in text
+    script.write_text(text.replace("uv run pytest -c pyproject.toml --junitxml", "uv run pytest --junitxml"))
+    (copy / "tests/test_count_step.py").write_text("")  # it pins the text of check.sh itself
+    (copy / "pytest.ini").write_text(DROP_PINS_INI)
+    assert_failed_at(copy, "pins")
+
+
+def test_check_red_at_pins_on_a_planted_conftest_that_ignores_the_shell_pins(copy: Path) -> None:
+    (copy / "tests/conftest.py").write_text(DROP_PINS_CONFTEST)
+    assert_failed_at(copy, "pins")
+
+
 def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
     install_pre_0m_check_script(copy)
     (copy / "tests/conftest.py").write_text(PLANT_SKIP)

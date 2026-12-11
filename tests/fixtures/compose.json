@@ -1,0 +1,63 @@
+{
+  "name": "moss",
+  "networks": {
+    "default": {
+      "name": "moss_default"
+    }
+  },
+  "services": {
+    "moss": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "python",
+        "-m",
+        "moss",
+        "--channel",
+        "cli",
+        "--db",
+        "/data/moss.db"
+      ],
+      "environment": {
+        "TZ": "Europe/Berlin"
+      },
+      "image": "moss:local",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-file": "3",
+          "max-size": "10m"
+        }
+      },
+      "mem_limit": "256m",
+      "memswap_limit": "256m",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 64,
+      "pull_policy": "never",
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:size=16m,mode=1777"
+      ],
+      "user": "10001:10001",
+      "volumes": [
+        {
+          "source": "moss-data",
+          "target": "/data",
+          "type": "volume",
+          "volume": {}
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "moss-data": {
+      "name": "moss_moss-data"
+    }
+  }
+}

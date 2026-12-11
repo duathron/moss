@@ -140,6 +140,28 @@ def test_copy_excludes_ignored_and_self(tmp_path: Path) -> None:
     assert (naive / ".env").exists()
 
 
+GUARD_FILES = ("tests/conftest.py", "tests/netguard.py")
+
+
+def test_n10_the_copy_carries_the_network_guard(tmp_path: Path) -> None:
+    # the nested check.sh run must have the guard, so both files must be in the copy
+    real = make_copy(tmp_path / "real")
+    for rel in GUARD_FILES:
+        assert (real / rel).is_file(), rel
+    # null control: a .gitignore entry keeps a file out of the copy (so the assertion above can fail)
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    for ignored in GUARD_FILES:
+        repo = tmp_path / ("fixture-" + Path(ignored).stem)
+        (repo / "tests").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+        (repo / ".gitignore").write_text(ignored + "\n")
+        for rel in GUARD_FILES:
+            (repo / rel).write_text("# synthetic\n")
+        out = make_copy(tmp_path / ("out-" + Path(ignored).stem), root=repo)
+        assert not (out / ignored).exists()
+        assert [rel for rel in GUARD_FILES if (out / rel).exists()] == [r for r in GUARD_FILES if r != ignored]
+
+
 def test_run_check_kills_group_on_timeout(copy: Path) -> None:
     (copy / "scripts/check.sh").write_text("sleep 60 & sleep 60\n")
     pgids: list[int] = []
@@ -189,10 +211,8 @@ def install_pre_0m_check_script(copy: Path) -> None:
 # T5: a test module that ends the process with exit code 0 (pytest returns 0 with zero tests).
 PLANT_EXIT = "import os\n\nos._exit(0)\n"
 # T6: a conftest that skips every test (pytest returns 0, junit shows tests == skipped).
-PLANT_SKIP = (
-    "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-    "    for item in items:\n        item.add_marker(pytest.mark.skip)\n"
-)
+# (no import: it is appended to the real conftest, and an import below code would fail lint before the count step)
+PLANT_SKIP = 'def pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker("skip")\n'
 
 
 def test_check_red_at_count_on_planted_process_exit(copy: Path) -> None:
@@ -208,8 +228,14 @@ def test_null_control_pre_0m_check_script_passes_the_planted_process_exit(copy: 
     assert last_line(out) == "check.sh: OK", out
 
 
+def plant_conftest(copy: Path, text: str) -> None:
+    """Adds the plant to the real tests/conftest.py (replacing it would switch the network guard off in the copy)."""
+    conftest = copy / "tests/conftest.py"
+    conftest.write_text(conftest.read_text() + "\n\n" + text)
+
+
 def test_check_red_at_count_on_planted_skip_everything_conftest(copy: Path) -> None:
-    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    plant_conftest(copy, PLANT_SKIP)
     assert_failed_at(copy, "count")
 
 
@@ -242,13 +268,13 @@ def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_pins_and_the
 
 
 def test_check_red_at_pins_on_a_planted_conftest_that_ignores_the_shell_pins(copy: Path) -> None:
-    (copy / "tests/conftest.py").write_text(DROP_PINS_CONFTEST)
+    plant_conftest(copy, DROP_PINS_CONFTEST)
     assert_failed_at(copy, "pins")
 
 
 def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
     install_pre_0m_check_script(copy)
-    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    plant_conftest(copy, PLANT_SKIP)
     rc, out = run_check(copy)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out

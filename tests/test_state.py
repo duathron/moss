@@ -106,7 +106,6 @@ def test_p1_weiter_words(text: str) -> None:
         "pause​",
         "pause bitte?",
         "stoppp",
-        "ok",
         "los",
         "weiterr",
         "pause;",
@@ -121,6 +120,26 @@ def test_p1b_not_a_command(text: str) -> None:
     assert state.command(text) is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["erledigt", "Erledigt", "ERLEDIGT!", " ok ", "OK.", "okay", "gemacht", "Ｏｋ", "Erledigt, bitte", "ok bitte"],
+)
+def test_b6_done_words(text: str) -> None:
+    assert state.command(text) == "done"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ja", "nein", "okey", "ok ok", "erledigt?", "schon erledigt", "nicht erledigt", "оk", "erledigtbitte", "später"],
+)
+def test_b6c_not_a_done_word(text: str) -> None:
+    assert state.command(text) is None
+
+
+def test_b6_the_pause_words_are_unchanged() -> None:
+    assert [state.command(t) for t in ("Pause", "Stopp", "stop", "Weiter")] == ["pause", "pause", "pause", "weiter"]
+
+
 def test_p1b_bitte_alone_after_separator_is_not_a_command() -> None:
     assert state.command(".bitte") is None
     assert state.command(" , bitte") is None
@@ -128,7 +147,14 @@ def test_p1b_bitte_alone_after_separator_is_not_a_command() -> None:
 
 def _inputs(n: int) -> list[str]:
     """The three adversarial shapes (a long run of separators with a non-separator behind it), about 2n chars each."""
-    return [" " * (2 * n), "pause" + " ." * n + "x", "," * (2 * n) + "bittex", "pause" + ", " * n + "bitte"]
+    return [
+        " " * (2 * n),
+        "pause" + " ." * n + "x",
+        "," * (2 * n) + "bittex",
+        "pause" + ", " * n + "bitte",
+        "ok" + " ." * n + "x",
+        "erledigt" + ", " * n + "bitte",
+    ]
 
 
 def _best(inputs: list[str]) -> float:
@@ -145,7 +171,7 @@ def _best(inputs: list[str]) -> float:
 
 def test_p1c_long_inputs_are_linear() -> None:
     long_inputs, short_inputs = _inputs(2048), _inputs(204)
-    assert [state.command(t) for t in long_inputs] == [None, None, None, "pause"]
+    assert [state.command(t) for t in long_inputs] == [None, None, None, "pause", None, "done"]
     # 10x the input: linear work costs about 10x, a quadratic scan about 100x; the line is 40x
     assert _best(long_inputs) < 40 * _best(short_inputs)
 

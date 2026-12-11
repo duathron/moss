@@ -56,3 +56,22 @@ class World:
 
 def proposal(due: int = DUE, text: str = TEXT) -> Proposal:
     return Proposal(datetime.fromtimestamp(due, TZ), text)
+
+
+MUSTER = "Zahnarzt Muster"
+
+
+def put_row(
+    conn: sqlite3.Connection,
+    rid: int,
+    done_at: int | None,
+    *,
+    member: int = M1,
+    text: str = MUSTER,
+    outcome: str = "sent",
+) -> None:
+    """A reminder row as the scheduler leaves it: done at `done_at` with `outcome`; `done_at=None` is still open."""
+    conn.execute(
+        "INSERT INTO reminder (id, member_id, text, due_at, done_at, outcome) VALUES (?, ?, ?, ?, ?, ?)",
+        (rid, member, text, done_at or 0, done_at, None if done_at is None else outcome),
+    )

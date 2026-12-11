@@ -367,10 +367,11 @@ def scan(root: Path) -> list[str]:
                 or (isinstance(node, ast.alias) and node.name.split(".")[-1] == "add_reminder")
             )
             if uses_add and name not in ("scheduler.py", "admin.py"):
-                if not (name == "confirm.py" and _enclosing(tree, line) == "answer"):
+                owner = _enclosing(tree, line)
+                if not ((name == "confirm.py" and owner == "answer") or (name == "receipt.py" and owner == "settle")):
                     bad.append(f"{name}:{line}: add_reminder outside its owners")
-            if isinstance(node, ast.alias) and node.name == "add_reminder" and name == "confirm.py":
-                bad.append(f"{name}:{line}: add_reminder imported into confirm")
+            if isinstance(node, ast.alias) and node.name == "add_reminder" and name in ("confirm.py", "receipt.py"):
+                bad.append(f"{name}:{line}: add_reminder imported into {name}")
             folded = _fold(node) if isinstance(node, ast.Constant | ast.BinOp | ast.JoinedStr) else None
             if folded is not None:
                 if _INSERT.search(folded) and name != "scheduler.py":
@@ -384,6 +385,18 @@ def scan(root: Path) -> list[str]:
                 and name not in ("scheduler.py", "admin.py")
             ):
                 bad.append(f"{name}:{line}: star import of scheduler")
+            if (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").endswith("receipt")
+                and any(a.name == "*" for a in node.names)
+                and name != "receipt.py"
+            ):
+                bad.append(f"{name}:{line}: star import of receipt")
+            settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
+                isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
+            )
+            if settles and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
+                bad.append(f"{name}:{line}: receipt.settle used outside chat.respond")
             answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
                 isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
             )
@@ -402,6 +415,8 @@ def test_c14_the_scan_sees_the_real_owners() -> None:
     assert "confirm.answer(" in (SRC / "chat.py").read_text()
     assert "add_reminder" in (SRC / "admin.py").read_text()
     assert "INSERT INTO reminder" in (SRC / "scheduler.py").read_text()
+    assert "scheduler.add_reminder(" in (SRC / "receipt.py").read_text()
+    assert "receipt.settle(" in (SRC / "chat.py").read_text()
 
 
 PLANTS = {
@@ -427,6 +442,15 @@ PLANTS = {
     "answer elsewhere": ("app.py", "\nfrom moss.confirm import answer\n"),
     "answer attribute elsewhere": ("scheduler.py", "\nimport moss.confirm\nmoss.confirm.answer(None, 1, 'ja', 0)\n"),
     "answer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.answer(c, 1, 'ja', 0)\n"),
+    "second add_reminder in receipt": (
+        "receipt.py",
+        "\n\ndef _other(c):\n    return scheduler.add_reminder(c, 1, 'x', None)\n",
+    ),
+    "add_reminder imported into receipt": ("receipt.py", "\nfrom moss.scheduler import add_reminder\n"),
+    "settle from app": ("app.py", "\nfrom moss.receipt import settle\n"),
+    "settle attribute elsewhere": ("scheduler.py", "\nimport moss.receipt\nmoss.receipt.settle(None, 1, 'done', 0)\n"),
+    "settle in another chat function": ("chat.py", "\n\ndef other(c):\n    return receipt.settle(c, 1, 'done', 0)\n"),
+    "star import of receipt": ("app.py", "\nfrom moss.receipt import *\n"),
 }
 
 

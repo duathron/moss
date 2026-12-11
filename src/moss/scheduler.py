@@ -26,6 +26,12 @@ MAX_DUE_AT: Final = 253402300799  # 9999-12-31T23:59:59Z
 MAX_TEXT: Final = 500
 MAX_MEMBER_ID: Final = 2**63 - 1
 TZ: Final = ZoneInfo("Europe/Berlin")
+AWAITING_SECONDS: Final = (
+    43200  # how long a sent reminder waits for an answer; one constant for every user of the window
+)
+SNOOZE_DEFAULT_SECONDS: Final = 1800
+SNOOZE_MIN_SECONDS: Final = 300
+SNOOZE_MAX_SECONDS: Final = 86400
 
 Due = Literal["wait", "now", "late"]
 
@@ -43,6 +49,9 @@ _NOT_PAUSED: Final = (
     "NOT EXISTS (SELECT 1 FROM member_state s WHERE s.member_id = r.member_id "
     "AND s.paused_at <= :now AND :now < s.paused_at + :pause)"
 )
+
+# The one definition of "no receipt exists for this reminder `r`": used by `receipt.settle` (and by the nudge).
+UNRECEIPTED: Final = "NOT EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id)"
 
 _DUE_ROWS: Final = (
     "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only constants

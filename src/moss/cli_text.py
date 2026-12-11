@@ -3,6 +3,7 @@
 HELP_TEXT = (
     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
     "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
+    "Erledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\n"
     "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
     "Hilfe: diese Übersicht."
 )
@@ -25,3 +26,13 @@ FAILED_TEXT = "Das konnte ich nicht speichern."
 DROPPED_PREFIX = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
 NO_TIME_TEXT = "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 NO_TEXT_TEXT = "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+
+RECEIPT_TEXT = "Erledigt: „{text}“. Danke."
+OPEN_NOTE = " Noch offen: {n}."
+LATER_TEXT = "Gut, ich erinnere dich am {when} noch einmal an „{text}“."
+SNOOZE_UNCLEAR_TEXT = (
+    "Wie lange soll ich warten? Schreib zum Beispiel: später 2 Stunden oder später 20 Minuten. "
+    "Es geht von 5 Minuten bis 24 Stunden. Ohne Angabe sind es 30 Minuten."
+)
+NOTHING_OPEN_TEXT = "Es wartet gerade nichts auf deine Antwort."
+LATER_FAILED_TEXT = "Das konnte ich nicht verschieben. Die Erinnerung bleibt offen."

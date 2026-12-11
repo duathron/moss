@@ -12,6 +12,14 @@ from netguard import NetworkBlocked
 
 from moss.llm import LlmConfigError
 
+
+@pytest.fixture(autouse=True)
+def _guard_on() -> None:
+    # Three tests of test_check_script plant their own tests/conftest.py in the copy, which replaces ours.
+    # These tests must stay green there, so they switch the guard on themselves.
+    netguard.install()
+
+
 PUBLIC = ("8.8.8.8", 53)
 ADDR = ("192.0.2.1", 80)
 

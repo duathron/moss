@@ -897,3 +897,49 @@ def test_a_header_name_with_every_token_character_is_allowed() -> None:
 @pytest.mark.parametrize("value", [b":5", b"5:", b": 5", b"5 :", b"+5", b"5.0", b"0x5", b"5e0"])
 def test_a_content_length_value_that_is_not_plain_digits_is_http(value: bytes) -> None:
     assert run([with_status(b"Content-Length: " + value)])[0] == "http"
+
+
+# ---- r4: the order of the checks must not matter. Every byte at every position of a head: never "internal".
+
+HEAD_BYTES_PINNED = frozenset(range(0x20, 0x7F)) | {0x09}
+CORPUS_MESSAGE = b"HTTP/1.1 200 OK\r\nX-Name: some value\r\nContent-Length: 5\r\n\r\nhello"
+CORPUS_HEAD_LEN = CORPUS_MESSAGE.index(b"\r\n\r\n") + 4
+CORPUS_REASONS = {"http", "size", "chunked"}  # a verdict about the reply; never net, timeout, json, schema, internal
+# bytes that may be replaced by anything allowed without changing the verdict: the reason phrase and the X-Name value
+CORPUS_FREE = set(range(CORPUS_MESSAGE.index(b"OK"), CORPUS_MESSAGE.index(b"OK") + 2)) | set(
+    range(CORPUS_MESSAGE.index(b"some"), CORPUS_MESSAGE.index(b"some") + len(b"some value"))
+)
+
+
+def test_the_head_bytes_are_printable_ascii_and_tab() -> None:
+    assert llm._HEAD_BYTES == HEAD_BYTES_PINNED
+    assert llm._printable(bytes(sorted(HEAD_BYTES_PINNED)))
+    assert not llm._printable(b"a\x00b")
+
+
+def test_every_byte_at_every_position_of_the_head_gives_a_verdict_never_an_exception() -> None:
+    cases = 0
+    for position in range(CORPUS_HEAD_LEN):
+        for value in range(256):
+            if value == CORPUS_MESSAGE[position]:
+                continue
+            data = CORPUS_MESSAGE[:position] + bytes([value]) + CORPUS_MESSAGE[position + 1 :]
+            result, _, _ = run([data])
+            cases += 1
+            where = (position, value)
+            assert isinstance(result, bytes) or result in CORPUS_REASONS, where
+            if value not in llm._HEAD_BYTES:
+                assert result == "http", where
+            elif position in CORPUS_FREE:
+                assert result == b"hello", where
+    assert cases == CORPUS_HEAD_LEN * 255
+
+
+def test_the_corpus_reaches_both_outcomes_for_the_bytes_it_allows() -> None:
+    # null control of the corpus itself: an allowed byte on the Content-Length digit changes the verdict, so the
+    # loop above is not green by never reaching the parser
+    digit = CORPUS_MESSAGE.index(b"Length: 5") + len(b"Length: ")
+    ok = CORPUS_MESSAGE[:digit] + b"5" + CORPUS_MESSAGE[digit + 1 :]
+    bad = CORPUS_MESSAGE[:digit] + b"x" + CORPUS_MESSAGE[digit + 1 :]
+    assert run([ok])[0] == b"hello"
+    assert run([bad])[0] == "http"

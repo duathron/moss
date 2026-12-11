@@ -143,9 +143,12 @@ def _close(sock: socket.socket) -> None:
         return
 
 
+# the only bytes a status line or a header line may hold: printable ASCII and TAB
+_HEAD_BYTES: Final = frozenset([*range(0x20, 0x7F), 0x09])
+
+
 def _printable(data: bytes) -> bool:
-    """Printable ASCII and TAB: the only bytes a status line or a header line may hold."""
-    return all(0x20 <= b <= 0x7E or b == 0x09 for b in data)
+    return all(b in _HEAD_BYTES for b in data)
 
 
 class SocketTransport:

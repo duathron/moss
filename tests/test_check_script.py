@@ -211,10 +211,8 @@ def install_pre_0m_check_script(copy: Path) -> None:
 # T5: a test module that ends the process with exit code 0 (pytest returns 0 with zero tests).
 PLANT_EXIT = "import os\n\nos._exit(0)\n"
 # T6: a conftest that skips every test (pytest returns 0, junit shows tests == skipped).
-PLANT_SKIP = (
-    "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-    "    for item in items:\n        item.add_marker(pytest.mark.skip)\n"
-)
+# (no import: it is appended to the real conftest, and an import below code would fail lint before the count step)
+PLANT_SKIP = 'def pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker("skip")\n'
 
 
 def test_check_red_at_count_on_planted_process_exit(copy: Path) -> None:

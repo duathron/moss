@@ -1,0 +1,175 @@
+"""Shared world of the 1d-1 tests: fake clock, fake socket, raw loopback server, fake transport."""
+
+import socket
+import threading
+from collections.abc import Iterable
+
+
+class FakeClock:
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class FakeSocket:
+    """Scripted socket. Costs advance the fake clock; `fail` maps a phase to an exception (or a list per call)."""
+
+    def __init__(
+        self,
+        clock: FakeClock,
+        chunks: Iterable[bytes] = (),
+        *,
+        connect_cost: float = 0.0,
+        send_cost: float = 0.0,
+        recv_cost: float = 0.0,
+        send_limit: int | None = None,
+        send_zero: bool = False,
+        fail: dict[str, BaseException] | None = None,
+    ) -> None:
+        self.clock = clock
+        self.chunks = list(chunks)
+        self.connect_cost = connect_cost
+        self.send_cost = send_cost
+        self.recv_cost = recv_cost
+        self.send_limit = send_limit
+        self.send_zero = send_zero
+        self.fail = fail or {}
+        self.timeouts: list[tuple[float | None, float]] = []  # (value, clock at the call)
+        self.connected_to: object = None
+        self.sent = b""
+        self.send_calls = 0
+        self.recv_calls = 0
+        self.bytes_read = 0
+        self.closed = 0
+
+    def settimeout(self, value: float | None) -> None:
+        self.timeouts.append((value, self.clock.now))
+
+    def values(self) -> list[float | None]:
+        return [v for v, _ in self.timeouts]
+
+    def _maybe_fail(self, phase: str) -> None:
+        if phase in self.fail:
+            raise self.fail[phase]
+
+    def connect(self, addr: object) -> None:
+        self.connected_to = addr
+        self.clock.advance(self.connect_cost)
+        self._maybe_fail("connect")
+
+    def send(self, data: bytes) -> int:
+        self.send_calls += 1
+        self.clock.advance(self.send_cost)
+        self._maybe_fail("send")
+        if self.send_zero:
+            return 0
+        n = len(data) if self.send_limit is None else min(self.send_limit, len(data))
+        self.sent += data[:n]
+        return n
+
+    def sendall(self, data: bytes) -> None:
+        raise AssertionError("sendall must not be used")
+
+    def recv(self, size: int) -> bytes:
+        self.recv_calls += 1
+        self.clock.advance(self.recv_cost)
+        self._maybe_fail("recv")
+        if not self.chunks:
+            return b""
+        head = self.chunks[0]
+        out, rest = head[:size], head[size:]
+        if rest:
+            self.chunks[0] = rest
+        else:
+            self.chunks.pop(0)
+        self.bytes_read += len(out)
+        return out
+
+    def close(self) -> None:
+        self.closed += 1
+        self._maybe_fail("close")
+
+
+class FakeFactory:
+    """`socket_factory`: hands out the prepared sockets one by one and counts the calls."""
+
+    def __init__(self, *sockets: FakeSocket) -> None:
+        self.sockets = list(sockets)
+        self.calls = 0
+
+    def __call__(self) -> FakeSocket:
+        self.calls += 1
+        return self.sockets[self.calls - 1]
+
+    def closed(self) -> int:
+        return sum(s.closed for s in self.sockets[: self.calls])
+
+
+def http_response(body: bytes, *, status: bytes = b"HTTP/1.1 200 OK", headers: Iterable[bytes] | None = None) -> bytes:
+    """A complete valid response with a Content-Length header (or exactly the given header lines)."""
+    lines = [status] + (list(headers) if headers is not None else [b"Content-Length: %d" % len(body)])
+    return b"\r\n".join(lines) + b"\r\n\r\n" + body
+
+
+def split_every(data: bytes, size: int = 1) -> list[bytes]:
+    return [data[i : i + size] for i in range(0, len(data), size)]
+
+
+class RawServer:
+    """A raw-socket server on 127.0.0.1 (port 0, one thread). Never http.server. `mode` picks the behaviour."""
+
+    def __init__(self, mode: str, reply: bytes = b"") -> None:
+        self.mode = mode
+        self.reply = reply
+        self.stop = threading.Event()
+        self.connections = 0
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.sock.settimeout(0.2)
+        self.port: int = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except TimeoutError, OSError:
+                continue
+            self.connections += 1
+            try:
+                self._serve(conn)
+            finally:
+                conn.close()
+
+    def _serve(self, conn: socket.socket) -> None:
+        conn.settimeout(0.2)
+        if self.mode == "silent":
+            self.stop.wait(6)
+        elif self.mode == "drip":
+            data = b"HTTP/1.1 200 OK\r\n" + b"X-Pad: " + b"a" * 400 + b"\r\n"
+            for i in range(len(data)):
+                if self.stop.is_set():
+                    return
+                try:
+                    conn.sendall(data[i : i + 1])
+                except OSError:
+                    return
+                self.stop.wait(0.05)
+        else:
+            try:
+                conn.recv(65536)
+                conn.sendall(self.reply)
+            except OSError:
+                return
+
+    def close(self) -> None:
+        self.stop.set()
+        self.thread.join(timeout=5)
+        self.sock.close()

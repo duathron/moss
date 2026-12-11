@@ -178,3 +178,130 @@ def test_s6_no_model_name_literals() -> None:
 @pytest.mark.parametrize("plant", ['M = "qwen3.8:27b"\n', "M = 'pplx-decider-flash'\n", "# decider\n", 'M = "QWEN"\n'])
 def test_s6_null_control(plant: str) -> None:
     assert _MODEL.findall(LLM.read_text() + plant) != []
+
+
+# S1: the network point is llm.py, nothing reaches around
+
+NET_MODULES = (
+    "socket",
+    "http",
+    "urllib",
+    "ssl",
+    "ftplib",
+    "smtplib",
+    "xmlrpc",
+    "requests",
+    "httpx",
+    "asyncio",
+    "selectors",
+    "select",
+    "telnetlib",
+)
+DYNAMIC_ATTRS = {("importlib", "import_module"), ("os", "system"), ("os", "popen")}
+DYNAMIC_NAMES = {"__import__", "eval", "exec", "ctypes"}
+
+
+def imported_roots(source: str) -> set[str]:
+    roots: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            roots.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
+
+
+def reaches_around(source: str, filename: str) -> list[str]:
+    bad: list[str] = []
+    roots = imported_roots(source)
+    for mod in NET_MODULES:
+        if mod in roots and filename != "llm.py":
+            bad.append(f"network module {mod}")
+    if "subprocess" in roots and filename != "leakcheck.py":
+        bad.append("subprocess")
+    if "ctypes" in roots:
+        bad.append("ctypes")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id in DYNAMIC_NAMES:
+            bad.append(f"name {node.id}")
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and (node.value.id, node.attr) in DYNAMIC_ATTRS
+        ):
+            bad.append(f"{node.value.id}.{node.attr}")
+    return bad
+
+
+def test_s1_the_real_tree() -> None:
+    offenders = {p.name: reaches_around(p.read_text(), p.name) for p in SRC.rglob("*.py")}
+    assert {k: v for k, v in offenders.items() if v} == {}
+
+
+def test_s1_positive_control() -> None:
+    assert "socket" in imported_roots(LLM.read_text())
+    assert "subprocess" in imported_roots((SRC / "leakcheck.py").read_text())
+
+
+S1_PLANTS = (
+    [f"import {m}\n" for m in NET_MODULES]
+    + [f"from {m} import x\n" for m in NET_MODULES]
+    + ["import urllib.request\n", "import xmlrpc.client\n", "from http.client import HTTPConnection\n"]
+    + ["import subprocess\n", "from subprocess import run\n"]
+    + ["x = __import__('socket')\n", "import importlib\nimportlib.import_module('socket')\n"]
+    + ["import os\nos.system('x')\n", "import os\nos.popen('x')\n", "import ctypes\n", "eval('1')\n", "exec('1')\n"]
+)
+
+
+def test_s1_null_control_every_plant_in_every_file() -> None:
+    cases = 0
+    for path in sorted(SRC.rglob("*.py")):
+        real = path.read_text()
+        assert reaches_around(real, path.name) == []
+        for plant in S1_PLANTS:
+            allowed = (
+                path.name == "llm.py"
+                and plant.split()[0] in ("import", "from")
+                and plant.split()[1].split(".")[0] in NET_MODULES
+            ) or (path.name == "leakcheck.py" and "subprocess" in plant)
+            found = reaches_around(real + "\n" + plant, path.name)
+            cases += 1
+            if not allowed:
+                assert found != [], (path.name, plant)
+    print(f"S1 cases: {cases}")
+    assert cases == len(S1_PLANTS) * len(list(SRC.rglob("*.py")))
+
+
+# S2: the imports of llm.py are a subset of the plan's list
+
+ALLOWED_IMPORTS = {"socket", "ipaddress", "json", "hashlib", "math", "time", "dataclasses", "typing", "collections.abc"}
+
+
+def llm_imports(source: str) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            found.add("." * node.level + (node.module or ""))
+    return found
+
+
+def test_s2_llm_imports_are_a_subset() -> None:
+    assert llm_imports(LLM.read_text()) <= ALLOWED_IMPORTS
+    assert "socket" in llm_imports(LLM.read_text())
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import logging\n",
+        "import urllib.request\n",
+        "import re\n",
+        "from moss import store\n",
+        "from . import state\n",
+        "import os\n",
+    ],
+)
+def test_s2_null_control(plant: str) -> None:
+    assert not llm_imports(LLM.read_text() + "\n" + plant) <= ALLOWED_IMPORTS

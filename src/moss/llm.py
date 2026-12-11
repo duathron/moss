@@ -22,6 +22,7 @@ MAX_HEADER_LINES: Final = 32
 MAX_RESPONSE: Final = 4096  # a valid answer stays below 2048 bytes (Content-Length); the rest is reserve
 MAX_REQUEST: Final = 131072
 _READ_SIZE: Final = 4096
+_MAX_HEAD: Final = MAX_STATUS_LINE + 2 + MAX_HEADER_BYTES + 4  # status, CRLF, headers, blank line
 MAX_INPUT_CHARS: Final = 4096
 MAX_OPTION_DESC: Final = 300
 MIN_OPTIONS: Final = 2
@@ -211,14 +212,10 @@ class SocketTransport:
                 raise _Abort("net")
             sent += count
         buffer = b""
-        while True:
-            end = buffer.find(b"\r\n\r\n")
-            if end >= 0:
-                break
-            first = buffer.find(b"\r\n")
-            if (len(buffer) if first < 0 else first) > MAX_STATUS_LINE:
-                raise _Abort("http")
-            if len(buffer) > MAX_STATUS_LINE + 2 + MAX_HEADER_BYTES + 4:
+        while (end := buffer.find(b"\r\n\r\n")) < 0:
+            if (
+                len(buffer) >= _MAX_HEAD
+            ):  # no terminator yet and no valid head is this long; the head is checked once, below
                 raise _Abort("http")
             self._arm(sock, limit)
             chunk = sock.recv(_READ_SIZE)
@@ -252,10 +249,11 @@ class SocketTransport:
         lengths: list[str] = []
         transfer_encoding = content_encoding = False
         for line in lines:
-            if not line or line[:1] in (b" ", b"\t") or not _printable(line, allow_tab=True):
+            if not _printable(line, allow_tab=True):
                 raise _Abort("http")
             name, colon, value = line.partition(b":")
             text = name.decode("ascii")
+            # an empty line, a folded line (leading space or tab) and a line without a colon all fail here
             if not colon or not text or not set(text) <= _TOKEN:
                 raise _Abort("http")
             key = text.lower()

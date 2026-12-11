@@ -561,3 +561,139 @@ def test_h6_transport_needs_an_endpoint(bad: object) -> None:
     with pytest.raises(TypeError):
         SocketTransport(bad, FakeClock(), factory)  # type: ignore[arg-type]
     assert factory.calls == 0
+
+
+# ---- r2: the head is read against one bound and checked once; EOF and no-progress end at once (no clock help)
+
+MAX_HEAD = 256 + 2 + 8192 + 4  # status line, CRLF, header block, blank line: the longest valid head
+STATUS_256 = b"HTTP/1.1 200 " + b"A" * 243
+
+
+def test_the_head_bound_is_derived_from_the_two_limits() -> None:
+    assert llm._MAX_HEAD == MAX_HEAD == 8454
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        pytest.param(b"A" * 30000, id="no CRLF at all"),
+        pytest.param(b"HTTP/1.1 200 OK\r\n" + b"X: a\r\n" * 6000, id="headers without a blank line"),
+        pytest.param(b"HTTP/1.1 200 " + b"A" * 30000, id="endless status line"),
+    ],
+)
+def test_an_endless_head_stops_at_exactly_the_bound(stream: bytes) -> None:
+    # one byte per read: the client must stop at the bound, not at the end of the data (a clock would also end it)
+    result, sock, _ = run(split_every(stream), recv_cost=0.001)
+    assert result == "http"
+    assert sock.bytes_read == MAX_HEAD
+
+
+def test_the_longest_valid_head_passes_even_when_it_arrives_byte_by_byte() -> None:
+    hdr = b"X-Pad: " + b"a" * (8192 - len(b"X-Pad: ") - 2 - len(b"Content-Length: 5"))
+    data = raw(STATUS_256, hdr, b"Content-Length: 5")
+    assert data.index(b"\r\n\r\n") + 4 == MAX_HEAD
+    for pieces in (split_every(data), split_every(data, 100), split_every(data, 4096), [data]):
+        result, _, _ = run(pieces)
+        assert result == b"hello"
+
+
+@pytest.mark.parametrize("size", [1, 100, 4096])
+def test_a_256_byte_status_line_in_several_chunks_is_accepted(size: int) -> None:
+    result, _, _ = run(split_every(raw(STATUS_256, b"Content-Length: 5"), size))
+    assert result == b"hello"
+
+
+@pytest.mark.parametrize("size", [1, 100, 4096])
+@pytest.mark.parametrize(
+    "data",
+    [
+        raw(STATUS_256 + b"A", b"Content-Length: 5"),
+        raw(b"HTTP/1.1 200 OK", b"X-Pad: " + b"a" * 8186, b"Content-Length: 5"),
+    ],
+    ids=["status 257", "headers 8193"],
+)
+def test_one_over_a_limit_is_http_however_it_arrives(data: bytes, size: int) -> None:
+    result, _, _ = run(split_every(data, size))
+    assert result == "http"
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 55"],  # the last byte is a digit
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r"],
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel"],
+    ],
+)
+def test_eof_ends_every_phase_as_http_not_as_a_timeout(chunks: list[bytes]) -> None:
+    # recv_cost makes a loop that ignores EOF run into the deadline: that would be "timeout"
+    result, sock, _ = run(chunks, recv_cost=1.0, timeout=5.0)
+    assert result == "http"
+    assert sock.recv_calls <= 3
+
+
+def test_a_send_that_returns_zero_is_net_at_once_not_a_timeout() -> None:
+    result, sock, _ = run(send_zero=True, send_cost=1.0, timeout=5.0)
+    assert result == "net"
+    assert sock.send_calls == 1
+
+
+def test_a_tab_in_the_reason_phrase_is_accepted() -> None:
+    result, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 O\tK")])
+    assert result == b"hello"
+
+
+@pytest.mark.parametrize("byte", [b"\x00", b"\x01", b"\x1f", b"\x7f", b"\x80", b"\xff"])
+def test_control_and_eight_bit_bytes_in_the_status_line_or_a_header_are_http(byte: bytes) -> None:
+    status, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 O" + byte + b"K")])
+    header, _, _ = run([with_status(b"Content-Length: 5", b"X: a" + byte + b"b")])
+    assert (status, header) == ("http", "http")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        (b"Content-Length: 5", b"Foo"),  # a token and no colon
+        (b"Content-Length: 5", b"Bad Name: x"),  # a space inside the name
+        (b"Content-Length: 5", b": x"),  # an empty name
+        (b"Transfer-Encoding : chunked", b"Content-Length: 5"),  # a space before the colon is not chunked, it is bad
+        (b"Content-Length : 5",),
+        (b"Content-Length: 5", b"Bad(Name): x"),
+    ],
+)
+def test_a_malformed_header_line_is_http(headers: tuple[bytes, ...]) -> None:
+    result, _, _ = run([with_status(*headers)])
+    assert result == "http"
+
+
+def test_content_length_zero_is_an_empty_body() -> None:
+    result, _, _ = run([with_status(b"Content-Length: 0", body=b"")])
+    assert result == b""
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (b"4096", None),
+        (b"4097", "size"),
+        (b"999999999", "size"),  # nine digits: still a number
+        (b"1000000000", "http"),  # ten digits: not worth parsing
+        (b"9" * 5000, "http"),  # more digits than int() converts: must not become "internal"
+    ],
+)
+def test_content_length_digit_limits(value: bytes, reason: str | None) -> None:
+    body = b"x" * 4096 if reason is None else b""
+    result, _, _ = run([with_status(b"Content-Length: " + value, body=body)])
+    assert result == (body if reason is None else reason)
+
+
+@pytest.mark.parametrize("bad", [bytearray(b"{}"), memoryview(b"{}"), "{}", None])
+def test_a_body_that_is_not_bytes_is_internal_and_nothing_is_sent(bad: object) -> None:
+    sock = FakeSocket(FakeClock(), [OK])
+    factory = FakeFactory(sock)
+    transport = SocketTransport(EP, FakeClock(), factory)
+    with pytest.raises(_Abort) as caught:
+        transport.post(PATH, bad, 30.0, 1000.0)  # type: ignore[arg-type]
+    assert caught.value.reason == "internal"
+    assert factory.calls == 0
+    assert sock.sent == b""

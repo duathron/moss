@@ -234,15 +234,14 @@ class SocketTransport:
     @staticmethod
     def _content_length(head: bytes) -> int:
         """Checks the status line and every header; returns the one `Content-Length`."""
-        first = head.find(b"\r\n")
-        status, block = (head, b"") if first < 0 else (head[:first], head[first + 2 :])
+        status, _, block = head.partition(b"\r\n")  # no CRLF: the whole head is the status line, the block is empty
         if len(status) > MAX_STATUS_LINE or len(block) > MAX_HEADER_BYTES:
             raise _Abort("http")
         if not (status == b"HTTP/1.1 200" or status.startswith(b"HTTP/1.1 200 ")) or not _printable(
             status, allow_tab=True
         ):
             raise _Abort("http")
-        lines = block.split(b"\r\n") if block else []
+        lines = block.split(b"\r\n")  # an empty block gives one empty line, which has no colon and fails below
         if len(lines) > MAX_HEADER_LINES:
             raise _Abort("http")
         lengths: list[str] = []

@@ -47,6 +47,7 @@ class FakeSocket:
         self.send_calls = 0
         self.recv_calls = 0
         self.bytes_read = 0
+        self.recv_sizes: list[int] = []
         self.closed = 0
 
     def settimeout(self, value: float | None) -> None:
@@ -79,6 +80,7 @@ class FakeSocket:
 
     def recv(self, size: int) -> bytes:
         self.recv_calls += 1
+        self.recv_sizes.append(size)
         self.clock.advance(self.recv_cost)
         self._maybe_fail("recv")
         if not self.chunks:

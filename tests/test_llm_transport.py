@@ -48,6 +48,7 @@ def test_constants_are_pinned() -> None:
     assert llm.MAX_HEADER_LINES == 32
     assert llm.MAX_RESPONSE == 4096
     assert llm.MAX_REQUEST == 131072
+    assert llm._READ_SIZE == 4096
 
 
 def test_ok_baseline() -> None:
@@ -659,6 +660,14 @@ def test_control_and_eight_bit_bytes_in_the_status_line_or_a_header_are_http(byt
         (b"Transfer-Encoding : chunked", b"Content-Length: 5"),  # a space before the colon is not chunked, it is bad
         (b"Content-Length : 5",),
         (b"Content-Length: 5", b"Bad(Name): x"),
+        # folded lines WITH a colon: a leading space or tab must never read as a header (smuggling shape)
+        (b"Content-Length: 5", b" X: y"),
+        (b"Content-Length: 5", b"\tX: y"),
+        (b"Content-Length: 5", b"\tTransfer-Encoding: chunked"),
+        (b"Content-Length: 5", b" Transfer-Encoding: chunked"),
+        (b"Content-Length: 5", b" Content-Length: 5"),
+        (b" Content-Length: 5",),
+        (b"\tContent-Length: 5",),
     ],
 )
 def test_a_malformed_header_line_is_http(headers: tuple[bytes, ...]) -> None:
@@ -697,3 +706,133 @@ def test_a_body_that_is_not_bytes_is_internal_and_nothing_is_sent(bad: object) -
     assert caught.value.reason == "internal"
     assert factory.calls == 0
     assert sock.sent == b""
+
+
+# ---- r3: the whole head reading, one row per check (inventory: moss-1d1/head-inventory.md)
+
+
+@pytest.mark.parametrize("size", [None, 1])
+@pytest.mark.parametrize("tail", [b"", OK], ids=["only the blank line", "a valid answer behind it"])
+def test_a_head_that_begins_with_the_blank_line_is_http_at_once(tail: bytes, size: int | None) -> None:
+    data = b"\r\n\r\n" + tail
+    clock = FakeClock()
+    sock = FakeSocket(clock, split_every(data, size) if size else [data], recv_cost=1.0)
+    transport = SocketTransport(EP, clock, FakeFactory(sock))
+    with pytest.raises(_Abort) as caught:
+        transport.post(PATH, REQ, 30.0, 1000.0)
+    assert caught.value.reason == "http"
+    # the terminator is found at index 0 as soon as its fourth byte is in: the client reads no further
+    assert sock.recv_calls == (4 if size else 1)
+    assert clock.now == sock.recv_calls  # and the clock never gets near a deadline
+
+
+def test_the_reads_ask_for_the_read_size_and_then_for_exactly_the_rest() -> None:
+    body = b"x" * 4096
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n"
+    result, sock, _ = run([head, body])
+    assert result == body
+    assert sock.recv_sizes == [4096, 4096]
+    result, sock, _ = run([head + b"x", body[1:]])
+    assert result == body
+    assert sock.recv_sizes == [4096, 4095]
+    result, sock, _ = run([http_response(b"abcdefghij")[:-7], b"defghij"])
+    assert result == b"abcdefghij"
+    assert sock.recv_sizes == [4096, 7]
+
+
+_NAME_CHARS = "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def test_every_token_character_is_allowed_in_a_header_name() -> None:
+    assert len(_NAME_CHARS) == 77
+    for c in _NAME_CHARS:
+        result, _, _ = run([with_status(b"Content-Length: 5", ("A" + c + "b: x").encode())])
+        assert result == b"hello", repr(c)
+
+
+def test_every_other_byte_is_refused_inside_a_header_name() -> None:
+    # the colon ends the name, so it can never be inside one
+    wrong = [b for b in range(256) if chr(b) not in _NAME_CHARS and b != ord(":")]
+    assert len(wrong) == 256 - 77 - 1
+    for b in wrong:
+        result, _, _ = run([with_status(b"Content-Length: 5", b"A" + bytes([b]) + b"b: x")])
+        assert result == "http", b
+
+
+def test_every_printable_byte_is_allowed_in_the_status_line_and_in_a_header_value() -> None:
+    for b in range(0x20, 0x7F):
+        c = bytes([b])
+        status, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 O" + c + b"K")])
+        header, _, _ = run([with_status(b"Content-Length: 5", b"X-V: a" + c + b"b")])
+        assert (status, header) == (b"hello", b"hello"), b
+    for tab in (b"\t",):
+        status, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 O" + tab + b"K")])
+        header, _, _ = run([with_status(b"Content-Length: 5", b"X-V: a" + tab + b"b")])
+        assert (status, header) == (b"hello", b"hello")
+
+
+def test_every_other_byte_is_refused_in_the_status_line_and_in_a_header_value() -> None:
+    wrong = [b for b in range(256) if not (0x20 <= b <= 0x7E or b == 0x09)]
+    assert len(wrong) == 256 - 95 - 1
+    for b in wrong:
+        c = bytes([b])
+        status, _, _ = run([with_status(b"Content-Length: 5", status=b"HTTP/1.1 200 O" + c + b"K")])
+        header, _, _ = run([with_status(b"Content-Length: 5", b"X-V: a" + c + b"b")])
+        assert (status, header) == ("http", "http"), b
+
+
+def test_every_digit_is_allowed_in_the_content_length() -> None:
+    for text in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "4096"):
+        body = b"x" * int(text)
+        result, _, _ = run([with_status(b"Content-Length: " + text.encode(), body=body)])
+        assert result == body, text
+
+
+def test_no_other_byte_is_a_digit_in_the_content_length() -> None:
+    body = b"x" * 55
+    for b in range(0x20, 0x7F):
+        if chr(b).isdigit():
+            continue
+        value = b"5" + bytes([b]) + b"5"
+        result, _, _ = run([with_status(b"Content-Length: " + value, body=body)])
+        assert result == "http", b
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        b"HTTP/1.1 200OK",
+        b"HTTP/1.1 2000",
+        b"HTTP/1.1  200",
+        b"HTTP/1.1 200\t",
+        b"HTTP/1.1\t200 OK",
+        b"HTTP/1.0 200 OK",
+        b"HTTP/1.2 200 OK",
+        b"http/1.1 200 OK",
+        b" HTTP/1.1 200 OK",
+        b"HTTP/1.1 201 OK",
+        b"HTTP/1.1 100 OK",
+        b"HTTP/1.1 20 OK",
+        b"HTTP/1.1",
+        b"",
+    ],
+)
+def test_the_status_line_must_be_exactly_the_one_form(status: bytes) -> None:
+    result, _, _ = run([with_status(b"Content-Length: 5", status=status)])
+    assert result == "http"
+
+
+def test_a_status_only_head_without_a_blank_line_after_it_is_http() -> None:
+    result, _, _ = run([b"HTTP/1.1 200 OK\r\n\r\nhello"])  # no Content-Length at all
+    assert result == "http"
+    result, _, _ = run([b"HTTP/1.1 200 OK\r\n\r\n"])
+    assert result == "http"
+
+
+def test_the_header_line_count_is_32_and_the_block_is_8192_bytes() -> None:
+    ok_lines = [b"X-%d: a" % i for i in range(31)] + [b"Content-Length: 5"]
+    assert run([with_status(*ok_lines)])[0] == b"hello"
+    assert run([with_status(*ok_lines[:-1], b"X-31: a", b"Content-Length: 5")])[0] == "http"
+    pad = b"X-Pad: " + b"a" * (8192 - len(b"X-Pad: ") - 2 - len(b"Content-Length: 5"))
+    assert run([with_status(pad, b"Content-Length: 5")])[0] == b"hello"
+    assert run([with_status(pad + b"a", b"Content-Length: 5")])[0] == "http"

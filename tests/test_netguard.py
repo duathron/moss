@@ -398,11 +398,14 @@ def guard_fixture_problems(source: str) -> list[str]:
     for node in ast.parse(source).body:
         if not isinstance(node, ast.FunctionDef):
             continue
+        # exactly `@pytest.fixture(autouse=True)`: no other keyword (scope="session" runs check_state once), no argument
         autouse = any(
             isinstance(d, ast.Call)
-            and any(
-                k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value is True for k in d.keywords
-            )
+            and not d.args
+            and len(d.keywords) == 1
+            and d.keywords[0].arg == "autouse"
+            and isinstance(d.keywords[0].value, ast.Constant)
+            and d.keywords[0].value.value is True
             for d in node.decorator_list
         )
         yields = [i for i, s in enumerate(node.body) if isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield)]
@@ -439,6 +442,12 @@ def test_the_root_conftest_installs_before_and_checks_after_the_yield() -> None:
     [
         ("autouse=True", "autouse=False"),
         ("autouse=True", ""),
+        ("autouse=True", 'scope="session", autouse=True'),
+        ("autouse=True", 'autouse=True, scope="session"'),
+        ("autouse=True", 'autouse=True, scope="module"'),
+        ("autouse=True", 'scope="module", autouse=True'),
+        ("autouse=True", "autouse=True, params=[1]"),
+        ("autouse=True", "True, autouse=True"),
         ("    netguard.install()\n    yield", "    yield"),
         ("    netguard.check_state()", "    pass"),
         ("    netguard.install()\n    yield\n", "    yield\n    netguard.install()\n"),
@@ -578,3 +587,34 @@ def test_n9_a_future_file_under_live_is_scanned_and_only_the_exempt_one_is_not(t
         (tmp_path / name).write_text("")
     found = {p.relative_to(tmp_path).as_posix() for p in _new_test_files(tmp_path)}
     assert found == {"live/test_future.py", "live/helper.py", "test_llm_new.py"}
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.1",
+        "127.0.1",
+        "0177.0.0.1",
+        "0127.0.0.1",
+        "127.000.000.001",
+        "0x7f.0.0.1",
+        "0x7f000001",
+        "2130706433",
+        "127.0.0.1\n",
+        " 127.0.0.1",
+        "127.0.0.1 ",
+        "\t127.0.0.1",
+        "127.0.0.1\x00",
+        "\uff11\uff12\uff17.0.0.1",
+        "127.0.0.1.",
+        "+127.0.0.1",
+    ],
+)
+def test_a_host_that_is_not_the_canonical_dotted_quad_is_blocked(host: str) -> None:
+    for call in (
+        lambda: socket.gethostbyname(host),
+        lambda: socket.getaddrinfo(host, 80),
+        lambda: socket.create_connection((host, 80), timeout=1),
+    ):
+        with pytest.raises(NetworkBlocked):
+            call()

@@ -1,0 +1,180 @@
+"""Source scans for the LLM adapter (plan rows S1-S6): one network point, unreachable from the entry, never writes."""
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+from test_chat import scan as c14_scan
+
+import moss
+
+SRC = Path(moss.__file__).parent
+LLM = SRC / "llm.py"
+
+
+def package_of(path: Path) -> tuple[str, ...]:
+    """The package a source file lives in: src/moss/chat.py -> ('moss',), channels/cli.py -> ('moss', 'channels')."""
+    rel = path.relative_to(SRC.parent).parent
+    return rel.parts
+
+
+def resolved_imports(source: str, package: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
+    """(absolute module, imported names) per import statement; relative levels come from the file path."""
+    found: list[tuple[str, tuple[str, ...]]] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.extend((a.name, ()) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names = tuple(a.name for a in node.names)
+            if node.level == 0:
+                found.append((node.module or "", names))
+                continue
+            keep = len(package) - (node.level - 1)
+            if keep < 1:
+                continue  # leaves the project; cannot be moss.llm
+            base = ".".join(package[:keep])
+            found.append((f"{base}.{node.module}" if node.module else base, names))
+    return found
+
+
+def touches_llm(source: str, package: tuple[str, ...]) -> bool:
+    for module, names in resolved_imports(source, package):
+        if module == "moss.llm" or module.startswith("moss.llm."):
+            return True
+        if module == "moss" and "llm" in names:
+            return True
+    return False
+
+
+def source_files() -> list[Path]:
+    return sorted(p for p in SRC.rglob("*.py") if p != LLM)
+
+
+def test_s3_the_real_tree_never_imports_the_adapter() -> None:
+    offenders = [p.relative_to(SRC).as_posix() for p in source_files() if touches_llm(p.read_text(), package_of(p))]
+    assert offenders == []
+
+
+def test_s3_positive_control_the_scan_sees_real_imports() -> None:
+    main = SRC / "__main__.py"
+    assert ("moss", ("chat", "scheduler")) in resolved_imports(main.read_text(), package_of(main))
+    cli = SRC / "channels" / "cli.py"
+    assert package_of(cli) == ("moss", "channels")
+    assert resolved_imports("from . import x\nfrom .. import y\nfrom ..z import w\n", ("moss", "channels")) == [
+        ("moss.channels", ("x",)),
+        ("moss", ("y",)),
+        ("moss.z", ("w",)),
+    ]
+    assert resolved_imports("from . import x\nfrom .a import b\n", ("moss",)) == [("moss", ("x",)), ("moss.a", ("b",))]
+
+
+ABSOLUTE = [
+    "import moss.llm\n",
+    "import moss.llm as x\n",
+    "import moss.llm.submodule\n",
+    "from moss import llm\n",
+    "from moss import llm as x\n",
+    "from moss import chat, llm\n",
+    "from moss.llm import X\n",
+    "from moss.llm import *\n",
+    "from moss.llm.sub import Y\n",
+]
+LEVEL1 = ["from .llm import X\n", "from . import llm\n", "from . import chat, llm as z\n"]
+LEVEL2 = ["from ..llm import X\n", "from .. import llm\n", "from ..llm.sub import Y\n"]
+
+
+def test_s3_null_control_every_form_in_every_file_is_found() -> None:
+    plants = 0
+    for path in source_files():
+        pkg = package_of(path)
+        forms = list(ABSOLUTE) + (LEVEL1 if len(pkg) == 1 else LEVEL2 if len(pkg) == 2 else [])
+        assert len(pkg) in (1, 2), path
+        real = path.read_text()
+        assert not touches_llm(real, pkg)
+        for form in forms:
+            plants += 1
+            assert touches_llm(real + "\n" + form, pkg), (path, form)
+    print(f"S3 plants: {plants}")
+    assert plants == sum(
+        len(ABSOLUTE) + (len(LEVEL1) if len(package_of(p)) == 1 else len(LEVEL2)) for p in source_files()
+    )
+    assert plants >= 100
+
+
+def test_s3_a_level_that_leaves_the_project_is_ignored() -> None:
+    assert not touches_llm("from ...llm import X\n", ("moss",))
+    assert not touches_llm("import moss.llmx\nfrom moss import llmx\nfrom moss.llmx import y\n", ("moss",))
+
+
+# S4: the adapter never writes
+
+FORBIDDEN_IMPORTS = (
+    "sqlite3",
+    "moss.store",
+    "moss.confirm",
+    "moss.scheduler",
+    "moss.state",
+    "moss.audit",
+    "moss.admin",
+)
+_SQL = re.compile(r"\b(INSERT|UPDATE|DELETE)\b")
+
+
+def writes(source: str, package: tuple[str, ...] = ("moss",)) -> list[str]:
+    bad: list[str] = []
+    for module, names in resolved_imports(source, package):
+        for forbidden in FORBIDDEN_IMPORTS:
+            if module == forbidden or module.startswith(forbidden + "."):
+                bad.append(f"import {module}")
+            if module == forbidden.rpartition(".")[0] and forbidden.rpartition(".")[2] in names:
+                bad.append(f"import {module}.{names}")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _SQL.search(node.value):
+            bad.append(f"sql string at {node.lineno}")
+    return bad
+
+
+def test_s4_the_adapter_does_not_write() -> None:
+    assert writes(LLM.read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import sqlite3\n",
+        "import moss.store\n",
+        "from moss import confirm\n",
+        "from moss.scheduler import add_reminder\n",
+        "from . import state\n",
+        "from .audit import record\n",
+        "from moss import admin\n",
+        "Q = 'INSERT INTO t VALUES (1)'\n",
+        "Q = 'UPDATE t SET a = 1'\n",
+        "Q = 'DELETE FROM t'\n",
+    ],
+)
+def test_s4_null_control(plant: str) -> None:
+    assert writes(LLM.read_text() + "\n" + plant) != []
+
+
+# S5: the C14 scan from test_chat stays green on the tree with llm.py
+
+
+def test_s5_c14_is_green_with_the_adapter_in_the_tree() -> None:
+    assert LLM.is_file()
+    assert c14_scan(SRC) == []
+
+
+# S6: no model names in the adapter
+
+_MODEL = re.compile(r"qwen|pplx|decider", re.IGNORECASE)
+
+
+def test_s6_no_model_name_literals() -> None:
+    assert _MODEL.findall(LLM.read_text()) == []
+
+
+@pytest.mark.parametrize("plant", ['M = "qwen3.8:27b"\n', "M = 'pplx-decider-flash'\n", "# decider\n", 'M = "QWEN"\n'])
+def test_s6_null_control(plant: str) -> None:
+    assert _MODEL.findall(LLM.read_text() + plant) != []

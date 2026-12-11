@@ -140,6 +140,28 @@ def test_copy_excludes_ignored_and_self(tmp_path: Path) -> None:
     assert (naive / ".env").exists()
 
 
+GUARD_FILES = ("tests/conftest.py", "tests/netguard.py")
+
+
+def test_n10_the_copy_carries_the_network_guard(tmp_path: Path) -> None:
+    # the nested check.sh run must have the guard, so both files must be in the copy
+    real = make_copy(tmp_path / "real")
+    for rel in GUARD_FILES:
+        assert (real / rel).is_file(), rel
+    # null control: a .gitignore entry keeps a file out of the copy (so the assertion above can fail)
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    for ignored in GUARD_FILES:
+        repo = tmp_path / ("fixture-" + Path(ignored).stem)
+        (repo / "tests").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+        (repo / ".gitignore").write_text(ignored + "\n")
+        for rel in GUARD_FILES:
+            (repo / rel).write_text("# synthetic\n")
+        out = make_copy(tmp_path / ("out-" + Path(ignored).stem), root=repo)
+        assert not (out / ignored).exists()
+        assert [rel for rel in GUARD_FILES if (out / rel).exists()] == [r for r in GUARD_FILES if r != ignored]
+
+
 def test_run_check_kills_group_on_timeout(copy: Path) -> None:
     (copy / "scripts/check.sh").write_text("sleep 60 & sleep 60\n")
     pgids: list[int] = []

@@ -230,8 +230,14 @@ def test_null_control_pre_0m_check_script_passes_the_planted_process_exit(copy: 
     assert last_line(out) == "check.sh: OK", out
 
 
+def plant_conftest(copy: Path, text: str) -> None:
+    """Adds the plant to the real tests/conftest.py (replacing it would switch the network guard off in the copy)."""
+    conftest = copy / "tests/conftest.py"
+    conftest.write_text(conftest.read_text() + "\n\n" + text)
+
+
 def test_check_red_at_count_on_planted_skip_everything_conftest(copy: Path) -> None:
-    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    plant_conftest(copy, PLANT_SKIP)
     assert_failed_at(copy, "count")
 
 
@@ -264,13 +270,13 @@ def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_pins_and_the
 
 
 def test_check_red_at_pins_on_a_planted_conftest_that_ignores_the_shell_pins(copy: Path) -> None:
-    (copy / "tests/conftest.py").write_text(DROP_PINS_CONFTEST)
+    plant_conftest(copy, DROP_PINS_CONFTEST)
     assert_failed_at(copy, "pins")
 
 
 def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
     install_pre_0m_check_script(copy)
-    (copy / "tests/conftest.py").write_text(PLANT_SKIP)
+    plant_conftest(copy, PLANT_SKIP)
     rc, out = run_check(copy)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out

@@ -33,6 +33,7 @@ GUARDED: dict[str, tuple[Any, str]] = {
     "gethostbyname_ex": (socket, "gethostbyname_ex"),
     "gethostbyaddr": (socket, "gethostbyaddr"),
     "create_connection": (socket, "create_connection"),
+    "getnameinfo": (socket, "getnameinfo"),
 }
 
 # what each guarded attribute was before the guard (the real functions)
@@ -50,8 +51,6 @@ def _host_ok(host: object) -> bool:
     try:
         addr = ipaddress.IPv4Address(host)
     except ValueError:
-        return False
-    if str(addr) != host:
         return False
     return addr in LOOPBACK or host in _ALLOWED
 
@@ -96,8 +95,8 @@ def _check(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
                 raise _block(name)
         elif sock.family != socket.AF_INET or not _addr_ok(addr):
             raise _block(name)
-    elif name == "create_connection":
-        addr = args[0] if args else kwargs.get("address")
+    elif name in ("create_connection", "getnameinfo"):
+        addr = args[0] if args else kwargs.get("address", kwargs.get("sockaddr"))
         if not _addr_ok(addr):
             raise _block(name)
     else:  # getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr: first argument is the host

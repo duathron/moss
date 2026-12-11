@@ -3,7 +3,7 @@
 import ast
 import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import netguard
@@ -11,14 +11,6 @@ import pytest
 from netguard import NetworkBlocked
 
 from moss.llm import LlmConfigError
-
-
-@pytest.fixture(autouse=True)
-def _guard_on() -> None:
-    # Three tests of test_check_script plant their own tests/conftest.py in the copy, which replaces ours.
-    # These tests must stay green there, so they switch the guard on themselves.
-    netguard.install()
-
 
 PUBLIC = ("8.8.8.8", 53)
 ADDR = ("192.0.2.1", 80)
@@ -101,6 +93,7 @@ N1_CALLS: dict[str, Callable[[], object]] = {
     "gethostbyname": lambda: socket.gethostbyname("example.org"),
     "gethostbyname_ex": lambda: socket.gethostbyname_ex("example.org"),
     "gethostbyaddr": lambda: socket.gethostbyaddr("8.8.8.8"),
+    "getnameinfo": lambda: socket.getnameinfo(("8.8.8.8", 53), 0),
 }
 
 
@@ -114,6 +107,7 @@ def test_n1_every_guarded_function_has_a_case() -> None:
         "gethostbyname": "gethostbyname",
         "gethostbyname_ex": "gethostbyname_ex",
         "gethostbyaddr": "gethostbyaddr",
+        "getnameinfo": "getnameinfo",
         "create_connection": "create_connection",
     }
     assert set(covered) == set(netguard.GUARDED)
@@ -370,3 +364,204 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
 )
 def test_n9_null_control_each_plant_is_found(plant: str) -> None:
     assert reach_around(Path("plant.py"), plant) != []
+
+
+# ---- the guard works in every test without a local install (root conftest wiring), and its arms are pinned
+
+
+def _passes_the_guard(call: Callable[[], object]) -> None:
+    """The guard lets the call through; whatever the real function does afterwards (OSError, TypeError) is fine."""
+    try:
+        call()
+    except NetworkBlocked:
+        pytest.fail("the guard blocked a loopback call")
+    except Exception:  # noqa: S110 - the original function failed on its own, after the guard
+        pass
+
+
+def test_the_guard_is_active_without_an_install_in_this_module() -> None:
+    for name, (owner, attr) in netguard.GUARDED.items():
+        assert getattr(owner, attr) is netguard._WRAPPERS[name], name
+    assert netguard._ENABLED[0] is True
+    with pytest.raises(NetworkBlocked):
+        call_connect()
+
+
+def guard_fixture_problems(source: str) -> list[str]:
+    """What is wrong with the autouse guard fixture of a conftest (install before, check after the yield)."""
+    found: list[str] = []
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        autouse = any(
+            isinstance(d, ast.Call)
+            and any(
+                k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value is True for k in d.keywords
+            )
+            for d in node.decorator_list
+        )
+        yields = [i for i, s in enumerate(node.body) if isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield)]
+        calls = [
+            (i, s.value.func.attr)
+            for i, s in enumerate(node.body)
+            if isinstance(s, ast.Expr)
+            and isinstance(s.value, ast.Call)
+            and isinstance(s.value.func, ast.Attribute)
+            and isinstance(s.value.func.value, ast.Name)
+            and s.value.func.value.id == "netguard"
+        ]
+        if not autouse or len(yields) != 1:
+            continue
+        before = [name for i, name in calls if i < yields[0]]
+        after = [name for i, name in calls if i > yields[0]]
+        if before != ["install"]:
+            found.append("install is not the only guard call before the yield")
+        if after != ["check_state"]:
+            found.append("check_state is not the only guard call after the yield")
+        return found
+    return ["no autouse fixture with one yield"]
+
+
+CONFTEST = Path(__file__).parent / "conftest.py"
+
+
+def test_the_root_conftest_installs_before_and_checks_after_the_yield() -> None:
+    assert guard_fixture_problems(CONFTEST.read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        ("autouse=True", "autouse=False"),
+        ("autouse=True", ""),
+        ("    netguard.install()\n    yield", "    yield"),
+        ("    netguard.check_state()", "    pass"),
+        ("    netguard.install()\n    yield\n", "    yield\n    netguard.install()\n"),
+    ],
+)
+def test_the_conftest_pin_null_control_each_plant_is_found(mutation: tuple[str, str]) -> None:
+    text = CONFTEST.read_text()
+    old, new = mutation
+    assert old in text
+    assert guard_fixture_problems(text.replace(old, new, 1)) != []
+
+
+def test_check_state_switched_off_is_reported_and_repaired() -> None:
+    netguard._ENABLED[0] = False
+    with pytest.raises(AssertionError, match="switched off"):
+        netguard.check_state()
+    assert netguard._ENABLED[0] is True
+    assert netguard.ORIGINALS == netguard._PRISTINE
+    assert all(netguard.ORIGINALS[n] is netguard._PRISTINE[n] for n in netguard.GUARDED)
+    with pytest.raises(NetworkBlocked):
+        call_connect()
+
+
+def test_check_state_repairs_a_changed_original_and_a_leftover_allow_without_help() -> None:
+    netguard.ORIGINALS["getaddrinfo"] = lambda *a, **k: None
+    netguard._ALLOWED.append("10.0.0.9")
+    with pytest.raises(AssertionError, match="ORIGINALS changed.*allow"):
+        netguard.check_state()
+    assert netguard.ORIGINALS["getaddrinfo"] is netguard._PRISTINE["getaddrinfo"]
+    assert netguard._ALLOWED == []
+    netguard.check_state()
+
+
+def test_allow_closes_the_address_again_after_an_exception_in_the_block() -> None:
+    with pytest.raises(RuntimeError), netguard.allow(("10.0.0.5", 11434)):
+        raise RuntimeError("boom")
+    assert netguard._ALLOWED == []
+    s = _tcp()
+    try:
+        with pytest.raises(NetworkBlocked):
+            s.connect(("10.0.0.5", 11434))
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("host", ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255"])  # noqa: S104
+def test_the_loopback_range_is_exactly_127_slash_8(host: str) -> None:
+    with pytest.raises(NetworkBlocked):
+        socket.gethostbyname(host)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.0", "127.0.0.1", "127.255.255.255"])
+def test_the_loopback_range_edges_are_inside(host: str) -> None:
+    assert socket.gethostbyname(host) == host
+
+
+class UdpSink:
+    def __init__(self) -> None:
+        self.sock = _udp()
+        self.sock.bind(("127.0.0.1", 0))
+        self.addr = ("127.0.0.1", self.sock.getsockname()[1])
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+@pytest.fixture
+def sink() -> Iterator[UdpSink]:
+    s = UdpSink()
+    yield s
+    s.close()
+
+
+def test_every_call_form_lets_loopback_through(sink: UdpSink) -> None:
+    udp = _udp()
+    tcp = _tcp()
+    try:
+        # forms the real function accepts: the datagram really arrives
+        udp.sendto(b"a", sink.addr)
+        udp.sendto(b"b", 0, sink.addr)
+        udp.sendmsg([b"c"], [], 0, sink.addr)
+        sink.sock.settimeout(2)
+        assert [sink.sock.recv(8) for _ in range(3)] == [b"a", b"b", b"c"]
+        # keyword forms: the guard passes them (the C functions then refuse keywords on their own)
+        _passes_the_guard(lambda: udp.sendto(b"x", address=sink.addr))
+        _passes_the_guard(lambda: udp.sendmsg([b"x"], address=sink.addr))
+        _passes_the_guard(lambda: tcp.connect_ex(("127.0.0.1", 9)))
+        _passes_the_guard(lambda: socket.create_connection(address=("127.0.0.1", 9), timeout=1))
+        _passes_the_guard(lambda: socket.getaddrinfo(host="127.0.0.1", port=80))
+        _passes_the_guard(lambda: socket.gethostbyname(hostname="127.0.0.1"))
+        _passes_the_guard(lambda: socket.gethostbyname_ex(hostname="127.0.0.1"))
+        _passes_the_guard(lambda: socket.gethostbyaddr(ip_address="127.0.0.1"))
+        _passes_the_guard(lambda: socket.getnameinfo(sockaddr=("127.0.0.1", 80), flags=0))
+        _passes_the_guard(lambda: socket.getnameinfo(("127.0.0.1", 80), 0))
+    finally:
+        udp.close()
+        tcp.close()
+
+
+def test_sendmsg_without_an_address_follows_the_socket_family(sink: UdpSink) -> None:
+    udp = _udp()
+    pair = socket.socketpair()
+    try:
+        udp.connect(sink.addr)
+        udp.sendmsg([b"z"])  # no address on an INET socket: allowed
+        sink.sock.settimeout(2)
+        assert sink.sock.recv(8) == b"z"
+        with pytest.raises(NetworkBlocked):
+            pair[0].sendmsg([b"z"])  # no address on a non-INET socket: blocked
+    finally:
+        udp.close()
+        pair[0].close()
+        pair[1].close()
+
+
+def test_a_raw_connect_to_loopback_works() -> None:
+    srv = RawServer()
+    s = _tcp()
+    try:
+        s.settimeout(3)
+        s.connect(("127.0.0.1", srv.port))
+        s.sendall(b"ping")
+        assert s.recv(10) == b"pong"
+    finally:
+        s.close()
+        srv.close()
+
+
+def test_create_connection_refuses_a_port_given_as_text() -> None:
+    with pytest.raises(NetworkBlocked):
+        socket.create_connection(("127.0.0.1", "80"), timeout=1)

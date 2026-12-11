@@ -10,7 +10,7 @@ import math
 import sqlite3
 import unicodedata
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, time
 from typing import Final, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,17 @@ MAX_DUE_AT: Final = 253402300799  # 9999-12-31T23:59:59Z
 MAX_TEXT: Final = 500
 MAX_MEMBER_ID: Final = 2**63 - 1
 TZ: Final = ZoneInfo("Europe/Berlin")
+AWAITING_SECONDS: Final = (
+    43200  # how long a sent reminder waits for an answer; one constant for every user of the window
+)
+SNOOZE_DEFAULT_SECONDS: Final = 1800
+SNOOZE_MIN_SECONDS: Final = 300
+SNOOZE_MAX_SECONDS: Final = 86400
+QUIET_START: Final = time(23, 0)  # decision E5: nothing is sent unasked from QUIET_START (included) to QUIET_END
+QUIET_END: Final = time(6, 0)
+NUDGE_AFTER_SECONDS: Final = 1800
+NUDGE_GAP_SECONDS: Final = 1800
+NUDGE_MAX_PER_DAY: Final = 3
 
 Due = Literal["wait", "now", "late"]
 
@@ -44,6 +55,9 @@ _NOT_PAUSED: Final = (
     "AND s.paused_at <= :now AND :now < s.paused_at + :pause)"
 )
 
+# The one definition of "no receipt exists for this reminder `r`": used by `receipt.settle` (and by the nudge).
+UNRECEIPTED: Final = "NOT EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id)"
+
 _DUE_ROWS: Final = (
     "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only constants
     f"WHERE r.due_at <= :now AND {_OPEN} AND {_NOT_PAUSED} AND m.channel = :channel "
@@ -51,6 +65,30 @@ _DUE_ROWS: Final = (
     "ORDER BY r.due_at, r.id"
 )
 _CLAIM: Final = f"UPDATE reminder AS r SET claimed_at = :now WHERE r.id = :id AND {_OPEN} AND {_NOT_PAUSED}"  # noqa: S608
+
+# A sent reminder that gets its one nudge: old enough, not too old, no receipt, no nudge yet, no pause, and the member
+# was not nudged within the gap nor `NUDGE_MAX_PER_DAY` times in 24 hours. The same text sits in the selection and in
+# the claim, so a receipt, a pause or another nudge committed in between still stops it.
+_NUDGE_ELIGIBLE: Final = (
+    "r.outcome = 'sent' AND r.done_at <= :now - :after AND r.done_at >= :now - :awaiting "  # noqa: S608 - constants
+    f"AND {UNRECEIPTED} "
+    "AND NOT EXISTS (SELECT 1 FROM nudge n WHERE n.reminder_id = r.id) "
+    f"AND {_NOT_PAUSED} "
+    "AND NOT EXISTS (SELECT 1 FROM nudge g JOIN reminder gr ON gr.id = g.reminder_id "
+    "WHERE gr.member_id = r.member_id AND g.at > :now - :gap) "
+    "AND (SELECT count(*) FROM nudge d JOIN reminder dr ON dr.id = d.reminder_id "
+    "WHERE dr.member_id = r.member_id AND d.at > :now - 86400) < :max"
+)
+_NUDGE_ROWS: Final = (
+    "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only constants
+    f"WHERE {_NUDGE_ELIGIBLE} AND m.active = 1 AND m.channel = :channel "
+    "AND (:only IS NULL OR m.address = :only) "
+    "ORDER BY r.done_at DESC, r.id DESC"
+)
+_NUDGE_CLAIM: Final = (
+    "INSERT INTO nudge (reminder_id, at) SELECT r.id, :now FROM reminder r "  # noqa: S608 - only constants
+    f"WHERE r.id = :id AND {_NUDGE_ELIGIBLE}"
+)
 _FRESH: Final = (
     "SELECT r.text, r.due_at, m.channel, m.address, m.active FROM reminder r "
     "JOIN member m ON m.id = r.member_id WHERE r.id = ?"
@@ -84,6 +122,16 @@ def render(text: str, due_at: int, kind: Due) -> str:
         when = datetime.fromtimestamp(due_at, TZ).strftime("%d.%m. %H:%M")
         return f"Erinnerung (verspätet, fällig {when}): {text}"
     raise ValueError("a waiting reminder is never rendered")
+
+
+def render_nudge(text: str) -> str:
+    return f"Noch offen: {text}\nAntworte erledigt oder später."
+
+
+def in_quiet_hours(at: int) -> bool:
+    """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window? One caller: `tick`."""
+    wall = datetime.fromtimestamp(at, TZ).time()
+    return wall >= QUIET_START or wall < QUIET_END
 
 
 def text_ok(text: str) -> bool:
@@ -134,6 +182,53 @@ def _claim(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
     return cur.rowcount == 1
 
 
+def _nudge_params(now: int) -> dict[str, int]:
+    return {
+        "now": now,
+        "after": NUDGE_AFTER_SECONDS,
+        "awaiting": AWAITING_SECONDS,
+        "pause": state.PAUSE_SECONDS,
+        "gap": NUDGE_GAP_SECONDS,
+        "max": NUDGE_MAX_PER_DAY,
+    }
+
+
+def _nudge_rows(conn: sqlite3.Connection, now: int, channel: str, only_address: str | None) -> list[int]:
+    params = {**_nudge_params(now), "channel": channel, "only": only_address}
+    return [row[0] for row in conn.execute(_NUDGE_ROWS, params)]
+
+
+def _claim_nudge(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
+    try:
+        return conn.execute(_NUDGE_CLAIM, {**_nudge_params(now), "id": reminder_id}).rowcount == 1
+    except sqlite3.IntegrityError:
+        return False
+
+
+def _nudge(
+    conn: sqlite3.Connection, now: int, channel: str, only_address: str | None, send: Callable[[Outbound], None]
+) -> None:
+    """The one nudge of a reminder that waits too long: claim (commit), send. A failed send keeps the claim:
+    at most once, like after a crash (R-1b-3), never a retry loop against a sender that is down."""
+    nudged = 0
+    for reminder_id in _nudge_rows(conn, now, channel, only_address):
+        if not _claim_nudge(conn, reminder_id, now):
+            continue
+        text, _due_at, member_channel, address, active = conn.execute(_FRESH, (reminder_id,)).fetchone()
+        if not active:
+            continue
+        try:
+            send(Outbound(Sender(member_channel, address), render_nudge(text)))
+        except BrokenPipeError:
+            raise
+        except Exception as exc:
+            log.warning("nudge send failed: %s", type(exc).__name__)
+            continue
+        nudged += 1
+    if nudged:
+        log.info("nudges sent: %d", nudged)
+
+
 def tick(
     conn: sqlite3.Connection,
     now: int,
@@ -166,4 +261,6 @@ def tick(
         done += 1
     if done:
         log.info("reminders done: %d", done)
+    if not in_quiet_hours(now):  # E5 holds only what moss sends unasked: the nudge waits, it is not dropped
+        _nudge(conn, now, channel, only_address, send)
     return Tick(done, failed)

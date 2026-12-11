@@ -27,6 +27,7 @@ def test_help_text_exact() -> None:
     assert HELP_TEXT == (
         "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
         "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
+        "Erledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\n"
         "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
         "Hilfe: diese Übersicht."
     )

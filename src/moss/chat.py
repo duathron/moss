@@ -5,15 +5,15 @@ No log line carries a text, an address or an id.
 
 Order of the database calls (binding): everything that only shapes the reply runs BEFORE `confirm.answer`, so a
 failure there decides nothing and the offer stays pending. After `answer` has committed, the only database calls
-are the ones that ARE the requested action (`state.pause`, `state.resume`, `confirm.offer`); a failure in one of
-those propagates (no reply, the app audits `handler_failed`) and can never hide a committed save.
+are the ones that ARE the requested action (`state.pause`, `state.resume`, `confirm.offer`, `receipt.settle`); a
+failure in one of those propagates (no reply, the app audits `handler_failed`) and can never hide a committed save.
 """
 
 import sqlite3
 from datetime import datetime
 from typing import Final
 
-from moss import app, confirm, state
+from moss import app, confirm, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ASK_TEXT,
@@ -23,16 +23,22 @@ from moss.cli_text import (
     FAILED_TEXT,
     FIRST_CONTACT_TEXT,
     HELP_TEXT,
+    LATER_FAILED_TEXT,
+    LATER_TEXT,
     NO_TEXT_TEXT,
     NO_TIME_TEXT,
     NOT_PAUSED_TEXT,
+    NOTHING_OPEN_TEXT,
+    OPEN_NOTE,
     PAST_TEXT,
     PAUSE_NOTE,
     PAUSED_TEXT,
+    RECEIPT_TEXT,
     RESUMED_TEXT,
     SAVED_TEXT,
+    SNOOZE_UNCLEAR_TEXT,
 )
-from moss.parse import Proposal, Unclear, parse
+from moss.parse import Proposal, Unclear, parse, snooze
 from moss.scheduler import TZ
 
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
@@ -45,6 +51,19 @@ def when_text(at: datetime) -> str:
 
 def hhmm(ts: int) -> str:
     return f"{datetime.fromtimestamp(ts, TZ):%H:%M}"
+
+
+def settled_text(result: receipt.Settled) -> str:
+    if result.outcome == "done":
+        return RECEIPT_TEXT.format(text=result.text) + (
+            OPEN_NOTE.format(n=result.open_left) if result.open_left else ""
+        )
+    if result.outcome == "later":
+        assert result.due_at is not None  # noqa: S101 - `later` always carries the due time of its copy
+        return LATER_TEXT.format(when=when_text(datetime.fromtimestamp(result.due_at, TZ)), text=result.text)
+    if result.outcome == "none":
+        return NOTHING_OPEN_TEXT
+    return LATER_FAILED_TEXT
 
 
 def respond(conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime) -> list[Outbound]:
@@ -67,10 +86,22 @@ def respond(conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetim
         core = FAILED_TEXT
     else:  # "none" or "dropped"
         command = state.command(msg.text)
+        later = None
+        if answered.outcome == "dropped":
+            # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
+            command = None if command == "done" else command
+        elif command is None:
+            later = snooze(msg.text, now)
         if command == "pause":
             core = PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts)))
         elif command == "weiter":
             core = RESUMED_TEXT if state.resume(conn, member_id, now_ts) else NOT_PAUSED_TEXT
+        elif command == "done":
+            core = settled_text(receipt.settle(conn, member_id, "done", now_ts))
+        elif isinstance(later, Unclear):
+            core = SNOOZE_UNCLEAR_TEXT
+        elif later is not None:
+            core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
             parsed = parse(msg.text, now)
             if isinstance(parsed, Proposal):

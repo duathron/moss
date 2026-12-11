@@ -454,3 +454,111 @@ def test_p13_weiter_in_a_later_run_releases_the_reminder(tmp_path: Path) -> None
     assert r.stdout == b"Pause beendet. Wartende Erinnerungen schicke ich dir gleich.\n"
     r = run_moss(["--channel", "cli", "--db", p], b"")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"Erinnerung: Zahnarzt Muster\n", b"")
+
+
+# --- part 1b, row B35: erledigt, später and the nudge through the real entry point ---
+
+NOTHING_OPEN = "Es wartet gerade nichts auf deine Antwort."
+MUSTER = "Zahnarzt Muster"
+SENT_NOW = f"Erinnerung: {MUSTER}\n".encode()
+
+
+def rows(path: str, sql: str) -> list[tuple[object, ...]]:
+    c = sqlite3.connect(path)
+    try:
+        return c.execute(sql).fetchall()
+    finally:
+        c.close()
+
+
+def test_b35a_erledigt_settles_the_reminder_sent_at_start(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-60))
+    r = run_moss(["--channel", "cli", "--db", p], b"erledigt\n")
+    reply = f"{FIRST_CONTACT}Erledigt: „{MUSTER}“. Danke.\n"
+    assert (r.returncode, r.stdout, r.stderr) == (0, SENT_NOW + reply.encode(), b"")
+    assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "done")]
+
+
+def test_b35a_null_control_without_a_reminder_nothing_is_settled(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    r = run_moss(["--channel", "cli", "--db", p], b"erledigt\n")
+    assert (r.returncode, r.stdout, r.stderr) == (0, f"{FIRST_CONTACT}{NOTHING_OPEN}\n".encode(), b"")
+    assert rows(p, "SELECT count(*) FROM receipt") == [(0,)]
+
+
+def test_b35b_later_with_a_duration_adds_a_copy_that_is_not_due_yet(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-60))
+    before = int(time.time())
+    r = run_moss(["--channel", "cli", "--db", p], "später 2 h\n".encode())
+    after = int(time.time())
+    assert (r.returncode, r.stderr) == (0, b"")
+    out = r.stdout.decode()
+    assert out.startswith(SENT_NOW.decode() + FIRST_CONTACT + "Gut, ich erinnere dich am ")
+    assert out.endswith(f" noch einmal an „{MUSTER}“.\n")
+    due = rows(p, "SELECT due_at FROM reminder WHERE id = 2")[0][0]
+    assert isinstance(due, int)
+    assert before // 60 * 60 + 7200 - 60 <= due <= after // 60 * 60 + 7200 + 60  # minute start plus two hours
+    assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "later")]
+    again = run_moss(["--channel", "cli", "--db", p], b"")
+    assert (again.returncode, again.stdout, again.stderr) == (0, b"", b"")
+
+
+def test_b35b_null_control_without_later_there_is_no_copy(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    add_reminder_cli(p, iso(-60))
+    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
+    assert (r.returncode, r.stderr) == (0, b"")
+    assert rows(p, "SELECT count(*) FROM reminder") == [(1,)]
+    assert rows(p, "SELECT count(*) FROM receipt") == [(0,)]
+
+
+def berlin_quiet() -> bool:
+    """An independent oracle: the Berlin hour from the clock, the limits 23 and 6 as literals."""
+    hour = datetime.now(TZ).hour
+    return hour >= 23 or hour < 6
+
+
+def nudge_scenario(tmp_path: Path, attempt: int) -> tuple[bool | None, bytes, list[tuple[object, ...]], bytes]:
+    """Send at start, set the send time back 1900 s, start again: (quiet or None, second stdout, nudges, third)."""
+    base = tmp_path / f"try{attempt}"
+    base.mkdir()
+    p = enrolled(base)
+    add_reminder_cli(p, iso(-60))
+    assert run_moss(["--channel", "cli", "--db", p], b"").stdout == SENT_NOW
+    c = sqlite3.connect(p)
+    c.execute("UPDATE reminder SET done_at = done_at - 1900 WHERE id = 1")
+    c.commit()
+    c.close()
+    quiet_before = berlin_quiet()
+    second = run_moss(["--channel", "cli", "--db", p], b"")
+    quiet_after = berlin_quiet()
+    third = run_moss(["--channel", "cli", "--db", p], b"")
+    assert second.returncode == 0
+    assert second.stderr == b""
+    quiet = quiet_before if quiet_before == quiet_after else None
+    return quiet, second.stdout, rows(p, "SELECT reminder_id FROM nudge"), third.stdout
+
+
+def settled_scenario(tmp_path: Path) -> tuple[bool, bytes, list[tuple[object, ...]], bytes]:
+    for attempt in range(3):
+        quiet, out, nudges, third = nudge_scenario(tmp_path, attempt)
+        if quiet is not None:  # the clock did not cross the edge of the quiet hours during the run
+            return quiet, out, nudges, third
+    raise AssertionError("the clock crossed the quiet edge in three runs in a row")
+
+
+def test_b35c_the_nudge_comes_once_outside_the_quiet_hours(tmp_path: Path) -> None:
+    quiet, second, nudges, third = settled_scenario(tmp_path)
+    if not quiet:
+        assert second == f"Noch offen: {MUSTER}\nAntworte erledigt oder später.\n".encode()
+        assert nudges == [(1,)]
+        assert third == b""  # never a second one
+
+
+def test_b35c_in_quiet_hours_only_absence(tmp_path: Path) -> None:
+    """Absence only: in the quiet hours nothing is sent and no nudge row exists. It is no proof of the nudge."""
+    quiet, second, nudges, third = settled_scenario(tmp_path)
+    if quiet:
+        assert (second, nudges, third) == (b"", [], b"")

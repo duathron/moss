@@ -11,11 +11,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
 
-from moss.scheduler import TZ, text_ok
+from moss import state
+from moss.scheduler import SNOOZE_DEFAULT_SECONDS, SNOOZE_MAX_SECONDS, SNOOZE_MIN_SECONDS, TZ, text_ok
 
 Missing = Literal["time", "text"]
 
 MAX_WHEN: Final = 64
+MAX_SNOOZE_REST: Final = 24
+MAX_SNOOZE_TEXT: Final = 64  # a snooze sentence is short; a longer raw text is cut before NFKC can inflate it
 MAX_YEAR_AHEAD: Final = 5
 
 
@@ -42,6 +45,10 @@ _REL: Final = re.compile(
     r"(?:(?P<min>minute|minuten|min)|(?P<hour>stunde|stunden|std)|(?P<day>tag|tagen))",
     re.IGNORECASE,
 )
+
+_LATER_WORDS: Final = frozenset({"später", "spaeter"})
+_SNOOZE_UNIT: Final = re.compile(r"(?P<n>[0-9]+)\s*(?P<unit>[^0-9\s]\S*)")
+_UNIT_ALIAS: Final = {"h": "stunden"}
 
 _DAY_PART: Final = (
     r"(?:(?P<word>heute|morgen|übermorgen|uebermorgen)"
@@ -183,3 +190,48 @@ def parse(message: str, now: datetime) -> Proposal | Unclear | None:
     if not text_ok(text):
         return Unclear("text")
     return Proposal(at, text)
+
+
+def _snooze_rel(rest: str) -> str:
+    """`in <n> <unit>` for the rest of a snooze sentence, in the shape `_REL` reads; the rest stays as it is."""
+    rest = rest.removeprefix("in ")
+    if rest.startswith("eine "):
+        rest = "einer " + rest[len("eine ") :]
+    m = _SNOOZE_UNIT.fullmatch(rest)
+    if m is not None:
+        rest = f"{m['n']} {_UNIT_ALIAS.get(m['unit'], m['unit'])}"
+    return "in " + rest
+
+
+def snooze(text: str, now: datetime) -> datetime | Unclear | None:
+    """`später [in] <n> <min|h>`: when the copy falls due. `None` is no snooze sentence; `Unclear("time")` is a
+    snooze sentence with a duration that is not usable (never guessed, never set to the default)."""
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    unclear = Unclear("time")
+    if len(text) > MAX_SNOOZE_TEXT:
+        return None
+    words = state.normalize(text).split(None, 1)
+    if not words or words[0] not in _LATER_WORDS:
+        return None
+    rest = words[1] if len(words) > 1 else ""
+    if len(rest) > MAX_SNOOZE_REST:
+        return None
+    rest = " ".join(rest.split())
+    try:
+        start = now.astimezone(TZ)
+        if not rest:
+            return datetime.fromtimestamp(start.timestamp() + SNOOZE_DEFAULT_SECONDS, TZ)
+        rel = _snooze_rel(rest)
+        m = _REL.fullmatch(rel)
+        if m is None or m["day"] is not None:
+            return unclear
+        at = _build(rel, start)
+        if at is None:
+            return unclear
+        minute_start = start.replace(second=0, microsecond=0).timestamp()
+        if not SNOOZE_MIN_SECONDS <= at.timestamp() - minute_start <= SNOOZE_MAX_SECONDS:
+            return unclear
+        return at
+    except ValueError, OverflowError:
+        return unclear

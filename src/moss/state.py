@@ -11,9 +11,10 @@ from typing import Final, Literal
 
 PAUSE_SECONDS: Final = 7200
 
-Command = Literal["pause", "weiter"]
+Command = Literal["pause", "weiter", "done"]
 
 _PAUSE_WORDS: Final = frozenset({"pause", "stopp", "stop"})
+_DONE_WORDS: Final = frozenset({"erledigt", "ok", "okay", "gemacht"})
 _SEPARATORS: Final = ",.!"
 _POLITE: Final = "bitte"
 
@@ -26,17 +27,25 @@ def _cut(t: str) -> str:
     return t[:i]
 
 
-def command(text: str) -> Command | None:
-    """An exact command word, optionally followed by `bitte`; anything else is not a command."""
+def normalize(text: str) -> str:
+    """NFKC, trimmed, casefolded, without trailing `,.!` and without a `bitte` that follows a separator (linear)."""
     t = _cut(unicodedata.normalize("NFKC", text).strip().casefold())
     if t.endswith(_POLITE):
         head = t[: -len(_POLITE)]
         if head and _cut(head) != head:  # a separator stands before `bitte`
             t = _cut(head)
+    return t
+
+
+def command(text: str) -> Command | None:
+    """An exact command word, optionally followed by `bitte`; anything else is not a command."""
+    t = normalize(text)
     if t in _PAUSE_WORDS:
         return "pause"
     if t == "weiter":
         return "weiter"
+    if t in _DONE_WORDS:
+        return "done"
     return None
 
 

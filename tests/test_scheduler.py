@@ -137,8 +137,8 @@ def test_e7_idempotent(tmp_path: Path) -> None:
     s = Sink()
     assert run_tick(c, NOW, s) == Tick(1, 0)
     assert run_tick(c, NOW, s) == Tick(0, 0)
-    assert run_tick(c, NOW + 10_000, s) == Tick(0, 0)
-    assert len(s.sent) == 1
+    assert run_tick(c, NOW + 10_000, s) == Tick(0, 0)  # nothing is due again; the unanswered reminder is nudged once
+    assert texts(s) == [f"Erinnerung: {TEXT}", scheduler.render_nudge(TEXT)]
 
 
 # E8

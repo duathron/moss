@@ -51,8 +51,8 @@ def test_constants_are_pinned() -> None:
     assert llm.MAX_OPTION_DESC == 300
     assert llm.MAX_OPTIONS == 26
     assert llm.MAX_WHEN == 64
-    assert llm.MAX_TEXT == 500
-    assert llm.NUM_PREDICT == 120
+    assert llm.MAX_TEXT == 275
+    assert llm.NUM_PREDICT == 160
     assert llm.KEEP_ALIVE == "30m"
     assert llm.TEMPERATURE == 0
     assert llm.CHAT_PATH == "/api/chat"
@@ -223,7 +223,7 @@ def test_v5_intent_must_be_one_of_the_options_exactly(intent: Any) -> None:
     ("field", "value"),
     [
         ("when", "x" * 65),
-        ("text", "y" * 501),
+        ("text", "y" * 276),
         ("when", 5),
         ("text", 5),
         ("when", None),
@@ -247,7 +247,7 @@ def test_v5_when_and_text(field: str, value: Any) -> None:
 
 
 def test_v5_limits_are_inclusive_and_empty_is_valid() -> None:
-    assert read(fields(when="w" * 64, text="t" * 500)) == Reading("reminder", "w" * 64, "t" * 500)
+    assert read(fields(when="w" * 64, text="t" * 275)) == Reading("reminder", "w" * 64, "t" * 275)
     assert read(fields(when="", text="")) == Reading("reminder", "", "")
     assert read(fields(intent="other", when="", text="")) == Reading("other", "", "")
 
@@ -314,7 +314,7 @@ def test_v8_request_shape() -> None:
     assert req["model"] == MODEL
     assert req["stream"] is False
     assert req["think"] is False
-    assert req["options"] == {"temperature": 0, "num_predict": 120}
+    assert req["options"] == {"temperature": 0, "num_predict": 160}
     assert req["keep_alive"] == "30m"
     assert "tools" not in req
     assert "seed" not in req
@@ -323,7 +323,7 @@ def test_v8_request_shape() -> None:
         "properties": {
             "intent": {"type": "string", "enum": list(LABELS)},
             "when": {"type": "string", "maxLength": 64},
-            "text": {"type": "string", "maxLength": 500},
+            "text": {"type": "string", "maxLength": 275},
         },
         "required": ["intent", "when", "text"],
         "additionalProperties": False,
@@ -730,3 +730,10 @@ def test_l1_mirror_null_control_broken_real_answers_fail() -> None:
         with pytest.raises(_Abort) as info:
             llm.parse_reply(path.read_bytes(), ("only_other",))
         assert info.value.reason == "schema"
+
+
+def test_max_text_counts_characters_not_bytes() -> None:
+    umlauts = "äöüß" * 68 + "äöü"  # 275 characters, 550 bytes
+    assert len(umlauts) == 275
+    assert read(fields(text=umlauts)) == Reading("reminder", "", umlauts)
+    assert reason(read(fields(text=umlauts + "ä"))) == "schema"

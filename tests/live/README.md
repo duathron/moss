@@ -14,3 +14,11 @@ unloads only its own model at the end. Run it by hand, never in CI:
 `MOSS_LIVE_URL` (default `http://127.0.0.1:11434`) names the server; a private address is released for the run through
 `netguard.allow_from_env`. The output holds numbers and names, never an address. `fixtures/chat_*.json` are the real
 answers of L1; `tests/test_llm_wire.py` runs them through the validator in the normal suite.
+
+### Known residual: cold start under load
+
+`CALL_TIMEOUT` stays at 30 s (owner decision 2026-12-11), and the model is not kept warm. Measured cold starts of the
+27B model were 21-24 s on an idle machine and above 30 s once under load (a first call returned `Failure("timeout")`
+at 30.0 s, while the server finished loading afterwards). A message after idle time can therefore fall back to the code
+parser. `keep_alive` (30 m) only delays unloading. Answer budget: `MAX_TEXT` 275 and `NUM_PREDICT` 160; the largest
+natural answer used 121 tokens, all probe cases end with `done_reason=stop`, the largest body is 776 bytes.

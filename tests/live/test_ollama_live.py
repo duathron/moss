@@ -301,11 +301,15 @@ def test_l6_the_probe_goes_through_the_adapter() -> None:
 
 def worst_cases() -> dict[str, tuple[Any, str]]:
     long_text = ("Erinnere mich an Müller äöüß € " * 20)[:600]
+    block_umlauts = ("Müller äöüß Größe Übung Käse Öl € " * 10)[:275]
+    block_ascii = ("Mueller Gruesse about the garden party plan " * 10)[:275]
     labels32 = {chr(ord("a") + i) * 1: f"Label {chr(ord('a') + i)}." for i in range(25)}
     labels32["z" * 32] = "The longest label this adapter accepts."
     return {
         "short sentence": (PROBE_OPTIONS, PROBE_SENTENCES[0]),
-        "500 multibyte characters of text": (PROBE_OPTIONS, "Erinnere mich: " + long_text),
+        "275 characters with umlauts": (PROBE_OPTIONS, "Erinnere mich morgen an: " + block_umlauts),
+        "275 characters ASCII": (PROBE_OPTIONS, "Erinnere mich morgen an: " + block_ascii),
+        "600 multibyte characters of text": (PROBE_OPTIONS, "Erinnere mich: " + long_text),
         "longest label, full schema": (labels32, PROBE_SENTENCES[1]),
     }
 
@@ -314,31 +318,41 @@ def test_l7_answer_size_worst_case(endpoint: Endpoint, live_model: str) -> None:
     rows = []
     chunked = 0
     largest = 0
+    evals: list[int] = []
     for name, (options, text) in worst_cases().items():
         adapter = OllamaLlm(object(), time.monotonic, model=live_model, options=options)  # type: ignore[arg-type]
-        payload = json.loads(adapter._request_body(text))
-        status, headers, body = http(endpoint, "POST", llm.CHAT_PATH, payload)
-        has_te = "transfer-encoding" in headers
-        chunked += has_te
-        size = int(headers["content-length"]) if "content-length" in headers else len(body)
-        largest = max(largest, size)
-        try:
-            llm.parse_reply(body, tuple(options))
-            verdict = "reading"
-        except llm._Abort as abort:
-            verdict = abort.reason
-        detail = json.loads(body)
-        shape = f"done_reason={detail.get('done_reason')} content_chars={len(str(detail['message']['content']))}"
-        rows.append(
-            f"{name}: {shape} status={status} body_bytes={len(body)} content_length={headers.get('content-length')} "
-            f"transfer_encoding={headers.get('transfer-encoding')} verdict={verdict}"
-        )
+        for mode, num_predict in (("shipped", llm.NUM_PREDICT), ("natural", 400)):
+            payload = json.loads(adapter._request_body(text))
+            payload["options"]["num_predict"] = num_predict
+            started = time.monotonic()
+            status, headers, body = http(endpoint, "POST", llm.CHAT_PATH, payload)
+            seconds = time.monotonic() - started
+            has_te = "transfer-encoding" in headers
+            chunked += has_te
+            size = int(headers["content-length"]) if "content-length" in headers else len(body)
+            largest = max(largest, size)
+            try:
+                llm.parse_reply(body, tuple(options))
+                verdict = "reading"
+            except llm._Abort as abort:
+                verdict = abort.reason
+            detail = json.loads(body)
+            if mode == "natural":
+                evals.append(detail["eval_count"])
+            inner = detail["message"]["content"]
+            rows.append(
+                f"{name} [{mode} num_predict={num_predict}]: done_reason={detail.get('done_reason')} "
+                f"eval_count={detail.get('eval_count')} content_chars={len(inner)} status={status} "
+                f"body_bytes={len(body)} content_length={headers.get('content-length')} "
+                f"transfer_encoding={headers.get('transfer-encoding')} latency_s={seconds:.2f} verdict={verdict}"
+            )
     for row in rows:
         print("LIVE-L7 " + row)
     say("L7", cases=len(rows), chunked=chunked, largest_body_bytes=largest, under_2048=largest < 2048)
+    print(f"LIVE-L7 max natural eval_count={max(evals)}")
     STATE["report"]["L7"]["rows"] = rows
-    # the measurement decides A13; a result of `chunked` > 0 goes to the owner, it is no test failure here
-    assert len(rows) == 3
+    # the measurement decides A13 and NUM_PREDICT; `chunked` > 0 goes to the owner, it is no test failure here
+    assert len(rows) == 10
 
 
 # ---- end: unload only our own model, show that /api/ps is empty ----

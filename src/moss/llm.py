@@ -28,8 +28,12 @@ MIN_OPTIONS: Final = 2
 MAX_OPTIONS: Final = 26
 MAX_LABEL: Final = 32
 MAX_WHEN: Final = 64
-MAX_TEXT: Final = 500
-NUM_PREDICT: Final = 120
+MAX_TEXT: Final = 275  # owner decision 2026-12-11: a longer text does not fit the answer budget (NUM_PREDICT)
+# Live probe L7 (2026-12-11, the installed 27B model): an answer for a text of 275 characters with umlauts used
+# eval_count 118 of the former 120 tokens (stop, barely); the largest natural eval_count over all probe cases was
+# 121. 160 keeps at least 25 % reserve over 121 (121 * 1.25 = 151.25); at 160 every probe case ends with
+# done_reason=stop.
+NUM_PREDICT: Final = 160
 TEMPERATURE: Final = 0
 KEEP_ALIVE: Final = "30m"
 CHAT_PATH: Final = "/api/chat"

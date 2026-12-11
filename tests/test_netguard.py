@@ -307,19 +307,22 @@ def test_n8_live_conftest_only_parses() -> None:
 # N9: the new test files themselves cannot reach around the guard
 
 
-def _new_test_files() -> list[Path]:
-    here = Path(__file__).parent
+# Exempt, with the reason: the container test of an older part starts docker through subprocess on purpose; it never
+# reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
+N9_EXEMPT = ("live/test_container_live.py",)
+
+
+def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
     found: set[Path] = set()
     for pattern in (
         "test_llm_*.py",
         "test_netguard.py",
         "netguard.py",
         "llm_world.py",
-        "live/test_ollama_live.py",
-        "live/conftest.py",
+        "live/*.py",
     ):
         found.update(here.glob(pattern))
-    return sorted(found)
+    return sorted(found - {here / name for name in N9_EXEMPT})
 
 
 def reach_around(path: Path, text: str | None = None) -> list[str]:
@@ -345,7 +348,9 @@ def reach_around(path: Path, text: str | None = None) -> list[str]:
 def test_n9_no_reach_around_in_the_new_test_files() -> None:
     files = _new_test_files()
     names = {p.name for p in files}
-    assert {"netguard.py", "test_netguard.py"} <= names
+    assert {"netguard.py", "test_netguard.py", "test_ollama_live.py", "conftest.py"} <= names
+    assert "test_container_live.py" not in names
+    assert all((Path(__file__).parent / name).is_file() for name in N9_EXEMPT)
     offenders = [b for p in files for b in reach_around(p)]
     assert offenders == []
 
@@ -565,3 +570,11 @@ def test_a_raw_connect_to_loopback_works() -> None:
 def test_create_connection_refuses_a_port_given_as_text() -> None:
     with pytest.raises(NetworkBlocked):
         socket.create_connection(("127.0.0.1", "80"), timeout=1)
+
+
+def test_n9_a_future_file_under_live_is_scanned_and_only_the_exempt_one_is_not(tmp_path: Path) -> None:
+    (tmp_path / "live").mkdir()
+    for name in ("live/test_future.py", "live/helper.py", *N9_EXEMPT, "test_llm_new.py"):
+        (tmp_path / name).write_text("")
+    found = {p.relative_to(tmp_path).as_posix() for p in _new_test_files(tmp_path)}
+    assert found == {"live/test_future.py", "live/helper.py", "test_llm_new.py"}

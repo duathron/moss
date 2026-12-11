@@ -213,9 +213,8 @@ class SocketTransport:
             sent += count
         buffer = b""
         while (end := buffer.find(b"\r\n\r\n")) < 0:
-            if (
-                len(buffer) >= _MAX_HEAD
-            ):  # no terminator yet and no valid head is this long; the head is checked once, below
+            # no terminator yet, and no valid head is this long; the finished head is checked once, below
+            if len(buffer) >= _MAX_HEAD:
                 raise _Abort("http")
             self._arm(sock, limit)
             chunk = sock.recv(_READ_SIZE)
@@ -446,6 +445,8 @@ class OllamaLlm:
             text.encode("utf-8")
         except UnicodeEncodeError:
             raise _Abort("schema") from None
+        if not math.isfinite(deadline):  # a caller bug (NaN would pass `rest <= 0`, inf would never end): no connection
+            raise _Abort("internal")
         rest = deadline - self._clock()
         if rest <= 0:
             raise _Abort("timeout")

@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -737,3 +738,45 @@ def test_max_text_counts_characters_not_bytes() -> None:
     assert len(umlauts) == 275
     assert read(fields(text=umlauts)) == Reading("reminder", "", umlauts)
     assert reason(read(fields(text=umlauts + "ä"))) == "schema"
+
+
+# ---- r2: the deadline, the character classes, the user message and the config limits at their edges
+
+
+@pytest.mark.parametrize("deadline", [math.nan, math.inf, -math.inf])
+def test_a_deadline_that_is_not_a_finite_number_fails_without_a_connection(deadline: float) -> None:
+    transport = FakeTransport(chat_reply())
+    result = OllamaLlm(transport, FakeClock(100.0), model=MODEL, options=OPTS).read("x", deadline)
+    assert result == Failure("internal")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("char", ["\x1f", "\x7f", "\x80", "\x9f", "\ud800", "\udfff"])
+def test_clean_rejects_the_first_and_last_control_and_the_surrogate_edges(char: str) -> None:
+    assert reason(read(fields(text="a" + char + "b"))) == "schema"
+    assert reason(read(fields(when=char))) == "schema"
+
+
+@pytest.mark.parametrize("char", [" ", "~", "\xa0", "퟿", "", " ", "é"])
+def test_clean_accepts_the_characters_next_to_the_rejected_ones(char: str) -> None:
+    assert read(fields(text="a" + char + "b")) == Reading("reminder", "", "a" + char + "b")
+
+
+@pytest.mark.parametrize("text", ["  lead", "trail  ", "\nnl first", "tab last\t", " \r\n mixed \n ", "  "])
+def test_the_user_message_is_the_text_byte_for_byte(text: str) -> None:
+    adapter, transport = make()
+    adapter.read(text, 1000.0)
+    assert json.loads(transport.calls[0]["body"])["messages"][1]["content"] == text
+
+
+def test_a_label_with_every_allowed_character_is_accepted() -> None:
+    label = "abcdefghijklmnopqrstuvwxyz_"
+    assert len(label) == 27
+    adapter = OllamaLlm(FakeTransport(chat_reply(label)), FakeClock(), model=MODEL, options={label: "x", "b": "y"})
+    assert adapter.read("x", 1000.0) == Reading(label, "", "")
+
+
+def test_the_model_name_limit_is_200_characters() -> None:
+    OllamaLlm(FakeTransport(), FakeClock(), model="m" * 200, options=OPTS)
+    with pytest.raises(LlmConfigError):
+        OllamaLlm(FakeTransport(), FakeClock(), model="m" * 201, options=OPTS)

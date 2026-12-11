@@ -102,6 +102,27 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     assert plants >= 100
 
 
+def names_llm_as_text(source: str) -> bool:
+    """A string constant that names the module (`importlib.import_module("moss.llm")`, `sys.modules["moss.llm"]`)."""
+    return any(
+        isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.split(".")[:2] == ["moss", "llm"]
+        for n in ast.walk(ast.parse(source))
+    )
+
+
+def test_s3_no_source_file_names_the_adapter_module_as_text() -> None:
+    assert [p.name for p in source_files() if names_llm_as_text(p.read_text())] == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    ['import_module("moss.llm")\n', 'x = "moss.llm.OllamaLlm"\n', 'import sys\nsys.modules["moss.llm"]\n'],
+)
+def test_s3_null_control_text_names_are_found(plant: str) -> None:
+    assert names_llm_as_text(plant)
+    assert not names_llm_as_text('x = "moss.llmx"\ny = "moss"\n')
+
+
 def test_s3_a_level_that_leaves_the_project_is_ignored() -> None:
     assert not touches_llm("from ...llm import X\n", ("moss",))
     assert not touches_llm("import moss.llmx\nfrom moss import llmx\nfrom moss.llmx import y\n", ("moss",))
@@ -196,8 +217,17 @@ NET_MODULES = (
     "selectors",
     "select",
     "telnetlib",
+    "_socket",
+    "socketserver",
+    "imaplib",
+    "poplib",
+    "nntplib",
+    "webbrowser",
+    "multiprocessing",
 )
-DYNAMIC_ATTRS = {("importlib", "import_module"), ("os", "system"), ("os", "popen")}
+# importing by a string name hides a module from the import scan, so nobody in src may use importlib at all
+DYNAMIC_MODULES = ("importlib",)
+DYNAMIC_ATTRS = {("importlib", "import_module"), ("os", "system"), ("os", "popen"), ("sys", "modules")}
 DYNAMIC_NAMES = {"__import__", "eval", "exec", "ctypes"}
 
 
@@ -221,9 +251,12 @@ def reaches_around(source: str, filename: str) -> list[str]:
         bad.append("subprocess")
     if "ctypes" in roots:
         bad.append("ctypes")
+    bad.extend(f"module {mod}" for mod in DYNAMIC_MODULES if mod in roots)
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Name) and node.id in DYNAMIC_NAMES:
             bad.append(f"name {node.id}")
+        if isinstance(node, ast.ImportFrom) and node.level == 0:
+            bad.extend(f"{node.module}.{a.name}" for a in node.names if (node.module, a.name) in DYNAMIC_ATTRS)
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
@@ -248,7 +281,12 @@ S1_PLANTS = (
     + [f"from {m} import x\n" for m in NET_MODULES]
     + ["import urllib.request\n", "import xmlrpc.client\n", "from http.client import HTTPConnection\n"]
     + ["import subprocess\n", "from subprocess import run\n"]
+    + ["import multiprocessing.connection\n", "from multiprocessing.connection import Client\n"]
+    # spelled out, so that dropping a module from NET_MODULES (which also builds the plants above) turns this red
+    + ["import _socket\n", "import socketserver\n", "import imaplib\n", "import webbrowser\n", "import poplib\n"]
     + ["x = __import__('socket')\n", "import importlib\nimportlib.import_module('socket')\n"]
+    + ["from importlib import import_module\nimport_module('socket')\n", "import importlib\n"]
+    + ["import sys\nsys.modules['socket']\n", "from sys import modules\n"]
     + ["import os\nos.system('x')\n", "import os\nos.popen('x')\n", "import ctypes\n", "eval('1')\n", "exec('1')\n"]
 )
 

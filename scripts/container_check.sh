@@ -101,6 +101,13 @@ dkc() {
     dk "$secs" compose -f "$tmp/compose.yaml" --project-directory "$tmp" "$@"
 }
 
+valid_id() { # a container id: one line of lower-case hex, 12 to 64 characters
+    case $1 in
+    *[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#1}" -ge 12 ] && [ "${#1}" -le 64 ]
+}
+
 neutralise() { # stdin -> stdout: no `::` can survive (workflow commands)
     sed -e ':a' -e 's/::/:\\:/' -e 'ta'
 }
@@ -201,16 +208,17 @@ esac
 # 6. reference container, recorded for the trap at once
 refid=$(dk 60 create --label moss-check=ref --network none moss:local 2>/dev/null) || {
     # docker may print the id and then fail (timeout kill after the create): keep it for the cleanup, but only a
-    # valid container id (one line of lower-case hex, 12 to 64 characters); anything else is dropped, never passed on
-    case $refid in
-    *[!0-9a-f]*) refid="" ;;
-    esac
-    if [ "${#refid}" -lt 12 ] || [ "${#refid}" -gt 64 ]; then
-        refid=""
-    fi
+    # valid container id; anything else is dropped, never passed on
+    valid_id "$refid" || refid=""
     echo "container_check: reference create failed" >&2
     exit 3
 }
+# the same check after a successful create: an invalid id from docker is an error (rc 3), and never reaches `rm`
+if ! valid_id "$refid"; then
+    refid=""
+    echo "container_check: reference create gave no valid container id" >&2
+    exit 3
+fi
 
 # 7. container policy on both inspects, plus the image id
 dk 60 inspect --format '{{json .}}' "$cid" >"$tmp/container.json" 2>/dev/null || exit 3

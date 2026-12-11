@@ -96,7 +96,7 @@ DEFAULTS = {
     "BS": "0",
     "RS": "0",
     "PSFAIL": "0",
-    "REFOUT": "def456",
+    "REFOUT": "def456def456",
     "REFRC": "0",
 }
 
@@ -372,7 +372,7 @@ def test_p10_happy_path_ok_cleanup_quiet_and_umask(tmp_path):
     assert in_order(
         calls,
         [
-            "rm -f def456",
+            "rm -f def456def456",
             "rm -f abc123",
             "ps -aq --filter label=com.docker.compose.project=moss",
             "rm -f ghi789",
@@ -466,7 +466,7 @@ def test_p13_cleanup_rm_of_recorded_ids_survives_failing_rm(tmp_path):
     assert in_order(
         r.calls(),
         [
-            "rm -f def456",
+            "rm -f def456def456",
             "rm -f abc123",
             "ps -aq --filter label=com.docker.compose.project=moss",
             "rm -f ghi789",
@@ -521,7 +521,11 @@ def test_p17_image_id_differs_keeps_policy_rc2(tmp_path):
 
 @pytest.mark.parametrize(
     "fail",
-    ["inspect --format {{json .}} abc123", "inspect --format {{json .}} def456", "inspect --format {{.Image}} abc123"],
+    [
+        "inspect --format {{json .}} abc123",
+        "inspect --format {{json .}} def456def456",
+        "inspect --format {{.Image}} abc123",
+    ],
 )
 def test_p18_inspect_failure_is_rc3(tmp_path, fail):
     # kills: S0480 S0483 S0484 S0485 S0493 S0496 S0497 S0498 S0506 S0510 S0511
@@ -676,7 +680,7 @@ def test_p30_cleanup_goes_on_when_its_own_ps_fails(tmp_path, rc, want):
     assert in_order(
         calls,
         [
-            "rm -f def456",
+            "rm -f def456def456",
             "rm -f abc123",
             "ps -aq --filter label=com.docker.compose.project=moss",
             "volume rm moss_moss-data",
@@ -689,25 +693,28 @@ def test_p30_cleanup_goes_on_when_its_own_ps_fails(tmp_path, rc, want):
 
 HEX12 = "0123456789ab"
 
+# (printed output, is it a valid container id): shared by the failed-create (p31) and the successful-create (p36) rows
+ID_ROWS = [
+    (HEX12, True),  # 12 = lower bound
+    ("a1" * 32, True),  # 64 = upper bound
+    ("0123456789abcdef" * 4, True),  # all 16 hex digits, 64 characters (`f` is the top of the range)
+    ("ffffffffffff", True),  # 12 characters, only `f`
+    ("0123456789a", False),  # 11
+    ("a" * 65, False),  # 65
+    ("def456", False),  # hex but short
+    ("", False),
+    ("Error response from daemon: boom", False),
+    ("0123456789ab\n0123456789cd", False),  # two lines
+    ("0123456789AB", False),  # upper case is not a container id
+    ("0123456789ab; touch x", False),
+    ("ghijklmnopqr", False),  # 12 characters, letters just past the hex range
+]
 
-@pytest.mark.parametrize(
-    ("out", "kept"),
-    [
-        (HEX12, True),  # 12 = lower bound
-        ("a1" * 32, True),  # 64 = upper bound
-        ("0123456789a", False),  # 11
-        ("a" * 65, False),  # 65
-        ("def456", False),  # hex but short
-        ("", False),
-        ("Error response from daemon: boom", False),
-        ("0123456789ab\n0123456789cd", False),  # two lines
-        ("0123456789AB", False),  # upper case is not a container id
-        ("0123456789ab; touch x", False),
-    ],
-)
+
+@pytest.mark.parametrize(("out", "kept"), ID_ROWS)
 def test_p31_failed_reference_create_keeps_only_a_valid_printed_id(tmp_path, out, kept):
     # kills: S0472 (`refid=""` removed -> the printed id is lost) and the mutants of its replacement: no validation
-    # (garbage reaches `rm -f`), the hex case removed, `-lt 12`/`-gt 64` changed, `||` -> `&&` between the bounds
+    # (garbage reaches `rm -f`), the hex range cut (`a-e`, `a-z`), `-ge 12`/`-le 64` changed, `&&` -> `||` in the bounds
     r = Rig(tmp_path, REFOUT=out, REFRC=1)
     proc = r.run()
     assert proc.returncode == 3, proc.stderr
@@ -795,3 +802,56 @@ def test_p35_executable_cli_plugins_are_linked_into_the_temp_docker_config(tmp_p
     assert "PL docker-buildx docker-compose " in lines
     assert f"PLL docker-compose {r.plugins}/docker-compose" in lines
     assert f"PLL docker-buildx {r.plugins}/docker-buildx" in lines
+
+
+# ------------------------------------------------------------ fix round 6: reference id on success, python isolation
+
+
+@pytest.mark.parametrize(("out", "valid"), ID_ROWS)
+def test_p36_successful_reference_create_must_print_a_valid_id(tmp_path, out, valid):
+    # kills: the new check after a successful create removed / negated / left out, `refid=""` before the exit removed,
+    # its message or rc changed, and the shared `valid_id` bounds and hex range (same rows as p31)
+    r = Rig(tmp_path, REFOUT=out, REFRC=0)
+    proc = r.run()
+    removed = [c for c in r.calls() if c.startswith("rm -f")]
+    if valid:
+        assert proc.returncode == 0, proc.stderr
+        assert "container_check: OK" in proc.stdout
+        assert removed == [f"rm -f {out}", "rm -f abc123", "rm -f ghi789"]
+        assert f"inspect --format {{{{json .}}}} {out}" in r.calls()
+    else:
+        assert proc.returncode == 3, proc.stderr
+        assert "container_check: reference create gave no valid container id" in proc.stderr.splitlines()
+        assert "container_check: reference create failed" not in proc.stderr
+        assert removed == ["rm -f abc123", "rm -f ghi789"]
+        assert not any(c.startswith(("inspect", "start")) for c in r.calls())
+    assert list(r.scratch.iterdir()) == []
+
+
+HOOK = """import os, sys
+with open(os.environ["PLANT_MARKER"], "a", encoding="utf-8") as f:
+    f.write(" ".join(sys.orig_argv) + "\\n")
+"""
+
+
+def test_p37_every_python_call_runs_isolated(tmp_path):
+    # kills: `-I` dropped from the version probe, the policy run, or the smoke-line filter. A `sitecustomize.py` on
+    # PYTHONPATH writes a marker (with the python command line) when a python starts without `-I`.
+    plant = tmp_path / "plant"
+    plant.mkdir()
+    (plant / "sitecustomize.py").write_text(HOOK, encoding="utf-8")
+    control = tmp_path / "control-marker"
+    subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "pass"],
+        env={"PYTHONPATH": str(plant), "PLANT_MARKER": str(control)},
+        check=True,
+        timeout=60,
+    )
+    assert control.exists(), "wrong-reason guard: the planted hook must run for a python without -I"
+    marker = tmp_path / "marker"
+    # a smoke mismatch (rc 5) reaches all three python calls: probe, policy steps, smoke-line filter
+    r = Rig(tmp_path, SERR="other\n")
+    proc = r.run(env_extra={"PYTHONPATH": str(plant), "PLANT_MARKER": str(marker)})
+    assert proc.returncode == 5, proc.stderr
+    assert any(x.startswith("container_check: smoke mismatch rc=3 stderr=other") for x in proc.stderr.splitlines())
+    assert not marker.exists(), marker.read_text(encoding="utf-8") if marker.exists() else ""

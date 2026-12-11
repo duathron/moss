@@ -38,10 +38,34 @@ if skipped > 0 and os.environ.get("CI") == "true":
     sys.exit("a test was skipped in CI (skips are allowed only on a local run)")
 '
 
+# The two container pin files must show at least this many tests (skipped ones count, they are still in the junit
+# file). A PR-added conftest.py (collect_ignore, deselect) or a CLI option cannot drop them without a red run.
+# Raise the numbers when tests are added to these files; lowering them needs a reviewed change here.
+PINS_PY='
+import sys
+import xml.etree.ElementTree as ET
+
+MINIMUM = {"tests.test_container_check_shell_pins": 100, "tests.test_container_policy_pins": 88}
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (ET.ParseError, OSError) as exc:
+    sys.exit(f"junit unreadable (pytest did not finish?): {exc}")
+seen = {}
+for case in root.iter("testcase"):
+    seen[case.get("classname", "")] = seen.get(case.get("classname", ""), 0) + 1
+short = [f"{name}: {seen.get(name, 0)} < {least}" for name, least in MINIMUM.items() if seen.get(name, 0) < least]
+if short:
+    sys.exit("pin tests missing from the run: " + "; ".join(short))
+print("pins: " + ", ".join(f"{name}={seen[name]}" for name in MINIMUM))
+'
+
+# `-c pyproject.toml`: the one pytest config. A PR-added pytest.ini, tox.ini or setup.cfg (they win over
+# pyproject.toml) cannot change the options, the timeout or the test paths.
 step sync uv sync --locked
 step format uv run ruff format --check .
 step lint uv run ruff check .
-step pytest uv run pytest --junitxml="$junit"
+step pytest uv run pytest -c pyproject.toml --junitxml="$junit"
 step count python3 -I -c "$COUNT_PY" "$junit"
+step pins python3 -I -c "$PINS_PY" "$junit"
 
 echo "check.sh: OK"

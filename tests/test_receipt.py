@@ -1,5 +1,6 @@
 """Part 1b: `receipt.settle`, the one transaction behind `erledigt` and `später` (rows B9-B12, B14, B29, B37)."""
 
+import dataclasses
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -272,3 +273,11 @@ def test_b37_a_text_with_sql_characters_is_only_bound(w: World, text: str) -> No
     assert [r[2] for r in reminders(w)] == [text, text]
     w.conn.execute("UPDATE reminder SET done_at = ?, outcome = 'sent' WHERE id = 2", (NOW + 1800,))  # the copy went out
     assert receipt.settle(w.conn, M1, "done", NOW + 1801).text == text
+
+
+def test_settled_is_frozen_and_hashable() -> None:
+    settled = Settled("none", None, 0, None)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        settled.outcome = "done"  # type: ignore[misc]
+    assert isinstance(hash(settled), int)
+    assert hash(settled) == hash(Settled("none", None, 0, None))

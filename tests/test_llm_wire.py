@@ -4,10 +4,12 @@ import hashlib
 import inspect
 import json
 import logging
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
-from llm_world import FakeClock, FakeTransport, chat_reply
+from llm_world import PROBE_OPTIONS, PROBE_SENTENCES, FakeClock, FakeTransport, chat_reply
 from netguard import NetworkBlocked
 
 from moss import llm
@@ -694,3 +696,37 @@ def test_t7_the_rest_is_taken_at_the_call() -> None:
     clock.now = 49.0
     adapter.read("x", 50.0)
     assert transport.calls[2]["timeout"] == 1.0
+
+
+# L1 mirror: the real answers of the live probe pass the same validator
+
+FIXTURES = Path(__file__).parent / "live" / "fixtures"
+
+
+def real_answers() -> list[Path]:
+    return sorted(FIXTURES.glob("chat_*.json"))
+
+
+def test_l1_mirror_real_answers_pass_the_validator() -> None:
+    files = real_answers()
+    assert len(files) == len(PROBE_SENTENCES) == 10
+    for path in files:
+        data = path.read_bytes()
+        assert re.search(rb"\d+\.\d+\.\d+\.\d+", data) is None  # no address in a fixture
+        result = llm.parse_reply(data, tuple(PROBE_OPTIONS))
+        assert isinstance(result, Reading)
+        assert result.intent in PROBE_OPTIONS
+
+
+def test_l1_mirror_null_control_broken_real_answers_fail() -> None:
+    for path in real_answers():
+        envelope = json.loads(path.read_bytes())
+        for key, value in (("done", False), ("done_reason", "length"), ("message", None)):
+            broken = dict(envelope)
+            broken[key] = value
+            with pytest.raises(_Abort) as info:
+                llm.parse_reply(json.dumps(broken).encode(), tuple(PROBE_OPTIONS))
+            assert info.value.reason == "schema"
+        with pytest.raises(_Abort) as info:
+            llm.parse_reply(path.read_bytes(), ("only_other",))
+        assert info.value.reason == "schema"

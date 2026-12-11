@@ -200,7 +200,14 @@ esac
 
 # 6. reference container, recorded for the trap at once
 refid=$(dk 60 create --label moss-check=ref --network none moss:local 2>/dev/null) || {
-    refid=""
+    # docker may print the id and then fail (timeout kill after the create): keep it for the cleanup, but only a
+    # valid container id (one line of lower-case hex, 12 to 64 characters); anything else is dropped, never passed on
+    case $refid in
+    *[!0-9a-f]*) refid="" ;;
+    esac
+    if [ "${#refid}" -lt 12 ] || [ "${#refid}" -gt 64 ]; then
+        refid=""
+    fi
     echo "container_check: reference create failed" >&2
     exit 3
 }

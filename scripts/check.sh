@@ -3,6 +3,7 @@
 # Pytest runs under a per-test timeout (pyproject.toml: timeout = 30). Never raise it to 0.
 # After pytest the junit file must show tests that really ran: a test module that ends the
 # process with exit code 0 (os._exit(0)) makes pytest return 0 with zero tests, and writes no junit.
+# With CI=true no test may be skipped (the shell pins skip on macOS, so a local run allows skips).
 set -eu
 
 step() {
@@ -19,6 +20,7 @@ junit=$(mktemp "${TMPDIR:-/tmp}/check-junit.XXXXXX")
 trap 'rm -f "$junit"' EXIT
 
 COUNT_PY='
+import os
 import sys
 import xml.etree.ElementTree as ET
 
@@ -32,6 +34,8 @@ bad += sum(int(s.get("errors", 0)) for s in suites)
 print(f"junit: tests={total} skipped={skipped} failures+errors={bad}")
 if total - skipped <= 0 or bad > 0:
     sys.exit("no test ran, or a test failed")
+if skipped > 0 and os.environ.get("CI") == "true":
+    sys.exit("a test was skipped in CI (skips are allowed only on a local run)")
 '
 
 step sync uv sync --locked

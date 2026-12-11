@@ -20,11 +20,22 @@ assert MATCH, "COUNT_PY block not found in scripts/check.sh"
 COUNT_PY = MATCH.group(1)
 
 
-def run_count(tmp_path: Path, xml: str, code: str = COUNT_PY) -> subprocess.CompletedProcess[str]:
+def run_count(
+    tmp_path: Path, xml: str, code: str = COUNT_PY, ci: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """`ci` is the value of CI the snippet sees; None = unset (the outer CI value never leaks in)."""
     junit = tmp_path / "junit.xml"
     junit.write_text(xml, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "CI"}
+    if ci is not None:
+        env["CI"] = ci
     return subprocess.run(
-        [sys.executable, "-I", "-c", code, str(junit)], capture_output=True, text=True, timeout=30, check=False
+        [sys.executable, "-I", "-c", code, str(junit)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env=env,
     )
 
 
@@ -92,6 +103,32 @@ def test_null_control_without_the_zero_test_condition_an_all_skipped_run_is_gree
     assert run_count(tmp_path, suite(3, skipped=3), weakened).returncode == 0
     assert run_count(tmp_path, suite(0), weakened).returncode == 0
     assert run_count(tmp_path, suite(3, skipped=3)).returncode != 0
+
+
+def test_ci_run_with_a_skipped_test_is_red_local_run_is_green(tmp_path: Path) -> None:
+    xml = suite(5, skipped=1)
+    local = run_count(tmp_path, xml)
+    assert local.returncode == 0
+    ci = run_count(tmp_path, xml, ci="true")
+    assert ci.returncode == 1
+    assert "a test was skipped in CI" in ci.stderr
+    assert "junit: tests=5 skipped=1 failures+errors=0" in ci.stdout
+
+
+@pytest.mark.parametrize("value", ["false", "1", "True", ""])
+def test_only_ci_true_exactly_forbids_skips(tmp_path: Path, value: str) -> None:
+    assert run_count(tmp_path, suite(5, skipped=1), ci=value).returncode == 0
+
+
+def test_ci_run_without_skips_is_green(tmp_path: Path) -> None:
+    assert run_count(tmp_path, suite(5), ci="true").returncode == 0
+
+
+def test_null_control_without_the_ci_skip_condition_a_ci_run_with_a_skip_is_green(tmp_path: Path) -> None:
+    weakened = COUNT_PY.replace('if skipped > 0 and os.environ.get("CI") == "true":', "if False:")
+    assert weakened != COUNT_PY
+    assert run_count(tmp_path, suite(5, skipped=1), weakened, ci="true").returncode == 0
+    assert run_count(tmp_path, suite(5, skipped=1), ci="true").returncode != 0
 
 
 # ---- 0m sweep pins (mutants that survived the first sweep) ----------------------------------------------------

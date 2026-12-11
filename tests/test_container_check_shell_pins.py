@@ -46,15 +46,20 @@ def test_p00_ci_preconditions():
 
 SHIM = r"""#!/bin/sh
 echo "D $*" >> "@@LOG@@"
+{ echo "== $*"; env | sort; } >> "@@LOG@@.env"
 @@FAIL@@
 case "$*" in
   "ps -aq --filter label=com.docker.compose.project=moss")
     n=$(cat "@@CNT@@" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "@@CNT@@"
+    if [ "$n" -ge 2 ] && [ "@@PSFAIL@@" = 1 ]; then exit 1; fi
     if [ "$n" = 1 ]; then printf '%s' "@@Q1@@"; else printf '%s' "@@LEFT@@"; fi ;;
   "volume ls --format {{.Name}} --filter name=moss_moss-data") printf '%s\n' "@@Q2@@" ;;
   "network ls --format {{.Name}} --filter name=moss_default") printf '%s\n' "@@Q3@@" ;;
   "ps -aq --filter label=moss-check=ref")
     echo "PL $(ls "$DOCKER_CONFIG/cli-plugins" | tr '\n' ' ')" >> "@@LOG@@"
+    for f in "$DOCKER_CONFIG"/cli-plugins/*; do
+      if [ -L "$f" ]; then echo "PLL $(basename "$f") $(readlink "$f")" >> "@@LOG@@"; fi
+    done
     printf '%s' "@@Q4@@" ;;
   *" config "*) echo '{}'; echo "P $(stat -c %a "$HOME/compose.yaml")" >> "@@LOG@@" ;;
   "build "*) printf 'line one\nbad::line\n'; sleep @@BS@@ ;;
@@ -62,7 +67,7 @@ case "$*" in
   "image inspect --format {{json .}} sha256:img") echo '{}' ;;
   *" create") : ;;
   *"-p moss ps -aq") printf '%s\n' "@@CID@@" ;;
-  "create --label moss-check=ref --network none moss:local") echo def456 ;;
+  "create --label moss-check=ref --network none moss:local") printf '%s\n' "@@REFOUT@@"; exit @@REFRC@@ ;;
   "inspect --format {{json .}} "*) echo '{}' ;;
   "inspect --format {{.Image}} abc123") echo "@@CIMG@@" ;;
   "start abc123") : ;;
@@ -90,6 +95,9 @@ DEFAULTS = {
     "VERRC": "0",
     "BS": "0",
     "RS": "0",
+    "PSFAIL": "0",
+    "REFOUT": "def456",
+    "REFRC": "0",
 }
 
 
@@ -99,7 +107,7 @@ def write_exec(path, text):
 
 
 class Rig:
-    def __init__(self, tmp_path, fail=None, rc=None, repo_compose=True, **kw):
+    def __init__(self, tmp_path, fail=None, rc=None, repo_compose=True, plugins_exec=False, **kw):
         self.tmp = tmp_path
         self.log = tmp_path / "log.txt"
         self.log.write_text("", encoding="utf-8")
@@ -136,7 +144,9 @@ class Rig:
         self.plugins = tmp_path / "plugins"
         self.plugins.mkdir()
         for name in ("docker-compose", "docker-buildx"):
-            (self.plugins / name).write_text("#!/bin/sh\n", encoding="utf-8")  # not executable
+            (self.plugins / name).write_text("#!/bin/sh\n", encoding="utf-8")  # not executable unless asked
+            if plugins_exec:
+                (self.plugins / name).chmod(0o755)
         self.timeout = tmp_path / "timeout"
         write_exec(self.timeout, f'#!/bin/sh\necho "T $1" >> "{self.log}"\nexec {REAL_TIMEOUT} "$@"\n')
 
@@ -153,13 +163,13 @@ class Rig:
         path.write_text(text, encoding="utf-8")
         return path
 
-    def run(self, args=None, docker=None, py=None, timeout=60, tmpdir=None):
+    def run(self, args=None, docker=None, py=None, timeout=60, tmpdir=None, env_extra=None):
         argv = [
             "/bin/sh",
             str(self.script(docker, py)),
             *(args if args is not None else [str(self.repo), str(self.policy)]),
         ]
-        env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(tmpdir or self.scratch)}
+        env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(tmpdir or self.scratch), **(env_extra or {})}
         proc = subprocess.run(  # noqa: S603
             argv,
             env=env,
@@ -176,6 +186,18 @@ class Rig:
 
     def lines(self):
         return self.log.read_text(encoding="utf-8").splitlines()
+
+    def envs(self):
+        """One dict per docker call: the environment the fake docker really saw."""
+        blocks, cur = [], None
+        for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines():
+            if line.startswith("== "):
+                cur = {}
+                blocks.append(cur)
+            elif cur is not None and "=" in line:
+                key, _, val = line.partition("=")
+                cur[key] = val
+        return blocks
 
 
 def in_order(calls, wanted):
@@ -638,3 +660,138 @@ def test_p29_second_signal_during_cleanup_is_not_trapped(tmp_path):
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
     assert proc.returncode == -signal.SIGHUP
+
+
+# ------------------------------------------------------------ fix round 5: pins from the r4 co-gate
+
+
+@pytest.mark.parametrize(("rc", "want"), [({}, 0), ({"container": 1}, 1)])
+def test_p30_cleanup_goes_on_when_its_own_ps_fails(tmp_path, rc, want):
+    # kills: S0105 (`|| true` -> `&& true`) and the removal of `|| true` after the cleanup `ps -aq`
+    # a failing `ps` in the cleanup (dead daemon, timeout) must not stop `volume rm` / `network rm`
+    r = Rig(tmp_path, rc=rc, PSFAIL=1)
+    proc = r.run()
+    assert proc.returncode == want, proc.stderr
+    calls = r.calls()
+    assert in_order(
+        calls,
+        [
+            "rm -f def456",
+            "rm -f abc123",
+            "ps -aq --filter label=com.docker.compose.project=moss",
+            "volume rm moss_moss-data",
+            "network rm moss_default",
+        ],
+    )
+    assert "rm -f ghi789" not in calls
+    assert list(r.scratch.iterdir()) == []
+
+
+HEX12 = "0123456789ab"
+
+
+@pytest.mark.parametrize(
+    ("out", "kept"),
+    [
+        (HEX12, True),  # 12 = lower bound
+        ("a1" * 32, True),  # 64 = upper bound
+        ("0123456789a", False),  # 11
+        ("a" * 65, False),  # 65
+        ("def456", False),  # hex but short
+        ("", False),
+        ("Error response from daemon: boom", False),
+        ("0123456789ab\n0123456789cd", False),  # two lines
+        ("0123456789AB", False),  # upper case is not a container id
+        ("0123456789ab; touch x", False),
+    ],
+)
+def test_p31_failed_reference_create_keeps_only_a_valid_printed_id(tmp_path, out, kept):
+    # kills: S0472 (`refid=""` removed -> the printed id is lost) and the mutants of its replacement: no validation
+    # (garbage reaches `rm -f`), the hex case removed, `-lt 12`/`-gt 64` changed, `||` -> `&&` between the bounds
+    r = Rig(tmp_path, REFOUT=out, REFRC=1)
+    proc = r.run()
+    assert proc.returncode == 3, proc.stderr
+    assert "container_check: reference create failed" in proc.stderr.splitlines()
+    removed = [c for c in r.calls() if c.startswith("rm -f")]
+    assert removed == ([f"rm -f {out}"] if kept else []) + ["rm -f abc123", "rm -f ghi789"]
+    assert list(r.scratch.iterdir()) == []
+
+
+HOSTILE = {
+    "DOCKER_CONTEXT": "evil",
+    "LD_PRELOAD": "/nonexistent/hostile.so",
+    "BASH_ENV": "/nonexistent/hostile-env",
+    "ENV": "/nonexistent/hostile-env",
+    "DOCKER_HOST_EXTRA": "x",
+    "DOCKER_CERT_PATH": "/nonexistent",
+    "DOCKER_TLS_VERIFY": "1",
+    "DOCKER_API_VERSION": "1.0",
+    "XDG_CONFIG_HOME": "/nonexistent",
+    "SECRET_TOKEN": "synthetic",
+    "HOME": "/nonexistent-home",
+    "DOCKER_CONFIG": "/nonexistent-docker-config",
+}
+SHELL_NOISE = {"PWD", "OLDPWD", "SHLVL", "_"}  # some /bin/sh add these themselves
+
+
+@pytest.mark.parametrize("host", [None, "tcp://127.0.0.1:2375", ""])
+def test_p32_dk_passes_exactly_the_allowed_environment(tmp_path, host):
+    # kills: `env -i` removed, `PATH=/usr/bin:/bin` -> `PATH="$PATH"`, HOME / DOCKER_CONFIG dropped or changed,
+    # `${DOCKER_HOST:+` -> `${DOCKER_HOST+` (empty DOCKER_HOST must not be passed), DOCKER_HOST dropped
+    r = Rig(tmp_path)
+    extra = {**HOSTILE, "PATH": "/usr/bin:/bin:/opt/hostile-bin"}
+    if host is not None:
+        extra["DOCKER_HOST"] = host
+    # no rc check: on Linux the dynamic loader may print its warning for the hostile LD_PRELOAD into the smoke stderr
+    r.run(env_extra=extra)
+    envs = r.envs()
+    assert len(envs) > 10
+    want = {"PATH", "HOME", "DOCKER_CONFIG"} | ({"DOCKER_HOST"} if host else set())
+    for env in envs:
+        seen = {k: v for k, v in env.items() if k not in SHELL_NOISE}
+        assert set(seen) == want, seen
+        assert seen["PATH"] == "/usr/bin:/bin"
+        assert seen["HOME"].startswith("/") and seen["HOME"] != HOSTILE["HOME"]  # the script's own temp dir
+        assert seen["DOCKER_CONFIG"] == f"{seen['HOME']}/docker"
+        if host:
+            assert seen["DOCKER_HOST"] == host
+
+
+@pytest.mark.parametrize(
+    "serr",
+    [
+        "moss: database missing\nextra\n",
+        "moss: database missing",
+        "extra\nmoss: database missing\n",
+        "moss: database missing\n\n",
+    ],
+)
+def test_p33_smoke_stderr_is_exactly_one_line(tmp_path, serr):
+    # kills: `cmp -s` replaced by a looser test (grep for the text, first line only, no trailing newline)
+    r = Rig(tmp_path, SERR=serr)
+    proc = r.run()
+    assert proc.returncode == 5, proc.stdout
+    assert "container_check: OK" not in proc.stdout
+    assert any(x.startswith("container_check: smoke mismatch rc=3 stderr=") for x in proc.stderr.splitlines())
+
+
+def test_p34_build_and_compose_config_flags(tmp_path):
+    # kills: `--no-cache` / `--pull=false` dropped from the build, `--no-interpolate` / `--no-env-resolution` dropped
+    r = Rig(tmp_path)
+    assert r.run().returncode == 0
+    builds = [c for c in r.calls() if c.startswith("build")]
+    assert builds == [f"build --no-cache --pull=false -t moss:local {r.repo}"]
+    configs = [c for c in r.calls() if " config " in c]
+    assert len(configs) == 1
+    assert configs[0].startswith("compose -f ")
+    assert configs[0].endswith(" --profile * config --format json --no-interpolate --no-env-resolution")
+
+
+def test_p35_executable_cli_plugins_are_linked_into_the_temp_docker_config(tmp_path):
+    # kills: S0172 (`ln -s` removed) and a link to the wrong target
+    r = Rig(tmp_path, plugins_exec=True)
+    assert r.run().returncode == 0
+    lines = r.lines()
+    assert "PL docker-buildx docker-compose " in lines
+    assert f"PLL docker-compose {r.plugins}/docker-compose" in lines
+    assert f"PLL docker-buildx {r.plugins}/docker-buildx" in lines

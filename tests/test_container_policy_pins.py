@@ -215,6 +215,26 @@ def test_same_compares_types_inside_containers():
     assert pol._same({"a": [1]}, {"a": [1]}) is True
 
 
+def test_same_dict_keys_must_match_in_both_directions():
+    assert pol._same({"a": 1}, {"a": 1, "b": 2}) is False
+    assert pol._same({"a": 1, "b": 2}, {"a": 1}) is False
+    assert pol._same({"a": 1}, {"b": 1}) is False
+    assert pol._same({"a": 1, "b": 2}, {"b": 2, "a": 1}) is True
+
+
+@pytest.mark.parametrize("change", ["extra", "missing"])
+def test_actual_mounts_entry_with_an_extra_or_missing_key_is_a_violation(change):
+    doc = copy.deepcopy(CONTAINER)
+    if change == "extra":
+        doc["Mounts"][0]["Extra"] = "x"
+    else:
+        del doc["Mounts"][0]["Propagation"]
+    got = [
+        v for v in pol.container_violations(doc, copy.deepcopy(CONTAINER), MODEL, {}) if not v.startswith("invariant")
+    ]
+    assert got == ["Mounts: differs"]
+
+
 def test_diff_orders_paths_and_accepts_mixed_key_types():
     many_a = {f"k{i:02d}": 1 for i in range(30)}
     many_b = {f"k{i:02d}": 2 for i in range(30)}

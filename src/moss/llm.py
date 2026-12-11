@@ -237,42 +237,45 @@ class SocketTransport:
 
     @staticmethod
     def _content_length(head: bytes) -> int:
-        """Checks the status line and every header; returns the one `Content-Length`."""
-        status, _, block = head.partition(b"\r\n")  # no CRLF: the whole head is the status line, the block is empty
+        """Checks the status line and every header; returns the one `Content-Length`.
+
+        The head is checked and decoded once, first: every byte between the CRLF separators must be printable ASCII
+        or TAB. After that the parsing works on a `str`, so no byte is decoded or compared before it was checked.
+        """
+        if not _printable(head.replace(b"\r\n", b"")):
+            raise _Abort("http")
+        status, _, block = head.decode("ascii").partition("\r\n")  # no CRLF: all of it is the status line
         if len(status) > MAX_STATUS_LINE or len(block) > MAX_HEADER_BYTES:
             raise _Abort("http")
-        if not (status == b"HTTP/1.1 200" or status.startswith(b"HTTP/1.1 200 ")) or not _printable(status):
+        if not (status == "HTTP/1.1 200" or status.startswith("HTTP/1.1 200 ")):
             raise _Abort("http")
-        lines = block.split(b"\r\n")  # an empty block gives one empty line, which has no colon and fails below
+        lines = block.split("\r\n")  # an empty block gives one empty line, which has no colon and fails below
         if len(lines) > MAX_HEADER_LINES:
             raise _Abort("http")
         lengths: list[str] = []
         transfer_encoding = content_encoding = False
         for line in lines:
-            if not _printable(line):
-                raise _Abort("http")
-            name, colon, value = line.partition(b":")
-            text = name.decode("ascii")
+            name, colon, value = line.partition(":")
             # an empty line, a folded line (leading space or tab) and a line without a colon all fail here
-            if not colon or not text or not set(text) <= _TOKEN:
+            if not colon or not name or not set(name) <= _TOKEN:
                 raise _Abort("http")
-            key = text.lower()
+            key = name.lower()
             if key == "transfer-encoding":
                 transfer_encoding = True
             elif key == "content-encoding":
                 content_encoding = True
             elif key == "content-length":
-                lengths.append(value.strip(b" \t").decode("ascii"))
+                lengths.append(value.strip(" \t"))
         if transfer_encoding:
             raise _Abort("chunked")
         if content_encoding or len(lengths) != 1:
             raise _Abort("http")
-        text = lengths[0]
-        if not text or not set(text) <= _DIGITS or (len(text) > 1 and text[0] == "0") or len(text) > 9:
+        digits = lengths[0]
+        if not digits or not set(digits) <= _DIGITS or (len(digits) > 1 and digits[0] == "0") or len(digits) > 9:
             raise _Abort("http")
-        if int(text) > MAX_RESPONSE:
+        if int(digits) > MAX_RESPONSE:
             raise _Abort("size")
-        return int(text)
+        return int(digits)
 
 
 # ---- request, answer checks, adapter ----

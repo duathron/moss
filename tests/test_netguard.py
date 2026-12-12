@@ -311,6 +311,59 @@ def test_n8_live_conftest_only_parses() -> None:
 # reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
 N9_EXEMPT = ("live/test_container_live.py",)
 
+_STACK = ("moss.llm", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
+
+
+def _imported_names(src: str) -> tuple[list[str], list[str]]:
+    """Names a source imports: (absolute dotted names, relative candidates without the leading dots)."""
+    absolute: list[str] = []
+    relative: list[str] = []
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Import):
+            absolute += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            into = relative if node.level else absolute
+            into += [mod] if mod else []
+            into += [f"{mod}.{a.name}" if mod else a.name for a in node.names]
+        elif isinstance(node, ast.Call) and node.args:
+            f = node.func
+            called = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+            first = node.args[0]
+            if called in ("import_module", "__import__") and isinstance(first, ast.Constant):
+                if isinstance(first.value, str):
+                    absolute.append(first.value)
+    return absolute, relative
+
+
+def imports_any(src: str, targets: tuple[str, ...]) -> bool:
+    """Does this source import one of the dotted `targets` (or below it)? One decision for S9 and the port rule.
+
+    Seen: `import x`, `from x import y`, `from x import y` where `x.y` is a target, relative forms (`from . import y`,
+    `from .y import z`, `from .y.sub import z`, matched by name against the last parts of a target), and the two
+    dynamic forms `importlib.import_module("x")` / `__import__("x")` with a plain string. The relative rule checks the
+    name only: the dots and the package of the file are not resolved, so `from .brain import x` in an unrelated package
+    also counts (a false positive is the safe side). Not seen: strings that are put together, an f-string or a bytes
+    argument, a keyword argument (`import_module(name="x")`), `getattr` or `exec` tricks, and a hop through a helper
+    module (the helper is scanned only when it imports the stack itself).
+    """
+    absolute, relative = _imported_names(src)
+    for t in targets:
+        parts = t.split(".")
+        tails = [".".join(parts[i:]) for i in range(len(parts))]
+        for n in absolute:
+            if n == t or n.startswith(t + "."):
+                return True
+        for n in relative:
+            if n and (n.startswith(t + ".") or any(n == s or n.startswith(s + ".") for s in tails)):
+                return True
+    return False
+
+
+def imports_the_llm_stack(src: str) -> bool:
+    """Does this source import `moss.llm`, `moss.brain`, `moss.visible` or `llm_world` (the import graph, row S9)?"""
+    return imports_any(src, _STACK)
+
 
 def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
     found: set[Path] = set()
@@ -322,6 +375,8 @@ def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
         "live/*.py",
     ):
         found.update(here.glob(pattern))
+    # derived from the import graph: every test file that reaches the adapter stack is scanned without a plan change
+    found.update(p for p in here.rglob("*.py") if imports_the_llm_stack(p.read_text()))
     return sorted(found - {here / name for name in N9_EXEMPT})
 
 
@@ -353,6 +408,127 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
     assert all((Path(__file__).parent / name).is_file() for name in N9_EXEMPT)
     offenders = [b for p in files for b in reach_around(p)]
     assert offenders == []
+
+
+def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
+    here = Path(__file__).parent
+    names = {p.name for p in _new_test_files()}
+    assert {"test_visible.py", "llm_world.py", "test_ollama_live.py"} <= names
+    assert "test_smoke.py" not in names
+    assert all((here / name).is_file() for name in N9_EXEMPT)
+
+
+@pytest.mark.parametrize(
+    ("src", "found"),
+    [
+        ("import moss.visible\n", True),
+        ("from moss.visible import is_visible\n", True),
+        ("from moss import visible\n", True),
+        ("from moss import brain as b\n", True),
+        ("import moss.llm\n", True),
+        ("from llm_world import FakeClock\n", True),
+        ("from tests.llm_world import FakeClock\n", True),
+        ("from moss import llm\n", True),
+        ("from . import llm_world\n", True),
+        ("from .llm_world import FakeClock\n", True),
+        ("from . import brain\n", True),
+        ("import importlib\nimportlib.import_module('moss.brain')\n", True),
+        ("from importlib import import_module\nimport_module('moss.llm')\n", True),
+        ("__import__('moss.visible')\n", True),
+        ("import importlib\nimportlib.import_module('os')\n", False),
+        ("from . import chat\n", False),
+        ("import os\nfrom moss import chat\n", False),
+        ("from .brain.sub import x\n", True),
+        ("import moss.brainstorm\n", False),
+        ("from moss import brainstorm\n", False),
+    ],
+)
+def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
+    assert imports_the_llm_stack(src) is found
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import moss.visible\nimport subprocess\n",
+        "from tests.llm_world import X\nimport ctypes\n",
+        "from . import llm_world\nimport subprocess\n",
+        "from .llm_world import X\nimport subprocess\n",
+        "from moss import brain\nimport subprocess\n",
+        "from moss import llm\nimport ctypes\n",
+        "import importlib\nimportlib.import_module('moss.brain')\nimport subprocess\n",
+        "__import__('moss.llm')\nimport subprocess\n",
+    ],
+)
+def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path, plant: str) -> None:
+    (tmp_path / "test_zz.py").write_text(plant)
+    files = _new_test_files(tmp_path)
+    assert [p.name for p in files] == ["test_zz.py"]
+    assert [b for p in files for b in reach_around(p)] != []
+
+
+_BAD_PORTS = (11434, 8080)
+
+
+def port_literals(src: str) -> list[int]:
+    return [
+        n.value
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Constant) and n.value in _BAD_PORTS and type(n.value) is int
+    ]
+
+
+def bind_ports_other_than_zero(src: str) -> list[int]:
+    """Literal ports of `.bind((host, port))` calls that are not 0 (port 0 or an environment value is allowed)."""
+    bad: list[int] = []
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "bind" and n.args:
+            arg = n.args[0]
+            if isinstance(arg, ast.Tuple) and len(arg.elts) == 2:
+                port = arg.elts[1]
+                if isinstance(port, ast.Constant) and port.value != 0:
+                    bad.append(port.value)
+    return bad
+
+
+def test_s9_port_rule_in_the_files_that_import_the_brain_and_in_llm_world() -> None:
+    here = Path(__file__).parent
+    for p in here.rglob("*.py"):
+        text = p.read_text()
+        if p != Path(__file__) and imports_any(text, ("moss.brain",)):
+            assert port_literals(text) == [], p.name
+    assert bind_ports_other_than_zero((here / "llm_world.py").read_text()) == []
+
+
+@pytest.mark.parametrize("plant", ["import moss.brain\nPORT = 11434\n", "from moss.brain import x\nY = ('h', 8080)\n"])
+def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
+    assert port_literals(plant) != []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import moss.brain\n",
+        "from moss.brain import x\n",
+        "from moss import brain\n",
+        "from moss import brain as b\n",
+        "from . import brain\n",
+        "from .brain import x\n",
+        "from .brain.sub import x\n",
+        "import importlib\nimportlib.import_module('moss.brain')\n",
+        "__import__('moss.brain')\n",
+    ],
+)
+def test_s9_null_control_the_port_rule_selects_every_form_of_the_brain_import(plant: str) -> None:
+    assert imports_any(plant, ("moss.brain",)) is True
+    assert imports_any("import moss.llm\nfrom . import chat\n", ("moss.brain",)) is False
+    assert imports_any("import moss.brainstorm\n", ("moss.brain",)) is False
+    assert imports_any("from moss import brainstorm\n", ("moss.brain",)) is False
+
+
+def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:
+    assert bind_ports_other_than_zero("s.bind(('127.0.0.1', 18201))\n") == [18201]
+    assert bind_ports_other_than_zero("s.bind(('127.0.0.1', 0))\n") == []
 
 
 @pytest.mark.parametrize(

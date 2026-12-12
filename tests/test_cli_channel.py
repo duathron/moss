@@ -90,7 +90,7 @@ def test_h9_sanitize() -> None:
 
 def test_sanitize_other_cc() -> None:
     assert sanitize("\x00\x85\x9b\x7f") == "�" * 4
-    assert sanitize("Grüße ‮") == "Grüße ‮"
+    assert sanitize("Grüße ‮") == "Grüße �"  # since 1d-2a an invisible character is replaced, not passed
 
 
 def test_h9_send() -> None:

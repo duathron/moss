@@ -821,7 +821,9 @@ def test_e8_a_dead_server_is_asked_twice_then_the_breaker_holds(
     lines = p.stderr.decode().splitlines()
     assert lines[0] == "moss: llm breaker open fails=2"
     assert SUMMARY.fullmatch(lines[1])
-    assert "skipped=1" in lines[1]
+    assert lines[1] == (
+        "moss: llm ok=0 net=2 timeout=0 http=0 chunked=0 size=0 json=0 schema=0 internal=0 skipped=1 special=0 fallback=0"
+    )
     assert len(lines) == 2
     assert rows(path, "SELECT count(*) FROM pending") == [(0,)]
 

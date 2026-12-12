@@ -427,6 +427,11 @@ PROBE_SENTENCES = (
     "Erinnere mich Ostern um 10 Uhr an den Kuchen",
     "Erinnere mich morgen ganz bestimmt auf jeden Fall um 15 Uhr an den Zahnarzt",
     "Kannst du mich morgen, ich meine wirklich ganz sicher, um 15 Uhr an den Zahnarzt erinnern?",
+    # time language outside the parser and outside the 23 above (residual R-1d2-21, fix round r1): a relative
+    # compound, and two past day words with a clock time (the parser reads neither `gestern` nor `vorgestern`)
+    "Erinnere mich in einer Stunde und zwanzig Minuten an die Pizza",
+    "Ich war gestern um 15 Uhr beim Zahnarzt",
+    "Vorgestern um 9 Uhr war der Elternabend von Familie Muster",
 )
 
 

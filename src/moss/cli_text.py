@@ -14,6 +14,7 @@ PAUSED_TEXT = "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerung
 PAUSE_NOTE = "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
 RESUMED_TEXT = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
 NOT_PAUSED_TEXT = "Es läuft gerade keine Pause."
+PAUSE_HINT_TEXT = "Wenn du eine Pause möchtest, schreibe nur: Pause"
 
 UNKNOWN_TEXT = "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
 

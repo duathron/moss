@@ -13,7 +13,7 @@ import sqlite3
 from datetime import datetime
 from typing import Final
 
-from moss import app, confirm, receipt, state
+from moss import app, brain, confirm, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ASK_TEXT,
@@ -31,6 +31,7 @@ from moss.cli_text import (
     NOTHING_OPEN_TEXT,
     OPEN_NOTE,
     PAST_TEXT,
+    PAUSE_HINT_TEXT,
     PAUSE_NOTE,
     PAUSED_TEXT,
     RECEIPT_TEXT,
@@ -38,7 +39,7 @@ from moss.cli_text import (
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
 )
-from moss.parse import Proposal, Unclear, parse, snooze
+from moss.parse import Unclear, snooze
 from moss.scheduler import TZ
 
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
@@ -66,7 +67,9 @@ def settled_text(result: receipt.Settled) -> str:
     return LATER_FAILED_TEXT
 
 
-def respond(conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime) -> list[Outbound]:
+def respond(
+    conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
+) -> list[Outbound]:
     now_ts = int(now.timestamp())
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
@@ -103,12 +106,17 @@ def respond(conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetim
         elif later is not None:
             core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
-            parsed = parse(msg.text, now)
-            if isinstance(parsed, Proposal):
-                confirm.offer(conn, member_id, parsed, now_ts)
-                core = ASK_TEXT.format(when=when_text(parsed.at), text=parsed.text)
-            elif isinstance(parsed, Unclear):
-                core = NO_TIME_TEXT if parsed.missing == "time" else NO_TEXT_TEXT
+            understood = brain.understand(msg.text, now, engine)
+            outcome = understood.outcome
+            if isinstance(outcome, brain.Offer):
+                confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))
+                core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
+            elif isinstance(outcome, brain.Ask):
+                core = NO_TIME_TEXT if outcome.missing == "time" else NO_TEXT_TEXT
+            elif isinstance(outcome, brain.Help):
+                core = HELP_TEXT
+            elif isinstance(outcome, brain.PauseHint):
+                core = PAUSE_HINT_TEXT
             else:
                 core = app.handle(msg)[0].text
     has_notice = core == HELP_TEXT  # decided on the bare core, before any prefix; HELP_TEXT carries the notice itself

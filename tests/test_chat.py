@@ -73,7 +73,7 @@ def test_texts_are_exact() -> None:
     assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
     assert cli_text.RESUMED_TEXT == "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
     assert cli_text.NOT_PAUSED_TEXT == "Es läuft gerade keine Pause."
-    assert cli_text.PAUSE_HINT_TEXT == "Wenn du eine Pause möchtest, schreib nur: Pause"
+    assert cli_text.PAUSE_HINT_TEXT == "Wenn du eine Pause möchtest, schreibe nur: Pause"
 
 
 # C1

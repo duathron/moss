@@ -206,3 +206,112 @@ def test_s8_null_control_a_plant_outside_the_homes_is_found(name: str, plant: st
     files = real_sources()
     files[name] += "\n" + plant
     assert not outcome_calls(files) <= OUTCOME_HOMES
+
+
+# ---- S3 (task 4): who calls the parser, the model and the sentence path ------------------------------------------
+
+
+def _func_of(tree: ast.Module, target: ast.AST) -> str:
+    """Name of the innermost function around `target` (or `<module>`)."""
+    best = "<module>"
+    for func in ast.walk(tree):
+        if isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is target for n in ast.walk(func)):
+            best = func.name
+    return best
+
+
+def _receiver_names(node: ast.expr) -> set[str]:
+    """The names an expression reads through: `llm` -> {llm}; `engine.llm` -> {engine, llm}."""
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, ast.Attribute):
+        return {node.attr} | _receiver_names(node.value)
+    return set()
+
+
+def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
+    """For each watched call: the set of (file, enclosing function) where it is called."""
+    found: dict[str, set[tuple[str, str]]] = {
+        k: set() for k in ("parse", "parse_when", "text_ok", "read", "understand")
+    }
+    for name, source in files.items():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if callee in ("parse", "parse_when", "text_ok", "understand"):
+                found[callee].add((name, _func_of(tree, node)))
+            elif callee == "read" and isinstance(func, ast.Attribute):
+                if _receiver_names(func.value) & {"llm", "engine"}:
+                    found["read"].add((name, _func_of(tree, node)))
+    return found
+
+
+S3_HOMES: dict[str, set[tuple[str, str]]] = {
+    "parse": {("brain.py", "by_code")},
+    "parse_when": {("brain.py", "from_reading"), ("parse.py", "parse")},
+    "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder")},
+    "read": {("brain.py", "understand")},
+    "understand": {("chat.py", "respond")},
+}
+
+
+def s3_problems(files: dict[str, str]) -> list[str]:
+    sites = call_sites(files)
+    bad = []
+    for key, homes in S3_HOMES.items():
+        for site in sorted(sites[key]):
+            # `parse.py` itself may call its own helpers; nothing else may
+            if site not in homes and not (site[0] == "parse.py" and key in ("parse", "parse_when", "text_ok")):
+                bad.append(f"{key}( at {site[0]}:{site[1]}")
+    return bad
+
+
+def test_s3_the_real_tree_calls_each_only_at_home() -> None:
+    assert s3_problems(real_sources()) == []
+
+
+def test_s3_chat_has_no_parse_call() -> None:
+    assert not any(site[0] == "chat.py" for site in call_sites(real_sources())["parse"])
+
+
+def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
+    sites = call_sites(real_sources())
+    assert ("brain.py", "by_code") in sites["parse"]
+    assert ("brain.py", "from_reading") in sites["parse_when"]
+    assert ("brain.py", "understand") in sites["read"]
+    assert ("chat.py", "respond") in sites["understand"]
+    assert sites["text_ok"] >= {("scheduler.py", "add_reminder")}
+
+
+@pytest.mark.parametrize(
+    ("name", "plant", "word"),
+    [
+        ("brain.py", "def understand_x(t, n):\n    return parse(t, n)\n", "parse("),
+        ("chat.py", "def respond_x(t, n):\n    return parse(t, n)\n", "parse("),
+        ("app.py", "def h(t, n):\n    return parse(t, n)\n", "parse("),
+        ("brain.py", "def span_short_x(m):\n    return parse_when(m, None)\n", "parse_when("),
+        ("chat.py", "def respond_x(m):\n    return parse_when(m, None)\n", "parse_when("),
+        ("brain.py", "def combine_x(m):\n    return text_ok(m)\n", "text_ok("),
+        ("confirm.py", "def offer_x(m):\n    return text_ok(m)\n", "text_ok("),
+        ("brain.py", "def by_code_x(t):\n    return llm.read(t, 1.0)\n", "read("),
+        ("chat.py", "def respond_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),
+        ("app.py", "def run_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),
+        ("confirm.py", "def offer_x(t, llm):\n    return llm.read(t, 1.0)\n", "read("),
+        ("app.py", "def run_x(t, e):\n    return understand(t, None, e)\n", "understand("),
+        ("brain.py", "def by_code_x(t, e):\n    return understand(t, None, e)\n", "understand("),
+        ("chat.py", "def other(t, e):\n    return understand(t, None, e)\n", "understand("),
+    ],
+)
+def test_s3_null_control_a_plant_is_found(name: str, plant: str, word: str) -> None:
+    files = real_sources()
+    files[name] += "\n" + plant
+    assert any(problem.startswith(word) for problem in s3_problems(files))
+
+
+def test_s3_null_control_another_reader_stays_green() -> None:
+    files = real_sources()
+    files["leakcheck.py"] += "\n\ndef _x(handle):\n    return handle.read(4)\n"
+    assert s3_problems(files) == []

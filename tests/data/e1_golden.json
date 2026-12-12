@@ -1,0 +1,806 @@
+[
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "den Zahnarzt",
+    1800108000
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Verworfen. Es wurde nichts gespeichert."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   1800000005,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nEs läuft gerade keine Pause."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nmoss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nErinnerung am Fr, 15.01.2027 um 09:01 Uhr: „die Wäsche“\nRichtig? Antworte ja oder nein."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [
+   [
+    7351,
+    "die Wäsche",
+    1800000060,
+    1800000005
+   ]
+  ],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Pause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    ]
+   ],
+   [
+    [
+     true,
+     "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es läuft gerade keine Pause."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Pause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    ]
+   ],
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "den Zahnarzt",
+    1800108000
+   ]
+  ],
+  "pending": [],
+  "state": [
+   1800000000,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+    ]
+   ],
+   [
+    [
+     true,
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+    ]
+   ],
+   [
+    [
+     true,
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ],
+   [
+    [
+     true,
+     "Wie lange soll ich warten? Schreib zum Beispiel: später 2 Stunden oder später 20 Minuten. Es geht von 5 Minuten bis 24 Stunden. Ohne Angabe sind es 30 Minuten."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "den Zahnarzt",
+    1800108000
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    ]
+   ],
+   [
+    [
+     true,
+     "Es wartet gerade nichts auf deine Antwort."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "den Zahnarzt",
+    1800108000
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „{} und %s“\nRichtig? Antworte ja oder nein."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [
+   [
+    7351,
+    "{} und %s",
+    1800108000,
+    1800000000
+   ]
+  ],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ],
+   [
+    [
+     true,
+     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Fr, 15.01.2027 um 11:00 Uhr: „die Wäsche“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 11:00 Uhr."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "die Wäsche",
+    1800007200
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Mo, 18.01.2027 um 07:00 Uhr: „den Elternabend“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Verworfen. Es wurde nichts gespeichert."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Erinnerung am Mi, 20.01.2027 um 18:30 Uhr: „Mias Training“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Mi, 20.01.2027 um 18:30 Uhr."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "Mias Training",
+    1800466200
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   0
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   1800000000
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   1800000000
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nErinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+    ]
+   ],
+   [
+    [
+     true,
+     "Gespeichert. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    ]
+   ]
+  ],
+  "reminders": [
+   [
+    7351,
+    "den Zahnarzt",
+    1800108000
+   ]
+  ],
+  "pending": [],
+  "state": [
+   null,
+   1800000000
+  ]
+ },
+ {
+  "replies": [
+   [
+    [
+     true,
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    ]
+   ],
+   [
+    [
+     true,
+     "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+    ]
+   ]
+  ],
+  "reminders": [],
+  "pending": [],
+  "state": [
+   null,
+   1800000000
+  ]
+ }
+]

@@ -86,6 +86,16 @@ def test_s1_positive_control_the_scan_sees_the_real_import_in_brain() -> None:
     assert touches_llm(brain.read_text(), package_of(brain))
 
 
+def test_s7_positive_control_the_scan_sees_the_real_imports_in_main() -> None:
+    main = SRC / "__main__.py"
+    found: set[str] = set()
+    for module, names in resolved_imports(main.read_text(), package_of(main)):
+        if module == "moss.llm":
+            found |= set(names)
+    assert found == ALLOWED_IMPORTERS["__main__.py"]
+    assert touches_llm(main.read_text(), package_of(main))
+
+
 @pytest.mark.parametrize(
     ("rel", "plant"),
     [

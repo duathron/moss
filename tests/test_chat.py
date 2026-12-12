@@ -73,6 +73,7 @@ def test_texts_are_exact() -> None:
     assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
     assert cli_text.RESUMED_TEXT == "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
     assert cli_text.NOT_PAUSED_TEXT == "Es läuft gerade keine Pause."
+    assert cli_text.PAUSE_HINT_TEXT == "Wenn du eine Pause möchtest, schreib nur: Pause"
 
 
 # C1
@@ -402,6 +403,11 @@ def scan(root: Path) -> list[str]:
             )
             if answers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
                 bad.append(f"{name}:{line}: confirm.answer used outside chat.respond")
+            offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
+                isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
+            )
+            if offers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
+                bad.append(f"{name}:{line}: confirm.offer used outside chat.respond")
     return bad
 
 
@@ -417,6 +423,18 @@ def test_c14_the_scan_sees_the_real_owners() -> None:
     assert "INSERT INTO reminder" in (SRC / "scheduler.py").read_text()
     assert "scheduler.add_reminder(" in (SRC / "receipt.py").read_text()
     assert "receipt.settle(" in (SRC / "chat.py").read_text()
+    assert "confirm.offer(" in (SRC / "chat.py").read_text()
+
+
+def test_c14_offer_has_exactly_one_call_site() -> None:
+    """Row S4: `confirm.offer` is called once in the whole tree, in `chat.respond`."""
+    calls = []
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "offer":
+                calls.append((path.relative_to(SRC).as_posix(), _enclosing(tree, node.lineno)))
+    assert calls == [("chat.py", "respond")]
 
 
 PLANTS = {
@@ -440,6 +458,9 @@ PLANTS = {
         "\nfrom moss.scheduler import *\n\n\ndef _z(c):\n    return add_reminder(c, 1, 'x', None)\n",
     ),
     "answer elsewhere": ("app.py", "\nfrom moss.confirm import answer\n"),
+    "offer in brain": ("brain.py", "\nimport moss.confirm\nmoss.confirm.offer(None, 1, None, 0)\n"),
+    "offer imported elsewhere": ("app.py", "\nfrom moss.confirm import offer\n"),
+    "offer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.offer(c, 1, None, 0)\n"),
     "answer attribute elsewhere": ("scheduler.py", "\nimport moss.confirm\nmoss.confirm.answer(None, 1, 'ja', 0)\n"),
     "answer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.answer(c, 1, 'ja', 0)\n"),
     "second add_reminder in receipt": (

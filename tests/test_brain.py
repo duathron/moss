@@ -189,7 +189,7 @@ def test_c1_same_text_in_normal_form_is_p_and_keeps_the_code_offer(model_text: s
     assert run(sentence, answer).outcome == code
 
 
-@pytest.mark.parametrize("model_text", ["Zahnarzt", "zahnarzt", "Zahn"])
+@pytest.mark.parametrize("model_text", ["Zahnarzt", "zahnarzt", "an den"])
 def test_c1_other_text_is_x_and_keeps_the_code_offer(model_text: str) -> None:
     answer = erinnerung("morgen um 15 Uhr", model_text)
     code = by_code(ROWS["PROPOSAL"], NOW)

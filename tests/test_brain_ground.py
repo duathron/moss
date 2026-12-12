@@ -65,7 +65,7 @@ G1 = [
     ("Die Straße ist weit", "STRASSE", "Straße"),
     ("Die Straße ist weit", "strasse", "Straße"),
     (f"ein {LIGATURE}lm", "film", f"{LIGATURE}lm"),
-    (f"ein {LIGATURE}lm", "fi", LIGATURE),
+    (f"ein {LIGATURE}-lm", "fi", LIGATURE),
     ("Herr Müller", "Müller", "Müller"),
     ("Herr Müller", "Müller", "Müller"),
     ("Nach İstanbul", "i̇stanbul", "İstanbul"),
@@ -113,10 +113,12 @@ def test_g1_the_span_is_in_message_indices_not_in_the_normal_form() -> None:
     [
         ("aaa", "aa", None),  # overlapping places count: `str.count` would say one
         ("ab ab", "ab", None),
-        ("xaay", "aa", (1, 3)),
-        ("Zahnarztpraxis", "Zahnarzt", (0, 8)),  # a part of a word: grounding proves the origin, not the word limit
+        ("x aa y", "aa", (2, 4)),
+        ("xaay", "aa", None),  # a piece in the middle of a word cuts the word (fix round r1, F2)
+        ("Zahnarztpraxis", "Zahnarzt", None),  # the start of a longer word cuts it
         ("Zahnarzt", "Zahnarzt", (0, 8)),
-        ("abcab", "ca", (2, 4)),
+        ("ab-ca-b", "ca", (3, 5)),
+        ("abcab", "ca", None),
         ("a a a", "a a", None),
     ],
 )
@@ -155,12 +157,18 @@ def candidates_of(m: str) -> set[str]:
     return subs | extra | {"x", "ss", "fi", "i̇", "̇", "ä"}
 
 
-def expected_for(table: dict[str, list[tuple[int, int]]], candidate: str) -> tuple[int, int] | None:
+def expected_for(table: dict[str, list[tuple[int, int]]], candidate: str, m: str) -> tuple[int, int] | None:
+    """The one place of the candidate, unless it starts after or ends before a letter or digit (fix round r1, F2)."""
     wanted = norm(candidate).strip()
     if not wanted:
         return None
     found = table.get(wanted, [])
-    return found[0] if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    i, j = found[0]
+    if (i > 0 and m[i - 1].isalnum()) or (j < len(m) and m[j].isalnum()):
+        return None
+    return found[0]
 
 
 def run_corpus(messages: list[str]) -> tuple[int, int, Counter[str]]:
@@ -172,7 +180,7 @@ def run_corpus(messages: list[str]) -> tuple[int, int, Counter[str]]:
         table = oracle_table(m)
         for c in candidates_of(m):
             cases += 1
-            want = expected_for(table, c)
+            want = expected_for(table, c, m)
             got = ground(view, c)
             assert got == want, (m, c, want, got)
             hits += got is not None
@@ -241,7 +249,8 @@ def pair(message: str, when: str, text: str) -> tuple[tuple[int, int], tuple[int
     ("message", "when", "text", "expected"),
     [
         ("morgen um 15 Uhr Zahnarzt", "morgen um 15 Uhr", "Zahnarzt", ((0, 16), (17, 25))),  # a gap
-        ("abcd", "ab", "cd", ((0, 2), (2, 4))),  # adjacent: nothing shared
+        ("(ab)(cd)", "(ab)", "(cd)", ((0, 4), (4, 8))),  # adjacent: nothing shared
+        ("abcd", "ab", "cd", None),  # adjacent inside one word: each piece cuts it
         ("Zahnarzt morgen", "morgen", "Zahnarzt", ((9, 15), (0, 8))),  # text before when
         ("abcdef", "abcd", "cdef", None),  # two characters shared
         ("abcdef", "abc", "cde", None),  # one character shared

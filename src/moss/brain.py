@@ -136,9 +136,18 @@ def ground(view: _View, candidate: str) -> Span | None:
     """The span `(i, j)` of the message that reads as `candidate`; None unless there is exactly one such place.
 
     Overlapping places count. The span is a piece of the message (its own spelling), without white space at the
-    ends. A candidate never splits a letter from the combining mark that makes one character with it.
+    ends. A candidate never splits a letter from the combining mark that makes one character with it. A span that
+    starts right after, or ends right before, a letter or a digit of the message cuts a word and is not grounded.
     """
-    return view.find(candidate)
+    span = view.find(candidate)
+    if span is None:
+        return None
+    message = view.message
+    if span[0] > 0 and message[span[0] - 1].isalnum():
+        return None
+    if span[1] < len(message) and message[span[1]].isalnum():
+        return None
+    return span
 
 
 def ground_pair(view: _View, when: str, text: str) -> tuple[Span, Span] | None:
@@ -195,7 +204,7 @@ def span_short(message: str, i: int, j: int) -> bool:
     """True if the time span `message[i:j]` is too short: a day word, a weekday or a number stands next to it.
 
     Within `TIME_NEAR` words on each side (no wrap at the ends of the message). Words that touch the span belong to
-    it, whole, and never count as neighbours.
+    it, whole, and never count as neighbours (`ground` refuses a span that cuts a word, so no word is half inside).
     """
     words = _words(message)
     inside = [k for k, (start, end) in enumerate(words) if start < j and end > i]

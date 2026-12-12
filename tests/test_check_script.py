@@ -7,6 +7,7 @@ This file is never copied into the nested copy, so the nested run cannot recurse
 
 import contextlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -23,7 +24,17 @@ SELF = "tests/test_check_script.py"
 ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR", "TMPDIR")
 
 
+def pin_modules(root: Path) -> set[str]:
+    """The test modules check.sh's pins step names (derived from the script, not listed here)."""
+    script = root / "scripts/check.sh"
+    text = script.read_text() if script.is_file() else ""
+    return {f"tests/{m}.py" for m in re.findall(r'"tests\.(test_\w+)":\s*\d+', text)}
+
+
 def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
+    # Rule: the copy keeps every file except this one and the product test modules (tests/test_*.py that the
+    # pins step does not name); the nested runs prove check.sh, the outer run executes the real suite once.
+    pins = pin_modules(root)
     listing = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=root,
@@ -32,6 +43,8 @@ def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
     ).stdout.decode("utf-8")
     for rel in sorted({e for e in listing.split("\0") if e}):
         if rel == SELF:
+            continue
+        if re.fullmatch(r"tests/test_[^/]*\.py", rel) and rel not in pins:
             continue
         src = root / rel
         if src.is_symlink() or not src.is_file():
@@ -278,3 +291,35 @@ def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy:
     rc, out = run_check(copy)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out
+
+
+def declared_pins(root: Path) -> list[str]:
+    """The test modules check.sh's pins step names, read from the script text (the test does not use the helper)."""
+    text = (root / "scripts/check.sh").read_text()
+    return sorted(f"tests/{m}.py" for m in re.findall(r'"tests\.(test_\w+)":\s*\d+', text))
+
+
+def test_the_copy_carries_no_product_test_module(tmp_path: Path) -> None:
+    real = make_copy(tmp_path / "real")
+    pins = declared_pins(REPO_ROOT)
+    assert len(pins) == 2, pins
+    kept = sorted(p.relative_to(real).as_posix() for p in (real / "tests").glob("test_*.py"))
+    assert kept == pins
+    # not vacuous: the repository itself does hold product test modules the copy leaves out
+    product = [p for p in (REPO_ROOT / "tests").glob("test_*.py") if p.relative_to(REPO_ROOT).as_posix() not in pins]
+    assert len(product) > 10
+    assert not [p for p in product if (real / "tests" / p.name).exists()]
+    # null control on a synthetic repository: the pinned module stays, the product module stays out,
+    # and a non-test helper stays (a plain copy would take the product module)
+    repo = tmp_path / "fixture"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+    (repo / "scripts/check.sh").write_text('MINIMUM = {"tests.test_pinned": 3}\n')
+    for rel in ("tests/test_pinned.py", "tests/test_product.py", "tests/helper_world.py"):
+        (repo / rel).write_text("# synthetic\n")
+    out = make_copy(tmp_path / "out", root=repo)
+    assert sorted(p.name for p in (out / "tests").iterdir()) == ["helper_world.py", "test_pinned.py"]
+    plain = shutil.copytree(repo, tmp_path / "plain", ignore=shutil.ignore_patterns(".git"))
+    assert (plain / "tests/test_product.py").exists()

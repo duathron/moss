@@ -543,7 +543,7 @@ def test_c19_the_modules_log_nothing_at_all(w: World, caplog: pytest.LogCaptureF
     caplog.set_level(logging.DEBUG)
     say(w, SENTENCE)
     say(w, "ja", delay=1)
-    assert [r for r in caplog.records if r.name in ("moss.chat", "moss.confirm")] == []
+    assert [r for r in caplog.records if r.name in ("moss.chat", "moss.confirm", "moss.brain", "moss.visible")] == []
 
 
 def test_the_chat_module_does_not_touch_the_database_directly() -> None:

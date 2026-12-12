@@ -2,9 +2,15 @@
 
 import json
 import socket
+import sqlite3
 import threading
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
+
+from moss.llm import Failure, Reading
+from moss.scheduler import TZ
 
 
 class FakeClock:
@@ -215,6 +221,116 @@ def chat_reply(intent: str = "reminder", when: str = "", text: str = "", **overr
     }
     outer.update(overrides)
     return json.dumps(outer, ensure_ascii=False).encode()
+
+
+# ---- the scripted model and the world of an `Engine` (part 1d-2 task 3) ----
+
+
+class FakeWall:
+    """A wall clock: an aware datetime that only moves when told to."""
+
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+@dataclass(frozen=True)
+class ReadCall:
+    text: str
+    deadline: float
+    in_transaction: bool | None  # None when no connection was given
+
+
+class ScriptedLlm:
+    """An `Llm` that answers from a script, one item per `read`.
+
+    An item is a `Reading`, a `Failure`, an exception (raised) or a function of the text. A `read` records the
+    text, the deadline and `conn.in_transaction`; it costs `cost` seconds on `mono` and `wall_cost` seconds on `wall`.
+    A `read` past the end of the script is a test bug (AssertionError), so an unexpected call is loud.
+    """
+
+    def __init__(
+        self,
+        *script: Any,
+        mono: FakeClock | None = None,
+        cost: float = 0.0,
+        wall: FakeWall | None = None,
+        wall_cost: float = 0.0,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
+        self.script = list(script)
+        self.mono = mono
+        self.cost = cost
+        self.wall = wall
+        self.wall_cost = wall_cost
+        self.conn = conn
+        self.calls: list[ReadCall] = []
+
+    @property
+    def reads(self) -> int:
+        return len(self.calls)
+
+    def read(self, text: str, deadline: float) -> Reading | Failure:
+        self.calls.append(ReadCall(text, deadline, None if self.conn is None else self.conn.in_transaction))
+        if self.mono is not None:
+            self.mono.advance(self.cost)
+        if self.wall is not None:
+            self.wall.advance(self.wall_cost)
+        assert self.script, "ScriptedLlm: read past the end of the script"
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if callable(item):
+            return item(text)  # type: ignore[no-any-return]
+        return item  # type: ignore[no-any-return]
+
+
+@dataclass
+class EngineWorld:
+    engine: Any
+    health: Any
+    mono: FakeClock
+    wall: FakeWall
+    breaker: list[tuple[str, int]]
+    first: list[str]
+
+
+WALL_START = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)
+
+
+def make_engine(
+    llm: Any,
+    *,
+    on_breaker: Callable[[str, int], None] | None = None,
+    on_first: Callable[[str], None] | None = None,
+    wall_start: datetime = WALL_START,
+) -> EngineWorld:
+    """An `Engine` with a fake monotonic clock, a fake wall clock and a recorder for both callbacks."""
+    from moss.brain import Engine, Health
+
+    mono = FakeClock(100.0)
+    wall = FakeWall(wall_start)
+    health = Health(mono)
+    breaker: list[tuple[str, int]] = []
+    first: list[str] = []
+
+    def record_breaker(event: str, fails: int) -> None:
+        breaker.append((event, fails))
+        if on_breaker is not None:
+            on_breaker(event, fails)
+
+    def record_first(key: str) -> None:
+        first.append(key)
+        if on_first is not None:
+            on_first(key)
+
+    engine = Engine(llm, health, wall, mono, record_breaker, record_first)
+    return EngineWorld(engine, health, mono, wall, breaker, first)
 
 
 # ---- shared by the live probe and the fixture mirror test ----

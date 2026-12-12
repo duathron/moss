@@ -147,3 +147,61 @@ def test_s6_null_control_a_plant_in_another_file_is_found(name: str) -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
     texts[name] += f'\nM = "{MODEL_LITERAL}"\n'
     assert files_with_the_model_literal(texts) == sorted({"brain.py", name})
+
+
+# ---- S8: where the outcome cases are built -----------------------------------------------------------------------
+
+OUTCOMES = {"Offer", "Ask", "Help", "PauseHint", "NoReminder"}
+OUTCOME_HOMES = {("brain.py", "by_code"), ("brain.py", "combine"), ("brain.py", "understand")}
+
+
+def outcome_calls(files: dict[str, str]) -> set[tuple[str, str]]:
+    """(file, enclosing function) of every call that builds an outcome case."""
+    found: set[tuple[str, str]] = set()
+    for name, source in files.items():
+        tree = ast.parse(source)
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(func):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
+                    found.add((name, func.name))
+        for node in ast.walk(tree):  # a call outside every function
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
+                inside = any(
+                    isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
+                    and any(n is node for n in ast.walk(f))
+                    for f in ast.walk(tree)
+                )
+                if not inside:
+                    found.add((name, "<module>"))
+    return found
+
+
+def real_sources() -> dict[str, str]:
+    return {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
+
+
+def test_s8_outcome_cases_are_built_only_in_by_code_combine_and_understand() -> None:
+    assert outcome_calls(real_sources()) <= OUTCOME_HOMES
+
+
+def test_s8_positive_control_the_scan_sees_the_real_calls_in_all_three() -> None:
+    assert outcome_calls(real_sources()) == OUTCOME_HOMES
+
+
+@pytest.mark.parametrize(
+    ("name", "plant"),
+    [
+        ("brain.py", "def from_reading_x():\n    return Offer(None)\n"),
+        ("brain.py", "def span_short_x():\n    return NoReminder()\n"),
+        ("chat.py", "def respond_x():\n    return Offer(None)\n"),
+        ("chat.py", "X = Help()\n"),
+        ("app.py", "def h():\n    return Ask('time')\n"),
+        ("brain.py", "def special_token_x():\n    return PauseHint()\n"),
+    ],
+)
+def test_s8_null_control_a_plant_outside_the_homes_is_found(name: str, plant: str) -> None:
+    files = real_sources()
+    files[name] += "\n" + plant
+    assert not outcome_calls(files) <= OUTCOME_HOMES

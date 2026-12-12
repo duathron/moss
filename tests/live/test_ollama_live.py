@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from llm_world import PROBE_OPTIONS, PROBE_SENTENCES
+from llm_world import PROBE_1D1_COUNT, PROBE_OPTIONS, PROBE_SENTENCES
 
 from moss import llm
 from moss.llm import Endpoint, Failure, OllamaLlm, Reading, SocketTransport, parse_url
@@ -154,7 +154,7 @@ def test_l1_ten_sentences_through_the_adapter(endpoint: Endpoint, live_model: st
     adapter = build_adapter(endpoint, live_model, recorder=answers)
     results = []
     times = []
-    for number, sentence in enumerate(PROBE_SENTENCES, 1):
+    for number, sentence in enumerate(PROBE_SENTENCES[:PROBE_1D1_COUNT], 1):
         result, seconds = read(adapter, sentence)
         times.append(round(seconds, 2))
         results.append(result)
@@ -217,7 +217,7 @@ def test_l2_think_false_works_and_unset_does_not(endpoint: Endpoint, live_model:
 
 def test_l3_schema_and_keep_alive(endpoint: Endpoint, live_model: str) -> None:
     conform = 0
-    for sentence in PROBE_SENTENCES:
+    for sentence in PROBE_SENTENCES[:PROBE_1D1_COUNT]:
         _, _, body = raw_chat(endpoint, live_model, sentence)
         try:
             llm.parse_reply(body, LABELS)
@@ -246,7 +246,7 @@ def test_l4_spread_and_option_order(endpoint: Endpoint, live_model: str) -> None
     distinct = len(set(outputs))
     reversed_adapter = build_adapter(endpoint, live_model, options=dict(reversed(list(PROBE_OPTIONS.items()))))
     changed = 0
-    for text in PROBE_SENTENCES:
+    for text in PROBE_SENTENCES[:PROBE_1D1_COUNT]:
         a, _ = read(adapter, text)
         b, _ = read(reversed_adapter, text)
         assert isinstance(a, Reading)

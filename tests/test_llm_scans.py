@@ -51,9 +51,73 @@ def source_files() -> list[Path]:
     return sorted(p for p in SRC.rglob("*.py") if p != LLM)
 
 
-def test_s3_the_real_tree_never_imports_the_adapter() -> None:
-    offenders = [p.relative_to(SRC).as_posix() for p in source_files() if touches_llm(p.read_text(), package_of(p))]
+# S1 (1d-2): the adapter has two importers, each for its own names. `brain.py` reads (the types), `__main__.py`
+# builds (the adapter, the transport, the endpoint parser and its error).
+ALLOWED_IMPORTERS = {
+    "brain.py": frozenset({"Llm", "Reading", "Failure", "Reason"}),
+    "__main__.py": frozenset({"OllamaLlm", "SocketTransport", "parse_url", "LlmConfigError"}),
+}
+
+
+def imports_adapter_only_as_allowed(rel: str, source: str, package: tuple[str, ...]) -> bool:
+    """True if the file does not touch `moss.llm`, or touches it only as `from moss.llm import <its own names>`."""
+    allowed = ALLOWED_IMPORTERS.get(rel)
+    for module, names in resolved_imports(source, package):
+        touches = module == "moss.llm" or module.startswith("moss.llm.") or (module == "moss" and "llm" in names)
+        if touches and (allowed is None or module != "moss.llm" or not names or not set(names) <= allowed):
+            return False
+    return True
+
+
+def test_s3_the_real_tree_imports_the_adapter_only_where_allowed() -> None:
+    offenders = [
+        p.relative_to(SRC).as_posix()
+        for p in source_files()
+        if not imports_adapter_only_as_allowed(p.relative_to(SRC).as_posix(), p.read_text(), package_of(p))
+    ]
     assert offenders == []
+
+
+def test_s1_positive_control_the_scan_sees_the_real_import_in_brain() -> None:
+    brain = SRC / "brain.py"
+    found = [names for module, names in resolved_imports(brain.read_text(), package_of(brain)) if module == "moss.llm"]
+    assert found, "brain.py must import from moss.llm"
+    assert all(set(names) <= ALLOWED_IMPORTERS["brain.py"] for names in found)
+    assert touches_llm(brain.read_text(), package_of(brain))
+
+
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        ("brain.py", "from moss.llm import SocketTransport\n"),
+        ("brain.py", "from moss.llm import OllamaLlm\n"),
+        ("brain.py", "from moss.llm import Llm, parse_url\n"),
+        ("brain.py", "from moss import llm\n"),
+        ("brain.py", "import moss.llm\n"),
+        ("__main__.py", "from moss.llm import Llm\n"),
+        ("__main__.py", "from moss.llm import Reading\n"),
+        ("chat.py", "from moss.llm import Llm\n"),
+        ("chat.py", "from moss.llm import OllamaLlm\n"),
+        ("app.py", "from moss.llm import Reason\n"),
+        ("channels/cli.py", "from moss.llm import Llm\n"),
+    ],
+)
+def test_s1_null_control_an_import_that_is_not_allowed_is_found(rel: str, plant: str) -> None:
+    package = ("moss", "channels") if rel.startswith("channels/") else ("moss",)
+    assert imports_adapter_only_as_allowed(rel, plant, package) is False
+
+
+@pytest.mark.parametrize(
+    ("rel", "form"),
+    [
+        ("brain.py", "from moss.llm import Llm\n"),
+        ("brain.py", "from moss.llm import Llm, Reading, Failure, Reason\n"),
+        ("__main__.py", "from moss.llm import OllamaLlm, SocketTransport, parse_url, LlmConfigError\n"),
+        ("chat.py", "import moss.llmx\n"),
+    ],
+)
+def test_s1_null_control_the_allowed_forms_stay_green(rel: str, form: str) -> None:
+    assert imports_adapter_only_as_allowed(rel, form, ("moss",)) is True
 
 
 def test_s3_positive_control_the_scan_sees_real_imports() -> None:
@@ -88,12 +152,14 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     plants = 0
     for path in source_files():
         pkg = package_of(path)
+        rel = path.relative_to(SRC).as_posix()
         forms = list(ABSOLUTE) + (LEVEL1 if len(pkg) == 1 else LEVEL2 if len(pkg) == 2 else [])
         assert len(pkg) in (1, 2), path
         real = path.read_text()
-        assert not touches_llm(real, pkg)
+        assert imports_adapter_only_as_allowed(rel, real, pkg)
         for form in forms:
             plants += 1
+            assert not imports_adapter_only_as_allowed(rel, real + "\n" + form, pkg), (path, form)
             assert touches_llm(real + "\n" + form, pkg), (path, form)
     print(f"S3 plants: {plants}")
     assert plants == sum(

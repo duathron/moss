@@ -25,7 +25,9 @@ def test_h1_is_help_true(text: str) -> None:
     assert is_help(text) is True
 
 
-@pytest.mark.parametrize("text", ["Hilfe!", "Hilfe?", "", "   ", "Hilf", "Hilfe bitte", "ja", "Hi­lfe", "HİLFE"])
+@pytest.mark.parametrize(
+    "text", ["Hilfe!", "Hilfe?", "?", "hilfe.", "", "   ", "Hilf", "Hilfe bitte", "ja", "Hi­lfe", "HİLFE"]
+)
 def test_h1_is_help_false(text: str) -> None:
     assert is_help(text) is False
 

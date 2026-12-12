@@ -245,6 +245,7 @@ def pair(message: str, when: str, text: str) -> tuple[tuple[int, int], tuple[int
         ("Zahnarzt morgen", "morgen", "Zahnarzt", ((9, 15), (0, 8))),  # text before when
         ("abcdef", "abcd", "cdef", None),  # two characters shared
         ("abcdef", "abc", "cde", None),  # one character shared
+        ("abcdef", "cde", "abc", None),  # one character shared, the other way round
         ("abcdef", "bcd", "bcd", None),  # the same span
         ("abcdef", "abcdef", "cd", None),  # one inside the other
         ("abcdef", "cd", "abcdef", None),
@@ -357,6 +358,8 @@ AT = datetime(2027, 1, 16, 15, 0, tzinfo=TZ)
         ("  Zahnarzt  ", "Zahnarzt"),
         (" Zahnarzt. ", "Zahnarzt."),  # the end mark is taken before the white space is stripped
         ("den Zahnarzt", "den Zahnarzt"),
+        ("Zahnarzt?", "Zahnarzt?"),  # only `.` and `!` are end marks
+        ("Zahnarzt,", "Zahnarzt,"),
     ],
 )
 def test_g9_proposal_of_cuts_one_end_mark(text: str, expected: str) -> None:

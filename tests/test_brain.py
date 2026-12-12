@@ -376,6 +376,32 @@ def test_f1_the_plain_space_still_reaches_the_model() -> None:
     assert world.health.counts["special"] == 0
 
 
+F2_CASES = [
+    ("Erinnere mich heute um 18h30 an den Zahnarzt", "heute um 18", "den Zahnarzt"),
+    ("Erinnere mich morgen um 9 Uhr30 an den Zahnarzt", "morgen um 9 Uhr", "den Zahnarzt"),
+    ("Erinnere mich morgen um 125 Uhr an den Zahnarzt", "morgen um 12", "den Zahnarzt"),
+    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "morgen um 15 Uhr", "den Zahnar"),
+    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "morgen um 15 Uhr", "rinnere"),
+]
+
+
+@pytest.mark.parametrize(("message", "when", "text"), F2_CASES)
+def test_f2_a_span_cut_inside_a_word_is_not_grounded(message: str, when: str, text: str) -> None:
+    assert from_reading(erinnerung(when, text), _View(message), NOW) == brain.Ungrounded()
+    world = make_engine(ScriptedLlm(erinnerung(when, text)))
+    got = understand(message, NOW, world.engine)
+    assert world.engine.llm.reads == 1
+    assert got.outcome == by_code(message, got.now)
+
+
+def test_f2_the_same_spans_on_whole_words_are_accepted() -> None:
+    message = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
+    got = from_reading(erinnerung("morgen um 15 Uhr", "den Zahnarzt"), _View(message), NOW)
+    assert isinstance(got, brain.LlmProposal)
+    assert got.proposal.text == "den Zahnarzt"
+    assert got.proposal.at == datetime(2027, 1, 16, 15, 0, tzinfo=TZ)
+
+
 # ---- C9, G11b: corpora -----------------------------------------------------------------------------------------
 
 

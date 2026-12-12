@@ -289,6 +289,46 @@ GROUP_K = [
 ]
 
 
+F2_CUT = [
+    ("Erinnere mich heute um 18h30 an den Zahnarzt", "heute um 18"),  # ends before a digit
+    ("Erinnere mich morgen um 9 Uhr30 an den Zahnarzt", "morgen um 9 Uhr"),  # ends before a digit
+    ("Erinnere mich morgen um 125 Uhr an den Zahnarzt", "morgen um 12"),  # ends before a digit
+    ("Erinnere mich morgen an den Zahnarzt", "den Zahnar"),  # ends before a letter
+    ("Erinnere mich morgen an den Zahnarzt", "rinnere mich"),  # starts after a letter
+    ("Erinnere mich morgen um 15 Uhr", "orgen um 15 Uhr"),  # starts after a letter
+    ("Erinnere mich morgen um 15 Uhr", "5 Uhr"),  # starts after a digit
+]
+
+
+@pytest.mark.parametrize(("message", "candidate"), F2_CUT)
+def test_f2_a_span_that_cuts_a_word_is_not_grounded(message: str, candidate: str) -> None:
+    assert candidate in message
+    assert g(message, candidate) is None
+    assert ground_pair(_View(message), candidate, "mich") is None
+
+
+F2_WHOLE = [
+    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "morgen um 15 Uhr"),
+    ("Erinnere mich (morgen um 15 Uhr). Danke", "morgen um 15 Uhr"),
+    ("Erinnere mich morgen um 15 Uhr, bitte", "morgen um 15 Uhr"),
+    ("Erinnere mich morgen um 15.30 Uhr", "morgen um 15"),  # a full stop is no letter or digit
+    ("morgen", "morgen"),
+]
+
+
+@pytest.mark.parametrize(("message", "candidate"), F2_WHOLE)
+def test_f2_a_span_between_non_word_characters_is_still_grounded(message: str, candidate: str) -> None:
+    assert g(message, candidate) == span_of(message, candidate)
+
+
+def test_f2_the_cut_of_either_piece_refuses_the_pair() -> None:
+    message = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
+    view = _View(message)
+    assert ground_pair(view, "morgen um 15 Uhr", "den Zahnarzt") is not None
+    assert ground_pair(view, "morgen um 15 Uhr", "den Zahnar") is None
+    assert ground_pair(view, "orgen um 15 Uhr", "den Zahnarzt") is None
+
+
 def hidden_runs() -> list[tuple[int, int]]:
     """First and last effective character of every run of `HIDDEN` (derived from the set, not typed)."""
     points = sorted(ord(c) for c in HIDDEN)

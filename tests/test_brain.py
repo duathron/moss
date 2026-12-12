@@ -361,7 +361,7 @@ def _white_space_but_the_plain_space() -> list[str]:
 
 
 @pytest.mark.parametrize("space", _white_space_but_the_plain_space(), ids=lambda c: f"U+{ord(c):04X}")
-def test_f1_no_white_space_but_the_plain_space_reaches_the_model(space: str) -> None:
+def test_fixr1_f1_no_white_space_but_the_plain_space_reaches_the_model(space: str) -> None:
     sentence = f"Kannst du mich morgen um 15 Uhr{space}an den Zahnarzt erinnern?"
     world = make_engine(ScriptedLlm())
     assert understand(sentence, NOW, world.engine).outcome == by_code(sentence, NOW)
@@ -369,7 +369,7 @@ def test_f1_no_white_space_but_the_plain_space_reaches_the_model(space: str) -> 
     assert world.health.counts["special"] == 1
 
 
-def test_f1_the_plain_space_still_reaches_the_model() -> None:
+def test_fixr1_f1_the_plain_space_still_reaches_the_model() -> None:
     sentence = "Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?"
     world = make_engine(ScriptedLlm(Failure("net")))
     understand(sentence, NOW, world.engine)
@@ -387,7 +387,7 @@ F2_CASES = [
 
 
 @pytest.mark.parametrize(("message", "when", "text"), F2_CASES)
-def test_f2_a_span_cut_inside_a_word_is_not_grounded(message: str, when: str, text: str) -> None:
+def test_fixr1_f2_a_span_cut_inside_a_word_is_not_grounded(message: str, when: str, text: str) -> None:
     assert from_reading(erinnerung(when, text), _View(message), NOW) == brain.Ungrounded()
     world = make_engine(ScriptedLlm(erinnerung(when, text)))
     got = understand(message, NOW, world.engine)
@@ -395,7 +395,7 @@ def test_f2_a_span_cut_inside_a_word_is_not_grounded(message: str, when: str, te
     assert got.outcome == by_code(message, got.now)
 
 
-def test_f2_the_same_spans_on_whole_words_are_accepted() -> None:
+def test_fixr1_f2_the_same_spans_on_whole_words_are_accepted() -> None:
     message = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
     got = from_reading(erinnerung("morgen um 15 Uhr", "den Zahnarzt"), _View(message), NOW)
     assert isinstance(got, brain.LlmProposal)
@@ -415,7 +415,7 @@ F4_READS: list[Any] = [
 
 
 @pytest.mark.parametrize("scripted", F4_READS, ids=["failure", "reading", "raises"])
-def test_f4_a_wall_clock_that_raises_does_not_escape_understand(scripted: Any) -> None:
+def test_fixr1_f4_a_wall_clock_that_raises_does_not_escape_understand(scripted: Any) -> None:
     sentence = "Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?"
     world = make_engine(ScriptedLlm(scripted))
     engine = dataclasses.replace(world.engine, wall=_broken_wall)

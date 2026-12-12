@@ -310,7 +310,7 @@ F2_CUT = [
 
 
 @pytest.mark.parametrize(("message", "candidate"), F2_CUT)
-def test_f2_a_span_that_cuts_a_word_is_not_grounded(message: str, candidate: str) -> None:
+def test_fixr1_f2_a_span_that_cuts_a_word_is_not_grounded(message: str, candidate: str) -> None:
     assert candidate in message
     assert g(message, candidate) is None
     assert ground_pair(_View(message), candidate, "mich") is None
@@ -326,11 +326,11 @@ F2_WHOLE = [
 
 
 @pytest.mark.parametrize(("message", "candidate"), F2_WHOLE)
-def test_f2_a_span_between_non_word_characters_is_still_grounded(message: str, candidate: str) -> None:
+def test_fixr1_f2_a_span_between_non_word_characters_is_still_grounded(message: str, candidate: str) -> None:
     assert g(message, candidate) == span_of(message, candidate)
 
 
-def test_f2_the_cut_of_either_piece_refuses_the_pair() -> None:
+def test_fixr1_f2_the_cut_of_either_piece_refuses_the_pair() -> None:
     message = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
     view = _View(message)
     assert ground_pair(view, "morgen um 15 Uhr", "den Zahnarzt") is not None

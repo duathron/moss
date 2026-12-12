@@ -75,7 +75,7 @@ R21_SENTENCES = [
 ]
 
 
-def test_f6_three_sentences_follow_the_23_and_have_a_clock_or_a_duration() -> None:
+def test_fixr1_f6_three_sentences_follow_the_23_and_have_a_clock_or_a_duration() -> None:
     assert [m for m, _, _ in R21_SENTENCES] == list(R21)
     assert len(R21) == 3
     assert "gestern" in R21[1] and "vorgestern" in R21[2].casefold()
@@ -83,18 +83,18 @@ def test_f6_three_sentences_follow_the_23_and_have_a_clock_or_a_duration() -> No
 
 
 @pytest.mark.parametrize(("message", "when", "text"), R21_SENTENCES)
-def test_f6_the_code_alone_never_offers_a_time_for_them(message: str, when: str, text: str) -> None:
+def test_fixr1_f6_the_code_alone_never_offers_a_time_for_them(message: str, when: str, text: str) -> None:
     assert not isinstance(parse(message, WALL_START), Proposal)
     assert not isinstance(by_code(message, WALL_START), Offer)
 
 
-def test_f6_the_code_answer_of_each_sentence() -> None:
+def test_fixr1_f6_the_code_answer_of_each_sentence() -> None:
     assert by_code(R21[0], WALL_START) == Ask("time")
     assert by_code(R21[1], WALL_START) == NoReminder()
     assert by_code(R21[2], WALL_START) == NoReminder()
 
 
-def test_f6_the_open_gap_the_model_cut_is_whole_for_the_grounding_and_wrong_for_the_reader() -> None:
+def test_fixr1_f6_the_open_gap_the_model_cut_is_whole_for_the_grounding_and_wrong_for_the_reader() -> None:
     # pins the BAD outcome of residual R-1d2-21: a whole-word piece that is too short for the sentence is accepted
     # by the grounding and the span rule (the parser reads `in einer Stunde` as 11:00, the sender meant 11:20; the
     # past day words are not read at all). The offer shows weekday, date and time and needs an exact `ja`.

@@ -117,6 +117,31 @@ def test_g12_the_neighbour_window_is_four_words() -> None:
     assert brain.TIME_NEAR == 4
 
 
+FILLER = "und dann noch etwas"  # four words that are no day word and hold no digit
+
+
+def _short(message: str, piece: str) -> bool:
+    i = message.index(piece)
+    assert message.count(piece) == 1
+    return brain.span_short(message, i, i + len(piece))
+
+
+@pytest.mark.parametrize("day_word", ["morgen", "Samstag", "16.01."])
+def test_f5_the_right_window_ends_exactly_four_words_after_the_span(day_word: str) -> None:
+    near = f"Wecker um 15 Uhr {FILLER.split()[0]} {FILLER.split()[1]} {FILLER.split()[2]} {day_word}"
+    assert _short(near, "um 15 Uhr") is True  # the day word is the fourth word to the right
+    far = f"Wecker um 15 Uhr {FILLER} {day_word}"
+    assert _short(far, "um 15 Uhr") is False  # the fifth word to the right
+
+
+@pytest.mark.parametrize("day_word", ["morgen", "Samstag", "16.01."])
+def test_f5_the_left_window_starts_exactly_four_words_before_the_span(day_word: str) -> None:
+    near = f"{day_word} {' '.join(FILLER.split()[1:])} um 15 Uhr Wecker"
+    assert _short(near, "um 15 Uhr") is True  # the day word is the fourth word to the left
+    far = f"{day_word} {FILLER} um 15 Uhr Wecker"
+    assert _short(far, "um 15 Uhr") is False  # the fifth word to the left
+
+
 # ---- G13 ------------------------------------------------------------------------------------------------------
 
 

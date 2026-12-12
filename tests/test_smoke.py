@@ -623,14 +623,17 @@ CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
 
 
 class LoopServer:
-    """A one-thread server on 127.0.0.1 (port 0): `reply` answers every request, `None` closes at once."""
+    """A one-thread server on 127.0.0.1 (port 0, or `MOSS_FAKE_PORT`): `reply` answers every request, `None` closes."""
 
     def __init__(self, reply: bytes | None) -> None:
         self.reply = reply
         self.connections = 0
         self.stop = threading.Event()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.bind(("127.0.0.1", 0))
+        port = int(os.environ.get("MOSS_FAKE_PORT", "0"))  # a fixed port lets a sandbox profile name it (task 5)
+        if port:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", port))
         self.sock.listen(8)
         self.sock.settimeout(0.2)
         self.port: int = self.sock.getsockname()[1]

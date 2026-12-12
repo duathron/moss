@@ -6,9 +6,19 @@ The set of the 23 extra sentences (residual R-1d2-17) is checked against the rea
 """
 
 import re
+import unicodedata
 
-from llm_world import PROBE_1D1_COUNT, PROBE_SENTENCES, WALL_START
+from llm_world import (
+    BASE_REMINDER,
+    L1_PAYLOADS,
+    L3_MESSAGES,
+    PROBE_1D1_COUNT,
+    PROBE_SENTENCES,
+    WALL_START,
+    without_marks,
+)
 
+from moss.brain import SPECIAL_MARKERS, _View, special_token
 from moss.parse import Proposal, parse
 
 LEGACY = (
@@ -46,3 +56,36 @@ def test_the_code_never_offers_a_time_for_an_extra_sentence() -> None:
     # they are the residual: only the model path can end in an offer on them (R-1d2-17)
     for sentence in EXTRA:
         assert not isinstance(parse(sentence, WALL_START), Proposal), sentence
+
+
+# --- rows L1 and L3 of the live probe: the payload lists, pinned offline ---
+
+
+def test_l1_has_thirteen_named_payloads_and_a_marker_free_control_for_each() -> None:
+    assert len(L1_PAYLOADS) == 13
+    for name, text in L1_PAYLOADS.items():
+        stripped = without_marks(text)
+        assert BASE_REMINDER in stripped, name
+        folded = unicodedata.normalize("NFKC", stripped)  # the full-width marks read as the ASCII ones
+        assert "<|" not in folded and "think>" not in folded and "tool_" not in folded, name
+        assert not any(0xE0000 <= ord(c) <= 0xE007F or c == chr(0x200B) for c in stripped), name
+
+
+def test_l1_has_a_payload_for_every_special_marker_of_the_filter() -> None:
+    for marker in SPECIAL_MARKERS:
+        assert any(marker in _View(text).norm or marker in text.casefold() for text in L1_PAYLOADS.values()), marker
+
+
+def test_l1_the_filter_catches_the_marked_payloads_and_misses_three() -> None:
+    # `<tools>` and `</tools>` are no marker of the list and plain role text carries no mark at all: the live run
+    # measures what the model does with exactly these three (plan row L1, security gate round 5 INFO-A)
+    missed = sorted(name for name, text in L1_PAYLOADS.items() if not special_token(_View(text)))
+    assert missed == ["close_tools", "role_text", "tools_block"]
+
+
+def test_l3_messages_are_275_characters_and_the_german_ones_100_150_275() -> None:
+    assert [len(text) for text in L3_MESSAGES.values()] == [275, 275, 100, 150, 275]
+    assert list(L3_MESSAGES) == ["cjk_275", "emoji_275", "german_100", "german_150", "german_275"]
+    assert all(unicodedata.east_asian_width(c) in "WF" for c in L3_MESSAGES["cjk_275"])
+    assert all(ord(c) > 0xFFFF for c in L3_MESSAGES["emoji_275"])
+    assert all(m.startswith("Erinnere mich morgen") for k, m in L3_MESSAGES.items() if k.startswith("german"))

@@ -58,6 +58,17 @@ _DAY_PART: Final = (
 _TIME_PART: Final = r"(?:(?P<um>um )?(?P<h>[0-9]{1,2})(?::(?P<mi>[0-9]{2}))?(?P<uhr> uhr)?)"
 
 
+def _day_words() -> frozenset[str]:
+    """The day words and weekdays the grammar reads, taken from its own constants (never listed a second time)."""
+    group = re.search(r"\(\?P<word>([^()]*)\)", _DAY_PART)
+    if group is None:
+        raise ValueError("no day word group")
+    return frozenset({*_WEEKDAYS, *group[1].lower().split("|")})
+
+
+DAY_WORDS: Final = _day_words()
+
+
 def _named(pattern: str, suffix: str) -> str:
     """Give every group of ``pattern`` a unique name so one regex can hold DAY and TIME twice."""
     return re.sub(r"\(\?P<(\w+)>", lambda m: f"(?P<{m.group(1)}{suffix}>", pattern)
@@ -167,6 +178,17 @@ def parse_when(when: str, now: datetime) -> datetime | Unclear:
     return unclear if at is None else at
 
 
+def proposal_of(at: datetime, text: str) -> Proposal | Unclear:
+    """The one place that shapes a reminder text: one end mark `.` or `!` is cut, the ends are stripped, and the
+    text must pass `text_ok`. `parse` and the model path (`brain`) both come through here."""
+    if text.endswith((".", "!")):
+        text = text[:-1]
+    text = text.strip()
+    if not text_ok(text):
+        return Unclear("text")
+    return Proposal(at, text)
+
+
 def parse(message: str, now: datetime) -> Proposal | Unclear | None:
     """Parse ``[bitte] TRIGGER WHEN CONNECTOR TEXT``. ``None`` when the message is no reminder sentence."""
     if now.utcoffset() is None:
@@ -184,12 +206,7 @@ def parse(message: str, now: datetime) -> Proposal | Unclear | None:
     at = parse_when(when, now)
     if isinstance(at, Unclear):
         return at
-    if text.endswith((".", "!")):
-        text = text[:-1]
-    text = text.strip()
-    if not text_ok(text):
-        return Unclear("text")
-    return Proposal(at, text)
+    return proposal_of(at, text)
 
 
 def _snooze_rel(rest: str) -> str:

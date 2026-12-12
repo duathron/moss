@@ -21,8 +21,13 @@ _END: Final = object()  # reply of the reader thread at end of input
 _MEMBER_EVENTS: Final = ("accepted", "handler_failed")
 
 
+def is_help(text: str) -> bool:
+    """True for the help word (any case, any width, white space around it)."""
+    return unicodedata.normalize("NFKC", text).strip().casefold() == "hilfe"
+
+
 def handle(msg: Inbound) -> list[Outbound]:
-    if unicodedata.normalize("NFKC", msg.text).strip().casefold() == "hilfe":
+    if is_help(msg.text):
         return [Outbound(msg.sender, HELP_TEXT)]
     return [Outbound(msg.sender, UNKNOWN_TEXT)]
 

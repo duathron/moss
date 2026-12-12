@@ -36,14 +36,14 @@ EXPECTED_RANGES = [
     (0x1D159, 0x1D159),
 ]
 KEPT_VISIBLE = (0xFE0E, 0xFE0F)  # emoji presentation selectors: a saved emoji text must still pass
-ZERO_ONE = "á"
+# SHA-256 of the oracle data lines, written here on purpose: the data file cannot vouch for itself.
+ORACLE_SHA256 = "8ed1d963958ba71bf81c6d6ae782796ed5c4a2abd29465ac52d988b3563feb7e"
 
 
 def _oracle_ranges() -> list[tuple[int, int]]:
     body = [ln for ln in DATA.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
     sha = hashlib.sha256(("\n".join(body) + "\n").encode()).hexdigest()
-    header = DATA.read_text(encoding="utf-8").splitlines()[3]
-    assert sha in header, "tests/data/default_ignorable.txt changed without its SHA-256 line"
+    assert sha == ORACLE_SHA256, "tests/data/default_ignorable.txt differs from the pinned SHA-256"
     out = []
     for ln in body:
         a, b = ln.split()
@@ -301,7 +301,7 @@ def test_w6_tick_to_the_cli_channel_replaces_a_hidden_char(tmp_path: Path) -> No
 
 
 def test_w7_u16fe4_is_one_decision_for_both_places() -> None:
-    """Open (code gate decides by sight): KHITAN SMALL SCRIPT FILLER is Mn, not Default_Ignorable; kept visible."""
+    """Decided: visible. Not Default_Ignorable (Unicode 16/18), category Mn, `has_base` stops a text of only it."""
     c = "\U00016fe4"
     assert is_visible(c) is True
     assert (sanitize("a" + c + "b") == "a" + c + "b") == is_visible(c)

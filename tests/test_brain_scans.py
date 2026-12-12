@@ -78,7 +78,9 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
         for n in ast.walk(ast.parse(BRAIN.read_text(encoding="utf-8")))
         if isinstance(n, ast.ImportFrom)
     }
-    assert ("moss.parse", ("DAY_WORDS",)) in imported
+    parse_names = {name for module, names in imported if module == "moss.parse" for name in names}
+    assert {"DAY_WORDS", "parse", "parse_when", "proposal_of"} <= parse_names
+    assert ("moss.app", ("is_help",)) in imported
     assert ("moss.visible", ("is_mark", "is_visible")) in imported
     assert any(m == "moss.llm" and set(names) <= ALLOWED_MOSS["moss.llm"] for m, names in imported)  # type: ignore[arg-type]
 
@@ -169,8 +171,7 @@ def outcome_calls(files: dict[str, str]) -> set[tuple[str, str]]:
         for node in ast.walk(tree):  # a call outside every function
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
                 inside = any(
-                    isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
-                    and any(n is node for n in ast.walk(f))
+                    isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is node for n in ast.walk(f))
                     for f in ast.walk(tree)
                 )
                 if not inside:

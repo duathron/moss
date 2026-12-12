@@ -623,7 +623,7 @@ class _Chunked:
         clock = FakeClock(100.0)
         reply = http_response(b"5\r\nhello\r\n0\r\n\r\n", headers=[b"Transfer-Encoding: chunked"])
         self.factory = FakeFactory(FakeSocket(clock, [reply]), FakeSocket(clock, [reply]))
-        self.transport = SocketTransport(Endpoint("127.0.0.1", 11434), clock, self.factory)
+        self.transport = SocketTransport(Endpoint("127.0.0.1", 18999), clock, self.factory)
         self.adapter = OllamaLlm(self.transport, clock, model=brain.MODEL, options=brain.LABELS)
 
 

@@ -17,7 +17,7 @@ from log_guard import leaks, watch
 
 import moss
 import moss.app
-from moss import chat, cli_text, confirm, receipt, scheduler, state
+from moss import brain, chat, cli_text, confirm, receipt, scheduler, state
 from moss.auth import Member
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
@@ -641,8 +641,8 @@ def test_b20_the_order_of_the_calls_and_the_only_writes_after_answer(w: World, m
     log = calls_of(w, monkeypatch)
     statements: list[str] = []
     seen_parse: list[str] = []
-    real_parse = chat.parse
-    monkeypatch.setattr(chat, "parse", lambda t, n: seen_parse.append(t) or real_parse(t, n))
+    real_parse = brain.parse
+    monkeypatch.setattr(brain, "parse", lambda t, n: seen_parse.append(t) or real_parse(t, n))
     w.conn.set_trace_callback(statements.append)
     say(w, "erledigt")
     w.conn.set_trace_callback(None)

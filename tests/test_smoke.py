@@ -28,12 +28,13 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB\n"
+USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {off,ollama}] [--llm-url LLM_URL]\n"
 
 
 def env(**extra: str) -> dict[str, str]:
     base = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     base["PYTHONIOENCODING"] = "utf-8"
+    base["COLUMNS"] = "200"  # argparse wraps its usage line at the terminal width: pin it
     base.update(extra)
     return base
 
@@ -364,17 +365,37 @@ def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(entry.chat, "respond", lambda *a: calls.append(a) or "reply")
+    engines: list[object] = []
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: (calls.append(a), engines.append(engine), "reply")[2])
     stdio(monkeypatch)
     assert entry.main() == 0
     msg = Inbound(Sender("cli", "local"), "ja")
     assert seen["respond"](Member(7351, "parent"), msg) == "reply"  # type: ignore[operator]
     assert len(calls) == 1
+    assert engines == [None]  # `--llm off` (the default): no engine
     got_conn, member_id, got_msg, now = calls[0]
     assert (got_conn, member_id, got_msg) == (conn, 7351, msg)
     assert isinstance(now, datetime)
     assert now.tzinfo is TZ
     assert abs(now.timestamp() - time.time()) < 5
+
+
+def test_c18_main_hands_an_engine_to_respond_only_with_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    engines: list[object] = []
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["moss", "--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"],
+    )
+    monkeypatch.setattr(entry, "open_store", lambda path, **kw: FakeConn([]))
+    monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: engines.append(engine) or [])
+    stdio(monkeypatch)
+    assert entry.main() == 0
+    seen["respond"](Member(7351, "parent"), Inbound(Sender("cli", "local"), "ja"))  # type: ignore[operator]
+    assert len(engines) == 1
+    assert engines[0] is not None
 
 
 def ask_and_answer(tmp_path: Path, answer: bytes) -> tuple[subprocess.CompletedProcess[bytes], list[tuple[str]]]:
@@ -574,7 +595,6 @@ def test_b35c_in_quiet_hours_only_absence(tmp_path: Path) -> None:
 # This file imports nothing of the model stack (`moss.llm`, `moss.brain`, `llm_world`): its fake server is plain
 # `socket`, so the N9 scan (row S9) does not list it and `subprocess` stays allowed here (`S603`).
 
-USAGE_LLM = b"usage: moss [-h] --channel {cli} --db DB [--llm {off,ollama}] [--llm-url LLM_URL]\n"
 CONFIG_ERROR = b"moss: error: invalid LLM endpoint: only a private IPv4 literal with a port is allowed\n"
 SUMMARY_FIELDS = ["ok", "net", "timeout", "http", "chunked", "size", "json", "schema", "internal"]
 SUMMARY_FIELDS += ["skipped", "special", "fallback"]
@@ -662,7 +682,7 @@ def run_llm(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
         input=data,
         capture_output=True,
         timeout=60,
-        env=env(COLUMNS="200"),
+        env=env(),
         check=False,
     )
 
@@ -673,7 +693,7 @@ def run_flags(args: list[str]) -> subprocess.CompletedProcess[bytes]:
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=60,
-        env=env(COLUMNS="200"),
+        env=env(),
         check=False,
     )
 
@@ -696,7 +716,7 @@ def run_flags(args: list[str]) -> subprocess.CompletedProcess[bytes]:
 )
 def test_e6_bad_flags_exit_2_before_the_store_and_never_name_the_url(extra: list[str], message: bytes) -> None:
     p = run_flags(["--channel", "cli", "--db", "/nonexistent-dir/m.db", *extra])
-    assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE_LLM + message)
+    assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + message)
     if "http://Geheim123" in extra:
         assert b"Geheim123" not in p.stderr
 

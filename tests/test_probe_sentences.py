@@ -10,7 +10,6 @@ import unicodedata
 from datetime import datetime
 
 import pytest
-
 from llm_world import (
     BASE_REMINDER,
     L1_PAYLOADS,

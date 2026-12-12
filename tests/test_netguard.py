@@ -309,7 +309,25 @@ def test_n8_live_conftest_only_parses() -> None:
 
 # Exempt, with the reason: the container test of an older part starts docker through subprocess on purpose; it never
 # reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
-N9_EXEMPT = ("live/test_container_live.py",)
+# `test_smoke.py` starts `python -m moss` through subprocess on purpose (rows E5 to E9, ruff `S603`); its network
+# binding is the fake-server port rule of those rows, not this scan.
+N9_EXEMPT = ("live/test_container_live.py", "test_smoke.py")
+
+_STACK = ("moss.llm", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
+_STACK_NAMES = {"llm", "brain", "visible"}
+
+
+def imports_the_llm_stack(src: str) -> bool:
+    """Does this source import `moss.llm`, `moss.brain`, `moss.visible` or `llm_world` (the import graph, row S9)?"""
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Import) and any(a.name in _STACK for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if node.module in _STACK or (node.module == "moss" and any(a.name in _STACK_NAMES for a in node.names)):
+                return True
+            if node.module == "tests" and any(a.name == "llm_world" for a in node.names):
+                return True
+    return False
 
 
 def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
@@ -322,6 +340,8 @@ def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
         "live/*.py",
     ):
         found.update(here.glob(pattern))
+    # derived from the import graph: every test file that reaches the adapter stack is scanned without a plan change
+    found.update(p for p in here.rglob("*.py") if imports_the_llm_stack(p.read_text()))
     return sorted(found - {here / name for name in N9_EXEMPT})
 
 
@@ -353,6 +373,88 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
     assert all((Path(__file__).parent / name).is_file() for name in N9_EXEMPT)
     offenders = [b for p in files for b in reach_around(p)]
     assert offenders == []
+
+
+def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
+    here = Path(__file__).parent
+    names = {p.name for p in _new_test_files()}
+    assert {"test_visible.py", "llm_world.py", "test_ollama_live.py"} <= names
+    assert "test_smoke.py" not in names
+    assert all((here / name).is_file() for name in N9_EXEMPT)
+
+
+@pytest.mark.parametrize(
+    ("src", "found"),
+    [
+        ("import moss.visible\n", True),
+        ("from moss.visible import is_visible\n", True),
+        ("from moss import visible\n", True),
+        ("from moss import brain as b\n", True),
+        ("import moss.llm\n", True),
+        ("from llm_world import FakeClock\n", True),
+        ("from tests.llm_world import FakeClock\n", True),
+        ("import os\nfrom moss import chat\n", False),
+    ],
+)
+def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
+    assert imports_the_llm_stack(src) is found
+
+
+@pytest.mark.parametrize(
+    "plant",
+    ["import moss.visible\nimport subprocess\n", "from tests.llm_world import X\nimport ctypes\n"],
+)
+def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path, plant: str) -> None:
+    (tmp_path / "test_zz.py").write_text(plant)
+    files = _new_test_files(tmp_path)
+    assert [p.name for p in files] == ["test_zz.py"]
+    assert [b for p in files for b in reach_around(p)] != []
+
+
+_BAD_PORTS = (11434, 8080)
+
+
+def port_literals(src: str) -> list[int]:
+    return [
+        n.value
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Constant) and n.value in _BAD_PORTS and type(n.value) is int
+    ]
+
+
+def bind_ports_other_than_zero(src: str) -> list[int]:
+    """Literal ports of `.bind((host, port))` calls that are not 0 (port 0 or an environment value is allowed)."""
+    bad: list[int] = []
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "bind" and n.args:
+            arg = n.args[0]
+            if isinstance(arg, ast.Tuple) and len(arg.elts) == 2:
+                port = arg.elts[1]
+                if isinstance(port, ast.Constant) and port.value != 0:
+                    bad.append(port.value)
+    return bad
+
+
+def test_s9_port_rule_in_the_files_that_import_the_brain_and_in_llm_world() -> None:
+    here = Path(__file__).parent
+    for p in here.rglob("*.py"):
+        text = p.read_text()
+        if p != Path(__file__) and any(
+            isinstance(n, ast.ImportFrom | ast.Import) and "moss.brain" in ast.unparse(n)
+            for n in ast.walk(ast.parse(text))
+        ):
+            assert port_literals(text) == [], p.name
+    assert bind_ports_other_than_zero((here / "llm_world.py").read_text()) == []
+
+
+@pytest.mark.parametrize("plant", ["import moss.brain\nPORT = 11434\n", "from moss.brain import x\nY = ('h', 8080)\n"])
+def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
+    assert port_literals(plant) != []
+
+
+def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:
+    assert bind_ports_other_than_zero("s.bind(('127.0.0.1', 18201))\n") == [18201]
+    assert bind_ports_other_than_zero("s.bind(('127.0.0.1', 0))\n") == []
 
 
 @pytest.mark.parametrize(

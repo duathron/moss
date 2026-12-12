@@ -1,0 +1,13 @@
+# Unicode Default_Ignorable_Code_Point, minus categories C*, Zl, Zp, Zs (oracle for tests/test_visible.py).
+# Source: Perl 5.34.1 unicore, Unicode 13.0.0: \p{Default_Ignorable_Code_Point} minus \p{C}\p{Zl}\p{Zp}\p{Zs}.
+# U+180F (new in Unicode 14, category Mn) is not in this file; the test adds it by name check, see test_visible.py.
+# SHA-256 of the data lines below (first and last line included, "\n" line ends): 8ed1d963958ba71bf81c6d6ae782796ed5c4a2abd29465ac52d988b3563feb7e
+# Format: first last (hex code points, inclusive)
+034F 034F
+115F 1160
+17B4 17B5
+180B 180D
+3164 3164
+FE00 FE0F
+FFA0 FFA0
+E0100 E01EF

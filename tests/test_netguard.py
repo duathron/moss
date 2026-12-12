@@ -340,18 +340,22 @@ def imports_any(src: str, targets: tuple[str, ...]) -> bool:
     """Does this source import one of the dotted `targets` (or below it)? One decision for S9 and the port rule.
 
     Seen: `import x`, `from x import y`, `from x import y` where `x.y` is a target, relative forms (`from . import y`,
-    `from .y import z`, matched by name against the last parts of a target), and the two dynamic forms
-    `importlib.import_module("x")` / `__import__("x")` with a plain string. Not seen: strings that are put together,
-    `getattr` or `exec` tricks, and a hop through a helper module (the helper is scanned only when it imports the
-    stack itself).
+    `from .y import z`, `from .y.sub import z`, matched by name against the last parts of a target), and the two
+    dynamic forms `importlib.import_module("x")` / `__import__("x")` with a plain string. The relative rule checks the
+    name only: the dots and the package of the file are not resolved, so `from .brain import x` in an unrelated package
+    also counts (a false positive is the safe side). Not seen: strings that are put together, an f-string or a bytes
+    argument, a keyword argument (`import_module(name="x")`), `getattr` or `exec` tricks, and a hop through a helper
+    module (the helper is scanned only when it imports the stack itself).
     """
     absolute, relative = _imported_names(src)
     for t in targets:
+        parts = t.split(".")
+        tails = [".".join(parts[i:]) for i in range(len(parts))]
         for n in absolute:
             if n == t or n.startswith(t + "."):
                 return True
         for n in relative:
-            if n and (t == n or t.endswith("." + n) or n.startswith(t + ".")):
+            if n and (n.startswith(t + ".") or any(n == s or n.startswith(s + ".") for s in tails)):
                 return True
     return False
 
@@ -434,6 +438,9 @@ def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
         ("import importlib\nimportlib.import_module('os')\n", False),
         ("from . import chat\n", False),
         ("import os\nfrom moss import chat\n", False),
+        ("from .brain.sub import x\n", True),
+        ("import moss.brainstorm\n", False),
+        ("from moss import brainstorm\n", False),
     ],
 )
 def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
@@ -507,6 +514,7 @@ def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
         "from moss import brain as b\n",
         "from . import brain\n",
         "from .brain import x\n",
+        "from .brain.sub import x\n",
         "import importlib\nimportlib.import_module('moss.brain')\n",
         "__import__('moss.brain')\n",
     ],
@@ -514,6 +522,8 @@ def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
 def test_s9_null_control_the_port_rule_selects_every_form_of_the_brain_import(plant: str) -> None:
     assert imports_any(plant, ("moss.brain",)) is True
     assert imports_any("import moss.llm\nfrom . import chat\n", ("moss.brain",)) is False
+    assert imports_any("import moss.brainstorm\n", ("moss.brain",)) is False
+    assert imports_any("from moss import brainstorm\n", ("moss.brain",)) is False
 
 
 def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:

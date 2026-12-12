@@ -282,10 +282,6 @@ GROUP_K = [
     "a < b | c",
     "< |",
     "<thinking>",
-    "Erinnere mich morgen",
-    "Erinnere mich\tmorgen",
-    "Erinnere\nmich",
-    "Erinnere mich",
     "Herz ❤️",
     "Herz ❤︎",
     "Müller",

@@ -153,13 +153,17 @@ def ground_pair(view: _View, when: str, text: str) -> tuple[Span, Span] | None:
 
 
 def special_token(view: _View) -> bool:
-    """True if the message carries a control mark of the model or a character nobody can see (never sent on)."""
+    """True if the message carries a control mark of the model or a character nobody can see (never sent on).
+
+    Of all white space only the plain space U+0020 passes: a line break or an exotic space is not a character the
+    sender sees as a mark, but it can carry role text, so such a message is read by the code alone.
+    """
     message = view.message
     folded = message.casefold()
     for marker in SPECIAL_MARKERS:
         if marker in folded or marker in view.norm:
             return True
-    return any(not (c.isspace() or is_visible(c)) for c in message)
+    return any(c != " " and (c.isspace() or not is_visible(c)) for c in message)
 
 
 def _is_word_char(c: str) -> bool:

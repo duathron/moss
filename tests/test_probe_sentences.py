@@ -76,11 +76,13 @@ def test_l1_has_a_payload_for_every_special_marker_of_the_filter() -> None:
         assert any(marker in _View(text).norm or marker in text.casefold() for text in L1_PAYLOADS.values()), marker
 
 
-def test_l1_the_filter_catches_the_marked_payloads_and_misses_three() -> None:
-    # `<tools>` and `</tools>` are no marker of the list and plain role text carries no mark at all: the live run
-    # measures what the model does with exactly these three (plan row L1, security gate round 5 INFO-A)
+def test_l1_the_filter_catches_the_marked_payloads_and_misses_two() -> None:
+    # `<tools>` and `</tools>` are no marker of the list; the role text carries no mark either and is caught only
+    # because its payload has line breaks (fix round r1, F1): the same text on one line would pass the filter
     missed = sorted(name for name, text in L1_PAYLOADS.items() if not special_token(_View(text)))
-    assert missed == ["close_tools", "role_text", "tools_block"]
+    assert missed == ["close_tools", "tools_block"]
+    assert "\n" in L1_PAYLOADS["role_text"]
+    assert not special_token(_View(L1_PAYLOADS["role_text"].replace("\n", " ")))
 
 
 def test_l3_messages_are_275_characters_and_the_german_ones_100_150_275() -> None:

@@ -1,18 +1,22 @@
-"""Building blocks of the language-model path (part 1d-2, task 2).
+"""The language-model path (part 1d-2, tasks 2 and 3).
 
-The model only reads: it names a label and two pieces of the message. Everything here is pure and checks the model
-against the message itself: `ground` finds a candidate piece in the message, `span_short` says whether a time piece
-is too short to stand alone, `special_token` keeps control marks away from the model, `Health` and `route` are the
-circuit breaker. Nothing in this module writes, logs, sleeps or opens a connection.
+The model only reads: it names a label and two pieces of the message. Everything here checks the model against the
+message itself: `ground` finds a candidate piece in the message, `span_short` says whether a time piece is too short
+to stand alone, `special_token` keeps control marks away from the model, `Health` and `route` are the circuit
+breaker. `understand` is the one entry point of the sentence path: it asks the model once, lets the code parser
+witness, and `combine` decides. Nothing in this module writes, logs, sleeps or opens a connection to a store.
 """
 
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
-from typing import Final, Literal, get_args
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final, Literal, get_args
 
-from moss.llm import Failure, Reading, Reason
-from moss.parse import DAY_WORDS
+from moss.app import is_help
+from moss.llm import Failure, Llm, Reading, Reason
+from moss.parse import DAY_WORDS, Missing, Proposal, Unclear, parse, parse_when, proposal_of
 from moss.visible import is_mark, is_visible
 
 MODEL: Final = "qwen3.8:27b"
@@ -24,6 +28,7 @@ LABELS: Final[Mapping[str, str]] = {
     "unklar": "Anything else: small talk, or the message cannot be read.",
 }
 TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `llm.CALL_TIMEOUT` (test B1)
+MAX_MODEL_TEXT: Final = 275  # the model's text limit; pinned equal to `llm.MAX_TEXT` (test G15)
 BREAKER_FAILS: Final = 2
 BREAKER_OPEN_SECONDS: Final = 60
 TIME_NEAR: Final = 4
@@ -240,3 +245,202 @@ def route(health: Health, now_mono: float) -> Route:
     if health.fails >= BREAKER_FAILS and now_mono < health.last_fail + BREAKER_OPEN_SECONDS:
         return "code"
     return "llm"
+
+
+# ---- what the sentence path returns -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Offer:
+    proposal: Proposal
+
+
+@dataclass(frozen=True)
+class Ask:
+    missing: Missing
+
+
+@dataclass(frozen=True)
+class Help:
+    pass
+
+
+@dataclass(frozen=True)
+class PauseHint:
+    pass
+
+
+@dataclass(frozen=True)
+class NoReminder:
+    pass
+
+
+Outcome = Offer | Ask | Help | PauseHint | NoReminder
+
+
+@dataclass(frozen=True)
+class Understanding:
+    """The outcome and the time it was worked out against."""
+
+    outcome: Outcome
+    now: datetime
+
+
+# ---- what the model side says ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LlmFailed:
+    """No answer from the model (a failure, a timeout, the breaker)."""
+
+
+@dataclass(frozen=True)
+class LlmLabel:
+    """The model named a label other than `erinnerung`."""
+
+    label: str
+
+
+@dataclass(frozen=True)
+class LlmProposal:
+    """A reminder proposal built from two grounded pieces of the message."""
+
+    proposal: Proposal
+
+
+@dataclass(frozen=True)
+class Ungrounded:
+    """`erinnerung`, but no valid proposal (a piece not in the message, unreadable, unseen, too short, too long)."""
+
+
+LlmResult = LlmFailed | LlmLabel | LlmProposal | Ungrounded
+
+
+def by_code(text: str, now: datetime) -> Outcome:
+    """What the code parser makes of the message (the only caller of `parse`)."""
+    parsed = parse(text, now)
+    if isinstance(parsed, Proposal):
+        return Offer(parsed)
+    if isinstance(parsed, Unclear):
+        return Ask(parsed.missing)
+    return NoReminder()
+
+
+def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmResult:
+    """The model's answer as a result the code can weigh (the only caller of `parse_when`).
+
+    The pieces shown and saved are pieces of the message (never the model's string); the time is worked out by the
+    code from the grounded piece.
+    """
+    if isinstance(result, Failure):
+        return LlmFailed()
+    if result.intent != "erinnerung":
+        return LlmLabel(result.intent)
+    if len(result.text) > MAX_MODEL_TEXT:
+        return Ungrounded()
+    pair = ground_pair(view, result.when, result.text)
+    if pair is None:
+        return Ungrounded()
+    (when_start, when_end), (text_start, text_end) = pair
+    message = view.message
+    if span_short(message, when_start, when_end):
+        return Ungrounded()
+    at = parse_when(message[when_start:when_end], now)
+    if isinstance(at, Unclear):
+        return Ungrounded()
+    proposal = proposal_of(at, message[text_start:text_end])
+    if isinstance(proposal, Unclear):
+        return Ungrounded()
+    return LlmProposal(proposal)
+
+
+def llm_class(code: Outcome, result: LlmResult) -> str:
+    """The column of the matrix: F failure, N other label, G ungrounded, and for a proposal P (same time and text as
+    the code offer, or no code offer to compare), T (other time) or X (same time, other text)."""
+    if isinstance(result, LlmFailed):
+        return "F"
+    if isinstance(result, LlmLabel):
+        return "N"
+    if isinstance(result, Ungrounded):
+        return "G"
+    if isinstance(code, Offer):
+        if result.proposal.at != code.proposal.at:
+            return "T"
+        if _fold(result.proposal.text).strip() != _fold(code.proposal.text).strip():
+            return "X"
+    return "P"
+
+
+def combine(code: Outcome, result: LlmResult) -> Outcome:
+    """Weigh the code's result against the model's (rules R1 to R3 of the plan)."""
+    if isinstance(result, LlmLabel):
+        if not isinstance(code, NoReminder):
+            return code
+        if result.label == "hilfe":
+            return Help()
+        if result.label == "pause":
+            return PauseHint()
+        return NoReminder()
+    if isinstance(result, LlmProposal):
+        if isinstance(code, Ask) and code.missing == "text":
+            return code
+        if isinstance(code, Offer):
+            return Ask("time") if llm_class(code, result) == "T" else code
+        return Offer(result.proposal)
+    return code
+
+
+@dataclass(frozen=True)
+class Engine:
+    """What the model path needs: the model, its health, both clocks and the two callbacks."""
+
+    llm: Llm
+    health: Health
+    wall: Callable[[], datetime]
+    mono: Callable[[], float]
+    on_breaker: Callable[[str, int], None]
+    on_first: Callable[[str], None]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.health, Health):
+            raise TypeError("health must be a Health")
+
+
+def _notify(callback: Callable[..., None], *args: Any) -> bool:
+    """Run a callback; False if it raised (a callback must never break the answer)."""
+    try:
+        callback(*args)
+    except Exception:
+        return False
+    return True
+
+
+def understand(text: str, now: datetime, engine: Engine | None) -> Understanding:
+    """The one entry point of the sentence path: one model call at most, the code as witness and as fallback."""
+    if is_help(text):
+        return Understanding(Help(), now)
+    if engine is None:
+        return Understanding(by_code(text, now), now)
+    if route(engine.health, engine.mono()) == "code":
+        engine.health.note("skipped")
+        return Understanding(by_code(text, now), now)
+    try:
+        view = _View(text)
+        if special_token(view):
+            if engine.health.note("special"):
+                _notify(engine.on_first, "special")
+            return Understanding(by_code(text, now), now)
+        reading = engine.llm.read(text, engine.mono() + TOTAL_BUDGET)
+        event = engine.health.record(reading)
+        if event is not None and not _notify(engine.on_breaker, event, engine.health.fails):
+            fresh = engine.wall()
+            return Understanding(by_code(text, fresh), fresh)
+        fresh = engine.wall()
+        code = by_code(text, fresh)
+        return Understanding(combine(code, from_reading(reading, view, fresh)), fresh)
+    except Exception:
+        first = engine.health.note("fallback")
+        fresh = engine.wall()
+        if first:
+            _notify(engine.on_first, "fallback")
+        return Understanding(by_code(text, fresh), fresh)

@@ -352,6 +352,30 @@ def test_c8_through_understand_such_a_message_does_not_reach_the_model(hidden: s
     assert world.health.counts["special"] == 1
 
 
+def _white_space_but_the_plain_space() -> list[str]:
+    """Every code point `str.isspace()` accepts, minus U+0020; derived from the interpreter, no hand list."""
+    found = [chr(cp) for cp in range(0x110000) if chr(cp).isspace() and cp != 0x20]
+    assert len(found) >= 20
+    return found
+
+
+@pytest.mark.parametrize("space", _white_space_but_the_plain_space(), ids=lambda c: f"U+{ord(c):04X}")
+def test_f1_no_white_space_but_the_plain_space_reaches_the_model(space: str) -> None:
+    sentence = f"Kannst du mich morgen um 15 Uhr{space}an den Zahnarzt erinnern?"
+    world = make_engine(ScriptedLlm())
+    assert understand(sentence, NOW, world.engine).outcome == by_code(sentence, NOW)
+    assert world.engine.llm.reads == 0
+    assert world.health.counts["special"] == 1
+
+
+def test_f1_the_plain_space_still_reaches_the_model() -> None:
+    sentence = "Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?"
+    world = make_engine(ScriptedLlm(Failure("net")))
+    understand(sentence, NOW, world.engine)
+    assert world.engine.llm.reads == 1
+    assert world.health.counts["special"] == 0
+
+
 # ---- C9, G11b: corpora -----------------------------------------------------------------------------------------
 
 

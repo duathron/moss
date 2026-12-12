@@ -4,6 +4,7 @@ G15, S5).
 The model only reads; `combine` decides. Every test goes through `understand` (the one entry point of the sentence
 path) unless the row says it looks at a smaller piece (`from_reading`, `combine`, `llm_class`)."""
 
+import dataclasses
 import logging
 import unicodedata
 from datetime import datetime
@@ -400,6 +401,28 @@ def test_f2_the_same_spans_on_whole_words_are_accepted() -> None:
     assert isinstance(got, brain.LlmProposal)
     assert got.proposal.text == "den Zahnarzt"
     assert got.proposal.at == datetime(2027, 1, 16, 15, 0, tzinfo=TZ)
+
+
+def _broken_wall() -> datetime:
+    raise OSError("clock gone")
+
+
+F4_READS: list[Any] = [
+    Failure("net"),  # the catch path is not taken, `wall` is read on the way out
+    erinnerung("morgen um 15 Uhr", "den Zahnarzt"),
+    RuntimeError("model object broke"),  # the catch path
+]
+
+
+@pytest.mark.parametrize("scripted", F4_READS, ids=["failure", "reading", "raises"])
+def test_f4_a_wall_clock_that_raises_does_not_escape_understand(scripted: Any) -> None:
+    sentence = "Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?"
+    world = make_engine(ScriptedLlm(scripted))
+    engine = dataclasses.replace(world.engine, wall=_broken_wall)
+    got = understand(sentence, NOW, engine)
+    assert got.now == NOW
+    assert got.outcome == by_code(sentence, NOW)
+    assert world.engine.llm.reads == 1
 
 
 # ---- C9, G11b: corpora -----------------------------------------------------------------------------------------

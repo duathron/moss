@@ -1,6 +1,9 @@
 """Shared world of the 1d-1 tests: fake clock, fake socket, raw loopback server, fake transport."""
 
+import errno
 import json
+import os
+import re
 import socket
 import sqlite3
 import threading
@@ -8,6 +11,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+
+import netguard
 
 from moss.llm import Failure, Reading
 from moss.scheduler import TZ
@@ -134,16 +139,60 @@ def split_every(data: bytes, size: int = 1) -> list[bytes]:
     return [data[i : i + size] for i in range(0, len(data), size)]
 
 
+FAKE_PORT_VAR = "MOSS_FAKE_PORT"
+FAKE_PORT_BAD = "MOSS_FAKE_PORT: not a usable port"
+FAKE_PORT_BUSY = "MOSS_FAKE_PORT: the port is not free"
+_FAKE_PORT_NEVER = (8080, 11434)  # the real endpoints of a developer machine: never a fake server
+
+
+class FakePortError(RuntimeError):
+    """`MOSS_FAKE_PORT` is unusable or taken. The message is one of two fixed texts and never echoes the value."""
+
+
+def _fake_port() -> int:
+    """Port 0 without the variable; else the checked fixed port (ASCII decimal, 1024-65535, not 8080 or 11434)."""
+    raw = os.environ.get(FAKE_PORT_VAR)
+    if raw is None:
+        return 0
+    if re.fullmatch(r"[0-9]{1,5}", raw) is None:
+        raise FakePortError(FAKE_PORT_BAD)
+    port = int(raw)
+    if not 1024 <= port <= 65535 or port in _FAKE_PORT_NEVER:
+        raise FakePortError(FAKE_PORT_BAD)
+    return port
+
+
+def _refuses(family: int, host: str, port: int) -> bool:
+    """Does nothing listen on `host:port`? The guard only lets IPv4 loopback through, so this reads the real
+    `connect_ex` (loopback, a port of our own: nothing leaves the machine)."""
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        return netguard.ORIGINALS["socket.connect_ex"](probe, (host, port)) == errno.ECONNREFUSED
+
+
 class RawServer:
-    """A raw-socket server on 127.0.0.1 (port 0, one thread). Never http.server. `mode` picks the behaviour."""
+    """A raw-socket server on 127.0.0.1 (one thread). Never http.server. `mode` picks the behaviour.
+
+    Port 0 (a free port) unless `MOSS_FAKE_PORT` names one: then the port is fixed, `SO_REUSEADDR` is set (the
+    port stands in `TIME_WAIT` after the previous server) and nothing may listen there yet, on any address.
+    """
 
     def __init__(self, mode: str, reply: bytes = b"") -> None:
         self.mode = mode
         self.reply = reply
         self.stop = threading.Event()
         self.connections = 0
+        port = _fake_port()
+        if port and not (_refuses(socket.AF_INET, "127.0.0.1", port) and _refuses(socket.AF_INET6, "::1", port)):
+            raise FakePortError(FAKE_PORT_BUSY)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.bind(("127.0.0.1", 0))
+        if port:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self.sock.bind(("127.0.0.1", port))
+        except OSError:
+            self.sock.close()
+            raise FakePortError(FAKE_PORT_BUSY) from None
         self.sock.listen(4)
         self.sock.settimeout(0.2)
         self.port: int = self.sock.getsockname()[1]

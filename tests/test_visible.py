@@ -284,10 +284,11 @@ def test_w5_sanitize_calls_is_visible_and_channels_have_no_second_rule() -> None
 
 
 def test_w6_tick_to_the_cli_channel_replaces_a_hidden_char(tmp_path: Path) -> None:
-    from test_scheduler import mkdb, put
-
-    conn = mkdb(tmp_path)
-    put(conn, 1, 1_800_000_000 - 10, text="ZahnarztㅤMuster")
+    w = World(tmp_path)
+    conn = w.conn
+    conn.execute(
+        "INSERT INTO reminder (id, member_id, text, due_at) VALUES (1, ?, ?, ?)", (M1, "ZahnarztㅤMuster", NOW - 10)
+    )
     out = io.StringIO()
     chan = CliChannel(stdout=out)
     scheduler.tick(conn, NOW, "cli", "local", chan.send)

@@ -2,11 +2,11 @@
 
 import logging
 import sys
-import unicodedata
 from collections.abc import Iterator
 from typing import Final, TextIO
 
 from moss.channel import MAX_TEXT, Inbound, Outbound, Sender
+from moss.visible import is_visible
 
 log = logging.getLogger(__name__)
 
@@ -14,7 +14,7 @@ CLI_LOCAL: Final = Sender("cli", "local")
 
 
 def sanitize(text: str) -> str:
-    return "".join("�" if c != "\n" and unicodedata.category(c) == "Cc" else c for c in text)
+    return "".join(c if c == "\n" or is_visible(c) else "�" for c in text)
 
 
 class CliChannel:

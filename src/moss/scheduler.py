@@ -8,7 +8,6 @@ gives one duplicate after the lease; a lost reminder is worse than a duplicate. 
 import logging
 import math
 import sqlite3
-import unicodedata
 from collections.abc import Callable
 from datetime import datetime, time
 from typing import Final, Literal, NamedTuple
@@ -16,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from moss import state
 from moss.channel import Outbound, Sender
+from moss.visible import has_base, is_visible
 
 log = logging.getLogger(__name__)
 
@@ -137,11 +137,7 @@ def in_quiet_hours(at: int) -> bool:
 def text_ok(text: str) -> bool:
     if not text or len(text) > MAX_TEXT or text != text.strip():
         return False
-    for c in text:
-        cat = unicodedata.category(c)
-        if cat.startswith("C") or cat in ("Zl", "Zp") or (cat == "Zs" and c != " "):
-            return False
-    return True
+    return all(is_visible(c) for c in text) and has_base(text)
 
 
 def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:

@@ -408,9 +408,9 @@ def _broken_wall() -> datetime:
 
 
 F4_READS: list[Any] = [
-    Failure("net"),  # the catch path is not taken, `wall` is read on the way out
-    erinnerung("morgen um 15 Uhr", "den Zahnarzt"),
-    RuntimeError("model object broke"),  # the catch path
+    Failure("net"),  # `wall` raises on the way out, inside the `try`
+    erinnerung("morgen um 15 Uhr", "den Zahnarzt"),  # the same
+    RuntimeError("model object broke"),  # the model raises, the catch path reads `wall` itself
 ]
 
 

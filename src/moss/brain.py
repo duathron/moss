@@ -428,6 +428,14 @@ def _notify(callback: Callable[..., None], *args: Any) -> bool:
     return True
 
 
+def _wall_or(engine: Engine, now: datetime) -> datetime:
+    """The wall clock of the engine, or `now` (the time `understand` got) if reading the clock fails."""
+    try:
+        return engine.wall()
+    except Exception:
+        return now
+
+
 def understand(text: str, now: datetime, engine: Engine | None) -> Understanding:
     """The one entry point of the sentence path: one model call at most, the code as witness and as fallback."""
     if is_help(text):
@@ -453,7 +461,7 @@ def understand(text: str, now: datetime, engine: Engine | None) -> Understanding
         return Understanding(combine(code, from_reading(reading, view, fresh)), fresh)
     except Exception:
         first = engine.health.note("fallback")
-        fresh = engine.wall()
+        fresh = _wall_or(engine, now)
         if first:
             _notify(engine.on_first, "fallback")
         return Understanding(by_code(text, fresh), fresh)

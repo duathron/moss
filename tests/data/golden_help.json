@@ -1,0 +1,113 @@
+{
+ "base_sha": "4bc71ce",
+ "cases": [
+  [
+   "Hilfe",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "hilfe",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   " HILFE ",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "ｈｉｌｆｅ",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "Ｈｉｌｆｅ",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "Hilfe!",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "Hilfe?",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "   ",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "Hilf",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "Hilfe bitte",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "hilfe\n",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "\tHilfe\t",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "Hi­lfe",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "HİLFE",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "Hilfe ",
+   [
+    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+   ]
+  ],
+  [
+   "ja",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an den Zahnarzt",
+   [
+    "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+   ]
+  ]
+ ]
+}

@@ -1,0 +1,219 @@
+"""Part 1d-2, task 2: the time words of the parser behind the span rule (rows V1-V3).
+
+One source (`parse.DAY_WORDS`, derived from the constants of `parse.py`) and three ways to check it: a second
+derivation from the source text (V1), a classification of every module constant (V2), the behaviour of the real
+parser against a pool of words it must not read (V3). All lists are written here, not read from the code under test.
+"""
+
+import ast
+import re
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from time_corpus import NOW_MORNING, full_phrases, reads
+
+from moss import parse
+
+PARSE_SRC = Path(parse.__file__)
+TIME_CONSTANTS = ("_WEEKDAYS", "_REL", "_DAY_PART", "_TIME_PART")
+OTHER_CONSTANTS = (
+    "Missing",
+    "MAX_WHEN",
+    "MAX_SNOOZE_REST",
+    "MAX_SNOOZE_TEXT",
+    "MAX_YEAR_AHEAD",
+    "_TRIGGER",
+    "_CONNECTOR",
+    "_LATER_WORDS",
+    "_SNOOZE_UNIT",
+    "_UNIT_ALIAS",
+    "_DAY_TIME",
+    "_TIME_DAY",
+    "_TIME_ONLY",
+    "DAY_WORDS",
+)
+WORD = {
+    "dienstag",
+    "donnerstag",
+    "freitag",
+    "heute",
+    "montag",
+    "morgen",
+    "mittwoch",
+    "samstag",
+    "sonntag",
+    "uebermorgen",
+    "übermorgen",
+}
+OWN = {
+    "am",
+    "einem",
+    "einer",
+    "in",
+    "min",
+    "minute",
+    "minuten",
+    "std",
+    "stunde",
+    "stunden",
+    "tag",
+    "tagen",
+    "uhr",
+    "um",
+}
+NOT_NEIGHBOURS_WITH_I = {"in", "min", "minute", "minuten", "einem", "einer"}
+LETTERS = re.compile(r"[^\W\d_]{2,}")
+GROUP_NAME = re.compile(r"\(\?P<\w+>")
+
+
+def module_assignments() -> dict[str, ast.expr]:
+    """Every assignment at module level of `parse.py`, by name (read from the source text, not from the module)."""
+    out: dict[str, ast.expr] = {}
+    for node in ast.parse(PARSE_SRC.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            out[node.targets[0].id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            out[node.target.id] = node.value
+    return out
+
+
+def strings_in(node: ast.expr) -> list[str]:
+    return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
+def derived() -> tuple[set[str], set[str]]:
+    """(neighbour words, all words of the four time constants), derived from the source text."""
+    assigned = module_assignments()
+    weekdays = {s.lower() for s in strings_in(assigned["_WEEKDAYS"])}
+    day_part = "".join(strings_in(assigned["_DAY_PART"]))
+    group = re.search(r"\(\?P<word>([^()]*)\)", day_part)
+    assert group is not None
+    neighbours = weekdays | set(group[1].lower().split("|"))
+    every: set[str] = set()
+    for name in TIME_CONSTANTS:
+        for text in strings_in(assigned[name]):
+            every.update(LETTERS.findall(GROUP_NAME.sub("", text).lower()))
+    return neighbours, every
+
+
+# ---- V1 ----------------------------------------------------------------------------------------------------------
+
+
+def test_v1_the_day_words_equal_a_second_derivation_from_the_source_text() -> None:
+    neighbours, every = derived()
+    assert parse.DAY_WORDS == neighbours == WORD
+    assert every == WORD | OWN
+    assert WORD.isdisjoint(OWN)
+    print(f"V1: {len(parse.DAY_WORDS)} neighbour words, {len(every)} words of the time constants")
+
+
+def test_v1_the_set_is_a_frozenset_of_lower_case_words() -> None:
+    assert isinstance(parse.DAY_WORDS, frozenset)
+    assert all(w == w.lower() and w.isalpha() for w in parse.DAY_WORDS)
+
+
+@pytest.mark.parametrize("word", sorted(WORD))
+def test_v1_no_dead_word_every_day_word_is_read_by_the_parser(word: str) -> None:
+    assert reads(f"{word} um 15 Uhr", NOW_MORNING) is not None, word
+
+
+# ---- V2 ----------------------------------------------------------------------------------------------------------
+
+
+def test_v2_every_module_constant_is_classified() -> None:
+    assigned = set(module_assignments())
+    classified = set(TIME_CONSTANTS) | set(OTHER_CONSTANTS)
+    assert assigned - classified == set(), (
+        "a new constant of parse.py: time language? then decide TIME and DAY_WORDS/OWN"
+    )
+    assert classified - assigned == set()
+    assert set(TIME_CONSTANTS).isdisjoint(OTHER_CONSTANTS)
+    print(f"V2: {len(assigned)} constants, TIME {len(TIME_CONSTANTS)}, OTHER {len(OTHER_CONSTANTS)}")
+
+
+def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own() -> None:
+    assigned = module_assignments()
+    composing = []
+    for name in OTHER_CONSTANTS:
+        names = {n.id for n in ast.walk(assigned[name]) if isinstance(n, ast.Name)}
+        if names & set(TIME_CONSTANTS):
+            composing.append(name)
+            own = [w for s in strings_in(assigned[name]) for w in LETTERS.findall(GROUP_NAME.sub("", s))]
+            assert own == [], (name, own)
+    assert composing == ["_DAY_TIME", "_TIME_DAY", "_TIME_ONLY"]
+    print(f"V2: composing constants {composing}")
+
+
+# ---- V3 ----------------------------------------------------------------------------------------------------------
+
+POOL = (
+    "früh frueh abends abend morgens vormittags vormittag nachmittags nachmittag nachts nacht mittags mittag "
+    "mitternacht später spaeter januar februar märz april mai juni juli august september oktober november dezember "
+    "jan feb halb viertel dreiviertel nächsten nächste naechste kommenden gestern vorgestern wochenende montags "
+    "dienstags mittwochs donnerstags freitags samstags sonntags mo di mi do fr sa so wochentag werktag ostern mitte "
+    "anfang ende bis gegen ab vor nach noch jetzt sofort gleich zahnarzt sitzung oma tonne training heut morgn "
+    "übermorgn woche wochen monat monate jahr jahre sekunden sekunde stündlich täglich diese dieser diesen den die "
+    "der das ein eine einen und oder an auf zu von mit bei für nicht bitte danke"
+).split()
+
+
+def phrase_words() -> list[list[str]]:
+    return [p.split(" ") for p in full_phrases(NOW_MORNING)]
+
+
+def substitutions(words: list[str], pool_word: str) -> Iterator[str]:
+    for k in range(len(words)):  # one word replaced
+        yield " ".join([*words[:k], pool_word, *words[k + 1 :]])
+    for k in range(len(words) + 1):  # inserted at every gap
+        yield " ".join([*words[:k], pool_word, *words[k:]])
+
+
+def test_v3_the_parser_reads_no_word_the_plan_does_not_know() -> None:
+    started = time.monotonic()
+    _, every = derived()
+    pool = sorted(set(POOL) - every)
+    phrases = phrase_words()
+    tried = 0
+    accepted: list[str] = []
+    for pool_word in pool:
+        for words in phrases:
+            for candidate in substitutions(words, pool_word):
+                tried += 1
+                if reads(candidate, NOW_MORNING) is not None:
+                    accepted.append(candidate)
+    elapsed = time.monotonic() - started
+    print(
+        f"V3: {len(pool)} pool words, {len(phrases)} phrases, {tried} substitutions, "
+        f"{len(accepted)} accepted, {elapsed:.1f} s"
+    )
+    assert accepted == []
+    assert len(pool) > 100 and tried > 100000
+    assert elapsed < 20.0
+
+
+def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
+    _, every = derived()
+    with_i = sorted(w for w in every if "i" in w)
+    phrases = phrase_words()
+    tried = 0
+    read_from: set[str] = set()
+    for word in with_i:
+        for variant in (word.replace("i", "ı"), word.replace("i", "İ")):
+            for words in phrases:
+                for k in range(len(words)):
+                    tried += 1
+                    text = " ".join([*words[:k], variant, *words[k + 1 :]])
+                    if reads(text, NOW_MORNING) is not None:
+                        read_from.add(word)
+    print(f"V3 dotted i: {len(with_i) * 2} variants, {tried} replacements, read from {sorted(read_from)}")
+    assert tried > 1000
+    assert read_from <= NOT_NEIGHBOURS_WITH_I
+    assert read_from.isdisjoint(parse.DAY_WORDS)
+
+
+def test_fixr4_a_grammar_without_a_day_word_group_stops_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parse, "_DAY_PART", "x")
+    with pytest.raises(ValueError, match=r"^no day word group$"):
+        parse._day_words()

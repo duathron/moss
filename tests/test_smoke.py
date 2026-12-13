@@ -1,13 +1,20 @@
 import argparse
+import ast
 import io
+import json
 import os
 import re
+import select
 import signal
+import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,12 +29,13 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB\n"
+USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {off,ollama}] [--llm-url LLM_URL]\n"
 
 
 def env(**extra: str) -> dict[str, str]:
     base = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     base["PYTHONIOENCODING"] = "utf-8"
+    base["COLUMNS"] = "200"  # argparse wraps its usage line at the terminal width: pin it
     base.update(extra)
     return base
 
@@ -358,17 +366,37 @@ def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(entry.chat, "respond", lambda *a: calls.append(a) or "reply")
+    engines: list[object] = []
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: (calls.append(a), engines.append(engine), "reply")[2])
     stdio(monkeypatch)
     assert entry.main() == 0
     msg = Inbound(Sender("cli", "local"), "ja")
     assert seen["respond"](Member(7351, "parent"), msg) == "reply"  # type: ignore[operator]
     assert len(calls) == 1
+    assert engines == [None]  # `--llm off` (the default): no engine
     got_conn, member_id, got_msg, now = calls[0]
     assert (got_conn, member_id, got_msg) == (conn, 7351, msg)
     assert isinstance(now, datetime)
     assert now.tzinfo is TZ
     assert abs(now.timestamp() - time.time()) < 5
+
+
+def test_c18_main_hands_an_engine_to_respond_only_with_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    engines: list[object] = []
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["moss", "--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"],
+    )
+    monkeypatch.setattr(entry, "open_store", lambda path, **kw: FakeConn([]))
+    monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: engines.append(engine) or [])
+    stdio(monkeypatch)
+    assert entry.main() == 0
+    seen["respond"](Member(7351, "parent"), Inbound(Sender("cli", "local"), "ja"))  # type: ignore[operator]
+    assert len(engines) == 1
+    assert engines[0] is not None
 
 
 def ask_and_answer(tmp_path: Path, answer: bytes) -> tuple[subprocess.CompletedProcess[bytes], list[tuple[str]]]:
@@ -562,3 +590,340 @@ def test_b35c_in_quiet_hours_only_absence(tmp_path: Path) -> None:
     quiet, second, nudges, third = settled_scenario(tmp_path)
     if quiet:
         assert (second, nudges, third) == (b"", [], b"")
+
+
+# --- part 1d-2 task 4 (rows E6-E9, E16): the real entry with the model path, against a loopback fake server ---
+# This file imports nothing of the model stack (`moss.llm`, `moss.brain`, `llm_world`): its fake server is plain
+# `socket`, so the N9 scan (row S9) does not list it and `subprocess` stays allowed here (`S603`).
+
+CONFIG_ERROR = b"moss: error: invalid LLM endpoint: only a private IPv4 literal with a port is allowed\n"
+SUMMARY_FIELDS = ["ok", "net", "timeout", "http", "chunked", "size", "json", "schema", "internal"]
+SUMMARY_FIELDS += ["skipped", "special", "fallback"]
+SUMMARY = re.compile(r"moss: llm ok=\d+( [a-z]+=\d+)+")
+LLM_ERROR_URLS = ("http://8.8.8.8", "http://localhost", "https://127.0.0.1", "http://[::1]", "http://Geheim123")
+LOOPBACK_URL = re.compile(r"http://127\.0\.0\.1:")
+URL_SHAPE = re.compile(r"https?://[\w.:\[\]-]+/?")
+QUESTION = b"Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?\n"
+
+
+def ollama_reply(intent: str, when: str, text: str) -> bytes:
+    inner = json.dumps({"intent": intent, "when": when, "text": text}, ensure_ascii=False)
+    outer = {
+        "model": "m",
+        "created_at": "2026-12-11T10:00:00Z",
+        "message": {"role": "assistant", "content": inner},
+        "done_reason": "stop",
+        "done": True,
+        "total_duration": 1,
+    }
+    body = json.dumps(outer, ensure_ascii=False).encode()
+    return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+
+
+CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+
+
+class LoopServer:
+    """A one-thread server on 127.0.0.1 (port 0, or `MOSS_FAKE_PORT`): `reply` answers every request, `None` closes."""
+
+    def __init__(self, reply: bytes | None) -> None:
+        self.reply = reply
+        self.connections = 0
+        self.stop = threading.Event()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        port = int(os.environ.get("MOSS_FAKE_PORT", "0"))  # a fixed port lets a sandbox profile name it (task 5)
+        if port:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        self.port: int = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    linger = True  # a dead server resets (RST) instead of a quiet close (FIN); a test may switch it off
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            self.connections += 1
+            try:
+                conn.settimeout(0.5)
+                if self.reply is not None:
+                    conn.recv(65536)
+                    conn.sendall(self.reply)
+                elif self.linger:
+                    # SO_LINGER on, timeout 0: close() sends a reset at once, so the client never sees a clean EOF
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self.stop.set()
+        self.thread.join(timeout=5)
+        self.sock.close()
+
+
+@pytest.fixture
+def served() -> Iterator[Callable[[bytes | None], LoopServer]]:
+    made: list[LoopServer] = []
+
+    def make(reply: bytes | None) -> LoopServer:
+        made.append(LoopServer(reply))
+        return made[-1]
+
+    yield make
+    for server in made:
+        server.close()
+
+
+def probe(server: LoopServer) -> str:
+    """What a raw client sees: `reset` (the connect, the send or the read raised), `eof` (a clean empty read)."""
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+            client.sendall(b"POST / HTTP/1.1\r\n\r\n")
+            return "eof" if client.recv(4096) == b"" else "data"
+    except ConnectionResetError, BrokenPipeError:
+        return "reset"
+
+
+def test_dead_server_fake_always_resets(served: Callable[[bytes | None], LoopServer]) -> None:
+    server = served(None)
+    # without linger about 4 in 100 probes read a clean EOF (measured 11 of 300), so 300 probes find it almost surely
+    assert [probe(server) for _ in range(300)] == ["reset"] * 300
+    # a reset at connect lets the client finish before the server thread counts the accept: wait for it, bounded
+    deadline = time.monotonic() + 5
+    while server.connections < 300 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert server.connections == 300
+
+
+def run_llm(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, "-m", "moss", *args],
+        input=data,
+        capture_output=True,
+        timeout=60,
+        env=env(),
+        check=False,
+    )
+
+
+def run_flags(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, "-m", "moss", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        env=env(),
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--llm", "ollama"], b"moss: error: --llm ollama needs --llm-url\n"),
+        (
+            ["--llm", "off", "--llm-url", "http://127.0.0.1:18999"],
+            b"moss: error: --llm-url only goes with --llm ollama\n",
+        ),
+        (["--llm-url", "http://127.0.0.1:18999"], b"moss: error: --llm-url only goes with --llm ollama\n"),
+        (
+            ["--llm", "bogus"],
+            b"moss: error: argument --llm: invalid choice: 'bogus' (choose from 'off', 'ollama')\n",
+        ),
+        *[(["--llm", "ollama", "--llm-url", url], CONFIG_ERROR) for url in LLM_ERROR_URLS],
+    ],
+)
+def test_e6_bad_flags_exit_2_before_the_store_and_never_name_the_url(extra: list[str], message: bytes) -> None:
+    p = run_flags(["--channel", "cli", "--db", "/nonexistent-dir/m.db", *extra])
+    assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + message)
+    if "http://Geheim123" in extra:
+        assert b"Geheim123" not in p.stderr
+
+
+def llm_flag_problems(src: str) -> list[str]:
+    """E6 scan: every `subprocess.run`/`Popen` passes `stdin=` or `input=`; every URL is loopback with a port or a
+    listed error case (the string and the f-string forms)."""
+    bad: list[str] = []
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+                if node.func.attr in ("run", "Popen"):
+                    keys = {k.arg for k in node.keywords}
+                    if not keys & {"stdin", "input"}:
+                        bad.append(f"{node.lineno}: subprocess.{node.func.attr} without stdin or input")
+        text: str | None = None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+        elif isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant):
+            text = str(node.values[0].value)
+        if text and URL_SHAPE.fullmatch(text) and not LOOPBACK_URL.match(text) and text not in LLM_ERROR_URLS:
+            bad.append(f"{node.lineno}: url outside the loopback and the error list")
+    return bad
+
+
+def test_e6_scan_the_real_file_is_clean_and_sees_real_calls() -> None:
+    src = Path(__file__).read_text(encoding="utf-8")
+    assert llm_flag_problems(src) == []
+    assert "subprocess.run(" in src
+    assert "subprocess.Popen(" in src
+    assert 'f"http://127.0.0.1:' in src
+    assert all(f'"{url}"' in src for url in LLM_ERROR_URLS)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import subprocess\nsubprocess.run(['x', '--llm-url', 'a'])\n",
+        "import subprocess\nsubprocess.Popen(['x'])\n",
+        "U = 'http://192.0.2.1:9'\n",
+        "U = 'https://127.0.0.1:9'\n",
+        "def f(p):\n    return f'http://example.invalid:{p}'\n",
+    ],
+)
+def test_e6_scan_null_control_each_plant_is_found(plant: str) -> None:
+    assert llm_flag_problems(plant) != []
+
+
+@pytest.mark.parametrize(
+    "fine",
+    [
+        "import subprocess\nsubprocess.run(['x'], stdin=subprocess.DEVNULL)\n",
+        "import subprocess\nsubprocess.run(['x'], input=b'')\n",
+        "def f(p):\n    return f'http://127.0.0.1:{p}'\n",
+        "U = 'http://127.0.0.1:18999'\n",
+    ],
+)
+def test_e6_scan_null_control_allowed_forms_stay_green(fine: str) -> None:
+    assert llm_flag_problems(fine) == []
+
+
+def sentence_run(server: LoopServer, data: bytes, tmp_path: Path) -> tuple[subprocess.CompletedProcess[bytes], str]:
+    path = enrolled(tmp_path)
+    p = run_llm(["--channel", "cli", "--db", path, "--llm", "ollama", "--llm-url", server.url()], data)
+    return p, path
+
+
+def test_e7_the_real_entry_asks_the_model_only_for_the_sentence(
+    tmp_path: Path, served: Callable[[bytes | None], LoopServer]
+) -> None:
+    server = served(ollama_reply("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"))
+    p, path = sentence_run(server, QUESTION + b"ja\nHilfe\nPause\nsp\xc3\xa4ter 5 Minuten\n", tmp_path)
+    out = p.stdout.decode()
+    assert p.returncode == 0
+    assert out.startswith(FIRST_CONTACT + "Erinnerung am ")
+    assert "„den Zahnarzt“\nRichtig? Antworte ja oder nein.\n" in out
+    assert "Gespeichert. Ich erinnere dich am " in out
+    assert server.connections == 1  # the sentence; none for ja, Hilfe, Pause, später
+    assert rows(path, "SELECT text FROM reminder") == [("den Zahnarzt",)]
+    assert SUMMARY.fullmatch(p.stderr.decode().strip())
+    assert p.stderr.decode().startswith("moss: llm ok=1 ")
+
+
+def test_e7_null_control_without_the_model_flag_the_same_sentence_is_not_understood(tmp_path: Path) -> None:
+    path = enrolled(tmp_path)
+    p = run_llm(["--channel", "cli", "--db", path, "--llm", "off"], QUESTION)
+    assert (p.returncode, p.stdout, p.stderr) == (0, FIRST_CONTACT.encode() + UNKNOWN, b"")
+
+
+def test_e8_a_dead_server_is_asked_twice_then_the_breaker_holds(
+    tmp_path: Path, served: Callable[[bytes | None], LoopServer]
+) -> None:
+    server = served(None)
+    p, path = sentence_run(server, QUESTION * 3, tmp_path)
+    assert p.returncode == 0
+    assert p.stdout == FIRST_CONTACT.encode() + UNKNOWN * 3
+    assert server.connections == 2
+    lines = p.stderr.decode().splitlines()
+    assert lines[0] == "moss: llm breaker open fails=2"
+    assert SUMMARY.fullmatch(lines[1])
+    assert lines[1] == (
+        "moss: llm ok=0 net=2 timeout=0 http=0 chunked=0 size=0 json=0 schema=0 internal=0"
+        " skipped=1 special=0 fallback=0"
+    )
+    assert len(lines) == 2
+    assert rows(path, "SELECT count(*) FROM pending") == [(0,)]
+
+
+def test_e9_chunked_is_counted_apart_from_http(tmp_path: Path, served: Callable[[bytes | None], LoopServer]) -> None:
+    server = served(CHUNKED)
+    p, _ = sentence_run(server, QUESTION, tmp_path)
+    line = p.stderr.decode().strip()
+    assert SUMMARY.fullmatch(line)
+    fields = [part.split("=")[0] for part in line.split()[2:]]
+    assert fields == SUMMARY_FIELDS
+    assert len(set(fields)) == len(fields)
+    assert " chunked=1 " in line
+    assert " http=0 " in line
+    assert str(server.port) not in line
+    assert "127.0.0.1" not in line
+    assert "Zahnarzt" not in line
+
+
+def test_e9_off_has_an_empty_stderr(tmp_path: Path) -> None:
+    p = run_llm(["--channel", "cli", "--db", enrolled(tmp_path), "--llm", "off"], b"Hilfe\n")
+    assert (p.returncode, p.stderr) == (0, b"")
+
+
+def read_lines_until(p: subprocess.Popen[bytes], wanted: int, seconds: float) -> list[str]:
+    """The stderr lines that arrive within `seconds`, at most `wanted` of them (reads the pipe, not stdin)."""
+    assert p.stderr is not None
+    fd = p.stderr.fileno()
+    buffer = b""
+    end = time.monotonic() + seconds
+    while buffer.count(b"\n") < wanted and time.monotonic() < end:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            buffer += chunk
+    return buffer.decode().splitlines()
+
+
+LINE = re.compile(r"moss: llm (breaker (open fails=[0-9]+|closed)|special first|fallback first)")
+
+
+def test_e16_state_changes_show_before_stdin_closes(
+    tmp_path: Path, served: Callable[[bytes | None], LoopServer]
+) -> None:
+    server = served(None)
+    p = subprocess.Popen(
+        [sys.executable, "-m", "moss", "--channel", "cli", "--db", enrolled(tmp_path)]
+        + ["--llm", "ollama", "--llm-url", server.url()],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env(),
+        start_new_session=True,
+    )
+    try:
+        assert p.stdin is not None
+        p.stdin.write(b"Bitte <think>Zahnarzt</think> morgen\n<think>nochmal</think>\n" + QUESTION * 2)
+        p.stdin.flush()
+        early = read_lines_until(p, 2, 10.0)  # stdin is still open
+        assert early == ["moss: llm special first", "moss: llm breaker open fails=2"]
+        assert all(LINE.fullmatch(line) for line in early)
+        p.stdin.close()
+        _, err = p.communicate(timeout=30)
+        rest = err.decode().splitlines()
+        assert len(rest) == 1
+        assert SUMMARY.fullmatch(rest[0])
+        assert rest[0].endswith(" special=2 fallback=0")
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait(timeout=10)

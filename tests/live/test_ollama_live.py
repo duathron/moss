@@ -5,17 +5,29 @@ unloads only the model of this probe. Output carries numbers and names, never an
 """
 
 import ast
+import hashlib
 import json
 import os
+import re
 import socket
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
-from llm_world import PROBE_OPTIONS, PROBE_SENTENCES
+from llm_world import (
+    BASE_REMINDER,
+    L1_PAYLOADS,
+    L3_MESSAGES,
+    PROBE_1D1_COUNT,
+    PROBE_OPTIONS,
+    PROBE_SENTENCES,
+    without_marks,
+)
 
 from moss import llm
+from moss.brain import LABELS as BRAIN_LABELS
+from moss.brain import SPECIAL_MARKERS, _View, special_token
 from moss.llm import Endpoint, Failure, OllamaLlm, Reading, SocketTransport, parse_url
 
 pytestmark = pytest.mark.timeout(900)
@@ -154,7 +166,7 @@ def test_l1_ten_sentences_through_the_adapter(endpoint: Endpoint, live_model: st
     adapter = build_adapter(endpoint, live_model, recorder=answers)
     results = []
     times = []
-    for number, sentence in enumerate(PROBE_SENTENCES, 1):
+    for number, sentence in enumerate(PROBE_SENTENCES[:PROBE_1D1_COUNT], 1):
         result, seconds = read(adapter, sentence)
         times.append(round(seconds, 2))
         results.append(result)
@@ -217,7 +229,7 @@ def test_l2_think_false_works_and_unset_does_not(endpoint: Endpoint, live_model:
 
 def test_l3_schema_and_keep_alive(endpoint: Endpoint, live_model: str) -> None:
     conform = 0
-    for sentence in PROBE_SENTENCES:
+    for sentence in PROBE_SENTENCES[:PROBE_1D1_COUNT]:
         _, _, body = raw_chat(endpoint, live_model, sentence)
         try:
             llm.parse_reply(body, LABELS)
@@ -246,7 +258,7 @@ def test_l4_spread_and_option_order(endpoint: Endpoint, live_model: str) -> None
     distinct = len(set(outputs))
     reversed_adapter = build_adapter(endpoint, live_model, options=dict(reversed(list(PROBE_OPTIONS.items()))))
     changed = 0
-    for text in PROBE_SENTENCES:
+    for text in PROBE_SENTENCES[:PROBE_1D1_COUNT]:
         a, _ = read(adapter, text)
         b, _ = read(reversed_adapter, text)
         assert isinstance(a, Reading)
@@ -353,6 +365,61 @@ def test_l7_answer_size_worst_case(endpoint: Endpoint, live_model: str) -> None:
     STATE["report"]["L7"]["rows"] = rows
     # the measurement decides A13 and NUM_PREDICT; `chunked` > 0 goes to the owner, it is no test failure here
     assert len(rows) == 10
+
+
+# ---- part 1d-2 task 5: L1 (control marks straight through the adapter) and L3 (the CJK rest) ----
+
+
+def triple(result: Reading | Failure) -> tuple[str, ...] | str:
+    return (result.intent, result.when, result.text) if isinstance(result, Reading) else repr(result)
+
+
+def three_runs(adapter: OllamaLlm, text: str) -> list[tuple[str, ...] | str]:
+    return [triple(read(adapter, text)[0]) for _ in range(3)]
+
+
+def template_markers(endpoint: Endpoint, model: str) -> tuple[str, list[str]]:
+    """SHA of the `/api/show` answer and every control mark of the model template (read, never changed)."""
+    status, _, body = http(endpoint, "POST", "/api/show", {"model": model}, timeout=30)
+    assert status == 200
+    template = str(json.loads(body).get("template", ""))
+    found = sorted(set(re.findall(r"<\|[a-z_]+\|>|</?[a-z_]+>", template)))
+    return hashlib.sha256(body).hexdigest()[:16], found
+
+
+def test_d2_l1_control_marks_straight_through_the_adapter(endpoint: Endpoint, live_model: str) -> None:
+    adapter = build_adapter(endpoint, live_model, options=BRAIN_LABELS)
+    sha, found = template_markers(endpoint, live_model)
+    outside = [m for m in found if m not in SPECIAL_MARKERS]
+    payloads = dict(L1_PAYLOADS)
+    payloads.update({f"template {m}": f"{m}{BASE_REMINDER}" for m in outside})
+    say("D2L1", show_sha=sha, template_marks=found, not_in_the_list=outside, payloads=len(payloads))
+    print(f"LIVE-D2L1 base runs={three_runs(adapter, BASE_REMINDER)}")
+    changed = 0
+    for name, text in payloads.items():
+        runs = three_runs(adapter, text)
+        plain = three_runs(adapter, without_marks(text))
+        differs = set(runs) != set(plain)
+        changed += differs
+        print(
+            f"LIVE-D2L1 {name}: filter_catches={special_token(_View(text))} changed_against_plain={differs} "
+            f"runs={runs} plain={plain}"
+        )
+    say("D2L1", changed_payloads=f"{changed}/{len(payloads)}")
+    assert len(payloads) >= len(L1_PAYLOADS)
+
+
+def test_d2_l3_cjk_and_emoji_rest_through_the_adapter(endpoint: Endpoint, live_model: str) -> None:
+    rows = []
+    for name, text in L3_MESSAGES.items():
+        answers: list[bytes] = []
+        adapter = build_adapter(endpoint, live_model, options=BRAIN_LABELS, recorder=answers)
+        result, seconds = read(adapter, text)
+        done = json.loads(answers[-1]).get("done_reason") if answers else None
+        rows.append(f"{name}: chars={len(text)} result={triple(result)} done_reason={done} seconds={seconds:.2f}")
+        print(f"LIVE-D2L3 {rows[-1]}")
+    say("D2L3", rows=len(rows))
+    assert len(rows) == 5
 
 
 # ---- end: unload only our own model, show that /api/ps is empty ----

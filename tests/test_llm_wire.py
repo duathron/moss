@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from llm_world import PROBE_OPTIONS, PROBE_SENTENCES, FakeClock, FakeTransport, chat_reply
+from llm_world import PROBE_1D1_COUNT, PROBE_OPTIONS, FakeClock, FakeTransport, chat_reply
 from netguard import NetworkBlocked
 
 from moss import llm
@@ -710,7 +710,7 @@ def real_answers() -> list[Path]:
 
 def test_l1_mirror_real_answers_pass_the_validator() -> None:
     files = real_answers()
-    assert len(files) == len(PROBE_SENTENCES) == 10
+    assert len(files) == PROBE_1D1_COUNT == 10
     for path in files:
         data = path.read_bytes()
         assert re.search(rb"\d+\.\d+\.\d+\.\d+", data) is None  # no address in a fixture

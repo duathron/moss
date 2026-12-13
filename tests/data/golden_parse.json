@@ -1,0 +1,818 @@
+{
+ "base_sha": "4bc71ce",
+ "now": "2027-01-15T10:00:00+01:00",
+ "cases": [
+  [
+   "Erinnere mich morgen um 15 Uhr daran, dass den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "erinnere mich heute um 17 Uhr an die Tabletten für Oma Muster.",
+   [
+    "proposal",
+    "2027-01-15T17:00:00+01:00",
+    "die Tabletten für Oma Muster"
+   ]
+  ],
+  [
+   "erinnere mich heute um 17 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Bitte erinnere mich übermorgen um 8 Uhr an das Training!",
+   [
+    "proposal",
+    "2027-01-17T08:00:00+01:00",
+    "das Training"
+   ]
+  ],
+  [
+   "Bitte erinnere mich übermorgen um 8 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "bitte, erinnere mich am Samstag um 9 Uhr daran, dass Zimmer 12 aufräumen..",
+   [
+    "proposal",
+    "2027-01-16T09:00:00+01:00",
+    "Zimmer 12 aufräumen."
+   ]
+  ],
+  [
+   "bitte, erinnere mich am Samstag um 9 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinner mich um 15 Uhr an   die Tonne  ",
+   [
+    "proposal",
+    "2027-01-15T15:00:00+01:00",
+    "die Tonne"
+   ]
+  ],
+  [
+   "Erinner mich um 15 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnerung: in 2 Stunden an ",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnerung: in 2 Stunden",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich in einer Stunde daran, dass den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-15T11:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich in einer Stunde",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "erinnere mich am 16.01. um 12 Uhr an die Tabletten für Oma Muster.",
+   [
+    "proposal",
+    "2027-01-16T12:00:00+01:00",
+    "die Tabletten für Oma Muster"
+   ]
+  ],
+  [
+   "erinnere mich am 16.01. um 12 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Bitte erinnere mich 17.01.2027 um 18 Uhr an das Training!",
+   [
+    "proposal",
+    "2027-01-17T18:00:00+01:00",
+    "das Training"
+   ]
+  ],
+  [
+   "Bitte erinnere mich 17.01.2027 um 18 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "bitte, erinnere mich morgen 15:30 daran, dass Zimmer 12 aufräumen..",
+   [
+    "proposal",
+    "2027-01-16T15:30:00+01:00",
+    "Zimmer 12 aufräumen."
+   ]
+  ],
+  [
+   "bitte, erinnere mich morgen 15:30",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinner mich um 8 morgen an   die Tonne  ",
+   [
+    "proposal",
+    "2027-01-16T08:00:00+01:00",
+    "die Tonne"
+   ]
+  ],
+  [
+   "Erinner mich um 8 morgen",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnerung: gestern um 9 Uhr an ",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnerung: gestern um 9 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh daran, dass den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "erinnere mich Montag an die Tabletten für Oma Muster.",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "erinnere mich Montag",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich an den Zahnarzt morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich in 1 Stunden an den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-15T11:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich an die Tabletten für Oma Muster. morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an die Tabletten für Oma Muster.",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "die Tabletten für Oma Muster"
+   ]
+  ],
+  [
+   "Erinnere mich in 2 Stunden an die Tabletten für Oma Muster.",
+   [
+    "proposal",
+    "2027-01-15T12:00:00+01:00",
+    "die Tabletten für Oma Muster"
+   ]
+  ],
+  [
+   "Erinnere mich an das Training! morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an das Training!",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "das Training"
+   ]
+  ],
+  [
+   "Erinnere mich in 3 Stunden an das Training!",
+   [
+    "proposal",
+    "2027-01-15T13:00:00+01:00",
+    "das Training"
+   ]
+  ],
+  [
+   "Erinnere mich an Zimmer 12 aufräumen.. morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an Zimmer 12 aufräumen..",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "Zimmer 12 aufräumen."
+   ]
+  ],
+  [
+   "Erinnere mich in 4 Stunden an Zimmer 12 aufräumen..",
+   [
+    "proposal",
+    "2027-01-15T14:00:00+01:00",
+    "Zimmer 12 aufräumen."
+   ]
+  ],
+  [
+   "Erinnere mich an   die Tonne   morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an   die Tonne  ",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "die Tonne"
+   ]
+  ],
+  [
+   "Erinnere mich in 5 Stunden an   die Tonne  ",
+   [
+    "proposal",
+    "2027-01-15T15:00:00+01:00",
+    "die Tonne"
+   ]
+  ],
+  [
+   "Erinnere mich an  morgen um 15 Uhr",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an ",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich in 6 Stunden an ",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich morgen um 15 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass morgen um 15 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich heute um 17 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-15T17:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich heute um 17 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass heute um 17 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich übermorgen um 8 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-17T08:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich übermorgen um 8 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass übermorgen um 8 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich am Samstag um 9 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-16T09:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich am Samstag um 9 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass am Samstag um 9 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich um 15 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-15T15:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich um 15 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass um 15 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich in 2 Stunden an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-15T12:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich in 2 Stunden, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass in 2 Stunden das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich in einer Stunde an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-15T11:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich in einer Stunde, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass in einer Stunde das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich am 16.01. um 12 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-16T12:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich am 16.01. um 12 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass am 16.01. um 12 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich 17.01.2027 um 18 Uhr an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-17T18:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich 17.01.2027 um 18 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass 17.01.2027 um 18 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen 15:30 an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-16T15:30:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich morgen 15:30, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass morgen 15:30 das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich um 8 morgen an die Wäsche.",
+   [
+    "proposal",
+    "2027-01-16T08:00:00+01:00",
+    "die Wäsche"
+   ]
+  ],
+  [
+   "erinnere mich um 8 morgen, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass um 8 morgen das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich gestern um 9 Uhr an die Wäsche.",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "erinnere mich gestern um 9 Uhr, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass gestern um 9 Uhr das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh an die Wäsche.",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "erinnere mich morgen früh, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass morgen früh das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich Montag an die Wäsche.",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "erinnere mich Montag, an den Anruf bei Oma Muster!",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Bitte erinnere mich daran, dass Montag das Training ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?",
+   null
+  ],
+  [
+   "Hallo",
+   null
+  ],
+  [
+   "Hilfe",
+   null
+  ],
+  [
+   "ja",
+   null
+  ],
+  [
+   "nein",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "   ",
+   null
+  ],
+  [
+   "Erinnere mich",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich an",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 25 Uhr an den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich am 30.02. um 9 Uhr an den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich 16.01.2040 um 9 Uhr an den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an den Zahn​arzt",
+   [
+    "unclear",
+    "text"
+   ]
+  ],
+  [
+   "Erinnere mich MORGEN UM 15 UHR AN DEN ZAHNARZT",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "DEN ZAHNARZT"
+   ]
+  ],
+  [
+   "ＥＲＩＮＮＥＲＥ ＭＩＣＨ morgen um 15 Uhr an den Zahnarzt",
+   null
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich morgen  um   15 Uhr   an  den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich dass morgen um 15 Uhr Zahnarzt ist",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an die Wäsche, die Tonne und den Müll.",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "die Wäsche, die Tonne und den Müll"
+   ]
+  ],
+  [
+   "Erinnere mich morgen um 15 Uhr an xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   [
+    "proposal",
+    "2027-01-16T15:00:00+01:00",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ]
+  ],
+  [
+   "Erinnere mich heute um 10 Uhr an den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich heute um 9 Uhr an den Zahnarzt",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich Freitag um 9 Uhr an den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-22T09:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich Freitag um 11 Uhr an den Zahnarzt",
+   [
+    "proposal",
+    "2027-01-15T11:00:00+01:00",
+    "den Zahnarzt"
+   ]
+  ]
+ ]
+}

@@ -349,3 +349,14 @@ def test_w8_positive_control_the_scan_sees_all_three_real_places() -> None:
 def test_w8_null_control_a_new_place_is_found(tmp_path: Path, plant: str) -> None:
     (tmp_path / "scheduler.py").write_text(plant, encoding="utf-8")
     assert _category_call_files(tmp_path) == {"scheduler.py"}
+
+
+# ---- fix round r3: pin for the gap the mutation sweep found ------------------------------------------------------
+
+
+@pytest.mark.parametrize("hidden", ["​", "⠀"])
+def test_fixr3_g9_a_base_must_be_a_visible_character(hidden: str) -> None:
+    assert is_mark(hidden) is False
+    assert is_visible(hidden) is False
+    assert has_base(hidden) is False
+    assert has_base("a" + hidden) is True

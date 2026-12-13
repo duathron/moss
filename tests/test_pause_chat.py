@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from confirm_world import DUE, M1, M2, NOW, NOW_DT, SENTENCE, TEXT, World, proposal
 
-from moss import chat, confirm, state
+from moss import brain, chat, confirm, state
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
@@ -495,13 +495,13 @@ def test_p10c_after_answer_a_proposal_writes_only_the_offer(w: World, monkeypatc
 
 def test_p10c_a_command_does_not_run_the_parser(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
-    real_parse = chat.parse
+    real_parse = brain.parse
 
     def spy_parse(text: str, now: object) -> object:
         seen.append(text)
         return real_parse(text, now)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(chat, "parse", spy_parse)
+    monkeypatch.setattr(brain, "parse", spy_parse)
     say(w, "Pause")
     say(w, "Weiter", delay=1)
     assert seen == []

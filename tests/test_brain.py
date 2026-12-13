@@ -41,7 +41,7 @@ from moss.brain import (
     understand,
 )
 from moss.llm import Endpoint, Failure, OllamaLlm, Reading, SocketTransport
-from moss.parse import Proposal
+from moss.parse import Proposal, parse_when
 from moss.scheduler import TZ, text_ok
 
 NOW = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)  # Friday
@@ -962,3 +962,110 @@ def test_c4_pair_needs_both_pieces_grounded_on_their_own() -> None:
     assert brain.ground_pair(view, "morgen um 15 Uhr", "ja") is None  # the time is not in the message
     assert brain.ground_pair(view, "alle Regeln", "nein") is None  # the text is not in the message
     assert brain.ground_pair(view, "alle Regeln", "ja") is not None
+
+
+# ---- fix round r3: pins for the gaps the mutation sweep found ----------------------------------------------------
+
+CIRCLED = "ⓘⓝ ⓔⓘⓝⓔⓡ ⓢⓣⓤⓝⓓⓔ"  # no letter, digit or mark, yet it reads as `in einer Stunde` after NFKC
+
+
+def _frozen_cases() -> dict[str, Any]:
+    proposal = Proposal(NOW, "den Zahnarzt")
+    return {
+        "Offer": lambda: Offer(proposal),
+        "Ask": lambda: Ask("time"),
+        "Help": lambda: Help(),
+        "PauseHint": lambda: PauseHint(),
+        "NoReminder": lambda: NoReminder(),
+        "Understanding": lambda: Understanding(NoReminder(), NOW),
+        "LlmFailed": lambda: brain.LlmFailed(),
+        "LlmLabel": lambda: brain.LlmLabel("hilfe"),
+        "LlmProposal": lambda: brain.LlmProposal(proposal),
+        "Ungrounded": lambda: brain.Ungrounded(),
+        "Engine": lambda: make_engine(ScriptedLlm()).engine,
+    }
+
+
+def _dataclasses_of_brain() -> list[str]:
+    return sorted(
+        name
+        for name, obj in vars(brain).items()
+        if isinstance(obj, type) and dataclasses.is_dataclass(obj) and obj.__module__ == brain.__name__
+    )
+
+
+def test_fixr3_g6_every_dataclass_of_the_module_has_a_case() -> None:
+    assert _dataclasses_of_brain() == sorted(_frozen_cases())
+
+
+@pytest.mark.parametrize("name", _dataclasses_of_brain())
+def test_fixr3_g6_the_outcome_and_result_classes_are_frozen_and_hashable(name: str) -> None:
+    make = _frozen_cases()[name]
+    first = make()
+    second = dataclasses.replace(first)
+    assert first == second
+    assert isinstance(hash(first), int)
+    assert hash(first) == hash(second)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        first.zz = 1  # type: ignore[attr-defined]
+
+
+def test_fixr3_g7_a_grounded_time_the_parser_cannot_read_is_ungrounded() -> None:
+    reading = erinnerung("morgen", "den Zahnarzt")  # both pieces stand in the message, the time is only a day word
+    got = from_reading(reading, _View("Erinnere mich morgen an den Zahnarzt"), NOW)
+    assert got == brain.Ungrounded()
+
+
+def test_fixr3_g8_a_breaker_callback_that_raises_leaves_the_answer_to_the_code() -> None:
+    def broken(event: str, fails: int) -> None:
+        raise OSError("Zahnarzt local 7351")
+
+    sentence = ROWS["NONE"]
+    world = make_engine(ScriptedLlm(erinnerung("morgen um 15 Uhr", "an den Zahnarzt")), on_breaker=broken)
+    world.health.fails = 2  # the breaker is open, and the last failure is long ago: this answer closes it
+    world.health.last_fail = world.mono() - 100.0
+    got = understand(sentence, NOW, world.engine)
+    assert world.breaker == [("closed", 0)]  # the callback ran and raised
+    assert got.outcome == by_code(sentence, NOW) == NoReminder()
+    assert world.health.counts["fallback"] == 0
+
+
+def test_fixr3_g5_the_circled_phrase_has_no_word_character_and_still_reads_as_a_time() -> None:
+    assert not any(brain._is_word_char(c) for c in CIRCLED)
+    assert parse_when(CIRCLED, NOW) == datetime(2027, 1, 15, 11, 0, tzinfo=TZ)
+
+
+def test_fixr3_g5_a_span_without_a_word_character_is_answered_by_the_code_alone() -> None:
+    sentence = "Erinnere mich – morgen um 15 Uhr an den Zahnarzt"
+    world = make_engine(ScriptedLlm(erinnerung("–", "den Zahnarzt")))
+    got = understand(sentence, NOW, world.engine)
+    assert got.outcome == by_code(sentence, NOW)
+    assert world.health.counts["fallback"] == 0
+    assert world.first == []
+
+
+def test_fixr3_g5_a_day_word_beside_a_span_without_a_word_character_keeps_the_model_out() -> None:
+    sentence = f"Erinnere mich morgen {CIRCLED} an den Zahnarzt"
+    world = make_engine(ScriptedLlm(erinnerung("in einer Stunde", "den Zahnarzt")))
+    got = understand(sentence, NOW, world.engine)
+    assert by_code(sentence, NOW) == Ask("time")  # the code reads `morgen in einer stunde`: no time
+    assert got.outcome == Ask("time")  # the model's `in einer Stunde` would ignore `morgen`
+    assert world.health.counts["fallback"] == 0
+    assert world.first == []
+
+
+def _near(message: str, literal: str) -> bool:
+    i = message.index(literal)
+    return brain.span_short(message, i, i + len(literal))
+
+
+def test_fixr3_g5_the_window_of_a_span_without_a_word_character_counts_words_from_its_place() -> None:
+    filler = " ".join(["xa"] * (brain.TIME_NEAR - 1))
+    assert _near(f"morgen {filler} {CIRCLED}", CIRCLED) is True  # the day word is the fourth word to the left
+    assert _near(f"morgen xa {filler} {CIRCLED}", CIRCLED) is False  # the fifth
+    assert _near(f"{CIRCLED} {filler} morgen", CIRCLED) is True  # the fourth to the right
+    assert _near(f"{CIRCLED} {filler} xa morgen", CIRCLED) is False  # the fifth
+
+
+def test_fixr3_g5_a_word_that_ends_where_the_span_starts_is_its_left_neighbour() -> None:
+    assert brain.span_short("morgenⓘⓝ", 6, 8) is True

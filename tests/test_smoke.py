@@ -9,6 +9,7 @@ import signal
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -640,6 +641,8 @@ class LoopServer:
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
+    linger = True  # a dead server resets (RST) instead of a quiet close (FIN); a test may switch it off
+
     def _run(self) -> None:
         while not self.stop.is_set():
             try:
@@ -652,6 +655,9 @@ class LoopServer:
                 if self.reply is not None:
                     conn.recv(65536)
                     conn.sendall(self.reply)
+                elif self.linger:
+                    # SO_LINGER on, timeout 0: close() sends a reset at once, so the client never sees a clean EOF
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             except OSError:
                 pass
             finally:
@@ -677,6 +683,23 @@ def served() -> Iterator[Callable[[bytes | None], LoopServer]]:
     yield make
     for server in made:
         server.close()
+
+
+def probe(server: LoopServer) -> str:
+    """What a raw client sees from the server: `reset` (the send or the read raised), `eof` (a clean empty read)."""
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+        try:
+            client.sendall(b"POST / HTTP/1.1\r\n\r\n")
+            return "eof" if client.recv(4096) == b"" else "data"
+        except ConnectionResetError, BrokenPipeError:
+            return "reset"
+
+
+def test_dead_server_fake_always_resets(served: Callable[[bytes | None], LoopServer]) -> None:
+    server = served(None)
+    # without linger about 4 in 100 probes read a clean EOF (measured 11 of 300), so 300 probes find it almost surely
+    assert [probe(server) for _ in range(300)] == ["reset"] * 300
+    assert server.connections == 300
 
 
 def run_llm(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:

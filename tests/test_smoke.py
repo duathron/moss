@@ -686,19 +686,23 @@ def served() -> Iterator[Callable[[bytes | None], LoopServer]]:
 
 
 def probe(server: LoopServer) -> str:
-    """What a raw client sees from the server: `reset` (the send or the read raised), `eof` (a clean empty read)."""
-    with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
-        try:
+    """What a raw client sees: `reset` (the connect, the send or the read raised), `eof` (a clean empty read)."""
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
             client.sendall(b"POST / HTTP/1.1\r\n\r\n")
             return "eof" if client.recv(4096) == b"" else "data"
-        except ConnectionResetError, BrokenPipeError:
-            return "reset"
+    except ConnectionResetError, BrokenPipeError:
+        return "reset"
 
 
 def test_dead_server_fake_always_resets(served: Callable[[bytes | None], LoopServer]) -> None:
     server = served(None)
     # without linger about 4 in 100 probes read a clean EOF (measured 11 of 300), so 300 probes find it almost surely
     assert [probe(server) for _ in range(300)] == ["reset"] * 300
+    # a reset at connect lets the client finish before the server thread counts the accept: wait for it, bounded
+    deadline = time.monotonic() + 5
+    while server.connections < 300 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert server.connections == 300
 
 

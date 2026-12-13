@@ -788,3 +788,29 @@ def test_g16_the_false_alarm_on_sentences_the_code_does_not_understand() -> None
     assert alarms["without"] == 0  # a text with neither a digit nor a day word never alarms
     assert total <= POP_FALSE_ALARMS_PINNED
     assert kinds["NONE"] > 0 and kinds["U_TIME"] > 0
+
+
+# ---- fix round r3: pins for the gaps the mutation sweep found ----------------------------------------------------
+
+
+def test_fixr3_g3_the_text_right_before_the_time_without_a_gap_is_adjacent_not_overlapping() -> None:
+    assert pair("(cd)(ab)", "(ab)", "(cd)") == ((4, 8), (0, 4))
+
+
+def _marks_ending_in_a_bracket() -> list[str]:
+    return [marker for marker in brain.SPECIAL_MARKERS if marker.endswith(">")]
+
+
+def test_fixr3_g2_the_markers_that_end_in_a_bracket_are_not_empty() -> None:
+    assert "<think>" in _marks_ending_in_a_bracket()
+    assert "<|" not in _marks_ending_in_a_bracket()
+
+
+@pytest.mark.parametrize("marker", _marks_ending_in_a_bracket())
+@pytest.mark.parametrize("form", ["lower", "upper"])
+def test_fixr3_g2_a_mark_followed_by_a_combining_mark_is_a_special_token(marker: str, form: str) -> None:
+    """The bracket and the combining slash join to `≯` in the normal form; only the raw message still holds the mark."""
+    shown = marker if form == "lower" else marker.upper()
+    message = shown + "̸ hallo"
+    assert "≯" in _View(message).norm  # `>` + U+0338 composed: the normal form no longer holds the mark
+    assert special_token(_View(message)) is True

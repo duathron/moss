@@ -11,9 +11,9 @@ import pytest
 from llm_world import ScriptedLlm, chat_reply, make_engine
 
 from moss import brain, llm
-from moss.brain import Ask, NoReminder, Offer, _View, by_code, from_reading, llm_class, understand
+from moss.brain import Ask, NoReminder, Offer, Ungrounded, _View, by_code, from_reading, llm_class, understand
 from moss.llm import Reading
-from moss.parse import Proposal
+from moss.parse import DAY_WORDS, Proposal
 from moss.scheduler import TZ
 
 NOW = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)  # Friday
@@ -230,3 +230,55 @@ def test_g15_the_real_adapter_already_refuses_a_text_over_the_limit() -> None:
     assert understand(SENTENCES["NONE"], NOW, world.engine).outcome == NoReminder()
     assert world.health.counts["schema"] == 1
     assert llm.MAX_TEXT == 275 == brain.MAX_MODEL_TEXT
+
+
+# ---- fix round r3: pins for the gaps the mutation sweep found ----------------------------------------------------
+
+
+def _neighbour_cases() -> list[tuple[str, str]]:
+    """(word, side) for every day word the grammar reads (taken from `DAY_WORDS`, not listed again)."""
+    assert DAY_WORDS
+    return [(word.capitalize(), side) for word in sorted(DAY_WORDS) for side in ("left", "right")]
+
+
+def _neighbour_sentence(word: str, side: str) -> str:
+    if side == "left":
+        return f"Erinnere mich {word} um 15 Uhr an den Zahnarzt"
+    return f"Erinnere mich um 15 Uhr {word} an den Zahnarzt"
+
+
+@pytest.mark.parametrize(("word", "side"), _neighbour_cases())
+def test_fixr3_g1_every_day_word_next_to_the_time_makes_it_too_short(word: str, side: str) -> None:
+    sentence = _neighbour_sentence(word, side)
+    assert _short(sentence, "um 15 Uhr") is True
+    got = from_reading(Reading("erinnerung", "um 15 Uhr", "den Zahnarzt"), _View(sentence), NOW)
+    assert got == Ungrounded()
+
+
+def test_fixr3_g1_the_triage_sentence_keeps_the_weekday() -> None:
+    sentence = "Erinnere mich Donnerstag um 15 Uhr an den Zahnarzt"
+    assert _short(sentence, "um 15 Uhr") is True
+    assert from_reading(Reading("erinnerung", "um 15 Uhr", "den Zahnarzt"), _View(sentence), NOW) == Ungrounded()
+
+
+def test_fixr3_g4_a_word_that_starts_at_the_end_of_the_span_is_its_neighbour_not_part_of_it() -> None:
+    message = "Wecker um 15 Uhr.morgen"
+    assert brain.span_short(message, 7, 17) is True
+
+
+def test_fixr3_g4_a_word_that_ends_at_the_start_of_the_span_is_its_neighbour_not_part_of_it() -> None:
+    message = "Wecker 15\u0334(um 8 Uhr)"
+    i = message.index("(")
+    assert brain.span_short(message, i, len(message)) is True
+
+
+def test_fixr3_g4_through_ground_a_word_that_begins_with_a_mark_after_the_span() -> None:
+    message = "Wecker um 8 Uh\u24e1\u03345"  # the last letter of the span is circled: no word character
+    got = from_reading(Reading("erinnerung", "um 8 Uhr", "Wecker"), _View(message), NOW)
+    assert got == Ungrounded()
+
+
+def test_fixr3_g4_through_ground_a_word_that_ends_with_a_mark_before_the_span() -> None:
+    message = "Wecker 15\u0334\u24e4\u24dc 8 Uhr"  # the first letter of the span is circled: no word character
+    got = from_reading(Reading("erinnerung", "um 8 Uhr", "Wecker"), _View(message), NOW)
+    assert got == Ungrounded()

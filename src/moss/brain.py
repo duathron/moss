@@ -68,9 +68,7 @@ class _View:
     def __init__(self, message: str) -> None:
         self.message = message
         pieces: list[tuple[int, int, str]] = []
-        cur_start = cur_end = 0
-        cur_fold = ""
-        started = False
+        started = False  # the `cur_*` names are set by the first atom, before anything reads them
         for start, end in _atoms(message):
             text = message[start:end]
             if not started:

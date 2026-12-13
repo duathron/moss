@@ -271,3 +271,15 @@ def test_b10_open_for_every_reason(reason: Reason) -> None:
     h, _ = health()
     assert h.record(Failure(reason)) is None
     assert h.record(Failure(reason)) == "open"
+
+
+# ---- fix round r4 ------------------------------------------------------------------------------------------------
+
+
+def test_fixr4_a_new_counter_has_no_failure_yet() -> None:
+    h, _ = health()
+    assert h.last_fail == 0.0
+
+
+def test_fixr4_the_routes_are_llm_and_code() -> None:
+    assert get_args(brain.Route) == ("llm", "code")

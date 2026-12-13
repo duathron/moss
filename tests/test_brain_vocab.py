@@ -211,3 +211,9 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
     assert tried > 1000
     assert read_from <= NOT_NEIGHBOURS_WITH_I
     assert read_from.isdisjoint(parse.DAY_WORDS)
+
+
+def test_fixr4_a_grammar_without_a_day_word_group_stops_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parse, "_DAY_PART", "x")
+    with pytest.raises(ValueError, match=r"^no day word group$"):
+        parse._day_words()

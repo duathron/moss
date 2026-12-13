@@ -282,3 +282,22 @@ def test_fixr3_g4_through_ground_a_word_that_ends_with_a_mark_before_the_span() 
     message = "Wecker 15\u0334\u24e4\u24dc 8 Uhr"  # the first letter of the span is circled: no word character
     got = from_reading(Reading("erinnerung", "um 8 Uhr", "Wecker"), _View(message), NOW)
     assert got == Ungrounded()
+
+
+# ---- fix round r4: the word list and the window at their edges ---------------------------------------------------
+
+
+def test_fixr4_words_of_a_message_with_one_word_or_a_leading_separator() -> None:
+    assert brain._words("abc") == [(0, 3)]  # the one word starts at index 0 and still counts
+    assert brain._words("!a") == [(1, 2)]  # a leading separator is no word
+    assert brain._words("") == []
+
+
+def test_fixr4_an_empty_span_after_the_only_word_sees_that_word_as_its_left_neighbour() -> None:
+    assert brain.span_short("morgen", 6, 6) is True
+
+
+def test_fixr4_a_word_that_touches_the_span_uses_a_place_in_the_window() -> None:
+    message = "morgen xa xa xa xa̴ⓘⓝ"  # `xa̴` ends where the span `ⓘⓝ` starts
+    i = message.index("ⓘ")
+    assert brain.span_short(message, i, i + 2) is False

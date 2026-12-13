@@ -581,3 +581,31 @@ def test_e6_bad_flag_combinations_stop_at_the_parser(
         assert exc.value.code == 2
     assert opened == []  # no store was opened: the check comes first
     assert "8.8.8.8" not in capsys.readouterr().err
+
+
+# ---- fix round r4 ------------------------------------------------------------------------------------------------
+
+
+def test_fixr4_llm_wanted_answers_with_a_bool_for_both_flags() -> None:
+    parser = entry.build_parser()
+    off = parser.parse_args(["--channel", "cli", "--db", "x.db"])
+    on = parser.parse_args(
+        ["--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"]
+    )
+    assert entry.llm_wanted(parser, off) is False
+    assert entry.llm_wanted(parser, on) is True
+
+
+def test_fixr4_the_stderr_writer_flushes_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Counting(io.StringIO):
+        flushes = 0
+
+        def flush(self) -> None:
+            type(self).flushes += 1
+            super().flush()
+
+    fake = Counting()
+    monkeypatch.setattr(sys, "stderr", fake)
+    entry.say_on_stderr("moss: llm breaker closed")
+    assert fake.getvalue() == "moss: llm breaker closed\n"
+    assert Counting.flushes >= 1

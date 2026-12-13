@@ -1069,3 +1069,26 @@ def test_fixr3_g5_the_window_of_a_span_without_a_word_character_counts_words_fro
 
 def test_fixr3_g5_a_word_that_ends_where_the_span_starts_is_its_left_neighbour() -> None:
     assert brain.span_short("morgenⓘⓝ", 6, 8) is True
+
+
+# ---- fix round r4: pins for the equivalence claims the gates broke ------------------------------------------------
+
+TOUCHING = "morgen xa xa xa xa̴"  # the word `xa̴` ends where the span starts; `morgen` is the fifth word left
+
+
+def test_fixr4_a_word_that_touches_a_span_without_a_word_character_fills_the_window() -> None:
+    assert _near(TOUCHING + CIRCLED, CIRCLED) is False  # touching word + 3 xa = the 4 words; `morgen` is outside
+
+
+def test_fixr4_the_model_time_beside_a_touching_word_is_offered() -> None:
+    sentence = f"{TOUCHING}{CIRCLED} an den Zahnarzt"
+    got = from_reading(erinnerung(CIRCLED, "den Zahnarzt"), _View(sentence), NOW)
+    assert got == brain.LlmProposal(Proposal(datetime(2027, 1, 15, 11, 0, tzinfo=TZ), "den Zahnarzt"))
+
+
+def test_fixr4_notify_says_whether_the_callback_ran() -> None:
+    def broken() -> None:
+        raise OSError("Zahnarzt local 7351")
+
+    assert brain._notify(lambda: None) is True
+    assert brain._notify(broken) is False

@@ -223,7 +223,8 @@ class SocketTransport:
             self._arm(sock, limit)
             chunk = sock.recv(_READ_SIZE)
             if not chunk:
-                raise _Abort("http")
+                # an end before any response byte is a missing server (like a reset); after a byte it is a bad answer
+                raise _Abort("http" if buffer else "net")
             buffer += chunk
         length = self._content_length(buffer[:end])
         received = buffer[end + 4 :]

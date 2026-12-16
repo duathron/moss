@@ -685,6 +685,16 @@ def served() -> Iterator[Callable[[bytes | None], LoopServer]]:
         server.close()
 
 
+def wait_for_connections(server: LoopServer, count: int) -> None:
+    """The server thread counts an accept a moment after the client is done: wait for `count`, bounded (5 s).
+
+    It only waits; the caller still asserts the exact count, so a server that counts too many is still caught.
+    """
+    deadline = time.monotonic() + 5
+    while server.connections < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 def probe(server: LoopServer) -> str:
     """What a raw client sees: `reset` (the connect, the send or the read raised), `eof` (a clean empty read)."""
     try:
@@ -700,9 +710,7 @@ def test_dead_server_fake_always_resets(served: Callable[[bytes | None], LoopSer
     # without linger about 4 in 100 probes read a clean EOF (measured 11 of 300), so 300 probes find it almost surely
     assert [probe(server) for _ in range(300)] == ["reset"] * 300
     # a reset at connect lets the client finish before the server thread counts the accept: wait for it, bounded
-    deadline = time.monotonic() + 5
-    while server.connections < 300 and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_connections(server, 300)
     assert server.connections == 300
 
 
@@ -825,6 +833,7 @@ def test_e7_the_real_entry_asks_the_model_only_for_the_sentence(
     assert out.startswith(FIRST_CONTACT + "Erinnerung am ")
     assert "„den Zahnarzt“\nRichtig? Antworte ja oder nein.\n" in out
     assert "Gespeichert. Ich erinnere dich am " in out
+    wait_for_connections(server, 1)
     assert server.connections == 1  # the sentence; none for ja, Hilfe, Pause, später
     assert rows(path, "SELECT text FROM reminder") == [("den Zahnarzt",)]
     assert SUMMARY.fullmatch(p.stderr.decode().strip())
@@ -844,6 +853,7 @@ def test_e8_a_dead_server_is_asked_twice_then_the_breaker_holds(
     p, path = sentence_run(server, QUESTION * 3, tmp_path)
     assert p.returncode == 0
     assert p.stdout == FIRST_CONTACT.encode() + UNKNOWN * 3
+    wait_for_connections(server, 2)
     assert server.connections == 2
     lines = p.stderr.decode().splitlines()
     assert lines[0] == "moss: llm breaker open fails=2"

@@ -425,6 +425,28 @@ def test_t15c_valid_answer() -> None:
         server.close()
 
 
+def test_t15d_clean_close_before_any_byte_is_net() -> None:
+    # 1d-3 (R-1d2-23): FIN with no response byte counts as `net`, the same as a reset (E8 covers the reset for real)
+    server = RawServer("answer", b"")
+    try:
+        with pytest.raises(_Abort) as info:
+            real_transport(server.port).post(PATH, REQ, 30.0, time.monotonic() + 5)
+        assert info.value.reason == "net"
+    finally:
+        server.close()
+
+
+def test_t15e_clean_close_after_some_response_bytes_is_http() -> None:
+    # one byte is enough: the answer began and broke off, which is a bad answer, not a missing server
+    server = RawServer("drain_answer", b"HTTP/1.1 200")
+    try:
+        with pytest.raises(_Abort) as info:
+            real_transport(server.port).post(PATH, REQ, 30.0, time.monotonic() + 5)
+        assert info.value.reason == "http"
+    finally:
+        server.close()
+
+
 # T16 errors carry no text
 
 
@@ -489,7 +511,7 @@ def test_t17b_factory_failure_is_classified() -> None:
 @pytest.mark.parametrize(
     "chunks",
     [
-        [],
+        [b"H"],  # one byte is enough to make it a broken answer, not a missing server
         [b"HTTP/1.1 2"],
         [b"HTTP/1.1 200 OK\r\n"],
         [b"HTTP/1.1 200 OK\r\nContent-Le"],
@@ -503,6 +525,13 @@ def test_t18_eof_is_never_a_success(chunks: list[bytes]) -> None:
     assert result == "http"
 
 
+def test_t18_eof_before_any_response_byte_is_net() -> None:
+    # 1d-3: a connection that ends before the first response byte is a network failure, the same as a reset
+    result, sock, _ = run([])
+    assert result == "net"
+    assert sock.recv_calls == 1
+
+
 # T19 no progress
 
 
@@ -514,7 +543,7 @@ def test_t19_send_returning_zero_ends() -> None:
 
 def test_t19_recv_returning_nothing_ends_with_a_stopped_clock() -> None:
     result, sock, _ = run([])
-    assert result == "http"
+    assert result == "net"
     assert sock.recv_calls == 1
 
 

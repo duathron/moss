@@ -438,7 +438,7 @@ def test_t15d_clean_close_before_any_byte_is_net() -> None:
 
 def test_t15e_clean_close_after_some_response_bytes_is_http() -> None:
     # one byte is enough: the answer began and broke off, which is a bad answer, not a missing server
-    server = RawServer("answer", b"HTTP/1.1 200")
+    server = RawServer("drain_answer", b"HTTP/1.1 200")
     try:
         with pytest.raises(_Abort) as info:
             real_transport(server.port).post(PATH, REQ, 30.0, time.monotonic() + 5)
@@ -511,6 +511,7 @@ def test_t17b_factory_failure_is_classified() -> None:
 @pytest.mark.parametrize(
     "chunks",
     [
+        [b"H"],  # one byte is enough to make it a broken answer, not a missing server
         [b"HTTP/1.1 2"],
         [b"HTTP/1.1 200 OK\r\n"],
         [b"HTTP/1.1 200 OK\r\nContent-Le"],

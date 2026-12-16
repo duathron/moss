@@ -226,6 +226,27 @@ class RawServer:
                 except OSError:
                     return
                 self.stop.wait(0.05)
+        elif self.mode == "drain_answer":
+            # like "answer", but reads the whole request (head and Content-Length body) first: closing with unread
+            # request bytes sends a reset, and a test about a clean close must not depend on how recv splits
+            try:
+                data = b""
+                while (end := data.find(b"\r\n\r\n")) < 0:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        return
+                    data += chunk
+                marker = b"content-length:"
+                start = data.lower().index(marker) + len(marker)
+                length = int(data[start : data.index(b"\r\n", start)])
+                while len(data) < end + 4 + length:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        return
+                    data += chunk
+                conn.sendall(self.reply)
+            except OSError, ValueError:
+                return
         else:
             try:
                 conn.recv(65536)

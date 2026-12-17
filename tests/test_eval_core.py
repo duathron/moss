@@ -948,6 +948,79 @@ def test_e5_a_private_set_never_prints_text_even_with_show_text(
     assert not any(MARKER.encode() in p.read_bytes() for p in (tmp_path / "out").iterdir())
 
 
+def private_set(tmp_path: Path, name: str = "set.jsonl") -> tuple[Path, bytes]:
+    path = tmp_path / name
+    data = set_bytes(SMALL_ROWS)
+    path.write_bytes(data)
+    return path, data
+
+
+def refused_and_untouched(runner: ModuleType, tmp_path: Path, argv: list[str], setfile: Path, data: bytes) -> None:
+    rc = runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS)))
+    assert rc == 2
+    assert setfile.read_bytes() == data
+
+
+def test_f4_an_out_path_equal_to_the_set_is_refused_and_the_set_stays(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setfile, data = private_set(tmp_path)
+    refused_and_untouched(
+        runner, tmp_path, ["--url", "http://127.0.0.1:1", "--set", str(setfile), "--out", str(setfile)], setfile, data
+    )
+    assert "eval: output refused" in capsys.readouterr().err
+    assert not Path(str(setfile) + ".ledger").exists()
+
+
+def test_f4_a_ledger_path_equal_to_the_set_is_refused(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    out = tmp_path / "out" / "artifact.json"
+    out.parent.mkdir(mode=0o700)
+    setfile, data = private_set(out.parent, "artifact.json.ledger")
+    refused_and_untouched(runner, tmp_path, args(tmp_path, "--set", str(setfile)), setfile, data)
+
+
+def test_f4_a_hardlink_of_the_set_as_the_out_file_is_refused(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    setfile, data = private_set(tmp_path)
+    out = tmp_path / "out" / "artifact.json"
+    out.parent.mkdir(mode=0o700)
+    os.link(setfile, out)
+    refused_and_untouched(runner, tmp_path, args(tmp_path, "--set", str(setfile)), setfile, data)
+    assert out.read_bytes() == data
+
+
+def test_f4_a_hardlink_of_the_set_as_the_ledger_is_refused(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    setfile, data = private_set(tmp_path)
+    ledger = tmp_path / "out" / "artifact.json.ledger"
+    ledger.parent.mkdir(mode=0o700)
+    os.link(setfile, ledger)
+    refused_and_untouched(runner, tmp_path, args(tmp_path, "--set", str(setfile)), setfile, data)
+    assert ledger.read_bytes() == data
+
+
+def test_f4_an_out_path_that_reaches_the_set_through_a_symlinked_dir_is_refused(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    home = tmp_path / "priv"
+    home.mkdir(mode=0o700)
+    setfile, data = private_set(home)
+    alias = tmp_path / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    argv = ["--url", "http://127.0.0.1:1", "--set", str(setfile), "--out", str(alias / setfile.name)]
+    refused_and_untouched(runner, tmp_path, argv, setfile, data)
+
+
+def test_f4_null_control_another_out_path_runs_and_leaves_the_set(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    setfile, data = private_set(tmp_path)
+    assert runner.main(args(tmp_path, "--set", str(setfile)), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
+    assert setfile.read_bytes() == data and (tmp_path / "out" / "artifact.json").exists()
+
+
 def test_e5_the_synthetic_set_shows_text_only_with_show_text(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

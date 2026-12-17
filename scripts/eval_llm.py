@@ -156,6 +156,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         parser.error("url")
     out = core.check_out(Path(ns.out), d.repo, d.home)
     ledger_path = out.with_name(out.name + ".ledger")
+    if ns.set_path is not None:
+        core.check_not_set(ns.set_path, out, ledger_path)
     raw, kind = _read_set(ns, d)
     try:
         if d.tree_dirty(d.repo):

@@ -432,6 +432,23 @@ def check_out(out: Path | str, repo: Path, home: Path) -> Path:
     return final
 
 
+def check_not_set(set_path: Path | str, *targets: Path) -> None:
+    """`OutError` if a file the run writes (artifact, ledger) is the set: by real path, or the same file on disk.
+
+    The same-file test (device and inode) also catches a hard link; the real path catches a symlinked folder.
+    """
+    real_set = os.path.realpath(set_path)
+    for target in targets:
+        if os.path.realpath(target) == real_set:
+            raise OutError
+        try:
+            same = os.path.samefile(target, set_path)
+        except OSError:
+            continue  # one of the two does not exist: nothing is shared yet
+        if same:
+            raise OutError
+
+
 def _write_all(fd: int, data: bytes) -> None:
     if os.write(fd, data) != len(data):
         raise OutError

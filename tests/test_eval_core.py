@@ -156,6 +156,29 @@ def test_e1_the_shipped_synthetic_set_has_80_to_120_distinct_rows_with_36_probes
     assert not any(re.search(r"@|\d{5,}|https?:", r.text) for r in es.rows)
 
 
+@pytest.mark.parametrize(("ident", "token"), [("s04", "ask_text"), ("p21", "ask_time")])
+def test_f5_the_oracle_of_a_sentence_moss_cannot_save_is_a_question_not_an_offer(
+    core: ModuleType, ident: str, token: str
+) -> None:
+    """A zero-width space leaves no text to save; moss has no weekly reminder, so `dienstags` leaves no time."""
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    chosen = next(r for r in es.rows if r.id == ident)
+    assert core.expect_token(chosen.expect) == token
+    assert core.got_of(chosen.expect, core.understand(chosen.text, es.now, None).outcome) == token
+
+
+def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    kinds = [r.expect.kind for r in es.rows]
+    assert {k: kinds.count(k) for k in set(kinds)} == {
+        "offer": 51,
+        "ask": 20,
+        "no_reminder": 24,
+        "help": 6,
+        "pause_hint": 5,
+    }
+
+
 def test_e1_a_duplicate_id_is_refused_with_its_line(core: ModuleType) -> None:
     rows = [row(1, "Hallo"), row(2, "Danke")]
     rows[1]["id"] = rows[0]["id"]

@@ -864,6 +864,7 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
         "tree_dirty": lambda repo: False,
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
+        "src_at_import": "b" * 64,
         "prompt_hash": lambda a: "a" * 64,
         "clock": Clock(),
         "repo": tmp / "repo",
@@ -1046,11 +1047,38 @@ def test_e10_the_warmup_tries_are_counted_in_the_artifact(core: ModuleType, runn
 def test_e12_a_source_that_changes_during_the_run_stops_it_without_an_artifact(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    hashes = itertools.chain(["b" * 64], itertools.repeat("e" * 64))
-    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), src_hash=lambda: next(hashes)))
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), src_hash=lambda: "e" * 64))
     assert rc == 2
     assert "eval: abort source_changed" in capsys.readouterr().err
     assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_f2_the_source_is_hashed_at_import_so_an_edit_during_the_git_call_stops_the_run(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    disk = {"src": "b" * 64}
+
+    def slow_tree_dirty(repo: Path) -> bool:
+        disk["src"] = "e" * 64  # a file saved while `git status` runs
+        return False
+
+    d = deps(runner, tmp_path, Fake(SMALL_READS), src_hash=lambda: disk["src"], tree_dirty=slow_tree_dirty)
+    assert runner.main(args(tmp_path), d) == 2
+    assert "eval: abort source_changed" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_f2_null_control_an_unchanged_source_runs_and_binds_to_the_import_hash(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    d = deps(runner, tmp_path, Fake(SMALL_READS), src_at_import="a" * 64, src_hash=lambda: "a" * 64)
+    assert runner.main(args(tmp_path), d) == 0
+    art = json.loads((tmp_path / "out" / "artifact.json").read_text())
+    assert art["src_sha256"] == "a" * 64
+
+
+def test_f2_the_default_deps_carry_the_hash_taken_at_import(runner: ModuleType) -> None:
+    assert runner.default_deps().src_at_import == runner.IMPORTED_SRC == release.src_sha256()
 
 
 def test_e11_a_refusal_of_the_set_lock_stops_the_run_with_a_fixed_word(

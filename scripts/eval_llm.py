@@ -50,6 +50,9 @@ def _sibling(name: str) -> ModuleType:
 
 core = _sibling("eval_core")
 eg = _sibling("eval_git")
+# The hash of the source that was just imported, taken before any file read, git call or set parse: the artifact binds
+# to the code that runs, and an edit later in the run is caught by the comparison at its end.
+IMPORTED_SRC: Final = release.src_sha256()
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class Deps:
     tree_dirty: Callable[[Path], bool]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
+    src_at_import: str
     prompt_hash: Callable[[Any], str]
     clock: Callable[[], float]
     repo: Path
@@ -74,6 +78,7 @@ def default_deps() -> Deps:
         tree_dirty=eg.tree_dirty,
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
+        src_at_import=IMPORTED_SRC,
         prompt_hash=prompt_hash,
         clock=time.monotonic,
         repo=REPO,
@@ -158,7 +163,7 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     except eg.SetLockError:
         print("eval: hint tree_unknown", file=sys.stderr)
     es = core.parse_set(raw)
-    src_before = d.src_hash()
+    src_before = d.src_at_import
     adapter = None
     ph = "0" * 64
     if not ns.code_only:

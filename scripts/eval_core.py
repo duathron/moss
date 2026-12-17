@@ -505,7 +505,17 @@ def ledger_bind(*, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()
 
 
+RETRY_ROUTES: Final = ("failed", "skipped")  # a line that did not measure the model is asked again on resume
+
+
+def _ms_ok(ms: object) -> bool:
+    """The one bound of a duration: a whole number of milliseconds from 0 to the cap of the artifact."""
+    return type(ms) is int and 0 <= ms <= release.MAX_MS
+
+
 def _entry_line(index: int, result: LineResult) -> bytes:
+    if not _ms_ok(result.ms):
+        raise EvalAbort("timing")  # an entry that `_entry_of` would refuse must not be written
     body = {"i": index, "got": result.got, "code_got": result.code_got, "route": result.route, "ms": result.ms}
     return json.dumps(body, separators=(",", ":")).encode("ascii") + b"\n"
 
@@ -518,7 +528,7 @@ def _entry_of(text: str) -> tuple[int, LineResult] | None:
     if not isinstance(body, dict) or set(body) != {"i", "got", "code_got", "route", "ms"}:
         return None
     index, ms = body["i"], body["ms"]
-    if type(index) is not int or index < 0 or type(ms) is not int or not 0 <= ms <= release.MAX_MS:
+    if type(index) is not int or index < 0 or not _ms_ok(ms):
         return None
     if body["got"] not in GOT_TOKENS or body["code_got"] not in GOT_TOKENS or body["route"] not in ROUTES:
         return None
@@ -590,9 +600,10 @@ class Ledger:
                 cls._move_aside(path)
             return cls(path, cls._create(path, bind, {}), {})
         done, torn = found
-        if torn:
-            cls._move_aside(path)
-            return cls(path, cls._create(path, bind, done), done)
+        kept = {index: result for index, result in done.items() if result.route not in RETRY_ROUTES}
+        if torn or len(kept) != len(done):
+            cls._move_aside(path)  # the old file stays as evidence; the new one holds the finished lines only
+            return cls(path, cls._create(path, bind, kept), kept)
         try:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         except OSError:

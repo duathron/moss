@@ -708,6 +708,67 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
     )
 
 
+def test_f6_a_resume_asks_a_failed_row_again_and_keeps_the_finished_ones(core: ModuleType, tmp_path: Path) -> None:
+    es = parsed(core, SMALL_ROWS)
+    path = tmp_path / "a.ledger"
+    reads = dict(SMALL_READS) | {SMALL_ROWS[4]["text"]: Failure("net")}  # one failure: the breaker stays closed
+    first = core.run_set(es, evaluator(core, Fake(reads)), core.Ledger.open(path, bind(core)))
+    assert [r.route for r in first].count("failed") == 1
+    again = Fake(SMALL_READS)
+    resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
+    assert again.calls == [SMALL_ROWS[4]["text"]]  # only the failed row is asked again
+    assert "failed" not in [r.route for r in resumed]
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2, 3, 4, 5]  # and the file holds each row once
+    assert (tmp_path / "a.ledger.stale-1").exists()  # the file with the failure is kept as evidence
+
+
+def test_f6_a_skipped_row_is_asked_again_too(core: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "a.ledger"
+    ledger = core.Ledger.open(path, bind(core))
+    ledger.add(0, core.LineResult("no_reminder", "no_reminder", "skipped", 1))
+    ledger.close()
+    assert core.Ledger.open(path, bind(core)).done == {}
+
+
+def test_f6_null_control_finished_routes_are_kept_on_resume(core: ModuleType, tmp_path: Path) -> None:
+    es = parsed(core, SMALL_ROWS)
+    path = tmp_path / "a.ledger"
+    core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
+    again = Fake(SMALL_READS)
+    core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
+    assert again.calls == []
+    assert not (tmp_path / "a.ledger.stale-1").exists()
+
+
+def test_f6_two_failures_abort_and_a_healthy_rerun_ends_with_no_failed_row(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = itertools.count()
+
+    def sick(text: str) -> Any:
+        if text == runner.WARMUP_TEXT:
+            return Reading("unklar", "", "")
+        return Failure("net") if next(calls) < 2 else SMALL_READS.get(text, Reading("unklar", "", ""))
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(sick))) == 2
+    assert "eval: abort breaker" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["routes"]["failed"] == 0
+
+
+def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "a.ledger"
+    ledger = core.Ledger.open(path, bind(core))
+    ledger.add(0, core.LineResult("no_reminder", "no_reminder", "code", release.MAX_MS))  # the cap itself is fine
+    with pytest.raises(core.EvalAbort):
+        ledger.add(1, core.LineResult("no_reminder", "no_reminder", "code", release.MAX_MS + 1))
+    ledger.close()
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0]
+    assert not (tmp_path / "a.ledger.stale-1").exists()  # the file is still a valid ledger
+
+
 def test_e7_a_torn_last_line_is_ignored_and_redone(core: ModuleType, tmp_path: Path) -> None:
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"

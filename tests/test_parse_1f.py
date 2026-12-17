@@ -768,3 +768,29 @@ def test_f2_null_controls_heute_and_explicit_clock_times_are_unchanged_at_night(
 def test_f2_the_switch_off_is_ask_and_the_switch_on_is_the_default() -> None:
     assert parse_when("morgen früh", _at("10:00"), default_clock=False) == Unclear("time")
     assert parse_when("morgen früh um 7", _at("10:00"), default_clock=False) == _at("07:00").replace(day=16)
+
+
+# ---- G1: the small-hours rule follows the offset of the day word (morgen, übermorgen), not a word -----------------
+
+FUTURE_DEFAULT = ["übermorgen früh", "übermorgen Abend", "uebermorgen frueh"]
+
+
+@pytest.mark.parametrize("phrase", FUTURE_DEFAULT)
+def test_g1_a_future_day_word_with_a_default_time_is_ask_before_four(phrase: str) -> None:
+    assert parse_when(phrase, _at("03:59")) == Unclear("time")
+
+
+@pytest.mark.parametrize("phrase", FUTURE_DEFAULT)
+def test_g1_a_future_day_word_with_a_default_time_is_an_offer_from_four(phrase: str) -> None:
+    assert isinstance(parse_when(phrase, _at("04:00")), datetime)
+
+
+@pytest.mark.parametrize("phrase", ["Morgen früh", "ÜBERMORGEN ABEND"])
+def test_g1_the_rule_ignores_the_case_of_the_day_word(phrase: str) -> None:
+    assert parse_when(phrase, _at("00:30")) == Unclear("time")
+    assert isinstance(parse_when(phrase, _at("04:00")), datetime)
+
+
+def test_g1_null_control_heute_stays_an_offer_at_night() -> None:
+    assert parse_when("heute früh", _at("00:30")) == _at("08:00")
+    assert parse_when("Heute Abend", _at("00:30")) == _at("18:00")

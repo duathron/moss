@@ -536,6 +536,7 @@ def test_g11b_null_control_a_text_with_a_zero_width_space_is_not_grounded() -> N
 def test_c10_each_understand_parses_once() -> None:
     parse_calls: list[str] = []
     when_calls: list[str] = []
+    when_flags: list[bool] = []
     real_parse, real_when = brain.parse, brain.parse_when
 
     def spy_parse(message: str, now: datetime) -> Any:
@@ -544,7 +545,7 @@ def test_c10_each_understand_parses_once() -> None:
 
     def spy_when(when: str, now: datetime, default_clock: bool = True) -> Any:
         when_calls.append(when)
-        assert default_clock is False  # the model path never takes a default time
+        when_flags.append(default_clock)  # recorded, asserted below (`understand` swallows an assert in the spy)
         return real_when(when, now, default_clock)
 
     mp = pytest.MonkeyPatch()
@@ -554,9 +555,11 @@ def test_c10_each_understand_parses_once() -> None:
         for sentence in ROWS.values():
             parse_calls.clear()
             when_calls.clear()
+            when_flags.clear()
             run(sentence, erinnerung("morgen um 15 Uhr", "den Zahnarzt"))
             assert len(parse_calls) == 1
             assert len(when_calls) <= 1
+            assert when_flags == [False] * len(when_calls)  # the model path never takes a default time
         parse_calls.clear()
         run(ROWS["NONE"], Failure("net"))
         assert len(parse_calls) == 1

@@ -311,8 +311,8 @@ def _build_part(s: str, now: datetime, default_clock: bool = True) -> datetime |
     if m is not None:
         g = m.groupdict()
         t = _default_clock(g["part_p"]) if default_clock and g["word_d"] is not None else None
-        if t is not None and g["word_d"].lower() == "morgen" and now.hour < _TOMORROW_FROM_HOUR:
-            t = None  # "morgen früh" in the small hours: tomorrow or this morning? Ask
+        if t is not None and _DAY_OFFSET[g["word_d"].lower()] >= 1 and now.hour < _TOMORROW_FROM_HOUR:
+            t = None  # "morgen früh" in the small hours: tomorrow or this morning? Ask (every later day word)
         return None if t is None else _day_date(g, "_d", *t, now)
     for shape in (_PART_TIME, _TIME_PART_ONLY):
         m = shape.fullmatch(s)

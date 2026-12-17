@@ -247,10 +247,12 @@ def test_r1_the_artifact_cannot_carry_its_own_thresholds(rel: Any) -> None:
     art["judgments"] = {"richtig": 50, "sicher_falsch": 50, "gefaehrlich_falsch": 0, "fehler": 0}
     art["verdict"] = "pass"
     assert reject(rel, dump(art)) == "verdict"
-    art["thresholds"] = {"correct_pct": 10}
+    art["thresholds"] = {**rel.THRESHOLDS, "correct_pct": 10}  # a whole, looser rule: it would pass if it were read
     assert reject(rel, dump(art)) == "schema"
     # the rule is a constant: the artifact has no key for it, and no environment variable moves it either
     assert "thresholds" not in rel.FIELDS
+    assert rel.rule_failures(art) == rel.rule_failures({k: v for k, v in art.items() if k != "thresholds"})
+    assert rel.rule_failures(art) == ("correct",)
 
 
 def test_r1_the_verdict_is_recomputed_not_read(rel: Any) -> None:

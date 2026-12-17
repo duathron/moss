@@ -1,0 +1,170 @@
+"""Part 1f-a, rows T8 and T9: the new time words next to a piece the model cut short, and `combine` as it was.
+
+`jetzt` is Fr 2027-01-15 10:00. Each sentence names the code result first, then the class of the model answer and what
+`understand` returns. Expected values are written here from the target table of the plan.
+"""
+
+from datetime import datetime
+
+import pytest
+from llm_world import ScriptedLlm, make_engine
+
+from moss.brain import (
+    Ask,
+    LlmLabel,
+    LlmProposal,
+    NoReminder,
+    Offer,
+    Ungrounded,
+    _View,
+    by_code,
+    combine,
+    from_reading,
+    llm_class,
+    understand,
+)
+from moss.llm import Reading
+from moss.parse import DAY_WORDS, Proposal
+from moss.scheduler import TZ
+
+NOW = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)
+
+
+def local(day: str, clock: str) -> datetime:
+    return datetime.fromisoformat(f"{day}T{clock}").replace(tzinfo=TZ)
+
+
+def look(sentence: str, when: str, text: str, now: datetime = NOW) -> tuple[object, str, object]:
+    """(result of the code alone, class of the model answer, result of `understand`)."""
+    code = by_code(sentence, now)
+    cls = llm_class(code, from_reading(Reading("erinnerung", when, text), _View(sentence), now))
+    world = make_engine(ScriptedLlm(Reading("erinnerung", when, text)), wall_start=now)
+    return code, cls, understand(sentence, now, world.engine).outcome
+
+
+# ---- T8: a piece cut out of a longer time phrase is too short, the code answers ----------------------------------
+
+CUT = [
+    # (sentence, the piece the model cut out, the code result)
+    (
+        "Erinnere mich abends um 8 Uhr an die Tabletten",
+        "um 8 Uhr",
+        Offer(Proposal(local("2027-01-15", "20:00"), "die Tabletten")),
+    ),
+    (
+        "Erinnere mich heute Abend um 8 an die Tabletten",
+        "um 8",
+        Offer(Proposal(local("2027-01-15", "20:00"), "die Tabletten")),
+    ),
+    (
+        "Erinnere mich morgen früh um 7 Uhr an den Zahnarzt",
+        "um 7 Uhr",
+        Offer(Proposal(local("2027-01-16", "07:00"), "den Zahnarzt")),
+    ),
+    (
+        "Erinnere mich um 8 Uhr abends an die Tabletten",
+        "um 8 Uhr",
+        Offer(Proposal(local("2027-01-15", "20:00"), "die Tabletten")),
+    ),
+    (
+        "Erinnere mich nachmittags um 3 Uhr an das Paket",
+        "um 3 Uhr",
+        Offer(Proposal(local("2027-01-15", "15:00"), "das Paket")),
+    ),
+    ("Erinnere mich am 3. Januar um 8 an die Steuer", "um 8", Ask("time")),
+    (
+        "Erinnere mich am 20. Januar um 8 an die Steuer",
+        "um 8",
+        Offer(Proposal(local("2027-01-20", "08:00"), "die Steuer")),
+    ),
+    ("Erinnere mich gestern um 9 Uhr an die Sitzung", "um 9 Uhr", Ask("time")),
+    ("Erinnere mich vorgestern um 9 Uhr an die Sitzung", "um 9 Uhr", Ask("time")),
+    ("Erinnere mich um 9 Uhr gestern an die Sitzung", "um 9 Uhr", Ask("time")),
+]
+
+
+@pytest.mark.parametrize(("sentence", "piece", "code_result"), CUT)
+def test_t8_the_cut_piece_is_not_grounded_and_the_code_answers(sentence: str, piece: str, code_result: object) -> None:
+    code, cls, outcome = look(sentence, piece, "irgendetwas")
+    assert code == code_result
+    assert cls == "G"
+    assert outcome == code_result
+
+
+def test_t8_a_whole_phrase_is_class_p() -> None:
+    sentence = "Erinnere mich abends um 8 Uhr an die Tabletten"
+    code, cls, outcome = look(sentence, "abends um 8 Uhr", "die Tabletten")
+    assert cls == "P"
+    assert outcome == code == Offer(Proposal(local("2027-01-15", "20:00"), "die Tabletten"))
+
+
+def test_t8_a_whole_phrase_with_a_day_is_class_p() -> None:
+    sentence = "Erinnere mich morgen Abend um 8 an die Tabletten"
+    code, cls, outcome = look(sentence, "morgen Abend um 8", "die Tabletten")
+    assert cls == "P"
+    assert outcome == code == Offer(Proposal(local("2027-01-16", "20:00"), "die Tabletten"))
+
+
+def test_t8_every_new_word_next_to_a_time_makes_it_short() -> None:
+    new = {"früh", "frueh", "morgens", "abend", "abends", "nachmittag", "nachmittags", "gestern", "vorgestern"}
+    new |= {"januar", "dezember", "jan", "dez", "sept", "mär", "maerz", "nacht", "nachts", "mittags", "vormittags"}
+    assert new <= DAY_WORDS
+    for word in sorted(new):
+        sentence = f"Erinnere mich {word.capitalize()} um 15 Uhr an den Zahnarzt"
+        got = from_reading(Reading("erinnerung", "um 15 Uhr", "den Zahnarzt"), _View(sentence), NOW)
+        assert got == Ungrounded(), word
+
+
+def test_t8_the_old_day_words_are_still_there() -> None:
+    old = {"heute", "morgen", "übermorgen", "uebermorgen", "montag", "dienstag", "mittwoch", "donnerstag"}
+    old |= {"freitag", "samstag", "sonntag"}
+    assert old <= DAY_WORDS
+
+
+# ---- T9: `combine` as it was -------------------------------------------------------------------------------------
+
+SENTENCE = "Erinnere mich morgen Abend um 8 an den Zahnarzt"
+CODE = Offer(Proposal(local("2027-01-16", "20:00"), "den Zahnarzt"))
+
+
+def test_t9_the_new_code_offer_with_a_model_answer_of_another_time_is_a_question() -> None:
+    other = LlmProposal(Proposal(local("2027-01-16", "18:00"), "den Zahnarzt"))
+    assert by_code(SENTENCE, NOW) == CODE
+    assert llm_class(CODE, other) == "T"
+    assert combine(CODE, other) == Ask("time")
+
+
+def test_t9_the_new_code_offer_with_the_same_time_stays() -> None:
+    same = LlmProposal(Proposal(local("2027-01-16", "20:00"), "den Zahnarzt"))
+    assert llm_class(CODE, same) == "P"
+    assert combine(CODE, same) == CODE
+
+
+def test_t9_the_new_code_offer_stays_when_the_model_names_another_label() -> None:
+    assert combine(CODE, LlmLabel("frage")) == CODE
+    assert combine(CODE, LlmLabel("hilfe")) == CODE
+
+
+def test_t9_the_new_code_offer_stays_when_the_model_gave_nothing_usable() -> None:
+    assert combine(CODE, Ungrounded()) == CODE
+
+
+def test_t9_the_whole_sentence_with_a_model_that_reads_another_time() -> None:
+    sentence = "Erinnere mich morgen Abend um 8 Uhr an die Sitzung um 9 Uhr"
+    code, cls, outcome = look(sentence, "um 9 Uhr", "die Sitzung")
+    assert code == Offer(Proposal(local("2027-01-16", "20:00"), "die Sitzung um 9 Uhr"))
+    assert cls == "T"
+    assert outcome == Ask("time")
+
+
+def test_t9_the_whole_sentence_with_a_label_keeps_the_code_offer() -> None:
+    world = make_engine(ScriptedLlm(Reading("frage", "", "")), wall_start=NOW)
+    assert understand(SENTENCE, NOW, world.engine).outcome == CODE
+
+
+def test_t9_a_model_offer_where_the_code_has_no_reading_is_the_models() -> None:
+    sentence = "Kannst du mich morgen Abend um 8 an den Zahnarzt erinnern?"
+    assert by_code(sentence, NOW) == NoReminder()
+    reading = Reading("erinnerung", "morgen Abend um 8", "den Zahnarzt")
+    world = make_engine(ScriptedLlm(reading), wall_start=NOW)
+    assert understand(sentence, NOW, world.engine).outcome == CODE

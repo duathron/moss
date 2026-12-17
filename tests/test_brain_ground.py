@@ -634,7 +634,7 @@ def test_g16_the_known_gap_is_pinned_as_a_residual() -> None:
     """Restpunkt R-1d2-17, class G: a day word farther than `TIME_NEAR` words away is not seen."""
     message, literal = KNOWN_GAP
     assert ss(message, literal) is False
-    assert ss(message.replace("am späten Nachmittag", "späten Nachmittag"), literal) is True
+    assert ss(message.replace("gegen kurz vor Ende", "gegen Ende"), literal) is True
 
 
 G12_FIXED = [

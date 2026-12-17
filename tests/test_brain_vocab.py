@@ -17,40 +17,87 @@ from time_corpus import NOW_MORNING, full_phrases, reads
 from moss import parse
 
 PARSE_SRC = Path(parse.__file__)
-TIME_CONSTANTS = ("_WEEKDAYS", "_REL", "_DAY_PART", "_TIME_PART")
+# the constants that hold words of the time language; the first nine hold the neighbour words (the day words)
+NEIGHBOUR_CONSTANTS = (
+    "_WEEKDAYS",
+    "_DAY_OFFSET",
+    "_MORNING",
+    "_AFTERNOON",
+    "_EVENING",
+    "_NO_CLOCK",
+    "_MONTHS",
+    "_MONTH_ABBR",
+    "_MONTH_ALIAS",
+)
+TIME_CONSTANTS = (*NEIGHBOUR_CONSTANTS, "_NUMBER_OF", "_REL", "_DAY_PART", "_PART", "_TIME_PART")
 OTHER_CONSTANTS = (
     "Missing",
     "MAX_WHEN",
     "MAX_SNOOZE_REST",
     "MAX_SNOOZE_TEXT",
     "MAX_YEAR_AHEAD",
+    "_PAST_SLIP_DAYS",
     "_TRIGGER",
     "_CONNECTOR",
     "_LATER_WORDS",
     "_SNOOZE_UNIT",
     "_UNIT_ALIAS",
+    "_PARTS",
+    "_MONTH_NUMBER",
     "_DAY_TIME",
     "_TIME_DAY",
     "_TIME_ONLY",
+    "_DAY_PART_TIME",
+    "_DAY_TIME_PART",
+    "_DAY_PART_ONLY",
+    "_PART_TIME",
+    "_TIME_PART_ONLY",
     "DAY_WORDS",
 )
-WORD = {
-    "dienstag",
-    "donnerstag",
-    "freitag",
-    "heute",
-    "montag",
-    "morgen",
-    "mittwoch",
-    "samstag",
-    "sonntag",
-    "uebermorgen",
-    "übermorgen",
+WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
+DAYS = {"heute", "morgen", "übermorgen", "uebermorgen"}
+PAST_DAYS = {"gestern", "vorgestern"}
+MORNING = {"früh", "frueh", "morgens"}
+AFTERNOON = {"nachmittag", "nachmittags"}
+EVENING = {"abend", "abends"}
+NO_CLOCK = {"vormittag", "vormittags", "mittag", "mittags", "nacht", "nachts"}  # read, never turned into a time
+MONTHS = {
+    "januar",
+    "februar",
+    "märz",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "dezember",
+}
+MONTH_SHORT = {"jan", "feb", "mär", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "dez", "sept", "maerz"}
+WORD = WEEKDAYS | DAYS | PAST_DAYS | MORNING | AFTERNOON | EVENING | NO_CLOCK | MONTHS | MONTH_SHORT
+NUMBERS = {
+    "eins",
+    "zwei",
+    "drei",
+    "vier",
+    "fünf",
+    "fuenf",
+    "sechs",
+    "sieben",
+    "acht",
+    "neun",
+    "zehn",
+    "elf",
+    "zwölf",
+    "zwoelf",
 }
 OWN = {
     "am",
     "einem",
     "einer",
+    "halb",
     "in",
     "min",
     "minute",
@@ -62,7 +109,7 @@ OWN = {
     "tagen",
     "uhr",
     "um",
-}
+} | NUMBERS
 NOT_NEIGHBOURS_WITH_I = {"in", "min", "minute", "minuten", "einem", "einer"}
 LETTERS = re.compile(r"[^\W\d_]{2,}")
 GROUP_NAME = re.compile(r"\(\?P<\w+>")
@@ -84,13 +131,9 @@ def strings_in(node: ast.expr) -> list[str]:
 
 
 def derived() -> tuple[set[str], set[str]]:
-    """(neighbour words, all words of the four time constants), derived from the source text."""
+    """(neighbour words, all words of the time constants), derived from the source text."""
     assigned = module_assignments()
-    weekdays = {s.lower() for s in strings_in(assigned["_WEEKDAYS"])}
-    day_part = "".join(strings_in(assigned["_DAY_PART"]))
-    group = re.search(r"\(\?P<word>([^()]*)\)", day_part)
-    assert group is not None
-    neighbours = weekdays | set(group[1].lower().split("|"))
+    neighbours = {s.lower() for name in NEIGHBOUR_CONSTANTS for s in strings_in(assigned[name]) if s.isalpha()}
     every: set[str] = set()
     for name in TIME_CONSTANTS:
         for text in strings_in(assigned[name]):
@@ -114,9 +157,32 @@ def test_v1_the_set_is_a_frozenset_of_lower_case_words() -> None:
     assert all(w == w.lower() and w.isalpha() for w in parse.DAY_WORDS)
 
 
-@pytest.mark.parametrize("word", sorted(WORD))
+def probe(word: str) -> str:
+    """A phrase in which the grammar reads `word` (it is read at `NOW_MORNING`, Fr 2027-01-15 10:00)."""
+    if word in MORNING:
+        return f"morgen {word} um 7 Uhr"
+    if word in AFTERNOON:
+        return f"morgen {word} um 3 Uhr"
+    if word in EVENING or word in NO_CLOCK:
+        return f"morgen {word} um 8 Uhr"
+    if word in MONTHS or word in MONTH_SHORT:
+        day = 10 if word.startswith("dez") else 20  # the 20 December of last year is only 26 days past: a question
+        return f"{day}. {word} um 15 Uhr"
+    return f"{word} um 15 Uhr"
+
+
+@pytest.mark.parametrize("word", sorted(WORD - PAST_DAYS - NO_CLOCK))
 def test_v1_no_dead_word_every_day_word_is_read_by_the_parser(word: str) -> None:
-    assert reads(f"{word} um 15 Uhr", NOW_MORNING) is not None, word
+    assert reads(probe(word), NOW_MORNING) is not None, word
+
+
+@pytest.mark.parametrize("word", sorted(PAST_DAYS | NO_CLOCK))
+def test_v1_the_words_the_grammar_knows_but_never_turns_into_a_time_are_matched_not_read(word: str) -> None:
+    phrase = probe(word) if word in NO_CLOCK else f"{word} um 15 Uhr"
+    assert reads(phrase, NOW_MORNING) is None, word
+    shapes = (parse._DAY_PART_TIME, parse._DAY_TIME) if word in NO_CLOCK else (parse._DAY_TIME, parse._TIME_DAY)
+    assert any(shape.fullmatch(phrase) for shape in shapes), word  # the grammar matched it, the rule refused it
+    assert not any(shape.fullmatch(phrase.replace(word, "xyzzy")) for shape in shapes), word  # null control
 
 
 # ---- V2 ----------------------------------------------------------------------------------------------------------
@@ -142,7 +208,18 @@ def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own(
             composing.append(name)
             own = [w for s in strings_in(assigned[name]) for w in LETTERS.findall(GROUP_NAME.sub("", s))]
             assert own == [], (name, own)
-    assert composing == ["_DAY_TIME", "_TIME_DAY", "_TIME_ONLY"]
+    assert composing == [
+        "_PARTS",
+        "_MONTH_NUMBER",
+        "_DAY_TIME",
+        "_TIME_DAY",
+        "_TIME_ONLY",
+        "_DAY_PART_TIME",
+        "_DAY_TIME_PART",
+        "_DAY_PART_ONLY",
+        "_PART_TIME",
+        "_TIME_PART_ONLY",
+    ]
     print(f"V2: composing constants {composing}")
 
 
@@ -150,12 +227,15 @@ def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own(
 
 POOL = (
     "früh frueh abends abend morgens vormittags vormittag nachmittags nachmittag nachts nacht mittags mittag "
-    "mitternacht später spaeter januar februar märz april mai juni juli august september oktober november dezember "
-    "jan feb halb viertel dreiviertel nächsten nächste naechste kommenden gestern vorgestern wochenende montags "
+    "mitternacht später spaeter viertel dreiviertel nächsten nächste naechste kommenden wochenende montags "
     "dienstags mittwochs donnerstags freitags samstags sonntags mo di mi do fr sa so wochentag werktag ostern mitte "
     "anfang ende bis gegen ab vor nach noch jetzt sofort gleich zahnarzt sitzung oma tonne training heut morgn "
     "übermorgn woche wochen monat monate jahr jahre sekunden sekunde stündlich täglich diese dieser diesen den die "
-    "der das ein eine einen und oder an auf zu von mit bei für nicht bitte danke"
+    "der das ein eine einen und oder an auf zu von mit bei für nicht bitte danke "
+    "sonnabend silvester weihnachten heiligabend montagabend sonntagmorgen mitternachts nachmitternacht halbe "
+    "halbieren halbtags jänner sommer winter herbst frühling frühstück abendessen mittagessen nachtruhe gesternabend "
+    "morgenfrüh übergestern uebergestern viertelstunde dreißig neunzehn zwölfte achtel achte fünfte zwo dreizehn "
+    "vierzehn mrz sonnenaufgang"
 ).split()
 
 

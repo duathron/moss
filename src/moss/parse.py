@@ -2,7 +2,8 @@
 
 Pure functions: no clock, no I/O. ``now`` is a parameter. It never guesses:
 any word of the time part that the grammar does not fully consume makes the
-result ``Unclear("time")``.
+result ``Unclear("time")``. Where a phrase has two readings it is a question, never an offer, and an offer is
+never in the past.
 """
 
 import re
@@ -20,6 +21,7 @@ MAX_WHEN: Final = 64
 MAX_SNOOZE_REST: Final = 24
 MAX_SNOOZE_TEXT: Final = 64  # a snooze sentence is short; a longer raw text is cut before NFKC can inflate it
 MAX_YEAR_AHEAD: Final = 5
+_PAST_SLIP_DAYS: Final = 28  # a date without a year that passed less than this many days ago may be a slip: ask
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,51 @@ _TRIGGER: Final = re.compile(
 _CONNECTOR: Final = re.compile(r"(?:^|\s)(?:daran,?\s+dass|dass|an)(?:\s|\Z)", re.IGNORECASE)
 
 _WEEKDAYS: Final = ("montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag")
+# the day words and their distance in days; the past ones are read and then never an offer (their date is not ahead)
+_DAY_OFFSET: Final = {"heute": 0, "morgen": 1, "übermorgen": 2, "uebermorgen": 2, "gestern": -1, "vorgestern": -2}
+# the words of a time of day; only the first three groups ever become a time (see `_hour_in`, `_default_clock`)
+_MORNING: Final = ("früh", "frueh", "morgens")
+_AFTERNOON: Final = ("nachmittag", "nachmittags")
+_EVENING: Final = ("abend", "abends")
+_NO_CLOCK: Final = ("vormittag", "vormittags", "mittag", "mittags", "nacht", "nachts")  # read, never made a time
+_PARTS: Final = (*_MORNING, *_AFTERNOON, *_EVENING, *_NO_CLOCK)
+_MONTHS: Final = (
+    "januar",
+    "februar",
+    "märz",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "dezember",
+)
+_MONTH_ABBR: Final = ("jan", "feb", "mär", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "dez")
+_MONTH_ALIAS: Final = {"maerz": 3, "sept": 9}
+_MONTH_NUMBER: Final = {
+    **{name: n for n, name in enumerate(_MONTHS, 1)},
+    **{name: n for n, name in enumerate(_MONTH_ABBR, 1)},
+    **_MONTH_ALIAS,
+}
+_NUMBER_OF: Final = {
+    "eins": 1,
+    "zwei": 2,
+    "drei": 3,
+    "vier": 4,
+    "fünf": 5,
+    "fuenf": 5,
+    "sechs": 6,
+    "sieben": 7,
+    "acht": 8,
+    "neun": 9,
+    "zehn": 10,
+    "elf": 11,
+    "zwölf": 12,
+    "zwoelf": 12,
+}
 
 _REL: Final = re.compile(
     r"in (?:(?P<n>[0-9]{1,3})|einer|einem) "
@@ -51,19 +98,30 @@ _SNOOZE_UNIT: Final = re.compile(r"(?P<n>[0-9]+)\s*(?P<unit>[^0-9\s]\S*)")
 _UNIT_ALIAS: Final = {"h": "stunden"}
 
 _DAY_PART: Final = (
-    r"(?:(?P<word>heute|morgen|übermorgen|uebermorgen)"
-    r"|(?:am )?(?P<weekday>montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)"
-    r"|(?:am )?(?P<d>[0-9]{1,2})\.(?P<m>[0-9]{1,2})(?:\.(?P<y>[0-9]{4})|\.)?)"
+    "(?:(?P<word>" + "|".join(_DAY_OFFSET) + ")"
+    "|(?:am )?(?P<weekday>" + "|".join(_WEEKDAYS) + ")"
+    r"|(?:am )?(?P<d>[0-9]{1,2})\.(?P<m>[0-9]{1,2})(?:\.(?P<y>[0-9]{4})|\.)?"
+    r"|(?:am )?(?P<dn>[0-9]{1,2})\. (?P<mon>"
+    + "|".join(_MONTHS)
+    + "|(?:"
+    + "|".join((*_MONTH_ABBR, *_MONTH_ALIAS))
+    + r")\.?)"
+    r"(?: (?P<yn>[0-9]{4}))?)"
 )
-_TIME_PART: Final = r"(?:(?P<um>um )?(?P<h>[0-9]{1,2})(?::(?P<mi>[0-9]{2}))?(?P<uhr> uhr)?)"
+_PART: Final = "(?P<part>" + "|".join(_PARTS) + ")"
+_TIME_PART: Final = (
+    r"(?:(?P<um>um )?(?P<h>[0-9]{1,2})(?::(?P<mi>[0-9]{2}))?(?P<uhr> uhr)?"
+    r"|(?P<hum>um )?halb (?P<half>[0-9]{1,2}|" + "|".join(_NUMBER_OF) + "))"
+)
 
 
 def _day_words() -> frozenset[str]:
-    """The day words and weekdays the grammar reads, taken from its own constants (never listed a second time)."""
+    """The words of the time language that a time piece must not be cut next to: the day words, the weekdays, the
+    times of day and the month names, taken from the grammar's own constants (never listed a second time)."""
     group = re.search(r"\(\?P<word>([^()]*)\)", _DAY_PART)
     if group is None:
         raise ValueError("no day word group")
-    return frozenset({*_WEEKDAYS, *group[1].lower().split("|")})
+    return frozenset({*_WEEKDAYS, *group[1].lower().split("|"), *_PARTS, *_MONTHS, *_MONTH_ABBR, *_MONTH_ALIAS})
 
 
 DAY_WORDS: Final = _day_words()
@@ -77,6 +135,15 @@ def _named(pattern: str, suffix: str) -> str:
 _DAY_TIME: Final = re.compile(_named(_DAY_PART, "_a") + " " + _named(_TIME_PART, "_b"), re.IGNORECASE)
 _TIME_DAY: Final = re.compile(_named(_TIME_PART, "_a") + " " + _named(_DAY_PART, "_b"), re.IGNORECASE)
 _TIME_ONLY: Final = re.compile(_TIME_PART, re.IGNORECASE)
+_DAY_PART_TIME: Final = re.compile(
+    _named(_DAY_PART, "_d") + " " + _named(_PART, "_p") + " " + _named(_TIME_PART, "_t"), re.IGNORECASE
+)
+_DAY_TIME_PART: Final = re.compile(
+    _named(_DAY_PART, "_d") + " " + _named(_TIME_PART, "_t") + " " + _named(_PART, "_p"), re.IGNORECASE
+)
+_DAY_PART_ONLY: Final = re.compile(_named(_DAY_PART, "_d") + " " + _named(_PART, "_p"), re.IGNORECASE)
+_PART_TIME: Final = re.compile(_named(_PART, "_p") + " " + _named(_TIME_PART, "_t"), re.IGNORECASE)
+_TIME_PART_ONLY: Final = re.compile(_named(_TIME_PART, "_t") + " " + _named(_PART, "_p"), re.IGNORECASE)
 
 
 def _ahead(at: datetime, now: datetime) -> bool:
@@ -89,16 +156,73 @@ def _wall(day: date, h: int, mi: int) -> datetime:
     return datetime.fromtimestamp(at.timestamp(), TZ)
 
 
-def _time_of(g: dict[str, Any], suffix: str) -> tuple[int, int] | None:
-    """(hour, minute) of a TIME match. H > 23 and MM > 59 are refused later by ``time()`` (a ValueError)."""
-    um, uhr, mi = g[f"um{suffix}"], g[f"uhr{suffix}"], g[f"mi{suffix}"]
-    if um is None and uhr is None and mi is None:
-        return None  # a bare number is never a time
-    h = int(g[f"h{suffix}"])
-    minute = int(mi) if mi is not None else 0
-    if h <= 5 and mi is None and uhr is None:
-        return None  # 12-hour mix-up
-    return h, minute
+def _hour_in(part: str, h: int) -> int | None:
+    """The hour (0-23) that the clock hour H means in a time of day, or None when H does not belong to it.
+
+    Only the hours that cannot mean something else: a morning is 1-11, an afternoon 1-5 (+12) or 13-17, an evening
+    5-11 (+12) or 17-23. Noon, midnight and the night are never guessed.
+    """
+    word = part.lower()
+    if word in _MORNING:
+        return h if 1 <= h <= 11 else None
+    if word in _AFTERNOON:
+        return h + 12 if 1 <= h <= 5 else h if 13 <= h <= 17 else None
+    if word in _EVENING:
+        return h + 12 if 5 <= h <= 11 else h if 17 <= h <= 23 else None
+    return None
+
+
+def _default_clock(part: str) -> tuple[int, int] | None:
+    """The assumed time of a day word with a time of day and no clock time: `morgen früh`, `heute Abend`."""
+    word = part.lower()
+    if word in _MORNING:
+        return 8, 0
+    if word in _EVENING:
+        return 18, 0
+    return None
+
+
+def _time_of(g: dict[str, Any], suffix: str, part: str | None = None) -> tuple[int, int] | None:
+    """(hour, minute) of a TIME match, with the time of day it is said in (if any).
+
+    H > 23 and MM > 59 are refused later by ``time()`` (a ValueError). `halb N` is (N-1):30 for N 2-12.
+    """
+    half = g[f"half{suffix}"]
+    if half is not None:
+        n = int(half) if half.isdigit() else _NUMBER_OF.get(half.lower())
+        if n is None or not 2 <= n <= 12:
+            return None
+        h, minute = n - 1, 30
+        if part is None and h < 5:
+            return None  # 12-hour mix-up: halb drei is 02:30 or 14:30
+    else:
+        um, uhr, mi = g[f"um{suffix}"], g[f"uhr{suffix}"], g[f"mi{suffix}"]
+        if um is None and uhr is None and mi is None:
+            return None  # a bare number is never a time
+        h = int(g[f"h{suffix}"])
+        minute = int(mi) if mi is not None else 0
+        if part is None and h <= 5 and mi is None and uhr is None:
+            return None  # 12-hour mix-up
+    if part is None:
+        return h, minute
+    hour = _hour_in(part, h)
+    return None if hour is None else (hour, minute)
+
+
+def _undated(d: int, m: int, h: int, mi: int, now: datetime) -> datetime | None:
+    """A date without a year, the one rule for `d.m.` and a month name: the next such date, unless one has passed less
+    than `_PAST_SLIP_DAYS` days ago (the sender may have slipped, this year or in the old year): then None."""
+    today = now.date()
+    this = _wall(date(now.year, m, d), h, mi)
+    if _ahead(this, now):
+        try:
+            last = date(now.year - 1, m, d)
+        except ValueError:  # 29 February of a year that has none
+            return this
+        return None if (today - last).days < _PAST_SLIP_DAYS else this
+    if (today - date(now.year, m, d)).days < _PAST_SLIP_DAYS:
+        return None
+    return _wall(date(now.year + 1, m, d), h, mi)
 
 
 def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) -> datetime | None:
@@ -106,8 +230,9 @@ def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) ->
     today = now.date()
     word, weekday = g[f"word{suffix}"], g[f"weekday{suffix}"]
     if word is not None:
-        w = word.lower()
-        offset = 0 if w == "heute" else 1 if w == "morgen" else 2
+        offset = _DAY_OFFSET.get(word.lower())
+        if offset is None:
+            return None
         at = _wall(today + timedelta(days=offset), h, mi)
     elif weekday is not None:
         delta = (_WEEKDAYS.index(weekday.lower()) - now.weekday()) % 7
@@ -115,15 +240,22 @@ def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) ->
         if not _ahead(at, now):  # only on the weekday itself: a later date is always ahead
             at = _wall(today + timedelta(days=7), h, mi)
     else:
-        d, m, y = int(g[f"d{suffix}"]), int(g[f"m{suffix}"]), g[f"y{suffix}"]
+        if g[f"d{suffix}"] is not None:
+            d, m, y = int(g[f"d{suffix}"]), int(g[f"m{suffix}"]), g[f"y{suffix}"]
+        else:
+            d, y = int(g[f"dn{suffix}"]), g[f"yn{suffix}"]
+            m = _MONTH_NUMBER.get(g[f"mon{suffix}"].lower().removesuffix("."))
+            if m is None:
+                return None
         if y is not None:
             if int(y) > now.year + MAX_YEAR_AHEAD:  # a past year is refused by the "ahead" check below
                 return None
             at = _wall(date(int(y), m, d), h, mi)
         else:
-            at = _wall(date(now.year, m, d), h, mi)
-            if not _ahead(at, now):
-                at = _wall(date(now.year + 1, m, d), h, mi)
+            undated = _undated(d, m, h, mi, now)
+            if undated is None:
+                return None
+            at = undated
     return at if _ahead(at, now) else None
 
 
@@ -150,12 +282,38 @@ def _build(s: str, now: datetime) -> datetime | None:
     m = _TIME_ONLY.fullmatch(s)
     if m is not None:
         t = _time_of(m.groupdict(), "")
-        if t is None:
-            return None
-        at = _wall(now.date(), *t)
-        if not _ahead(at, now):
-            at = _wall(now.date() + timedelta(days=1), *t)
-        return at
+        return None if t is None else _next_clock(t, now)
+    return _build_part(s, now)
+
+
+def _next_clock(t: tuple[int, int], now: datetime) -> datetime:
+    """A time without a day: today when it is ahead, else the same time tomorrow."""
+    at = _wall(now.date(), *t)
+    if not _ahead(at, now):
+        at = _wall(now.date() + timedelta(days=1), *t)
+    return at
+
+
+def _build_part(s: str, now: datetime) -> datetime | None:
+    """The shapes with a time of day (früh, abends, ...): day + part + time, day + time + part, day + part (the
+    default time of the part, only for heute/morgen/übermorgen), and part + time or time + part without a day."""
+    for shape in (_DAY_PART_TIME, _DAY_TIME_PART):
+        m = shape.fullmatch(s)
+        if m is not None:
+            g = m.groupdict()
+            t = _time_of(g, "_t", g["part_p"])
+            return None if t is None else _day_date(g, "_d", *t, now)
+    m = _DAY_PART_ONLY.fullmatch(s)
+    if m is not None:
+        g = m.groupdict()
+        t = _default_clock(g["part_p"]) if g["word_d"] is not None else None
+        return None if t is None else _day_date(g, "_d", *t, now)
+    for shape in (_PART_TIME, _TIME_PART_ONLY):
+        m = shape.fullmatch(s)
+        if m is not None:
+            g = m.groupdict()
+            t = _time_of(g, "_t", g["part_p"])
+            return None if t is None else _next_clock(t, now)
     return None
 
 
@@ -237,8 +395,9 @@ def snooze(text: str, now: datetime) -> datetime | Unclear | None:
     rest = " ".join(rest.split())
     try:
         start = now.astimezone(TZ)
-        if not rest:
-            return datetime.fromtimestamp(start.timestamp() + SNOOZE_DEFAULT_SECONDS, TZ)
+        minute_start = start.replace(second=0, microsecond=0).timestamp()
+        if not rest:  # like a duration, counted from the full minute
+            return datetime.fromtimestamp(minute_start + SNOOZE_DEFAULT_SECONDS, TZ)
         rel = _snooze_rel(rest)
         m = _REL.fullmatch(rel)
         if m is None or m["day"] is not None:
@@ -246,7 +405,6 @@ def snooze(text: str, now: datetime) -> datetime | Unclear | None:
         at = _build(rel, start)
         if at is None:
             return unclear
-        minute_start = start.replace(second=0, microsecond=0).timestamp()
         if not SNOOZE_MIN_SECONDS <= at.timestamp() - minute_start <= SNOOZE_MAX_SECONDS:
             return unclear
         return at

@@ -21,6 +21,21 @@ RELATIVE = ("in 2 Stunden", "in einer Stunde", "in 3 Tagen", "in 30 Minuten", "i
 SEPARATORS = (", ", " - ", ": ", "; ", " – ")  # beside the plain space
 PUNCTUATION = ("", ".", "!", "?", ",", ")")
 POSITIONS = ("start", "middle", "end", "question")
+# phrases with the time-of-day words, `halb` and month names (part 1f-a); kept only when the parser reads them
+PART_PHRASES = (
+    "morgen früh",
+    "heute Abend",
+    "morgen früh um 7 Uhr",
+    "morgen Abend um 8",
+    "heute um 8 abends",
+    "abends um 8 Uhr",
+    "um halb acht",
+    "halb 8",
+    "morgen halb acht abends",
+    "morgen nachmittags um 3 Uhr",
+    "20. Januar um 9 Uhr",
+    "am 20. Jan. um 9",
+)
 
 SINGLE_FILLERS = ("früh", "abends", "Abend", "morgens", "vormittags", "Nachmittag", "nachts")
 MULTI_FILLERS = ("gegen Abend", "am späten Nachmittag")
@@ -37,7 +52,7 @@ def full_phrases(now: datetime) -> list[str]:
     """Every day x clock phrase (both orders), every clock alone, every relative phrase, in three spellings,
     that the real parser reads at `now`."""
     base = [f"{d} {c}" for d, c in product(DAYS, CLOCKS)] + [f"{c} {d}" for d, c in product(DAYS, CLOCKS)]
-    base += list(CLOCKS) + list(RELATIVE)
+    base += list(CLOCKS) + list(RELATIVE) + list(PART_PHRASES)
     out: list[str] = []
     for phrase in base:
         for spelled in (phrase, phrase.lower(), phrase.upper()):
@@ -99,12 +114,11 @@ def fill_cases() -> Iterator[tuple[str, int, int]]:
         s = f"Erinnere mich {day}{middle} {clock} an den Zahnarzt"
         i = s.index(clock)
         yield s, i, i + len(clock)
-        if day == "am Samstag" and fill == "am späten Nachmittag":
-            continue  # the day word is the fifth word away: beyond `TIME_NEAR`, a known residual (see `KNOWN_GAP`)
         t = f"Erinnere mich {clock}{middle} {day} an den Zahnarzt"
         k = t.index(clock)
         yield t, k, k + len(clock)
 
 
-# The one combination of the corpus above that the rule does not catch: the day word stands five words away.
-KNOWN_GAP = ("Erinnere mich um 7 Uhr am späten Nachmittag am Samstag an den Zahnarzt", "um 7 Uhr")
+# A combination the rule does not catch: the day word stands more than `TIME_NEAR` words away, and no word between
+# is a time word (`Nachmittag` is one since part 1f-a, so the gap of part 1d-2 with it is closed).
+KNOWN_GAP = ("Erinnere mich um 7 Uhr gegen kurz vor Ende am Samstag an den Zahnarzt", "um 7 Uhr")

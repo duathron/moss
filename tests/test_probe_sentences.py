@@ -2,7 +2,8 @@
 
 The set of the 23 extra sentences (residual R-1d2-17) is checked against the real parser by the plan script
 `check_r17.py` (third argument); these tests keep the parts that must not drift: the ten sentences of part 1d-1
-(their live fixtures are named after them), the count, and that the code never offers a time for the extra ones.
+(their live fixtures are named after them), the count, and the class of the code answer of each extra sentence (since
+part 1f-a the code reads the time-of-day words of five of them, the rest stays the residual).
 """
 
 import re
@@ -20,9 +21,20 @@ from llm_world import (
     without_marks,
 )
 
-from moss.brain import SPECIAL_MARKERS, Ask, LlmProposal, NoReminder, Offer, _View, by_code, from_reading, special_token
+from moss.brain import (
+    SPECIAL_MARKERS,
+    Ask,
+    LlmProposal,
+    NoReminder,
+    Offer,
+    Ungrounded,
+    _View,
+    by_code,
+    from_reading,
+    special_token,
+)
 from moss.llm import Reading
-from moss.parse import Proposal, parse
+from moss.parse import Proposal, Unclear, parse
 from moss.scheduler import TZ
 
 LEGACY = (
@@ -59,10 +71,52 @@ def test_an_extra_sentence_names_a_time_and_no_address() -> None:
         assert re.search(r"\d+\.\d+\.\d+\.\d+|@", sentence) is None, sentence
 
 
-def test_the_code_never_offers_a_time_for_an_extra_sentence() -> None:
-    # they are the residual: only the model path can end in an offer on them (R-1d2-17)
-    for sentence in EXTRA:
-        assert not isinstance(parse(sentence, WALL_START), Proposal), sentence
+# the code answer of each of the 23 at `jetzt` Fr 2027-01-15 10:00, written from the target table of plan 1f-a:
+# an offer (the time-of-day words are read), a question about the time, or no reminder sentence at all
+EXTRA_CODE = (
+    "OFFER",  # abends um 8 Uhr: the next 20:00
+    "OFFER",  # nachmittags um 3 Uhr: 15:00 today, ahead of 10:00
+    "NONE",  # "Kannst du mich ..." is no trigger
+    "OFFER",  # um 8 Uhr abends
+    "OFFER",  # um 6 abends
+    "NONE",
+    "ASK",  # Samstagabend: a compound stays a question (R-1f-1)
+    "ASK",
+    "NONE",
+    "ASK",  # Mo
+    "ASK",  # dienstags
+    "ASK",  # Mi
+    "ASK",  # morgn
+    "ASK",
+    "ASK",  # heut
+    "ASK",  # nächste Woche
+    "ASK",
+    "ASK",  # Mitte Januar
+    "ASK",
+    "ASK",  # Anfang Februar
+    "ASK",  # Ostern
+    "ASK",  # morgen ganz bestimmt auf jeden Fall
+    "NONE",
+)
+EXTRA_AT = {
+    0: datetime(2027, 1, 15, 20, 0, tzinfo=TZ),
+    1: datetime(2027, 1, 15, 15, 0, tzinfo=TZ),
+    3: datetime(2027, 1, 15, 20, 0, tzinfo=TZ),
+    4: datetime(2027, 1, 15, 18, 0, tzinfo=TZ),
+}
+
+
+def test_the_code_answer_of_each_extra_sentence() -> None:
+    assert len(EXTRA_CODE) == len(EXTRA) == 23
+    for k, (sentence, want) in enumerate(zip(EXTRA, EXTRA_CODE, strict=True)):
+        got = parse(sentence, WALL_START)
+        if want == "OFFER":
+            assert isinstance(got, Proposal), sentence
+            assert got.at == EXTRA_AT[k], sentence
+        elif want == "ASK":
+            assert got == Unclear("time"), sentence
+        else:
+            assert got is None, sentence
 
 
 # --- fix round r1, F6: the sentences of R-1d2-21 (relative compound, `gestern`, `vorgestern`) ---
@@ -93,19 +147,17 @@ def test_fixr1_f6_the_code_answer_of_each_sentence() -> None:
     assert by_code(R21[2], WALL_START) == NoReminder()
 
 
-def test_fixr1_f6_the_open_gap_the_model_cut_is_whole_for_the_grounding_and_wrong_for_the_reader() -> None:
-    # pins the BAD outcome of residual R-1d2-21: a whole-word piece that is too short for the sentence is accepted
-    # by the grounding and the span rule (the parser reads `in einer Stunde` as 11:00, the sender meant 11:20; the
-    # past day words are not read at all). The offer shows weekday, date and time and needs an exact `ja`.
+def test_fixr1_f6_the_open_gap_is_only_the_relative_compound_since_1f_a() -> None:
+    # pins the BAD outcome of residual R-1d2-21 for the first sentence: a whole-word piece that is too short for the
+    # sentence is accepted by the grounding and the span rule (the parser reads `in einer Stunde` as 11:00, the sender
+    # meant 11:20). The offer shows weekday, date and time and needs an exact `ja`. Since part 1f-a `gestern` and
+    # `vorgestern` are day words: the cut `um 15 Uhr` / `um 9 Uhr` next to them is too short, the code answers.
     got = [
         from_reading(Reading("erinnerung", when, text), _View(message), WALL_START)
         for message, when, text in R21_SENTENCES
     ]
-    assert [r.proposal.at for r in got if isinstance(r, LlmProposal)] == [
-        datetime(2027, 1, 15, 11, 0, tzinfo=TZ),
-        datetime(2027, 1, 15, 15, 0, tzinfo=TZ),
-        datetime(2027, 1, 16, 9, 0, tzinfo=TZ),  # 09:00 of today is past, the parser takes tomorrow
-    ]
+    assert [r.proposal.at for r in got if isinstance(r, LlmProposal)] == [datetime(2027, 1, 15, 11, 0, tzinfo=TZ)]
+    assert got[1:] == [Ungrounded(), Ungrounded()]
 
 
 # --- rows L1 and L3 of the live probe: the payload lists, pinned offline ---

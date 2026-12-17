@@ -542,9 +542,10 @@ def test_c10_each_understand_parses_once() -> None:
         parse_calls.append(message)
         return real_parse(message, now)
 
-    def spy_when(when: str, now: datetime) -> Any:
+    def spy_when(when: str, now: datetime, default_clock: bool = True) -> Any:
         when_calls.append(when)
-        return real_when(when, now)
+        assert default_clock is False  # the model path never takes a default time
+        return real_when(when, now, default_clock)
 
     mp = pytest.MonkeyPatch()
     try:
@@ -568,9 +569,9 @@ def test_g6_the_parser_gets_the_real_span_of_the_message_once() -> None:
     when_calls: list[str] = []
     real_when = brain.parse_when
 
-    def spy(when: str, now: datetime) -> Any:
+    def spy(when: str, now: datetime, default_clock: bool = True) -> Any:
         when_calls.append(when)
-        return real_when(when, now)
+        return real_when(when, now, default_clock)
 
     mp = pytest.MonkeyPatch()
     try:

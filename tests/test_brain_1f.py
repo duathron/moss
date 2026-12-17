@@ -168,3 +168,41 @@ def test_t9_a_model_offer_where_the_code_has_no_reading_is_the_models() -> None:
     reading = Reading("erinnerung", "morgen Abend um 8", "den Zahnarzt")
     world = make_engine(ScriptedLlm(reading), wall_start=NOW)
     assert understand(sentence, NOW, world.engine).outcome == CODE
+
+
+# ---- T8b: a default time (morgen früh 08:00, heute Abend 18:00) never comes from a piece the model cut out --------
+
+DEFAULT_PIECE = [
+    # (sentence, the bare default-clock phrase the model cut out)
+    ("Erinnere mich morgen Abend um acht an die Tabletten", "morgen Abend"),
+    ("Erinnere mich morgen früh um sieben an die Tabletten", "morgen früh"),
+    ("Erinnere mich heute Abend gegen acht an die Tabletten", "heute Abend"),
+    ("Erinnere mich heute Abend kurz nach sieben an die Tabletten", "heute Abend"),
+    ("Erinnere mich heute Abend um acht Uhr an die Tabletten", "heute Abend"),
+    ("Erinnere mich morgen früh Viertel vor acht an die Tabletten", "morgen früh"),
+    ("Erinnere mich morgen früh um Viertel nach sechs an die Tabletten", "morgen früh"),
+    ("Erinnere mich morgen Abend in zwei Stunden an die Tabletten", "morgen Abend"),
+]
+
+
+@pytest.mark.parametrize(("sentence", "piece"), DEFAULT_PIECE)
+def test_t8b_a_default_time_never_comes_from_a_model_piece(sentence: str, piece: str) -> None:
+    code, cls, outcome = look(sentence, piece, "die Tabletten")
+    assert code == Ask("time")
+    assert cls == "G"
+    assert outcome == Ask("time")
+
+
+def test_t8b_null_control_a_model_piece_with_its_own_time_is_still_a_proposal() -> None:
+    sentence = "Erinnere mich morgen Abend um 8 an die Tabletten"
+    code, cls, outcome = look(sentence, "morgen Abend um 8", "die Tabletten")
+    assert code == Offer(Proposal(local("2027-01-16", "20:00"), "die Tabletten"))
+    assert cls == "P"
+    assert outcome == code
+
+
+def test_t8b_null_control_the_code_reads_the_default_time_of_the_whole_sentence() -> None:
+    sentence = "Erinnere mich morgen früh an den Müll"
+    expected = Offer(Proposal(local("2027-01-16", "08:00"), "den Müll"))
+    assert by_code(sentence, NOW) == expected
+    assert look(sentence, "morgen früh", "den Müll")[2] == expected

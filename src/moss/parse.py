@@ -172,6 +172,9 @@ def _hour_in(part: str, h: int) -> int | None:
     return None
 
 
+_TOMORROW_FROM_HOUR: Final = 4  # before this hour a bare `morgen` + part (default time) is Ask
+
+
 def _default_clock(part: str) -> tuple[int, int] | None:
     """The assumed time of a day word with a time of day and no clock time: `morgen früh`, `heute Abend`."""
     word = part.lower()
@@ -259,7 +262,7 @@ def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) ->
     return at if _ahead(at, now) else None
 
 
-def _build(s: str, now: datetime) -> datetime | None:
+def _build(s: str, now: datetime, default_clock: bool = True) -> datetime | None:
     rel = _REL.fullmatch(s)
     if rel is not None:
         n = int(rel["n"]) if rel["n"] is not None else 1  # at most 999 (three digits); 0 is refused below
@@ -283,7 +286,7 @@ def _build(s: str, now: datetime) -> datetime | None:
     if m is not None:
         t = _time_of(m.groupdict(), "")
         return None if t is None else _next_clock(t, now)
-    return _build_part(s, now)
+    return _build_part(s, now, default_clock)
 
 
 def _next_clock(t: tuple[int, int], now: datetime) -> datetime:
@@ -294,9 +297,10 @@ def _next_clock(t: tuple[int, int], now: datetime) -> datetime:
     return at
 
 
-def _build_part(s: str, now: datetime) -> datetime | None:
+def _build_part(s: str, now: datetime, default_clock: bool = True) -> datetime | None:
     """The shapes with a time of day (früh, abends, ...): day + part + time, day + time + part, day + part (the
-    default time of the part, only for heute/morgen/übermorgen), and part + time or time + part without a day."""
+    default time of the part, only for heute/morgen/übermorgen and only when `default_clock`), and part + time or
+    time + part without a day."""
     for shape in (_DAY_PART_TIME, _DAY_TIME_PART):
         m = shape.fullmatch(s)
         if m is not None:
@@ -306,7 +310,9 @@ def _build_part(s: str, now: datetime) -> datetime | None:
     m = _DAY_PART_ONLY.fullmatch(s)
     if m is not None:
         g = m.groupdict()
-        t = _default_clock(g["part_p"]) if g["word_d"] is not None else None
+        t = _default_clock(g["part_p"]) if default_clock and g["word_d"] is not None else None
+        if t is not None and g["word_d"].lower() == "morgen" and now.hour < _TOMORROW_FROM_HOUR:
+            t = None  # "morgen früh" in the small hours: tomorrow or this morning? Ask
         return None if t is None else _day_date(g, "_d", *t, now)
     for shape in (_PART_TIME, _TIME_PART_ONLY):
         m = shape.fullmatch(s)
@@ -317,8 +323,11 @@ def _build_part(s: str, now: datetime) -> datetime | None:
     return None
 
 
-def parse_when(when: str, now: datetime) -> datetime | Unclear:
-    """Parse the time part of a reminder. ``Unclear("time")`` for anything the grammar does not fully consume."""
+def parse_when(when: str, now: datetime, default_clock: bool = True) -> datetime | Unclear:
+    """Parse the time part of a reminder. ``Unclear("time")`` for anything the grammar does not fully consume.
+
+    `default_clock` False: a day + part of day without a clock time (``morgen früh``) is Unclear instead of the
+    default time. The model path passes False: a piece the model cut out never gets a time the code did not read."""
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     unclear = Unclear("time")
@@ -330,7 +339,7 @@ def parse_when(when: str, now: datetime) -> datetime | Unclear:
         return unclear
     s = " ".join(unicodedata.normalize("NFKC", when).split())
     try:
-        at = _build(s, now)
+        at = _build(s, now, default_clock)
     except ValueError, OverflowError:
         return unclear
     return unclear if at is None else at

@@ -356,7 +356,7 @@ def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmRe
     message = view.message
     if span_short(message, when_start, when_end):
         return Ungrounded()
-    at = parse_when(message[when_start:when_end], now)
+    at = parse_when(message[when_start:when_end], now, default_clock=False)
     if isinstance(at, Unclear):
         return Ungrounded()
     proposal = proposal_of(at, message[text_start:text_end])

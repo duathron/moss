@@ -739,3 +739,32 @@ def test_t13_an_evening_and_a_half_on_those_days_keep_their_offsets() -> None:
     assert when("morgen halb acht abends", AUTUMN) == "2027-10-31T19:30:00+01:00"
     assert when("am 28. März um 2:30", datetime(2027, 3, 1, 10, 0, tzinfo=TZ)) == "2027-03-28T03:30:00+02:00"
     assert when("am 31. Oktober um 2:30", datetime(2027, 10, 1, 10, 0, tzinfo=TZ)) == "2027-10-31T02:30:00+02:00"
+
+
+# ---- F2: `morgen` + a part of day without a clock time is Ask in the small hours (before 04:00) --------------------
+
+
+def _at(clock: str) -> datetime:
+    return datetime.fromisoformat(f"2027-01-15T{clock}").replace(tzinfo=TZ)
+
+
+@pytest.mark.parametrize("clock", ["00:00", "00:30", "03:59"])
+def test_f2_morgen_with_a_default_time_is_ask_before_four(clock: str) -> None:
+    assert parse_when("morgen früh", _at(clock)) == Unclear("time")
+    assert parse_when("morgen Abend", _at(clock)) == Unclear("time")
+
+
+@pytest.mark.parametrize("clock", ["04:00", "10:00"])
+def test_f2_morgen_with_a_default_time_is_an_offer_from_four(clock: str) -> None:
+    assert parse_when("morgen früh", _at(clock)) == _at("08:00").replace(day=16)
+
+
+def test_f2_null_controls_heute_and_explicit_clock_times_are_unchanged_at_night() -> None:
+    assert parse_when("heute früh", _at("00:30")) == _at("08:00")
+    assert parse_when("morgen um 8", _at("00:30")) == _at("08:00").replace(day=16)
+    assert parse_when("morgen früh um 7", _at("00:30")) == _at("07:00").replace(day=16)
+
+
+def test_f2_the_switch_off_is_ask_and_the_switch_on_is_the_default() -> None:
+    assert parse_when("morgen früh", _at("10:00"), default_clock=False) == Unclear("time")
+    assert parse_when("morgen früh um 7", _at("10:00"), default_clock=False) == _at("07:00").replace(day=16)

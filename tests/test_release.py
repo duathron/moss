@@ -245,6 +245,7 @@ def test_r1_check_never_raises_and_always_returns_a_release_or_a_refusal(rel: An
 def test_r1_the_artifact_cannot_carry_its_own_thresholds(rel: Any) -> None:
     art = good()
     art["judgments"] = {"richtig": 50, "sicher_falsch": 50, "gefaehrlich_falsch": 0, "fehler": 0}
+    art["code_richtig"] = 40  # keeps richtig == code_richtig - loss + gain: the verdict is what is refused
     art["verdict"] = "pass"
     assert reject(rel, dump(art)) == "verdict"
     art["thresholds"] = {**rel.THRESHOLDS, "correct_pct": 10}  # a whole, looser rule: it would pass if it were read
@@ -258,6 +259,7 @@ def test_r1_the_artifact_cannot_carry_its_own_thresholds(rel: Any) -> None:
 def test_r1_the_verdict_is_recomputed_not_read(rel: Any) -> None:
     art = good()
     art["judgments"] = {"richtig": 50, "sicher_falsch": 50, "gefaehrlich_falsch": 0, "fehler": 0}
+    art["code_richtig"] = 40  # keeps richtig == code_richtig - loss + gain: the verdict is what is refused
     art["verdict"] = "fail"
     assert reject(rel, dump(art)) == "verdict"  # a true "fail" is a refusal too
     assert rel.verdict(art) == "fail"
@@ -329,6 +331,93 @@ def test_r1_the_rule_names_what_failed(rel: Any) -> None:
     art["gain"] = 0
     assert set(rel.rule_failures(art)) == {"loss", "gain"}
     assert rel.rule_failures(good()) == ()
+
+
+# ---- F3: every relation between the counts is recomputed -----------------------------------------------------------
+
+
+def hand(rel: Any, **fields: Any) -> bytes:
+    """A good artifact with `fields` put in, judgments and routes as given, the verdict field recomputed."""
+    art = good()
+    for key, value in fields.items():
+        art[key] = value
+    return dump(with_verdict(rel, art))
+
+
+def judged(richtig: int, n: int = 100) -> dict[str, int]:
+    return {"richtig": richtig, "sicher_falsch": n - richtig, "gefaehrlich_falsch": 0, "fehler": 0}
+
+
+def inconsistent_cases(rel: Any) -> dict[str, bytes]:
+    skipped = good()["routes"] | {"llm": 69, "skipped": 1}
+    return {
+        "richtig is not code_richtig - loss + gain": hand(rel, code_richtig=84),
+        "richtig is not code_richtig - loss + gain (loss)": hand(rel, loss=1),
+        "a skipped row": hand(rel, routes=skipped, n_llm=89),
+        "p50 above p95": hand(rel, p50_ms=12001),
+        "p95 above max": hand(rel, max_ms=11999),
+        "no warmup": hand(rel, warmup_tries=0),
+        "code_richtig above n": hand(rel, code_richtig=150, loss=60, gain=0, judgments=judged(90)),
+        "gain above n": hand(rel, code_richtig=0, loss=55, gain=150),
+        "loss above n": hand(rel, code_richtig=100, loss=150, gain=100, judgments=judged(50)),
+    }
+
+
+INCONSISTENT = (
+    "richtig is not code_richtig - loss + gain",
+    "richtig is not code_richtig - loss + gain (loss)",
+    "a skipped row",
+    "p50 above p95",
+    "p95 above max",
+    "no warmup",
+    "code_richtig above n",
+    "gain above n",
+    "loss above n",
+)
+
+
+def test_f3_the_case_list_is_the_parameter_list(rel: Any) -> None:
+    assert set(inconsistent_cases(rel)) == set(INCONSISTENT)
+
+
+@pytest.mark.parametrize("name", INCONSISTENT)
+def test_f3_a_relation_the_counts_break_is_refused_as_inconsistent(rel: Any, name: str) -> None:
+    assert reject(rel, inconsistent_cases(rel)[name]) == "inconsistent", name
+
+
+def test_f3_null_controls_the_same_artifact_without_the_break_is_a_release(rel: Any) -> None:
+    assert isinstance(check(rel, hand(rel)), rel.Release)
+    assert isinstance(check(rel, hand(rel, p50_ms=12000)), rel.Release)  # p50 == p95
+    assert isinstance(check(rel, hand(rel, max_ms=12000)), rel.Release)  # p95 == max
+    assert isinstance(check(rel, hand(rel, warmup_tries=1)), rel.Release)
+
+
+def test_f3_the_richtig_identity_holds_for_every_artifact_the_eval_builds_and_not_for_a_hand_edit(rel: Any) -> None:
+    ok = good()
+    assert ok["judgments"]["richtig"] == ok["code_richtig"] - ok["loss"] + ok["gain"]
+    for key, value in (("code_richtig", 86), ("gain", 9), ("loss", 1)):
+        assert reject(rel, hand(rel, **{key: value})) == "inconsistent", key
+
+
+def test_f3_the_bounds_of_the_counts_are_at_their_edge(rel: Any) -> None:
+    # at the edge of n the refusal is for another reason (a rule), one past it the counts contradict themselves
+    at_n = hand(rel, code_richtig=100, gain=0, loss=0, judgments=judged(100))
+    assert reject(rel, at_n) == "verdict"  # code_richtig == n is allowed; no gain: the rule says fail
+    assert reject(rel, hand(rel, code_richtig=101, gain=0, loss=0, judgments=judged(100))) == "inconsistent"
+    gain_n = hand(rel, code_richtig=0, loss=5, gain=100, judgments=judged(95))
+    assert reject(rel, gain_n) == "verdict"  # gain == n, loss 5: the loss rule fails
+    assert reject(rel, hand(rel, code_richtig=0, loss=0, gain=101, judgments=judged(100))) == "inconsistent"
+
+
+def test_f3_the_time_and_warmup_caps_pass_at_the_cap_and_fail_one_past_it(rel: Any) -> None:
+    assert isinstance(check(rel, hand(rel, max_ms=rel.MAX_MS)), rel.Release)
+    assert reject(rel, hand(rel, max_ms=rel.MAX_MS + 1)) == "schema"
+    assert isinstance(check(rel, hand(rel, warmup_tries=rel.MAX_WARMUP)), rel.Release)
+    assert reject(rel, hand(rel, warmup_tries=rel.MAX_WARMUP + 1)) == "schema"
+    assert (rel.MAX_MS, rel.MAX_WARMUP) == (
+        600_000,
+        3,
+    )  # the owner values; the plan wording is recorded by the orchestrator
 
 
 # ---- purity and reading -------------------------------------------------------------------------------------------

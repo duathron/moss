@@ -225,6 +225,8 @@ def _consistent(art: Mapping[str, Any]) -> bool:
     return (
         sum(art["judgments"].values()) == n
         and sum(routes.values()) == n
+        and routes["skipped"] == 0
+        and art["judgments"]["richtig"] == art["code_richtig"] - art["loss"] + art["gain"]
         and art["n_llm"] == routes["llm"] + routes["llm_label"]
         and 0 < art["n_llm"] <= n
         and art["n_distinct"] <= n

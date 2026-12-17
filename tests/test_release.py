@@ -5,10 +5,12 @@ The module is pure: no `moss.llm`, no `subprocess`, no network, no environment. 
 
 import ast
 import copy
+import errno
 import hashlib
 import json
 import os
 import stat
+import types
 from pathlib import Path
 from typing import Any
 
@@ -511,6 +513,69 @@ def test_t6_refused_takes_only_a_known_reason(rel: Any) -> None:
         rel.Refused("not-a-reason")
     for reason in rel.REASONS:
         assert rel.Refused(reason).reason == reason
+
+
+# ---- F9: the reasons of the strict reader and the reading of a file ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"{",
+        b'{"a": 1, "a": 2}',
+        b'{"a": 1.5}',
+        b'{"a": NaN}',
+    ],
+    ids=["unclosed", "duplicate key", "float", "NaN"],
+)
+def test_t7_a_document_the_strict_reader_cannot_take_is_refused_as_json(rel: Any, raw: bytes) -> None:
+    assert reject(rel, raw, reason="json") == "json"
+
+
+def test_t8_invalid_utf8_without_a_bom_is_refused_as_encoding(rel: Any) -> None:
+    assert reject(rel, b"\xff\xfe{}", reason="encoding") == "encoding"
+    assert reject(rel, b"\xef\xbb\xbf{}", reason="encoding") == "encoding"  # the BOM itself, as before
+
+
+def test_t9_a_read_error_of_the_system_is_an_artifact_error(
+    rel: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "a.json"
+    path.write_bytes(dump(good()))
+    assert rel.read_artifact(path) == dump(good())  # null control
+    for name in ("read", "fstat"):
+        with monkeypatch.context() as patch:
+
+            def boom(*args: Any, **kwargs: Any) -> Any:
+                raise OSError(errno.EIO, "io")
+
+            patch.setattr(os, name, boom)
+            with pytest.raises(rel.ArtifactError):
+                rel.read_artifact(path)
+
+
+def chunked_reads(monkeypatch: pytest.MonkeyPatch, reported_size: int) -> None:
+    """A file that says it is small and gives its bytes in pieces of at most 4096: only the read loop can know."""
+    real_fstat, real_read = os.fstat, os.read
+
+    def fstat(fd: int) -> Any:
+        info = real_fstat(fd)
+        return types.SimpleNamespace(st_mode=info.st_mode, st_size=reported_size)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "read", lambda fd, n: real_read(fd, min(n, 4096)))
+
+
+def test_t10_the_read_loop_stops_one_byte_past_the_cap_whatever_the_size_says(
+    rel: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exact, over = tmp_path / "exact.bin", tmp_path / "over.bin"
+    exact.write_bytes(b"x" * rel.MAX_ARTIFACT)
+    over.write_bytes(b"x" * (rel.MAX_ARTIFACT + 1))
+    chunked_reads(monkeypatch, 10)
+    assert rel.read_artifact(exact) == b"x" * rel.MAX_ARTIFACT  # null control: all bytes, in pieces
+    with pytest.raises(rel.ArtifactError):
+        rel.read_artifact(over)
 
 
 # ---- purity and reading -------------------------------------------------------------------------------------------

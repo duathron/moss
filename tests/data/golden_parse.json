@@ -1,5 +1,5 @@
 {
- "base_sha": "4bc71ce",
+ "base_sha": "79c926e",
  "now": "2027-01-15T10:00:00+01:00",
  "cases": [
   [
@@ -183,15 +183,16 @@
   [
    "Erinnere mich morgen früh daran, dass den Zahnarzt",
    [
-    "unclear",
-    "time"
+    "proposal",
+    "2027-01-16T08:00:00+01:00",
+    "den Zahnarzt"
    ]
   ],
   [
    "Erinnere mich morgen früh",
    [
     "unclear",
-    "time"
+    "text"
    ]
   ],
   [
@@ -610,8 +611,9 @@
   [
    "Erinnere mich morgen früh an die Wäsche.",
    [
-    "unclear",
-    "time"
+    "proposal",
+    "2027-01-16T08:00:00+01:00",
+    "die Wäsche"
    ]
   ],
   [
@@ -812,6 +814,143 @@
     "proposal",
     "2027-01-15T11:00:00+01:00",
     "den Zahnarzt"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh an die Tabletten",
+   [
+    "proposal",
+    "2027-01-16T08:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich heute Abend an die Tabletten",
+   [
+    "proposal",
+    "2027-01-15T18:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich morgen Abend um 8 an die Tabletten",
+   [
+    "proposal",
+    "2027-01-16T20:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich heute um 8 abends an die Tabletten",
+   [
+    "proposal",
+    "2027-01-15T20:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich abends um 8 Uhr an die Tabletten",
+   [
+    "proposal",
+    "2027-01-15T20:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh um 7 Uhr an die Tabletten",
+   [
+    "proposal",
+    "2027-01-16T07:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich morgen früh um 15 Uhr an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich heute früh an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich heute Morgen an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich um halb acht an die Tabletten",
+   [
+    "proposal",
+    "2027-01-16T07:30:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich um halb drei an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich morgen halb acht abends an die Tabletten",
+   [
+    "proposal",
+    "2027-01-16T19:30:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich am 3. Januar um 9 Uhr an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich am 10. Dezember um 9 Uhr an die Tabletten",
+   [
+    "proposal",
+    "2027-12-10T09:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich am 20. Januar um 9 Uhr an die Tabletten",
+   [
+    "proposal",
+    "2027-01-20T09:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich am 3. Januar 2028 um 9 Uhr an die Tabletten",
+   [
+    "proposal",
+    "2028-01-03T09:00:00+01:00",
+    "die Tabletten"
+   ]
+  ],
+  [
+   "Erinnere mich am 30. Februar um 9 Uhr an die Tabletten",
+   [
+    "unclear",
+    "time"
+   ]
+  ],
+  [
+   "Erinnere mich gestern um 9 Uhr an die Tabletten",
+   [
+    "unclear",
+    "time"
    ]
   ]
  ]

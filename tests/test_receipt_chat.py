@@ -315,11 +315,12 @@ def test_b13b_the_duration_counts_from_the_minute_start(text: str, seconds: int)
 
 
 @pytest.mark.parametrize("text", ["später", "Später.", "SPÄTER", "spaeter", "Später bitte", "später"])
-def test_b13_no_duration_is_thirty_minutes_exactly(text: str) -> None:
+def test_b13_no_duration_is_thirty_minutes_from_the_minute_start(text: str) -> None:
     got = snooze(text, CLOCK)
     assert isinstance(got, datetime)
-    assert got.timestamp() == START + 59 + 1800  # exact, no rounding to the minute
-    assert got.timestamp() == CLOCK.timestamp() + scheduler.SNOOZE_DEFAULT_SECONDS
+    assert got.timestamp() == START + 1800  # 09:30:00: rounded to the full minute, like the paths with a duration
+    assert got.second == 0
+    assert got.timestamp() == CLOCK.timestamp() - 59 + scheduler.SNOOZE_DEFAULT_SECONDS
 
 
 @pytest.mark.parametrize("text", UNCLEAR_TEXTS)

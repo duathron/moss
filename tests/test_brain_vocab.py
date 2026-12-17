@@ -14,43 +14,95 @@ from pathlib import Path
 import pytest
 from time_corpus import NOW_MORNING, full_phrases, reads
 
-from moss import parse
+from moss import brain, parse
 
 PARSE_SRC = Path(parse.__file__)
-TIME_CONSTANTS = ("_WEEKDAYS", "_REL", "_DAY_PART", "_TIME_PART")
+# the constants that hold words of the time language; the first nine hold the neighbour words (the day words)
+NEIGHBOUR_CONSTANTS = (
+    "_WEEKDAYS",
+    "_DAY_OFFSET",
+    "_MORNING",
+    "_AFTERNOON",
+    "_EVENING",
+    "_NO_CLOCK",
+    "_MONTHS",
+    "_MONTH_ABBR",
+    "_MONTH_ALIAS",
+)
+TIME_CONSTANTS = (*NEIGHBOUR_CONSTANTS, "_NUMBER_OF", "_REL", "_DAY_PART", "_PART", "_TIME_PART")
 OTHER_CONSTANTS = (
     "Missing",
     "MAX_WHEN",
     "MAX_SNOOZE_REST",
     "MAX_SNOOZE_TEXT",
     "MAX_YEAR_AHEAD",
+    "_PAST_SLIP_DAYS",
+    "_TOMORROW_FROM_HOUR",
     "_TRIGGER",
     "_CONNECTOR",
     "_LATER_WORDS",
     "_SNOOZE_UNIT",
     "_UNIT_ALIAS",
+    "_PARTS",
+    "_MONTH_NUMBER",
     "_DAY_TIME",
     "_TIME_DAY",
     "_TIME_ONLY",
+    "_DAY_PART_TIME",
+    "_DAY_TIME_PART",
+    "_DAY_PART_ONLY",
+    "_PART_TIME",
+    "_TIME_PART_ONLY",
+    "_SPAN_NEUTRAL",
+    "_REFUSED_TIME_WORDS",
+    "_LETTERS",
+    "_GROUP_NAME",
     "DAY_WORDS",
 )
-WORD = {
-    "dienstag",
-    "donnerstag",
-    "freitag",
-    "heute",
-    "montag",
-    "morgen",
-    "mittwoch",
-    "samstag",
-    "sonntag",
-    "uebermorgen",
-    "übermorgen",
+WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
+DAYS = {"heute", "morgen", "übermorgen", "uebermorgen"}
+PAST_DAYS = {"gestern", "vorgestern"}
+MORNING = {"früh", "frueh", "morgens"}
+AFTERNOON = {"nachmittag", "nachmittags"}
+EVENING = {"abend", "abends"}
+NO_CLOCK = {"vormittag", "vormittags", "mittag", "mittags", "nacht", "nachts"}  # read, never turned into a time
+MONTHS = {
+    "januar",
+    "februar",
+    "märz",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "dezember",
+}
+MONTH_SHORT = {"jan", "feb", "mär", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "dez", "sept", "maerz"}
+WORD = WEEKDAYS | DAYS | PAST_DAYS | MORNING | AFTERNOON | EVENING | NO_CLOCK | MONTHS | MONTH_SHORT
+NUMBERS = {
+    "eins",
+    "zwei",
+    "drei",
+    "vier",
+    "fünf",
+    "fuenf",
+    "sechs",
+    "sieben",
+    "acht",
+    "neun",
+    "zehn",
+    "elf",
+    "zwölf",
+    "zwoelf",
 }
 OWN = {
     "am",
     "einem",
     "einer",
+    "halb",
     "in",
     "min",
     "minute",
@@ -62,7 +114,20 @@ OWN = {
     "tagen",
     "uhr",
     "um",
-}
+} | NUMBERS
+NEUTRAL = {"am", "einem", "einer", "in", "um", "uhr"}  # grammar words that carry no time of their own
+REFUSED = {"viertel", "dreiviertel"}  # time words people write next to a clock time, refused by the grammar (R-1f-1)
+GRAMMAR = (
+    "_REL",
+    "_DAY_TIME",
+    "_TIME_DAY",
+    "_TIME_ONLY",
+    "_DAY_PART_TIME",
+    "_DAY_TIME_PART",
+    "_DAY_PART_ONLY",
+    "_PART_TIME",
+    "_TIME_PART_ONLY",
+)
 NOT_NEIGHBOURS_WITH_I = {"in", "min", "minute", "minuten", "einem", "einer"}
 LETTERS = re.compile(r"[^\W\d_]{2,}")
 GROUP_NAME = re.compile(r"\(\?P<\w+>")
@@ -84,13 +149,9 @@ def strings_in(node: ast.expr) -> list[str]:
 
 
 def derived() -> tuple[set[str], set[str]]:
-    """(neighbour words, all words of the four time constants), derived from the source text."""
+    """(neighbour words, all words of the time constants), derived from the source text."""
     assigned = module_assignments()
-    weekdays = {s.lower() for s in strings_in(assigned["_WEEKDAYS"])}
-    day_part = "".join(strings_in(assigned["_DAY_PART"]))
-    group = re.search(r"\(\?P<word>([^()]*)\)", day_part)
-    assert group is not None
-    neighbours = weekdays | set(group[1].lower().split("|"))
+    neighbours = {s.lower() for name in NEIGHBOUR_CONSTANTS for s in strings_in(assigned[name]) if s.isalpha()}
     every: set[str] = set()
     for name in TIME_CONSTANTS:
         for text in strings_in(assigned[name]):
@@ -103,7 +164,10 @@ def derived() -> tuple[set[str], set[str]]:
 
 def test_v1_the_day_words_equal_a_second_derivation_from_the_source_text() -> None:
     neighbours, every = derived()
-    assert parse.DAY_WORDS == neighbours == WORD
+    assert neighbours == WORD
+    assert parse.DAY_WORDS == WORD | (OWN - NEUTRAL) | REFUSED  # every word of the grammar except the neutral ones
+    assert set(parse._SPAN_NEUTRAL) == NEUTRAL
+    assert set(parse._REFUSED_TIME_WORDS) == REFUSED
     assert every == WORD | OWN
     assert WORD.isdisjoint(OWN)
     print(f"V1: {len(parse.DAY_WORDS)} neighbour words, {len(every)} words of the time constants")
@@ -114,9 +178,32 @@ def test_v1_the_set_is_a_frozenset_of_lower_case_words() -> None:
     assert all(w == w.lower() and w.isalpha() for w in parse.DAY_WORDS)
 
 
-@pytest.mark.parametrize("word", sorted(WORD))
+def probe(word: str) -> str:
+    """A phrase in which the grammar reads `word` (it is read at `NOW_MORNING`, Fr 2027-01-15 10:00)."""
+    if word in MORNING:
+        return f"morgen {word} um 7 Uhr"
+    if word in AFTERNOON:
+        return f"morgen {word} um 3 Uhr"
+    if word in EVENING or word in NO_CLOCK:
+        return f"morgen {word} um 8 Uhr"
+    if word in MONTHS or word in MONTH_SHORT:
+        day = 10 if word.startswith("dez") else 20  # the 20 December of last year is only 26 days past: a question
+        return f"{day}. {word} um 15 Uhr"
+    return f"{word} um 15 Uhr"
+
+
+@pytest.mark.parametrize("word", sorted(WORD - PAST_DAYS - NO_CLOCK))
 def test_v1_no_dead_word_every_day_word_is_read_by_the_parser(word: str) -> None:
-    assert reads(f"{word} um 15 Uhr", NOW_MORNING) is not None, word
+    assert reads(probe(word), NOW_MORNING) is not None, word
+
+
+@pytest.mark.parametrize("word", sorted(PAST_DAYS | NO_CLOCK))
+def test_v1_the_words_the_grammar_knows_but_never_turns_into_a_time_are_matched_not_read(word: str) -> None:
+    phrase = probe(word) if word in NO_CLOCK else f"{word} um 15 Uhr"
+    assert reads(phrase, NOW_MORNING) is None, word
+    shapes = (parse._DAY_PART_TIME, parse._DAY_TIME) if word in NO_CLOCK else (parse._DAY_TIME, parse._TIME_DAY)
+    assert any(shape.fullmatch(phrase) for shape in shapes), word  # the grammar matched it, the rule refused it
+    assert not any(shape.fullmatch(phrase.replace(word, "xyzzy")) for shape in shapes), word  # null control
 
 
 # ---- V2 ----------------------------------------------------------------------------------------------------------
@@ -142,7 +229,18 @@ def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own(
             composing.append(name)
             own = [w for s in strings_in(assigned[name]) for w in LETTERS.findall(GROUP_NAME.sub("", s))]
             assert own == [], (name, own)
-    assert composing == ["_DAY_TIME", "_TIME_DAY", "_TIME_ONLY"]
+    assert composing == [
+        "_PARTS",
+        "_MONTH_NUMBER",
+        "_DAY_TIME",
+        "_TIME_DAY",
+        "_TIME_ONLY",
+        "_DAY_PART_TIME",
+        "_DAY_TIME_PART",
+        "_DAY_PART_ONLY",
+        "_PART_TIME",
+        "_TIME_PART_ONLY",
+    ]
     print(f"V2: composing constants {composing}")
 
 
@@ -150,12 +248,15 @@ def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own(
 
 POOL = (
     "früh frueh abends abend morgens vormittags vormittag nachmittags nachmittag nachts nacht mittags mittag "
-    "mitternacht später spaeter januar februar märz april mai juni juli august september oktober november dezember "
-    "jan feb halb viertel dreiviertel nächsten nächste naechste kommenden gestern vorgestern wochenende montags "
+    "mitternacht später spaeter viertel dreiviertel nächsten nächste naechste kommenden wochenende montags "
     "dienstags mittwochs donnerstags freitags samstags sonntags mo di mi do fr sa so wochentag werktag ostern mitte "
     "anfang ende bis gegen ab vor nach noch jetzt sofort gleich zahnarzt sitzung oma tonne training heut morgn "
     "übermorgn woche wochen monat monate jahr jahre sekunden sekunde stündlich täglich diese dieser diesen den die "
-    "der das ein eine einen und oder an auf zu von mit bei für nicht bitte danke"
+    "der das ein eine einen und oder an auf zu von mit bei für nicht bitte danke "
+    "sonnabend silvester weihnachten heiligabend montagabend sonntagmorgen mitternachts nachmitternacht halbe "
+    "halbieren halbtags jänner sommer winter herbst frühling frühstück abendessen mittagessen nachtruhe gesternabend "
+    "morgenfrüh übergestern uebergestern viertelstunde dreißig neunzehn zwölfte achtel achte fünfte zwo dreizehn "
+    "vierzehn mrz sonnenaufgang"
 ).split()
 
 
@@ -199,6 +300,7 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
     phrases = phrase_words()
     tried = 0
     read_from: set[str] = set()
+    gaps: list[str] = []
     for word in with_i:
         for variant in (word.replace("i", "ı"), word.replace("i", "İ")):
             for words in phrases:
@@ -207,13 +309,70 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
                     text = " ".join([*words[:k], variant, *words[k + 1 :]])
                     if reads(text, NOW_MORNING) is not None:
                         read_from.add(word)
+                        if word in parse.DAY_WORDS and not brain._is_day_word(variant):
+                            gaps.append(variant)
     print(f"V3 dotted i: {len(with_i) * 2} variants, {tried} replacements, read from {sorted(read_from)}")
     assert tried > 1000
     assert read_from <= NOT_NEIGHBOURS_WITH_I
-    assert read_from.isdisjoint(parse.DAY_WORDS)
+    assert read_from & parse.DAY_WORDS == {"min", "minute", "minuten"}  # read through a variant, so the fold must hold
+    assert gaps == []
 
 
-def test_fixr4_a_grammar_without_a_day_word_group_stops_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(parse, "_DAY_PART", "x")
-    with pytest.raises(ValueError, match=r"^no day word group$"):
-        parse._day_words()
+def test_v3_the_dotless_and_the_dotted_capital_i_fold_to_the_neighbour() -> None:
+    assert brain._is_day_word("mınute") is True
+    assert brain._is_day_word("MİNUTE") is True
+    assert brain._is_day_word("minuze") is False  # null control: a letter other than the i is no neighbour
+
+
+# ---- H1: the structural guard: a word of the compiled grammar without a decision fails here --------------------------
+
+
+def grammar_words() -> set[str]:
+    words: set[str] = set()
+    for name in GRAMMAR:
+        words.update(LETTERS.findall(GROUP_NAME.sub("", getattr(parse, name).pattern).lower()))
+    return words
+
+
+def test_h1_every_word_of_the_compiled_grammar_is_a_neighbour_or_decided_neutral() -> None:
+    words = grammar_words()
+    assert len(words) > 60
+    assert words <= parse.DAY_WORDS | set(parse._SPAN_NEUTRAL), sorted(
+        words - parse.DAY_WORDS - set(parse._SPAN_NEUTRAL)
+    )
+
+
+def test_h1_the_neutral_words_are_words_of_the_grammar_and_not_neighbours() -> None:
+    assert set(parse._SPAN_NEUTRAL) <= grammar_words()
+    assert set(parse._SPAN_NEUTRAL).isdisjoint(parse.DAY_WORDS)
+    assert all(reason.strip() for reason in parse._SPAN_NEUTRAL.values())
+
+
+@pytest.mark.parametrize("word", ["halb", "viertel", "dreiviertel", "acht", "zwölf", "stunden", "min", "tagen"])
+def test_h1_the_words_next_to_a_clock_time_are_neighbours(word: str) -> None:
+    assert brain._is_day_word(word)
+
+
+@pytest.mark.parametrize("word", ["um", "uhr", "am", "in", "einer", "einem"])
+def test_h1_null_control_the_neutral_words_are_not_neighbours(word: str) -> None:
+    assert not brain._is_day_word(word)
+
+
+def test_r4_d_a_literal_list_of_neighbours_and_neutral_words_independent_of_the_derivation() -> None:
+    """A hand list, not derived from the grammar patterns (the structural test shares `_LETTERS` with the code)."""
+    for word in (
+        "halb",
+        "früh",
+        "morgens",
+        "abend",
+        "nachmittag",
+        "zwei",
+        "zwölf",
+        "viertel",
+        "dreiviertel",
+        "morgen",
+        "übermorgen",
+    ):
+        assert word in parse.DAY_WORDS, word
+    for word in ("um", "uhr", "am", "in"):
+        assert word not in parse.DAY_WORDS, word

@@ -194,7 +194,8 @@ def _words(message: str) -> list[tuple[int, int]]:
 
 
 def _is_day_word(word: str) -> bool:
-    folded = unicodedata.normalize("NFKC", word).casefold()
+    # the grammar reads a dotless or dotted capital I as an i (re.IGNORECASE): so must the neighbour check
+    folded = unicodedata.normalize("NFKC", word).casefold().replace("ı", "i").replace("i̇", "i")
     return folded in DAY_WORDS or not _ASCII_DIGITS.isdisjoint(folded)
 
 
@@ -356,7 +357,7 @@ def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmRe
     message = view.message
     if span_short(message, when_start, when_end):
         return Ungrounded()
-    at = parse_when(message[when_start:when_end], now)
+    at = parse_when(message[when_start:when_end], now, default_clock=False)
     if isinstance(at, Unclear):
         return Ungrounded()
     proposal = proposal_of(at, message[text_start:text_end])

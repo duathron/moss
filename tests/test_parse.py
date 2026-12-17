@@ -50,10 +50,8 @@ OK_CASES = [
     ("Freitag um 10", "2027-01-15T10:00:00+01:00"),
     ("Freitag um 8", "2027-01-22T08:00:00+01:00"),
     # P6
-    ("am 24.12. um 15:00", "2027-12-24T15:00:00+01:00"),
-    ("am 24.12 um 15 Uhr", "2027-12-24T15:00:00+01:00"),
-    ("am 10.01. um 9", "2028-01-10T09:00:00+01:00"),
-    ("am 15.01. um 9", "2028-01-15T09:00:00+01:00"),
+    ("am 14.12. um 15:00", "2027-12-14T15:00:00+01:00"),  # 32 days past this year: next year (1f-a, F3)
+    ("am 14.12 um 15 Uhr", "2027-12-14T15:00:00+01:00"),
     ("am 15.01. um 9:01", "2027-01-15T09:01:00+01:00"),
     # P7
     ("am 1.2.2027 um 9", "2027-02-01T09:00:00+01:00"),
@@ -101,7 +99,7 @@ def test_every_weekday_name_and_order_and_case() -> None:
 def test_time_day_order_and_case() -> None:
     assert when("um 9:30 morgen") == "2027-01-16T09:30:00+01:00"
     assert when("9:30 Uhr heute") == "2027-01-15T09:30:00+01:00"
-    assert when("15 Uhr am 24.12.") == "2027-12-24T15:00:00+01:00"
+    assert when("15 Uhr am 14.12.") == "2027-12-14T15:00:00+01:00"
     assert when("um 15 Uhr 24.12.2027") == "2027-12-24T15:00:00+01:00"
     assert when("MORGEN UM 15 UHR") == "2027-01-16T15:00:00+01:00"
     assert when("Übermorgen um 9") == "2027-01-17T09:00:00+01:00"
@@ -282,7 +280,6 @@ def test_P12_unclear(w: str) -> None:
         "morgen um 15 Uhr um 16 Uhr",
         "heute morgen um 9",
         "morgen in 2 Stunden",
-        "heute um 8 abends",
         "morgen um 9 Uhr 30",
         "nächsten Freitag um 10",
         "am 1.2.28 um 9",
@@ -444,10 +441,12 @@ def test_P3_to_P8_through_parse() -> None:
     assert pr(a + "Freitag um 10 an X") == ("2027-01-15T10:00:00+01:00", "X")
     assert pr(a + "Freitag um 8 an X") == ("2027-01-22T08:00:00+01:00", "X")
     assert pr(a + "nächsten Freitag um 10 an X") == T
-    assert pr(a + "am 24.12. um 15:00 an Geschenke") == ("2027-12-24T15:00:00+01:00", "Geschenke")
-    assert pr(a + "am 24.12 um 15 Uhr an Geschenke") == ("2027-12-24T15:00:00+01:00", "Geschenke")
-    assert pr(a + "am 10.01. um 9 an X") == ("2028-01-10T09:00:00+01:00", "X")
-    assert pr(a + "am 15.01. um 9 an X") == ("2028-01-15T09:00:00+01:00", "X")
+    assert pr(a + "am 14.12. um 15:00 an Geschenke") == ("2027-12-14T15:00:00+01:00", "Geschenke")
+    assert pr(a + "am 14.12 um 15 Uhr an Geschenke") == ("2027-12-14T15:00:00+01:00", "Geschenke")
+    assert pr(a + "am 24.12. um 15:00 an Geschenke") == T  # 22 days past: a slip, a question (1f-a, F3)
+    assert pr(a + "am 10.01. um 9 an X") == T  # 5 days past: a slip, a question (1f-a, F3); was next year
+    assert pr(a + "am 15.01. um 9 an X") == T  # today, and 09:00 is not ahead of 09:00; was next year
+    assert pr(a + "am 10.12. um 9 an X") == ("2027-12-10T09:00:00+01:00", "X")  # 36 days past: next year
     assert pr(a + "am 1.2.2027 um 9 an X") == ("2027-02-01T09:00:00+01:00", "X")
     for w in ("am 1.1.2027 um 9", "am 1.2.28 um 9", "am 1.1.0000 um 9"):
         assert pr(f"{a}{w} an X") == T
@@ -592,7 +591,6 @@ def test_P12_through_parse(w: str) -> None:
         "morgen um 15 Uhr um 16 Uhr",
         "heute morgen um 9",
         "morgen in 2 Stunden",
-        "heute um 8 abends",
         "morgen um 9 Uhr 30",
     ],
 )
@@ -725,7 +723,7 @@ def test_neighbouring_words_and_glue_are_unclear(w: str) -> None:
 def test_digits_nine_are_accepted_everywhere() -> None:
     assert when("am 1.9. um 9") == "2027-09-01T09:00:00+02:00"
     assert when("am 9.9. um 9:09") == "2027-09-09T09:09:00+02:00"
-    assert when("am 19.12. um 19:59") == "2027-12-19T19:59:00+01:00"
+    assert when("am 9.12. um 19:59") == "2027-12-09T19:59:00+01:00"
     assert when("am 1.2.2029 um 9") == "2029-02-01T09:00:00+01:00"
     assert when("am 1.2.2030 um 19") == "2030-02-01T19:00:00+01:00"
     assert when("am 1.2.2031 um 9") == "2031-02-01T09:00:00+01:00"

@@ -356,3 +356,23 @@ def test_h1_the_words_next_to_a_clock_time_are_neighbours(word: str) -> None:
 @pytest.mark.parametrize("word", ["um", "uhr", "am", "in", "einer", "einem"])
 def test_h1_null_control_the_neutral_words_are_not_neighbours(word: str) -> None:
     assert not brain._is_day_word(word)
+
+
+def test_r4_d_a_literal_list_of_neighbours_and_neutral_words_independent_of_the_derivation() -> None:
+    """A hand list, not derived from the grammar patterns (the structural test shares `_LETTERS` with the code)."""
+    for word in (
+        "halb",
+        "früh",
+        "morgens",
+        "abend",
+        "nachmittag",
+        "zwei",
+        "zwölf",
+        "viertel",
+        "dreiviertel",
+        "morgen",
+        "übermorgen",
+    ):
+        assert word in parse.DAY_WORDS, word
+    for word in ("um", "uhr", "am", "in"):
+        assert word not in parse.DAY_WORDS, word

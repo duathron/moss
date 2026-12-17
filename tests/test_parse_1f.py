@@ -824,3 +824,52 @@ def test_h2_null_controls_unchanged_phrases_at_night() -> None:
     assert parse_when("morgen Abend um 8", at) == _at("20:00").replace(day=16)  # an evening word
     assert parse_when("früh um 7", at) == _at("07:00")  # no day word: today
     assert parse_when("heute früh um 7", at) == _at("07:00")  # offset 0
+
+
+# ---- fix r4 A: the edges of the hour ranges of a part of day (pins for the sweep survivors) -----------------------
+
+NIGHT_NOW = datetime(2026, 12, 14, 0, 30, tzinfo=TZ)
+
+
+def _day14(clock: str) -> datetime:
+    return datetime.fromisoformat(f"2026-12-14T{clock}").replace(tzinfo=TZ)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("heute nachmittags 1 Uhr", "13:00"),  # lower edge of the afternoon
+        ("heute nachmittags 13 Uhr", "13:00"),
+        ("heute nachmittags 17 Uhr", "17:00"),  # upper edge of the 24-hour form
+        ("heute abends 23 Uhr", "23:00"),  # upper edge of the evening
+        ("heute nachmittags halb zwei", "13:30"),  # a spelled number keeps its value
+        ("heute nachmittags 2 Uhr", "14:00"),  # null controls inside the ranges
+        ("heute nachmittags 14 Uhr", "14:00"),
+        ("heute abends 17 Uhr", "17:00"),
+    ],
+)
+def test_r4_the_edges_of_the_hours_of_a_part_of_day_are_read(phrase: str, expected: str) -> None:
+    assert parse_when(phrase, NIGHT_NOW) == _day14(expected)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "heute nachmittags 0 Uhr",  # one below the lower edge
+        "heute nachmittags 18 Uhr",  # one past the upper edge (83ffca4: Ask)
+        "heute abends 4 Uhr",  # one below the evening (83ffca4: Ask)
+        "heute abends 24 Uhr",
+        "heute nachmittags 12 Uhr",
+    ],
+)
+def test_r4_one_past_each_edge_is_ask(phrase: str) -> None:
+    assert parse_when(phrase, NIGHT_NOW) == Unclear("time")
+
+
+# ---- fix r4 B: H2 with every morning word, not only `früh` -------------------------------------------------------
+
+
+@pytest.mark.parametrize("phrase", ["morgen morgens um 7", "morgen frueh um 7", "übermorgen morgens um 7"])
+def test_r4_h2_every_morning_word_asks_before_four_and_offers_from_four(phrase: str) -> None:
+    assert parse_when(phrase, _at("03:00")) == Unclear("time")
+    assert isinstance(parse_when(phrase, _at("04:00")), datetime)

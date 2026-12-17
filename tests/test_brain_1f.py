@@ -243,3 +243,63 @@ def test_h1_null_control_halb_read_by_the_code_is_an_offer() -> None:
     sentence = "Erinnere mich um halb 8 an den Müll"
     expected = Offer(Proposal(local("2027-01-16", "07:30"), "den Müll"))
     assert by_code(sentence, NOW) == expected
+
+
+# ---- fix r4 B: one more halb row ---------------------------------------------------------------------------------
+
+
+def test_r4_h1_halb_2_uhr_cut_2_uhr_asks() -> None:
+    code, cls, outcome = look("Erinnere mich um halb 2 Uhr an den Müll", "2 Uhr", "den Müll")
+    assert (code, cls, outcome) == (Ask("time"), "G", Ask("time"))
+
+
+# ---- fix r4 C: witnesses (pin the current behaviour) -------------------------------------------------------------
+
+WITNESS_NOW = datetime(2026, 12, 17, 12, 0, tzinfo=TZ)  # a Thursday
+
+
+def _final(sentence: str, when: str, text: str) -> object:
+    return look(sentence, when, text, WITNESS_NOW)[2]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "when", "text", "expected"),
+    [
+        (
+            "Kannst du mich morgen um 8 Uhr an die zwei Termine erinnern?",
+            "morgen um 8 Uhr",
+            "die zwei Termine",
+            NoReminder(),
+        ),
+        (
+            "Erinnere mich heute um 18 Uhr: Tickets für zwei Personen",
+            "heute um 18 Uhr",
+            "Tickets für zwei Personen",
+            Ask("time"),
+        ),
+        ("Kannst du mich um 17 Uhr an den Tag der Arbeit erinnern?", "um 17 Uhr", "den Tag der Arbeit", NoReminder()),
+    ],
+)
+def test_r4_witness_r_1f_5_a_spelled_number_or_unit_word_near_a_cut_drops_the_reminder(
+    sentence: str, when: str, text: str, expected: object
+) -> None:
+    """R-1f-5, safe direction: a model-only reminder with `zwei` or `Tag` near the time is dropped or asked."""
+    assert _final(sentence, when, text) == expected
+
+
+@pytest.mark.parametrize(
+    ("sentence", "when", "clock"),
+    [
+        ("Erinnere mich in einer Woche um 8 Uhr an den Müll", "um 8 Uhr", "08:00"),
+        ("Erinnere mich um 8 Uhr dreißig an den Müll", "um 8 Uhr", "08:00"),
+        ("Erinnere mich kurz vor 8 Uhr an den Müll", "8 Uhr", "08:00"),
+    ],
+)
+def test_r4_witness_r_1d2_17_known_bad_a_cut_next_to_a_word_outside_the_time_language_is_an_offer(
+    sentence: str, when: str, clock: str
+) -> None:
+    """R-1d2-17, PERMANENT and pinned BAD: `Woche`, `dreißig`, `kurz vor` are no words of the grammar, so the cut is
+    not short and the wrong time is offered. Protected only by the Offer text with day and time and the parent's `ja`.
+    A fix flips this row and must update the residual."""
+    out = _final(sentence, when, "den Müll")
+    assert out == Offer(Proposal(local("2026-12-18", clock), "den Müll"))

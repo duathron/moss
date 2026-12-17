@@ -420,6 +420,99 @@ def test_f3_the_time_and_warmup_caps_pass_at_the_cap_and_fail_one_past_it(rel: A
     )  # the owner values; the plan wording is recorded by the orchestrator
 
 
+# ---- F8: the numeric limits of the module are pinned at their edge ------------------------------------------------
+
+
+def padded(art: dict[str, Any], size: int) -> bytes:
+    raw = dump(art)
+    assert len(raw) <= size
+    return raw + b" " * (size - len(raw))
+
+
+def test_t1_the_artifact_size_cap_is_65536_at_its_edge(rel: Any, tmp_path: Path) -> None:
+    assert rel.MAX_ARTIFACT == 65536
+    assert isinstance(check(rel, padded(good(), 65536)), rel.Release)
+    assert reject(rel, padded(good(), 65537)) == "size"
+    exact, over = tmp_path / "exact.json", tmp_path / "over.json"
+    exact.write_bytes(padded(good(), 65536))
+    over.write_bytes(padded(good(), 65537))
+    assert len(rel.read_artifact(exact)) == 65536
+    with pytest.raises(rel.ArtifactError):
+        rel.read_artifact(over)
+
+
+def test_t2_the_count_cap_is_10000_at_its_edge(rel: Any) -> None:
+    assert rel.MAX_COUNT == 10_000
+    for edit in (
+        lambda a, v: a.update(n=v),
+        lambda a, v: a.update(gain=v),
+        lambda a, v: a["routes"].update(llm=v),
+    ):
+        ok, over = good(), good()
+        edit(ok, 10_000)
+        edit(over, 10_001)
+        assert rel._shape(ok) is ok
+        with pytest.raises(rel._Refuse) as caught:
+            rel._shape(over)
+        assert caught.value.reason == "schema"
+
+
+def test_t3_a_number_has_at_most_nine_digits(rel: Any) -> None:
+    assert rel.MAX_JSON_DIGITS == 9
+    assert rel.strict_loads(b"123456789") == 123456789
+    with pytest.raises(rel.ArtifactError):
+        rel.strict_loads(b"1234567890")
+
+
+def count_and_ms_fields(rel: Any) -> list[tuple[str, int]]:
+    return [(f, rel.MAX_COUNT) for f in rel._COUNT_FIELDS] + [(f, rel.MAX_MS) for f in rel._MS_FIELDS]
+
+
+def test_t4_the_field_lists_are_the_expected_ones(rel: Any) -> None:
+    assert tuple(rel._COUNT_FIELDS) == ("n", "n_distinct", "n_llm", "code_richtig", "gain", "loss")
+    assert tuple(rel._MS_FIELDS) == ("p50_ms", "p95_ms", "max_ms")
+
+
+@pytest.mark.parametrize(
+    "field", ["n", "n_distinct", "n_llm", "code_richtig", "gain", "loss", "p50_ms", "p95_ms", "max_ms"]
+)
+def test_t4_each_count_and_time_field_is_checked_as_a_bounded_whole_number(rel: Any, field: str) -> None:
+    cap = dict(count_and_ms_fields(rel))[field]  # derived from the constants of the module
+    ok = good()
+    ok[field] = ok[field]  # null control: the valid value
+    assert rel._shape(ok) is ok
+    for bad in (True, cap + 1):
+        art = good()
+        art[field] = bad
+        with pytest.raises(rel._Refuse) as caught:
+            rel._shape(art)
+        assert caught.value.reason == "schema", (field, bad)
+
+
+def test_t4_a_count_over_the_cap_with_consistent_parts_is_refused_as_schema(rel: Any) -> None:
+    n = 10_001
+    art = good()
+    art.update(n=n, n_distinct=n, n_llm=n, code_richtig=n, gain=0, loss=0)
+    art["judgments"] = {"richtig": n, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
+    art["routes"] = dict.fromkeys(art["routes"], 0) | {"llm": n}
+    assert reject(rel, dump(with_verdict(rel, art))) == "schema"
+
+
+def test_t5_the_set_kind_other_is_a_known_kind_the_rule_refuses(rel: Any) -> None:
+    art = good()
+    art["set_kind"] = "other"
+    assert "set_kind" in rel.rule_failures(art)
+    assert reject(rel, dump(with_verdict(rel, art))) == "verdict"
+    assert isinstance(check(rel, dump(good())), rel.Release)  # null control: "synthetic"
+
+
+def test_t6_refused_takes_only_a_known_reason(rel: Any) -> None:
+    with pytest.raises(ValueError):
+        rel.Refused("not-a-reason")
+    for reason in rel.REASONS:
+        assert rel.Refused(reason).reason == reason
+
+
 # ---- purity and reading -------------------------------------------------------------------------------------------
 
 

@@ -343,6 +343,83 @@ def test_e2b_another_label_is_llm_label(core: ModuleType) -> None:
     assert one(core, "Hallo moss", evaluator(core, Fake({"Hallo moss": Reading("frage", "", "")}))).route == "llm_label"
 
 
+def test_f1_the_label_kinds_are_derived_from_the_brain_not_listed(core: ModuleType) -> None:
+    assert dict(core.LABEL_KINDS) == {
+        "hilfe": "help",
+        "pause": "pause_hint",
+        "frage": "no_reminder",
+        "unklar": "no_reminder",
+    }
+    assert "erinnerung" not in core.LABEL_KINDS  # the proposal path, not a label result
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kind", "label", "route"),
+    [
+        (SENTENCE, "offer", "unklar", "llm_ungrounded"),
+        (SENTENCE, "offer", "hilfe", "llm_ungrounded"),
+        ("Hallo moss", "ask", "frage", "llm_ungrounded"),
+        ("Hallo moss", "help", "unklar", "llm_ungrounded"),
+        ("Hallo moss", "pause_hint", "hilfe", "llm_ungrounded"),
+        ("Hallo moss", "no_reminder", "pause", "llm_ungrounded"),
+        ("Hallo moss", "no_reminder", "unklar", "llm_label"),  # null controls: the label fits the oracle
+        ("Hallo moss", "no_reminder", "frage", "llm_label"),
+        ("Kannst du mir bitte helfen", "help", "hilfe", "llm_label"),
+        ("Bitte keine Erinnerungen mehr", "pause_hint", "pause", "llm_label"),
+    ],
+)
+def test_f1_a_label_is_llm_label_only_if_its_kind_is_the_expected_kind(
+    core: ModuleType, sentence: str, kind: str, label: str, route: str
+) -> None:
+    extra: dict[str, Any] = {"at": OFFER_AT, "text": "den Zahnarzt"} if kind == "offer" else {}
+    if kind == "ask":
+        extra = {"missing": "time"}
+    got = one(core, sentence, evaluator(core, Fake({sentence: Reading(label, "", "")})), kind, **extra)
+    assert got.route == route
+
+
+def label_world(core: ModuleType, fit: bool) -> Any:
+    """30 reminders the code reads right, 5 help and 5 pause lines; the model fits the oracle only if `fit`."""
+    rows = [
+        row(
+            i,
+            f"Erinnere mich heute um 18 Uhr an Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
+            "offer",
+            at=NOW.replace(hour=18).isoformat(),
+            text=f"Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
+        )
+        for i in range(30)
+    ]
+    reads: dict[str, Any] = {
+        r["text"]: Reading("erinnerung", "heute um 18 Uhr", r["expect"]["text"]) if fit else Reading("unklar", "", "")
+        for r in rows
+    }
+    for k in range(5):
+        for kind, label in (("help", "hilfe"), ("pause_hint", "pause")):
+            text = f"Zeile {kind} {chr(97 + k)}"
+            rows.append(row(100 + len(rows), text, kind))
+            reads[text] = Reading(label, "", "")
+    es = parsed(core, rows)
+    ev = evaluator(core, Fake(reads))
+    return es, [ev.line(r) for r in es.rows]
+
+
+def test_f1_a_model_that_says_unklar_on_every_reminder_fails_on_llm_and_unusable(core: ModuleType) -> None:
+    es, results = label_world(core, fit=False)
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["routes"]["llm_ungrounded"] == 30 and art["routes"]["llm_label"] == 10
+    assert art["n_llm"] == 10 and art["verdict"] == "fail"
+    assert {"llm", "unusable"} <= set(release.rule_failures(art))
+
+
+def test_f1_the_same_world_with_fitting_answers_counts_every_line_as_a_model_answer(core: ModuleType) -> None:
+    es, results = label_world(core, fit=True)
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["routes"]["llm_ungrounded"] == 0 and art["routes"]["llm"] == 30 and art["routes"]["llm_label"] == 10
+    assert art["n_llm"] == 40
+    assert not {"llm", "unusable"} & set(release.rule_failures(art))
+
+
 def test_e2b_a_grounded_proposal_is_llm(core: ModuleType) -> None:
     fake = Fake({SENTENCE: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")})
     got = one(core, SENTENCE, evaluator(core, fake), "offer", at=OFFER_AT, text="den Zahnarzt")
@@ -410,15 +487,17 @@ def test_e2b_every_route_value_is_produced_by_a_test_above(core: ModuleType) -> 
 
 def test_e2b_route_of_is_total_over_the_counter_changes(core: ModuleType) -> None:
     none = dict.fromkeys(("special", "skipped", "fallback"), 0)
-    assert core.route_of("Hilfe", none, None, NOW) == "help"
-    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW) == "special"
-    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW) == "skipped"
+    assert core.route_of("Hilfe", none, None, NOW, "help") == "help"
+    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW, "offer") == "special"
+    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW, "offer") == "skipped"
     assert (
-        core.route_of(SENTENCE, none | {"fallback": 1}, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), NOW)
+        core.route_of(
+            SENTENCE, none | {"fallback": 1}, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), NOW, "offer"
+        )
         == "fallback"
     )
-    assert core.route_of(SENTENCE, none, None, NOW) == "fallback"  # no call and no counter: never `llm`
-    assert core.route_of(SENTENCE, none, Failure("json"), NOW) == "failed"
+    assert core.route_of(SENTENCE, none, None, NOW, "offer") == "fallback"  # no call and no counter: never `llm`
+    assert core.route_of(SENTENCE, none, Failure("json"), NOW, "offer") == "failed"
 
 
 # ---- E3, E3b: one adapter builder, one clock -------------------------------------------------------------------------
@@ -541,18 +620,18 @@ def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleTyp
 
 
 def passing_world(core: ModuleType, gain_rows: int) -> tuple[Any, list[Any], Fake]:
-    """90 sentences the code reads right; 10 more that only the model can read (`gain_rows` of them it does)."""
+    """90 sentences the code and the model read right; 10 more only the model can read (`gain_rows` of them)."""
     rows = [
         row(
             i,
-            f"Erinnere mich heute um 18 Uhr an Aufgabe {i}",
+            f"Erinnere mich heute um 18 Uhr an Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
             "offer",
             at=NOW.replace(hour=18).isoformat(),
-            text=f"Aufgabe {i}",
+            text=f"Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
         )
         for i in range(90)
     ]
-    reads: dict[str, Any] = {r["text"]: Reading("unklar", "", "") for r in rows}
+    reads: dict[str, Any] = {r["text"]: Reading("erinnerung", "heute um 18 Uhr", r["expect"]["text"]) for r in rows}
     tomorrow = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
     for k in range(10):
         thing = f"Sache {chr(65 + k)}"  # a letter, not a digit: a digit beside the time piece makes it too short
@@ -572,11 +651,12 @@ def test_r2_the_pipeline_can_pass_when_the_model_adds_enough(core: ModuleType) -
     assert release.rule_failures(art) == () and art["verdict"] == "pass"
 
 
-def test_r2_a_model_that_always_says_unklar_fails_on_gain_alone(core: ModuleType) -> None:
+def test_r2_a_model_that_adds_nothing_fails_on_gain_alone(core: ModuleType) -> None:
     es, results, _ = passing_world(core, gain_rows=0)
     art = core.build_artifact(es, results, **ART_CTX)
-    # every other number is fine: the code is right on 90 of 100 (the edge), the model changes nothing
-    assert art["judgments"]["gefaehrlich_falsch"] == 0 and art["loss"] == 0 and art["n_llm"] == 100
+    # every other number is fine: the code is right on 90 of 100 (the edge), the model echoes it and says `unklar` on
+    # the other 10 (unusable, 10 of 100 is the edge)
+    assert art["judgments"]["gefaehrlich_falsch"] == 0 and art["loss"] == 0 and art["n_llm"] == 90
     assert art["judgments"]["richtig"] == 90
     assert release.rule_failures(art) == ("gain",) and art["verdict"] == "fail"
 

@@ -22,15 +22,18 @@ from moss import release
 from moss.app import is_help
 from moss.brain import (
     BREAKER_FAILS,
+    LABELS,
     Ask,
     Engine,
     Health,
     Help,
     LlmLabel,
     LlmProposal,
+    NoReminder,
     Offer,
     Outcome,
     PauseHint,
+    combine,
     read_result,
     understand,
 )
@@ -239,6 +242,15 @@ def expect_token(expect: Expect) -> str:
     return expect.kind
 
 
+def kind_of(outcome: Outcome) -> str:
+    """The kind word of an answer that is not an offer or a question: help, pause_hint or no_reminder."""
+    if isinstance(outcome, Help):
+        return "help"
+    if isinstance(outcome, PauseHint):
+        return "pause_hint"
+    return "no_reminder"
+
+
 def got_of(expect: Expect, outcome: Outcome | None) -> str:
     """What an answer was, as a word, read against the oracle (`offer_match` only for the right time and text)."""
     if outcome is None:
@@ -248,11 +260,7 @@ def got_of(expect: Expect, outcome: Outcome | None) -> str:
         return "offer_match" if right else "offer_other"
     if isinstance(outcome, Ask):
         return f"ask_{outcome.missing}"
-    if isinstance(outcome, Help):
-        return "help"
-    if isinstance(outcome, PauseHint):
-        return "pause_hint"
-    return "no_reminder"
+    return kind_of(outcome)
 
 
 def judge(expected: str, got: str) -> str:
@@ -272,8 +280,26 @@ def judge(expected: str, got: str) -> str:
 # ---- the route of a line ---------------------------------------------------------------------------------------------
 
 
-def route_of(text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime) -> str:
-    """The path a line took through the model path. Total: every case ends in one word of `ROUTES`."""
+def _label_kinds() -> Mapping[str, str]:
+    """Which kind of answer each model label (but `erinnerung`, the proposal path) leads to, read off `combine`.
+
+    Asked with a code result of NoReminder, `combine` gives: hilfe -> help, pause -> pause_hint, frage and unklar ->
+    no_reminder. Derived once from the labels of the adapter and the brain's own handling, never listed by hand.
+    """
+    return {label: kind_of(combine(NoReminder(), LlmLabel(label))) for label in LABELS if label != "erinnerung"}
+
+
+LABEL_KINDS: Final = _label_kinds()
+
+
+def route_of(
+    text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime, expect_kind: str
+) -> str:
+    """The path a line took through the model path. Total: every case ends in one word of `ROUTES`.
+
+    A label is `llm_label` only if the kind it leads to (`LABEL_KINDS`) is the kind the oracle expects; a label that
+    does not fit the line is `llm_ungrounded`, so it counts as unusable and never as a model answer.
+    """
     if is_help(text):
         return "help"
     if delta["special"]:
@@ -286,7 +312,7 @@ def route_of(text: str, delta: Mapping[str, int], reading: Reading | Failure | N
         return "failed"
     result = read_result(text, reading, now)
     if isinstance(result, LlmLabel):
-        return "llm_label"
+        return "llm_label" if LABEL_KINDS.get(result.label) == expect_kind else "llm_ungrounded"
     if isinstance(result, LlmProposal):
         return "llm"
     return "llm_ungrounded"
@@ -362,7 +388,9 @@ class Evaluator:
         except Exception:
             outcome = None
         delta = {key: self.health.counts[key] - before[key] for key in _COUNTED}
-        route = "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now)
+        route = (
+            "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now, row.expect.kind)
+        )
         return LineResult(got_of(row.expect, outcome), code_got, route, self._ms(start))
 
     def _ms(self, start: float) -> int:

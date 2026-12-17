@@ -292,7 +292,9 @@ def route_of(text: str, delta: Mapping[str, int], reading: Reading | Failure | N
     return "llm_ungrounded"
 
 
-class EvalAbort(Exception):  # noqa: N818 - control flow of the runner: a fixed word, not an error report
+class EvalAbort(Exception):
+    """Control flow of the runner: stop the run with a fixed word (never an error report)."""
+
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason

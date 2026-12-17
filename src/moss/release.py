@@ -86,7 +86,9 @@ class ArtifactError(Exception):
         super().__init__("artifact unreadable")
 
 
-class _Refuse(Exception):  # noqa: N818 - internal control flow of `check`, not a public error
+class _Refuse(Exception):
+    """Internal control flow of `check`: a refusal with its fixed reason."""
+
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason

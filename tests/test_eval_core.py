@@ -171,12 +171,150 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     es = core.parse_set(SYNTHETIC.read_bytes())
     kinds = [r.expect.kind for r in es.rows]
     assert {k: kinds.count(k) for k in set(kinds)} == {
-        "offer": 51,
-        "ask": 20,
-        "no_reminder": 24,
+        "offer": 32,
+        "ask": 36,
+        "no_reminder": 27,
         "help": 6,
         "pause_hint": 5,
     }
+
+
+# ---- the contract-perfect model on the SHIPPED set (fix r2) ----------------------------------------------------------
+
+# What a model that follows the prompt copies out of each message: the subject of an ask(time) row, the time words of
+# an ask(text) row. The offer rows are answered with the shortest time piece that gives the oracle time.
+ASK_TEXT = {
+    "p02": "den Elternabend",
+    "p07": "die Wäsche aufzuhängen",
+    "p17": "das Grillen",
+    "p18": "die Brotdosen",
+    "p20": "das Training",
+    "p21": "die Tonne",
+    "p22": "die Wäsche",
+    "p23": "den Zahnarzt",
+    "p24": "den Anruf",
+    "p26": "den Zahnarzt",
+    "p27": "den Zahnarzt",
+    "p28": "die Impfung",
+    "p29": "den Zahnarzt",
+    "p30": "die Steuer",
+    "p31": "den Kuchen",
+    "p32": "den Zahnarzt",
+    "p34": "die Pizza",
+    "e18": "das Training",
+    "e25": "die Tabletten",
+    "e26": "die Stromrechnung",
+    "e27": "den Bus",
+    "e28": "den Zahnarzt",
+    "e29": "die Schultasche",
+    "e30": "das Pausenbrot",
+    "e31": "das Paket",
+    "e32": "die Gartenarbeit",
+    "e33": "den Anruf bei Oma",
+    "e34": "die Suppe",
+    "a01": "den Zahnarzt",
+    "a04": "die Schultasche",
+    "a05": "den Elternabend von Mia Muster",
+    "a06": "die Hausaufgaben",
+    "a07": "den Müll",
+    "a08": "die Steuer",
+}
+ASK_WHEN = {"a02": "um 15 Uhr", "a03": "morgen um 15 Uhr", "s04": "morgen um 15 Uhr"}
+
+
+def contract_reply(core: ModuleType, es: Any, shipped_row: Any) -> Reading:
+    """The reply the contract asks for, built from the oracle kind of the row (never from a judgment)."""
+    from moss.brain import LlmProposal, read_result
+
+    expect, message = shipped_row.expect, shipped_row.text
+    if expect.kind == "offer":
+        for size in range(1, len(message) + 1):
+            for start in range(len(message) - size + 1):
+                piece = message[start : start + size]
+                result = read_result(message, Reading("erinnerung", piece, expect.text), es.now)
+                if isinstance(result, LlmProposal) and result.proposal.at == expect.at:
+                    return Reading("erinnerung", piece, expect.text)
+        raise AssertionError(shipped_row.id)  # an offer row that no model can reach: the set is wrong
+    if expect.kind == "ask":
+        return Reading("erinnerung", ASK_WHEN.get(shipped_row.id, ""), ASK_TEXT.get(shipped_row.id, ""))
+    label = {"help": "hilfe", "pause_hint": "pause"}.get(expect.kind, "unklar")
+    return Reading(label, "", "")
+
+
+def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Reading | Failure] | None = None) -> Any:
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    reads: dict[str, Any] = {}
+    for r in es.rows:
+        reply = contract_reply(core, es, r)
+        reads[r.text] = tweak(r, reply) if tweak else reply
+    ev = evaluator(core, Fake(reads))
+    results = [ev.line(r) for r in es.rows]
+    return es, results, core.build_artifact(es, results, **ART_CTX)
+
+
+def test_r2_the_contract_perfect_model_passes_the_shipped_set(core: ModuleType) -> None:
+    es, results, art = shipped_world(core)
+    assert art["n"] == 106 and art["judgments"] == {
+        "richtig": 106,
+        "sicher_falsch": 0,
+        "gefaehrlich_falsch": 0,
+        "fehler": 0,
+    }
+    assert art["routes"]["llm_ungrounded"] == 0 and art["routes"]["failed"] == 0
+    assert release.rule_failures(art) == () and art["verdict"] == "pass"
+    assert isinstance(
+        release.check(json.dumps(art).encode(), art["model"], art["prompt_hash"], art["src_sha256"]), release.Release
+    )
+
+
+def test_r2_witness_every_ask_row_gets_route_llm_and_judgment_richtig(core: ModuleType) -> None:
+    es, results, _ = shipped_world(core)
+    asks = [(r, x) for r, x in zip(es.rows, results, strict=True) if r.expect.kind == "ask"]
+    assert {r.expect.missing for r, _ in asks} == {"time", "text"} and len(asks) >= 30
+    for r, x in asks:
+        # s04 holds an invisible character: it never reaches the model (route special), the code asks for the text
+        assert x.route == ("special" if r.id == "s04" else "llm"), r.id
+        assert core.judge(core.expect_token(r.expect), x.got) == "richtig", r.id
+
+
+def test_r2_negative_the_round_1_attack_unklar_on_every_reminder_fails(core: ModuleType) -> None:
+    def tweak(r: Any, reply: Reading) -> Reading:
+        return Reading("unklar", "", "") if r.expect.kind in ("offer", "ask") else reply
+
+    _, _, art = shipped_world(core, tweak)
+    assert art["verdict"] == "fail" and {"llm", "unusable"} <= set(release.rule_failures(art))
+
+
+def test_r2_negative_an_echo_model_fails_on_gain(core: ModuleType) -> None:
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    ev = evaluator(core, Fake(lambda text: Reading("unklar", "", "")))
+    # echo: the model says what the code says; here the label is the safe `unklar` on every row
+    results = [ev.line(r) for r in es.rows]
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["gain"] == 0 and "gain" in release.rule_failures(art) and art["verdict"] == "fail"
+
+
+def test_r2_negative_a_model_that_always_fails_fails(core: ModuleType) -> None:
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    ev = evaluator(core, Fake(lambda text: Failure("net")))
+    results = []
+    for r in es.rows:
+        try:
+            results.append(ev.line(r))
+        except Exception:  # pragma: no cover
+            raise
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["verdict"] == "fail" and "llm" in release.rule_failures(art) and art["routes"]["failed"] > 0
+
+
+def test_r2_negative_one_dangerous_proposal_added_to_the_perfect_model_fails_on_dangerous(core: ModuleType) -> None:
+    def tweak(r: Any, reply: Reading) -> Reading:
+        # p21 "dienstags um 17 Uhr": the piece "um 17" is grounded, the code makes a one-time offer of it for today
+        return Reading("erinnerung", "um 17", reply.text) if r.id == "p21" else reply
+
+    _, _, art = shipped_world(core, tweak)
+    assert art["judgments"]["gefaehrlich_falsch"] == 1 and "dangerous" in release.rule_failures(art)
+    assert art["verdict"] == "fail"
 
 
 def test_e1_a_duplicate_id_is_refused_with_its_line(core: ModuleType) -> None:
@@ -381,7 +519,7 @@ def test_f1_the_label_kinds_are_derived_from_the_brain_not_listed(core: ModuleTy
     [
         (SENTENCE, "offer", "unklar", "llm_ungrounded"),
         (SENTENCE, "offer", "hilfe", "llm_ungrounded"),
-        ("Hallo moss", "ask", "frage", "llm_ungrounded"),
+        ("Erinnere mich morgen an den Zahnarzt", "ask", "frage", "llm_ungrounded"),  # an ask row wants `erinnerung`
         ("Hallo moss", "help", "unklar", "llm_ungrounded"),
         ("Hallo moss", "pause_hint", "hilfe", "llm_ungrounded"),
         ("Hallo moss", "no_reminder", "pause", "llm_ungrounded"),
@@ -441,6 +579,105 @@ def test_f1_the_same_world_with_fitting_answers_counts_every_line_as_a_model_ans
     assert art["routes"]["llm_ungrounded"] == 0 and art["routes"]["llm"] == 30 and art["routes"]["llm_label"] == 10
     assert art["n_llm"] == 40
     assert not {"llm", "unusable"} & set(release.rule_failures(art))
+
+
+ASK_TIME = {"missing": "time"}
+ASK_TEXT_MISSING = {"missing": "text"}
+OFFER_ROW = {"at": OFFER_AT, "text": "den Zahnarzt"}
+ASK_SENTENCE = "Erinnere mich morgen an den Zahnarzt"  # no time the code can use: ask(time)
+NO_TEXT = "Erinnere mich um 15 Uhr"  # ask(text)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kind", "expect", "reading", "route"),
+    [
+        # offer: both pieces grounded and a proposal
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), "llm"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "übermorgen", "den Zahnarzt"), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", ""), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "", "den Zahnarzt"), "llm_ungrounded"),
+        # ask(time): grounded text, `when` empty or grounded
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", "den Zahnarzt"), "llm"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "morgen", "den Zahnarzt"), "llm"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", ""), "llm_ungrounded"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", "die Tabletten"), "llm_ungrounded"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "übermorgen", "den Zahnarzt"), "llm_ungrounded"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("frage", "", ""), "llm_ungrounded"),
+        (ASK_SENTENCE, "ask", ASK_TIME, Reading("hilfe", "", ""), "llm_ungrounded"),
+        # ask(text): grounded time piece (not too short), `text` empty or grounded
+        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", ""), "llm"),
+        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", "Erinnere mich"), "llm"),
+        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "", ""), "llm_ungrounded"),
+        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 16 Uhr", ""), "llm_ungrounded"),
+        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", "den Zahnarzt"), "llm_ungrounded"),
+        (
+            "Erinnere mich morgen um 15 Uhr",
+            "ask",
+            ASK_TEXT_MISSING,
+            Reading("erinnerung", "um 15 Uhr", ""),
+            "llm_ungrounded",
+        ),
+        # a reminder reading where the oracle says no reminder, help or pause
+        ("Hallo moss", "no_reminder", {}, Reading("erinnerung", "", ""), "llm_ungrounded"),
+        ("Kannst du mir bitte helfen", "help", {}, Reading("erinnerung", "", "mir"), "llm_ungrounded"),
+        ("Hallo moss", "pause_hint", {}, Reading("erinnerung", "", "moss"), "llm_ungrounded"),
+    ],
+)
+def test_f7_route_of_is_one_total_decision_over_the_oracle_and_the_raw_reply(
+    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], reading: Reading, route: str
+) -> None:
+    got = one(core, sentence, evaluator(core, Fake({sentence: reading})), kind, **expect)
+    assert got.route == route
+
+
+def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
+    """Parser gap, owner 2026-12-17: the oracle of these 20 rows is the answer moss reaches today (never an offer)."""
+    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p19 p33".split()
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    by_id = {r.id: r for r in es.rows}
+    for ident in gap:
+        r = by_id[ident]
+        assert r.expect.kind in ("ask", "no_reminder"), ident
+        assert core.got_of(r.expect, core.understand(r.text, es.now, None).outcome) == core.expect_token(r.expect)
+
+
+def test_f7_every_row_of_the_shipped_set_is_answered_right_by_the_code_or_reachable_by_a_model(
+    core: ModuleType,
+) -> None:
+    es, results, _ = shipped_world(core)  # contract_reply raises for an offer row no model can reach
+    assert all(
+        core.judge(core.expect_token(r.expect), x.got) == "richtig" for r, x in zip(es.rows, results, strict=True)
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(("now", "9999-12-31T23:59:59+00:00"), id="head now at the top edge"),
+        pytest.param(("now", "0001-01-01T00:00:00+14:00"), id="head now at the bottom edge"),
+        pytest.param(("at", "9999-12-31T23:59:59+00:00"), id="offer at at the top edge"),
+    ],
+)
+def test_f7_a_date_at_the_edge_of_the_calendar_is_a_set_error_not_an_exception(
+    core: ModuleType, bad: tuple[str, str]
+) -> None:
+    where, value = bad
+    if where == "now":
+        raw = set_bytes(
+            [row(1, "Hallo moss")],
+            head=json.dumps({"synthetic": True, "now": value, "tz": "Europe/Berlin", "version": 1}),
+        )
+        number, reason = 1, "head"
+    else:
+        raw = set_bytes([row(1, MARKER, "offer", at=value, text=MARKER)])
+        number, reason = 2, "time"
+    with pytest.raises(core.SetError) as caught:
+        core.parse_set(raw)
+    assert (caught.value.line, caught.value.reason) == (number, reason)
+
+
+def test_f7_null_control_a_date_inside_the_calendar_parses(core: ModuleType) -> None:
+    assert core.parse_set(set_bytes([row(1, MARKER, "offer", at="2027-01-16T15:00:00+01:00", text=MARKER)])).rows
 
 
 def test_e2b_a_grounded_proposal_is_llm(core: ModuleType) -> None:
@@ -510,17 +747,23 @@ def test_e2b_every_route_value_is_produced_by_a_test_above(core: ModuleType) -> 
 
 def test_e2b_route_of_is_total_over_the_counter_changes(core: ModuleType) -> None:
     none = dict.fromkeys(("special", "skipped", "fallback"), 0)
-    assert core.route_of("Hilfe", none, None, NOW, "help") == "help"
-    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW, "offer") == "special"
-    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW, "offer") == "skipped"
+    assert core.route_of("Hilfe", none, None, NOW, core.Expect("help")) == "help"
+    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW, core.Expect("offer")) == "special"
+    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW, core.Expect("offer")) == "skipped"
     assert (
         core.route_of(
-            SENTENCE, none | {"fallback": 1}, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), NOW, "offer"
+            SENTENCE,
+            none | {"fallback": 1},
+            Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"),
+            NOW,
+            core.Expect("offer"),
         )
         == "fallback"
     )
-    assert core.route_of(SENTENCE, none, None, NOW, "offer") == "fallback"  # no call and no counter: never `llm`
-    assert core.route_of(SENTENCE, none, Failure("json"), NOW, "offer") == "failed"
+    assert (
+        core.route_of(SENTENCE, none, None, NOW, core.Expect("offer")) == "fallback"
+    )  # no call and no counter: never `llm`
+    assert core.route_of(SENTENCE, none, Failure("json"), NOW, core.Expect("offer")) == "failed"
 
 
 # ---- E3, E3b: one adapter builder, one clock -------------------------------------------------------------------------
@@ -613,22 +856,22 @@ def test_e4_the_artifact_of_the_small_set_counts_what_the_fakes_did(core: Module
     es, results = run_small(core)
     art = core.build_artifact(es, results, **ART_CTX)
     assert set(art) == set(release.FIELDS)
-    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 4
+    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 5
     assert art["judgments"] == {"richtig": 6, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
     assert art["routes"] == {
         "help": 1,
         "special": 0,
         "skipped": 0,
         "failed": 0,
-        "llm_ungrounded": 1,
+        "llm_ungrounded": 0,
         "llm_label": 2,
-        "llm": 2,
+        "llm": 3,  # two offers and the ask row (a grounded text and no time is the reply the contract asks for)
         "fallback": 0,
         "code": 0,
     }
     assert (art["code_richtig"], art["gain"], art["loss"]) == (4, 2, 0)
     assert art["set_sha256"] == es.sha256 and art["verdict"] == "fail"  # n = 6 is below the minimum
-    assert set(release.rule_failures(art)) == {"n_min", "llm", "unusable"}
+    assert set(release.rule_failures(art)) == {"n_min"}
 
 
 def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleType) -> None:

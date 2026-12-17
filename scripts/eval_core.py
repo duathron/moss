@@ -23,6 +23,7 @@ from moss.app import is_help
 from moss.brain import (
     BREAKER_FAILS,
     LABELS,
+    MAX_MODEL_TEXT,
     Ask,
     Engine,
     Health,
@@ -34,6 +35,7 @@ from moss.brain import (
     Outcome,
     PauseHint,
     combine,
+    piece_grounded,
     read_result,
     understand,
 )
@@ -138,11 +140,11 @@ def _when(value: object, number: int, reason: str) -> datetime:
         raise SetError(number, reason)
     try:
         moment = datetime.fromisoformat(value)
-    except ValueError:
+        if moment.tzinfo is None:
+            raise SetError(number, reason)
+        return moment.astimezone(TZ)
+    except ValueError, OverflowError:  # OverflowError: a year at the edge that does not fit once moved to Berlin
         raise SetError(number, reason) from None
-    if moment.tzinfo is None:
-        raise SetError(number, reason)
-    return moment.astimezone(TZ)
 
 
 def _head(line: str) -> datetime:
@@ -292,13 +294,31 @@ def _label_kinds() -> Mapping[str, str]:
 LABEL_KINDS: Final = _label_kinds()
 
 
-def route_of(
-    text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime, expect_kind: str
-) -> str:
-    """The path a line took through the model path. Total: every case ends in one word of `ROUTES`.
+def _piece_fits(text: str, piece: str, *, required: bool, time: bool) -> bool:
+    """A field of the reply: empty if the message has no such piece, else grounded in the message (`brain`'s check)."""
+    if piece == "":
+        return not required
+    return len(piece) <= MAX_MODEL_TEXT and piece_grounded(text, piece, time=time)
 
-    A label is `llm_label` only if the kind it leads to (`LABEL_KINDS`) is the kind the oracle expects; a label that
-    does not fit the line is `llm_ungrounded`, so it counts as unusable and never as a model answer.
+
+def route_of(
+    text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime, expect: Expect
+) -> str:
+    """The path a line took through the model path: one total decision over the oracle and the raw reply.
+
+    The contract of the model is `SYSTEM_PROMPT` (intent, `when` and `text` copied from the message or empty) with the
+    labels of `brain.LABELS`. The reply that follows it, for each expected answer:
+
+    - offer: `erinnerung`, `when` and `text` both grounded; `from_reading` makes a proposal of them (route `llm`).
+    - ask (time missing): `erinnerung`, `text` grounded; `when` empty (there is no time) or a grounded time piece
+      (the message may name a time moss cannot work out: `dienstags`, `Mitte Januar`). Route `llm`.
+    - ask (text missing): `erinnerung`, `when` grounded; `text` empty or grounded. Route `llm`.
+    - help: the label that leads to Help (`hilfe`); pause_hint: `pause`; no_reminder: `frage` or `unklar`
+      (`LABEL_KINDS`, read off `combine`). Route `llm_label`.
+
+    `from_reading` calls the empty field of an ask row `Ungrounded`, so the route is not read off its result there.
+    Any other `Reading` (a label for another kind, a piece not in the message, a missing required piece) is
+    `llm_ungrounded`: it counts as unusable, never as a model answer. A `Failure` is `failed`.
     """
     if is_help(text):
         return "help"
@@ -310,11 +330,14 @@ def route_of(
         return "fallback"
     if isinstance(reading, Failure):
         return "failed"
-    result = read_result(text, reading, now)
-    if isinstance(result, LlmLabel):
-        return "llm_label" if LABEL_KINDS.get(result.label) == expect_kind else "llm_ungrounded"
-    if isinstance(result, LlmProposal):
-        return "llm"
+    if reading.intent != "erinnerung":
+        return "llm_label" if LABEL_KINDS.get(reading.intent) == expect.kind else "llm_ungrounded"
+    if expect.kind == "offer":
+        return "llm" if isinstance(read_result(text, reading, now), LlmProposal) else "llm_ungrounded"
+    if expect.kind == "ask":
+        when_ok = _piece_fits(text, reading.when, required=expect.missing != "time", time=True)
+        text_ok = _piece_fits(text, reading.text, required=expect.missing != "text", time=False)
+        return "llm" if when_ok and text_ok else "llm_ungrounded"
     return "llm_ungrounded"
 
 
@@ -388,9 +411,7 @@ class Evaluator:
         except Exception:
             outcome = None
         delta = {key: self.health.counts[key] - before[key] for key in _COUNTED}
-        route = (
-            "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now, row.expect.kind)
-        )
+        route = "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now, row.expect)
         return LineResult(got_of(row.expect, outcome), code_got, route, self._ms(start))
 
     def _ms(self, start: float) -> int:

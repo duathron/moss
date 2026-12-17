@@ -371,6 +371,16 @@ def read_result(text: str, result: Reading | Failure, now: datetime) -> LlmResul
     return from_reading(result, _View(text), now)
 
 
+def piece_grounded(text: str, piece: str, *, time: bool) -> bool:
+    """True if `piece` is one place of the message by `ground`; a time piece must not be `span_short` either.
+
+    The same two checks `from_reading` makes, for a caller that holds the message and one piece (the eval of 1e names
+    which replies fit the contract of the model).
+    """
+    span = ground(_View(text), piece)
+    return span is not None and not (time and span_short(text, *span))
+
+
 def llm_class(code: Outcome, result: LlmResult) -> str:
     """The column of the matrix: F failure, N other label, G ungrounded, and for a proposal P (same time and text as
     the code offer, or no code offer to compare), T (other time) or X (same time, other text)."""

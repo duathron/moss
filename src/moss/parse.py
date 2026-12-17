@@ -115,13 +115,31 @@ _TIME_PART: Final = (
 )
 
 
+# Words of the grammar that a model piece may be cut next to without changing its time: they carry no time of their own
+# (`um 8` and `8` are the same time; the day words, the units and the numbers carry the rest). Every other word of the
+# grammar is a neighbour in `span_short`. One line per word; a word of the grammar not here is a neighbour.
+_SPAN_NEUTRAL: Final = {
+    "um": "`um 8` is `8`: only a connector",
+    "uhr": "`8 Uhr` is `8`: only a unit mark of the clock number",
+    "am": "`am Freitag` is `Freitag`: the weekday or the date is the neighbour",
+    "in": "`in einer Stunde` is carried by the unit word and the number",
+    "einer": "the article of `in einer Stunde`, a very common word; the unit word after it is the neighbour",
+    "einem": "the article of `in einem Tag`, a very common word; the unit word after it is the neighbour",
+}
+# Words people write next to a clock time that the grammar refuses on purpose (residual R-1f-1): neighbours all the same
+_REFUSED_TIME_WORDS: Final = ("viertel", "dreiviertel")
+_LETTERS: Final = re.compile(r"[^\W\d_]{2,}")
+_GROUP_NAME: Final = re.compile(r"\(\?P<\w+>")
+
+
 def _day_words() -> frozenset[str]:
-    """The words of the time language that a time piece must not be cut next to: the day words, the weekdays, the
-    times of day and the month names, taken from the grammar's own constants (never listed a second time)."""
-    group = re.search(r"\(\?P<word>([^()]*)\)", _DAY_PART)
-    if group is None:
-        raise ValueError("no day word group")
-    return frozenset({*_WEEKDAYS, *group[1].lower().split("|"), *_PARTS, *_MONTHS, *_MONTH_ABBR, *_MONTH_ALIAS})
+    """The words of the time language that a time piece must not be cut next to: every alphabetic word of the grammar
+    (`_REL`, `_DAY_PART`, `_PART`, `_TIME_PART`: day words, weekdays, times of day, months, `halb`, spelled numbers,
+    units) except the neutral ones, and the refused time words. Taken from the patterns, never listed again."""
+    words: set[str] = set()
+    for pattern in (_REL.pattern, _DAY_PART, _PART, _TIME_PART):
+        words.update(_LETTERS.findall(_GROUP_NAME.sub("", pattern).lower()))
+    return frozenset(words - _SPAN_NEUTRAL.keys() | set(_REFUSED_TIME_WORDS))
 
 
 DAY_WORDS: Final = _day_words()
@@ -173,6 +191,12 @@ def _hour_in(part: str, h: int) -> int | None:
 
 
 _TOMORROW_FROM_HOUR: Final = 4  # before this hour a bare `morgen` + part (default time) is Ask
+
+
+def _small_hours(g: dict[str, Any], now: datetime) -> bool:
+    """A day word of a later day (`morgen`, `übermorgen`: by offset), said before `_TOMORROW_FROM_HOUR`."""
+    word = g["word_d"]
+    return word is not None and _DAY_OFFSET[word.lower()] >= 1 and now.hour < _TOMORROW_FROM_HOUR
 
 
 def _default_clock(part: str) -> tuple[int, int] | None:
@@ -305,14 +329,16 @@ def _build_part(s: str, now: datetime, default_clock: bool = True) -> datetime |
         m = shape.fullmatch(s)
         if m is not None:
             g = m.groupdict()
+            if g["part_p"].lower() in _MORNING and _small_hours(g, now):
+                return None  # `morgen früh 7 Uhr` at 02:00: tomorrow or this morning? Ask
             t = _time_of(g, "_t", g["part_p"])
             return None if t is None else _day_date(g, "_d", *t, now)
     m = _DAY_PART_ONLY.fullmatch(s)
     if m is not None:
         g = m.groupdict()
         t = _default_clock(g["part_p"]) if default_clock and g["word_d"] is not None else None
-        if t is not None and _DAY_OFFSET[g["word_d"].lower()] >= 1 and now.hour < _TOMORROW_FROM_HOUR:
-            t = None  # "morgen früh" in the small hours: tomorrow or this morning? Ask (every later day word)
+        if t is not None and _small_hours(g, now):
+            t = None  # "morgen früh" in the small hours: tomorrow or this morning? Ask
         return None if t is None else _day_date(g, "_d", *t, now)
     for shape in (_PART_TIME, _TIME_PART_ONLY):
         m = shape.fullmatch(s)

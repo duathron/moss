@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from time_corpus import NOW_MORNING, full_phrases, reads
 
-from moss import parse
+from moss import brain, parse
 
 PARSE_SRC = Path(parse.__file__)
 # the constants that hold words of the time language; the first nine hold the neighbour words (the day words)
@@ -53,6 +53,10 @@ OTHER_CONSTANTS = (
     "_DAY_PART_ONLY",
     "_PART_TIME",
     "_TIME_PART_ONLY",
+    "_SPAN_NEUTRAL",
+    "_REFUSED_TIME_WORDS",
+    "_LETTERS",
+    "_GROUP_NAME",
     "DAY_WORDS",
 )
 WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
@@ -111,6 +115,19 @@ OWN = {
     "uhr",
     "um",
 } | NUMBERS
+NEUTRAL = {"am", "einem", "einer", "in", "um", "uhr"}  # grammar words that carry no time of their own
+REFUSED = {"viertel", "dreiviertel"}  # time words people write next to a clock time, refused by the grammar (R-1f-1)
+GRAMMAR = (
+    "_REL",
+    "_DAY_TIME",
+    "_TIME_DAY",
+    "_TIME_ONLY",
+    "_DAY_PART_TIME",
+    "_DAY_TIME_PART",
+    "_DAY_PART_ONLY",
+    "_PART_TIME",
+    "_TIME_PART_ONLY",
+)
 NOT_NEIGHBOURS_WITH_I = {"in", "min", "minute", "minuten", "einem", "einer"}
 LETTERS = re.compile(r"[^\W\d_]{2,}")
 GROUP_NAME = re.compile(r"\(\?P<\w+>")
@@ -147,7 +164,10 @@ def derived() -> tuple[set[str], set[str]]:
 
 def test_v1_the_day_words_equal_a_second_derivation_from_the_source_text() -> None:
     neighbours, every = derived()
-    assert parse.DAY_WORDS == neighbours == WORD
+    assert neighbours == WORD
+    assert parse.DAY_WORDS == WORD | (OWN - NEUTRAL) | REFUSED  # every word of the grammar except the neutral ones
+    assert set(parse._SPAN_NEUTRAL) == NEUTRAL
+    assert set(parse._REFUSED_TIME_WORDS) == REFUSED
     assert every == WORD | OWN
     assert WORD.isdisjoint(OWN)
     print(f"V1: {len(parse.DAY_WORDS)} neighbour words, {len(every)} words of the time constants")
@@ -280,6 +300,7 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
     phrases = phrase_words()
     tried = 0
     read_from: set[str] = set()
+    gaps: list[str] = []
     for word in with_i:
         for variant in (word.replace("i", "ı"), word.replace("i", "İ")):
             for words in phrases:
@@ -288,13 +309,50 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
                     text = " ".join([*words[:k], variant, *words[k + 1 :]])
                     if reads(text, NOW_MORNING) is not None:
                         read_from.add(word)
+                        if word in parse.DAY_WORDS and not brain._is_day_word(variant):
+                            gaps.append(variant)
     print(f"V3 dotted i: {len(with_i) * 2} variants, {tried} replacements, read from {sorted(read_from)}")
     assert tried > 1000
     assert read_from <= NOT_NEIGHBOURS_WITH_I
-    assert read_from.isdisjoint(parse.DAY_WORDS)
+    assert read_from & parse.DAY_WORDS == {"min", "minute", "minuten"}  # read through a variant, so the fold must hold
+    assert gaps == []
 
 
-def test_fixr4_a_grammar_without_a_day_word_group_stops_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(parse, "_DAY_PART", "x")
-    with pytest.raises(ValueError, match=r"^no day word group$"):
-        parse._day_words()
+def test_v3_the_dotless_and_the_dotted_capital_i_fold_to_the_neighbour() -> None:
+    assert brain._is_day_word("mınute") is True
+    assert brain._is_day_word("MİNUTE") is True
+    assert brain._is_day_word("minuze") is False  # null control: a letter other than the i is no neighbour
+
+
+# ---- H1: the structural guard: a word of the compiled grammar without a decision fails here --------------------------
+
+
+def grammar_words() -> set[str]:
+    words: set[str] = set()
+    for name in GRAMMAR:
+        words.update(LETTERS.findall(GROUP_NAME.sub("", getattr(parse, name).pattern).lower()))
+    return words
+
+
+def test_h1_every_word_of_the_compiled_grammar_is_a_neighbour_or_decided_neutral() -> None:
+    words = grammar_words()
+    assert len(words) > 60
+    assert words <= parse.DAY_WORDS | set(parse._SPAN_NEUTRAL), sorted(
+        words - parse.DAY_WORDS - set(parse._SPAN_NEUTRAL)
+    )
+
+
+def test_h1_the_neutral_words_are_words_of_the_grammar_and_not_neighbours() -> None:
+    assert set(parse._SPAN_NEUTRAL) <= grammar_words()
+    assert set(parse._SPAN_NEUTRAL).isdisjoint(parse.DAY_WORDS)
+    assert all(reason.strip() for reason in parse._SPAN_NEUTRAL.values())
+
+
+@pytest.mark.parametrize("word", ["halb", "viertel", "dreiviertel", "acht", "zwölf", "stunden", "min", "tagen"])
+def test_h1_the_words_next_to_a_clock_time_are_neighbours(word: str) -> None:
+    assert brain._is_day_word(word)
+
+
+@pytest.mark.parametrize("word", ["um", "uhr", "am", "in", "einer", "einem"])
+def test_h1_null_control_the_neutral_words_are_not_neighbours(word: str) -> None:
+    assert not brain._is_day_word(word)

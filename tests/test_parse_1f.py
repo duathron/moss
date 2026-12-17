@@ -762,7 +762,7 @@ def test_f2_morgen_with_a_default_time_is_an_offer_from_four(clock: str) -> None
 def test_f2_null_controls_heute_and_explicit_clock_times_are_unchanged_at_night() -> None:
     assert parse_when("heute früh", _at("00:30")) == _at("08:00")
     assert parse_when("morgen um 8", _at("00:30")) == _at("08:00").replace(day=16)
-    assert parse_when("morgen früh um 7", _at("00:30")) == _at("07:00").replace(day=16)
+    assert parse_when("morgen früh um 7", _at("00:30")) == Unclear("time")  # since fix r3 (H2): a morning word asks too
 
 
 def test_f2_the_switch_off_is_ask_and_the_switch_on_is_the_default() -> None:
@@ -794,3 +794,33 @@ def test_g1_the_rule_ignores_the_case_of_the_day_word(phrase: str) -> None:
 def test_g1_null_control_heute_stays_an_offer_at_night() -> None:
     assert parse_when("heute früh", _at("00:30")) == _at("08:00")
     assert parse_when("Heute Abend", _at("00:30")) == _at("18:00")
+
+
+# ---- H2: before 04:00 a later day word + a morning word is Ask also with a clock time -----------------------------
+
+H2_PHRASES = [
+    "morgen früh 7 Uhr",
+    "morgen früh um 6:30",
+    "morgen halb 7 früh",
+    "übermorgen früh um 7",
+    "Morgen Früh um 7",
+]
+
+
+@pytest.mark.parametrize("phrase", H2_PHRASES)
+def test_h2_a_later_day_and_a_morning_word_with_a_clock_time_is_ask_before_four(phrase: str) -> None:
+    assert parse_when(phrase, _at("03:00")) == Unclear("time")
+    assert parse_when(phrase, _at("03:59")) == Unclear("time")
+
+
+@pytest.mark.parametrize("phrase", H2_PHRASES)
+def test_h2_the_same_phrases_are_offers_from_four(phrase: str) -> None:
+    assert isinstance(parse_when(phrase, _at("04:00")), datetime)
+
+
+def test_h2_null_controls_unchanged_phrases_at_night() -> None:
+    at = _at("03:00")
+    assert parse_when("morgen um 7", at) == _at("07:00").replace(day=16)  # no morning word: main behaviour
+    assert parse_when("morgen Abend um 8", at) == _at("20:00").replace(day=16)  # an evening word
+    assert parse_when("früh um 7", at) == _at("07:00")  # no day word: today
+    assert parse_when("heute früh um 7", at) == _at("07:00")  # offset 0

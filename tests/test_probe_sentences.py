@@ -24,7 +24,6 @@ from llm_world import (
 from moss.brain import (
     SPECIAL_MARKERS,
     Ask,
-    LlmProposal,
     NoReminder,
     Offer,
     Ungrounded,
@@ -147,17 +146,16 @@ def test_fixr1_f6_the_code_answer_of_each_sentence() -> None:
     assert by_code(R21[2], WALL_START) == NoReminder()
 
 
-def test_fixr1_f6_the_open_gap_is_only_the_relative_compound_since_1f_a() -> None:
-    # pins the BAD outcome of residual R-1d2-21 for the first sentence: a whole-word piece that is too short for the
-    # sentence is accepted by the grounding and the span rule (the parser reads `in einer Stunde` as 11:00, the sender
-    # meant 11:20). The offer shows weekday, date and time and needs an exact `ja`. Since part 1f-a `gestern` and
-    # `vorgestern` are day words: the cut `um 15 Uhr` / `um 9 Uhr` next to them is too short, the code answers.
+def test_fixr1_f6_no_gap_is_open_since_1f_a_fix_r3() -> None:
+    # residual R-1d2-21 (the cut `in einer Stunde` of `in einer Stunde und zwanzig Minuten`, read as 11:00, meant 11:20)
+    # is closed: since fix r3 the unit words (`Minuten`) are neighbours, like every word of the time grammar except the
+    # neutral ones. Since part 1f-a `gestern` and `vorgestern` are day words: the cuts `um 15 Uhr` / `um 9 Uhr` next
+    # to them are too short, the code answers. All three cuts are ungrounded, the code answers.
     got = [
         from_reading(Reading("erinnerung", when, text), _View(message), WALL_START)
         for message, when, text in R21_SENTENCES
     ]
-    assert [r.proposal.at for r in got if isinstance(r, LlmProposal)] == [datetime(2027, 1, 15, 11, 0, tzinfo=TZ)]
-    assert got[1:] == [Ungrounded(), Ungrounded()]
+    assert got == [Ungrounded(), Ungrounded(), Ungrounded()]
 
 
 # --- rows L1 and L3 of the live probe: the payload lists, pinned offline ---

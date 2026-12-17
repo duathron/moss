@@ -194,7 +194,8 @@ def _words(message: str) -> list[tuple[int, int]]:
 
 
 def _is_day_word(word: str) -> bool:
-    folded = unicodedata.normalize("NFKC", word).casefold()
+    # the grammar reads a dotless or dotted capital I as an i (re.IGNORECASE): so must the neighbour check
+    folded = unicodedata.normalize("NFKC", word).casefold().replace("ı", "i").replace("i̇", "i")
     return folded in DAY_WORDS or not _ASCII_DIGITS.isdisjoint(folded)
 
 

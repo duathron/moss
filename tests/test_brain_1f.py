@@ -206,3 +206,40 @@ def test_t8b_null_control_the_code_reads_the_default_time_of_the_whole_sentence(
     expected = Offer(Proposal(local("2027-01-16", "08:00"), "den Müll"))
     assert by_code(sentence, NOW) == expected
     assert look(sentence, "morgen früh", "den Müll")[2] == expected
+
+
+# ---- H1: a cut next to any word of the time language is too short (halb, viertel, spelled numbers, units) ----------
+
+H1_CUT = [
+    # (sentence, the piece the model cut out)
+    ("Erinnere mich um halb 8 Uhr an den Müll", "8 Uhr"),
+    ("Erinnere mich um halb 3 Uhr an den Müll", "3 Uhr"),
+    ("Erinnere mich um halb 1 Uhr an den Müll", "1 Uhr"),
+    ("Erinnere mich um halb 5 Uhr an den Müll", "5 Uhr"),
+    ("Erinnere mich um viertel nach 8 Uhr an den Müll", "8 Uhr"),
+    ("Erinnere mich um dreiviertel 8 Uhr an den Müll", "8 Uhr"),
+    ("Erinnere mich in einer Stunde um 8 Uhr an den Müll", "um 8 Uhr"),
+    ("Erinnere mich morgen Abend um acht an den Müll", "morgen Abend"),
+]
+
+
+@pytest.mark.parametrize(("sentence", "piece"), H1_CUT)
+def test_h1_a_cut_next_to_a_time_word_is_ungrounded_and_the_branch_asks(sentence: str, piece: str) -> None:
+    code, cls, outcome = look(sentence, piece, "den Müll")
+    assert code == Ask("time")
+    assert cls == "G"
+    assert outcome == Ask("time")
+
+
+def test_h1_null_control_a_cut_next_to_um_and_uhr_only_is_a_proposal() -> None:
+    sentence = "Erinnere mich um 8 Uhr an den Müll"
+    expected = Offer(Proposal(local("2027-01-16", "08:00"), "den Müll"))
+    for piece in ("um 8 Uhr", "8 Uhr"):  # `um` and `Uhr` are neutral: the same time, class P
+        code, cls, outcome = look(sentence, piece, "den Müll")
+        assert (code, cls, outcome) == (expected, "P", expected), piece
+
+
+def test_h1_null_control_halb_read_by_the_code_is_an_offer() -> None:
+    sentence = "Erinnere mich um halb 8 an den Müll"
+    expected = Offer(Proposal(local("2027-01-16", "07:30"), "den Müll"))
+    assert by_code(sentence, NOW) == expected

@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -64,11 +65,15 @@ def llm_wanted(parser: argparse.ArgumentParser, args: argparse.Namespace) -> boo
     return True
 
 
+def build_adapter(url: str, clock: Callable[[], float]) -> OllamaLlm:
+    """The one adapter of the model path; the eval of part 1e builds the same one."""
+    transport = SocketTransport(parse_url(url), clock)
+    return OllamaLlm(transport, clock, model=MODEL, options=LABELS)
+
+
 def build_engine(url: str) -> Engine:
     clock = time.monotonic
-    transport = SocketTransport(parse_url(url), clock)
-    adapter = OllamaLlm(transport, clock, model=MODEL, options=LABELS)
-    return Engine(adapter, Health(clock), wall_clock, clock, on_breaker, on_first)
+    return Engine(build_adapter(url, clock), Health(clock), wall_clock, clock, on_breaker, on_first)
 
 
 def main() -> int:

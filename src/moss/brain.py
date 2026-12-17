@@ -366,6 +366,11 @@ def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmRe
     return LlmProposal(proposal)
 
 
+def read_result(text: str, result: Reading | Failure, now: datetime) -> LlmResult:
+    """`from_reading` for a caller that holds the message, not its view (the eval of part 1e names each line's path)."""
+    return from_reading(result, _View(text), now)
+
+
 def llm_class(code: Outcome, result: LlmResult) -> str:
     """The column of the matrix: F failure, N other label, G ungrounded, and for a proposal P (same time and text as
     the code offer, or no code offer to compare), T (other time) or X (same time, other text)."""

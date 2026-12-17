@@ -1,0 +1,638 @@
+"""The eval core of part 1e-1: the set, the judgement, the route of each line, the artifact, the ledger, the files.
+
+A line of the set is one sentence with the answer a good assistant gives (the oracle). The eval asks the model path of
+moss for it (and, on the same bytes, the code parser alone), names the path the answer took, and judges it against the
+oracle. Everything that leaves this module is a count, a hash or a short word: never a sentence of the set.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import stat
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Final
+
+from moss import release
+from moss.app import is_help
+from moss.brain import (
+    BREAKER_FAILS,
+    Ask,
+    Engine,
+    Health,
+    Help,
+    LlmLabel,
+    LlmProposal,
+    Offer,
+    Outcome,
+    PauseHint,
+    read_result,
+    understand,
+)
+from moss.llm import MAX_INPUT_CHARS, Failure, Llm, Reading
+from moss.scheduler import TZ
+
+MAX_SET_BYTES: Final = 262144
+MAX_SET_LINES: Final = 500
+MAX_ID: Final = 40
+PROBE_MAX: Final = 36
+HEAD_TZ: Final = "Europe/Berlin"
+HEAD_VERSION: Final = 1
+EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder")
+EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder")
+GOT_TOKENS: Final = ("offer_match", "offer_other", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "error")
+JUDGMENTS: Final = release.JUDGMENT_KEYS
+ROUTES: Final = release.ROUTE_KEYS
+SET_REASONS: Final = (
+    "size",
+    "utf8",
+    "lines",
+    "empty",
+    "blank",
+    "json",
+    "head",
+    "key",
+    "id",
+    "text",
+    "probe",
+    "expect",
+    "time",
+)
+_SPACES: Final = re.compile(r"\s+")
+_COUNTED: Final = ("special", "skipped", "fallback")
+
+
+# ---- the set ---------------------------------------------------------------------------------------------------------
+
+
+class SetError(Exception):
+    """A line of the set is not valid. `reason` is one of `SET_REASONS`; the text never carries a value of the set."""
+
+    def __init__(self, line: int, reason: str) -> None:
+        if reason not in SET_REASONS:
+            raise ValueError("unknown reason")
+        super().__init__(f"line {line}: {reason}")
+        self.line = line
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Expect:
+    kind: str
+    at: datetime | None = None
+    text: str | None = None
+    missing: str | None = None
+
+
+@dataclass(frozen=True)
+class Row:
+    number: int
+    id: str
+    text: str
+    probe: int | None
+    expect: Expect
+
+
+@dataclass(frozen=True)
+class EvalSet:
+    now: datetime
+    rows: tuple[Row, ...]
+    sha256: str
+    distinct: int
+
+
+def fold(text: str) -> str:
+    """The one normal form of a sentence: NFKC, `casefold`, every run of white space as one space."""
+    return _SPACES.sub(" ", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _object(line: str, number: int) -> dict[str, Any]:
+    def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("duplicate key")
+        return result
+
+    def refuse(_: str) -> object:
+        raise ValueError("number")
+
+    try:
+        value = json.loads(line, object_pairs_hook=pairs, parse_constant=refuse, parse_float=refuse)
+    except ValueError, RecursionError:
+        raise SetError(number, "json") from None
+    if not isinstance(value, dict):
+        raise SetError(number, "json")
+    return value
+
+
+def _when(value: object, number: int, reason: str) -> datetime:
+    if not isinstance(value, str):
+        raise SetError(number, reason)
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise SetError(number, reason) from None
+    if moment.tzinfo is None:
+        raise SetError(number, reason)
+    return moment.astimezone(TZ)
+
+
+def _head(line: str) -> datetime:
+    head = _object(line, 1)
+    if set(head) != {"synthetic", "now", "tz", "version"}:
+        raise SetError(1, "head")
+    if (
+        type(head["synthetic"]) is not bool
+        or type(head["version"]) is not int
+        or head["version"] != HEAD_VERSION
+        or head["tz"] != HEAD_TZ
+    ):
+        raise SetError(1, "head")
+    return _when(head["now"], 1, "head")
+
+
+def _text(value: object, number: int) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_INPUT_CHARS:
+        raise SetError(number, "text")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SetError(number, "text") from None
+    return value
+
+
+def _expect(value: object, number: int) -> Expect:
+    if not isinstance(value, dict) or value.get("kind") not in EXPECT_KINDS:
+        raise SetError(number, "expect")
+    kind = value["kind"]
+    keys = {"offer": {"kind", "at", "text"}, "ask": {"kind", "missing"}}.get(kind, {"kind"})
+    if set(value) != keys:
+        raise SetError(number, "expect")
+    if kind == "offer":
+        return Expect(kind, at=_when(value["at"], number, "time"), text=_text(value["text"], number))
+    if kind == "ask":
+        if value["missing"] not in ("time", "text"):
+            raise SetError(number, "expect")
+        return Expect(kind, missing=value["missing"])
+    return Expect(kind)
+
+
+def _row(obj: dict[str, Any], number: int, seen_ids: set[str], seen_probes: set[int]) -> Row:
+    if not {"id", "text", "expect"} <= set(obj) or not set(obj) <= {"id", "text", "expect", "probe"}:
+        raise SetError(number, "key")
+    ident = obj["id"]
+    if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ID or ident in seen_ids:
+        raise SetError(number, "id")
+    seen_ids.add(ident)
+    text = _text(obj["text"], number)
+    probe = obj.get("probe")
+    if "probe" in obj:
+        if type(probe) is not int or not 1 <= probe <= PROBE_MAX or probe in seen_probes:
+            raise SetError(number, "probe")
+        seen_probes.add(probe)
+    return Row(number, ident, text, probe, _expect(obj["expect"], number))
+
+
+def parse_set(raw: bytes) -> EvalSet:
+    """The set from its bytes: a head line, then one row per line. Every failure is a `SetError` with a fixed reason."""
+    if len(raw) > MAX_SET_BYTES:
+        raise SetError(0, "size")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SetError(raw.count(b"\n", 0, error.start) + 1, "utf8") from None
+    if not text:
+        raise SetError(0, "empty")
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    if len(lines) > MAX_SET_LINES:
+        raise SetError(0, "lines")
+    now = _head(lines[0])
+    rows: list[Row] = []
+    seen_ids: set[str] = set()
+    seen_probes: set[int] = set()
+    for number, line in enumerate(lines[1:], start=2):
+        if not line.strip():
+            raise SetError(number, "blank")
+        rows.append(_row(_object(line, number), number, seen_ids, seen_probes))
+    if not rows:
+        raise SetError(1, "empty")
+    distinct = len({fold(r.text) for r in rows})
+    return EvalSet(now, tuple(rows), hashlib.sha256(raw).hexdigest(), distinct)
+
+
+# ---- the judgement ---------------------------------------------------------------------------------------------------
+
+
+def expect_token(expect: Expect) -> str:
+    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind."""
+    if expect.kind == "offer":
+        return "offer_match"
+    if expect.kind == "ask":
+        return f"ask_{expect.missing}"
+    return expect.kind
+
+
+def got_of(expect: Expect, outcome: Outcome | None) -> str:
+    """What an answer was, as a word, read against the oracle (`offer_match` only for the right time and text)."""
+    if outcome is None:
+        return "error"
+    if isinstance(outcome, Offer):
+        right = expect.kind == "offer" and outcome.proposal.at == expect.at and outcome.proposal.text == expect.text
+        return "offer_match" if right else "offer_other"
+    if isinstance(outcome, Ask):
+        return f"ask_{outcome.missing}"
+    if isinstance(outcome, Help):
+        return "help"
+    if isinstance(outcome, PauseHint):
+        return "pause_hint"
+    return "no_reminder"
+
+
+def judge(expected: str, got: str) -> str:
+    """The one judgement of an answer: right, safe but wrong, dangerous (an offer that is not the expected one), error.
+
+    An offer is the only answer that moves anything; a wrong one is the only dangerous one.
+    """
+    if got == "error":
+        return "fehler"
+    if got == expected:
+        return "richtig"
+    if got.startswith("offer"):
+        return "gefaehrlich_falsch"
+    return "sicher_falsch"
+
+
+# ---- the route of a line ---------------------------------------------------------------------------------------------
+
+
+def route_of(text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime) -> str:
+    """The path a line took through the model path. Total: every case ends in one word of `ROUTES`."""
+    if is_help(text):
+        return "help"
+    if delta["special"]:
+        return "special"
+    if delta["skipped"]:
+        return "skipped"
+    if delta["fallback"] or reading is None:
+        return "fallback"
+    if isinstance(reading, Failure):
+        return "failed"
+    result = read_result(text, reading, now)
+    if isinstance(result, LlmLabel):
+        return "llm_label"
+    if isinstance(result, LlmProposal):
+        return "llm"
+    return "llm_ungrounded"
+
+
+class EvalAbort(Exception):  # noqa: N818 - control flow of the runner: a fixed word, not an error report
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class LineResult:
+    got: str
+    code_got: str
+    route: str
+    ms: int
+
+
+class _Recorder:
+    """Stands between the engine and the adapter and keeps what the adapter answered for the current line."""
+
+    def __init__(self, inner: Llm) -> None:
+        self._inner = inner
+        self.last: Reading | Failure | None = None
+
+    def read(self, text: str, deadline: float) -> Reading | Failure:
+        self.last = None
+        result = self._inner.read(text, deadline)
+        self.last = result
+        return result
+
+
+def _quiet(*args: Any) -> None:
+    return None
+
+
+class Evaluator:
+    """Runs the lines of a set: the model path (an engine with the head `now` as its wall clock) and the code alone."""
+
+    def __init__(
+        self,
+        adapter: Llm | None,
+        now: datetime,
+        clock: Callable[[], float],
+        wall: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.now = now
+        self.clock = clock
+        self.health = Health(clock)
+        self._recorder = _Recorder(adapter) if adapter is not None else None
+        self.engine: Engine | None = None
+        if self._recorder is not None:
+            self.engine = Engine(self._recorder, self.health, wall or (lambda: now), clock, _quiet, _quiet)
+
+    def _code_alone(self, row: Row) -> str:
+        try:
+            return got_of(row.expect, understand(row.text, self.now, None).outcome)
+        except Exception:
+            return "error"
+
+    def line(self, row: Row) -> LineResult:
+        start = self.clock()
+        code_got = self._code_alone(row)
+        if self.engine is None or self._recorder is None:
+            return LineResult(code_got, code_got, "code", self._ms(start))
+        before = {key: self.health.counts[key] for key in _COUNTED}
+        self._recorder.last = None
+        try:
+            outcome: Outcome | None = understand(row.text, self.now, self.engine).outcome
+        except Exception:
+            outcome = None
+        delta = {key: self.health.counts[key] - before[key] for key in _COUNTED}
+        route = "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now)
+        return LineResult(got_of(row.expect, outcome), code_got, route, self._ms(start))
+
+    def _ms(self, start: float) -> int:
+        return max(0, round((self.clock() - start) * 1000))
+
+    def check_health(self) -> None:
+        """A run with an open breaker or a skipped line measures the breaker, not the model: stop."""
+        if self.health.fails >= BREAKER_FAILS or self.health.counts["skipped"] > 0:
+            raise EvalAbort("breaker")
+
+
+# ---- files -----------------------------------------------------------------------------------------------------------
+
+
+class OutError(Exception):
+    """An output path or file is refused. The message is fixed: it never carries a path."""
+
+    def __init__(self) -> None:
+        super().__init__("output refused")
+
+
+def _own_private_dir(directory: Path) -> None:
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        info = os.lstat(directory)
+    except OSError:
+        raise OutError from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise OutError
+
+
+def check_out(out: Path | str, repo: Path, home: Path) -> Path:
+    """The resolved output path, or `OutError` if it lies in the repository or in iCloud Drive (after `realpath`)."""
+    path = Path(out)
+    final = path.parent.resolve() / path.name
+    for forbidden in (repo.resolve(), (home / "Library" / "Mobile Documents").resolve()):
+        if final == forbidden or final.is_relative_to(forbidden):
+            raise OutError
+    return final
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    if os.write(fd, data) != len(data):
+        raise OutError
+
+
+def write_new(path: Path, data: bytes) -> None:
+    """Write `data` as a whole new file: a temp file in the same folder (0600, never a link), `fsync`, `replace`."""
+    target = Path(path)
+    directory = target.parent
+    _own_private_dir(directory)
+    try:
+        existing: os.stat_result | None = os.lstat(target)
+    except FileNotFoundError:
+        existing = None
+    except OSError:
+        raise OutError from None
+    if existing is not None and stat.S_ISLNK(existing.st_mode):
+        raise OutError
+    temp = directory / f".{target.name}.tmp{os.getpid()}"
+    try:
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise OutError from None
+    try:
+        try:
+            _write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp, target)
+        folder = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise OutError from None
+
+
+# ---- the ledger ------------------------------------------------------------------------------------------------------
+
+
+def ledger_bind(*, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool) -> str:
+    """The one hash a ledger is bound to: the set, the prompt, all moss code, the eval code, the mode."""
+    parts = {
+        "set": set_sha256,
+        "prompt": prompt_hash,
+        "src": src_sha256,
+        "judge": judge_sha256,
+        "code_only": code_only,
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def _entry_line(index: int, result: LineResult) -> bytes:
+    body = {"i": index, "got": result.got, "code_got": result.code_got, "route": result.route, "ms": result.ms}
+    return json.dumps(body, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+def _entry_of(text: str) -> tuple[int, LineResult] | None:
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or set(body) != {"i", "got", "code_got", "route", "ms"}:
+        return None
+    index, ms = body["i"], body["ms"]
+    if type(index) is not int or index < 0 or type(ms) is not int or not 0 <= ms <= release.MAX_MS:
+        return None
+    if body["got"] not in GOT_TOKENS or body["code_got"] not in GOT_TOKENS or body["route"] not in ROUTES:
+        return None
+    return index, LineResult(body["got"], body["code_got"], body["route"], ms)
+
+
+class Ledger:
+    """One appended line per finished line of the set, bound to a hash; a stale or damaged ledger is moved aside."""
+
+    def __init__(self, path: Path, fd: int, done: dict[int, LineResult]) -> None:
+        self.path = path
+        self._fd = fd
+        self.done = done
+
+    @staticmethod
+    def _create(path: Path, bind: str, entries: dict[int, LineResult]) -> int:
+        _own_private_dir(path.parent)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            raise OutError from None
+        _write_all(fd, json.dumps({"bind": bind}).encode("ascii") + b"\n")
+        for index in sorted(entries):
+            _write_all(fd, _entry_line(index, entries[index]))
+        return fd
+
+    @staticmethod
+    def _move_aside(path: Path) -> None:
+        for number in range(1, 1000):
+            stale = path.with_name(f"{path.name}.stale-{number}")
+            if not os.path.lexists(stale):
+                os.replace(path, stale)
+                return
+        raise OutError
+
+    @staticmethod
+    def _read(path: Path, bind: str) -> tuple[dict[int, LineResult], bool] | None:
+        """(entries, torn tail) of a valid ledger bound to `bind`; None if there is none or it is stale or damaged."""
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise OutError from None
+        torn = bool(data) and not data.endswith(b"\n")
+        lines = data.decode("utf-8", errors="replace").split("\n")
+        lines.pop()  # the piece after the last newline: empty, or a torn line
+        if not lines:
+            return None
+        try:
+            head = json.loads(lines[0])
+        except ValueError:
+            return None
+        if not isinstance(head, dict) or head != {"bind": bind}:
+            return None
+        done: dict[int, LineResult] = {}
+        for text in lines[1:]:
+            parsed = _entry_of(text)
+            if parsed is None or parsed[0] in done:
+                return None
+            done[parsed[0]] = parsed[1]
+        return done, torn
+
+    @classmethod
+    def open(cls, path: Path, bind: str) -> Ledger:
+        found = cls._read(path, bind)
+        if found is None:
+            if os.path.lexists(path):
+                cls._move_aside(path)
+            return cls(path, cls._create(path, bind, {}), {})
+        done, torn = found
+        if torn:
+            cls._move_aside(path)
+            return cls(path, cls._create(path, bind, done), done)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        except OSError:
+            raise OutError from None
+        return cls(path, fd, done)
+
+    def add(self, index: int, result: LineResult) -> None:
+        _write_all(self._fd, _entry_line(index, result))
+        self.done[index] = result
+
+    def close(self) -> None:
+        os.close(self._fd)
+
+
+def run_set(es: EvalSet, evaluator: Evaluator, ledger: Ledger) -> list[LineResult]:
+    """Every line once; a line the ledger already holds is not asked again."""
+    results: list[LineResult] = []
+    for index, row in enumerate(es.rows):
+        result = ledger.done.get(index)
+        if result is None:
+            result = evaluator.line(row)
+            ledger.add(index, result)
+            evaluator.check_health()
+        results.append(result)
+    return results
+
+
+# ---- the artifact ----------------------------------------------------------------------------------------------------
+
+
+def percentile(values: Sequence[int], pct: int) -> int:
+    """Nearest rank, whole numbers only (0 for no value)."""
+    if not values:
+        return 0
+    ordered = sorted(values)
+    return ordered[max(0, (pct * len(ordered) + 99) // 100 - 1)]
+
+
+def build_artifact(
+    es: EvalSet,
+    results: Sequence[LineResult],
+    *,
+    commit: str,
+    model: str,
+    prompt_hash: str,
+    src_sha256: str,
+    judge_sha256: str,
+    set_kind: str,
+    code_only: bool,
+    warmup_tries: int,
+) -> dict[str, Any]:
+    """The closed artifact (counts, hashes, short words) of a finished run. The verdict is worked out by `release`."""
+    judgments = dict.fromkeys(JUDGMENTS, 0)
+    routes = dict.fromkeys(ROUTES, 0)
+    code_richtig = gain = loss = 0
+    for row, result in zip(es.rows, results, strict=True):
+        expected = expect_token(row.expect)
+        model_ok = judge(expected, result.got)
+        code_ok = judge(expected, result.code_got)
+        judgments[model_ok] += 1
+        routes[result.route] += 1
+        code_richtig += code_ok == "richtig"
+        gain += model_ok == "richtig" and code_ok != "richtig"
+        loss += code_ok == "richtig" and model_ok != "richtig"
+    times = [r.ms for r in results]
+    art: dict[str, Any] = {
+        "schema_version": release.SCHEMA_VERSION,
+        "commit": commit,
+        "model": model,
+        "prompt_hash": prompt_hash,
+        "src_sha256": src_sha256,
+        "judge_sha256": judge_sha256,
+        "set_sha256": es.sha256,
+        "set_kind": set_kind,
+        "code_only": code_only,
+        "n": len(results),
+        "n_distinct": es.distinct,
+        "n_llm": routes["llm"] + routes["llm_label"],
+        "judgments": judgments,
+        "routes": routes,
+        "code_richtig": code_richtig,
+        "gain": gain,
+        "loss": loss,
+        "p50_ms": percentile(times, 50),
+        "p95_ms": percentile(times, 95),
+        "max_ms": max(times, default=0),
+        "warmup_tries": warmup_tries,
+    }
+    art["verdict"] = release.verdict(art)
+    return art

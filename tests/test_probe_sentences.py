@@ -6,9 +6,11 @@ The set of the 23 extra sentences (residual R-1d2-17) is checked against the rea
 part 1f-a the code reads the time-of-day words of five of them, the rest stays the residual).
 """
 
+import json
 import re
 import unicodedata
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from llm_world import (
@@ -18,6 +20,7 @@ from llm_world import (
     PROBE_1D1_COUNT,
     PROBE_SENTENCES,
     WALL_START,
+    probe_sentences,
     without_marks,
 )
 
@@ -50,6 +53,46 @@ LEGACY = (
 )
 EXTRA = PROBE_SENTENCES[PROBE_1D1_COUNT : PROBE_1D1_COUNT + 23]  # the 23 of R-1d2-17
 R21 = PROBE_SENTENCES[PROBE_1D1_COUNT + 23 :]  # fix round r1: time language the parser does not read at all
+
+
+# --- part 1e-1, row E9: the probe sentences are the `probe: N` rows of the synthetic set (one source) ---
+
+SYNTHETIC = Path(__file__).parent.parent / "evals" / "synthetic.jsonl"
+
+
+def synthetic_rows() -> list[dict[str, object]]:
+    return [json.loads(line) for line in SYNTHETIC.read_text(encoding="utf-8").splitlines()[1:]]
+
+
+def test_e9_the_probe_sentences_are_the_tagged_rows_of_the_set_in_probe_order() -> None:
+    tagged = sorted((r["probe"], r["text"]) for r in synthetic_rows() if "probe" in r)  # type: ignore[type-var]
+    assert [n for n, _ in tagged] == list(range(1, 37))
+    assert PROBE_SENTENCES == tuple(text for _, text in tagged)
+    assert PROBE_SENTENCES == probe_sentences(synthetic_rows())
+    assert len(PROBE_SENTENCES) == 36
+
+
+def test_e9_the_derivation_refuses_a_missing_probe_a_missing_tag_and_a_doubled_tag() -> None:
+    rows = synthetic_rows()
+    first = next(r for r in rows if r.get("probe") == 5)
+    with pytest.raises(ValueError):
+        probe_sentences([r for r in rows if r is not first])  # a probe deleted
+    untagged = [{k: v for k, v in r.items() if k != "probe"} if r is first else r for r in rows]
+    with pytest.raises(ValueError):
+        probe_sentences(untagged)  # a row without its tag
+    doubled = [{**r, "probe": 6} if r is first else r for r in rows]
+    with pytest.raises(ValueError):
+        probe_sentences(doubled)  # two rows with one tag
+
+
+def test_e9_two_swapped_tags_change_the_order_and_the_legacy_pin_catches_it() -> None:
+    rows = synthetic_rows()
+    a = next(r for r in rows if r.get("probe") == 1)
+    b = next(r for r in rows if r.get("probe") == 2)
+    swapped = [{**r, "probe": 2} if r is a else {**r, "probe": 1} if r is b else r for r in rows]
+    got = probe_sentences(swapped)
+    assert got != PROBE_SENTENCES
+    assert got[:10] != LEGACY
 
 
 def test_the_ten_sentences_of_1d1_come_first_and_are_unchanged() -> None:

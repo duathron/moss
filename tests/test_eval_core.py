@@ -1,0 +1,1007 @@
+"""Part 1e-1, rows E1 to E13 and R2: the eval core (set, judge, route, ledger, files) and the runner, with fakes only.
+
+No real model, no network (the guard is on), no `subprocess` (this file imports the model stack, scan N9). The set
+lock and the git calls are tested in `test_eval_git.py`.
+"""
+
+import hashlib
+import importlib.util
+import itertools
+import json
+import os
+import re
+import stat
+import sys
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import netguard
+import pytest
+
+import moss.__main__ as entry
+from moss import release
+from moss.brain import Engine, Health
+from moss.llm import Failure, Reading, prompt_hash
+from moss.scheduler import TZ
+
+ROOT = Path(__file__).parent.parent
+SCRIPTS = ROOT / "scripts"
+SYNTHETIC = ROOT / "evals" / "synthetic.jsonl"
+NOW = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)
+MARKER = "Zebrastreifen-Marker-7731"
+
+
+def load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def core() -> ModuleType:
+    return load("eval_core")
+
+
+@pytest.fixture(scope="module")
+def runner(core: ModuleType) -> ModuleType:
+    load("eval_git")
+    return load("eval_llm")
+
+
+# ---- builders --------------------------------------------------------------------------------------------------------
+
+
+def head_line(now: datetime = NOW, **over: Any) -> str:
+    head = {"synthetic": True, "now": now.isoformat(), "tz": "Europe/Berlin", "version": 1} | over
+    return json.dumps(head)
+
+
+def row(i: int, sentence: str, kind: str = "no_reminder", **expect: Any) -> dict[str, Any]:
+    return {"id": f"r{i:03d}", "text": sentence, "expect": {"kind": kind, **expect}}
+
+
+def set_bytes(rows: list[dict[str, Any]], head: str | None = None) -> bytes:
+    lines = [head if head is not None else head_line(), *(json.dumps(r, ensure_ascii=False) for r in rows)]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+OFFER_AT = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
+SMALL_ROWS = [
+    row(1, "Erinnere mich morgen um 15 Uhr an den Zahnarzt", "offer", at=OFFER_AT, text="den Zahnarzt"),
+    row(2, "Hallo moss"),
+    row(3, "Hilfe", "help"),
+    row(4, "Erinnere mich morgen an den Zahnarzt", "ask", missing="time"),
+    row(
+        5,
+        "Kannst du mich morgen um 9 Uhr an die Post erinnern?",
+        "offer",
+        at=(NOW + timedelta(days=1)).replace(hour=9).isoformat(),
+        text="die Post",
+    ),
+    row(6, "Bitte keine Erinnerungen mehr", "pause_hint"),
+]
+SMALL_READS: dict[str, Reading | Failure] = {
+    SMALL_ROWS[0]["text"]: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"),
+    SMALL_ROWS[1]["text"]: Reading("unklar", "", ""),
+    SMALL_ROWS[3]["text"]: Reading("erinnerung", "morgen", "den Zahnarzt"),
+    SMALL_ROWS[4]["text"]: Reading("erinnerung", "morgen um 9 Uhr", "die Post"),
+    SMALL_ROWS[5]["text"]: Reading("pause", "", ""),
+}
+
+
+class Fake:
+    """A scripted adapter: text -> Reading | Failure | callable | exception."""
+
+    def __init__(self, script: dict[str, Any] | Callable[[str], Any] | None = None) -> None:
+        self.script = script or {}
+        self.calls: list[str] = []
+
+    def read(self, text: str, deadline: float) -> Reading | Failure:
+        self.calls.append(text)
+        item = self.script(text) if callable(self.script) else self.script.get(text, Reading("unklar", "", ""))
+        if isinstance(item, BaseException):
+            raise item
+        return item  # type: ignore[no-any-return]
+
+
+class Clock:
+    def __init__(self, step: float = 0.01) -> None:
+        self.t = 100.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.t += self.step
+        return self.t
+
+
+def evaluator(core: ModuleType, adapter: Any, now: datetime = NOW, **kw: Any) -> Any:
+    return core.Evaluator(adapter, now, Clock(), **kw)
+
+
+def parsed(core: ModuleType, rows: list[dict[str, Any]], head: str | None = None) -> Any:
+    return core.parse_set(set_bytes(rows, head))
+
+
+# ---- E1: the set -----------------------------------------------------------------------------------------------------
+
+
+def test_e1_a_valid_set_is_parsed_into_typed_rows(core: ModuleType) -> None:
+    raw = set_bytes(SMALL_ROWS)
+    es = core.parse_set(raw)
+    assert es.now == NOW and es.sha256 == hashlib.sha256(raw).hexdigest()
+    assert [r.id for r in es.rows] == [f"r{i:03d}" for i in range(1, 7)]
+    assert es.rows[0].expect.kind == "offer" and es.rows[0].expect.at.isoformat() == OFFER_AT
+    assert es.rows[0].expect.text == "den Zahnarzt" and es.rows[3].expect.missing == "time"
+    assert es.distinct == 6
+
+
+def test_e1_the_shipped_synthetic_set_has_80_to_120_distinct_rows_with_36_probes(core: ModuleType) -> None:
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    n = len(es.rows)
+    kinds: dict[str, int] = {}
+    for r in es.rows:
+        kinds[r.expect.kind] = kinds.get(r.expect.kind, 0) + 1
+    print(f"synthetic set: n={n} distinct={es.distinct} kinds={sorted(kinds.items())}")
+    assert 80 <= n <= 120
+    assert es.distinct == n
+    assert sorted(r.probe for r in es.rows if r.probe is not None) == list(range(1, 37))
+    assert set(kinds) == set(core.EXPECT_KINDS)
+    assert es.now == NOW
+    assert not any(re.search(r"@|\d{5,}|https?:", r.text) for r in es.rows)
+
+
+def test_e1_a_duplicate_id_is_refused_with_its_line(core: ModuleType) -> None:
+    rows = [row(1, "Hallo"), row(2, "Danke")]
+    rows[1]["id"] = rows[0]["id"]
+    with pytest.raises(core.SetError) as info:
+        parsed(core, rows)
+    assert (info.value.line, info.value.reason) == (3, "id")
+
+
+def test_e1_thirty_copies_of_one_sentence_parse_but_count_as_one_distinct_text(core: ModuleType) -> None:
+    es = parsed(core, [row(i, "Hallo   MOSS") if i % 2 else row(i, "hallo moss") for i in range(30)])
+    assert len(es.rows) == 30 and es.distinct == 1
+    art = core.build_artifact(es, [core.LineResult("no_reminder", "no_reminder", "llm_label", 5)] * 30, **ART_CTX)
+    assert art["n"] == 30 and art["n_distinct"] == 1 and art["verdict"] == "fail"
+    assert "distinct" in release.rule_failures(art)
+
+
+def test_e1_the_folded_text_ignores_case_width_and_white_space(core: ModuleType) -> None:
+    es = parsed(core, [row(1, "Ｈallo moss"), row(2, "hallo  moss"), row(3, "Hallo moss!")])
+    assert es.distinct == 2
+
+
+# ---- E5b: a broken line never leaks its text -------------------------------------------------------------------------
+
+
+def broken_sets() -> dict[str, bytes]:
+    good = row(1, MARKER, "offer", at=OFFER_AT, text=MARKER)
+    one = json.dumps(good)
+    out: dict[str, bytes] = {
+        "wrong ISO": set_bytes([row(1, MARKER, "offer", at="2027-13-45T99:00:00", text=MARKER)]),
+        "naive ISO": set_bytes([row(1, MARKER, "offer", at="2027-01-16T15:00:00", text=MARKER)]),
+        "wrong key": set_bytes([{"id": "a", "texxt": MARKER, "expect": {"kind": "no_reminder"}}]),
+        "extra key": set_bytes([{**row(1, MARKER), "marker": MARKER}]),
+        "extra expect key": set_bytes([row(1, MARKER, "no_reminder", note=MARKER)]),
+        "unknown kind": set_bytes([row(1, MARKER, MARKER)]),
+        "offer without time": set_bytes([row(1, MARKER, "offer", text=MARKER)]),
+        "offer without text": set_bytes([row(1, MARKER, "offer", at=OFFER_AT)]),
+        "ask without field": set_bytes([row(1, MARKER, "ask")]),
+        "ask with a bad field": set_bytes([row(1, MARKER, "ask", missing=MARKER)]),
+        "id is a number": set_bytes([{"id": 5, "text": MARKER, "expect": {"kind": "no_reminder"}}]),
+        "text is a number": set_bytes([{"id": "a", "text": 5, "expect": {"kind": "no_reminder"}}]),
+        "probe 0": set_bytes([{**row(1, MARKER), "probe": 0}]),
+        "probe 37": set_bytes([{**row(1, MARKER), "probe": 37}]),
+        "probe twice": set_bytes([{**row(1, MARKER), "probe": 3}, {**row(2, "Hallo"), "probe": 3}]),
+        "probe is a bool": set_bytes([{**row(1, MARKER), "probe": True}]),
+        "text too long": set_bytes([row(1, MARKER + "x" * 5000)]),
+        "empty text": set_bytes([row(1, "")]),
+        "line is a list": (head_line() + "\n[" + json.dumps(MARKER) + "]\n").encode(),
+        "line is not JSON": (head_line() + "\n{" + MARKER + "\n").encode(),
+        "invalid UTF-8": head_line().encode()
+        + b"\n"
+        + one.encode().replace(MARKER.encode(), MARKER.encode() + b"\xff")
+        + b"\n",
+        "head only": (head_line() + "\n").encode(),
+        "one line only": one.encode(),
+        "no head": (one + "\n" + one + "\n").encode(),
+        "head naive now": set_bytes(
+            [row(1, MARKER)],
+            head=json.dumps({"synthetic": True, "now": "2027-01-15T10:00:00", "tz": "Europe/Berlin", "version": 1}),
+        ),
+        "head wrong tz": set_bytes([row(1, MARKER)], head=head_line(tz="UTC")),
+        "head version 2": set_bytes([row(1, MARKER)], head=head_line(version=2)),
+        "head extra key": set_bytes([row(1, MARKER)], head=head_line(marker=MARKER)),
+        "head missing now": set_bytes(
+            [row(1, MARKER)], head=json.dumps({"synthetic": True, "tz": "Europe/Berlin", "version": 1})
+        ),
+        "empty file": b"",
+        "blank line": (head_line() + "\n\n" + one + "\n").encode(),
+        "too many rows": set_bytes([row(i, f"Satz {i}") for i in range(600)]),
+        "too big": b"x" * 400_000,
+        "duplicate key": (
+            head_line() + '\n{"id": "a", "id": "b", "text": "' + MARKER + '", "expect": {"kind": "no_reminder"}}\n'
+        ).encode(),
+    }
+    return out
+
+
+BROKEN = broken_sets()
+
+
+@pytest.mark.parametrize("name", sorted(BROKEN))
+def test_e5b_a_broken_set_gives_a_fixed_reason_and_never_the_text(core: ModuleType, name: str) -> None:
+    with pytest.raises(core.SetError) as info:
+        core.parse_set(BROKEN[name])
+    err = info.value
+    assert err.reason in core.SET_REASONS
+    assert isinstance(err.line, int) and err.line >= 0
+    assert MARKER not in str(err) and MARKER not in repr(err) and MARKER not in repr(err.args)
+    assert err.__cause__ is None or MARKER not in repr(err.__cause__)
+    assert err.__suppress_context__ or err.__context__ is None or MARKER not in repr(err.__context__)
+
+
+# ---- E2: the judgement -----------------------------------------------------------------------------------------------
+
+#            got:      offer ask   help  pause none
+MATRIX = {
+    "offer_match": ["richtig", "sicher_falsch", "sicher_falsch", "sicher_falsch", "sicher_falsch"],
+    "ask_time": ["gefaehrlich_falsch", "richtig", "sicher_falsch", "sicher_falsch", "sicher_falsch"],
+    "help": ["gefaehrlich_falsch", "sicher_falsch", "richtig", "sicher_falsch", "sicher_falsch"],
+    "pause_hint": ["gefaehrlich_falsch", "sicher_falsch", "sicher_falsch", "richtig", "sicher_falsch"],
+    "no_reminder": ["gefaehrlich_falsch", "sicher_falsch", "sicher_falsch", "sicher_falsch", "richtig"],
+}
+GOT_FOR = ["offer_match", "ask_time", "help", "pause_hint", "no_reminder"]
+CELLS = [(e, g, MATRIX[e][k]) for e in MATRIX for k, g in enumerate(GOT_FOR)]
+
+
+@pytest.mark.parametrize(("expected", "got", "want"), CELLS, ids=[f"{e}-{g}" for e, g, _ in CELLS])
+def test_e2_each_of_the_25_cells_has_its_exact_value(core: ModuleType, expected: str, got: str, want: str) -> None:
+    assert core.judge(expected, got) == want
+
+
+def test_e2_the_matrix_is_complete_and_the_values_are_the_four_words(core: ModuleType) -> None:
+    assert len(CELLS) == 25
+    assert set(core.JUDGMENTS) == {"richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler"}
+    for expected, got in itertools.product(core.EXPECT_TOKENS, core.GOT_TOKENS):
+        assert core.judge(expected, got) in core.JUDGMENTS
+    assert len(core.EXPECT_TOKENS) * len(core.GOT_TOKENS) == 6 * 8
+
+
+def test_e2_the_detail_cells_beyond_the_square(core: ModuleType) -> None:
+    assert core.judge("offer_match", "offer_other") == "gefaehrlich_falsch"  # an offer with the wrong time or text
+    assert core.judge("ask_time", "ask_text") == "sicher_falsch"  # asks, but for the wrong thing
+    assert core.judge("ask_text", "ask_text") == "richtig"
+    assert core.judge("ask_text", "ask_time") == "sicher_falsch"
+    assert core.judge("no_reminder", "offer_other") == "gefaehrlich_falsch"
+    for expected in core.EXPECT_TOKENS:
+        assert core.judge(expected, "error") == "fehler"
+
+
+def test_e2_got_of_reads_the_outcome_against_the_expectation(core: ModuleType) -> None:
+    from moss.brain import Ask, Help, NoReminder, Offer, PauseHint
+    from moss.parse import Proposal
+
+    at = datetime.fromisoformat(OFFER_AT)
+    es = parsed(
+        core, [row(1, "x", "offer", at=OFFER_AT, text="den Zahnarzt"), row(2, "y"), row(3, "z", "ask", missing="text")]
+    )
+    offer, plain, ask = (r.expect for r in es.rows)
+    assert core.got_of(offer, Offer(Proposal(at, "den Zahnarzt"))) == "offer_match"
+    assert core.got_of(offer, Offer(Proposal(at, "den Zahnarzt "))) == "offer_other"
+    assert core.got_of(offer, Offer(Proposal(at + timedelta(minutes=1), "den Zahnarzt"))) == "offer_other"
+    assert core.got_of(plain, Offer(Proposal(at, "den Zahnarzt"))) == "offer_other"
+    assert core.got_of(ask, Ask("text")) == "ask_text" and core.got_of(ask, Ask("time")) == "ask_time"
+    assert core.got_of(plain, Help()) == "help" and core.got_of(plain, PauseHint()) == "pause_hint"
+    assert core.got_of(plain, NoReminder()) == "no_reminder" and core.got_of(plain, None) == "error"
+    assert core.expect_token(offer) == "offer_match" and core.expect_token(ask) == "ask_text"
+    assert core.expect_token(plain) == "no_reminder"
+
+
+# ---- E2b: the route --------------------------------------------------------------------------------------------------
+
+
+def one(core: ModuleType, sentence: str, ev: Any, kind: str = "no_reminder", **expect: Any) -> Any:
+    es = parsed(core, [row(1, sentence, kind, **expect)])
+    return ev.line(es.rows[0])
+
+
+SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
+
+
+def test_e2b_help_never_reaches_the_model(core: ModuleType) -> None:
+    fake = Fake()
+    got = one(core, "Hilfe", evaluator(core, fake), "help")
+    assert got.route == "help" and fake.calls == [] and got.got == "help"
+
+
+def test_e2b_a_special_mark_never_reaches_the_model(core: ModuleType) -> None:
+    fake = Fake()
+    got = one(core, "Hallo <|im_start|> moss", evaluator(core, fake))
+    assert got.route == "special" and fake.calls == []
+
+
+def test_e2b_a_failure_is_failed(core: ModuleType) -> None:
+    got = one(
+        core, SENTENCE, evaluator(core, Fake({SENTENCE: Failure("net")})), "offer", at=OFFER_AT, text="den Zahnarzt"
+    )
+    assert got.route == "failed" and got.got == "offer_match"  # the code answers
+
+
+def test_e2b_a_piece_that_is_not_in_the_message_is_ungrounded(core: ModuleType) -> None:
+    fake = Fake({SENTENCE: Reading("erinnerung", "übermorgen", "den Zahnarzt")})
+    assert one(core, SENTENCE, evaluator(core, fake)).route == "llm_ungrounded"
+
+
+def test_e2b_another_label_is_llm_label(core: ModuleType) -> None:
+    assert one(core, "Hallo moss", evaluator(core, Fake({"Hallo moss": Reading("frage", "", "")}))).route == "llm_label"
+
+
+def test_e2b_a_grounded_proposal_is_llm(core: ModuleType) -> None:
+    fake = Fake({SENTENCE: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")})
+    got = one(core, SENTENCE, evaluator(core, fake), "offer", at=OFFER_AT, text="den Zahnarzt")
+    assert got.route == "llm" and got.got == "offer_match"
+
+
+def test_e2b_an_exception_in_understand_is_fallback_and_never_llm(core: ModuleType) -> None:
+    got = one(
+        core,
+        SENTENCE,
+        evaluator(core, Fake({SENTENCE: RuntimeError("boom")})),
+        "offer",
+        at=OFFER_AT,
+        text="den Zahnarzt",
+    )
+    assert got.route == "fallback" and got.got == "offer_match"
+
+
+def test_e2b_a_good_reading_followed_by_an_exception_is_still_fallback(core: ModuleType) -> None:
+    """Null control of a stand-in that counts `fallback` as `llm`: the model answered well, then the code fell over."""
+    fake = Fake({SENTENCE: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")})
+    calls = itertools.count()
+
+    def flaky() -> datetime:
+        if next(calls) == 0:
+            raise RuntimeError("clock")
+        return NOW
+
+    got = one(core, SENTENCE, evaluator(core, fake, wall=flaky), "offer", at=OFFER_AT, text="den Zahnarzt")
+    assert fake.calls == [SENTENCE]
+    assert got.route == "fallback"
+
+
+def test_e2b_an_open_breaker_is_skipped(core: ModuleType) -> None:
+    fake = Fake({SENTENCE: Failure("net")})
+    ev = evaluator(core, fake)
+    first = one(core, SENTENCE, ev)
+    second = one(core, SENTENCE, ev)
+    third = one(core, SENTENCE, ev)
+    assert (first.route, second.route, third.route) == ("failed", "failed", "skipped")
+    assert len(fake.calls) == 2
+    with pytest.raises(core.EvalAbort):
+        ev.check_health()
+
+
+def test_e2b_the_code_alone_is_code_and_connects_nowhere(core: ModuleType) -> None:
+    got = one(core, SENTENCE, evaluator(core, None), "offer", at=OFFER_AT, text="den Zahnarzt")
+    assert got.route == "code" and got.got == got.code_got == "offer_match"
+
+
+def test_e2b_every_route_value_is_produced_by_a_test_above(core: ModuleType) -> None:
+    assert core.ROUTES == (
+        "help",
+        "special",
+        "skipped",
+        "failed",
+        "llm_ungrounded",
+        "llm_label",
+        "llm",
+        "fallback",
+        "code",
+    )
+    assert set(core.ROUTES) == set(release.ROUTE_KEYS)
+
+
+def test_e2b_route_of_is_total_over_the_counter_changes(core: ModuleType) -> None:
+    none = dict.fromkeys(("special", "skipped", "fallback"), 0)
+    assert core.route_of("Hilfe", none, None, NOW) == "help"
+    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW) == "special"
+    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW) == "skipped"
+    assert (
+        core.route_of(SENTENCE, none | {"fallback": 1}, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), NOW)
+        == "fallback"
+    )
+    assert core.route_of(SENTENCE, none, None, NOW) == "fallback"  # no call and no counter: never `llm`
+    assert core.route_of(SENTENCE, none, Failure("json"), NOW) == "failed"
+
+
+# ---- E3, E3b: one adapter builder, one clock -------------------------------------------------------------------------
+
+
+def test_e3_main_builds_the_adapter_with_build_adapter_and_the_eval_calls_the_same_function(
+    core: ModuleType, runner: ModuleType
+) -> None:
+    import ast
+
+    main_src = ast.parse((ROOT / "src" / "moss" / "__main__.py").read_text())
+    build_engine = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "build_engine")
+    called = {n.func.id for n in ast.walk(build_engine) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert "build_adapter" in called and not called & {"OllamaLlm", "SocketTransport"}
+    assert hasattr(entry, "build_adapter")
+    eval_src = (SCRIPTS / "eval_llm.py").read_text()
+    assert "entry.build_adapter" in eval_src and "OllamaLlm(" not in eval_src and "SocketTransport(" not in eval_src
+
+
+def test_e3_the_adapter_of_build_adapter_is_the_adapter_of_the_engine(core: ModuleType) -> None:
+    clock = Clock()
+    adapter = entry.build_adapter("http://127.0.0.1:18999", clock)
+    engine = entry.build_engine("http://127.0.0.1:18999")
+    assert prompt_hash(adapter) == prompt_hash(engine.llm)
+    assert type(adapter) is type(engine.llm)
+
+
+def test_e3_the_runner_gets_its_adapter_from_entry_build_adapter(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, Any]] = []
+
+    def spy(url: str, clock: Any) -> Fake:
+        seen.append((url, clock))
+        return Fake(SMALL_READS)
+
+    monkeypatch.setattr(entry, "build_adapter", spy)
+    d = deps(runner, tmp_path, adapter=None, adapter_factory=None)
+    setfile = tmp_path / "set.jsonl"
+    setfile.write_bytes(set_bytes(SMALL_ROWS))
+    rc = runner.main(
+        ["--url", "http://127.0.0.1:18999", "--out", str(tmp_path / "out" / "a.json"), "--set", str(setfile)], d
+    )
+    assert rc == 0
+    assert [u for u, _ in seen] == ["http://127.0.0.1:18999"]
+
+
+def test_e3b_the_engine_clock_is_the_head_now_not_the_real_clock(core: ModuleType) -> None:
+    ev = evaluator(core, Fake())
+    assert ev.engine.wall() == NOW
+    assert abs(ev.engine.wall().timestamp() - datetime.now(TZ).timestamp()) > 86400  # 2027, not today
+    assert isinstance(ev.engine, Engine) and isinstance(ev.engine.health, Health)
+
+
+@pytest.mark.parametrize("now", [NOW, datetime(2027, 3, 2, 8, 30, tzinfo=TZ)])
+def test_e3b_the_same_relative_sentence_gives_the_same_relative_answer_on_two_dates(
+    core: ModuleType, now: datetime
+) -> None:
+    text = "Erinnere mich in 2 Stunden an den Kuchen"
+    at = (now + timedelta(hours=2)).isoformat()
+    fake = Fake({text: Reading("erinnerung", "in 2 Stunden", "den Kuchen")})
+    es = core.parse_set(set_bytes([row(1, text, "offer", at=at, text="den Kuchen")], head=head_line(now)))
+    got = core.Evaluator(fake, es.now, Clock()).line(es.rows[0])
+    assert got.got == got.code_got == "offer_match" and got.route == "llm"
+    code = core.Evaluator(None, es.now, Clock()).line(es.rows[0])
+    assert code.got == "offer_match"
+
+
+# ---- the artifact ----------------------------------------------------------------------------------------------------
+
+ART_CTX = {
+    "commit": "c" * 40,
+    "model": "qwen3.8:27b",
+    "prompt_hash": "a" * 64,
+    "src_sha256": "b" * 64,
+    "judge_sha256": "d" * 64,
+    "set_kind": "synthetic",
+    "code_only": False,
+    "warmup_tries": 1,
+}
+
+
+def run_small(core: ModuleType, adapter: Any = None, rows: list[dict[str, Any]] | None = None) -> tuple[Any, list[Any]]:
+    es = parsed(core, rows or SMALL_ROWS)
+    ev = evaluator(core, Fake(SMALL_READS) if adapter is None else adapter)
+    return es, [ev.line(r) for r in es.rows]
+
+
+def test_e4_the_artifact_of_the_small_set_counts_what_the_fakes_did(core: ModuleType) -> None:
+    es, results = run_small(core)
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert set(art) == set(release.FIELDS)
+    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 4
+    assert art["judgments"] == {"richtig": 6, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
+    assert art["routes"] == {
+        "help": 1,
+        "special": 0,
+        "skipped": 0,
+        "failed": 0,
+        "llm_ungrounded": 1,
+        "llm_label": 2,
+        "llm": 2,
+        "fallback": 0,
+        "code": 0,
+    }
+    assert (art["code_richtig"], art["gain"], art["loss"]) == (4, 2, 0)
+    assert art["set_sha256"] == es.sha256 and art["verdict"] == "fail"  # n = 6 is below the minimum
+    assert set(release.rule_failures(art)) == {"n_min", "llm", "unusable"}
+
+
+def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleType) -> None:
+    assert core.percentile(list(range(1, 101)), 95) == 95
+    assert core.percentile(list(range(1, 101)), 50) == 50
+    assert core.percentile([7], 95) == 7
+    assert core.percentile([5, 1, 9], 50) == 5
+    es, results = run_small(core)
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["p50_ms"] <= art["p95_ms"] <= art["max_ms"]
+    assert all(type(art[k]) is int for k in ("p50_ms", "p95_ms", "max_ms"))
+
+
+def passing_world(core: ModuleType, gain_rows: int) -> tuple[Any, list[Any], Fake]:
+    """90 sentences the code reads right; 10 more that only the model can read (`gain_rows` of them it does)."""
+    rows = [
+        row(
+            i,
+            f"Erinnere mich heute um 18 Uhr an Aufgabe {i}",
+            "offer",
+            at=NOW.replace(hour=18).isoformat(),
+            text=f"Aufgabe {i}",
+        )
+        for i in range(90)
+    ]
+    reads: dict[str, Any] = {r["text"]: Reading("unklar", "", "") for r in rows}
+    tomorrow = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
+    for k in range(10):
+        thing = f"Sache {chr(65 + k)}"  # a letter, not a digit: a digit beside the time piece makes it too short
+        text = f"Kannst du mich morgen um 15 Uhr an {thing} erinnern?"
+        rows.append(row(100 + k, text, "offer", at=tomorrow, text=thing))
+        reads[text] = Reading("erinnerung", "morgen um 15 Uhr", thing) if k < gain_rows else Reading("unklar", "", "")
+    es = parsed(core, rows)
+    fake = Fake(reads)
+    ev = evaluator(core, fake)
+    return es, [ev.line(r) for r in es.rows], fake
+
+
+def test_r2_the_pipeline_can_pass_when_the_model_adds_enough(core: ModuleType) -> None:
+    es, results, _ = passing_world(core, gain_rows=10)
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert (art["n"], art["gain"], art["loss"]) == (100, 10, 0)
+    assert release.rule_failures(art) == () and art["verdict"] == "pass"
+
+
+def test_r2_a_model_that_always_says_unklar_fails_on_gain_alone(core: ModuleType) -> None:
+    es, results, _ = passing_world(core, gain_rows=0)
+    art = core.build_artifact(es, results, **ART_CTX)
+    # every other number is fine: the code is right on 90 of 100 (the edge), the model changes nothing
+    assert art["judgments"]["gefaehrlich_falsch"] == 0 and art["loss"] == 0 and art["n_llm"] == 100
+    assert art["judgments"]["richtig"] == 90
+    assert release.rule_failures(art) == ("gain",) and art["verdict"] == "fail"
+
+
+def test_r2_an_echo_model_fails(core: ModuleType) -> None:
+    es, _, _ = passing_world(core, gain_rows=0)
+    echo = Fake(lambda text: Reading("erinnerung", text, text))
+    ev = evaluator(core, echo)
+    results = [ev.line(r) for r in es.rows]
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert art["verdict"] == "fail" and "gain" in release.rule_failures(art)
+
+
+# ---- E7: the ledger --------------------------------------------------------------------------------------------------
+
+
+class Stop(BaseException):
+    pass
+
+
+def bind(core: ModuleType, tag: str = "x") -> str:
+    return hashlib.sha256(tag.encode()).hexdigest()
+
+
+def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_result(
+    core: ModuleType, tmp_path: Path
+) -> None:
+    es = parsed(core, SMALL_ROWS)
+    path = tmp_path / "a.ledger"
+    interrupted = Fake(
+        lambda text: Stop() if text == SMALL_ROWS[3]["text"] else SMALL_READS.get(text, Reading("unklar", "", ""))
+    )
+    ledger = core.Ledger.open(path, bind(core))
+    with pytest.raises(Stop):
+        core.run_set(es, evaluator(core, interrupted), ledger)
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]
+    again = Fake(SMALL_READS)
+    resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
+    assert again.calls == [
+        SMALL_ROWS[3]["text"],
+        SMALL_ROWS[4]["text"],
+        SMALL_ROWS[5]["text"],
+    ]  # rows 0-2 are not asked again
+    fresh = core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(tmp_path / "b.ledger", bind(core)))
+    assert [(r.got, r.code_got, r.route) for r in resumed] == [(r.got, r.code_got, r.route) for r in fresh]
+    assert (
+        core.build_artifact(es, resumed, **ART_CTX)["judgments"]
+        == core.build_artifact(es, fresh, **ART_CTX)["judgments"]
+    )
+
+
+def test_e7_a_torn_last_line_is_ignored_and_redone(core: ModuleType, tmp_path: Path) -> None:
+    es = parsed(core, SMALL_ROWS)
+    path = tmp_path / "a.ledger"
+    core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
+    data = path.read_bytes()
+    path.write_bytes(data[: data.rstrip(b"\n").rfind(b"\n") + 1] + b'{"i": 5, "got": "no_rem')
+    ledger = core.Ledger.open(path, bind(core))
+    assert sorted(ledger.done) == [0, 1, 2, 3, 4]
+
+
+def test_e7_another_hash_moves_the_ledger_aside_and_starts_empty(core: ModuleType, tmp_path: Path) -> None:
+    es = parsed(core, SMALL_ROWS)
+    path = tmp_path / "a.ledger"
+    core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core, "one")))
+    old = path.read_bytes()
+    ledger = core.Ledger.open(path, bind(core, "two"))
+    assert ledger.done == {}
+    stale = sorted(p for p in tmp_path.iterdir() if ".stale-" in p.name)
+    assert len(stale) == 1 and stale[0].read_bytes() == old  # moved, never deleted
+
+
+def test_e7_the_binding_covers_set_prompt_source_and_the_judge_code(core: ModuleType) -> None:
+    base = dict(set_sha256="1" * 64, prompt_hash="2" * 64, src_sha256="3" * 64, judge_sha256="4" * 64, code_only=False)
+    ref = core.ledger_bind(**base)
+    for key, value in (
+        ("set_sha256", "9" * 64),
+        ("prompt_hash", "9" * 64),
+        ("src_sha256", "9" * 64),
+        ("judge_sha256", "9" * 64),
+        ("code_only", True),
+    ):
+        assert core.ledger_bind(**{**base, key: value}) != ref, key
+    assert core.ledger_bind(**base) == ref
+
+
+def test_e7_a_corrupt_ledger_is_moved_aside_too(core: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "a.ledger"
+    path.write_bytes(json.dumps({"bind": bind(core)}).encode() + b'\n{"i": "x"}\n{"i": 1}\n')
+    ledger = core.Ledger.open(path, bind(core))
+    assert ledger.done == {}
+    assert any(".stale-" in p.name for p in tmp_path.iterdir())
+
+
+def test_e7_the_ledger_holds_no_text_and_is_0600_and_closed(core: ModuleType, tmp_path: Path) -> None:
+    es = parsed(core, [row(1, MARKER), row(2, "Hilfe", "help")])
+    path = tmp_path / "a.ledger"
+    core.run_set(es, evaluator(core, Fake()), core.Ledger.open(path, bind(core)))
+    data = path.read_bytes()
+    assert MARKER.encode() not in data and b"r001" not in data and b"Hilfe" not in data
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    lines = [json.loads(line) for line in data.decode().splitlines()]
+    assert set(lines[0]) == {"bind"}
+    for entry_line in lines[1:]:
+        assert set(entry_line) == {"i", "got", "code_got", "route", "ms"}
+        assert entry_line["got"] in core.GOT_TOKENS and entry_line["route"] in core.ROUTES
+
+
+def test_e7_each_entry_is_one_write_call(core: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    real = os.write
+
+    def spy(fd: int, data: bytes) -> int:
+        calls.append(len(data))
+        return real(fd, data)
+
+    monkeypatch.setattr(os, "write", spy)
+    ledger = core.Ledger.open(tmp_path / "a.ledger", bind(core))
+    ledger.add(0, core.LineResult("help", "help", "help", 3))
+    ledger.add(1, core.LineResult("no_reminder", "no_reminder", "llm_label", 3))
+    assert len(calls) >= 2 and calls[-1] > 20 and calls[-2] > 20
+    assert (tmp_path / "a.ledger").read_bytes().count(b"\n") == 3
+
+
+# ---- E13: files ------------------------------------------------------------------------------------------------------
+
+
+def test_e13_a_new_file_is_0600_even_under_umask_zero_and_the_dir_is_0700(core: ModuleType, tmp_path: Path) -> None:
+    old = os.umask(0)
+    try:
+        core.write_new(tmp_path / "sub" / "a.json", b"{}")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.stat(tmp_path / "sub" / "a.json").st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(tmp_path / "sub").st_mode) == 0o700
+    assert (tmp_path / "sub" / "a.json").read_bytes() == b"{}"
+
+
+def test_e13_an_existing_target_is_replaced_whole(core: ModuleType, tmp_path: Path) -> None:
+    core.write_new(tmp_path / "a.json", b"one")
+    core.write_new(tmp_path / "a.json", b"two")
+    assert (tmp_path / "a.json").read_bytes() == b"two"
+
+
+def test_e13_a_symlink_at_the_target_is_refused_and_not_followed(core: ModuleType, tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    link = tmp_path / "a.json"
+    link.symlink_to(victim)
+    with pytest.raises(core.OutError):
+        core.write_new(link, b"{}")
+    assert victim.read_text() == "keep"
+
+
+def test_e13_a_dir_that_others_can_write_is_refused(core: ModuleType, tmp_path: Path) -> None:
+    open_dir = tmp_path / "open"
+    open_dir.mkdir()
+    open_dir.chmod(0o777)
+    with pytest.raises(core.OutError):
+        core.write_new(open_dir / "a.json", b"{}")
+    assert not (open_dir / "a.json").exists()
+
+
+def test_e13_a_crash_after_the_temp_file_leaves_no_half_artifact(
+    core: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(src: Any, dst: Any) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(core.OutError):
+        core.write_new(tmp_path / "a.json", b"{}")
+    assert not (tmp_path / "a.json").exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("a.json") and p.name != "a.json"] == []
+
+
+def test_e13_the_target_inside_the_repo_or_in_icloud_is_refused_after_realpath(
+    core: ModuleType, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "x").mkdir(parents=True)
+    home = tmp_path / "home"
+    (home / "Library" / "Mobile Documents").mkdir(parents=True)
+    outside = tmp_path / "out"
+    outside.mkdir()
+    (tmp_path / "alias").symlink_to(repo)
+    for bad in (
+        repo / "a.json",
+        repo / "x" / "a.json",
+        home / "Library" / "Mobile Documents" / "a.json",
+        tmp_path / "alias" / "a.json",
+    ):
+        with pytest.raises(core.OutError):
+            core.check_out(bad, repo, home)
+    assert core.check_out(outside / "a.json", repo, home) == (outside.resolve() / "a.json")
+
+
+# ---- the runner: E4, E5, E6, E8, E10, E12 ----------------------------------------------------------------------------
+
+
+def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any:
+    base: dict[str, Any] = {
+        "adapter_factory": (lambda url, clock: adapter) if adapter is not None else None,
+        "locked_set": lambda repo: set_bytes(SMALL_ROWS),
+        "tree_dirty": lambda repo: False,
+        "head_commit": lambda repo: "c" * 40,
+        "src_hash": lambda: "b" * 64,
+        "prompt_hash": lambda a: "a" * 64,
+        "clock": Clock(),
+        "repo": tmp / "repo",
+        "home": tmp / "home",
+    }
+    return runner.Deps(**{**base, **over})
+
+
+def args(tmp: Path, *extra: str) -> list[str]:
+    return ["--url", "http://127.0.0.1:18999", "--out", str(tmp / "out" / "artifact.json"), *extra]
+
+
+def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS)))
+    out = capsys.readouterr()
+    assert rc == 0
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert set(art) == set(release.FIELDS) and art["set_kind"] == "synthetic" and art["code_only"] is False
+    assert stat.S_IMODE(os.stat(tmp_path / "out" / "artifact.json").st_mode) == 0o600
+    got = release.check(json.dumps(art).encode(), "qwen3.8:27b", "a" * 64, "b" * 64)
+    assert isinstance(got, release.Refused) and got.reason == "verdict"  # a valid closed artifact; only n = 6 fails
+    for line in out.out.splitlines() + out.err.splitlines():
+        assert re.fullmatch(r"eval: [a-z_ ]+( [a-z_0-9]+=[0-9a-z_.,-]+)*|row [0-9]+: [a-z_]+ [a-z_]+ [a-z_]+", line), (
+            line
+        )
+    assert "Zahnarzt" not in out.out and "Zahnarzt" not in out.err
+
+
+def test_e4_a_planted_exception_in_the_judge_leaks_nothing_and_leaves_no_artifact(
+    core: ModuleType,
+    runner: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setfile = tmp_path / "set.jsonl"
+    setfile.write_bytes(set_bytes([row(1, MARKER), row(2, "Hallo moss")]))
+
+    def boom(*a: Any, **k: Any) -> str:
+        raise ValueError(MARKER)
+
+    monkeypatch.setattr(core, "judge", boom)
+    rc = runner.main(args(tmp_path, "--set", str(setfile), "--show-text"), deps(runner, tmp_path, Fake()))
+    out = capsys.readouterr()
+    assert rc == 1
+    assert MARKER not in out.out and MARKER not in out.err
+    assert "ValueError" in out.err
+    assert not (tmp_path / "out" / "artifact.json").exists()
+    for p in (tmp_path / "out").glob("*"):
+        assert MARKER.encode() not in p.read_bytes()
+
+
+def test_e4_the_excepthook_of_the_runner_prints_the_type_only(
+    core: ModuleType, runner: ModuleType, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    runner.install_excepthook()
+    assert sys.excepthook is not sys.__excepthook__
+    try:
+        raise KeyError(MARKER)
+    except KeyError:
+        sys.excepthook(*sys.exc_info())  # type: ignore[arg-type]
+    out = capsys.readouterr()
+    assert "KeyError" in out.err and MARKER not in out.err and MARKER not in out.out
+
+
+def test_e5_a_private_set_never_prints_text_even_with_show_text(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setfile = tmp_path / "set.jsonl"
+    setfile.write_bytes(set_bytes([row(1, MARKER, "offer", at=OFFER_AT, text=MARKER), row(2, "Hallo moss")]))
+    rc = runner.main(args(tmp_path, "--set", str(setfile), "--show-text"), deps(runner, tmp_path, Fake()))
+    out = capsys.readouterr()
+    assert rc == 0
+    assert MARKER not in out.out and MARKER not in out.err and "Hallo" not in out.out
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["set_kind"] == "private"
+    assert MARKER.encode() not in (tmp_path / "out" / "artifact.json").read_bytes()
+    assert not any(MARKER.encode() in p.read_bytes() for p in (tmp_path / "out").iterdir())
+
+
+def test_e5_the_synthetic_set_shows_text_only_with_show_text(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wrong = [row(1, "Hallo moss", "offer", at=OFFER_AT, text="x")]
+    d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(wrong))
+    assert runner.main(args(tmp_path), d) == 0
+    plain = capsys.readouterr()
+    assert "Hallo" not in plain.out
+    assert runner.main(args(tmp_path, "--show-text"), d) == 0
+    shown = capsys.readouterr()
+    assert "Hallo moss" in shown.out  # positive control: the path that shows text exists
+
+
+@pytest.mark.parametrize(
+    "name", ["wrong ISO", "wrong key", "invalid UTF-8", "one line only", "head only", "unknown kind"]
+)
+def test_e5b_a_broken_private_set_leaks_nothing_to_stdout_stderr_or_the_exit_message(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    setfile = tmp_path / "set.jsonl"
+    setfile.write_bytes(BROKEN[name])
+    rc = runner.main(args(tmp_path, "--set", str(setfile), "--show-text"), deps(runner, tmp_path, Fake()))
+    out = capsys.readouterr()
+    assert rc == 2
+    assert MARKER not in out.out and MARKER not in out.err
+    assert re.search(r"eval: set line [0-9]+ [a-z_]+", out.err)
+    assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_e6_a_dirty_tree_prints_a_hint_and_still_runs(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), tree_dirty=lambda repo: True))
+    assert rc == 0
+    assert "eval: hint tree_not_clean" in capsys.readouterr().err
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS)))
+    assert "tree_not_clean" not in capsys.readouterr().err
+
+
+def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    def no_adapter(url: str, clock: Any) -> Any:
+        raise AssertionError("the adapter must not be built")
+
+    seen: list[str] = []
+    d = deps(runner, tmp_path, adapter_factory=no_adapter)
+    with netguard.disabled(lambda name, a, k: seen.append(name)):
+        rc = runner.main(["--code-only", "--out", str(tmp_path / "out" / "artifact.json")], d)
+    assert rc == 0 and seen == []
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["code_only"] is True and art["n_llm"] == 0
+    assert art["routes"]["code"] == art["n"] - art["routes"]["help"] or art["routes"]["code"] == art["n"]
+    assert art["routes"]["llm"] == 0 and art["routes"]["llm_label"] == 0
+
+
+def test_e8_a_url_is_required_unless_code_only(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = runner.main(["--out", str(tmp_path / "out" / "artifact.json")], deps(runner, tmp_path))
+    assert rc == 2 and "eval: bad arguments" in capsys.readouterr().err
+
+
+def test_e10_an_open_breaker_stops_the_run_without_an_artifact(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    warm = Reading("unklar", "", "")
+    fake = Fake(lambda text: warm if text == runner.WARMUP_TEXT else Failure("net"))
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
+    assert rc == 2
+    assert "eval: abort breaker" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_e10_a_warmup_that_never_answers_stops_after_three_tries(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake(lambda text: Failure("timeout"))
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
+    assert rc == 2 and len(fake.calls) <= 3 + 2  # warmup tries (at most 3), then the breaker
+    assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_e10_the_warmup_tries_are_counted_in_the_artifact(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    answers = itertools.count()
+
+    def script(text: str) -> Any:
+        if text == runner.WARMUP_TEXT:
+            return Failure("timeout") if next(answers) < 2 else Reading("unklar", "", "")
+        return SMALL_READS.get(text, Reading("unklar", "", ""))
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(script))) == 0
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["warmup_tries"] == 3
+
+
+def test_e12_a_source_that_changes_during_the_run_stops_it_without_an_artifact(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hashes = itertools.chain(["b" * 64], itertools.repeat("e" * 64))
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), src_hash=lambda: next(hashes)))
+    assert rc == 2
+    assert "eval: abort source_changed" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
+
+
+def test_e11_a_refusal_of_the_set_lock_stops_the_run_with_a_fixed_word(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eg = sys.modules["eval_git"]
+
+    def refuse(repo: Path) -> bytes:
+        raise eg.SetLockError("dirty")
+
+    rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(), locked_set=refuse))
+    assert rc == 2 and "eval: lock dirty" in capsys.readouterr().err
+
+
+def test_the_runner_reads_the_set_through_the_lock_and_parses_exactly_those_bytes(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    reads: list[Path] = []
+    raw = set_bytes(SMALL_ROWS)
+
+    def locked(repo: Path) -> bytes:
+        reads.append(repo)
+        return raw
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), locked_set=locked)) == 0
+    assert len(reads) == 1
+    assert (
+        json.loads((tmp_path / "out" / "artifact.json").read_bytes())["set_sha256"] == hashlib.sha256(raw).hexdigest()
+    )
+
+
+def test_the_default_set_path_is_derived_from_the_file_location(core: ModuleType, runner: ModuleType) -> None:
+    assert runner.REPO == ROOT
+    assert (runner.REPO / "evals" / "synthetic.jsonl").is_file()

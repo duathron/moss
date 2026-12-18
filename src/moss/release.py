@@ -292,12 +292,21 @@ def check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release 
 def src_sha256(root: Path | None = None) -> str:
     """SHA-256 over every `*.py` file below `root` (default: the `moss` package), sorted by relative name.
 
-    Each file contributes its name, its length and its bytes. A file that resolves outside `root` stops the hash.
+    Each file contributes its name, its length and its bytes. A link anywhere below `root` (a folder, a file, of any
+    name) stops the hash: the walk follows none, so no file outside `root` can be part of the code that is measured.
+    A `__pycache__` folder and files that are not `*.py` are not part of it.
     """
     base = (Path(__file__).resolve().parent if root is None else Path(root)).resolve()
     digest = hashlib.sha256()
-    names = sorted(p.relative_to(base).as_posix() for p in base.rglob("*.py"))
-    for name in names:
+    names: list[str] = []
+    for folder, subfolders, files in os.walk(base, followlinks=False, onerror=_walk_failed):
+        if any(os.path.islink(os.path.join(folder, entry)) for entry in (*subfolders, *files)):
+            raise ArtifactError
+        names += [
+            Path(folder, entry).relative_to(base).as_posix() for entry in (*files, *subfolders) if entry.endswith(".py")
+        ]
+        subfolders[:] = [entry for entry in subfolders if entry != "__pycache__"]
+    for name in sorted(names):
         path = (base / name).resolve()
         if not path.is_relative_to(base) or not path.is_file():
             raise ArtifactError
@@ -308,3 +317,7 @@ def src_sha256(root: Path | None = None) -> str:
             raise ArtifactError from None
         digest.update(encoded + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
     return digest.hexdigest()
+
+
+def _walk_failed(error: OSError) -> None:
+    raise ArtifactError

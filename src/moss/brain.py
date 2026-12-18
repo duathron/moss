@@ -371,14 +371,22 @@ def read_result(text: str, result: Reading | Failure, now: datetime) -> LlmResul
     return from_reading(result, _View(text), now)
 
 
-def piece_grounded(text: str, piece: str, *, time: bool) -> bool:
-    """True if `piece` is one place of the message by `ground`; a time piece must not be `span_short` either.
+def pieces_grounded(text: str, when: str, piece: str) -> bool:
+    """True if the non-empty fields of a reply are grounded in the message the way `from_reading` grounds them.
 
-    The same two checks `from_reading` makes, for a caller that holds the message and one piece (the eval of 1e names
-    which replies fit the contract of the model).
+    Both fields set: `ground_pair` (each is one place of the message, and the two share no character). One field
+    set: `ground`. The time piece must not be `span_short` either. An empty field is not checked (its caller decides
+    whether the reply may leave it empty). For a caller that holds the message and the fields (the eval of part 1e
+    names which replies fit the contract of the model).
     """
-    span = ground(_View(text), piece)
-    return span is not None and not (time and span_short(text, *span))
+    view = _View(text)
+    if when and piece:
+        pair = ground_pair(view, when, piece)
+        return pair is not None and not span_short(text, *pair[0])
+    if when:
+        span = ground(view, when)
+        return span is not None and not span_short(text, *span)
+    return not piece or ground(view, piece) is not None
 
 
 def llm_class(code: Outcome, result: LlmResult) -> str:

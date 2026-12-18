@@ -66,7 +66,11 @@ def read_file_once(path: Path, cap: int = MAX_SET_BYTES) -> bytes:
 
 
 def run_git(repo: Path, args: Sequence[str]) -> bytes:
-    """One git call: fixed argv, no shell, the repository as working directory, an explicit environment."""
+    """One git call: fixed argv, no shell, the repository as working directory, an explicit environment.
+
+    Git still reads the repository's own `.git/config` and runs what it names (a `filter.*.clean` command, say): the
+    repository is trusted as the same user's own. The system config is off, `core.fsmonitor` is forced off.
+    """
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": os.environ.get("HOME", "/"),
@@ -112,7 +116,10 @@ def locked_set(repo: Path, git: GitRunner | None = None) -> bytes:
 
 
 def tree_dirty(repo: Path, git: GitRunner | None = None) -> bool:
-    """Information only (an assume-unchanged file hides a change): does git see a change in the working tree?"""
+    """Information only (an assume-unchanged file hides a change): does git see a change in the working tree?
+
+    Like every call of `run_git`, it runs the repo-local config (`filter.*.clean` and the like): same-user trust.
+    """
     runner: GitRunner = git if git is not None else (lambda args: run_git(repo, args))
     return bool(runner(["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
 

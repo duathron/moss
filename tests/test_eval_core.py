@@ -1768,25 +1768,30 @@ def test_p11_a_torn_ledger_is_rewritten_in_ascending_order_and_the_old_file_is_k
     assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 2]  # the rewritten file is a valid ledger
 
 
+HEAD = '{"bind": "x"}\n'  # a ledger head: only a file that starts so is renamed (R8-3)
+
+
 def test_p11_the_stale_name_is_the_first_free_one_up_to_999_and_never_replaces(core: ModuleType, private: Path) -> None:
     path = private / "a.ledger"
-    path.write_text("now")
+    path.write_text(HEAD + "now")
     (private / "a.ledger.stale-1").write_text("first")
     core.Ledger._move_aside(path)
-    assert (private / "a.ledger.stale-1").read_text() == "first" and (private / "a.ledger.stale-2").read_text() == "now"
+    assert (private / "a.ledger.stale-1").read_text() == "first" and (
+        private / "a.ledger.stale-2"
+    ).read_text() == HEAD + "now"
 
 
 def test_p11_the_stale_names_run_out_after_999(core: ModuleType, private: Path) -> None:
     path = private / "a.ledger"
     for number in range(1, 999):
         (private / f"a.ledger.stale-{number}").write_text("x")
-    path.write_text("now")
+    path.write_text(HEAD + "now")
     core.Ledger._move_aside(path)
-    assert (private / "a.ledger.stale-999").read_text() == "now"
-    path.write_text("again")
+    assert (private / "a.ledger.stale-999").read_text() == HEAD + "now"
+    path.write_text(HEAD + "again")
     with pytest.raises(core.OutError):
         core.Ledger._move_aside(path)
-    assert path.read_text() == "again" and not (private / "a.ledger.stale-1000").exists()
+    assert path.read_text() == HEAD + "again" and not (private / "a.ledger.stale-1000").exists()
 
 
 def test_p11_a_ledger_path_that_is_a_dir_is_refused(core: ModuleType, private: Path) -> None:
@@ -1867,13 +1872,6 @@ def test_p13_the_warmup_asks_three_times_then_aborts_and_gives_each_try_a_deadli
     assert sick.deadlines == [100.0 + runner.WARMUP_SECONDS] * 3 and runner.WARMUP_SECONDS == 30.0
     well = DeadlineAdapter(Reading("unklar", "", ""))
     assert runner.warmup(well, lambda: 10.0) == 1 and well.deadlines == [40.0]
-
-
-def test_p13_the_judge_hash_covers_both_eval_files_in_order(core: ModuleType, runner: ModuleType) -> None:
-    expected = hashlib.sha256(
-        (SCRIPTS / "eval_core.py").read_bytes() + b"\0" + (SCRIPTS / "eval_llm.py").read_bytes() + b"\0"
-    ).hexdigest()
-    assert runner.judge_sha256() == expected
 
 
 def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
@@ -2241,7 +2239,7 @@ def test_r7_7_the_identity_check_skips_a_forbidden_folder_that_does_not_exist(co
 
 def fake_source_tree(monkeypatch: pytest.MonkeyPatch, base: Path, names: list[str]) -> None:
     """A source tree that exists only in memory: some volumes cannot hold a name with a lone surrogate."""
-    monkeypatch.setattr(Path, "rglob", lambda self, pattern: [base / name for name in names])
+    monkeypatch.setattr(os, "walk", lambda top, **kw: iter([(str(base), [], names)]))
     monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
     monkeypatch.setattr(Path, "is_file", lambda self: True)
     monkeypatch.setattr(Path, "read_bytes", lambda self: b"x = 1\n")
@@ -2258,3 +2256,270 @@ def test_r7_8_a_source_name_that_cannot_be_encoded_stops_the_hash(
 def test_r7_8_null_control_a_name_that_encodes_is_hashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_source_tree(monkeypatch, tmp_path, ["a.py", "b\u00e4.py"])
     assert re.fullmatch("[0-9a-f]{64}", release.src_sha256(tmp_path))
+
+
+# ---- fix r8: close round 2 ----------------------------------------------------------------------------------
+
+NONE_DELTA = dict.fromkeys(("special", "skipped", "fallback"), 0)
+
+# (message, when, text, kind, missing, production grounds it): the 4 overlap cells of round 2, then null controls
+PARITY_CELLS = [
+    ("Erinnere mich morgen an den Zahnarzt", "morgen an den Zahnarzt", "den Zahnarzt", "ask", "time", False),
+    ("Erinnere mich morgen an den Zahnarzt", "morgen", "morgen an den Zahnarzt", "ask", "time", False),
+    ("Erinnere mich an die Schultasche", "die Schultasche", "die Schultasche", "ask", "time", False),
+    ("Erinnere mich um 15 Uhr", "um 15 Uhr", "15 Uhr", "ask", "text", False),
+    ("Erinnere mich morgen an den Zahnarzt", "morgen", "den Zahnarzt", "ask", "time", True),  # adjacent is fine
+    ("Erinnere mich um 15 Uhr an die Schultasche", "um 15 Uhr", "die Schultasche", "ask", "time", True),
+    ("Erinnere mich morgen an den Zahnarzt", "", "den Zahnarzt", "ask", "time", True),  # an empty field is allowed
+    ("Erinnere mich um 15 Uhr", "um 15 Uhr", "", "ask", "text", True),
+]
+
+
+@pytest.mark.parametrize(("message", "when", "piece", "kind", "missing", "grounded"), PARITY_CELLS)
+def test_r8_1_the_ask_route_agrees_with_the_grounding_of_production(
+    core: ModuleType, message: str, when: str, piece: str, kind: str, missing: str, grounded: bool
+) -> None:
+    from moss import brain
+
+    reading = Reading("erinnerung", when, piece)
+    route = core.route_of(message, NONE_DELTA, reading, NOW, core.Expect(kind, missing=missing))
+    assert route == ("llm" if grounded else "llm_ungrounded")
+    if when and piece:  # production grounds the pair with `ground_pair`: the eval must agree
+        assert grounded == (brain.ground_pair(brain._View(message), when, piece) is not None)
+
+
+def out_dir(tmp: Path) -> Path:
+    folder = tmp / "out"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    return folder
+
+
+def test_r8_2_a_write_that_fails_after_a_full_run_leaves_no_ledger_to_replay(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(path: Path, data: bytes) -> None:
+        raise core.OutError
+
+    monkeypatch.setattr(core, "write_new", broken)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 2
+    folder = tmp_path / "out"
+    assert not (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
+    assert (folder / "artifact.json.ledger.stale-1").exists()  # retired before the write: moved, not deleted
+    monkeypatch.undo()
+    again = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
+    assert len(asked(again, runner)) == len([r for r in SMALL_ROWS if r["text"] != "Hilfe"])  # every line, resumed 0
+
+
+def test_r8_2_a_retire_that_fails_writes_no_artifact_and_the_next_run_resumes(
+    core: ModuleType,
+    runner: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(path: Path) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(core.Ledger, "retire", staticmethod(broken))
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 1
+    assert not (tmp_path / "out" / "artifact.json").exists()  # nothing was released
+    assert (tmp_path / "out" / "artifact.json.ledger").exists()
+    monkeypatch.undo()
+    capsys.readouterr()
+    again = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
+    assert asked(again, runner) == [] and "eval: resumed 6 of 6" in capsys.readouterr().out
+
+
+def test_r8_2_the_target_is_checked_before_the_warmup(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    folder = out_dir(tmp_path)
+    (folder / "victim.txt").write_bytes(b"keep")
+    cases = {
+        "note": lambda p: p.write_bytes(b"my notes"),
+        "link": lambda p: p.symlink_to(folder / "victim.txt"),
+        "fifo": os.mkfifo,
+    }
+    for name, make in cases.items():
+        target = folder / "artifact.json"
+        if target.is_symlink() or target.exists():
+            target.unlink()
+        make(target)
+        fake = Fake(SMALL_READS)
+        assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 2, name
+        assert fake.calls == [], name  # not even the warmup
+        assert not (folder / "artifact.json.ledger").exists(), name
+    assert (folder / "victim.txt").read_bytes() == b"keep"
+
+
+def test_r8_2_null_controls_an_aborted_run_resumes_and_a_normal_run_leaves_one_stale_ledger(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    with pytest.raises(Crash):
+        runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
+    assert (tmp_path / "out" / "artifact.json.ledger").exists()
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
+    folder = tmp_path / "out"
+    assert (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
+    assert sorted(p.name for p in folder.iterdir() if ".stale-" in p.name) == ["artifact.json.ledger.stale-1"]
+
+
+def test_r8_3_a_file_that_is_not_a_ledger_is_never_moved_aside(core: ModuleType, private: Path) -> None:
+    note = private / "a.ledger"
+    note.write_bytes(b"my notes\nsecond line\n")
+    with pytest.raises(core.OutError):
+        core.Ledger.open(note, bind(core))
+    assert note.read_bytes() == b"my notes\nsecond line\n"
+    with pytest.raises(core.OutError):
+        core.Ledger.retire(note)
+    assert note.read_bytes() == b"my notes\nsecond line\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
+    other = private / "b.ledger"
+    other.write_bytes(json.dumps({"bind": "0" * 64, "extra": 1}).encode() + b"\n")  # a head with another key set
+    with pytest.raises(core.OutError):
+        core.Ledger.open(other, bind(core))
+
+
+def test_r8_3_null_control_a_stale_ledger_of_another_bind_is_moved_aside(core: ModuleType, private: Path) -> None:
+    path = private / "a.ledger"
+    ledger_with(core, path, [0, 1])
+    old = path.read_bytes()
+    core.Ledger.open(path, bind(core, "other")).close()
+    assert (private / "a.ledger.stale-1").read_bytes() == old
+    core.Ledger.retire(path)
+    assert not path.exists() and (private / "a.ledger.stale-2").exists()
+
+
+# the value the function of round r7 (rglob, before the walk without links) gave for the tree of the null control below
+PINNED_TREE_HASH = "9d2d4371ab2dd7886159d22ddd58096c02e1ee46d0472586dc9a9e76aa0ed082"
+
+
+def tree(root: Path, files: dict[str, bytes]) -> Path:
+    for name, data in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    return root
+
+
+def test_r8_4_a_symlinked_folder_or_file_below_the_root_stops_the_hash(tmp_path: Path) -> None:
+    outside = tree(tmp_path / "outside", {"evil.py": b"x = 2\n"})
+    root = tree(tmp_path / "root", {"a.py": b"x = 1\n"})
+    (root / "sub").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(release.ArtifactError):
+        release.src_sha256(root)
+    (root / "sub").unlink()
+    (root / "b.py").symlink_to(outside / "evil.py")
+    with pytest.raises(release.ArtifactError):
+        release.src_sha256(root)
+    (root / "b.py").unlink()
+    (root / "notes.txt").symlink_to(outside / "evil.py")  # any link, whatever its name
+    with pytest.raises(release.ArtifactError):
+        release.src_sha256(root)
+
+
+def test_r8_4_null_control_a_plain_tree_hashes_as_the_old_function_did(tmp_path: Path) -> None:
+    root = tree(
+        tmp_path / "root",
+        {
+            "a.py": b"x = 1\n",
+            "pkg/b.py": b"y = 2\n",
+            "pkg/data.txt": b"not python\n",
+            "__pycache__/c.cpython-314.pyc": b"\0\1",
+            "pkg/__pycache__/d.cpython-314.pyc": b"\0\2",
+        },
+    )
+    assert release.src_sha256(root) == PINNED_TREE_HASH
+
+
+def test_r8_5_the_judge_hash_covers_the_git_reader_too(
+    core: ModuleType, runner: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = hashlib.sha256(
+        b"".join((SCRIPTS / f"{name}.py").read_bytes() + b"\0" for name in ("eval_core", "eval_git", "eval_llm"))
+    ).hexdigest()
+    assert runner.judge_sha256() == expected
+    before = runner.judge_sha256()
+    real = Path.read_bytes
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda self: real(self) + b"#" if self.name == "eval_git.py" else real(self)
+    )
+    assert runner.judge_sha256() != before
+
+
+def test_r8_6_a_short_write_leaves_no_temp_file(
+    core: ModuleType, private: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "write", lambda fd, data: len(data) - 1)
+    with pytest.raises(core.OutError):
+        core.write_new(private / "artifact.json", b"{}")
+    assert list(private.iterdir()) == []
+
+
+SHORT_WHEN = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"  # `morgen` stands next to the time piece: too short
+LONE_WHEN = "Erinnere mich um 15 Uhr an den Zahnarzt"
+
+
+@pytest.mark.parametrize(
+    ("message", "when", "piece", "missing", "route"),
+    [
+        (SHORT_WHEN, "um 15 Uhr", "den Zahnarzt", "text", "llm_ungrounded"),  # a pair, the time span is short
+        (SHORT_WHEN, "um 15 Uhr", "", "text", "llm_ungrounded"),  # the time piece alone, short
+        (LONE_WHEN, "um 15 Uhr", "den Zahnarzt", "text", "llm"),  # null controls
+        (LONE_WHEN, "um 15 Uhr", "", "text", "llm"),
+        (SHORT_WHEN, "", "den Zahnarzt", "time", "llm"),  # no time piece, no span rule
+    ],
+)
+def test_r8_1_the_time_piece_must_not_be_short_alone_or_in_a_pair(
+    core: ModuleType, message: str, when: str, piece: str, missing: str, route: str
+) -> None:
+    got = core.route_of(
+        message, NONE_DELTA, Reading("erinnerung", when, piece), NOW, core.Expect("ask", missing=missing)
+    )
+    assert got == route
+
+
+def test_r8_1_an_empty_pair_and_a_lone_text_piece_are_not_refused_by_the_grounding(core: ModuleType) -> None:
+    from moss import brain
+
+    assert brain.pieces_grounded(LONE_WHEN, "", "") is True
+    assert brain.pieces_grounded(LONE_WHEN, "", "den Zahnarzt") is True
+    assert brain.pieces_grounded(LONE_WHEN, "", "den Zahn") is False  # cuts a word
+    assert brain.pieces_grounded(LONE_WHEN, "", "den Hund") is False
+
+
+def test_r8_3_an_empty_file_is_a_ledger_and_a_head_with_a_non_text_bind_is_not(core: ModuleType, private: Path) -> None:
+    empty = private / "a.ledger"
+    empty.write_bytes(b"")
+    core.Ledger.retire(empty)
+    assert not empty.exists() and (private / "a.ledger.stale-1").read_bytes() == b""
+    odd = private / "b.ledger"
+    odd.write_bytes(b'{"bind": 1}\n')
+    with pytest.raises(core.OutError):
+        core.Ledger.retire(odd)
+    assert odd.read_bytes() == b'{"bind": 1}\n'
+    big = private / "c.ledger"
+    big.write_bytes(b'{"bind": "x"}\n' + b"y" * (release.MAX_ARTIFACT + 1))
+    with pytest.raises(core.OutError):
+        core.Ledger.retire(big)  # too big to be a ledger of a set: not renamed either
+
+
+def test_r8_2_a_target_that_cannot_be_looked_at_is_refused(core: ModuleType, private: Path) -> None:
+    (private / "file").write_bytes(b"x")
+    with pytest.raises(core.OutError):
+        core.check_target(private / "file" / "artifact.json")  # below a regular file: not "missing", an error
+    core.check_target(private / "free.json")  # null control: a free name passes
+
+
+def test_r8_4_a_stray_source_file_in_a_cache_folder_is_not_hashed_and_an_unreadable_folder_stops_the_hash(
+    tmp_path: Path,
+) -> None:
+    files = {"a.py": b"x = 1\n", "pkg/b.py": b"y = 2\n", "pkg/data.txt": b"not python\n"}
+    plain = release.src_sha256(tree(tmp_path / "plain", files))
+    cached = release.src_sha256(tree(tmp_path / "cached", {**files, "__pycache__/stray.py": b"z = 3\n"}))
+    assert cached == plain
+    locked = tree(tmp_path / "locked", {**files, "closed/c.py": b"w = 4\n"})
+    (locked / "closed").chmod(0)
+    try:
+        with pytest.raises(release.ArtifactError):
+            release.src_sha256(locked)
+    finally:
+        (locked / "closed").chmod(0o700)

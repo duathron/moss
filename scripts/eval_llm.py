@@ -111,9 +111,9 @@ def warmup(adapter: Llm, clock: Callable[[], float]) -> int:
 
 
 def judge_sha256() -> str:
-    """The hash of the eval code that judges (this file and the core): a changed judge starts a new ledger."""
+    """The hash of the eval code that judges (core, git reader, this file): a changed judge starts a new ledger."""
     digest = hashlib.sha256()
-    for name in ("eval_core", "eval_llm"):
+    for name in ("eval_core", "eval_git", "eval_llm"):
         digest.update((HERE / f"{name}.py").read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -158,6 +158,7 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     if ns.url is None and not ns.code_only:
         parser.error("url")
     out = core.check_out(Path(ns.out), d.repo, d.home)
+    core.check_target(out)  # before the warmup and the first model call: a target that would be refused at the end
     ledger_path = out.with_name(out.name + ".ledger")
     if ns.set_path is not None:
         core.check_not_set(ns.set_path, out, ledger_path)
@@ -205,8 +206,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         code_only=ns.code_only,
         warmup_tries=tries,
     )
+    core.Ledger.retire(ledger_path)  # no complete ledger outlives a finished measurement, whatever happens next
     core.write_new(out, json.dumps(art, indent=2).encode("ascii") + b"\n")
-    core.Ledger.retire(ledger_path)  # a finished run is not a resume point: the same command measures again
     for stream, line in report(es, results, art, kind, ns.show_text, resumed):
         print(line, file=sys.stderr if stream == "err" else sys.stdout)
     return 0

@@ -35,7 +35,7 @@ from moss.brain import (
     Outcome,
     PauseHint,
     combine,
-    piece_grounded,
+    pieces_grounded,
     read_result,
     understand,
 )
@@ -294,11 +294,12 @@ def _label_kinds() -> Mapping[str, str]:
 LABEL_KINDS: Final = _label_kinds()
 
 
-def _piece_fits(text: str, piece: str, *, required: bool, time: bool) -> bool:
-    """A field of the reply: empty if the message has no such piece, else grounded in the message (`brain`'s check)."""
-    if piece == "":
-        return not required
-    return len(piece) <= MAX_MODEL_TEXT and piece_grounded(text, piece, time=time)
+def _fields_fit(text: str, reply: Reading, missing: str | None) -> bool:
+    """The fields of an ask reply: empty only where the message lacks that piece, else grounded as production does."""
+    for piece, lacking in ((reply.when, "time"), (reply.text, "text")):
+        if len(piece) > MAX_MODEL_TEXT or (piece == "" and missing != lacking):
+            return False
+    return pieces_grounded(text, reply.when, reply.text)
 
 
 def route_of(
@@ -315,6 +316,9 @@ def route_of(
     - ask (text missing): `erinnerung`, `when` grounded; `text` empty or grounded. Route `llm`.
     - help: the label that leads to Help (`hilfe`); pause_hint: `pause`; no_reminder: `frage` or `unklar`
       (`LABEL_KINDS`, read off `combine`). Route `llm_label`.
+
+    Grounded means what `from_reading` makes of it (`brain.pieces_grounded`, which calls `ground_pair`): each piece one
+    place of the message, and the two pieces share no character.
 
     `from_reading` calls the empty field of an ask row `Ungrounded`, so the route is not read off its result there.
     Any other `Reading` (a label for another kind, a piece not in the message, a missing required piece) is
@@ -335,9 +339,7 @@ def route_of(
     if expect.kind == "offer":
         return "llm" if isinstance(read_result(text, reading, now), LlmProposal) else "llm_ungrounded"
     if expect.kind == "ask":
-        when_ok = _piece_fits(text, reading.when, required=expect.missing != "time", time=True)
-        text_ok = _piece_fits(text, reading.text, required=expect.missing != "text", time=False)
-        return "llm" if when_ok and text_ok else "llm_ungrounded"
+        return "llm" if _fields_fit(text, reading, expect.missing) else "llm_ungrounded"
     return "llm_ungrounded"
 
 
@@ -492,19 +494,24 @@ def _is_artifact_file(path: Path) -> bool:
     return isinstance(body, dict) and set(body) == set(release.FIELDS)
 
 
+def check_target(target: Path) -> None:
+    """`OutError` unless the target is free or an artifact file (never a note, a link, a folder or a pipe)."""
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise OutError from None
+    if not _is_artifact_file(target):
+        raise OutError
+
+
 def write_new(path: Path, data: bytes) -> None:
     """Write `data` as a whole new file: a temp file in the same folder (0600, never a link), `fsync`, `replace`."""
     target = Path(path)
     directory = target.parent
     _own_private_dir(directory)
-    try:
-        existing: os.stat_result | None = os.lstat(target)
-    except FileNotFoundError:
-        existing = None
-    except OSError:
-        raise OutError from None
-    if existing is not None and not _is_artifact_file(target):
-        raise OutError  # only an artifact (or nothing) is replaced: never a note, a link, a folder or a pipe
+    check_target(target)
     temp = directory / f".{target.name}.tmp{os.getpid()}"
     try:
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -522,7 +529,7 @@ def write_new(path: Path, data: bytes) -> None:
             os.fsync(folder)
         finally:
             os.close(folder)
-    except OSError:
+    except OSError, OutError:  # a short write too: the temp file must not stay
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise OutError from None
@@ -598,7 +605,24 @@ class Ledger:
         return fd
 
     @staticmethod
-    def _move_aside(path: Path) -> None:
+    def _is_ledger(path: Path) -> bool:
+        """An empty file, or one whose first line is a head `{"bind": <text>}` (any hash): the format of a ledger."""
+        try:
+            data = release.read_artifact(path)
+        except release.ArtifactError:
+            return False
+        if data == b"":
+            return True
+        try:
+            head = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+        except ValueError:
+            return False
+        return isinstance(head, dict) and set(head) == {"bind"} and isinstance(head["bind"], str)
+
+    @classmethod
+    def _move_aside(cls, path: Path) -> None:
+        if not cls._is_ledger(path):
+            raise OutError  # only a ledger is renamed: never a note that sits at the ledger's name
         for number in range(1, 1000):
             stale = path.with_name(f"{path.name}.stale-{number}")
             if not os.path.lexists(stale):

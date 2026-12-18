@@ -2523,3 +2523,57 @@ def test_r8_4_a_stray_source_file_in_a_cache_folder_is_not_hashed_and_an_unreada
             release.src_sha256(locked)
     finally:
         (locked / "closed").chmod(0o700)
+
+
+# ---- fix r9: the ledger's name holds a ledger, a torn head is refused ------------------------------------
+
+
+def snapshot(path: Path) -> tuple[str, bytes | None]:
+    if path.is_symlink():
+        return "link", os.readlink(path).encode()
+    return ("dir", None) if path.is_dir() else ("file", path.read_bytes()) if path.is_file() else ("other", None)
+
+
+def test_r9_1_a_torn_or_foreign_head_at_the_ledger_name_is_refused_and_left_alone(
+    core: ModuleType, private: Path
+) -> None:
+    heads = {"torn": b'{"bi', "newline": b"\n", "binary": b"\xff\xfe\x00\n", "other_key": b'{"x": "y"}\n'}
+    for name, content in heads.items():
+        path = private / f"{name}.ledger"
+        path.write_bytes(content)
+        with pytest.raises(core.OutError):
+            core.Ledger.open(path, bind(core))
+        assert path.read_bytes() == content, name
+    assert sorted(p.name for p in private.iterdir()) == sorted(
+        f"{n}.ledger" for n in heads
+    )  # nothing moved, nothing new
+
+
+def test_r9_1_null_controls_an_empty_file_and_a_head_of_another_bind_are_moved_aside(
+    core: ModuleType, private: Path
+) -> None:
+    empty = private / "empty.ledger"
+    empty.write_bytes(b"")
+    core.Ledger.open(empty, bind(core)).close()
+    assert (private / "empty.ledger.stale-1").read_bytes() == b""  # also the retire test of r8 (an empty file)
+    other = private / "other.ledger"
+    ledger_with(core, other, [0])
+    core.Ledger.open(other, bind(core, "other")).close()
+    assert (private / "other.ledger.stale-1").exists()
+
+
+def test_r9_2_a_pipe_a_big_file_a_link_and_a_folder_at_the_ledger_name_are_refused_untouched(
+    core: ModuleType, private: Path
+) -> None:
+    os.mkfifo(private / "fifo.ledger")
+    (private / "big.ledger").write_bytes(b'{"bind": "x"}\n' + b"y" * (release.MAX_ARTIFACT + 1))
+    (private / "real.ledger").write_bytes(json.dumps({"bind": bind(core)}).encode() + b"\n")
+    (private / "link.ledger").symlink_to(private / "real.ledger")
+    (private / "dir.ledger").mkdir()
+    for name in ("fifo", "big", "link", "dir"):
+        path = private / f"{name}.ledger"
+        before = snapshot(path)
+        with pytest.raises(core.OutError):
+            core.Ledger.open(path, bind(core))
+        assert snapshot(path) == before, name
+    assert not [p for p in private.iterdir() if ".stale-" in p.name]

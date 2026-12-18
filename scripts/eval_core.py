@@ -585,7 +585,12 @@ def _entry_of(text: str) -> tuple[int, LineResult] | None:
 
 
 class Ledger:
-    """One appended line per finished line of the set, bound to a hash; a stale or damaged ledger is moved aside."""
+    """One appended line per finished line of the set, bound to a hash.
+
+    Moved aside (`.stale-N`, never deleted): an empty file, or a file whose head is `{"bind": <text>}` of another bind
+    or whose lines after the head are damaged or torn. Refused with `OutError`, file untouched: anything else at the
+    ledger's name, including a torn, partial or non-UTF-8 head, a link, a pipe, a folder or a file over the cap.
+    """
 
     def __init__(self, path: Path, fd: int, done: dict[int, LineResult]) -> None:
         self.path = path
@@ -638,13 +643,14 @@ class Ledger:
 
     @staticmethod
     def _read(path: Path, bind: str) -> tuple[dict[int, LineResult], bool] | None:
-        """(entries, torn tail) of a valid ledger bound to `bind`; None if there is none or it is stale or damaged."""
+        """(entries, torn tail) of a valid ledger bound to `bind`; None if the file cannot be read as one.
+
+        The caller moves a None aside through `_move_aside`, which refuses (OutError) whatever is not a ledger.
+        """
         try:
             data = release.read_artifact(path)  # no link, no pipe, at most MAX_ARTIFACT bytes
         except release.ArtifactError:
-            if not os.path.lexists(path):
-                return None
-            raise OutError from None
+            return None
         torn = bool(data) and not data.endswith(b"\n")
         lines = data.decode("utf-8", errors="replace").split("\n")
         lines.pop()  # the piece after the last newline: empty, or a torn line

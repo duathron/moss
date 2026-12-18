@@ -206,7 +206,9 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         code_only=ns.code_only,
         warmup_tries=tries,
     )
-    core.Ledger.retire(ledger_path)  # no complete ledger outlives a finished measurement, whatever happens next
+    # From here on no complete ledger outlives the measurement. A failure before this line (source_changed, head_commit,
+    # build_artifact) or a failed retire leaves the complete ledger: the next run resumes the same bound measurement.
+    core.Ledger.retire(ledger_path)
     core.write_new(out, json.dumps(art, indent=2).encode("ascii") + b"\n")
     for stream, line in report(es, results, art, kind, ns.show_text, resumed):
         print(line, file=sys.stderr if stream == "err" else sys.stdout)

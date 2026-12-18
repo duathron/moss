@@ -302,5 +302,9 @@ def src_sha256(root: Path | None = None) -> str:
         if not path.is_relative_to(base) or not path.is_file():
             raise ArtifactError
         data = path.read_bytes()
-        digest.update(name.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+        try:
+            encoded = name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ArtifactError from None
+        digest.update(encoded + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
     return digest.hexdigest()

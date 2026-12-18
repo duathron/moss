@@ -450,6 +450,14 @@ def check_out(out: Path | str, repo: Path, home: Path) -> Path:
     for forbidden in (repo.resolve(), (home / "Library" / "Mobile Documents").resolve()):
         if final == forbidden or final.is_relative_to(forbidden):
             raise OutError
+        # By identity too: on a volume that ignores case the spelling of a folder is not its name.
+        for ancestor in final.parents:
+            try:
+                same = os.path.samefile(ancestor, forbidden)
+            except OSError:
+                continue  # one of the two does not exist: they are not the same folder
+            if same:
+                raise OutError
     return final
 
 
@@ -475,6 +483,15 @@ def _write_all(fd: int, data: bytes) -> None:
         raise OutError
 
 
+def _is_artifact_file(path: Path) -> bool:
+    """True for a regular file (no link followed) whose bytes parse as an object with exactly the artifact's keys."""
+    try:
+        body = release.strict_loads(release.read_artifact(path))
+    except release.ArtifactError:
+        return False
+    return isinstance(body, dict) and set(body) == set(release.FIELDS)
+
+
 def write_new(path: Path, data: bytes) -> None:
     """Write `data` as a whole new file: a temp file in the same folder (0600, never a link), `fsync`, `replace`."""
     target = Path(path)
@@ -486,8 +503,8 @@ def write_new(path: Path, data: bytes) -> None:
         existing = None
     except OSError:
         raise OutError from None
-    if existing is not None and stat.S_ISLNK(existing.st_mode):
-        raise OutError
+    if existing is not None and not _is_artifact_file(target):
+        raise OutError  # only an artifact (or nothing) is replaced: never a note, a link, a folder or a pipe
     temp = directory / f".{target.name}.tmp{os.getpid()}"
     try:
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -514,9 +531,13 @@ def write_new(path: Path, data: bytes) -> None:
 # ---- the ledger ------------------------------------------------------------------------------------------------------
 
 
-def ledger_bind(*, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool) -> str:
-    """The one hash a ledger is bound to: the set, the prompt, all moss code, the eval code, the mode."""
+def ledger_bind(
+    *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str, url: str
+) -> str:
+    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode, model and url."""
     parts = {
+        "model": model,
+        "url": url,
         "set": set_sha256,
         "prompt": prompt_hash,
         "src": src_sha256,
@@ -585,14 +606,20 @@ class Ledger:
                 return
         raise OutError
 
+    @classmethod
+    def retire(cls, path: Path) -> None:
+        """Move a finished run's ledger aside (as evidence, never deleted)."""
+        if os.path.lexists(path):
+            cls._move_aside(path)
+
     @staticmethod
     def _read(path: Path, bind: str) -> tuple[dict[int, LineResult], bool] | None:
         """(entries, torn tail) of a valid ledger bound to `bind`; None if there is none or it is stale or damaged."""
         try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            return None
-        except OSError:
+            data = release.read_artifact(path)  # no link, no pipe, at most MAX_ARTIFACT bytes
+        except release.ArtifactError:
+            if not os.path.lexists(path):
+                return None
             raise OutError from None
         torn = bool(data) and not data.endswith(b"\n")
         lines = data.decode("utf-8", errors="replace").split("\n")
@@ -615,6 +642,7 @@ class Ledger:
 
     @classmethod
     def open(cls, path: Path, bind: str) -> Ledger:
+        _own_private_dir(path.parent)
         found = cls._read(path, bind)
         if found is None:
             if os.path.lexists(path):

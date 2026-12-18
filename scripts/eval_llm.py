@@ -118,10 +118,13 @@ def judge_sha256() -> str:
     return digest.hexdigest()
 
 
-def report(es: Any, results: Sequence[Any], art: dict[str, Any], kind: str, show_text: bool) -> list[tuple[str, str]]:
+def report(
+    es: Any, results: Sequence[Any], art: dict[str, Any], kind: str, show_text: bool, resumed: int
+) -> list[tuple[str, str]]:
     """The closed output: (stream, line) pairs. A sentence only for the synthetic set and only with `show_text`."""
     lines = [
         ("out", f"eval: set kind={kind} n={art['n']} distinct={art['n_distinct']}"),
+        ("out", f"eval: resumed {resumed} of {art['n']}"),
         ("out", "eval: judgments " + " ".join(f"{k}={v}" for k, v in art["judgments"].items())),
         ("out", "eval: routes " + " ".join(f"{k}={v}" for k, v in art["routes"].items())),
         (
@@ -173,11 +176,18 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         ph = d.prompt_hash(adapter)
     judge_hash = judge_sha256()
     bind = core.ledger_bind(
-        set_sha256=es.sha256, prompt_hash=ph, src_sha256=src_before, judge_sha256=judge_hash, code_only=ns.code_only
+        set_sha256=es.sha256,
+        prompt_hash=ph,
+        src_sha256=src_before,
+        judge_sha256=judge_hash,
+        code_only=ns.code_only,
+        model=MODEL,
+        url=ns.url or "",
     )
-    tries = 0 if adapter is None else warmup(adapter, d.clock)
-    ledger = core.Ledger.open(ledger_path, bind)
+    ledger = core.Ledger.open(ledger_path, bind)  # first: a folder others can enter is refused before any model call
+    resumed = len(ledger.done)
     try:
+        tries = 0 if adapter is None else warmup(adapter, d.clock)
         results = core.run_set(es, core.Evaluator(adapter, es.now, d.clock), ledger)
     finally:
         ledger.close()
@@ -196,7 +206,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         warmup_tries=tries,
     )
     core.write_new(out, json.dumps(art, indent=2).encode("ascii") + b"\n")
-    for stream, line in report(es, results, art, kind, ns.show_text):
+    core.Ledger.retire(ledger_path)  # a finished run is not a resume point: the same command measures again
+    for stream, line in report(es, results, art, kind, ns.show_text, resumed):
         print(line, file=sys.stderr if stream == "err" else sys.stdout)
     return 0
 

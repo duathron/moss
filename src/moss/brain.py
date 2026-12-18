@@ -366,6 +366,29 @@ def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmRe
     return LlmProposal(proposal)
 
 
+def read_result(text: str, result: Reading | Failure, now: datetime) -> LlmResult:
+    """`from_reading` for a caller that holds the message, not its view (the eval of part 1e names each line's path)."""
+    return from_reading(result, _View(text), now)
+
+
+def pieces_grounded(text: str, when: str, piece: str) -> bool:
+    """True if the non-empty fields of a reply are grounded in the message the way `from_reading` grounds them.
+
+    Both fields set: `ground_pair` (each is one place of the message, and the two share no character). One field
+    set: `ground`. The time piece must not be `span_short` either. An empty field is not checked (its caller decides
+    whether the reply may leave it empty). For a caller that holds the message and the fields (the eval of part 1e
+    names which replies fit the contract of the model).
+    """
+    view = _View(text)
+    if when and piece:
+        pair = ground_pair(view, when, piece)
+        return pair is not None and not span_short(text, *pair[0])
+    if when:
+        span = ground(view, when)
+        return span is not None and not span_short(text, *span)
+    return not piece or ground(view, piece) is not None
+
+
 def llm_class(code: Outcome, result: LlmResult) -> str:
     """The column of the matrix: F failure, N other label, G ungrounded, and for a proposal P (same time and text as
     the code offer, or no code offer to compare), T (other time) or X (same time, other text)."""

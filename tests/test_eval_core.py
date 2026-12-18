@@ -1532,3 +1532,432 @@ def test_the_runner_reads_the_set_through_the_lock_and_parses_exactly_those_byte
 def test_the_default_set_path_is_derived_from_the_file_location(core: ModuleType, runner: ModuleType) -> None:
     assert runner.REPO == ROOT
     assert (runner.REPO / "evals" / "synthetic.jsonl").is_file()
+
+
+# ---- fix r6: the gap rows of the second sweep ------------------------------------------------------------------------
+
+
+def hundred_rows(core: ModuleType) -> Any:
+    return parsed(core, [row(i, f"Hallo moss Nummer {chr(97 + i // 26)}{chr(97 + i % 26)}") for i in range(100)])
+
+
+def test_p1_build_artifact_refuses_results_of_another_length_than_the_set(core: ModuleType) -> None:
+    es = hundred_rows(core)
+    results = [core.LineResult("no_reminder", "no_reminder", "code", 1) for _ in es.rows]
+    with pytest.raises(ValueError):
+        core.build_artifact(es, results[:-1], **ART_CTX)
+    assert core.build_artifact(es, results, **ART_CTX)["n"] == 100  # null control
+
+
+def test_p1_the_durations_of_an_artifact_are_nearest_rank_of_the_set(core: ModuleType) -> None:
+    es = hundred_rows(core)
+    results = [core.LineResult("no_reminder", "no_reminder", "code", i + 1) for i in range(100)]
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert (art["p50_ms"], art["p95_ms"], art["max_ms"]) == (50, 95, 100)
+
+
+def test_p3_percentile_is_exact_nearest_rank(core: ModuleType) -> None:
+    assert core.percentile([], 50) == 0 and core.percentile([], 95) == 0
+    assert core.percentile(range(1, 1001), 50) == 500 and core.percentile(range(1, 1001), 95) == 950
+    assert core.percentile(list(range(101)), 1) == 1
+
+
+def test_p4_a_time_that_is_not_a_string_is_a_set_error(core: ModuleType) -> None:
+    with pytest.raises(core.SetError) as caught:
+        core._when(5, 3, "time")
+    assert (caught.value.line, caught.value.reason) == (3, "time")
+    head = json.dumps({"synthetic": True, "now": 5, "tz": "Europe/Berlin", "version": 1})
+    with pytest.raises(core.SetError) as caught:
+        core.parse_set(set_bytes([row(1, "Hallo moss")], head=head))
+    assert (caught.value.line, caught.value.reason) == (1, "head")
+
+
+@pytest.mark.parametrize(
+    ("fails", "skipped", "stops"),
+    [(2, 0, True), (1, 0, False), (3, 0, True), (0, 1, True), (0, 0, False), (1, 1, True), (2, 1, True)],
+)
+def test_p5_the_breaker_or_a_skipped_line_stops_the_run_each_alone(
+    core: ModuleType, fails: int, skipped: int, stops: bool
+) -> None:
+    ev = evaluator(core, Fake())
+    ev.health.fails = fails
+    ev.health.counts["skipped"] = skipped
+    assert core.BREAKER_FAILS == 2
+    if stops:
+        with pytest.raises(core.EvalAbort) as caught:
+            ev.check_health()
+        assert caught.value.reason == "breaker"
+    else:
+        ev.check_health()
+
+
+@pytest.fixture
+def private(tmp_path: Path) -> Path:
+    path = tmp_path / "private"
+    path.mkdir(mode=0o700)
+    path.chmod(0o700)
+    return path
+
+
+def test_p6_a_private_dir_of_ours_is_accepted(core: ModuleType, private: Path) -> None:
+    core._own_private_dir(private)
+    core._own_private_dir(private / "new" / "deeper")  # made with mode 0700
+
+
+def test_p6_a_symlink_to_a_private_dir_is_refused_even_if_the_link_itself_is_0700(
+    core: ModuleType, tmp_path: Path, private: Path
+) -> None:
+    if not hasattr(os, "lchmod"):
+        pytest.skip("no lchmod on this system")
+    link = tmp_path / "link"
+    link.symlink_to(private, target_is_directory=True)
+    os.lchmod(link, 0o700)  # nothing but the file type is left to refuse it
+    with pytest.raises(core.OutError):
+        core._own_private_dir(link)
+
+
+def test_p6_a_file_or_a_path_below_a_file_is_not_a_dir(core: ModuleType, tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.write_text("x")
+    with pytest.raises(core.OutError):
+        core._own_private_dir(plain)
+    with pytest.raises(core.OutError):
+        core._own_private_dir(plain / "below")
+
+
+def test_p6_a_dir_of_another_owner_is_refused(core: ModuleType, private: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(private).st_uid + 1)
+    with pytest.raises(core.OutError):
+        core._own_private_dir(private)
+
+
+@pytest.mark.parametrize("bit", [0o40, 0o20, 0o10, 0o4, 0o2, 0o1])
+def test_p6_a_dir_that_group_or_others_can_reach_is_refused_bit_by_bit(
+    core: ModuleType, private: Path, bit: int
+) -> None:
+    private.chmod(0o700 | bit)
+    with pytest.raises(core.OutError):
+        core._own_private_dir(private)
+
+
+def test_p7_the_repo_and_icloud_folders_are_compared_after_realpath(core: ModuleType, tmp_path: Path) -> None:
+    real_repo = tmp_path / "real_repo"
+    real_repo.mkdir()
+    repo_link = tmp_path / "repo_link"
+    repo_link.symlink_to(real_repo, target_is_directory=True)
+    home = tmp_path / "home"
+    (home / "Library").mkdir(parents=True)
+    with pytest.raises(core.OutError):
+        core.check_out(real_repo / "a.json", repo_link, home)
+    real_cloud = tmp_path / "real_cloud"
+    real_cloud.mkdir()
+    (home / "Library" / "Mobile Documents").symlink_to(real_cloud, target_is_directory=True)
+    with pytest.raises(core.OutError):
+        core.check_out(real_cloud / "a.json", tmp_path / "elsewhere", home)
+    other = tmp_path / "other"
+    other.mkdir()
+    assert core.check_out(other / "a.json", real_repo, home) == other.resolve() / "a.json"  # null control
+
+
+def test_p8_the_set_is_found_by_real_path_even_if_nothing_exists_yet(core: ModuleType, tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(core.OutError):
+        core.check_not_set(link / "x", real / "x")
+    with pytest.raises(core.OutError):
+        core.check_not_set(real / "x", link / "x")
+    with pytest.raises(core.OutError):
+        core.check_not_set(tmp_path / "none", tmp_path / "none")
+    core.check_not_set(tmp_path / "none", tmp_path / "other")  # null control
+
+
+def test_p9_the_duration_bound_is_one_whole_number_from_0_to_the_cap(core: ModuleType) -> None:
+    assert core._ms_ok(0) and core._ms_ok(release.MAX_MS) and core._ms_ok(1)
+    for bad in (-1, True, 1.0, release.MAX_MS + 1, "5", None):
+        assert not core._ms_ok(bad), bad
+
+
+def test_p9_an_entry_with_a_bad_duration_is_not_written_and_says_timing(core: ModuleType) -> None:
+    with pytest.raises(core.EvalAbort) as caught:
+        core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", -1))
+    assert caught.value.reason == "timing"
+    assert core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", 0)).endswith(b"\n")
+
+
+def entry_text(**over: Any) -> str:
+    body = {"i": 0, "got": "no_reminder", "code_got": "no_reminder", "route": "code", "ms": 1} | over
+    return json.dumps(body)
+
+
+def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleType) -> None:
+    parsed_entry = core._entry_of(entry_text(i=3, got="offer_match", code_got="ask_time", route="llm", ms=7))
+    assert parsed_entry == (3, core.LineResult("offer_match", "ask_time", "llm", 7))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "5",
+        '["i", "got", "code_got", "route", "ms"]',
+        "null",
+        entry_text(extra=1),
+        entry_text(i=True),
+        entry_text(i=-1),
+        entry_text(i="0"),
+        entry_text(i=1.0),
+        entry_text(ms=-1),
+        entry_text(ms=True),
+        entry_text(ms=release.MAX_MS + 1),
+        entry_text(got="nonsense"),
+        entry_text(code_got="nonsense"),
+        entry_text(route="nonsense"),
+        entry_text(got="nonsense", code_got="nonsense"),
+        entry_text(got="nonsense", route="nonsense"),
+        entry_text(code_got="nonsense", route="nonsense"),
+        json.dumps({"i": 0, "got": "no_reminder", "code_got": "no_reminder", "route": "code"}),
+        "{",
+    ],
+)
+def test_p10_an_entry_that_is_not_exactly_a_valid_entry_is_none(core: ModuleType, text: str) -> None:
+    assert core._entry_of(text) is None
+
+
+def ledger_with(core: ModuleType, path: Path, indexes: list[int]) -> None:
+    ledger = core.Ledger.open(path, bind(core))
+    for index in indexes:
+        ledger.add(index, core.LineResult("no_reminder", "no_reminder", "code", 1))
+    ledger.close()
+
+
+def test_p11_create_never_replaces_a_file_that_exists(core: ModuleType, private: Path) -> None:
+    path = private / "a.ledger"
+    path.write_text("keep")
+    with pytest.raises(core.OutError):
+        core.Ledger._create(path, bind(core), {})
+    assert path.read_text() == "keep"
+
+
+def test_p11_a_torn_ledger_is_rewritten_in_ascending_order_and_the_old_file_is_kept(
+    core: ModuleType, private: Path
+) -> None:
+    path = private / "a.ledger"
+    ledger_with(core, path, [2, 0])
+    with path.open("ab") as handle:
+        handle.write(b'{"i": 5, "got": "no_rem')  # a torn last line
+    opened = core.Ledger.open(path, bind(core))
+    opened.close()
+    assert sorted(opened.done) == [0, 2]
+    lines = path.read_text().splitlines()
+    assert [json.loads(line)["i"] for line in lines[1:]] == [0, 2] and path.read_text().endswith("\n")
+    assert (private / "a.ledger.stale-1").exists()
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 2]  # the rewritten file is a valid ledger
+
+
+def test_p11_the_stale_name_is_the_first_free_one_up_to_999_and_never_replaces(core: ModuleType, private: Path) -> None:
+    path = private / "a.ledger"
+    path.write_text("now")
+    (private / "a.ledger.stale-1").write_text("first")
+    core.Ledger._move_aside(path)
+    assert (private / "a.ledger.stale-1").read_text() == "first" and (private / "a.ledger.stale-2").read_text() == "now"
+
+
+def test_p11_the_stale_names_run_out_after_999(core: ModuleType, private: Path) -> None:
+    path = private / "a.ledger"
+    for number in range(1, 999):
+        (private / f"a.ledger.stale-{number}").write_text("x")
+    path.write_text("now")
+    core.Ledger._move_aside(path)
+    assert (private / "a.ledger.stale-999").read_text() == "now"
+    path.write_text("again")
+    with pytest.raises(core.OutError):
+        core.Ledger._move_aside(path)
+    assert path.read_text() == "again" and not (private / "a.ledger.stale-1000").exists()
+
+
+def test_p11_a_ledger_path_that_is_a_dir_is_refused(core: ModuleType, private: Path) -> None:
+    (private / "a.ledger").mkdir()
+    with pytest.raises(core.OutError):
+        core.Ledger.open(private / "a.ledger", bind(core))
+
+
+def test_p11_a_symlinked_valid_ledger_is_refused(core: ModuleType, tmp_path: Path, private: Path) -> None:
+    ledger_with(core, private / "real.ledger", [0])
+    (private / "link.ledger").symlink_to(private / "real.ledger")
+    with pytest.raises(core.OutError):
+        core.Ledger.open(private / "link.ledger", bind(core))
+
+
+def test_p11_a_valid_ledger_that_cannot_be_written_is_refused(core: ModuleType, private: Path) -> None:
+    ledger_with(core, private / "a.ledger", [0])
+    (private / "a.ledger").chmod(0o400)
+    with pytest.raises(core.OutError):
+        core.Ledger.open(private / "a.ledger", bind(core))
+
+
+def test_p11_a_reopened_ledger_keeps_its_lines_and_appends(core: ModuleType, private: Path) -> None:
+    path = private / "a.ledger"
+    ledger_with(core, path, [0, 1])
+    before = path.read_bytes()
+    reopened = core.Ledger.open(path, bind(core))
+    reopened.add(2, core.LineResult("no_reminder", "no_reminder", "code", 1))
+    reopened.close()
+    after = path.read_bytes()
+    assert after.startswith(before) and len(after.splitlines()) == len(before.splitlines()) + 1
+    assert not (private / "a.ledger.stale-1").exists()
+
+
+@pytest.mark.parametrize("damage", ["bytes", "empty", "duplicate"])
+def test_p11_a_damaged_ledger_is_moved_aside_and_started_again(core: ModuleType, private: Path, damage: str) -> None:
+    path = private / "a.ledger"
+    ledger_with(core, path, [0, 1])
+    if damage == "bytes":
+        path.write_bytes(path.read_bytes().replace(b"no_reminder", b"no_re\xffminder", 1))
+    elif damage == "empty":
+        path.write_bytes(b"")
+    else:
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b"".join([*lines, lines[1]]))
+    reopened = core.Ledger.open(path, bind(core))
+    reopened.close()
+    assert reopened.done == {} and (private / "a.ledger.stale-1").exists()
+    assert json.loads(path.read_text().splitlines()[0]) == {"bind": bind(core)}
+
+
+def test_p12_only_failed_and_skipped_lines_are_asked_again(core: ModuleType, private: Path) -> None:
+    assert tuple(core.RETRY_ROUTES) == ("failed", "skipped")
+    path = private / "a.ledger"
+    ledger = core.Ledger.open(path, bind(core))
+    for index, route in enumerate(("fallback", "failed", "skipped", "llm")):
+        ledger.add(index, core.LineResult("no_reminder", "no_reminder", route, 1))
+    ledger.close()
+    assert {i: r.route for i, r in core.Ledger.open(path, bind(core)).done.items()} == {0: "fallback", 3: "llm"}
+
+
+class DeadlineAdapter:
+    def __init__(self, answer: Any) -> None:
+        self.answer, self.deadlines = answer, []
+
+    def read(self, text: str, deadline: float) -> Any:
+        self.deadlines.append(deadline)
+        return self.answer
+
+
+def test_p13_the_warmup_asks_three_times_then_aborts_and_gives_each_try_a_deadline(
+    core: ModuleType, runner: ModuleType
+) -> None:
+    sick = DeadlineAdapter(Failure("net"))
+    with pytest.raises(core.EvalAbort) as caught:
+        runner.warmup(sick, lambda: 100.0)
+    assert caught.value.reason == "warmup"
+    assert sick.deadlines == [100.0 + runner.WARMUP_SECONDS] * 3 and runner.WARMUP_SECONDS == 30.0
+    well = DeadlineAdapter(Reading("unklar", "", ""))
+    assert runner.warmup(well, lambda: 10.0) == 1 and well.deadlines == [40.0]
+
+
+def test_p13_the_judge_hash_covers_both_eval_files_in_order(core: ModuleType, runner: ModuleType) -> None:
+    expected = hashlib.sha256(
+        (SCRIPTS / "eval_core.py").read_bytes() + b"\0" + (SCRIPTS / "eval_llm.py").read_bytes() + b"\0"
+    ).hexdigest()
+    assert runner.judge_sha256() == expected
+
+
+def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "repo").mkdir(mode=0o700)  # private folders: only the place itself may be the reason to refuse
+    cloud = tmp_path / "home" / "Library" / "Mobile Documents"
+    cloud.mkdir(parents=True)
+    cloud.chmod(0o700)
+    fine = tmp_path / "fine"
+    fine.mkdir(mode=0o700)
+    argv = ["--url", "http://127.0.0.1:18999", "--out", str(fine / "a.json")]
+    assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 0  # null control
+    capsys.readouterr()
+    for target in (tmp_path / "repo" / "a.json", cloud / "a.json"):
+        argv = ["--url", "http://127.0.0.1:18999", "--out", str(target)]
+        assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 2
+        assert "eval: output refused" in capsys.readouterr().err
+        assert not target.exists()
+
+
+def test_p13_a_code_only_artifact_has_no_prompt_and_no_warmup(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    assert runner.main(args(tmp_path, "--code-only"), deps(runner, tmp_path)) == 0
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["prompt_hash"] == "0" * 64 and art["warmup_tries"] == 0 and art["code_only"] is True
+
+
+def run_twice(
+    runner: ModuleType,
+    tmp: Path,
+    first: dict[str, Any],
+    second: dict[str, Any],
+    first_extra: tuple[str, ...] = (),
+    second_extra: tuple[str, ...] = (),
+    between: Callable[[], None] | None = None,
+) -> bool:
+    """Two runs on one --out; True if the second moved the ledger of the first aside (its inputs differ)."""
+    assert runner.main(args(tmp, *first_extra), deps(runner, tmp, Fake(SMALL_READS), **first)) == 0
+    if between is not None:
+        between()
+    assert runner.main(args(tmp, *second_extra), deps(runner, tmp, Fake(SMALL_READS), **second)) == 0
+    return (tmp / "out" / "artifact.json.ledger.stale-1").exists()
+
+
+def test_p13_null_control_the_same_inputs_keep_the_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    assert run_twice(runner, tmp_path, {}, {}) is False
+
+
+def test_p13_another_set_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    other = {"locked_set": lambda repo: set_bytes(SMALL_ROWS[:5])}
+    assert run_twice(runner, tmp_path, {}, other) is True
+
+
+def test_p13_another_prompt_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    assert run_twice(runner, tmp_path, {}, {"prompt_hash": lambda a: "c" * 64}) is True
+
+
+def test_p13_another_source_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    other = {"src_at_import": "c" * 64, "src_hash": lambda: "c" * 64}
+    assert run_twice(runner, tmp_path, {}, other) is True
+
+
+def test_p13_another_judge_starts_a_new_ledger(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run_twice(
+        runner, tmp_path, {}, {}, between=lambda: monkeypatch.setattr(runner, "judge_sha256", lambda: "f" * 64)
+    )
+
+
+def test_p13_another_mode_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    same_prompt = {"prompt_hash": lambda a: "0" * 64}  # what the code-only run uses, so only the mode differs
+    assert run_twice(runner, tmp_path, same_prompt, same_prompt, first_extra=("--code-only",)) is True
+
+
+def test_p13_a_source_hash_that_cannot_be_read_is_a_refusal_not_a_crash(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken() -> str:
+        raise release.ArtifactError
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), src_hash=broken)) == 2
+    assert "eval: output refused" in capsys.readouterr().err
+
+
+def test_p14_build_adapter_gives_the_transport_the_clock_it_was_given(
+    core: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    class Spy:
+        def __init__(self, target: Any, clock: Any) -> None:
+            seen.append(clock)
+
+    monkeypatch.setattr(entry, "SocketTransport", Spy)
+    tick = Clock()
+    entry.build_adapter("http://127.0.0.1:18999", tick)
+    assert seen == [tick]

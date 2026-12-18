@@ -1628,11 +1628,10 @@ def test_p6_a_private_dir_of_ours_is_accepted(core: ModuleType, private: Path) -
 def test_p6_a_symlink_to_a_private_dir_is_refused_even_if_the_link_itself_is_0700(
     core: ModuleType, tmp_path: Path, private: Path
 ) -> None:
-    if not hasattr(os, "lchmod"):
-        pytest.skip("no lchmod on this system")
     link = tmp_path / "link"
     link.symlink_to(private, target_is_directory=True)
-    os.lchmod(link, 0o700)  # nothing but the file type is left to refuse it
+    if hasattr(os, "lchmod"):  # macOS: a link can be 0700; elsewhere its mode is fixed and the type refuses it alone
+        os.lchmod(link, 0o700)  # nothing but the file type is left to refuse it
     with pytest.raises(core.OutError):
         core._own_private_dir(link)
 
@@ -2226,21 +2225,26 @@ def case_insensitive(directory: Path) -> bool:
 def test_r7_7_the_repo_and_icloud_are_refused_by_identity_not_only_by_spelling(
     core: ModuleType, tmp_path: Path
 ) -> None:
-    if not case_insensitive(tmp_path):
-        pytest.skip("this test volume is case-sensitive: a changed case is another folder here")
     repo = tmp_path / "Repo"
     repo.mkdir()
     cloud = tmp_path / "Home" / "Library" / "Mobile Documents"
     cloud.mkdir(parents=True)
     other = tmp_path / "other"
     other.mkdir()
-    with pytest.raises(core.OutError):
-        core.check_out(tmp_path / "REPO" / "a.json", repo, tmp_path / "Home")
-    with pytest.raises(core.OutError):
-        core.check_out(tmp_path / "REPO" / "deeper" / "a.json", repo, tmp_path / "Home")
-    with pytest.raises(core.OutError):
-        core.check_out(tmp_path / "Home" / "library" / "mobile documents" / "a.json", repo, tmp_path / "Home")
-    assert core.check_out(other / "a.json", repo, tmp_path / "Home") == other.resolve() / "a.json"  # null control
+    home = tmp_path / "Home"
+    if case_insensitive(tmp_path):  # the changed spelling names the same folder: refused by identity
+        with pytest.raises(core.OutError):
+            core.check_out(tmp_path / "REPO" / "a.json", repo, home)
+        with pytest.raises(core.OutError):
+            core.check_out(tmp_path / "REPO" / "deeper" / "a.json", repo, home)
+        with pytest.raises(core.OutError):
+            core.check_out(home / "library" / "mobile documents" / "a.json", repo, home)
+    else:  # a case-sensitive volume: the changed spelling is another, real folder and is not refused
+        (tmp_path / "REPO").mkdir()
+        (home / "library" / "mobile documents").mkdir(parents=True)
+        for out in (tmp_path / "REPO" / "a.json", home / "library" / "mobile documents" / "a.json"):
+            assert core.check_out(out, repo, home) == out.resolve()
+    assert core.check_out(other / "a.json", repo, home) == other.resolve() / "a.json"  # null control
 
 
 def test_r7_7_the_identity_check_skips_a_forbidden_folder_that_does_not_exist(core: ModuleType, tmp_path: Path) -> None:

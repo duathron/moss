@@ -115,15 +115,6 @@ def locked_set(repo: Path, git: GitRunner | None = None) -> bytes:
     return raw
 
 
-def tree_dirty(repo: Path, git: GitRunner | None = None) -> bool:
-    """Information only (an assume-unchanged file hides a change): does git see a change in the working tree?
-
-    Like every call of `run_git`, it runs the repo-local config (`filter.*.clean` and the like): same-user trust.
-    """
-    runner: GitRunner = git if git is not None else (lambda args: run_git(repo, args))
-    return bool(runner(["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
-
-
 def head_commit(repo: Path, git: GitRunner | None = None) -> str:
     """The 40 hex characters of `HEAD`, or "unknown" (information only: a squash merge makes it unreachable)."""
     runner: GitRunner = git if git is not None else (lambda args: run_git(repo, args))

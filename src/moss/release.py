@@ -6,6 +6,7 @@ artifact. The thresholds are constants of this file: the artifact has no field f
 here again from the counts, never read from the artifact. Part 1e-1 only builds the check; nothing calls it yet.
 """
 
+import _imp
 import hashlib
 import json
 import os
@@ -289,18 +290,29 @@ def check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release 
         return Refused("schema")
 
 
+# What Python imports in place of a source file: a compiled module, a bytecode file without its source (the suffixes
+# of `importlib.machinery.all_suffixes()` but `.py`; this module may not import `importlib`, a test pins the two lists
+# together) and a `.pth` file (run by `site` at start).
+NOT_SOURCE_SUFFIXES: Final = (*_imp.extension_suffixes(), ".pyc", ".pth")
+
+
 def src_sha256(root: Path | None = None) -> str:
     """SHA-256 over every `*.py` file below `root` (default: the `moss` package), sorted by relative name.
 
     Each file contributes its name, its length and its bytes. A link anywhere below `root` (a folder, a file, of any
     name) stops the hash: the walk follows none, so no file outside `root` can be part of the code that is measured.
-    A `__pycache__` folder and files that are not `*.py` are not part of it.
+    A file Python could import in place of source (`importlib.machinery.all_suffixes()` but `.py`: a compiled
+    module, a `.pyc` beside its module) and any `*.pth` stop the hash too. A `__pycache__` folder is not looked into
+    (a pyc there is checked against its source by Python; one made to skip that check is a deliberate act of the
+    same user) and other files (`.txt`, `.json`) are not part of the hash.
     """
     base = (Path(__file__).resolve().parent if root is None else Path(root)).resolve()
     digest = hashlib.sha256()
     names: list[str] = []
     for folder, subfolders, files in os.walk(base, followlinks=False, onerror=_walk_failed):
         if any(os.path.islink(os.path.join(folder, entry)) for entry in (*subfolders, *files)):
+            raise ArtifactError
+        if any(entry.endswith(NOT_SOURCE_SUFFIXES) for entry in files):
             raise ArtifactError
         names += [
             Path(folder, entry).relative_to(base).as_posix() for entry in (*files, *subfolders) if entry.endswith(".py")
@@ -310,7 +322,10 @@ def src_sha256(root: Path | None = None) -> str:
         path = (base / name).resolve()
         if not path.is_relative_to(base) or not path.is_file():
             raise ArtifactError
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise ArtifactError from None
         try:
             encoded = name.encode("utf-8")
         except UnicodeEncodeError:

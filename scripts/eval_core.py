@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import os
+import pwd
 import re
 import stat
 import unicodedata
@@ -449,7 +450,9 @@ def check_out(out: Path | str, repo: Path, home: Path) -> Path:
     """The resolved output path, or `OutError` if it lies in the repository or in iCloud Drive (after `realpath`)."""
     path = Path(out)
     final = path.parent.resolve() / path.name
-    for forbidden in (repo.resolve(), (home / "Library" / "Mobile Documents").resolve()):
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)  # $HOME can point elsewhere; the account's folder does not move
+    clouds = {(base / "Library" / "Mobile Documents").resolve() for base in (home, account)}
+    for forbidden in (repo.resolve(), *sorted(clouds)):
         if final == forbidden or final.is_relative_to(forbidden):
             raise OutError
         # By identity too: on a volume that ignores case the spelling of a folder is not its name.
@@ -554,9 +557,6 @@ def ledger_bind(
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()
 
 
-RETRY_ROUTES: Final = ("failed", "skipped")  # a line that did not measure the model is asked again on resume
-
-
 def _ms_ok(ms: object) -> bool:
     """The one bound of a duration: a whole number of milliseconds from 0 to the cap of the artifact."""
     return type(ms) is int and 0 <= ms <= release.MAX_MS
@@ -599,14 +599,29 @@ class Ledger:
 
     @staticmethod
     def _create(path: Path, bind: str, entries: dict[int, LineResult]) -> int:
+        """A new ledger with its head and `entries`, all or nothing: written to a temp file, linked into place."""
         _own_private_dir(path.parent)
+        temp = path.parent / f".{path.name}.tmp{os.getpid()}"
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(temp, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         except OSError:
             raise OutError from None
-        _write_all(fd, json.dumps({"bind": bind}).encode("ascii") + b"\n")
-        for index in sorted(entries):
-            _write_all(fd, _entry_line(index, entries[index]))
+        try:
+            try:
+                _write_all(fd, json.dumps({"bind": bind}).encode("ascii") + b"\n")
+                for index in sorted(entries):
+                    _write_all(fd, _entry_line(index, entries[index]))
+                os.fsync(fd)
+                os.link(temp, path)  # fails if the name is taken: nothing is replaced
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp)
+        except OSError, OutError:
+            os.close(fd)
+            raise OutError from None
+        except BaseException:
+            os.close(fd)
+            raise
         return fd
 
     @staticmethod
@@ -679,7 +694,9 @@ class Ledger:
                 cls._move_aside(path)
             return cls(path, cls._create(path, bind, {}), {})
         done, torn = found
-        kept = {index: result for index, result in done.items() if result.route not in RETRY_ROUTES}
+        # A line that called the model is final, a failed one too (asking it again re-rolls the measurement). Only a
+        # line the open breaker kept from calling the model (`skipped`) is asked again.
+        kept = {index: result for index, result in done.items() if result.route != "skipped"}
         if torn or len(kept) != len(done):
             cls._move_aside(path)  # the old file stays as evidence; the new one holds the finished lines only
             return cls(path, cls._create(path, bind, kept), kept)

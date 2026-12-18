@@ -213,25 +213,6 @@ def test_e6_run_git_failure_is_a_fixed_refusal(eg: ModuleType, repo: Path) -> No
     assert info.value.reason == "git_failed"
 
 
-def test_e6_a_dirty_tree_is_reported_as_a_hint_only(eg: ModuleType, repo: Path) -> None:
-    assert eg.tree_dirty(repo) is False
-    (repo / "new.txt").write_text("x")
-    assert eg.tree_dirty(repo) is True
-    assert eg.tree_dirty(repo, git=lambda args: b"") is False
-    assert eg.tree_dirty(repo, git=lambda args: b"?? x\0") is True
-
-
-def test_e6_the_status_call_is_the_porcelain_one_with_all_untracked_files(eg: ModuleType, repo: Path) -> None:
-    seen: list[Sequence[str]] = []
-
-    def runner(args: Sequence[str]) -> bytes:
-        seen.append(tuple(args))
-        return b""
-
-    eg.tree_dirty(repo, git=runner)
-    assert seen == [("status", "--porcelain=v1", "-z", "--untracked-files=all")]
-
-
 def test_e6_head_commit_is_a_hex_word_or_unknown(eg: ModuleType, repo: Path) -> None:
     got = eg.head_commit(repo)
     assert len(got) == 40 and set(got) <= set("0123456789abcdef")

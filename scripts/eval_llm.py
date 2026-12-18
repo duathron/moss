@@ -61,7 +61,6 @@ class Deps:
 
     adapter_factory: Callable[[str, Callable[[], float]], Llm] | None
     locked_set: Callable[[Path], bytes]
-    tree_dirty: Callable[[Path], bool]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
     src_at_import: str
@@ -75,7 +74,6 @@ def default_deps() -> Deps:
     return Deps(
         adapter_factory=None,
         locked_set=eg.locked_set,
-        tree_dirty=eg.tree_dirty,
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
         src_at_import=IMPORTED_SRC,
@@ -141,7 +139,7 @@ def report(
         if judgment == "richtig" or shown >= MAX_ROW_LINES:
             continue
         shown += 1
-        tail = f" {row.text}" if show_text and kind == "synthetic" else ""
+        tail = f" {ascii(row.text)}" if show_text and kind == "synthetic" else ""
         lines.append(("out", f"row {row.number}: {result.got} {result.route} {judgment}{tail}"))
     return lines
 
@@ -163,11 +161,6 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     if ns.set_path is not None:
         core.check_not_set(ns.set_path, out, ledger_path)
     raw, kind = _read_set(ns, d)
-    try:
-        if d.tree_dirty(d.repo):
-            print("eval: hint tree_not_clean", file=sys.stderr)
-    except eg.SetLockError:
-        print("eval: hint tree_unknown", file=sys.stderr)
     es = core.parse_set(raw)
     src_before = d.src_at_import
     adapter = None

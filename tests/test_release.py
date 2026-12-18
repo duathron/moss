@@ -578,6 +578,192 @@ def test_t10_the_read_loop_stops_one_byte_past_the_cap_whatever_the_size_says(
         rel.read_artifact(over)
 
 
+# ---- F10: every conjunct of the shape and of the consistency has its own row --------------------------------------
+
+
+def shape_refused(rel: Any, art: dict[str, Any]) -> str:
+    with pytest.raises(rel._Refuse) as caught:
+        rel._shape(art)
+    return str(caught.value.reason)
+
+
+@pytest.mark.parametrize(
+    ("field", "size"),
+    [("prompt_hash", 64), ("src_sha256", 64), ("judge_sha256", 64), ("set_sha256", 64), ("commit", 40)],
+)
+def test_t11_a_hash_field_is_exactly_lower_case_hex_of_its_length(rel: Any, field: str, size: int) -> None:
+    ok = good()
+    ok[field] = "a" * size  # null control
+    assert rel._shape(ok) is ok
+    for bad in ("a" * (size - 1), "a" * (size + 1), "a" * (size - 1) + "g", ["a"] * size, "A" * size):
+        art = good()
+        art[field] = bad
+        assert shape_refused(rel, art) == "schema", (field, bad)
+
+
+def test_t11_the_commit_may_also_be_the_word_unknown(rel: Any) -> None:
+    art = good()
+    art["commit"] = "unknown"
+    assert rel._shape(art) is art
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "ok"),
+    [
+        ("schema_version", True, 1),
+        ("model", 5, "m"),
+        ("set_kind", "bogus", "private"),
+        ("code_only", 0, False),
+        ("verdict", "maybe", "fail"),
+    ],
+)
+def test_t12_a_typed_field_refuses_the_wrong_type_or_word(rel: Any, field: str, bad: Any, ok: Any) -> None:
+    art = good()
+    art[field] = ok
+    assert rel._shape(art) is art  # null control
+    art[field] = bad
+    assert shape_refused(rel, art) == "schema"
+
+
+def test_t12_a_closed_counts_object_refuses_an_extra_key_even_if_the_sum_holds(rel: Any) -> None:
+    art = good()
+    art["judgments"]["extra"] = 0
+    assert shape_refused(rel, art) == "schema"
+
+
+def test_t13_the_sums_of_judgments_and_routes_must_be_n(rel: Any) -> None:
+    more_judged = hand(rel, judgments=good()["judgments"] | {"richtig": 96}, gain=11)  # the identity still holds
+    assert reject(rel, more_judged) == "inconsistent"
+    more_routed = hand(rel, routes=good()["routes"] | {"llm": 71}, n_llm=91)
+    assert reject(rel, more_routed) == "inconsistent"
+
+
+def routed(**routes: int) -> dict[str, int]:
+    return dict.fromkeys(good()["routes"], 0) | routes
+
+
+def test_t13_n_llm_is_between_one_and_n(rel: Any) -> None:
+    none = hand(rel, routes=routed(code=100), n_llm=0)
+    assert reject(rel, none) == "inconsistent"
+    one = hand(rel, routes=routed(code=99, llm=1), n_llm=1)
+    assert reject(rel, one) == "verdict"  # consistent: the rule (llm share) says fail
+    all_of_n = hand(rel, routes=routed(llm=80, llm_label=20), n_llm=100)
+    assert isinstance(check(rel, all_of_n), rel.Release)
+
+
+def test_t13_n_distinct_and_loss_may_be_at_n_and_not_past_it(rel: Any) -> None:
+    assert reject(rel, hand(rel, n_distinct=101)) == "inconsistent"
+    all_lost = hand(rel, code_richtig=100, gain=0, loss=100, judgments=judged(0))
+    assert reject(rel, all_lost) == "verdict"
+
+
+def edge_failures(rel: Any, **fields: Any) -> set[str]:
+    art = good()
+    art.update(n=10_000, n_distinct=10_000, n_llm=10_000, gain=10_000, loss=0, code_richtig=0)
+    art["judgments"] = judged(10_000, 10_000)
+    art["routes"] = routed(llm=10_000)
+    for key, value in fields.items():
+        art[key] = art[key] | value if isinstance(value, dict) else value
+    return set(rel.rule_failures(art))
+
+
+def test_t14_each_share_rule_is_exact_at_n_10000(rel: Any) -> None:
+    assert dict(rel.THRESHOLDS) | {} == {
+        "n_min": 30,
+        "dangerous_max": 0,
+        "correct_pct": 90,
+        "llm_pct": 80,
+        "unusable_pct_max": 10,
+        "loss_max": 0,
+        "gain_pct": 5,
+        "p95_ms_max": 20000,
+    }
+    assert "correct" not in edge_failures(rel, judgments=judged(9000, 10_000))
+    assert "correct" in edge_failures(rel, judgments=judged(8999, 10_000))
+    assert "llm" not in edge_failures(rel, n_llm=8000)
+    assert "llm" in edge_failures(rel, n_llm=7999)
+    assert "unusable" not in edge_failures(rel, routes={"llm": 9000, "llm_ungrounded": 1000})
+    assert "unusable" in edge_failures(rel, routes={"llm": 8999, "llm_ungrounded": 1001})
+    assert "gain" not in edge_failures(rel, gain=500)
+    assert "gain" in edge_failures(rel, gain=499)
+
+
+@pytest.mark.parametrize("error", [RuntimeError("x"), ValueError("x")])
+def test_t15_check_never_raises_even_if_a_step_raises_something_unforeseen(
+    rel: Any, error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(art: Any) -> bool:
+        raise error
+
+    monkeypatch.setattr(rel, "_consistent", boom)
+    assert check(rel, dump(good())) == rel.Refused("schema")
+
+
+def tree(root: Path) -> Path:
+    (root / "sub").mkdir(parents=True)
+    (root / "a.py").write_text("x = 1\n")
+    (root / "sub" / "b.py").write_text("y = 2\n")
+    return root
+
+
+def test_t16_a_root_that_is_a_symlink_hashes_like_the_real_tree(rel: Any, tmp_path: Path) -> None:
+    real = tree(tmp_path / "real")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert rel.src_sha256(link) == rel.src_sha256(real)
+
+
+def test_t16_a_module_loaded_through_a_symlinked_file_hashes_the_real_package(rel: Any, tmp_path: Path) -> None:
+    import importlib.util
+    import sys
+
+    link = tmp_path / "release.py"
+    link.symlink_to(Path(rel.__file__).resolve())
+    spec = importlib.util.spec_from_file_location("release_via_link", link)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["release_via_link"] = module
+    try:
+        spec.loader.exec_module(module)
+        assert module.src_sha256() == rel.src_sha256()
+    finally:
+        del sys.modules["release_via_link"]
+
+
+def test_t16_the_order_of_the_directory_listing_does_not_change_the_hash(
+    rel: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tree(tmp_path / "real")
+    (real / "c.py").write_text("z = 3\n")
+    expected = rel.src_sha256(real)
+    original = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, pattern: reversed(list(original(self, pattern))))
+    assert rel.src_sha256(real) == expected
+
+
+def test_t16_a_directory_or_a_broken_link_named_like_a_source_file_stops_the_hash(rel: Any, tmp_path: Path) -> None:
+    folder = tree(tmp_path / "dir")
+    (folder / "x.py").mkdir()
+    with pytest.raises(rel.ArtifactError):
+        rel.src_sha256(folder)
+    broken = tree(tmp_path / "broken")
+    (broken / "y.py").symlink_to(tmp_path / "missing.py")
+    with pytest.raises(rel.ArtifactError):
+        rel.src_sha256(broken)
+
+
+def test_t17_the_recursion_arm_of_the_strict_reader(rel: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not reachable by a real document on this Python (the scanner takes 32000 levels at a recursion limit of 50),
+    so the arm is pinned by injecting the error."""
+
+    def deep(*args: Any, **kwargs: Any) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(rel.json, "loads", deep)
+    with pytest.raises(rel.ArtifactError):
+        rel.strict_loads(b"[]")
+
+
 # ---- purity and reading -------------------------------------------------------------------------------------------
 
 

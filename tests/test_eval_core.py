@@ -630,6 +630,25 @@ def test_f7_route_of_is_one_total_decision_over_the_oracle_and_the_raw_reply(
     assert got.route == route
 
 
+def test_f8_the_model_text_limit_is_275_at_its_edge(core: ModuleType) -> None:
+    from moss.brain import MAX_MODEL_TEXT
+
+    assert MAX_MODEL_TEXT == 275
+    for size, route in ((MAX_MODEL_TEXT, "llm"), (MAX_MODEL_TEXT + 1, "llm_ungrounded")):
+        piece = "A" * size
+        sentence = f"Erinnere mich an {piece}"
+        reading = Reading("erinnerung", "", piece)
+        got = one(core, sentence, evaluator(core, Fake({sentence: reading})), "ask", missing="time")
+        assert got.route == route, size
+
+
+def test_f8_a_label_the_adapter_does_not_know_is_unfit_for_every_kind(core: ModuleType) -> None:
+    none = dict.fromkeys(("special", "skipped", "fallback"), 0)
+    for kind in ("no_reminder", "help", "pause_hint"):
+        got = core.route_of("Hallo moss", none, Reading("bogus", "", ""), NOW, core.Expect(kind))
+        assert got == "llm_ungrounded", kind
+
+
 def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
     """Parser gap, owner 2026-12-17: the oracle of these 20 rows is the answer moss reaches today (never an offer)."""
     gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p19 p33".split()

@@ -45,7 +45,7 @@ PINS_PY='
 import sys
 import xml.etree.ElementTree as ET
 
-MINIMUM = {"tests.test_container_check_shell_pins": 100, "tests.test_container_policy_pins": 88}
+MINIMUM = {"tests.test_container_check_shell_pins": 106, "tests.test_container_policy_pins": 88}
 try:
     root = ET.parse(sys.argv[1]).getroot()
 except (ET.ParseError, OSError) as exc:
@@ -64,6 +64,8 @@ print("pins: " + ", ".join(f"{name}={seen[name]}" for name in MINIMUM))
 step sync uv sync --locked
 step format uv run ruff format --check .
 step lint uv run ruff check .
+# zizmor `--collect=all`: a .gitignore in the workflows directory must not hide a tracked workflow, GitHub runs it.
+step zizmor uv run zizmor --offline --no-progress --persona=regular --strict-collection --collect=all --config .github/zizmor.yml .github/workflows/
 step pytest uv run pytest -c pyproject.toml --junitxml="$junit"
 step count python3 -I -c "$COUNT_PY" "$junit"
 step pins python3 -I -c "$PINS_PY" "$junit"

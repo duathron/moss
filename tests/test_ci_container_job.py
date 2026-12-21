@@ -45,22 +45,26 @@ GOLDEN_JOB = r"""  container:
       # The full ref refs/remotes/origin/main is used on purpose: a short name `origin/main` can be shadowed by
       # a tag of that name (checkout with fetch-depth 0 fetches all tags). main is hard-coded because the base
       # branch of a PR is author-chosen. No step env and no expression syntax inside run:.
-      # Both files must be on main; any other listing (none, or only one) is red. A PR never runs its own copy
-      # as the judge, even when it deletes the files. Every failure of the next lines fails the step; nothing softens an exit code.
+      # Both files must be on main as regular files (mode 100644 or 100755); any other listing (none, only one, a
+      # symlink, a directory, a submodule) is red. A PR never runs its own copy as the judge, even when it deletes
+      # the files. Every failure of the next lines fails the step; nothing softens an exit code.
+      # GIT_NO_REPLACE_OBJECTS is exported inside the run block (a step env is forbidden above): a planted
+      # refs/replace entry cannot swap the bytes that `git show` returns for main's files.
       - name: container check (main's copy)
         shell: bash
         run: |
           set -o pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
           git -c core.fsmonitor=false rev-parse --verify refs/remotes/origin/main
-          listing=$(git -c core.fsmonitor=false ls-tree --name-only refs/remotes/origin/main -- scripts/container_check.sh scripts/container_policy.py)
-          both=$'scripts/container_check.sh\nscripts/container_policy.py'
+          listing=$(git -c core.fsmonitor=false ls-tree --format='%(objectmode) %(path)' refs/remotes/origin/main -- scripts/container_check.sh scripts/container_policy.py | sed 's/^100755 /100644 /')
+          both=$'100644 scripts/container_check.sh\n100644 scripts/container_policy.py'
           if [ "$listing" = "$both" ]; then
             tmp=$(mktemp -d)
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_check.sh > "$tmp/container_check.sh"
             git -c core.fsmonitor=false show refs/remotes/origin/main:scripts/container_policy.py > "$tmp/container_policy.py"
             /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"
           else
-            echo "container_check: both container_check.sh and container_policy.py must be on main" >&2
+            echo "container_check: both container_check.sh and container_policy.py must be regular files on main" >&2
             exit 1
           fi
       - name: live tests
@@ -106,6 +110,9 @@ def failed_pins(text: str) -> set[str]:
         "no check.sh or leakcheck in container": "check.sh" not in job.replace("container_check.sh", "")
         and "leakcheck" not in job,
         "no env in container": "env:" not in job,
+        # row 2: exported inside the run block, as the first command after pipefail, never as a step env
+        "replace objects off by export": "          set -o pipefail\n          export GIT_NO_REPLACE_OBJECTS=1\n" in job
+        and job.count("GIT_NO_REPLACE_OBJECTS") == 2,
         # a workflow-level env/defaults reaches every job, `container` included (BASH_ENV, shell, LD_PRELOAD ...)
         "no workflow-level env or defaults": not re.search(r"""^["']?(env|defaults)["']?\s*:""", text, re.MULTILINE),
         "no secrets in container": "secrets." not in job,
@@ -133,6 +140,9 @@ def test_golden_job_is_the_last_job_before_the_temp_block():
 # ---- null controls --------------------------------------------------------------------------------------------
 
 MAIN_COPY_LINE = '            /bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"'
+EXPORT_LINE = "          export GIT_NO_REPLACE_OBJECTS=1\n"
+REV_PARSE_LINE = "          git -c core.fsmonitor=false rev-parse --verify refs/remotes/origin/main\n"
+LS_TREE_FORMAT = "--format='%(objectmode) %(path)'"
 CHECK_SH = "      - run: sh scripts/check.sh\n"
 JOB_CHECKOUT = "          persist-credentials: false\n      # The check step below runs"
 ELSE_LINE = '          else\n            echo "container_check: both'
@@ -228,11 +238,36 @@ MUTANTS = [
         BOOTSTRAP_BRANCH + ELSE_LINE,
         "golden job",
     ),
+    (
+        "replace-objects export removed",
+        EXPORT_LINE,
+        "",
+        "replace objects off by export",
+    ),
+    (
+        "replace-objects export after the first git call",
+        EXPORT_LINE + REV_PARSE_LINE,
+        REV_PARSE_LINE + EXPORT_LINE,
+        "replace objects off by export",
+    ),
+    (
+        "replace-objects as step env",
+        "        shell: bash\n",
+        '        shell: bash\n        env:\n          GIT_NO_REPLACE_OBJECTS: "1"\n',
+        "no env in container",
+    ),
+    (
+        "replace-objects as step env, export kept",
+        "        shell: bash\n",
+        '        shell: bash\n        env:\n          GIT_NO_REPLACE_OBJECTS: "1"\n',
+        "replace objects off by export",
+    ),
+    ("name-only listing (no mode check)", LS_TREE_FORMAT, "--name-only", "golden job"),
     ("timeout changed", "timeout-minutes: 30", "timeout-minutes: 90", "golden job"),
     (
         "pipefail removed",
-        "          set -o pipefail\n          git -c core.fsmonitor=false rev-parse",
-        "          git -c core.fsmonitor=false rev-parse",
+        "          set -o pipefail\n" + EXPORT_LINE,
+        EXPORT_LINE,
         "golden job",
     ),
     ("schedule removed", CRON, "", "daily schedule"),
@@ -310,23 +345,42 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def make_repo(tmp_path: Path, on_main: set[str], *, origin_main: bool = True) -> Path:
+def make_repo(
+    tmp_path: Path, on_main: set[str], *, origin_main: bool = True, kinds: dict[str, str] | None = None
+) -> Path:
     """A repo whose refs/remotes/origin/main holds `on_main` (scripts printing MAIN); the work tree has PR copies
-    (printing PR) of both files."""
+    (printing PR) of both files. `kinds` turns a name on main into a non-regular entry or an executable file:
+    "symlink" (120000), "dir" (040000), "submodule" (160000) or "exec" (100755)."""
+    kinds = kinds or {}
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     (repo / "README").write_text("x\n")
     for name in on_main:
+        path = repo / "scripts" / name
         body = 'echo "MAIN $1 $2"\n' if name.endswith(".sh") else "# main policy\n"
-        (repo / "scripts" / name).write_text(body)
+        kind = kinds.get(name)
+        if kind == "symlink":
+            path.symlink_to("../README")
+        elif kind == "dir":
+            path.mkdir()
+            (path / "inner").write_text(body)
+        else:
+            path.write_text(body)
+            if kind == "exec":
+                path.chmod(0o755)
     git(repo, "add", "-A")
+    for name, kind in kinds.items():
+        if kind == "submodule":
+            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},scripts/{name}")
     git(repo, "commit", "-q", "-m", "base")
     if origin_main:
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     for name in ("container_check.sh", "container_policy.py"):
-        body = 'echo "PR $1 $2"\n' if name.endswith(".sh") else "# pr policy\n"
-        (repo / "scripts" / name).write_text(body)
+        path = repo / "scripts" / name
+        if path.is_symlink() or path.is_dir():
+            continue
+        path.write_text('echo "PR $1 $2"\n' if name.endswith(".sh") else "# pr policy\n")
     return repo
 
 
@@ -353,6 +407,7 @@ def run_block(script: str, repo: Path) -> tuple[int, str, str]:
 
 
 BOTH = {"container_check.sh", "container_policy.py"}
+NOT_REGULAR_MSG = "container_check: both container_check.sh and container_policy.py must be regular files on main\n"
 
 
 @pytest.mark.timeout(90)
@@ -375,7 +430,7 @@ def test_block_is_red_unless_both_files_are_on_main(tmp_path, on_main):
     rc, out, err = run_block(main_copy_script(CI), repo)
     assert rc == 1
     assert len(out.splitlines()) == 1  # only the rev-parse sha; no MAIN or PR script ran
-    assert err == "container_check: both container_check.sh and container_policy.py must be on main\n"
+    assert err == NOT_REGULAR_MSG
 
 
 @pytest.mark.timeout(90)
@@ -420,3 +475,131 @@ def test_null_control_a_short_ref_follows_a_tag(tmp_path):
     short = main_copy_script(CI).replace("refs/remotes/origin/main", "origin/main")
     rc, out, _ = run_block(short, repo)
     assert (rc, out.splitlines()[-1].startswith("PR ")) == (0, True)
+
+
+# ---- row 3: the mode of the ls-tree entries -------------------------------------------------------------------
+
+# a symlink blob holds its target text; as a script that text prints a marker, so a mode-blind block shows itself
+SYMLINK_TARGET = "echo SYMLINK $1 $2"
+NAME_ONLY_LISTING = (
+    "listing=$(git -c core.fsmonitor=false ls-tree --name-only refs/remotes/origin/main -- "
+    "scripts/container_check.sh scripts/container_policy.py)"
+)
+NAME_ONLY_BOTH = "both=$'scripts/container_check.sh\\nscripts/container_policy.py'"
+
+
+def name_only_block(text: str) -> str:
+    """The block as it was before row 3: names only, no mode."""
+    script = main_copy_script(text)
+    lines = script.splitlines()
+    at = next(i for i, ln in enumerate(lines) if ln.startswith("listing="))
+    assert lines[at + 1].startswith("both=")
+    lines[at : at + 2] = [NAME_ONLY_LISTING, NAME_ONLY_BOTH]
+    return "\n".join(lines) + "\n"
+
+
+def make_symlink_repo(tmp_path: Path, name: str) -> Path:
+    repo = make_repo(tmp_path, BOTH, kinds={name: "symlink"})
+    link = repo / "scripts" / name
+    assert link.is_symlink()
+    link.unlink()
+    link.symlink_to(SYMLINK_TARGET)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "link target")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        {"container_check.sh": "exec"},
+        {"container_policy.py": "exec"},
+        {"container_check.sh": "exec", "container_policy.py": "exec"},
+    ],
+    ids=["sh-100755", "py-100755", "both-100755"],
+)
+def test_block_accepts_mode_100755_as_well_as_100644(tmp_path, kinds):
+    repo = make_repo(tmp_path, BOTH, kinds=kinds)
+    rc, out, _ = run_block(main_copy_script(CI), repo)
+    assert rc == 0
+    assert out.splitlines()[-1].startswith(f"MAIN {repo} ")
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("kind", ["symlink", "dir", "submodule"])
+@pytest.mark.parametrize("name", ["container_check.sh", "container_policy.py"])
+def test_block_is_red_for_a_non_regular_entry_under_either_name(tmp_path, name, kind):
+    repo = make_repo(tmp_path, BOTH, kinds={name: kind})
+    entry = git(repo, "ls-tree", "refs/remotes/origin/main", "--", f"scripts/{name}")
+    assert entry.split()[0] == {"symlink": "120000", "dir": "040000", "submodule": "160000"}[kind]
+    rc, out, err = run_block(main_copy_script(CI), repo)
+    assert rc == 1
+    assert len(out.splitlines()) == 1  # only the rev-parse sha; nothing from main's or the PR's files ran
+    assert err == NOT_REGULAR_MSG
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("kind", ["symlink", "dir", "submodule"])
+def test_block_is_red_for_a_non_regular_entry_next_to_a_missing_file(tmp_path, kind):
+    repo = make_repo(tmp_path, {"container_check.sh"}, kinds={"container_check.sh": kind})
+    rc, out, err = run_block(main_copy_script(CI), repo)
+    assert (rc, len(out.splitlines()), err) == (1, 1, NOT_REGULAR_MSG)
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("name", ["container_check.sh", "container_policy.py"])
+def test_null_control_a_name_only_listing_accepts_a_symlink(tmp_path, name):
+    repo = make_symlink_repo(tmp_path, name)
+    mutant = name_only_block(CI)
+    assert mutant != main_copy_script(CI)
+    rc, out, err = run_block(mutant, repo)
+    assert rc == 0, err
+    if name == "container_check.sh":
+        assert out.splitlines()[-1].startswith("SYMLINK ")
+    assert err != NOT_REGULAR_MSG
+    assert run_block(main_copy_script(CI), repo)[0] == 1
+
+
+@pytest.mark.timeout(90)
+def test_null_control_the_name_only_block_still_passes_two_regular_files(tmp_path):
+    """The mutant builder is sound: on a fixture of two regular files it behaves like the real block."""
+    repo = make_repo(tmp_path, BOTH)
+    rc, out, _ = run_block(name_only_block(CI), repo)
+    assert (rc, out.splitlines()[-1].startswith("MAIN ")) == (0, True)
+
+
+# ---- row 2: a planted refs/replace entry ---------------------------------------------------------------------
+
+
+def plant_replace(repo: Path, name: str) -> None:
+    """refs/replace entry that swaps main's blob of scripts/<name> for a script printing REPLACED."""
+    fake = repo.parent / "fake_blob"
+    fake.write_text('echo "REPLACED $1 $2"\n')
+    old = git(repo, "rev-parse", f"refs/remotes/origin/main:scripts/{name}")
+    new = git(repo, "hash-object", "-w", str(fake))
+    git(repo, "replace", old, new)
+    assert git(repo, "for-each-ref", "refs/replace").count("refs/replace/") == 1
+
+
+@pytest.mark.timeout(90)
+def test_block_ignores_a_planted_replace_ref(tmp_path):
+    repo = make_repo(tmp_path, BOTH)
+    plant_replace(repo, "container_check.sh")
+    rc, out, _ = run_block(main_copy_script(CI), repo)
+    assert rc == 0
+    assert out.splitlines()[-1].startswith("MAIN ")
+    assert "REPLACED" not in out
+
+
+@pytest.mark.timeout(90)
+def test_null_control_without_the_variable_the_planted_replace_runs(tmp_path):
+    assert CI.count(EXPORT_LINE) == 1
+    script = main_copy_script(CI.replace(EXPORT_LINE, ""))
+    assert script != main_copy_script(CI)
+    repo = make_repo(tmp_path, BOTH)
+    plant_replace(repo, "container_check.sh")
+    rc, out, _ = run_block(script, repo)
+    assert rc == 0
+    assert out.splitlines()[-1].startswith("REPLACED ")

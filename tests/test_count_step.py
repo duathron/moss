@@ -176,12 +176,12 @@ for a in "$@"; do
         {
             printf '<testsuite tests="1" skipped="0" failures="0" errors="0">'
             i=0
-            while [ "$i" -lt 100 ]; do
+            while [ "$i" -lt @@SHELL_MIN@@ ]; do
                 printf '<testcase classname="tests.test_container_check_shell_pins" name="t%s"/>' "$i"
                 i=$((i + 1))
             done
             i=0
-            while [ "$i" -lt 88 ]; do
+            while [ "$i" -lt @@POLICY_MIN@@ ]; do
                 printf '<testcase classname="tests.test_container_policy_pins" name="t%s"/>' "$i"
                 i=$((i + 1))
             done
@@ -198,7 +198,9 @@ def run_check_with_shim(tmp_path: Path, mode: str = "") -> tuple[subprocess.Comp
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir()
     uv = shim_dir / "uv"
-    uv.write_text(SHIM, encoding="utf-8")
+    uv.write_text(
+        SHIM.replace("@@SHELL_MIN@@", str(MIN_SHELL)).replace("@@POLICY_MIN@@", str(MIN_POLICY)), encoding="utf-8"
+    )
     uv.chmod(0o755)
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
@@ -246,6 +248,10 @@ assert MATCH_PINS, "PINS_PY block not found in scripts/check.sh"
 PINS_PY = MATCH_PINS.group(1)
 SHELL_MOD = "tests.test_container_check_shell_pins"
 POLICY_MOD = "tests.test_container_policy_pins"
+# the minimums come from check.sh itself, so a raised minimum moves the boundary rows with it
+MATCH_MIN = re.search(rf'"{SHELL_MOD}": (\d+), "{POLICY_MOD}": (\d+)', PINS_PY)
+assert MATCH_MIN, "MINIMUM dict not found in the pins step of scripts/check.sh"
+MIN_SHELL, MIN_POLICY = int(MATCH_MIN.group(1)), int(MATCH_MIN.group(2))
 
 
 def cases(module: str, n: int, skipped: bool = False) -> str:
@@ -266,30 +272,36 @@ def run_pins(tmp_path: Path, xml: str, code: str = PINS_PY) -> subprocess.Comple
 
 
 def test_pins_exact_minimum_is_green_and_skipped_cases_still_count(tmp_path: Path) -> None:
-    p = run_pins(tmp_path, pins_xml(100, 88))
+    p = run_pins(tmp_path, pins_xml(MIN_SHELL, MIN_POLICY))
     assert p.returncode == 0, p.stderr
-    assert p.stdout == f"pins: {SHELL_MOD}=100, {POLICY_MOD}=88\n"
-    assert run_pins(tmp_path, pins_xml(100, 88, skipped=True)).returncode == 0
+    assert p.stdout == f"pins: {SHELL_MOD}={MIN_SHELL}, {POLICY_MOD}={MIN_POLICY}\n"
+    assert run_pins(tmp_path, pins_xml(MIN_SHELL, MIN_POLICY, skipped=True)).returncode == 0
 
 
 @pytest.mark.parametrize(
     ("shell", "policy", "named"),
-    [(99, 88, SHELL_MOD), (100, 87, POLICY_MOD), (0, 88, SHELL_MOD), (100, 0, POLICY_MOD), (99, 87, SHELL_MOD)],
+    [
+        (MIN_SHELL - 1, MIN_POLICY, SHELL_MOD),
+        (MIN_SHELL, MIN_POLICY - 1, POLICY_MOD),
+        (0, MIN_POLICY, SHELL_MOD),
+        (MIN_SHELL, 0, POLICY_MOD),
+        (MIN_SHELL - 1, MIN_POLICY - 1, SHELL_MOD),
+    ],
 )
 def test_pins_a_module_below_its_minimum_is_red_and_named(tmp_path: Path, shell: int, policy: int, named: str) -> None:
     p = run_pins(tmp_path, pins_xml(shell, policy))
     assert p.returncode == 1
     assert p.stderr.startswith("pin tests missing from the run: ")
     assert named in p.stderr
-    assert (f"{SHELL_MOD}:" in p.stderr) is (shell < 100)
-    assert (f"{POLICY_MOD}:" in p.stderr) is (policy < 88)
+    assert (f"{SHELL_MOD}:" in p.stderr) is (shell < MIN_SHELL)
+    assert (f"{POLICY_MOD}:" in p.stderr) is (policy < MIN_POLICY)
 
 
 def test_pins_module_names_are_matched_exactly(tmp_path: Path) -> None:
-    xml = f"<testsuite>{cases(SHELL_MOD + '_x', 100)}{cases(POLICY_MOD, 88)}</testsuite>"
+    xml = f"<testsuite>{cases(SHELL_MOD + '_x', MIN_SHELL)}{cases(POLICY_MOD, MIN_POLICY)}</testsuite>"
     p = run_pins(tmp_path, xml)
     assert p.returncode == 1
-    assert f"{SHELL_MOD}: 0 < 100" in p.stderr
+    assert f"{SHELL_MOD}: 0 < {MIN_SHELL}" in p.stderr
 
 
 def test_pins_missing_junit_file_is_red_with_a_message_not_a_traceback(tmp_path: Path) -> None:

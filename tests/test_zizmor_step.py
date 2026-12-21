@@ -319,7 +319,7 @@ def test_null_control_without_strict_collection_a_malformed_workflow_is_only_a_w
 
 
 PLANTED = ".github/workflows/planted.yml"
-# zizmor 1.33.1 with the directory as input respects only this ignore file; the root one hides nothing
+# of the ignore files in the repository zizmor 1.33.1 respects only this one (directory as input), not the root one
 NESTED_IGNORE = (".github/workflows/.gitignore", "planted.yml")
 IGNORE_FILES = [NESTED_IGNORE, (".gitignore", PLANTED)]
 

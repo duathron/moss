@@ -21,8 +21,6 @@ from moss.cli_text import (
     DROPPED_PREFIX,
     EXPIRED_TEXT,
     FAILED_TEXT,
-    FIRST_CONTACT_TEXT,
-    HELP_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
@@ -38,6 +36,8 @@ from moss.cli_text import (
     RESUMED_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    first_contact_text,
+    help_text,
 )
 from moss.parse import Unclear, snooze
 from moss.scheduler import TZ
@@ -70,6 +70,7 @@ def settled_text(result: receipt.Settled) -> str:
 def respond(
     conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
 ) -> list[Outbound]:
+    llm = engine is not None  # the language model is on: its notice is part of the help and the greeting
     now_ts = int(now.timestamp())
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
@@ -114,15 +115,16 @@ def respond(
             elif isinstance(outcome, brain.Ask):
                 core = NO_TIME_TEXT if outcome.missing == "time" else NO_TEXT_TEXT
             elif isinstance(outcome, brain.Help):
-                core = HELP_TEXT
+                core = help_text(llm)
             elif isinstance(outcome, brain.PauseHint):
                 core = PAUSE_HINT_TEXT
             else:
                 core = app.handle(msg)[0].text
-    has_notice = core == HELP_TEXT  # decided on the bare core, before any prefix; HELP_TEXT carries the notice itself
+    # decided on the bare core, before any prefix; the help text of either variant carries the notice itself
+    has_notice = core == help_text(llm)
     reply = core
     if answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not has_notice:
-        reply = FIRST_CONTACT_TEXT + reply
+        reply = first_contact_text(llm) + reply
     return [Outbound(msg.sender, reply)]

@@ -18,6 +18,7 @@ import pytest
 
 import moss
 from moss import llm as _llm  # the parity corpus compares the strict reader with the one of the adapter
+from moss.release import JUDGE_SHA256
 
 SRC = Path(moss.__file__).parent
 RELEASE = SRC / "release.py"
@@ -40,7 +41,7 @@ def good() -> dict[str, Any]:
         "model": MODEL,
         "prompt_hash": PROMPT,
         "src_sha256": SRC_SHA,
-        "judge_sha256": "d" * 64,
+        "judge_sha256": JUDGE_SHA256,
         "set_sha256": "e" * 64,
         "set_kind": "synthetic",
         "code_only": False,
@@ -160,6 +161,7 @@ REFUSALS: dict[str, bytes] = {
     "wrong model": edited("model", "other:1b"),
     "wrong prompt hash": edited("prompt_hash", "f" * 64),
     "wrong source hash": edited("src_sha256", "f" * 64),
+    "wrong judge hash": edited("judge_sha256", "f" * 64),
     "code only": edited("code_only", True),
     "n zero": small_artifact(0),
     "n one": small_artifact(1),
@@ -230,6 +232,7 @@ def test_r1_a_refusal_for_each_named_reason_class(rel: Any) -> None:
     assert reject(rel, edited("model", "other:1b")) == "model"
     assert reject(rel, edited("prompt_hash", "f" * 64)) == "prompt"
     assert reject(rel, edited("src_sha256", "f" * 64)) == "source"
+    assert reject(rel, edited("judge_sha256", "f" * 64)) == "judge"
     assert reject(rel, dump(good() | {"thresholds": {}})) == "schema"
     assert reject(rel, b"\xef\xbb\xbf" + dump(good())) == "encoding"
     assert reject(rel, dump(good()) + b" " * 70000) == "size"
@@ -859,6 +862,7 @@ def test_r1_reasons_are_closed(rel: Any) -> None:
         "model",
         "prompt",
         "source",
+        "judge",
         "inconsistent",
         "verdict",
     }

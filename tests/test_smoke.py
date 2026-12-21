@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from release_world import valid_artifact, write_artifact
 
 from moss import __main__ as entry
 from moss.__main__ import build_parser
@@ -29,7 +30,9 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {off,ollama}] [--llm-url LLM_URL]\n"
+USAGE = (
+    b"usage: moss [-h] --channel {cli} --db DB [--llm {off,ollama}] [--llm-url LLM_URL] [--llm-release LLM_RELEASE]\n"
+)
 
 
 def env(**extra: str) -> dict[str, str]:
@@ -79,6 +82,11 @@ def enrolled(tmp_path: Path) -> str:
 HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
 FIRST_CONTACT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+KI_NOTICE = (
+    "Ich verstehe deine Sätze mit einem Sprachmodell auf unserem Heimrechner. "
+    "Gespeichert wird nur, was du mit ja bestätigst.\n"
+)
+FIRST_CONTACT_LLM = FIRST_CONTACT + KI_NOTICE  # the greeting when the model is on
 
 
 def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
@@ -381,13 +389,15 @@ def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
     assert abs(now.timestamp() - time.time()) < 5
 
 
-def test_c18_main_hands_an_engine_to_respond_only_with_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_c18_main_hands_an_engine_to_respond_only_with_ollama(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, object] = {}
     engines: list[object] = []
+    artifact = write_artifact(tmp_path)  # a valid release: the real check runs here
     monkeypatch.setattr(
         sys,
         "argv",
-        ["moss", "--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"],
+        ["moss", "--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"]
+        + ["--llm-release", str(artifact)],
     )
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: FakeConn([]))
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
@@ -746,6 +756,15 @@ def run_flags(args: list[str]) -> subprocess.CompletedProcess[bytes]:
         ),
         (["--llm-url", "http://127.0.0.1:18999"], b"moss: error: --llm-url only goes with --llm ollama\n"),
         (
+            ["--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"],
+            b"moss: error: --llm ollama needs --llm-release\n",
+        ),
+        (["--llm-release", "Geheim456.json"], b"moss: error: --llm-release only goes with --llm ollama\n"),
+        (
+            ["--llm", "off", "--llm-release", "Geheim456.json"],
+            b"moss: error: --llm-release only goes with --llm ollama\n",
+        ),
+        (
             ["--llm", "bogus"],
             b"moss: error: argument --llm: invalid choice: 'bogus' (choose from 'off', 'ollama')\n",
         ),
@@ -757,6 +776,83 @@ def test_e6_bad_flags_exit_2_before_the_store_and_never_name_the_url(extra: list
     assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + message)
     if "http://Geheim123" in extra:
         assert b"Geheim123" not in p.stderr
+    assert b"Geheim456" not in p.stderr  # the path of the release never comes back
+
+
+# --- part 1e-2 (rows F1, F2, F3, F6): the release gate through the real entry, as a process ---
+
+GATE_URL = "http://127.0.0.1:18999"
+SENTINEL = "Sentinel-1e2-Zebrastreifen"
+
+
+def gate_run(tmp_path: Path, raw: bytes | None, db: str | None = None, name: str = "release.json") -> tuple[int, bytes]:
+    """`--llm ollama` with the artifact `raw` on a database that does not exist: (exit code, stderr)."""
+    artifact = write_artifact(tmp_path, raw, name=name)
+    missing = str(tmp_path / "nowhere" / "m.db") if db is None else db
+    args = [
+        "--channel",
+        "cli",
+        "--db",
+        missing,
+        "--llm",
+        "ollama",
+        "--llm-url",
+        GATE_URL,
+        "--llm-release",
+        str(artifact),
+    ]
+    p = run_flags(args)
+    assert p.stdout == b""
+    return p.returncode, p.stderr
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"model": f"{SENTINEL}-content"}, "model"),
+        ({"prompt_hash": "f" * 64}, "prompt"),
+        ({"src_sha256": "f" * 64}, "source"),
+        ({"judge_sha256": "f" * 64}, "judge"),
+        ({"code_only": True}, "verdict"),
+        ({"n_llm": 0}, "inconsistent"),
+        ({"set_kind": "claude"}, "schema"),
+    ],
+)
+def test_f2_the_real_entry_refuses_each_kind_of_artifact_with_exit_2_before_the_store(
+    tmp_path: Path, over: dict[str, object], reason: str
+) -> None:
+    rc, err = gate_run(tmp_path, json.dumps(valid_artifact(**over)).encode(), name=f"{SENTINEL}-path.json")
+    assert (rc, err) == (2, USAGE + f"moss: error: --llm-release: refused: {reason}\n".encode())  # not 3: no store
+    assert SENTINEL.encode() not in err
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (b"", "json"),
+        (b"\xef\xbb\xbf" + json.dumps(valid_artifact()).encode(), "encoding"),
+        (b"x" * 70000, "unreadable"),  # above the cap the file reader refuses it, `check` never sees it
+    ],
+)
+def test_f2_the_real_entry_refuses_broken_bytes_before_the_store(tmp_path: Path, raw: bytes, reason: str) -> None:
+    assert gate_run(tmp_path, raw) == (2, USAGE + f"moss: error: --llm-release: refused: {reason}\n".encode())
+
+
+def test_f2_the_real_entry_refuses_a_missing_file_before_the_store(tmp_path: Path) -> None:
+    args = ["--channel", "cli", "--db", str(tmp_path / "nowhere" / "m.db"), "--llm", "ollama", "--llm-url", GATE_URL]
+    p = run_flags(args + ["--llm-release", str(tmp_path / f"{SENTINEL}.json")])
+    assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + b"moss: error: --llm-release: refused: unreadable\n")
+
+
+def test_f3_null_control_a_valid_artifact_passes_the_gate_and_the_missing_database_answers_3(tmp_path: Path) -> None:
+    rc, err = gate_run(tmp_path, None)
+    assert rc == 3  # the check was passed; the store is what stops it now
+    assert b"refused" not in err
+
+
+def test_f6_the_real_entry_binds_the_judge_hash(tmp_path: Path) -> None:
+    other = json.dumps(valid_artifact(judge_sha256="0" * 64)).encode()
+    assert gate_run(tmp_path, other) == (2, USAGE + b"moss: error: --llm-release: refused: judge\n")
 
 
 def llm_flag_problems(src: str) -> list[str]:
@@ -819,7 +915,22 @@ def test_e6_scan_null_control_allowed_forms_stay_green(fine: str) -> None:
 
 def sentence_run(server: LoopServer, data: bytes, tmp_path: Path) -> tuple[subprocess.CompletedProcess[bytes], str]:
     path = enrolled(tmp_path)
-    p = run_llm(["--channel", "cli", "--db", path, "--llm", "ollama", "--llm-url", server.url()], data)
+    artifact = write_artifact(tmp_path)
+    p = run_llm(
+        [
+            "--channel",
+            "cli",
+            "--db",
+            path,
+            "--llm",
+            "ollama",
+            "--llm-url",
+            server.url(),
+            "--llm-release",
+            str(artifact),
+        ],
+        data,
+    )
     return p, path
 
 
@@ -830,7 +941,7 @@ def test_e7_the_real_entry_asks_the_model_only_for_the_sentence(
     p, path = sentence_run(server, QUESTION + b"ja\nHilfe\nPause\nsp\xc3\xa4ter 5 Minuten\n", tmp_path)
     out = p.stdout.decode()
     assert p.returncode == 0
-    assert out.startswith(FIRST_CONTACT + "Erinnerung am ")
+    assert out.startswith(FIRST_CONTACT_LLM + "Erinnerung am ")
     assert "„den Zahnarzt“\nRichtig? Antworte ja oder nein.\n" in out
     assert "Gespeichert. Ich erinnere dich am " in out
     wait_for_connections(server, 1)
@@ -852,7 +963,7 @@ def test_e8_a_dead_server_is_asked_twice_then_the_breaker_holds(
     server = served(None)
     p, path = sentence_run(server, QUESTION * 3, tmp_path)
     assert p.returncode == 0
-    assert p.stdout == FIRST_CONTACT.encode() + UNKNOWN * 3
+    assert p.stdout == FIRST_CONTACT_LLM.encode() + UNKNOWN * 3
     wait_for_connections(server, 2)
     assert server.connections == 2
     lines = p.stderr.decode().splitlines()
@@ -911,7 +1022,7 @@ def test_e16_state_changes_show_before_stdin_closes(
     server = served(None)
     p = subprocess.Popen(
         [sys.executable, "-m", "moss", "--channel", "cli", "--db", enrolled(tmp_path)]
-        + ["--llm", "ollama", "--llm-url", server.url()],
+        + ["--llm", "ollama", "--llm-url", server.url(), "--llm-release", str(write_artifact(tmp_path))],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

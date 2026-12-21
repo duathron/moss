@@ -794,9 +794,19 @@ def test_e3_main_builds_the_adapter_with_build_adapter_and_the_eval_calls_the_sa
     import ast
 
     main_src = ast.parse((ROOT / "src" / "moss" / "__main__.py").read_text())
+    main_fn = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "main")
     build_engine = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "build_engine")
-    called = {n.func.id for n in ast.walk(build_engine) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    assert "build_adapter" in called and not called & {"OllamaLlm", "SocketTransport"}
+
+    def calls(fn: ast.FunctionDef) -> set[str]:
+        return {n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+    gate = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "open_gate")
+    # since 1e-2 `main` calls `open_gate`, which builds the adapter once (its prompt hash goes into the release check),
+    # and `main` hands that adapter to `build_engine`
+    assert "open_gate" in calls(main_fn) and "build_engine" in calls(main_fn)
+    assert "build_adapter" in calls(gate) and not calls(gate) & {"OllamaLlm", "SocketTransport"}
+    assert not calls(build_engine) & {"OllamaLlm", "SocketTransport", "build_adapter"}
+    assert not calls(main_fn) & {"OllamaLlm", "SocketTransport", "build_adapter"}
     assert hasattr(entry, "build_adapter")
     eval_src = (SCRIPTS / "eval_llm.py").read_text()
     assert "entry.build_adapter" in eval_src and "OllamaLlm(" not in eval_src and "SocketTransport(" not in eval_src
@@ -805,7 +815,9 @@ def test_e3_main_builds_the_adapter_with_build_adapter_and_the_eval_calls_the_sa
 def test_e3_the_adapter_of_build_adapter_is_the_adapter_of_the_engine(core: ModuleType) -> None:
     clock = Clock()
     adapter = entry.build_adapter("http://127.0.0.1:18999", clock)
-    engine = entry.build_engine("http://127.0.0.1:18999")
+    engine = entry.build_engine(
+        entry.build_adapter("http://127.0.0.1:18999", clock), release.Release("m", "a" * 64, "b" * 64, "synthetic", 30)
+    )
     assert prompt_hash(adapter) == prompt_hash(engine.llm)
     assert type(adapter) is type(engine.llm)
 
@@ -858,7 +870,7 @@ ART_CTX = {
     "model": "qwen3.8:27b",
     "prompt_hash": "a" * 64,
     "src_sha256": "b" * 64,
-    "judge_sha256": "d" * 64,
+    "judge_sha256": release.JUDGE_SHA256,  # `release.check` binds the judge hash since 1e-2
     "set_kind": "synthetic",
     "code_only": False,
     "warmup_tries": 1,

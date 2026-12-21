@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import FakeClock, FakeWall, ScriptedLlm, make_engine
+from release_world import write_artifact
 from wiring_world import SCENARIOS, SENTENCES, golden, replay
 
 import moss.app
@@ -27,8 +28,6 @@ from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import (
     DROPPED_PREFIX,
-    FIRST_CONTACT_TEXT,
-    HELP_TEXT,
     NO_TIME_TEXT,
     UNKNOWN_TEXT,
 )
@@ -348,7 +347,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
         laundry = Reading("erinnerung", "in 1 Minute", "die Wäsche")
         script = ScriptedLlm(READ_OFFER, laundry, READ_OFFER, READ_OFFER)
         eng = engine_for(script)
-        assert say(world, QUESTION, eng) == FIRST_CONTACT_TEXT + ASK
+        assert say(world, QUESTION, eng) == cli_text.FIRST_CONTACT_TEXT_LLM + ASK  # the model is on: the notice too
         assert say(world, "nein", eng, delay=1) == "Verworfen. Es wurde nichts gespeichert."
         assert say(world, "Pause", eng, delay=2).startswith("Pause bis ")
         assert say(world, "Kannst du mich in 1 Minute an die Wäsche erinnern?", eng, delay=3).startswith(
@@ -378,7 +377,7 @@ def test_e13_the_pause_hint_is_pinned() -> None:
     ("reading", "expected"),
     [
         (Reading("pause", "", ""), "PAUSE_HINT"),
-        (Reading("hilfe", "", ""), HELP_TEXT),
+        (Reading("hilfe", "", ""), cli_text.HELP_TEXT_LLM),  # an engine is on: the help carries the notice
         (Reading("frage", "", ""), UNKNOWN_TEXT),
         (Reading("unklar", "", ""), UNKNOWN_TEXT),
     ],
@@ -454,6 +453,18 @@ class Conn:
         pass
 
 
+def ollama_args(folder: Path) -> list[str]:
+    """`--llm ollama` with a valid release artifact (made for this model, prompt and source) in `folder`."""
+    return [
+        "--llm",
+        "ollama",
+        "--llm-url",
+        "http://127.0.0.1:18999",
+        "--llm-release",
+        str(write_artifact(folder)),
+    ]
+
+
 def main_with(
     monkeypatch: pytest.MonkeyPatch, argv: list[str], respond_calls: list[dict[str, Any]] | None = None
 ) -> tuple[int, dict[str, Any], dict[str, Spy]]:
@@ -496,10 +507,10 @@ def test_e5_off_builds_nothing_and_connects_nowhere(
     assert capsys.readouterr().err == ""
 
 
-def test_e5_ollama_builds_each_once_with_one_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_e5_ollama_builds_each_once_with_one_clock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     attempts = refuse_connect(monkeypatch)
     calls: list[dict[str, Any]] = []
-    rc, seen, spies = main_with(monkeypatch, ["--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"], calls)
+    rc, seen, spies = main_with(monkeypatch, ollama_args(tmp_path), calls)
     assert rc == 0
     assert {name: len(spy.calls) for name, spy in spies.items()} == {
         "OllamaLlm": 1,
@@ -526,9 +537,9 @@ def test_e5_ollama_builds_each_once_with_one_clock(monkeypatch: pytest.MonkeyPat
 
 
 def test_e9_the_end_line_is_the_summary_only_with_ollama(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    rc, _, spies = main_with(monkeypatch, ["--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"])
+    rc, _, spies = main_with(monkeypatch, ollama_args(tmp_path))
     assert rc == 0
     (health,) = spies["Health"].made
     err = capsys.readouterr().err
@@ -545,9 +556,9 @@ def test_e9_the_subprocess_test_names_the_same_fields() -> None:
 
 
 def test_e16_the_stderr_writers_write_fixed_words_and_numbers(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    rc, _, spies = main_with(monkeypatch, ["--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"])
+    rc, _, spies = main_with(monkeypatch, ollama_args(tmp_path))
     assert rc == 0
     capsys.readouterr()
     (engine,) = spies["Engine"].made
@@ -574,6 +585,9 @@ def test_e6_bad_flag_combinations_stop_at_the_parser(
         ["--llm", "off", "--llm-url", "http://127.0.0.1:18999"],
         ["--llm-url", "http://127.0.0.1:18999"],
         ["--llm", "ollama", "--llm-url", "http://8.8.8.8:1"],
+        ["--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"],
+        ["--llm", "off", "--llm-release", "r.json"],
+        ["--llm-release", "r.json"],
     ):
         monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db", *extra])
         with pytest.raises(SystemExit) as exc:
@@ -591,6 +605,7 @@ def test_fixr4_llm_wanted_answers_with_a_bool_for_both_flags() -> None:
     off = parser.parse_args(["--channel", "cli", "--db", "x.db"])
     on = parser.parse_args(
         ["--channel", "cli", "--db", "x.db", "--llm", "ollama", "--llm-url", "http://127.0.0.1:18999"]
+        + ["--llm-release", "r.json"]
     )
     assert entry.llm_wanted(parser, off) is False
     assert entry.llm_wanted(parser, on) is True

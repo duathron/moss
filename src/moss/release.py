@@ -3,7 +3,8 @@
 Pure: stdlib only, no model, no network, no process, no environment, no store. `check` reads the bytes of one artifact
 and returns a `Release` or a `Refused` with a fixed reason; it never raises, and the reason carries no value of the
 artifact. The thresholds are constants of this file: the artifact has no field for them, and the verdict is worked out
-here again from the counts, never read from the artifact. Part 1e-1 only builds the check; nothing calls it yet.
+here again from the counts, never read from the artifact. Since part 1e-2 `__main__` calls `check` before any store is
+opened; the hash of the eval code that judges is a constant (`JUDGE_SHA256`) the artifact must carry.
 """
 
 import _imp
@@ -45,6 +46,12 @@ SET_KINDS: Final = (
     "other",
 )  # the words an artifact may carry; only `ALLOWED_SET_KINDS` release
 
+# owner decision 2026-12-18 (R-1e-9): the hash of the eval code that judged (the three files of the eval, as the
+# judge hash of the eval runner computes it). `check` only compares the field of the artifact to this constant (the
+# image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
+# constant is bumped, and bumping it means a new eval run.
+JUDGE_SHA256: Final = "d5dc0c2f0650d6cdc87090fbc9b657ec1f967f968fa78bda5000d9ca9756de7a"
+
 JUDGMENT_KEYS: Final = ("richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler")
 ROUTE_KEYS: Final = ("help", "special", "skipped", "failed", "llm_ungrounded", "llm_label", "llm", "fallback", "code")
 FIELDS: Final = (
@@ -72,7 +79,7 @@ FIELDS: Final = (
     "verdict",
 )
 VERDICTS: Final = ("pass", "fail")
-REASONS: Final = ("size", "encoding", "json", "schema", "model", "prompt", "source", "inconsistent", "verdict")
+REASONS: Final = ("size", "encoding", "json", "schema", "model", "prompt", "source", "judge", "inconsistent", "verdict")
 
 _HEX: Final = frozenset("0123456789abcdef")
 _COUNT_FIELDS: Final = ("n", "n_distinct", "n_llm", "code_richtig", "gain", "loss")
@@ -270,6 +277,8 @@ def _check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release
         raise _Refuse("prompt")
     if art["src_sha256"] != src_sha256:
         raise _Refuse("source")
+    if art["judge_sha256"] != JUDGE_SHA256:
+        raise _Refuse("judge")
     if not _consistent(art):
         raise _Refuse("inconsistent")
     computed = verdict(art)

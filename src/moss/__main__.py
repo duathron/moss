@@ -9,15 +9,17 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from moss import chat, scheduler
+from moss import chat, release, scheduler
 from moss.app import run
 from moss.audit import record
 from moss.auth import member_for
 from moss.brain import LABELS, MODEL, Engine, Health
 from moss.channels.cli import CLI_LOCAL, CliChannel
-from moss.llm import LlmConfigError, OllamaLlm, SocketTransport, parse_url
+from moss.llm import LlmConfigError, OllamaLlm, SocketTransport, parse_url, prompt_hash
 from moss.scheduler import TZ
 from moss.store import StoreError, open_store
+
+UNREADABLE = "unreadable"  # the one reason of a refusal that is not a word of `release.REASONS`
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True)
     parser.add_argument("--llm", choices=["off", "ollama"], default="off")
     parser.add_argument("--llm-url")
+    parser.add_argument("--llm-release")
     return parser
 
 
@@ -55,6 +58,8 @@ def llm_wanted(parser: argparse.ArgumentParser, args: argparse.Namespace) -> boo
     if args.llm == "off":
         if args.llm_url is not None:
             parser.error("--llm-url only goes with --llm ollama")
+        if args.llm_release is not None:
+            parser.error("--llm-release only goes with --llm ollama")
         return False
     if args.llm_url is None:
         parser.error("--llm ollama needs --llm-url")
@@ -62,6 +67,8 @@ def llm_wanted(parser: argparse.ArgumentParser, args: argparse.Namespace) -> boo
         parse_url(args.llm_url)
     except LlmConfigError as exc:
         parser.error(str(exc))
+    if args.llm_release is None:
+        parser.error("--llm ollama needs --llm-release")
     return True
 
 
@@ -71,15 +78,33 @@ def build_adapter(url: str, clock: Callable[[], float]) -> OllamaLlm:
     return OllamaLlm(transport, clock, model=MODEL, options=LABELS)
 
 
-def build_engine(url: str) -> Engine:
+def build_engine(adapter: OllamaLlm, released: release.Release) -> Engine:
+    """The engine of the model path. It exists only for a `Release` value, which only `release.check` makes."""
+    if not isinstance(released, release.Release):
+        raise TypeError("an engine needs the Release of an eval artifact")
     clock = time.monotonic
-    return Engine(build_adapter(url, clock), Health(clock), wall_clock, clock, on_breaker, on_first)
+    return Engine(adapter, Health(clock), wall_clock, clock, on_breaker, on_first)
+
+
+def open_gate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[OllamaLlm, release.Release]:
+    """The adapter and the release that allows it, or a stop at the parser (exit 2) before any store is opened.
+
+    The message is a fixed word (a reason of `release.REASONS`, or `unreadable`): never the path or a value of the file.
+    """
+    adapter = build_adapter(args.llm_url, time.monotonic)
+    try:
+        got = release.check(release.read_artifact(args.llm_release), MODEL, prompt_hash(adapter), release.src_sha256())
+    except release.ArtifactError:
+        parser.error(f"--llm-release: refused: {UNREADABLE}")
+    if isinstance(got, release.Refused):
+        parser.error(f"--llm-release: refused: {got.reason}")
+    return adapter, got
 
 
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    wanted = llm_wanted(parser, args)
+    gate = open_gate(parser, args) if llm_wanted(parser, args) else None
     try:
         conn = open_store(Path(args.db), create=False)
     except StoreError as exc:
@@ -87,7 +112,7 @@ def main() -> int:
         return 3
     sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
     sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
-    engine = build_engine(args.llm_url) if wanted else None
+    engine = build_engine(*gate) if gate is not None else None
     try:
         cli = CliChannel()
         rc = run(

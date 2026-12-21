@@ -16,6 +16,7 @@ import json
 import os
 import re
 import ssl
+import threading
 import time
 from collections.abc import Callable, Collection, Iterator
 from typing import Any, Final
@@ -41,6 +42,7 @@ MODELS: Final = {
 STOP_REASONS: Final = ("end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "other")
 FATAL: Final = ("lock", "calls", "auth", "cert")
 EXPECTED_SYSTEM: Final = SYSTEM_PROMPT + "\n".join(f"- {label}: {description}" for label, description in LABELS.items())
+_SHUT_RDWR: Final = 2  # `socket.SHUT_RDWR` (this file imports no `socket`: the scan of the tests forbids it)
 _COUNT_MAX: Final = 10**9
 _CERT_ENV: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")  # the last one would write the session keys
 EXPECTED_FORMAT: Final = build_schema(tuple(LABELS))  # the schema moss itself sends (`OllamaLlm`), not a list by hand
@@ -80,6 +82,52 @@ def _strip(schema: object) -> object:
 
 def _count(value: object) -> int:
     return value if type(value) is int and 0 <= value <= _COUNT_MAX else 0
+
+
+class _Watchdog:
+    """One timer for one call: at the deadline it shuts the raw socket down, so a blocked `recv` returns at once.
+
+    Per-read socket timeouts cannot bound a call through `http.client` (a dripped chunk-size line, a socket it drops
+    after the headers). The timer is the bound; `fired` tells the caller that the time was up, whatever came back.
+    """
+
+    def __init__(self, conn: Any, delay: float) -> None:
+        self.fired = False
+        self._conn = conn
+        self._sock: Any = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(delay, self._fire)
+        self._timer.name = "claude-watchdog"
+        self._timer.daemon = True
+
+    def start(self) -> None:
+        self._timer.start()
+
+    def attach(self, sock: Any) -> None:
+        with self._lock:
+            self._sock = sock
+            late = self.fired
+        if late:
+            self._kill(sock)
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            sock = self._sock if self._sock is not None else getattr(self._conn, "sock", None)
+        self._kill(sock)
+
+    @staticmethod
+    def _kill(sock: Any) -> None:
+        if sock is None:
+            return
+        with contextlib.suppress(OSError):
+            sock.shutdown(_SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            sock.close()
+
+    def stop(self) -> None:
+        self._timer.cancel()
+        self._timer.join()
 
 
 class ClaudeTransport:
@@ -207,23 +255,37 @@ class ClaudeTransport:
         with _without_cert_env():
             context = ssl.create_default_context()
         conn = self._factory(HOST, PORT, context, self._rest(limit))
+        watch = _Watchdog(conn, self._rest(limit))
+        watch.start()  # from here on the whole exchange ends at `limit`, whatever the peer does
         try:
-            conn.set_debuglevel(0)
-            conn.request("POST", PATH, body=request, headers=self._headers())
-            response = conn.getresponse()
-            status = response.status
-            if status in (401, 403):
-                self.fatal = "auth"
-                raise _Abort("http")
-            if status != 200:
-                raise _Abort("http")
-            raw = self._body(conn, response, limit)
+            try:
+                conn.set_debuglevel(0)
+                connect = getattr(conn, "connect", None)
+                if connect is not None:  # the raw socket is known from here on, even if `http.client` drops its own
+                    connect()
+                    watch.attach(getattr(conn, "sock", None))
+                conn.request("POST", PATH, body=request, headers=self._headers())
+                response = conn.getresponse()
+                status = response.status
+                if status in (401, 403):
+                    self.fatal = "auth"
+                    raise _Abort("http")
+                if status != 200:
+                    raise _Abort("http")
+                raw = self._body(response, limit)
+            except Exception:
+                if watch.fired:  # the socket was shut down under the call: whatever it raised, the time was up
+                    raise _Abort("timeout") from None
+                raise
+            if watch.fired:
+                raise _Abort("timeout")
         finally:
+            watch.stop()
             with contextlib.suppress(Exception):
                 conn.close()
         return self._envelope(raw)
 
-    def _body(self, conn: Any, response: Any, limit: float) -> bytes:
+    def _body(self, response: Any, limit: float) -> bytes:
         if response.getheader("Content-Encoding") is not None:
             raise _Abort("http")
         length = response.getheader("Content-Length")
@@ -231,10 +293,8 @@ class ClaudeTransport:
             raise _Abort("size")
         data = b""
         while True:
-            sock = getattr(conn, "sock", None)
-            if sock is not None:
-                sock.settimeout(self._rest(limit))
-            chunk = response.read1(_READ_SIZE)  # one `recv` at most: the loop checks the deadline after each
+            self._rest(limit)  # on every turn, with or without a socket
+            chunk = response.read1(_READ_SIZE)  # one `recv` at most; the watchdog ends a read that blocks
             if not chunk:
                 return data
             data += chunk

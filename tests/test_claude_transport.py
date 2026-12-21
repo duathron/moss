@@ -555,28 +555,39 @@ def test_a_timeout_is_a_failure_and_no_stop(ct: ModuleType) -> None:
     assert read(llm) == Failure("timeout") and transport.fatal is None
 
 
-def test_the_read_timeout_is_set_again_before_each_read(ct: ModuleType) -> None:
+def test_r3_the_watchdog_shuts_down_the_raw_socket_of_a_blocked_call(ct: ModuleType) -> None:
     class Sock:
         def __init__(self) -> None:
-            self.timeouts: list[float] = []
+            self.down = threading.Event()
+            self.calls: list[str] = []
 
-        def settimeout(self, value: float) -> None:
-            self.timeouts.append(value)
+        def shutdown(self, how: int) -> None:
+            self.calls.append("shutdown")
+            self.down.set()
+
+        def close(self) -> None:
+            self.calls.append("close")
 
     sock = Sock()
 
-    class Slow(Factory):
-        def __call__(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> Conn:
-            conn = super().__call__(host, port, context, timeout)
-            conn.sock = sock  # type: ignore[assignment]
-            return conn
+    class Blocked(Conn):
+        def connect(self) -> None:
+            self.sock = sock  # type: ignore[assignment]
 
-    payload = json.dumps(message()).encode()
-    llm, _ = adapter(ct, Slow(Resp(200, payload)))
-    read(llm)
-    assert (
-        len(sock.timeouts) >= 2 and sock.timeouts == sorted(sock.timeouts, reverse=True) and len(set(sock.timeouts)) > 1
-    )
+        def getresponse(self) -> Resp:
+            sock.down.wait(10)  # a peer that never answers: only the shutdown ends this
+            raise OSError("closed")
+
+    class BlockedFactory(Factory):
+        def __call__(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> Conn:
+            return Blocked(self, host, port, context, timeout)
+
+    transport = make(ct, BlockedFactory(), connection_factory=BlockedFactory(), clock=time.monotonic)
+    start = time.monotonic()
+    with pytest.raises(_Abort) as info:
+        transport.post("/api/chat", post_body(TEXT_A), 1.0, start + 1.0)
+    assert info.value.reason == "timeout" and sock.calls[:2] == ["shutdown", "close"]
+    assert time.monotonic() - start < 3.0
 
 
 # ---- fix r2: A the lock pins `format`, B the body read ends at the deadline, C no key log file ----------------------
@@ -610,8 +621,11 @@ class Drip:
 
     BODY = (b'{"stop_reason":"end_turn","content":[]}' + b" " * 40)[:40]
 
-    def __init__(self, step: float) -> None:
+    def __init__(self, step: float, mode: str = "length") -> None:
+        """mode: `length` (Content-Length), `close` (Connection: close), `chunked` (the chunk-size line is the drip),
+        `header` (the status line and the headers are the drip; the body comes at once)."""
         self.step = step
+        self.mode = mode
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -628,16 +642,33 @@ class Drip:
             need = int(next(x.split(b":")[1] for x in head.split(b"\r\n") if x.lower().startswith(b"content-length")))
             while len(rest) < need:
                 rest += conn.recv(4096)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n")
-            for i in range(40):
-                conn.sendall(self.BODY[i : i + 1])
-                if self.step:
-                    time.sleep(self.step)
+            head_out = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n"
+            slow_head, slow_body, payload = b"", True, self.BODY
+            if self.mode == "close":
+                head_out = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"
+            elif self.mode == "chunked":
+                size = b"0000000000000028\r\n"  # 18 bytes: long enough to outlast the deadline when dripped
+                head_out, slow_head, slow_body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", size, False
+                payload = self.BODY + b"\r\n0\r\n\r\n"
+            elif self.mode == "header":
+                slow_head, slow_body, head_out = head_out, False, b""
+            self.send(conn, head_out)
+            self.send(conn, slow_head, drip=True)
+            self.send(conn, payload, drip=slow_body)
         except OSError:
             return
         finally:
             conn.close()
             self.listener.close()
+
+    def send(self, conn: socket.socket, data: bytes, drip: bool = False) -> None:
+        if not (drip and self.step):
+            if data:
+                conn.sendall(data)
+            return
+        for i in range(len(data)):
+            conn.sendall(data[i : i + 1])
+            time.sleep(self.step)
 
     def factory(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> http.client.HTTPConnection:
         return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
@@ -673,6 +704,77 @@ def test_r2_c_no_key_log_file_is_set_or_made(ct: ModuleType, tmp_path: Path, mon
     control = tmp_path / "control.log"
     monkeypatch.setenv("SSLKEYLOGFILE", str(control))
     assert ssl.create_default_context().keylog_filename == str(control)  # a plain context would log: the control
+
+
+# ---- fix r3: one watchdog per call bounds every phase after the name lookup --------------------------------------
+
+
+def watchdogs() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name == "claude-watchdog" and t.is_alive()]
+
+
+@pytest.mark.parametrize("mode", ["close", "chunked", "header"])
+def test_r3_a_drip_in_any_phase_is_cut_off_at_the_total_deadline(ct: ModuleType, mode: str) -> None:
+    server = Drip(0.4, mode)
+    transport = make(ct, Factory(), connection_factory=server.factory, clock=time.monotonic)
+    start = time.monotonic()
+    with pytest.raises(_Abort) as info:
+        transport.post("/api/chat", post_body(TEXT_A), 2.0, start + 2.0)
+    assert info.value.reason == "timeout"
+    assert time.monotonic() - start < 4.0
+    assert watchdogs() == []
+
+
+@pytest.mark.parametrize("mode", ["length", "close", "chunked", "header"])
+def test_r3_the_same_server_answering_at_once_returns_normally(ct: ModuleType, mode: str) -> None:
+    server = Drip(0.0, mode)
+    transport = make(ct, Factory(), connection_factory=server.factory, clock=time.monotonic)
+    start = time.monotonic()
+    out = transport.post("/api/chat", post_body(TEXT_A), 2.0, start + 2.0)
+    assert json.loads(out)["done"] is False and time.monotonic() - start < 2.0
+    assert watchdogs() == []
+
+
+def test_r3_no_thread_is_left_behind_on_any_path(ct: ModuleType) -> None:
+    class Boom(Factory):
+        def __call__(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> Conn:
+            conn = super().__call__(host, port, context, timeout)
+
+            def getresponse() -> Resp:
+                raise RuntimeError(SENTINEL)
+
+            conn.getresponse = getresponse  # type: ignore[method-assign]
+            return conn
+
+    before = threading.active_count()
+    for factory in (Factory(), Boom(), Factory(Resp(401, b"x")), Factory(TimeoutError("x"))):
+        transport = make(ct, factory, clock=time.monotonic)
+        try:
+            transport.post("/api/chat", post_body(TEXT_A), 30.0, time.monotonic() + 30.0)
+        except _Abort:
+            pass
+        assert watchdogs() == [] and threading.active_count() <= before
+
+
+def test_r3_a_call_without_a_socket_still_checks_the_deadline_on_every_read(ct: ModuleType) -> None:
+    ticks = iter(range(1000))
+
+    def clock() -> float:  # every look at the clock is one second later
+        return 100.0 + next(ticks)
+
+    class Never:
+        status = 200
+
+        def getheader(self, name: str, default: str | None = None) -> str | None:
+            return default
+
+        def read1(self, size: int = -1) -> bytes:
+            return b"x"  # never ends: only the deadline stops it
+
+    transport = make(ct, Factory(Never()), clock=clock)
+    with pytest.raises(_Abort) as info:
+        transport.post("/api/chat", post_body(TEXT_A), 30.0, 100.0 + 400)
+    assert info.value.reason == "timeout"
 
 
 # ---- the scans of the file ----------------------------------------------------------------------------------------

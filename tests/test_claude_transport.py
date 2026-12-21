@@ -5,11 +5,15 @@ file imports the model stack, scan N9), no key of a real account: the keys below
 """
 
 import ast
+import http.client
 import importlib.util
 import json
 import os
+import socket
 import ssl
 import sys
+import threading
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -17,7 +21,7 @@ from typing import Any
 import pytest
 
 from moss.brain import LABELS
-from moss.llm import SYSTEM_PROMPT, Failure, OllamaLlm, Reading, _Abort
+from moss.llm import SYSTEM_PROMPT, Failure, OllamaLlm, Reading, _Abort, build_schema
 
 ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -82,6 +86,9 @@ class Resp:
             size = len(self._body)
         chunk, self._body = self._body[:size], self._body[size:]
         return chunk
+
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(size)
 
 
 class Conn:
@@ -346,7 +353,8 @@ def test_stats_hold_only_ints_and_enum_words(ct: ModuleType) -> None:
 
 def post_body(text: str, system: str = SYSTEM, extra_messages: list[dict[str, str]] | None = None) -> bytes:
     messages = [{"role": "system", "content": system}, {"role": "user", "content": text}, *(extra_messages or [])]
-    return json.dumps({"model": "m", "stream": False, "format": SCHEMA, "messages": messages}).encode()
+    fmt = build_schema(tuple(LABELS))  # what moss itself sends, `maxLength` included
+    return json.dumps({"model": "m", "stream": False, "format": fmt, "messages": messages}).encode()
 
 
 def post(transport: Any, body: bytes) -> bytes:
@@ -569,6 +577,102 @@ def test_the_read_timeout_is_set_again_before_each_read(ct: ModuleType) -> None:
     assert (
         len(sock.timeouts) >= 2 and sock.timeouts == sorted(sock.timeouts, reverse=True) and len(set(sock.timeouts)) > 1
     )
+
+
+# ---- fix r2: A the lock pins `format`, B the body read ends at the deadline, C no key log file ----------------------
+
+
+def test_r2_a_a_planted_format_is_refused_before_any_connection(ct: ModuleType) -> None:
+    planted = {"type": "object", "description": SENTINEL}
+    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TEXT_A}]
+    factory = Factory()
+    transport = make(ct, factory)
+    for fmt in (planted, None, "x", build_schema(("erinnerung",))):
+        body = json.dumps({"model": "m", "format": fmt, "messages": messages}).encode()
+        with pytest.raises(_Abort):
+            post(transport, body)
+        assert transport.fatal == "lock" and factory.conns == [] and factory.requests == []
+    no_format = json.dumps({"model": "m", "messages": messages}).encode()
+    with pytest.raises(_Abort):
+        post(make(ct, factory), no_format)
+    assert factory.conns == []
+
+
+def test_r2_a_the_exact_moss_body_still_sends_and_no_sentinel_is_in_a_request(ct: ModuleType) -> None:
+    factory = Factory()
+    llm, transport = adapter(ct, factory)
+    assert isinstance(read(llm), Reading) and transport.fatal is None
+    assert len(factory.requests) == 1 and SENTINEL.encode() not in (factory.requests[0][2] or b"")
+
+
+class Drip:
+    """A loopback server: reads one request, answers `Content-Length: 40`, sends the 40 bytes `step` seconds apart."""
+
+    BODY = (b'{"stop_reason":"end_turn","content":[]}' + b" " * 40)[:40]
+
+    def __init__(self, step: float) -> None:
+        self.step = step
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self) -> None:
+        conn, _ = self.listener.accept()
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            head, _, rest = data.partition(b"\r\n\r\n")
+            need = int(next(x.split(b":")[1] for x in head.split(b"\r\n") if x.lower().startswith(b"content-length")))
+            while len(rest) < need:
+                rest += conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n")
+            for i in range(40):
+                conn.sendall(self.BODY[i : i + 1])
+                if self.step:
+                    time.sleep(self.step)
+        except OSError:
+            return
+        finally:
+            conn.close()
+            self.listener.close()
+
+    def factory(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> http.client.HTTPConnection:
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+
+
+def test_r2_b_a_peer_that_drips_is_cut_off_at_the_total_deadline(ct: ModuleType) -> None:
+    server = Drip(0.5)
+    transport = make(ct, Factory(), connection_factory=server.factory, clock=time.monotonic)
+    start = time.monotonic()
+    with pytest.raises(_Abort) as info:
+        transport.post("/api/chat", post_body(TEXT_A), 2.0, start + 2.0)
+    assert info.value.reason == "timeout"
+    assert time.monotonic() - start < 4.0
+
+
+def test_r2_b_the_same_body_at_once_returns_normally(ct: ModuleType) -> None:
+    server = Drip(0.0)
+    transport = make(ct, Factory(), connection_factory=server.factory, clock=time.monotonic)
+    start = time.monotonic()
+    out = transport.post("/api/chat", post_body(TEXT_A), 2.0, start + 2.0)
+    assert json.loads(out)["done"] is False and time.monotonic() - start < 2.0
+
+
+def test_r2_c_no_key_log_file_is_set_or_made(ct: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    logfile = tmp_path / "keys.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(logfile))
+    factory = Factory()
+    llm, _ = adapter(ct, factory)
+    read(llm)
+    [conn] = factory.conns
+    assert conn.context.keylog_filename is None and not logfile.exists()
+    assert os.environ["SSLKEYLOGFILE"] == str(logfile)  # back afterwards
+    control = tmp_path / "control.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(control))
+    assert ssl.create_default_context().keylog_filename == str(control)  # a plain context would log: the control
 
 
 # ---- the scans of the file ----------------------------------------------------------------------------------------

@@ -21,7 +21,7 @@ from collections.abc import Callable, Collection, Iterator
 from typing import Any, Final
 
 from moss.brain import LABELS
-from moss.llm import SYSTEM_PROMPT, _Abort, _strict_loads
+from moss.llm import SYSTEM_PROMPT, _Abort, _strict_loads, build_schema
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -42,7 +42,8 @@ STOP_REASONS: Final = ("end_turn", "max_tokens", "stop_sequence", "tool_use", "p
 FATAL: Final = ("lock", "calls", "auth", "cert")
 EXPECTED_SYSTEM: Final = SYSTEM_PROMPT + "\n".join(f"- {label}: {description}" for label, description in LABELS.items())
 _COUNT_MAX: Final = 10**9
-_CERT_ENV: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+_CERT_ENV: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")  # the last one would write the session keys
+EXPECTED_FORMAT: Final = build_schema(tuple(LABELS))  # the schema moss itself sends (`OllamaLlm`), not a list by hand
 
 ConnectionFactory = Callable[[str, int, ssl.SSLContext, float], Any]
 
@@ -150,7 +151,10 @@ class ClaudeTransport:
         text = user.get("content")
         if user.get("role") != "user" or not isinstance(text, str) or text not in self._allowed:
             raise self._stop("lock")
-        return text, parsed.get("format")  # type: ignore[union-attr]
+        schema = parsed.get("format")  # type: ignore[union-attr]
+        if schema != EXPECTED_FORMAT:
+            raise self._stop("lock")
+        return text, schema
 
     def _request(self, text: str, parsed_format: object) -> bytes:
         payload = {
@@ -230,7 +234,7 @@ class ClaudeTransport:
             sock = getattr(conn, "sock", None)
             if sock is not None:
                 sock.settimeout(self._rest(limit))
-            chunk = response.read(_READ_SIZE)
+            chunk = response.read1(_READ_SIZE)  # one `recv` at most: the loop checks the deadline after each
             if not chunk:
                 return data
             data += chunk

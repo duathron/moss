@@ -131,6 +131,9 @@ class Resp:
         chunk, self._body = self._body[:size], self._body[size:]
         return chunk
 
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(size)
+
 
 def answer(reading: Reading | None, stop: str = "end_turn", **over: Any) -> Resp:
     blocks = (

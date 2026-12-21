@@ -6,8 +6,9 @@ hold every ignore (each with a reason). Four kinds of test:
 
 * text pins on the `step zizmor` line of check.sh (a missing step, a missing `--offline`, a moved step: red);
 * text pins on the config (every skipped audit has a reason, the run list is there, no `ignore:` without a reason,
-  no `# zizmor: ignore` comment in a workflow);
-* the real zizmor binary against the real workflows (green) and against a planted template injection (red);
+  no `# zizmor: ignore` comment in any file of the workflows directory);
+* the real zizmor binary against the real workflows (green) and against a planted template injection (red), also
+  when an ignore file names the planted workflow (GitHub runs a force-added workflow all the same);
 * the consistency of the config with what zizmor itself reports: the audits it schedules are exactly the listed
   ones, the audits it skips offline are exactly the disabled ones. A new audit after a version bump, or an audit
   switched off by a config edit, is red until the file is reviewed.
@@ -31,7 +32,7 @@ VERSION = "1.33.1"
 
 GOLDEN_STEP = (
     "step zizmor uv run zizmor --offline --no-progress --persona=regular --strict-collection "
-    "--config .github/zizmor.yml .github/workflows/"
+    "--collect=all --config .github/zizmor.yml .github/workflows/"
 )
 RUN_HEAD = "# Audits that run (offline):"
 SKIP_HEAD = "rules:"
@@ -48,6 +49,7 @@ INJECTION = (
     "    steps:\n"
     '      - run: echo "${{ github.event.pull_request.title }}"\n'
 )
+CLEAN = INJECTION.replace("${{ github.event.pull_request.title }}", "hello")
 
 
 # ---- the check.sh step ---------------------------------------------------------------------------------------
@@ -87,6 +89,7 @@ STEP_MUTANTS = [
     ("config disabled", " --config .github/zizmor.yml", " --no-config", "golden step line"),
     ("persona changed", "--persona=regular", "--persona=auditor", "golden step line"),
     ("collection not strict", " --strict-collection", "", "golden step line"),
+    ("ignore files respected", " --collect=all", "", "golden step line"),
     ("other directory", " .github/workflows/", " .github/", "golden step line"),
     ("version-less runner", "step zizmor uv run zizmor", "step zizmor zizmor", "golden step line"),
 ]
@@ -215,10 +218,11 @@ def test_null_control_each_config_mutation_turns_its_pin_red(label, old, new, pi
 
 
 def workflow_ignore_comments(root: Path) -> list[str]:
+    """Every file of the workflows directory, whatever its suffix, with the one spelling that 1.33.1 honours."""
     return [
         p.name
-        for p in sorted((root / ".github" / "workflows").glob("*.yml"))
-        if "zizmor: ignore" in p.read_text("utf-8")
+        for p in sorted((root / ".github" / "workflows").iterdir())
+        if p.is_file() and "zizmor: ignore" in p.read_text("utf-8", errors="replace")
     ]
 
 
@@ -232,6 +236,15 @@ def test_null_control_an_inline_ignore_comment_is_seen(tmp_path):
     wf.mkdir(parents=True)
     (wf / "x.yml").write_text("name: x\n# zizmor: ignore[template-injection]\n", encoding="utf-8")
     assert workflow_ignore_comments(tmp_path) == ["x.yml"]
+
+
+@pytest.mark.parametrize("name", ["x.yaml", "x.YML", ".x.yml"])
+def test_an_inline_ignore_is_seen_in_every_file_of_the_directory(tmp_path, name):
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "clean.yaml").write_text(CLEAN, encoding="utf-8")
+    (wf / name).write_text("name: x\n# zizmor: ignore[template-injection]\n", encoding="utf-8")
+    assert workflow_ignore_comments(tmp_path) == [name]
 
 
 # ---- the real binary -----------------------------------------------------------------------------------------
@@ -303,6 +316,76 @@ def test_null_control_without_strict_collection_a_malformed_workflow_is_only_a_w
     loose = [a for a in step_argv() if a != "--strict-collection"]
     assert len(loose) == len(step_argv()) - 1
     assert run_zizmor(loose, repo, tmp_path).returncode == 0
+
+
+PLANTED = ".github/workflows/planted.yml"
+# zizmor 1.33.1 with the directory as input respects only this ignore file; the root one hides nothing
+NESTED_IGNORE = (".github/workflows/.gitignore", "planted.yml")
+IGNORE_FILES = [NESTED_IGNORE, (".gitignore", PLANTED)]
+
+
+def ignored_but_tracked_repo(tmp_path: Path, ignore_file: str, entry: str) -> Path:
+    """A real git repository: an ignore file names `planted.yml`, which is force-added, so GitHub would run it."""
+    repo = fixture_repo(tmp_path, {"ok.yml": CLEAN, "planted.yml": INJECTION})
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> str:
+        argv = ["/usr/bin/git", *args]
+        return subprocess.run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=30, check=True).stdout
+
+    git("init", "-q")
+    (repo / ignore_file).write_text(entry + "\n", encoding="utf-8")
+    git("add", "-A")
+    git("add", "-f", PLANTED)
+    assert PLANTED in git("ls-files").splitlines()
+    return repo
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize(("ignore_file", "entry"), IGNORE_FILES, ids=[f[0] for f in IGNORE_FILES])
+def test_an_ignored_but_tracked_workflow_is_still_scanned(tmp_path, ignore_file, entry):
+    done = run_zizmor(step_argv(), ignored_but_tracked_repo(tmp_path, ignore_file, entry), tmp_path)
+    assert done.returncode != 0
+    assert "template-injection" in done.stdout + done.stderr
+
+
+@pytest.mark.timeout(90)
+def test_null_control_without_collect_all_the_ignored_workflow_is_missed(tmp_path):
+    respecting = [a for a in step_argv() if a != "--collect=all"]
+    assert len(respecting) == len(step_argv()) - 1
+    done = run_zizmor(respecting, ignored_but_tracked_repo(tmp_path, *NESTED_IGNORE), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# zizmor 1.33.1 honours only `# zizmor: ignore[...]` (one space each, lower case), in these forms; each row proves
+# it (the finding is gone)
+HONOURED_IGNORES = [
+    "# zizmor: ignore[template-injection]",
+    "# zizmor: ignore[template-injection] a reason",
+    "# zizmor: ignore[artipacked,template-injection]",
+    "# a note # zizmor: ignore[template-injection]",
+    "## zizmor: ignore[template-injection]",
+]
+
+
+def commented_injection(tmp_path: Path, comment: str) -> Path:
+    return fixture_repo(tmp_path, {"planted.yaml": INJECTION.removesuffix("\n") + f" {comment}\n"})
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("comment", HONOURED_IGNORES)
+def test_an_inline_ignore_that_the_tool_honours_is_caught_by_the_text_pin(tmp_path, comment):
+    repo = commented_injection(tmp_path, comment)
+    assert run_zizmor(step_argv(), repo, tmp_path).returncode == 0
+    assert workflow_ignore_comments(repo) == ["planted.yaml"]
+
+
+@pytest.mark.timeout(90)
+def test_null_control_a_plain_comment_does_not_hide_the_finding(tmp_path):
+    repo = commented_injection(tmp_path, "# a plain note")
+    done = run_zizmor(step_argv(), repo, tmp_path)
+    assert done.returncode != 0
+    assert "template-injection" in done.stdout + done.stderr
 
 
 @pytest.mark.timeout(90)

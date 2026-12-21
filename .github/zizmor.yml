@@ -2,6 +2,12 @@
 # The test tests/test_zizmor_step.py compares this file with what the tool itself reports; any change here is
 # a reviewed change. Persona `regular` (set on the command line, not here).
 #
+# Limits of the step:
+# - Only .github/workflows/ is read: the two `dependabot-*` audits below run but see no dependabot.yml, and local
+#   composite actions (.github/actions/) are not scanned.
+# - A workflow file with an upper-case suffix (*.YML) is not collected.
+# - Under persona `regular` results that zizmor marks as auditor-only are not shown.
+#
 # Audits that run (offline):
 #   adhoc-packages
 #   anonymous-definition

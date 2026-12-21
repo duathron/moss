@@ -248,10 +248,29 @@ assert MATCH_PINS, "PINS_PY block not found in scripts/check.sh"
 PINS_PY = MATCH_PINS.group(1)
 SHELL_MOD = "tests.test_container_check_shell_pins"
 POLICY_MOD = "tests.test_container_policy_pins"
+
+
+def pin_minimums(code: str) -> tuple[int, int]:
+    found = re.search(rf'"{SHELL_MOD}": (\d+), "{POLICY_MOD}": (\d+)', code)
+    assert found, "MINIMUM dict not found in the pins step of scripts/check.sh"
+    return int(found.group(1)), int(found.group(2))
+
+
 # the minimums come from check.sh itself, so a raised minimum moves the boundary rows with it
-MATCH_MIN = re.search(rf'"{SHELL_MOD}": (\d+), "{POLICY_MOD}": (\d+)', PINS_PY)
-assert MATCH_MIN, "MINIMUM dict not found in the pins step of scripts/check.sh"
-MIN_SHELL, MIN_POLICY = int(MATCH_MIN.group(1)), int(MATCH_MIN.group(2))
+MIN_SHELL, MIN_POLICY = pin_minimums(PINS_PY)
+# this literal does not move: a changed minimum in check.sh is red until it is changed here as well
+REVIEWED_MINIMUMS = (106, 88)
+
+
+def test_the_pin_minimums_are_the_reviewed_numbers() -> None:
+    assert (MIN_SHELL, MIN_POLICY) == REVIEWED_MINIMUMS
+
+
+@pytest.mark.parametrize(("module", "least"), [(SHELL_MOD, 106), (POLICY_MOD, 88)])
+def test_null_control_a_lowered_pin_minimum_is_not_the_reviewed_number(module: str, least: int) -> None:
+    old = f'"{module}": {least}'
+    assert PINS_PY.count(old) == 1
+    assert pin_minimums(PINS_PY.replace(old, f'"{module}": {least - 1}', 1)) != REVIEWED_MINIMUMS
 
 
 def cases(module: str, n: int, skipped: bool = False) -> str:

@@ -64,7 +64,8 @@ print("pins: " + ", ".join(f"{name}={seen[name]}" for name in MINIMUM))
 step sync uv sync --locked
 step format uv run ruff format --check .
 step lint uv run ruff check .
-step zizmor uv run zizmor --offline --no-progress --persona=regular --strict-collection --config .github/zizmor.yml .github/workflows/
+# zizmor `--collect=all`: a .gitignore in the workflows directory must not hide a tracked workflow, GitHub runs it.
+step zizmor uv run zizmor --offline --no-progress --persona=regular --strict-collection --collect=all --config .github/zizmor.yml .github/workflows/
 step pytest uv run pytest -c pyproject.toml --junitxml="$junit"
 step count python3 -I -c "$COUNT_PY" "$junit"
 step pins python3 -I -c "$PINS_PY" "$junit"

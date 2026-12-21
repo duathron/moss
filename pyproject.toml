@@ -7,7 +7,7 @@ requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest", "pytest-timeout", "ruff"]
+dev = ["pytest", "pytest-timeout", "ruff", "zizmor==1.33.1"]
 
 [build-system]
 requires = ["hatchling==1.33.0"]
@@ -39,3 +39,4 @@ select = ["E", "F", "I", "B", "UP", "S"]
 "tests/test_ci_tier_step.py" = ["S101", "S603", "S607"]
 "tests/test_count_step.py" = ["S101", "S603"]
 "tests/test_container_policy.py" = ["S101", "S603"]
+"tests/test_zizmor_step.py" = ["S101", "S603"]

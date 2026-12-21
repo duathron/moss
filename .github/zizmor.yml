@@ -1,0 +1,62 @@
+# zizmor configuration (part 0k-1). scripts/check.sh runs zizmor 1.33.1 with `--offline` on .github/workflows.
+# The test tests/test_zizmor_step.py compares this file with what the tool itself reports; any change here is
+# a reviewed change. Persona `regular` (set on the command line, not here).
+#
+# Audits that run (offline):
+#   adhoc-packages
+#   anonymous-definition
+#   archived-uses
+#   artipacked
+#   bot-conditions
+#   cache-poisoning
+#   concurrency-limits
+#   dangerous-triggers
+#   dependabot-cooldown
+#   dependabot-execution
+#   excessive-permissions
+#   forbidden-uses
+#   github-app
+#   github-env
+#   hardcoded-container-credentials
+#   insecure-commands
+#   insecure-url-scheme
+#   misfeature
+#   obfuscation
+#   overprovisioned-secrets
+#   secrets-inherit
+#   secrets-outside-env
+#   self-hosted-runner
+#   self-repository
+#   superfluous-actions
+#   template-injection
+#   typosquat-uses
+#   undocumented-permissions
+#   unpinned-images
+#   unpinned-tools
+#   unpinned-uses
+#   unredacted-secrets
+#   unsafe-checkout
+#   unsound-condition
+#   unsound-contains
+#   unsound-ternary
+#   use-trusted-publishing
+#
+# Online audits skipped (each needs the GitHub API, which the offline check must never call). Every entry has a
+# `# reason:` line. Every `ignore:` entry (none today) would need one as well; workflow files carry no
+# `# zizmor: ignore` comment.
+rules:
+  # reason: asks the GitHub API whether a pinned commit belongs to the named repository; no network in check.sh.
+  impostor-commit:
+    disable: true
+  # reason: asks the GitHub API whether a pinned ref could be a branch or tag; no network in check.sh.
+  ref-confusion:
+    disable: true
+  # reason: asks the GitHub API whether the comment version matches the pinned commit; no network in check.sh.
+  ref-version-mismatch:
+    disable: true
+  # reason: asks the GitHub API whether a pinned action is outdated; no network in check.sh.
+  stale-action-refs:
+    disable: true
+  # reason: asks the GitHub API for known advisories of the pinned actions; no network in check.sh.
+  known-vulnerable-actions:
+    disable: true

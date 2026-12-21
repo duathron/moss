@@ -45,7 +45,7 @@ PINS_PY='
 import sys
 import xml.etree.ElementTree as ET
 
-MINIMUM = {"tests.test_container_check_shell_pins": 100, "tests.test_container_policy_pins": 88}
+MINIMUM = {"tests.test_container_check_shell_pins": 106, "tests.test_container_policy_pins": 88}
 try:
     root = ET.parse(sys.argv[1]).getroot()
 except (ET.ParseError, OSError) as exc:

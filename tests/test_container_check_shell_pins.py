@@ -10,6 +10,7 @@ rc per mode. Every row asserts the rc, the exact verdict lines and, where it mat
 """
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -147,6 +148,7 @@ class Rig:
             (self.plugins / name).write_text("#!/bin/sh\n", encoding="utf-8")  # not executable unless asked
             if plugins_exec:
                 (self.plugins / name).chmod(0o755)
+        self.more_plugin_dirs = []
         self.timeout = tmp_path / "timeout"
         write_exec(self.timeout, f'#!/bin/sh\necho "T $1" >> "{self.log}"\nexec {REAL_TIMEOUT} "$@"\n')
 
@@ -156,7 +158,8 @@ class Rig:
         assert "[ ! -x /usr/bin/timeout ]" in text
         assert '/usr/bin/timeout "$secs"' in text
         assert PLUGIN_LOOP in text
-        text = text.replace(PLUGIN_LOOP, f"    for dir in {self.plugins}; do\n")
+        dirs = " ".join([str(self.plugins), *map(str, self.more_plugin_dirs)])
+        text = text.replace(PLUGIN_LOOP, f"    for dir in {dirs}; do\n")
         text = text.replace("[ ! -x /usr/bin/timeout ]", f"[ ! -x {self.timeout} ]")
         text = text.replace('/usr/bin/timeout "$secs"', f'{self.timeout} "$secs"')
         path = self.tmp / "container_check_copy.sh"
@@ -855,3 +858,75 @@ def test_p37_every_python_call_runs_isolated(tmp_path):
     assert proc.returncode == 5, proc.stderr
     assert any(x.startswith("container_check: smoke mismatch rc=3 stderr=other") for x in proc.stderr.splitlines())
     assert not marker.exists(), marker.read_text(encoding="utf-8") if marker.exists() else ""
+
+
+# ------------------------------------------------------------ part 0k-1: pins from the sweep re-run on b4d28fc
+# Equivalent survivors of that sweep (no pin, proof in the report): S0069 `imgid=""` (read only after its assignment),
+# S0085 S0091 S0098 S0111 S0119 S0127 (`|| true` -> `&& true`: errexit ignores a failing non-final member of an AND-OR
+# list and `true` cannot fail), S0135 (`exit "$status"` in the EXIT trap: a trap without `exit` keeps the status),
+# S0562 (a failing sole `[ ]` under `set -e` exits 1, the same value the right branch assigned).
+
+
+@pytest.mark.parametrize("fail", ["volume rm", "network rm"])
+def test_p38_cleanup_goes_on_when_volume_or_network_rm_fails(tmp_path, fail):
+    # kills: S0118 S0126 (`|| true` removed after the cleanup `volume rm` / `network rm`)
+    r = Rig(tmp_path, fail=fail)
+    proc = r.run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "container_check: OK\n"
+    assert in_order(r.calls(), ["volume rm moss_moss-data", "network rm moss_default"])
+    assert list(r.scratch.iterdir()) == [], "the temp dir is removed although the last docker call failed"
+
+
+def test_p39_only_the_first_executable_plugin_dir_is_linked(tmp_path):
+    # kills: S0176 (`break` removed: a second `ln -s` onto the existing link fails under `set -e`)
+    r = Rig(tmp_path, plugins_exec=True)
+    second = tmp_path / "plugins2"
+    second.mkdir()
+    for name in ("docker-compose", "docker-buildx"):
+        write_exec(second / name, "#!/bin/sh\n")
+    r.more_plugin_dirs = [second]
+    proc = r.run()
+    assert proc.returncode == 0, proc.stderr
+    lines = r.lines()
+    assert f"PLL docker-compose {r.plugins}/docker-compose" in lines
+    assert f"PLL docker-buildx {r.plugins}/docker-buildx" in lines
+
+
+COMPOSE_CALLS = [
+    r"compose -f (?P<t>\S+)/compose\.yaml --project-directory (?P=t) --profile \* config --format json "
+    r"--no-interpolate --no-env-resolution",
+    r"compose -f (?P<t>\S+)/compose\.yaml --project-directory (?P=t) -p moss --progress quiet create",
+    r"compose -f (?P<t>\S+)/compose\.yaml --project-directory (?P=t) -p moss ps -aq",
+]
+
+
+def test_p40_compose_calls_have_exactly_the_expected_arguments(tmp_path):
+    # kills: S0187 (`shift` removed in `dkc`: the timeout number leaks into the compose arguments); also N18/N19 of the
+    # 0h gate (`-f` and `--project-directory` both point at the one temp copy, never at the repo)
+    r = Rig(tmp_path)
+    assert r.run().returncode == 0
+    got = [c for c in r.calls() if c.startswith("compose -f ")]
+    assert len(got) == len(COMPOSE_CALLS), got
+    for call, pattern in zip(got, COMPOSE_CALLS, strict=True):
+        assert re.fullmatch(pattern, call), call
+    assert not any(str(r.repo) in c for c in got)
+
+
+def test_p41_policy_output_is_printed_only_on_a_deviation(tmp_path):
+    # kills: S0316 (`[ "$prc" -eq 0 ] ||` removed: the policy's own lines are printed on success as well)
+    r = Rig(tmp_path)
+    r.policy.write_text("import sys\nprint(f'{sys.argv[1]}: noise')\n", encoding="utf-8")
+    proc = r.run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "container_check: OK\n"
+
+
+def test_p42_compose_config_failure_is_rc3_with_message_before_the_build(tmp_path):
+    # kills: S0361 (message removed), S0363 (`exit 3` removed), S0364 S0365 S0366 (`exit 3` -> 0 / 4 / 2)
+    r = Rig(tmp_path, fail=" config ")
+    proc = r.run()
+    assert proc.returncode == 3, proc.stderr
+    assert "container_check: compose config failed" in proc.stderr.splitlines()
+    assert not any(c.startswith(("build", "create")) for c in r.calls())
+    assert list(r.scratch.iterdir()) == []

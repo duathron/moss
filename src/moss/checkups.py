@@ -5,47 +5,59 @@
 prints the table with its sources and the windows of an invented child, to lay it beside the official page.
 
 - Only what the G-BA lays down is in the table. Nothing is looked up on the net: `CHECKED_ON` says how old it is.
+- A proposal of this module is always marked as health, and so never goes to Claude. It names the check-up, no child.
 - In doubt the window is the narrower one, so that no day is named on which the insurance no longer pays.
 """
 
 import argparse
+import sqlite3
 import sys
 from calendar import monthrange
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
 
+from moss import memory
+from moss.memory import SHARED, Entry, Fact, Plan, Status, Step
 from moss.scheduler import TZ
 
 CHECKED_ON: Final = date(2026, 12, 22)
 U10_APPLIES_FROM: Final = date(2027, 6, 18)  # six months after 18.12.2026, when the decision came into force
 HALF_MONTH: Final = timedelta(days=14)  # "4½ months": four months and 14 days, the last one included
+BEFORE_START: Final = timedelta(weeks=6)
+BEFORE_LATEST: Final = timedelta(weeks=4)
+APPOINTMENT: Final = timedelta(days=7)  # how long the parents have to make the appointment
+NOT_PROPOSED: Final = ("U1", "U2")  # over in the first days, mostly still in the hospital
+STATUSES: Final[tuple[Status, ...]] = ("proposed", "active", "done", "rejected")
 
 
 @dataclass(frozen=True)
 class Exam:
     """`period` and `tolerance` are the first and the last day, week or month of life, or year of age, as printed in
-    the source. The day of birth is the first day of life; the n-th month of life starts after n-1 full months."""
+    the source. The day of birth is the first day of life; the n-th month of life starts after n-1 full months.
+    `number` stands for the check-up in a stored marker, so it never changes."""
 
     name: str
+    number: int
     unit: Literal["birth", "day", "week", "month", "year"]
     period: tuple[int, int]
     tolerance: tuple[int, float] | None
 
 
 EXAMS: Final = (
-    Exam("U1", "birth", (0, 0), None),
-    Exam("U2", "day", (3, 10), (3, 14)),
-    Exam("U3", "week", (4, 5), (3, 8)),
-    Exam("U4", "month", (3, 4), (2, 4.5)),
-    Exam("U5", "month", (6, 7), (5, 8)),
-    Exam("U6", "month", (10, 12), (9, 14)),
-    Exam("U7", "month", (21, 24), (20, 27)),
-    Exam("U7a", "month", (34, 36), (33, 38)),
-    Exam("U8", "month", (46, 48), (43, 50)),
-    Exam("U9", "month", (60, 64), (58, 66)),
-    Exam("U10", "year", (9, 10), None),
-    Exam("J1", "year", (13, 14), None),
+    Exam("U1", 1, "birth", (0, 0), None),
+    Exam("U2", 2, "day", (3, 10), (3, 14)),
+    Exam("U3", 3, "week", (4, 5), (3, 8)),
+    Exam("U4", 4, "month", (3, 4), (2, 4.5)),
+    Exam("U5", 5, "month", (6, 7), (5, 8)),
+    Exam("U6", 6, "month", (10, 12), (9, 14)),
+    Exam("U7", 7, "month", (21, 24), (20, 27)),
+    Exam("U7a", 11, "month", (34, 36), (33, 38)),
+    Exam("U8", 8, "month", (46, 48), (43, 50)),
+    Exam("U9", 9, "month", (60, 64), (58, 66)),
+    Exam("U10", 10, "year", (9, 10), None),
+    Exam("J1", 12, "year", (13, 14), None),
 )
 
 SOURCES: Final = (
@@ -139,6 +151,88 @@ def window(exam: Exam, born: date) -> Window | None:
         if first > last:
             return None
     return Window(first, last, last if exam.tolerance is None else _end(exam, born, exam.tolerance[1]))
+
+
+# ---- the proposals -----------------------------------------------------------------------------------------------
+
+
+def _key(child: int, exam: Exam) -> str:
+    return f"checkup-{child}-{exam.number}"
+
+
+def forget_key(plan: Plan) -> str | None:
+    """The marker to set before this check-up is forgotten; None for a plan that is no check-up of a child."""
+    exam = next((e for e in EXAMS if e.name == plan.occasion), None)
+    if plan.kind != "checkup" or plan.about is None or exam is None:
+        return None
+    return _key(plan.about, exam)
+
+
+def _day(at: int) -> date:
+    return datetime.fromtimestamp(at, TZ).date()
+
+
+def _last_reason(found: Window, today: date) -> date | None:
+    """The last day up to today on which there was a reason to propose the check-up; None before the first one."""
+    reasons = (found.first - BEFORE_START, found.first, found.latest - BEFORE_LATEST)
+    return max((day for day in reasons if day <= today), default=None)
+
+
+def _wanted(earlier: list[Entry], reason: date, now: int) -> bool:
+    """No answer yet, none that is still open, and a new reason since the last proposal."""
+    if any(e.status != "proposed" or memory.is_open(e, now) for e in earlier):
+        return False
+    return all(_day(e.created_at) < reason for e in earlier)
+
+
+def _proposal(exam: Exam, found: Window, child: int, today: date) -> Plan:
+    visit = found.last if today <= found.last else found.latest
+    # the voluntary U10 of some insurances has the same name, but is for 7 and 8 years
+    title = "U10 (neu, 9 und 10 Jahre)" if exam.name == "U10" else exam.name
+    return Plan(
+        title=title,
+        kind="checkup",
+        occasion=exam.name,
+        target_on=found.first,
+        end_on=found.latest,
+        target_fixed=True,
+        origin="code",
+        steps=(
+            Step(f"Termin für die {exam.name} machen", min(today + APPOINTMENT, visit), due_fixed=False, owner="open"),
+            Step(f"zur {exam.name} gehen", visit, due_fixed=True, owner="open"),
+        ),
+        about=child,
+    )
+
+
+def propose_due(conn: sqlite3.Connection, *, forgotten: Collection[str], now: int) -> tuple[int, ...]:
+    """Store a proposal for every check-up that needs one today and return the numbers. A second call adds nothing.
+
+    `forgotten` are the markers from `forget_key` that are set. Child and occasion together say which check-up it is.
+    """
+    today = _day(now)
+    known: dict[tuple[int | None, str], list[Entry]] = {}
+    for status in STATUSES:
+        for e in memory.entries(conn, SHARED, "plan", status):
+            if isinstance(e.content, Plan) and e.content.kind == "checkup":
+                known.setdefault((e.content.about, e.content.occasion), []).append(e)
+    made = []
+    for child in memory.entries(conn, SHARED, "fact", "active"):
+        fact = child.content
+        if not isinstance(fact, Fact) or fact.role != "child" or fact.born_on is None or fact.born_on > today:
+            continue
+        for exam in EXAMS:
+            if exam.name in NOT_PROPOSED or _key(child.id, exam) in forgotten:
+                continue
+            found = window(exam, fact.born_on)
+            if found is None or today > found.latest:
+                continue
+            reason = _last_reason(found, today)
+            if reason is None or not _wanted(known.get((child.id, exam.name), []), reason, now):
+                continue
+            plan = _proposal(exam, found, child.id, today)
+            made.append(memory.propose(conn, plan, created_by=None, private=False, health=True, now=now))
+    return tuple(number for number in made if number is not None)  # None is for words only
 
 
 # ---- the page ----------------------------------------------------------------------------------------------------

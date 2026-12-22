@@ -3,12 +3,19 @@
 The expected numbers and days are written down by hand, never made with `checkups.window`.
 """
 
-from datetime import date
+import re
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
+from confirm_world import M1, M2, World
+from memory_world import active, add, person, plan, set_status
 
-from moss import checkups
+from moss import checkups, memory
 from moss.checkups import EXAMS, Window
+from moss.memory import SHARED, Entry, Fact, Plan, Step
+from moss.scheduler import TZ
 
 ALL = {exam.name: exam for exam in EXAMS}
 
@@ -190,3 +197,408 @@ def test_t7_the_command_refuses_a_day_that_is_no_birthday(
         run(monkeypatch, "--born", born)
     assert stopped.value.code == 2
     assert "--born: a past day like 2025-03-15" in capsys.readouterr().err
+
+
+# ---- the proposals -----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    w = World(tmp_path)
+    yield w
+    w.close()
+
+
+def at(day: date, hour: int = 17) -> int:
+    return int(datetime(day.year, day.month, day.day, hour, tzinfo=TZ).timestamp())
+
+
+def child(w: World, born: date | None, name: str = "Lena") -> int:
+    return active(w.conn, person(name, nicknames=(), born_on=born))
+
+
+def due(w: World, day: date, forgotten: tuple[str, ...] = ()) -> tuple[int, ...]:
+    return checkups.propose_due(w.conn, forgotten=forgotten, now=at(day))
+
+
+def checkup(e: Entry) -> Plan:
+    assert isinstance(e.content, Plan)
+    return e.content
+
+
+def stored(w: World, exam: str | None = None) -> list[Entry]:
+    """Every check-up in the store, whatever became of it."""
+    statuses: tuple[memory.Status, ...] = ("proposed", "active", "done", "rejected")
+    found = [e for status in statuses for e in memory.entries(w.conn, SHARED, "plan", status)]
+    return [e for e in found if exam in (None, checkup(e).occasion)]
+
+
+def titles(w: World, numbers: tuple[int, ...]) -> list[tuple[int | None, str]]:
+    found = [memory.entry(w.conn, SHARED, n) for n in numbers]
+    return [(checkup(e).about, checkup(e).occasion) for e in found if e is not None]
+
+
+def sundays(first: date, last: date) -> list[date]:
+    assert first.isoweekday() == 7
+    return [first + timedelta(weeks=i) for i in range((last - first).days // 7 + 1)]
+
+
+class Briefing:
+    """The weekly briefing as V6 and V10 will do it: a new proposal is shown, asked again a week later, then not."""
+
+    def __init__(self, w: World) -> None:
+        self.w = w
+        self.shown: dict[int, date] = {}
+
+    def run(self, day: date, forgotten: tuple[str, ...] = ()) -> list[str]:
+        due(self.w, day, forgotten)
+        seen = []
+        for e in memory.entries(self.w.conn, SHARED, "plan", "proposed"):
+            if not memory.is_open(e, at(day)) or e.asked_again_at is not None:
+                continue
+            if e.id in self.shown:
+                assert memory.mark_asked_again(self.w.conn, SHARED, e.id, at(day))
+            self.shown.setdefault(e.id, day)
+            seen.append(checkup(e).occasion)
+        return seen
+
+
+def silent(w: World, exam: str, first: date, last: date) -> list[date]:
+    """The Sundays on which parents who never answer see the check-up."""
+    briefing = Briefing(w)
+    return [day for day in sundays(first, last) if exam in briefing.run(day)]
+
+
+def test_o1_every_proposal_is_marked_as_health_and_the_mark_stays(world: World) -> None:
+    child(world, date(2025, 3, 15))
+    briefing = Briefing(world)
+    for day in sundays(date(2025, 3, 16), date(2027, 6, 13)):
+        briefing.run(day)
+    found = stored(world)
+    assert {checkup(e).occasion for e in found} == {"U3", "U4", "U5", "U6", "U7"}
+    assert all(e.health and not e.private and e.created_by is None for e in found)
+    changed = memory.propose_change(
+        world.conn, SHARED, briefing_open(world, briefing), plan("Laterne"), health=False, now=at(date(2027, 5, 30))
+    )
+    after = memory.entry(world.conn, SHARED, changed)
+    assert after is not None and after.health
+
+
+def briefing_open(w: World, briefing: Briefing) -> int:
+    return next(n for n in briefing.shown if memory.is_open(memory.entry(w.conn, SHARED, n), at(date(2027, 5, 30))))
+
+
+def test_o3_twice_on_the_same_day_and_every_week_until_the_next_check_up(world: World) -> None:
+    lena = child(world, date(2025, 3, 15))
+    day = date(2026, 11, 15)
+    assert titles(world, due(world, day)) == [(lena, "U7")]
+    assert due(world, day) == ()
+    for sunday in sundays(day, date(2027, 10, 31)):  # never shown, so it stays open: no second one beside it
+        assert due(world, sunday) == ()
+    assert len(stored(world)) == 1
+
+
+@pytest.mark.parametrize(
+    ("exam", "born", "start", "end", "seen"),
+    [
+        (
+            "U5",
+            date(2027, 3, 15),
+            date(2027, 3, 21),
+            date(2027, 12, 26),
+            [(2027, 7, 4), (2027, 7, 11), (2027, 8, 15), (2027, 8, 22), (2027, 10, 17), (2027, 10, 24)],
+        ),
+        (
+            "U9",
+            date(2022, 9, 15),
+            date(2027, 1, 3),
+            date(2028, 4, 30),
+            [(2027, 7, 4), (2027, 7, 11), (2027, 8, 15), (2027, 8, 22), (2028, 2, 20), (2028, 2, 27)],
+        ),
+        (
+            "J1",
+            date(2014, 7, 20),
+            date(2027, 1, 3),
+            date(2029, 8, 26),
+            [(2027, 6, 13), (2027, 6, 20), (2027, 7, 25), (2027, 8, 1), (2029, 6, 24), (2029, 7, 1)],
+        ),
+        (
+            "U10",
+            date(2018, 9, 10),
+            date(2027, 1, 3),
+            date(2029, 10, 28),
+            [(2027, 8, 1), (2027, 8, 8), (2027, 9, 12), (2027, 9, 19), (2029, 8, 12), (2029, 8, 19)],
+        ),
+    ],
+)
+def test_o4_parents_who_never_answer_see_it_on_these_sundays(
+    world: World, exam: str, born: date, start: date, end: date, seen: list[tuple[int, int, int]]
+) -> None:
+    child(world, born)
+    assert silent(world, exam, start, end) == [date(*day) for day in seen]
+
+
+@pytest.mark.parametrize(
+    ("born", "seen"),
+    [
+        # born on a Monday: the Sunday after the start is also the one after "4 weeks before the latest day"
+        (date(2027, 3, 15), [(2027, 3, 21), (2027, 3, 28), (2027, 4, 11), (2027, 4, 18)]),
+        # any other day: a Sunday lies between the two, so there is a third pair, still before the latest day (08.05.)
+        (date(2027, 3, 14), [(2027, 3, 14), (2027, 3, 21), (2027, 4, 4), (2027, 4, 11), (2027, 4, 18), (2027, 4, 25)]),
+    ],
+)
+def test_o4_the_u3_starts_with_the_birth(world: World, born: date, seen: list[tuple[int, int, int]]) -> None:
+    child(world, born)
+    assert silent(world, "U3", date(2027, 3, 14), date(2027, 6, 27)) == [date(*day) for day in seen]
+
+
+@pytest.mark.parametrize("answer", ["active", "rejected", "done"])
+@pytest.mark.parametrize("proposal", [1, 2, 3])
+def test_o4b_an_answer_ends_it(world: World, answer: str, proposal: int) -> None:
+    child(world, date(2022, 9, 15))
+    briefing = Briefing(world)
+    for day in sundays(date(2027, 7, 4), date(2028, 6, 25)):
+        briefing.run(day)
+        found = stored(world, "U9")
+        if len(found) == proposal and all(e.status == "proposed" for e in found):
+            number = found[-1].id
+            if answer == "rejected":
+                assert memory.reject(world.conn, M1, number, at(day)).outcome == "rejected"
+            else:
+                assert memory.activate(world.conn, M1, number, at(day)).outcome == "activated"
+            if answer == "done":
+                for step in checkup(found[-1]).steps:
+                    assert step.id is not None
+                    memory.change_step(world.conn, M1, step.id, "done", at(day))
+    assert [e.status for e in stored(world, "U9")] == ["proposed"] * (proposal - 1) + [answer]
+
+
+def test_o4b_one_that_is_still_open_has_no_second_beside_it(world: World) -> None:
+    child(world, date(2022, 9, 15))
+    for day in sundays(date(2027, 7, 4), date(2028, 6, 25)):  # only its title was shown, so nobody marks it
+        due(world, day)
+    assert len(stored(world, "U9")) == 1
+
+
+def test_o5_each_child_has_its_own_and_nobody_else_has_one(world: World) -> None:
+    born = date(2025, 3, 15)
+    twins = [child(world, born, "Lena"), child(world, born, "Emil")]
+    younger = child(world, date(2026, 6, 1), "Jonas")
+    add(world.conn, person("Mia", nicknames=(), born_on=born))  # nobody has said yes to this one
+    active(world.conn, Fact("person", "Kim Muster", role="parent", born_on=born))
+    active(world.conn, Fact("person", "Toni Muster", role="relative", born_on=born))
+    active(world.conn, Fact("animal", "Minka", born_on=born))
+    made = titles(world, due(world, date(2026, 11, 15)))
+    assert made == [(twins[0], "U7"), (twins[1], "U7"), (younger, "U5")]
+
+
+def test_o5_a_no_for_one_twin_is_no_answer_for_the_other(world: World) -> None:
+    twins = [child(world, date(2022, 9, 15), name) for name in ("Lena", "Emil")]
+    first = due(world, date(2027, 7, 4))
+    memory.reject(world.conn, M1, first[0], at(date(2027, 7, 4)))
+    memory.mark_asked_again(world.conn, SHARED, first[1], at(date(2027, 7, 11)))
+    assert titles(world, due(world, date(2027, 8, 15))) == [(twins[1], "U9")]
+
+
+def only(w: World, day: date) -> Plan:
+    made = due(w, day)
+    assert len(made) == 1
+    found = memory.entry(w.conn, SHARED, made[0])
+    assert found is not None
+    return checkup(found)
+
+
+def steps(p: Plan) -> list[tuple[str, date, bool, str]]:
+    return [(s.text, s.due_on, s.due_fixed, s.owner) for s in p.steps]
+
+
+def test_o6_a_child_added_with_four_years_gets_only_what_is_still_possible(world: World) -> None:
+    child(world, date(2023, 1, 15))
+    made = only(world, date(2027, 1, 17))
+    assert (made.occasion, made.target_on, made.end_on) == ("U8", date(2026, 10, 15), date(2027, 3, 14))
+    assert steps(made) == [
+        ("Termin für die U8 machen", date(2027, 1, 24), False, "open"),
+        ("zur U8 gehen", date(2027, 3, 14), True, "open"),  # the period is over, so the latest day
+    ]
+
+
+@pytest.mark.parametrize(
+    ("day", "appointment"), [(date(2026, 9, 6), date(2026, 9, 13)), (date(2026, 9, 13), date(2026, 9, 14))]
+)
+def test_o6_no_step_lies_in_the_past_or_behind_the_check_up(world: World, day: date, appointment: date) -> None:
+    child(world, date(2021, 3, 15))
+    assert [s.due_on for s in only(world, day).steps] == [appointment, date(2026, 9, 14)]
+
+
+def test_o6_a_step_on_the_last_day_of_the_period_stays_on_it(world: World) -> None:
+    child(world, date(2021, 3, 15))
+    assert [s.due_on for s in only(world, date(2026, 7, 14)).steps] == [date(2026, 7, 14)] * 2
+
+
+def test_o6_the_day_after_the_period_the_step_takes_the_latest_day(world: World) -> None:
+    child(world, date(2021, 3, 15))
+    assert [s.due_on for s in only(world, date(2026, 7, 15)).steps] == [date(2026, 7, 22), date(2026, 9, 14)]
+
+
+def test_o6_the_device_was_off_on_the_day(world: World) -> None:
+    child(world, date(2022, 9, 15))
+    assert due(world, date(2027, 7, 3)) == ()
+    assert only(world, date(2027, 7, 25)).occasion == "U9"
+
+
+def test_o7_a_corrected_child_keeps_its_check_up(world: World) -> None:
+    lena = child(world, date(2025, 3, 15), "Lehna")
+    day = date(2026, 11, 15)
+    assert len(due(world, day)) == 1
+    fixed = memory.propose_change(world.conn, M1, lena, person(born_on=date(2025, 3, 15)), health=False, now=at(day))
+    assert due(world, day) == ()  # before the yes
+    assert memory.activate(world.conn, M1, fixed, at(day)).outcome == "activated"
+    assert due(world, day) == ()
+    assert [checkup(e).about for e in stored(world)] == [fixed]
+
+
+@pytest.mark.parametrize("born", [None, date(2027, 1, 18), date(9999, 12, 31), date(1985, 6, 1), date(1, 1, 1)])
+def test_t7_no_birthday_a_future_one_or_a_grown_up_child(world: World, born: date | None) -> None:
+    child(world, born)
+    assert due(world, date(2027, 1, 17)) == ()
+
+
+def test_the_day_is_the_one_in_berlin(world: World) -> None:
+    child(world, date(2022, 9, 15))
+    before = int(datetime(2027, 7, 3, 23, 59, 59, tzinfo=TZ).timestamp())  # 21:59:59 UTC
+    assert checkups.propose_due(world.conn, forgotten=(), now=before) == ()
+    assert len(checkups.propose_due(world.conn, forgotten=(), now=before + 1)) == 1
+
+
+def test_o8_these_are_all_the_words_a_family_can_see(world: World) -> None:
+    born = date(2025, 3, 15)
+    child(world, born)
+    for exam in EXAMS:
+        found = checkups.window(exam, born)
+        if found is not None:
+            due(world, found.first)
+    texts = [
+        (p.title, p.occasion, *(s.text for s in p.steps), p.questions, p.note) for p in map(checkup, stored(world))
+    ]
+    assert texts == [
+        ("U3", "U3", "Termin für die U3 machen", "zur U3 gehen", (), None),
+        ("U4", "U4", "Termin für die U4 machen", "zur U4 gehen", (), None),
+        ("U5", "U5", "Termin für die U5 machen", "zur U5 gehen", (), None),
+        ("U6", "U6", "Termin für die U6 machen", "zur U6 gehen", (), None),
+        ("U7", "U7", "Termin für die U7 machen", "zur U7 gehen", (), None),
+        ("U7a", "U7a", "Termin für die U7a machen", "zur U7a gehen", (), None),
+        ("U8", "U8", "Termin für die U8 machen", "zur U8 gehen", (), None),
+        ("U9", "U9", "Termin für die U9 machen", "zur U9 gehen", (), None),
+        ("U10 (neu, 9 und 10 Jahre)", "U10", "Termin für die U10 machen", "zur U10 gehen", (), None),
+        ("J1", "J1", "Termin für die J1 machen", "zur J1 gehen", (), None),
+    ]
+
+
+def test_c7_the_whole_proposal(world: World) -> None:
+    lena = child(world, date(2025, 3, 15))
+    made = due(world, date(2026, 10, 4))
+    found = memory.entry(world.conn, M2, made[0])
+    assert found is not None and found.status == "proposed"
+    p = checkup(found)
+    assert (p.kind, p.origin, p.about) == ("checkup", "code", lena)
+    assert (p.target_on, p.end_on, p.target_fixed) == (date(2026, 11, 15), date(2027, 6, 14), True)
+    assert steps(p) == [
+        ("Termin für die U7 machen", date(2026, 10, 11), False, "open"),
+        ("zur U7 gehen", date(2027, 3, 14), True, "open"),
+    ]
+
+
+def test_o9_the_latest_day_is_the_last_one(world: World) -> None:
+    child(world, date(2021, 3, 15))
+    latest = date(2026, 9, 14)
+    made = due(world, latest)
+    assert titles(world, made) == [(1, "U9")]
+    assert memory.activate(world.conn, M1, made[0], at(latest, 23)).outcome == "activated"
+
+
+def test_o9_the_day_after_it_there_is_none(world: World) -> None:
+    child(world, date(2021, 3, 15))
+    assert due(world, date(2026, 9, 15)) == ()
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_o10_a_forgotten_check_up_does_not_come_back(world: World, running: bool) -> None:
+    lena, emil = child(world, date(2022, 9, 15), "Lena"), child(world, date(2022, 9, 15), "Emil")
+    start = date(2027, 7, 4)
+    number = due(world, start)[0]
+    if running:
+        assert memory.activate(world.conn, M1, number, at(start)).outcome == "activated"
+    found = memory.entry(world.conn, SHARED, number)
+    assert found is not None and checkup(found).about == lena
+    key = checkups.forget_key(checkup(found))
+    assert key == f"checkup-{lena}-9"
+    assert memory.forget(world.conn, M1, entry_id=number)
+    briefing = Briefing(world)
+    for day in sundays(start, date(2028, 7, 2)):
+        briefing.run(day, (key,))
+    assert {checkup(e).about for e in stored(world, "U9")} == {emil}
+    assert titles(world, due(world, date(2031, 8, 10), (key,))) == [(lena, "U10"), (emil, "U10")]
+
+
+def test_o10_null_control_without_the_marker_it_comes_back(world: World) -> None:
+    child(world, date(2022, 9, 15))
+    assert memory.forget(world.conn, M1, entry_id=due(world, date(2027, 7, 4))[0])
+    assert len(due(world, date(2027, 7, 11))) == 1
+
+
+def marked(exam: str, about: int | None = 12) -> str | None:
+    return checkups.forget_key(plan(exam, kind="checkup", occasion=exam, about=about))
+
+
+def test_o10_the_marker_holds_numbers_only_and_they_never_change() -> None:
+    keys = {exam.name: marked(exam.name) for exam in EXAMS}
+    assert keys == {
+        "U1": "checkup-12-1",
+        "U2": "checkup-12-2",
+        "U3": "checkup-12-3",
+        "U4": "checkup-12-4",
+        "U5": "checkup-12-5",
+        "U6": "checkup-12-6",
+        "U7": "checkup-12-7",
+        "U7a": "checkup-12-11",
+        "U8": "checkup-12-8",
+        "U9": "checkup-12-9",
+        "U10": "checkup-12-10",
+        "J1": "checkup-12-12",
+    }
+    assert all(key is not None and re.fullmatch(r"checkup-[0-9]+-[0-9]+", key) for key in keys.values())
+
+
+def test_o10_no_marker_for_anything_else() -> None:
+    assert marked("U7", about=None) is None
+    assert marked("Zahnarzt") is None
+    assert checkups.forget_key(plan("U7", kind="occasion", occasion="U7", about=12)) is None
+
+
+def test_o11_a_forgotten_child_gets_nothing_new(world: World) -> None:
+    lena = child(world, date(2022, 9, 15))
+    start = date(2027, 7, 4)
+    number = due(world, start)[0]
+    set_status(world.conn, number, "active")
+    assert memory.forget(world.conn, M1, entry_id=lena)
+    for day in sundays(start, date(2028, 7, 2)):
+        assert due(world, day) == ()
+    (left,) = stored(world)
+    assert (left.id, left.status, checkup(left).about) == (number, "active", None)
+
+
+def test_o3_another_plan_about_the_child_is_no_check_up(world: World) -> None:
+    lena = child(world, date(2025, 3, 15))
+    own = Plan(
+        "U7",
+        "occasion",
+        "U7",
+        date(2027, 1, 1),
+        None,
+        True,
+        "person",
+        (Step("Fest", date(2027, 1, 1), True, "open"),),
+        lena,
+    )
+    active(world.conn, own)
+    assert len(due(world, date(2026, 11, 15))) == 1

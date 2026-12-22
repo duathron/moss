@@ -567,7 +567,7 @@ def test_t13_a_typed_placeholder_becomes_unknown(planted: str) -> None:
 def test_w15_null_control_without_the_check_the_plant_survives(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(privacy, "_is_opaque", lambda chunk: False)
     monkeypatch.setattr(privacy, "PUNCTUATION", privacy.PUNCTUATION + "_")
-    assert "KIND_1 und KIND_1" in out("KIND_1 und Mika")
+    assert "Kind_1 und KIND_1" in out("KIND_1 und Mika")
 
 
 @pytest.mark.parametrize(
@@ -721,7 +721,7 @@ def test_t21_the_value_cannot_be_built_copied_or_serialised() -> None:
     with pytest.raises(TypeError):
         Filtered()  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="^only the filter builds this value$"):
-        Filtered(object(), "verstehen", ("x",), (0,), None, (), (), {})
+        Filtered(object(), "verstehen", ("x",), (0,), None, (), (), {}, (), (), ())
     for attempt in (copy.copy, copy.deepcopy, pickle.dumps, copy.replace):
         with pytest.raises(TypeError):
             attempt(value)

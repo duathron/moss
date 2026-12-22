@@ -127,12 +127,13 @@ class NotSent:
 
 
 _SEAL: Final = object()
+_Spot = tuple[int, int]  # where a visible character of the outgoing text comes from: a stretch of the text as typed
 
 
 class Filtered:
     """Filtered text. Only `outgoing` builds it; it shows no content, and cannot be changed, copied or serialised."""
 
-    __slots__ = ("_ages", "_back", "_birthday", "_kept", "_run", "_texts", "_unknown")
+    __slots__ = ("_ages", "_back", "_birthday", "_kept", "_names", "_plain", "_run", "_texts", "_typed", "_unknown")
 
     def __init__(
         self,
@@ -144,6 +145,9 @@ class Filtered:
         ages: tuple[tuple[str, int], ...],
         unknown: tuple[tuple[int, str], ...],
         back: Mapping[str, str],
+        typed: tuple[tuple[str, tuple[_Spot, ...]], ...],
+        names: tuple[Name, ...],
+        plain_words: tuple[str, ...],
     ) -> None:
         if seal is not _SEAL:
             raise TypeError("only the filter builds this value")
@@ -155,6 +159,9 @@ class Filtered:
             "_ages": ages,
             "_unknown": unknown,
             "_back": dict(back),
+            "_typed": typed,
+            "_names": names,
+            "_plain": plain_words,
         }
         for slot, value in values.items():
             object.__setattr__(self, slot, value)
@@ -202,6 +209,16 @@ class Filtered:
     def unknown_words(self) -> tuple[tuple[int, str], ...]:
         """(piece, word) for the local question "is this a name?". Never sent, never logged."""
         return self._unknown  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def names(self) -> tuple[Name, ...]:
+        """The list of names this request was filtered with. Never sent, never logged."""
+        return self._names  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def plain_words(self) -> tuple[str, ...]:
+        """The confirmed ordinary words this request was filtered with, as given. Never sent, never logged."""
+        return self._plain  # type: ignore[attr-defined, no-any-return]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -1161,7 +1178,8 @@ def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str]
         at = bisect_left(ends, token.start + 1)
         start = _starts_sentence(s, previous, token.start, ends[at - 1] if at else 0)
         if token.folded in plain or _allowed_word(word, start):
-            items.append(_Item(token.start, token.end, None, "", word))
+            # "KIND" typed in capitals leaves as "Kind": in capitals it is always a placeholder
+            items.append(_Item(token.start, token.end, None, "", word.capitalize() if word in _KINDS else word))
             before = ""
         elif (found := _compound(word, index)) is not None:
             entity, cut = found
@@ -1200,21 +1218,34 @@ class _Numbers:
         return self.given[key]
 
 
-def _render(s: str, items: Sequence[_Item], numbers: _Numbers) -> str:
-    """The text that leaves. Between the items only `PUNCTUATION`, spaces and line breaks survive."""
+def _render(s: str, items: Sequence[_Item], numbers: _Numbers) -> tuple[str, tuple[_Spot, ...]]:
+    """The text that leaves, and for each of its characters that is no space the stretch of `s` it stands for.
+
+    Between the items only `PUNCTUATION`, spaces and line breaks survive.
+    """
     out: list[str] = []
+    spots: list[_Spot] = []
+
+    def between(low: int, high: int) -> str:
+        spots.extend((n, n + 1) for n in range(low, high) if s[n] in PUNCTUATION)
+        return "".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[low:high])
+
     end, glue = 0, False  # glue: the last item was a placeholder and touches what follows
     for item in items:
-        gap = "".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[end : item.start])
+        gap = between(end, item.start)
         text = item.value if item.kind is None else numbers.placeholder(item)
+        same = text == s[item.start : item.end]
+        spots += [
+            (item.start + n, item.start + n + 1) if same else item[:2] for n, c in enumerate(text) if c not in " \n"
+        ]
         touches = not gap and out and out[-1][-1:].isalnum() and text[:1].isalnum()
         if touches and (glue or item.kind is not None):
             gap = " "
         out += [gap, text] if gap else [text]
         end, glue = item.end, item.kind is not None
-    out.append("".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[end:]))
+    out.append(between(end, len(s)))
     text = re.sub(r"[ ]{2,}", " ", "".join(out))
-    return re.sub(r"\n{3,}", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip()
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip(), tuple(spots)
 
 
 def age(born: date, today: date) -> int | None:
@@ -1261,12 +1292,14 @@ def _outgoing(
     birthday: str | None,
 ) -> Filtered | NotSent:
     _surname("Koch")  # without the list of surnames nothing is sent, whether this text needs it or not
+    names, plain_words = tuple(names), tuple(plain_words)
     index = _Index(names)
     births = [n.geburtsdatum for n in names if n.geburtsdatum is not None]
     plain = frozenset(_fold(_normalize(w)) for w in plain_words)
     numbers = _Numbers()
     texts: list[str] = []
     kept: list[int] = []
+    typed: list[tuple[str, tuple[_Spot, ...]]] = []
     unknown: dict[tuple[int, str], None] = {}  # an ordered set
     first_block: str | None = None
     for position, piece in enumerate(pieces):
@@ -1278,7 +1311,10 @@ def _outgoing(
             continue
         s = _normalize(piece.text)
         items = _items(s, index, births, plain, today)
-        texts.append(_render(s, items, numbers))
+        text, spots = _render(s, items, numbers)
+        texts.append(text)
+        if run == "verstehen":  # stored entries go back with the name of the list, so nothing is kept for them
+            typed.append((s, spots))
         kept.append(position)
         for item in items:
             asks = item.kind == "UNBEKANNT" and item.value.isalpha() and _fold(item.value) not in _TITLES
@@ -1293,7 +1329,19 @@ def _outgoing(
             for (_, key), placeholder in numbers.given.items():
                 if key == f"name {number}" and years is not None:
                     ages.append((placeholder, years))
-    return Filtered(_SEAL, run, tuple(texts), tuple(kept), birthday, tuple(ages), tuple(unknown), numbers.back)
+    return Filtered(
+        _SEAL,
+        run,
+        tuple(texts),
+        tuple(kept),
+        birthday,
+        tuple(ages),
+        tuple(unknown),
+        numbers.back,
+        tuple(typed),
+        names,
+        plain_words,
+    )
 
 
 def outgoing(
@@ -1335,13 +1383,18 @@ _ALMOST: Final = (
     # in capitals it is always meant as a placeholder; "Kind1" and "kind-1" too, but "ein Kind 7 Jahre" is German
     re.compile(rf"(?<![^\W_]){_ANY_KIND}\W{{0,5}}\d"),
     re.compile(rf"(?<![^\W_]){_ANY_KIND}[*\\-]{{0,3}}\d", re.IGNORECASE),
+    # cut off: `outgoing` never sends such a word in capitals without a number, see `_items`
+    re.compile(rf"(?<![^\W_]){_ANY_KIND}s?(?![^\W_])"),
 )
 # The whole word around a placeholder: marks in front, the placeholder, perhaps an ending or "-Fest", marks behind it.
-# Only between two placeholders "/" or "-" may stand as well ("KIND_1/KIND_2").
+# Only between two placeholders "/" or a dash may stand as well ("KIND_1/KIND_2"), and a plain word with "/" in front
+# ("Eltern/KIND_1").
 # Everything else in the same word ("x/KIND_1", "sms:(KIND_1)", "KIND_1?a") could make it part of an address.
-_OPENING, _CLOSING = r"[(\[\"'„“”‚‘’»«]{0,3}", r"[)\]\"'„“”‚‘’»«]{0,3}"
+_OPENING, _CLOSING = r"[(\[\"'„“”‚‘’»«*]{0,4}", r"[)\]\"'„“”‚‘’»«*]{0,4}"
+_DASH: Final = "[-‐‑‒–—―−]"
 _REPLY_WORD: Final = re.compile(
-    rf"{_OPENING}(?:{_PLACEHOLDER.pattern}[/-])*{_PLACEHOLDER.pattern}(?:['’]s)?(?:-[^\W\d_]{{1,40}}){{0,3}}-?{_CLOSING}[.,;:!?…]{{0,4}}{_CLOSING}"
+    rf"{_OPENING}(?:[^\W\d_]{{2,40}}/)?(?:{_PLACEHOLDER.pattern}(?:/|{_DASH}))*{_PLACEHOLDER.pattern}(?:['’]s)?"
+    rf"(?:{_DASH}[^\W\d_]{{1,40}}){{0,3}}{_DASH}?{_CLOSING}[.,;:!?…]{{0,4}}{_CLOSING}"
 )
 _REPLY_LINK: Final = (
     # any domain form, in any script; not "3.Mai"
@@ -1352,7 +1405,7 @@ _REPLY_LINK: Final = (
         re.IGNORECASE,
     ),
     # any scheme: behind a colon only a space or a closing mark; not "Erzieher:innen"
-    re.compile(r"[^\W\d_][0-9]{0,3}:(?!in(?:nen)?(?!\w))[^\s)\]\"'„“”‚‘’»«]"),
+    re.compile(r"[^\W\d_][0-9]{0,3}:(?!in(?:nen)?(?!\w)|\*{1,3}(?!\S))[^\s)\]\"'„“”‚‘’»«]"),
     re.compile(r"//|\\\\|(?<!\w)www(?!\w)", re.IGNORECASE),
     re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"),
 )
@@ -1404,3 +1457,27 @@ def restore(filtered: Filtered, reply: Sequence[tuple[str, int]]) -> tuple[str, 
             return None
         done.append(full)
     return tuple(done)
+
+
+def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:
+    """The parent's own words behind `filtered.texts[text][start:end]`: "KIND_1 Laterne" is "Mia's Laterne" again.
+
+    Only for "verstehen", where the text is the message itself; every other run gets the names of the list from
+    `restore`. The caller finds the piece in the filtered text and never hands in the words of a reply. None if the
+    piece is empty or cuts a placeholder.
+    """
+    if type(filtered) is not Filtered:
+        raise TypeError("not a filtered value")
+    if filtered.run != "verstehen":
+        raise ValueError("only a message comes back as typed")
+    sent = filtered.texts[text]
+    if not 0 <= start <= end <= len(sent):
+        raise ValueError("no piece of this text")
+    source, spots = filtered._typed[text]  # type: ignore[attr-defined]
+    first = sum(not c.isspace() for c in sent[:start])
+    last = first + sum(not c.isspace() for c in sent[start:end])
+    if first == last or len(spots) != sum(not c.isspace() for c in sent):
+        return None
+    cut_left = first > 0 and spots[first - 1] == spots[first]
+    cut_right = last < len(spots) and spots[last - 1] == spots[last]
+    return None if cut_left or cut_right else source[spots[first][0] : spots[last - 1][1]]

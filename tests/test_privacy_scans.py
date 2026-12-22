@@ -109,7 +109,7 @@ def seal_problems(files: dict[str, str]) -> list[str]:
             words = {word} | ({a.name for a in node.names} if isinstance(node, ast.ImportFrom) else set())
             if isinstance(node, ast.Constant):
                 words = {node.value}
-            bad += [f"{name}: {w}" for w in sorted(words & {"_SEAL", "_back", "_outgoing"}, key=str)]
+            bad += [f"{name}: {w}" for w in sorted(words & {"_SEAL", "_back", "_outgoing", "_typed"}, key=str)]
     return bad
 
 
@@ -129,6 +129,7 @@ def test_t21_one_place_builds_the_filtered_value() -> None:
         ("brain.py", "from moss.privacy import _SEAL\n"),
         ("brain.py", "def x(value):\n    return value._back\n"),
         ("brain.py", "def x(value):\n    return getattr(value, '_back')\n"),
+        ("brain.py", "def x(value):\n    return value._typed\n"),
         ("privacy.py", "def x():\n    return Filtered(_SEAL)\n"),
         ("scripts/filter_case.py", "from moss.privacy import _outgoing\n"),
     ],

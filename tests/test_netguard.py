@@ -1,7 +1,9 @@
 """The network guard of the test suite (plan rows N1-N9): a test cannot reach a network by accident."""
 
 import ast
+import importlib.util
 import socket
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -9,8 +11,6 @@ from pathlib import Path
 import netguard
 import pytest
 from netguard import NetworkBlocked
-
-from moss.llm import LlmConfigError
 
 PUBLIC = ("8.8.8.8", 53)
 ADDR = ("192.0.2.1", 80)
@@ -189,6 +189,8 @@ N4_BLOCKED = [
     (socket.AF_INET, ("127.0.0.1.evil.example", 80)),
     (socket.AF_INET, ("127.0.0.1", "80")),
     (socket.AF_INET, ("127.1", 80)),
+    (socket.AF_INET, ("10.0.0.5", 11434)),
+    (socket.AF_INET, ("192.168.0.9", 11434)),
     (socket.AF_INET6, ("::1", 80, 0, 0)),
     (socket.AF_UNIX, "/tmp/x.sock"),  # noqa: S108
     (socket.AF_UNIX, b"/tmp/x.sock"),  # noqa: S108
@@ -237,7 +239,7 @@ def test_n6_check_state_repairs_and_reports() -> None:
         call_connect()
 
 
-def test_n6_check_state_reports_a_changed_original_and_a_leftover_allow() -> None:
+def test_n6_check_state_reports_a_changed_original() -> None:
     saved = dict(netguard.ORIGINALS)
     netguard.ORIGINALS["getaddrinfo"] = lambda *a, **k: None
     try:
@@ -246,54 +248,60 @@ def test_n6_check_state_reports_a_changed_original_and_a_leftover_allow() -> Non
     finally:
         netguard.ORIGINALS.update(saved)
     netguard.check_state()
-    netguard._ALLOWED.append("10.0.0.9")
-    with pytest.raises(AssertionError):
-        netguard.check_state()
-    netguard.check_state()
-    with netguard.allow(("10.0.0.5", 11434)):
-        pass
-    netguard.check_state()
-    assert netguard._ALLOWED == []
 
 
-def test_n7_allow_one_address_inside_the_block_only() -> None:
-    s = _tcp()
-    s.settimeout(0.2)
+# N8: the guard stands on nothing of moss, so no change in `src` can take it away
+
+GUARD_SOURCES = ("netguard.py", "conftest.py")
+
+
+def foreign_imports(src: str) -> list[str]:
+    """What a guard file imports besides the standard library, pytest and the guard itself."""
+    absolute, relative = _imported_names(src)
+    known = sys.stdlib_module_names | {"pytest", "netguard"}
+    return [n for n in absolute if n.split(".")[0] not in known] + ["." + n for n in relative]
+
+
+@pytest.mark.parametrize("name", GUARD_SOURCES)
+def test_n8_the_guard_imports_nothing_from_moss(name: str) -> None:
+    src = (Path(__file__).parent / name).read_text()
+    assert _imported_names(src)[0] != []
+    assert foreign_imports(src) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "from moss.llm import parse_url\n",
+        "from moss import claude\n",
+        "import moss\n",
+        "def f():\n    import moss.claude\n",
+        "import importlib\nimportlib.import_module('moss.llm')\n",
+        "import llm_world\n",
+        "from . import llm_world\n",
+    ],
+)
+def test_n8_null_control_a_planted_import_is_found(plant: str) -> None:
+    assert foreign_imports((Path(__file__).parent / "netguard.py").read_text() + plant) != []
+
+
+def test_n8_the_guard_blocks_when_moss_cannot_be_imported(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [n for n in sys.modules if n.split(".")[0] == "moss"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "moss", None)  # every `import moss...` now raises ImportError
+    with pytest.raises(ImportError):
+        importlib.import_module("moss.claude")
+    spec = importlib.util.spec_from_file_location("fresh_netguard", Path(netguard.__file__))
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    fresh.install()
     try:
-        with pytest.raises(NetworkBlocked):
-            s.connect(("10.0.0.5", 11434))
-        with netguard.allow(("10.0.0.5", 11434)):
-            # the guard lets it through; the original runs and fails on its own (no route/refused/timeout)
-            try:
-                s.connect(("10.0.0.5", 11434))
-            except OSError:
-                pass
-            with pytest.raises(NetworkBlocked):
-                s.connect(("10.0.0.6", 11434))
-        with pytest.raises(NetworkBlocked):
-            s.connect(("10.0.0.5", 11434))
+        with pytest.raises(fresh.NetworkBlocked):  # its own class: the outer guard did not do the work
+            call_connect()
     finally:
-        s.close()
-
-
-@pytest.mark.parametrize("bad", [("8.8.8.8", 80), ("localhost", 80), ("::1", 80), ("0.0.0.0", 80)])  # noqa: S104
-def test_n7_allow_refuses_public_names_and_ipv6(bad: tuple[str, int]) -> None:
-    with pytest.raises(LlmConfigError), netguard.allow(bad):
-        pass
-    assert netguard._ALLOWED == []
-
-
-def test_n8_allow_from_env() -> None:
-    with netguard.allow_from_env("http://10.0.0.5:11434"):
-        assert netguard._ALLOWED == ["10.0.0.5"]
-    assert netguard._ALLOWED == []
-    for empty in (None, ""):
-        with netguard.allow_from_env(empty):
-            assert netguard._ALLOWED == []
-    for bad in ("http://8.8.8.8", "http://localhost", "x", "http://[::1]"):
-        with pytest.raises(LlmConfigError), netguard.allow_from_env(bad):
-            pass
-    assert netguard._ALLOWED == []
+        fresh.uninstall()  # puts back what it found: the guard of the suite
+    netguard.check_state()
 
 
 # N9: the new test files themselves cannot reach around the guard
@@ -655,26 +663,12 @@ def test_check_state_switched_off_is_reported_and_repaired() -> None:
         call_connect()
 
 
-def test_check_state_repairs_a_changed_original_and_a_leftover_allow_without_help() -> None:
+def test_check_state_repairs_a_changed_original_without_help() -> None:
     netguard.ORIGINALS["getaddrinfo"] = lambda *a, **k: None
-    netguard._ALLOWED.append("10.0.0.9")
-    with pytest.raises(AssertionError, match="ORIGINALS changed.*allow"):
+    with pytest.raises(AssertionError, match="ORIGINALS changed"):
         netguard.check_state()
     assert netguard.ORIGINALS["getaddrinfo"] is netguard._PRISTINE["getaddrinfo"]
-    assert netguard._ALLOWED == []
     netguard.check_state()
-
-
-def test_allow_closes_the_address_again_after_an_exception_in_the_block() -> None:
-    with pytest.raises(RuntimeError), netguard.allow(("10.0.0.5", 11434)):
-        raise RuntimeError("boom")
-    assert netguard._ALLOWED == []
-    s = _tcp()
-    try:
-        with pytest.raises(NetworkBlocked):
-            s.connect(("10.0.0.5", 11434))
-    finally:
-        s.close()
 
 
 @pytest.mark.parametrize("host", ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255"])  # noqa: S104

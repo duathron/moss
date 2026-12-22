@@ -2,9 +2,10 @@
 
 The guard replaces the Python-level entry points of `socket` (connect, connect_ex, sendto, sendmsg,
 getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection). Allowed: AF_INET with an
-IPv4 literal (a `str`) in 127.0.0.0/8 or an address freed with `allow`. Everything else raises
-`NetworkBlocked`, a `BaseException` so that no `except Exception` / `except OSError` in the code under test
-swallows it. Limit: `_socket.socket` (C type) and subprocesses bypass the guard (scanned in test_netguard).
+IPv4 literal (a `str`) in 127.0.0.0/8, and no call opens more. Everything else raises `NetworkBlocked`, a
+`BaseException` so that no `except Exception` / `except OSError` in the code under test swallows it. The guard
+imports nothing from moss, so no change in `src` can break it. Limit: `_socket.socket` (C type) and subprocesses bypass
+the guard (scanned in test_netguard).
 """
 
 import contextlib
@@ -12,8 +13,6 @@ import ipaddress
 import socket
 from collections.abc import Callable, Iterator
 from typing import Any
-
-from moss.llm import Endpoint, parse_url
 
 LOOPBACK = ipaddress.IPv4Network("127.0.0.0/8")
 
@@ -40,7 +39,6 @@ GUARDED: dict[str, tuple[Any, str]] = {
 ORIGINALS: dict[str, Callable[..., Any]] = {name: getattr(owner, attr) for name, (owner, attr) in GUARDED.items()}
 _PRISTINE: dict[str, Callable[..., Any]] = dict(ORIGINALS)
 
-_ALLOWED: list[str] = []
 _ENABLED = [True]
 _WRAPPERS: dict[str, Callable[..., Any]] = {}
 
@@ -52,7 +50,7 @@ def _host_ok(host: object) -> bool:
         addr = ipaddress.IPv4Address(host)
     except ValueError:
         return False
-    return addr in LOOPBACK or host in _ALLOWED
+    return addr in LOOPBACK
 
 
 def _addr_ok(addr: object) -> bool:
@@ -125,12 +123,9 @@ def check_state() -> None:
             problems.append(f"guard not installed: {name}")
         if ORIGINALS.get(name) is not _PRISTINE[name]:
             problems.append(f"ORIGINALS changed: {name}")
-    if _ALLOWED:
-        problems.append("allow() left an address open")
     if not _ENABLED[0]:
         problems.append("guard switched off")
     ORIGINALS.update(_PRISTINE)
-    _ALLOWED.clear()
     _ENABLED[0] = True
     install()
     if problems:
@@ -154,22 +149,3 @@ def disabled(recorder: Callable[[str, tuple[Any, ...], dict[str, Any]], Any]) ->
     finally:
         _ENABLED[0] = True
         ORIGINALS.update(_PRISTINE)
-
-
-@contextlib.contextmanager
-def allow(addr: tuple[str, int]) -> Iterator[None]:
-    """Free exactly this IPv4 host (any port) inside the block. Only addresses `Endpoint` accepts."""
-    endpoint = Endpoint(*addr)
-    _ALLOWED.append(endpoint.host)
-    try:
-        yield
-    finally:
-        _ALLOWED.remove(endpoint.host)
-
-
-def allow_from_env(value: str | None) -> contextlib.AbstractContextManager[None]:
-    """Parse only (no connection). Empty or None frees nothing; a bad or public URL raises LlmConfigError."""
-    if not value:
-        return contextlib.nullcontext()
-    endpoint = parse_url(value)
-    return allow((endpoint.host, endpoint.port))

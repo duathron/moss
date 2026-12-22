@@ -746,17 +746,49 @@ def test_null_control_a_phone_number_with_a_time_in_it() -> None:
         assert len(digits(out(text, names=()))) < len(re.findall("[0-9]+", text))
 
 
-def test_a_small_form_that_is_a_word_itself_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    names = tuple(person(n) for n in ("Mara", "Kira", "Mona", "Rose", "Röschen"))
-    install_words(
-        monkeypatch, lambda word, start: word in ("Märchen", "Kirchen", "kirchen", "Mönchen", "Rose", "Röschen")
-    )
-    for word in ("Märchen", "Kirchen", "kirchen", "Mönchen"):
-        assert out(word, names=names) == word
-    # what is listed always wins
-    assert out("Rose", names=names) == "KIND_1" and out("Röschen", names=names) == "KIND_1"
-    install_words(monkeypatch, lambda word, start: False)
-    assert out("Märchen", names=names) == "KIND_1"  # null control: no word of its own
+# word that stays, names whose small form it could be
+NO_SMALL_FORM = [
+    ("Kirchen", "Kira"),
+    ("Märchen", "Mara Mari Mary"),
+    ("Mädchen", "Mady Mädi"),
+    ("brunchen", "Bruno Bruna"),
+    ("Jäckchen", "Jack Jacky"),
+    ("matschen", "Mats"),
+    ("solchen", "Sol"),
+    ("Hähnchen", "Hahn"),
+    ("Plätzchen", "Platz"),
+    ("Würstchen", "Wurst"),
+]
+
+
+@pytest.mark.parametrize(("word", "names"), NO_SMALL_FORM)
+def test_an_everyday_word_is_no_small_form_of_a_name(word: str, names: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = tuple(person(n) for n in names.split())
+    for typed in (word, word.lower(), word + "s"):
+        assert out(typed, names=listed) == typed
+    assert out(word, names=(person(word),)) == "KIND_1"  # listed itself it is a name
+    monkeypatch.setattr(privacy, "_NO_SMALL_FORM", frozenset())
+    assert out(word, names=listed) != word  # null control
+
+
+def test_the_fixed_list_is_tested_word_by_word() -> None:
+    assert {privacy._fold(word) for word, _ in NO_SMALL_FORM} == privacy._NO_SMALL_FORM
+
+
+SMALL_WORDS = [
+    ("liebchen", "Lieb"),
+    ("Bärtchen", "Bert"),
+    ("männlein", "Mann"),
+    ("Röschen", "Rose"),
+    ("Mönchen", "Mona"),
+]
+SMALL_WORDS += [("lärchens", "Lara"), ("Lunchen", "Luna"), ("Bettchen", "Betty"), ("Wölfchen", "Wolf")]
+
+
+@pytest.mark.parametrize(("word", "name"), SMALL_WORDS)
+def test_a_small_form_that_is_a_word_too_belongs_to_the_listed_name(word: str, name: str) -> None:
+    assert out(f"heute kommt {word} mit", names=(person(name),)) == "heute kommt KIND_1 mit"
+    assert out(f"heute kommt {word} mit", names=()) == f"heute kommt {word} mit"  # null control: not listed
 
 
 # 6: back as typed
@@ -785,3 +817,53 @@ def test_a_typed_placeholder_with_another_mark_is_unknown(typed: str) -> None:
 
 def test_null_control_a_child_with_a_number_is_german() -> None:
     assert out("Kind 1 und kind 2, dann KIND 8 Uhr") == "Kind 1 und kind 2, dann KIND 8 Uhr"
+
+
+# ---- 13: fix round 3, streets behind a preposition, with the real word lists -------------------------------------
+
+LANES = """am krähenbrink 7|in der lehmkuhle 31|unter den linden 40|an der bleiche 22|in die Eschenweide 5
+an der bleiche 22 b|an der bleiche 22b|an der bleiche nr 22|an der bleiche - 22|auf der heide 14|zum alten hof 3
+zur mühle 9|am graben 5
+im alten graben 5|an der alten eiche 12-14|hinter der mühle 8|vor dem tor 5|Am krähenbrink 7|AN DER BLEICHE 22"""
+BEHIND_LANES = ["", ", dann kuchen", " klingeln", " warten", " morgen", " samstag", " bitte", " ist es", " um 15 uhr"]
+BEHIND_LANES += [" wohnt oma"]
+
+
+@pytest.fixture
+def real_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("behind", BEHIND_LANES)
+@pytest.mark.parametrize("lane", re.split(r"[|\n]", LANES))
+def test_a_street_behind_a_preposition_never_leaves(lane: str, behind: str) -> None:
+    assert out(f"paket abholen, {lane}{behind}", names=()) == f"paket abholen, ADRESSE_1{behind}"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_an_unknown_street_is_hidden_also_in_front_of_things() -> None:
+    assert out("am krähenbrink 7 kuchen abgeben", names=()) == "ADRESSE_1 kuchen abgeben"
+    assert out("am Krähenbrink 7 Kuchen abgeben", names=()) == "ADRESSE_1 Kuchen abgeben"
+
+
+NO_LANES = """am 5. mai|um 3|in der klasse 2|zum training 15 uhr|auf dem weg 2 pakete|im garten 3 kinder
+im sommer fahren 3 mit|zum fest 20 kuchen backen|am samstag 3 kuchen|am samstag kommen 3 kinder|im mai 3 termine
+im november 2|zum schwimmen 16
+beim turnen 3 kinder|in der schule 3 euro|im raum 3|am see um 3|in der schule 2 stunden|an der kasse 4|am montag 12
+in die schule 2 kuchen mitbringen|im keller 2 kisten holen|zur party 5 flaschen saft|am 3. in der schule
+in der woche 3
+bei der oma 2 nächte|zum frühstück 4 brötchen|im korb 6 eier"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", NO_LANES))
+def test_a_number_behind_a_place_that_counts_things_stays(text: str) -> None:
+    assert out(text, names=()) == text
+
+
+@pytest.mark.usefixtures("real_words")
+def test_null_control_without_the_lane_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "_LANE", re.compile("(?!)"))
+    assert out("an der bleiche 22", names=()) == "an der bleiche 22"
+    assert "7" in out("am krähenbrink 7", names=())

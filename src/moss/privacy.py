@@ -326,6 +326,11 @@ _TITLES: Final = frozenset(
 )
 _FAMILY_TITLES: Final = frozenset("familie familien fam tante onkel".split())
 _KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
+# everyday words that nobody uses as the small form of a name (of Kira, Mara, Mady, Bruno, Jack, Mats, Sol, Hahn,
+# Platz and Wurst); every other word with "chen" or "lein" belongs to the listed name
+_NO_SMALL_FORM: Final = frozenset(
+    "kirchen maerchen maedchen brunchen jaeckchen matschen solchen haehnchen plaetzchen wuerstchen".split()
+)
 _GENERIC: Final = frozenset(
     """kindertagesstaette krippe hort tagesmutter grundschule musikschule schwimmschule sportverein turnverein
     gemeinschaftspraxis zahnarztpraxis arztpraxis klinik krankenhaus apotheke strasse str stadt bad sankt st turnhalle
@@ -435,13 +440,12 @@ class _Index:
         return None
 
     def find_word(self, word: str) -> _Form | None:
-        """The same for a word as typed, or its small form ("Mikachen"), unless that is a word itself ("Märchen")."""
+        """The same for a word as typed, or its small form ("Mikachen"). The listed name wins over the vocabulary."""
         letters = _fold(word)
         form = self.find(letters)
-        if form is not None:
+        if form is not None or letters.removesuffix("s") in _NO_SMALL_FORM:
             return form
-        form = next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
-        return None if form is None or _known(word, True) else form
+        return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
 
 
 def _without_diminutive(letters: str) -> list[str]:
@@ -455,6 +459,7 @@ def _without_diminutive(letters: str) -> list[str]:
         return []
     stem = small[: -len(ending)]
     stems = [stem, re.sub(r"([aou])e(?=[^aeiou]*$|u[^aeiou]*$)", r"\1", stem)]
+    stems.append(re.sub(r"ae(?=[^aeiou]*$)", "e", stem))  # "Bärtchen" of Bert
     return [s + vowel for s in stems for vowel in ("", "a", "e", "i", "o", "y")]
 
 
@@ -658,7 +663,9 @@ _BIRTH_NUMBER: Final = re.compile(
     re.IGNORECASE,
 )
 _SHORT_YEAR: Final = re.compile(r"['’‘](?P<n>[0-9]{2})(?![0-9])")
-_AMOUNT: Final = "euro|uhr|h|jahren?|jahre?|monaten?|monate?|wochen?|tagen?|tage?|kg|g|gramm|cm|liter|l"
+_AMOUNT: Final = (
+    "euro|uhr|h|stunden?|minuten?|mal|jahren?|jahre?|monaten?|monate?|wochen?|tagen?|tage?|kg|g|gramm|cm|liter|l"
+)
 _COUNTED: Final = re.compile(  # what may follow a number that is no part of a date
     rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w)"
     r"|(?!(?i:" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + r")(?!\w))[A-ZÄÖÜ][a-zäöü]{3})"
@@ -684,10 +691,11 @@ _NUMBER_NAME: Final = (  # "zwölf", "dreiundzwanzig", "hundertzehn"
     rf"|(?:(?:ein|{_UNITS})und)?drei(?:ß|ss)ig|(?:ein|{_UNITS})?hundert[^\W\d_]{{0,20}}))(?!\w)"
 )
 # A name without a street word needs an end behind the number: "am Hof 3 und", but "im Garten 3 Kinder"
-_PLACE_NUMBER: Final = (
+_HOUSE_NUMBER: Final = (
     rf"{_NUMBER_WORD}(?<![0-9])[0-9]{{1,3}}{_NUMBER_TAIL}(?:\s?[-/]\s?[0-9]{{1,3}}{_NUMBER_TAIL})?(?!\w)"
-    rf"(?!\s?(?:€|%|(?i:{_AMOUNT})(?!\w)))(?=\s{{0,3}}(?:[^\w\s(]|$|\n|[a-zäöü]))"
+    rf"(?!\s?(?:€|%|(?i:{_AMOUNT})(?!\w)))"
 )
+_PLACE_NUMBER: Final = rf"{_HOUSE_NUMBER}(?=\s{{0,3}}(?:[^\w\s(]|$|\n|[a-zäöü]))"
 _STREET: Final = (  # a street in one word or two: "Gartenstraße", "Lange Straße", "Berliner Ring"
     r"(?:[^\W\d_]{1,30}e[rnm]?[ -])?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
     r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp)"
@@ -738,6 +746,25 @@ _PLACES: Final = (
         rf"|siedlung|aue|eck|park|mühle|muehle|busch|wiese|wiesen)){_PLACE_NUMBER}",
         re.IGNORECASE,
     ),
+)
+# the same typed small or after more prepositions: "an der bleiche 22", "am alten markt 5"; `lane` decides
+_LANE: Final = re.compile(
+    r"(?<!\w)(?P<prep>am|im|zum|zur|beim|(?:an|auf|in|hinter|unter|vor|bei|neben|zu)\s(?:der|dem|den|die))\s"
+    r"(?P<more>(?:[^\W\d_]{1,30}(?:e|en|er|em)[ -]){0,2})(?P<last>[^\W\d_]{2,30})"
+    rf"(?P<number>{_HOUSE_NUMBER})(?=\s{{0,3}}(?P<next>[^\W\d_]*))",
+    re.IGNORECASE,
+)
+# a number behind these is no house number: "in der klasse 2", "auf dem weg 2 pakete"
+_NO_LANE: Final = frozenset(
+    """weg klasse gruppe raum zimmer gleis seite stock etage linie bus bahn woche monat jahr kapitel band teil schrank
+    fach regal kasse tisch reihe platz spielplatz um ab bis gegen seit mit fuer noch nur ca etwa und oder""".split()
+)
+# small words that are nouns too but count nothing: "an der bleiche 22 morgen"
+_NO_COUNT: Final = frozenset(
+    """bitte danke heute morgen gestern mittag abend nacht vormittag nachmittag aber abends aus bei des die dies drei du
+    einer er es euch euer fuer gegenueber gerade hab habe halt hast ich ihr ihre ist ja jetzt links los mal man mir
+    mittags morgens muss nein oder okay oma opa rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
+    wenn wie zwei""".split()
 )
 _LIVES_AT: Final = re.compile(
     r"(?<!\w)(?i:wohn(?:e|en|t|st|haft|ort)|adresse|anschrift)\W{1,3}"
@@ -944,6 +971,21 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     def place(match: re.Match[str]) -> list[_Item] | None:
         return None if _fold(match["last"]) in _DAY_WORDS else _whole("ADRESSE")(match)
 
+    def lane(match: re.Match[str]) -> list[_Item] | None:
+        """A street without a street word. An unknown word is one for sure, a known one unless things are counted."""
+        last, more, follower = match["last"], match["more"], match["next"]
+        if _fold(last) in _NO_LANE | _DAY_WORDS:
+            return None
+        if _allowed_word(last, False):
+            if _is_verb(last) and (match["prep"].casefold() in ("zum", "beim") or more[:-1].casefold().endswith("er")):
+                return None  # "zum schwimmen 16", "im sommer fahren 3"
+            if follower[:1].isupper():
+                return None  # "im Garten 3 Kinder"
+            counted = follower and last.islower() and _is_noun(follower) and not _is_verb(follower)
+            if counted and _fold(follower) not in _NO_COUNT | _DAY_WORDS:
+                return None  # "im garten 3 kinder"
+        return _whole("ADRESSE")(match)
+
     def group(name: str, kind: str) -> _Make:
         return lambda m: [_Item(m.start(name), m.end(name), kind, _fold(m[name]), m[name])]
 
@@ -972,6 +1014,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         claims.take(pattern, _whole("ADRESSE"))
     for pattern in _PLACES:
         claims.take(pattern, place)
+    claims.take(_LANE, lane)
     claims.take(_LIVES_AT, group("place", "ADRESSE"))
     claims.take(_RUN, number)
     return sorted(claims.items)
@@ -996,6 +1039,13 @@ _ABBREVIATIONS: Final = frozenset(
 
 def _is_noun(word: str) -> bool:
     return _known(word[0].upper() + word[1:].lower(), False)
+
+
+def _is_verb(word: str) -> bool:
+    """True for an infinitive: "klingeln" has "klingelt" beside it, "Blumen" has nothing."""
+    small = word.lower()
+    stem = small[:-2] if small.endswith("en") else small[:-1] if small.endswith(("ln", "rn")) else ""
+    return len(stem) > 1 and (_known(stem + "t", False) or _known(stem + "et", False))
 
 
 def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:

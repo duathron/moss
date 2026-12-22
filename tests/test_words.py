@@ -6,6 +6,7 @@ or prints list content in an assertion; words that stand in this file are exampl
 
 import hashlib
 import inspect
+import re
 import shutil
 import stat
 import subprocess
@@ -78,7 +79,7 @@ def test_own_lists_are_clean_text(name: str) -> None:
     text = data.decode("utf-8")
     assert data.endswith(b"\n") and b"\r" not in data and b"\n\n" not in data, name
     keys = [words._fold(line.split(" ")[0]) for line in lines(name)]
-    odd = sum(not all(part.isalpha() for part in line.split(" ")) for line in lines(name))
+    odd = sum(not all(part.removeprefix("^").isalpha() for part in line.split(" ")) for line in lines(name))
     assert (odd, sorted(keys) == keys, text.isprintable()) == (0, True, False), name
 
 
@@ -263,7 +264,10 @@ def test_the_interface_v1b_calls() -> None:
     # mainly a name, also small or with an ending; made from a removed name
     "malte lasse andre menno maxie Beringen Pietschen Schmitzen Heden Rexen Selchen Kluges Ernstes Lenzes "
     "Kölner Kölners Kölnern Kölnerin Bremer Münchner kölnischer Berlinerin Berlinern "
-    "Fritzchen Röschen Müllerchen".split(),
+    "Fritzchen Röschen Müllerchen Hannoveranerin Münsteranerinnen Jenenser Jenenserin Kölsch kölsche hallesche "
+    "hällisch Wienerin Krakauerin Gießen Sachsen Hessen Franken "
+    # pet forms of first names that are also rare words
+    "Kalli kalli Kallis Molli Burli Jogi Schani Bassi Hanzi Rolli Moly Kassie".split(),
 )
 def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [False, False]
@@ -275,15 +279,22 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
     "frank rosa Essen essen Papiertonne papiertonne Koch Sommer Mai August nur Kuchen geburtstag TÜV tüv WhatsApp "
     "whatsapp dann Rosen Boden Kragen fuhr Benzin Rosenkohl Post Freitag Schwimmkurs im und raus weiß groß Jeans "
     "Montag Kleid Hafen Tierarzt Berliner Hamburger Wiener Frankfurter Krakauer berliner Tore Gans Laien Pflaumen "
-    "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo".split(),
+    "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo "
+    "Polen polen aßen Göttin Mami Papi Omi Opi Mutti Vati Ski Taxi Müsli Pulli Gummi Brokkoli Kiwi Krimi Uni Teddy "
+    "Pony Party Handy Baby Hobby Lilie Familie Serie".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
 
 
-@pytest.mark.parametrize("word", ["Dann", "Nur", "Davor", "Und", "Schnell", "Kommt", "Tüv", "Warmes"])
+@pytest.mark.parametrize("word", ["Groß", "Gern", "Dann", "Nur", "Davor", "Und", "Schnell", "Kommt", "Tüv", "Warmes"])
 def test_a_capital_that_only_a_sentence_start_explains(word: str) -> None:
     assert (words.is_known(word, True), words.is_known(word, False)) == (True, False)
+
+
+def test_only_the_mark_opens_a_removed_name_at_the_start_of_a_sentence() -> None:
+    """Null control for "^Groß": other names whose small form is a word stay unknown there."""
+    assert [word for word in "Frank Rosa Ernst Reiner Matt".split() if words.is_known(word, True)] == []
 
 
 def test_a_small_word_may_be_a_noun_but_a_capital_in_a_sentence_must_be_in_the_list() -> None:
@@ -311,7 +322,7 @@ def test_a_loose_accent_is_the_same_letter() -> None:
 
 def removed() -> dict[str, list[str]]:
     entries = [line.split(" ") for name in ("removed.txt", "cities.txt") for line in lines(name)]
-    return {name: kept for name, *kept in entries}
+    return {name: [form.removeprefix("^") for form in kept] for name, *kept in entries}
 
 
 def spellings(name: str) -> set[str]:
@@ -359,6 +370,19 @@ def test_words_made_from_a_removed_name_are_removed_too() -> None:
     assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 34)
 
 
+def test_pet_forms_of_removed_names_are_removed_too() -> None:
+    """Short words on -i, -y, -ie whose stem begins a removed name. The number counts the everyday words among them
+    ("Pulli", "Teddy", "Mami"), read by hand. Another number means: decide for each word that is new."""
+    names = {words._fold(name) for name in removed()}
+    starts = {name[:length] for name in names for length in range(3, len(name))}
+    left = 0
+    for word in words.load().known:
+        stem = re.sub(r"(?:ie|i|y)$", "", words._fold(word))
+        if len(word) <= 7 and stem != words._fold(word) and {stem, re.sub(r"(.)\1$", r"\1", stem)} & starts:
+            left += words.is_known(word, True)
+    assert left == 145
+
+
 def test_no_letter_opens_a_removed_name_by_its_other_case() -> None:
     """Every code point whose upper or lower case is the first letter of a removed name, for example dotless i."""
     first: dict[str, list[str]] = {}
@@ -403,7 +427,11 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
     "word",
     "Koch Sommer Klein Wolf Berg Vogel Kochs koch Kochs’ Koch's Koch’s Sommers Winter Schwarz Schwarzens Weiß Weiss "
     "Groß Gross Jäger Jaeger König KOENIG Bauer Müller Huber Muster Vögel Voegel "
-    "Vögels Lidl Freund Zimmer Lang Schnell klein wolf berg".split(),
+    "Vögels Lidl Freund Zimmer Lang Schnell klein wolf berg "
+    # everyday words, but common names, trades or colours (gate round 2)
+    "Grün grün Kellner Block Hering Korn Kranz Stolz Hart Löwe Stier Schade Töpfer Storch Katz Becher Helm Mai "
+    "Bäcker Junge Süß Licht Mauer Feld Rosen Nikolaus Tag Nett Tanz Schrank Wurzel Sauber Rad Zug Bau Morgen Will "
+    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
@@ -413,11 +441,9 @@ def test_surnames(word: str) -> None:
     "word",
     ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
     + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split()
-    # rare as a surname, everyday behind a first name (V1b, gate round 1)
-    + "Fest fest Muss Mag Will Holen Früh früh Spät spät Fertig Frei frei Gut gut Neu neu Alt alt Schön schön "
-    "Hort Buch Tasche Eis eis Obst Milch Post Geld Ball Bahn Garten garten Haus haus Kind Kinder Mutter Vater "
-    "Bruder Sohn Gast Mittag Jahr Wandern Weg Platz März Mai August Licht Schuhe Kochen Backen Bayern Boden "
-    "Links".split(),
+    # rare as a surname, everyday behind a first name; small verb forms and adverbs
+    + "Fest fest Muss Mag Holen Spät spät Fertig fertig Hort Tasche Eis eis Milch Geld Bahn Garten garten Haus haus "
+    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen".split(),
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)

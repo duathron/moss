@@ -5,7 +5,7 @@ The lists stand in `wordlists/`:
   1071d87d9535b57b80ec076c699f2578a28ee9dc, unchanged and cut into nine parts at line ends. CC0 1.0, see `cc0.txt`.
 - `removed.txt`, `cities.txt`: first names, surnames and cities that stand in that list but are no ordinary words, and
   words made from them ("Fritzchen", "Kölner"). One name per line, behind it the forms that stay allowed because they
-  are words of their own ("Frank frank").
+  are words of their own ("Frank frank"). "^" in front: only at the start of a sentence ("^Groß").
 - `extra.txt`: abbreviations and household words the list does not have.
 - `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
   surnames that are everyday words ("Fest") are left out. Behind a name stand the spellings that are another word, also
@@ -29,10 +29,10 @@ from moss import leakcheck
 _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
-    "cities.txt": "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",
+    "cities.txt": "02e0c4e6804aa86d803edb63ddfc16656343f52861c796272d275c3892edd94d",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "removed.txt": "299a0be1280f64332bc8600ba675e09fd6a5cb94ad4a741b60d5d115e380405c",
-    "surnames.txt": "c342158579590d3dcc04d889bf3a2a25dac002313f839b941f9fa5398f08b446",
+    "removed.txt": "ddf80899eb5464d84f449590cf5e720ce378376bcbc31b912967bb0d2e41e2a0",
+    "surnames.txt": "622e5c860f163c97392b75282ea2e9ed492da369ae946cfd294f8adcc2ba5b26",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
     "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
     "words-3.txt": "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",
@@ -116,7 +116,8 @@ def is_known(word: str, sentence_start: bool) -> bool:
     """True if the word, as written, is an ordinary German word. A capital in mid-sentence must be in the list."""
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
-    if any(word not in vocabulary.removed.get(stem, (word,)) for stem in _stems(word)):
+    allowed = {word, "^" + word} if sentence_start else {word}
+    if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in _stems(word)):
         return False
     if word in vocabulary.known:
         return True

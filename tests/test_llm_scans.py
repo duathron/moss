@@ -726,8 +726,13 @@ WAY_OUT = {
     ),
 }
 INNER = {"__dict__", "__closure__", "__globals__", "__self__", "__getattribute__", "__subclasses__", "__wrapped__"}
-# files that read an attribute by a computed name, and how often: the measuring process of the filter
-COMPUTED = {"scripts/eval_filter.py": Counter({"getattr": 1, "vars": 1})}
+# files that read an attribute by a computed name, and how often
+COMPUTED = {
+    "scripts/eval_filter.py": Counter({"getattr": 1, "vars": 1}),  # the measuring process of the filter
+    # `_fits` reads the declared fields of a value whose type is exactly one of the dataclasses of `Content`: a door is
+    # none of them, and the names come from the class, not from a caller
+    "memory.py": Counter({"getattr": 1}),
+}
 
 
 @cache
@@ -786,6 +791,11 @@ def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
 
 def test_t24_no_file_tries_to_get_past_ask() -> None:
     assert reach_problems(shipped()) == []
+
+
+def test_t24_the_computed_name_in_memory_is_a_field_of_a_value_of_known_type() -> None:
+    checked = "type(value) is hint and all(_fits(getattr(value, f.name), hints[f.name]) for f in fields(hint))"
+    assert (SRC / "memory.py").read_text().count(checked) == 1
 
 
 REACH_PLANTS = [

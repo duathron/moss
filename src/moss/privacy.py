@@ -600,7 +600,7 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
 _D: Final = r"(?P<d>0?[1-9]|[12][0-9]|3[01])"
 _M: Final = r"(?P<m>[0-9]{1,2})"
 _ENDS: Final = (
-    r"(?![0-9]|-(?:[0-9]{2}-|0[1-9](?![0-9.])))"  # the year of "5.7. 2027-06-08" belongs to the date behind it
+    r"(?![0-9]|-(?:[0-9]{2}-|0[1-9](?!\.?[0-9])))"  # the year of "5.7. 2027-06-08" belongs to the date behind it
 )
 _DM_LOOSE: Final = r"(?P<d>[0-9]{1,2})"  # day and month may be swapped: the reader decides
 _Y4: Final = r"(?P<y>(?:19|20)[0-9]{2})"
@@ -661,7 +661,7 @@ _MONTH_YEAR: Final = re.compile(
 )
 # Loose shapes: any marks and spaces between the parts, any order. They count only when the date must be hidden.
 _YEAR: Final = (  # "3.4., 14. April" and "3.4., 14.4.": the 14 is a day
-    r"(?:(?P<y>(?:19|20)[0-9]{2})(?!-(?:[0-9]{2}-|0[1-9](?![0-9.])))|(?P<yy>[0-9]{2}))(?![0-9]|[:.][0-9]|\.\s?(?:"
+    r"(?:(?P<y>(?:19|20)[0-9]{2})(?!-(?:[0-9]{2}-|0[1-9](?!\.?[0-9])))|(?P<yy>[0-9]{2}))(?![0-9]|[:.][0-9]|\.\s?(?:"
     + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True))
     + r")(?!\w))"
 )
@@ -705,7 +705,8 @@ _WITH_MONTH: Final = (
 # a year of two digits, or behind any mark: "3.-4.4.19", "3. und 4. April '19"
 _END_YEAR: Final = (
     rf"(?P<end>\W{{0,5}}(?:19|20)?[0-9]{{2}}(?![0-9:]|\.?\s?(?:[0-9]|{_MONTH_NAME}))"
-    r"|(?:\s?[./'’‘–-]\s?|(?<=\.))[0-9]{2}(?![0-9:]|\s?\.|[./–-][0-9]))?"  # "3.-4.4.19 Mai"
+    # joined by a mark it is the year whatever follows: "3.-4.4.19 Mai", "3.4.19. 2. Klasse"
+    r"|(?:\s?['’‘]|\s?[/–-]|\s\.\s?|(?<=\.))[0-9]{2}(?![0-9:]|[./–-][0-9]))?"
 )
 _SEVERAL_DAYS: Final = tuple(
     re.compile(shape + _END_YEAR, re.IGNORECASE)

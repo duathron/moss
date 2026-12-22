@@ -242,7 +242,8 @@ Gartenstraße 7 |Gartenstraße 7, |Gartenstraße 7-|Gartenstraße 7/|Gartenstra�
 BEHIND_IT = """\
 |.|)|!| 7|, 7|/7|-7|–7|.7|; 7| (7)| 7 Kinder| 15 Uhr| 15:30| 5.6.2027|/5.6.2027|-5.6.2027|\
 , 5.6.2027|/5.6.| 5.6.| 5. Mai 2027|/5. Mai| Mai| 2 kg| Raum 12|, Gartenstraße 7|\
- Gartenstraße 7| 0171 2345678| 2027|/2027|: Mika"""
+ Gartenstraße 7| 0171 2345678| 2027|/2027|: Mika|\
+. 2. Klasse|. 7.5.|. 7.-8.5.|. Mai|. 7. und 8. Mai|. 15 Uhr"""
 # beside a plan only what cannot belong to it: "7/8.6." is no date for sure
 BESIDE_A_PLAN = """\
 |Kind 2 |Mika (7) |7, |2 kg |5 Euro |Raum 12 |Raum 12, |5.7.2027 |5.7.2027, |5.7. |\
@@ -277,12 +278,14 @@ STEP = 23
 PINNED = {
     "in der Bleiche, 12 pakete abholen",  # a mark parts a place from what is counted
     "in der Bleiche 12 pakete abholen",
+    "am Parkplatz 12 kinder",
     "Geburtstag Tag 3 Monat 4",
     "Umzug Tag 3 Monat 4",
     "Geburtstag 03 04",
     "Umzug 03 04",
     "Kind 2 03.04.19",
     "Mika (7) 03.04.19",
+    "Raum 12, 03.04.19. 2. Klasse",
     "Gartenstraße 7-2019-04-03",
     "Hauptstraße 12 April",
     "Hauptstraße 12. April",

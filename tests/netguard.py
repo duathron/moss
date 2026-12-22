@@ -1,11 +1,16 @@
 """Network guard for the test suite: a test cannot reach a network by accident.
 
 The guard replaces the Python-level entry points of `socket` (connect, connect_ex, sendto, sendmsg,
-getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection). Allowed: AF_INET with an
+getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection, getnameinfo), and `bind` with a
+name, which would ask DNS. It is on from the import of `conftest.py`. Allowed: AF_INET with an
 IPv4 literal (a `str`) in 127.0.0.0/8, and no call opens more. Everything else raises `NetworkBlocked`, a
 `BaseException` so that no `except Exception` / `except OSError` in the code under test swallows it. The guard
-imports nothing from moss, so no change in `src` can break it. Limit: `_socket.socket` (C type) and subprocesses bypass
-the guard (scanned in test_netguard).
+imports nothing from moss, so no change in `src` can break it.
+
+Known open, the guard does not stop them:
+- `_socket`, `socket.SocketType`, `ctypes` and other programs (`subprocess`, `os.system`, ...). `reach_around` in
+  test_netguard finds them, but only in the test files it covers (`_STACK`), and by name, not through a variable.
+- A proxy that listens on 127.0.0.1 and forwards.
 """
 
 import contextlib
@@ -27,6 +32,7 @@ GUARDED: dict[str, tuple[Any, str]] = {
     "socket.connect_ex": (socket.socket, "connect_ex"),
     "socket.sendto": (socket.socket, "sendto"),
     "socket.sendmsg": (socket.socket, "sendmsg"),
+    "socket.bind": (socket.socket, "bind"),
     "getaddrinfo": (socket, "getaddrinfo"),
     "gethostbyname": (socket, "gethostbyname"),
     "gethostbyname_ex": (socket, "gethostbyname_ex"),
@@ -58,6 +64,13 @@ def _addr_ok(addr: object) -> bool:
         return False
     host, port = addr
     return isinstance(port, int) and not isinstance(port, bool) and _host_ok(host)
+
+
+def _is_number(host: object) -> bool:
+    try:
+        return isinstance(host, str) and (host == "" or bool(ipaddress.ip_address(host)))
+    except ValueError:
+        return False
 
 
 def _block(name: str) -> NetworkBlocked:
@@ -92,6 +105,12 @@ def _check(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
             if sock.family != socket.AF_INET:
                 raise _block(name)
         elif sock.family != socket.AF_INET or not _addr_ok(addr):
+            raise _block(name)
+    elif name == "socket.bind":  # sends nothing, but a name would be looked up
+        sock = args[0]
+        addr = args[1] if len(args) > 1 else None
+        internet = sock.family in (socket.AF_INET, socket.AF_INET6)
+        if internet and not (isinstance(addr, tuple) and addr and _is_number(addr[0])):
             raise _block(name)
     elif name in ("create_connection", "getnameinfo"):
         addr = args[0] if args else kwargs.get("address", kwargs.get("sockaddr"))

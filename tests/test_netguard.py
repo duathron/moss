@@ -2,18 +2,93 @@
 
 import ast
 import importlib.util
+import re
 import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import netguard
 import pytest
 from netguard import NetworkBlocked
 
-PUBLIC = ("8.8.8.8", 53)
+PUBLIC = ("192.0.2.1", 53)  # an address reserved for documents, and names under `.invalid`: nobody is there
 ADDR = ("192.0.2.1", 80)
+# `conftest.py` turns the lock on before pytest reads the first test file
+ON_AT_IMPORT = [getattr(o, attr) is netguard._WRAPPERS.get(name) for name, (o, attr) in netguard.GUARDED.items()]
+
+
+# ---- the net under the lock: if the lock breaks (a mutation run), a test turns red and still nothing is sent
+
+
+class Escaped(BaseException):
+    """A call got past the lock. It ends here, the real function is never reached. No `Exception`, like the block."""
+
+
+# written out, not taken from `netguard.GUARDED`: an entry that gets lost there must not take its net away
+UNDER: dict[str, tuple[Any, str]] = {
+    "socket.connect": (socket.socket, "connect"),
+    "socket.connect_ex": (socket.socket, "connect_ex"),
+    "socket.sendto": (socket.socket, "sendto"),
+    "socket.sendmsg": (socket.socket, "sendmsg"),
+    "socket.bind": (socket.socket, "bind"),
+    "getaddrinfo": (socket, "getaddrinfo"),
+    "gethostbyname": (socket, "gethostbyname"),
+    "gethostbyname_ex": (socket, "gethostbyname_ex"),
+    "gethostbyaddr": (socket, "gethostbyaddr"),
+    "getnameinfo": (socket, "getnameinfo"),
+    "create_connection": (socket, "create_connection"),
+}
+LOOKUPS = ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr")
+REAL = {name: netguard._PRISTINE.get(name, getattr(owner, attr)) for name, (owner, attr) in UNDER.items()}
+_LOOPBACK_TEXT = re.compile(r"127(\.(0|[1-9][0-9]{0,2})){3}", re.ASCII)
+
+
+def stays_here(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """Its own strict reading of a call, without the lock's code: does it stay on 127.x.x.x?"""
+    values = [*args, *kwargs.values()]
+    if name in LOOKUPS:
+        hosts = [v for v in values if isinstance(v, str | bytes)]
+        return len(hosts) == 1 and isinstance(hosts[0], str) and _LOOPBACK_TEXT.fullmatch(hosts[0]) is not None
+    if name.startswith("socket.") and args[0].family != socket.AF_INET:
+        return False
+    addresses = [v for v in values if isinstance(v, tuple)]
+    if name == "socket.sendmsg" and not addresses:
+        return True  # a connected socket: `connect` was asked before
+    if len(addresses) != 1 or len(addresses[0]) != 2:
+        return False
+    host, port = addresses[0]
+    return type(host) is str and type(port) is int and _LOOPBACK_TEXT.fullmatch(host) is not None
+
+
+def net(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+    def caught(*args: Any, **kwargs: Any) -> Any:
+        if not stays_here(name, args, kwargs):
+            raise Escaped(f"got past the lock ({name}), nothing was sent")
+        return real(*args, **kwargs)
+
+    return caught
+
+
+@pytest.fixture(autouse=True)
+def _net_under_the_lock(_network_guard: None) -> Iterator[None]:
+    """Under every test of this file, below the lock, and in its place where it is not installed at all."""
+    under = {name: net(name, real) for name, real in REAL.items()}
+    before = dict(netguard.ORIGINALS), dict(netguard._PRISTINE)
+    for name, (owner, attr) in UNDER.items():
+        if getattr(owner, attr) is REAL[name]:
+            setattr(owner, attr, under[name])
+    for table in (netguard.ORIGINALS, netguard._PRISTINE):
+        table.update({name: under[name] for name in table if name in under})
+    yield
+    for table, old in zip((netguard.ORIGINALS, netguard._PRISTINE), before, strict=True):
+        table.clear()
+        table.update(old)
+    for name, (owner, attr) in UNDER.items():
+        if getattr(owner, attr) is under[name]:
+            setattr(owner, attr, REAL[name])
 
 
 def _udp() -> socket.socket:
@@ -80,6 +155,14 @@ def call_sendto_kw() -> None:
         s.close()
 
 
+def call_bind_a_name() -> None:
+    s = _udp()
+    try:
+        s.bind(("x.invalid", 0))
+    finally:
+        s.close()
+
+
 N1_CALLS: dict[str, Callable[[], object]] = {
     "connect": call_connect,
     "connect_ex": call_connect_ex,
@@ -89,11 +172,12 @@ N1_CALLS: dict[str, Callable[[], object]] = {
     "sendmsg": call_sendmsg,
     "sendmsg_kw": call_sendmsg_kw,
     "create_connection": lambda: socket.create_connection(ADDR, timeout=1),
-    "getaddrinfo": lambda: socket.getaddrinfo("example.org", 80),
-    "gethostbyname": lambda: socket.gethostbyname("example.org"),
-    "gethostbyname_ex": lambda: socket.gethostbyname_ex("example.org"),
-    "gethostbyaddr": lambda: socket.gethostbyaddr("8.8.8.8"),
-    "getnameinfo": lambda: socket.getnameinfo(("8.8.8.8", 53), 0),
+    "getaddrinfo": lambda: socket.getaddrinfo("x.invalid", 80),
+    "gethostbyname": lambda: socket.gethostbyname("x.invalid"),
+    "gethostbyname_ex": lambda: socket.gethostbyname_ex("x.invalid"),
+    "gethostbyaddr": lambda: socket.gethostbyaddr(PUBLIC[0]),
+    "getnameinfo": lambda: socket.getnameinfo(PUBLIC, 0),
+    "bind": call_bind_a_name,
 }
 
 
@@ -103,6 +187,7 @@ def test_n1_every_guarded_function_has_a_case() -> None:
         "socket.connect_ex": "connect_ex",
         "socket.sendto": "sendto",
         "socket.sendmsg": "sendmsg",
+        "socket.bind": "bind",
         "getaddrinfo": "getaddrinfo",
         "gethostbyname": "gethostbyname",
         "gethostbyname_ex": "gethostbyname_ex",
@@ -118,6 +203,29 @@ def test_n1_every_guarded_function_has_a_case() -> None:
 def test_n1_blocked(name: str) -> None:
     with pytest.raises(NetworkBlocked):
         N1_CALLS[name]()
+
+
+@pytest.mark.parametrize("name", list(N1_CALLS))
+def test_m2_the_net_alone_stops_every_call_the_lock_would_stop(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock is taken away; below the net sits a fake, so not even a hole in the net sends something."""
+    sent: list[str] = []
+    for key, (owner, attr) in UNDER.items():
+        monkeypatch.setattr(owner, attr, net(key, lambda *a, _key=key, **k: sent.append(_key)))
+    with pytest.raises(Escaped):
+        N1_CALLS[name]()
+    assert sent == []
+
+
+@pytest.mark.parametrize("name", list(N1_CALLS))
+def test_m2_a_broken_lock_ends_in_the_net(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(netguard, "_check", lambda *a: None)
+    with pytest.raises(Escaped):
+        N1_CALLS[name]()
+
+
+def test_m2_the_net_is_there_for_every_guarded_function() -> None:
+    assert UNDER == netguard.GUARDED
+    assert all(netguard.ORIGINALS[name] is not REAL[name] for name in UNDER)
 
 
 class Recorder:
@@ -186,7 +294,7 @@ N4_BLOCKED = [
     (socket.AF_INET, (b"127.0.0.1", 80)),
     (socket.AF_INET, ("127.0.0.1", 80, 0, 0)),
     (socket.AF_INET, ("localhost", 80)),
-    (socket.AF_INET, ("127.0.0.1.evil.example", 80)),
+    (socket.AF_INET, ("127.0.0.1.invalid", 80)),
     (socket.AF_INET, ("127.0.0.1", "80")),
     (socket.AF_INET, ("127.1", 80)),
     (socket.AF_INET6, ("::1", 80, 0, 0)),
@@ -378,22 +486,39 @@ def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
     return sorted(found - {here / name for name in N9_EXEMPT})
 
 
+PROGRAM_MODULES = ("_socket", "subprocess", "ctypes", "multiprocessing", "pty")
+OS_STARTS = ("system", "popen", "posix_spawn", "spawn", "exec", "fork")  # beginnings: `spawnv`, `execvp`, `forkpty`
+# the C socket class and the ways of asyncio to a program, whatever object they are read from
+ANYWHERE = ("SocketType", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell")
+
+
+def goes_around(name: str) -> bool:
+    parts = name.split(".")
+    if parts[0] in PROGRAM_MODULES or parts[-1] in ANYWHERE or name.startswith("asyncio.subprocess"):
+        return True
+    return parts[0] in ("os", "posix") and len(parts) > 1 and parts[1].startswith(OS_STARTS)
+
+
 def reach_around(path: Path, text: str | None = None) -> list[str]:
     src = path.read_text() if text is None else text
-    bad = []
-    for node in ast.walk(ast.parse(src)):
+    tree = ast.parse(src)
+    alias = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.asname}
+    # modules named in a string: `import_module("subprocess")`
+    bad = [f"{path.name}: {n}" for n in _imported_names(src)[0] if goes_around(n)]
+    for node in ast.walk(tree):
         names: list[str] = []
         if isinstance(node, ast.Import):
             names = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            names = [f"{node.value.id}.{node.attr}"]
+            names = [f"{alias.get(node.value.id, node.value.id)}.{node.attr}"]
+        elif isinstance(node, ast.Attribute):
+            names = [f"?.{node.attr}"]
         elif isinstance(node, ast.Name):
             names = [node.id]
         for n in names:
-            root = n.split(".")[0]
-            if root in ("_socket", "subprocess", "ctypes") or n == "os.system":
+            if goes_around(n):
                 bad.append(f"{path.name}:{getattr(node, 'lineno', 0)}: {n}")
     return bad
 
@@ -546,6 +671,22 @@ def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:
         "import ctypes\n",
         "import os\nos.system('x')\n",
         "import _socket as s\n",
+        "import socket\nsocket.SocketType()\n",
+        "from socket import SocketType\n",
+        "import os\nos.popen('x')\n",
+        "import os\nos.posix_spawn('/x', ['x'], {})\n",
+        "import os\nos.spawnv(os.P_WAIT, '/x', ['x'])\n",
+        "import os\nos.execv('/x', ['x'])\n",
+        "from os import popen\n",
+        "import os as o\no.system('x')\n",
+        "import multiprocessing\n",
+        "from multiprocessing import Process\n",
+        "import pty\n",
+        "import asyncio\nasyncio.create_subprocess_exec('x')\n",
+        "from asyncio import create_subprocess_shell\n",
+        "import asyncio.subprocess\n",
+        "import asyncio\nasyncio.new_event_loop().subprocess_exec(None, 'x')\n",
+        "import importlib\nimportlib.import_module('subprocess')\n",
     ],
 )
 def test_n9_null_control_each_plant_is_found(plant: str) -> None:
@@ -553,6 +694,11 @@ def test_n9_null_control_each_plant_is_found(plant: str) -> None:
 
 
 # ---- the guard works in every test without a local install (root conftest wiring), and its arms are pinned
+
+
+def test_n9_harmless_names_are_not_found() -> None:
+    plant = "import os\nimport socket\nimport asyncio\nos.path.join('a')\nos.environ\nsocket.socket()\nasyncio.run(x)\n"
+    assert reach_around(Path("plant.py"), plant) == []
 
 
 def _passes_the_guard(call: Callable[[], object]) -> None:
@@ -563,6 +709,32 @@ def _passes_the_guard(call: Callable[[], object]) -> None:
         pytest.fail("the guard blocked a loopback call")
     except Exception:  # noqa: S110 - the original function failed on its own, after the guard
         pass
+
+
+def test_the_guard_was_on_while_this_file_was_read() -> None:
+    assert ON_AT_IMPORT and all(ON_AT_IMPORT)
+
+
+@pytest.mark.parametrize("host", ["x.invalid", "localhost", "<broadcast>", b"127.0.0.1", None])
+@pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
+def test_bind_with_a_name_is_blocked(family: int, host: object) -> None:
+    with socket.socket(family, socket.SOCK_DGRAM) as s, pytest.raises(NetworkBlocked):
+        s.bind((host, 0))
+
+
+@pytest.mark.parametrize(
+    ("family", "address"),
+    [
+        (socket.AF_INET, ("127.0.0.1", 0)),
+        (socket.AF_INET, ("0.0.0.0", 0)),  # noqa: S104
+        (socket.AF_INET, ("", 0)),
+        (socket.AF_INET6, ("::1", 0)),
+        (socket.AF_UNIX, "/tmp/x.sock"),  # noqa: S108
+    ],
+)
+def test_bind_with_a_number_or_a_path_is_not_the_locks_business(family: int, address: object) -> None:
+    with socket.socket(family, socket.SOCK_DGRAM) as s:
+        netguard._check("socket.bind", (s, address), {})  # no exception; nothing is bound
 
 
 def test_the_guard_is_active_without_an_install_in_this_module() -> None:
@@ -660,7 +832,7 @@ def test_check_state_repairs_a_changed_original_without_help() -> None:
     netguard.check_state()
 
 
-# a private address too: the lock has no way to free one. `gethostbyname` of a number sends nothing if the lock fails
+# private addresses too: the lock has no way to free one
 OUTSIDE = ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.5", "192.168.0.9"]  # noqa: S104
 
 
@@ -668,6 +840,22 @@ OUTSIDE = ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.
 def test_the_loopback_range_is_exactly_127_slash_8(host: str) -> None:
     with pytest.raises(NetworkBlocked):
         socket.gethostbyname(host)
+    address = (host, 80)
+    assert netguard._addr_ok(address) is False
+    with _tcp() as tcp, _udp() as udp:
+        forms: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
+            ("socket.connect", (tcp, address), {}),
+            ("socket.connect_ex", (tcp, address), {}),
+            ("create_connection", (address,), {}),
+            ("socket.connect", (udp, address), {}),
+            ("socket.sendto", (udp, b"x", address), {}),
+            ("socket.sendto", (udp, b"x", 0, address), {}),
+            ("socket.sendmsg", (udp, [b"x"], [], 0, address), {}),
+            ("socket.sendmsg", (udp, [b"x"]), {"address": address}),
+        ]
+        for name, args, kwargs in forms:  # the question of the lock only: nothing is called that could send
+            with pytest.raises(NetworkBlocked):
+                netguard._check(name, args, kwargs)
 
 
 @pytest.mark.parametrize("host", ["127.0.0.0", "127.0.0.1", "127.255.255.255"])

@@ -620,8 +620,8 @@ Freiberg
 Freiburger
 Freimut
 Freising
-Fried Frieden
-Friede Frieden
+Fried Frieden frieden
+Friede Frieden frieden
 Friederike
 Friemel friemeln
 Fries
@@ -1082,8 +1082,8 @@ Kit
 Klär Klären klär klären
 Klages
 Klapp Klappen klapp klappen
-Klass Klassen
-Klaßen Klassen
+Klass Klassen klassen
+Klaßen Klassen klassen
 Klaus
 Klausen
 Kleeberg
@@ -1392,7 +1392,7 @@ Mari
 Marin
 Marina
 Marine
-Mark Marken
+Mark Marken marken
 Markolf
 Marks
 Marlin

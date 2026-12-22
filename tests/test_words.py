@@ -78,9 +78,23 @@ def test_own_lists_are_clean_text(name: str) -> None:
     data = (LISTS / name).read_bytes()
     text = data.decode("utf-8")
     assert data.endswith(b"\n") and b"\r" not in data and b"\n\n" not in data, name
-    keys = [words._fold(line.split(" ")[0]) for line in lines(name)]
-    odd = sum(not all(part.removeprefix("^").isalpha() for part in line.split(" ")) for line in lines(name))
-    assert (odd, sorted(keys) == keys, text.isprintable()) == (0, True, False), name
+    assert clean(text.splitlines()) == (0, True), name
+
+
+def clean(entries: list[str]) -> tuple[int, bool]:
+    """How many lines hold anything but words, and whether they are sorted. "^" may stand before a form, never before
+    the name itself: such a name would block nothing."""
+    split = [line.split(" ") for line in entries]
+    odd = sum(not all(map(str.isalpha, [name, *(f.removeprefix("^") for f in forms)])) for name, *forms in split)
+    keys = [words._fold(name) for name, *_ in split]
+    return odd, sorted(keys) == keys
+
+
+def test_null_control_a_mark_before_a_name_is_found_also_after_sorting() -> None:
+    marked = [f"^{line}" if line.startswith("Laura") else line for line in lines("removed.txt")]
+    assert clean(marked)[0] == 1
+    assert clean(sorted(marked, key=lambda line: words._fold(line.split(" ")[0]))) == (1, True)
+    assert clean(["Groß groß ^Groß"]) == (0, True)
 
 
 # ---------------------------------------------------------------- the leak check exemption (L9)
@@ -281,7 +295,7 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
     "Montag Kleid Hafen Tierarzt Berliner Hamburger Wiener Frankfurter Krakauer berliner Tore Gans Laien Pflaumen "
     "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo "
     "Polen polen aßen Göttin Mami Papi Omi Opi Mutti Vati Ski Taxi Müsli Pulli Gummi Brokkoli Kiwi Krimi Uni Teddy "
-    "Pony Party Handy Baby Hobby Lilie Familie Serie".split(),
+    "Pony Party Handy Baby Hobby Lilie Familie Serie klassen frieden marken".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
@@ -370,6 +384,20 @@ def test_words_made_from_a_removed_name_are_removed_too() -> None:
     assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 34)
 
 
+def test_city_adjectives_are_removed_with_every_ending() -> None:
+    """All forms on -isch, -sch, -erisch. The number counts other words that only look like one ("jenisch",
+    "bündisch", "Bonschen"), read by hand."""
+    names = {words._fold(line.split(" ")[0]) for line in lines("cities.txt")}
+    stems = {name for name in names if re.search(r"(?:i|[bln])sch$", name)}
+    for name in names:
+        for core in {name, *(name.removesuffix(end) for end in ("en", "er", "e", "a", "n"))}:
+            stems |= {core + end for end in ("isch", "sch", "erisch")}
+    endings = {step + end for step in ("", "er", "st", "est") for end in ("", "e", "em", "en", "er", "es", "s")}
+    forms = {stem + ending for stem in stems for ending in endings}
+    left = {word for word in words.load().known if words._fold(word) in forms and words.is_known(word, True)}
+    assert len(left) == 24
+
+
 def test_pet_forms_of_removed_names_are_removed_too() -> None:
     """Short words on -i, -y, -ie whose stem begins a removed name. The number counts the everyday words among them
     ("Pulli", "Teddy", "Mami"), read by hand. Another number means: decide for each word that is new."""
@@ -431,7 +459,9 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
     # everyday words, but common names, trades or colours (gate round 2)
     "Grün grün Kellner Block Hering Korn Kranz Stolz Hart Löwe Stier Schade Töpfer Storch Katz Becher Helm Mai "
     "Bäcker Junge Süß Licht Mauer Feld Rosen Nikolaus Tag Nett Tanz Schrank Wurzel Sauber Rad Zug Bau Morgen Will "
-    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen".split(),
+    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen "
+    # small, but rather a name or a place, or rare as a word (close gate)
+    "heuer hausen baden wimmer fuhr wende kracht reese schenk zimmern kellern bauern".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
@@ -440,10 +470,11 @@ def test_surnames(word: str) -> None:
 @pytest.mark.parametrize(
     "word",
     ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
-    + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split()
+    + "will muss mag macht holt fahr kochen backen Arzt arzt Arztes Arzts".split()
     # rare as a surname, everyday behind a first name; small verb forms and adverbs
     + "Fest fest Muss Mag Holen Spät spät Fertig fertig Hort Tasche Eis eis Milch Geld Bahn Garten garten Haus haus "
-    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen".split(),
+    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen früh "
+    "morgens gutes neues spielen klassen frieden marken".split(),
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)

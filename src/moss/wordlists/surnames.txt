@@ -15,7 +15,7 @@ Ackerknecht
 Ackermann
 Ackermanns
 Ackers
-Ade ade
+Ade
 Adel Adeln
 Adelt
 Adelung
@@ -39,11 +39,11 @@ Alfs
 Alkan
 Alke
 Alken
-Allerhand allerhand
+Allerhand
 Allgäuer
-Allzeit allzeit
+Allzeit
 Almer
-Alt
+Alt altes
 Altdorfer
 Alten
 Altin
@@ -62,23 +62,23 @@ Andel
 Anders anders
 Andersen
 Andorn
-Andre
+Andre andren
 Andres
 Angele
 Angelus
 Anger
 Angler
 Angst
-Anhalt Anhalten
+Anhalt Anhalten anhalten
 Ani
 Anke
 Anken
-Ankerst ankerst
+Ankerst
 Ankert
 Anklam
-Anlauf
-Anno anno
-Ansah ansah
+Anlauf anlaufen
+Anno
+Ansah
 Ansorge
 Ante
 Antlitz
@@ -111,7 +111,7 @@ Auerbach
 Auerochs
 Aufleger
 Aufrecht
-Aufricht Aufrichten aufricht
+Aufricht Aufrichten
 Augsburger
 Aule
 Aurora
@@ -121,16 +121,16 @@ Ave
 Axthelm
 Baas
 Baasen
-Babbel babbel
+Babbel
 Babel
 Bach
-Back Backen back
+Back Backen backen
 Backes
 Backfisch
 Backhaus
 Backs
-Bade bade
-Baden baden
+Bade
+Baden
 Bader
 Bäcker
 Baedeker
@@ -142,7 +142,7 @@ Bäumlein
 Bahr
 Bahre
 Baier
-Bak bak
+Bak
 Bake
 Bald bald
 Balg
@@ -156,10 +156,10 @@ Ballhaus
 Ballhause
 Balz Balzen
 Balzer
-Bam bam
+Bam
 Bamberger
 Ban Bann
-Bandel bandel
+Bandel
 Bandele
 Bandl
 Bandura
@@ -177,17 +177,17 @@ Barde
 Barden
 Bares
 Barfuß
-Barg barg
-Bargen bargen
+Barg
+Bargen
 Barisch
 Bark
 Barke
 Barken
-Barm barm
+Barm
 Barnes
 Baron
-Barr barr
-Barre Barren barre
+Barr
+Barre Barren
 Bars
 Barsch Barschen
 Bartel
@@ -203,7 +203,7 @@ Basso
 Bast
 Basten
 Bastion
-Bau Bauen
+Bau Bauen bauen
 Bauch
 Baude
 Bauer Bauern
@@ -231,12 +231,12 @@ Bechert
 Beck
 Becke Becken becken
 Becks
-Beerden beerden
-Begas begas
+Beerden
+Begas
 Behnisch
-Beicht Beichten beicht
+Beicht Beichten
 Beier
-Beig Beiges
+Beig Beiges beiges
 Beiger
 Beil
 Beile
@@ -244,18 +244,18 @@ Beinling
 Beins
 Beis
 Beisel
-Beiß beiß
+Beiß beißen
 Beissel Beißeln
 Beisser
-Beit beit
+Beit
 Bel
-Belach belach
+Belach
 Bell
-Belle Bellen
+Belle Bellen bellen
 Beller
 Belz
 Bemme
-Bene bene
+Bene
 Bengel
 Benne
 Benz
@@ -281,20 +281,20 @@ Berners
 Bernhard
 Bernoulli
 Bernstein Bernsteinen
-Beschoren beschoren
+Beschoren
 Beschorner
 Besold
-Besser Bessern
+Besser Bessern besseren besseres
 Besserer
-Bessert bessert
-Best Besten
+Bessert
+Best Besten besten bestens bestes
 Beständig
 Bester
 Bestmann
 Beta
 Bettag
-Bette Betten
-Beuge Beugen beuge
+Bette Betten betten
+Beuge Beugen beugen
 Beuschel
 Beutler
 Beutner
@@ -305,9 +305,9 @@ Biber
 Bieder
 Biederer
 Biedermann
-Biedert biedert
-Bieg bieg
-Biege Biegen biege
+Biedert
+Bieg
+Biege Biegen biegen
 Bien Bienen bienen
 Bier
 Bierbrauer
@@ -316,21 +316,21 @@ Biermann
 Bierschenk
 Biese
 Biester
-Biet biet
+Biet bieten
 Bigos
 Bigott
 Bildhauer Bildhauern
 Bilge
 Bill
 Bille
-Billig Billigen
+Billig Billigen billigen billiges
 Binder
 Bindig
 Bing
-Binge binge
+Binge
 Bingen
 Binger
-Birg birg
+Birg
 Birk
 Birke
 Birken
@@ -343,7 +343,7 @@ Birr
 Bischof
 Bison
 Bisse Bissen
-Bitter Bitteren
+Bitter Bitteren bitteren bitteres
 Bitterlich
 Bitterling
 Blache Blachen
@@ -355,14 +355,14 @@ Blank
 Blanke
 Blanken
 Blasig
-Blass
+Blass blasses
 Blatter
 Blau
-Blaue Blauen
+Blaue Blauen blauen blaues
 Blauer
 Blechschmidt
 Bleck
-Blecke blecke
+Blecke
 Blei
 Bleich Bleichen
 Bleicher
@@ -376,7 +376,7 @@ Bloch
 Bloche
 Block
 Blöcher
-Blöde
+Blöde blöden blödes
 Bloss
 Blüml
 Blümlein
@@ -405,26 +405,26 @@ Bös
 Bösch
 Bösche
 Böschen
-Böse Böses
+Böse Böses böses
 Bösen
-Böser
+Böser böseren böseres
 Böttcher
-Bog Bogen bog
+Bog Bogen bogen
 Bogner
 Bohle
 Bohlen
-Bohn Bohnen
+Bohn Bohnen bohnen
 Bohner Bohnern
 Bohnert
 Bohnet
-Bohr Bohren bohr
+Bohr Bohren bohren
 Bol
 Bolle
 Bollen
-Boller boller
+Boller
 Bollert
 Bolz
-Bolze Bolzen bolze
+Bolze Bolzen
 Bond
 Bong
 Bonner
@@ -448,7 +448,7 @@ Bosselt
 Bossen
 Bossier
 Boßlet
-Bote Boten
+Bote Boten boten
 Botsch
 Bott
 Bougie
@@ -458,13 +458,13 @@ Bowler
 Boy
 Brach Brachen
 Bracher
-Bracht bracht
+Bracht brachten
 Brack
 Bracke
 Bracken
 Bräsig
 Bräu
-Bräun bräun
+Bräun
 Bräunlich
 Bräutigam
 Bram
@@ -487,21 +487,21 @@ Braune Braunen
 Brauner
 Brauns
 Braunschweiger
-Braus Brausen braus
-Brech Brechen brech
+Braus Brausen
+Brech Brechen brechen
 Brecht
 Bregenzer
 Brein
-Breit
-Breiten breiten
-Breiter
+Breit breites
+Breiten
+Breiter breiteren breiteres
 Breithaupt
 Breitling
 Bremer
-Brems Bremsen brems
+Brems Bremsen bremsen
 Bremser
-Brenn brenn
-Brenne brenne
+Brenn
+Brenne brennen
 Brenner
 Brenzel
 Breslauer
@@ -512,8 +512,8 @@ Briese
 Bringer
 Brink
 Brock
-Brocke Brocken brocke
-Brodel brodel
+Brocke Brocken
+Brodel
 Bröckel
 Brom
 Bromberg
@@ -522,12 +522,12 @@ Bruch
 Bruck
 Bruder
 Brücher
-Brüll
+Brüll brüllen
 Brüller
 Brüske
 Brumm
-Brumme Brummen brumme
-Brummel brummel
+Brumme Brummen brummen
+Brummel
 Brummer
 Brunelle
 Brunst
@@ -535,7 +535,7 @@ Brunz
 Bub
 Bube
 Bubis
-Buch Buchen
+Buch Buchen buchen
 Buchbinder
 Buchdrucker
 Buchführer
@@ -544,7 +544,7 @@ Buchs
 Buchsbaum
 Buchter
 Büchl
-Bücken bücken
+Bücken
 Bückling
 Bühl
 Bühle
@@ -564,8 +564,8 @@ Buhle
 Buhler
 Buhmann
 Buhne
-Buk buk
-Buller buller
+Buk
+Buller
 Bullert
 Bullig
 Bunde
@@ -573,7 +573,7 @@ Bundschuh
 Bunge
 Bungert
 Bunt
-Bunte
+Bunte bunten buntes
 Burg
 Burger
 Burgers
@@ -585,7 +585,7 @@ Busch
 Busche
 Buschmann
 Busen
-Busse Bussen bussen
+Busse Bussen
 Butin
 Butler
 Butscher
@@ -613,7 +613,7 @@ Cerci
 Chan
 Chemnitzer
 Chevalier
-Chill chill
+Chill chillen
 Chorus
 Christ
 Christen
@@ -645,15 +645,15 @@ Dalke
 Damisch
 Damm
 Damme
-Dang dang
+Dang
 Dann dann
-Dannen dannen
+Dannen
 Dantes
 Danziger
 Dargen
 Dark
 Darmstädter
-Darr darr
+Darr
 Dassel
 Dau
 Daube
@@ -667,9 +667,9 @@ Decher
 Degen
 Degens
 Dehn
-Dehne Dehnen
+Dehne Dehnen dehnen
 Deibel
-Deichen deichen
+Deichen
 Deist
 Dell Dellen
 Demant Demanten
@@ -677,13 +677,13 @@ Demos
 Demut
 Dengel
 Denk denk
-Denke Denken denke
+Denke Denken denken
 Denker
 Deppe
 Deppert
 Derrick
 Dessauer
-Detto detto
+Detto
 Deubel
 Deuter
 Deutsch Deutschen
@@ -692,7 +692,7 @@ Dibbelt
 Dibbern
 Dichter
 Dick
-Dicke Dicken
+Dicke Dicken dicken
 Dickens
 Dickes
 Diel Dielen
@@ -708,10 +708,10 @@ Dinger
 Dinges
 Dinklage
 Dino
-Dippe dippe
+Dippe
 Dippel
-Disse disse
-Dissen dissen
+Disse
+Dissen
 Dixie
 Dobermann
 Döbel
@@ -721,7 +721,7 @@ Dörr
 Dörre
 Dohle
 Dolch
-Doll
+Doll dolles
 Dollen
 Domes
 Domina
@@ -740,7 +740,7 @@ Dosse
 Dost
 Dotcom
 Dotter
-Drahn drahn
+Drahn
 Dralle Drallen
 Drange
 Dransfeld
@@ -764,7 +764,7 @@ Droste
 Drosten
 Drucker
 Drude
-Drück Drücken drück
+Drück Drücken drücken
 Drum
 Drummer
 Drusch
@@ -777,7 +777,7 @@ Düffels
 Düker
 Duell
 Dünkel
-Dünner
+Dünner dünneren dünneres
 Dürr
 Dürre Dürren
 Dürst
@@ -786,12 +786,12 @@ Duffe
 Dufter
 Duke
 Dumas
-Dumm
+Dumm dummen dummes
 Dummer
 Dunst
 Durchschlag
 Durra
-Dusch Duschen dusch
+Dusch Duschen duschen
 Dusel
 Dussel
 Dust
@@ -801,9 +801,9 @@ Eber
 Ebers
 Ebner
 Ebnet
-Echt
+Echt echten echtes
 Echter
-Eck Ecken
+Eck Ecken ecken
 Eckelmann
 Ecker
 Eckes
@@ -814,7 +814,7 @@ Edeling
 Edelmann
 Edler
 Egel
-Egg egg
+Egg
 Egge Eggen
 Egli
 Ehebrecht
@@ -822,13 +822,13 @@ Ehemann
 Ehrbar
 Ehrens
 Ehret
-Ehrlich
+Ehrlich ehrlichen ehrliches
 Ehrlicher
-Ehrt ehrt
+Ehrt
 Eiben
 Eibisch
 Eibner
-Eich Eichen
+Eich Eichen eichen
 Eichbaum
 Eichel
 Eicher
@@ -882,21 +882,21 @@ Emmer
 Emmerling
 Emmers
 Emser
-Ende Enden
+Ende Enden enden
 Endlicher
-Eng Engen
+Eng Engen engen enges
 Engel
 Engelin
 Engeln
 Engels
-Enger
+Enger engeren engeres
 Engerer
 Engst
 Enzian
 Epheser
 Erb
 Erbe
-Erben erben
+Erben
 Erbes
 Erdmann
 Eren
@@ -906,7 +906,7 @@ Erle
 Erlen
 Ermann
 Ern
-Ernst
+Ernst ernsten ernstes
 Erpel
 Erstling
 Erz Erzen
@@ -926,8 +926,8 @@ Etter
 Ewe
 Ewer
 Ewers
-Ewig
-Ey ey
+Ewig ewigen ewiges
+Ey
 Fabel
 Faber
 Fabers
@@ -941,7 +941,7 @@ Fänger
 Färber
 Fahl
 Fahle
-Fahr Fahren fahr
+Fahr Fahren fahr fahren
 Fahrig
 Faktor
 Falbe Falben
@@ -956,29 +956,29 @@ Fasch
 Fasel Faseln
 Faß
 Fassbinder
-Fasse Fassen fasse
-Faul
+Fasse Fassen fassen
+Faul faulen faules
 Faulbaum
 Faust
 Fecht Fechten
 Fechter
 Fecker
 Fee
-Fege fege
+Fege fegen
 Feger
 Fegers
 Fehl
-Fehle Fehlen fehle
+Fehle Fehlen fehlen
 Fehn
 Feierabend
 Feig
-Feige Feigen
+Feige Feigen feigen
 Feiger
-Feil Feilen
-Feiler feiler
+Feil Feilen feilen
+Feiler
 Fein
-Feine
-Feiner
+Feine feinen feines
+Feiner feineren
 Feist
 Feister
 Feit
@@ -999,28 +999,28 @@ Fender
 Fenn
 Fenne
 Fennen
-Fenz fenz
+Fenz
 Ferner
 Ferrari
 Ferraris
 Fersen
 Fesche
 Fessel Fesseln
-Fester
+Fester festeren
 Fetten
 Fetter
-Fetz Fetzen fetz
-Feucht
+Fetz Fetzen
+Feucht feuchten feuchtes
 Feuchter
 Feudel
 Feuerberg
 Feuerstein
-Ficht ficht
+Ficht
 Fichte Fichten
 Fichtner
 Fick
-Ficke ficke
-Ficken ficken
+Ficke
+Ficken
 Ficker
 Ficus
 Fiedler
@@ -1038,7 +1038,7 @@ Finken
 Finster
 Finsterer
 Firth
-Fisch Fischen
+Fisch Fischen fischen
 Fischart
 Fischel
 Fischer
@@ -1047,33 +1047,33 @@ Fischle
 Fitschen
 Fitting
 Fitz
-Fitze fitze
+Fitze
 Fix
 Flach
-Flache
+Flache flachen flaches
 Flachmann
 Flachs
-Flack flack
+Flack
 Flacke
 Flader
 Flake
-Flamm Flammen
+Flamm Flammen flammen
 Flat
 Flebbe
 Flechsig
-Fleck Flecken
+Fleck Flecken flecken
 Flegel Flegeln
 Fleischer
 Fleischhacker
 Fleischmann
-Flick Flicken
+Flick Flicken flicken
 Flieger
-Fliess Fließen fließ
-Flink
+Fliess Fließen fließen
+Flink flinken
 Flint
 Flinz
-Flitsch Flitschen flitsch
-Flock Flocken flock
+Flitsch Flitschen
+Flock Flocken flocken
 Flöge
 Flößer
 Flohn
@@ -1081,12 +1081,12 @@ Floors
 Flor
 Flore
 Florin
-Floss Flossen floss
+Floss Flossen
 Flügel Flügeln
 Flügge
 Flüggen
 Flügger
-Flunker flunker
+Flunker
 Flurschütz
 Focht
 Fock
@@ -1126,7 +1126,7 @@ Frauenheim
 Frauenschuh
 Frech
 Freche
-Frei
+Frei freien freies
 Freiberg
 Freiburger
 Freier
@@ -1134,51 +1134,51 @@ Freigang
 Freiin
 Freising
 Freist
-Fremd Fremden
+Fremd Fremden fremden fremdes
 Fresser
 Freud
 Freund
-Freundlich
-Frevele frevele
-Frickel frickel
+Freundlich freundlichen freundliches
+Frevele
+Frickel
 Fried
-Friede Frieden
+Friede Frieden frieden
 Friemel
-Frier frier
+Frier
 Fries
 Friese
 Friesen
 Frings
-Frisch Frischen
-Frischer
-Fröhlich
-Froh
+Frisch Frischen frischen frisches
+Frischer frischeres
+Fröhlich fröhlichen fröhliches
+Froh frohen frohes
 Fromm
 Fromme
 Frommer
 Frosch
 Frost
-Früh
+Früh früh frühen frühes
 Fuchs
 Fuchsloch
 Fuchtel Fuchteln
-Füg Fügen füg
-Führ Führen
+Füg Fügen fügen
+Führ Führen führen
 Führer
-Fülle Füllen fülle
+Fülle Füllen füllen
 Fürst
 Fürste
 Fürstenberg
-Füssel füßel
+Füssel
 Fuge Fugen
-Fuhr fuhr
-Fuhre Fuhren
+Fuhr
+Fuhre Fuhren fuhren
 Fuhrmann
 Funk
 Funke
-Funkel Funkeln funkel
+Funkel Funkeln
 Funken
-Furch furch
+Furch
 Fusch
 Fuß
 Fux
@@ -1192,8 +1192,8 @@ Gäng
 Gänge
 Gänger
 Gärtner Gärtnern
-Gaff gaff
-Gall gall
+Gaff
+Gall
 Galle Gallen
 Gallert
 Galley
@@ -1202,7 +1202,7 @@ Ganser
 Ganserer
 Ganten
 Ganter
-Ganz
+Ganz ganzen ganzes
 Ganzer
 Garbe
 Garben
@@ -1210,7 +1210,7 @@ Garden
 Gare
 Garnier Garnieren
 Garst
-Garte Garten garte
+Garte Garten garten
 Gase Gasen
 Gassen
 Gast Gasten
@@ -1219,19 +1219,19 @@ Gatter
 Gau
 Gaube
 Gauch
-Gaukel gaukel
+Gaukel
 Gaukler
 Gaul
 Gaule
 Gaus
 Gauß
 Gay
-Geb Geben geb
+Geb Geben geben
 Geber
 Gebers
 Geck Gecken
 Gedeck
-Geduldig
+Geduldig geduldigen
 Gehl
 Gehle
 Gehlen
@@ -1241,7 +1241,7 @@ Gehrt
 Geier Geiern
 Geiger
 Geil
-Geilen geilen
+Geilen
 Geiler
 Geisel
 Geiser
@@ -1250,10 +1250,10 @@ Geissel Geißeln
 Geissen
 Geißler
 Geist
-Gelb
+Gelb gelben gelbes
 Gelber
 Geldern
-Geling geling
+Geling gelingen
 Gelle
 Geller
 Gelz
@@ -1263,9 +1263,9 @@ Genius
 Gens
 Gentil
 Gentile
-Gerat gerat
+Gerat
 Gerber
-Gering
+Gering geringen
 Germer
 Germes
 Gernegroß
@@ -1281,7 +1281,7 @@ Getto
 Giebel
 Giebels
 Gier
-Giere giere
+Giere
 Giersch
 Gieß gieß
 Giessen gießen
@@ -1290,27 +1290,27 @@ Gilde
 Gildemeister
 Gimpel
 Gins
-Glänz glänz
+Glänz glänzen
 Gläser Gläsern
 Glas
 Glase
 Glaser
 Glasmacher
-Glatt
+Glatt glatten glattes
 Glatter
 Glatzer
-Gleich Gleichen
-Gleichauf gleichauf
+Gleich Gleichen gleichen gleiches
+Gleichauf
 Gleisner
-Gleiss gleiß
-Gleit gleit
+Gleiss
+Gleit gleiten
 Gleye
-Glimm glimm
-Glitsch Glitschen glitsch
+Glimm
+Glitsch Glitschen
 Glöckner
 Gloria
 Glos
-Glotz Glotzen glotz
+Glotz Glotzen
 Glück
 Glücks
 Gnade
@@ -1332,7 +1332,7 @@ Goldammer
 Goldberg
 Goldbrunner
 Golde
-Golden
+Golden goldenen goldenes
 Goldner
 Goldschmidt
 Goldschmied
@@ -1350,9 +1350,9 @@ Gote
 Gotte
 Gottesmann
 Gottlob
-Goutier goutier
+Goutier
 Gouverneur
-Grabe Graben
+Grabe Graben graben
 Grabs
 Gradel
 Gradl
@@ -1370,7 +1370,7 @@ Grant
 Grase
 Graser
 Grau
-Graue Grauen
+Graue Grauen grauen graues
 Grauer
 Graul
 Graule
@@ -1382,13 +1382,13 @@ Grave
 Graves
 Gray
 Green
-Greif Greifen greif
-Grein grein
+Greif Greifen greifen
+Grein
 Greis Greisen
 Greiser
 Grell
 Grelle
-Grenz Grenzen grenz
+Grenz Grenzen grenzen
 Grenzer
 Griebe
 Grieben
@@ -1397,7 +1397,7 @@ Griese
 Griesel
 Grieser
 Grießig
-Grill Grillen
+Grill Grillen grillen
 Grimm
 Grimme
 Grimmer
@@ -1408,35 +1408,35 @@ Grober
 Groden
 Gröbe
 Gröber
-Größer
+Größer größeren größeres
 Groll Grollen
 Groppe
 Gros
 Grose
 Gross
-Grosse Großen
+Grosse Großen großen großes
 Grosser
 Grosskopf
 Grosz
-Grub grub
+Grub
 Grube
 Gruben
-Grüb grüb
-Grübel grübel
-Grüble grüble
+Grüb
+Grübel grübeln
+Grüble
 Grübler
 Grün
 Gründel
 Gründer
-Grüne Grünen
+Grüne Grünen grünen
 Grüner
-Grünes
+Grünes grünes
 Grünzweig
-Grüss Grüßen grüß
+Grüss Grüßen grüßen
 Grund
 Grundeis
 Grundel
-Grunze grunze
+Grunze
 Grupp
 Gruss
 Guben
@@ -1449,9 +1449,9 @@ Guinness
 Gulden
 Gummer
 Gunst
-Gurgel Gurgeln
-Gurk Gurken gurk
-Gut
+Gurgel Gurgeln gurgeln
+Gurk Gurken gurken
+Gut guten gutes
 Guter
 Haager
 Haar Haaren
@@ -1461,9 +1461,9 @@ Habibi
 Habicht
 Hach
 Hack
-Hacke Hacken hacke
+Hacke Hacken hacken
 Hackebeil
-Hackel hackel
+Hackel
 Hacker
 Hackler
 Hacks
@@ -1478,7 +1478,7 @@ Härtling
 Häusl
 Häusler
 Hafner
-Haft Haften
+Haft Haften haften
 Hag
 Hage
 Hagedorn
@@ -1491,12 +1491,12 @@ Hahne
 Hahnen
 Haiduk
 Hain
-Hak hak
-Hake Haken hake
+Hak
+Hake Haken haken
 Hakim
 Halfter Halftern
 Hall
-Halle Hallen
+Halle Hallen hallen
 Haller
 Halm
 Halter Haltern
@@ -1508,7 +1508,7 @@ Hammers
 Hampel
 Han
 Hanauer
-Handle handle
+Handle
 Handwerker
 Hane
 Hanf
@@ -1517,23 +1517,23 @@ Hange
 Hans
 Hansel
 Happ
-Happe Happen
+Happe Happen happen
 Harden
 Harder
 Harders
 Harf Harfen
-Harfst harfst
+Harfst
 Hark Harken
 Harm
 Harms
 Harnest
 Harnisch
 Harr
-Harre harre
+Harre
 Harsch
 Harste
 Hart
-Harte
+Harte hartes
 Harten
 Harter
 Hartstein
@@ -1545,12 +1545,12 @@ Hase
 Hasenfuß
 Haspel Haspeln
 Hass
-Hasse
+Hasse hassen
 Hassel
 Hatschek
 Hatz
 Hatzfeld
-Hau Hauen Haus hau
+Hau Hauen Haus hauen haus
 Hauben
 Hauberg
 Hauch Hauchen
@@ -1562,7 +1562,7 @@ Haupt
 Hauptmann
 Haupts
 Hausberg
-Hausen hausen
+Hausen
 Hauser
 Haushälter
 Hausherr
@@ -1575,25 +1575,25 @@ Hebert
 Hecht Hechten
 Heck
 Hecken
-Heckt heckt
+Heckt
 Hede
 Heer
 Heere
 Heeren
 Hefter
 Hege
-Hegen hegen
+Hegen
 Heger
 Hegering
 Hehl
-Hehle hehle
+Hehle
 Heide
 Heidelberger
 Heiden
 Heiermann
 Heil
 Heiland
-Heile Heilen
+Heile Heilen heilen
 Heiler
 Heiles
 Heilig Heiligen
@@ -1605,32 +1605,32 @@ Heimes
 Heimlich
 Heims
 Heinisch
-Heisch heisch
+Heisch
 Heiser
-Heiß
+Heiß heißen heißes
 Heister
 Heisters
 Heiter
-Heiz Heizen heiz
+Heiz Heizen heizen
 Held
 Helfer
 Helfers
 Hell
 Helle
 Hellen
-Heller
+Heller helleren helleres
 Helling
 Helm
 Helmdach
 Helmes
 Helms
-Hemme Hemmen hemme
+Hemme Hemmen
 Hengst
 Henk
 Henke
 Henkel
 Henkels
-Henken henken
+Henken
 Henkens
 Henker
 Henne
@@ -1652,23 +1652,23 @@ Herold
 Herr
 Herren
 Herrgott
-Herricht herricht
-Herrlich
+Herricht
+Herrlich herrlichen herrliches
 Herrschaft
 Herse
 Hertz
 Herweg
 Herwegen
 Herz
-Herze Herzen herze
+Herze Herzen
 Herzig
 Herzog Herzogen
 Herzogenrath
 Hesse
 Hessen
-Hetz Hetzen hetz
+Hetz Hetzen hetzen
 Hetzer
-Heuer Heuern heuer
+Heuer Heuern
 Heuermann
 Heuken
 Heuler
@@ -1682,9 +1682,9 @@ Hilf hilf
 Himmelblau
 Himmelreich
 Himmelweit
-Hinder Hindern hinder
+Hinder Hindern hindern
 Hingst
-Hinke Hinken hinke
+Hinke Hinken hinken
 Hinkefuß
 Hinkel
 Hintermann
@@ -1696,14 +1696,14 @@ Hirschberg
 Hirsekorn
 Hirt
 Hirte
-Hissen hissen
+Hissen
 Hitzig
 Hobler
 Hoch
 Hochrein
 Hochwald
 Hock
-Hocke Hocken hocke
+Hocke Hocken hocken
 Höck
 Höcke
 Höcker
@@ -1711,8 +1711,8 @@ Höflich
 Höfling
 Höft
 Höge
-Höh Höhen höh
-Höher
+Höh Höhen
+Höher höheren höheres
 Höhl Höhlen
 Höhn
 Höhne
@@ -1723,11 +1723,11 @@ Hölzle
 Hörig
 Hörner
 Hofer
-Hoff Hoffen
+Hoff Hoffen hoffen
 Hoffart
 Hofmann
 Hofmeister Hofmeistern
-Hohe
+Hohe hohes
 Hohen
 Hohenberg
 Hoher
@@ -1739,22 +1739,22 @@ Hohne
 Hold
 Holder
 Holderer
-Hole Holen hole
+Hole Holen hole holen
 Holke
-Holla holla
+Holla
 Holländer Holländern
 Holle
 Holler
 Holm
 Holmes
-Holper holper
-Holpert holpert
+Holper
+Holpert
 Holst
 Holste
 Holsten
 Holt holt
 Holte holte
-Holten holten
+Holten
 Holz
 Holzapfel
 Holzbecher
@@ -1764,10 +1764,10 @@ Holzmüller
 Holznagel
 Homburg
 Hopf
-Hopfe Hopfen hopfe
-Hopp hopp
+Hopfe Hopfen hopfen
+Hopp
 Hora
-Horch horch
+Horch horchen
 Horcher
 Horn
 Horne
@@ -1778,7 +1778,7 @@ Horst
 Hott
 Hotter
 House
-Hu hu
+Hu
 Hub
 Hube
 Huber
@@ -1793,10 +1793,10 @@ Hudler
 Hübe
 Hübel
 Hübner
-Hübsch
+Hübsch hübschen hübsches
 Hübscher
 Hüfner
-Hülf hülf
+Hülf
 Hüls
 Hülsen
 Hülst
@@ -1810,24 +1810,24 @@ Humid
 Hummel
 Hund
 Hundhammer
-Hunger
+Hunger hungern
 Hunt
 Hunte
 Hupfer
 Huri
 Hurst
-Hurt hurt
-Hurte hurte
-Husch Huschen husch
-Huschle huschle
+Hurt
+Hurte
+Husch Huschen huschen
+Huschle
 Huß
-Hust hust
-Huste Husten huste
+Hust
+Huste Husten husten
 Hutmacher
 Hutsch
 Hutten
 Hutzel
-Icke icke
+Icke
 Iden
 Ihle
 Ihm ihm
@@ -1847,19 +1847,19 @@ Jäger
 Jägers
 Jährling
 Jänner
-Jage jage
+Jage jagen
 Jagsch
 Jahr
 Jahraus
 Jakobi
-Jamme jamme
+Jamme
 Jammers
 Jank
 Janke
 Janker
 Japp
 Jappe
-Japsen japsen
+Japsen
 Jas Jass
 Jasse
 Jauch
@@ -1870,31 +1870,31 @@ Joch
 Jochen
 Jochens
 Jockel
-Jubelt jubelt
+Jubelt
 Juch
-Juckel juckel
+Juckel
 Jucker
 Jülicher
-Jünger
+Jünger jüngeren jüngeres
 Jüngling
-Jüngst
+Jüngst jüngsten
 Julius
 Jung
-Junge Jungen Junges
+Junge Jungen Junges jungen junges
 Jungfer
 Junker
 Junkers
 Jupe
 Jura
-Just just
+Just
 Kader
 Käfer
 Kämmerer
-Kämpf Kämpfen kämpf
+Kämpf Kämpfen kämpfen
 Kämpfer
 Käpplein
 Kärger
-Käs Käsen käs
+Käs Käsen
 Käser
 Kästel
 Kaffer
@@ -1915,8 +1915,8 @@ Kalla
 Kalle
 Kallus
 Kalmus
-Kalt
-Kam kam
+Kalt kalten kaltes
+Kam kam kamen
 Kamenz
 Kamm
 Kammel
@@ -1924,7 +1924,7 @@ Kammer
 Kamp
 Kampf
 Kamps
-Kant Kanten
+Kant Kanten kanten
 Kanter Kantern
 Kantor
 Kanzler
@@ -1950,15 +1950,15 @@ Karn
 Karnat
 Karner
 Karo
-Karr Karren
+Karr Karren karren
 Karst
 Karsten
 Kasack
 Kasch
 Kascha
-Kasche kasche
+Kasche
 Kaschel
-Kaschte kaschte
+Kaschte
 Kaschube
 Kaser
 Kasper
@@ -1970,13 +1970,13 @@ Katsch
 Katt
 Katte
 Katz
-Kau Kauen
+Kau Kauen kauen
 Kauder
 Kauer
 Kaufmann
 Kaule
 Kaulen
-Kaupel kaupel
+Kaupel
 Kausch
 Kaut Kauten kaut
 Kauter
@@ -1987,9 +1987,9 @@ Keese
 Kegel Kegeln
 Kegler
 Kehle
-Kehr Kehren kehr
+Kehr Kehren kehren
 Kehrer
-Kehrt kehrt
+Kehrt
 Keil Keilen
 Keils
 Keim Keimen
@@ -2001,11 +2001,11 @@ Kellers
 Kellner Kellnern
 Kelp
 Kelter Keltern
-Kenne Kennen kenne
+Kenne Kennen kenne kennen
 Kennel
 Kenner
 Kenning
-Kenter kenter
+Kenter
 Keppel
 Keppele
 Keppler
@@ -2018,25 +2018,25 @@ Kess
 Kesse
 Kessel
 Kessels
-Kessen kessen
+Kessen
 Kesser
-Kett Ketten kett
+Kett Ketten ketten
 Kettel
 Ketzer
-Keul Keulen keul
+Keul Keulen
 Keusch Keuschen
 Khan
-Kick kick
+Kick
 Kicken kicken
-Kiefel kiefel
-Kiefer Kiefern
+Kiefel
+Kiefer Kiefern kiefern
 Kiel
 Kiele
 Kiepe
 Kietz
-Kiffe Kiffen kiffe
-Kill kill
-Kille kille
+Kiffe Kiffen
+Kill
+Kille
 Killer
 Kimme
 Kind
@@ -2049,7 +2049,7 @@ King
 Kink
 Kinne
 Kipf
-Kipp Kippen
+Kipp Kippen kippen
 Kips
 Kir
 Kirchhof
@@ -2058,42 +2058,42 @@ Kirn
 Kirsch Kirschen kirschen
 Kirschbaum
 Kit
-Kitt kitt
+Kitt
 Kitte Kitten
 Kittel
 Kitzler
-Klack klack
-Klär Klären klär
-Klaff klaff
-Klag Klagen klag
+Klack
+Klär Klären klären
+Klaff
+Klag Klagen klagen
 Klages
 Klamm Klammen
 Klan
-Klapp Klappen klapp
-Klappert klappert
+Klapp Klappen klappen
+Klappert
 Klar
-Klare Klaren
-Klass Klassen
-Klau klau
-Klaube klaube
+Klare Klaren klaren klares
+Klass Klassen klassen
+Klau
+Klaube
 Klauber
-Klaue Klauen klaue
+Klaue Klauen klauen
 Klaus
 Klause
 Klausen
 Klausner
 Kleber
-Klecker klecker
+Klecker kleckern
 Klee
 Kleeberg
 Klees
 Kleiber
 Kleie
 Klein
-Kleine Kleinen
-Kleiner
+Kleine Kleinen kleinen kleines
+Kleiner kleineren kleineres
 Kleinfeld
-Klemm Klemmen
+Klemm Klemmen klemmen
 Klemmer
 Klempner Klempnern
 Klepper
@@ -2101,10 +2101,10 @@ Klever
 Klier
 Klimas
 Klimm
-Kling kling
-Klinge Klingen
+Kling
+Klinge Klingen klingen
 Klingele
-Klink klink
+Klink
 Klinke Klinken
 Klinker
 Klinkert
@@ -2116,7 +2116,7 @@ Klöter
 Klötzer
 Klopfer
 Klopp
-Kloppe kloppe
+Kloppe
 Klopper
 Klos
 Klose
@@ -2127,17 +2127,17 @@ Klüpfel
 Klüter
 Klüver
 Klug
-Kluge
+Kluge klugen kluges
 Kluger
 Klump Klumpen
 Klusen
 Knabe
-Knack Knacks knack
-Knacke Knacken knacke
+Knack Knacks
+Knacke Knacken knacken
 Knacker
 Knapp
-Knappe Knappen
-Knappert knappert
+Knappe Knappen knappen knappes
+Knappert
 Knarr Knarren
 Knaub
 Knauer
@@ -2145,7 +2145,7 @@ Knauf
 Knaul
 Knebel Knebeln
 Knecht Knechten
-Kneif Kneifen kneif
+Kneif Kneifen kneifen
 Kneip
 Kneipp
 Knetsch
@@ -2156,16 +2156,16 @@ Knietsch
 Knigge
 Kniller
 Knipp
-Knips Knipsen knips
-Knirsch knirsch
+Knips Knipsen knipsen
+Knirsch
 Knispel
 Knittel
-Knitter Knittern knitter
+Knitter Knittern
 Knitz
-Knobel Knobeln
+Knobel Knobeln knobeln
 Knoblauch
-Knock knock
-Knocke knocke
+Knock
+Knocke
 Knöpfle
 Knör
 Knolle
@@ -2173,15 +2173,15 @@ Knopf
 Knopper
 Knorz
 Knosp
-Knospe Knospen
-Knote Knoten knote
+Knospe Knospen knospen
+Knote Knoten knoten
 Knüttel
 Knust
 Kobel
 Kober
 Kobert
 Kobold
-Koch Kochen
+Koch Kochen kochen
 Kocher
 Kochs
 Köchel
@@ -2193,7 +2193,7 @@ Königsbauer
 Königstein
 Könner
 Köper
-Köpf Köpfen
+Köpf Köpfen köpfen
 Köppe
 Köppen
 Köpper
@@ -2207,7 +2207,7 @@ Kohl Kohlen kohlen
 Kohls
 Kois
 Kok
-Koke koke
+Koke
 Koken
 Kolke
 Kollar
@@ -2243,28 +2243,28 @@ Korsten
 Kort
 Kortholt
 Kosak
-Kose kose
-Kost Kosten
+Kose
+Kost Kosten kosten
 Kostal
 Kotter
-Kotz Kotzen kotz
+Kotz Kotzen
 Krabbe
 Kracher
-Kracht kracht
-Krachten krachten
-Krack krack
+Kracht
+Krachten
+Krack
 Kracke
-Kräh Krähen kräh
+Kräh Krähen krähen
 Krämer
-Kränz kränz
+Kränz
 Krätzer
 Krätzig
-Kräusel kräusel
+Kräusel
 Kraft
 Krag
-Krage Kragen
+Krage Kragen kragen
 Kral
-Krall Krallen krall
+Krall Krallen
 Kramer
 Krames
 Kramp
@@ -2275,10 +2275,10 @@ Krane
 Kranz
 Krapp
 Krappe
-Krass
+Krass krassen krasses
 Krasser
 Kratt
-Kratz Kratzen
+Kratz Kratzen kratzen
 Kratzer
 Krauch
 Krauel
@@ -2295,30 +2295,30 @@ Krautkrämer
 Krebs Krebsen
 Kregel
 Krehl
-Kreideweiß
+Kreideweiß kreideweißen
 Kreier
 Kreis Kreisen
-Kreisch kreisch
-Kreische kreische
+Kreisch
+Kreische kreischen
 Kreiser
-Kreiß kreiß
+Kreiß
 Krell
-Krelle krelle
+Krelle
 Krems
 Kremser
-Krengel krengel
+Krengel
 Kreter
 Kretschmer
 Kreuch
 Kreuz Kreuzen
 Kreuzer
 Krickel Krickeln
-Krieg Kriegen krieg
+Krieg Kriegen kriegen
 Krieger
 Krimmer
 Krisch
 Krische
-Kroch kroch
+Kroch krochen
 Krone Kronen kronen
 Kropf
 Kroß
@@ -2331,20 +2331,20 @@ Krüll
 Krümmling
 Krug
 Krumm
-Krumme
+Krumme krummes
 Krummen
 Krumpel Krumpeln
 Krupp
 Kubisch
 Kubus
-Kuck kuck
+Kuck
 Kuder
 Küchel Kücheln
 Küchle
 Kücken
 Küfer
 Kühl
-Kühle Kühlen
+Kühle Kühlen kühlen kühles
 Kühn
 Kühne
 Kühnen
@@ -2352,7 +2352,7 @@ Kühner
 Kümmel Kümmeln
 Kümmerer
 Künder
-Kündig Kündigen kündig
+Kündig Kündigen kündigen
 Künstler
 Küper
 Küpers
@@ -2368,13 +2368,13 @@ Kuhfuß
 Kuhle
 Kuhlen
 Kuhweide
-Kuller Kullern
+Kuller Kullern kullern
 Kumm
 Kumme
 Kummer
 Kumpe
 Kuna
-Kund kund
+Kund
 Kunkel
 Kunst
 Kupfer Kupfern
@@ -2386,13 +2386,13 @@ Kurfürst
 Kurt
 Kuru
 Kurz
-Kurze
+Kurze kurzen kurzes
 Kurzweg
 Kurzweil
 Kusch
 Kusche
 Kussel
-Kutsch Kutschen kutsch
+Kutsch Kutschen kutschen
 Kutscher
 Kutter
 Kux
@@ -2401,13 +2401,13 @@ Laban
 Laber
 Labes
 Labs
-Lach Lachen lach
+Lach Lachen lachen
 Lacher
-Lade Laden
+Lade Laden laden
 Ladenburg
 Lämmel
 Lämmlein
-Länger
+Länger längeren längeres
 Lässig
 Läufer
 Laffer
@@ -2421,7 +2421,7 @@ Lake
 Lamm
 Lampe Lampen lampen
 Landauer
-Lande Landen
+Lande Landen landen
 Lander
 Landers
 Landes
@@ -2448,24 +2448,24 @@ Lasse
 Lassen lassen
 Lasser
 Latsch Latschen
-Lau Laus
+Lau Laus laus
 Laub
 Laube
 Lauche
 Laude
 Laue
-Lauer
+Lauer lauern
 Lauerer
 Laufs
 Laumann
-Lausch lausch
+Lausch lauschen
 Lauscher
 Lause
 Lausen
 Lauser
 Lauster
 Lautenschlager
-Lauter
+Lauter lauteren lauteres
 Laven
 Leander
 Leber
@@ -2475,24 +2475,24 @@ Lederer
 Lee
 Legal
 Legat
-Lege Legen lege
+Lege Legen lege legen
 Legel
 Leger
 Lehle
 Lehmen
 Lehn
-Lehne lehne
+Lehne lehnen
 Lehnsherr
-Lehr Lehren
+Lehr Lehren lehren
 Lehrs
 Leib
 Leibe
 Leiber
 Leibholz
 Leich
-Leicht
+Leicht leichten leichtes
 Leichtfuß
-Leide Leiden
+Leide Leiden leiden
 Leidig
 Leiendecker
 Leier Leiern
@@ -2504,19 +2504,19 @@ Leins
 Leinweber
 Leipziger
 Leis
-Leise
-Leiser
+Leise leisen leises
+Leiser leiseren
 Leist
-Leisten leisten
+Leisten
 Leister
-Leite Leiten leite
+Leite Leiten leiten
 Leitgeb
 Lemberger
 Lemken
 Lemming
 Leng
 Lenk
-Lenke Lenken lenke
+Lenke Lenken lenken
 Lenker
 Lenz
 Lenze
@@ -2532,7 +2532,7 @@ Letter
 Lettner
 Letz
 Leu
-Leucht Leuchten leucht
+Leucht Leuchten leuchten
 Leuchter
 Levels
 Levit
@@ -2540,7 +2540,7 @@ Licht
 Lichtblau
 Lichte Lichten
 Lidl
-Lieb Lieben
+Lieb Lieben lieben liebes
 Liebchen
 Liebel
 Liebelt
@@ -2549,7 +2549,7 @@ Liebreich
 Liede
 Lies lies
 Liesen
-Liess ließ
+Liess ließ ließen
 Lilie Lilien
 Limberger
 Limburg
@@ -2564,28 +2564,28 @@ Linderer
 Lindner
 Lindwurm
 Linga
-Link Links
-Linke
-Lins Linsen
+Link Links links
+Linke linken linkes
+Lins Linsen linsen
 Linzer
 Lion
 Lippe
 Lippisch
 Lisse
-List Listen
+List Listen listen
 Listing
-Litt litt
-Litten litten
-Lobe Loben lobe
+Litt
+Litten
+Lobe Loben
 Loch
-Lochen lochen
+Lochen
 Locher
 Lochs
 Lochte
-Lock Locken lock
-Locker Lockern
+Lock Locken locken
+Locker Lockern lockeren lockeres lockern
 Lode Loden
-Loder loder
+Loder
 Löblich
 Löck
 Löffler
@@ -2593,12 +2593,12 @@ Löhn
 Löhner
 Lörke
 Lösch
-Lösche Löschen lösche
+Lösche Löschen löschen
 Löscher
 Löwe Löwen löwen
 Löwenherz
 Löwenstein
-Loh Lohn
+Loh Lohn lohn
 Lohe
 Lohnes
 Lohr
@@ -2607,7 +2607,7 @@ Loop
 Lord
 Loris
 Losch
-Loste loste
+Loste
 Lothar
 Lotte
 Lotter Lottern
@@ -2632,18 +2632,18 @@ Lunde
 Lunz
 Lupfer
 Lupp
-Luppen luppen
+Luppen
 Lusche
 Luster
-Lustig
-Lustiger
-Lutsch lutsch
+Lustig lustigen lustiges
+Lustiger lustigeren lustigeres
+Lutsch lutschen
 Lutter
 Lux
 Luxemburger
 Maar
 Mach mach
-Mache mache
+Mache mache machen
 Machens
 Macher
 Madeira
@@ -2651,7 +2651,7 @@ Maden
 Madjar
 Madl
 Mächtig
-Mähl mähl
+Mähl
 Mähler
 Mählich
 Mälzer
@@ -2665,15 +2665,15 @@ Mäusel
 Magens
 Mager
 Mahdi
-Mahl mahl
-Mahle Mahlen
-Mahn mahn
-Mahne Mahnen mahne
+Mahl
+Mahle Mahlen mahlen
+Mahn
+Mahne Mahnen mahnen
 Mahner
 Mahr
 Mai Maien Mais mais
 Maibaum
-Maile maile
+Maile mailen
 Mainzer
 Maire
 Maisch
@@ -2686,14 +2686,14 @@ Maller
 Mallet
 Malm
 Malt malt
-Malten malten
+Malten
 Malter
 Malz
 Manchen manchen
 Mandel
 Mandl
 Mang
-Mangels mangels
+Mangels
 Mangen
 Mangold
 Manier
@@ -2709,7 +2709,7 @@ March
 Marder
 Marin
 Marina
-Mark Marken
+Mark Marken marken
 Markgraf
 Marks
 Markstein
@@ -2738,16 +2738,16 @@ Matz
 Matzen
 Mau
 Maue
-Mauer Mauern
+Mauer Mauern mauern
 Mauerer
 Mauermann
 Maul
 Maurer
 Maurin
 Maus
-Mause mause
+Mause
 Mauser Mausern
-Mauve mauve
+Mauve
 Mauz
 Maxime
 Mayas
@@ -2762,10 +2762,10 @@ Mehle
 Mehlen
 Mehlig
 Mehls
-Mehren mehren
+Mehren
 Mehrens
 Mehrer
-Meid Meiden meid
+Meid Meiden meiden
 Meier
 Meiers
 Meiert
@@ -2781,23 +2781,23 @@ Melber
 Melder
 Melis
 Melk
-Melke
-Memmel memmel
+Melke melken
+Memmel
 Mendel
-Meng meng
+Meng
 Menge Mengen
 Mergel
 Merino
-Merk merk
-Merke merke
+Merk
+Merke merken
 Merkens
 Merker
 Merks
-Merkt merkt
+Merkt merkten
 Merz
 Mesch
 Mesmer
-Mess Messen mess
+Mess Messen messen
 Messing
 Messinger
 Messingschlager
@@ -2817,15 +2817,15 @@ Michaeli
 Michaelis
 Michel
 Michels
-Miede miede
-Mieden mieden
+Miede
+Mieden
 Mieder
 Mies Miesen
 Mieses
 Milan
-Milde
+Milde milden mildes
 Milder Mildern
-Milk milk
+Milk
 Milke
 Minder Mindern
 Minister
@@ -2835,12 +2835,12 @@ Minks
 Minne
 Minor
 Mirza
-Misch Mischen misch
+Misch Mischen mischen
 Missal
 Mitra
-Mittag
+Mittag mittags
 Mittig
-Mittler
+Mittler mittleren mittleres
 Modder
 Moder
 Modest
@@ -2870,21 +2870,21 @@ Moos
 Mora
 Moral
 Morast
-Morgen morgen
+Morgen morgen morgens
 Morgenstern
 Moritz
-Mors mors
+Mors
 Morsch
-Morse morse
+Morse
 Mosch
 Mosel
 Moser
 Mosert
 Moses
 Mostert
-Mott Motten
+Mott Motten motten
 Mottek
-Motz motz
+Motz
 Muck
 Mucke Mucken
 Mücke
@@ -2893,13 +2893,13 @@ Mühle
 Mühlen
 Mühlstein
 Mühsam
-Müllen müllen
+Müllen
 Müller
 Müllers
 Mündel
 Münden
 Münster
-Münz Münzen
+Münz Münzen münzen
 Münzer
 Müssiggang
 Muffels
@@ -2908,10 +2908,10 @@ Mull
 Mumm
 Mumme
 Mund
-Munkelt munkelt
+Munkelt
 Munter
-Murr Murren
-Mus Muss
+Murr Murren murren
+Mus Muss muss
 Musa
 Musche
 Muschik
@@ -2923,13 +2923,13 @@ Mylord
 Nabel Nabeln
 Nachtigall
 Nacken
-Näher Nähern näher
+Näher Nähern näher näheren näheres nähern
 Näscher
 Nagel
-Nagele nagele
+Nagele
 Nagle
 Narr Narren
-Naß Nasses
+Naß Nasses nassen nasses
 Nassauer
 Nati
 Natter
@@ -2939,30 +2939,30 @@ Nebel Nebeln
 Nebelung
 Neben neben
 Neger
-Nehm Nehmen nehm
+Nehm Nehmen nehmen
 Nehmer
 Neidig
-Nelke Nelken nelken
+Nelke Nelken
 Nell
 Nellen
 Nelson
 Nenner
-Neppe neppe
+Neppe
 Nepper
 Nerz
 Nessel
-Nestel nestel
+Nestel
 Nestle
 Nett
-Nette
+Nette netten nettes
 Netter
-Neu Neun
+Neu Neun neun
 Neubauer
 Neubürger
 Neuburger
-Neue Neues
+Neue Neues neues
 Neuen
-Neuer
+Neuer neueren neueres
 Neuert
 Neugeboren Neugeborenen
 Neuland
@@ -2973,25 +2973,25 @@ Neusser
 Newcomer
 Newton
 Nick
-Nicke Nicken nicke
+Nicke Nicken nicken
 Nickel
 Nickels
 Nicol
 Nieder
 Niederberger
 Niederer
-Niedlich
-Niedrig
+Niedlich niedlichen niedliches
+Niedrig niedrigen
 Nies
-Niese Niesen niese
-Niesel niesel
+Niese Niesen niesen
+Niesel nieseln
 Niethammer
 Nietnagel
 Nikol
 Nikolaus
 Nill
-Ningel ningel
-Nippe nippe
+Ningel
+Nippe
 Nissen
 Nobel
 Noble
@@ -2999,21 +2999,21 @@ Nock
 Noël
 Nonnen
 Noob
-Nopp Noppen
+Nopp Noppen noppen
 Nordmann
 Nova
 Nürnberger
-Nulle Nullen nulle
-Nummert nummert
+Nulle Nullen
+Nummert
 Nus Nuss nuss
 Nussbaum
-Obenaus obenaus
-Ober Oberen
+Obenaus
+Ober Oberen oberen oberes
 Oberem
 Oberhäuser
 Obers
 Oberst
-Oberste Obersten
+Oberste Obersten obersten
 Obrist
 Obst
 Ochs Ochsen
@@ -3052,7 +3052,7 @@ Packer
 Page
 Pagenkopf
 Pak
-Pal pal
+Pal
 Palatin
 Palatinate
 Palazzo
@@ -3063,7 +3063,7 @@ Pampel
 Panter
 Panzer Panzern
 Papist
-Papp Pappen
+Papp Pappen pappen
 Pappus
 Papst
 Pardon
@@ -3077,16 +3077,16 @@ Pasche
 Paschen
 Pascher
 Passauer
-Passe Passen passe passé
+Passe Passen passe passen
 Pastor
 Pater
-Patsch Patschen patsch
+Patsch Patschen
 Patt
-Patz patz
+Patz
 Patze
 Patzer
 Patzig
-Paus Pausen
+Paus Pausen pausen
 Paust
 Pax
 Peche
@@ -3099,30 +3099,30 @@ Peiler
 Pein
 Peine
 Peinen
-Peinlich
-Peitsch Peitschen peitsch
+Peinlich peinlichen peinliches
+Peitsch Peitschen
 Pelikan
-Pell pell
-Pelle Pellen
+Pell
+Pelle Pellen pellen
 Pelletier
 Pence
-Peng peng
-Penn Pennen
+Peng
+Penn Pennen pennen
 Penner
 Penny
 Penzenstadler
 Pepping
 Peris
-Perl Perlen
-Perlet perlet
+Perl Perlen perlen
+Perlet
 Perls
-Perlt perlt
+Perlt
 Perron
 Pese Pesen
 Petereit
 Petit
 Pett
-Petz Petzen
+Petz Petzen petzen
 Petzet
 Pfänder
 Pfaff
@@ -3130,14 +3130,14 @@ Pfaffe
 Pfahl
 Pfalz
 Pfannenstiel
-Pfarr pfarr
+Pfarr
 Pfarrer
 Pfau
 Pfaue
 Pfaus
-Pfeffer Pfeffern
+Pfeffer Pfeffern pfeffern
 Pfefferkorn
-Pfeif Pfeifen
+Pfeif Pfeifen pfeifen
 Pfeifer
 Pfeiffer
 Pfeil
@@ -3155,8 +3155,8 @@ Piazza
 Pich
 Pichler
 Picht
-Pick pick
-Picken picken
+Pick
+Picken
 Picker
 Pickert
 Picot
@@ -3169,27 +3169,27 @@ Piller
 Pilot
 Pilz
 Pink Pinken
-Pinn pinn
+Pinn
 Pinnen
 Pins
 Pips
 Pirsch Pirschen
-Plack plack
+Plack
 Placke
 Plagge
 Planer
 Planken
-Plant plant
-Plappert plappert
+Plant planten
+Plappert
 Plattig
-Platz
+Platz platzen
 Plenk
 Plump Plumps
 Plumpe
-Poche poche
+Poche
 Pöter
 Pogge
-Pokern pokern
+Pokern
 Pol Polen
 Polack
 Polis
@@ -3218,12 +3218,12 @@ Popper
 Porsche
 Porst
 Porten
-Pose Posen pose
+Pose Posen
 Posener
 Poser
 Posse
 Post
-Poste Posten poste
+Poste Posten posten
 Postier
 Postler
 Potente
@@ -3234,19 +3234,19 @@ Pracht
 Präger
 Praetorius
 Prager
-Prahl
+Prahl prahlen
 Prall Prallen
 Prang
-Prange prange
+Prange
 Pranke Pranken
-Prasse prasse
+Prasse
 Prediger
 Prell
-Prelle Prellen prelle
+Prelle Prellen
 Preller
 Prengel
 Presch
-Press Pressen press
+Press Pressen pressen
 Preuße
 Preußen
 Priem Priemen
@@ -3258,7 +3258,7 @@ Primer
 Primus
 Prinz Prinzen prinzen
 Prior
-Pritsch Pritschen pritsch
+Pritsch Pritschen
 Probst
 Proll
 Prophet
@@ -3270,27 +3270,27 @@ Protzen
 Prudel
 Prüfer
 Prüll
-Prust prust
+Prust
 Puck
 Püschel
 Pütt
 Pütz
 Puffe Puffen
-Pul pul
-Pull pull
-Pullen pullen
+Pul
+Pull
+Pullen
 Puls
-Pulst pulst
+Pulst
 Pulvers
-Pupp Puppen pupp
+Pupp Puppen puppen
 Pusch Puschen
 Puschel
-Pust pust
-Pustet pustet
+Pust pusten
+Pustet pusteten
 Putsch
-Putsche Putschen putsche
-Putz putz
-Putze Putzen putze
+Putsche Putschen
+Putz
+Putze Putzen putze putzen
 Putzer
 Putziger
 Puvogel
@@ -3302,11 +3302,11 @@ Quant
 Quast
 Quasten
 Quecke
-Quell Quellen
+Quell Quellen quellen
 Quent
 Quentin
 Quest
-Quetsch Quetschen quetsch
+Quetsch Quetschen quetschen
 Quick
 Quint
 Quintana
@@ -3319,7 +3319,7 @@ Raben
 Rack
 Rad
 Radbruch
-Radel Radeln radel
+Radel Radeln
 Radius
 Radl
 Radmacher
@@ -3331,7 +3331,7 @@ Rätsch
 Raff
 Raffel
 Rahe
-Rahm Rahmen
+Rahm Rahmen rahmen
 Rahmig
 Rahn
 Rahne
@@ -3351,47 +3351,47 @@ Ranger
 Rank
 Ranke Ranken
 Ranker
-Rann rann
-Ranz Ranzen ranz
+Rann
+Ranz Ranzen ranzen
 Rapp
-Rappe rappe
+Rappe
 Rappel
 Rappen
 Rapsch
 Rasch
 Rasche
-Raschen raschen
+Raschen
 Rascher
 Rass
 Rasser
 Rastel
 Ratter
 Ratz
-Rau Raus
+Rau Raus raus
 Raub
-Raube Rauben raube
+Raube Rauben
 Rauch
 Rauche Rauchen
 Rauchfleisch
 Raue
-Rauen rauen
+Rauen
 Rauer
 Raumer
-Rausch Rauschen
+Rausch Rauschen rauschen
 Rauschenberg
 Rauscher
 Rave
 Raven
 Ravens
-Rebe Reben reben
+Rebe Reben
 Rebel
 Rebele
 Rebell
 Rebhuhn
 Rebling
 Rebstock
-Rech rech
-Reche Rechen reche
+Rech
+Reche Rechen
 Rechter
 Reck
 Recke
@@ -3401,7 +3401,7 @@ Ree
 Reeder
 Reepen
 Rees
-Reese reese
+Reese
 Regensburger
 Reger
 Regler
@@ -3414,22 +3414,22 @@ Rehling
 Rehs
 Reiber
 Reich
-Reiche Reichen
+Reiche Reichen reichen
 Reicher
 Reichert
-Reif Reifen
-Reim Reimen
-Rein Reinen
+Reif Reifen reifen reifes
+Reim Reimen reimen
+Rein Reinen reinen reines
 Reindl
 Reiner
-Reinig Reinigen reinig
+Reinig Reinigen reinigen
 Reiniger
-Reis Reisen
+Reis Reisen reisen
 Reiser
 Reisert
 Reisig
 Reisiger
-Reiss Reißen reiß
+Reiss Reißen reißen
 Reißer
 Reitel
 Reiter
@@ -3439,20 +3439,20 @@ Ren
 Render Rendern
 Renk
 Renken
-Renn Rennen renn
+Renn Rennen rennen
 Renner
 Resch
 Rescher
 Retter
-Reu reu
-Reue reue
+Reu
+Reue
 Reukauf
 Reusse
 Reuter
 Reuters
 Rex
 Rheinländer
-Richt Richten richt
+Richt Richten richten
 Richter
 Richters
 Rick
@@ -3460,14 +3460,14 @@ Ricke
 Ricken
 Rickes
 Riebe
-Rieben rieben
-Rieche Riechen rieche
+Rieben
+Rieche Riechen riechen
 Riechers
 Ried
 Riede
 Riedel
 Rieder
-Rief Riefen rief
+Rief Riefen rief riefen
 Riege
 Riegel
 Rieger
@@ -3475,14 +3475,14 @@ Riehn
 Riehs
 Riemer
 Ries
-Riese Riesen
+Riese Riesen riesen
 Riesle
 Riester
 Riff
 Riffel
 Rigg
 Rill Rillen
-Ring Ringen Rings
+Ring Ringen Rings ringen
 Ringels
 Ringer
 Ringle
@@ -3491,17 +3491,17 @@ Rinke
 Rinkens
 Rinn
 Rinne Rinnen
-Ripp Rippen ripp
+Ripp Rippen rippen
 Rippel
 Rips
 Risse Rissen
 Rist
-Ritsch ritsch
+Ritsch
 Ritscher
 Ritter Rittern
 Rittig
 Rittmeister
-Ritz Ritzen
+Ritz Ritzen ritzen
 Ritzel
 Ritzer
 Rival Rivalen
@@ -3519,7 +3519,7 @@ Roder
 Rodler
 Röcken
 Rödel
-Röhr Röhren
+Röhr Röhren röhren
 Röhricht
 Römer
 Römisch
@@ -3530,14 +3530,14 @@ Roger
 Rogner
 Roh
 Rohe
-Rohen rohen
+Rohen
 Rohling
 Rohloff
 Rohr
 Rohrs
-Roi roi
+Roi
 Roj
-Roll Rollen roll
+Roll Rollen rollen
 Roller
 Rolli
 Rom
@@ -3554,9 +3554,9 @@ Rosenthal
 Ross
 Rossen
 Rosset
-Rost Rosten
+Rost Rosten rosten
 Rot
-Rote Roten
+Rote Roten roten rotes
 Roter
 Rott
 Rotte
@@ -3566,21 +3566,21 @@ Rubel
 Rubin
 Ruch
 Ruck Rucken
-Rudert rudert
+Rudert ruderten
 Rübsamen
 Rüder
 Rüdiger
 Rüger
 Rüsch
-Rüst Rüsten rüst
+Rüst Rüsten rüsten
 Rüster Rüstern
-Ruf Rufen ruf
+Ruf Rufen rufen
 Rufer
 Rugel
-Ruh ruh
+Ruh ruhen
 Rummel
 Rumpel
-Rumpelt rumpelt
+Rumpelt
 Rumpf
 Runge
 Runkel
@@ -3604,11 +3604,11 @@ Sämann
 Sämisch
 Sänger
 Säuberlich
-Saftig
-Sage Sagen sage
+Saftig saftigen saftiges
+Sage Sagen sage sagen
 Sager
-Saget saget
-Salb Salben salb
+Saget
+Salb Salben
 Salchow
 Salden
 Salier
@@ -3619,42 +3619,42 @@ Salmen
 Salpeter
 Sam
 Sami
-Sammel Sammeln sammel
+Sammel Sammeln sammeln
 Sammet
 Sammler
 Sanden
 Sander
 Sanders
-Sandig
+Sandig sandigen sandiges
 Sandler
 Sandmann
 Sands
 Sandt
 Sandten
 Sandweg
-Sang
+Sang sangen
 Sann
 Sarbacher
 Sarge
-Sass saß
+Sass
 Sasse
 Sassen saßen
 Satin
 Satter
 Sattler
-Sauber
+Sauber sauberen sauberes
 Sauer
 Sauerbier
 Sauermilch
 Saum
 Saunier
-Saure
-Sauren sauren
+Saure saures
+Sauren
 Saurer
-Saus saus
-Sausen sausen
+Saus
+Sausen
 Sauser
-Sautier sautier
+Sautier
 Sawallisch
 Sax
 Saxe
@@ -3662,11 +3662,11 @@ Saxen
 Schaab
 Schabe Schaben
 Schaber
-Schacher schacher
+Schacher
 Schacht
-Schachten schachten
+Schachten
 Schad
-Schade Schaden schade
+Schade Schaden schade schaden
 Schächter
 Schädlich
 Schäfer
@@ -3674,15 +3674,15 @@ Schäfers
 Schäffler
 Schär Schären
 Schärf Schärfen
-Schätz Schätzen schätz
+Schätz Schätzen schätzen
 Schäufele
-Schaff Schaffen schaff
+Schaff Schaffen schaffen
 Schaffer
 Schaffner
 Schafstall
 Schaft
 Schalk
-Schall Schallen schall
+Schall Schallen
 Schaller
 Schallert
 Schamberg
@@ -3691,10 +3691,10 @@ Schanze Schanzen
 Schapp
 Scharen
 Scharf
-Scharfe
-Scharr scharr
-Schatt schatt
-Schatte Schatten schatte
+Scharfe scharfen scharfes
+Scharr
+Schatt
+Schatte Schatten schatten
 Schatz
 Schaub
 Schaube
@@ -3703,57 +3703,57 @@ Schauder Schaudern
 Schauer Schauern
 Schauerte
 Schaufler
-Schauten schauten
+Schauten
 Scheel
 Scheele
 Schefe
 Scheffel Scheffeln
 Scheffels
 Scheib
-Scheibe Scheiben
+Scheibe Scheiben scheiben
 Scheich
 Scheid
-Scheide Scheiden
+Scheide Scheiden scheiden
 Scheiding
 Scheins
-Scheiter Scheitern scheiter
+Scheiter Scheitern scheitern
 Schell
 Schellack
 Schelle
-Schellen schellen
+Schellen
 Schemel
 Schemm
-Schenk schenk
-Schenke Schenken schenke
+Schenk
+Schenke Schenken schenken
 Schenkel
 Schenker
 Schepp
-Schepper
-Scher Scheren scher
+Schepper scheppern
+Scher Scheren
 Scherbaum
 Scherer
 Scherers
 Scherf
-Scherr scherr
+Scherr
 Scheu
 Scheuch
 Scheuer Scheuern
 Scheuerer
-Schick Schicken
+Schick Schicken schicken schickes
 Schicker
 Schickert
 Schicks
-Schiebe Schieben schiebe
+Schiebe Schieben schieben
 Schieber
 Schieche
 Schief
 Schiefen
 Schiefer Schiefern
 Schiel
-Schiele Schielen
+Schiele Schielen schielen
 Schier
-Schieren schieren
-Schiess Schießen schieß
+Schieren
+Schiess Schießen schießen
 Schiesser
 Schiff Schiffen
 Schiffer
@@ -3768,36 +3768,36 @@ Schiller
 Schilling
 Schillinger
 Schillings
-Schimmel Schimmeln
-Schimpf schimpf
+Schimmel Schimmeln schimmeln
+Schimpf schimpfen
 Schindel
 Schindele
 Schipper
 Schippers
-Schirk schirk
+Schirk
 Schirmer
 Schirren
 Schirrmeister
-Schlacht Schlachten
+Schlacht Schlachten schlachten
 Schlachter
 Schlack Schlacken
 Schlächter
 Schlägel
 Schlaffer
 Schlag
-Schlage Schlagen schlage
+Schlage Schlagen schlagen
 Schlager
 Schlags
-Schlang Schlangen schlang
-Schlau
+Schlang Schlangen schlangen
+Schlau schlauen schlaues
 Schlauer
 Schlecht
-Schlechte
-Schlechter
+Schlechte schlechten schlechtes
+Schlechter schlechteren schlechteres
 Schlegel
 Schlei
-Schleich Schleichen schleich
-Schleif Schleifen schleif
+Schleich Schleichen schleichen
+Schleif Schleifen schleifen
 Schleifer
 Schleifstein
 Schleime Schleimen
@@ -3805,11 +3805,11 @@ Schleimer
 Schleis
 Schlemm Schlemmen
 Schlemmer
-Schlender schlender
+Schlender schlendern
 Schlenke
 Schlenker Schlenkern
 Schlesier
-Schlich Schlichen schlich
+Schlich Schlichen schlichen
 Schlicht
 Schlichte Schlichten
 Schlichter
@@ -3817,21 +3817,21 @@ Schlick
 Schlicke
 Schlicker
 Schlieben
-Schlief Schliefen schlief
+Schlief Schliefen schlief schliefen
 Schlier Schlieren
 Schließer
 Schlimm
-Schlimme
-Schlimmer
+Schlimme schlimmen schlimmes
+Schlimmer schlimmeren schlimmeres
 Schlipf
 Schlippe
 Schlipper
-Schlitt Schlitten
-Schlitter schlitter
+Schlitt Schlitten schlitten
+Schlitter
 Schlitzer
 Schlögel
 Schlösser
-Schloß
+Schloß schlossen
 Schlosser
 Schlote
 Schlotte
@@ -3840,68 +3840,68 @@ Schlumpf
 Schlund
 Schmäh Schmähen
 Schmal
-Schmale
+Schmale schmales
 Schmalen
 Schmalz
-Schmatz Schmatzen schmatz
+Schmatz Schmatzen schmatzen
 Schmauch
 Schmaus
-Schmelz Schmelzen schmelz
+Schmelz Schmelzen schmelzen
 Schmelzer
 Schmer
 Schmerbauch
 Schmick
 Schmied
-Schmieden schmieden
-Schmieg schmieg
-Schmiege Schmiegen schmiege
+Schmieden
+Schmieg
+Schmiege Schmiegen
 Schmierer
 Schmitz
 Schmock
 Schmölz
-Schmoll Schmollen
+Schmoll Schmollen schmollen
 Schmolz
 Schmuck Schmucken
 Schmucker
-Schmück Schmücken schmück
+Schmück Schmücken schmücken
 Schmutte
 Schnabel
 Schnack
-Schnall Schnallen schnall
-Schnapp schnapp
+Schnall Schnallen schnallen
+Schnapp schnappen
 Schnapper
-Schnarr schnarr
+Schnarr
 Schnatz
 Schnaufer
 Schneck
 Schneeberg
 Schneegans
 Schneeweiß
-Schneid Schneiden
+Schneid Schneiden schneiden
 Schneider
 Schneiders
 Schnell
-Schnelle Schnellen
-Schneller
-Schnick schnick
-Schnicke schnicke
+Schnelle Schnellen schnellen schnelles
+Schneller schnelleren schnelleres
+Schnick
+Schnicke
 Schnitter
 Schnitzer
 Schnorr
 Schnurr
-Schnurre Schnurren
-Schob schob
+Schnurre Schnurren schnurren
+Schob schob schoben
 Schober
 Schobert
 Schocke
-Schocken schocken
+Schocken
 Schöber
 Schöberl
 Schöler
 Schöll
 Schön
-Schöne
-Schöner
+Schöne schönen schönes
+Schöner schöneren schöneres
 Schönwald
 Schönwetter
 Schöpf Schöpfen
@@ -3915,7 +3915,7 @@ Schoof
 Schopf
 Schopp
 Schoppe
-Schor Schoren schor
+Schor Schoren
 Schosser
 Schott
 Schotte
@@ -3932,26 +3932,26 @@ Schreier
 Schreiner Schreinern
 Schreinert
 Schrick
-Schröpf schröpf
+Schröpf
 Schröpfer
 Schröter
 Schroff Schroffen
 Schrot Schroten
-Schrumpf Schrumpfen schrumpf
+Schrumpf Schrumpfen schrumpfen
 Schrupp
-Schubbe schubbe
+Schubbe
 Schube
 Schuck
 Schüchter
 Schüler
-Schüren schüren
+Schüren
 Schürer
 Schürg
 Schütt
-Schütte Schütten
+Schütte Schütten schütten
 Schütter
 Schütz
-Schütze Schützen
+Schütze Schützen schützen
 Schützer
 Schuh
 Schuhmacher
@@ -3964,7 +3964,7 @@ Schulten
 Schultheiß
 Schulze
 Schummer
-Schupp Schuppen
+Schupp Schuppen schuppen
 Schur
 Schurr
 Schurz
@@ -3983,12 +3983,12 @@ Schwager
 Schwaiger
 Schwall
 Schwan Schwanen
-Schwand schwand
+Schwand
 Schwank
-Schwanke
+Schwanke schwanken
 Schwarte Schwarten
 Schwarz
-Schwarze Schwarzen
+Schwarze Schwarzen schwarzen schwarzes
 Schwarzer
 Schwarzhaupt
 Schwarzmann
@@ -3996,23 +3996,23 @@ Schwarzwälder
 Schwede Schweden schweden
 Schwefel
 Schwegler
-Schweig Schweigen schweig
+Schweig Schweigen schweigen
 Schweiger
 Schweinsteiger
 Schweizer
 Schwend
 Schwengel
-Schwenk schwenk
-Schwenke Schwenken
+Schwenk
+Schwenke Schwenken schwenken
 Schwenker
-Schwer
+Schwer schweren schweres
 Schwertfeger
 Schwieger
 Schwill
 Schwind
 Schwinden
-Schwing schwing
-Schwinge Schwingen
+Schwing
+Schwinge Schwingen schwingen
 Schwingel
 Schwinger
 Sechser
@@ -4026,12 +4026,12 @@ Seelen
 Seemann
 Segler
 Seher
-Sehn Sehnen sehn
+Sehn Sehnen sehnen
 Seibert
 Seichter
 Seidel
 Seidenfaden
-Seif Seifen seif
+Seif Seifen seifen
 Seige
 Seiger Seigern
 Seiler
@@ -4044,16 +4044,16 @@ Selch
 Selen
 Selig
 Seliger
-Seltsam
+Seltsam seltsamen seltsames
 Sem
 Semmler
-Semper semper
+Semper
 Sen
 Senator
-Sende Senden sende
-Seng seng
+Sende Senden sende senden
+Seng
 Senge
-Senk Senken senk
+Senk Senken senken
 Senkel
 Senn
 Senne
@@ -4062,28 +4062,28 @@ Sens Sensen
 Seppel
 Serin
 Sester
-Setz Setzen setz
+Setz Setzen setz setzen
 Setzer
 Seufzer
 Share
 Sichel Sicheln
 Sicherer
-Sichert sichert
+Sichert
 Sichler
-Sick sick
+Sick
 Sicker
 Sickert
-Siebe Sieben
+Siebe Sieben sieben
 Siech
 Siechen
-Siede siede
+Siede
 Siedel Siedeln
 Sieder
 Siedler
 Sieg
 Siegel Siegeln
 Siegele
-Siegen siegen
+Siegen
 Sieger
 Siegers
 Siegle
@@ -4101,21 +4101,21 @@ Sima
 Simmer
 Simmern
 Simmert
-Sinke sinke
+Sinke sinken
 Sinn Sinnen
 Sitte
 Sittig
 Sixt
 Sixtus
 Sloop
-Small small
+Small
 Sode
 Soden
 Söhn Söhnen
 Söldner
 Sölle
 Söller
-Sofer
+Sofer sofern
 Sohns
 Sohr
 Sohre
@@ -4129,7 +4129,7 @@ Sonnenschein
 Sonnentag
 Sonnet
 Sorg
-Sorge Sorgen sorge
+Sorge Sorgen sorgen
 Sott
 Sous
 Spack Spacken
@@ -4137,25 +4137,25 @@ Spähn
 Spätling
 Span
 Spanier
-Spann Spannen spann
+Spann Spannen spannen
 Spanner
 Spans
 Spark
 Sparks
 Sparr
 Sparre
-Spazier spazier
+Spazier spazieren
 Specht
 Speck
 Specks
 Speer
-Speichert speichert
+Speichert speichert speicherten
 Speit
 Spengel
 Spengler
 Sperber Sperbern
 Sperling
-Sperr Sperren sperr
+Sperr Sperren sperren
 Spicker
 Spiegel Spiegeln
 Spieker
@@ -4177,9 +4177,9 @@ Spitzel Spitzeln
 Spitzer
 Spitzig
 Splitt Splitten
-Sporn Spornen sporn
+Sporn Spornen
 Spors
-Sprang sprang
+Sprang sprang sprangen
 Spranger
 Sprecher
 Sprehe
@@ -4187,31 +4187,31 @@ Spreng Sprengen
 Sprengel
 Sprenger
 Spreu
-Spring spring
-Springe Springen springe
+Spring
+Springe Springen springen
 Springer
 Sprott
 Sprotte
-Spuck spuck
+Spuck spucken
 Spuler
 Staats
 Stabe
 Staben
-Stach stach
+Stach
 Stadel
 Staden
 Stadthagen
 Stähle
-Stärk Stärken stärk
-Stärker Stärkeren
+Stärk Stärken stärken
+Stärker Stärkeren stärkeren
 Staff
-Staffelt staffelt
+Staffelt
 Stage
 Stahl Stahlen
 Stallknecht
 Stamm
 Stamme
-Stammel stammel
+Stammel
 Stammer
 Stammler
 Stampe
@@ -4222,31 +4222,31 @@ Stange
 Stanke
 Stannat
 Stanze Stanzen
-Stapf stapf
+Stapf
 Stark
-Starke
+Starke starkes
 Starken
 Starker
 Starost
 Staub Stauben
-Stauch stauch
-Stauche Stauchen stauche
+Stauch
+Stauche Stauchen
 Staude
 Stauf
 Staupe
 Staus
-Stech stech
-Steche Stechen
+Stech
+Steche Stechen stechen
 Stecher
-Steck Stecken steck
+Steck Stecken stecken
 Steckling
 Stege
 Stegen
-Stehl stehl
-Stehle
-Steig Steigen steig
-Steiger
-Steil
+Stehl
+Stehle stehlen
+Steig Steigen steigen
+Steiger steigern
+Steil steiles
 Steilen
 Stein
 Steinbeißer
@@ -4258,18 +4258,18 @@ Steinhart
 Steinhauer
 Steinhaus
 Steinig
-Steinigen steinigen
+Steinigen
 Steiniger
 Steinmetz
 Steins
 Steinweg
-Stell Stellen stell
+Stell Stellen stell stellen
 Steller
 Stelling
 Stellmacher
 Stelz Stelzen
 Stelzig
-Stemme stemme
+Stemme stemmen
 Stendel
 Stenz
 Stepp Steppen
@@ -4278,9 +4278,9 @@ Sterling
 Stern
 Sterna
 Sterz
-Sterzel sterzel
+Sterzel
 Stettiner
-Steuer Steuern
+Steuer Steuern steuern
 Steurer
 Steven
 Stevens
@@ -4288,17 +4288,17 @@ Stich
 Stichel
 Stichler
 Stichling
-Sticht sticht
+Sticht
 Stickel
 Stief
 Stiefel Stiefeln
 Stiefvater
 Stieg stieg
-Stiege Stiegen
+Stiege Stiegen stiegen
 Stieglitz
 Stiehl
 Stier
-Stieren stieren
+Stieren
 Stierle
 Stiller
 Stimmer
@@ -4310,34 +4310,34 @@ Stockfisch
 Stockhaus
 Stocks
 Stöbe
-Stöber Stöbern
+Stöber Stöbern stöbern
 Stöckel Stöckeln
 Stöcker
 Stöckl
 Stöckle
 Stöcklein
 Stöckli
-Stör Stören
+Stör Stören stören
 Stössel
 Stoffel
 Stoffels
 Stolberg
 Stollberg
 Stolle
-Stolper
+Stolper stolpern
 Stolz
-Stolze
+Stolze stolzen
 Stolzer
-Stoppel Stoppeln stoppel
+Stoppel Stoppeln
 Stopper
 Storch
-Stoss Stoßen stoß
+Stoss Stoßen stoßen
 Stotz
 Strack
 Stracke
 Strähle
 Strähler
-Strahl Strahlen
+Strahl Strahlen strahlen
 Strandes
 Strang
 Strange
@@ -4351,24 +4351,24 @@ Strauß
 Streb
 Strebe Streben
 Streber
-Streck Strecken streck
+Streck Strecken strecken
 Strecker
 Strehler
 Streicher
-Streif Streifen streif
-Streit Streiten streit
+Streif Streifen streifen
+Streit Streiten streiten
 Stremel
-Stremme stremme
+Stremme
 Streng
-Strenge
+Strenge strengen strenges
 Strenger
 Strenz
-Streu Streuen streu
-Streun streun
+Streu Streuen streuen
+Streun
 Stricker
 Striegel
-Stripp Strippen stripp
-Stritt stritt
+Stripp Strippen
+Stritt
 Strobel
 Strobelt
 Stroh
@@ -4383,15 +4383,15 @@ Strunk
 Strunz
 Stuart
 Stuck
-Stucke stucke
+Stucke
 Stucken
 Stüber
 Stücker
 Stümper Stümpern
 Stümpert
 Stürmer
-Stürz Stürzen stürz
-Stütz Stützen stütz
+Stürz Stürzen stürzen
+Stütz Stützen stützen
 Stuhr
 Stuke
 Stumm
@@ -4406,23 +4406,23 @@ Stute
 Stutz Stutzen
 Stutzer
 Styles
-Such Suchen such
-Suder suder
+Such Suchen such suchen
+Suder
 Sudhaus
-Süß Süßen
+Süß Süßen süßen süßes
 Süsser
 Sütterlin
 Sufi
 Suhl
 Sultan
 Sulze
-Summ Summen summ
+Summ Summen summen
 Summer
 Summers
 Sumper
 Sund
 Sunde
-Supp Suppen
+Supp Suppen suppen
 Suren
 Suris
 Tacke
@@ -4432,7 +4432,7 @@ Täschner
 Täuber
 Tafel Tafeln
 Taft Taften
-Tag Tagen
+Tag Tagen tags
 Tagelöhner
 Tai
 Talke
@@ -4440,22 +4440,22 @@ Tandler
 Tang
 Tange
 Tangen
-Tann Tannen
-Tanz Tanzen
+Tann Tannen tannen
+Tanz Tanzen tanzen
 Tao
 Tappe
-Tappen tappen
+Tappen
 Tappert
 Taschner
-Tast Tasten tast
+Tast Tasten tasten
 Tatar
 Taube Tauben
 Tauber
 Taubes
-Tauch Tauchen tauch
+Tauch Tauchen tauchen
 Taucher
-Tausch Tauschen tausch
-Taut taut
+Tausch Tauschen tauschen
+Taut
 Taute
 Taxis
 Teichs
@@ -4483,24 +4483,24 @@ Tiegel
 Till
 Tille
 Tim
-Tippel Tippeln tippel
-Tippelt tippelt
+Tippel Tippeln
+Tippelt
 Tischbein
 Tischler Tischlern
 Titsch
 Tochtermann
 Tode
-Töpfer Töpfern
+Töpfer Töpfern töpfern
 Töpfert
-Törne törne
-Tollen tollen
+Törne
+Tollen
 Tollens
-Toller
+Toller tolleren tolleres
 Tolles
 Tonn
 Topp
 Toppe
-Tost tost
+Tost
 Trabant
 Traber
 Trabs
@@ -4510,34 +4510,34 @@ Tran
 Trapp
 Trappe
 Trappen
-Traue Trauen traue
+Traue Trauen trauen
 Traun
 Trauner
 Traut
 Travers
 Trebe
 Treber
-Treib Treiben treib
+Treib Treiben treiben
 Treiber
 Treichel
 Treidel Treideln
 Treidler
 Trendel
-Trenn Trennen trenn
+Trenn Trennen trennen
 Trenner
 Trenz
 Treu Treuen
 Treuer
-Triebe Trieben
+Triebe Trieben trieben
 Triller Trillern
 Tripp
 Trippel
-Troff troff
+Troff
 Trog
 Troge
 Trommler
 Trompeter
-Tropf Tropfen
+Tropf Tropfen tropfen
 Trost
 Trott Trotten
 Trumm
@@ -4549,9 +4549,9 @@ Tuchmacher
 Tucker
 Tümmler
 Türk Türken
-Tune Tunen tune
+Tune Tunen
 Turban
-Tusch Tuschen tusch
+Tusch Tuschen
 Übel
 Überall überall
 Ülke
@@ -4560,7 +4560,7 @@ Uhrmacher
 Ulke Ulken
 Ulmen
 Ulmer
-Umlauft umlauft
+Umlauft
 Undeutsch
 Ungar
 Ungelenk
@@ -4570,13 +4570,13 @@ Unland
 Unrein
 Unruh
 Unschuld
-Unterlass Unterlassen
+Unterlass Unterlassen unterlassen
 Untermann
 Unverzagt
 Urban
 Urner
 Ursprung
-Uz Uzen uz
+Uz Uzen
 Valencia
 Valentin
 Valentine
@@ -4586,17 +4586,17 @@ Vater
 Vela
 Velde
 Vera
-Verhoff verhoff
+Verhoff
 Verlage
-Verlande verlande
+Verlande
 Verleger
-Vermaßen vermassen vermaßen
-Vermehren vermehren
+Vermaßen
+Vermehren
 Vermeil
 Vernunft
 Verse
 Versen
-Verständig Verständigen
+Verständig Verständigen verständigen
 Vesper Vespern
 Vettel
 Vetter
@@ -4623,27 +4623,27 @@ Volk
 Volke
 Voll
 Vollbracht
-Volle
+Volle vollen
 Voller
 Volles
 Volquardsen
-Vorholt vorholt
+Vorholt
 Vormann
-Vornehm
+Vornehm vornehmen
 Vorreiter
 Vorsatz
-Vorsprach Vorsprachen vorsprach
+Vorsprach Vorsprachen
 Vorwerk
 Vulpius
 Waagen
-Wabbel wabbel
+Wabbel
 Waber
-Wach Wachen Wachs
+Wach Wachen Wachs wachen wachs
 Wachler
 Wachmann
 Wacht Wachten
 Wachtel
-Wackel wackel
+Wackel wackeln
 Wacker
 Wächter
 Wäldchen
@@ -4653,11 +4653,11 @@ Wagenführer
 Wagenrad
 Wagner
 Wagon
-Wahl Wahlen wahlen
+Wahl Wahlen
 Wahlmann
 Wahn
-Wahr
-Wahren wahren
+Wahr wahres
+Wahren
 Waidmann
 Wala
 Wald
@@ -4666,7 +4666,7 @@ Waldecker
 Waldhäuser
 Wales
 Walk
-Walke Walken walke
+Walke Walken
 Walker
 Wallach
 Walle
@@ -4678,15 +4678,15 @@ Wals
 Walz Walzen
 Walzer
 Wandel Wandeln
-Wandelt wandelt
-Wander Wandern
+Wandelt
+Wander Wandern wandern
 Wandt
 Wank
 Wanke
 Wankel
 Wanninger
 Wappler
-Ward ward
+Ward
 Warmbier
 Warner
 Wasserburg
@@ -4694,8 +4694,8 @@ Wassermann
 Weber
 Webers
 Wechsler
-Weck weck
-Wecke Wecken wecke
+Weck
+Wecke Wecken wecke wecken
 Wecker
 Weckmann
 Wedel Wedeln
@@ -4704,31 +4704,31 @@ Weder weder
 Wege Wegen
 Wegener
 Weger Wegern
-Wegert wegert
+Wegert
 Weglein
-Wehe Wehen
+Wehe Wehen wehen
 Wehl
 Wehle
 Wehlen
-Wehn wehn
-Wehr Wehren
+Wehn
+Wehr Wehren wehren
 Wehrmann
 Wehrs
 Weibel
-Weich Weichen
+Weich Weichen weichen weiches
 Weicher
 Weichsel
-Weicht weicht
-Weiden weiden
+Weicht
+Weiden
 Weidenbaum
 Weidlich
 Weidling
 Weidmann
 Weigand
-Weiger Weigern
-Weigert weigert
+Weiger Weigern weigern
+Weigert
 Weih
-Weihe weihe
+Weihe
 Weiher
 Weihs
 Weil weil
@@ -4748,32 +4748,32 @@ Weinzierl
 Weis
 Weise
 Weisel
-Weisen weisen
+Weisen
 Weiser
 Weisgerber
 Weisheit
 Weiß
-Weisse Weißen
+Weisse Weißen weißen weißes
 Weissel
 Weisser
 Weißgerber
 Weißling
-Weist weist
-Weiter
+Weist
+Weiter weiteren weiteres
 Weitling
 Weizenbaum
-Welch
+Welch welchen welches
 Welk
 Welke
 Welker
-Well Wellen well
+Well Wellen wellen
 Weller
 Wels
 Welsch
 Welscher
 Welten
 Wend
-Wende Wenden wende
+Wende Wenden wenden
 Wendel
 Wendig
 Wendisch
@@ -4786,38 +4786,38 @@ Werker
 Werkmeister
 Werren
 Westerwelle
-Wetz
+Wetz wetzen
 Wetzstein
-Wich wich
+Wich
 Wicht
 Wicke
 Wickler
 Widder
-Wider wider
+Wider
 Wiebel
 Wied
 Wiede
 Wiederkehr
-Wiefel wiefel
-Wiegel wiegel
+Wiefel
+Wiegel
 Wiegele
 Wieling
 Wiener Wienern
-Wies wies
-Wiese Wiesen
+Wies
+Wiese Wiesen wiesen
 Wiesengrund
 Wiest
 Wild
-Wilde
+Wilde wildes
 Wilden
 Wilder
 Will will
-Wille Willen
+Wille Willen willen
 Willig
 Williger
-Willkomm Willkommen
-Wimmel wimmel
-Wimmer Wimmern wimmer
+Willkomm Willkommen willkommen
+Wimmel wimmeln
+Wimmer Wimmern
 Wimmers
 Wind
 Winde Winden
@@ -4838,14 +4838,14 @@ Wipper
 Wirges
 Wirt
 Wirz
-Wisch Wischen wisch
+Wisch Wischen wischen
 Wischer
 Witsch
 Witter Wittern
 Wittiber
 Wittum
 Witzel
-Witzig
+Witzig witzigen witziges
 Wölfling
 Wölk
 Wöll
@@ -4874,17 +4874,17 @@ Wu
 Wucher Wuchern
 Wucherer
 Wucherpfennig
-Wünsch wünsch
-Wünsche Wünschen wünsche
+Wünsch
+Wünsche Wünschen wünschen
 Wünscher
 Würdig Würdigen
-Würfele würfele
-Würz Würzen
+Würfele
+Würz Würzen würzen
 Würzburger
 Wüst Wüsten
 Wüster
 Wulsten
-Wunder Wundern
+Wunder Wundern wundern
 Wunderer
 Wunderlich
 Wunsch
@@ -4901,32 +4901,32 @@ Yuan
 Zach
 Zache
 Zacher
-Zacke Zacken
+Zacke Zacken zacken
 Zacker
 Zäh
 Zähringer
 Zänker
 Zagel
 Zager
-Zahle Zahlen zahle
+Zahle Zahlen zahle zahlen
 Zahler
 Zahm
-Zahn Zahnen
+Zahn Zahnen zahnen
 Zahneisen
 Zander
 Zanders
 Zangen
 Zapf
-Zapfe Zapfen zapfe
-Zapp zapp
-Zappe zappe
-Zappel zappel
-Zart
+Zapfe Zapfen zapfen
+Zapp
+Zappe
+Zappel zappeln
+Zart zarten zartes
 Zaus
 Zech Zechen
 Zecher
 Zeck
-Zeh Zehn
+Zeh Zehn zehn
 Zehe
 Zehnter
 Zehrt
@@ -4944,22 +4944,22 @@ Zentgraf
 Zentner
 Zeppelin
 Zepter
-Zerhau zerhau
-Zerr Zerren zerr
+Zerhau
+Zerr Zerren zerren
 Zett
 Zeuch
-Zick Zicken zick
-Zickel zickel
+Zick Zicken zicken
+Zickel
 Ziegenfuß
 Zieger
 Ziegler
-Ziehe Ziehen ziehe
+Ziehe Ziehen ziehe ziehen
 Zieher
-Ziehn ziehn
+Ziehn
 Ziem
 Ziemer
 Ziems
-Zier zier
+Zier
 Zierden
 Zierenberg
 Ziergiebel
@@ -4971,9 +4971,9 @@ Zimmer
 Zimmerer
 Zimmermann
 Zimmermanns
-Zimmern zimmern
-Zimmert zimmert
-Zimper zimper
+Zimmern
+Zimmert
+Zimper
 Zingel
 Zink
 Zinke Zinken
@@ -4985,7 +4985,7 @@ Zipper
 Zipser
 Zobel
 Zober
-Zock zock
+Zock zocken
 Zöllig
 Zöllner
 Zoll
@@ -4994,29 +4994,29 @@ Zorn
 Zornig
 Zorniger
 Zuber
-Zucker Zuckern
-Zück zück
-Zünd Zünden zünd
-Zündel
+Zucker Zuckern zuckern
+Zück
+Zünd Zünden zünden
+Zündel zündeln
 Zürcher
 Zürn
 Zug
 Zuger
 Zulauf
-Zull zull
+Zull
 Zumach
 Zundel
 Zunder
-Zureich zureich
+Zureich
 Zurek
 Zwack
 Zwanziger Zwanzigern
-Zweifel Zweifeln
+Zweifel Zweifeln zweifeln
 Zwerch
-Zwick zwick
+Zwick zwicken
 Zwickel
 Zwicker
 Zwinger
-Zwink zwink
+Zwink
 Zwirn Zwirnen
 Zwirner

@@ -29,10 +29,10 @@ from moss import leakcheck
 _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
-    "cities.txt": "02e0c4e6804aa86d803edb63ddfc16656343f52861c796272d275c3892edd94d",
+    "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "removed.txt": "ddf80899eb5464d84f449590cf5e720ce378376bcbc31b912967bb0d2e41e2a0",
-    "surnames.txt": "622e5c860f163c97392b75282ea2e9ed492da369ae946cfd294f8adcc2ba5b26",
+    "removed.txt": "b305ede23773ae212867476a7f69e6808f2123a01841b718b3d3136e83fa9a37",
+    "surnames.txt": "97f2ec714702cc3e36f2424b76f9c3568354bb13b654d7732e12d11bc26e044a",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
     "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
     "words-3.txt": "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",
@@ -133,14 +133,9 @@ def is_known(word: str, sentence_start: bool) -> bool:
 def is_surname(word: str) -> bool:
     """True if a word of the vocabulary is also a surname in Germany, alone or with an ending. No weekdays.
 
-    A word that is another word does not count: "will", "Haus", "kochen"."""
+    A spelling that is mainly another word does not count: "will", "Haus", "kochen". `surnames.txt` holds them all."""
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
-    folded, *shorter = _stems(word)
     if word in vocabulary.no_surnames:
         return False
-    if folded in vocabulary.surnames:
-        return True
-    if word[:1].islower() and word in vocabulary.known:
-        return False
-    return any(stem in vocabulary.surnames for stem in shorter)
+    return any(stem in vocabulary.surnames for stem in _stems(word))

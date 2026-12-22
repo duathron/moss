@@ -1258,3 +1258,69 @@ def test_a_way_without_a_name_is_no_street() -> None:
     for text in ("auf dem weg 2 pakete holen", "auf dem weg, 10 minuten", "Bin auf dem Weg! 10 Minuten"):
         assert out(text, names=()) == text
     assert out("auf dem neuen weg 10", names=()) == "auf dem ADRESSE_1"  # null control
+
+
+SEVERAL_DAYS = """12.03.April|am 3.-4.4. Fest|3./4.4.|3. und 4. April|vom 3. bis 5.4.|2.-3.4.|2., 3. und 4. April
+vom Freitag, den 3. bis Samstag, den 4. April|April 2-3|dritten bis vierten April|3.4. bis 5.4.|30.3.-3.4.2027
+3. sowie 4. April|im April am 3.|der 3. des Monats April|2.4. - 3.|1., 2., 3., 4., 5., 6., 7., 8. und 9. April"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", SEVERAL_DAYS))
+def test_a_range_with_the_stored_birthday_leaves_as_one_date(text: str) -> None:
+    result = out(text, names=(MIKA,))
+    assert result.count("DATUM") == 1 and digits(result) == [] and not re.search("April|dritt|viert", result), result
+    assert "DATUM" not in out(text, names=())  # null control: the birthday of nobody
+
+
+@pytest.mark.usefixtures("real_words")
+def test_several_days_next_to_a_birth_are_hidden() -> None:
+    assert out("geboren 5. und 6. Mai", names=()) == "geboren DATUM_1"
+    assert out("Lager 5. und 6. Mai", names=()) == "Lager 5. und 6. Mai"  # null control
+
+
+@pytest.mark.parametrize(
+    "unit", ["3. und ", "3.-", "3, ", "3.4.-", "April 3-", "dritten bis ", "3. bis Sa., den ", "3. so ", "April so "]
+)
+def test_several_days_take_linear_time(unit: str) -> None:
+    started = time.perf_counter()
+    out(unit * (16_000 // len(unit)), names=(MIKA,))
+    assert time.perf_counter() - started < 3
+
+
+@pytest.mark.usefixtures("real_words")
+def test_words_between_dates_stay_next_to_a_birthday_of_nobody() -> None:
+    assert out("Geburtstag: 5. Klasse, 6. April", names=()) == "Geburtstag: 5. Klasse, DATUM_1"
+    assert out("am 3. holt Oma ab, 6. April", names=(MIKA,)) == "am DATUM_1"  # the price: the words between go too
+
+
+@pytest.mark.usefixtures("real_words")
+def test_the_first_number_is_no_month() -> None:
+    assert out("4.5.-3.6.", names=(MIKA,)) == "4.5.-3.6."
+    assert out("4.-3.4.", names=(MIKA,)) == "DATUM_1"  # null control
+
+
+@pytest.mark.usefixtures("real_words")
+def test_the_month_of_a_birth_with_its_year_is_hidden() -> None:
+    for text in ("04/19", "04/2019", "April 2019", "geboren im April 19", "2019-04"):
+        result = out(f"Fotos {text}", names=(MIKA,))
+        assert result.endswith("DATUM_1") and digits(result) == [] and "April" not in result
+    assert out("Fotos 04/19", names=()) == "Fotos 04/19"  # null control: the birthday of nobody
+    assert out("Fotos 05/19 und 5/19", names=(MIKA,)) == "Fotos 05/19 und 5/19"
+    assert out("3. April, 14.4. Fest", names=(MIKA,)) == "DATUM_1, 14.4. Fest"  # "14" is a day here, no year
+    assert out("Fotos 04/2027", names=(MIKA,)) == "Fotos 04/2027"
+    assert out("April 19 Kinder, 4.19 Euro, 4:19", names=(MIKA,)) == "April 19 Kinder, 4.19 Euro, 4:19"
+    for number in ("04/2027 5512", "55 04/2027", "geboren 04/2027"):  # no month of a plan
+        assert digits(out(number, names=())) in ([], ["55"])
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_day_in_the_month_of_a_birth_is_judged_as_a_day() -> None:
+    assert out("am 10. April 2027 und am 12.4.2027", names=(MIKA,)) == "am 10. April 2027 und am 12.4.2027"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_pair_of_numbers_is_the_stored_day_only_next_to_a_birthday() -> None:
+    for text in ("03 04", "Tag 3 Monat 4", "Monat 4, Tag 3"):
+        assert out(f"Geburtstag {text}", names=(MIKA,)) == "Geburtstag DATUM_1"
+        assert out(f"Umzug {text}", names=(MIKA,)) == f"Umzug {text}"  # null control

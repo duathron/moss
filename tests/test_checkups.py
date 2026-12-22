@@ -667,13 +667,18 @@ def test_r3_a_proposal_a_parent_has_edited_does_not_keep_old_days(world: World, 
     assert memory.activate(world.conn, M1, number, at(day)).outcome == "not_open"
 
 
-def test_r3_a_check_up_a_parent_typed_without_an_end_stays(world: World) -> None:
-    lena = child(world, TRUE)
+@pytest.mark.parametrize("born", [TRUE, None])
+@pytest.mark.parametrize("end", [None, date(2027, 9, 30)])
+def test_r3_a_check_up_a_parent_typed_stays_and_can_be_answered(
+    world: World, born: date | None, end: date | None
+) -> None:
+    lena = child(world, born)
     day = date(2027, 7, 4)
-    typed = plan("U9", kind="checkup", occasion="U9", about=lena, target_on=date(2027, 9, 1))
+    typed = plan("U9", kind="checkup", occasion="U9", about=lena, target_on=date(2027, 9, 1), end_on=end)
     number = add(world.conn, typed, health=True, now=at(day))
     assert due(world, day) == ()
-    assert [e.id for e in can_answer(world, day)] == [number]
+    assert [(e.id, dates(checkup(e))) for e in can_answer(world, day)] == [(number, (date(2027, 9, 1), end))]
+    assert memory.activate(world.conn, M1, number, at(day)).outcome == "activated"
 
 
 def test_r3_a_yes_to_the_old_number_after_the_run_is_not_open(world: World) -> None:

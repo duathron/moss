@@ -198,11 +198,12 @@ def _wanted(earlier: list[Entry], found: Window, now: int) -> bool:
 
 
 def _is_stale(e: Entry, found: Window | None) -> bool:
-    """A proposal with other days than the child has now: the birth date was corrected.
+    """A proposal made here with other days than the child has now: the birth date was corrected.
 
-    A parent may have edited it and moved the first day, but never the end. Without an end the parent typed it alone.
+    One that a parent typed is never stale, whatever its days are. An edit of ours keeps `created_by` None: the parent
+    may have moved the first day in it, but the end stays the latest day of the check-up.
     """
-    if e.status != "proposed" or not isinstance(e.content, Plan) or e.content.end_on is None:
+    if e.status != "proposed" or not isinstance(e.content, Plan) or e.created_by is not None:
         return False
     if found is None or e.content.end_on != found.latest:
         return True

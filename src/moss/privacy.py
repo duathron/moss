@@ -1059,10 +1059,7 @@ def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
         return _AFTER_TITLE.fullmatch(gap) is not None and (word[0].isupper() or _is_noun(word))
     if _AFTER_NAME.fullmatch(gap) is None or _fold(word) in _WEEKDAYS:
         return False
-    if not _surname(word[0].upper() + word[1:].lower()):
-        return False
-    # as typed: "mika morgen" is the day; without the s, because "sommers" is a word of its own
-    if not (_surname(word) or _surname(word.removesuffix("s"))):
+    if not _surname(word):  # as typed: "mika morgen" is the day, "Mika Morgen" is a name
         return False
     return word[0].isupper() or small or _is_noun(word)
 

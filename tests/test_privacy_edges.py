@@ -725,13 +725,11 @@ def test_no_surname_after_other_words(text: str, monkeypatch: pytest.MonkeyPatch
     assert "UNBEKANNT" not in out(text)
 
 
-def test_the_surname_list_is_asked_in_normal_spelling_and_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_words(monkeypatch, lambda word, start: True, lambda word: word != "koch")
-    for text in ("MIKA KOCH", "Mika Koch"):
-        assert out(text) == "KIND_1 UNBEKANNT_1"
-    assert out("mika koch") == "KIND_1 koch"  # as typed too: the list says that "koch" is another word
-    install_words(monkeypatch, lambda word, start: True, lambda word: word != "Koch")
-    assert out("MIKA KOCH") == "KIND_1 KOCH"
+def test_the_surname_list_is_asked_with_the_word_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for listed in ("koch", "Koch", "KOCH"):
+        install_words(monkeypatch, lambda word, start: True, lambda word, listed=listed: word == listed)
+        for typed in ("koch", "Koch", "KOCH"):
+            assert out(f"Mika {typed}") == ("KIND_1 UNBEKANNT_1" if typed == listed else f"KIND_1 {typed}")
 
 
 # 5: hidden without need
@@ -874,7 +872,8 @@ def test_null_control_without_the_lane_shape(monkeypatch: pytest.MonkeyPatch) ->
 
 OTHER_WORDS = """mika morgen abholen|mika will schwimmen|mika dann abholen|mika morgens abholen|mika weil es regnet
 Mika morgen abholen|Mika will schwimmen|mika muss los|mika kochen|mika schade|oma erna will kommen"""
-SMALL_SURNAMES = """sommer|koch|sommers|kochs|bergs|wellers|schulze|huber|meier|weber|wolf|lang|klein|winter|richter"""
+SMALL_SURNAMES = """bauern|kellern|heuer|baden
+sommer|koch|sommers|kochs|bergs|wellers|schulze|huber|meier|weber|wolf|lang|klein|winter|richter"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -891,9 +890,10 @@ def test_the_same_word_with_a_capital_is_a_surname() -> None:
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("name", SMALL_SURNAMES.split("|"))
+@pytest.mark.parametrize("name", re.split(r"[|\n]", SMALL_SURNAMES))
 def test_every_other_small_surname_stays_hidden(name: str) -> None:
     assert out(f"mika {name} kommt") == "KIND_1 UNBEKANNT_1 kommt"
+    assert out(f"mika {name} kuchen") == "KIND_1 UNBEKANNT_1 kuchen"
 
 
 @pytest.mark.usefixtures("real_words")

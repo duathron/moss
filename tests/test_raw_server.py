@@ -16,10 +16,17 @@ VAR = "MOSS_FAKE_PORT"
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-    return port
+    """Below the range the system picks from for port 0 (from 32768 on Linux, 49152 on macOS): this module keeps the
+    port over many tests, and a test on another worker that binds port 0 must never get the same one."""
+    for step in range(10_000):
+        port = 20_000 + (os.getpid() + step) % 10_000  # workers have different pids
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("no free port")
 
 
 def _own_port() -> int:

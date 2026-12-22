@@ -5,11 +5,9 @@ compared. The list of terms is never in the repo, a log or an output. Without ke
 
 ## Env file
 
-`~/.config/moss/leakcheck.env`, mode 0600, owned by you, a regular file (no symlink). Make a key with
+`~/.config/moss/leakcheck.env`, mode 0600, owned by you, a regular file (no symlink). Two lines:
+`MOSS_LEAK_KEY=<64 hex>` and `MOSS_LEAK_HASHES=<64 hex> <64 hex>`. Make a key with
 `uv run python -m moss.leakcheck new-key`. Never paste the key or the file into a chat or a PR.
-
-    MOSS_LEAK_KEY=<64 hex>
-    MOSS_LEAK_HASHES=<64 hex> <64 hex>
 
 ## Add terms
 
@@ -26,5 +24,7 @@ Append the printed digests to `MOSS_LEAK_HASHES` in the file. Rules: list a phon
 same check on all history and on the PR title; hooks are a convenience, CI enforces. A blob over 1 MiB, a binary
 file and a submodule are refused.
 
-Public word lists: content whose SHA-256 is in `PUBLIC_BLOBS` is not searched, because the line number of a hit would
-name the word. Path, commit message and limits are still checked. Rules: at `PUBLIC_BLOBS` in `src/moss/leakcheck.py`.
+Public word lists: content whose SHA-256 is in `PUBLIC_BLOBS` (`src/moss/leakcheck.py`) is not searched, not even for long
+digit runs. Path, commit message, size and binary checks stay. Add the hash before the file is first staged; never
+remove one. If a hit from a public list is already in a public CI log, its line number names the term: treat the term
+as exposed and tell the owner. Do not look the word up, do not repeat the line number anywhere.

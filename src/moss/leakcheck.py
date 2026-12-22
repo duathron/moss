@@ -29,10 +29,12 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 
 # SHA-256 of the exact content of public word lists. Their content is not searched: a hit prints a line number in the
 # public CI log, and in a public list the line number is the word. Never a path: one changed byte and it is searched.
+# The size and binary checks stay; the digit-run limit belongs to the search and does not apply.
 # - Only lists from public sources and general knowledge, never from family data.
 # - Add the hash (`shasum -a 256 FILE`, LF line ends) with the file name as a comment before the file is first staged.
-# - Never remove a hash: CI reads all history. A test compares with origin/main.
-# - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word.
+# - Never remove or replace a hash, not even within a branch: CI reads all history. A test checks every earlier version.
+# - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word. If the hit is
+#   already in a public CI log, see docs/leakcheck.md.
 PUBLIC_BLOBS: Final[tuple[str, ...]] = ()
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

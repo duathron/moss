@@ -50,7 +50,8 @@ EXPECTED_COMPOSE = {
 }
 
 # `dockerignore` mode: the file must equal one of these full texts (CRLF counts as LF). The second one also lets
-# the word files of the package into the build context. Its new line stands before the exclusions: the last
+# the word files into the build context, from one folder only: a stray note elsewhere in the package must not reach the
+# image. Its new line stands before the exclusions: the last
 # matching line wins, so they still win. A change goes through like a Dockerfile change, see
 # ALLOWED_DOCKERFILES: first the list on main, then `.dockerignore`, then the old text goes.
 ALLOWED_DOCKERIGNORES = (
@@ -72,7 +73,7 @@ ALLOWED_DOCKERIGNORES = (
     "!uv.lock\n"
     "!README.md\n"
     "!src/moss/**/*.py\n"
-    "!src/moss/**/*.txt\n"
+    "!src/moss/wordlists/*.txt\n"
     "**/.env*\n"
     "**/*.db*\n"
     "**/*.sqlite*\n"

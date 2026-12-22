@@ -1,6 +1,5 @@
 """Rows L8-L14, L16, L19: ci / staged / msg / hash / new-key against throw-away git repos."""
 
-import ast
 import hashlib
 import io
 import os
@@ -943,37 +942,121 @@ def test_public_list_keeps_the_size_and_binary_limits(repo: Repo, check: Check) 
     assert check("ci", big, binary) == expected
 
 
-def public_blobs(source: str) -> tuple[str, ...] | None:
-    """The literal `PUBLIC_BLOBS` of a leakcheck.py, None when that version has none."""
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "PUBLIC_BLOBS" and node.value:
-            return ast.literal_eval(node.value)
-    return None
+# The guard on the list itself. CI scans every blob reachable from HEAD, so a hash has to stay from the first commit
+# that lists it, not only from the merge into main: a hash replaced within a branch would print the line number.
+LEAKCHECK = "src/moss/leakcheck.py"
+MAIN = "refs/remotes/origin/main"
 
 
-def dropped(main_source: str, own: tuple[str, ...]) -> set[str]:
-    return set(public_blobs(main_source) or ()) - set(own)
+def listed(source: str) -> set[str]:
+    """Every quoted SHA-256 in a leakcheck.py, whatever the list looks like there. No list: empty."""
+    return set(re.findall(r"""["']([0-9a-f]{64})["']""", source))
+
+
+def git_out(missing: str, *args: str) -> bytes:
+    try:
+        return leakcheck._git(list(args))
+    except leakcheck.GitError, OSError:
+        pytest.fail(f"PUBLIC_BLOBS guard cannot run: {missing}")
+
+
+def ever_listed() -> set[str]:
+    """The hashes in every version of leakcheck.py reachable from HEAD or origin/main (repo: the current directory)."""
+    shallow = git_out("no git, or not a git repository", "rev-parse", "--is-shallow-repository")
+    assert shallow == b"false\n", "PUBLIC_BLOBS guard cannot run: the history is shallow, fetch all of it"
+    git_out(f"{MAIN} is missing, fetch origin main", "rev-parse", "--verify", f"{MAIN}^{{commit}}")
+    # One diff per parent of a merge. It also keeps a side branch that changed nothing in the end: a plain path log
+    # leaves that one out.
+    options = "--diff-merges=separate --root --raw --no-renames --no-abbrev -z --format=".split()
+    log = git_out("git log failed", "-c", "log.follow=false", "log", *options, "HEAD", MAIN, "--", LEAKCHECK)
+    found: set[str] = set()
+    with leakcheck._Objects() as objects:
+        for oid in {oid for _, oid, _ in leakcheck._raw_entries(log)}:
+            kind, data = objects.get(oid)
+            assert (kind, data is None) == (b"blob", False)
+            found |= listed((data or b"").decode("utf-8", "replace"))
+    return found
 
 
 def test_public_blobs_are_sha256_literals_without_duplicates() -> None:
     own = leakcheck.PUBLIC_BLOBS
-    assert public_blobs(Path(leakcheck.__file__).read_text(encoding="utf-8")) == own  # the reader sees the real list
     assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in own)
     assert len(set(own)) == len(own)
+    assert listed(Path(leakcheck.__file__).read_text(encoding="utf-8")) == set(own)  # the reader sees the real list
+    assert listed(f"PUBLIC_BLOBS = frozenset({{'{sha256('a')}', \"{sha256('b')}\"}})") == {sha256("a"), sha256("b")}
 
 
 def test_public_blobs_only_grow(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Old hashes stay: the check reads all history. A main without the list (before V1-0) is tolerated."""
     monkeypatch.chdir(Path(__file__).resolve().parent.parent)
-    main_source = leakcheck._git(["show", "refs/remotes/origin/main:src/moss/leakcheck.py"]).decode()
-    assert "def scan_ci(" in main_source
-    assert dropped(main_source, leakcheck.PUBLIC_BLOBS) == set()
+    gone = ever_listed() - set(leakcheck.PUBLIC_BLOBS)
+    assert not gone, "hashes were on the list in an earlier commit or on origin/main: put them back (merge main first)"
 
 
-def test_null_control_a_dropped_or_replaced_hash_is_seen() -> None:
-    a, b = sha256("a"), sha256("b")
-    main_source = f"PUBLIC_BLOBS: Final[tuple[str, ...]] = ({a!r}, {b!r})\n"
-    assert dropped(main_source, (a, b, sha256("c"))) == set()
-    assert dropped(main_source, (a, sha256("c"))) == {b}
-    assert dropped(main_source, ()) == {a, b}
-    assert dropped("X = 1\n", ()) == set()  # the first version
+V1, V2 = sha256(PUBLIC), sha256(PUBLIC + "Zebra\n")
+
+
+def with_list(*hashes: str) -> dict[str, str | bytes]:
+    return {LEAKCHECK: "PUBLIC_BLOBS = (\n" + "".join(f'    "{h}",\n' for h in hashes) + ")\n"}
+
+
+@pytest.fixture
+def part(repo: Repo, check: Check) -> Repo:
+    """A repo whose origin/main has a leakcheck.py without the list; HEAD is on a branch. `check` sets cwd and env."""
+    repo.commit({LEAKCHECK: "X = 1\n"}, "base")
+    repo.git("update-ref", MAIN, "HEAD")
+    repo.git("checkout", "-q", "-b", "part")
+    return repo
+
+
+def test_guard_sees_a_hash_replaced_within_the_branch(part: Repo, check: Check) -> None:
+    assert ever_listed() == set()  # versions without the list
+    part.commit({"words.txt": PUBLIC, **with_list(V1)}, "words v1")
+    part.commit({"words.txt": PUBLIC + "Zebra\n", **with_list(V2)}, "words v2, first hash replaced")
+    assert ever_listed() == {V1, V2}
+    assert check("ci", PUBLIC + "Zebra\n") == (1, "leak: words.txt:2\n")  # what the guard has to stop
+
+
+def test_guard_sees_a_hash_dropped_on_a_merged_side_branch(part: Repo) -> None:
+    part.git("checkout", "-q", "-b", "side")
+    part.commit(with_list(V1), "listed")
+    part.commit({LEAKCHECK: "X = 1\n"}, "dropped: the side branch changes nothing in the end")
+    part.git("checkout", "-q", "part")
+    part.commit({"a.txt": "a\n"}, "part goes on")
+    part.git("merge", "-q", "--no-ff", "side", "-m", "merge side")
+    assert ever_listed() == {V1}
+
+
+def test_guard_sees_a_hash_that_only_a_merge_commit_listed(part: Repo) -> None:
+    part.git("checkout", "-q", "-b", "side")
+    part.commit({"s.txt": "s\n"}, "side")
+    part.git("checkout", "-q", "part")
+    part.commit({"a.txt": "a\n"}, "part goes on")
+    part.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    part.commit(with_list(V1), "merge with an edit")
+    part.commit({LEAKCHECK: "X = 1\n"}, "dropped")
+    assert ever_listed() == {V1}
+
+
+def test_guard_sees_a_hash_that_only_origin_main_has(part: Repo) -> None:
+    part.git("checkout", "-q", "main")
+    part.commit(with_list(V1), "listed on main")
+    part.git("update-ref", MAIN, "HEAD")
+    part.git("checkout", "-q", "part")
+    assert ever_listed() == {V1}
+
+
+def test_guard_says_what_is_missing(part: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    part.git("update-ref", "-d", MAIN)
+    with pytest.raises(pytest.fail.Exception, match="refs/remotes/origin/main is missing"):
+        ever_listed()
+    part.git("update-ref", MAIN, "HEAD")
+    (part.root / ".git/shallow").write_text(part.rev("HEAD") + "\n")
+    with pytest.raises(AssertionError, match="history is shallow"):
+        ever_listed()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(part.home)
+    with pytest.raises(pytest.fail.Exception, match="not a git repository"):
+        ever_listed()
+    monkeypatch.setenv("PATH", str(part.home))
+    with pytest.raises(pytest.fail.Exception, match="no git"):
+        ever_listed()

@@ -50,14 +50,15 @@ DOCKERIGNORE = (
     "**/__pycache__\n"
 )
 
-# The one other text (V1-0): word files in the package. The new line stands before the exclusions, so they still win.
+# The one other text (V1-0): the package's word files, one folder. The new line stands before the exclusions, so they
+# still win.
 DOCKERIGNORE_WORDS = (
     "*\n"
     "!pyproject.toml\n"
     "!uv.lock\n"
     "!README.md\n"
     "!src/moss/**/*.py\n"
-    "!src/moss/**/*.txt\n"
+    "!src/moss/wordlists/*.txt\n"
     "**/.env*\n"
     "**/*.db*\n"
     "**/*.sqlite*\n"
@@ -877,7 +878,7 @@ def test_dockerignore_other_deviations(tmp_path, text):
     assert (rc, out) == (2, "dockerignore policy: input unreadable\n")
 
 
-WORDS_LINE = "!src/moss/**/*.txt\n"
+WORDS_LINE = "!src/moss/wordlists/*.txt\n"
 WORDS_MUTANTS = {
     # The last matching line wins: after the exclusions the new line would let a `.env.txt` back in.
     "at the end": DOCKERIGNORE + WORDS_LINE,
@@ -887,8 +888,11 @@ WORDS_MUTANTS = {
     "instead of the py line": DOCKERIGNORE.replace("!src/moss/**/*.py\n", WORDS_LINE),
     "whole repo": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!**/*.txt\n"),
     "all of src": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/**/*.txt\n"),
-    "every type": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/**\n"),
-    "other type": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/**/*.json\n"),
+    "any folder of the package": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/**/*.txt\n"),
+    "everything in the folder": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**\n"),
+    "folders below": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**/*.txt\n"),
+    "the folder itself": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists\n"),
+    "other type": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/*.json\n"),
     "both texts": DOCKERIGNORE + DOCKERIGNORE_WORDS,
 }
 

@@ -2,6 +2,8 @@
 
 import ast
 import re
+import symtable
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,8 @@ import moss
 
 SRC = Path(moss.__file__).parent
 LLM = SRC / "llm.py"
+CLAUDE = SRC / "claude.py"
+SCRIPTS = SRC.parent.parent / "scripts"
 
 
 def package_of(path: Path) -> tuple[str, ...]:
@@ -19,43 +23,52 @@ def package_of(path: Path) -> tuple[str, ...]:
     return rel.parts
 
 
+def absolute(node: ast.ImportFrom, package: tuple[str, ...]) -> str | None:
+    """The absolute module of a `from` import; relative levels come from the file path. None: outside the project."""
+    if node.level == 0:
+        return node.module or ""
+    keep = len(package) - (node.level - 1)
+    if keep < 1:
+        return None  # leaves the project; cannot be moss.llm
+    base = ".".join(package[:keep])
+    return f"{base}.{node.module}" if node.module else base
+
+
 def resolved_imports(source: str, package: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
-    """(absolute module, imported names) per import statement; relative levels come from the file path."""
+    """(absolute module, imported names) per import statement."""
     found: list[tuple[str, tuple[str, ...]]] = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found.extend((a.name, ()) for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            names = tuple(a.name for a in node.names)
-            if node.level == 0:
-                found.append((node.module or "", names))
-                continue
-            keep = len(package) - (node.level - 1)
-            if keep < 1:
-                continue  # leaves the project; cannot be moss.llm
-            base = ".".join(package[:keep])
-            found.append((f"{base}.{node.module}" if node.module else base, names))
+        elif isinstance(node, ast.ImportFrom) and (module := absolute(node, package)) is not None:
+            found.append((module, tuple(a.name for a in node.names)))
     return found
 
 
-def touches_llm(source: str, package: tuple[str, ...]) -> bool:
+def touches(source: str, package: tuple[str, ...], name: str) -> bool:
+    """Does the source import `moss.<name>`, in any form?"""
     for module, names in resolved_imports(source, package):
-        if module == "moss.llm" or module.startswith("moss.llm."):
+        if module == f"moss.{name}" or module.startswith(f"moss.{name}."):
             return True
-        if module == "moss" and "llm" in names:
+        if module == "moss" and name in names:
             return True
     return False
+
+
+def touches_llm(source: str, package: tuple[str, ...]) -> bool:
+    return touches(source, package, "llm")
 
 
 def source_files() -> list[Path]:
     return sorted(p for p in SRC.rglob("*.py") if p != LLM)
 
 
-# S1 (1d-2): the adapter has two importers, each for its own names. `brain.py` reads (the types), `__main__.py`
-# builds (the adapter, the transport, the endpoint parser and its error).
+# S1 (1d-2): the adapter has its importers, each for its own names. `brain.py` reads (the types), `__main__.py`
+# builds (the adapter, the transport, the endpoint parser and its error), `claude.py` takes the strict JSON reader.
 ALLOWED_IMPORTERS = {
     "brain.py": frozenset({"Llm", "Reading", "Failure", "Reason"}),
     "__main__.py": frozenset({"OllamaLlm", "SocketTransport", "parse_url", "LlmConfigError", "prompt_hash"}),
+    "claude.py": frozenset({"_Abort", "_strict_loads"}),
 }
 
 
@@ -110,6 +123,8 @@ def test_s7_positive_control_the_scan_sees_the_real_imports_in_main() -> None:
         ("chat.py", "from moss.llm import OllamaLlm\n"),
         ("app.py", "from moss.llm import Reason\n"),
         ("channels/cli.py", "from moss.llm import Llm\n"),
+        ("claude.py", "from moss.llm import SocketTransport\n"),
+        ("claude.py", "from moss import llm\n"),
     ],
 )
 def test_s1_null_control_an_import_that_is_not_allowed_is_found(rel: str, plant: str) -> None:
@@ -178,12 +193,16 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     assert plants >= 100
 
 
-def names_llm_as_text(source: str) -> bool:
-    """A string constant that names the module (`importlib.import_module("moss.llm")`, `sys.modules["moss.llm"]`)."""
+def names_as_text(source: str, name: str) -> bool:
+    """A string constant that names the module (`import_module("moss.llm")`, `resolve_name("moss.llm:parse_url")`)."""
     return any(
-        isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.split(".")[:2] == ["moss", "llm"]
+        isinstance(n, ast.Constant) and isinstance(n.value, str) and re.split("[.:]", n.value)[:2] == ["moss", name]
         for n in ast.walk(ast.parse(source))
     )
+
+
+def names_llm_as_text(source: str) -> bool:
+    return names_as_text(source, "llm")
 
 
 def test_s3_no_source_file_names_the_adapter_module_as_text() -> None:
@@ -192,7 +211,12 @@ def test_s3_no_source_file_names_the_adapter_module_as_text() -> None:
 
 @pytest.mark.parametrize(
     "plant",
-    ['import_module("moss.llm")\n', 'x = "moss.llm.OllamaLlm"\n', 'import sys\nsys.modules["moss.llm"]\n'],
+    [
+        'import_module("moss.llm")\n',
+        'x = "moss.llm.OllamaLlm"\n',
+        'x = "moss.llm:OllamaLlm"\n',
+        'import sys\nsys.modules["moss.llm"]\n',
+    ],
 )
 def test_s3_null_control_text_names_are_found(plant: str) -> None:
     assert names_llm_as_text(plant)
@@ -277,7 +301,17 @@ def test_s6_null_control(plant: str) -> None:
     assert _MODEL.findall(LLM.read_text() + plant) != []
 
 
-# S1: the network point is llm.py, nothing reaches around
+# S1 / W8, W9: the network points are llm.py (until V4) and claude.py, nothing reaches around
+#
+# One function, `reached`, turns imports, aliases, attributes and `getattr` into dotted names; the lists below only
+# name what is forbidden, never a spelling. The scan guards against a mistake, not against somebody who hides a call.
+# A static scan cannot see:
+#   - a name that is put together or handed over at run time: a module as an argument, a result, an element of a list
+#     or a tuple, `getattr` with a computed name on anything but a module
+#   - what a value does: the host in a variable, the command of an allowed `subprocess` call, a patched function
+#   - a third-party package or a C extension that opens a connection itself (moss has no runtime dependency)
+#   - what is not Python: shell scripts, the container, the interpreter's own variables and start files
+# `test_claude.py` checks the host, the context and the environment at run time.
 
 NET_MODULES = (
     "socket",
@@ -294,96 +328,264 @@ NET_MODULES = (
     "select",
     "telnetlib",
     "_socket",
+    "_ssl",
     "socketserver",
     "imaplib",
     "poplib",
     "nntplib",
     "webbrowser",
+    "wsgiref",
+    "logging.handlers",
+    "logging.config",
     "multiprocessing",
 )
-# importing by a string name hides a module from the import scan, so nobody in src may use importlib at all
-DYNAMIC_MODULES = ("importlib",)
-DYNAMIC_ATTRS = {("importlib", "import_module"), ("os", "system"), ("os", "popen"), ("sys", "modules")}
-DYNAMIC_NAMES = {"__import__", "eval", "exec", "ctypes"}
+PROCESS_NAMES = (
+    "subprocess",
+    "_posixsubprocess",
+    "pty",
+    "posix",
+    "ctypes",
+    "_ctypes",
+    "concurrent.futures.process",
+    "concurrent.futures.ProcessPoolExecutor",
+    "moss.leakcheck._git",
+)
+# importing by a string name hides a module from the import scan, so nobody in src may do it at all
+DYNAMIC_NAMES = (
+    "importlib",
+    "importlib.import_module",
+    "builtins",
+    "pkgutil",
+    "pydoc",
+    "runpy",
+    "sys.modules",
+)
+FORBIDDEN = NET_MODULES + PROCESS_NAMES + DYNAMIC_NAMES
+OS_STARTS = ("system", "popen", "fork", "exec", "spawn", "posix_spawn", "startfile")  # beginnings: `execv`, `spawnlp`
+DYNAMIC_BUILTINS = {"__import__", "__builtins__", "eval", "exec"}
+# the path of a file below its root -> what it may use; everything else is forbidden. The scripts may start git
+# (`tier.py`, `eval_git.py`) and load their sibling files (`eval_llm.py`); none may open a connection.
+MAY_USE = {
+    "llm.py": {"socket"},
+    "claude.py": {"http", "ssl", "socket"},  # `transport_problems` says which parts of them
+    "leakcheck.py": {"subprocess"},
+    "scripts/tier.py": {"subprocess"},
+    "scripts/eval_git.py": {"subprocess"},
+    "scripts/eval_llm.py": {"importlib", "sys.modules"},
+}
+# narrower: these dotted names and no other part of the module, each used exactly this often (0: only imported)
+MAY_NAME = {
+    # imports the filter named on the command line, in a forked child that answers through a pipe
+    "scripts/eval_filter.py": {
+        "importlib": 0,
+        "importlib.import_module": 1,
+        "multiprocessing": 0,
+        "multiprocessing.connection.Connection": 1,  # only as the type of the pipe's end
+        "multiprocessing.get_context": 1,
+    },
+    # loads its sibling `eval_filter.py` from its path
+    "scripts/make_filter_set.py": {
+        "importlib.util": 0,
+        "importlib.util.module_from_spec": 1,
+        "importlib.util.spec_from_file_location": 1,
+        "sys.modules": 1,
+    },
+}
 
 
-def imported_roots(source: str) -> set[str]:
-    roots: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+def reached(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str]]:
+    """(what is imported, what is used) as dotted names: `import os as o; run = o.system` uses `os.system`.
+
+    Scopes are not kept apart: a name stands for everything it is bound to anywhere in the file. `x.*` is `x` with a
+    name that is not known here (star import, `getattr` with a computed name, `vars`).
+    """
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    names: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            roots.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            roots.add(node.module.split(".")[0])
-    return roots
+            for a in node.names:
+                imported.add(a.name)
+                names.setdefault(a.asname or a.name.split(".")[0], set()).add(
+                    a.name if a.asname else a.name.split(".")[0]
+                )
+        elif isinstance(node, ast.ImportFrom) and (module := absolute(node, package)) is not None:
+            for a in node.names:
+                imported.add(f"{module}.{a.name}")
+                names.setdefault(a.asname or a.name, set()).add(f"{module}.{a.name}")
+
+    def dotted(node: ast.AST | None) -> set[str]:
+        if isinstance(node, ast.Name):
+            return names.get(node.id, set())
+        if isinstance(node, ast.NamedExpr):
+            return dotted(node.value)
+        if isinstance(node, ast.Attribute):
+            return {f"{base}.{'*' if node.attr == '__dict__' else node.attr}" for base in dotted(node.value)}
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+            if node.func.id == "vars":
+                return {f"{base}.*" for base in dotted(node.args[0])}
+            if node.func.id == "getattr" and len(node.args) > 1:
+                name = node.args[1]
+                known = isinstance(name, ast.Constant) and isinstance(name.value, str)
+                return {f"{base}.{name.value if known else '*'}" for base in dotted(node.args[0])}
+        return set()
+
+    size = -1
+    while size != (size := sum(map(len, names.values()))):  # until no assignment adds a meaning to a name
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and (found := dotted(node.value)):
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if isinstance(target, ast.Name) and not all(
+                        is_longer(f, names.get(target.id, set())) for f in found
+                    ):
+                        names.setdefault(target.id, set()).update(found)
+    inner = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    used = Counter(name for n in ast.walk(tree) if id(n) not in inner for name in dotted(n))
+    return imported, used
 
 
-def reaches_around(source: str, filename: str) -> list[str]:
-    bad: list[str] = []
-    roots = imported_roots(source)
-    for mod in NET_MODULES:
-        if mod in roots and filename != "llm.py":
-            bad.append(f"network module {mod}")
-    if "subprocess" in roots and filename != "leakcheck.py":
-        bad.append("subprocess")
-    if "ctypes" in roots:
-        bad.append("ctypes")
-    bad.extend(f"module {mod}" for mod in DYNAMIC_MODULES if mod in roots)
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Name) and node.id in DYNAMIC_NAMES:
-            bad.append(f"name {node.id}")
-        if isinstance(node, ast.ImportFrom) and node.level == 0:
-            bad.extend(f"{node.module}.{a.name}" for a in node.names if (node.module, a.name) in DYNAMIC_ATTRS)
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and (node.value.id, node.attr) in DYNAMIC_ATTRS
-        ):
-            bad.append(f"{node.value.id}.{node.attr}")
-    return bad
+def is_longer(name: str, known: set[str]) -> bool:
+    """`x = x.parent` in a loop would add `a.parent.parent...` without end; one round of it is enough."""
+    return any(name == k or name.startswith(k + ".") for k in known)
+
+
+def forbidden_in(name: str) -> set[str]:
+    """What a dotted name reaches, also through another module: `moss.leakcheck.subprocess.run` is `subprocess`."""
+    parts = name.split(".")
+    found: set[str] = set()
+    for i in range(len(parts)):
+        rest = ".".join(parts[i:])
+        found |= {f for f in FORBIDDEN if rest == f or rest.startswith(f + ".")}
+        found |= {f"os.{s}" for s in OS_STARTS if rest.startswith(f"os.{s}")}
+        if rest.endswith(".*"):
+            found |= {rest for f in (*FORBIDDEN, "os.system") if f.startswith(rest[:-1])}
+    return found
+
+
+def package_from(rel: str) -> tuple[str, ...]:
+    return () if rel.startswith("scripts/") else ("moss", *Path(rel).parent.parts)
+
+
+def reaches_around(source: str, rel: str) -> list[str]:
+    imported, used = reached(source, package_from(rel))
+    exact = MAY_NAME.get(rel, {})
+    bad = {f for name in imported | set(used) if used[name] != exact.get(name, -1) for f in forbidden_in(name)}
+    bad |= {n.id for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Name) and n.id in DYNAMIC_BUILTINS}
+    return sorted(bad - MAY_USE.get(rel, set()))
 
 
 def test_s1_the_real_tree() -> None:
-    offenders = {p.name: reaches_around(p.read_text(), p.name) for p in SRC.rglob("*.py")}
+    rels = {p.relative_to(SRC).as_posix(): p.read_text() for p in SRC.rglob("*.py")}
+    offenders = {rel: reaches_around(text, rel) for rel, text in rels.items()}
     assert {k: v for k, v in offenders.items() if v} == {}
 
 
 def test_s1_positive_control() -> None:
-    assert "socket" in imported_roots(LLM.read_text())
-    assert "subprocess" in imported_roots((SRC / "leakcheck.py").read_text())
+    def seen(path: Path) -> set[str]:
+        imported, used = reached(path.read_text(), package_of(path))
+        return {f for name in imported | set(used) for f in forbidden_in(name)}
+
+    assert seen(LLM) == {"socket"}
+    assert seen(CLAUDE) == {"http", "ssl", "socket"}
+    assert seen(SRC / "leakcheck.py") == {"subprocess"}
 
 
+# (what the scan must name, the planted text)
 S1_PLANTS = (
-    [f"import {m}\n" for m in NET_MODULES]
-    + [f"from {m} import x\n" for m in NET_MODULES]
-    + ["import urllib.request\n", "import xmlrpc.client\n", "from http.client import HTTPConnection\n"]
-    + ["import subprocess\n", "from subprocess import run\n"]
-    + ["import multiprocessing.connection\n", "from multiprocessing.connection import Client\n"]
-    # spelled out, so that dropping a module from NET_MODULES (which also builds the plants above) turns this red
-    + ["import _socket\n", "import socketserver\n", "import imaplib\n", "import webbrowser\n", "import poplib\n"]
-    + ["x = __import__('socket')\n", "import importlib\nimportlib.import_module('socket')\n"]
-    + ["from importlib import import_module\nimport_module('socket')\n", "import importlib\n"]
-    + ["import sys\nsys.modules['socket']\n", "from sys import modules\n"]
-    + ["import os\nos.system('x')\n", "import os\nos.popen('x')\n", "import ctypes\n", "eval('1')\n", "exec('1')\n"]
+    [(m, f"import {m}\n") for m in NET_MODULES]
+    + [(m, f"from {m} import x\n") for m in NET_MODULES]
+    + [
+        ("urllib", "import urllib.request\n"),
+        ("xmlrpc", "import xmlrpc.client\n"),
+        ("http", "from http.client import HTTPConnection\n"),
+        ("subprocess", "import subprocess\n"),
+        ("subprocess", "from subprocess import run\n"),
+        ("multiprocessing", "import multiprocessing.connection\n"),
+        ("multiprocessing", "from multiprocessing.connection import Client\n"),
+        # spelled out, so that dropping a module from NET_MODULES (which also builds the plants above) turns this red
+        ("_socket", "import _socket\n"),
+        ("socketserver", "import socketserver\n"),
+        ("imaplib", "import imaplib\n"),
+        ("webbrowser", "import webbrowser\n"),
+        ("poplib", "import poplib\n"),
+        ("__import__", "x = __import__('socket')\n"),
+        ("importlib.import_module", "import importlib\nimportlib.import_module('socket')\n"),
+        ("importlib.import_module", "from importlib import import_module\nimport_module('socket')\n"),
+        ("importlib", "import importlib\n"),
+        ("sys.modules", "import sys\nsys.modules['socket']\n"),
+        ("sys.modules", "from sys import modules\n"),
+        ("os.system", "import os\nos.system('x')\n"),
+        ("os.popen", "import os\nos.popen('x')\n"),
+        ("ctypes", "import ctypes\n"),
+        ("eval", "eval('1')\n"),
+        ("exec", "exec('1')\n"),
+        # through another module
+        ("subprocess", "from moss.leakcheck import subprocess\n"),
+        ("subprocess", "from moss import leakcheck\nleakcheck.subprocess.run(['curl'])\n"),
+        ("subprocess", "import moss.leakcheck\nmoss.leakcheck.subprocess.run(['curl'])\n"),
+        ("os.system", "from moss.leakcheck import os\nos.system('x')\n"),
+        ("os.system", "from .leakcheck import os as o\no.system('x')\n"),
+        ("moss.leakcheck._git", "from moss.leakcheck import _git\n"),
+        ("moss.leakcheck._git", "from moss import leakcheck as lc\nlc._git(['fetch'])\n"),
+        ("sys.modules", "import json\njson.codecs.sys.modules['socket']\n"),
+        # aliases
+        ("os.system", "import os as o\no.system('x')\n"),
+        ("os.system", "from os import system as s\n"),
+        ("os.system", "import os\nrun = os.system\n"),
+        ("os.system", "import os\na = os\nb = a\nb.system('x')\n"),
+        ("os.system", "import os\n(o := os).system('x')\n"),
+        ("os.system", "import os\ngetattr(os, 'system')('x')\n"),
+        ("os.*", "import os\ngetattr(os, 'sys' + 'tem')('x')\n"),
+        ("os.*", "import os\nvars(os)['system']('x')\n"),
+        ("os.*", "import os\nos.__dict__['system']('x')\n"),
+        ("os.*", "from os import *\n"),
+        # other ways to start a program
+        ("os.posix_spawn", "import os\nos.posix_spawn('/usr/bin/curl', ['curl'], {})\n"),
+        ("os.exec", "import os\nos.execv('/usr/bin/curl', ['curl'])\n"),
+        ("os.spawn", "import os\nos.spawnlp(0, 'curl', 'curl')\n"),
+        ("os.fork", "import os\nos.fork()\n"),
+        ("pty", "import pty\npty.spawn(['curl'])\n"),
+        ("concurrent.futures.ProcessPoolExecutor", "from concurrent.futures import ProcessPoolExecutor\n"),
+        ("concurrent.futures.process", "import concurrent.futures.process\n"),
+        # network classes of modules that are harmless themselves
+        ("logging.handlers", "import logging.handlers\nlogging.handlers.HTTPHandler('h', '/')\n"),
+        ("logging.handlers", "from logging import handlers\n"),
+        ("logging.config", "from logging.config import listen\n"),
+        ("wsgiref", "from wsgiref.simple_server import make_server\n"),
+        # other ways to load by name
+        ("builtins", "import builtins\nbuiltins.__import__('socket')\n"),
+        ("__builtins__", "__builtins__['__import__']('socket')\n"),
+        ("pkgutil", "import pkgutil\npkgutil.resolve_name('socket:create_connection')\n"),
+        ("pydoc", "import pydoc\npydoc.locate('socket.create_connection')\n"),
+        ("runpy", "import runpy\nrunpy.run_module('moss.claude')\n"),
+    ]
 )
 
 
-def test_s1_null_control_every_plant_in_every_file() -> None:
-    cases = 0
-    for path in sorted(SRC.rglob("*.py")):
-        real = path.read_text()
-        assert reaches_around(real, path.name) == []
-        for plant in S1_PLANTS:
-            allowed = (
-                path.name == "llm.py"
-                and plant.split()[0] in ("import", "from")
-                and plant.split()[1].split(".")[0] in NET_MODULES
-            ) or (path.name == "leakcheck.py" and "subprocess" in plant)
-            found = reaches_around(real + "\n" + plant, path.name)
-            cases += 1
-            if not allowed:
-                assert found != [], (path.name, plant)
-    print(f"S1 cases: {cases}")
-    assert cases == len(S1_PLANTS) * len(list(SRC.rglob("*.py")))
+@pytest.mark.parametrize("rel", sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")))
+def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
+    real = (SRC / rel).read_text()
+    assert reaches_around(real, rel) == []
+    may = {"llm.py": {"socket"}, "claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
+    for name, plant in S1_PLANTS:
+        found = reaches_around(real + "\n" + plant, rel)
+        assert (name in found) is (name not in may), (plant, found)
+
+
+@pytest.mark.parametrize(
+    "harmless",
+    [
+        "import logging\nlogging.getLogger('moss').info('x')\n",
+        "import os\nos.environ.get('HOME')\nos.path.exists('x')\n",
+        "from concurrent.futures import ThreadPoolExecutor\n",
+        "from moss.leakcheck import _read_env_file\n",
+        "system = 1\nsystem.exec\n",
+        "import sys\nx = getattr(sys.argv, name)\n",
+        "from pathlib import Path\np = Path\np = p.parent\n",
+    ],
+)
+def test_s1_null_control_harmless_code_stays_green(harmless: str) -> None:
+    assert reaches_around(harmless, "chat.py") == []
 
 
 # S2: the imports of llm.py are a subset of the plan's list
@@ -419,3 +621,347 @@ def test_s2_llm_imports_are_a_subset() -> None:
 )
 def test_s2_null_control(plant: str) -> None:
     assert not llm_imports(LLM.read_text() + "\n" + plant) <= ALLOWED_IMPORTS
+
+
+# V2a (plan rows W7 to W9, W16, T24): the Claude transport has no caller yet, and nothing else reaches the API
+
+
+def script_files() -> list[Path]:
+    return sorted(SCRIPTS.rglob("*.py"))
+
+
+def script_rel(path: Path) -> str:
+    return f"scripts/{path.relative_to(SCRIPTS).as_posix()}"
+
+
+def callers(name: str, files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """The files that import `moss.<name>` or name it as text."""
+    return sorted(
+        rel for rel, (text, package) in files.items() if touches(text, package, name) or names_as_text(text, name)
+    )
+
+
+def shipped() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Every python file of `src` and `scripts` but `claude.py` itself: path -> (text, package)."""
+    files = {p.relative_to(SRC).as_posix(): (p.read_text(), package_of(p)) for p in SRC.rglob("*.py") if p != CLAUDE}
+    return files | {script_rel(p): (p.read_text(), ()) for p in script_files()}
+
+
+def test_t24_the_claude_transport_has_no_caller_yet() -> None:
+    files = shipped()
+    assert {"chat.py", "__main__.py", "channels/cli.py", "scripts/eval_llm.py"} <= set(files)
+    assert callers("claude", files) == []
+
+
+def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> None:
+    assert callers("llm", shipped()) == [
+        "__main__.py",
+        "brain.py",
+        "scripts/eval_core.py",
+        "scripts/eval_llm.py",
+    ]
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py"])
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import moss.claude\n",
+        "from moss import claude\n",
+        "from moss import chat, claude as c\n",
+        "from moss.claude import _Transport\n",
+        "x = 'moss.claude'\n",
+        "import pkgutil\npkgutil.resolve_name('moss.claude:_Transport')\n",
+    ],
+)
+def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> None:
+    files = shipped()
+    text, package = files[rel]
+    files[rel] = (text + "\n" + plant, package)
+    assert callers("claude", files) == [rel]
+
+
+def test_t24_null_control_a_relative_import_is_found() -> None:
+    assert touches("from .claude import x\n", ("moss",), "claude")
+    assert touches("from .. import claude\n", ("moss", "channels"), "claude")
+    assert not touches("import moss.claudette\n", ("moss",), "claude")
+
+
+def test_w16_no_script_opens_a_connection_of_its_own() -> None:
+    rels = {script_rel(p): p.read_text() for p in script_files()}
+    assert {rel: found for rel, text in rels.items() if (found := reaches_around(text, rel))} == {}
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import http.client\n",
+        "import urllib.request\n",
+        "import socket\n",
+        "import ssl\n",
+        "import os\nos.system('x')\n",
+        "from moss.leakcheck import _git\n",
+        "import importlib\nimportlib.import_module('socket')\n",
+    ],
+)
+def test_w16_null_control_a_script_with_its_own_call_is_found(plant: str) -> None:
+    for path in script_files():
+        assert reaches_around(path.read_text() + "\n" + plant, script_rel(path)) != [], path.name
+    assert reaches_around("import subprocess\n", "scripts/eval_core.py") == ["subprocess"]
+    assert reaches_around("import subprocess\n", "scripts/tier.py") == []
+
+
+EVAL_FILTER, MAKE_SET = "scripts/eval_filter.py", "scripts/make_filter_set.py"
+
+
+@pytest.mark.parametrize(
+    ("rel", "name", "plant"),
+    [
+        (EVAL_FILTER, "multiprocessing", "from multiprocessing.connection import Client\n"),
+        (EVAL_FILTER, "multiprocessing", "import multiprocessing.connection\nmultiprocessing.connection.Listener()\n"),
+        (EVAL_FILTER, "multiprocessing", "multiprocessing.Process(target=print)\n"),
+        (EVAL_FILTER, "multiprocessing", "multiprocessing.get_context('spawn')\n"),
+        (EVAL_FILTER, "multiprocessing", "Connection(3)\n"),
+        (EVAL_FILTER, "multiprocessing", "m = multiprocessing\n"),
+        (EVAL_FILTER, "importlib.import_module", "importlib.import_module('socket')\n"),
+        (EVAL_FILTER, "importlib", "import importlib.util\n"),
+        (EVAL_FILTER, "sys.modules", "sys.modules['socket']\n"),
+        (EVAL_FILTER, "subprocess", "import subprocess\n"),
+        (MAKE_SET, "importlib", "importlib.util.spec_from_file_location('x', 'y')\n"),
+        (MAKE_SET, "importlib.import_module", "importlib.import_module('socket')\n"),
+        (MAKE_SET, "sys.modules", "sys.modules['socket']\n"),
+        (MAKE_SET, "multiprocessing", "import multiprocessing\n"),
+    ],
+)
+def test_w16_null_control_an_exact_exception_covers_nothing_else(rel: str, name: str, plant: str) -> None:
+    source = (SCRIPTS.parent / rel).read_text()
+    assert reaches_around(source, rel) == []
+    assert name in reaches_around(source + "\n" + plant, rel)
+
+
+def test_w16_every_exact_exception_is_needed_and_belongs_to_one_file() -> None:
+    for rel, names in MAY_NAME.items():
+        source = (SCRIPTS.parent / rel).read_text()
+        imported, used = reached(source, ())
+        assert {n: used[n] for n in names if n in imported | set(used)} == names
+        assert reaches_around(source, "scripts/eval_core.py") != []
+
+
+def test_w16_a_script_in_a_subfolder_is_scanned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "tier.py").write_text("import subprocess\n")
+    monkeypatch.setitem(globals(), "SCRIPTS", tmp_path)
+    [path] = script_files()
+    assert reaches_around(path.read_text(), script_rel(path)) == ["subprocess"]  # not the `tier.py` that may
+
+
+def names_the_host(files: dict[str, str]) -> list[str]:
+    """The files whose text has the name of the host anywhere, in any case."""
+    return sorted(rel for rel, text in files.items() if text.lower().count("anthropic.com") > 0)
+
+
+def test_t24_the_address_of_the_api_stands_only_in_the_transport() -> None:
+    files = {p.relative_to(SRC).as_posix(): p.read_text() for p in SRC.rglob("*.py")}
+    files |= {
+        script_rel(p): p.read_text() for p in SCRIPTS.rglob("*") if p.is_file() and p.parent.name != "__pycache__"
+    }
+    assert "scripts/check.sh" in files
+    assert names_the_host(files) == ["claude.py"]
+    for plant in ("curl https://API.anthropic.com/v1", "x = 'aANTHROPIC.COMb'", "# anthropic.com"):
+        assert names_the_host(files | {"scripts/x.sh": plant}) == ["claude.py", "scripts/x.sh"]
+
+
+def public_names(source: str) -> list[str]:
+    """Every public name a module binds at its top, however (`def`, `class`, `=`), but its imports."""
+    symbols = symtable.symtable(source, "module", "exec").get_symbols()
+    return sorted(
+        s.get_name() for s in symbols if s.is_assigned() and not s.is_imported() and not s.get_name().startswith("_")
+    )
+
+
+CLAUDE_CONSTANTS = [
+    "API_VERSION",
+    "HOST",
+    "INFERENCE_GEO",
+    "KEY_NAME",
+    "KEY_PATTERN",
+    "LIMIT_CODE",
+    "LIMIT_MESSAGES",
+    "MAX_ERROR",
+    "MAX_RESPONSE",
+    "MAX_TOTAL",
+    "MODEL",
+    "PATH",
+    "PORT",
+    "REASONS",
+    "RETRY_STATUS",
+    "RETRY_WAIT",
+    "STOP_REASONS",
+]
+
+
+def test_t24_the_transport_has_no_public_door_yet() -> None:
+    """Only constants, two types, the two results and the error are public; the one door comes with V2b."""
+    types = ["Answer", "ConnectionFactory", "Failed", "KeyRefusedError", "Reason"]
+    assert public_names(CLAUDE.read_text()) == sorted(CLAUDE_CONSTANTS + types)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "def ask(text):\n    return text\n",
+        "async def ask(text):\n    return text\n",
+        "class ask:\n    pass\n",
+        "ask = _Transport.send\n",
+        "ask: object = _Transport\n",
+        "if True:\n    ask = _Transport.send\n",
+        "x, ask = 1, _Transport.send\n",
+        "for ask in (_Transport.send,):\n    pass\n",
+    ],
+)
+def test_t24_null_control_a_public_door_is_found(plant: str) -> None:
+    assert "ask" in public_names(CLAUDE.read_text() + "\n\n" + plant)
+
+
+CLAUDE_IMPORTS = {
+    "contextlib",
+    "http.client",
+    "json",
+    "math",
+    "os",
+    "re",
+    "socket",
+    "ssl",
+    "threading",
+    "time",
+    "collections.abc",
+    "dataclasses",
+    "typing",
+    "moss.leakcheck",
+    "moss.llm",
+}
+
+
+# all the transport may use of the modules that reach outside. No `os.environ`: no name of a variable needs a ban
+CLAUDE_USES = {
+    "http.client.HTTPException",
+    "http.client.HTTPSConnection",
+    "http.client.IncompleteRead",
+    "os.path.isfile",
+    "ssl.PROTOCOL_TLS_CLIENT",
+    "ssl.SSLCertVerificationError",
+    "ssl.SSLContext",
+    "ssl.VERIFY_X509_PARTIAL_CHAIN",
+    "ssl.VERIFY_X509_STRICT",
+    "ssl.get_default_verify_paths",
+}
+# `socket` is there for two places, each use counted: `_dial` (look up, connect; two types in its signature and one
+# in the watchdog's) and the watchdog, which must not call `shutdown` of the TLS socket
+CLAUDE_SOCKET = {
+    "socket.SHUT_RDWR": 1,
+    "socket.SOCK_STREAM": 1,
+    "socket.create_connection": 1,
+    "socket.getaddrinfo": 1,
+    "socket.socket": 2,
+    "socket.socket.shutdown": 1,
+}
+# attributes that open, close or weaken a connection -> how often the file may name them (every other one: never)
+CLAUDE_ATTRIBUTES = {"shutdown": 1, "close": 1, "verify_flags": 1, "load_verify_locations": 1} | dict.fromkeys(
+    ("_create_connection", "auto_open", "connect", "request"), 1
+)
+WATCHED_ATTRIBUTES = set(CLAUDE_ATTRIBUTES) | {
+    "_tunnel_host",
+    "check_hostname",
+    "detach",
+    "keylog_filename",
+    "load_cert_chain",
+    "maximum_version",
+    "minimum_version",
+    "options",
+    "set_ciphers",
+    "set_tunnel",
+    "unwrap",
+    "verify_mode",
+    "wrap_socket",
+    "__dict__",
+}
+WATCHED_NAMES = {"print", "open", "input", "getattr", "setattr", "delattr", "vars", "globals", "locals"}
+
+
+def transport_problems(source: str) -> list[str]:
+    """What the transport must not do: another module (a log, a store), a weaker certificate check, output, writes."""
+    bad = [f"import {name}" for name in sorted(llm_imports(source) - CLAUDE_IMPORTS)] + writes(source)
+    imported, used = reached(source, ("moss",))
+    sockets = {name: n for name, n in used.items() if name.startswith("socket.")}
+    if sockets != CLAUDE_SOCKET:
+        bad.append(f"socket: {sockets}")
+    roots = {"http", "os", "ssl", "socket"}  # imported whole, so that every use shows its module
+    bad += sorted(n for n in imported if n.split(".")[0] in roots and n not in {*roots, "http.client"})
+    bad += sorted(n for n in used if n.split(".")[0] in roots and n not in CLAUDE_USES | set(CLAUDE_SOCKET))
+    nodes = list(ast.walk(ast.parse(source)))
+    attributes = Counter(n.attr for n in nodes if isinstance(n, ast.Attribute) and n.attr in WATCHED_ATTRIBUTES)
+    if attributes != CLAUDE_ATTRIBUTES:
+        bad.append(f"attributes: {dict(attributes)}")
+    names = [n for n in nodes if isinstance(n, ast.Name)]
+    bad += sorted({n.id for n in names if n.id in WATCHED_NAMES})
+    stored = Counter(n.id for n in names if isinstance(n.ctx, ast.Store) and n.id.lstrip("_").isupper())
+    bad += sorted(f"{name} is set again" for name, times in stored.items() if times > 1)
+    for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_debuglevel":
+            if not (node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == 0):
+                bad.append("debuglevel")
+    return bad
+
+
+def test_the_transport_file_does_none_of_the_forbidden_things() -> None:
+    assert transport_problems(CLAUDE.read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import logging\n",
+        "import http.server\n",
+        "import urllib.request\n",
+        "from moss import store\n",
+        "Q = 'INSERT INTO t VALUES (1)'\n",
+        "ctx.verify_mode = other\n",
+        "ctx.check_hostname = False\n",
+        "ctx.keylog_filename = 'x'\n",
+        "x = ssl.CERT_NONE\n",
+        "x = ssl._create_unverified_context()\n",
+        "conn.set_debuglevel(1)\n",
+        "conn.set_tunnel('x')\n",
+        "print('x')\n",
+        "x = os.getenv('ANTHROPIC_BASE_URL')\n",
+        "x = os.environ.get('ANTHROPIC_BASE_URL')\n",
+        "x = os.environ['ANTHROPIC_API_KEY']\n",
+        "from os import environ\n",
+        "e = os\nx = e.environ\n",
+        "os.write(2, b'x')\n",
+        "http.client.sys.stderr.write('x')\n",
+        "setattr(ctx, 'verify_mode', 0)\n",
+        "setattr(ctx, 'check_hostname', False)\n",
+        "ctx.load_verify_locations('x')\n",
+        "ctx.verify_flags = 0\n",
+        "ctx.set_ciphers('ALL')\n",
+        "x = ssl.create_default_context()\n",
+        "from ssl import _create_stdlib_context as f\n",
+        "conn._tunnel_host = 'p'\n",
+        "HOST = 'example.org'\n",
+        "def f():\n    global HOST\n    HOST = 'example.org'\n",
+        # the watchdog: each of these drops the TLS object while a send can run, or is a second use of `socket`
+        "sock.shutdown(2)\n",
+        "sock.close()\n",
+        "sock.unwrap()\n",
+        "sock.detach()\n",
+        "socket.socket.shutdown(sock, socket.SHUT_RDWR)\n",
+        "socket.socket.close(sock)\n",
+        "x = socket.socket()\n",
+        "x = socket.create_connection(('h', 1))\n",
+        "from socket import create_connection\n",
+        "s = socket\n",
+    ],
+)
+def test_the_transport_null_control_each_planted_line_is_found(plant: str) -> None:
+    assert transport_problems(CLAUDE.read_text() + "\n" + plant) != []

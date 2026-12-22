@@ -43,10 +43,18 @@ def is_known(word: str, sentence_start: bool) -> bool:
     return word in WORDS
 
 
-def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known) -> None:
-    """Put a `moss.words` in place whose `is_known` is `known` (the real one comes with V1a)."""
+SURNAMES = frozenset({"Koch", "Sommer", "Rose", "Freitag", "Klein"})  # ordinary words that are common surnames
+
+
+def is_surname(word: str) -> bool:
+    return word in SURNAMES
+
+
+def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: object = is_surname) -> None:
+    """Put a `moss.words` in place whose functions are `known` and `surname` (the real ones come with V1a)."""
     module = ModuleType("moss.words")
     module.is_known = known  # type: ignore[attr-defined]
+    module.is_surname = surname  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "moss.words", module)
     monkeypatch.setattr("moss.words", module, raising=False)
 

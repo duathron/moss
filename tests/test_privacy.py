@@ -353,7 +353,7 @@ def test_t7b_a_birthday_with_a_year_or_no_real_day_is_an_error(bad: object) -> N
         ("Mia-Sommer", "UNBEKANNT_1-UNBEKANNT_2"),
         ("Feldmann", "UNBEKANNT_1"),
         ("am 3. Till kommt", "am 3. UNBEKANNT_1 kommt"),
-        ("bitte: Nur Kuchen", "bitte: UNBEKANNT_1 UNBEKANNT_2"),
+        ("bitte: Nur Kuchen", "bitte: UNBEKANNT_1 Kuchen"),
     ],
 )
 def test_t8_unlisted_names_become_placeholders(text: str, want: str) -> None:
@@ -674,6 +674,7 @@ def test_t15_long_text_takes_linear_time(unit: str) -> None:
 # ---- T27: a fault inside the filter -----------------------------------------------------------------------------
 
 STEPS = ["_normalize", "is_health", "_patterns", "_match_name", "_is_name_context", "_known", "_items", "_render"]
+STEPS += ["_surname"]
 MARKED = "Mika trägt GEHEIMWORT und Frau Koch"
 
 

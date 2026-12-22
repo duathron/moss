@@ -31,7 +31,8 @@ def _defined(node: ast.AST) -> set[str]:
 
 # ---- T18: the vocabulary has one home and one reader ------------------------------------------------------------
 
-HOMES = {"is_known": "words.py", "_known": "privacy.py"}
+SEAMS = {"_known": "is_known", "_surname": "is_surname"}
+HOMES = dict.fromkeys(SEAMS.values(), "words.py") | dict.fromkeys(SEAMS, "privacy.py")
 
 
 def vocabulary_problems(files: dict[str, str]) -> list[str]:
@@ -43,13 +44,14 @@ def vocabulary_problems(files: dict[str, str]) -> list[str]:
                     bad.append(f"{name}: {word} is replaced")
             if isinstance(node, ast.keyword) and node.arg in HOMES:
                 bad.append(f"{name}: a vocabulary is passed")
-            if isinstance(node, ast.Constant) and node.value in ("is_known", "_known", "moss.words"):
+            if isinstance(node, ast.Constant) and node.value in (*HOMES, "moss.words"):
                 bad.append(f"{name}: the vocabulary by its name as text")
     tree = ast.parse(files["privacy.py"])
-    seams = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_known"]
-    asks = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "is_known"]
-    if len(seams) != 1 or len(asks) != 1 or not any(n is asks[0] for n in ast.walk(seams[0])):
-        bad.append("privacy.py: the vocabulary is asked outside the one seam")
+    for seam, question in SEAMS.items():
+        seams = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == seam]
+        asks = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == question]
+        if len(seams) != 1 or len(asks) != 1 or not any(n is asks[0] for n in ast.walk(seams[0])):
+            bad.append("privacy.py: the vocabulary is asked outside its seam")
     return bad
 
 
@@ -70,6 +72,10 @@ def test_t18_nobody_brings_another_vocabulary() -> None:
         ("privacy.py", "def x(w):\n    from moss import words\n    return words.is_known(w, True)\n"),
         ("privacy.py", "def x(text, is_known):\n    return is_known(text)\n"),
         ("scripts/filter_case.py", "from moss import privacy\nprivacy._known = print\n"),
+        ("chat.py", "from moss import words\nwords.is_surname = lambda w: False\n"),
+        ("chat.py", "from moss import privacy\nprivacy._surname = lambda w: False\n"),
+        ("privacy.py", "def x(w):\n    from moss import words\n    return words.is_surname(w)\n"),
+        ("privacy.py", "def x(text, is_surname):\n    return is_surname(text)\n"),
     ],
 )
 def test_t18_null_control_each_plant_is_found(name: str, plant: str) -> None:
@@ -79,7 +85,8 @@ def test_t18_null_control_each_plant_is_found(name: str, plant: str) -> None:
 
 
 def test_t18_the_real_home_is_allowed() -> None:
-    files = sources() | {"words.py": "def is_known(word: str, sentence_start: bool) -> bool:\n    return False\n"}
+    home = "def is_known(word: str, sentence_start: bool) -> bool:\n    return False\n"
+    files = sources() | {"words.py": home + "def is_surname(word: str) -> bool:\n    return False\n"}
     assert vocabulary_problems(files) == []
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Final, NamedTuple, NoReturn
 
 from moss import leakcheck
-from moss.parse import _MONTH_NUMBER, _MONTHS, DAY_WORDS
+from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
 from moss.visible import is_mark, is_visible
 
 RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten")
@@ -245,6 +245,13 @@ def _known(word: str, sentence_start: bool) -> bool:
     from moss import words
 
     return words.is_known(word, sentence_start) is True
+
+
+def _surname(word: str) -> bool:
+    """The one place that asks for the ordinary words that are common surnames too (`words.is_surname`, part V1a)."""
+    from moss import words
+
+    return words.is_surname(word) is True
 
 
 # ---- health -----------------------------------------------------------------------------------------------------
@@ -907,27 +914,29 @@ def _is_link(found: str) -> bool:
 # ---- words ------------------------------------------------------------------------------------------------------
 
 _AFTER_TITLE: Final = re.compile(r"[^\w!?]{1,6}")  # "Frau Koch", "Fr. Koch", "Frau (Koch)", "Familie: Koch"
-_AFTER_NAME: Final = re.compile(r"\s{1,3}")
-_AFTER_UNKNOWN: Final = re.compile(r"\s{1,3}|\s?[-–]\s?")
+_AFTER_NAME: Final = re.compile(r"\s{1,3}|\s?[-–]\s?")
 _ABBREVIATIONS: Final = frozenset(
     """bzw evtl ggf ca inkl exkl str tel nr usw etc vgl max min std mo di mi do fr sa so jan feb apr jun jul aug sep
     sept okt nov dez abs betr""".split()
 )
 
 
-def _follows_name(before: str, gap: str, word: str) -> bool:
-    """True if a word stands right after a first name or an unknown word, where a surname may stand (plan D5, step 5).
+def _follows_name(gap: str, word: str, small: bool) -> bool:
+    """True for a surname right after a first name or an unknown word (plan D5, step 5).
 
-    The rule also hides nouns ("Mika Schwimmkurs"); whether that stays is the owner's decision, so it has its own place.
+    A known word counts only if it is also a common surname: "Mia Sommer", but "Mika Schwimmkurs" and "Mika Freitag"
+    stay. Typed small it counts only between other small words (`small`): "mia sommer".
     """
-    pattern = {"name": _AFTER_NAME, "unknown": _AFTER_UNKNOWN}.get(before)
-    return word[0].isupper() and pattern is not None and pattern.fullmatch(gap) is not None
+    if _AFTER_NAME.fullmatch(gap) is None or not (small or word[0].isupper()) or _fold(word) in _WEEKDAYS:
+        return False
+    written = word[0].upper() + word[1:].lower()
+    return _surname(written) or (written.endswith("s") and _surname(written[:-1]))  # "Mia Sommers Kuchen"
 
 
-def _is_name_context(before: str, gap: str, word: str) -> bool:
+def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
     """True if a word stands where a surname stands: right after a title, a first name or an unknown word."""
     if before != "title":
-        return _follows_name(before, gap, word)
+        return _follows_name(gap, word, small)
     if _AFTER_TITLE.fullmatch(gap) is None:
         return False
     # typed small ("frau koch") it counts when it is a noun
@@ -1014,7 +1023,9 @@ def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str]
             items.append(_Item(token.start, token.end, None, "", word))
             before_end = token.end
             continue
-        if before and not title and _is_name_context(before, s[before_end : token.start], word):
+        small = previous is not None and s[previous.start].islower() and word.islower()
+        small = small and (i == len(tokens) or not s[tokens[i].start].isupper())
+        if before and not title and _is_name_context(before, s[before_end : token.start], word, small):
             items.append(unknown)
             before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
             continue
@@ -1120,6 +1131,7 @@ def _outgoing(
     today: date,
     birthday: str | None,
 ) -> Filtered | NotSent:
+    _surname("Koch")  # without the list of surnames nothing is sent, whether this text needs it or not
     index = _Index(names)
     births = [n.geburtsdatum for n in names if n.geburtsdatum is not None]
     plain = frozenset(_fold(_normalize(w)) for w in plain_words)

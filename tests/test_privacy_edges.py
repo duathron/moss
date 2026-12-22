@@ -352,10 +352,55 @@ def test_a_family_title_with_von_names_nobody(monkeypatch: pytest.MonkeyPatch) -
     assert out("Tante von Montag") == "Tante von Montag"
 
 
-def test_the_noun_rule_behind_a_first_name_has_its_own_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(privacy, "_follows_name", lambda *a: False)
-    assert out("Mika Turnen") == "KIND_1 Turnen"
-    assert visible(out("Frau Koch"), "Koch") == []
+NOUNS = """Ida Turnen Dienstag 16:00|Mika Schwimmkurs Freitag|Ida Geburtstag Feier Samstag|Mika Muster Training Montag
+Oma Erna Kuchen Sonntag|Anna Lena Freitag|Mika Freitag|mika freitag|Mika-Fest|Mika, Sommer|ich und Mika im Sommer
+Mika sommer schön|mika sommer Fest"""
+IDA = (person("Ida"), LENA, MUSTER, person("Oma Erna", "Verwandte"))
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", NOUNS))
+def test_a_noun_or_a_weekday_behind_a_first_name_stays(text: str) -> None:
+    result = out(text, names=IDA)
+    assert "UNBEKANNT" not in result
+    assert set(re.findall(r"[^\W\d_]+", plain_part(result))) <= set(re.findall(r"[^\W\d_]+", text))
+
+
+def test_a_noun_behind_an_unlisted_first_name_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: word.lower() != "mia")
+    assert out("Mia Schwimmkurs Freitag") == "UNBEKANNT_1 Schwimmkurs Freitag"
+    assert out("Mia Sommer Schwimmkurs Freitag") == "UNBEKANNT_1 UNBEKANNT_2 Schwimmkurs Freitag"
+    assert out("Mia-Sommer") == "UNBEKANNT_1-UNBEKANNT_2"
+
+
+COMMON = """Mika Sommer|MIKA SOMMER|Mika Sommers Kuchen|Mika-Koch|mika sommer|mika sommer kommt|mit mika koch um 15 Uhr
+Oma Erna Koch|oma erna koch|Anna Lena Sommer|Mika Muster Koch"""
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", COMMON))
+def test_a_common_surname_behind_a_first_name_is_hidden(text: str) -> None:
+    result = out(text, names=IDA)
+    assert "UNBEKANNT_1" in result and visible(result, "Koch", "Sommer", "Sommers") == []
+
+
+def test_null_control_without_the_surname_list_they_show(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: True, lambda word: False)
+    assert out("Mika Sommer") == "KIND_1 Sommer"
+    assert out("Frau Sommer") == "Frau UNBEKANNT_1" and out("Frau Freitag") == "Frau UNBEKANNT_1"
+
+
+def test_null_control_with_every_word_a_surname_only_weekdays_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: True, lambda word: True)
+    assert out("Mika Turnen Dienstag") == "KIND_1 UNBEKANNT_1 Dienstag"
+
+
+def test_without_the_surname_list_nothing_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(word: str) -> bool:
+        raise FileNotFoundError("list")
+
+    install_words(monkeypatch, lambda word, start: True, missing)
+    assert reason(send("Kuchen")) == "error"
+    monkeypatch.delattr("moss.words.is_surname")
+    assert reason(send("Kuchen")) == "error"
 
 
 SMALL = ["Mikachen", "Mikalein", "mikachens", "Röschen", "Roeschen", "Roselein", "Rosechen", "Benchen", "Jürgenchen"]

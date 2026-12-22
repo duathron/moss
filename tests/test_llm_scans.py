@@ -793,9 +793,37 @@ def test_t24_no_file_tries_to_get_past_ask() -> None:
     assert reach_problems(shipped()) == []
 
 
+FIELD_READ = "type(value) is hint and all(_fits(getattr(value, f.name), hints[f.name]) for f in fields(hint))"
+
+
+def reads_only_fields(source: str) -> bool:
+    """Is `FIELD_READ` what `_fits` gives back, as code, and the only `getattr` of the file?"""
+    tree = ast.parse(source)
+    reads = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "getattr"]
+    fits = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_fits"]
+    given = [n for fit in fits for n in ast.walk(fit) if isinstance(n, ast.Return) and n.value is not None]
+    same = ast.dump(ast.parse(FIELD_READ, mode="eval").body)
+    return len(reads) == 1 and [ast.dump(n.value) for n in given if reads[0] in ast.walk(n)] == [same]
+
+
 def test_t24_the_computed_name_in_memory_is_a_field_of_a_value_of_known_type() -> None:
-    checked = "type(value) is hint and all(_fits(getattr(value, f.name), hints[f.name]) for f in fields(hint))"
-    assert (SRC / "memory.py").read_text().count(checked) == 1
+    assert reads_only_fields((SRC / "memory.py").read_text())
+
+
+@pytest.mark.parametrize(
+    "instead",
+    [
+        f"getattr(value, name)  # {FIELD_READ}",
+        f"getattr(value, name) or {FIELD_READ!r}",
+        FIELD_READ.replace("type(value) is hint and ", ""),
+        FIELD_READ.replace("getattr", "print") + "\n\n\ndef other(value, name):\n    return getattr(value, name)",
+    ],
+)
+def test_t24_null_control_the_line_counts_only_as_code(instead: str) -> None:
+    real = (SRC / "memory.py").read_text()
+    planted = real.replace(FIELD_READ, instead)
+    ast.parse(planted)
+    assert planted != real and not reads_only_fields(planted)
 
 
 REACH_PLANTS = [

@@ -65,11 +65,10 @@ def source_files() -> list[Path]:
 
 
 # S1 (1d-2): the adapter has its importers, each for its own names. `brain.py` reads (the types), `__main__.py`
-# builds (the adapter, the transport, the endpoint parser and its error), `claude.py` takes the strict JSON reader.
+# builds (the adapter, the transport, the endpoint parser and its error).
 ALLOWED_IMPORTERS = {
     "brain.py": frozenset({"Llm", "Reading", "Failure", "Reason"}),
     "__main__.py": frozenset({"OllamaLlm", "SocketTransport", "parse_url", "LlmConfigError", "prompt_hash"}),
-    "claude.py": frozenset({"_Abort", "_strict_loads"}),
 }
 
 
@@ -1230,7 +1229,6 @@ CLAUDE_IMPORTS = {
     "typing",
     "zoneinfo",
     "moss.leakcheck",
-    "moss.llm",
     "moss.privacy",
     "moss.prompts",
     "moss.words",

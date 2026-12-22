@@ -66,46 +66,9 @@ def env_text(**overrides: Any) -> str:
     return chat_reply(**overrides).decode()
 
 
-V1_JSON = [
-    b"",
-    b"not json",
-    b"\xef\xbb\xbf" + chat_reply(),
-    chat_reply().decode().encode("utf-16"),
-    '{"message":"ä"}'.encode("latin-1"),
-    b"\xff\xfe",
-    b'{"done": NaN}',
-    b'{"done": Infinity}',
-    b'{"done": -Infinity}',
-    b'{"done": 1e999}',
-    b'{"x": ' + b"1" * 41 + b"}",
-    b'{"done": true, "done": true}',
-    b'{"a": 1',
-]
-
-
-@pytest.mark.parametrize("raw", V1_JSON)
-def test_v1_unparsable_is_json(raw: bytes) -> None:
-    assert reason(read(raw)) == "json"
-
-
 @pytest.mark.parametrize("raw", [b"[]", b"1", b"null", b'"x"', b"true", b"{}"])
 def test_v1_valid_json_of_the_wrong_shape_is_schema(raw: bytes) -> None:
     assert reason(read(raw)) == "schema"
-
-
-def test_v1_forty_digits_are_tolerated_forty_one_are_not() -> None:
-    ok = chat_reply(total_duration=int("1" * 40))
-    assert isinstance(read(ok), Reading)
-    assert reason(read(chat_reply(total_duration=int("1" * 41)))) == "json"
-
-
-def test_v2_nesting_is_json_and_never_raises() -> None:
-    assert reason(read(b"[" * 4000 + b"]" * 96)) == "json"
-    assert reason(read(b'{"a":' * 700 + b"1" + b"}" * 700)) in ("json", "schema")
-    deep = "[" * 300_000 + "]" * 300_000  # past the interpreter's own nesting limit: RecursionError
-    assert reason(read(b"[" * 300_000 + b"]" * 300_000)) == "json"
-    assert reason(read(chat_reply(message={"role": "assistant", "content": deep}))) == "json"
-    assert reason(read(chat_reply(message={"role": "assistant", "content": "[" * 4000}))) == "json"
 
 
 # V3: envelope

@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 import moss
-from moss import llm as _llm  # the parity corpus compares the strict reader with the one of the adapter
+from moss import claude  # the parity corpus compares the strict reader with the one of the door
 from moss.release import JUDGE_SHA256
 
 SRC = Path(moss.__file__).parent
@@ -809,7 +809,7 @@ def test_r1_read_artifact_refuses_a_symlink_a_fifo_and_a_directory_without_hangi
     assert stat.S_ISFIFO(os.stat(fifo).st_mode)
 
 
-def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus(rel: Any) -> None:
+def test_r1_the_strict_reader_agrees_with_the_reader_of_the_door_on_a_hostile_corpus(rel: Any) -> None:
     corpus = [
         b"{}",
         b'{"a": 1}',
@@ -831,7 +831,7 @@ def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus
     accepted = 0
     for raw in corpus:
         try:
-            _llm._strict_loads(raw)
+            claude._strict_loads(raw)
             theirs = True
         except Exception:
             theirs = False
@@ -841,14 +841,14 @@ def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus
         except rel.ArtifactError:
             ours = False
         accepted += ours
-        # the adapter reader takes a float and a lone surrogate escape; ours is stricter: it may refuse more, never less
+        # that reader takes a float and a lone surrogate escape; ours is stricter: it may refuse more, never less
         assert not (ours and not theirs), raw[:20]
     assert accepted >= 3
 
 
 def test_r1_a_number_with_ten_digits_is_refused_by_ours_and_taken_by_theirs(rel: Any) -> None:
     raw = b'{"a": 1234567890}'
-    assert _llm._strict_loads(raw) == {"a": 1234567890}
+    assert claude._strict_loads(raw) == {"a": 1234567890}
     with pytest.raises(rel.ArtifactError):
         rel.strict_loads(raw)
 

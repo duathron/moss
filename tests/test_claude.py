@@ -464,6 +464,49 @@ def test_t28_an_emoji_sent_as_a_pair_of_escapes_is_a_good_text() -> None:
     assert send(reply)[0] == Answer("Schwimmen \U0001f3ca", 400, 30)
 
 
+# ---- the strict JSON reader: for this transport, the check of a finished answer and the thinking runs ----------------
+
+UNREADABLE = [
+    b"",
+    b"not json",
+    b'\xef\xbb\xbf{"a": 1}',
+    '{"a": 1}'.encode("utf-16"),
+    '{"a": "ä"}'.encode("latin-1"),
+    b"\xff\xfe",
+    b'{"a": NaN}',
+    b'{"a": Infinity}',
+    b'{"a": -Infinity}',
+    b'{"a": 1e999}',
+    b'{"a": ' + b"1" * 41 + b"}",
+    b'{"a": true, "a": true}',
+    b'{"a": 1',
+]
+
+
+@pytest.mark.parametrize("raw", UNREADABLE)
+def test_the_strict_reader_refuses_what_is_no_plain_json(raw: bytes) -> None:
+    with pytest.raises(claude._Abort) as info:
+        claude._strict_loads(raw)
+    assert info.value.__cause__ is None and info.value.__suppress_context__ is True and str(info.value) == ""
+    with contextlib.suppress(UnicodeDecodeError):  # the same for the text of an answer
+        text = raw.decode("utf-8")
+        with pytest.raises(claude._Abort):
+            claude._strict_loads(text)
+
+
+def test_the_strict_reader_takes_forty_digits_and_not_one_more() -> None:
+    assert claude._strict_loads(b"[" + b"1" * 40 + b", -" + b"1" * 40 + b"]") == [int("1" * 40), -int("1" * 40)]
+    with pytest.raises(claude._Abort):
+        claude._strict_loads(b"-" + b"1" * 41)
+
+
+def test_the_strict_reader_never_raises_anything_else_for_deep_nesting() -> None:
+    assert claude._strict_loads(b'{"a":' * 700 + b"1" + b"}" * 700) is not None
+    for raw in (b"[" * 4000 + b"]" * 96, b"[" * 300_000 + b"]" * 300_000):  # the second: RecursionError inside
+        with pytest.raises(claude._Abort):
+            claude._strict_loads(raw)
+
+
 # ---- T25: retries ----------------------------------------------------------------------------------------------------
 
 FAILED_SCHEMA = message([THINK], stop="schema_enforcement_failed")

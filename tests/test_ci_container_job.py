@@ -410,16 +410,35 @@ BOTH = {"container_check.sh", "container_policy.py"}
 NOT_REGULAR_MSG = "container_check: both container_check.sh and container_policy.py must be regular files on main\n"
 
 
+def ran_mains_copy(out: str, repo: Path) -> bool:
+    """The sha of origin/main, then one line of main's script with a policy file outside the work tree. The random name
+    of the temp folder may hold any letters, also "PR"."""
+    folder = re.escape(str(repo))
+    line = rf"MAIN {folder} (?!{folder}/)/\S+/container_policy\.py"
+    return re.fullmatch(rf"{git(repo, 'rev-parse', 'refs/remotes/origin/main')}\n{line}\n", out) is not None
+
+
 @pytest.mark.timeout(90)
-def test_block_runs_mains_copy_when_both_files_are_on_main(tmp_path):
+@pytest.mark.parametrize("name", [None, "tmp.LD7nbzPRM9"], ids=["random", "PR in the name"])
+def test_block_runs_mains_copy_when_both_files_are_on_main(tmp_path, name):
     repo = make_repo(tmp_path, BOTH)
-    rc, out, _ = run_block(main_copy_script(CI), repo)
+    fixed = f"mktemp() {{ mkdir '{tmp_path / name}' && echo '{tmp_path / name}'; }}\n" if name else ""
+    rc, out, _ = run_block(fixed + main_copy_script(CI), repo)
     assert rc == 0
-    sha, line = out.splitlines()  # rev-parse prints the sha of origin/main first
-    assert sha == git(repo, "rev-parse", "refs/remotes/origin/main")
-    assert line.startswith(f"MAIN {repo} ")
-    assert line.endswith("container_policy.py")
-    assert "PR" not in out
+    assert ran_mains_copy(out, repo)
+    assert name is None or name in out
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("name", ["container_check.sh", "container_policy.py"])
+def test_null_control_a_copy_of_the_pr_is_not_mains_copy(tmp_path, name):
+    old = '/bin/sh "$tmp/container_check.sh" "$GITHUB_WORKSPACE" "$tmp/container_policy.py"'
+    script = main_copy_script(CI)
+    assert script.count(old) == 1
+    repo = make_repo(tmp_path, BOTH)
+    rc, out, _ = run_block(script.replace(old, old.replace(f"$tmp/{name}", f"$GITHUB_WORKSPACE/scripts/{name}")), repo)
+    assert rc == 0
+    assert not ran_mains_copy(out, repo)
 
 
 @pytest.mark.timeout(90)

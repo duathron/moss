@@ -3,6 +3,7 @@
 !uv.lock
 !README.md
 !src/moss/**/*.py
+!src/moss/wordlists/*.txt
 **/.env*
 **/*.db*
 **/*.sqlite*

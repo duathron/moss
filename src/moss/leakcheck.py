@@ -36,6 +36,8 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 # - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word. If the hit is
 #   already in a public CI log, see docs/leakcheck.md.
 PUBLIC_BLOBS: Final[tuple[str, ...]] = (
+    "fe9b932e37240fd67e66f40f5303df688d3a2a2b5abe317a45a43b8b9d895751",  # evals/filter_recipe.json
+    "b9e1c97a2fcd55a501703fc4dbefb0a7e1a0c096d7ea19d44cbffeb2ec6d203f",  # evals/filter_set.jsonl
     "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",  # src/moss/wordlists/cc0.txt
     "fcacc1d522ee529fc771dfb47bec59e9232888fbf53cb49b5728f7b48feeb0f3",  # src/moss/wordlists/cities.txt
     "13e20f263da3150b5c806e7913300f73ec109775930a80ff2d8bd3e7c4c2447d",  # src/moss/wordlists/extra.txt

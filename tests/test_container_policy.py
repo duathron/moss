@@ -34,25 +34,8 @@ CONTAINER = json.loads((HAND / "container.json").read_text(encoding="utf-8"))
 IMAGE = json.loads((HAND / "image.json").read_text(encoding="utf-8"))
 
 # The plan's `.dockerignore` section, written out a second time on purpose (the policy holds its own copy).
+# The package's word files come from one folder; their line stands before the exclusions, so the exclusions still win.
 DOCKERIGNORE = (
-    "*\n"
-    "!pyproject.toml\n"
-    "!uv.lock\n"
-    "!README.md\n"
-    "!src/moss/**/*.py\n"
-    "**/.env*\n"
-    "**/*.db*\n"
-    "**/*.sqlite*\n"
-    "**/*.pem\n"
-    "**/*.key\n"
-    "**/*.p12\n"
-    "**/.git\n"
-    "**/__pycache__\n"
-)
-
-# The one other text (V1-0): the package's word files, one folder. The new line stands before the exclusions, so they
-# still win.
-DOCKERIGNORE_WORDS = (
     "*\n"
     "!pyproject.toml\n"
     "!uv.lock\n"
@@ -68,6 +51,8 @@ DOCKERIGNORE_WORDS = (
     "**/.git\n"
     "**/__pycache__\n"
 )
+WORDS_LINE = "!src/moss/wordlists/*.txt\n"
+OLD_DOCKERIGNORE = DOCKERIGNORE.replace(WORDS_LINE, "")  # the text before V1a; no longer allowed
 
 
 def run(*args, env=None):
@@ -859,16 +844,16 @@ def di(tmp_path, text):
     return run("dockerignore", path)
 
 
-@pytest.mark.parametrize("text", [DOCKERIGNORE, DOCKERIGNORE_WORDS], ids=["today", "words"])
-def test_dockerignore_exact_extra_missing_crlf(tmp_path, text):
+def test_dockerignore_exact_extra_missing_crlf(tmp_path):
+    text = DOCKERIGNORE
     assert di(tmp_path, text) == (0, "dockerignore policy: OK\n", "")
     assert di(tmp_path, text + "!secret\n")[:2] == (1, "dockerignore: content: differs\n")
     assert di(tmp_path, text.replace("**/*.pem\n", ""))[:2] == (1, "dockerignore: content: differs\n")
     assert di(tmp_path, text.replace("\n", "\r\n")) == (0, "dockerignore policy: OK\n", "")
 
 
-@pytest.mark.parametrize("text", [DOCKERIGNORE, DOCKERIGNORE_WORDS], ids=["today", "words"])
-def test_dockerignore_other_deviations(tmp_path, text):
+def test_dockerignore_other_deviations(tmp_path):
+    text = DOCKERIGNORE
     assert di(tmp_path, text.rstrip("\n"))[0] == 1  # no final newline
     assert di(tmp_path, text.replace("**/*.pem", "**/*.pem "))[0] == 1  # trailing blank
     assert di(tmp_path, "\n" + text)[0] == 1
@@ -878,22 +863,22 @@ def test_dockerignore_other_deviations(tmp_path, text):
     assert (rc, out) == (2, "dockerignore policy: input unreadable\n")
 
 
-WORDS_LINE = "!src/moss/wordlists/*.txt\n"
 WORDS_MUTANTS = {
+    "the text before V1a": OLD_DOCKERIGNORE,
     # The last matching line wins: after the exclusions the new line would let a `.env.txt` back in.
-    "at the end": DOCKERIGNORE + WORDS_LINE,
-    "after one exclusion": DOCKERIGNORE.replace("**/.env*\n", "**/.env*\n" + WORDS_LINE),
-    "before the star": WORDS_LINE + DOCKERIGNORE,
-    "twice": DOCKERIGNORE_WORDS.replace(WORDS_LINE, WORDS_LINE * 2),
-    "instead of the py line": DOCKERIGNORE.replace("!src/moss/**/*.py\n", WORDS_LINE),
-    "whole repo": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!**/*.txt\n"),
-    "all of src": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/**/*.txt\n"),
-    "any folder of the package": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/**/*.txt\n"),
-    "everything in the folder": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**\n"),
-    "folders below": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**/*.txt\n"),
-    "the folder itself": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists\n"),
-    "other type": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/*.json\n"),
-    "both texts": DOCKERIGNORE + DOCKERIGNORE_WORDS,
+    "at the end": OLD_DOCKERIGNORE + WORDS_LINE,
+    "after one exclusion": OLD_DOCKERIGNORE.replace("**/.env*\n", "**/.env*\n" + WORDS_LINE),
+    "before the star": WORDS_LINE + OLD_DOCKERIGNORE,
+    "twice": DOCKERIGNORE.replace(WORDS_LINE, WORDS_LINE * 2),
+    "instead of the py line": OLD_DOCKERIGNORE.replace("!src/moss/**/*.py\n", WORDS_LINE),
+    "whole repo": DOCKERIGNORE.replace(WORDS_LINE, "!**/*.txt\n"),
+    "all of src": DOCKERIGNORE.replace(WORDS_LINE, "!src/**/*.txt\n"),
+    "any folder of the package": DOCKERIGNORE.replace(WORDS_LINE, "!src/moss/**/*.txt\n"),
+    "everything in the folder": DOCKERIGNORE.replace(WORDS_LINE, "!src/moss/wordlists/**\n"),
+    "folders below": DOCKERIGNORE.replace(WORDS_LINE, "!src/moss/wordlists/**/*.txt\n"),
+    "the folder itself": DOCKERIGNORE.replace(WORDS_LINE, "!src/moss/wordlists\n"),
+    "other type": DOCKERIGNORE.replace(WORDS_LINE, "!src/moss/wordlists/*.json\n"),
+    "both texts": OLD_DOCKERIGNORE + DOCKERIGNORE,
 }
 
 
@@ -902,8 +887,8 @@ def test_dockerignore_words_line_only_in_its_exact_form_and_place(tmp_path, labe
     assert di(tmp_path, WORDS_MUTANTS[label])[:2] == (1, "dockerignore: content: differs\n")
 
 
-def test_allowed_dockerignores_are_exactly_these_two():
-    assert pol.ALLOWED_DOCKERIGNORES == (DOCKERIGNORE, DOCKERIGNORE_WORDS)
+def test_allowed_dockerignores_are_exactly_this_one():
+    assert pol.ALLOWED_DOCKERIGNORES == (DOCKERIGNORE,)
 
 
 def test_the_repo_dockerignore_is_ok():

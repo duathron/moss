@@ -49,25 +49,11 @@ EXPECTED_COMPOSE = {
     "volumes": {"moss-data": {"name": "moss_moss-data"}},
 }
 
-# `dockerignore` mode: the file must equal one of these full texts (CRLF counts as LF). The second one also lets
-# the word files into the build context, from one folder only: a stray note elsewhere in the package must not reach the
-# image. Its new line stands before the exclusions: the last
-# matching line wins, so they still win. A change goes through like a Dockerfile change, see
-# ALLOWED_DOCKERFILES: first the list on main, then `.dockerignore`, then the old text goes.
+# `dockerignore` mode: the file must equal one of these full texts (CRLF counts as LF). The word files come into the
+# build context from one folder only: a stray note elsewhere in the package must not reach the image. Their line stands
+# before the exclusions: the last matching line wins, so the exclusions still win. A change goes through like a
+# Dockerfile change, see ALLOWED_DOCKERFILES: first the list on main, then `.dockerignore`, then the old text goes.
 ALLOWED_DOCKERIGNORES = (
-    "*\n"
-    "!pyproject.toml\n"
-    "!uv.lock\n"
-    "!README.md\n"
-    "!src/moss/**/*.py\n"
-    "**/.env*\n"
-    "**/*.db*\n"
-    "**/*.sqlite*\n"
-    "**/*.pem\n"
-    "**/*.key\n"
-    "**/*.p12\n"
-    "**/.git\n"
-    "**/__pycache__\n",
     "*\n"
     "!pyproject.toml\n"
     "!uv.lock\n"

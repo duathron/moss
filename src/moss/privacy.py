@@ -317,7 +317,8 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
 # never a name on their own, only as part of the whole name
 _PARTICLES: Final = frozenset(
     """a am an auf bei beim da das de del dem den der des di die du e im in la le of och op te ten ter the und van vom
-    von vor y zu zum zur fuer mit und""".split()
+    von vor y zu zum zur fuer mit und oder ein eine einem einen einer eines unser unsere unserem unseren unserer ihr
+    ihre aus nach ohne unter ueber neben hinter ob""".split()
 )
 _TITLES: Final = frozenset(
     """herr herrn hr hrn frau fr fraeulein frl familie familien fam tante onkel dr doktor prof professor med dent
@@ -326,9 +327,14 @@ _TITLES: Final = frozenset(
 _FAMILY_TITLES: Final = frozenset("familie familien fam tante onkel".split())
 _KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
 _GENERIC: Final = frozenset(
-    """kita kindergarten kindertagesstaette krippe hort tagesmutter schule grundschule musikschule schwimmschule verein
-    sportverein turnverein praxis gemeinschaftspraxis zahnarztpraxis arztpraxis klinik krankenhaus apotheke zentrum haus
-    strasse str weg platz allee gasse ring ufer stadt bad sankt st halle turnhalle kirche gemeinde buero amt""".split()
+    """kindertagesstaette krippe hort tagesmutter grundschule musikschule schwimmschule sportverein turnverein
+    gemeinschaftspraxis zahnarztpraxis arztpraxis klinik krankenhaus apotheke strasse str stadt bad sankt st turnhalle
+    kirche gemeinde buero amt""".split()
+)
+# what a place is or whom it is for, in its usual forms and compounds ("Jugendmedizin", "Kinderhaus")
+_GENERIC_WORD: Final = re.compile(
+    r"(?:kitas?|kinderg(?:artens?|aerten)|schul(?:en?)?|prax(?:is|en)|haus(?:es)?|haeusern?|zentr(?:ums?|en)"
+    r"|vereins?|vereinen?|kind(?:es|ern?)?|jugend|medizin|heilkunde)+"
 )
 _KITA_WORDS: Final = frozenset({"kita", "kindergarten", "kindertagesstaette", "krippe"})
 _SAME_BREAK: Final = re.compile(r"\W{0,4}")  # between the parts of a name as it is listed
@@ -363,8 +369,8 @@ def _kind_of(name: Name, parts: Sequence[str]) -> str:
 class _Index:
     """Every spelling of every listed name, by its folded letters without breaks.
 
-    A part of a person's name counts alone. A part of the name of a place, an institution or a practice counts alone
-    only if it is no ordinary word: "Haus für Kinder" lists neither "für" nor "Kinder".
+    Every part of a name counts alone, also an ordinary word ("Sonnenschein" of "Kita Sonnenschein"). Only function
+    words, titles and generic words do not; of "Haus für Kinder" nothing is left, so only the whole phrase counts.
     """
 
     def __init__(self, names: Sequence[Name]) -> None:
@@ -374,11 +380,11 @@ class _Index:
         for number, name in enumerate(names):
             spellings = [_PART.findall(_normalize(s)) for s in (name.name, *name.spitznamen)]
             art = name.art.casefold()
-            person, animal = art == "person", art == "tier"
+            person = art == "person"
             shown = " ".join(name.name.split())
             kind = _kind_of(name, [_fold(p) for p in spellings[0]])
             entity = _Entity(f"name {number}", kind, shown, name.geburtsdatum, person)
-            skip = _PARTICLES | _TITLES | (_KIN if person else _GENERIC)
+            skip = _PARTICLES | _TITLES | (_KIN if person else frozenset())
             for spelling in spellings:
                 if not spelling:
                     continue
@@ -393,7 +399,7 @@ class _Index:
                     small = _fold(part)
                     if small in skip or len(small) < 2 or part.isdigit():
                         continue
-                    if person or animal or not _known(part, True):
+                    if person or not _is_generic(small):
                         parts.setdefault(small, {})[entity.key] = (entity, part == spelling[-1], part)
         for small, owners in parts.items():
             if small in self.forms:
@@ -444,10 +450,16 @@ def _without_diminutive(letters: str) -> list[str]:
     return [s + vowel for s in stems for vowel in ("", "a", "e", "i", "o", "y")]
 
 
+def _is_generic(small: str) -> bool:
+    """True for a folded word that says what a place is, not which one."""
+    return small in _GENERIC or _GENERIC_WORD.fullmatch(small) is not None
+
+
 def _core(spelling: Sequence[str]) -> list[str]:
     """The name without the kind of house in front: "Dr. Fuchs" of "Praxis Dr. Fuchs". Empty if only one word is left
     that says something ("am Park")."""
-    start = next((n for n, p in enumerate(spelling) if _fold(p) not in _GENERIC | _PARTICLES), len(spelling))
+    folded = [_fold(p) for p in spelling]
+    start = next((n for n, p in enumerate(folded) if p not in _PARTICLES and not _is_generic(p)), len(spelling))
     core = list(spelling[start:])
     return core if sum(_fold(p) not in _PARTICLES for p in core) > 1 else []
 
@@ -650,6 +662,10 @@ _PLACE_NUMBER: Final = (
     r"|um|von|vom|bis|zum|zur|nach|kommt|kommen|treffen|abholen|heute|morgen)(?!\w)))"
 )
 _ADDRESSES: Final = (
+    re.compile(  # "Lange Straße 5", "lange reihe 12"
+        r"(?<!\w)(?i:[^\W\d_]{1,30}e[rnm]?[ -](?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
+        rf"\.?{_STREET_NUMBER}"
+    ),
     re.compile(
         r"(?<!\w)(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{1,30}"
         r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall"

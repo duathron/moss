@@ -37,10 +37,16 @@ def list_lines() -> tuple[list[str], list[str]]:
 ROOT = re.compile(r"(?:aus|be|ge|ausge)?(?:schwarz|harz|quarz|schimpf|glimpf|maerz|satt|glatt)(?P<rest>[a-z]*)")
 
 
+# signed by the coordinator: here the health word starts or ends the word, and the whole word is harmless all the same
+ACCEPTED = {"medizinball", "medizinballs", "medizinbaelle", "medizinbaellen", "reisefieber", "lampenfieber"}
+
+
 def unsound(normal: list[str], entries: list[str]) -> list[str]:
     """The normal words that are no harmless root with a harmless rest: a health word would be swallowed."""
     found = []
     for word in map(privacy._fold, normal):
+        if word in ACCEPTED:
+            continue
         shape = ROOT.fullmatch(word)
         cores = [privacy._fold(e.strip("*")) for e in entries]
         alone = any(word.startswith(c) or word.endswith(c) for c in cores)
@@ -57,7 +63,7 @@ def test_no_normal_word_of_the_list_is_or_holds_a_health_word_of_its_own() -> No
 
 def test_null_control_a_wrong_normal_word_is_seen() -> None:
     _, entries = list_lines()
-    wrong = ["facharzt", "auffrischimpfung", "praxisattest", "medizinball", "harzarzt", "schwarzarztbesuch"]
+    wrong = ["facharzt", "auffrischimpfung", "praxisattest", "altersvorsorge", "harzarzt", "schwarzarztbesuch"]
     assert unsound(wrong, entries) == wrong
 
 
@@ -80,6 +86,13 @@ def test_a_health_word_that_holds_a_normal_word_is_health(text: str) -> None:
     assert reason(send(f"{text} am Montag")) == "health"
 
 
+@pytest.mark.parametrize("word", ["Medizinball", "Medizinbälle", "Reisefieber", "Lampenfieber"])
+def test_an_accepted_word_is_sent_but_not_its_neighbours(word: str) -> None:
+    assert isinstance(send(f"{word} am Montag"), Filtered)
+    for text in (f"{word} und Fieber", f"{word}arzt", f"{word}medizin", "Medizin", "Fieber", "Medizinballfieber"):
+        assert reason(send(text)) == "health"
+
+
 def test_null_control_exceptions_inside_words_lose_them(monkeypatch: pytest.MonkeyPatch) -> None:
     real = privacy._fold
     monkeypatch.setattr(privacy, "_fold", lambda t: re.sub("harzt|schimpf", "#", real(t)))
@@ -93,10 +106,12 @@ gespuckt|er spuckt|Würmer|Epipen|Mandeln raus|HNO|Ergo|Logo Dienstag|Zahnklamme
 Otriven
 Fäden ziehen|Dr. Huber Dienstag 10 Uhr|Doktor Montag|Dr. Huber am 12.03.|Termin beim Doc|Rehasport|Nasenbluten
 Bluterguss
-Leistenbruch|Kinderpraxis|Check-up|Antibabypille|Hautausschlag|Brustkrebs|Kontaktlinsen|Hörsturz|Gehirnerschütterung"""
+Leistenbruch|Kinderpraxis|Check-up|Antibabypille|Hautausschlag|Brustkrebs|Kontaktlinsen|Hörsturz
+Gehirnerschütterung"""
 HARMLESS = """Schwarztee|bitte nicht schimpfen|Harztour|der Schrank|Kuchenrezept|Uhr 7|Herr Dr. Sommer kommt
 Mika sucht Schuhe
-Sonnenbrille|Schwimmbrille|Salbei|Tambourin|Wunder|Stunden|verschwunden|Darmstadt|Magenta|Käserezept|schwarze Schuhe
+Sonnenbrille|Reisefieber|Schwimmbrille|Salbei|Tambourin|Wunder|Stunden|verschwunden|Darmstadt|Magenta|Käserezept
+schwarze Schuhe
 Mandeln kaufen|Haarspange|trotz Regen|Gesicht|Montag 10 Uhr"""
 
 
@@ -128,7 +143,8 @@ def back(reply: str, text: str = "Mika Muster kommt") -> tuple[str, ...] | None:
 
 
 LINKS = """https://KIND_1.evil.example|http://KIND_1|KIND_1.evil.com|www.KIND_1|https://KIND_1-x.evil.com/a|KIND_1.de
-mailto:KIND_1|192.168.0.1/KIND_1|evil.Shop/x|evil.рф/x|evil.xn--p1ai|tel:+49 171 2345678|tel:0171|signal.me|evil.KIND_1
+mailto:KIND_1|192.168.0.1/KIND_1|evil.Shop/x|evil.рф/x|evil.xn--p1ai|tel:+49 171 2345678|tel:0171|signal.me
+evil.KIND_1
 KIND_1:KIND_1|javascript:alert|geo:-51.1|evil。com|evil．com|ｈｔｔｐｓ://x|//KIND_1|KIND_1.KIND_1|WWW.KIND_1|1.de
 sms:KIND_1"""
 NEAR = """KIND: 1|KIND(1)|KIND.1|KIND #1|KIND_1ß|KIND_1ä|KIND 1|KIND-1|KIND1|Kind1|kind-1|KIND\u00a01|KIND ١|KIND_1_
@@ -180,7 +196,8 @@ def test_a_control_mark_in_a_reply_is_invalid() -> None:
 ADDRESSES = """Gartenstraße Nr. 12|Gartenstraße, 12|Bahnhofstraße Hausnummer 7|Gartenstraße   12|Lange Reihe 12
 Gartenstr. 12-14
 Lange Straße Nr 5 a|Am Hof 3|Am Hof Nr. 3|wir wohnen im Winkel 3 und du|wohnt in der langen reihe 12|Gartenstraße: 12
-Gartenweg (12)|Hohe Straße 7/9|Unter den Linden 5|Adresse: Winkel 3"""
+Gartenweg (12)|Hohe Straße 7/9|Unter den Linden 5|lange reihe 12|in der langen reihe nr. 12|lange straße 5
+krummer winkel 3|Adresse: Winkel 3"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", ADDRESSES))
@@ -297,33 +314,56 @@ def test_many_different_unknown_words_take_linear_time(monkeypatch: pytest.Monke
 
 # ---- 7: names of institutions -----------------------------------------------------------------------------------
 
+PLACES = [
+    ("Einrichtung", "Kita Sonnenschein", "Sonnenschein sonnenschein Sonnenscheins SONNENSCHEIN sonnenscheines"),
+    ("Einrichtung", "Kita Die kleinen Strolche", "Strolche strolchen kleinen"),
+    ("Einrichtung", "Grundschule An der alten Mühle", "Mühle mühlen Muehle alten"),
+    ("Einrichtung", "Zentrum für Kinder und Jugend Regenbogen", "Regenbogen regenbogens"),
+    ("Ort", "Haus am See", "See see Sees"),
+]
+
+
+@pytest.mark.parametrize(("art", "name", "words"), PLACES)
+def test_the_word_that_names_a_place_is_hidden_alone(art: str, name: str, words: str) -> None:
+    for word in words.split():
+        assert re.fullmatch(r"bei [A-Z]+_1 heute", out(f"bei {word} heute", names=(thing(art, name),)))
+        assert out(f"bei {word} heute", names=()) == f"bei {word} heute"  # null control: not listed
+
+
+def test_the_word_that_names_a_practice_is_health_alone() -> None:
+    names = (thing("Praxis", "Praxis Dr. Fuchs"), thing("Praxis", "Praxis für Jugendmedizin am Park"))
+    for text in ("Kuchen bei Fuchs", "kuchen bei fuchs", "im Park", "Fuchsens Kuchen"):
+        assert privacy.is_health(text, names) and not privacy.is_health(text, ())
+
+
+GENERIC = "für Kinder Haus Kita Kindergarten Schule Zentrum Verein Jugend Kindern Vereine Häuser Kinderhaus der am und"
+
 
 @pytest.mark.parametrize(
-    "name", ["Haus für Kinder", "Kita Die kleinen Strolche", "Grundschule An der alten Mühle", "Praxis Dr. Fuchs"]
+    "name", ["Haus für Kinder", "Kita Sonnenschein", "Verein für Kinder und Jugend", "Schulzentrum"]
 )
-def test_ordinary_words_of_a_place_name_stay_words(name: str) -> None:
-    names = (thing("Praxis" if name.startswith("Praxis") else "Einrichtung", name),)
-    for text in ("Kuchen für die Kinder und die kleinen Strolche-Hefte", "die alten Schuhe", "der Fuchs", "Herr Dr. X"):
-        assert "EINRICHTUNG" not in out(text.replace("Strolche-Hefte", "Hefte"), names=names)
-
-
-def test_the_whole_place_name_counts_as_a_phrase() -> None:
-    kita = thing("Einrichtung", "Kita Die kleinen Strolche")
-    assert out("Kita Die kleinen Strolche hat zu", names=(kita,)) == "KITA_1 hat zu"
-    assert out("bei den kleinen Strolchen", names=(kita,)) == "bei den KITA_1"
-    assert out("im Haus für Kinder", names=(thing("Einrichtung", "Haus für Kinder"),)) == "im EINRICHTUNG_1"
-    practice = thing("Praxis", "Praxis Dr. Fuchs")
-    assert privacy.is_health("Kuchen bei Dr. Fuchs", (practice,)) and not privacy.is_health("Dr. Fuchs", ())
+def test_generic_and_function_words_of_a_place_stay(name: str) -> None:
+    for word in GENERIC.split():
+        assert out(f"dann {word} heute", names=(thing("Einrichtung", name),)) == f"dann {word} heute"
 
 
 def test_a_practice_for_children_does_not_block_every_text() -> None:
     names = (thing("Praxis", "Praxis für Kinder- und Jugendmedizin"),)
-    assert out("Kuchen für Kinder und Eltern", names=names) == "Kuchen für Kinder und Eltern"
+    assert out("Kuchen für Kinder und Jugend im Haus", names=names) == "Kuchen für Kinder und Jugend im Haus"
+    assert not privacy.is_health("Herr Dr. X", (thing("Praxis", "Praxis Dr. Fuchs"),))
 
 
-def test_null_control_a_word_that_is_not_ordinary_counts_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_words(monkeypatch, lambda word, start: word != "Wutzel")
-    assert out("bei Wutzel", names=(thing("Einrichtung", "Haus Wutzel"),)) == "bei EINRICHTUNG_1"
+def test_a_name_of_generic_words_counts_as_a_phrase() -> None:
+    names = (thing("Einrichtung", "Haus für Kinder"),)
+    assert out("im Haus für Kinder", names=names) == "im EINRICHTUNG_1"
+    assert out("im Haus, Kuchen für Kinder", names=names) == "im Haus, Kuchen für Kinder"
+    kita = thing("Einrichtung", "Kita Die kleinen Strolche")
+    assert out("bei den kleinen Strolchen", names=(kita,)) == "bei den KITA_1"
+
+
+def test_null_control_without_the_generic_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "_is_generic", lambda word: False)
+    assert out("Kuchen für Kinder", names=(thing("Einrichtung", "Haus für Kinder"),)) == "Kuchen für EINRICHTUNG_1"
 
 
 # ---- 8: surnames and small forms --------------------------------------------------------------------------------
@@ -372,7 +412,8 @@ def test_a_noun_behind_an_unlisted_first_name_stays(monkeypatch: pytest.MonkeyPa
     assert out("Mia-Sommer") == "UNBEKANNT_1-UNBEKANNT_2"
 
 
-COMMON = """Mika Sommer|MIKA SOMMER|Mika Sommers Kuchen|Mika-Koch|mika sommer|mika sommer kommt|mit mika koch um 15 Uhr
+COMMON = """Mika Sommer|MIKA SOMMER|Mika Sommers Kuchen|Mika-Koch|mika sommer|mika sommer kommt
+mit mika koch um 15 Uhr
 Oma Erna Koch|oma erna koch|Anna Lena Sommer|Mika Muster Koch"""
 
 

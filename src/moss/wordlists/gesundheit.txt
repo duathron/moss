@@ -1,7 +1,8 @@
 # Health words (part V1b). General knowledge only, never taken from family data. A hit means: nothing is sent.
 # "word" and "two words" count only as whole words, "*word" also at the end of a longer word, "word*" at its start,
 # "*word*" anywhere. "!word" is a normal word that is skipped, always as a whole word. It may hold a health word only
-# in its middle ("schwarztee"), never at its start or end; where that does not help, the normal word is blocked too.
+# in its middle ("schwarztee"), never at its start or end, except the few accepted words at the end of that group.
+# Where that does not help, the normal word is blocked too.
 # Case, ä/ae and ß/ss make no difference. In doubt a word belongs in here.
 
 # normal words
@@ -35,6 +36,12 @@
 !sattesten
 !glatteste
 !glattesten
+!medizinball
+!medizinballs
+!medizinbälle
+!medizinbällen
+!reisefieber
+!lampenfieber
 
 # people and places of medicine
 *arzt*

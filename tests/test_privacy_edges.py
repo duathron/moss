@@ -1424,3 +1424,108 @@ def test_a_month_behind_a_house_number(text: str, want: str) -> None:
 )
 def test_bei_names_a_family(text: str, want: str) -> None:
     assert out(text, names=(MIKA,)) == want
+
+
+# ---- fix round 6: what stands beside a birthday stays ------------------------------------------------------------
+
+BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        # an age, a time, an amount
+        ("3.4. (4. Geburtstag)", "DATUM_1 (4. Geburtstag)"),
+        ("3.4. 4. Geburtstag feiern", "DATUM_1 4. Geburtstag feiern"),
+        ("Mika wird am 3.4. 4", "KIND_1 wird am DATUM_1 4"),
+        ("Mika, 3.4., 4", "KIND_1, DATUM_1, 4"),
+        ("Feier 3.4. 9-12", "Feier DATUM_1 9-12"),
+        ("Feier 3.4. 19-21", "Feier DATUM_1 19-21"),
+        ("Geschenk 3.4. 22,50 Euro", "Geschenk DATUM_1 22,50 Euro"),
+        ("3.4. 19,50 Euro", "DATUM_1 19,50 Euro"),
+        ("3.4. 19. Geburtstag", "DATUM_1 19. Geburtstag"),
+        ("3. und 4. April 9-12", "DATUM_1 9-12"),
+        ("dritter April 10-12", "DATUM_1 10-12"),
+        ("3.4. 19 €", "DATUM_1 19 €"),
+        ("3.4., 31", "DATUM_1, 31"),
+        ("im April: 19. Woche", "im April: 19. Woche"),
+        ("April 2019 3 Kinder", "DATUM_1 3 Kinder"),
+        ("April 2019/5.6.", "DATUM_1."),
+        ("7/April 2019/5.6.2027", "DATUM_1/5.6.2027"),
+        ("April 2019 3.4. bis 6.4.", "DATUM_1 DATUM_2"),
+        ("5. Mai 2019-04", "5. DATUM_1"),
+        ("5. Mai 2027-30-3. April", "5. Mai 2027-DATUM_1"),
+        ("2027-30-3. April", "DATUM_1"),
+        ("11. Oktober 2016/1/2", "DATUM_1"),
+        ("5. Mai 2027-06-08", "5. Mai 2027-06-08"),
+        ("3.4. bis 6.4.+03.04.", "DATUM_1+DATUM_2"),
+        ("7;April 2019. Mai", "7;DATUM_1. Mai"),
+        ("April 2019 7 Kinder", "DATUM_1 7 Kinder"),
+        ("2019-04 (7)", "DATUM_1 (7)"),
+        ("Raum 7, 3. April 2019", "Raum 7, DATUM_1"),
+        ("5.6. 3. April 2019 7 Kinder", "5.6. DATUM_1 7 Kinder"),
+        ("3.-6.4.2019 2027", "DATUM_1 2027"),
+        ("15:30 April 2019", "15:30 DATUM_1"),
+        # the year of the birth
+        ("3.4. 19", "DATUM_1"),
+        ("3.4., 2019", "DATUM_1"),
+        ("3. April (19)", "DATUM_1)"),
+        ("3. und 4. April 19", "DATUM_1"),
+        ("April 2019 3", "DATUM_1"),
+        ("03 04 19 und 15 Uhr", "DATUM_1 und 15 Uhr"),  # nothing else would hide the 03 04
+        # joined by a mark without a blank
+        ("3.4.7", "DATUM_1"),
+        ("3.4./7", "DATUM_1"),
+        # the name of the month
+        ("Raum 3/4. 3. April", "Raum DATUM_1"),
+        ("Raum 3/4. 3. Mai", "Raum DATUM_1 Mai"),
+        # a day in front of a time
+        ("Party am 03.04 - 15 Uhr", "Party am DATUM_1 - 15 Uhr"),
+        ("Feier 3.04-18 Uhr", "Feier DATUM_1-18 Uhr"),
+        ("Geburtstag 3.04 - 17 Uhr", "Geburtstag DATUM_1 - 17 Uhr"),
+        ("Party April 3 - 15 Uhr", "Party DATUM_1 - 15 Uhr"),
+        ("Party am 5.06 - 15 Uhr", "Party am 5.06 - 15 Uhr"),
+        ("bis 3.04 Uhr", "bis 3.04 Uhr"),
+    ],
+)
+def test_a_birthday_takes_only_its_own_year(text: str, want: str) -> None:
+    assert out(text, names=(MIKA,)) == want
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Wir feiern am 28.11., 16 Uhr", "Wir feiern am DATUM_1, 16 Uhr"),
+        ("am 28.11., 16:00", "am DATUM_1, 16:00"),
+        ("am 28.11., 16-18 Uhr", "am DATUM_1, 16-18 Uhr"),
+        ("am 28.11. 16.30 Uhr", "am DATUM_1 16.30 Uhr"),
+        ("28. November 16 Uhr", "DATUM_1 16 Uhr"),
+        ("28 November 16 Uhr", "DATUM_1 16 Uhr"),
+        ("28 November 16", "DATUM_1"),
+        ("am 28.11., 16 Gäste", "am DATUM_1, 16 Gäste"),
+        ("am 28.11., 16 Personen", "am DATUM_1, 16 Personen"),
+        ("28.11., 2016", "DATUM_1"),
+        ("28.11., 16", "DATUM_1"),
+        ("28.11.16", "DATUM_1"),
+        ("28.11.16 Uhr", "DATUM_1 Uhr"),
+        ("28 11 16 Uhr", "DATUM_1 Uhr"),
+        ("28 . 11 . 16 Uhr", "DATUM_1 Uhr"),
+        ("1/2/28 11 16", "DATUM_1"),
+        ("28.11.2016, 16 Uhr", "DATUM_1, 16 Uhr"),
+        ("geboren 28.11. 16", "geboren DATUM_1"),
+        ("geboren 28.11. 16 Uhr", "geboren DATUM_1 Uhr"),  # next to a birth word the reading that hides more
+    ],
+)
+def test_the_hour_of_a_party_is_no_birth_year(text: str, want: str) -> None:
+    assert out(text, names=(BORN_2016,)) == want
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", ["3.4. (4. Geburtstag)", "3.4. 4. Geburtstag", "3.4. 22,50 Euro", "3.4., 19 Uhr"])
+def test_a_placeholder_gives_back_the_date_alone(text: str) -> None:
+    result = send(text, names=(MIKA,))
+    assert isinstance(result, Filtered)
+    assert privacy.restore(result, [("Feier am DATUM_1 planen", 100)]) == ("Feier am 3.4. planen",)
+    assert privacy.restore(result, [(result.texts[0], 100)]) == (text,)

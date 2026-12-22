@@ -26,6 +26,7 @@ class Cell(NamedTuple):
     number: str  # the house number, or the date itself
     # for a date also "rest 10 4": only these parts of the text's dates stay
     want: str  # "hidden", "number" (only the number stays), "word" (only the words stay) or "stays"
+    kept: str = ""  # what must still be there beside a hidden birthday
 
 
 # ---- streets: words in front x kind of place x mark x number x what follows ----------------------------------------
@@ -253,6 +254,28 @@ BEHIND_A_PLAN = """\
 -5.7.2027"""
 
 
+NO_DAY = ("04/2019", "April 2019", "4.2019", "2019-04")
+NO_YEAR = ("3. April", "3.4.", "03.04.", "3.04", "April 3", "3. und 6. April", "3.4. bis 6.4.")
+
+
+def _kept(front: str, form: str, end: str) -> str:
+    """The neighbours of a birthday that must still be there: all that neither a mark joins nor a longer date needs."""
+    if re.fullmatch(r"[0-9]+[.:]|5\.6\. ", front) and form in ("04/2019", "2019-04"):
+        return ""  # "7:2019-04 7" is a row of digits like a phone number
+    alone = [n for n in (front, end) if "straße" not in n and "0171" not in n]  # hidden for themselves
+    joined = [
+        n for n in alone if (n == front and n[-1:] not in ("", " ", "\n")) or (n == end and re.match(r"[./–-]", n))
+    ]
+    completes = [n for n in alone if (form in NO_YEAR and n.strip() == "2027")]
+    # "7 April 2019" and "Raum 12, 04/2019" are read as a day; "7. 3.4." are two days of a month
+    completes += (
+        [front] if re.search(r"[0-9]\. $", front) or (form in NO_DAY and re.search(r"[0-9]\W*$", front)) else []
+    )
+    completes += [front] if front in ("5. Mai ", "5.6. ") and form.startswith("2019") else []  # "5. Mai 2019"
+    completes += [end] if form in NO_DAY and re.match(r"\s[0-9.]+\.$", end) else []
+    return " ".join(n for n in alone if n not in joined and n not in completes)
+
+
 def _split(block: str) -> list[str]:
     return re.split(r"[|\n]", block)
 
@@ -264,7 +287,9 @@ def _joints() -> Iterator[Cell]:
             continue  # "7.3. und 6. April" names 7 March and 6 April
         if form == "April 3" and end == ".7":
             continue  # "April 3.7" names 3 July
-        yield Cell("joint", f"birthday|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "hidden")
+        kept = _kept(front, form, end)
+        name = f"birthday|{front!r}|{end!r}|{form}"
+        yield Cell("joint", name, front + form + end, f"{front} {end}", form, "hidden", kept)
     for front, form, end in product(_split(BESIDE_A_PLAN), PLANS, _split(BEHIND_A_PLAN)):
         yield Cell("joint", f"plan|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "stays")
 
@@ -330,8 +355,9 @@ def outcome(cell: Cell) -> str:
         return result.reason
     if cell.table == "joint":
         left = Counter(_date_parts(result.texts[0])) - Counter(_date_parts(cell.words))
+        lost = Counter(_date_parts(cell.kept)) - Counter(_date_parts(result.texts[0]))
         if not left:
-            return "hidden"
+            return "hidden, and lost " + " ".join(lost) if lost else "hidden"
         return "stays" if cell.number in result.texts[0] else "rest " + " ".join(left)
     if cell.table == "date":
         kept = _date_parts(result.texts[0])

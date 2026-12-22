@@ -1,13 +1,11 @@
 """Part V2b: a damaged word list refuses the start (plan row T16), seen through the real entry point."""
 
-import os
 import shutil
-import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from test_smoke import run_moss
 
 import moss
 
@@ -18,15 +16,7 @@ def start(tmp_path: Path, damage: Callable[[Path], object]) -> tuple[int, bytes,
     """`python -m moss` from a copy of the package whose word lists were damaged; there is no database."""
     shutil.copytree(PACKAGE, tmp_path / "moss", ignore=shutil.ignore_patterns("__pycache__"))
     damage(tmp_path / "moss" / "wordlists")
-    done = subprocess.run(
-        [sys.executable, "-m", "moss", "--channel", "cli", "--db", str(tmp_path / "none" / "m.db")],
-        input=b"",
-        capture_output=True,
-        timeout=25,
-        env={**os.environ, "PYTHONPATH": str(tmp_path)},
-        cwd=tmp_path,
-        check=False,
-    )
+    done = run_moss(["--channel", "cli", "--db", str(tmp_path / "none" / "m.db")], PYTHONPATH=str(tmp_path))
     return done.returncode, done.stdout, done.stderr
 
 

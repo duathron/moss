@@ -410,3 +410,102 @@ def test_the_tables_hold_every_result_and_every_group() -> None:
     for table, (wants, groups) in results.items():
         assert {c.want.split()[0] for c in some if c.table == table} == wants
         assert {c.group.split("|")[0] for c in some if c.table == table} == groups
+
+
+# ---- what stands behind the year of a birth ---------------------------------------------------------------------
+# birthday forms x openings x followers. A number that equals the year goes with the date; only a follower of one of
+# four closed lists shows that it is an hour, an amount, a count or an ordinal, and next to a birth word none does.
+
+BEHIND_A_BLANK = """3.4. 19|3.4., 19|3. 4. 19|3. April 19|28.11. 16|28.11., 16|28. November 16|3/4 19|3.4.\n19|3.4.: 19\
+|3. April, 19|3. und 4. April 19|2.-3.4. 19|April 3, 19"""
+FOR_SURE = "3.4.19|28.11. 2016|28.11.2016|3. April '19|3 4 19|3.4. (19)"  # joined, four digits or in brackets
+OPENINGS = {"": False, "Mika ": False, "Geburtstag ": False, "geboren ": True, "geb. ": True, "Mia geboren am ": True}
+RELEASES = {
+    "time": "| Uhr|:00|:30 Uhr|.30 Uhr| h|-21 Uhr| - 21 Uhr| bis 21 Uhr",
+    "amount": "| Euro| €| %|,50 Euro|,5|.50 Euro| kg| Grad| Stunden| Jahre| Minuten| km| mal",
+    "counted": "| Gäste| Kinder| Personen| Leute| Freunde| Erwachsene| Einladungen| kinder| Kinder kommen",
+    "numbered": "|. Geburtstag|. Klasse|. Woche|. Stock| . Mal|. geburtstag",
+}
+KEEPS = (  # Security's followers, nouns outside the lists, another line, another sentence
+    """|.|. Danke|. Er liebt Dinos.| Mika| Kita|, 3 Kinder| bis 20| und| in Essen| Anmeldung| Kurs 2| mädchen| Mädchen
+| Jungen| Kinderturnen| Kuchen| Hunde| Bücher| Kindergarten| Gästeliste| Kinder-Turnen| Uhrzeit| Euroscheine|. Haus
+|. Kinder|. Geburtstagsfeier|. Klassenfest|. Mai|-21| - 21|, Kinder|: Kinder|) Kinder|! Kinder|; 3 Gäste"""
+)
+ANOTHER_LINE = ["\nKinder", "\nUhr", "\nEuro", ".\nGeburtstag", ".\nKlasse"]
+
+
+def _year_cells() -> Iterator[tuple[str, str, bool]]:
+    """Text, what follows the year, and whether the number stays readable."""
+    release = [end for ends in RELEASES.values() for end in ends.split("|")[1:] if end[:2] != " ."]
+    keep = [*dict.fromkeys(e.strip("\n") for e in KEEPS.split("|")), *ANOTHER_LINE]
+    for opening, form, end in product(OPENINGS, [*BEHIND_A_BLANK.split("|"), *FOR_SURE.split("|")], keep):
+        yield opening + form + end, end, False
+    for (opening, birth), form, end in product(OPENINGS.items(), BEHIND_A_BLANK.split("|"), release):
+        yield opening + form + end, end, not birth
+    for opening, form, end in product(OPENINGS, FOR_SURE.split("|"), release):
+        yield opening + form + end, end, False
+
+
+def _year_result(text: str, end: str) -> tuple[bool, bool]:
+    """Whether the year of the birth can be read, and whether what follows it is still there."""
+    mia = privacy.Name("Person", "Mia Muster", (), "Kind", date(2016, 11, 28))
+    result = privacy.outgoing(
+        "verstehen",
+        [privacy.Piece(text=text, private=False, health=False, creator=1)],
+        names=(BORN_IN_APRIL, mia),
+        plain_words=(),
+        asked_by=1,
+        today=date(2026, 12, 22),
+        birthday=None,
+    )
+    assert isinstance(result, privacy.Filtered), text
+    plain = re.sub(r"[A-ZÄÖÜ]+_\d+", "#", result.texts[0])
+    return re.search(r"(?<![0-9])(?:19|16|2019|2016)(?![0-9])", plain) is not None, not (
+        Counter(re.findall(r"[0-9]+", end)) - Counter(re.findall(r"[0-9]+", plain))
+    )
+
+
+@pytest.mark.parametrize("start", range(8))
+def test_only_the_four_lists_release_the_year_of_a_birth(start: int) -> None:
+    wrong = []
+    for text, end, stays in [*dict.fromkeys(_year_cells())][start::8]:
+        readable, followed = _year_result(text, end)
+        # next to a birth word more numbers go, and what a mark joins to a hidden year goes with it
+        joined = not readable and re.match(r"[.,-][0-9]", end)
+        if readable != stays or not (followed or "geb" in text or joined):
+            wrong.append((text, stays, readable, followed))
+    assert wrong == []
+
+
+def test_the_four_lists_are_the_whole_lists() -> None:
+    """A noun gets into a list only with a row in the pull request: this test holds the lists word for word."""
+    assert (
+        privacy._AMOUNT_WORDS.split()
+        == (
+            "euro cent prozent grad stunde stunden std minute minuten min mal jahr jahre jahren monat monate monaten "
+            "woche wochen tag tage tagen kilo kg g gramm km m meter cm liter l ml"
+        ).split()
+    )
+    assert (
+        privacy._COUNTED_NOUNS.split()
+        == (
+            "gäste gästen kinder kindern personen leute leuten freunde freunden freundinnen erwachsene erwachsenen "
+            "teilnehmer teilnehmern familien einladungen plätze plätzen karten geschenke geschenken muffins brötchen"
+        ).split()
+    )
+    assert (
+        privacy._NUMBERED_NOUNS.split()
+        == (
+            "geburtstag geburtstags geburtstage jahrestag hochzeitstag klasse woche kalenderwoche schulwoche monat "
+            "lebensjahr mal stock etage runde spieltag"
+        ).split()
+    )
+
+
+def test_a_noun_outside_the_lists_does_not_release() -> None:
+    nouns = "Mädchen Jungen Kuchen Kurse Hunde Bücher Blumen Schuhe Bilder Autos Häuser Turnen Kita Anmeldung".split()
+    known = {*privacy._AMOUNT_WORDS.split(), *privacy._COUNTED_NOUNS.split(), *privacy._NUMBERED_NOUNS.split()}
+    assert not known & {noun.lower() for noun in nouns}
+    texts = [f"Mika 3. April 19{mark}{noun}" for noun in nouns for mark in (" ", ". ", ", ")]
+    assert [text for text in texts if _year_result(text, "")[0]] == []
+    assert _year_result("Mika 3. April 19 Kinder", "")[0]

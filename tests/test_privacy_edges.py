@@ -1441,10 +1441,16 @@ BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
         ("Mika wird am 3.4. 4", "KIND_1 wird am DATUM_1 4"),
         ("Mika, 3.4., 4", "KIND_1, DATUM_1, 4"),
         ("Feier 3.4. 9-12", "Feier DATUM_1 9-12"),
-        ("Feier 3.4. 19-21", "Feier DATUM_1 19-21"),
+        ("Feier 3.4. 19-21", "Feier DATUM_1"),
         ("Geschenk 3.4. 22,50 Euro", "Geschenk DATUM_1 22,50 Euro"),
         ("3.4. 19,50 Euro", "DATUM_1 19,50 Euro"),
+        ("Feier 3.4. 18-21", "Feier DATUM_1 18-21"),
+        ("Feier 3.4. 19-21 Uhr", "Feier DATUM_1 19-21 Uhr"),
+        ("Geburtstag 3. April 19 - 21 Uhr", "Geburtstag DATUM_1 19 - 21 Uhr"),
         ("3.4. 19. Geburtstag", "DATUM_1 19. Geburtstag"),
+        ("3.4., 19. Geburtstag", "DATUM_1, 19. Geburtstag"),
+        ("3.-4.4. Klasse 3", "DATUM_1 Klasse 3"),
+        ("April 3, 5. Klasse", "DATUM_1, 5. Klasse"),
         ("3. und 4. April 9-12", "DATUM_1 9-12"),
         ("dritter April 10-12", "DATUM_1 10-12"),
         ("3.4. 19 €", "DATUM_1 19 €"),
@@ -1467,6 +1473,9 @@ BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
         ("5.6. 3. April 2019 7 Kinder", "5.6. DATUM_1 7 Kinder"),
         ("3.-6.4.2019 2027", "DATUM_1 2027"),
         ("15:30 April 2019", "15:30 DATUM_1"),
+        ("3. 4. 20 Hunde", "DATUM_1 20 Hunde"),
+        ("3. 4. 20 €", "DATUM_1 20 €"),
+        ("3. 4. 20,50", "DATUM_1 20,50"),
         # the year of the birth
         ("3.4. 19", "DATUM_1"),
         ("3.4., 2019", "DATUM_1"),
@@ -1529,3 +1538,31 @@ def test_a_placeholder_gives_back_the_date_alone(text: str) -> None:
     assert isinstance(result, Filtered)
     assert privacy.restore(result, [("Feier am DATUM_1 planen", 100)]) == ("Feier am 3.4. planen",)
     assert privacy.restore(result, [(result.texts[0], 100)]) == (text,)
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Mika ist am 3. April 19. Er ist lieb.", "KIND_1 ist am DATUM_1. Er ist lieb."),
+        ("Mika hat am 3. April 19. Bitte Kuchen mitbringen.", "KIND_1 hat am DATUM_1. Bitte Kuchen mitbringen."),
+        ("Mika 3.4. 19 Kurs 2", "KIND_1 DATUM_1 Kurs 2"),
+        ("Mika, 3. April 19 Kinderturnen Anmeldung", "KIND_1, DATUM_1 Kinderturnen Anmeldung"),
+        ("Mika geboren am 3. April 19 Kinder", "KIND_1 geboren am DATUM_1 Kinder"),
+        ("geboren 6. 7. 15 Kuchen", "geboren DATUM_1 Kuchen"),  # nobody's birthday, but a birth
+        ("3.4. 20 Kurs", "DATUM_1 20 Kurs"),  # not the year of the birth
+        ("im April 19 Kurs 2", "im DATUM_1 Kurs 2"),
+        ("im April 19 Kinder", "im April 19 Kinder"),
+        ("April 2019 3 Kurse", "DATUM_1 Kurse"),
+        # the name of the month
+        ("3.4. April", "DATUM_1"),
+        ("3. April\nApril", "DATUM_1\nApril"),
+        ("im April\n3.4. Fest", "im April\nDATUM_1 Fest"),
+        ("11.10.2016, April wird voll", "DATUM_1, April wird voll"),
+        ("11.10.16, April wird voll", "DATUM_1, April wird voll"),
+        ("April 11.10.2016", "April DATUM_1"),
+        ("April 2019-12-14", "DATUM_1"),
+    ],
+)
+def test_the_year_of_the_birth_goes_with_the_date(text: str, want: str) -> None:
+    assert out(text, names=(MIKA,)) == want

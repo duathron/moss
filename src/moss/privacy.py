@@ -634,7 +634,7 @@ _LINK: Final = re.compile(
 )
 _TIMES: Final = (
     re.compile(
-        rf"{_ALONE}(?<!['’‘]){_CLOCK_TEXT}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT})?\s?(?:uhr|h)(?![^\W_])",
+        rf"{_ALONE}(?<!['’‘]){_CLOCK_TEXT}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT})?[^\S\n]?(?:uhr|h)(?![^\W_])",
         re.IGNORECASE,
     ),
     re.compile(rf"(?<![0-9])(?<![0-9][.:/]){_HOUR}:[0-5][0-9](?![:.]?[0-9]|/(?:19|20)[0-9]{{2}}(?![0-9]))"),
@@ -702,9 +702,29 @@ _WITH_MONTH: Final = (
     rf"{_ONE_DAY}(?:{_NUMBER_MONTH}|\s?\.?\s?{_MONTH_NAME}|\s{_ORDINAL}e[nrsm]?(?!\w))"
     r"(?:\s?(?:19|20)[0-9]{2}(?![0-9]))?"
 )
+_AMOUNT_WORDS: Final = (
+    "euro cent prozent grad stunde stunden std minute minuten min mal jahr jahre jahren monat monate monaten "
+    "woche wochen tag tage tagen kilo kg g gramm km m meter cm liter l ml"
+)
+_COUNTED_NOUNS: Final = (
+    "gäste gästen kinder kindern personen leute leuten freunde freunden freundinnen erwachsene erwachsenen teilnehmer "
+    "teilnehmern familien einladungen plätze plätzen karten geschenke geschenken muffins brötchen"
+)
+_NUMBERED_NOUNS: Final = (
+    "geburtstag geburtstags geburtstage jahrestag hochzeitstag klasse woche kalenderwoche schulwoche monat lebensjahr "
+    "mal stock etage runde spieltag"
+)
+
+
+def _one_of(words: str) -> str:
+    return "(?:" + "|".join(words.split()) + r")(?!\w|-\w)"
+
+
+_AN_AMOUNT: Final = rf"(?:€|%|{_one_of(_AMOUNT_WORDS)})"
+_AN_AMOUNT_OR_HOUR: Final = rf"(?:{_AN_AMOUNT}|(?:uhr|h)(?!\w))"
 # a year of two digits, or behind any mark: "3.-4.4.19", "3. und 4. April '19"
 _END_YEAR: Final = (
-    rf"(?P<end>\W{{0,5}}(?:19|20)?[0-9]{{2}}(?![0-9:]|\.?\s?(?:[0-9]|{_MONTH_NAME}))"
+    rf"(?P<end>\W{{0,5}}(?:19|20)?[0-9]{{2}}(?![0-9]|\s[0-9]|\.\s?[0-9](?![0-9][^\S\n]?{_AN_AMOUNT_OR_HOUR}))"
     # joined by a mark it is the year whatever follows: "3.-4.4.19 Mai", "3.4.19. 2. Klasse"
     r"|(?:\s?['’‘]|\s?[/–-]|\s\.\s?|(?<=\.))[0-9]{2}(?![0-9]|[:/–-][0-9]))?"
 )
@@ -757,6 +777,7 @@ _COMPLETE: Final = tuple(
 _COMPLETE_NAMED: Final = re.compile(
     rf"(?<![0-9])(?<![0-9]:(?=[0-5][0-9]\s)){_D}\s?\.?\s?{_MONTH}\s?{_Y4}{_ENDS}", re.IGNORECASE
 )
+_LAST_DAY: Final = re.compile(r"(?<![0-9])(?<![0-9]\.)(?<![0-9]\.\s)(?P<n>[0-9]+)\.?\Z")
 _BARE_FIRST: Final = re.compile(r"[0-9]{1,2}\s?,")
 _MONTH_BEFORE: Final = re.compile(rf"(?<!\w){_MONTH_NAME}\s?\Z", re.IGNORECASE)
 _MONTH_BEHIND: Final = re.compile(rf"\s?\.?\s?{_MONTH_NAME}", re.IGNORECASE)
@@ -777,16 +798,28 @@ _EXACT: Final = tuple(
 # What a claim leaves of the row of numbers it stands in: "ADRESSE_1-04-03", "DATUM_1.19".
 _TIGHT_BEHIND: Final = re.compile(r"[.,/'’–-]{0,2}[0-9]+|\s?['’‘][0-9]{2}(?![0-9])")
 _TIGHT_BEFORE: Final = re.compile(r"(?<![0-9])[0-9]+[.,/'’–-]{1,2}\Z")
-_NAME_BEHIND: Final = re.compile(rf"\W{{0,5}}{_MONTH}", re.IGNORECASE)
-_NAME_BEFORE: Final = re.compile(rf"(?<!\w){_MONTH}\W{{0,5}}\Z", re.IGNORECASE)
+_YEAR_FIRST: Final = re.compile(r"(?:19|20)[0-9]{2}(?![0-9])")
+_WITH_YEAR: Final = re.compile(r"(?<![0-9])(?:(?:19|20)[0-9]{2}|[0-9]{1,2}([./])[0-9]{1,2}\1[0-9]{2})(?![0-9])")
+_NAME_BEHIND: Final = re.compile(rf"[^\w\n]{{0,5}}{_MONTH}", re.IGNORECASE)
+_NAME_BEFORE: Final = re.compile(rf"(?<!\w){_MONTH}[^\w\n]{{0,5}}\Z", re.IGNORECASE)
 # what may follow a number that is no year: "22,50", "19. Geburtstag"
 _DECIMAL: Final = re.compile(r",[0-9]")
 _BEFORE_A_WORD: Final = re.compile(rf"\.\s?(?!{_MONTH_NAME})[^\W\d_]", re.IGNORECASE)
 _UP_TO: Final = re.compile(r"\s?(?:[-–]|bis(?!\w))\s?([0-9]{1,2})(?![0-9]|\.[0-9])")
 _TIME_BEHIND: Final = re.compile(
-    rf"(?::[0-5][0-9]|\.[0-5][0-9](?=\s?(?:uhr|h)(?!\w)))?(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT})?\s?(?:uhr|h)(?![^\W_])"
+    rf"(?::[0-5][0-9]|\.[0-5][0-9](?=[^\S\n]?(?:uhr|h)(?!\w)))?(?:[^\S\n]?(?:-|–|bis|und|oder)[^\S\n]?{_CLOCK_TEXT})?[^\S\n]?(?:uhr|h)(?![^\W_])"
     r"|:[0-5][0-9](?![0-9])",
     re.IGNORECASE,
+)
+# The number behind a hidden birthday that equals its year goes with the date. Only these four lists, on the same line,
+# show that it is something else. No list holds "any noun": "3. April 19 Kurs 2" is a birth date on a list.
+_NO_YEAR: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"[^\S\n]?(?:,[0-9]|\.[0-9]{{1,2}}[^\S\n]?(?={_AN_AMOUNT})|{_AN_AMOUNT})",
+        rf"[^\S\n]{_one_of(_COUNTED_NOUNS)}",
+        rf"\.[^\S\n]?{_one_of(_NUMBERED_NOUNS)}",
+    )
 )
 # "Party am 3.04 - 15 Uhr": a stored birthday in front of a time and no time itself
 _DAY_BEFORE_A_TIME: Final = tuple(
@@ -978,8 +1011,7 @@ class _Claims:
     def close(self, is_month: Callable[[str], bool]) -> None:
         """No hidden stretch ends inside a row of numbers: it takes what is joined to it without a blank.
 
-        A hidden date also takes the name of a stored birth's month beside it (`is_month`), but no number across a
-        blank: that may be an age, a time or an amount.
+        A hidden date without a year also takes the name of a stored birth's month beside it on the line (`is_month`).
         """
         items: list[_Item] = []
         for item in sorted(self.items):
@@ -988,8 +1020,11 @@ class _Claims:
                 before = self.masked[max(0, start - 24) : start]
                 left, right = _TIGHT_BEFORE.search(before), _TIGHT_BEHIND.match(self.masked, end)
                 if item.kind == "DATUM":
-                    left = left or _month_beside(_NAME_BEFORE.search(before), is_month)
-                    right = right or _month_beside(_NAME_BEHIND.match(self.masked, end), is_month)
+                    complete, year_first = _WITH_YEAR.search(self.text[start:end]), _YEAR_FIRST.match(self.text, start)
+                    if not complete or year_first:  # "April 2019-12-14"
+                        left = left or _month_beside(_NAME_BEFORE.search(before), is_month)
+                    if not complete:
+                        right = right or _month_beside(_NAME_BEHIND.match(self.masked, end), is_month)
                 if left is None and right is None:
                     break
                 start -= len(left.group()) if left else 0
@@ -1147,6 +1182,16 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         end = match.end() if end is None else end
         return [_Item(match.start(), end, "DATUM", key, s[match.start() : end])]
 
+    def is_no_year(match: re.Match[str], after: int) -> bool:
+        """The one decision about a number behind a hidden date that equals the year (or the day) of the birth.
+
+        It goes with the date unless a time, an amount, a counted or a numbered noun of the lists follows. Next to a
+        word like "geboren" nothing releases it.
+        """
+        if near(match, birth_spot):
+            return False
+        return _TIME_BEHIND.match(s, after) is not None or any(shape.match(s, after) for shape in _NO_YEAR)
+
     def counts_behind(after: int) -> bool:
         """True if the number that ends here counts or measures something: "16 Gäste", "22,50 Euro"."""
         behind = _NEXT_AMOUNT.match(s, after) or _DECIMAL.match(s, after)
@@ -1169,7 +1214,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         if not re.search(r"[\s(:]", s[match.end("y") : match.start("d")]) or near(match, birth_spot):
             return False
         born = any((b.day, b.month, b.year) == (d, m, int(groups["y"])) for b in births for d, m in days)
-        return not born or counts_behind(match.end())
+        return not born or is_no_year(match, match.end())
 
     def end_without(match: re.Match[str], group: str, days: Sequence[tuple[int | None, int]]) -> int | None:
         """Where the date ends if its year of two digits is no year; None if it is one.
@@ -1190,17 +1235,17 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         whole = len(marks) == 2 and marks[0] == marks[1] and in_digits
         if born and whole and marks[0].startswith(" "):
             return None  # "28 11 16 Uhr", "28 . 11 . 16 Uhr": the blanks part nothing here
-        after = number.end()
-        if _TIME_BEHIND.match(s, after):  # "28.11., 16 Uhr": the hour of a party, but not next to "geboren"
-            no_year = not near(match, birth_spot)
-        else:
-            up_to = _UP_TO.match(s, after)
-            no_year = counts_behind(after) or (not whole and _BEFORE_A_WORD.match(s, after))
-            no_year = no_year or (not whole and up_to and int(up_to[1]) > int(number.group()))
-        other = born and not whole and not near(match, birth_spot)
-        if no_year or (other and all(b.year % 100 != int(number.group()) for b in born)):
-            return match.start() + len(front) - len(gap) + (gap[0] == ".")
-        return None
+        after, value = number.end(), int(number.group())
+        end = match.start() + len(front) - len(gap) + (gap[0] == ".")
+        by_birth = near(match, birth_spot)
+        if any(b.year % 100 == value for b in born) or (by_birth and not born):
+            return end if is_no_year(match, after) else None
+        if born and not whole and not by_birth:
+            return end  # an age, an hour, a count: no birth on this day has this year
+        up_to = _UP_TO.match(s, after)
+        other = _TIME_BEHIND.match(s, after) or counts_behind(after)
+        other = other or (not whole and (_BEFORE_A_WORD.match(s, after) or (up_to and int(up_to[1]) > value)))
+        return end if other else None
 
     def follows_month(match: re.Match[str]) -> bool:
         """True if the name of a month stands in front: "April 2019/5.6." is no date in May."""
@@ -1246,7 +1291,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         if any(year in (b.year, b.year % 100) and sorted(numbers) == sorted((b.day, b.month)) for b in births):
             if end_without(match, "last", [(a, b) for a in numbers for b in numbers]):
                 return None
-            if match.start("last") == match.start() and counts_behind(match.end()):
+            if match.start("last") == match.start() and is_no_year(match, match.end()):
                 return None  # "2019 April 3 Kinder"
             return hidden(match, f"{numbers[0]}.{numbers[1]}.{year % 100}")
         return None
@@ -1279,6 +1324,13 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
             return hidden(match, f"{a}.{b}.{year or ''}", end)
         return None
 
+    def stored_day(match: re.Match[str]) -> list[_Item] | None:
+        """Day and month of a stored birth, in either order if both are digits."""
+        groups = match.groupdict()
+        a, b = int(groups["d"]), int(groups.get("m") or _MONTH_NUMBER[groups["mon"].casefold()])
+        pairs = [(a, b)] if groups.get("mon") else [(a, b), (b, a)]
+        return hidden(match, f"{a}.{b}.") if any((c.day, c.month) in pairs for c in births) else None
+
     def several(match: re.Match[str], birth_counts: bool = True) -> list[_Item] | None:
         """Several days in one stretch: hidden as a whole if one of them must be hidden, otherwise left alone."""
         numbers, names, year = [], [], None
@@ -1301,6 +1353,9 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
             pairs = [(day, numbers[m]) for m in range(1, len(numbers)) for d, day in enumerate(numbers) if d != m]
         days = [(day, month) for day, month in pairs if _is_day(day, month)]
         is_near = birth_counts and near(match)
+        last = _LAST_DAY.search(match.group())
+        if last and not match["end"] and is_no_year(match, match.start() + last.end("n")):
+            return None  # "3.4., 19. Geburtstag", "April 3, 4. Klasse"
         if _BARE_FIRST.match(match.group()):  # "Raum 12, 3.4." and "April 3, 5.4.": the first number stands alone
             others = [(day, month) for day, month in days if numbers[0] not in (day, month)]
             if follows_month(match) or _must_hide_date(others, year, is_near, births, today):
@@ -1367,7 +1422,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
             coming = today.year <= int(year) <= today.year + _YEARS_AHEAD and not near(match)
             alone = not re.search(r"[0-9]\W{0,3}$", s[: match.start()][-4:]) and not _MORE_DIGITS.match(s, match.end())
             return _keep_digits(match) if coming and alone and not groups.get("mon") else None
-        if len(year) == 2 and (_counts(match) or (groups.get("yy") and end_without(match, "yy", [(None, month)]))):
+        if len(year) == 2 and is_no_year(match, match.end()):
             return None
         return hidden(match, f"{month}.{year[-2:]}")
 
@@ -1448,9 +1503,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     for pattern in _LOOSE_DATES:
         claims.take_dates(pattern, birth_only)
     for pattern in _DAY_BEFORE_A_TIME:
-        claims.take_dates(
-            pattern, lambda m: only_hide(m) if "d" in m.groupdict() and not m.groupdict().get("mon") else loose(m)
-        )
+        claims.take_dates(pattern, stored_day)
     claims.take(_TIMES[0], _keep_digits)
     claims.take(_TIMES[1], clock)
     for pattern in _SEVERAL_DAYS:

@@ -169,6 +169,7 @@ def test_t5b_null_control_without_the_practice_the_park_stays() -> None:
         ("rufe +49 171 2345678", "rufe TELEFON_1"),
         ("rufe +49 (0)171 / 23-45-678", "rufe TELEFON_1"),
         ("rufe (0203) 12 34 56", "rufe TELEFON_1"),
+        ("Tel:0203 1234", "UNBEKANNT_1:TELEFON_1"),
         ("an erika.muster@example.org bitte", "an EMAIL_1 bitte"),
         ("auf https://example.org/a?b=Rose steht", "auf LINK_1 steht"),
         ("auf kita-sonnenschein.example steht", "auf LINK_1 steht"),

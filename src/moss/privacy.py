@@ -508,7 +508,7 @@ _CLOCK_TEXT: Final = _HOUR + r"(?:[.:][0-5][0-9])?"
 
 _EMAIL: Final = re.compile(r"[^\s@]{0,64}@[^\s@]{0,255}")
 _LINK: Final = re.compile(
-    r"(?<!\w)(?:(?i:https?|ftp|webcal)://|(?i:www)\.|(?i:mailto|tel):)\S+"
+    r"(?<!\w)(?:(?i:https?|ftp|webcal)://|(?i:www)\.|(?i:mailto):)\S+"
     r"|(?<![\w.-])(?:[\w-]{1,63}\.){1,8}"
     r"(?:[a-z]{2,24}|[A-Z]{2,24}|De|Com|Net|Org|Eu|Info|App|At|Ch)(?![\w-])(?:[:/?#]\S*)?"
 )

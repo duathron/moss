@@ -35,7 +35,22 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 # - Never remove or replace a hash, not even within a branch: CI reads all history. A test checks every earlier version.
 # - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word. If the hit is
 #   already in a public CI log, see docs/leakcheck.md.
-PUBLIC_BLOBS: Final[tuple[str, ...]] = ()
+PUBLIC_BLOBS: Final[tuple[str, ...]] = (
+    "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",  # src/moss/wordlists/cc0.txt
+    "fcacc1d522ee529fc771dfb47bec59e9232888fbf53cb49b5728f7b48feeb0f3",  # src/moss/wordlists/cities.txt
+    "13e20f263da3150b5c806e7913300f73ec109775930a80ff2d8bd3e7c4c2447d",  # src/moss/wordlists/extra.txt
+    "6c6d1b39c21be2407b83425fda39bba9d4300e2c47ab9b04288448b1d4213297",  # src/moss/wordlists/removed.txt
+    "95caa77b5525f0b575e73e723b2a5da52152669da73b2f2c84a4b148c57e4ccb",  # src/moss/wordlists/surnames.txt
+    "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",  # src/moss/wordlists/words-1.txt
+    "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",  # src/moss/wordlists/words-2.txt
+    "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",  # src/moss/wordlists/words-3.txt
+    "92eaa07f116130ce896c4f83c1208236dd8feb7d096ede73ebe51ee38772b89f",  # src/moss/wordlists/words-4.txt
+    "3f402a76138479b7fe93b5963f018d8fba86fb71447081c717be9ddb7df3d86d",  # src/moss/wordlists/words-5.txt
+    "6f5d775f58fca4323d34f287e2a58114d7c2c36f36e264318bab99c68d610089",  # src/moss/wordlists/words-6.txt
+    "f62839d4caf3ff2a88943efb1ac4a81725d73a6ce72b99a829b33e8ff82bfe1f",  # src/moss/wordlists/words-7.txt
+    "3830104714aa23f04821b1ec19ed853029d8e802f9057e53d5dc06f722fe8d51",  # src/moss/wordlists/words-8.txt
+    "fa91078852868a3f0858e814d9a740c3bdbdcf692155d6be8a7f255566917cc5",  # src/moss/wordlists/words-9.txt
+)
 
 _TOKEN: Final = re.compile(r"[^\W_]+")
 _RUN: Final = re.compile(r"\d(?:[^\w]{0,3}\d)*")

@@ -1,5 +1,6 @@
 Abholzeit
 Abholzeiten
+Abholzettel
 ADAC
 AG
 AGs
@@ -98,6 +99,9 @@ Ferienbetreuung
 Ferienlager
 Ferienprogramm
 Feuchttücher
+Fiebersaft
+Fleckensalz
+Flötenunterricht
 Fotobuch
 Fototermin
 Fr
@@ -117,6 +121,7 @@ Geburtstagseinladung
 Geburtstagskuchen
 Geburtstagstorte
 Gelbsack
+Gemüsesticks
 ggf
 Gitarrenunterricht
 GmbH
@@ -153,6 +158,7 @@ iPad
 iPhone
 Joggen
 Kalendereintrag
+Kapuzenpulli
 Karnevalskostüm
 Karnevalszug
 Kaufland
@@ -181,12 +187,15 @@ Klassenchat
 Klassenfest
 Klassenfoto
 Kleiderbasar
+Kleiderspende
 Klettergerüst
 Kletterpark
 km
 Kofferpacken
 Kommunionsunterricht
 Konfirmandenunterricht
+Krankmeldung
+Kuchenbasar
 Kuchenbuffet
 Kuchenform
 Kuchenspende
@@ -194,6 +203,7 @@ Kuchenspenden
 Küchenpapier
 Kürbissuppe
 Kursgebühr
+Kuscheldecke
 Kuscheltuch
 KW
 Ladekabel
@@ -206,9 +216,10 @@ Lego
 Lernentwicklungsgespräch
 Lernplakat
 LG
-Lidl
 LKW
 Lkw
+Lunchbox
+Malkittel
 Mandelmilch
 Martinsumzug
 Mathearbeit
@@ -232,15 +243,18 @@ Nebenkostenabrechnung
 Netto
 Nintendo
 Notbetreuung
+Notfallnummer
 Nov
 Nr
 nussfrei
+Obstbecher
 Obstteller
 ÖPNV
 Ok
 ok
 Okt
 Onlinetermin
+Osterkörbchen
 Packliste
 Paketdienst
 Paketshop
@@ -284,6 +298,7 @@ Sa
 Sammelgeschenk
 Sammelkarten
 Sandspielzeug
+Saugroboter
 Schichtplan
 Schließtag
 Schließtage
@@ -320,7 +335,9 @@ Spielgruppe
 Spieltreff
 Sportbeutel
 Sportsachen
+Sportzeug
 Spülmaschinensalz
+Spülschwamm
 Spültabs
 Std
 Stickeralbum
@@ -333,9 +350,7 @@ Tennisstunde
 Terminerinnerung
 Theaterprobe
 Todo
-Tonie
 Toniebox
-Tonies
 Topfschlagen
 Tragetuch
 Trainingszeiten
@@ -353,6 +368,7 @@ USB
 usw
 Vereinsbeitrag
 Vereinsfest
+Vertretungsplan
 VG
 Videoanruf
 vllt
@@ -365,6 +381,7 @@ Vorschulkinder
 Waldkindergarten
 Waldtag
 Wallbox
+Wechselkleidung
 Wechselsachen
 Wechselwäsche
 Weichspüler
@@ -382,5 +399,6 @@ Wlan
 Wochenplan
 YouTube
 zB
+Zeckenzange
 Zeugnisausgabe
 Zoobesuch

@@ -3,16 +3,19 @@
 The lists stand in `wordlists/`:
 - `words-1.txt` to `words-9.txt`: the file `words` of https://github.com/enz/german-wordlist, commit
   1071d87d9535b57b80ec076c699f2578a28ee9dc, unchanged and cut into nine parts at line ends. CC0 1.0, see `cc0.txt`.
-- `removed.txt`, `cities.txt`: first names, surnames and cities that stand in that list but are no ordinary words. One
-  name per line, behind it the forms that stay allowed because they are words of their own ("Frank frank Franken").
+- `removed.txt`, `cities.txt`: first names, surnames and cities that stand in that list but are no ordinary words, and
+  words made from them ("Fritzchen", "Kölner"). One name per line, behind it the forms that stay allowed because they
+  are words of their own ("Frank frank").
 - `extra.txt`: abbreviations and household words the list does not have.
-- `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike.
+- `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Behind the
+  name stand the small spellings that are another word ("Will will").
 
 Every file is public and exempt from the leak check by its hash: read the comment at `leakcheck.PUBLIC_BLOBS` before you
 change one. `scripts/wordlist_candidates.py` finds the candidates for the two name lists again.
 """
 
 import hashlib
+import threading
 import unicodedata
 from collections.abc import Iterator, Mapping, Set
 from dataclasses import dataclass
@@ -24,14 +27,23 @@ from moss import leakcheck
 
 _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
-_PARTS_SHA256: Final = "20095928ca70974fb5d86e44f10181cee16e2831b0d4b1a4ddd12c261aebc5e9"  # of the nine parts joined
 _SHA256: Final = {
-    "cities.txt": "ebc404309e18fff40bb1d40b5e71c7e2e3c99f1664207a3c4bea9fe766ece897",
-    "extra.txt": "2f000e3b9a27d7d9fb64b830be70b42449746256ee7c3da5c1e778dd8a8264ff",
-    "removed.txt": "5f68627d9594485debfd18ab3e894a6d6cc0cea1e7755102308a612f05dd5696",
-    "surnames.txt": "95caa77b5525f0b575e73e723b2a5da52152669da73b2f2c84a4b148c57e4ccb",
+    "cities.txt": "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",
+    "extra.txt": "5f7845900019d7e556c9f81b746290a4e9d3080d8e2964c2a12a99c61abd3564",
+    "removed.txt": "299a0be1280f64332bc8600ba675e09fd6a5cb94ad4a741b60d5d115e380405c",
+    "surnames.txt": "ca4d8f542b9bb84720d2502b90353dfcfbd7e3ff165d465b346174e4ce9c9efe",
+    "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
+    "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
+    "words-3.txt": "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",
+    "words-4.txt": "92eaa07f116130ce896c4f83c1208236dd8feb7d096ede73ebe51ee38772b89f",
+    "words-5.txt": "3f402a76138479b7fe93b5963f018d8fba86fb71447081c717be9ddb7df3d86d",
+    "words-6.txt": "6f5d775f58fca4323d34f287e2a58114d7c2c36f36e264318bab99c68d610089",
+    "words-7.txt": "f62839d4caf3ff2a88943efb1ac4a81725d73a6ce72b99a829b33e8ff82bfe1f",
+    "words-8.txt": "3830104714aa23f04821b1ec19ed853029d8e802f9057e53d5dc06f722fe8d51",
+    "words-9.txt": "fa91078852868a3f0858e814d9a740c3bdbdcf692155d6be8a7f255566917cc5",
 }
 _ENDINGS: Final = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")  # plan D7
+_LOCK: Final = threading.Lock()
 _UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
 
 
@@ -43,7 +55,7 @@ class WordListError(Exception):
 class Vocabulary:
     known: Set[str]
     removed: Mapping[str, Set[str]]  # folded name -> the forms of it that stay allowed, as written
-    surnames: Set[str]  # folded
+    surnames: Mapping[str, Set[str]]  # folded name -> the small spellings that are another word
 
 
 def _read(name: str) -> bytes:
@@ -60,23 +72,26 @@ def _lines(name: str) -> list[str]:
     return data.decode("utf-8").splitlines()
 
 
+def _entries(*names: str) -> dict[str, Set[str]]:
+    """Folded name -> the forms written behind it."""
+    lines = [line.split(" ") for name in names for line in _lines(name)]
+    return {_fold(name): frozenset(forms) for name, *forms in lines}
+
+
 @cache
-def load() -> Vocabulary:
-    """The lists, read on first use and kept. Raises WordListError; a failure is not kept."""
-    parts = [_read(name) for name in _PARTS]
-    digest = hashlib.sha256()
-    for part in parts:
-        digest.update(part)
-    if digest.hexdigest() != _PARTS_SHA256:
-        raise WordListError(f"word list unusable: {_PARTS[0]} to {_PARTS[-1]}")
+def _load() -> Vocabulary:
     known: set[str] = set()
-    while parts:  # one part at a time: a second full copy as text would double the peak
-        known.update(parts.pop().decode("utf-8").splitlines())
+    for name in _PARTS:  # one part at a time: a second full copy as text would double the peak
+        known.update(_lines(name))
     for word in _lines("extra.txt"):
         known |= {word, word.lower()}  # "TÜV" is typed "tüv"
-    entries = [line.split(" ") for name in ("removed.txt", "cities.txt") for line in _lines(name)]
-    removed = {_fold(name): frozenset(kept) for name, *kept in entries}
-    return Vocabulary(known, removed, frozenset(map(_fold, _lines("surnames.txt"))))
+    return Vocabulary(known, _entries("removed.txt", "cities.txt"), _entries("surnames.txt"))
+
+
+def load() -> Vocabulary:
+    """The lists, read on first use and kept. Raises WordListError; a failure is not kept."""
+    with _LOCK:  # two threads at the first call would each build a vocabulary and pass the memory limit
+        return _load()
 
 
 def _fold(text: str) -> str:
@@ -102,11 +117,23 @@ def is_known(word: str, sentence_start: bool) -> bool:
     if word in vocabulary.known:
         return True
     first, rest = word[:1], word[1:]
-    if first.islower():
-        return first.upper() + rest in vocabulary.known
-    return sentence_start and first.lower() + rest in vocabulary.known
+    if not first.islower() and not sentence_start:
+        return False
+    other = (first.upper() if first.islower() else first.lower()) + rest
+    # The removal check above saw the word as written. A letter whose other case is another letter (dotless i) would
+    # turn an unremoved spelling into a removed name here.
+    return other in vocabulary.known and _fold(other) == _fold(word)
 
 
 def is_surname(word: str) -> bool:
-    """True if a word of the vocabulary is also a surname in Germany, in any case and with any ending. No weekdays."""
-    return not load().surnames.isdisjoint(_stems(word))
+    """True if a word of the vocabulary is also a surname in Germany, alone or with an ending. No weekdays.
+
+    A small word that is another word does not count: "will", "kochen"."""
+    vocabulary = load()
+    word = unicodedata.normalize("NFC", word)
+    folded, *shorter = _stems(word)
+    if folded in vocabulary.surnames:
+        return word not in vocabulary.surnames[folded]
+    if word[:1].islower() and word in vocabulary.known:
+        return False
+    return any(stem in vocabulary.surnames for stem in shorter)

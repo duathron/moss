@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -150,9 +151,9 @@ def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     folder = tmp_path / "wordlists"
     shutil.copytree(LISTS, folder)
     monkeypatch.setattr(words, "_DIR", folder)
-    words.load.cache_clear()
+    words._load.cache_clear()
     yield folder
-    words.load.cache_clear()
+    words._load.cache_clear()
 
 
 def test_unchanged_lists_load(copy: Path) -> None:
@@ -179,8 +180,7 @@ def test_a_changed_or_missing_list_refuses(copy: Path, name: str, damage: Callab
     damage(copy / name)
     with pytest.raises(words.WordListError) as caught:
         words.is_known("Haus", False)
-    # the parts have one common hash, so a changed part is reported as the whole list
-    assert str(caught.value) in (f"word list unusable: {name}", "word list unusable: words-1.txt to words-9.txt")
+    assert str(caught.value) == f"word list unusable: {name}"
     with pytest.raises(words.WordListError):  # the refusal stays, also for the other question
         words.is_surname("Koch")
 
@@ -193,12 +193,53 @@ def test_two_parts_swapped_refuse(copy: Path) -> None:
         words.load()
 
 
+def test_a_moved_boundary_between_two_parts_refuses(copy: Path) -> None:
+    """The nine parts joined are unchanged, but the words at the cut would become fragments."""
+    one, two = (copy / PARTS[0]).read_bytes(), (copy / PARTS[1]).read_bytes()
+    (copy / PARTS[0]).write_bytes(one[:-4])
+    (copy / PARTS[1]).write_bytes(one[-4:] + two)
+    with pytest.raises(words.WordListError):
+        words.load()
+
+
+def test_a_repaired_list_loads_after_a_failure(copy: Path) -> None:
+    good = (copy / "extra.txt").read_bytes()
+    flip(copy / "extra.txt")
+    with pytest.raises(words.WordListError):
+        words.load()
+    (copy / "extra.txt").write_bytes(good)
+    assert words.is_known("Haus", False)
+
+
+def test_two_threads_at_the_first_call_load_once(copy: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[str] = []
+    real, together = words._read, threading.Barrier(4)
+
+    def read(name: str) -> bytes:
+        reads.append(name)
+        return real(name)
+
+    def call() -> None:
+        together.wait(10)
+        found.append(words.load())
+
+    found: list[words.Vocabulary] = []
+    monkeypatch.setattr(words, "_read", read)
+    threads = [threading.Thread(target=call, daemon=True) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert sorted(reads) == sorted([*PARTS, *OWN])
+    assert len(found) == 4 and len({id(vocabulary) for vocabulary in found}) == 1
+
+
 def test_the_lists_are_read_on_first_use_and_once() -> None:
     code = (
         "from moss import words\n"
-        "assert words.load.cache_info().misses == 0\n"
+        "assert words._load.cache_info().misses == 0\n"
         "words.is_known('Haus', False), words.is_known('Haus', True), words.is_surname('Koch')\n"
-        "assert words.load.cache_info().misses == 1\n"
+        "assert words._load.cache_info().misses == 1\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=25, check=False)  # noqa: S603
     assert (done.returncode, done.stderr) == (0, b"")
@@ -218,7 +259,11 @@ def test_the_interface_v1b_calls() -> None:
     # T17 and D3: names, cities, their endings, small and capital; T8; words that are in no list at all
     "Meier Meiers meier Huber Laura laura Lauras Hans Moritz Erika Milan Milans Till Tim tim till Bremen Kiel Kiels "
     "Hamm hamm Frank Franks Rosa Rosas franks Müller Feldmann Gottfried Mkia Mika Xqzt Rose Jasmin Dan Weber "
-    "Landaus Lauterbachs Mio".split(),
+    "Landaus Lauterbachs Mio Tonie Tonies Lidl Miko Luk Altan Jarl Devon Summer Dolly Elle Penny "
+    # mainly a name, also small or with an ending; made from a removed name
+    "malte lasse andre menno maxie Beringen Pietschen Schmitzen Heden Rexen Selchen Kluges Ernstes Lenzes "
+    "Kölner Kölners Kölnern Kölnerin Bremer Münchner kölnischer Berlinerin Berlinern "
+    "Fritzchen Röschen Müllerchen".split(),
 )
 def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [False, False]
@@ -229,13 +274,14 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
     # T17, T8b, D3 "function word", D5 "stays"; forms of removed names that are plain words
     "frank rosa Essen essen Papiertonne papiertonne Koch Sommer Mai August nur Kuchen geburtstag TÜV tüv WhatsApp "
     "whatsapp dann Rosen Boden Kragen fuhr Benzin Rosenkohl Post Freitag Schwimmkurs im und raus weiß groß Jeans "
-    "Montag Kleid Hafen Tierarzt".split(),
+    "Montag Kleid Hafen Tierarzt Berliner Hamburger Wiener Frankfurter Krakauer berliner Tore Gans Laien Pflaumen "
+    "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
 
 
-@pytest.mark.parametrize("word", ["Nur", "Davor", "Und", "Schnell", "Kommt", "Tüv", "Warmes"])
+@pytest.mark.parametrize("word", ["Dann", "Nur", "Davor", "Und", "Schnell", "Kommt", "Tüv", "Warmes"])
 def test_a_capital_that_only_a_sentence_start_explains(word: str) -> None:
     assert (words.is_known(word, True), words.is_known(word, False)) == (True, False)
 
@@ -293,9 +339,48 @@ def test_null_control_without_the_endings_forms_get_through(monkeypatch: pytest.
 def test_a_kept_form_belongs_to_its_name_and_is_known() -> None:
     entries = removed()
     foreign = sum(words._fold(name) not in words._stems(form) for name, forms in entries.items() for form in forms)
-    useless = sum(not words.is_known(form, False) for forms in entries.values() for form in forms)
+    useless = sum(not words.is_known(form, True) for forms in entries.values() for form in forms)
     same = sum(name in forms for name, forms in entries.items())
     assert (foreign, useless, same) == (0, 0, 0), "removed.txt or cities.txt"
+
+
+def test_words_made_from_a_removed_name_are_removed_too() -> None:
+    """The numbers count ordinary words that only look like one ("Hammer", "Berliner", "Söhnchen"), all read by hand.
+    Another number means: look at the difference with `words._fold` and decide for each word."""
+    by_fold: dict[str, list[str]] = {}
+    for word in words.load().known:
+        by_fold.setdefault(words._fold(word), []).append(word)
+
+    def left(name: str, endings: str) -> int:
+        names = [words._fold(line.split(" ")[0]) for line in lines(name)]
+        made = {word for key in names for ending in endings.split() for word in by_fold.get(key + ending, ())}
+        return sum(words.is_known(word, True) for word in made)
+
+    assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 34)
+
+
+def test_no_letter_opens_a_removed_name_by_its_other_case() -> None:
+    """Every code point whose upper or lower case is the first letter of a removed name, for example dotless i."""
+    first: dict[str, list[str]] = {}
+    for name in removed():
+        first.setdefault(name[0], []).append(name)
+    kept = {form for forms in removed().values() for form in forms}
+    tried, wrong = set(), 0
+    for letter in map(chr, range(sys.maxunicode + 1)):
+        for other in {letter.upper(), letter.lower(), letter.title(), letter.casefold()} & {*first}:
+            for word in (letter + name[1:] for name in first[other]):
+                tried.add(letter)
+                wrong += word not in kept and (words.is_known(word, False) or words.is_known(word, True))
+    assert "ı" in tried and "i" in tried
+    assert wrong == 0
+
+
+def test_no_word_is_known_through_another_letter() -> None:
+    """The other case of a word must have the same folded form, because the removal check saw only that."""
+    odd = [c for c in map(chr, range(sys.maxunicode + 1)) if words._fold(c.upper()) != words._fold(c)]
+    assert "ı" in odd
+    known = {word[1:] for word in words.load().known if word[0] == "I"}
+    assert sum(words.is_known(c + rest, True) for c in odd if c.upper() == "I" for rest in known) == 0
 
 
 def test_a_name_stands_once_in_the_two_removal_files() -> None:
@@ -317,14 +402,17 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
 @pytest.mark.parametrize(
     "word",
     "Koch Sommer Klein Wolf Berg Vogel Kochs koch Kochs’ Koch's Koch’s Sommers Winter Schwarz Schwarzens Weiß Weiss "
-    "Groß Gross Jäger Jaeger König KOENIG Post Bauer Müller Huber Muster".split(),
+    "Groß Gross Jäger Jaeger König KOENIG Post Bauer Müller Huber Muster Will Muss Vögel Voegel "
+    "Vögels Lidl Licht klein wolf berg".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
 
 
 @pytest.mark.parametrize(
-    "word", ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
+    "word",
+    ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
+    + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split(),
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)
@@ -338,4 +426,16 @@ def test_weekdays_are_never_surnames() -> None:
 
 def test_every_surname_on_the_list_is_a_word_of_the_vocabulary() -> None:
     base = {words._fold(word) for name in PARTS for word in lines(name)}
-    assert sum(words._fold(word) not in base for word in lines("surnames.txt")) == 0, "surnames.txt"
+    names = [words._fold(line.split(" ")[0]) for line in lines("surnames.txt")]
+    assert sum(name not in base for name in names) == 1, "surnames.txt"  # "Lidl", asked for by the gate
+    assert len(set(names)) == len(names), "surnames.txt"
+
+
+def test_a_small_spelling_behind_a_surname_is_its_own_word() -> None:
+    entries = [line.split(" ") for line in lines("surnames.txt")]
+    odd = sum(
+        form != form.lower() or words._fold(form) != words._fold(name) or form not in words.load().known
+        for name, *forms in entries
+        for form in forms
+    )
+    assert odd == 0, "surnames.txt"

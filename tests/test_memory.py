@@ -56,7 +56,7 @@ def test_t19_a_complete_entry_is_stored_as_a_proposal(w: World, kind: str) -> No
 FULL = [
     plan(
         "x" * 100,
-        kind="checkup",
+        kind="season",
         occasion="y" * 100,
         end_on=date(2027, 2, 11),
         target_fixed=False,
@@ -200,6 +200,28 @@ def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
     if bad is not None:
         refused(w, plan(), by=bad if bad != 1 else "1")
     refused(w, plan(), now=bad if bad != 1 else 1.5)
+
+
+def test_a_checkup_without_the_health_flag_is_refused(w: World) -> None:
+    refused(w, plan(kind="checkup"))
+    refused(w, plan(kind="checkup"), private=True)
+    number = add(w.conn, plan(kind="checkup"), health=True)
+    got = memory.entry(w.conn, M1, number)
+    assert got is not None and got.health is True
+
+
+def test_a_plan_becomes_a_checkup_only_with_the_health_flag_and_keeps_it(w: World) -> None:
+    party = add(w.conn, plan())
+    before = dump(w.conn)
+    with pytest.raises(EntryError):
+        memory.propose_change(w.conn, M1, party, plan(kind="checkup"), health=False, now=NOW)
+    assert dump(w.conn) == before
+    checkup = memory.propose_change(w.conn, M1, party, plan(kind="checkup"), health=True, now=NOW)
+    same = memory.propose_change(w.conn, M1, checkup, plan("Später", kind="checkup"), health=False, now=NOW)
+    back = memory.propose_change(w.conn, M1, same, plan(), health=False, now=NOW)
+    got = memory.entry(w.conn, M1, back)
+    assert got is not None and got.content.kind == "occasion"
+    assert got.health is True  # health is only ever added, so the way back does not open it either
 
 
 # A text never ends moss's own quotation marks

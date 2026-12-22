@@ -402,8 +402,8 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
 @pytest.mark.parametrize(
     "word",
     "Koch Sommer Klein Wolf Berg Vogel Kochs koch Kochs’ Koch's Koch’s Sommers Winter Schwarz Schwarzens Weiß Weiss "
-    "Groß Gross Jäger Jaeger König KOENIG Post Bauer Müller Huber Muster Will Muss Vögel Voegel "
-    "Vögels Lidl Licht klein wolf berg".split(),
+    "Groß Gross Jäger Jaeger König KOENIG Bauer Müller Huber Muster Vögel Voegel "
+    "Vögels Lidl Freund Zimmer Lang Schnell klein wolf berg".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
@@ -412,7 +412,12 @@ def test_surnames(word: str) -> None:
 @pytest.mark.parametrize(
     "word",
     ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
-    + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split(),
+    + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split()
+    # rare as a surname, everyday behind a first name (V1b, gate round 1)
+    + "Fest fest Muss Mag Will Holen Früh früh Spät spät Fertig Frei frei Gut gut Neu neu Alt alt Schön schön "
+    "Hort Buch Tasche Eis eis Obst Milch Post Geld Ball Bahn Garten garten Haus haus Kind Kinder Mutter Vater "
+    "Bruder Sohn Gast Mittag Jahr Wandern Weg Platz März Mai August Licht Schuhe Kochen Backen Bayern Boden "
+    "Links".split(),
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)
@@ -431,10 +436,12 @@ def test_every_surname_on_the_list_is_a_word_of_the_vocabulary() -> None:
     assert len(set(names)) == len(names), "surnames.txt"
 
 
-def test_a_small_spelling_behind_a_surname_is_its_own_word() -> None:
+def test_a_spelling_behind_a_surname_is_its_own_word() -> None:
     entries = [line.split(" ") for line in lines("surnames.txt")]
     odd = sum(
-        form != form.lower() or words._fold(form) != words._fold(name) or form not in words.load().known
+        words._fold(name) not in words._stems(form)
+        or not words.is_known(form, True)
+        or (form != form.lower() and words._fold(form) == words._fold(name))  # a capital is the surname itself
         for name, *forms in entries
         for form in forms
     )

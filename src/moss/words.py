@@ -7,8 +7,9 @@ The lists stand in `wordlists/`:
   words made from them ("Fritzchen", "Kölner"). One name per line, behind it the forms that stay allowed because they
   are words of their own ("Frank frank").
 - `extra.txt`: abbreviations and household words the list does not have.
-- `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Behind the
-  name stand the small spellings that are another word ("Will will").
+- `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
+  surnames that are everyday words ("Fest") are left out. Behind a name stand the spellings that are another word, also
+  if only an ending ties them to the name ("Mach mach", "Hau Haus").
 
 Every file is public and exempt from the leak check by its hash: read the comment at `leakcheck.PUBLIC_BLOBS` before you
 change one. `scripts/wordlist_candidates.py` finds the candidates for the two name lists again.
@@ -29,9 +30,9 @@ _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",
-    "extra.txt": "5f7845900019d7e556c9f81b746290a4e9d3080d8e2964c2a12a99c61abd3564",
+    "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
     "removed.txt": "299a0be1280f64332bc8600ba675e09fd6a5cb94ad4a741b60d5d115e380405c",
-    "surnames.txt": "ca4d8f542b9bb84720d2502b90353dfcfbd7e3ff165d465b346174e4ce9c9efe",
+    "surnames.txt": "c342158579590d3dcc04d889bf3a2a25dac002313f839b941f9fa5398f08b446",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
     "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
     "words-3.txt": "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",
@@ -55,7 +56,8 @@ class WordListError(Exception):
 class Vocabulary:
     known: Set[str]
     removed: Mapping[str, Set[str]]  # folded name -> the forms of it that stay allowed, as written
-    surnames: Mapping[str, Set[str]]  # folded name -> the small spellings that are another word
+    surnames: Set[str]  # folded
+    no_surnames: Set[str]  # the spellings that are another word, as written
 
 
 def _read(name: str) -> bytes:
@@ -85,7 +87,9 @@ def _load() -> Vocabulary:
         known.update(_lines(name))
     for word in _lines("extra.txt"):
         known |= {word, word.lower()}  # "TÜV" is typed "tüv"
-    return Vocabulary(known, _entries("removed.txt", "cities.txt"), _entries("surnames.txt"))
+    surnames = _entries("surnames.txt")
+    no_surnames = frozenset().union(*surnames.values())
+    return Vocabulary(known, _entries("removed.txt", "cities.txt"), frozenset(surnames), no_surnames)
 
 
 def load() -> Vocabulary:
@@ -128,12 +132,14 @@ def is_known(word: str, sentence_start: bool) -> bool:
 def is_surname(word: str) -> bool:
     """True if a word of the vocabulary is also a surname in Germany, alone or with an ending. No weekdays.
 
-    A small word that is another word does not count: "will", "kochen"."""
+    A word that is another word does not count: "will", "Haus", "kochen"."""
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
     folded, *shorter = _stems(word)
+    if word in vocabulary.no_surnames:
+        return False
     if folded in vocabulary.surnames:
-        return word not in vocabulary.surnames[folded]
+        return True
     if word[:1].islower() and word in vocabulary.known:
         return False
     return any(stem in vocabulary.surnames for stem in shorter)

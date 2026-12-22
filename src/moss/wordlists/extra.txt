@@ -1,3 +1,4 @@
+Abgeben
 Abholzeit
 Abholzeiten
 Abholzettel
@@ -27,6 +28,7 @@ Babytrage
 Badesachen
 Bahntickets
 Ballettunterricht
+Basteln
 Bastelnachmittag
 Bastelsachen
 Blumengießen
@@ -62,6 +64,7 @@ DVD
 eBay
 Ebike
 Edeka
+Einkaufen
 Einkaufszettel
 Einladungskarte
 Einladungskarten
@@ -103,6 +106,7 @@ Fiebersaft
 Fleckensalz
 Flötenunterricht
 Fotobuch
+Fotografieren
 Fototermin
 Fr
 Freizeitpark
@@ -132,9 +136,11 @@ Grillabend
 Grillwürstchen
 Großelterntag
 Gruppenchat
+Gürtelprüfung
 Haareschneiden
 Haarspange
 Hähnchenbrust
+Häkeln
 Hafermilch
 Halloweenkostüm
 Handballtraining
@@ -147,6 +153,7 @@ Hochbett
 Hochstuhl
 Hochzeitseinladung
 Hockeytraining
+Holen
 Homeoffice
 HU
 IBAN
@@ -165,6 +172,7 @@ Kaufland
 Kellerschlüssel
 Kfz
 kg
+Kicken
 Kinderbetreuung
 Kinderfreibetrag
 Kindergartenfest
@@ -191,6 +199,7 @@ Kleiderspende
 Klettergerüst
 Kletterpark
 km
+Kochen
 Kofferpacken
 Kommunionsunterricht
 Konfirmandenunterricht
@@ -204,6 +213,7 @@ Küchenpapier
 Kürbissuppe
 Kursgebühr
 Kuscheldecke
+Kuscheln
 Kuscheltuch
 KW
 Ladekabel
@@ -215,6 +225,7 @@ LED
 Lego
 Lernentwicklungsgespräch
 Lernplakat
+Lesenacht
 LG
 LKW
 Lkw
@@ -237,8 +248,10 @@ Mo
 moss
 Mrz
 Musikstunde
+Musizieren
 Nachmittagsbetreuung
 Nachmittagsprogramm
+Nähen
 Nebenkostenabrechnung
 Netto
 Nintendo
@@ -255,6 +268,7 @@ ok
 Okt
 Onlinetermin
 Osterkörbchen
+Ostsee
 Packliste
 Paketdienst
 Paketshop
@@ -278,6 +292,7 @@ Quetschbeutel
 Quetschie
 Quetschies
 Rabattcode
+Radeln
 Rasenmähen
 rausbringen
 rausgebracht
@@ -300,6 +315,7 @@ Sammelkarten
 Sandspielzeug
 Saugroboter
 Schichtplan
+Schlafen
 Schließtag
 Schließtage
 Schließzeit
@@ -349,12 +365,14 @@ Tenniskurs
 Tennisstunde
 Terminerinnerung
 Theaterprobe
+Toben
 Todo
 Toniebox
 Topfschlagen
 Tragetuch
 Trainingszeiten
 Trauerkarte
+Trinken
 Trinkflasche
 Trinkflaschen
 Tshirt
@@ -364,6 +382,7 @@ Turntasche
 TV
 Übernachtungsparty
 Übungsleiter
+Umziehen
 USB
 usw
 Vereinsbeitrag
@@ -398,6 +417,7 @@ WLAN
 Wlan
 Wochenplan
 YouTube
+Zahnen
 zB
 Zeckenzange
 Zeugnisausgabe

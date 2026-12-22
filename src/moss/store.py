@@ -17,6 +17,22 @@ log = logging.getLogger(__name__)
 
 MIN_SQLITE: Final = (3, 51, 3)  # sqlite.org/wal.html: WAL-reset bug in 3.7.0 to 3.51.2, fixed in 3.51.3
 MOSS_APP_ID: Final = 0x6D6F7373  # ASCII "moss"
+
+
+def _is_day(column: str) -> str:
+    """SQL: the text is a day YYYY-MM-DD that exists, as `date.fromisoformat` reads it.
+
+    Not with SQLite's date functions: what they make of '24:00' or of a day too many differs between versions.
+    """
+    year, month, day = f"substr({column}, 1, 4)", f"substr({column}, 6, 2)", f"substr({column}, 9, 2)"
+    return (
+        f"octet_length({column}) = 10 AND {column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+        f" AND {year} >= '0001' AND {month} BETWEEN '01' AND '12' AND {day} BETWEEN '01' AND CASE"
+        f" WHEN {month} IN ('04', '06', '09', '11') THEN '30' WHEN {month} <> '02' THEN '31'"
+        f" WHEN {year} % 4 = 0 AND ({year} % 100 <> 0 OR {year} % 400 = 0) THEN '29' ELSE '28' END"
+    )
+
+
 MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
     (
         "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
@@ -114,59 +130,59 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
 BEGIN SELECT RAISE(ABORT, 'entry is fixed'); END""",
         """CREATE TRIGGER entry_health BEFORE UPDATE OF health ON entry WHEN NEW.health < OLD.health
 BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
-        """CREATE TABLE plan (
+        f"""CREATE TABLE plan (
   entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
   kind TEXT NOT NULL CHECK (kind IN ('occasion', 'mail', 'season', 'checkup')),
   occasion TEXT NOT NULL CHECK (length(occasion) BETWEEN 1 AND 100),
-  target_on TEXT NOT NULL CHECK (date(target_on) IS target_on),
-  end_on TEXT CHECK (end_on IS NULL OR (date(end_on) IS end_on AND end_on >= target_on)),
+  target_on TEXT NOT NULL CHECK ({_is_day("target_on")}),
+  end_on TEXT CHECK (end_on IS NULL OR ({_is_day("end_on")} AND end_on >= target_on)),
   target_fixed INTEGER NOT NULL CHECK (target_fixed IN (0, 1)),
   origin TEXT NOT NULL CHECK (origin IN ('person', 'text', 'outlook', 'code')),
   about INTEGER REFERENCES entry(id) ON DELETE SET NULL,
   questions TEXT CHECK (questions IS NULL OR length(questions) BETWEEN 1 AND 3000),
   note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500)
 ) STRICT""",
-        """CREATE TABLE step (
+        f"""CREATE TABLE step (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
   text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
-  due_on TEXT NOT NULL CHECK (date(due_on) IS due_on),
+  due_on TEXT NOT NULL CHECK ({_is_day("due_on")}),
   due_fixed INTEGER NOT NULL CHECK (due_fixed IN (0, 1)),
   owner TEXT NOT NULL CHECK (owner IN ('open', 'both', 'member')),
   member_id INTEGER REFERENCES member(id),
   status TEXT NOT NULL CHECK (status IN ('open', 'done', 'dropped')),
   CHECK ((owner = 'member') = (member_id IS NOT NULL))
 ) STRICT""",
-        """CREATE TABLE rhythm (
+        f"""CREATE TABLE rhythm (
   entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
   text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 100),
-  first_on TEXT NOT NULL CHECK (date(first_on) IS first_on),
+  first_on TEXT NOT NULL CHECK ({_is_day("first_on")}),
   every INTEGER NOT NULL CHECK (every BETWEEN 1 AND 99),
   unit TEXT NOT NULL CHECK (unit IN ('week', 'month')),
   lead_days INTEGER NOT NULL CHECK (lead_days BETWEEN 0 AND 365),
-  at TEXT CHECK (at IS NULL OR strftime('%H:%M', at) IS at)
+  at TEXT CHECK (at IS NULL OR (octet_length(at) = 5 AND at GLOB '[0-2][0-9]:[0-5][0-9]' AND at < '24'))
 ) STRICT""",
-        """CREATE TABLE stock (
+        f"""CREATE TABLE stock (
   entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
   label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 100),
   amount INTEGER NOT NULL CHECK (amount >= 0),
-  counted_on TEXT NOT NULL CHECK (date(counted_on) IS counted_on),
+  counted_on TEXT NOT NULL CHECK ({_is_day("counted_on")}),
   per_day INTEGER NOT NULL CHECK (per_day >= 1),
   lead_days INTEGER NOT NULL CHECK (lead_days >= 0),
   buffer_days INTEGER NOT NULL CHECK (buffer_days >= 0)
 ) STRICT""",
-        """CREATE TABLE fact (
+        f"""CREATE TABLE fact (
   entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('person', 'animal', 'place', 'institution', 'practice', 'circumstance')),
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND CASE kind WHEN 'circumstance' THEN 200 ELSE 100 END),
   nicknames TEXT CHECK (nicknames IS NULL OR length(nicknames) BETWEEN 1 AND 500),
   role TEXT CHECK (role IS NULL OR role IN ('child', 'parent', 'relative', 'other')),
-  born_on TEXT CHECK (born_on IS NULL OR date(born_on) IS born_on),
+  born_on TEXT CHECK (born_on IS NULL OR ({_is_day("born_on")})),
   foot_length_mm INTEGER CHECK (foot_length_mm IS NULL OR foot_length_mm BETWEEN 50 AND 400),
   foot_width_mm INTEGER CHECK (foot_width_mm IS NULL OR foot_width_mm BETWEEN 20 AND 200),
   shoe_size INTEGER CHECK (shoe_size IS NULL OR shoe_size BETWEEN 10 AND 60),
-  measured_on TEXT CHECK (measured_on IS NULL OR date(measured_on) IS measured_on),
+  measured_on TEXT CHECK (measured_on IS NULL OR ({_is_day("measured_on")})),
   CHECK ((kind = 'person') = (role IS NOT NULL)),
   CHECK (kind = 'person' OR measured_on IS NULL),
   CHECK ((measured_on IS NULL) = (foot_length_mm IS NULL AND foot_width_mm IS NULL AND shoe_size IS NULL)),
@@ -181,13 +197,13 @@ BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
   source_reminder INTEGER REFERENCES reminder(id),
   CHECK (source_entry IS NULL OR source_reminder IS NULL)
 ) STRICT""",
-        """CREATE TABLE question (
+        f"""CREATE TABLE question (
   member_id INTEGER PRIMARY KEY REFERENCES member(id),
   action TEXT NOT NULL CHECK (action IN ('activate', 'forget', 'done', 'move', 'drop', 'assign')),
   entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
   step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
   reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
-  new_due TEXT CHECK (new_due IS NULL OR date(new_due) IS new_due),
+  new_due TEXT CHECK (new_due IS NULL OR ({_is_day("new_due")})),
   new_owner TEXT CHECK (new_owner IS NULL OR new_owner IN ('open', 'both', 'member')),
   new_member INTEGER REFERENCES member(id),
   asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
@@ -198,11 +214,11 @@ BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
   CHECK ((action = 'assign') = (new_owner IS NOT NULL)),
   CHECK ((new_owner IS 'member') = (new_member IS NOT NULL))
 ) STRICT""",
-        """CREATE TABLE notice (
+        f"""CREATE TABLE notice (
   member_id INTEGER NOT NULL REFERENCES member(id),
   kind TEXT NOT NULL CHECK (kind IN ('daily', 'weekly', 'followup', 'deadline', 'rhythm')),
   item INTEGER NOT NULL CHECK (item >= 0),
-  day TEXT NOT NULL CHECK (date(day) IS day),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
   counts INTEGER NOT NULL CHECK (counts IN (0, 1)),
   at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
   PRIMARY KEY (member_id, kind, item, day),

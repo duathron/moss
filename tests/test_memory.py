@@ -126,7 +126,7 @@ BAD = [
     rhythm(every=0),
     rhythm(unit="day"),
     rhythm(lead_days=-1),
-    rhythm(at="19:00"),
+    *[rhythm(at=v) for v in ("19:00", "24:00")],
     rhythm(at=time(19, 0, 30)),
     stock(HIDDEN),
     stock(amount=-1),

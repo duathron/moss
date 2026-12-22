@@ -6,6 +6,8 @@ import sqlite3
 import stat
 import threading
 import warnings
+from collections.abc import Callable
+from datetime import date, time
 from pathlib import Path
 
 import pytest
@@ -1102,7 +1104,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "643b3b776224ca460a0b39718fedcf166e01fe17b493573f5e9decbdd036a370",
         "1bb3f97664d0cf7fb312c294c087f46060e5db7f8df7d94321e729c490b14a07",
         "bfc3d651786c7c447ff754a3c474ad1b365c83ffdc6c6181b317f1687f5f60be",
-        "f9c48246f9d98de021ca43ecf05478a8fa4b7f7f701c9c95bd1d913481c5d21f",
+        "c5056528b9b78fca468ebb50085e87085d79852d941a1d1e8bd21888aa58366b",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1856,7 +1858,11 @@ def test_t1_content_accepts(memo: sqlite3.Connection, sql: str, args: tuple[obje
     accepts(memo, sql, *args)
 
 
-BAD_DAYS = ("2027-02-30", "2027-2-3", "12:00", "", "2461000", "2027-03-14 10:00")
+BAD_DAYS = ("2027-02-30", "2027-2-3", "12:00", "", "2461000", "2027-03-14 10:00", "2027-03-14 24:00", "now")
+BAD_DAYS += ("0000-01-01", "2027-13-01", "2027-00-10", "2027-01-00", "2027-02-29", "2027-01-05\0", 2461000, 5.5)
+BAD_DAYS += (b"2027-01-05",)
+BAD_CLOCKS = ("24:00", "24:59", "23:60", "7:00", "19:00:00", "", "now", "12:00Z", "19:00\0", "1９:00", 1900, 0.5)
+BAD_CLOCKS += (b"19:00",)
 
 
 @pytest.mark.parametrize(
@@ -1888,7 +1894,7 @@ BAD_DAYS = ("2027-02-30", "2027-2-3", "12:00", "", "2461000", "2027-03-14 10:00"
         *[(RHYTHM, put(OK_RHYTHM, p2=v)) for v in (0, 100, None)],
         (RHYTHM, put(OK_RHYTHM, p3="day")),
         *[(RHYTHM, put(OK_RHYTHM, p4=v)) for v in (-1, 366, None)],
-        *[(RHYTHM, put(OK_RHYTHM, p5=v)) for v in ("24:00", "7:00", "19:00:00", "")],
+        *[(RHYTHM, put(OK_RHYTHM, p5=v)) for v in BAD_CLOCKS],
         *[(STOCK, put(OK_STOCK, p0=t)) for t in ("", T101, None)],
         *[(STOCK, put(OK_STOCK, p1=v)) for v in (-1, None, 1.5)],
         *[(STOCK, put(OK_STOCK, p2=d)) for d in (*BAD_DAYS, None)],
@@ -1948,11 +1954,67 @@ def test_t1_content_refuses(memo: sqlite3.Connection, sql: str, args: tuple[obje
     refuses(memo, sql, *args)
 
 
-def test_t1_now_is_no_date(memo: sqlite3.Connection) -> None:
-    for sql, args in ((PLAN, put(OK_PLAN, p3="now")), (RHYTHM, put(OK_RHYTHM, p1="now"))):
-        with pytest.raises(sqlite3.OperationalError, match="non-deterministic"):
-            memo.execute(sql, args)
-    assert memo.execute("SELECT count(*) FROM rhythm").fetchone() == (0,)
+DAY_COLUMNS = [(PLAN, OK_PLAN, 3), (PLAN, OK_PLAN, 4), (STEP, OK_STEP, 2), (RHYTHM, OK_RHYTHM, 1), (STOCK, OK_STOCK, 2)]
+DAY_COLUMNS += [(FACT, OK_FACT, 4), (FACT, OK_FACT, 8), (NOTICE, OK_NOTICE, 3)]
+DAY_COLUMNS += [(QUESTION, ("move", None, 1, None, "2027-03-14", None, None, 5), 4)]
+DATE_FUNCTIONS = ("date", "time", "datetime", "strftime", "julianday", "unixepoch", "timediff", "current_")
+
+
+def test_t1_the_checks_do_not_lean_on_the_date_functions_of_sqlite(memo: sqlite3.Connection) -> None:
+    """Their answers differ between versions: strftime('%H:%M', '24:00') is '24:00' up to 3.54.0, then '00:00'."""
+    memo.execute("PRAGMA trusted_schema = ON")  # else a function of the test may not stand in a CHECK
+    for name in ("date", "time", "datetime", "strftime"):  # the worst version: it gives everything back unchanged
+        memo.create_function(name, -1, lambda *a: a[-1], deterministic=True)
+    assert memo.execute("SELECT strftime('%H:%M', '24:00'), date('x')").fetchone() == ("24:00", "x")
+    for value in BAD_CLOCKS:
+        refuses(memo, RHYTHM, *put(OK_RHYTHM, p5=value))
+    for sql, row, place in DAY_COLUMNS:
+        for value in BAD_DAYS:
+            refuses(memo, sql, *put(row, **{f"p{place}": value}))
+        accepts(memo, "SAVEPOINT one")
+        accepts(memo, sql, *row)
+        accepts(memo, "ROLLBACK TO one")
+        accepts(memo, "RELEASE one")
+    for statement in store.MIGRATIONS[6]:
+        assert not [f for f in DATE_FUNCTIONS if re.search(rf"\b{f}\s*\(|\bcurrent_", statement, re.I)]
+
+
+def test_t1_the_day_columns_of_the_test_above_are_all_there_are() -> None:
+    names = re.findall(r"^  (\w+_on|day|new_due) TEXT", "\n".join(store.MIGRATIONS[6]), re.M)
+    assert len(names) == len(DAY_COLUMNS) == 9
+
+
+def test_t1_the_checks_know_the_same_days_and_clocks_as_python(memo: sqlite3.Connection) -> None:
+    def stored(sql: str, row: tuple[object, ...]) -> bool:
+        accepts(memo, "SAVEPOINT one")
+        try:
+            memo.execute(sql, row)
+        except sqlite3.IntegrityError:
+            return False
+        finally:
+            accepts(memo, "ROLLBACK TO one")
+            accepts(memo, "RELEASE one")
+        return True
+
+    def known(make: Callable[..., object], *parts: int) -> bool:
+        try:
+            make(*parts)
+        except ValueError:
+            return False
+        return True
+
+    good = 0
+    for y in (0, 1, 1900, 2000, 2023, 2024, 2100, 9999):
+        for m in range(14):
+            for d in range(33):
+                ok = known(date, y, m, d)
+                good += ok
+                assert stored(NOTICE, put(OK_NOTICE, p3=f"{y:04}-{m:02}-{d:02}")) is ok, (y, m, d)
+    assert good == 5 * 365 + 2 * 366
+    for h in range(30):
+        for minute in range(62):
+            ok = known(time, h, minute)
+            assert stored(RHYTHM, put(OK_RHYTHM, p5=f"{h:02}:{minute:02}")) is ok, (h, minute)
 
 
 def test_t1_one_row_per_member_and_per_notice(memo: sqlite3.Connection) -> None:

@@ -1287,10 +1287,11 @@ _ALMOST: Final = (
     re.compile(rf"(?<![^\W_]){_ANY_KIND}[*\\-]{{0,3}}\d", re.IGNORECASE),
 )
 # The whole word around a placeholder: marks in front, the placeholder, perhaps an ending or "-Fest", marks behind it.
+# Only between two placeholders "/" or "-" may stand as well ("KIND_1/KIND_2").
 # Everything else in the same word ("x/KIND_1", "sms:(KIND_1)", "KIND_1?a") could make it part of an address.
 _OPENING, _CLOSING = r"[(\[\"'„“”‚‘’»«]{0,3}", r"[)\]\"'„“”‚‘’»«]{0,3}"
 _REPLY_WORD: Final = re.compile(
-    rf"{_OPENING}{_PLACEHOLDER.pattern}(?:['’]s)?(?:-[^\W\d_]{{1,40}}){{0,3}}-?{_CLOSING}[.,;:!?…]{{0,4}}{_CLOSING}"
+    rf"{_OPENING}(?:{_PLACEHOLDER.pattern}[/-])*{_PLACEHOLDER.pattern}(?:['’]s)?(?:-[^\W\d_]{{1,40}}){{0,3}}-?{_CLOSING}[.,;:!?…]{{0,4}}{_CLOSING}"
 )
 _REPLY_LINK: Final = (
     # any domain form, in any script; not "3.Mai"

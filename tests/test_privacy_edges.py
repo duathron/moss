@@ -584,7 +584,7 @@ def test_nothing_here_is_refused_by_a_fault() -> None:
 # 1: a placeholder comes back only between the marks of a normal sentence
 BESIDE = """💩.ws/KIND_1|sms:?&body=KIND_1|sms:(KIND_1)|data:,KIND_1|x=KIND_1|KIND_1=x|x/KIND_1|KIND_1/x|KIND_1?a
 ?KIND_1|&KIND_1|a.KIND_1|[KIND_1](x)|tel:"KIND_1"|KIND_1:x|x:-KIND_1|KIND_1&x|#KIND_1|+KIND_1|💩KIND_1|KIND_1💩|KIND_1.x
-%KIND_1|x-KIND_1|KIND_1/KIND_1|KIND_1-KIND_1|KIND_1-3|\\KIND_1|KIND_1%20|KIND_1,x|x,KIND_1|KIND_1(x)|Kuchen:KIND_1"""
+%KIND_1|x-KIND_1|KIND_1-3|\\KIND_1|KIND_1%20|KIND_1,x|x,KIND_1|KIND_1(x)|Kuchen:KIND_1"""
 LONE = """💩.ws/x|evil\u0338.com/x|data:,x|sms:?body|x:-3|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|evil-.com"""
 SENTENCE = """(KIND_1)|„KIND_1“, ja|KIND_1s Fest|KIND_1's Fest|KIND_1’s Fest|KIND_1: ja|KIND_1!|KIND_1?|KIND_1...
 KIND_1-Fest|Hallo KIND_1, ja|"KIND_1".|KIND_1; ja|KIND_1 – ja|Kuchen (für KIND_1)!|- KIND_1|„KIND_1.“|KIND_1- und Kuchen
@@ -607,9 +607,40 @@ def test_a_placeholder_in_a_normal_sentence_comes_back(reply: str) -> None:
     assert back(reply) == (want,) and back(f"ja\n{reply}\nja") == (f"ja\n{want}\nja",)
 
 
+PAIRS = [
+    "KIND_1/KIND_2",
+    "KIND_1-KIND_2",
+    "KIND_1/KIND_2/KIND_1",
+    "(KIND_1/KIND_2).",
+    "KIND_1/KIND_2-Fest",
+    "KIND_1s/KIND_2s",
+]
+NO_PAIRS = """x.de/KIND_1/KIND_2|https://KIND_1/KIND_2|sms:KIND_1/KIND_2|/KIND_1/KIND_2|x/KIND_1/KIND_2|KIND_1/KIND_2/x
+KIND_1/KIND_2/|KIND_1//KIND_2|KIND_1/-KIND_2|KIND_1.KIND_2|KIND_1&KIND_2|KIND_1=KIND_2|KIND_1,KIND_2|KIND_1:KIND_2
+KIND_1/KIND_2?a|KIND_1/KIND_2.de|KIND_1/KIND_3|KIND_1/LINK_1|💩KIND_1/KIND_2"""
+
+
+def pair(reply: str) -> tuple[str, ...] | None:
+    result = send("Mika und Ben, siehe https://example.org")
+    assert isinstance(result, Filtered) and "KIND_2" in result.texts[0] and "LINK_1" in result.texts[0]
+    return privacy.restore(result, [(reply, 500)])
+
+
+@pytest.mark.parametrize("reply", PAIRS)
+def test_a_slash_or_hyphen_between_two_placeholders_comes_back(reply: str) -> None:
+    want = reply.replace("KIND_1", "Mika").replace("KIND_2", "Ben")
+    assert pair(reply) == (want,) and pair(f"mit {reply} heute") == (f"mit {want} heute",)
+
+
+@pytest.mark.parametrize("reply", re.split(r"[|\n]", NO_PAIRS))
+def test_anything_else_around_or_in_a_pair_is_invalid(reply: str) -> None:
+    assert pair(reply) is None and pair(f"mit {reply} heute") is None
+
+
 def test_null_control_without_the_allow_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(privacy, "_REPLY_WORD", re.compile(r"\S+"))
     assert back("x=KIND_1") == ("x=Mika Muster",) and back("#KIND_1") == ("#Mika Muster",)
+    assert pair("x/KIND_1/KIND_2") == ("x/Mika/Ben",)
 
 
 # 2: parts of health words

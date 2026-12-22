@@ -57,8 +57,12 @@ PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "5f68627d9594485debfd18ab3e894a6d6cc0cea1e7755102308a612f05dd5696",  # src/moss/wordlists/removed.txt
     "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",  # src/moss/wordlists/cities.txt
     "5f7845900019d7e556c9f81b746290a4e9d3080d8e2964c2a12a99c61abd3564",  # src/moss/wordlists/extra.txt
+    "7835c5d2ee2b3a527f40f13158dd5247f168842d5cf3fb710ba56bc5d2f0fcb8",  # src/moss/wordlists/removed.txt
     "ca4d8f542b9bb84720d2502b90353dfcfbd7e3ff165d465b346174e4ce9c9efe",  # src/moss/wordlists/surnames.txt
     "299a0be1280f64332bc8600ba675e09fd6a5cb94ad4a741b60d5d115e380405c",  # src/moss/wordlists/removed.txt
+    "e74ad41b14c07371872e9d484050c27091b10093322857537e13feb9bdad17a0",  # src/moss/wordlists/extra.txt
+    "9e3607465c953581c01e94d76e7fec22da96e88ffceb556057d216d91587bbca",  # src/moss/wordlists/surnames.txt
+    "c51598c278babfa50d6e714f693aab9609e2c45ae693ad205cd1c54d5b4c64aa",  # src/moss/wordlists/extra.txt
     "c342158579590d3dcc04d889bf3a2a25dac002313f839b941f9fa5398f08b446",  # src/moss/wordlists/surnames.txt
     "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",  # src/moss/wordlists/extra.txt
     "02e0c4e6804aa86d803edb63ddfc16656343f52861c796272d275c3892edd94d",  # src/moss/wordlists/cities.txt

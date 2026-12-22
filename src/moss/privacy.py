@@ -706,7 +706,7 @@ _SEVERAL_DAYS: Final = tuple(
 )
 # With other words between the day and its month ("3. sowie 4. April", "im April am 3.") only a stored birthday counts:
 # any word may stand there, so there is no list of them.
-_FILLER: Final = r"[^0-9!?\n]{1,20}?"
+_FILLER: Final = r"[^0-9!?\n_]{1,20}?"  # never across "_", a stretch that is taken already
 _DAY_AND_MONTH: Final = (
     re.compile(
         rf"{_FRESH}(?<!\w){_DAY_POINT}{_FILLER}(?:{_SHARED}){{0,6}}(?:{_WITH_MONTH}|{_MONTH_NAME}){_END_YEAR}",

@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Iterator
 from datetime import date
+from itertools import pairwise, product
 
 import pytest
 from privacy_world import FAMILY, MIKA, out, person, piece, plain_part, reason, send, thing, visible
@@ -1324,3 +1325,19 @@ def test_a_pair_of_numbers_is_the_stored_day_only_next_to_a_birthday() -> None:
     for text in ("03 04", "Tag 3 Monat 4", "Monat 4, Tag 3"):
         assert out(f"Geburtstag {text}", names=(MIKA,)) == "Geburtstag DATUM_1"
         assert out(f"Umzug {text}", names=(MIKA,)) == f"Umzug {text}"  # null control
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", ["April. 2019\n3.4.2019", "April 2019, 3.4.2019", "April 3.4.2019", "4/2019 3.4.2019"])
+def test_two_dates_in_a_row_leave_no_year(text: str) -> None:
+    result = out(text, names=(MIKA,))
+    assert digits(result) == [], result
+
+
+@pytest.mark.usefixtures("real_words")
+def test_no_two_patterns_take_the_same_letters() -> None:
+    dates = ["April", "3.", "3.4.2019", "April 2019", "04/19", "2019", "3. und 4. April", "15 Uhr", "Hauptstraße 3"]
+    for first, second, third in product(dates, repeat=3):
+        for text in (f"{first} {second} {third}", f"{first}, {second}\n{third}"):
+            items = privacy._patterns(text, privacy._Index((MIKA,)), [date(2019, 4, 3)], date(2026, 12, 22))
+            assert all(a.end <= b.start for a, b in pairwise(items)), text

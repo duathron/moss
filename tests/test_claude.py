@@ -164,6 +164,9 @@ def send(*replies: Any, deadline: float = 120.0) -> tuple[Any, Factory, Any, Clo
 GOOD = Answer(REPLY, 400, 30)
 
 
+OTHER_CA_CUT = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+
+
 # ---- a loopback server, for what only a real socket shows ------------------------------------------------------------
 
 
@@ -558,6 +561,25 @@ def test_t25_a_bad_certificate_switches_the_transport_off() -> None:
     assert transport.send(BODY, 120.0) == Failed("cert") and len(factory.conns) == 1
 
 
+@pytest.mark.parametrize("damage", ["", "no list", OTHER_CA_CUT])
+def test_t25_a_damaged_list_of_authorities_switches_the_transport_off(
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "cert.pem"
+    file.write_text(damage)
+    paths = ssl.DefaultVerifyPaths(None, None, "A", str(file), "B", str(tmp_path / "certs"))  # type: ignore[arg-type]
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+    result, factory, transport, _ = send(ok())
+    assert result == Failed("cert") == transport.send(BODY, 120.0) and factory.conns == []
+
+
+@pytest.mark.parametrize(("most", "sent"), [(1, 1), (2, 2)])
+def test_t25_without_a_second_request_left_there_is_no_retry(most: int, sent: int) -> None:
+    factory, clock = Factory(error(529), ok()), Clock()
+    result = make(factory, clock).send(BODY, 120.0, most)
+    assert len(factory.requests) == sent and result == (GOOD if sent == 2 else Failed("http"))
+
+
 @pytest.mark.parametrize(
     "first",
     [
@@ -600,6 +622,7 @@ WORKSPACE = "You have reached your specified workspace API usage limits. You wil
         error(400, ORG),
         error(400, WORKSPACE),
         error(429, "x", SPEND),
+        error(400, ORG + " x" * 4096),
         error(429, "x", SPEND, {"Retry-After": "1"}),
     ],
 )
@@ -626,8 +649,8 @@ def test_t25b_an_ordinary_error_is_no_reached_limit(reply: Resp) -> None:
     assert send(reply, ok())[0] == Failed("http")
 
 
-def test_t25b_at_most_4_kb_of_an_error_are_read_and_only_for_400_and_429() -> None:
-    for status, taken in ((400, 4096), (429, 4096), (402, 0), (404, 0), (500, 0)):
+def test_t25b_at_most_64_kb_of_an_error_are_read_and_only_for_400_and_429() -> None:
+    for status, taken in ((400, 65536), (429, 65536), (402, 0), (404, 0), (500, 0)):
         reply = Resp(status, b"x" * 100_000, {"x-should-retry": "false"})
         send(reply)
         assert reply.taken == taken, status

@@ -1,6 +1,7 @@
 """Part V2b: `moss/prompts/`, one file per run and constants only (plan D11, layer 2; D13 for the schema rules)."""
 
 import ast
+import json
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +73,8 @@ def test_t22_a_prompt_file_holds_constants_only_and_the_door_uses_them(run: str)
         if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None
     }
     settings = claude.RUN_SETTINGS[run]
-    assert (values["SYSTEM"], values["SCHEMA"]) == (settings.system, settings.schema)
-    assert schema_problems(settings.schema) == [] and settings.system
+    assert (values["SYSTEM"], values["SCHEMA"]) == (settings.system, json.loads(settings.schema))
+    assert schema_problems(json.loads(settings.schema)) == [] and settings.system
 
 
 @pytest.mark.parametrize(

@@ -11,15 +11,17 @@ import json
 import logging
 import re
 import ssl
-from collections.abc import Callable
-from datetime import date, datetime, timedelta
+import time
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
+from door_world import TRANSPORT, new_process, open_door
 from privacy_world import FAMILY, ME, OTHER, TODAY, person, piece, plain_part, thing, visible
 from privacy_world import send as filtered
-from test_claude import KEY, MARK, Clock, Factory, Resp, Server, error, http_ok, key_file, make, message, ok
+from test_claude import KEY, MARK, Clock, Conn, Factory, Resp, Server, error, http_ok, key_file, make, message, ok
 from test_privacy import MARKED, STEPS, T1_FORMS, T6B, T6C, T7, T8B, T10_HITS, boom
 
 from moss import claude, privacy
@@ -31,36 +33,32 @@ HEUTE = {"Heute": "Dienstag, 22.12.2026"}
 
 
 class World:
-    """A door with a made-up key whose connections go to `factory`, on a clock and a calendar of its own."""
+    """A door whose connections go to `factory`, on a clock and a calendar of its own."""
 
-    def __init__(self, folder: Path, factory: Any = None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
         self.lines: list[str] = []
-        self.factory = factory or Factory()
+        self.factory = Factory()
         self.clock = Clock()
         self.day = TODAY
-        self.door = Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), self.lines.append)
-        self.door._transport = make(self.factory, self.clock)
-        self.door._clock = self.clock
-        self.door._today = lambda: self.day
-        self.door._day = TODAY
+        self.transport = make(self.factory, self.clock)
+        self.door = open_door(monkeypatch, folder, self.transport, self.lines.append, lambda: self.day)
 
     def ask(self, text: str = "Mika hat morgen Schwimmen", run: str = "verstehen", **more: Any) -> Any:
-        names, plain = more.pop("names", FAMILY), more.pop("plain", ())
-        value = filtered(text, names=names, plain=plain, run="verstehen" if run == "probe" else run, **more)
-        return ask(self.door, run, value, TODAY)  # type: ignore[arg-type]
+        value = filtered(text, today=self.day, run="verstehen" if run == "probe" else run, **more)
+        return ask(self.door, run, value, self.day)  # type: ignore[arg-type]
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
-    return World(tmp_path)
+def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
+    return World(monkeypatch, tmp_path)
 
 
 def received(folder: Path, value: Any, run: str) -> tuple[bytes, dict[str, Any]]:
     """(the body as it arrived, the user text in it) of one request over a real socket."""
     server = Server([(part, 0) for part in http_ok()])
-    door = Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
-    door._transport = claude._Transport(KEY, connection_factory=server.factory)
-    assert isinstance(ask(door, run, value, TODAY), Answer)
+    transport = TRANSPORT(KEY, connection_factory=server.factory)
+    with pytest.MonkeyPatch.context() as patch:
+        assert isinstance(ask(open_door(patch, folder, transport), run, value, TODAY), Answer)
     [raw] = server.seen
     body = raw.partition(b"\r\n\r\n")[2]
     return body, json.loads(json.loads(body)["messages"][0]["content"])
@@ -162,6 +160,7 @@ def test_t7_the_labels_are_ordinary_words() -> None:
     ("day", "want"), [(date(2027, 4, 3), "Samstag, 03.04.2027"), (date(2028, 2, 29), "Dienstag, 29.02.2028")]
 )
 def test_today_is_written_by_the_door_also_on_a_stored_birthday(day: date, want: str, world: World) -> None:
+    world.day = day
     value = filtered("am 3.4. kommt Mika", today=day)
     ask(world.door, "verstehen", value, day)  # type: ignore[arg-type]
     user = json.loads(json.loads(world.factory.requests[0][2])["messages"][0]["content"])
@@ -175,9 +174,38 @@ def test_today_is_a_date_and_nothing_else(today: Any, world: World) -> None:
     assert world.factory.conns == []
 
 
-def test_a_day_of_birth_given_as_today_is_stopped(world: World) -> None:
-    result = ask(world.door, "verstehen", filtered("Mika"), date(2019, 4, 3))  # type: ignore[arg-type]
-    assert result == Failed("blocked") and world.factory.conns == []
+WRONG_DAYS = [
+    date(2019, 4, 3),  # a birthday
+    date(2026, 4, 3),
+    TODAY - timedelta(days=2),
+    TODAY + timedelta(days=1),
+    date(2099, 1, 1),
+]
+
+
+@pytest.mark.parametrize("day", WRONG_DAYS)
+def test_today_is_the_day_of_the_doors_own_clock(day: date, world: World) -> None:
+    for _ in range(70):
+        assert ask(world.door, "verstehen", filtered("Mika"), day) == Failed("date")  # type: ignore[arg-type]
+    assert world.factory.conns == []
+    assert isinstance(world.ask(), Answer)  # the wrong days cost nothing
+
+
+def test_a_message_from_before_midnight_may_be_asked_about_after_it(world: World) -> None:
+    value = filtered("Mika")
+    world.day = TODAY + timedelta(days=1)
+    assert isinstance(ask(world.door, "verstehen", value, TODAY), Answer)  # type: ignore[arg-type]
+    assert "Dienstag, 22.12.2026" in world.factory.requests[0][2].decode()
+
+
+def test_the_day_of_the_door_is_the_one_in_berlin(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Late(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return datetime(2026, 12, 21, 23, 30, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(claude, "datetime", Late)
+    assert claude._berlin_today() == date(2026, 12, 22)
 
 
 @pytest.mark.parametrize("text", T10_HITS)
@@ -307,7 +335,7 @@ def test_t20_the_caller_hands_in_no_name_no_word_and_no_text(world: World) -> No
     assert list(inspect.signature(ask).parameters) == ["door", "run", "filtered", "today"]
     assert list(inspect.signature(request_bytes).parameters) == ["run", "filtered", "today"]
     with pytest.raises(TypeError, match="^a door is needed$"):
-        ask(world.door._transport, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
+        ask(world.transport, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
     assert world.factory.conns == []
 
 
@@ -331,6 +359,48 @@ def test_t22_instruction_and_schema_are_the_same_whatever_the_input_and_the_name
     ]
     bodies = [request_bytes(run, v, TODAY) for v in values]  # type: ignore[arg-type]
     assert len(set(bodies)) == 3 and len({frame(b) for b in bodies}) == 1
+
+
+def changed_schema(run: str) -> dict[str, Any]:
+    schema = json.loads(claude.RUN_SETTINGS[run].schema)
+    schema["properties"]["person"] = {"type": "string", "enum": ["Mika Muster", "3.4.2019"]}
+    return dict(claude.RUN_SETTINGS) | {run: claude.RUN_SETTINGS[run]._replace(schema=json.dumps(schema))}
+
+
+@pytest.mark.parametrize("run", list(claude.RUN_SETTINGS))
+def test_t22_nothing_of_a_run_can_be_changed_while_moss_runs(run: str, world: World) -> None:
+    settings: Any = claude.RUN_SETTINGS
+    assert all(type(value) in (str, int, float) for value in settings[run])  # nothing in it has a part to change
+    with pytest.raises(TypeError):
+        settings[run] = settings[run]
+    with pytest.raises(AttributeError):
+        settings[run].schema = "{}"
+    prompt = getattr(claude, run)
+    before = request_bytes(run, filtered("Mika", run=settings[run].filtered_as), TODAY)  # type: ignore[arg-type]
+    kept = copy.deepcopy(prompt.SCHEMA)
+    prompt.SCHEMA["properties"]["person"] = {"enum": ["Mika Muster"]}  # the dict of the prompt file itself
+    try:
+        after = request_bytes(run, filtered("Mika", run=settings[run].filtered_as), TODAY)  # type: ignore[arg-type]
+    finally:
+        prompt.SCHEMA.clear()
+        prompt.SCHEMA.update(kept)
+    assert after == before
+
+
+@pytest.mark.parametrize("part", ["schema", "system", "effort", "max_tokens", "model"])
+def test_t27_a_changed_fixed_part_is_stopped_by_the_last_check(
+    part: str, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = claude.RUN_SETTINGS["verstehen"]
+    other = {"system": settings.system + " Mika", "effort": "medium", "max_tokens": 4097}
+    if part == "model":
+        monkeypatch.setattr(claude, "MODEL", "claude-x")
+    elif part == "schema":
+        monkeypatch.setattr(claude, "RUN_SETTINGS", changed_schema("verstehen"))
+    else:
+        new = settings._replace(**{part: other[part]})
+        monkeypatch.setattr(claude, "RUN_SETTINGS", dict(claude.RUN_SETTINGS) | {"verstehen": new})
+    assert world.ask() == Failed("blocked") and world.factory.conns == []
 
 
 GOLD = {
@@ -366,7 +436,10 @@ def test_t23_the_whole_request_of_every_run(world: World) -> None:
             "inference_geo": "us",
             "system": settings.system,
             "messages": [{"role": "user", "content": GOLD_TEXT}],
-            "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": settings.schema}},
+            "output_config": {
+                "effort": effort,
+                "format": {"type": "json_schema", "schema": json.loads(settings.schema)},
+            },
         }
 
 
@@ -379,7 +452,7 @@ def test_the_deadlines_are_those_of_the_plan(world: World, monkeypatch: pytest.M
         "probe": 20.0,
     }
     limits: list[float] = []
-    monkeypatch.setattr(world.door._transport, "send", lambda body, end: limits.append(end) or Failed("net"))
+    monkeypatch.setattr(world.transport, "send", lambda body, end, most: limits.append(end) or Failed("net"))
     now = world.clock.t
     world.ask(run="verstehen")
     world.ask(run="vorbereiten")
@@ -412,11 +485,11 @@ def test_a_changed_text_in_one_run_leaves_the_other_runs_as_they_are(monkeypatch
 # ---- W10: the retry sends the same filtered bytes --------------------------------------------------------------------
 
 
-def test_t25_the_retry_sends_the_same_bytes_and_counts_as_one_call(world: World) -> None:
+def test_t25_the_retry_sends_the_same_bytes(world: World) -> None:
     world.factory.replies = (error(529), ok())
     assert isinstance(world.ask(), Answer)
     first, second = world.factory.requests
-    assert first == second and world.door._calls == 1
+    assert first == second
 
 
 # ---- W17: T27, a fault inside the filter -----------------------------------------------------------------------------
@@ -443,6 +516,9 @@ BROKEN: dict[str, tuple[str, Any, str]] = {
     "every word is known": ("_known", lambda word, start: True, "heute kommt Laura"),
     "every number is an amount": ("_is_plain_run", lambda *a: True, "Nummer 123456 bitte"),
     "no date is hidden": ("_must_hide_date", lambda *a: False, "geboren am 3.4.2019"),
+    "no short date is hidden": ("_must_hide_date", lambda *a: False, "geboren am 3.4.27"),
+    "no birthday is hidden": ("_must_hide_date", lambda *a: False, "Kuchen am 3. April"),
+    "a placeholder has another number": ("_Numbers.placeholder", lambda self, item: "KIND_3042019", "Mika kommt"),
     "every mark stays": ("PUNCTUATION", privacy.PUNCTUATION + "@", "Kuchen @ Garten"),
 }
 
@@ -455,7 +531,7 @@ def test_t27_what_a_broken_filter_lets_through_stops_at_the_last_check(
     names = (*FAMILY, KITA)
     assert isinstance(world.ask(text, names=names), Answer)  # the whole filter: something harmless is sent
     world.factory.requests.clear()
-    monkeypatch.setattr(privacy, part, instead)
+    monkeypatch.setattr(f"moss.privacy.{part}", instead)
     assert world.ask(text, names=names) == Failed("blocked")
     assert world.factory.requests == [] and world.door.stats()["results"] == {"ok": 1, "blocked": 1}
 
@@ -463,8 +539,8 @@ def test_t27_what_a_broken_filter_lets_through_stops_at_the_last_check(
 # ---- D14: the calls of a day, the pause, the switch ------------------------------------------------------------------
 
 
-def test_t29_sixty_calls_a_day_and_a_new_count_on_the_next(world: World) -> None:
-    assert claude.MAX_CALLS == 60
+def test_t29_sixty_requests_a_day_and_a_new_count_on_the_next(world: World) -> None:
+    assert claude.MAX_REQUESTS == 60
     assert all(isinstance(world.ask(), Answer) for _ in range(60))
     assert world.ask() == Failed("limit") and len(world.factory.requests) == 60
     world.day -= timedelta(days=1)  # a clock that is set back opens no second day
@@ -474,12 +550,56 @@ def test_t29_sixty_calls_a_day_and_a_new_count_on_the_next(world: World) -> None
     assert world.ask() == Failed("limit") and len(world.factory.requests) == 120
 
 
-def test_t29_failed_calls_count_and_blocked_ones_do_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_t29_a_retry_counts_and_the_last_request_of_a_day_has_none(world: World) -> None:
+    world.factory.replies = (ok(message(stop="schema_enforcement_failed")),)  # billed each time
+    assert [world.ask() for _ in range(29)] == [Failed("schema")] * 29 and len(world.factory.requests) == 58
+    world.factory.replies = (ok(),)
+    assert isinstance(world.ask(), Answer)
+    world.factory.replies = (error(529),)
+    assert world.ask() == Failed("http") and len(world.factory.requests) == 60
+    assert world.ask() == Failed("limit") and len(world.factory.requests) == 60
+
+
+def test_t29_what_never_reached_the_server_does_not_count(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as m:
         m.setattr(claude, "_is_safe", lambda *a: False)
-        assert world.ask() == Failed("blocked") and world.door._calls == 0
-    world.factory.replies = (error(500),)
-    assert world.ask() == Failed("http") and world.door._calls == 1
+        assert [world.ask() for _ in range(70)] == [Failed("blocked")] * 70
+    with monkeypatch.context() as m:
+        m.setattr(Conn, "connect", boom)
+        assert [world.ask() for _ in range(70)] == [Failed("internal")] * 70
+    assert [type(world.ask()) for _ in range(61)] == [Answer] * 60 + [Failed]
+
+
+def test_t29_a_calendar_that_ran_ahead_does_not_lock_claude_out(world: World) -> None:
+    world.day = date(2099, 1, 1)
+    assert isinstance(world.ask(), Answer)
+    world.day = TODAY  # set right: the count goes on, and the next midnight opens a new one
+    assert [type(world.ask()) for _ in range(60)] == [Answer] * 59 + [Failed]
+    world.day = TODAY + timedelta(days=1)
+    assert isinstance(world.ask(), Answer)
+
+
+def test_t29_there_is_one_door_per_process(world: World, tmp_path: Path) -> None:
+    for path in (key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), str(tmp_path / "none")):
+        with pytest.raises(RuntimeError, match="^one door per process$"):
+            Door(path, lambda line: None)
+    world.factory.replies = (error(402), ok())
+    assert world.ask() == Failed("budget")
+    with pytest.raises(RuntimeError):
+        Door(key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
+    assert world.ask() == Failed("budget") and len(world.factory.requests) == 1
+
+
+def test_w3_nothing_a_caller_holds_leads_to_the_transport(world: World) -> None:
+    answer = world.ask()
+    for held in (world.door, answer, Failed("net"), claude.RUN_SETTINGS["verstehen"]):
+        own = {name for name in dir(held) if not name.startswith("__")}
+        values = [getattr(held, name) for name in own]
+        assert not any(getattr(value, "__self__", value) is world.transport for value in values)
+    assert [name for name in dir(world.door) if not name.startswith("__")] == ["stats"]
+    assert not hasattr(world.door, "__dict__")
+    with pytest.raises(AttributeError):
+        world.door.transport = 1  # type: ignore[attr-defined]
 
 
 LIMITS = {
@@ -521,13 +641,20 @@ def test_t25_claude_is_off_until_the_next_start_with_one_notice(reply: Any, reas
     assert [line for line in world.lines if "off" in line] == [f"claude off until restart: {reason}"]
 
 
-def test_t33_without_a_good_key_claude_is_off_from_the_start(tmp_path: Path) -> None:
+def test_t33_without_a_good_key_claude_is_off_from_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lines: list[str] = []
     for path in (str(tmp_path / "none"), key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}€\n")):
+        new_process(monkeypatch)
         door = Door(path, lines.append)
         answer = ask(door, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
         assert answer == Failed("key") and "key" in claude.OFF
-        assert door.stats() == {"results": {"key": 1}, "input_tokens": 0, "output_tokens": 0, "statuses": {}}
+        assert door.stats() == {
+            "results": {"key": 1},
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "statuses": {},
+        }
     assert len(lines) == 4 and "sk-ant" not in str(lines) and str(tmp_path) not in str(lines)
 
 
@@ -535,7 +662,7 @@ def test_the_caller_can_tell_the_four_kinds_of_failure_apart() -> None:
     assert set(claude.OFF) < set(claude.REASONS)
     others = set(claude.REASONS) - set(claude.OFF) - {"limit", "budget"}
     assert others == {
-        *("net", "timeout", "http", "size", "answer", "schema", "refusal", "length", "internal", "blocked")
+        *("net", "timeout", "http", "size", "answer", "schema", "refusal", "length", "internal", "blocked", "date")
     }
 
 
@@ -610,7 +737,7 @@ def test_l1_to_l8_nothing_but_numbers_and_fixed_words_is_shown(
     result = world.ask("Mika trägt GEHEIMWORT am Montag")
     assert world.lines and all(LINE.fullmatch(line) for line in world.lines), world.lines
     shown = [repr(result), str(result), repr(world.door), str(world.door), json.dumps(world.door.stats())]
-    shown += [repr(vars(world.door)), *world.lines, caplog.text, *capfd.readouterr()]
+    shown += [repr(vars(claude._open_door)), *world.lines, caplog.text, *capfd.readouterr()]
     for text in shown:
         for secret in (MARK, "GEHEIMWORT", "Mika", "Montag", "KIND_1", "sk-ant", "req_", "msg_"):
             assert secret not in text, (secret, text)
@@ -622,9 +749,9 @@ def test_l2_a_check_that_fails_itself_stops_and_shows_nothing(world: World, monk
     assert "GEHEIMWORT" not in str(world.lines)
 
 
-def test_l1_a_log_that_is_gone_does_not_cost_the_answer(world: World) -> None:
-    world.door._log = boom
-    assert isinstance(world.ask(), Answer)
+def test_l1_a_log_that_is_gone_does_not_cost_the_answer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    door = open_door(monkeypatch, tmp_path, make(Factory()), boom)
+    assert isinstance(ask(door, "verstehen", filtered("Mika"), TODAY), Answer)  # type: ignore[arg-type]
 
 
 def test_l1_the_counters_are_copies(world: World) -> None:
@@ -637,6 +764,7 @@ def test_l1_the_counters_are_copies(world: World) -> None:
         == before
         == {
             "results": {"ok": 1},
+            "requests": 1,
             "input_tokens": 400,
             "output_tokens": 30,
             "statuses": {200: 1},
@@ -644,7 +772,6 @@ def test_l1_the_counters_are_copies(world: World) -> None:
     )
 
 
-def test_the_door_reads_the_real_clock_and_calendar(tmp_path: Path) -> None:
-    door = Door(key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
-    checks: list[Callable[[], object]] = [door._clock, door._today]
-    assert isinstance(checks[0](), float) and checks[1]() == date.today() and door._off() is None
+def test_the_door_reads_the_real_clock_and_calendar() -> None:
+    assert claude._monotonic is time.monotonic
+    assert claude._berlin_today() == datetime.now(ZoneInfo("Europe/Berlin")).date()

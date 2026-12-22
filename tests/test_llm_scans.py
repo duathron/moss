@@ -4,6 +4,7 @@ import ast
 import re
 import symtable
 from collections import Counter
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -675,6 +676,80 @@ def test_t24_only_the_named_callers_reach_the_door() -> None:
     assert caller_problems(files) == []
 
 
+# every private name between a door and the socket. The door is an empty handle, so nothing a caller holds leads there;
+# the scan finds the attempt before it runs, also the one that only tests may make: putting the open door aside
+WAY_OUT = {
+    *("_open_door", "_OpenDoor", "_Transport", "_https", "_dial", "_factory", "_headers", "_day", "_requests"),
+    *("_transport", "_call", "_try", "_send", "_attempt", "_exchange", "_talk", "_paused_until", "_off", "_results"),
+}
+INNER = {"__dict__", "__closure__", "__globals__", "__self__", "__getattribute__", "__subclasses__", "__wrapped__"}
+# files that read an attribute by a computed name, and how often: the measuring process of the filter
+COMPUTED = {"scripts/eval_filter.py": Counter({"getattr": 1, "vars": 1})}
+
+
+@cache
+def goes_past_ask(rel: str, text: str, package: tuple[str, ...]) -> bool:
+    found: set[str] = set()
+    computed: Counter[str] = Counter()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Attribute):
+            own = isinstance(node.value, ast.Name) and node.value.id == "self"
+            found |= {node.attr} & (INNER if own else INNER | WAY_OUT)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found |= set(re.split("[.:]", node.value)) & (INNER | WAY_OUT)
+        elif isinstance(node, ast.ImportFrom):
+            found |= {a.name for a in node.names} & WAY_OUT
+        elif isinstance(node, ast.Name) and node.id == "vars":
+            computed["vars"] += 1
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            own = isinstance(node.args[0], ast.Name) and node.args[0].id == "self"
+            computed["getattr"] += not own and not isinstance(node.args[1], ast.Constant)
+    imported, used = reached(text, package)
+    found |= {n for n in imported | set(used) if n.split(".")[-1] in ("Door", "ask", "attrgetter", "methodcaller")}
+    found -= {"moss.claude.Door", "moss.claude.ask"}  # `caller_problems` says who may
+    return bool(found) or +computed != COMPUTED.get(rel, Counter())
+
+
+def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file outside `claude.py` that tries to get past `ask`, whether or not it imports `claude.py`."""
+    return [rel for rel, (text, package) in files.items() if goes_past_ask(rel, text, package)]
+
+
+def test_t24_no_file_tries_to_get_past_ask() -> None:
+    assert reach_problems(shipped()) == []
+
+
+REACH_PLANTS = [
+    *(f"def quick(door, text):\n    return door.{name}(text)\n" for name in sorted(WAY_OUT)),
+    "def quick(door):\n    door._requests = 0\n",
+    "def quick(door):\n    door._transport.send(b'Mika', 1e18)\n",
+    "def quick(door):\n    return getattr(door, '_transport')\n",
+    "def quick(door, name):\n    return getattr(door, name)\n",
+    "def quick(door):\n    return vars(door)\n",
+    "def quick(door):\n    return door.__dict__\n",
+    "def quick(door):\n    return door.stats.__self__\n",
+    "def quick(door):\n    return type(door).__init__.__globals__\n",
+    "from operator import attrgetter\n",
+    "import operator\nx = operator.attrgetter\n",
+    "from claude_call import Door, ask\n",
+    "from claude_call import ask as send\n",
+    "import claude_call\nclaude_call.ask\n",
+    "import claude_call as c\nc.Door('k', print)\n",
+    "from moss.brain import ask\n",
+    "from moss import brain\nbrain.Door('k', print)\n",
+    "from moss.claude import _open_door\n",
+]
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "scripts/claude_call.py", "scripts/eval_filter.py"])
+@pytest.mark.parametrize("plant", REACH_PLANTS)
+def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> None:
+    files = shipped()
+    text, package = files[rel]
+    files[rel] = (text + "\n" + plant, package)
+    assert reach_problems(files) == [rel]
+
+
 def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> None:
     assert callers("llm", shipped()) == [
         "__main__.py",
@@ -817,8 +892,8 @@ CLAUDE_CONSTANTS = [
     "KEY_PATTERN",
     "LIMIT_CODE",
     "LIMIT_MESSAGES",
-    "MAX_CALLS",
     "MAX_ERROR",
+    "MAX_REQUESTS",
     "MAX_RESPONSE",
     "MAX_TOTAL",
     "MODEL",
@@ -841,43 +916,76 @@ def test_t24_one_public_function_sends_and_one_only_builds() -> None:
     assert door_problems(CLAUDE.read_text()) == []
 
 
-# the way out, step by step: the attribute -> (the one function that may name it, how often)
-DOOR_STEPS = {"_call": ("ask", 1), "_try": ("_call", 1), "send": ("_try", 1)}
+# the way out, step by step: the name -> (the one function that may read it, how often)
+DOOR_STEPS = {
+    "_call": ("ask", 1),
+    "_try": ("_call", 1),
+    "send": ("_try", 1),
+    "_send": ("send", 1),
+    "_attempt": ("_send", 2),
+    "_exchange": ("_attempt", 1),
+    "_factory": ("_exchange", 1),
+    "_talk": ("_exchange", 1),
+    "request": ("_talk", 1),
+}
 
 
 def door_problems(source: str) -> list[str]:
-    """Another way to the transport than `ask` -> `Door._call` -> `Door._try`, or one from `request_bytes`."""
+    """Another way to the socket than `ask`, `_call`, `_try`, `_Transport.send` and down, or a second open door."""
     tree = ast.parse(source)
-    defs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.ClassDef)}
-    bad = []
-    for step, (home, times) in DOOR_STEPS.items():
-        inside = sum(isinstance(n, ast.Attribute) and n.attr == step for n in ast.walk(defs[home]))
-        if inside != times or inside != sum(isinstance(n, ast.Attribute) and n.attr == step for n in ast.walk(tree)):
-            bad.append(f"{step} is used outside {home}")
-    made = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "_Transport"]
-    if [n for n in ast.walk(defs["Door"]) if any(n is m for m in made)] != made:
-        bad.append("_Transport is named outside Door")
-    names = {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(defs["request_bytes"]) if is_name(n)}
-    bad += [f"request_bytes names {name}" for name in sorted(names & ({"Door", "ask", "_https", "_dial"}))]
-    methods = {n.name for n in defs["Door"].body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")}
-    return bad + [f"Door.{name} is public" for name in sorted(methods - {"stats"})]
+    classes = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+    inside: dict[str, Counter[str]] = {}  # a name -> the innermost functions that read it
+    stored: list[str] = []
 
+    def walk(node: ast.AST, home: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Name | ast.Attribute):
+                name = child.id if isinstance(child, ast.Name) else child.attr
+                if isinstance(child.ctx, ast.Load):
+                    inside.setdefault(name, Counter())[home] += 1
+                elif name == "_open_door":
+                    stored.append(home)
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                walk(child, child.name)
+            else:
+                walk(child, home)
 
-def is_name(node: ast.AST) -> bool:
-    return isinstance(node, ast.Name | ast.Attribute)
+    walk(tree, "")
+    bad = [step for step, (home, times) in DOOR_STEPS.items() if inside.get(step) != Counter({home: times})]
+    if inside["_OpenDoor"] != Counter({"": 1, "__init__": 1}):  # the type of `_open_door`, and built by `Door`
+        bad.append("_OpenDoor")
+    if inside["_Transport"] != Counter({"__init__": 2}):  # built by `Door`, named as a type by `_OpenDoor`
+        bad.append("_Transport")
+    if set(inside["_open_door"]) != {"__init__", "stats", "ask"} or stored != ["", "__init__"]:
+        bad.append("_open_door")
+    if inside["_https"] != Counter({"__init__": 1}) or inside["_dial"] != Counter({"_https": 1}):
+        bad.append("a second connection")
+    if "Door" in inside and set(inside["Door"]) != {"ask"}:
+        bad.append("Door")
+    members = [n for n in classes["Door"].body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    if [ast.unparse(members[0]), *(getattr(n, "name", "") for n in members[1:])] != [
+        "__slots__ = ()",
+        *("__init__", "__repr__", "stats"),
+    ]:
+        bad.append("Door holds something")
+    return bad
 
 
 @pytest.mark.parametrize(
     ("old", "new"),
     [
         ("def ask(", "def _other(door, body):\n    return door._transport.send(body, 9.0)\n\n\ndef ask("),
-        ("def ask(", "def _other(door, body):\n    return door._call('probe', body, {}, bool)\n\n\ndef ask("),
-        ("def ask(", "_other = Door._try\n\n\ndef ask("),
-        ("def ask(", "_other = _Transport\n\n\ndef ask("),
-        (
-            '    def stats(self) -> dict[str, Any]:\n        """Only',
-            '    def raw(self): ...\n\n    def stats(self):\n        """',
+        ("def ask(", "def _other(run, value, day):\n    return _open_door._call(run, value, day)\n\n\ndef ask("),
+        ("def ask(", "_other = _OpenDoor._try\n\n\ndef ask("),
+        *(
+            ("def ask(", f"def _other(body):\n    return _open_door._transport.{step}(body)\n\n\ndef ask(")
+            for step in ("_send", "_attempt", "_exchange", "_talk", "_factory")
         ),
+        ("def ask(", "def _other():\n    global _open_door\n    _open_door = None\n\n\ndef ask("),
+        ("def ask(", "def _other():\n    return _https(HOST, PORT, _tls_context(), 1.0)\n\n\ndef ask("),
+        ("    __slots__ = ()\n", "    __slots__ = ('_inner',)\n"),
+        ("    __slots__ = ()\n", "    __slots__ = ()\n    inner = 1\n"),
+        ("def ask(", "_other = _Transport\n\n\ndef ask("),
         ("    settings = RUN_SETTINGS.get(run)\n", "    settings = RUN_SETTINGS.get(run)\n    Door('x', print)\n"),
         ("    settings = RUN_SETTINGS.get(run)\n", "    settings = RUN_SETTINGS.get(run)\n    _https('h', 1)\n"),
     ],
@@ -922,7 +1030,9 @@ CLAUDE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "datetime",
+    "functools",
     "typing",
+    "zoneinfo",
     "moss.leakcheck",
     "moss.llm",
     "moss.privacy",

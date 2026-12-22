@@ -11,16 +11,22 @@ are constants in `moss.prompts`. The door alone puts the user text together, one
 
 The texts keep their order and are numbered without a gap: text n is the piece `filtered.kept[n - 1]`. A gap would tell
 Claude that an entry was held back. "Alter" (full years) and "Geburtstag" (day and month) stand there only if the
-filtered value has them. "Heute" does not go through the filter: a stored birthday of today would hide it. Right before
-the send `_is_safe` reads that text back out of the finished bytes; it does not use the filter, it changes nothing, it
-only stops. `request_bytes` builds the same bytes without any way to send them. All of it guards against mistakes, not
-against hostile code in this process.
+filtered value has them. "Heute" does not go through the filter: a stored birthday of today would hide it. So the door
+takes only the day of its own clock or the day before.
+
+Right before the send `_is_safe` reads the finished bytes: the fixed part must be the one built when this file was
+loaded, the rest is judged text by text. It does not use the filter, it changes nothing, it only stops.
+`request_bytes` builds the same bytes without any way to send them.
+
+There is one door per process, and a `Door` is an empty handle: the transport, the count of the day, the pause and the
+switch live in `_open_door`, which only this file names. All of it guards against mistakes, not against hostile code in
+this process.
 
 The transport: only the standard library. The host is a constant, the certificate is verified, no environment variable
 chooses an address, a proxy or a certificate file, and a redirect is never followed. One absolute deadline covers a call
 with its one retry; only the name lookup is not bound by it (residual S7). What comes back is an `Answer` or a `Failed`
 with a fixed word; texts, messages of the API, request ids and the key are in no `repr`, no exception and no counter.
-Nothing is done at import.
+No key is read and no connection opened at import.
 """
 
 import contextlib
@@ -37,9 +43,11 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, get_args
+from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
@@ -57,7 +65,7 @@ MAX_TOTAL: Final = 30.0  # seconds for a call with its retry; the loop of moss w
 RETRY_WAIT: Final = 0.5  # seconds before the retry, if the server names no time
 RETRY_STATUS: Final = (429, 500, 504, 529)
 MAX_RESPONSE: Final = 1024 * 1024  # 16,000 tokens fit with room: 65 bytes per token
-MAX_ERROR: Final = 4096
+MAX_ERROR: Final = 65536
 KEY_NAME: Final = "MOSS_CLAUDE_KEY"
 KEY_PATTERN: Final = re.compile(r"[A-Za-z0-9_-]{20,200}")
 STOP_REASONS: Final = (
@@ -79,7 +87,7 @@ LIMIT_MESSAGES: Final = (
 LIMIT_CODE: Final = "enforced_spend_limit_reached"
 FIELDS: Final = ("Heute", "Texte", "Alter", "Geburtstag")  # the labels in the user text, ordinary words
 WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
-MAX_CALLS: Final = 60  # a day, against a loop that never ends
+MAX_REQUESTS: Final = 60  # a day, against a loop that never ends; a retry counts, it may be billed
 PAUSE: Final = 24 * 3600.0  # seconds without a call after a spend limit
 _READ_SIZE: Final = 4096
 _COUNT_MAX: Final = 10**9
@@ -97,7 +105,8 @@ Reason = Literal[
     "length",
     "internal",
     "blocked",  # the last check found something in the finished bytes
-    "limit",  # `MAX_CALLS` of this day are used up
+    "date",  # `today` is not the day of the door's clock
+    "limit",  # `MAX_REQUESTS` of this day are used up
     "budget",  # a spend limit is reached; also during the `PAUSE` after it
     # see `OFF`
     "auth",
@@ -324,15 +333,16 @@ class _Transport:
             "statuses": dict(self._statuses),
         }
 
-    def send(self, body: bytes, deadline: float) -> Answer | Failed:
-        """One call. `deadline` is a time of the clock and covers the retry. Never raises an `Exception`."""
+    def send(self, body: bytes, deadline: float, most: int = 2) -> Answer | Failed:
+        """One call of at most `most` requests. `deadline` is a time of the clock and covers the retry. Never raises an
+        `Exception`."""
         self._calls += 1
-        result = self._send(body, deadline)
+        result = self._send(body, deadline, most)
         word = result.reason if isinstance(result, Failed) else "ok"
         self._results[word] = self._results.get(word, 0) + 1
         return result
 
-    def _send(self, body: bytes, deadline: float) -> Answer | Failed:
+    def _send(self, body: bytes, deadline: float, most: int) -> Answer | Failed:
         if self._off is not None:
             return Failed(self._off)
         try:
@@ -346,7 +356,7 @@ class _Transport:
             return self._attempt(body, limit)
         except _Stop as stop:
             reason, wait = stop.reason, stop.wait
-        if wait is None or self._clock() + wait >= limit:
+        if wait is None or most < 2 or self._clock() + wait >= limit:
             return Failed(reason)
         self._sleep(wait)
         try:
@@ -381,7 +391,12 @@ class _Transport:
         return rest
 
     def _exchange(self, body: bytes, limit: float) -> Answer:
-        conn = self._factory(HOST, PORT, _tls_context(), self._rest(limit))
+        try:
+            context = _tls_context()
+        except OSError:  # the list of authorities is damaged or cannot be read: no retry mends that
+            self._off = "cert"
+            raise _Stop("cert") from None
+        conn = self._factory(HOST, PORT, context, self._rest(limit))
         try:
             conn.set_debuglevel(0)
             conn.connect()  # ends within its own timeout; only then is there a socket to watch
@@ -493,23 +508,83 @@ class _Transport:
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
 _PLACEHOLDER: Final = re.compile(rf"(?<!\w)(?:{'|'.join(_KINDS)})_[1-9][0-9]*(?!\w)")
 _BIRTHDAY: Final = re.compile(r"[0-3][0-9]\.[01][0-9]\.")
+_BERLIN: Final = ZoneInfo("Europe/Berlin")
+_YEARS_AHEAD: Final = 5
 _PIECE: Final = re.compile(r"[^\W\d_]+|[0-9]+|#")  # a word, a number, a placeholder
 _UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
 _MOST_DIGITS: Final = 4  # in one run of numbers that is no date, time or amount
 _DAY: Final = r"(?:0?[1-9]|[12][0-9]|3[01])"  # or a month: the two may be swapped
 _SEP: Final = r"(?:\s?[^\w\s:]\s?|\s)"
 _CLOCK: Final = r"[0-2]?[0-9](?:[.:][0-5][0-9])?"
-_NO_NUMBER_RUN: Final = re.compile(  # dates, times and amounts, the only longer numbers that may leave
-    r"(?<![0-9])(?:"
-    rf"(?<![0-9][^\w\s])(?:20[23][0-9]{_SEP}{_DAY}{_SEP}{_DAY}|{_DAY}{_SEP}{_DAY}(?:{_SEP}20|[^\w\s:])[23][0-9])"
-    rf"|{_DAY}\s?\.\s?{_DAY}\.|{_DAY}\.20[23][0-9]|20[23][0-9]"
-    rf"|{_CLOCK}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK})?\s?(?:uhr|h)(?![^\W_])|[0-2]?[0-9]:[0-5][0-9]"
-    r"|(?<![0-9][.,])[0-9]{1,3}(?:\.[0-9]{3})?,[0-9]{2}"
-    r")(?![0-9])",
+_TIME: Final = re.compile(
+    rf"(?<![0-9])(?<![0-9][^\w\s]){_CLOCK}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK})?\s?(?:uhr|h)(?![^\W_])"
+    r"|(?<![0-9])(?<![0-9][.:/])[0-2]?[0-9]:[0-5][0-9](?![0-9])",
     re.IGNORECASE,
 )
+_MONTHS: Final = (  # as `_plain` writes them
+    "jan(?:uar)?|jaen(?:ner)?",
+    "feb(?:ruar)?",
+    "maerz|maer|mrz",
+    "apr(?:il)?",
+    "mai",
+    "jun(?:i|o)?",
+    "jul(?:i|ei)?",
+    "aug(?:ust)?",
+    "sept?(?:ember)?",
+    "okt(?:ober)?",
+    "nov(?:ember)?",
+    "dez(?:ember)?",
+)
+_ORDINALS: Final = tuple(
+    """erst zweit dritt viert fuenft sechst siebt acht neunt zehnt elft zwoelft dreizehnt vierzehnt fuenfzehnt sechzehnt
+    siebzehnt achtzehnt neunzehnt zwanzigst einundzwanzigst zweiundzwanzigst dreiundzwanzigst vierundzwanzigst
+    fuenfundzwanzigst sechsundzwanzigst siebenundzwanzigst achtundzwanzigst neunundzwanzigst dreissigst
+    einunddreissigst""".split()
+)
+
+
+@lru_cache(maxsize=4)
+def _long_numbers(year: int) -> re.Pattern[str]:
+    """The only longer numbers that may leave besides times: amounts, and dates from last year on."""
+    years = "|".join(str(y) for y in range(year - 1, year + _YEARS_AHEAD + 1))
+    short = "|".join(str(y)[2:] for y in range(year - 1, year + _YEARS_AHEAD + 1))
+    return re.compile(
+        r"(?<![0-9])(?:"
+        rf"(?<![0-9][^\w\s])(?:(?:{years}){_SEP}{_DAY}{_SEP}{_DAY}"
+        rf"|{_DAY}{_SEP}{_DAY}(?:{_SEP}(?:{years})|[^\w\s:](?:{short})))"
+        rf"|{_DAY}\s?\.\s?{_DAY}\.|{_DAY}\.(?:{years})|(?:{years})"
+        r"|(?<![0-9][.,])[0-9]{1,3}(?:\.[0-9]{3})?,[0-9]{2}"
+        r")(?![0-9])"
+    )
+
+
+def _birth_forms(born: date) -> str:
+    """Every way to write one date of birth, for a text as `_plain` writes it; the one place that knows them.
+
+    Day and month together count, whatever year stands there or none; day and month in digits also swapped. Without a
+    day, month and year of birth together count. "3, 4 Kinder" is no date: without a year two numbers need a mark.
+    """
+    day, month, year = f"0?{born.day}", f"0?{born.month}", str(born.year)
+    name, end = f"(?:{_MONTHS[born.month - 1]})(?![^\\W\\d_])", "(?![0-9]|:[0-9])"
+    gap, mark = r"[^\w#]{1,5}", r"[^\w#,]{0,2}[./|–—-][^\w#,]{0,2}"
+    any_year = r"(?:(?:19|20)[0-9]{2}|[0-9]{2})" + end
+    spoken = f"{_ORDINALS[born.day - 1]}e[nrsm]?"
+    spoken_month = rf"{_ORDINALS[born.month - 1]}e[nrsm]?(?![^\W\d_])"
+    forms = [f"{a}{gap}{b}{gap}{any_year}" for a, b in ((day, month), (month, day))]
+    forms += [f"{a}{mark}{b}{end}" for a, b in ((day, month), (month, day))]
+    forms += [rf"(?:19|20)[0-9]{{2}}{gap}{a}{gap}{b}{end}" for a, b in ((day, month), (month, day))]
+    forms += [rf"{day}(?:t?e[nrs]?)?[^\w#]{{0,5}}{name}", f"{year}{gap}{day}{gap}{name}"]
+    forms += [f"{month}{gap}{year}{end}", f"{year}{gap}(?:{month}{end}|{name})"]
+    forms += [rf"{day}\.[^\w#]{{0,4}}{spoken_month}"]
+    words = [rf"{spoken}{gap}(?:{name}|{spoken_month}|{month}\.)"]
+    words += [f"{name}{gap}(?:(?:19|20)[0-9]{{2}}{gap})?{day}{end}"]
+    words += [rf"{name}\s?['’]?{year[2:]}(?=\s{{0,3}}(?:[,.;!?)]|$))"]
+    words += [rf"{name}[^\w#]{{0,5}}{year}{end}", f"{name}{gap}{spoken}(?![^\\W\\d_])"]
+    return rf"(?<![0-9])(?:{'|'.join(forms)})|(?<![^\W_])(?:{'|'.join(words)})"
+
+
 _NUMBER_RUN: Final = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+)*")
-_FOUR_DIGITS: Final = re.compile(r"[0-9]{4}")  # alone only a coming year, which the pattern above has taken out
+_FOUR_DIGITS: Final = re.compile(r"[0-9]{4}")  # alone only a coming year, which `_long_numbers` has taken out
 # parts of a listed name that say nothing about who or what it is; alone they may leave
 _NO_NAME: Final = frozenset(
     """a am an auf aus bei beim da das de del dem den der des di die du e ein eine einem einen einer eines fuer
@@ -564,7 +639,9 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![^\W\d_])(?:{'|'.join(sorted(forms))})(?![^\W\d_])") if forms else None
 
 
-def _is_safe_text(text: str, listed: re.Pattern[str] | None, confirmed: frozenset[str]) -> bool:
+def _is_safe_text(
+    text: str, listed: re.Pattern[str] | None, births: re.Pattern[str] | None, confirmed: frozenset[str], now: date
+) -> bool:
     """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
     if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
         return False
@@ -580,36 +657,52 @@ def _is_safe_text(text: str, listed: re.Pattern[str] | None, confirmed: frozense
             continue
         if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
             return False
-    runs = _NUMBER_RUN.findall(_NO_NUMBER_RUN.sub("#", rest))
+    timeless = _TIME.sub("#", rest)
+    if births is not None and births.search(_plain(timeless)):
+        return False
+    runs = _NUMBER_RUN.findall(_long_numbers(now.year).sub("#", timeless))
     if any(sum(c.isdigit() for c in run) > _MOST_DIGITS or _FOUR_DIGITS.search(run) for run in runs):
         return False
     return listed is None or all(_NO_SMALL_NAME.fullmatch(m.group()) for m in listed.finditer(_plain(rest)))
-
-
-def _is_today(text: str) -> bool:
-    """True for a day with its right weekday, written as the door writes it, and not in the years before moss."""
-    day = datetime.strptime(text.partition(", ")[2], "%d.%m.%Y")
-    return text == _day_text(day) and day.year >= 2026
 
 
 def _is_age(years: object) -> bool:
     return type(years) is int and 0 <= years <= 130  # never a year of birth
 
 
-def _is_safe(body: bytes, names: Sequence[Name], plain_words: Sequence[str]) -> bool:
-    """The last check. It reads the user text out of the finished bytes; whatever it cannot read is not safe."""
+def _are_numbered(placeholders: set[str]) -> bool:
+    """True if every kind is numbered 1, 2, 3 ... without a gap, so that no other number can hide in a placeholder."""
+    found: dict[str, set[int]] = {}
+    for placeholder in placeholders:
+        kind, _, number = placeholder.partition("_")
+        found.setdefault(kind, set()).add(int(number))
+    return all(numbers == set(range(1, len(numbers) + 1)) for numbers in found.values())
+
+
+def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence[str], now: date) -> bool:
+    """The last check of the finished bytes. Whatever it cannot read is not safe."""
     try:
-        [message] = json.loads(body)["messages"]
-        user = json.loads(message["content"])
+        head, tail = _FRAMES[run]
+        middle = body[len(head) : len(body) - len(tail)]
+        if body != head + middle + tail:  # model, instruction, schema, effort, limits: what this file was loaded with
+            return False
+        content = json.loads(middle)
+        user = json.loads(content)
+        if _compact(content).encode() != middle or _compact(user) != content:  # nothing beside the parsed values
+            return False
         listed, confirmed = _name_forms(names), frozenset(map(_plain, plain_words))
+        dates = [_birth_forms(name.geburtsdatum) for name in names if name.geburtsdatum is not None]
+        births = re.compile("|".join(dates)) if dates else None
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
+        placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
         return (
             user == {}
-            and _is_today(today)
+            and today in {_day_text(day) for day in _todays(now)}
             and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
-            and all(_is_safe_text(text, listed, confirmed) for text in texts.values())
-            and (ages is None or all(_PLACEHOLDER.fullmatch(who) and _is_age(years) for who, years in ages.items()))
-            and (birthday is None or _BIRTHDAY.fullmatch(birthday) is not None)
+            and all(_is_safe_text(text, listed, births, confirmed, now) for text in texts.values())
+            and _are_numbered(placeholders)
+            and (ages is None or (set(ages) <= placeholders and all(map(_is_age, ages.values()))))
+            and (birthday is None or (run == "durchdenken" and _BIRTHDAY.fullmatch(birthday) is not None))
         )
     except Exception:
         return False
@@ -619,12 +712,21 @@ def _day_text(day: date) -> str:
     return f"{WEEKDAYS[day.weekday()]}, {day:%d.%m.%Y}"
 
 
+def _todays(now: date) -> tuple[date, date]:
+    """What a caller may call today: a message sent before midnight may be asked about after it."""
+    return now, now - timedelta(days=1)
+
+
+def _compact(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 # ---- the door --------------------------------------------------------------------------------------------------------
 
 
 class RunSettings(NamedTuple):
     system: str
-    schema: Mapping[str, object]
+    schema: str  # JSON text: nothing can change a part of it
     effort: str
     max_tokens: int  # with the thinking
     seconds: float  # for the call with its retry
@@ -633,15 +735,33 @@ class RunSettings(NamedTuple):
 
 RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
     {
-        "verstehen": RunSettings(verstehen.SYSTEM, verstehen.SCHEMA, "low", 4096, 20.0, "verstehen"),
-        "durchdenken": RunSettings(durchdenken.SYSTEM, durchdenken.SCHEMA, "medium", 16000, 30.0, "durchdenken"),
-        "wochenausblick": RunSettings(
-            wochenausblick.SYSTEM, wochenausblick.SCHEMA, "high", 16000, 30.0, "wochenausblick"
+        "verstehen": RunSettings(verstehen.SYSTEM, _compact(verstehen.SCHEMA), "low", 4096, 20.0, "verstehen"),
+        "durchdenken": RunSettings(
+            durchdenken.SYSTEM, _compact(durchdenken.SCHEMA), "medium", 16000, 30.0, "durchdenken"
         ),
-        "vorbereiten": RunSettings(vorbereiten.SYSTEM, vorbereiten.SCHEMA, "medium", 16000, 30.0, "vorbereiten"),
-        "probe": RunSettings(probe.SYSTEM, probe.SCHEMA, "low", 4096, 20.0, "verstehen"),
+        "wochenausblick": RunSettings(
+            wochenausblick.SYSTEM, _compact(wochenausblick.SCHEMA), "high", 16000, 30.0, "wochenausblick"
+        ),
+        "vorbereiten": RunSettings(
+            vorbereiten.SYSTEM, _compact(vorbereiten.SCHEMA), "medium", 16000, 30.0, "vorbereiten"
+        ),
+        "probe": RunSettings(probe.SYSTEM, _compact(probe.SCHEMA), "low", 4096, 20.0, "verstehen"),
     }
 )
+
+
+def _body(settings: RunSettings, text: str) -> bytes:
+    schema = json.loads(settings.schema)
+    return _request_body(settings.system, text, schema, effort=settings.effort, max_tokens=settings.max_tokens)
+
+
+def _frame(settings: RunSettings) -> tuple[bytes, bytes]:
+    """The request before and after its user text."""
+    head, _, tail = _body(settings, "").partition(b'"content":""}]')
+    return head + b'"content":', b"}]" + tail
+
+
+_FRAMES: Final = MappingProxyType(dict(zip(RUN_SETTINGS, map(_frame, RUN_SETTINGS.values()), strict=True)))
 
 
 def _is_storable(value: object) -> bool:
@@ -662,34 +782,35 @@ def _is_good_json(text: str) -> bool:
         return False
 
 
-class Door:
-    """What the one door remembers until the next start: the key, the calls of this day, a pause. For one thread.
+def _berlin_today() -> date:
+    return datetime.now(_BERLIN).date()
 
-    `log` gets one line per call and one when Claude is switched off: fixed words and numbers, never a text.
+
+_monotonic: Final = time.monotonic
+
+
+class _OpenDoor:
+    """What belongs to the process until its next start: the transport with its key, the requests of this day, a pause.
+
+    For one thread. `log` gets one line per call and one when Claude is switched off: fixed words and numbers, never a
+    text.
     """
 
-    def __init__(self, key_file: str, log: Callable[[str], None]) -> None:
+    def __init__(self, transport: _Transport | None, log: Callable[[str], None]) -> None:
+        self._transport = transport
         self._log = log
-        self._clock: Callable[[], float] = time.monotonic
-        self._today: Callable[[], date] = date.today
-        self._day = self._today()
-        self._calls = 0
+        self._day = _berlin_today()
+        self._requests = 0
         self._paused_until = float("-inf")
         self._told = False
         self._results: Counter[str] = Counter()
-        self._transport: _Transport | None = None
-        with contextlib.suppress(KeyRefusedError):
-            self._transport = _Transport(_read_key(key_file))
         self._tell()
 
-    def __repr__(self) -> str:
-        return "Door()"
-
     def stats(self) -> dict[str, Any]:
-        """Only numbers under fixed words."""
         sent = self._transport.stats() if self._transport else {}
         return {
             "results": dict(self._results),
+            "requests": sent.get("requests", 0),
             "input_tokens": sent.get("input_tokens", 0),
             "output_tokens": sent.get("output_tokens", 0),
             "statuses": sent.get("statuses", {}),
@@ -708,10 +829,11 @@ class Door:
             self._told = True
             self._say(f"claude off until restart: {reason}")
 
-    def _call(self, run: str, body: bytes, kinds: Mapping[str, int], check: Callable[[], bool]) -> Answer | Failed:
-        before, start = self.stats(), self._clock()
-        result = self._try(body, RUN_SETTINGS[run].seconds, check)
-        after, seconds = self.stats(), self._clock() - start
+    def _call(self, run: str, filtered: Filtered, today: date) -> Answer | Failed:
+        body = request_bytes(run, filtered, today)  # refuses whatever the filter did not build
+        before, start = self.stats(), _monotonic()
+        result = self._try(run, body, filtered, today)
+        after, seconds = self.stats(), _monotonic() - start
         word = result.reason if isinstance(result, Failed) else "ok"
         self._results[word] += 1
         statuses = Counter(after["statuses"]) - Counter(before["statuses"])
@@ -720,31 +842,67 @@ class Door:
         line += [
             f"{short}={after[key] - before[key]}" for short, key in (("in", "input_tokens"), ("out", "output_tokens"))
         ]
+        kinds = filtered.counts
         self._say(" ".join(line + [f"{kind}={kinds[kind]}" for kind in sorted(kinds)]))
         self._tell()
         return result
 
-    def _try(self, body: bytes, seconds: float, check: Callable[[], bool]) -> Answer | Failed:
+    def _try(self, run: str, body: bytes, filtered: Filtered, today: date) -> Answer | Failed:
         if self._transport is None:
             return Failed("key")
         if (off := self._off()) is not None:
             return Failed(off)
-        if self._clock() < self._paused_until:
+        if _monotonic() < self._paused_until:
             return Failed("budget")
-        today = self._today()
-        if today > self._day:  # a clock that is set back opens no second day
-            self._day, self._calls = today, 0
-        if self._calls >= MAX_CALLS:
+        now = _berlin_today()
+        if today not in _todays(now):
+            return Failed("date")
+        if now > self._day:
+            self._day, self._requests = now, 0
+        elif self._day - now > timedelta(days=1):  # the clock ran ahead and was set right: this day keeps the count
+            self._day = now
+        left = MAX_REQUESTS - self._requests
+        if left < 1:
             return Failed("limit")
-        if not check():
+        if not _is_safe(body, run, filtered.names, filtered.plain_words, now):
             return Failed("blocked")
-        self._calls += 1
-        answer = self._transport.send(body, self._clock() + seconds)
+        before = self._transport.stats()["requests"]
+        answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
+        self._requests += self._transport.stats()["requests"] - before
         if isinstance(answer, Failed):
             if answer.reason == "budget":
-                self._paused_until = self._clock() + PAUSE
+                self._paused_until = _monotonic() + PAUSE
             return answer
         return answer if _is_good_json(answer.text) else Failed("answer")
+
+
+_open_door: _OpenDoor | None = None  # set once by `Door`; only tests put it back
+
+
+class Door:
+    """The one door of this process, an empty handle: nothing a caller holds leads to the transport or its counters.
+
+    `key_file` holds the key, `log` gets the lines of `_OpenDoor`. A second door is refused, because the limit of a day,
+    the pause and "off until restart" must hold for the whole process.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, key_file: str, log: Callable[[str], None]) -> None:
+        global _open_door
+        if _open_door is not None:
+            raise RuntimeError("one door per process")
+        transport = None
+        with contextlib.suppress(KeyRefusedError):
+            transport = _Transport(_read_key(key_file))
+        _open_door = _OpenDoor(transport, log)
+
+    def __repr__(self) -> str:
+        return "Door()"
+
+    def stats(self) -> dict[str, Any]:
+        """Only numbers under fixed words."""
+        return _open_door.stats() if _open_door else {}
 
 
 def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
@@ -759,8 +917,7 @@ def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
     texts = {str(n): text for n, text in enumerate(filtered.texts, 1)}
     values = (_day_text(today), texts, dict(filtered.ages), filtered.birthday)
     user = {label: value for label, value in zip(FIELDS, values, strict=True) if value}  # no empty label
-    text = json.dumps(user, ensure_ascii=False, separators=(",", ":"))
-    return _request_body(settings.system, text, settings.schema, effort=settings.effort, max_tokens=settings.max_tokens)
+    return _body(settings, _compact(user))
 
 
 def ask(door: Door, run: str, filtered: Filtered, today: date) -> Answer | Failed:
@@ -769,7 +926,6 @@ def ask(door: Door, run: str, filtered: Filtered, today: date) -> Answer | Faile
     The last check takes the names and the confirmed words from the filtered value, so no caller can open it. A wrong
     call raises and sends nothing. The placeholders stay in the answer: `privacy.restore` puts the names back.
     """
-    if type(door) is not Door:
+    if type(door) is not Door or _open_door is None:
         raise TypeError("a door is needed")
-    body = request_bytes(run, filtered, today)
-    return door._call(run, body, filtered.counts, lambda: _is_safe(body, filtered.names, filtered.plain_words))
+    return _open_door._call(run, filtered, today)

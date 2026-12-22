@@ -6,6 +6,8 @@ builds. The second half is the drift test: both keep their own lists.
 
 import json
 import random
+import re
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -14,9 +16,10 @@ from test_privacy import GLUE, MIX, T6B, T8B
 
 from moss import claude, privacy
 from moss.claude import request_bytes
+from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name
 
-FRAME = json.loads(claude._request_body("x", "y", {}, effort="low", max_tokens=1))
+RUN = "durchdenken"
 
 
 def body(user: Any) -> bytes:
@@ -25,24 +28,30 @@ def body(user: Any) -> bytes:
         user = user | {"Texte": {str(n): text for n, text in enumerate(user["Texte"], 1)}}
     if isinstance(user, dict):
         user = {"Heute": "Dienstag, 22.12.2026"} | user
-    text = user if isinstance(user, str) else json.dumps(user, ensure_ascii=False)
-    return json.dumps(FRAME | {"messages": [{"role": "user", "content": text}]}).encode()
+    text = user if isinstance(user, str) else json.dumps(user, ensure_ascii=False, separators=(",", ":"))
+    head, tail = claude._FRAMES[RUN]
+    return head + json.dumps(text, ensure_ascii=False).encode() + tail
+
+
+def is_safe(raw: bytes, names: Any = FAMILY, plain: Any = (), run: str = RUN) -> bool:
+    return claude._is_safe(raw, run, names, plain, TODAY)
 
 
 def safe(text: str, names: Any = FAMILY, plain: Any = ()) -> bool:
-    return claude._is_safe(body({"Texte": ["Kuchen", text]}), names, plain)
+    return is_safe(body({"Texte": ["Kuchen", text]}), names, plain)
 
 
 GOOD = [
     *T6B,
     *T8B,
-    "KIND_1-geburtstag und KIND_12",
+    "KIND_1-geburtstag und KIND_2",
     "KIND_1 2 kommt",
     "„Kuchen“ (bitte) & 3 % für 1.250,00 €",
     "Nur noch heute.\nNur Kuchen",
     "Oma und die Familie",
     "am 12.03.27 oder am 12/03/2027 um 15:30-16:45",
     "UNBEKANNT_1 UNBEKANNT_2",
+    " ".join(f"KIND_{n}" for n in range(1, 13)),
 ]
 
 
@@ -163,20 +172,131 @@ SHAPES: dict[str, Any] = {
 
 @pytest.mark.parametrize("name", sorted(SHAPES))
 def test_t27_any_other_shape_is_stopped(name: str) -> None:
-    assert not claude._is_safe(body(SHAPES[name]), FAMILY, ())
+    assert not is_safe(body(SHAPES[name]))
 
 
 def test_t27_the_two_fields_of_the_door_are_known_to_the_check() -> None:
-    user = {"Texte": ["Kuchen"], "Alter": {"KIND_1": 7, "TIER_1": 0}, "Geburtstag": "03.04."}
-    assert claude._is_safe(body(user), FAMILY, ())
+    user = {"Texte": ["KIND_1 und TIER_1"], "Alter": {"KIND_1": 7, "TIER_1": 0}, "Geburtstag": "03.04."}
+    assert is_safe(body(user))
+    assert not is_safe(body(user | {"Texte": ["TIER_1"]}))  # an age of nobody in the texts
+    assert not is_safe(body(user), run="verstehen")
 
 
-def test_t27_a_second_message_or_no_message_is_stopped() -> None:
-    one = json.loads(body({"Texte": ["Kuchen"]}))["messages"][0]
-    assert claude._is_safe(json.dumps({"messages": [one]}).encode(), (), ())
-    for messages in ([], [one, one], [one, {"role": "assistant", "content": "x"}]):
-        assert not claude._is_safe(json.dumps({"messages": messages}).encode(), (), ())
-    assert not claude._is_safe(b"", (), ()) and not claude._is_safe(b"\xff", (), ())
+def test_t27_every_byte_around_the_user_text_is_fixed() -> None:
+    good = body({"Texte": ["Kuchen"]})
+    assert is_safe(good)
+    head, tail = (len(part) for part in claude._FRAMES[RUN])
+    fixed = [*range(head), *range(len(good) - tail, len(good))]
+    assert [i for i in fixed if is_safe(good[:i] + bytes([good[i] ^ 1]) + good[i + 1 :])] == []
+    assert not any(is_safe(raw) for raw in (b"", b"\xff", good[:-1], good + b" ", good[1:]))
+    assert not is_safe(good, run="vorbereiten") and not is_safe(good, run="other")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"Mika"},"Texte":{"1":"Kuchen"}}',  # the parser keeps the last one
+        '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"Mika","1":"Kuchen"}}',
+        '{"Heute":"Dienstag, 22.12.2026", "Texte":{"1":"Kuchen"}}',
+        '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"Ku\\u0063hen"}}',
+    ],
+)
+def test_t27_nothing_hides_beside_the_parsed_values(text: str) -> None:
+    assert not is_safe(body(text))
+
+
+# ---- a stored date of birth, whatever the filter does ----------------------------------------------------------------
+
+MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober"]
+MONTH_NAMES += ["November", "Dezember"]
+
+
+ORDINAL = {3: "dritt", 30: "dreißigst", 29: "neunundzwanzigst", 7: "siebt", 1: "erst"}
+ORDINAL |= {4: "viert", 11: "elft", 2: "zweit", 10: "zehnt", 5: "fünft"}
+
+
+def spellings(born: date) -> list[str]:
+    """One date of birth in the ways a parent may type it, written out apart from the code."""
+    d, m, y, name = born.day, born.month, born.year, MONTH_NAMES[born.month - 1]
+    short = f"{y % 100:02}"
+    numbers = [f"{d}.{m}.{y}", f"{d:02}.{m:02}.{y}", f"{d}.{m}.{short}", f"{d}. {m}. {y}", f"{d} {m} {y}"]
+    numbers += [f"{d:02} {m:02} {short}", f"{d}/{m}/{y}", f"{d}/{m}", f"{d}-{m}-{y}", f"{d}-{m}", f"{d}.{m}."]
+    numbers += [f"{d}.{m}", f"{d} . {m} .", f"{y}-{m:02}-{d:02}", f"{y}.{m}.{d}", f"{y} {m} {d}", f"{m}/{d}/{y}"]
+    numbers += [f"{y}-{d:02}-{m:02}", f"{d}.{m}.{y + 5}", f"{d}, {m}, {y}", f"{m:02}.{y}", f"{m}/{y}", f"{y}-{m:02}"]
+    words = [f"{d}. {name}", f"{d}.{name} {y}", f"{d} {name} {short}", f"{d}. {name[:3]}. {y}", f"{name} {d}"]
+    words += [
+        f"{name} {y}",
+        f"{name} ’{short}",
+        f"{name} {short}",
+        f"{y} {name}",
+        f"{y}, {d}. {name}",
+        f"{name} {y}, {d}",
+    ]
+    words += [f"am {ORDINAL[d]}en {m}.", f"{d}. {ORDINAL[m]}en", f"{ORDINAL[d]}er {ORDINAL[m]}er"]
+    return [*numbers, *words, *(w.upper() for w in words)]
+
+
+BORN = [date(2019, 4, 3), date(2020, 11, 30), date(2021, 4, 3), date(2024, 2, 29), date(2025, 10, 7), date(2026, 5, 1)]
+
+
+@pytest.mark.parametrize("born", BORN, ids=str)
+def test_t27_a_stored_date_of_birth_is_stopped_in_every_spelling(born: date) -> None:
+    child, other = (person("Mika", born=born),), (person("Mika", born=date(2018, 8, 18)),)
+    texts = [t for form in spellings(born) for t in (form, f"Kuchen am {form}", f"Kuchen ({form}) bitte")]
+    births = re.compile(claude._birth_forms(born))
+    assert [t for t in texts if safe(t, child)] == []
+    assert [t for t in texts if births.search(claude._plain(t)) is None] == []  # this rule alone, not another one
+    assert not safe("Kuchen am ersten ersten", (person("Mika", born=date(2019, 1, 1)),))
+    assert safe(f"Kuchen am {born.day}.{born.month}.", other)  # null control: only the list stops it
+
+
+@pytest.mark.parametrize("day", [date(2024, 1, 1) + timedelta(days=n) for n in range(0, 366, 5)], ids=str)
+def test_t27_the_spoken_date_of_birth_is_stopped(day: date) -> None:
+    [ordinal] = [w for w, n in privacy._ORDINALS.items() if n == day.day and w.isascii()][:1] or [
+        next(w for w, n in privacy._ORDINALS.items() if n == day.day)
+    ]
+    births = re.compile(claude._birth_forms(day))
+    for text in (f"am {ordinal}en {MONTH_NAMES[day.month - 1]}", f"{ordinal}er {MONTH_NAMES[day.month - 1]}"):
+        assert births.search(claude._plain(text)), text
+
+
+def test_the_check_knows_every_month_and_ordinal_of_the_filter() -> None:
+    for name, number in _MONTH_NUMBER.items():
+        assert re.fullmatch(claude._MONTHS[number - 1], claude._plain(name)), name
+    for word, number in privacy._ORDINALS.items():
+        assert claude._ORDINALS[number - 1] == claude._plain(word), word
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "von 3-4 Uhr",
+        "um 3.04 Uhr",
+        "um 15:03",
+        "3, 4 Kinder",
+        "3 oder 4 Kinder",
+        "am 13.4.",
+        "am 3.5.",
+        "am 23. April",
+        "3,40 €",
+        "im April",
+        "April und Mai",
+        "am 4. Mai 2027",
+    ],
+)
+def test_t27_what_is_no_stored_date_of_birth_may_leave(text: str) -> None:
+    assert safe(text)
+
+
+@pytest.mark.parametrize("text", ["12.5.2021", "12.5.21", "2021-05-12", "12 05 2024", "2024", "12.5.35", "5.2024"])
+def test_t27_an_old_date_is_stopped_for_a_child_that_is_on_no_list(text: str) -> None:
+    assert not safe(f"Kuchen am {text}", ())
+    assert safe("Kuchen am 12.5.2027 oder 12.5.27", ())
+
+
+@pytest.mark.parametrize("text", ["KIND_2", "KIND_1 KIND_3", "TELEFON_1712345678", "KIND_1 KENNNUMMER_2"])
+def test_t27_a_placeholder_has_no_number_of_its_own(text: str) -> None:
+    assert not safe(text) and safe("KIND_1 KIND_2 TELEFON_1")
 
 
 # ---- the check and the filter agree: nothing a whole filter builds is stopped ----------------------------------------
@@ -185,6 +305,8 @@ MORE = [
     *("Mai", "April", "MÄRZ", "2027", "27", "am 5. Mai 2027", "12.03.2027", "um 8:30", "15-17 Uhr", "125,00", "€"),
     *("Kita", "Sonnenschein", "Park", "Haus", "für", "Kinder", "Blume", "Blumen", "Blümchen", "Röschen", "von", "der"),
     *("Mikageburtstag", "Rosenkohl", "nur", "Nur", "KUCHEN", "Straße", "12", "4", "z. B.", "Sommer", "von", "Oma Erna"),
+    *("3.4.", "3.4", "3.4.2019", "03.04.27", "3-4 Kinder", "3-4 Uhr", "3.4 Uhr", "3, 4", "3", "am dritten"),
+    *("April 2019", "dritten vierten", "3. April", "4/3", "2026", "1.12.2025", "21.12.2025", "31.12.2031", "2019"),
 ]
 NAMES: list[tuple[Name, ...]] = [
     FAMILY,
@@ -196,16 +318,22 @@ NAMES: list[tuple[Name, ...]] = [
 
 def test_nothing_that_a_whole_filter_builds_is_stopped() -> None:
     rng = random.Random(20261222)  # noqa: S311 - a fixed seed for a reproducible test, no secret
-    sent, stopped = 0, []
+    sent, stopped, glued = 0, [], 0
+    chain = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+){3}")  # two dates with no word between them
     for n in range(8000):
         names, run = NAMES[n % 4], ("verstehen", "durchdenken")[n % 8 > 3]
         text = "".join(rng.choice(MIX + MORE) + rng.choice(GLUE) for _ in range(rng.randrange(1, 10)))
         value = send(text, "Kuchen", names=names, run=run, plain=("Wutzel",), birthday=(3, 4) if n % 8 > 5 else None)
         if isinstance(value, Filtered):
             sent += 1
-            if not claude._is_safe(request_bytes(run, value, TODAY), names, ("Wutzel",)):
-                stopped.append((text, value.texts))
-    assert sent > 5000 and stopped[:5] == []
+            if not is_safe(request_bytes(run, value, TODAY), names, ("Wutzel",), run):
+                rest = [claude._TIME.sub("#", claude._PLACEHOLDER.sub("#", t)) for t in value.texts]
+                forms = [re.compile(claude._birth_forms(n.geburtsdatum)) for n in names if n.geburtsdatum]
+                if any(form.search(claude._plain(t)) for form in (chain, *forms) for t in rest):
+                    glued += 1  # the filter does not see every birthday glued to other numbers, so stopping is right
+                else:
+                    stopped.append((text, value.texts))
+    assert sent > 5000 and stopped[:5] == [] and glued < sent / 200
 
 
 def exempt(word: str, art: str) -> bool:
@@ -240,4 +368,4 @@ def test_ordinary_family_texts_pass_filter_and_check() -> None:
     for text in texts:
         value = send(text, names=(*FAMILY, HOUSE), today=TODAY)
         assert isinstance(value, Filtered)
-        assert claude._is_safe(request_bytes("verstehen", value, TODAY), (*FAMILY, HOUSE), ())
+        assert is_safe(request_bytes("verstehen", value, TODAY), (*FAMILY, HOUSE), run="verstehen")

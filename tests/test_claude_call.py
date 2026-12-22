@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from door_world import new_process
 from test_claude import KEY, MARK, Factory, error, key_file, make, message, ok
 
 from moss import claude
@@ -26,6 +27,7 @@ def run(
 ) -> tuple[int, str, Factory]:
     factory = Factory(*(replies or (ok(message([ANSWER])),)))
     transport = make(factory)
+    new_process(monkeypatch)
     monkeypatch.setattr(claude, "_Transport", lambda key: transport)
     code = call.main([key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n")])
     out, err = capfd.readouterr()
@@ -70,8 +72,9 @@ def test_t35_a_failure_shows_its_fixed_word(
 
 
 def test_t35_without_a_good_key_nothing_is_sent_and_no_path_is_shown(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    new_process(monkeypatch)
     assert call.main([str(tmp_path / "Mika.env")]) == 1
     out, err = capfd.readouterr()
     assert "Ergebnis: key\n" in out and "Kosten: 0,0000 USD " in out and "Mika" not in out + err
@@ -96,8 +99,7 @@ def test_a_text_the_filter_stops_is_not_sent(
     assert (code, out) == (2, "Nicht gestartet: der Filter ist nicht einsatzbereit.\n") and factory.conns == []
 
 
-@pytest.mark.parametrize("arguments", [[], ["a", "b"], ["--key", "x"]])
-def test_it_takes_the_key_file_and_nothing_else(arguments: list[str], capfd: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as stop:
-        call.main(arguments)
-    assert stop.value.code == 2
+@pytest.mark.parametrize("arguments", [[], ["a", KEY], [f"--key={KEY}"], ["--key", KEY]])
+def test_it_takes_the_key_file_and_repeats_nothing(arguments: list[str], capfd: pytest.CaptureFixture[str]) -> None:
+    assert call.main(arguments) == 2
+    assert capfd.readouterr() == ("Aufruf: claude_call.py PFAD_DER_SCHLUESSELDATEI\n", "")

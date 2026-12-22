@@ -7,7 +7,6 @@ word, duration, tokens and cost, and nothing of the text or the answer. It does 
 than `CAP`. The key file holds one line `MOSS_CLAUDE_KEY=...` and belongs to its owner alone (0600).
 """
 
-import argparse
 import sys
 import time
 from datetime import date
@@ -43,9 +42,9 @@ def german(number: float, digits: int) -> str:
 
 
 def main(arguments: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="claude_call.py")
-    parser.add_argument("key_file")
-    key_file = parser.parse_args(arguments).key_file
+    if len(arguments) != 1 or arguments[0].startswith("-"):  # repeats nothing: it could be the key itself
+        print("Aufruf: claude_call.py PFAD_DER_SCHLUESSELDATEI")
+        return 2
     if most_it_can_cost() > CAP:
         print(f"Nicht gestartet: der Aufruf könnte mehr als {german(CAP, 2)} USD kosten.")
         return 2
@@ -63,7 +62,7 @@ def main(arguments: list[str]) -> int:
     if isinstance(filtered, NotSent):
         print("Nicht gestartet: der Filter ist nicht einsatzbereit.")
         return 2
-    door = Door(key_file, print)
+    door = Door(arguments[0], print)
     start = time.monotonic()
     result = ask(door, RUN, filtered, today)
     seconds, used = time.monotonic() - start, door.stats()

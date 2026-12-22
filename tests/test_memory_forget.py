@@ -1,6 +1,7 @@
 """Part V3: forgetting removes the rows and the bytes (rows T30 to T33)."""
 
 import logging
+import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -86,7 +87,7 @@ def test_nothing_is_forgotten_for_a_foreign_or_unknown_number(w: World) -> None:
     assert list(w.conn.iterdump()) == before
 
 
-# T31: the bytes. Each trial builds a file of 150 to 400 mixed changes, then forgets.
+# T31: the bytes. Each trial builds a file of 150 to 400 mixed changes, then forgets the rest in two halves.
 
 
 class Dice:
@@ -105,11 +106,15 @@ class Dice:
 
 
 def busy_store(path: Path, seed: int, reminders: bool) -> tuple[sqlite3.Connection, dict[int, str]]:
-    """A used store and the mark that stands in every text of each living entry (or reminder)."""
+    """A used store and the mark that stands in every text of each living entry (or reminder).
+
+    One transaction for all changes: SQLite moves the same rows between the same pages, but writes them only once.
+    """
     rng = Dice(seed)
     conn = open_store(path)
     conn.execute("PRAGMA synchronous = OFF")  # speed only
     conn.execute("INSERT INTO member (id, channel, address, role) VALUES (1, 'cli', 'a', 'parent')")
+    conn.execute("BEGIN")
     marks: dict[int, str] = {}
     made = 0
 
@@ -145,44 +150,50 @@ def busy_store(path: Path, seed: int, reminders: bool) -> tuple[sqlite3.Connecti
         else:
             memory.forget(conn, 1, entry_id=number)
             del marks[number]
+    conn.execute("COMMIT")
     return conn, marks
 
 
-# Seeds of trials in which `secure_delete` and a checkpoint alone leave bytes behind (searched among 300 each).
-SEEDS = {True: (39, 1, 19, 123, 0), False: (57, 0, 59, 113, 261)}
+# Seeds of trials in which `secure_delete` and a checkpoint alone leave bytes of the first half (searched among 400
+# each). Few scrubs, but each of these has something to remove: after a scrub, new residue is rare.
+SEEDS = {True: (390, 296, 264, 396, 365), False: (301, 200, 175, 165, 155)}
 
 
-def residue(folder: Path, reminders: bool, seed: int, vacuum: bool) -> int:
-    """How many of the forgotten texts still stand in the files, each counted right after it was forgotten."""
-    path = folder / f"{seed}-{vacuum}.db"
-    conn, marks = busy_store(path, seed, reminders)
-    left = 0
-    try:
-        for number, mark in sorted(marks.items()):
-            assert count(path, mark) > 0
-            if reminders:
-                assert memory.forget(conn, 1, reminder_id=number)
-            else:
-                assert memory.forget(conn, 1, entry_id=number)
-            assert due(conn) is True
-            if vacuum:
-                assert memory.scrub(conn) is True
-                assert due(conn) is False
-            else:
-                assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
-            left += count(path, mark) > 0
-    finally:
-        conn.close()
-    return left
+def standing(path: Path) -> set[str]:
+    """Every mark that stands anywhere in the three files of the database, forgotten or not."""
+    files = [Path(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")]
+    return {m.decode() for f in files if f.exists() for m in re.findall(rb"Q\d{3}x\d{5}Z", f.read_bytes())}
 
 
 @pytest.mark.parametrize("reminders", [True, False])
 def test_t31_after_the_scrub_no_byte_is_left(tmp_path: Path, reminders: bool) -> None:
     folder = tmp_path / "d"
     folder.mkdir(mode=0o700)
-    assert [residue(folder, reminders, seed, vacuum=True) for seed in SEEDS[reminders]] == [0] * 5
-    # null control on the same data: without `VACUUM` something stays
-    assert sum(residue(folder, reminders, seed, vacuum=False) for seed in SEEDS[reminders]) > 0
+    left = []
+    for seed in SEEDS[reminders]:
+        path = folder / f"{seed}.db"
+        conn, living = busy_store(path, seed, reminders)
+        numbers = sorted(living)
+        middle = len(numbers) // 2
+        for half in (numbers[:middle], numbers[middle:]):
+            conn.execute("BEGIN")
+            for number in half:
+                if reminders:
+                    assert memory.forget(conn, 1, reminder_id=number)
+                else:
+                    assert memory.forget(conn, 1, entry_id=number)
+                del living[number]
+            conn.execute("COMMIT")
+            assert due(conn) is True
+            if half[0] == numbers[0]:  # null control on the same file: without `VACUUM` something stays
+                assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+                left.append(len(standing(path) - set(living.values())))
+            assert memory.scrub(conn) is True
+            assert due(conn) is False
+            assert standing(path) == set(living.values())
+        assert living == {}
+        conn.close()
+    assert sum(left) > 0, left
 
 
 # T32: the scrub that could not finish

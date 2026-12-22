@@ -1425,3 +1425,48 @@ def test_m3_a_parent_who_is_paused_is_waited_for(world: World) -> None:
     found = [blocks_of_c(sundays.send(d(day)))[M2] for day in ("03-07", "03-14", "03-21")]
     assert found == [["new"], ["again"], []]
     assert not sundays.is_open(number, d("03-21"))
+
+
+# ---- round 2, M4: what the other parent said in the chat has three places of its own ------------------------------
+
+
+def test_m4_unanswered_chat_items_leave_the_ideas_of_moss_their_places(world: World) -> None:
+    for n in range(3):
+        propose(world, rhythm(f"Tonne {n}"))
+    for title, target in (("in 10 Tagen", "02-17"), ("in 5 Tagen", "02-12")):
+        propose(world, idea(title, target), by=None)
+    ideas = [("new", "in 5 Tagen"), ("new", "in 10 Tagen")]
+    assert brief(weekly(world, M2, "02-07")) == [*ideas, *(("new", f"Tonne {n}") for n in range(3))]
+    assert brief(weekly(world, M1, "02-07")) == [*(("again", f"Tonne {n}") for n in range(3)), *ideas]
+
+
+def test_m4_three_chat_items_every_week_do_not_hold_back_an_idea_of_moss(world: World) -> None:
+    propose(world, idea("Idee", "03-09"), by=None)
+    sundays, seen = Sundays(world), []
+    for week in range(5):
+        sunday = d("02-07") + timedelta(days=7 * week)
+        monday = datetime.combine(sunday - timedelta(days=6), time(12, 0), TZ)
+        for n in range(3):
+            propose(world, rhythm(f"Tonne {week} {n}"), made=monday)
+        found = sundays.send(sunday)[M2]
+        seen.append([i.block for i in found if i.text == "Idee"])
+        assert texts(found, "new")[-3:] == [f"Tonne {week} {n}" for n in range(3)]
+    assert seen == [["new"], ["again"], [], [], []]
+
+
+def test_m4_each_group_has_its_own_limit_and_everything_gets_its_turn(world: World) -> None:
+    propose(world, plan("Fest", target_on=d("05-01")))  # dated, so after what has no date
+    for n in range(4):
+        propose(world, rhythm(f"Tonne {n}"))
+    for n in range(4):
+        propose(world, idea(f"Idee {n}", f"05-0{n + 1}"), by=None)
+    sundays = Sundays(world)
+    found = [sundays.send(d(day))[M2] for day in ("02-07", "02-14", "02-21", "02-28")]
+    first = ["Idee 0", "Idee 1", "Idee 2", "Tonne 0", "Tonne 1", "Tonne 2"]
+    rest = ["Idee 3", "Tonne 3", "Fest"]
+    assert [(texts(f, "new"), texts(f, "more"), sorted(texts(f, "again"))) for f in found] == [
+        (first, rest, []),
+        (rest, [], first),
+        ([], [], sorted(rest)),
+        ([], [], []),
+    ]

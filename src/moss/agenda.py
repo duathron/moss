@@ -12,6 +12,8 @@
   all proposals with an `asked` day, also those in no list of today, and calls `memory.mark_asked_again` once every
   active parent who may see the proposal has one: only then do the seven days begin. A parent who is switched off is not
   waited for, a paused one is, because a pause ends after two hours and that parent is still active.
+  First `memory.set_marker` must allow the `shown-` and `asked-` keys, which it refuses today. The pass over the
+  proposals with an `asked` day also runs when a briefing is empty or was not sent.
 """
 
 import argparse
@@ -36,7 +38,7 @@ EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefin
 OVERDUE_DAYS: Final = 3
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
-MAX_NEW: Final = 3  # new proposals per person and weekly briefing, over all sources
+MAX_NEW: Final = 3  # new proposals of moss per person and weekly briefing, and as many from the chat of the other
 URGENT_DAYS: Final = 28  # a check-up this close to its latest day comes before every other new proposal
 
 
@@ -358,6 +360,7 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     sunday = now_day - day.isoweekday() % 7  # of this weekly briefing, also when it is caught up later
     again: list[Item] = []
     new: list[tuple[tuple[bool, date, int], Item]] = []
+    told: list[tuple[tuple[bool, date, int], Item]] = []  # by the other parent, in the chat
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
         if not memory.is_open(head, now) or asked.get((member_id, head.id), day) < day:
@@ -380,12 +383,13 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
         if (chat and head.created_by == member_id) or shown.get((member_id, head.id), day) < day:
             again.append(item)
         else:
-            new.append((rank, item))
-    ranked = [item for _, item in sorted(new, key=lambda pair: pair[0])]
+            (told if chat else new).append((rank, item))
+    # two groups, each with its own places: what the other parent says never pushes out what moss found
+    groups = [[item for _, item in sorted(group, key=lambda pair: pair[0])] for group in (new, told)]
     return [
         *sorted(again, key=lambda item: item.number),
-        *(replace(item, block="new") for item in ranked[:MAX_NEW]),
-        *(replace(item, block="more") for item in ranked[MAX_NEW:]),
+        *(replace(item, block="new") for group in groups for item in group[:MAX_NEW]),
+        *(replace(item, block="more") for group in groups for item in group[MAX_NEW:]),
     ]
 
 

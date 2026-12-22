@@ -1,4 +1,7 @@
-"""Part V1b: the filter in front of every external API (plan rows T1 to T15, T27, T30 to T32; ways W1 to W21)."""
+"""Part V1b: the filter in front of every external API (plan rows T1 to T15, T27, T30 to T32; ways W1 to W21).
+
+These tests run with the real word lists of part V1a.
+"""
 
 import copy
 import logging
@@ -6,7 +9,7 @@ import pickle
 import random
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import date
 
 import pytest
@@ -17,7 +20,6 @@ from privacy_world import (
     OTHER,
     TODAY,
     install,
-    is_known,
     out,
     person,
     piece,
@@ -30,13 +32,7 @@ from privacy_world import (
 
 from moss import brain, privacy
 from moss.privacy import Filtered, NotSent, Piece
-
-
-@pytest.fixture(autouse=True)
-def _small_vocabulary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    install(monkeypatch)
-    yield
-
+from moss.words import is_known
 
 # ---- T1 to T5: listed names -------------------------------------------------------------------------------------
 
@@ -90,7 +86,10 @@ def test_t3_a_listed_name_wins_over_the_flower() -> None:
 
 
 def test_t3_null_control_without_the_list_the_flower_stays() -> None:
-    assert out("die Rose blüht", names=()) == "die Rose blüht"
+    # "Rose" is a first name for the real lists, so it is unknown when nobody of that name is listed
+    assert out("die Rose blüht", names=()) == "die UNBEKANNT_1 blüht"
+    assert out("die Blume blüht", names=(thing("Tier", "Blume"),)) == "die TIER_1 blüht"
+    assert out("die Blume blüht", names=()) == "die Blume blüht"
 
 
 @pytest.mark.parametrize(
@@ -169,7 +168,7 @@ def test_t5b_null_control_without_the_practice_the_park_stays() -> None:
         ("rufe +49 171 2345678", "rufe TELEFON_1"),
         ("rufe +49 (0)171 / 23-45-678", "rufe TELEFON_1"),
         ("rufe (0203) 12 34 56", "rufe TELEFON_1"),
-        ("Tel:0203 1234", "UNBEKANNT_1:TELEFON_1"),
+        ("Tel:0203 1234", "Tel:TELEFON_1"),
         ("an erika.muster@example.org bitte", "an EMAIL_1 bitte"),
         ("auf https://example.org/a?b=Rose steht", "auf LINK_1 steht"),
         ("auf kita-sonnenschein.example steht", "auf LINK_1 steht"),
@@ -747,7 +746,7 @@ def test_t30_t31_nothing_is_printed_logged_or_raised(
     printed = capfd.readouterr()
     seen = printed.out + printed.err + caplog.text + repr(failed) + str(result.counts)
     assert "GEHEIMWORT" not in seen and "Mika" not in seen
-    assert result.counts == {"KIND": 1, "UNBEKANNT": 3}
+    assert result.counts == {"KIND": 1, "UNBEKANNT": 2}
 
 
 @pytest.mark.parametrize(

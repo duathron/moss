@@ -17,8 +17,7 @@ NAMES = [
 
 
 @pytest.fixture
-def fc(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    install(monkeypatch)
+def fc() -> ModuleType:
     spec = importlib.util.spec_from_file_location("filter_case", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

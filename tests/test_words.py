@@ -29,7 +29,7 @@ ENZ_COUNT = 685_829
 CC0_SHA256 = "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
 PARTS = [f"words-{n}.txt" for n in range(1, 10)]
 OWN = ["cities.txt", "extra.txt", "removed.txt", "surnames.txt"]
-NAMES = sorted([*PARTS, *OWN, "cc0.txt"])
+NAMES = sorted([*PARTS, *OWN, "cc0.txt", "gesundheit.txt"])  # the health list belongs to `moss.privacy`
 # Plan D7, written out a second time on purpose.
 ENDINGS = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")
 

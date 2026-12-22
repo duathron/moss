@@ -296,14 +296,6 @@ def test_n8_allow_from_env() -> None:
     assert netguard._ALLOWED == []
 
 
-def test_n8_live_conftest_only_parses() -> None:
-    live = Path(__file__).parent / "live" / "conftest.py"
-    if live.exists():
-        text = live.read_text()
-        assert "allow_from_env" in text
-        assert "netguard.allow(" not in text
-
-
 # N9: the new test files themselves cannot reach around the guard
 
 
@@ -403,7 +395,7 @@ def reach_around(path: Path, text: str | None = None) -> list[str]:
 def test_n9_no_reach_around_in_the_new_test_files() -> None:
     files = _new_test_files()
     names = {p.name for p in files}
-    assert {"netguard.py", "test_netguard.py", "test_ollama_live.py", "conftest.py"} <= names
+    assert {"netguard.py", "test_netguard.py"} <= names
     assert "test_container_live.py" not in names
     assert all((Path(__file__).parent / name).is_file() for name in N9_EXEMPT)
     offenders = [b for p in files for b in reach_around(p)]
@@ -413,7 +405,7 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
 def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
     here = Path(__file__).parent
     names = {p.name for p in _new_test_files()}
-    assert {"test_visible.py", "llm_world.py", "test_ollama_live.py", "test_claude.py"} <= names
+    assert {"test_visible.py", "llm_world.py", "test_claude.py"} <= names
     assert "test_smoke.py" not in names
     assert all((here / name).is_file() for name in N9_EXEMPT)
 
@@ -472,6 +464,15 @@ def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path,
     files = _new_test_files(tmp_path)
     assert [p.name for p in files] == ["test_zz.py"]
     assert [b for p in files for b in reach_around(p)] != []
+
+
+def test_s9_null_control_a_new_file_under_live_is_scanned_whatever_it_imports(tmp_path: Path) -> None:
+    (tmp_path / "live").mkdir()
+    for name in ("test_zz.py", "conftest.py", "test_container_live.py"):
+        (tmp_path / "live" / name).write_text("import subprocess\n")
+    files = _new_test_files(tmp_path)
+    assert [p.name for p in files] == ["conftest.py", "test_zz.py"]  # only the exempt file is left out
+    assert len([b for p in files for b in reach_around(p)]) == 2
 
 
 _BAD_PORTS = (11434, 8080)

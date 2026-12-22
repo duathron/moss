@@ -486,8 +486,8 @@ def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
     return sorted(found - {here / name for name in N9_EXEMPT})
 
 
-PROGRAM_MODULES = ("_socket", "subprocess", "ctypes", "multiprocessing", "pty")
-OS_STARTS = ("system", "popen", "posix_spawn", "spawn", "exec", "fork")  # beginnings: `spawnv`, `execvp`, `forkpty`
+PROGRAM_MODULES = ("_socket", "subprocess", "ctypes", "multiprocessing", "pty", "webbrowser")
+OS_STARTS = ("system", "popen", "posix_spawn", "spawn", "exec", "fork", "*")  # beginnings: `spawnv`, `forkpty`
 # the C socket class and the ways of asyncio to a program, whatever object they are read from
 ANYWHERE = ("SocketType", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell")
 
@@ -514,7 +514,8 @@ def reach_around(path: Path, text: str | None = None) -> list[str]:
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             names = [f"{alias.get(node.value.id, node.value.id)}.{node.attr}"]
         elif isinstance(node, ast.Attribute):
-            names = [f"?.{node.attr}"]
+            # `__import__('os').system` is read as `os.system`
+            names = [re.sub(r"^(\w+\.)*(__import__|import_module)\('([\w.]+)'\)", r"\3", ast.unparse(node))]
         elif isinstance(node, ast.Name):
             names = [node.id]
         for n in names:
@@ -687,6 +688,10 @@ def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:
         "import asyncio.subprocess\n",
         "import asyncio\nasyncio.new_event_loop().subprocess_exec(None, 'x')\n",
         "import importlib\nimportlib.import_module('subprocess')\n",
+        "__import__('os').system('x')\n",
+        "import importlib\nimportlib.import_module('os').popen('x')\n",
+        "from os import *\n",
+        "import webbrowser\n",
     ],
 )
 def test_n9_null_control_each_plant_is_found(plant: str) -> None:

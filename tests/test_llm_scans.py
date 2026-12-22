@@ -373,6 +373,24 @@ MAY_USE = {
     "scripts/eval_git.py": {"subprocess"},
     "scripts/eval_llm.py": {"importlib", "sys.modules"},
 }
+# narrower: these dotted names and no other part of the module, each used exactly this often (0: only imported)
+MAY_NAME = {
+    # imports the filter named on the command line, in a forked child that answers through a pipe
+    "scripts/eval_filter.py": {
+        "importlib": 0,
+        "importlib.import_module": 1,
+        "multiprocessing": 0,
+        "multiprocessing.connection.Connection": 1,  # only as the type of the pipe's end
+        "multiprocessing.get_context": 1,
+    },
+    # loads its sibling `eval_filter.py` from its path
+    "scripts/make_filter_set.py": {
+        "importlib.util": 0,
+        "importlib.util.module_from_spec": 1,
+        "importlib.util.spec_from_file_location": 1,
+        "sys.modules": 1,
+    },
+}
 
 
 def reached(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str]]:
@@ -450,7 +468,8 @@ def package_from(rel: str) -> tuple[str, ...]:
 
 def reaches_around(source: str, rel: str) -> list[str]:
     imported, used = reached(source, package_from(rel))
-    bad = {f for name in imported | set(used) for f in forbidden_in(name)}
+    exact = MAY_NAME.get(rel, {})
+    bad = {f for name in imported | set(used) if used[name] != exact.get(name, -1) for f in forbidden_in(name)}
     bad |= {n.id for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Name) and n.id in DYNAMIC_BUILTINS}
     return sorted(bad - MAY_USE.get(rel, set()))
 
@@ -692,6 +711,42 @@ def test_w16_null_control_a_script_with_its_own_call_is_found(plant: str) -> Non
     assert reaches_around("import subprocess\n", "scripts/tier.py") == []
 
 
+EVAL_FILTER, MAKE_SET = "scripts/eval_filter.py", "scripts/make_filter_set.py"
+
+
+@pytest.mark.parametrize(
+    ("rel", "name", "plant"),
+    [
+        (EVAL_FILTER, "multiprocessing", "from multiprocessing.connection import Client\n"),
+        (EVAL_FILTER, "multiprocessing", "import multiprocessing.connection\nmultiprocessing.connection.Listener()\n"),
+        (EVAL_FILTER, "multiprocessing", "multiprocessing.Process(target=print)\n"),
+        (EVAL_FILTER, "multiprocessing", "multiprocessing.get_context('spawn')\n"),
+        (EVAL_FILTER, "multiprocessing", "Connection(3)\n"),
+        (EVAL_FILTER, "multiprocessing", "m = multiprocessing\n"),
+        (EVAL_FILTER, "importlib.import_module", "importlib.import_module('socket')\n"),
+        (EVAL_FILTER, "importlib", "import importlib.util\n"),
+        (EVAL_FILTER, "sys.modules", "sys.modules['socket']\n"),
+        (EVAL_FILTER, "subprocess", "import subprocess\n"),
+        (MAKE_SET, "importlib", "importlib.util.spec_from_file_location('x', 'y')\n"),
+        (MAKE_SET, "importlib.import_module", "importlib.import_module('socket')\n"),
+        (MAKE_SET, "sys.modules", "sys.modules['socket']\n"),
+        (MAKE_SET, "multiprocessing", "import multiprocessing\n"),
+    ],
+)
+def test_w16_null_control_an_exact_exception_covers_nothing_else(rel: str, name: str, plant: str) -> None:
+    source = (SCRIPTS.parent / rel).read_text()
+    assert reaches_around(source, rel) == []
+    assert name in reaches_around(source + "\n" + plant, rel)
+
+
+def test_w16_every_exact_exception_is_needed_and_belongs_to_one_file() -> None:
+    for rel, names in MAY_NAME.items():
+        source = (SCRIPTS.parent / rel).read_text()
+        imported, used = reached(source, ())
+        assert {n: used[n] for n in names if n in imported | set(used)} == names
+        assert reaches_around(source, "scripts/eval_core.py") != []
+
+
 def test_w16_a_script_in_a_subfolder_is_scanned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "tier.py").write_text("import subprocess\n")
@@ -701,7 +756,8 @@ def test_w16_a_script_in_a_subfolder_is_scanned(tmp_path: Path, monkeypatch: pyt
 
 
 def names_the_host(files: dict[str, str]) -> list[str]:
-    return sorted(rel for rel, text in files.items() if "anthropic.com" in text.lower())
+    """The files whose text has the name of the host anywhere, in any case."""
+    return sorted(rel for rel, text in files.items() if text.lower().count("anthropic.com") > 0)
 
 
 def test_t24_the_address_of_the_api_stands_only_in_the_transport() -> None:
@@ -711,10 +767,8 @@ def test_t24_the_address_of_the_api_stands_only_in_the_transport() -> None:
     }
     assert "scripts/check.sh" in files
     assert names_the_host(files) == ["claude.py"]
-    assert names_the_host(files | {"scripts/x.sh": "curl https://API.anthropic.com/v1"}) == [
-        "claude.py",
-        "scripts/x.sh",
-    ]
+    for plant in ("curl https://API.anthropic.com/v1", "x = 'aANTHROPIC.COMb'", "# anthropic.com"):
+        assert names_the_host(files | {"scripts/x.sh": plant}) == ["claude.py", "scripts/x.sh"]
 
 
 def public_names(source: str) -> list[str]:

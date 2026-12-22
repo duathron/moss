@@ -258,6 +258,7 @@ def psk_context(server: bool) -> ssl.SSLContext:
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         context.set_psk_client_callback(lambda hint: ("muster", PSK))
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.maximum_version = ssl.TLSVersion.TLSv1_2
     context.set_ciphers("PSK")
     return context

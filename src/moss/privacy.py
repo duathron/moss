@@ -710,13 +710,18 @@ _NUMBER_NAME: Final = (  # "zwölf", "dreiundzwanzig", "hundertzehn"
 )
 _HOUSE_NUMBER: Final = (
     rf"{_NUMBER_WORD}(?<![0-9])[0-9]{{1,3}}{_NUMBER_TAIL}(?:\s?[-/]\s?[0-9]{{1,3}}{_NUMBER_TAIL})?(?!\w)"
-    rf"(?!\s?(?:€|%|(?i:{_AMOUNT})(?!\w)))"
 )
+# street words that also stand alone behind an adjective: "Alter Markt", "am breiten weg", but not "auf dem weg"
+_ENDINGS: Final = "weg|platz|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp"
+_NO_ARTICLE: Final = r"(?!(?i:d|dies|jed|(?:[mdsk]?|unser|eur)ein?)(?i:e[rnms]?)[-\s])"
+# behind a street word every mark may stand in front of the number
+_ANY_NUMBER: Final = _STREET_NUMBER.replace(r"[^\w!?]{0,5}", r"\W{0,5}", 1)
 _STREET: Final = (  # a street in one word or two: "Gartenstraße", "Lange Straße", "Berliner Ring"
     r"(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4})?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
     r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp)"
     r"(?!\w)\.?"
 )
+_OPEN_PLACE: Final = re.compile(r"(?i:park|spiel)platz(?!\w)")
 _NOT_THERE: Final = "(?!(?i:park|spiel)platz)"  # "am Anger 7 Parkplatz vorhanden": the number belongs to the street
 _ADDRESSES: Final = (
     # the postcode first, so that it is not read as the rest of a longer house number
@@ -726,20 +731,23 @@ _ADDRESSES: Final = (
     ),
     re.compile(  # "Lange Straße 5", "lange reihe 12"
         r"(?<!\w)(?i:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4}(?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
-        rf"\.?{_STREET_NUMBER}"
+        rf"\.?{_ANY_NUMBER}"
     ),
+    re.compile(rf"(?<!\w){_NO_ARTICLE}[^\W\d_]{{1,30}}(?i:e[rnm]?[-\s]{{1,4}}(?:{_ENDINGS})){_ANY_NUMBER}"),
     re.compile(
         r"(?<!\w)(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{1,30}"
         r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall"
-        rf"|graben|kamp)\.?{_STREET_NUMBER}"
+        rf"|graben|kamp)\.?{_ANY_NUMBER}"
     ),
     re.compile(
         r"(?<!\w)(?:[A-ZÄÖÜ][^\W\d_]{0,30}[ -]){0,3}"
         rf"(?:(?i:straße|strasse|str)|Weg|Platz|Allee|Gasse|Ring|Damm|Ufer|Markt|Pfad)\.?{_STREET_NUMBER}"
     ),
-    # "Goethestraße zwölf", "Goethestraße Nummer zwölf", but not "Spielplatz zwei Stunden"
-    re.compile(rf"(?<!\w){_STREET}[^\w!?]{{0,5}}{_NUMBER_NAME}(?!\s(?i:uhr))"),
-    re.compile(rf"(?<!\w){_STREET}[^\w!?]{{0,5}}(?i:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME}"),
+    # "Goethestraße zwölf", "Goethestraße Nummer zwölf", "Alter Markt zwölf"
+    re.compile(
+        rf"(?<!\w)(?:{_STREET}|(?:[^\W\d_]{{1,30}}e[rnm]?[-\s]{{1,4}})?[^\W\d_]{{0,30}}(?i:markt))"
+        rf"\W{{0,5}}(?:(?i:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}})?{_NUMBER_NAME}(?!\s(?i:uhr))"
+    ),
     # "Hausnummer 12, Gartenstraße", "Nr. 12 in der Gartenstraße"
     re.compile(
         r"(?<!\w)(?i:hausnummer|hausnr|haus|nummer|nr)[^\w!?]{0,4}"
@@ -774,23 +782,24 @@ _LANE: Final = re.compile(
     r"|(?:an|auf|in|hinter|unter|über|ueber|vor|bei|neben|zu|von|aus|durch|gegenüber|gegenueber|nahe|entlang|zwischen"
     r"|oberhalb|unterhalb)\s{1,4}(?:der|dem|den|die|das|des))\s{1,4}"
     r"(?P<more>(?:[^\W\d_]{1,30}(?:e|en|er|em)[-\s]{1,4}){0,2})"
-    r"(?!(?:hausnummer|hausnr|nummer|nr)(?!\w))(?P<last>[^\W\d_]{2,30})"
-    rf"(?P<number>{_HOUSE_NUMBER})",
+    r"(?P<last>[^\W\d_]{2,30})"
+    rf"(?P<number>{_HOUSE_NUMBER}|[^\w!?]{{0,5}}(?:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME})",
     re.IGNORECASE,
 )
 _NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
 _NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
-_NUMBER_LAST: Final = re.compile(rf"(?<!nummer)(?<!nr)[^\w!?]{{1,5}}{_NUMBER_NAME}$", re.IGNORECASE)
-# a mark between the street and its number, but not the point of "Gartenstr. 5" or "Nr. 5"
-_MARKED: Final = re.compile(r"(?<!str)(?<!nr)\s{0,4}[.,;:]\s{0,4}$", re.IGNORECASE)
+_MARK: Final = re.compile(r"[.,;:]")  # parts a place from what is counted: "am Anger, 3 Kinder"
 # nobody counts with these: "an der Bleiche 22b Pakete", "am Anger Nr. 7 Kinder"
-_SURE_NUMBER: Final = re.compile(r"(?i:hausnummer|hausnr|haus|nummer|nr)[^\w]{0,4}[0-9]|[0-9]\s?[a-fA-F]$")
+_SURE_NUMBER: Final = re.compile(
+    rf"(?i:hausnummer|hausnr|haus|nummer|nr)\W{{0,4}}(?:[0-9]|{_NUMBER_NAME})|[0-9]\s?[a-fA-F]$"
+)
 _LONG_NUMBER: Final = re.compile(r"[0-9]+(?:[^\w,;\n]{1,3}[0-9]+)*")
 _PHONE_PART: Final = re.compile(r"(?<![0-9])0[0-9]|\+")
 # a number behind these is no house number: "in der klasse 2", "auf dem weg 2 pakete"
 _NO_LANE: Final = frozenset(
     """weg klasse gruppe raum zimmer gleis seite stock etage linie bus bahn woche monat jahr kapitel band teil schrank
-    fach regal kasse tisch reihe platz spielplatz um ab bis gegen seit mit fuer noch nur ca etwa und oder""".split()
+    fach regal kasse tisch reihe platz spielplatz parkplatz um ab bis gegen seit mit fuer noch nur ca etwa und
+    oder""".split()
 )
 # words that count nothing, though they look like a plural or are nouns too: "an der bleiche 22 morgen", "7 Klingeln"
 _NO_COUNT: Final = frozenset(
@@ -882,22 +891,32 @@ def _next_word(s: str, end: int) -> str:
     return match[1] if match else ""
 
 
-def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
-    """The one decision about a stretch that looks like a street with its number, for every pattern.
+def _counts(match: re.Match[str]) -> bool:
+    """True if the number at the end of a match counts what follows: "3 Kinder", "3 Euro", but not "Nr. 3 Kinder"."""
+    s, end = match.string, match.end()
+    counted = _is_counted(_next_word(s, end)) or _NEXT_AMOUNT.match(s, end) is not None
+    return counted and _SURE_NUMBER.search(match.group()) is None
 
-    A mark in front of a counted thing ends the street ("Gartenstraße. 3 Kinder"). The number is never the front of a
-    longer one: a phone number is left to the number rule, any other long number belongs to the address as a whole.
+
+def _street(match: re.Match[str]) -> list[_Item] | None:
+    """A street word with a number is an address, whatever stands between them and whatever follows.
+
+    Only a playground and a car park are places where things are counted ("Parkplatz, 3 Stunden").
+    """
+    if _OPEN_PLACE.search(match.group()) and (_counts(match) or re.search("[!?]", match.group())):
+        return None
+    return _address(match)
+
+
+def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
+    """The one decision about the end of an address, for every pattern.
+
+    The number is never the front of a longer one: a phone number is left to the number rule, any other long number
+    belongs to the address as a whole.
     """
     s = match.string
     start, end = match.span(group)
     digits = _DIGITS.search(s, start, end)
-    counted = _is_counted(_next_word(s, end)) or _NEXT_AMOUNT.match(s, end)
-    if digits is None and counted and _NUMBER_LAST.search(s, start, end):
-        return None  # "Spielplatz zwei Stunden"
-    if digits is not None and digits.start() > start:
-        marked = _MARKED.search(s, max(start, digits.start() - 12), digits.start())
-        if marked and counted and not _SURE_NUMBER.search(s, start, end):
-            return None
     if digits is not None and digits.start() == start:
         phone = _PHONE_START.search(s, max(0, start - 24), start)
         if phone and not re.search(r"[,\n]\s*$", phone.group()) and sum(c.isdigit() for c in phone.group()) < 7:
@@ -1068,22 +1087,30 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         return _whole("KENNZEICHEN")(match)
 
     def place(match: re.Match[str]) -> list[_Item] | None:
-        follower = _next_word(match.string, match.end())
-        counts = follower[:1].isupper() and _is_counted(follower) and not _SURE_NUMBER.search(match.group())
+        """A place with a capital: "Am Hof 3", "Rosengarten 3", but "Im Garten 3 Kinder"."""
+        s, end = match.string, match.end()
+        # "An der Bleiche 22 pakete": the small word may go on with the sentence, unless a mark parts it from the place
+        clear = _OPEN_PLACE.search(match.group()) or _MARK.search(s, match.end("last"), end)
+        clear = clear or _next_word(s, end)[:1].isupper() or _NEXT_AMOUNT.match(s, end)
+        counts = clear and _counts(match)
         return None if counts or _fold(match["last"]) in _DAY_WORDS else _address(match)
 
     def lane(match: re.Match[str]) -> list[_Item] | None:
         """A street without a street word. An unknown word is one for sure, a known one unless things are counted."""
         last, more = match["last"], match["more"]
-        follower = _next_word(match.string, match.end())
+        if _fold(last) == "markt":
+            return _address(match)
         if _fold(last) in _NO_LANE | _DAY_WORDS:
+            return None
+        s, end = match.string, match.end()
+        # "am Anger, 3 Kinder" and "am Anger 3 Euro", also behind an unknown word
+        if _counts(match) and (_MARK.search(match["number"]) or _NEXT_AMOUNT.match(s, end)):
             return None
         if _allowed_word(last, False):
             summer = more.rstrip(" -\n").casefold().endswith("er")
             if _is_verb(last) and (summer or match["prep"].casefold() in ("zum", "beim", "vom")):
                 return None  # "zum schwimmen 16", "im sommer fahren 3"
-            sure = _SURE_NUMBER.search(match["number"])
-            if not sure and _is_counted(follower) and (follower[0].isupper() or last.islower()):
+            if _counts(match) and (_next_word(s, end)[0].isupper() or last.islower()):
                 return None  # "im Garten 3 Kinder", "im garten 3 kinder"
         return _address(match)
 
@@ -1112,7 +1139,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     claims.take(_PLATE, _whole("KENNZEICHEN"))
     claims.take(_SMALL_PLATE, small_plate)
     for pattern in _ADDRESSES:
-        claims.take(pattern, _address)
+        claims.take(pattern, _street)
     for pattern in _PLACES:
         claims.take(pattern, place)
     claims.take(_LANE, lane)
@@ -1135,7 +1162,8 @@ _AFTER_NAME: Final = re.compile(r"\s{1,3}|\s?[-–/&+]\s?")
 _NOBLE: Final = frozenset({"von", "van", "de", "zu", "vom", "zum"})  # "Mika von Koch", "Frau van der Berg"
 _NOBLE_MORE: Final = frozenset({"der", "den", "dem"})
 # "Mika zum Ball" is on the way: behind these a known word is a surname only if it says where a family comes from
-_NOBLE_TO: Final = frozenset({"zu", "vom", "zum"})
+# bare "zu" has no article: "Mika zu Koch bringen" is the family
+_NOBLE_TO: Final = frozenset({"vom", "zum"})
 _LAND: Final = frozenset(
     """acker bach baum berg brink bruch buehl burg busch damm eck feld felde fels forst grund hagen hain heide hof hoff
     hohe holz horst kamp kreuz linde loh moor muehle rode stein steinen wald walde wiese winkel""".split()
@@ -1560,13 +1588,18 @@ def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:
     """The parent's own words behind `filtered.texts[text][start:end]`: "KIND_1 Laterne" is "Mia's Laterne" again.
 
     Only for "verstehen", where the text is the message itself; every other run gets the names of the list from
-    `restore`. The caller finds the piece in the filtered text and never hands in the words of a reply. None if the
-    piece is empty or cuts a placeholder.
+    `restore`. The caller finds the piece in the filtered text and never hands in the words of a reply.
+
+    None if there is no such piece of the message: the piece is empty, or it cuts through something that the filter
+    has written itself (a placeholder, "Kind" for a typed "KIND", "-geburtstag" behind a name). Then the sent text is
+    all there is. An index that is no index of a text or a piece raises ValueError.
     """
     if type(filtered) is not Filtered:
         raise TypeError("not a filtered value")
     if filtered.run != "verstehen":
         raise ValueError("only a message comes back as typed")
+    if any(type(n) is not int for n in (text, start, end)) or not 0 <= text < len(filtered.texts):
+        raise ValueError("no such text")
     sent = filtered.texts[text]
     if not 0 <= start <= end <= len(sent):
         raise ValueError("no piece of this text")

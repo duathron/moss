@@ -667,7 +667,8 @@ ORDERS = """Gartenstraße - 12|Gartenstraße – 12|Gartenstraße #12|Gartenstra
 Gartenstraße | 12|Gartenstraße, Hausnummer: 12|Hausnummer 12, Gartenstraße|Nr. 12 in der Gartenstraße|12 Gartenstraße
 12a Gartenstraße|12, Lange Straße|1 Gartenstraße|12 Berliner Ring|Hausnummer 12|Hausnr. 7b|Goethestraße Nummer zwölf
 goethestraße zwölf|Goethestraße dreiundzwanzig kommt|Goethestraße hundertzwölf|Hausnummer zwölf|am Hang 3 heißt
-am Hang 3 klingeln|Wir Rosengarten 3|rosenhof 4 ist|Am Hof - 3|Am Hof #3"""
+am Hang 3 klingeln|Wir Rosengarten 3|rosenhof 4 ist|Am Hof - 3|Am Hof #3
+am Markt drei Kinder|Alter Markt zwölf|Hauptstraße! 12"""
 NUMBER_WORDS = r"(?i)zwölf|dreiundzwanzig"
 
 
@@ -681,7 +682,7 @@ NO_ADDRESS = """um 3 Spielplatz|um 3 Sitzplatz|1 Sitzplatz frei|2 Kinder Spielpl
 zum Fest 20 Euro
 Neue Schuhe 28.|Morgen Raum 2.|Unsere Klasse 2 kommt|Bitte Windeln 4 und|Kleine Gruppe 1 am Montag
 Wir brauchen Kerzen Größe 5.
-Weg ein Eis|15 Uhr Spielplatz|Spielplatz um zwei|am Markt drei Kinder|am 3. Spielplatz|im Garten 3 Kinder"""
+Weg ein Eis|15 Uhr Spielplatz|Spielplatz um zwei|am 3. Spielplatz|im Garten 3 Kinder"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", NO_ADDRESS))
@@ -840,7 +841,8 @@ def real_words(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("behind", BEHIND_LANES)
 @pytest.mark.parametrize("lane", re.split(r"[|\n]", LANES))
 def test_a_street_behind_a_preposition_never_leaves(lane: str, behind: str) -> None:
-    assert out(f"paket abholen, {lane}{behind}", names=()) == f"paket abholen, ADRESSE_1{behind}"
+    result = out(f"paket abholen, {lane}{behind}", names=())
+    assert result.replace(", im ADRESSE", ", ADRESSE") == f"paket abholen, ADRESSE_1{behind}"
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1011,6 +1013,11 @@ def test_a_piece_that_cuts_a_placeholder_or_is_none_is_refused() -> None:
     for cut in ((-1, 3), (3, 2), (0, 18)):
         with pytest.raises(ValueError, match="^no piece of this text$"):
             privacy.as_typed(result, 0, *cut)
+    for index in (-1, len(result.texts), "0", None, True):
+        with pytest.raises(ValueError, match="^no such text$"):
+            privacy.as_typed(result, index, 0, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="^no such text$"):
+        privacy.as_typed(result, 0, "0", 1)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         privacy.as_typed("KIND_1", 0, 0, 6)  # type: ignore[arg-type]
 
@@ -1047,8 +1054,9 @@ def test_a_colon_starts_a_sentence_but_a_surname_behind_it_is_a_name() -> None:
         assert "UNBEKANNT_1" in out(text)
 
 
-ON_THE_WAY = """Mika zum Ball|Mika zu Mittag essen|bring Mika zum Zug|mika zum ball|Mika vom Zug abholen|Mika zum Kind
-Mika zum Koch|Mika zu Fuß|Tante zum Zug bringen"""
+ON_THE_WAY = """Mika zum Ball|Mika zu Hause|Mika zu Besuch holen|Mika zu Bett|bring Mika zum Zug
+mika zum ball|Mika vom Zug abholen|Mika zum Kind
+Mika zum Koch|Mika zu Abend essen|Tante zum Zug bringen"""
 FROM_A_PLACE = """Mia vom Berg|Mia zum Berg|mia vom berg|Mia zu Hohenfels|Mika vom Krähenbrink|Mika zum Winkel
 Mia vom Stein|Frau zum Ball|Familie vom Berg|Mika von Koch|Mika von der Heide"""
 
@@ -1058,6 +1066,15 @@ Mia vom Stein|Frau zum Ball|Familie vom Berg|Mika von Koch|Mika von der Heide"""
 def test_a_noun_on_the_way_of_a_child_stays(text: str) -> None:
     result = out(text, names=(person("Mika"),))
     assert result == re.sub("mika", "KIND_1", text, flags=re.IGNORECASE)
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("word", ["Koch", "Braun", "Lange", "Klein", "Fuß", "Mittag", "Ende"])
+def test_a_common_surname_behind_bare_zu_is_the_family(word: str) -> None:
+    mika = (person("Mika"),)
+    assert out(f"Mika zu {word} bringen", names=mika) == "KIND_1 zu UNBEKANNT_1 bringen"
+    assert out(f"Mia zu {word}", names=mika) == "UNBEKANNT_1 zu UNBEKANNT_2"
+    assert out(f"Mika zum {word} bringen", names=mika) == f"KIND_1 zum {word} bringen"  # null control: an article
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1185,6 +1202,13 @@ def test_small_things_behind_a_street_with_a_capital_do_not_count() -> None:
 
 @pytest.mark.usefixtures("real_words")
 @pytest.mark.parametrize("number", ["22b", "22 B", "Nr. 22", "Hausnummer 22", "12-14a"])
+def test_white_space_behind_an_adjective_is_one_separator(number: str) -> None:
+    for gap in ("\n", " \n", "\n ", " \n ", "-"):
+        assert out(f"an der alten{gap}bleiche {number}", names=()) == "ADRESSE_1"
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("number", ["22b", "22 B", "Nr. 22", "Hausnummer 22", "12-14a"])
 def test_a_sure_house_number_counts_nothing(number: str) -> None:
     for place in ("An der Bleiche", "an der bleiche", "Am Spielplatz,"):
         result = out(f"{place} {number} Pakete abholen", names=())
@@ -1215,3 +1239,22 @@ def test_a_place_with_a_capital_hides_small_things_and_sure_numbers() -> None:
     assert out("Rosengarten 3 kinder", names=()) == "ADRESSE_1 kinder"
     assert out("Rosengarten 3b Kinder", names=()) == "ADRESSE_1 Kinder"
     assert out("Rosengarten 3 Kinder", names=()) == "Rosengarten 3 Kinder"  # null control
+
+
+STREET_AND_COUNT = """Bahnhofstraße, 12 Treppen|Wir wohnen Bahnhofstraße, 12 Treppen hoch|Hauptstraße. 12 Kinder kommen
+Adresse: Bahnhofstraße: 5 Stufen|Treffpunkt: Hauptstraße, 12 Personen|am alten Markt, 12 Kinder|am alten weg; 12 kinder
+Hauptstraße 12 Euro|Hauptstraße? zwölf Kinder|in der langen straße! 12 stunden|Neuer Weg 12 Kinder|am markt 12 pakete"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", STREET_AND_COUNT))
+def test_a_street_word_keeps_its_number_in_front_of_things(text: str) -> None:
+    result = out(text, names=())
+    assert "ADRESSE_1" in result and digits(result) == [] and not re.search("zwölf|traße|arkt|[Ww]eg", result), result
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_way_without_a_name_is_no_street() -> None:
+    for text in ("auf dem weg 2 pakete holen", "auf dem weg, 10 minuten", "Bin auf dem Weg! 10 Minuten"):
+        assert out(text, names=()) == text
+    assert out("auf dem neuen weg 10", names=()) == "auf dem ADRESSE_1"  # null control

@@ -3,8 +3,11 @@
 The expected numbers and days are written down by hand, never made with `checkups.window`.
 """
 
+import io
 import re
+import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -166,10 +169,11 @@ def test_t8_the_page_shows_table_windows_sources_and_date(
         "U8": "46. bis 48. Lebensmonat 43. bis 50. Lebensmonat 15.12.2028 bis 14.03.2029 14.05.2029",
         "U9": "60. bis 64. Lebensmonat 58. bis 66. Lebensmonat 15.02.2030 bis 14.07.2030 14.09.2030",
         "U10": "9 und 10 Jahre keine 15.03.2034 bis 14.03.2036 14.03.2036",
-        "J1": "13 und 14 Jahre keine 15.03.2038 bis 14.03.2040 14.03.2040",
+        "J1": "13 und 14 Jahre siehe unten 15.03.2038 bis 14.03.2040 14.03.2040",
     }
     assert "Stand: 22.12.2026" in out
     assert "18.06.2027" in out
+    assert "aber nur in diesen Zeiträumen samt Toleranz" in out
     assert [line.split()[-1] for line in out.splitlines() if "https://" in line] == [
         "https://www.g-ba.de/downloads/62-492-4251/Kinder-RL_2026-06-18_iK-2026-08-20.pdf",
         "https://www.g-ba.de/beschluesse/7982/",
@@ -187,6 +191,14 @@ def test_t6_the_page_says_when_there_is_no_window(
     assert run(monkeypatch, "--born", "2016-06-01") == 0
     row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("U10"))
     assert row.split() == ["U10", "9", "und", "10", "Jahre", "keine", "-", "-"]
+
+
+def test_t8_the_page_survives_an_output_without_umlauts(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    assert run(monkeypatch, "--born", "2025-03-15") == 0
+    sys.stdout.flush()
+    assert b"14.06.2027" in raw.getvalue()
 
 
 @pytest.mark.parametrize("born", ["2025-02-29", "15.03.2025", "9999-12-31", ""])
@@ -417,27 +429,47 @@ def test_o6_a_child_added_with_four_years_gets_only_what_is_still_possible(world
     made = only(world, date(2027, 1, 17))
     assert (made.occasion, made.target_on, made.end_on) == ("U8", date(2026, 10, 15), date(2027, 3, 14))
     assert steps(made) == [
-        ("Termin für die U8 machen", date(2027, 1, 24), False, "open"),
+        ("Termin für die U8 machen", date(2027, 1, 31), False, "open"),
         ("zur U8 gehen", date(2027, 3, 14), True, "open"),  # the period is over, so the latest day
     ]
 
 
 @pytest.mark.parametrize(
-    ("day", "appointment"), [(date(2026, 9, 6), date(2026, 9, 13)), (date(2026, 9, 13), date(2026, 9, 14))]
+    ("day", "appointment", "visit"),
+    [
+        (date(2026, 6, 29), date(2026, 7, 13), date(2026, 7, 14)),
+        (date(2026, 6, 30), date(2026, 7, 14), date(2026, 7, 14)),
+        # a yes can still come after the period, so the visit gets the latest day
+        (date(2026, 7, 1), date(2026, 7, 15), date(2026, 9, 14)),
+        (date(2026, 7, 15), date(2026, 7, 29), date(2026, 9, 14)),
+        (date(2026, 9, 6), date(2026, 9, 14), date(2026, 9, 14)),
+        (date(2026, 9, 14), date(2026, 9, 14), date(2026, 9, 14)),
+    ],
 )
-def test_o6_no_step_lies_in_the_past_or_behind_the_check_up(world: World, day: date, appointment: date) -> None:
+def test_o6_the_days_of_the_steps(world: World, day: date, appointment: date, visit: date) -> None:
     child(world, date(2021, 3, 15))
-    assert [s.due_on for s in only(world, day).steps] == [appointment, date(2026, 9, 14)]
+    assert [s.due_on for s in only(world, day).steps] == [appointment, visit]
 
 
-def test_o6_a_step_on_the_last_day_of_the_period_stays_on_it(world: World) -> None:
-    child(world, date(2021, 3, 15))
-    assert [s.due_on for s in only(world, date(2026, 7, 14)).steps] == [date(2026, 7, 14)] * 2
-
-
-def test_o6_the_day_after_the_period_the_step_takes_the_latest_day(world: World) -> None:
-    child(world, date(2021, 3, 15))
-    assert [s.due_on for s in only(world, date(2026, 7, 15)).steps] == [date(2026, 7, 22), date(2026, 9, 14)]
+@pytest.mark.parametrize("born", [date(2027, 3, 14), date(2022, 9, 15), date(2014, 7, 20), date(2018, 9, 10)])
+def test_o6_a_yes_at_the_last_moment_has_no_step_in_the_past(world: World, born: date) -> None:
+    """Shown on a Sunday, asked again on the next, and answered with yes just before the seven days are over."""
+    child(world, born)
+    briefing = Briefing(world)
+    answered = 0
+    for day in sundays(date(2027, 3, 14), date(2029, 12, 30)):
+        for e in memory.entries(world.conn, SHARED, "plan", "proposed"):
+            last_moment = at(day) - 1
+            if memory.is_open(e, last_moment) and not memory.is_open(e, at(day)):
+                world.conn.execute("SAVEPOINT try")
+                outcome = memory.activate(world.conn, M1, e.id, last_moment).outcome
+                world.conn.execute("ROLLBACK TO try")
+                world.conn.execute("RELEASE try")
+                if outcome == "activated":  # "past" when the latest day is over
+                    answered += 1
+                    assert min(s.due_on for s in checkup(e).steps) >= day
+        briefing.run(day)
+    assert answered >= 3
 
 
 def test_o6_the_device_was_off_on_the_day(world: World) -> None:
@@ -455,6 +487,142 @@ def test_o7_a_corrected_child_keeps_its_check_up(world: World) -> None:
     assert memory.activate(world.conn, M1, fixed, at(day)).outcome == "activated"
     assert due(world, day) == ()
     assert [checkup(e).about for e in stored(world)] == [fixed]
+
+
+TYPED = date(2023, 3, 15)  # U9 from 15.02.2028 to 14.09.2028
+TRUE = date(2022, 9, 15)  # U9 from 15.08.2027 to 14.03.2028
+RIGHT = (date(2027, 8, 15), date(2028, 3, 14))
+
+
+def correct(w: World, number: int, day: date, **changes: object) -> int:
+    """A parent corrects the child and says yes to it: the child has a new number from then on."""
+    old = memory.entry(w.conn, SHARED, number)
+    assert old is not None and isinstance(old.content, Fact)
+    new = memory.propose_change(w.conn, M1, number, replace(old.content, **changes), health=False, now=at(day))
+    assert memory.activate(w.conn, M1, new, at(day)).outcome == "activated"
+    return new
+
+
+def can_answer(w: World, day: date, exam: str = "U9") -> list[Entry]:
+    return [e for e in stored(w, exam) if memory.is_open(e, at(day))]
+
+
+def dates(p: Plan) -> tuple[date, date | None]:
+    return p.target_on, p.end_on
+
+
+def test_r3_corrected_before_the_first_proposal(world: World) -> None:
+    lena = child(world, TYPED)
+    assert due(world, date(2027, 7, 4)) == ()
+    correct(world, lena, date(2027, 7, 6), born_on=TRUE)
+    assert dates(only(world, date(2027, 7, 11))) == RIGHT
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_r3_corrected_while_the_proposal_is_open(world: World, asked: bool) -> None:
+    lena = child(world, TYPED)
+    first, later = date(2028, 1, 9), date(2028, 1, 16)
+    (old,) = due(world, first)
+    if asked:
+        assert memory.mark_asked_again(world.conn, SHARED, old, at(later))
+    new = correct(world, lena, later, born_on=TRUE)
+    made = only(world, later)
+    assert (dates(made), made.about) == (RIGHT, new)
+    assert steps(made)[1] == ("zur U9 gehen", date(2028, 3, 14), True, "open")
+    assert [dates(checkup(e)) for e in can_answer(world, later)] == [RIGHT]
+    assert memory.activate(world.conn, M1, old, at(later)).outcome == "not_open"
+    assert due(world, later) == ()
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_r3_corrected_while_open_and_the_right_days_are_far_away(world: World, asked: bool) -> None:
+    lena = child(world, date(2022, 3, 15))  # U9 from 15.02.2027
+    day = date(2027, 1, 10)
+    (old,) = due(world, day)
+    if asked:
+        assert memory.mark_asked_again(world.conn, SHARED, old, at(day))
+    correct(world, lena, day, born_on=TRUE)
+    for sunday in sundays(day, date(2027, 6, 27)):
+        assert due(world, sunday) == ()
+        assert can_answer(world, sunday) == []
+    assert memory.activate(world.conn, M1, old, at(day)).outcome == "not_open"
+    assert dates(only(world, date(2027, 7, 4))) == RIGHT
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"born_on": None}, {"born_on": date(2028, 6, 1)}, {"born_on": date(2019, 1, 1)}, {"role": "relative"}],
+)
+def test_r3_corrected_to_a_child_without_this_check_up(world: World, changes: dict[str, object]) -> None:
+    lena = child(world, TRUE)
+    day = date(2027, 8, 1)
+    due(world, day)
+    correct(world, lena, day, **changes)
+    due(world, day)
+    assert can_answer(world, day) == []
+
+
+def test_r3_no_u10_is_left_for_a_child_that_is_older_than_typed(world: World) -> None:
+    lena = child(world, date(2017, 12, 1))
+    day = date(2027, 5, 9)
+    due(world, day)
+    correct(world, lena, day, born_on=date(2016, 6, 10))
+    assert due(world, day) == ()
+    assert can_answer(world, day, "U10") == []
+
+
+def test_r3_corrected_and_corrected_back(world: World) -> None:
+    lena = child(world, TRUE)
+    day = date(2027, 7, 4)
+    due(world, day)
+    wrong = correct(world, lena, day, born_on=date(2023, 9, 15))
+    due(world, day)  # the U8 of a younger child
+    assert can_answer(world, day) == []
+    correct(world, wrong, day, born_on=TRUE)
+    assert dates(only(world, day)) == RIGHT
+
+
+def test_r3_corrected_after_the_silence_it_is_proposed_with_the_right_days(world: World) -> None:
+    lena = child(world, TYPED)
+    briefing = Briefing(world)
+    for day in sundays(date(2028, 1, 9), date(2028, 1, 23)):
+        briefing.run(day)
+    assert can_answer(world, date(2028, 1, 23)) == []
+    correct(world, lena, date(2028, 1, 23), born_on=TRUE)
+    assert dates(only(world, date(2028, 1, 23))) == RIGHT
+
+
+def test_r3_a_no_counts_for_the_check_up_and_not_for_its_days(world: World) -> None:
+    lena = child(world, TYPED)
+    day = date(2028, 1, 9)
+    (number,) = due(world, day)
+    assert memory.reject(world.conn, M2, number, at(day)).outcome == "rejected"
+    correct(world, lena, day, born_on=TRUE)
+    for sunday in sundays(day, date(2028, 10, 1)):
+        due(world, sunday)
+    assert [(e.id, e.status) for e in stored(world, "U9")] == [(number, "rejected")]
+
+
+def test_r3_after_the_yes_the_plan_keeps_its_days(world: World) -> None:
+    lena = child(world, TYPED)
+    day = date(2028, 1, 9)
+    (number,) = due(world, day)
+    assert memory.activate(world.conn, M1, number, at(day)).outcome == "activated"
+    correct(world, lena, day, born_on=TRUE)
+    for sunday in sundays(day, date(2028, 10, 1)):
+        due(world, sunday)
+    (left,) = stored(world, "U9")
+    assert (left.id, left.status, dates(checkup(left))) == (number, "active", (date(2028, 2, 15), date(2028, 9, 14)))
+
+
+def test_r3_days_a_parent_changed_are_left_alone(world: World) -> None:
+    child(world, TRUE)
+    day = date(2027, 7, 4)
+    own = replace(only(world, day), origin="person", target_on=date(2027, 9, 1))
+    (old,) = can_answer(world, day)
+    changed = memory.propose_change(world.conn, M1, old.id, own, health=True, now=at(day))
+    assert due(world, day) == ()
+    assert [e.id for e in can_answer(world, day)] == [changed]
 
 
 @pytest.mark.parametrize("born", [None, date(2027, 1, 18), date(9999, 12, 31), date(1985, 6, 1), date(1, 1, 1)])
@@ -494,6 +662,22 @@ def test_o8_these_are_all_the_words_a_family_can_see(world: World) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("born", "day", "title", "first"),
+    [
+        (date(2017, 12, 1), date(2027, 5, 9), "U10 (neu, 9 und 10 Jahre, ab 18.06.2027)", date(2027, 6, 18)),
+        (date(2017, 12, 1), date(2027, 6, 17), "U10 (neu, 9 und 10 Jahre, ab 18.06.2027)", date(2027, 6, 18)),
+        (date(2017, 12, 1), date(2027, 6, 18), "U10 (neu, 9 und 10 Jahre)", date(2027, 6, 18)),
+        # nine only after the rule applies: the first day of this child, never one on which nobody pays
+        (date(2018, 7, 20), date(2027, 6, 13), "U10 (neu, 9 und 10 Jahre, ab 20.07.2027)", date(2027, 7, 20)),
+    ],
+)
+def test_t6_the_u10_says_from_which_day_it_counts(world: World, born: date, day: date, title: str, first: date) -> None:
+    child(world, born)
+    made = only(world, day)
+    assert (made.title, made.occasion, made.target_on) == (title, "U10", first)
+
+
 def test_c7_the_whole_proposal(world: World) -> None:
     lena = child(world, date(2025, 3, 15))
     made = due(world, date(2026, 10, 4))
@@ -503,7 +687,7 @@ def test_c7_the_whole_proposal(world: World) -> None:
     assert (p.kind, p.origin, p.about) == ("checkup", "code", lena)
     assert (p.target_on, p.end_on, p.target_fixed) == (date(2026, 11, 15), date(2027, 6, 14), True)
     assert steps(p) == [
-        ("Termin für die U7 machen", date(2026, 10, 11), False, "open"),
+        ("Termin für die U7 machen", date(2026, 10, 18), False, "open"),
         ("zur U7 gehen", date(2027, 3, 14), True, "open"),
     ]
 
@@ -530,7 +714,7 @@ def test_o10_a_forgotten_check_up_does_not_come_back(world: World, running: bool
         assert memory.activate(world.conn, M1, number, at(start)).outcome == "activated"
     found = memory.entry(world.conn, SHARED, number)
     assert found is not None and checkup(found).about == lena
-    key = checkups.forget_key(checkup(found))
+    key = checkups.forget_key(found)
     assert key == f"checkup-{lena}-9"
     assert memory.forget(world.conn, M1, entry_id=number)
     briefing = Briefing(world)
@@ -546,8 +730,36 @@ def test_o10_null_control_without_the_marker_it_comes_back(world: World) -> None
     assert len(due(world, date(2027, 7, 11))) == 1
 
 
-def marked(exam: str, about: int | None = 12) -> str | None:
-    return checkups.forget_key(plan(exam, kind="checkup", occasion=exam, about=about))
+def test_o10_the_marker_that_moved_with_the_child_still_holds(world: World) -> None:
+    lena = child(world, TRUE)
+    day = date(2027, 7, 4)
+    (number,) = due(world, day)
+    found = memory.entry(world.conn, SHARED, number)
+    assert found is not None
+    old_key = checkups.forget_key(found)
+    assert memory.forget(world.conn, M1, entry_id=number)
+    new = correct(world, lena, day, shoe_size=27, measured_on=day)
+    assert (old_key, new != lena) == (f"checkup-{lena}-9", True)
+    for sunday in sundays(day, date(2028, 7, 2)):
+        assert due(world, sunday, (f"checkup-{new}-9",)) == ()
+    assert len(due(world, day, (f"checkup-{lena}-9",))) == 1  # left at the old number it would hold nothing back
+
+
+def head(content: Plan, *, private: bool = False) -> Entry:
+    return Entry(40, "plan", "active", M1, private, True, 0, None, M1, 0, None, None, content)
+
+
+def marked(exam: str, about: int | None = 12, *, private: bool = False) -> str | None:
+    return checkups.forget_key(head(plan(exam, kind="checkup", occasion=exam, about=about), private=private))
+
+
+def test_o10_a_private_plan_of_one_parent_does_not_silence_the_other() -> None:
+    assert marked("U9", private=True) is None
+
+
+def test_o10_one_marker_is_no_list_of_markers(world: World) -> None:
+    with pytest.raises(TypeError):
+        checkups.propose_due(world.conn, forgotten="checkup-1-11", now=at(date(2027, 7, 4)))
 
 
 def test_o10_the_marker_holds_numbers_only_and_they_never_change() -> None:
@@ -572,7 +784,11 @@ def test_o10_the_marker_holds_numbers_only_and_they_never_change() -> None:
 def test_o10_no_marker_for_anything_else() -> None:
     assert marked("U7", about=None) is None
     assert marked("Zahnarzt") is None
-    assert checkups.forget_key(plan("U7", kind="occasion", occasion="U7", about=12)) is None
+    assert checkups.forget_key(head(plan("U7", kind="occasion", occasion="U7", about=12))) is None
+
+
+def test_o10_no_marker_for_an_entry_that_is_no_plan() -> None:
+    assert checkups.forget_key(replace(head(plan()), kind="fact", content=person())) is None
 
 
 def test_o11_a_forgotten_child_gets_nothing_new(world: World) -> None:

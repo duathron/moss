@@ -12,7 +12,7 @@ import pytest
 from privacy_world import FAMILY, MIKA, out, person, piece, plain_part, reason, send, thing, visible
 from privacy_world import install as install_words
 
-from moss import privacy
+from moss import privacy, words
 from moss.privacy import Filtered, NotSent
 
 
@@ -725,10 +725,13 @@ def test_no_surname_after_other_words(text: str, monkeypatch: pytest.MonkeyPatch
     assert "UNBEKANNT" not in out(text)
 
 
-def test_the_surname_list_is_asked_in_normal_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_words(monkeypatch, lambda word, start: True, lambda word: word == "Koch")
-    for text in ("MIKA KOCH", "mika koch", "Mika koch"):
+def test_the_surname_list_is_asked_in_normal_spelling_and_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: True, lambda word: word != "koch")
+    for text in ("MIKA KOCH", "Mika Koch"):
         assert out(text) == "KIND_1 UNBEKANNT_1"
+    assert out("mika koch") == "KIND_1 koch"  # as typed too: the list says that "koch" is another word
+    install_words(monkeypatch, lambda word, start: True, lambda word: word != "Koch")
+    assert out("MIKA KOCH") == "KIND_1 KOCH"
 
 
 # 5: hidden without need
@@ -867,3 +870,36 @@ def test_null_control_without_the_lane_shape(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(privacy, "_LANE", re.compile("(?!)"))
     assert out("an der bleiche 22", names=()) == "an der bleiche 22"
     assert "7" in out("am krähenbrink 7", names=())
+
+
+OTHER_WORDS = """mika morgen abholen|mika will schwimmen|mika dann abholen|mika morgens abholen|mika weil es regnet
+Mika morgen abholen|Mika will schwimmen|mika muss los|mika kochen|mika schade|oma erna will kommen"""
+SMALL_SURNAMES = """sommer|koch|sommers|kochs|bergs|wellers|schulze|huber|meier|weber|wolf|lang|klein|winter|richter"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", OTHER_WORDS))
+def test_a_surname_that_is_another_word_when_small_stays(text: str) -> None:
+    assert "UNBEKANNT" not in out(text, names=IDA)
+
+
+@pytest.mark.usefixtures("real_words")
+def test_the_same_word_with_a_capital_is_a_surname() -> None:
+    for text in ("Mika Morgen abholen", "MIKA MORGEN ABHOLEN"):
+        assert out(text).casefold() == "kind_1 unbekannt_1 abholen"
+    assert out("Mika Will kommt") == "KIND_1 UNBEKANNT_1 kommt"
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("name", SMALL_SURNAMES.split("|"))
+def test_every_other_small_surname_stays_hidden(name: str) -> None:
+    assert out(f"mika {name} kommt") == "KIND_1 UNBEKANNT_1 kommt"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_only_the_spellings_of_the_list_are_free() -> None:
+    vocabulary = words.load()
+    results = {name: send(f"mika {name} kommt") for name in vocabulary.surnames}
+    free = {name for name, sent in results.items() if isinstance(sent, Filtered) and name in sent.texts[0]}
+    assert "will" in free and "koch" not in free
+    assert {name for name in free if words.is_surname(name)} == {"herr"}  # the title

@@ -1061,6 +1061,9 @@ def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
         return False
     if not _surname(word[0].upper() + word[1:].lower()):
         return False
+    # as typed: "mika morgen" is the day; without the s, because "sommers" is a word of its own
+    if not (_surname(word) or _surname(word.removesuffix("s"))):
+        return False
     return word[0].isupper() or small or _is_noun(word)
 
 

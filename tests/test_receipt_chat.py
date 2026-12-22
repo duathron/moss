@@ -809,9 +809,9 @@ def test_a_huge_text_is_cut_before_the_normalisation(monkeypatch: pytest.MonkeyP
     seen: list[int] = []
     real = state.normalize
     monkeypatch.setattr(state, "normalize", lambda t: seen.append(len(t)) or real(t))
-    started = time.perf_counter()
+    started = time.thread_time()
     assert snooze("ﷺ" * 1_000_000, CLOCK) is None  # one U+FDFA becomes 18 characters under NFKC
-    assert time.perf_counter() - started < 0.5
+    assert time.thread_time() - started < 0.5
     assert seen == []
 
 

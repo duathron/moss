@@ -1,6 +1,9 @@
-"""Suite-wide fixtures. The network guard (tests/netguard.py) is on for every test."""
+"""Suite-wide fixtures. The network guard (tests/netguard.py) is on for every test. A broken worker is a red run."""
 
+import threading
+import time
 from collections.abc import Iterator
+from typing import Any
 
 import netguard
 import pytest
@@ -14,3 +17,50 @@ def _network_guard() -> Iterator[None]:
     yield
     # A broken guard state is an ERROR of this test; check_state repairs it first, so the next test starts clean.
     netguard.check_state()
+
+
+# ---- pytest-xdist: a worker that breaks makes the run red, also when all its tests were reported as passed ----------
+
+_BROKEN: list[str] = []
+_GATEWAYS: list[Any] = []
+THREAD_GRACE = 5.0  # seconds for threads that are just ending
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_newgateway(gateway: Any) -> None:
+    _GATEWAYS.append(gateway)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: object) -> None:
+    """`error` is set when a worker is gone before it reported its end."""
+    if error:
+        _BROKEN.append(f"{node.gateway.id}: {str(error).strip().splitlines()[-1]}")
+
+
+def pytest_internalerror() -> None:
+    _BROKEN.append("internal error")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionfinish(session: pytest.Session) -> Iterator[None]:
+    if hasattr(session.config, "workerinput"):
+        # Without workers a thread that never ends hangs the run. A worker would be killed for it, unseen.
+        deadline = time.monotonic() + THREAD_GRACE
+        threads = [t for t in threading.enumerate() if not t.daemon and t is not threading.main_thread()]
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if left := [t.name for t in threads if t.is_alive()]:
+            raise RuntimeError(f"threads still run at the end of the worker: {', '.join(left)}")
+    yield  # in the main process this waits until every worker process has ended (or kills it after 10 s)
+    for gateway in _GATEWAYS:
+        status = gateway._io.wait()  # execnet has no public way to the exit status of the process
+        if status != 0:
+            _BROKEN.append(f"{gateway.id}: a worker process ended with exit status {status}")
+    if _BROKEN and session.exitstatus == 0:
+        session.exitstatus = 1
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    for text in _BROKEN:
+        terminalreporter.write_line(f"broken worker: {text}")

@@ -59,8 +59,10 @@ def run_check(
     copy: Path,
     timeout: float = 240,
     on_start: Callable[[int], None] | None = None,
+    workers: int = 2,
 ) -> tuple[int, str]:
-    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    # two workers: the smallest parallel run, because this file itself runs next to the other workers of the outer run
+    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ} | {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(workers)}
     proc = subprocess.Popen(
         ["sh", "scripts/check.sh"],
         cwd=copy,
@@ -85,8 +87,8 @@ def last_line(output: str) -> str:
     return lines[-1] if lines else ""
 
 
-def assert_failed_at(copy: Path, step: str) -> None:
-    rc, out = run_check(copy)
+def assert_failed_at(copy: Path, step: str, workers: int = 2) -> None:
+    rc, out = run_check(copy, workers=workers)
     assert rc != 0, out
     assert last_line(out) == f"check.sh: FAILED at {step}", out
 
@@ -229,8 +231,159 @@ PLANT_SKIP = 'def pytest_collection_modifyitems(items):\n    for item in items:\
 
 
 def test_check_red_at_count_on_planted_process_exit(copy: Path) -> None:
+    # in one process (no workers) pytest returns 0 and only the count step sees it
     (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
+    assert_failed_at(copy, "count", workers=0)
+
+
+def test_check_red_at_pytest_on_planted_process_exit_in_every_worker(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
+    assert_failed_at(copy, "pytest")
+
+
+def test_check_red_at_count_on_a_conftest_that_ends_the_process(copy: Path) -> None:
+    # a conftest is loaded by the process that starts the workers as well, so pytest returns 0 without a junit file
+    plant_conftest(copy, "import os  # noqa: E402\n\nos._exit(0)\n")
     assert_failed_at(copy, "count")
+
+
+# one worker ends with exit code 0 while the test modules are read, the other one goes on
+PLANT_ONE_WORKER_EXIT = 'import os\n\nif os.environ.get("PYTEST_XDIST_WORKER") == "gw1":\n    os._exit(0)\n'
+# every worker ends with exit code 0 after its last test: no test is lost, and xdist alone calls that green
+PLANT_EXIT_AT_THE_END = """@pytest.hookimpl(specname="pytest_sessionfinish", tryfirst=True)
+def pytest_planted_end() -> None:
+    import os
+
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        os._exit(0)
+"""
+
+
+def test_check_red_when_one_worker_ends_during_the_collection(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANT_ONE_WORKER_EXIT)
+    assert_failed_at(copy, "pytest")
+
+
+def test_check_red_when_a_worker_ends_in_a_test(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text("import os\n\n\ndef test_planted() -> None:\n    os._exit(0)\n")
+    assert_failed_at(copy, "pytest")
+
+
+def test_check_red_when_a_worker_ends_after_its_last_test(copy: Path) -> None:
+    plant_conftest(copy, PLANT_EXIT_AT_THE_END)
+    assert_failed_at(copy, "pytest")
+
+
+def test_null_control_without_the_conftest_hook_that_worker_end_is_green(copy: Path) -> None:
+    plant_conftest(copy, PLANT_EXIT_AT_THE_END)
+    conftest = copy / "tests/conftest.py"
+    text = conftest.read_text()
+    assert text.count("session.exitstatus = 1") == 1
+    conftest.write_text(text.replace("session.exitstatus = 1", "pass"))
+    rc, out = run_check(copy)
+    assert rc == 0, out
+
+
+# A worker has already reported that it finished when these happen, so xdist calls the run green.
+PLANTS_AFTER_THE_LAST_REPORT = {
+    "exit code 1": "import atexit\nimport os\n\natexit.register(os._exit, 1)\n",
+    "segfault at exit": "import atexit\nimport ctypes\n\natexit.register(ctypes.string_at, 0)\n",
+    "segfault in a finaliser": """import ctypes
+
+
+class Keep:
+    def __del__(self, read=ctypes.string_at) -> None:
+        read(0)
+
+
+KEEP = Keep()
+""",
+}
+PLANT_THREAD = """import threading
+
+
+def test_planted() -> None:
+    threading.Thread(target=threading.Event().wait, name="planted-thread").start()
+"""
+
+
+@pytest.mark.parametrize("plant", PLANTS_AFTER_THE_LAST_REPORT)
+def test_check_red_when_a_worker_fails_after_its_last_report(copy: Path, plant: str) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANTS_AFTER_THE_LAST_REPORT[plant])
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "a worker process ended with exit status " in out
+
+
+def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANT_THREAD)
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "threads still run at the end of the worker: planted-thread" in out
+
+
+def test_check_red_on_an_internal_error_in_a_worker(copy: Path) -> None:
+    # xdist calls the run green when the error comes at the last test and the other worker is done: few trivial tests
+    # and the wait make that the case. On a full machine it can be red by itself, then without the line of conftest.py.
+    trivial = 'import pytest\n\n\n@pytest.mark.parametrize("i", range(40))\ndef test_i(i: int) -> None:\n    pass\n'
+    (copy / "tests/test_container_check_shell_pins.py").write_text(trivial)
+    (copy / "tests/test_container_policy_pins.py").write_text("")
+    (copy / "tests/test_planted.py").write_text("def test_planted() -> None:\n    pass\n")
+    plant_conftest(
+        copy,
+        """@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    yield
+    if item.name == "test_planted":
+        time.sleep(1)
+        raise RuntimeError("planted")
+""",
+    )
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "INTERNALERROR> " in out
+
+
+PLANT_LOCK_STATE = """import os
+from pathlib import Path
+
+import netguard
+
+ON = all(getattr(o, a) is netguard._WRAPPERS.get(n) for n, (o, a) in netguard.GUARDED.items())
+Path("lock-" + os.environ["PYTEST_XDIST_WORKER"]).write_text(str(ON))
+"""
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_network_lock_is_on_in_every_worker_before_the_first_test_file(copy: Path, installed: bool) -> None:
+    # False is the null control: without the line in conftest.py every worker reads its test files with the lock off
+    (copy / "tests/test_a_first.py").write_text(PLANT_LOCK_STATE)
+    conftest = copy / "tests/conftest.py"
+    text = conftest.read_text()
+    assert text.count("\nnetguard.install()") == 1
+    if not installed:
+        conftest.write_text(text.replace("\nnetguard.install()", "\nlen(netguard.GUARDED)"))
+    _, out = run_check(copy, workers=3)
+    states = {p.name: p.read_text() for p in copy.glob("lock-*")}
+    assert states == dict.fromkeys(("lock-gw0", "lock-gw1", "lock-gw2"), str(installed)), out
+
+
+@pytest.mark.parametrize("workers", [2, 0])
+def test_check_red_on_a_hanging_test_and_no_process_stays(copy: Path, workers: int) -> None:
+    # the shipped limit is 30 s; two seconds here, so the test stays short
+    pyproject = copy / "pyproject.toml"
+    text = pyproject.read_text()
+    assert text.count("timeout = 30\n") == 1
+    pyproject.write_text(text.replace("timeout = 30\n", "timeout = 2\n"))
+    (copy / "tests/test_planted.py").write_text("import time\n\n\ndef test_planted() -> None:\n    time.sleep(10**6)\n")
+    # run_check reads until every process that holds the output is gone: a worker left behind is a TimeoutExpired here
+    rc, out = run_check(copy, timeout=120, workers=workers)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "Timeout" in out
 
 
 def test_null_control_pre_0m_check_script_passes_the_planted_process_exit(copy: Path) -> None:

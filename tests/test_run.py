@@ -661,12 +661,12 @@ def test_receive_error_before_the_first_message_is_raised() -> None:
 
 
 def test_reader_thread_is_a_daemon_and_does_not_outlive_eof() -> None:
-    before = threading.active_count()
+    before = set(threading.enumerate())  # readers of earlier tests may end meanwhile
     assert real_run(FakeChannel(hilfe(2)), member_for=member_only, audit=Audit(), tick=lambda: None, interval=60) == 0
     deadline = time.monotonic() + 5
-    while threading.active_count() > before and time.monotonic() < deadline:
+    while set(threading.enumerate()) - before and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert threading.active_count() == before
+    assert set(threading.enumerate()) - before == set()
 
 
 def test_reader_thread_is_a_daemon_while_blocked() -> None:

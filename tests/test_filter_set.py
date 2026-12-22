@@ -1,5 +1,6 @@
 """Part v1c: the committed test set is what its recipe makes, and it is large and mixed enough to prove something."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -10,6 +11,8 @@ from typing import Any
 
 import pytest
 from filter_world import blind_after_line_one, cases_of, honest, leaves, oracle, tag_counts
+
+from moss import leakcheck
 
 ROOT = Path(__file__).parent.parent
 RECIPE = ROOT / "evals" / "filter_recipe.json"
@@ -106,3 +109,9 @@ def test_the_leak_check_can_read_the_files(path: Path) -> None:
     data = path.read_bytes()
     assert 0 < len(data) < 1_000_000
     data.decode("utf-8")
+
+
+@pytest.mark.parametrize("path", [RECIPE, SET], ids=lambda path: path.name)
+def test_the_leak_check_knows_the_file(path: Path) -> None:
+    known = hashlib.sha256(path.read_bytes()).hexdigest() in leakcheck.PUBLIC_BLOBS
+    assert known, f"not in PUBLIC_BLOBS: {path.name}"

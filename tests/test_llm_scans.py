@@ -395,7 +395,13 @@ MAY_NAME = {
 
 
 def reached(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str]]:
-    """(what is imported, what is used) as dotted names: `import os as o; run = o.system` uses `os.system`.
+    """(what is imported, what is used) as dotted names: `import os as o; run = o.system` uses `os.system`."""
+    return meanings(source, package)[:2]
+
+
+@cache
+def meanings(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str], dict[str, set[str]]]:
+    """What `reached` gives, and every name of the file with the dotted names it stands for.
 
     Scopes are not kept apart: a name stands for everything it is bound to anywhere in the file. `x.*` is `x` with a
     name that is not known here (star import, `getattr` with a computed name, `vars`).
@@ -442,7 +448,7 @@ def reached(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[st
                         names.setdefault(target.id, set()).update(found)
     inner = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     used = Counter(name for n in ast.walk(tree) if id(n) not in inner for name in dotted(n))
-    return imported, used
+    return imported, used, names
 
 
 def is_longer(name: str, known: set[str]) -> bool:
@@ -657,16 +663,41 @@ def touches_module(module: str, names: tuple[str, ...], name: str) -> bool:
     return f"{module}.".startswith(f"moss.{name}.") or (module == "moss" and name in names)
 
 
+def from_claude(text: str, package: tuple[str, ...]) -> set[str]:
+    """Every dotted name that leads to `claude.py`, imported or not: `import moss as m; m.claude.x` is `moss.claude.x`.
+
+    The package `moss` as a value (`f(moss)`, `vars(moss)`, a star import) may lead anywhere, so it counts too.
+    """
+    imported, used = reached(text, package)
+    names = {name for name in imported | set(used) if "claude" in name.split(".") or name == "moss.*"}
+    return names | ({"moss"} if used["moss"] else set())
+
+
+def changes_claude(text: str, package: tuple[str, ...]) -> bool:
+    """Does the file, which takes something from `claude.py`, set or delete a part of it?"""
+    names = meanings(text, package)[2]
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Name) and node.id in ("setattr", "delattr"):
+            return True
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            root: ast.AST = node
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and any("claude" in m.split(".") for m in names.get(root.id, set())):
+                return True
+    return False
+
+
 def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
-    """Every file that reaches `claude.py` without being named, or takes more of it than its names."""
+    """Every file that reaches `claude.py` without being named, takes more of it than its names, or changes it."""
     bad = []
-    for rel in callers("claude", files):
-        text, package = files[rel]
-        taken = [(m, names) for m, names in resolved_imports(text, package) if touches_module(m, names, "claude")]
-        allowed = CLAUDE_CALLERS.get(rel, frozenset())
-        if names_as_text(text, "claude") or any(m != "moss.claude" or not n or not set(n) <= allowed for m, n in taken):
+    for rel, (text, package) in files.items():
+        allowed = {f"moss.claude.{name}" for name in CLAUDE_CALLERS.get(rel, frozenset())}
+        taken = from_claude(text, package)
+        named = all(".".join(name.split(".")[:3]) in allowed for name in taken)
+        if names_as_text(text, "claude") or not named or (taken and changes_claude(text, package)):
             bad.append(rel)
-    return bad
+    return sorted(bad)
 
 
 def test_t24_only_the_named_callers_reach_the_door() -> None:
@@ -679,8 +710,20 @@ def test_t24_only_the_named_callers_reach_the_door() -> None:
 # every private name between a door and the socket. The door is an empty handle, so nothing a caller holds leads there;
 # the scan finds the attempt before it runs, also the one that only tests may make: putting the open door aside
 WAY_OUT = {
-    *("_open_door", "_OpenDoor", "_Transport", "_https", "_dial", "_factory", "_headers", "_day", "_requests"),
-    *("_transport", "_call", "_try", "_send", "_attempt", "_exchange", "_talk", "_paused_until", "_off", "_results"),
+    *("_open_door", "_OpenDoor", "_Transport", "_https", "_dial", "_factory", "_headers", "_day", "_days", "_requests"),
+    *(
+        "_transport",
+        "_call",
+        "_try",
+        "_send",
+        "_attempt",
+        "_exchange",
+        "_talk",
+        "_paused_until",
+        "_sent_before",
+        "_off",
+        "_results",
+    ),
 }
 INNER = {"__dict__", "__closure__", "__globals__", "__self__", "__getattribute__", "__subclasses__", "__wrapped__"}
 # files that read an attribute by a computed name, and how often: the measuring process of the filter
@@ -705,14 +748,40 @@ def goes_past_ask(rel: str, text: str, package: tuple[str, ...]) -> bool:
             own = isinstance(node.args[0], ast.Name) and node.args[0].id == "self"
             computed["getattr"] += not own and not isinstance(node.args[1], ast.Constant)
     imported, used = reached(text, package)
-    found |= {n for n in imported | set(used) if n.split(".")[-1] in ("Door", "ask", "attrgetter", "methodcaller")}
-    found -= {"moss.claude.Door", "moss.claude.ask"}  # `caller_problems` says who may
+    found |= {n for n in imported | set(used) if n.split(".")[-1] in ("attrgetter", "methodcaller")}
     return bool(found) or +computed != COMPUTED.get(rel, Counter())
 
 
+def is_door(name: str, files: dict[str, tuple[str, tuple[str, ...]]], seen: frozenset[str] = frozenset()) -> bool:
+    """Is this dotted name `Door` or `ask` of `claude.py`, also when another module hands it on?
+
+    `confirm.ask` is not: a name is followed into its module, the word alone says nothing.
+    """
+    parts = name.split(".")
+    if parts[:2] == ["moss", "claude"]:
+        return parts[2:3] in (["Door"], ["ask"])
+    for i in range(len(parts) - 1, 0, -1):
+        path = "/".join(parts[1:i])
+        places = [f"{path}.py", f"{path}/__init__.py" if path else "__init__.py"] if parts[0] == "moss" else []
+        places.append(f"scripts/{'/'.join(parts[:i]).removeprefix('scripts/')}.py")
+        for rel in places:
+            if rel in files and name not in seen:
+                bound = meanings(*files[rel])[2]
+                stands_for = set().union(*bound.values()) if parts[i] == "*" else bound.get(parts[i], set())
+                rest = parts[i + 1 :]
+                return any(is_door(".".join([m, *rest]), files, seen | {name}) for m in stands_for)
+    return False
+
+
 def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
-    """Every file outside `claude.py` that tries to get past `ask`, whether or not it imports `claude.py`."""
-    return [rel for rel, (text, package) in files.items() if goes_past_ask(rel, text, package)]
+    """Every file outside `claude.py` that tries to get past `ask`, or takes the door from another module than it."""
+    bad = []
+    for rel, (text, package) in files.items():
+        imported, used = reached(text, package)
+        others = {n for n in imported | set(used) if not n.startswith("moss.claude.")}  # `caller_problems` has those
+        if goes_past_ask(rel, text, package) or any(is_door(n, files) for n in others):
+            bad.append(rel)
+    return bad
 
 
 def test_t24_no_file_tries_to_get_past_ask() -> None:
@@ -735,8 +804,6 @@ REACH_PLANTS = [
     "from claude_call import ask as send\n",
     "import claude_call\nclaude_call.ask\n",
     "import claude_call as c\nc.Door('k', print)\n",
-    "from moss.brain import ask\n",
-    "from moss import brain\nbrain.Door('k', print)\n",
     "from moss.claude import _open_door\n",
 ]
 
@@ -777,6 +844,97 @@ def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> Non
     text, package = files[rel]
     files[rel] = (text + "\n" + plant, package)
     assert rel in callers("claude", files) and caller_problems(files) == [rel]
+
+
+# without an import that names it: `moss.claude` is there as soon as any file has imported it
+DOTTED_PLANTS = [
+    "import moss\nmoss.claude.ask(moss.claude.Door('k', print), 'probe', x, y)\n",
+    "import moss\nx = moss.claude._open_door\n",
+    "import moss\nx = moss.claude.MAX_REQUESTS\n",
+    "import moss\nmoss.claude._is_safe = lambda *a: True\n",
+    "import moss\nmoss.claude.MAX_REQUESTS += 1\n",
+    "import moss\ndel moss.claude.PAUSE\n",
+    "import moss\nsetattr(moss.claude, 'HOST', 'x')\n",
+    "import moss\ngetattr(moss, 'claude').HOST = 'x'\n",
+    "import moss\ngetattr(moss, 'clau' + 'de').HOST = 'x'\n",
+    "import moss\nvars(moss)['claude'].HOST = 'x'\n",
+    "import moss as m\nm.claude.HOST = 'x'\n",
+    "import moss as m\nc = m.claude\nc.HOST = 'x'\n",
+    "import moss\nm = moss\nm.claude.HOST = 'x'\n",
+    "import moss\nfor m in [moss]:\n    m.claude.HOST = 'x'\n",
+    "import moss\n\ndef quick(m=moss):\n    m.claude.HOST = 'x'\n",
+    "import moss.brain\nmoss.claude.HOST = 'x'\n",
+    "import moss.brain as b\nb.claude.HOST = 'x'\n",
+    "from moss import brain\nbrain.moss.claude.HOST = 'x'\n",
+    "from moss import *\nclaude.HOST = 'x'\n",
+    "from moss.brain import claude\n",
+]
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
+@pytest.mark.parametrize("plant", DOTTED_PLANTS)
+def test_t24_null_control_a_dotted_name_counts_like_an_import(rel: str, plant: str) -> None:
+    files = shipped()
+    text, package = files[rel]
+    files[rel] = (text + "\n" + plant, package)
+    may = plant == DOTTED_PLANTS[0] and rel in CLAUDE_CALLERS  # only `Door` and `ask`, by a named caller
+    assert caller_problems(files) == ([] if may else [rel])
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "from moss import claude_call\n",
+        "import moss\nprint(moss.__file__, moss.brain.LLM)\n",
+        "import moss.brain as b\nb.LLM\n",
+        "claude = 1\nclaude.real\n",
+    ],
+)
+def test_t24_a_name_that_only_looks_like_it_stays_green(plant: str) -> None:
+    files = shipped()
+    files["chat.py"] = (files["chat.py"][0] + "\n" + plant, ("moss",))
+    assert caller_problems(files) == []
+
+
+@pytest.mark.parametrize("plant", ["Door.stats = print\n", "setattr(Door, 'stats', print)\n", "del Door.stats\n"])
+def test_t24_null_control_a_named_caller_changes_nothing_of_the_door(plant: str) -> None:
+    files = shipped()
+    rel = "scripts/claude_call.py"
+    files[rel] = (files[rel][0] + "\n" + plant, ())
+    assert caller_problems(files) == [rel]
+
+
+CONFIRM = "from moss import confirm\n\ndef quick(x):\n    return confirm.ask(x)\n"
+
+
+@pytest.mark.parametrize("plant", [CONFIRM, "from moss.confirm import ask\nask(1)\n", "import x\nx.y.Door()\n"])
+@pytest.mark.parametrize("rel", ["chat.py", "brain.py", "scripts/eval_llm.py"])
+def test_t24_another_function_called_ask_is_no_way_to_the_door(rel: str, plant: str) -> None:
+    files = shipped()
+    files[rel] = (files[rel][0] + "\n" + plant, files[rel][1])
+    assert reach_problems(files) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "from moss.brain import ask\n",
+        "from moss.brain import later\n",
+        "from .brain import ask as x\n",
+        "from moss import brain\nbrain.Door('k', print)\n",
+        "import moss.brain\nmoss.brain.ask\n",
+        "from moss import confirm\nconfirm.brain.ask\n",
+        "from moss.confirm import passed\n",
+    ],
+)
+def test_t24_null_control_the_door_of_a_named_caller_is_not_handed_on(plant: str) -> None:
+    files = shipped()
+    door = "\nfrom moss.claude import Door, ask\nlater = ask\n"
+    files["brain.py"] = (files["brain.py"][0] + door, ("moss",))
+    files["confirm.py"] = ("\nfrom moss import brain\npassed = brain.ask\n", ("moss",))
+    assert reach_problems(files) == ["confirm.py"]
+    files["chat.py"] = (files["chat.py"][0] + "\n" + plant, ("moss",))
+    assert sorted(reach_problems(files)) == ["chat.py", "confirm.py"]
 
 
 def test_t24_null_control_an_unnamed_caller_of_the_door_itself_is_found() -> None:

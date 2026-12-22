@@ -585,6 +585,36 @@ def test_t29_a_calendar_that_ran_ahead_does_not_lock_claude_out(world: World) ->
     assert isinstance(world.ask(), Answer)
 
 
+@pytest.mark.parametrize("ahead", [1, 2, 400])
+def test_t29_a_calendar_that_jumps_to_and_fro_opens_no_new_count(ahead: int, world: World) -> None:
+    for _ in range(5):
+        world.day = TODAY + timedelta(days=ahead)
+        while isinstance(world.ask(), Answer):
+            pass
+        for back in (0, 1, 30):  # days before today, seen or not
+            world.day = TODAY - timedelta(days=back)
+            assert world.ask() == Failed("limit")
+    assert len(world.factory.requests) == 60
+
+
+def test_t29_a_request_that_is_broken_off_counts(world: World) -> None:
+    class BrokenOff(BaseException):
+        """Like Ctrl-C, which would end the whole test run if the count failed."""
+
+    world.factory.replies = (BrokenOff(),)
+    for _ in range(60):
+        with pytest.raises(BrokenOff):
+            world.ask()
+    assert world.ask() == Failed("limit") and len(world.factory.requests) == 60
+
+
+def test_t29_a_door_without_a_key_is_the_one_door_too(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    new_process(monkeypatch)
+    Door(str(tmp_path / "none"), lambda line: None)
+    with pytest.raises(RuntimeError, match="^one door per process$"):
+        Door(key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
+
+
 def test_t29_there_is_one_door_per_process(world: World, tmp_path: Path) -> None:
     for path in (key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), str(tmp_path / "none")):
         with pytest.raises(RuntimeError, match="^one door per process$"):

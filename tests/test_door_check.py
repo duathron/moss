@@ -194,6 +194,18 @@ def test_t27_every_byte_around_the_user_text_is_fixed() -> None:
     assert not is_safe(good, run="vorbereiten") and not is_safe(good, run="other")
 
 
+def test_t27_the_user_text_has_one_spelling_in_the_bytes() -> None:
+    """The outer half: the same text, written with an escape or a space, is another request."""
+    good = body({"Texte": ["Kuchen für Oma"]})
+    assert is_safe(good)
+    for old, new in (("ü", "\\u00fc"), ("K", "\\u004b")):
+        other = good.replace(old.encode(), new.encode(), 1)
+        assert json.loads(other) == json.loads(good) and other != good
+        assert not is_safe(other)
+    head = len(claude._FRAMES[RUN][0])
+    assert not is_safe(good[:head] + b" " + good[head:])
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -254,11 +266,84 @@ BORN = [date(2019, 4, 3), date(2020, 11, 30), date(2021, 4, 3), date(2024, 2, 29
 def test_t27_a_stored_date_of_birth_is_stopped_in_every_spelling(born: date) -> None:
     child, other = (person("Mika", born=born),), (person("Mika", born=date(2018, 8, 18)),)
     texts = [t for form in spellings(born) for t in (form, f"Kuchen am {form}", f"Kuchen ({form}) bitte")]
-    births = re.compile(claude._birth_forms(born))
+    births = claude._births([born])
     assert [t for t in texts if safe(t, child)] == []
-    assert [t for t in texts if births.search(claude._plain(t)) is None] == []  # this rule alone, not another one
+    assert [
+        t for t in texts if not claude._tells_birth(claude._plain(t), births)
+    ] == []  # this rule alone, not another one
     assert not safe("Kuchen am ersten ersten", (person("Mika", born=date(2019, 1, 1)),))
     assert safe(f"Kuchen am {born.day}.{born.month}.", other)  # null control: only the list stops it
+
+
+def test_t27_the_date_of_birth_of_every_child_is_stopped() -> None:
+    first, second = person("Mika", born=date(2019, 4, 3)), person("Ben", born=date(2022, 9, 17))
+    for names in ((first, second), (second, first)):
+        for form in ("3.4.", "4/2019", "17.9.", "9/2022"):
+            assert not safe(f"Kuchen am {form}", names), form
+    assert safe("Kuchen am 17.9.", (first,)) and safe("Kuchen am 3.4.", (second,))
+
+
+BABY = (person("Mika", born=date(2026, 12, 5)),)  # born in the month of `TODAY`
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "am 24.12.2026 kommt Oma",
+        "vom 23.12.2026 bis 6.1.2027",
+        "Montag, 7. Dezember 2026",
+        "vom 23. bis 27. Dezember 2026",
+        "am 24.12.26",
+        "am 24/12/2026",
+        "am 24/12/26",
+        "am 24 12 2026",
+        "am 24. Dez. 2026",
+        "am 24. Dezember 26.",
+        "2026-12-24",
+        "am 1.12.2026 und am 31.12.2026",
+        "am dritten Dezember 2026",
+        "am dritten zwölften 2026",
+    ],
+)
+def test_t27_a_full_date_in_the_month_of_a_birth_may_leave(text: str) -> None:
+    assert safe(text, BABY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "seit Dezember 2026",
+        "seit 12.2026",
+        "seit 12/2026",
+        "seit 12/26",
+        "seit 2026-12",
+        "2026, Dezember",
+        "seit Dezember 26.",
+        "am 24.12.2026 und seit Dezember 2026",
+        "am 24.12.2026, seit 12.2026",
+        "am 5.12.2026",
+        "am 5.12.",
+        "am 24.12.2026 und am 5. Dezember",
+        "2026-12-05",
+    ],
+)
+def test_t27_a_month_of_birth_alone_and_the_day_itself_are_stopped(text: str) -> None:
+    assert not safe(text, BABY)
+    assert safe(text, (person("Mika", born=date(2018, 8, 18)),))  # null control: only the list stops it
+
+
+def test_a_child_born_this_month_does_not_silence_the_family() -> None:
+    rng = random.Random(20261222)  # noqa: S311 - a fixed seed for a reproducible test, no secret
+    dates = ["24.12.2026", "am 23.12.2026", "7. Dezember 2026", "31.12.26", "2026-12-24", "vom 1.12. bis 24.12.2026"]
+    sent, stopped = 0, []
+    for _ in range(1500):
+        text = " kommt Oma ".join(rng.sample(dates, 2)) + rng.choice(["", ". Kuchen", ", Park", " um 15 Uhr"])
+        value = send(text, names=BABY)
+        assert isinstance(value, Filtered), text
+        sent += 1
+        if not is_safe(request_bytes("verstehen", value, TODAY), BABY, run="verstehen"):
+            stopped.append((text, value.texts))
+    assert sent == 1500 and stopped[:3] == []
 
 
 @pytest.mark.parametrize("day", [date(2024, 1, 1) + timedelta(days=n) for n in range(0, 366, 5)], ids=str)
@@ -266,9 +351,9 @@ def test_t27_the_spoken_date_of_birth_is_stopped(day: date) -> None:
     [ordinal] = [w for w, n in privacy._ORDINALS.items() if n == day.day and w.isascii()][:1] or [
         next(w for w, n in privacy._ORDINALS.items() if n == day.day)
     ]
-    births = re.compile(claude._birth_forms(day))
+    births = claude._births([day])
     for text in (f"am {ordinal}en {MONTH_NAMES[day.month - 1]}", f"{ordinal}er {MONTH_NAMES[day.month - 1]}"):
-        assert births.search(claude._plain(text)), text
+        assert claude._tells_birth(claude._plain(text), births), text
 
 
 def test_the_check_knows_every_month_and_ordinal_of_the_filter() -> None:
@@ -339,8 +424,8 @@ def test_nothing_that_a_whole_filter_builds_is_stopped() -> None:
             sent += 1
             if not is_safe(request_bytes(run, value, TODAY), names, ("Wutzel",), run):
                 rest = [claude._TIME.sub("#", claude._PLACEHOLDER.sub("#", t)) for t in value.texts]
-                forms = [re.compile(claude._birth_forms(n.geburtsdatum)) for n in names if n.geburtsdatum]
-                if any(form.search(claude._plain(t)) for form in (chain, *forms) for t in rest):
+                births = claude._births([n.geburtsdatum for n in names if n.geburtsdatum])
+                if any(chain.search(t) or claude._tells_birth(claude._plain(t), births) for t in rest):
                     glued += 1  # the filter does not see every birthday glued to other numbers, so stopping is right
                 else:
                     stopped.append((text, value.texts))

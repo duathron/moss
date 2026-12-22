@@ -559,10 +559,11 @@ def _long_numbers(year: int) -> re.Pattern[str]:
 
 
 def _birth_forms(born: date) -> str:
-    """Every way to write one date of birth, for a text as `_plain` writes it; the one place that knows them.
+    """The usual ways to write the day of one birth, for a text as `_plain` writes it; the one place that knows them.
 
     Day and month together count, whatever year stands there or none; day and month in digits also swapped. Without a
-    day, month and year of birth together count. "3, 4 Kinder" is no date: without a year two numbers need a mark.
+    year two numbers need a mark: "3, 4 Kinder" is no date. Not known are words between the two ("3. im April")
+    and numbers written out ("drei vier").
     """
     day, month, year = f"0?{born.day}", f"0?{born.month}", str(born.year)
     name, end = f"(?:{_MONTHS[born.month - 1]})(?![^\\W\\d_])", "(?![0-9]|:[0-9])"
@@ -574,13 +575,49 @@ def _birth_forms(born: date) -> str:
     forms += [f"{a}{mark}{b}{end}" for a, b in ((day, month), (month, day))]
     forms += [rf"(?:19|20)[0-9]{{2}}{gap}{a}{gap}{b}{end}" for a, b in ((day, month), (month, day))]
     forms += [rf"{day}(?:t?e[nrs]?)?[^\w#]{{0,5}}{name}", f"{year}{gap}{day}{gap}{name}"]
-    forms += [f"{month}{gap}{year}{end}", f"{year}{gap}(?:{month}{end}|{name})"]
     forms += [rf"{day}\.[^\w#]{{0,4}}{spoken_month}"]
     words = [rf"{spoken}{gap}(?:{name}|{spoken_month}|{month}\.)"]
     words += [f"{name}{gap}(?:(?:19|20)[0-9]{{2}}{gap})?{day}{end}"]
-    words += [rf"{name}\s?['’]?{year[2:]}(?=\s{{0,3}}(?:[,.;!?)]|$))"]
-    words += [rf"{name}[^\w#]{{0,5}}{year}{end}", f"{name}{gap}{spoken}(?![^\\W\\d_])"]
+    words += [f"{name}{gap}{spoken}(?![^\\W\\d_])"]
     return rf"(?<![0-9])(?:{'|'.join(forms)})|(?<![^\W_])(?:{'|'.join(words)})"
+
+
+def _full_dates() -> re.Pattern[str]:
+    """A day, a month and a year in a row: any date, for a text as `_plain` writes it."""
+    gap, year = r"[^\w#,]{1,3}", "(?:(?:19|20)[0-9]{2}|[0-9]{2})(?![0-9])"
+    name, spoken = f"(?:{'|'.join(_MONTHS)})", f"(?:{'|'.join(_ORDINALS)})e[nrsm]?"
+    month = rf"(?:{gap}(?:{_DAY}|{spoken}){gap}|[^\w#]{{0,5}}{name}[^\w#]{{1,5}})"
+    return re.compile(
+        rf"(?<![0-9])(?:{_DAY}(?:t?e[nrs]?)?{month}{year}|(?:19|20)[0-9]{{2}}{gap}{_DAY}{gap}{_DAY}(?![0-9]))"
+        rf"|(?<![^\W_]){spoken}{month}{year}"
+    )
+
+
+_FULL_DATE: Final = _full_dates()
+
+
+def _birth_months(born: date) -> str:
+    """Month and year of one birth. Beside a day they say nothing: a child may be born in the month of a normal date."""
+    month, name, year = f"0?{born.month}", f"(?:{_MONTHS[born.month - 1]})(?![^\\W\\d_])", str(born.year)
+    gap, end = r"[^\w#]{1,5}", "(?![0-9]|:[0-9])"
+    forms = [f"{month}{gap}{year}{end}", f"{year}{gap}(?:{month}{end}|{name})", rf"{month}\s?/\s?{year[2:]}{end}"]
+    words = [rf"{name}\s?['’]?{year[2:]}(?=\s{{0,3}}(?:[,.;!?)]|$))", rf"{name}[^\w#]{{0,5}}{year}{end}"]
+    return rf"(?<![0-9])(?:{'|'.join(forms)})|(?<![^\W_])(?:{'|'.join(words)})"
+
+
+class _Births(NamedTuple):
+    days: re.Pattern[str]
+    months: re.Pattern[str]
+
+
+def _births(dates: Sequence[date]) -> _Births | None:
+    if not dates:
+        return None
+    return _Births(*(re.compile("|".join(map(forms, dates))) for forms in (_birth_forms, _birth_months)))
+
+
+def _tells_birth(text: str, births: _Births) -> bool:
+    return births.days.search(text) is not None or births.months.search(_FULL_DATE.sub("#", text)) is not None
 
 
 _NUMBER_RUN: Final = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+)*")
@@ -640,7 +677,7 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
 
 
 def _is_safe_text(
-    text: str, listed: re.Pattern[str] | None, births: re.Pattern[str] | None, confirmed: frozenset[str], now: date
+    text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
 ) -> bool:
     """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
     if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
@@ -658,7 +695,7 @@ def _is_safe_text(
         if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
             return False
     timeless = _TIME.sub("#", rest)
-    if births is not None and births.search(_plain(timeless)):
+    if births is not None and _tells_birth(_plain(timeless), births):
         return False
     runs = _NUMBER_RUN.findall(_long_numbers(now.year).sub("#", timeless))
     if any(sum(c.isdigit() for c in run) > _MOST_DIGITS or _FOUR_DIGITS.search(run) for run in runs):
@@ -691,8 +728,7 @@ def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence
         if _compact(content).encode() != middle or _compact(user) != content:  # nothing beside the parsed values
             return False
         listed, confirmed = _name_forms(names), frozenset(map(_plain, plain_words))
-        dates = [_birth_forms(name.geburtsdatum) for name in names if name.geburtsdatum is not None]
-        births = re.compile("|".join(dates)) if dates else None
+        births = _births([name.geburtsdatum for name in names if name.geburtsdatum is not None])
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
         placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
         return (
@@ -800,7 +836,8 @@ class _OpenDoor:
         self._transport = transport
         self._log = log
         self._day = _berlin_today()
-        self._requests = 0
+        self._days = {self._day}  # every day that was seen: none of them starts a second count
+        self._sent_before = 0  # requests of the transport before this day; it counts each one before it is sent
         self._paused_until = float("-inf")
         self._told = False
         self._results: Counter[str] = Counter()
@@ -857,18 +894,16 @@ class _OpenDoor:
         now = _berlin_today()
         if today not in _todays(now):
             return Failed("date")
-        if now > self._day:
-            self._day, self._requests = now, 0
-        elif self._day - now > timedelta(days=1):  # the clock ran ahead and was set right: this day keeps the count
-            self._day = now
-        left = MAX_REQUESTS - self._requests
+        if now > self._day and now not in self._days:  # a calendar that goes to and fro opens no new count
+            self._sent_before = self._transport.stats()["requests"]
+        self._day = now
+        self._days.add(now)
+        left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
         if left < 1:
             return Failed("limit")
         if not _is_safe(body, run, filtered.names, filtered.plain_words, now):
             return Failed("blocked")
-        before = self._transport.stats()["requests"]
         answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
-        self._requests += self._transport.stats()["requests"] - before
         if isinstance(answer, Failed):
             if answer.reason == "budget":
                 self._paused_until = _monotonic() + PAUSE

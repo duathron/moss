@@ -295,7 +295,7 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
     "Montag Kleid Hafen Tierarzt Berliner Hamburger Wiener Frankfurter Krakauer berliner Tore Gans Laien Pflaumen "
     "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo "
     "Polen polen aßen Göttin Mami Papi Omi Opi Mutti Vati Ski Taxi Müsli Pulli Gummi Brokkoli Kiwi Krimi Uni Teddy "
-    "Pony Party Handy Baby Hobby Lilie Familie Serie".split(),
+    "Pony Party Handy Baby Hobby Lilie Familie Serie klassen frieden marken".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
@@ -459,7 +459,9 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
     # everyday words, but common names, trades or colours (gate round 2)
     "Grün grün Kellner Block Hering Korn Kranz Stolz Hart Löwe Stier Schade Töpfer Storch Katz Becher Helm Mai "
     "Bäcker Junge Süß Licht Mauer Feld Rosen Nikolaus Tag Nett Tanz Schrank Wurzel Sauber Rad Zug Bau Morgen Will "
-    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen".split(),
+    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen "
+    # small, but rather a name or a place, or rare as a word (close gate)
+    "heuer hausen baden wimmer fuhr wende kracht reese schenk zimmern kellern bauern".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
@@ -468,10 +470,11 @@ def test_surnames(word: str) -> None:
 @pytest.mark.parametrize(
     "word",
     ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
-    + "will muss mag macht holt fahr kochen backen baden Arzt arzt Arztes Arzts".split()
+    + "will muss mag macht holt fahr kochen backen Arzt arzt Arztes Arzts".split()
     # rare as a surname, everyday behind a first name; small verb forms and adverbs
     + "Fest fest Muss Mag Holen Spät spät Fertig fertig Hort Tasche Eis eis Milch Geld Bahn Garten garten Haus haus "
-    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen".split(),
+    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen früh "
+    "morgens gutes neues spielen klassen frieden marken".split(),
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)

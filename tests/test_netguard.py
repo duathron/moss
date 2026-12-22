@@ -311,7 +311,7 @@ def test_n8_live_conftest_only_parses() -> None:
 # reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
 N9_EXEMPT = ("live/test_container_live.py",)
 
-_STACK = ("moss.llm", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
+_STACK = ("moss.llm", "moss.claude", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
 
 
 def _imported_names(src: str) -> tuple[list[str], list[str]]:
@@ -361,7 +361,7 @@ def imports_any(src: str, targets: tuple[str, ...]) -> bool:
 
 
 def imports_the_llm_stack(src: str) -> bool:
-    """Does this source import `moss.llm`, `moss.brain`, `moss.visible` or `llm_world` (the import graph, row S9)?"""
+    """Does this source import a module of `_STACK` (the import graph, row S9)?"""
     return imports_any(src, _STACK)
 
 
@@ -413,7 +413,7 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
 def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
     here = Path(__file__).parent
     names = {p.name for p in _new_test_files()}
-    assert {"test_visible.py", "llm_world.py", "test_ollama_live.py"} <= names
+    assert {"test_visible.py", "llm_world.py", "test_ollama_live.py", "test_claude.py"} <= names
     assert "test_smoke.py" not in names
     assert all((here / name).is_file() for name in N9_EXEMPT)
 
@@ -441,6 +441,10 @@ def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
         ("from .brain.sub import x\n", True),
         ("import moss.brainstorm\n", False),
         ("from moss import brainstorm\n", False),
+        ("import moss.claude\n", True),
+        ("from moss import claude\n", True),
+        ("from moss.claude import Answer\n", True),
+        ("import moss.claudette\n", False),
     ],
 )
 def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
@@ -458,6 +462,9 @@ def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
         "from moss import llm\nimport ctypes\n",
         "import importlib\nimportlib.import_module('moss.brain')\nimport subprocess\n",
         "__import__('moss.llm')\nimport subprocess\n",
+        "from moss import claude\nimport subprocess\n",
+        "from moss import claude\nimport ctypes\n",
+        "from moss.claude import Answer\nfrom subprocess import run\n",
     ],
 )
 def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path, plant: str) -> None:

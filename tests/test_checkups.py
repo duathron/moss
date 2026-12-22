@@ -439,8 +439,9 @@ def test_o6_a_child_added_with_four_years_gets_only_what_is_still_possible(world
     [
         (date(2026, 6, 29), date(2026, 7, 13), date(2026, 7, 14)),
         (date(2026, 6, 30), date(2026, 7, 14), date(2026, 7, 14)),
-        # a yes can still come after the period, so the visit gets the latest day
-        (date(2026, 7, 1), date(2026, 7, 15), date(2026, 9, 14)),
+        (date(2026, 7, 1), date(2026, 7, 14), date(2026, 7, 14)),
+        (date(2026, 7, 14), date(2026, 7, 14), date(2026, 7, 14)),
+        # the period is over: the latest day
         (date(2026, 7, 15), date(2026, 7, 29), date(2026, 9, 14)),
         (date(2026, 9, 6), date(2026, 9, 14), date(2026, 9, 14)),
         (date(2026, 9, 14), date(2026, 9, 14), date(2026, 9, 14)),
@@ -453,10 +454,14 @@ def test_o6_the_days_of_the_steps(world: World, day: date, appointment: date, vi
 
 @pytest.mark.parametrize("born", [date(2027, 3, 14), date(2022, 9, 15), date(2014, 7, 20), date(2018, 9, 10)])
 def test_o6_a_yes_at_the_last_moment_has_no_step_in_the_past(world: World, born: date) -> None:
-    """Shown on a Sunday, asked again on the next, and answered with yes just before the seven days are over."""
+    """Shown on a Sunday, asked again on the next, and answered with yes just before the seven days are over.
+
+    The one exception is the rule of the plan (C7): proposed inside the period, both steps end with it, and the yes
+    can come after that. Among these children it is the U3 to 17.04.2027 and the U4 to 13.07.2027.
+    """
     child(world, born)
     briefing = Briefing(world)
-    answered = 0
+    answered, late = 0, []
     for day in sundays(date(2027, 3, 14), date(2029, 12, 30)):
         for e in memory.entries(world.conn, SHARED, "plan", "proposed"):
             last_moment = at(day) - 1
@@ -467,9 +472,12 @@ def test_o6_a_yes_at_the_last_moment_has_no_step_in_the_past(world: World, born:
                 world.conn.execute("RELEASE try")
                 if outcome == "activated":  # "past" when the latest day is over
                     answered += 1
-                    assert min(s.due_on for s in checkup(e).steps) >= day
+                    if min(s.due_on for s in checkup(e).steps) < day:
+                        late.append((checkup(e).occasion, [s.due_on for s in checkup(e).steps]))
         briefing.run(day)
     assert answered >= 3
+    ended = [("U3", [date(2027, 4, 17)] * 2), ("U4", [date(2027, 7, 13)] * 2)]
+    assert late == (ended if born == date(2027, 3, 14) else [])
 
 
 def test_o6_the_device_was_off_on_the_day(world: World) -> None:
@@ -623,6 +631,87 @@ def test_r3_days_a_parent_changed_are_left_alone(world: World) -> None:
     changed = memory.propose_change(world.conn, M1, old.id, own, health=True, now=at(day))
     assert due(world, day) == ()
     assert [e.id for e in can_answer(world, day)] == [changed]
+
+
+def test_r3_a_correction_that_moves_only_the_first_day(world: World) -> None:
+    lena = child(world, date(2024, 1, 30))
+    day = date(2025, 9, 7)
+    due(world, day)
+    correct(world, lena, day, born_on=date(2024, 1, 31))
+    due(world, day)
+    assert [dates(checkup(e)) for e in can_answer(world, day, "U7")] == [(date(2025, 10, 1), date(2026, 4, 29))]
+
+
+def edited(w: World, day: date, step: Step) -> int:
+    """A parent changes the first step of the open U9; the days of the check-up stay as they are."""
+    (old,) = can_answer(w, day)
+    p = checkup(old)
+    own = replace(p, origin="person", steps=(step, *p.steps[1:]))
+    return memory.propose_change(w.conn, M1, old.id, own, health=True, now=at(day))
+
+
+@pytest.mark.parametrize("owner", [None, M2])
+def test_r3_a_proposal_a_parent_has_edited_does_not_keep_old_days(world: World, owner: int | None) -> None:
+    lena = child(world, TYPED)
+    day = date(2028, 1, 9)
+    due(world, day)
+    step = Step("Praxis anrufen", date(2028, 1, 20), True, "open" if owner is None else "member", owner)
+    number = edited(world, day, step)
+    assert due(world, day) == ()  # nothing was corrected: the edit stays
+    assert [e.id for e in can_answer(world, day)] == [number]
+    if owner is not None:  # disabled since then: the proposal can be closed all the same
+        world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (owner,))
+    correct(world, lena, day, born_on=TRUE)
+    assert dates(only(world, day)) == RIGHT
+    assert [dates(checkup(e)) for e in can_answer(world, day)] == [RIGHT]
+    assert memory.activate(world.conn, M1, number, at(day)).outcome == "not_open"
+
+
+def test_r3_a_check_up_a_parent_typed_without_an_end_stays(world: World) -> None:
+    lena = child(world, TRUE)
+    day = date(2027, 7, 4)
+    typed = plan("U9", kind="checkup", occasion="U9", about=lena, target_on=date(2027, 9, 1))
+    number = add(world.conn, typed, health=True, now=at(day))
+    assert due(world, day) == ()
+    assert [e.id for e in can_answer(world, day)] == [number]
+
+
+def test_r3_a_yes_to_the_old_number_after_the_run_is_not_open(world: World) -> None:
+    """What V10 does: the yes to the child, `propose_due`, and only then the next message."""
+    lena = child(world, TYPED)
+    sunday, monday = date(2028, 1, 9), date(2028, 1, 10)
+    (old,) = due(world, sunday)
+    correct(world, lena, monday, born_on=TRUE)
+    (new,) = due(world, monday)
+    assert memory.activate(world.conn, M1, old, at(monday, 18)).outcome == "not_open"
+    assert memory.activate(world.conn, M1, new, at(monday, 18)).outcome == "activated"
+    assert [dates(checkup(e)) for e in stored(world, "U9") if e.status == "active"] == [RIGHT]
+
+
+def test_r3_a_stop_while_closing_changes_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    lena = child(world, TYPED)
+    day = date(2028, 1, 9)
+    (old,) = due(world, day)
+    correct(world, lena, day, born_on=TRUE)
+    with monkeypatch.context() as m:
+        m.setattr(memory, "mark_asked_again", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            due(world, day)
+    assert not world.conn.in_transaction
+    assert [e.id for e in stored(world, "U9")] == [old]
+    assert dates(only(world, day)) == RIGHT
+
+
+def test_r3_it_runs_inside_a_transaction_of_the_caller(world: World) -> None:
+    lena = child(world, TYPED)
+    day = date(2028, 1, 9)
+    (old,) = due(world, day)
+    correct(world, lena, day, born_on=TRUE)
+    world.conn.execute("BEGIN IMMEDIATE")
+    assert dates(only(world, day)) == RIGHT
+    assert world.conn.in_transaction
+    world.conn.execute("ROLLBACK")
+    assert [e.id for e in stored(world, "U9")] == [old]
 
 
 @pytest.mark.parametrize("born", [None, date(2027, 1, 18), date(9999, 12, 31), date(1985, 6, 1), date(1, 1, 1)])

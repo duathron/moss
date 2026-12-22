@@ -16,7 +16,7 @@ import sqlite3
 import sys
 from calendar import monthrange
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
 
@@ -198,19 +198,38 @@ def _wanted(earlier: list[Entry], found: Window, now: int) -> bool:
 
 
 def _is_stale(e: Entry, found: Window | None) -> bool:
-    """A proposal of moss with other days than the child has now: the birth date was corrected."""
-    if e.status != "proposed" or not isinstance(e.content, Plan) or e.content.origin != "code":
+    """A proposal with other days than the child has now: the birth date was corrected.
+
+    A parent may have edited it and moved the first day, but never the end. Without an end the parent typed it alone.
+    """
+    if e.status != "proposed" or not isinstance(e.content, Plan) or e.content.end_on is None:
         return False
-    return found is None or (e.content.target_on, e.content.end_on) != (found.first, found.latest)
+    if found is None or e.content.end_on != found.latest:
+        return True
+    return e.content.origin == "code" and e.content.target_on != found.first
 
 
 def _close(conn: sqlite3.Connection, e: Entry) -> None:
     """Nobody can say yes to this proposal any more. It is not a no, so it ends nothing.
 
     `memory` has no way to take a proposal back. So it is replaced by a copy from 1970 that was asked again then.
+    Both in one transaction: the caller's, if there is one.
     """
-    copy = memory.propose_change(conn, SHARED, e.id, e.content, health=True, now=0)
-    memory.mark_asked_again(conn, SHARED, copy, 0)
+    if not isinstance(e.content, Plan):
+        return
+    steps = tuple(replace(s, owner="open", member_id=None) for s in e.content.steps)  # the owner may be disabled
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        copy = memory.propose_change(conn, SHARED, e.id, replace(e.content, steps=steps), health=True, now=0)
+        memory.mark_asked_again(conn, SHARED, copy, 0)
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def _title(exam: Exam, found: Window, today: date) -> str:
@@ -222,8 +241,7 @@ def _title(exam: Exam, found: Window, today: date) -> str:
 
 
 def _proposal(exam: Exam, found: Window, child: int, today: date) -> Plan:
-    answered = today + ANSWER  # no step may be over when the yes comes
-    visit = found.last if answered <= found.last else found.latest
+    visit = found.last if today <= found.last else found.latest
     return Plan(
         title=_title(exam, found, today),
         kind="checkup",
@@ -233,7 +251,7 @@ def _proposal(exam: Exam, found: Window, child: int, today: date) -> Plan:
         target_fixed=True,
         origin="code",
         steps=(
-            Step(f"Termin für die {exam.name} machen", min(answered, visit), due_fixed=False, owner="open"),
+            Step(f"Termin für die {exam.name} machen", min(today + ANSWER, visit), due_fixed=False, owner="open"),
             Step(f"zur {exam.name} gehen", visit, due_fixed=True, owner="open"),
         ),
         about=child,
@@ -245,6 +263,8 @@ def propose_due(conn: sqlite3.Connection, *, forgotten: Collection[str], now: in
 
     `forgotten` are the markers from `forget_key` that are set. Child and occasion together say which check-up it is.
     An open proposal whose days are no longer right, because the child was corrected, is closed.
+    So call this after every yes to a fact about a child too, before the next message is handled: until then a yes to
+    the old proposal stores the old days.
     """
     if isinstance(forgotten, str):  # "checkup-1-1" is in "checkup-1-11"
         raise TypeError("markers needed")

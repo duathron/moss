@@ -2,8 +2,9 @@
 
 Only the standard library. The host is a constant, the certificate is verified, no environment variable chooses an
 address, a proxy or a certificate file, and a redirect is never followed. One absolute deadline covers a call with its
-one retry. What comes back is an `Answer` or a `Failed` with a fixed word; texts, messages of the API, request ids and
-the key are in no `repr`, no exception and no counter. Nothing is done at import.
+one retry; only the name lookup is not bound by it (residual S7). What comes back is an `Answer` or a `Failed` with a
+fixed word; texts, messages of the API, request ids and the key are in no `repr`, no exception and no counter. Nothing
+is done at import.
 """
 
 import contextlib
@@ -12,12 +13,13 @@ import json
 import math
 import os
 import re
+import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
@@ -54,26 +56,12 @@ LIMIT_MESSAGES: Final = (
 LIMIT_CODE: Final = "enforced_spend_limit_reached"
 _READ_SIZE: Final = 4096
 _COUNT_MAX: Final = 10**9
-_SHUT_RDWR: Final = 2  # `socket.SHUT_RDWR`; this file does not import `socket`
-_CERT_ENV: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")  # the last one would write the session keys
+_NO_TEXT: Final = re.compile(r"[\x00\ud800-\udfff]")  # cannot be stored or encoded later
 
 Reason = Literal[
     "net", "timeout", "http", "size", "answer", "schema", "refusal", "length", "auth", "cert", "budget", "internal"
 ]
-REASONS: Final = (
-    "net",
-    "timeout",
-    "http",
-    "size",
-    "answer",
-    "schema",
-    "refusal",
-    "length",
-    "auth",
-    "cert",
-    "budget",
-    "internal",
-)
+REASONS: Final = get_args(Reason)
 
 ConnectionFactory = Callable[[str, int, ssl.SSLContext, float], Any]
 
@@ -142,18 +130,48 @@ def _request_body(system: str, text: str, schema: Mapping[str, object], *, effor
         raise ValueError("text is not valid Unicode") from None
 
 
+def _tls_context() -> ssl.SSLContext:
+    """What `ssl.create_default_context()` makes, from the trust store compiled into OpenSSL.
+
+    That function reads `SSL_CERT_FILE`, `SSL_CERT_DIR` and `SSLKEYLOGFILE` (it would write the session keys there).
+    Here nothing reads them, so the environment of the process need not be changed, which no lock could make safe.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # verifies the certificate and the host name
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
+    paths = ssl.get_default_verify_paths()  # the `openssl_` fields are the compiled ones, not those of the environment
+    cafile = paths.openssl_cafile if os.path.isfile(paths.openssl_cafile) else None
+    context.load_verify_locations(cafile, paths.openssl_capath)
+    return context
+
+
+def _dial(address: tuple[str, int], timeout: float, source_address: None = None) -> socket.socket:
+    """Connect to the first address that answers, all of them within `timeout` (`http.client` gives it to each).
+
+    Every try gets an equal share of the time that is left, and one share stays for the handshake and the answer. The
+    socket keeps the rest as its timeout, which bounds the whole TLS handshake.
+    """
+    end = time.monotonic() + timeout
+    found = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    failure = OSError("no address")
+    for left in range(len(found), 0, -1):
+        rest = end - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError
+        try:
+            sock = socket.create_connection(found[-left][4][:2], rest / (left + 1))
+        except OSError as error:
+            failure = error
+            continue
+        sock.settimeout(max(end - time.monotonic(), 0.001))
+        return sock
+    raise failure
+
+
 def _https(host: str, port: int, context: ssl.SSLContext, timeout: float) -> http.client.HTTPSConnection:
-    return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
-
-
-@contextlib.contextmanager
-def _without_cert_env() -> Iterator[None]:
-    """The certificate variables are off while the context is made (OpenSSL reads them there), then back."""
-    saved = {name: os.environ.pop(name) for name in _CERT_ENV if name in os.environ}
-    try:
-        yield
-    finally:
-        os.environ.update(saved)
+    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+    conn._create_connection = _dial  # type: ignore[attr-defined]
+    conn.auto_open = 0  # a lost connection is an error, never silently a second one
+    return conn
 
 
 def _count(value: object) -> int:
@@ -186,17 +204,18 @@ def _limit_reached(raw: bytes) -> bool:
 
 
 class _Watchdog:
-    """One timer for one attempt: at the deadline it shuts the raw socket down, so a blocked `recv` returns at once.
+    """One timer for one exchange: at the deadline it shuts the connection down, so a blocked call returns at once.
 
     Per-read socket timeouts cannot bound a call through `http.client` (a dripped chunk-size line, a socket it drops
     after the headers). The timer is the bound; `fired` tells the caller that the time was up, whatever came back.
+
+    The timer thread never calls `shutdown` or `close` of the `SSLSocket`: both drop the TLS object first, and a send
+    of the other thread would then go out in clear text. It shuts down the kernel socket only; the owner closes.
     """
 
-    def __init__(self, conn: Any, delay: float) -> None:
+    def __init__(self, sock: socket.socket, delay: float) -> None:
         self.fired = False
-        self._conn = conn
-        self._sock: Any = None
-        self._lock = threading.Lock()
+        self._sock = sock
         self._timer = threading.Timer(delay, self._fire)
         self._timer.name = "claude-watchdog"
         self._timer.daemon = True
@@ -204,27 +223,10 @@ class _Watchdog:
     def start(self) -> None:
         self._timer.start()
 
-    def attach(self, sock: Any) -> None:
-        with self._lock:
-            self._sock = sock
-            late = self.fired
-        if late:
-            self._kill(sock)
-
     def _fire(self) -> None:
-        with self._lock:
-            self.fired = True
-            sock = self._sock if self._sock is not None else getattr(self._conn, "sock", None)
-        self._kill(sock)
-
-    @staticmethod
-    def _kill(sock: Any) -> None:
-        if sock is None:
-            return
+        self.fired = True
         with contextlib.suppress(OSError):
-            sock.shutdown(_SHUT_RDWR)
-        with contextlib.suppress(OSError):
-            sock.close()
+            socket.socket.shutdown(self._sock, socket.SHUT_RDWR)  # the base class method, not the one of `SSLSocket`
 
     def stop(self) -> None:
         self._timer.cancel()
@@ -289,7 +291,11 @@ class _Transport:
     def _send(self, body: bytes, deadline: float) -> Answer | Failed:
         if self._off is not None:
             return Failed(self._off)
-        if type(body) is not bytes or not math.isfinite(deadline):  # a caller bug: no connection
+        try:
+            usable = type(body) is bytes and math.isfinite(deadline)
+        except TypeError, OverflowError:
+            usable = False
+        if not usable:  # a caller bug: no connection
             return Failed("internal")
         limit = min(deadline, self._clock() + MAX_TOTAL)
         try:
@@ -331,37 +337,36 @@ class _Transport:
         return rest
 
     def _exchange(self, body: bytes, limit: float) -> Answer:
-        self._rest(limit)
-        with _without_cert_env():
-            context = ssl.create_default_context()
-        conn = self._factory(HOST, PORT, context, self._rest(limit))
-        watch = _Watchdog(conn, self._rest(limit))
-        watch.start()  # from here on the whole exchange ends at `limit`, whatever the peer does
+        conn = self._factory(HOST, PORT, _tls_context(), self._rest(limit))
         try:
+            conn.set_debuglevel(0)
+            conn.connect()  # ends within its own timeout; only then is there a socket to watch
+            watch = _Watchdog(conn.sock, self._rest(limit))
+            watch.start()  # from here on the exchange ends at `limit`, whatever the peer does
             try:
-                conn.set_debuglevel(0)
-                connect = getattr(conn, "connect", None)
-                if connect is not None:  # the raw socket is known from here on, even if `http.client` drops its own
-                    connect()
-                    watch.attach(getattr(conn, "sock", None))
-                self._requests += 1
-                conn.request("POST", PATH, body=body, headers=self._headers())
-                response = conn.getresponse()
-                self._statuses[response.status] = self._statuses.get(response.status, 0) + 1
-                if response.status != 200:
-                    raise self._refused(response, limit)
-                raw = self._body(response, limit)
+                raw, wait = self._talk(conn, body, limit)
             except Exception:
                 if watch.fired:  # the socket was shut down under the call: whatever it raised, the time was up
                     raise _Stop("timeout") from None
                 raise
+            finally:
+                watch.stop()
             if watch.fired:
                 raise _Stop("timeout")
         finally:
-            watch.stop()
             with contextlib.suppress(Exception):
                 conn.close()
-        return self._answer(raw, _retry_wait(response))
+        return self._answer(raw, wait)
+
+    def _talk(self, conn: Any, body: bytes, limit: float) -> tuple[bytes, float | None]:
+        """The request and the raw body of a 200, with the wait before a retry of it."""
+        self._requests += 1
+        conn.request("POST", PATH, body=body, headers=self._headers())
+        response = conn.getresponse()
+        self._statuses[response.status] = self._statuses.get(response.status, 0) + 1
+        if response.status != 200:
+            raise self._refused(response, limit)
+        return self._body(response, limit), _retry_wait(response)
 
     def _refused(self, response: Any, limit: float) -> _Stop:
         """What an answer other than 200 means. Its text is read only to find a reached spend limit."""
@@ -432,6 +437,6 @@ class _Transport:
         if len(blocks) != 1 or blocks[0].get("type") != "text":
             raise _Stop("answer")
         text = blocks[0].get("text")
-        if not isinstance(text, str) or not text:
+        if not isinstance(text, str) or not text or _NO_TEXT.search(text):
             raise _Stop("answer")
         return Answer(text, *used)

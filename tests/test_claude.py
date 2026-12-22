@@ -4,6 +4,7 @@ Row ids (W7, T23, L4 ...) are those of the plan. No socket to the internet (the 
 account, no real sentence: keys and texts below are made up. The source scans of the module are in `test_llm_scans.py`.
 """
 
+import contextlib
 import http.client
 import importlib.util
 import json
@@ -98,6 +99,9 @@ class Conn:
 
     def set_debuglevel(self, level: int) -> None:
         self.debug = level
+
+    def connect(self) -> None:
+        pass
 
     def request(self, method: str, url: str, body: bytes, headers: dict[str, str]) -> None:
         self.owner.requests.append((method, url, body, dict(headers)))
@@ -231,14 +235,98 @@ def play(mode: str, step: float) -> list[tuple[bytes, float]]:
     head, body = http_ok(b"Connection: close\r\n" if mode == "close" else b"")
     if mode == "header":
         return [(head, step), (body, 0)]
-    if mode == "chunked":
-        size = b"%016x\r\n" % len(body)  # the chunk-size line is the drip
+    if mode in ("chunked", "chunked close"):
+        size = b"%016x\r\n" % len(body)  # the chunk-size line is the drip: 18 bytes, one `read1` for all of them
+        extra = b"Connection: close\r\n" if mode == "chunked close" else b""
         return [
-            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", 0),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n%s\r\n" % extra, 0),
             (size, step),
             (body + b"\r\n0\r\n\r\n", 0),
         ]
     return [(head, 0), (body, step)]
+
+
+PSK = b"Familie Muster, only for tests.."
+
+
+def psk_context(server: bool) -> ssl.SSLContext:
+    """Real TLS with a shared secret in place of a certificate: no private key in the repository."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    if server:
+        context.set_psk_server_callback(lambda identity: PSK)
+    else:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        context.set_psk_client_callback(lambda hint: ("muster", PSK))
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers("PSK")
+    return context
+
+
+class TlsServer:
+    """One TLS connection. `raw` holds what came over the wire after the handshake, `answer` lets it be read."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.raw = b""
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(4)
+        self.listener.settimeout(10)
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self) -> None:
+        with self.listener:
+            conn, _ = self.listener.accept()
+        conn.settimeout(10)
+        with conn:
+            if self.mode == "silent":  # the handshake is never answered
+                while conn.recv(4096):
+                    pass
+                return
+            with psk_context(server=True).wrap_socket(conn, server_side=True) as tls:
+                if self.mode == "answer":
+                    data = b""
+                    while not data.endswith(BODY):
+                        data += tls.recv(4096)
+                    tls.sendall(b"".join(http_ok()))
+                    return
+                with contextlib.suppress(OSError):
+                    while chunk := socket.socket.recv(tls, 65536):  # below TLS: the bytes as they came
+                        self.raw += chunk
+
+
+def tls_factory(host: str, port: int, context: ssl.SSLContext, timeout: float) -> http.client.HTTPSConnection:
+    return claude._https(host, port, psk_context(server=False), timeout)
+
+
+HOLE, REFUSES = "192.0.2.1", "192.0.2.2"  # documentation addresses, never dialled
+
+
+def resolve_to(monkeypatch: pytest.MonkeyPatch, *found: tuple[str, int]) -> list[str]:
+    """The API resolves to these addresses. HOLE never answers, REFUSES says no. Returns the dialled hosts."""
+    look_up, connect = socket.getaddrinfo, socket.create_connection
+    dialled: list[str] = []
+
+    def fake_look_up(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host != "api.anthropic.com":
+            return look_up(host, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address) for address in found]
+
+    def fake_connect(address: tuple[str, int], timeout: float, *args: Any) -> socket.socket:
+        dialled.append(address[0])
+        if address[0] == HOLE:
+            time.sleep(timeout)
+            raise TimeoutError
+        if address[0] == REFUSES:
+            raise ConnectionRefusedError(MARK)
+        return connect(address, timeout)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_look_up)
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
+    return dialled
 
 
 # ---- W7 / T23: the whole request -------------------------------------------------------------------------------------
@@ -329,6 +417,8 @@ UNFIT = {
     "only thinking": [THINK],
     "nothing": [],
     "empty text": [{"type": "text", "text": ""}],
+    "lone surrogate": [{"type": "text", "text": REPLY + "\ud800"}],
+    "nul": [{"type": "text", "text": REPLY + "\0"}],
     "thinking after the text": [OUT, THINK],
     "text is no string": [{"type": "text", "text": 5}],
     "tool": [{"type": "tool_use", "id": "t", "name": "x", "input": {}}],
@@ -362,6 +452,12 @@ def test_t28_odd_token_counts_become_zero() -> None:
     assert send(ok(message(usage=odd)))[0] == Answer(REPLY, 0, 0)
     assert send(ok(message(usage=MARK)))[0] == Answer(REPLY, 0, 0)
     assert send(ok(message(usage={"input_tokens": -1, "output_tokens": 10**12})))[0] == Answer(REPLY, 0, 0)
+
+
+def test_t28_an_emoji_sent_as_a_pair_of_escapes_is_a_good_text() -> None:
+    reply = ok(message([{"type": "text", "text": "Schwimmen \U0001f3ca"}]))
+    assert b"\\ud83c\\udfca" in reply.body  # `json` writes it as the two halves
+    assert send(reply)[0] == Answer("Schwimmen \U0001f3ca", 400, 30)
 
 
 # ---- T25: retries ----------------------------------------------------------------------------------------------------
@@ -461,9 +557,33 @@ def test_t25_a_bad_certificate_switches_the_transport_off() -> None:
     assert transport.send(BODY, 120.0) == Failed("cert") and len(factory.conns) == 1
 
 
-def test_t25_other_failures_leave_the_transport_on() -> None:
-    _, factory, transport, _ = send(error(400), ok())
-    assert transport.send(BODY, 120.0) == GOOD and len(factory.conns) == 2
+@pytest.mark.parametrize(
+    "first",
+    [
+        error(400),
+        error(402),
+        error(404),
+        error(500),
+        error(503),
+        error(529),
+        RESET,
+        ConnectionRefusedError(MARK),
+        socket.gaierror(8, MARK),
+        ssl.SSLError(MARK),
+        ssl.SSLEOFError(MARK),
+        TimeoutError(MARK),
+        http.client.BadStatusLine(MARK),
+        RuntimeError(MARK),
+        ok(FAILED_SCHEMA),
+        Resp(200, b"{"),
+    ],
+)
+def test_t25_other_failures_leave_the_transport_on(first: Any) -> None:
+    factory, clock = Factory(first), Clock()
+    transport = make(factory, clock)
+    assert isinstance(transport.send(BODY, 120.0), Failed)
+    factory.replies = (ok(),)
+    assert transport.send(BODY, 120.0) == GOOD
 
 
 # ---- T25b: the spend limit -------------------------------------------------------------------------------------------
@@ -558,43 +678,85 @@ def test_t26_the_real_connection_ignores_a_proxy_in_the_environment(monkeypatch:
     asked: list[Any] = []
 
     def record(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-        asked.append((name, args[0]))
+        asked.append((name, args))
         raise ConnectionRefusedError(MARK)
 
     clock = Clock()
     transport = claude._Transport(KEY, clock=clock, sleep=clock.sleep)
     with netguard.disabled(record):
         assert transport.send(BODY, 120.0) == Failed("net")
-    assert asked == [("create_connection", ("api.anthropic.com", 443))] * 2
+    assert asked == [("getaddrinfo", ("api.anthropic.com", 443))] * 2
 
 
-def test_t26_the_cert_variables_are_off_while_the_context_is_made_and_back_afterwards(
-    monkeypatch: pytest.MonkeyPatch,
+# a certificate made for this test; its key was never kept
+OTHER_CA = """-----BEGIN CERTIFICATE-----
+MIIBYzCCAQqgAwIBAgIUP6y0CDvOhjEVeE0XXdXL/Z/AhNwwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMbW9zcyB0ZXN0IENBMCAXDTI2MTIyMjEwMzExNFoYDzIxMjYx
+MTI4MTAzMTE0WjAXMRUwEwYDVQQDDAxtb3NzIHRlc3QgQ0EwWTATBgcqhkjOPQIB
+BggqhkjOPQMBBwNCAAS4OB7HllPqZOVxTYEf8AmskMvcvKJQKuZVEdUp8Ptg/YIO
+tG2YsTaacVcJ/Y6GdnuuaIMjx8hUBv07UI/Bwaf9ozIwMDAdBgNVHQ4EFgQUl3Wu
+Bs4XI+lQ3Hw5CguGivFFXwkwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNH
+ADBEAiBeNoHaMtbwo4lcQpzEUBBH5twM5DQzUTxOeAftL8RS4gIgPoPUtCzGFdRX
+AJ/4sKRMFXPaXJxPhHNMe9433xCQaqA=
+-----END CERTIFICATE-----
+"""
+
+
+def trust(context: ssl.SSLContext) -> tuple[Any, ...]:
+    """Everything that decides which peer is accepted and how."""
+    settings = (context.verify_mode, context.check_hostname, context.verify_flags, context.options)
+    versions = (context.minimum_version, context.maximum_version, [c["name"] for c in context.get_ciphers()])
+    return *settings, *versions, sorted(context.get_ca_certs(binary_form=True))
+
+
+def test_t26_the_context_trusts_what_the_default_context_trusts(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"):
+        monkeypatch.delenv(name, raising=False)
+    assert trust(claude._tls_context()) == trust(ssl.create_default_context())
+
+
+def test_t26_a_certificate_file_of_the_environment_is_not_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    names = ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")
-    for name in names:
-        monkeypatch.setenv(name, "/nonexistent/" + name)
-    seen: list[list[str | None]] = []
-    plain = ssl.create_default_context
-
-    def spy() -> ssl.SSLContext:
-        seen.append([os.environ.get(name) for name in names])
-        return plain()
-
-    monkeypatch.setattr(ssl, "create_default_context", spy)
-    send()
-    assert seen == [[None, None, None]]
-    assert [os.environ[name] for name in names] == ["/nonexistent/" + name for name in names]
+    other = ssl.PEM_cert_to_DER_cert(OTHER_CA)
+    clean = trust(claude._tls_context())
+    (tmp_path / "ca.pem").write_text(OTHER_CA)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "ca.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    assert ssl.create_default_context().get_ca_certs(binary_form=True) == [other]  # a plain context would trust it
+    assert trust(claude._tls_context()) == clean and other not in clean[-1]
 
 
-def test_t26_the_cert_variables_are_back_after_an_error_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken() -> ssl.SSLContext:
-        raise RuntimeError(MARK)
+@pytest.mark.parametrize("there", [True, False])
+def test_t26_both_compiled_places_are_used_and_a_missing_file_is_no_error(
+    there: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Debian image may have only the folder, a Mac only the file."""
+    loaded: list[Any] = []
 
-    monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/ca.pem")
-    monkeypatch.setattr(ssl, "create_default_context", broken)
-    assert send()[0] == Failed("internal")
-    assert os.environ["SSL_CERT_FILE"] == "/nonexistent/ca.pem"
+    def spy(context: ssl.SSLContext, *args: Any) -> None:
+        loaded.append(args)
+
+    file, folder = tmp_path / "cert.pem", str(tmp_path / "certs")
+    if there:
+        file.write_text(OTHER_CA)
+    paths = ssl.DefaultVerifyPaths("/env", "/env", "A", str(file), "B", folder)
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+    monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", spy)
+    claude._tls_context()
+    assert loaded == [(str(file) if there else None, folder)]
+
+
+def test_t26_a_call_never_changes_the_environment_of_the_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    changed: list[Any] = []
+    monkeypatch.setattr(os, "putenv", lambda *args: changed.append(args))
+    monkeypatch.setattr(os, "unsetenv", lambda *args: changed.append(args))
+    assert send()[0] == GOOD and changed == []
+    os.environ["MOSS_TEST_CONTROL"] = "1"
+    del os.environ["MOSS_TEST_CONTROL"]
+    assert len(changed) == 2  # the two recorders do see a change
 
 
 def test_t26_no_file_with_session_keys_is_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -643,16 +805,19 @@ def test_t29_a_header_that_does_not_fit_stops_before_the_body(headers: dict[str,
     assert send(reply)[0] == Failed(reason) and reply.taken == 0
 
 
-@pytest.mark.parametrize("mode", ["length", "close", "chunked", "header"])
+MODES = ["length", "close", "chunked", "chunked close", "header"]
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_t29_a_server_that_drips_is_cut_off_at_the_deadline(mode: str) -> None:
-    server = Server(play(mode, 0.1))
+    server = Server(play(mode, 0.3))  # the shortest drip, 18 bytes, would last 5.4 s without the watchdog
     start = time.monotonic()
     assert real(server).send(BODY, start + 0.8) == Failed("timeout")
     assert 0.7 < time.monotonic() - start < 2.5
     assert watchdogs() == []
 
 
-@pytest.mark.parametrize("mode", ["length", "close", "chunked", "header"])
+@pytest.mark.parametrize("mode", MODES)
 def test_t29_the_same_server_answering_at_once_is_read(mode: str) -> None:
     assert real(Server(play(mode, 0))).send(BODY, time.monotonic() + 5) == GOOD
     assert watchdogs() == []
@@ -682,10 +847,10 @@ def test_t29_no_call_lasts_longer_than_the_fixed_maximum() -> None:
     assert clock.t <= 100.0 + 33
 
 
-@pytest.mark.parametrize("deadline", [0.0, 100.0, float("nan"), float("inf"), float("-inf")])
-def test_t29_a_deadline_that_is_over_or_no_number_opens_no_connection(deadline: float) -> None:
+@pytest.mark.parametrize("deadline", [0.0, 100.0, float("nan"), float("inf"), float("-inf"), 10**400, None, "1", b"1"])
+def test_t29_a_deadline_that_is_over_or_no_number_opens_no_connection(deadline: Any) -> None:
     result, factory, _, _ = send(deadline=deadline)
-    assert isinstance(result, Failed) and result.reason in ("timeout", "internal") and factory.conns == []
+    assert result == Failed("timeout" if deadline in (0.0, 100.0) else "internal") and factory.conns == []
 
 
 @pytest.mark.parametrize("body", ["text", bytearray(b"{}"), None])
@@ -699,29 +864,23 @@ def test_t29_a_timeout_of_the_socket_is_not_retried() -> None:
     assert result == Failed("timeout") and len(factory.requests) == 1
 
 
-def test_t29_the_watchdog_shuts_down_the_socket_of_a_blocked_call() -> None:
-    class Sock:
-        def __init__(self) -> None:
-            self.down = threading.Event()
-            self.calls: list[str] = []
-
-        def shutdown(self, how: int) -> None:
-            assert how == socket.SHUT_RDWR
-            self.calls.append("shutdown")
-            self.down.set()
-
-        def close(self) -> None:
-            self.calls.append("close")
-
-    sock = Sock()
+def test_t29_the_watchdog_shuts_down_the_socket_of_a_blocked_call_and_leaves_the_closing_to_the_owner() -> None:
+    ours, peer = socket.socketpair()
+    seen: list[Any] = []
 
     class Blocked(Conn):
         def connect(self) -> None:
-            self.sock = sock
+            self.sock = ours
 
         def getresponse(self) -> Any:
-            sock.down.wait(10)  # a peer that never answers: only the shutdown ends this
+            ours.settimeout(10)
+            seen.append(ours.recv(1))  # a peer that never answers: only the shutdown ends this
+            time.sleep(0.2)
+            seen.append(ours.fileno() != -1)  # a closed number could be a new connection of someone else by now
             raise OSError("closed")
+
+        def close(self) -> None:
+            ours.close()
 
     class BlockedFactory(Factory):
         def __call__(self, host: str, port: int, context: ssl.SSLContext, timeout: float) -> Conn:
@@ -729,8 +888,118 @@ def test_t29_the_watchdog_shuts_down_the_socket_of_a_blocked_call() -> None:
 
     start = time.monotonic()
     transport = claude._Transport(KEY, connection_factory=BlockedFactory())
-    assert transport.send(BODY, start + 0.5) == Failed("timeout")
-    assert sock.calls[:2] == ["shutdown", "close"] and time.monotonic() - start < 3.0
+    with peer:
+        assert transport.send(BODY, start + 0.5) == Failed("timeout")
+    assert seen == [b"", True] and ours.fileno() == -1 and time.monotonic() - start < 3.0
+
+
+def test_a_call_over_real_tls_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = TlsServer("answer")
+    resolve_to(monkeypatch, ("127.0.0.1", server.port))
+    transport = claude._Transport(KEY, connection_factory=tls_factory)
+    assert transport.send(BODY, time.monotonic() + 5) == GOOD
+
+
+def test_a_deadline_while_the_request_goes_out_never_sends_it_in_clear_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`SSLSocket.shutdown` and `close` drop the TLS object first; a send right after that is not encrypted.
+
+    The window between the two steps is held open: the shutdown of the kernel socket is slow, and the request starts
+    in it.
+    """
+    server = TlsServer("raw")
+    resolve_to(monkeypatch, ("127.0.0.1", server.port))
+    down = socket.socket.shutdown
+    begun = threading.Event()
+
+    def slow(self: socket.socket, how: int) -> None:
+        begun.set()
+        time.sleep(0.5)
+        down(self, how)
+
+    def late(host: str, port: int, context: ssl.SSLContext, timeout: float) -> http.client.HTTPSConnection:
+        conn = tls_factory(host, port, context, timeout)
+        request = conn.request
+
+        def after_the_deadline(*args: Any, **kwargs: Any) -> None:
+            assert begun.wait(10)
+            request(*args, **kwargs)
+
+        monkeypatch.setattr(conn, "request", after_the_deadline)
+        return conn
+
+    monkeypatch.setattr(socket.socket, "shutdown", slow)
+    transport = claude._Transport(KEY, connection_factory=late)
+    assert transport.send(BODY, time.monotonic() + 1.0) == Failed("timeout")
+    server.thread.join(10)
+    assert len(server.raw) > len(BODY)  # the request did go out in the window
+    assert KEY.encode() not in server.raw and b"Schwimmen" not in server.raw and b"POST" not in server.raw
+
+
+def test_a_lost_connection_is_never_opened_again_by_the_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialled = resolve_to(monkeypatch, (REFUSES, 443))
+    conn = claude._https(claude.HOST, 443, claude._tls_context(), 1.0)
+    with pytest.raises(http.client.NotConnected):
+        conn.request("POST", "/")
+    assert dialled == []
+
+
+# ---- T29: the deadline while connecting ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("holes", [1, 2, 4])
+def test_t29_addresses_that_never_answer_share_the_one_deadline(holes: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    dialled = resolve_to(monkeypatch, *[(HOLE, 443)] * holes)
+    transport, start = claude._Transport(KEY), time.monotonic()
+    assert transport.send(BODY, start + 1.0) == Failed("timeout")
+    assert time.monotonic() - start < 1.5 and dialled == [HOLE] * holes
+    assert transport.stats()["requests"] == 0
+
+
+@pytest.mark.parametrize("bad", [[HOLE], [REFUSES], [HOLE, REFUSES, HOLE]])
+def test_t29_a_later_address_that_works_is_used(bad: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    server = TlsServer("answer")
+    dialled = resolve_to(monkeypatch, *[(host, 443) for host in bad], ("127.0.0.1", server.port))
+    transport, start = claude._Transport(KEY, connection_factory=tls_factory), time.monotonic()
+    assert transport.send(BODY, start + 4.0) == GOOD
+    assert dialled == [*bad, "127.0.0.1"] and transport.stats()["requests"] == 1
+
+
+def test_t29_the_handshake_gets_only_what_the_addresses_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = TlsServer("silent")
+    resolve_to(monkeypatch, (HOLE, 443), ("127.0.0.1", server.port))
+    transport, start = claude._Transport(KEY), time.monotonic()
+    assert transport.send(BODY, start + 1.5) == Failed("timeout")
+    assert 1.4 < time.monotonic() - start < 1.9 and transport.stats()["requests"] == 0
+
+
+def test_t29_the_time_of_the_name_lookup_counts_for_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialled = resolve_to(monkeypatch, (HOLE, 443))
+    look_up = socket.getaddrinfo
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.6)
+        return look_up(*args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    start = time.monotonic()
+    assert claude._Transport(KEY).send(BODY, start + 0.5) == Failed("timeout") and dialled == []
+    assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.parametrize("found", [[], [REFUSES], [REFUSES, REFUSES]])
+def test_t29_no_address_that_answers_is_a_network_error(found: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    dialled = resolve_to(monkeypatch, *[(host, 443) for host in found])
+    transport = claude._Transport(KEY)
+    assert transport.send(BODY, time.monotonic() + 5) == Failed("net")
+    assert dialled == found * 2 and transport.stats()["requests"] == 0
+
+
+def test_t29_a_deadline_that_ends_while_connecting_sends_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, factory = Clock(), Factory()
+    monkeypatch.setattr(Conn, "connect", lambda self: clock.sleep(30.0))
+    transport = make(factory, clock)
+    assert transport.send(BODY, 120.0) == Failed("timeout")
+    assert factory.requests == [] and transport.stats()["requests"] == 0 and factory.conns[0].closed is True
 
 
 def test_t29_no_thread_is_left_behind_on_any_path() -> None:
@@ -909,7 +1178,8 @@ def test_the_module_does_nothing_at_import(monkeypatch: pytest.MonkeyPatch) -> N
     def record(*args: Any, **kwargs: Any) -> None:
         calls.append("call")
 
-    monkeypatch.setattr(ssl, "create_default_context", record)
+    monkeypatch.setattr(ssl, "SSLContext", record)
+    monkeypatch.setattr(socket, "getaddrinfo", record)
     monkeypatch.setattr(threading, "Timer", record)
     spec = importlib.util.find_spec("moss.claude")
     assert spec is not None and spec.loader is not None

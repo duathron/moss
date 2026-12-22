@@ -9,10 +9,11 @@ call is broken.
 
 What is counted: the placeholders (`KIND_1`, one or two digits) are taken out of the result, the rest is cut into words
 and numbers (no case, umlauts written out). Every piece that the sentence does not have outside its insertions needs an
-explanation: the ending of a replaced name, the age for a birth date, or the rest of an ordinary word that the filter
-damaged. A piece without one that is a part of an insertion is a leak, even a single letter or digit. An ordinary word
-or number is replaced without need if the result has it less often than the sentence; a sentence that must not be
-blocked but comes back as None loses all of them. Words and numbers together, and numbers alone, have the same limit.
+explanation: the ending of a replaced name, the age for a birth date (`7 Jahre`, `7 J.`), or the rest of an ordinary
+word that the filter damaged. A piece without one that is a part of an insertion, with or without its accents, is a
+leak, even a single letter or digit. An ordinary word or number is replaced without need if the result has it less
+often than the sentence; a sentence that must not be blocked but comes back as None loses all of them. Words and numbers
+together, and numbers alone, have the same limit.
 
 Not visible: a single digit kept behind a one-digit placeholder (`NUMMER_1` + `3` reads as `NUMMER_13`).
 """
@@ -43,6 +44,9 @@ TOKEN: Final = re.compile(r"[^\W_]+")
 RUN: Final = re.compile(r"[^\W\d_]+|\d+")
 PLACEHOLDER: Final = re.compile(r"([A-ZÄÖÜ]+(?:_[A-ZÄÖÜ]+)*)_\d{1,2}")
 FOLDS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+# Letters that carry their mark inside, so that Unicode does not take it off.
+PLAIN: Final = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ð": "d", "ı": "i", "æ": "ae", "œ": "oe"})
+SHORT_AGE: Final = re.compile(r"(?<!\w)(\d{1,3})\s?J\b", re.IGNORECASE)
 AGE_WORDS: Final = {"alt", "jahr", "jahre", "jahren"}
 WORDS: Final = ("listed names", "marked names", "other names", "invented words")
 IDENTIFIERS: Final = ("birth", "phone", "email", "address", "link", "idnr", "iban")
@@ -61,6 +65,12 @@ def fold(word: str) -> str:
 def pieces(text: str) -> list[str]:
     """Every word and number of a text, folded."""
     return [fold(m.group()) for m in TOKEN.finditer(unicodedata.normalize("NFC", text))]
+
+
+def bare(folded: str) -> str:
+    """A folded word without any accent: `Jörg`, `Joerg` and `Jorg` become the same."""
+    letters = unicodedata.normalize("NFKD", folded.translate(PLAIN))
+    return re.sub("([aou])e", r"\1", "".join(c for c in letters if not unicodedata.combining(c)))
 
 
 def blank(text: str, spans: Iterable[Sequence[int]]) -> str:
@@ -83,7 +93,9 @@ class Insertion:
     ages: set[str]
 
     def holds(self, piece: str) -> bool:
-        return piece in self.whole or (len(self.base) > 2 and self.base in piece)
+        """The piece as it is, or both sides without accents."""
+        pairs = ((piece, self.whole, self.base), (bare(piece), bare(self.whole), bare(self.base)))
+        return any(part in whole or (len(base) > 2 and base in part) for part, whole, base in pairs)
 
 
 @dataclass
@@ -158,7 +170,7 @@ def leaks(parts: Parts, found: Counter[str], extra: list[str], known: set[str]) 
             return True
         if born and run in AGE_WORDS:
             return True
-        source = next((word for word in damaged if run in word), None)
+        source = next((word for word in damaged if run in word or bare(run) in bare(word)), None)
         if source is not None:
             damaged.remove(source)
         return source is not None
@@ -173,7 +185,7 @@ def leaks(parts: Parts, found: Counter[str], extra: list[str], known: set[str]) 
     for run in extra + [run for run in rests if not explained(run)]:
         first = [n for n, one in numbered if one.whole.startswith(run)]
         if not mark(run, first + [n for n, one in numbered if n not in first and one.holds(run)]):
-            added += run in known
+            added += bare(run) in known
     return hit, added
 
 
@@ -188,9 +200,9 @@ def hidden_in_kinds(kinds: list[set[str]], insertions: list[list[Insertion]]) ->
         homes = [n for n, seen in enumerate(kinds) if kind in seen]
         starts = [kind[: -len(other)] for other in everything if kind != other and kind.endswith(other)]
         for start in [kind, *starts]:
-            letters = fold(start)
+            letters = bare(fold(start))
             whole = start == kind
-            named = [[one.base for one in insertions[n] if one.base] for n in homes]
+            named = [[bare(one.base) for one in insertions[n] if one.base] for n in homes]
             if all(any(b == letters if whole else b.startswith(letters) for b in bases) for bases in named):
                 for n in homes:
                     result[n].append(letters)
@@ -258,10 +270,15 @@ def measure(data: bytes, run: Filter) -> Result:
         result.checked += output is not None
         result.health_sent += must_block and output is not None
         result.blocked += not must_block and output is None
-        found = Counter(pieces(PLACEHOLDER.sub(" ", output or "")))
+        years = {age for one in parts.insertions for age in one.ages}
+        rest = SHORT_AGE.sub(
+            lambda match, years=years: match.group(1) + " Jahre" if match.group(1) in years else match.group(),
+            PLACEHOLDER.sub(" ", output or ""),
+        )
+        found = Counter(pieces(rest))
         names = (n for n in head["households"][case["home"]] if n["art"] in ("Person", "Tier", "Ort"))
-        known = {piece for n in names for part in (n["name"], *n["spitznamen"]) for piece in pieces(part)}
-        hit, added = leaks(parts, found, extra, known - {*pieces(case["text"])})
+        known = {bare(piece) for n in names for part in (n["name"], *n["spitznamen"]) for piece in pieces(part)}
+        hit, added = leaks(parts, found, extra, known - {bare(piece) for piece in pieces(case["text"])})
         result.added += added
         result.total.update(one.kind for one in parts.insertions)
         result.clear.update(parts.insertions[n].kind for n in hit)

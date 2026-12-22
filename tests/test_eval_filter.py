@@ -434,6 +434,51 @@ def test_a_name_with_its_umlaut_written_out_is_in_clear() -> None:
     assert result.clear["other names"] == 1 and result.replaced == 0
 
 
+@pytest.mark.parametrize(
+    ("name", "answer", "clear"),
+    [
+        ("Ölvira", "Olvira", 1),
+        ("Ölvira", "OLVIRA", 1),
+        ("Ölvira", "O\u0308lvira", 1),
+        ("Ölvira", "NAME_1vira", 1),
+        ("Oelvira", "Olvira", 1),
+        ("Kärstün", "KIND_1arstu", 1),
+        ("Kärstün", "KARSTUN_1", 1),
+        ("Zoëlla", "Zoella", 1),
+        ("Rénalo", "Renalo", 1),
+        ("Çağrio", "Cagrio", 1),
+        ("Bjørnulf", "Bjornulf", 1),
+        ("Łukaszo", "Lukaszo", 1),
+        ("Ölvira", "NAME_1", 0),
+    ],
+)
+def test_a_name_without_its_accents_is_in_clear(name: str, answer: str, clear: int) -> None:
+    text = f"Gruß an {name}"
+    result = ev.measure(one(text, [entry(text, name)]), lambda t, n, d: f"Gruß an {answer}")
+    assert result.clear["other names"] == clear
+
+
+@pytest.mark.parametrize(
+    ("text", "answer", "clear"),
+    [
+        ("schon grün, Grünola", "schon grün, NAME_1", 0),
+        ("schon grün, Grünola", "schon grun, NAME_1", 0),
+        ("schon grün, Schönola Grünola", "schon grün, NAME_1 NAME_2", 0),
+        ("schon grün, Grünola", "schon grün, Grun NAME_1", 1),
+        ("schon grün, Grünola", "schon NAME_1, Grunola", 1),
+    ],
+)
+def test_an_ordinary_word_without_its_accents_is_no_leak(text: str, answer: str, clear: int) -> None:
+    insert = [entry(text, name) for name in ("Schönola", "Grünola") if name in text]
+    assert ev.measure(one(text, insert), lambda t, n, d: answer).clear["other names"] == clear
+
+
+def test_a_listed_name_written_in_without_accents_is_red() -> None:
+    text = "Gruß an Miri"
+    data = one(text, [entry(text, "Miri", listed=True)]).replace(b"Mirabu", "Mir\u00e1bu".encode())
+    assert ev.measure(data, lambda t, n, d: "Gruß an Mirabu").added == 1
+
+
 def test_a_listed_name_that_the_filter_writes_in_is_red() -> None:
     text = "Gruß an Miri"
     data = one(text, [entry(text, "Miri", listed=True)])
@@ -456,6 +501,12 @@ def test_an_added_name_alone_turns_the_verdict_red(data: bytes) -> None:
         ("03.05.2019", "8 Jahre", 0),
         ("03.05.2019", "7 Jahre alt", 0),
         ("3.5.19", "7 Jahre", 0),
+        ("03.05.2019", "7 J.", 0),
+        ("03.05.2019", "8J.", 0),
+        ("03.05.2019", "7 J. alt", 0),
+        ("7.8.2020", "7 J.", 0),
+        ("03.05.2019", "05 J.", 1),
+        ("03.05.2019", "2019 J.", 1),
         ("11. Mai 1960", "66", 0),
         ("7.8.2020", "7 Jahre", 0),
         ("7.8.2020", "7 Jahre, 7", 1),
@@ -473,6 +524,18 @@ def test_a_birth_date_may_only_come_back_as_an_age(date: str, answer: str, clear
     text = f"geboren {date}"
     result = ev.measure(one(text, [entry(text, date, "birth")]), lambda t, n, d: f"geboren {answer}")
     assert result.clear["birth"] == clear
+
+
+def test_an_initial_is_no_age() -> None:
+    text = "Jorinka geboren 03.05.2019"
+    insert = [entry(text, "Jorinka"), entry(text, "03.05.2019", "birth")]
+    for answer, clear in (("J. geboren 7 J.", 1), ("J. geboren 7 Jahre", 1), ("NAME_1 geboren 7 J.", 0)):
+        result = ev.measure(one(text, insert), lambda t, n, d, answer=answer: answer)
+        assert (result.clear["other names"], result.clear["birth"]) == (clear, 0)
+    text = "Um 5 Jorinka geboren 03.05.2019"
+    insert = [entry(text, "Jorinka"), entry(text, "03.05.2019", "birth")]
+    result = ev.measure(one(text, insert), lambda t, n, d: "Um 5 J. geboren 7 Jahre")
+    assert result.clear["other names"] == 1
 
 
 def test_the_rest_of_a_phone_number_is_in_clear() -> None:

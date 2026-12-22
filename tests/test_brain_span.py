@@ -11,8 +11,7 @@ import pytest
 from llm_world import ScriptedLlm, chat_reply, make_engine
 
 from moss import brain, llm
-from moss.brain import Ask, NoReminder, Offer, Ungrounded, _View, by_code, from_reading, llm_class, understand
-from moss.llm import Reading
+from moss.brain import Ask, NoReminder, Offer, Reading, Ungrounded, _View, by_code, from_reading, llm_class, understand
 from moss.parse import DAY_WORDS, Proposal
 from moss.scheduler import TZ
 

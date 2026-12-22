@@ -25,9 +25,10 @@ from test_release import REFUSALS
 from moss import __main__ as entry
 from moss import chat, cli_text, release
 from moss.brain import MODEL as BRAIN_MODEL
+from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.llm import Reading, prompt_hash
+from moss.llm import prompt_hash
 
 ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / "scripts"

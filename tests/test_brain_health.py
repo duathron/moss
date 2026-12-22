@@ -11,8 +11,8 @@ from llm_world import FakeClock, FakeTransport
 
 from moss import __main__ as entry
 from moss import brain, channel, llm
-from moss.brain import BREAKER_FAILS, BREAKER_OPEN_SECONDS, Health, route
-from moss.llm import Failure, OllamaLlm, Reading, Reason
+from moss.brain import BREAKER_FAILS, BREAKER_OPEN_SECONDS, Failure, Health, Reading, Reason, route
+from moss.llm import OllamaLlm
 
 REASONS = get_args(Reason)
 FAILS = [r for r in REASONS if r not in ("json", "schema")]  # the reasons that count as "no answer from the model"
@@ -33,6 +33,7 @@ def test_b1_constants_are_pinned() -> None:
     assert brain.BREAKER_FAILS == 2
     assert brain.BREAKER_OPEN_SECONDS == 60
     assert brain.TIME_NEAR == 4
+    assert brain.MAX_INPUT_CHARS == 4096
     assert brain.TOTAL_BUDGET == 30.0 == llm.CALL_TIMEOUT
     assert tuple(brain.SPECIAL_MARKERS) == (
         "<|",
@@ -59,6 +60,12 @@ def test_b1_the_labels_are_pinned_in_order_and_text() -> None:
 def test_b1_the_adapter_accepts_the_model_and_the_labels() -> None:
     adapter = OllamaLlm(FakeTransport(), FakeClock(), model=brain.MODEL, options=brain.LABELS)
     assert adapter is not None
+
+
+def test_b1_a_failure_has_one_of_the_fixed_reasons_and_no_text() -> None:
+    assert brain.REASONS == ("net", "timeout", "http", "chunked", "size", "json", "schema", "internal")
+    with pytest.raises(ValueError, match="^unknown failure reason$"):
+        Failure("Zahnarzt 7351")  # type: ignore[arg-type]
 
 
 # ---- B2 ----------------------------------------------------------------------------------------------------------
@@ -215,7 +222,7 @@ def test_b7_a_jump_of_the_wall_clock_does_not_move_the_breaker(monkeypatch: pyte
 
 
 def test_b8_the_channel_limit_is_not_above_the_adapter_limit() -> None:
-    assert channel.MAX_TEXT <= llm.MAX_INPUT_CHARS
+    assert channel.MAX_TEXT <= brain.MAX_INPUT_CHARS
 
 
 def test_b8_a_bad_byte_on_stdin_arrives_as_text_not_as_a_surrogate(monkeypatch: pytest.MonkeyPatch) -> None:

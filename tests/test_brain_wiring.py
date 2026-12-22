@@ -24,6 +24,7 @@ import moss.app
 from moss import __main__ as entry
 from moss import brain, chat, cli_text, confirm, llm, scheduler, state
 from moss.auth import Member
+from moss.brain import Failure, Reading
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import (
@@ -31,7 +32,6 @@ from moss.cli_text import (
     NO_TIME_TEXT,
     UNKNOWN_TEXT,
 )
-from moss.llm import Failure, Reading
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
@@ -545,14 +545,14 @@ def test_e9_the_end_line_is_the_summary_only_with_ollama(
     err = capsys.readouterr().err
     assert err == health.summary() + "\n"
     fields = [part.split("=")[0] for part in err.split()[2:]]
-    assert fields == ["ok", *get_args(llm.Reason), "skipped", "special", "fallback"]
+    assert fields == ["ok", *get_args(brain.Reason), "skipped", "special", "fallback"]
     assert len(set(fields)) == len(fields)
 
 
 def test_e9_the_subprocess_test_names_the_same_fields() -> None:
     import test_smoke
 
-    assert test_smoke.SUMMARY_FIELDS == ["ok", *get_args(llm.Reason), "skipped", "special", "fallback"]
+    assert test_smoke.SUMMARY_FIELDS == ["ok", *get_args(brain.Reason), "skipped", "special", "fallback"]
 
 
 def test_e16_the_stderr_writers_write_fixed_words_and_numbers(

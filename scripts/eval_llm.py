@@ -22,8 +22,8 @@ from typing import Any, Final, NoReturn
 
 import moss.__main__ as entry
 from moss import release
-from moss.brain import MODEL
-from moss.llm import Llm, Reading, prompt_hash
+from moss.brain import MODEL, Llm, Reading
+from moss.llm import prompt_hash
 
 HERE: Final = Path(__file__).resolve().parent
 REPO: Final = HERE.parent

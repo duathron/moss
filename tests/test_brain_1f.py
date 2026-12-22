@@ -15,6 +15,7 @@ from moss.brain import (
     LlmProposal,
     NoReminder,
     Offer,
+    Reading,
     Ungrounded,
     _View,
     by_code,
@@ -23,7 +24,6 @@ from moss.brain import (
     llm_class,
     understand,
 )
-from moss.llm import Reading
 from moss.parse import DAY_WORDS, Proposal
 from moss.scheduler import TZ
 

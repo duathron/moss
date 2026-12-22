@@ -64,10 +64,9 @@ def source_files() -> list[Path]:
     return sorted(p for p in SRC.rglob("*.py") if p != LLM)
 
 
-# S1 (1d-2): the adapter has its importers, each for its own names. `brain.py` reads (the types), `__main__.py`
-# builds (the adapter, the transport, the endpoint parser and its error).
+# S1 (1d-2): the adapter has one importer: `__main__.py` builds the adapter, the transport, the endpoint parser and its
+# error.
 ALLOWED_IMPORTERS = {
-    "brain.py": frozenset({"Llm", "Reading", "Failure", "Reason"}),
     "__main__.py": frozenset({"OllamaLlm", "SocketTransport", "parse_url", "LlmConfigError", "prompt_hash"}),
 }
 
@@ -89,14 +88,6 @@ def test_s3_the_real_tree_imports_the_adapter_only_where_allowed() -> None:
         if not imports_adapter_only_as_allowed(p.relative_to(SRC).as_posix(), p.read_text(), package_of(p))
     ]
     assert offenders == []
-
-
-def test_s1_positive_control_the_scan_sees_the_real_import_in_brain() -> None:
-    brain = SRC / "brain.py"
-    found = [names for module, names in resolved_imports(brain.read_text(), package_of(brain)) if module == "moss.llm"]
-    assert found, "brain.py must import from moss.llm"
-    assert all(set(names) <= ALLOWED_IMPORTERS["brain.py"] for names in found)
-    assert touches_llm(brain.read_text(), package_of(brain))
 
 
 def test_s7_positive_control_the_scan_sees_the_real_imports_in_main() -> None:
@@ -135,8 +126,6 @@ def test_s1_null_control_an_import_that_is_not_allowed_is_found(rel: str, plant:
 @pytest.mark.parametrize(
     ("rel", "form"),
     [
-        ("brain.py", "from moss.llm import Llm\n"),
-        ("brain.py", "from moss.llm import Llm, Reading, Failure, Reason\n"),
         ("__main__.py", "from moss.llm import OllamaLlm, SocketTransport, parse_url, LlmConfigError\n"),
         ("chat.py", "import moss.llmx\n"),
     ],
@@ -597,6 +586,7 @@ def test_s1_null_control_harmless_code_stays_green(harmless: str) -> None:
 # S2: the imports of llm.py are a subset of the plan's list
 
 ALLOWED_IMPORTS = {"socket", "ipaddress", "json", "hashlib", "math", "time", "dataclasses", "typing", "collections.abc"}
+ALLOWED_IMPORTS |= {"moss.brain"}  # the types; both go with the adapter
 
 
 def llm_imports(source: str) -> set[str]:
@@ -857,8 +847,6 @@ def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> N
 def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> None:
     assert callers("llm", shipped()) == [
         "__main__.py",
-        "brain.py",
-        "scripts/eval_core.py",
         "scripts/eval_llm.py",
     ]
 

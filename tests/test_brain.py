@@ -23,15 +23,17 @@ from llm_world import (
     make_engine,
 )
 
-from moss import brain, llm
+from moss import brain
 from moss.brain import (
     Ask,
     Engine,
+    Failure,
     Health,
     Help,
     NoReminder,
     Offer,
     PauseHint,
+    Reading,
     Understanding,
     _View,
     by_code,
@@ -40,7 +42,7 @@ from moss.brain import (
     llm_class,
     understand,
 )
-from moss.llm import Endpoint, Failure, OllamaLlm, Reading, SocketTransport
+from moss.llm import Endpoint, OllamaLlm, SocketTransport
 from moss.parse import Proposal, parse_when
 from moss.scheduler import TZ, text_ok
 
@@ -314,7 +316,7 @@ def test_c6_a_too_long_text_is_a_schema_failure_and_the_code_answers() -> None:
     assert world.health.counts["schema"] == 1
 
 
-@pytest.mark.parametrize("reason", llm.REASONS)
+@pytest.mark.parametrize("reason", brain.REASONS)
 def test_c6_every_failure_reason_is_counted_and_the_code_answers(reason: str) -> None:
     world = make_engine(ScriptedLlm(Failure(reason)))  # type: ignore[arg-type]
     got = understand(ROWS["PROPOSAL"], NOW, world.engine)
@@ -987,6 +989,8 @@ def _frozen_cases() -> dict[str, Any]:
         "LlmProposal": lambda: brain.LlmProposal(proposal),
         "Ungrounded": lambda: brain.Ungrounded(),
         "Engine": lambda: make_engine(ScriptedLlm()).engine,
+        "Failure": lambda: Failure("net"),
+        "Reading": lambda: Reading("unklar", "", ""),
     }
 
 

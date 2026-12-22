@@ -16,7 +16,6 @@ MODEL_LITERAL = "qwen3.8:27b"
 # What `brain.py` may import: module -> allowed names (None = any name).
 ALLOWED_MOSS = {
     "moss.parse": None,
-    "moss.llm": {"Llm", "Reading", "Failure", "Reason"},
     "moss.visible": {"is_help", "is_mark", "is_visible"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
@@ -81,7 +80,6 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
     parse_names = {name for module, names in imported if module == "moss.parse" for name in names}
     assert {"DAY_WORDS", "parse", "parse_when", "proposal_of"} <= parse_names
     assert ("moss.visible", ("is_help", "is_mark", "is_visible")) in imported
-    assert any(m == "moss.llm" and set(names) <= ALLOWED_MOSS["moss.llm"] for m, names in imported)  # type: ignore[arg-type]
 
 
 PLANTS = [
@@ -101,11 +99,10 @@ PLANTS = [
     "from moss.admin import main\n",
     "from moss.receipt import settle\n",
     "from moss.scheduler import add_reminder\n",
-    "from moss.llm import SocketTransport\n",
-    "from moss.llm import OllamaLlm\n",
-    "from moss.llm import *\n",
-    "import moss.llm\n",
-    "from moss import llm\n",
+    "from moss.claude import ask\n",
+    "from moss import claude\n",
+    "from moss.family import for_filter\n",
+    "from moss import memory\n",
     "from moss.chat import respond\n",
     "from moss.app import run\n",
     "from moss.app import is_help\n",
@@ -126,7 +123,6 @@ def test_s2_null_control_each_plant_is_found(plant: str) -> None:
 @pytest.mark.parametrize(
     "fine",
     [
-        "from moss.llm import Llm\n",
         "from moss.visible import is_help\n",
         "import re\n",
         "from moss.parse import parse\n",
@@ -138,7 +134,7 @@ def test_s2_null_control_allowed_forms_stay_green(fine: str) -> None:
 
 # ---- D11 (part V4a): what `brain.py` rests on, followed through every import, also those inside functions ----------
 
-RESTS_ON = {"__init__.py", "brain.py", "llm.py", "parse.py", "state.py", "visible.py"}
+RESTS_ON = {"__init__.py", "brain.py", "parse.py", "state.py", "visible.py"}
 
 
 def rests_on(files: dict[str, str], start: str = "brain.py") -> set[str]:
@@ -177,6 +173,7 @@ def test_d11_brain_rests_on_few_files_and_not_on_the_scheduler_or_the_store() ->
         ("parse.py", "def late():\n    from moss import scheduler\n", "scheduler.py"),
         ("state.py", "import moss.store\n", "store.py"),
         ("visible.py", "from moss.channels.cli import sanitize\n", "channels/__init__.py"),
+        ("brain.py", "from moss import family\n", "family.py"),
     ],
 )
 def test_d11_null_control_a_planted_import_is_followed(name: str, plant: str, added: str) -> None:

@@ -29,13 +29,13 @@ from moss.brain import (
     Ask,
     NoReminder,
     Offer,
+    Reading,
     Ungrounded,
     _View,
     by_code,
     from_reading,
     special_token,
 )
-from moss.llm import Reading
 from moss.parse import Proposal, Unclear, parse
 from moss.scheduler import TZ
 

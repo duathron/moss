@@ -12,7 +12,9 @@ import socket
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from typing import Final, Protocol
+
+from moss.brain import MAX_INPUT_CHARS, Failure, Reading, Reason
 
 CONNECT_TIMEOUT: Final = 3.0
 CALL_TIMEOUT: Final = 30.0  # upper bound per call, above the measured cold start; the caller limits it with a deadline
@@ -23,7 +25,6 @@ MAX_RESPONSE: Final = 4096  # a valid answer stays below 2048 bytes (Content-Len
 MAX_REQUEST: Final = 131072
 _READ_SIZE: Final = 4096
 _MAX_HEAD: Final = MAX_STATUS_LINE + 2 + MAX_HEADER_BYTES + 4  # status, CRLF, headers, blank line
-MAX_INPUT_CHARS: Final = 4096
 MAX_OPTION_DESC: Final = 300
 MIN_OPTIONS: Final = 2
 MAX_OPTIONS: Final = 26
@@ -99,21 +100,6 @@ def parse_url(value: str) -> Endpoint:
     if not 1 <= len(port_text) <= 5 or not set(port_text) <= _DIGITS or port_text != str(int(port_text)):
         raise LlmConfigError
     return Endpoint(host, int(port_text))
-
-
-Reason = Literal["net", "timeout", "http", "chunked", "size", "json", "schema", "internal"]
-REASONS: Final = ("net", "timeout", "http", "chunked", "size", "json", "schema", "internal")
-
-
-@dataclass(frozen=True)
-class Failure:
-    """A failed call, as a value (never raised). Carries a reason and no text."""
-
-    reason: Reason
-
-    def __post_init__(self) -> None:
-        if self.reason not in REASONS:
-            raise ValueError("unknown failure reason")
 
 
 class _Abort(Exception):  # noqa: N818 - internal control flow of the transport, not a public error
@@ -280,19 +266,6 @@ class SocketTransport:
 
 
 # ---- request, answer checks, adapter ----
-
-
-@dataclass(frozen=True)
-class Reading:
-    """What the model read from one message. Values are exactly as delivered (no normalisation)."""
-
-    intent: str
-    when: str
-    text: str
-
-
-class Llm(Protocol):
-    def read(self, text: str, deadline: float) -> Reading | Failure: ...
 
 
 def build_schema(labels: Iterable[str]) -> dict[str, object]:

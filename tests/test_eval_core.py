@@ -24,8 +24,8 @@ import pytest
 
 import moss.__main__ as entry
 from moss import release
-from moss.brain import Engine, Health
-from moss.llm import Failure, Reading, prompt_hash
+from moss.brain import Engine, Failure, Health, Reading
+from moss.llm import prompt_hash
 from moss.scheduler import TZ
 
 ROOT = Path(__file__).parent.parent

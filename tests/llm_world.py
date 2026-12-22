@@ -15,7 +15,7 @@ from typing import Any
 
 import netguard
 
-from moss.llm import Failure, Reading
+from moss.brain import Failure, Reading
 from moss.scheduler import TZ
 
 

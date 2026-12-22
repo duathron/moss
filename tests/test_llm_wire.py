@@ -14,7 +14,8 @@ from llm_world import PROBE_1D1_COUNT, PROBE_OPTIONS, FakeClock, FakeTransport, 
 from netguard import NetworkBlocked
 
 from moss import llm
-from moss.llm import Failure, LlmConfigError, OllamaLlm, Reading, _Abort
+from moss.brain import Failure, Reading
+from moss.llm import LlmConfigError, OllamaLlm, _Abort
 
 OPTS = {
     "reminder": "The sender wants to be reminded of something at a time.",
@@ -44,7 +45,6 @@ def reason(result: Reading | Failure) -> str:
 def test_valid_baseline() -> None:
     result = read(chat_reply("reminder", "morgen", "den Zahnarzt"))
     assert result == Reading("reminder", "morgen", "den Zahnarzt")
-    assert llm.Llm is not None
 
 
 def test_constants_are_pinned() -> None:

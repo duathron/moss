@@ -24,23 +24,26 @@ from moss.app import is_help
 from moss.brain import (
     BREAKER_FAILS,
     LABELS,
+    MAX_INPUT_CHARS,
     MAX_MODEL_TEXT,
     Ask,
     Engine,
+    Failure,
     Health,
     Help,
+    Llm,
     LlmLabel,
     LlmProposal,
     NoReminder,
     Offer,
     Outcome,
     PauseHint,
+    Reading,
     combine,
     pieces_grounded,
     read_result,
     understand,
 )
-from moss.llm import MAX_INPUT_CHARS, Failure, Llm, Reading
 from moss.scheduler import TZ
 
 MAX_SET_BYTES: Final = 262144

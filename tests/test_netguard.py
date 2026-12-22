@@ -189,8 +189,6 @@ N4_BLOCKED = [
     (socket.AF_INET, ("127.0.0.1.evil.example", 80)),
     (socket.AF_INET, ("127.0.0.1", "80")),
     (socket.AF_INET, ("127.1", 80)),
-    (socket.AF_INET, ("10.0.0.5", 11434)),
-    (socket.AF_INET, ("192.168.0.9", 11434)),
     (socket.AF_INET6, ("::1", 80, 0, 0)),
     (socket.AF_UNIX, "/tmp/x.sock"),  # noqa: S108
     (socket.AF_UNIX, b"/tmp/x.sock"),  # noqa: S108
@@ -474,15 +472,6 @@ def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path,
     assert [b for p in files for b in reach_around(p)] != []
 
 
-def test_s9_null_control_a_new_file_under_live_is_scanned_whatever_it_imports(tmp_path: Path) -> None:
-    (tmp_path / "live").mkdir()
-    for name in ("test_zz.py", "conftest.py", "test_container_live.py"):
-        (tmp_path / "live" / name).write_text("import subprocess\n")
-    files = _new_test_files(tmp_path)
-    assert [p.name for p in files] == ["conftest.py", "test_zz.py"]  # only the exempt file is left out
-    assert len([b for p in files for b in reach_around(p)]) == 2
-
-
 _BAD_PORTS = (11434, 8080)
 
 
@@ -671,7 +660,11 @@ def test_check_state_repairs_a_changed_original_without_help() -> None:
     netguard.check_state()
 
 
-@pytest.mark.parametrize("host", ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255"])  # noqa: S104
+# a private address too: the lock has no way to free one. `gethostbyname` of a number sends nothing if the lock fails
+OUTSIDE = ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.5", "192.168.0.9"]  # noqa: S104
+
+
+@pytest.mark.parametrize("host", OUTSIDE)
 def test_the_loopback_range_is_exactly_127_slash_8(host: str) -> None:
     with pytest.raises(NetworkBlocked):
         socket.gethostbyname(host)

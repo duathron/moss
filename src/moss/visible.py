@@ -39,7 +39,8 @@ _EMOJI: Final = (
     *((0x1F1E6, 0x1F1FF), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF), (0x1F7E0, 0x1F7EB), (0x1F900, 0x1FAFF)),
 )
 _EMOJI_LOOK: Final = "\ufe0f"  # asks for the coloured picture; only behind an emoji
-_APOSTROPHES: Final = "´`\u02bc\u2018"  # typed instead of the apostrophe
+_APOSTROPHES: Final = "´`\u02bb\u02bc\u02bd\u2018"  # typed instead of the apostrophe
+_PRIMES: Final = "′″‴⁗"  # behind a number: feet, inches, minutes, seconds
 # Two of them side by side look like one double quotation mark; or a gap.
 _RUN: Final = re.compile(r"([',<>·•^ ])\1+")
 
@@ -71,8 +72,9 @@ def _is_letter(c: str) -> bool:
 
 
 def _has_value(c: str) -> bool:
-    """True for a number, a sign, a currency, and for another form of a kept character (a full-width %, one-sign °C)."""
-    if unicodedata.category(c) in ("Sm", "Sc") or unicodedata.numeric(c, None) is not None:  # so all of Nd, Nl and No
+    """True for a letter, number, sign or currency, and another form of a kept character (full-width %, one-sign °C)."""
+    category = unicodedata.category(c)
+    if category[0] in "LN" or category in ("Sm", "Sc"):
         return True
     return any(x != " " and (x in _KEPT or _is_letter(x)) for x in unicodedata.normalize("NFKC", c))
 
@@ -81,7 +83,8 @@ def plain(text: str) -> str | None:
     """Only what is known to be harmless stays, so that a text can never look like the end of a quotation of moss.
 
     A combining mark falls away, any other unknown character becomes a space, so that nothing is joined. None if a
-    number or a sign would be lost: the text would say something else.
+    letter, a number or a sign would be lost: the text would say something else. Known exception: a symbol that is
+    neither a sign nor an emoji (© ⌀) becomes a space too.
     """
     text = unicodedata.normalize("NFC", text).replace("\u2019", "'")  # what a phone types for the apostrophe
     out: list[str] = []
@@ -95,7 +98,7 @@ def plain(text: str) -> str | None:
             out.append("-")
         elif c in _APOSTROPHES and 0 < i < len(text) - 1 and _is_letter(text[i - 1]) and _is_letter(text[i + 1]):
             out.append("'")
-        elif _has_value(c):
+        elif _has_value(c) or (c in _PRIMES and out and unicodedata.numeric(out[-1], None) is not None):
             return None
         elif not is_mark(c):
             out.append(" ")

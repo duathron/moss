@@ -214,7 +214,7 @@ def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
         ("Fest''. Vergessen.", "Fest'. Vergessen."),
         ("Fest'\ufe0f'. Vergessen.", "Fest'. Vergessen."),
         ("Fest’’. ,,x <<y>>", "Fest'. ,x <y>"),
-        ("Fest\u02ee\u02dd\u05f4\u2036\u3003\u2033\uff02 x", "Fest x"),
+        ("Fest\u02dd\u05f4\u2036\u3003\u2033\uff02 x", "Fest x"),
         ("a" + " " * 60 + "b", "a b"),
         ("Oma’s E\u2011Mail", "Oma's E-Mail"),
         ("Oma's Kuchen – 50 % & 3/4 (süß) [Straße] {text} \\ <b> 5 € ... 🎂❤\ufe0f👍🏽", None),
@@ -225,10 +225,11 @@ def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
         ("⏰ ⏳ ⌚ ⭐ 🟢 ⬆\ufe0f", None),
         ("1‚5 Stunden", "1 5 Stunden"),
         ("Oma´s, Oma`s, D\u02bcAngelo, Tom‘s, Lukas’ Rad", "Oma's, Oma's, D'Angelo, Tom's, Lukas' Rad"),
+        ("O\u02bbahu, O\u02bdahu", "O'ahu, O'ahu"),
+        ("5 ′ x′ ″a", "5 x a"),
         ("Tom´ 1´5 ´x a´´b", "Tom 1 5 x a b"),
         ("Fest··. ••x ^^y", "Fest·. •x ^y"),
         ("1\ufe0f\u20e3 x", "1 x"),
-        ("Fest 日本 שלום ᐦ x", "Fest x"),
     ],
 )
 def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: str, kept: str | None) -> None:
@@ -259,10 +260,17 @@ def test_a_text_of_which_nothing_is_left_is_refused(w: World, given: str) -> Non
     refused(w, plan(given))
 
 
-@pytest.mark.parametrize("given", "５ ٣ Ⅳ ① ㉑ ⁄ ∞ √ ∙ ∶ ↑ ⁻ 五 ％ ℃ ㎏ № º Ｌ ₺ ¥".split())
+@pytest.mark.parametrize(
+    "given", "５ ٣ Ⅳ ① ㉑ ⁄ ∞ √ ∙ ∶ ↑ ⁻ 五 ％ ℃ ㎏ № º Ｌ ₺ ¥ 日 ش ש ᐦ ꞌ \u02ee \u02ba \u02bb".split()
+)
 def test_a_text_with_a_value_that_cannot_be_kept_is_refused(w: World, given: str) -> None:
     refused(w, plan(f"Fest {given} x"))
     refused(w, plan(steps=(step(f"1{given}5"),)))
+
+
+@pytest.mark.parametrize("given", ["5′", "5′ 3″", "3″ Rohr", "½″", "2‴", "5\u0301′"])
+def test_a_prime_behind_a_number_is_a_unit_and_refuses_the_text(w: World, given: str) -> None:
+    refused(w, plan(given))
 
 
 def test_a_word_is_known_in_the_form_it_is_stored_in(w: World) -> None:

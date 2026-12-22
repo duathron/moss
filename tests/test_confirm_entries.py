@@ -847,7 +847,7 @@ def test_every_character_of_unicode_in_a_title_leaves_only_harmless_ones_in_the_
     visible = [c for c in map(chr, range(sys.maxunicode + 1)) if is_visible(c)]
     assert len(visible) > 100_000
     shown = [c for c in visible if stored(f"x{c}x") is not None]  # the others refuse a text: see the next test
-    assert len(shown) > 100_000
+    assert len(shown) > 5_000
     for start in range(0, len(shown), 45):
         number = add(w.conn, plan("x" + "x".join(shown[start : start + 45]) + "x"))
         reply = say(w, f"ja {number}")
@@ -872,9 +872,9 @@ def test_no_character_of_unicode_joins_two_numbers_or_vanishes_with_a_value() ->
         elif category[0] == "M":  # a mark on the 1, no character of its own
             fate, right = "mark", between == "15" and before == "5"
         elif between is None:
-            fate, right = "refused", before is None and c not in PUNCTUATION
+            fate, right = "refused", (before is None or c in "′″‴⁗") and c not in PUNCTUATION
         elif between == "1 5":  # nothing that is a number or a sign may end here
-            value = category[0] == "N" or category in ("Sm", "Sc") or unicodedata.numeric(c, None) is not None
+            value = category[0] in "LN" or category in ("Sm", "Sc") or unicodedata.numeric(c, None) is not None
             fate, right = "space", c == " " or (before == "5" and not value and c not in PUNCTUATION)
         else:
             dash = {same, "-"} if category == "Pd" else {same, "'"} if c == "’" else {same}

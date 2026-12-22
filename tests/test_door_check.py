@@ -22,14 +22,14 @@ from moss.privacy import Filtered, Name
 RUN = "durchdenken"
 
 
-def body(user: Any) -> bytes:
+def body(user: Any, run: str = RUN) -> bytes:
     """The finished bytes around a user text; a list of texts is numbered as the door does it."""
     if isinstance(user, dict) and isinstance(user.get("Texte"), list):
         user = user | {"Texte": {str(n): text for n, text in enumerate(user["Texte"], 1)}}
     if isinstance(user, dict):
         user = {"Heute": "Dienstag, 22.12.2026"} | user
     text = user if isinstance(user, str) else json.dumps(user, ensure_ascii=False, separators=(",", ":"))
-    head, tail = claude._FRAMES[RUN]
+    head, tail = claude._FRAMES[run]
     return head + json.dumps(text, ensure_ascii=False).encode() + tail
 
 
@@ -155,9 +155,9 @@ SHAPES: dict[str, Any] = {
     "a text for the texts": {"Texte": "am"},
     "no text in the list": {"Texte": [7]},
     "a name with an age": {"Texte": ["Kuchen"], "Alter": {"Mika": 7}},
-    "a year of birth as the age": {"Texte": ["Kuchen"], "Alter": {"KIND_1": 2019}},
-    "a text as the age": {"Texte": ["Kuchen"], "Alter": {"KIND_1": "3.4.2019"}},
-    "true as the age": {"Texte": ["Kuchen"], "Alter": {"KIND_1": True}},
+    "a year of birth as the age": {"Texte": ["KIND_1"], "Alter": {"KIND_1": 2019}},
+    "a text as the age": {"Texte": ["KIND_1"], "Alter": {"KIND_1": "3.4.2019"}},
+    "true as the age": {"Texte": ["KIND_1"], "Alter": {"KIND_1": True}},
     "a birthday with its year": {"Texte": ["Kuchen"], "Geburtstag": "03.04.2019"},
     "a gap in the numbers": {"Texte": {"1": "Kuchen", "3": "Laterne"}},
     "a name as the number": {"Texte": {"Mika": "Kuchen"}},
@@ -179,7 +179,9 @@ def test_t27_the_two_fields_of_the_door_are_known_to_the_check() -> None:
     user = {"Texte": ["KIND_1 und TIER_1"], "Alter": {"KIND_1": 7, "TIER_1": 0}, "Geburtstag": "03.04."}
     assert is_safe(body(user))
     assert not is_safe(body(user | {"Texte": ["TIER_1"]}))  # an age of nobody in the texts
-    assert not is_safe(body(user), run="verstehen")
+    for run in ("verstehen", "wochenausblick", "vorbereiten", "probe"):  # only one run may know a birthday
+        assert not is_safe(body(user, run), run=run)
+        assert is_safe(body({k: v for k, v in user.items() if k != "Geburtstag"}, run), run=run)
 
 
 def test_t27_every_byte_around_the_user_text_is_fixed() -> None:
@@ -222,7 +224,16 @@ def spellings(born: date) -> list[str]:
     numbers = [f"{d}.{m}.{y}", f"{d:02}.{m:02}.{y}", f"{d}.{m}.{short}", f"{d}. {m}. {y}", f"{d} {m} {y}"]
     numbers += [f"{d:02} {m:02} {short}", f"{d}/{m}/{y}", f"{d}/{m}", f"{d}-{m}-{y}", f"{d}-{m}", f"{d}.{m}."]
     numbers += [f"{d}.{m}", f"{d} . {m} .", f"{y}-{m:02}-{d:02}", f"{y}.{m}.{d}", f"{y} {m} {d}", f"{m}/{d}/{y}"]
-    numbers += [f"{y}-{d:02}-{m:02}", f"{d}.{m}.{y + 5}", f"{d}, {m}, {y}", f"{m:02}.{y}", f"{m}/{y}", f"{y}-{m:02}"]
+    numbers += [
+        f"{y}-{d:02}-{m:02}",
+        f"{y + 5} {m} {d}",
+        f"{m} {d} {y}",
+        f"{d}.{m}.{y + 5}",
+        f"{d}, {m}, {y}",
+        f"{m:02}.{y}",
+        f"{m}/{y}",
+        f"{y}-{m:02}",
+    ]
     words = [f"{d}. {name}", f"{d}.{name} {y}", f"{d} {name} {short}", f"{d}. {name[:3]}. {y}", f"{name} {d}"]
     words += [
         f"{name} {y}",

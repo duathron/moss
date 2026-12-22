@@ -570,6 +570,7 @@ def test_t25_a_damaged_list_of_authorities_switches_the_transport_off(
     paths = ssl.DefaultVerifyPaths(None, None, "A", str(file), "B", str(tmp_path / "certs"))  # type: ignore[arg-type]
     monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
     result, factory, transport, _ = send(ok())
+    file.write_text(OTHER_CA)  # mended: it stays off until the next start all the same
     assert result == Failed("cert") == transport.send(BODY, 120.0) and factory.conns == []
 
 

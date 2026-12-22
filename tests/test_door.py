@@ -205,7 +205,13 @@ def test_the_day_of_the_door_is_the_one_in_berlin(monkeypatch: pytest.MonkeyPatc
             return datetime(2026, 12, 21, 23, 30, tzinfo=UTC).astimezone(tz)
 
     monkeypatch.setattr(claude, "datetime", Late)
-    assert claude._berlin_today() == date(2026, 12, 22)
+    monkeypatch.setenv("TZ", "UTC")  # as in the container
+    time.tzset()
+    try:
+        assert claude._berlin_today() == date(2026, 12, 22)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 @pytest.mark.parametrize("text", T10_HITS)
@@ -637,6 +643,8 @@ def test_t25_claude_is_off_until_the_next_start_with_one_notice(reply: Any, reas
     world.day += timedelta(days=3)
     world.clock.t += 3 * 86400
     assert world.ask() == Failed(reason)
+    value = filtered("Mika")
+    assert ask(world.door, "verstehen", value, TODAY) == Failed(reason)  # type: ignore[arg-type]  # also on a wrong day
     assert len(world.factory.conns) == 1 and reason in claude.OFF
     assert [line for line in world.lines if "off" in line] == [f"claude off until restart: {reason}"]
 

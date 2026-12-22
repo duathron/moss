@@ -559,7 +559,7 @@ def test_a_year_stays_only_up_to_five_years_ahead() -> None:
 def test_where_a_sentence_starts(monkeypatch: pytest.MonkeyPatch) -> None:
     install_words(monkeypatch, lambda word, start: word != "Nur" or start)
     assert out("ja. Nur", names=()) == "ja. Nur" and out("ja\n\nNur", names=()) == "ja\n\nNur"
-    for text in ("ca. Nur", "ja\nNur", "ja: Nur", "am 3. Nur", "x. Nur"):
+    for text in ("ca. Nur", "ja\nNur", "ja:Nur", "am 3. Nur", "x. Nur"):
         assert "UNBEKANNT_1" in out(text, names=())
 
 
@@ -585,7 +585,7 @@ def test_nothing_here_is_refused_by_a_fault() -> None:
 BESIDE = """💩.ws/KIND_1|sms:?&body=KIND_1|sms:(KIND_1)|data:,KIND_1|x=KIND_1|KIND_1=x|x/KIND_1|KIND_1/x|KIND_1?a
 ?KIND_1|&KIND_1|a.KIND_1|[KIND_1](x)|tel:"KIND_1"|KIND_1:x|x:-KIND_1|KIND_1&x|#KIND_1|+KIND_1|💩KIND_1|KIND_1💩|KIND_1.x
 %KIND_1|x-KIND_1|KIND_1-3|\\KIND_1|KIND_1%20|KIND_1,x|x,KIND_1|KIND_1(x)|Kuchen:KIND_1"""
-LONE = """💩.ws/x|evil\u0338.com/x|data:,x|sms:?body|x:-3|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|evil-.com"""
+LONE = """💩.ws/x|evil\u0338.com/x|data:,x|sms:?body|x:-3|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|sms:*x|evil-.com"""
 SENTENCE = """(KIND_1)|„KIND_1“, ja|KIND_1s Fest|KIND_1's Fest|KIND_1’s Fest|KIND_1: ja|KIND_1!|KIND_1?|KIND_1...
 KIND_1-Fest|Hallo KIND_1, ja|"KIND_1".|KIND_1; ja|KIND_1 – ja|Kuchen (für KIND_1)!|- KIND_1|„KIND_1.“|KIND_1- und Kuchen
 KIND_1…|am 3.Mai kommt KIND_1|3.Mai|am 3.März, dann|Um 10:30: KIND_1"""
@@ -677,7 +677,7 @@ def test_an_address_in_any_order_never_leaves(text: str) -> None:
     assert "ADRESSE_1" in result and digits(result) == [] and not re.search(NUMBER_WORDS, result)
 
 
-NO_ADDRESS = """um 3 Spielplatz|1 Sitzplatz frei|2 Kinder Spielplatz|Spielplatz zwei Stunden|im Topf 3 kg
+NO_ADDRESS = """um 3 Spielplatz|um 3 Sitzplatz|1 Sitzplatz frei|2 Kinder Spielplatz|Spielplatz zwei Stunden|im Topf 3 kg
 zum Fest 20 Euro
 Neue Schuhe 28.|Morgen Raum 2.|Unsere Klasse 2 kommt|Bitte Windeln 4 und|Kleine Gruppe 1 am Montag
 Wir brauchen Kerzen Größe 5.
@@ -698,7 +698,8 @@ def test_a_short_form_of_a_listed_street_is_the_street() -> None:
 
 
 # 4: surnames
-BEHIND = """Mika von Koch|Mika van Koch|Mika de Koch|Mika zu Koch|Mika vom Koch|Mika zum Koch|mika von koch|Mia von Koch
+BEHIND = """Mika von Koch|Mika van Koch|Mika de Koch
+Mika zu der Koch|Frau vom Koch|Frau zum Koch|mika von koch|Mia von Koch
 Mika van der Koch|Familie von Koch|Familie van der Koch|Frau van der Koch|Familie Sommer/Koch|Familie Sommer - Koch
 Familie Sommer & Koch|Mia Sommer-Koch|Mika/Koch|Mikachen Koch|Mikalein Koch|Mika koch kommt|mika koch Dienstag
 kommt mika koch Morgen|Mika Kochen kommt|Mika Kochs Kuchen|mika kochs Kuchen"""
@@ -941,7 +942,7 @@ def test_a_placeholder_that_is_cut_off_is_invalid(kind: str, monkeypatch: pytest
         assert pair(reply) is None, reply
     for reply in (kind.capitalize(), kind.lower(), f"an {kind.capitalize()}", f"{kind.capitalize()}ergarten"):
         assert pair(reply) == (reply,)  # ordinary German
-    monkeypatch.setattr(privacy, "_ALMOST", privacy._ALMOST[:2])
+    monkeypatch.setattr(privacy, "_ALMOST", privacy._ALMOST[:1])
     assert pair(f"an {kind}") == (f"an {kind}",)  # null control
 
 
@@ -1033,3 +1034,184 @@ def test_the_value_carries_its_names_and_plain_words_as_copies() -> None:
     assert "GEHEIMWORT" in repr(result.plain_words)  # null control: the word would be seen
     empty = send("Kuchen", names=())
     assert isinstance(empty, Filtered) and (empty.names, empty.plain_words) == ((), ())
+
+
+# ---- 15: fix round 5, what the message says, with the real word lists --------------------------------------------
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_colon_starts_a_sentence_but_a_surname_behind_it_is_a_name() -> None:
+    for text in ("Offene Frage: Wer geht mit?", "Frage:\nWer kommt", "um 10:30: Wer kommt", 'Frage: "Wer kommt"'):
+        assert out(text) == text
+    for text in ("Kontakt: Stark", "Trainer: Groß", "Kontakt: Rosa", "Frage:Wer"):
+        assert "UNBEKANNT_1" in out(text)
+
+
+ON_THE_WAY = """Mika zum Ball|Mika zu Mittag essen|bring Mika zum Zug|mika zum ball|Mika vom Zug abholen|Mika zum Kind
+Mika zum Koch|Mika zu Fuß|Tante zum Zug bringen"""
+FROM_A_PLACE = """Mia vom Berg|Mia zum Berg|mia vom berg|Mia zu Hohenfels|Mika vom Krähenbrink|Mika zum Winkel
+Mia vom Stein|Frau zum Ball|Familie vom Berg|Mika von Koch|Mika von der Heide"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", ON_THE_WAY))
+def test_a_noun_on_the_way_of_a_child_stays(text: str) -> None:
+    result = out(text, names=(person("Mika"),))
+    assert result == re.sub("mika", "KIND_1", text, flags=re.IGNORECASE)
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", FROM_A_PLACE))
+def test_a_surname_that_names_a_place_is_hidden_behind_a_small_word(text: str) -> None:
+    last = text.split()[-1]
+    result = out(text, names=(person("Mika"),))
+    assert "UNBEKANNT" in result and last not in result
+
+
+# ---- 16: fix round 5, one decision for every street, with the real word lists ------------------------------------
+
+PREPOSITIONS = (
+    """am im ans ins zum zur vom beim aufm aufs hinterm hinters unterm unters überm übers ueberm vorm vors""".split()
+)
+PREPOSITIONS += [
+    word + " der"
+    for word in """an auf in hinter unter über ueber vor bei neben zu von aus durch gegenüber gegenueber nahe entlang
+    zwischen oberhalb unterhalb""".split()
+]
+STREETS = ["krähenbrink", "alten krähenbrink", "bleiche", "Anger", "hohen alten Eiche", "alten\nmarkt", "Gartenstraße"]
+SEPARATORS = [" ", "\n", " \n", "\n ", " \n ", " - ", ", ", ". ", ": ", " Nr. ", ", Hausnummer "]
+NUMBERS = ["7", "120", "22b", "22 b", "12-14", "05"]
+FOLLOWS = ["", ".", " Eingang links", " Hinterhaus", " dritter Stock", " 3. Stock", " klingeln", " Klingeln bei uns"]
+FOLLOWS += [
+    " Parkplatz ist da",
+    " Bescheid sagen",
+    " c/o Büro",
+    " Samstag",
+    " um 15 Uhr",
+    " und dann Kuchen",
+    " Tor 3",
+    ", 45131 Essen",
+]
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("street", STREETS)
+def test_the_grid_of_streets_leaves_nothing_readable(street: str) -> None:
+    """Every value of each side with every separator or every follower; the whole product is a script of its own."""
+    rows = [(p, s, "7", "") for p in PREPOSITIONS for s in SEPARATORS]
+    rows += [("an der", s, n, f) for s in SEPARATORS for n in NUMBERS for f in FOLLOWS]
+    for preposition, separator, number, follows in rows:
+        text = f"{preposition} {street}{separator}{number}{follows}"
+        result = out(text, names=())
+        assert re.match(r"(?:\w+ (?:der )?)?ADRESSE_1", result), (text, result)
+        assert digits(result) == digits(follows.replace("45131", "")), (text, result)
+
+
+ADDITIONS = """eingang hintereingang einfahrt hofeinfahrt zufahrt aufgang treppe treppenhaus hinterhaus vorderhaus
+seitenhaus gartenhaus haus gebäude nebengebäude seitenflügel flügel anbau halle hinterhof innenhof hof stock stockwerk
+etage geschoss erdgeschoss obergeschoss dachgeschoss untergeschoss souterrain parterre keller eg og ug dg links rechts
+mitte oben unten hinten vorne innen ecke rückseite tor hoftor tür haustür block wohnung apartment app zimmer büro laden
+klingel klingeln klingelschild briefkasten parkplatz spielplatz tiefgarage garage bescheid abholen treffen treffpunkt
+warten parken läuten klopfen anrufen melden geburtstag training party grillen termin oma vater fest feier
+mika müller samstag morgen dritter zweite nachmittags angeln turnen
+ausladen eislaufen"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("word", ADDITIONS.split())
+def test_what_is_no_plural_counts_nothing(word: str) -> None:
+    for text in (f"am anger 7 {word}", f"am Anger 7 {word.capitalize()}", f"Rosengarten 3 {word.capitalize()}"):
+        assert out(text, names=()).startswith("ADRESSE_1"), text
+    assert out(f"Goethestraße zwölf {word.capitalize()}", names=()).startswith("ADRESSE_1")
+
+
+COUNTED = """im Garten 3 Kinder|im garten 3 kinder|Im Keller 3 Decken holen|zum Fest 20 Muffins|vom Keller 2 Kisten
+in der Schule. 3 Kinder kommen|am Parkplatz, 3 Stunden|Am Spielplatz: 4 Kinder|am Spielplatz. 3 kinder|am Parkplatz, 5 €
+über der Tür 3 Haken|vom Schwimmen 16"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", COUNTED))
+def test_a_counted_thing_behind_a_place_stays(text: str) -> None:
+    assert out(text, names=()) == text
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_mark_ends_the_street_only_in_front_of_a_counted_thing() -> None:
+    for text in ("Am Spielplatz, 3", "Am Spielplatz. 3 klingeln", "Goethestr. 3 Kinder", "Am Spielplatz, Nr. 3 Kinder"):
+        assert "ADRESSE_1" in out(text, names=()), text
+
+
+PHONES = """unter der Nummer 017 12 34|beim Hausmeister 021 34 56|bei der Oma 030 45 67
+im Büro 030 45 67|im Hort 021 34 56
+beim Hausmeister 0171 23456 Bescheid geben|am Anger 021/34-56|Am Spielplatz 030 45 67"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", PHONES))
+def test_a_street_never_takes_the_front_of_a_phone_number(text: str) -> None:
+    result = out(text, names=())
+    assert "TELEFON_1" in result and "ADRESSE" not in result and digits(result) == []
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_long_number_behind_a_street_is_hidden_as_a_whole() -> None:
+    assert out("beim Hausmeister 345 67 89 melden", names=()) == "ADRESSE_1 melden"
+    assert out("am Anger 7, 0171 2345678", names=()) == "ADRESSE_1, TELEFON_1"
+    assert out("am Anger 7 0171 2345678", names=()) == "ADRESSE_1 TELEFON_1"
+    assert out("Am Spielplatz 5 45131 Essen", names=()) == "Am ADRESSE_1 ADRESSE_2"
+    assert out("Tel. 030 456, 45131 Essen", names=()) == "Tel. TELEFON_1, ADRESSE_1"
+    assert out("Tel. 030 4567890 45131 Essen", names=()) == "Tel. TELEFON_1 ADRESSE_1"
+    assert out("Tel. 030 4567890, 45131 Essen", names=()) == "Tel. TELEFON_1, ADRESSE_1"
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("gap", ["\n", " \n", "\n ", " \n "])
+def test_a_line_break_inside_a_street_changes_nothing(gap: str) -> None:
+    for text in (f"unterhalb{gap}der{gap}hohen{gap}alten{gap}mühle{gap}5", f"an{gap}der{gap}Bleiche{gap}22"):
+        assert out(text, names=()) == "ADRESSE_1", text
+    for text in (f"Hohe{gap}Straße 5", f"hohe{gap}straße zwölf", f"Hohe{gap}Straße Nr. zwölf"):
+        assert out(text, names=()) == "ADRESSE_1", text
+
+
+@pytest.mark.usefixtures("real_words")
+def test_small_things_behind_a_street_with_a_capital_do_not_count() -> None:
+    assert out("An der Bleiche 22 pakete abholen", names=()) == "ADRESSE_1 pakete abholen"
+    assert out("Über der Bleiche 22 pakete abholen", names=()) == "ADRESSE_1 pakete abholen"
+    assert out("an der bleiche 22 fragen", names=()) == "ADRESSE_1 fragen"
+    assert out("an der bleiche 45 november", names=()) == "ADRESSE_1 november"
+    assert out("An der Bleiche 22 Pakete abholen", names=()) == "An der Bleiche 22 Pakete abholen"  # known gap
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("number", ["22b", "22 B", "Nr. 22", "Hausnummer 22", "12-14a"])
+def test_a_sure_house_number_counts_nothing(number: str) -> None:
+    for place in ("An der Bleiche", "an der bleiche", "Am Spielplatz,"):
+        result = out(f"{place} {number} Pakete abholen", names=())
+        assert "ADRESSE_1" in result and digits(result) == [], result
+    assert out("An der Bleiche 12-14 Pakete abholen", names=()) == "An der Bleiche 12-14 Pakete abholen"  # null control
+    assert out("in der Schule 5 kg Obst", names=()) == "in der Schule 5 kg Obst"
+
+
+PLURALS = """Kinder Kuchen Pakete Muffins Eier Decken Kisten Flaschen Brötchen Freunde Gäste Stühle Tüten Personen Leute
+Erwachsene Teller Löffel Bücher Karten Fotos Autos Bälle Schuhe Socken Jacken Kerzen Laternen Gläser Äpfel Windeln Hefte
+Eltern Mädchen Betten Handtücher Blumen Fahrräder Termine Kekse Salate Säfte Stück Paar Punkte Tore Euro"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("word", PLURALS.split())
+def test_a_plural_behind_a_known_place_is_counted(word: str) -> None:
+    for text in (
+        f"im Garten 3 {word}",
+        f"Im Garten, 3 {word}",
+        f"am Spielplatz. 3 {word}",
+        f"am Spielplatz drei {word}",
+    ):
+        assert out(text, names=()) == text
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_place_with_a_capital_hides_small_things_and_sure_numbers() -> None:
+    assert out("Rosengarten 3 kinder", names=()) == "ADRESSE_1 kinder"
+    assert out("Rosengarten 3b Kinder", names=()) == "ADRESSE_1 Kinder"
+    assert out("Rosengarten 3 Kinder", names=()) == "Rosengarten 3 Kinder"  # null control

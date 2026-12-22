@@ -249,6 +249,7 @@ def _normalize(text: str) -> str:
 
 
 _DAY_WORDS: Final = frozenset(_fold(w) for w in DAY_WORDS)
+_NO_UMLAUT: Final = str.maketrans("äöüÄÖÜ", "aouAOU")
 
 
 def _has_marker(text: str) -> bool:
@@ -707,20 +708,24 @@ _NUMBER_NAME: Final = (  # "zwölf", "dreiundzwanzig", "hundertzehn"
     rf"|(?:(?:ein|{_UNITS})und)?(?:zwan|vier|fünf|fuenf|sech|sieb|acht|neun)zig"
     rf"|(?:(?:ein|{_UNITS})und)?drei(?:ß|ss)ig|(?:ein|{_UNITS})?hundert[^\W\d_]{{0,20}}))(?!\w)"
 )
-# A name without a street word needs an end behind the number: "am Hof 3 und", but "im Garten 3 Kinder"
 _HOUSE_NUMBER: Final = (
     rf"{_NUMBER_WORD}(?<![0-9])[0-9]{{1,3}}{_NUMBER_TAIL}(?:\s?[-/]\s?[0-9]{{1,3}}{_NUMBER_TAIL})?(?!\w)"
     rf"(?!\s?(?:€|%|(?i:{_AMOUNT})(?!\w)))"
 )
-_PLACE_NUMBER: Final = rf"{_HOUSE_NUMBER}(?=\s{{0,3}}(?:[^\w\s(]|$|\n|[a-zäöü]))"
 _STREET: Final = (  # a street in one word or two: "Gartenstraße", "Lange Straße", "Berliner Ring"
-    r"(?:[^\W\d_]{1,30}e[rnm]?[ -])?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
+    r"(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4})?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
     r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp)"
     r"(?!\w)\.?"
 )
+_NOT_THERE: Final = "(?!(?i:park|spiel)platz)"  # "am Anger 7 Parkplatz vorhanden": the number belongs to the street
 _ADDRESSES: Final = (
+    # the postcode first, so that it is not read as the rest of a longer house number
+    re.compile(
+        r"(?<![0-9])[0-9]{5}\s{1,3}(?:(?:Bad|Sankt|St\.|Groß|Klein|Alt|Neu)[ -])?[^\W\d_]{2,40}"
+        r"(?:[ -](?i:am|an\sder|ob\sder|im|in)\s[^\W\d_]{2,30})?"
+    ),
     re.compile(  # "Lange Straße 5", "lange reihe 12"
-        r"(?<!\w)(?i:[^\W\d_]{1,30}e[rnm]?[ -](?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
+        r"(?<!\w)(?i:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4}(?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
         rf"\.?{_STREET_NUMBER}"
     ),
     re.compile(
@@ -732,60 +737,76 @@ _ADDRESSES: Final = (
         r"(?<!\w)(?:[A-ZÄÖÜ][^\W\d_]{0,30}[ -]){0,3}"
         rf"(?:(?i:straße|strasse|str)|Weg|Platz|Allee|Gasse|Ring|Damm|Ufer|Markt|Pfad)\.?{_STREET_NUMBER}"
     ),
-    re.compile(
-        r"(?<![0-9])[0-9]{5}\s{1,3}(?:(?:Bad|Sankt|St\.|Groß|Klein|Alt|Neu)[ -])?[^\W\d_]{2,40}"
-        r"(?:[ -](?i:am|an\sder|ob\sder|im|in)\s[^\W\d_]{2,30})?"
-    ),
     # "Goethestraße zwölf", "Goethestraße Nummer zwölf", but not "Spielplatz zwei Stunden"
-    re.compile(rf"(?<!\w){_STREET}[^\w!?]{{0,5}}{_NUMBER_NAME}(?!\s(?:(?i:uhr)|[A-ZÄÖÜ]))"),
+    re.compile(rf"(?<!\w){_STREET}[^\w!?]{{0,5}}{_NUMBER_NAME}(?!\s(?i:uhr))"),
     re.compile(rf"(?<!\w){_STREET}[^\w!?]{{0,5}}(?i:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME}"),
     # "Hausnummer 12, Gartenstraße", "Nr. 12 in der Gartenstraße"
     re.compile(
         r"(?<!\w)(?i:hausnummer|hausnr|haus|nummer|nr)[^\w!?]{0,4}"
-        rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_STREET}"
+        rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_NOT_THERE}{_STREET}"
     ),
-    re.compile(rf"(?<!\w)(?i:hausnummer|hausnr)[^\w!?]{{0,4}}(?:[0-9]{{1,4}}{_NUMBER_TAIL}(?!\w)|{_NUMBER_NAME})"),
     # "12 Gartenstraße", but not "um 3 Spielplatz", "2 Kinder Spielplatz" or "1 Sitzplatz"
     re.compile(
         r"(?<![0-9])(?<![0-9][^\w\s])(?<!(?i:um)\s)(?<!(?i:ab)\s)(?<!(?i:bis)\s)(?<!(?i:gegen)\s)(?!1\s)"
-        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_STREET}"
+        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET}"
     ),
     re.compile(r"(?<!\w)1[ ,]{1,3}[^\W\d_]{1,30}(?i:straße|strasse|str|allee|gasse)(?!\w)"),
+)
+# last of all, so that the street in front of it is not left alone
+_HOUSE_ALONE: Final = re.compile(
+    rf"(?<!\w)(?i:hausnummer|hausnr)[^\w!?]{{0,4}}(?:[0-9]{{1,4}}{_NUMBER_TAIL}(?!\w)|{_NUMBER_NAME})"
 )
 _CAPITAL: Final = r"[A-ZÄÖÜ][^\W\d_]{1,30}"
 _PLACES: Final = (
     re.compile(
         r"(?<!\w)(?i:am|an\sder|an\sden|auf\sder|auf\sdem|im|in\sder|zum|zur|beim|hinter\sder|unter\sden)\s"
-        rf"(?:{_CAPITAL}[ -]){{0,2}}(?P<last>{_CAPITAL}){_PLACE_NUMBER}"
+        rf"(?:{_CAPITAL}[ -]){{0,2}}(?P<last>{_CAPITAL}){_HOUSE_NUMBER}"
     ),
     re.compile(  # "Rosengarten 3" without a word in front
         r"(?<!\w)(?P<last>[^\W\d_]{3,30}(?:garten|hof|berg|ental|ertal|hang|feld|winkel|hain|grund|höhe|hoehe|heide"
-        rf"|siedlung|aue|eck|park|mühle|muehle|busch|wiese|wiesen)){_PLACE_NUMBER}",
+        rf"|siedlung|aue|eck|park|mühle|muehle|busch|wiese|wiesen)){_HOUSE_NUMBER}",
         re.IGNORECASE,
     ),
 )
-# the same typed small or after more prepositions: "an der bleiche 22", "am alten markt 5"; `lane` decides
+# the same typed small or after any preposition of place: "an der bleiche 22", "am alten markt 5"; `lane` decides
 _LANE: Final = re.compile(
-    r"(?<!\w)(?P<prep>am|im|zum|zur|beim|(?:an|auf|in|hinter|unter|vor|bei|neben|zu)\s(?:der|dem|den|die))\s"
-    r"(?P<more>(?:[^\W\d_]{1,30}(?:e|en|er|em)[ -]){0,2})(?P<last>[^\W\d_]{2,30})"
-    rf"(?P<number>{_HOUSE_NUMBER})(?=\s{{0,3}}(?P<next>[^\W\d_]*))",
+    r"(?<!\w)(?P<prep>am|im|ans|ins|zum|zur|vom|beim|aufm|aufs|(?:hinter|unter|über|ueber|vor)[ms]"
+    r"|(?:an|auf|in|hinter|unter|über|ueber|vor|bei|neben|zu|von|aus|durch|gegenüber|gegenueber|nahe|entlang|zwischen"
+    r"|oberhalb|unterhalb)\s{1,4}(?:der|dem|den|die|das|des))\s{1,4}"
+    r"(?P<more>(?:[^\W\d_]{1,30}(?:e|en|er|em)[-\s]{1,4}){0,2})"
+    r"(?!(?:hausnummer|hausnr|nummer|nr)(?!\w))(?P<last>[^\W\d_]{2,30})"
+    rf"(?P<number>{_HOUSE_NUMBER})",
     re.IGNORECASE,
 )
+_NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
+_NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
+_NUMBER_LAST: Final = re.compile(rf"(?<!nummer)(?<!nr)[^\w!?]{{1,5}}{_NUMBER_NAME}$", re.IGNORECASE)
+# a mark between the street and its number, but not the point of "Gartenstr. 5" or "Nr. 5"
+_MARKED: Final = re.compile(r"(?<!str)(?<!nr)\s{0,4}[.,;:]\s{0,4}$", re.IGNORECASE)
+# nobody counts with these: "an der Bleiche 22b Pakete", "am Anger Nr. 7 Kinder"
+_SURE_NUMBER: Final = re.compile(r"(?i:hausnummer|hausnr|haus|nummer|nr)[^\w]{0,4}[0-9]|[0-9]\s?[a-fA-F]$")
+_LONG_NUMBER: Final = re.compile(r"[0-9]+(?:[^\w,;\n]{1,3}[0-9]+)*")
+_PHONE_PART: Final = re.compile(r"(?<![0-9])0[0-9]|\+")
 # a number behind these is no house number: "in der klasse 2", "auf dem weg 2 pakete"
 _NO_LANE: Final = frozenset(
     """weg klasse gruppe raum zimmer gleis seite stock etage linie bus bahn woche monat jahr kapitel band teil schrank
     fach regal kasse tisch reihe platz spielplatz um ab bis gegen seit mit fuer noch nur ca etwa und oder""".split()
 )
-# small words that are nouns too but count nothing: "an der bleiche 22 morgen"
+# words that count nothing, though they look like a plural or are nouns too: "an der bleiche 22 morgen", "7 Klingeln"
 _NO_COUNT: Final = frozenset(
     """bitte danke heute morgen gestern mittag abend nacht vormittag nachmittag aber abends aus bei des die dies drei du
     einer er es euch euer fuer gegenueber gerade hab habe halt hast ich ihr ihre ist ja jetzt links los mal man mir
-    mittags morgens muss nein oder okay oma opa rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
-    wenn wie zwei""".split()
+    mittags morgens muss nein oder okay rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
+    wenn wie zwei haus fluegel seitenfluegel keller zimmer laden klingel klingeln briefkasten treffen warten feier
+    feiern essen parken anrufen melden grillen""".split()
+)
+# the plural of these does not show
+_SAME_PLURAL: Final = frozenset(
+    "leute erwachsene stueck paar dutzend bund kilo prozent grad knie cent mann glas haken betten".split()
 )
 _LIVES_AT: Final = re.compile(
     r"(?<!\w)(?i:wohn(?:e|en|t|st|haft|ort)|adresse|anschrift)\W{1,3}"
-    rf"(?P<place>[^\n.,;:!?0-9_]{{1,40}}(?<!\sum)(?<!\sab)(?<!\sbis)(?<!\sseit)(?<!\sgegen)\s{_PLACE_NUMBER})"
+    rf"(?P<place>[^\n.,;:!?0-9_]{{1,40}}(?<!\sum)(?<!\sab)(?<!\sbis)(?<!\sseit)(?<!\sgegen)\s{_HOUSE_NUMBER})"
 )
 _RUN: Final = re.compile(r"[+(]{0,2}[0-9]+(?:\W{1,8}[0-9]+)*")
 _PHONE_START: Final = re.compile(r"(?<![0-9])(?:\+[0-9]|0[0-9]{2})[0-9\W]*$")
@@ -829,6 +850,67 @@ def _keep_digits(match: re.Match[str]) -> list[_Item]:
 def _full_year(short: str, today: date) -> int:
     year = 2000 + int(short)
     return year if year <= today.year + _YEARS_AHEAD else year - 100
+
+
+def _is_plural(word: str) -> bool:
+    """True if a noun may be a plural: its singular is in the vocabulary, or it looks the same in both ("Kuchen")."""
+    small = _fold(word)
+    if small in _SAME_PLURAL:
+        return True
+    noun = word[0].upper() + word[1:].lower()
+    if noun.endswith(("er", "el")):
+        return True
+    # "Parken" and "Anrufen" are no plural of "Park" and "Anruf"
+    endings = ("n", "e", "s") if _is_verb(word) else ("en", "n", "e", "s")
+    stems = [noun.removesuffix(e) for e in endings if noun.endswith(e)]
+    stems += [stem.translate(_NO_UMLAUT) for stem in stems]
+    return any(len(stem) > 1 and _is_noun(stem) for stem in stems) or (noun.endswith("en") and not _is_verb(word))
+
+
+def _is_counted(word: str) -> bool:
+    """True if a number in front of this word counts it: "3 Kinder", but not "7 Hinterhaus" or "7 dritter Stock"."""
+    small = _fold(word)
+    if not word or small in _NO_COUNT | _DAY_WORDS | _KIN:
+        return False
+    if any(small.endswith(e) and small.removesuffix(e) in _ORDINALS for e in ("er", "en", "es", "em", "e")):
+        return False
+    return _is_noun(word) and _is_plural(word) and not (word.islower() and _is_verb(word))
+
+
+def _next_word(s: str, end: int) -> str:
+    match = _NEXT_WORD.match(s, end)
+    return match[1] if match else ""
+
+
+def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
+    """The one decision about a stretch that looks like a street with its number, for every pattern.
+
+    A mark in front of a counted thing ends the street ("Gartenstraße. 3 Kinder"). The number is never the front of a
+    longer one: a phone number is left to the number rule, any other long number belongs to the address as a whole.
+    """
+    s = match.string
+    start, end = match.span(group)
+    digits = _DIGITS.search(s, start, end)
+    counted = _is_counted(_next_word(s, end)) or _NEXT_AMOUNT.match(s, end)
+    if digits is None and counted and _NUMBER_LAST.search(s, start, end):
+        return None  # "Spielplatz zwei Stunden"
+    if digits is not None and digits.start() > start:
+        marked = _MARKED.search(s, max(start, digits.start() - 12), digits.start())
+        if marked and counted and not _SURE_NUMBER.search(s, start, end):
+            return None
+    if digits is not None and digits.start() == start:
+        phone = _PHONE_START.search(s, max(0, start - 24), start)
+        if phone and not re.search(r"[,\n]\s*$", phone.group()) and sum(c.isdigit() for c in phone.group()) < 7:
+            return None  # the end of a phone number, not a postcode
+    long = _LONG_NUMBER.match(s, digits.start()) if digits is not None else None
+    # behind "12-14" one more small number is a new one: "12-14, 3. Stock"
+    most = 4 if digits is None or len(_DIGITS.findall(s[start:end])) == 1 else 6
+    if long is not None and long.end() > end and sum(c.isdigit() for c in long.group()) > most:
+        if long.group()[0] == "0":
+            return None
+        if _PHONE_PART.search(s, end, long.end()) is None:
+            end = long.end()
+    return [_Item(start, end, "ADRESSE", _fold(s[start:end]), s[start:end])]
 
 
 def _must_hide_date(
@@ -986,22 +1068,24 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
         return _whole("KENNZEICHEN")(match)
 
     def place(match: re.Match[str]) -> list[_Item] | None:
-        return None if _fold(match["last"]) in _DAY_WORDS else _whole("ADRESSE")(match)
+        follower = _next_word(match.string, match.end())
+        counts = follower[:1].isupper() and _is_counted(follower) and not _SURE_NUMBER.search(match.group())
+        return None if counts or _fold(match["last"]) in _DAY_WORDS else _address(match)
 
     def lane(match: re.Match[str]) -> list[_Item] | None:
         """A street without a street word. An unknown word is one for sure, a known one unless things are counted."""
-        last, more, follower = match["last"], match["more"], match["next"]
+        last, more = match["last"], match["more"]
+        follower = _next_word(match.string, match.end())
         if _fold(last) in _NO_LANE | _DAY_WORDS:
             return None
         if _allowed_word(last, False):
-            if _is_verb(last) and (match["prep"].casefold() in ("zum", "beim") or more[:-1].casefold().endswith("er")):
+            summer = more.rstrip(" -\n").casefold().endswith("er")
+            if _is_verb(last) and (summer or match["prep"].casefold() in ("zum", "beim", "vom")):
                 return None  # "zum schwimmen 16", "im sommer fahren 3"
-            if follower[:1].isupper():
-                return None  # "im Garten 3 Kinder"
-            counted = follower and last.islower() and _is_noun(follower) and not _is_verb(follower)
-            if counted and _fold(follower) not in _NO_COUNT | _DAY_WORDS:
-                return None  # "im garten 3 kinder"
-        return _whole("ADRESSE")(match)
+            sure = _SURE_NUMBER.search(match["number"])
+            if not sure and _is_counted(follower) and (follower[0].isupper() or last.islower()):
+                return None  # "im Garten 3 Kinder", "im garten 3 kinder"
+        return _address(match)
 
     def group(name: str, kind: str) -> _Make:
         return lambda m: [_Item(m.start(name), m.end(name), kind, _fold(m[name]), m[name])]
@@ -1028,11 +1112,12 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     claims.take(_PLATE, _whole("KENNZEICHEN"))
     claims.take(_SMALL_PLATE, small_plate)
     for pattern in _ADDRESSES:
-        claims.take(pattern, _whole("ADRESSE"))
+        claims.take(pattern, _address)
     for pattern in _PLACES:
         claims.take(pattern, place)
     claims.take(_LANE, lane)
-    claims.take(_LIVES_AT, group("place", "ADRESSE"))
+    claims.take(_HOUSE_ALONE, _address)
+    claims.take(_LIVES_AT, lambda m: _address(m, "place"))
     claims.take(_RUN, number)
     return sorted(claims.items)
 
@@ -1045,9 +1130,16 @@ def _is_link(found: str) -> bool:
 # ---- words ------------------------------------------------------------------------------------------------------
 
 _AFTER_TITLE: Final = re.compile(r"[^\w!?]{1,6}")  # "Frau Koch", "Fr. Koch", "Frau (Koch)", "Familie: Koch"
+_AFTER_COLON: Final = re.compile(r"\W{0,3}:\s\W{0,3}")
 _AFTER_NAME: Final = re.compile(r"\s{1,3}|\s?[-–/&+]\s?")
 _NOBLE: Final = frozenset({"von", "van", "de", "zu", "vom", "zum"})  # "Mika von Koch", "Frau van der Berg"
 _NOBLE_MORE: Final = frozenset({"der", "den", "dem"})
+# "Mika zum Ball" is on the way: behind these a known word is a surname only if it says where a family comes from
+_NOBLE_TO: Final = frozenset({"zu", "vom", "zum"})
+_LAND: Final = frozenset(
+    """acker bach baum berg brink bruch buehl burg busch damm eck feld felde fels forst grund hagen hain heide hof hoff
+    hohe holz horst kamp kreuz linde loh moor muehle rode stein steinen wald walde wiese winkel""".split()
+)
 _ABBREVIATIONS: Final = frozenset(
     """bzw evtl ggf ca inkl exkl str tel nr usw etc vgl max min std mo di mi do fr sa so jan feb apr jun jul aug sep
     sept okt nov dez abs betr""".split()
@@ -1171,12 +1263,18 @@ def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str]
             continue
         small = previous is not None and s[previous.start].islower() and word.islower()
         small = small and (i == len(tokens) or not s[tokens[i].start].isupper())
-        if before and not title and _is_name_context(before, gap, word, small):
+        # "Mika zum Ball" stays, "Mia vom Berg" does not; behind a title every noun is a name ("Frau zum Ball")
+        way = before != "title" and previous is not None and previous.folded in _NOBLE_TO
+        way = way and token.folded not in _LAND and _allowed_word(word, False)
+        if before and not title and not way and _is_name_context(before, gap, word, small):
             items.append(unknown)
             before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
             continue
         at = bisect_left(ends, token.start + 1)
-        start = _starts_sentence(s, previous, token.start, ends[at - 1] if at else 0)
+        claim_end = ends[at - 1] if at else 0
+        start = _starts_sentence(s, previous, token.start, claim_end)
+        if not start and _AFTER_COLON.fullmatch(s, max(previous.end if previous else 0, claim_end), token.start):
+            start = not _surname(word)  # "Frage: Wer kommt?", but "Kontakt: Stark" is a name
         if token.folded in plain or _allowed_word(word, start):
             # "KIND" typed in capitals leaves as "Kind": in capitals it is always a placeholder
             items.append(_Item(token.start, token.end, None, "", word.capitalize() if word in _KINDS else word))
@@ -1380,8 +1478,7 @@ def outgoing(
 _ANY_KIND: Final = "(?:" + "|".join(_KINDS) + ")"
 _PLACEHOLDER: Final = re.compile(rf"(?<!\w)({_ANY_KIND}_[1-9][0-9]*)(s?)(?!\w)")
 _ALMOST: Final = (
-    # in capitals it is always meant as a placeholder; "Kind1" and "kind-1" too, but "ein Kind 7 Jahre" is German
-    re.compile(rf"(?<![^\W_]){_ANY_KIND}\W{{0,5}}\d"),
+    # "Kind1" and "kind-1" are meant as a placeholder, but "ein Kind 7 Jahre" is German
     re.compile(rf"(?<![^\W_]){_ANY_KIND}[*\\-]{{0,3}}\d", re.IGNORECASE),
     # cut off: `outgoing` never sends such a word in capitals without a number, see `_items`
     re.compile(rf"(?<![^\W_]){_ANY_KIND}s?(?![^\W_])"),

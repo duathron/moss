@@ -352,7 +352,7 @@ def test_t7b_a_birthday_with_a_year_or_no_real_day_is_an_error(bad: object) -> N
         ("Mia-Sommer", "UNBEKANNT_1-UNBEKANNT_2"),
         ("Feldmann", "UNBEKANNT_1"),
         ("am 3. Till kommt", "am 3. UNBEKANNT_1 kommt"),
-        ("bitte: Nur Kuchen", "bitte: UNBEKANNT_1 Kuchen"),
+        ("bitte\nNur Kuchen", "bitte\nUNBEKANNT_1 Kuchen"),
     ],
 )
 def test_t8_unlisted_names_become_placeholders(text: str, want: str) -> None:

@@ -4,7 +4,10 @@
 """
 
 import ast
+import hashlib
 import runpy
+import shutil
+import sqlite3
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
@@ -16,7 +19,7 @@ import pytest
 from confirm_world import M1, M2, World
 from memory_world import dump, person, plan, rhythm, step, stock
 
-from moss import agenda, memory
+from moss import agenda, memory, store
 from moss.agenda import Item
 from moss.memory import Content, Word
 from moss.scheduler import TZ
@@ -168,8 +171,9 @@ def test_r6_the_days_around_a_clock_change_come_once_each(first: str, last: str)
 )
 def test_r7_a_yes_after_the_day_of_the_notice(yes: str, singles: list[str], daily: list[tuple[str, str]]) -> None:
     papers = rhythm(first_on=d("01-20"), lead_days=1, at=time(19, 0))
-    assert [x for x in days("02-02", "02-10") if single(papers, x.isoformat(), at(yes))] == [d(s) for s in singles]
-    assert told(papers, "02-02", "02-10", at(yes)) == [(d(a), d(b)) for a, b in daily]
+    since = yes[:5]  # a day before the yes would mean a wrong clock (A3)
+    assert [x for x in days(since, "02-10") if single(papers, x.isoformat(), at(yes))] == [d(s) for s in singles]
+    assert told(papers, since, "02-10", at(yes)) == [(d(a), d(b)) for a, b in daily]
 
 
 def test_r8_a_yes_three_days_after_the_notice_is_told_once_with_the_date() -> None:
@@ -392,6 +396,26 @@ def test_g2_only_dates_after_the_yes_are_missed(yes: str, missed: str | None) ->
     assert due.missed == (None if missed is None else d(missed))
 
 
+# ---- fix round 1: a yes that lies in the future, because the clock was ahead and is right again ------------------
+
+
+def test_a3_a_yes_later_than_today_counts_as_given_long_ago() -> None:
+    """Said on 7 April by a wrong clock; the step is due on Tuesday 30 March."""
+    for day in days("03-22", "04-06"):
+        for responsible in (True, False):
+            wrong = place(day, due="03-30", yes="04-07 20:00", responsible=responsible)
+            assert wrong == place(day, due="03-30", responsible=responsible), day
+    assert place("03-30", due="03-30", yes="04-07 20:00", own_yes=True).followup == EVENING
+
+
+def test_a3_a_rhythm_is_told_although_the_yes_lies_in_the_future() -> None:
+    papers = rhythm(first_on=d("03-30"), lead_days=0, at=time(19, 0))
+    yes = at("04-07 20:00")
+    assert told(papers, "03-28", "04-06", yes) == [(d("03-30"), d("03-30")), (d("04-06"), d("04-06"))]
+    assert [x for x in days("03-28", "04-06") if single(papers, x.isoformat(), yes)] == [d("03-30"), d("04-06")]
+    assert agenda.rhythm_due(papers, yes, d("04-01"), last_daily=d("03-28")).missed == d("03-30")
+
+
 # ---- task 3: the lists from the memory ---------------------------------------------------------------------------
 
 
@@ -402,8 +426,16 @@ def world(tmp_path: Path) -> Iterator[World]:
     w.close()
 
 
-def propose(w: World, content: Content, *, by: int | None = M1, private: bool = False, made: datetime = EARLY) -> int:
-    number = memory.propose(w.conn, content, created_by=by, private=private, health=False, now=int(made.timestamp()))
+def propose(
+    w: World,
+    content: Content,
+    *,
+    by: int | None = M1,
+    private: bool = False,
+    made: datetime = EARLY,
+    health: bool = False,
+) -> int:
+    number = memory.propose(w.conn, content, created_by=by, private=private, health=health, now=int(made.timestamp()))
     assert number is not None
     return number
 
@@ -436,7 +468,9 @@ def daily(w: World, member: int, day: str, last: str | None = None) -> tuple[Ite
 
 
 def weekly(w: World, member: int, day: str, shown: dict[int, date] | None = None) -> tuple[Item, ...]:
-    return agenda.weekly(w.conn, member, d(day), shown=shown or {})
+    """`shown` by number only: seen by both parents on the same day."""
+    seen = {(m, number): on for number, on in (shown or {}).items() for m in (M1, M2)}
+    return agenda.weekly(w.conn, member, d(day), shown=seen)
 
 
 def singles(w: World, member: int, day: str) -> tuple[Item, ...]:
@@ -540,7 +574,7 @@ def test_l9_an_empty_day_is_an_empty_list(world: World) -> None:
 
 def lists(w: World, member: int) -> list[tuple[Item, ...]]:
     """Every list on every day the entries of the tests below touch."""
-    shown = {n: d("02-07") for n in range(1, 40)}
+    shown = {(m, n): d("02-07") for n in range(1, 40) for m in (M1, M2)}
     return [
         found
         for day in days("02-01", "02-28")
@@ -968,6 +1002,7 @@ def test_l10_calculating_writes_nothing(world: World) -> None:
 
 MAY_IMPORT = {
     "argparse",
+    "os",
     "sys",
     "calendar",
     "collections.abc",
@@ -979,7 +1014,6 @@ MAY_IMPORT = {
 }
 MAY_IMPORT |= {"moss.memory", "moss.scheduler", "moss.store"}
 MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
-READ_ONLY = "PRAGMA query_only = ON"
 
 
 def source_problems(source: str) -> list[str]:
@@ -992,14 +1026,15 @@ def source_problems(source: str) -> list[str]:
             out += sorted(str(n) for n in names - MAY_IMPORT)
             if node.module == "moss.memory":
                 out += [a.name for a in node.names if not a.name[0].isupper()]
+            if node.module == "moss.store":
+                out += [a.name for a in node.names if a.name in ("open_store", "migrate", "scrub")]
             if node.module == "moss.scheduler":
                 out += [a.name for a in node.names if a.name != "TZ"]
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "memory":
             if node.attr not in MAY_USE and not node.attr[0].isupper():
                 out.append(node.attr)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and "execute" in node.func.attr:
-            if [a.value for a in node.args if isinstance(a, ast.Constant)] != [READ_ONLY]:
-                out.append(node.func.attr)
+            out.append(node.func.attr)
         if isinstance(node, ast.Name) and node.id in ("getattr", "logging", "__import__"):
             out.append(node.id)
     return out
@@ -1022,6 +1057,7 @@ def test_l10_the_source_reads_only() -> None:
         "from moss.channel import Outbound",
         "from moss.memory import claim_notice",
         "from moss.scheduler import tick",
+        "from moss.store import open_store",
         "memory.claim_notice(c, 1, 'daily', 0, d, counts=False, now=0)",
         "memory.mark_asked_again(c, 1, 1, 0)",
         "memory.names(c)",
@@ -1032,3 +1068,280 @@ def test_l10_the_source_reads_only() -> None:
 )
 def test_l10_null_control_each_plant_is_found(plant: str) -> None:
     assert source_problems(SOURCE + "\n" + plant + "\n") != []
+
+
+# ---- fix round 1: the lists --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stamp", [int(at("04-07 20:00").timestamp()), 253402300799])  # the last one the store takes
+def test_a3_the_lists_after_the_clock_was_corrected(world: World, stamp: int) -> None:
+    todo(world, "Kerzen", "03-30", owner="both")
+    add(world, rhythm("Tonne", first_on=d("03-30"), lead_days=0))
+    propose(world, plan("Chat", target_on=d("05-01")))
+
+    def everything() -> list[tuple[Item, ...]]:
+        return [f(world, M1, x) for x in ("03-28", "03-30", "03-31", "04-04") for f in (daily, singles, weekly)]
+
+    expected = everything()
+    assert brief(expected[3]) == [("today", "Kerzen"), ("rhythm", "Tonne")]
+    world.conn.execute("UPDATE entry SET decided_at = ? WHERE decided_at IS NOT NULL", (stamp,))
+    world.conn.execute("DROP TRIGGER entry_fixed")
+    world.conn.execute("UPDATE entry SET created_at = ?", (stamp,))
+    assert everything() == expected
+
+
+@pytest.mark.parametrize("health", [True, False])
+def test_every_item_carries_the_health_of_its_entry(world: World, health: bool) -> None:
+    add(world, plan("Knie", steps=(step(due_on=d("02-10")),)), health=health)
+    add(world, rhythm(first_on=d("02-10"), lead_days=0), health=health)
+    add(world, stock(amount=0), health=health)
+    for origin in ("person", "outlook"):
+        propose(world, plan(origin=origin), health=health)
+    propose(world, stock("Salbe"), health=health)
+    found = daily(world, M1, "02-10", "01-14") + weekly(world, M1, "02-07") + singles(world, M1, "02-10")
+    assert {i.kind for i in found} == {"step", "rhythm", "stock", "plan"}
+    assert {i.block for i in found} == {"today", "rhythm", "stock", "week", "again", "new", "followup"}
+    assert {i.health for i in found} == {health}
+
+
+def test_a5_known_open_one_unreadable_row_stops_the_lists_of_both_parents(world: World) -> None:
+    """Loud, never a list with a hole. `memory.entries` reads a row before it asks who may see it, so even a private
+    row of the other parent does it. If this test turns red because M1 gets a list: strike the residual."""
+    hidden = add(world, plan("Geheim"), by=M2, private=True, yes_by=M2)
+    todo(world, "Kerzen", "02-10", owner="both")
+    world.conn.execute("DELETE FROM plan WHERE entry_id = ?", (hidden,))
+    for member in (M1, M2):
+        with pytest.raises(TypeError) as caught:
+            daily(world, member, "02-10")
+        assert "Geheim" not in str(caught.value)
+
+
+# ---- fix round 1: the command only looks -------------------------------------------------------------------------
+
+BROKEN = (5, "", "moss-agenda: the lists could not be calculated\n")
+
+
+def folder(path: Path) -> dict[str, tuple[int, int, bytes]]:
+    """Everything in the folder of the store: names, rights, times and bytes."""
+    found = {}
+    for p in sorted(path.parent.iterdir()):
+        info = p.stat()
+        found[p.name] = (info.st_mode, info.st_mtime_ns, p.read_bytes())
+    return found
+
+
+def test_a1_an_error_prints_one_fixed_line_and_no_content(world: World, command: Command) -> None:
+    hidden = add(world, plan("Quastenflosser"), by=M2, private=True, yes_by=M2)
+    world.conn.execute(
+        "UPDATE plan SET title = CAST(CAST(title AS BLOB) || x'FF' AS TEXT) WHERE entry_id = ?", (hidden,)
+    )
+    with pytest.raises(sqlite3.OperationalError, match="Quastenflosser"):  # what must not reach the screen
+        daily(world, M1, "02-10")
+    world.close()
+    assert command(M1) == command(M2) == BROKEN
+    assert command(2**70) == BROKEN
+
+
+def test_a2_the_command_leaves_a_closed_store_as_it_is(world: World, command: Command) -> None:
+    todo(world, "Kerzen", "03-28", owner="both")
+    world.conn.execute("INSERT INTO app_meta (key, value) VALUES ('scrub_due', '7')")  # a start would work it off
+    world.close()
+    before = folder(world.path)
+    assert list(before) == ["m.db"]
+    code, out, err = command(M1)
+    assert (code, err, "Kerzen" in out) == (0, "", True)
+    assert folder(world.path) == before
+
+
+def left_behind(world: World, tmp_path: Path, *names: str) -> Path:
+    """The files as a moss that was killed leaves them: the last writes are in the WAL only."""
+    target = tmp_path / "left"
+    target.mkdir(mode=0o700)
+    for name in names:
+        shutil.copy2(world.path.with_name(name), target / name)
+    return target / "m.db"
+
+
+def test_a2_the_command_sees_the_wal_and_leaves_it(world: World, command: Command, tmp_path: Path) -> None:
+    world.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    todo(world, "Kerzen", "03-28", owner="both")
+    path = left_behind(world, tmp_path, "m.db", "m.db-wal", "m.db-shm")
+    before = folder(path)
+    code, out, err = command(M1, path=path)
+    assert (code, err, "Kerzen" in out) == (0, "", True)
+    assert folder(path) == before
+
+
+def test_a2_a_wal_that_cannot_be_read_without_writing_is_refused(
+    world: World, command: Command, tmp_path: Path
+) -> None:
+    todo(world, "Kerzen", "03-28", owner="both")
+    path = left_behind(world, tmp_path, "m.db", "m.db-wal")
+    before = folder(path)
+    assert command(M1, path=path) == (3, "", "moss-agenda: database was not closed, start moss once\n")
+    assert folder(path) == before
+
+
+def test_a2_an_unfinished_rollback_journal_is_refused(world: World, command: Command) -> None:
+    world.close()
+    world.path.with_name("m.db-journal").write_bytes(b"x")
+    before = folder(world.path)
+    assert command(M1) == (3, "", "moss-agenda: database was not closed, start moss once\n")
+    assert folder(world.path) == before
+
+
+@pytest.mark.parametrize(
+    ("version", "message"),
+    [
+        (0, "database schema is not the current one"),
+        (6, "database schema is not the current one"),
+        (99, "database schema is newer than this moss"),
+    ],
+)
+def test_a2_another_schema_is_refused_and_not_changed(
+    command: Command, tmp_path: Path, version: int, message: str
+) -> None:
+    home = tmp_path / "other"
+    home.mkdir(mode=0o700)
+    path = home / "m.db"
+    if version == 0:
+        path.touch(mode=0o600)  # an empty file
+    else:
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:version])
+            conn = store.open_store(path)
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.close()
+    before = folder(path)
+    assert list(before) == ["m.db"]
+    assert command(M1, path=path) == (3, "", f"moss-agenda: {message}\n")
+    assert folder(path) == before
+
+
+def test_a6_a_file_set_to_read_only_keeps_no_trace_that_stops_moss(world: World, command: Command) -> None:
+    todo(world, "Kerzen", "03-28", owner="both")
+    world.close()
+    world.path.chmod(0o400)
+    before = folder(world.path)
+    code, out, err = command(M1)
+    assert (code, err, "Kerzen" in out) == (0, "", True)
+    assert folder(world.path) == before
+    world.path.chmod(0o600)
+    store.open_store(world.path, create=False).close()
+
+
+# ---- fix round 1, M3: what one parent sees never depends on what is private to the other -------------------------
+
+
+class Sundays:
+    """What V10 will do with the weekly lists: calculate both, send, then remember per person what was shown."""
+
+    def __init__(self, w: World, *, marks: bool = True) -> None:
+        self.w, self.marks = w, marks
+        self.shown: dict[tuple[int, int], date] = {}
+
+    def send(self, day: date) -> dict[int, tuple[Item, ...]]:
+        found = {m: agenda.weekly(self.w.conn, m, day, shown=self.shown) for m in (M1, M2)}
+        now = int(datetime.combine(day, EVENING, TZ).timestamp())
+        for member, items in found.items():
+            for item in items:
+                if item.block == "new":
+                    self.shown.setdefault((member, item.number), day)
+                if item.block == "again" and self.marks:
+                    memory.mark_asked_again(self.w.conn, member, item.number, now)
+        return found
+
+
+def idea(title: str, target: str = "2028-01-01", **changes: Any) -> memory.Plan:
+    return plan(title, **({"origin": "outlook", "target_on": d(target)} | changes))
+
+
+def pick(*key: object, below: int) -> int:
+    """The same invented number for the same key, on every machine."""
+    return int.from_bytes(hashlib.sha256(repr(key).encode()).digest()[:8]) % below
+
+
+def family(base: Path, seed: int, *, secret: bool, others: bool, marks: bool) -> list[tuple[Item, ...]]:
+    """Every list of parent 2 over ten Sundays and the days between. Without `secret` the private entries of parent 1
+    are forgotten at once, so that all numbers stay the same."""
+    base.mkdir()
+    w = World(base)
+    sundays, out = Sundays(w, marks=marks), []
+    for week in range(10):
+        sunday = d("02-07") + timedelta(days=7 * week)
+        monday = datetime.combine(sunday - timedelta(days=6), time(12, 0), TZ)
+        for n in range(pick(seed, week, "count", below=24)):
+            key = (seed, week, n)
+            private = pick(*key, "private", below=2) == 1
+            by = (M1, M2)[pick(*key, "by", below=2)] if others or not private else M1
+            origin = ("outlook", "code", "outlook", "code", "person", "text")[pick(*key, "origin", below=6)]
+            target = sunday + timedelta(days=pick(*key, "target", below=90))
+            due = sunday + timedelta(days=pick(*key, "due", below=20) - 5)
+            content = plan(f"Idee {key}", origin=origin, target_on=target, steps=(step(due_on=due),))
+            if pick(*key, "active", below=4) == 0:
+                content = replace(content, target_on=d("2029-01-01"))
+                number = add(w, content, by=by, private=private, yes=monday, yes_by=by)
+            else:
+                number = propose(w, content, by=by, private=private, made=monday)
+            if private and by == M1 and not secret:
+                assert memory.forget(w.conn, M1, entry_id=number)
+        out.append(sundays.send(sunday)[M2])
+        for day in days(sunday.isoformat(), (sunday + timedelta(days=6)).isoformat()):
+            out += [agenda.daily(w.conn, M2, day, last_daily=None), agenda.singles(w.conn, M2, day)]
+    w.close()
+    return out
+
+
+def same_for_parent_2(tmp_path: Path, seed: int, **options: bool) -> None:
+    without = family(tmp_path / "without", seed, secret=False, **options)
+    assert family(tmp_path / "with", seed, secret=True, **options) == without
+    blocks = {i.block for items in without for i in items}
+    assert {"new", "more", "again", "today"} <= blocks  # the family is not too quiet to show anything
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_m3_private_entries_of_one_parent_change_no_list_of_the_other(tmp_path: Path, seed: int) -> None:
+    """Both have private entries. Without the one mark per proposal of V3, see the known-open below."""
+    same_for_parent_2(tmp_path, seed, others=True, marks=False)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_m3_with_the_marks_of_v3_when_only_one_parent_has_private_entries(tmp_path: Path, seed: int) -> None:
+    same_for_parent_2(tmp_path, seed, others=False, marks=True)
+
+
+@pytest.mark.parametrize("secret", [False, True])
+def test_m3_the_case_of_the_gate_two_weeks(world: World, secret: bool) -> None:
+    """Parent 2 hides Z, and parent 1 may hide X: for parent 2, C is a title first and shown in full a week later."""
+    if secret:
+        propose(world, idea("X", "03-01"), private=True)
+    propose(world, idea("Z", "03-01"), by=M2, private=True)
+    for title in ("A", "B", "C"):
+        propose(world, idea(title), by=None)
+    sundays = Sundays(world)
+    first, second = (sundays.send(d(x))[M2] for x in ("02-07", "02-14"))
+    assert brief(first) == [("new", "Z"), ("new", "A"), ("new", "B"), ("more", "C")]
+    assert brief(second) == [("again", "Z"), ("again", "A"), ("again", "B"), ("new", "C")]
+
+
+@pytest.mark.parametrize(("secret", "third"), [(False, []), (True, [("again", "C")])])
+def test_m3_known_open_the_one_mark_per_proposal(world: World, secret: bool, third: list[tuple[str, str]]) -> None:
+    """The smallest case that remains. Without X, parent 1 is asked about C again a week earlier; V3 keeps one mark for
+    both, so C is over before parent 2 is asked again. If both cases become the same: strike the residual."""
+    if secret:
+        propose(world, idea("X", "03-01"), private=True)
+    propose(world, idea("Z", "03-01"), by=M2, private=True)
+    for title in ("A", "B", "C"):
+        propose(world, idea(title), by=None)
+    sundays = Sundays(world)
+    assert [brief(sundays.send(d(x))[M2]) for x in ("02-07", "02-14", "02-21")][2] == third
+
+
+def test_m3_known_open_a_proposal_can_end_before_one_parent_saw_it_in_full(world: World) -> None:
+    """The same mark: six private ideas of parent 2 come first, and parent 1 has been asked about C twice by then."""
+    for n in range(6):
+        propose(world, idea(f"Z{n}", "03-01"), by=M2, private=True)
+    propose(world, idea("C"), by=None)
+    sundays = Sundays(world)
+    seen = [[i.block for i in sundays.send(d(x))[M2] if i.text == "C"] for x in ("02-07", "02-14", "02-21")]
+    assert seen == [["more"], ["more"], []]

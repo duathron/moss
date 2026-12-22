@@ -4,9 +4,16 @@
 - Days are calendar days in Berlin, never 24 hours. Sums of days are plain integers (`date.toordinal`), because a huge
   stock or a rhythm at the end of the calendar would stop `date` with an error, and with it the whole list.
 - Everything is read as the person who gets the briefing, so `memory.visible_to` alone decides about private entries.
+- Known-open: one unreadable row in the store stops the lists with an error, for both parents, because the memory reads
+  a row before it asks who may see it. Never a list with a hole. V10 must calculate per person, catch the error and tell
+  the parents that the briefing failed. It logs only the type: the text of such an error can hold stored content.
+- Known-open: the memory keeps one "asked again" per proposal, not one per parent. Where both have private proposals it
+  can come from the parent who was asked first, and end a proposal the other has seen in full only once or not at all.
 """
 
 import argparse
+import os
+import sqlite3
 import sys
 from calendar import monthrange
 from collections.abc import Mapping
@@ -19,12 +26,13 @@ from typing import Final, Literal
 from moss import memory
 from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
 from moss.scheduler import TZ
-from moss.store import StoreError, open_store
+from moss.store import MIGRATIONS, StoreError, _check_dir, _check_header, _check_owner, _open_file
 
 MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
 EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
 OVERDUE_DAYS: Final = 3
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
+LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
 MAX_NEW: Final = 3  # new proposals per person and weekly briefing, over all sources
 URGENT_DAYS: Final = 28  # a check-up this close to its latest day comes before every other new proposal
 
@@ -36,6 +44,11 @@ def _last_before(last_daily: date | None, today: date) -> int:
     """The day of the last daily briefing before this one. None, today or later (clock set back): no gap."""
     yesterday = today.toordinal() - 1
     return yesterday if last_daily is None else min(last_daily.toordinal(), yesterday)
+
+
+def _corrected(yes: datetime, today: date) -> datetime:
+    """A yes after today was stamped by a clock that ran ahead. It was given, so it counts as one from long ago."""
+    return yes if yes.toordinal() <= today.toordinal() else datetime.min.replace(tzinfo=yes.tzinfo)
 
 
 def _first_morning(yes: datetime) -> int:
@@ -62,6 +75,7 @@ def placement(
 
     `yes` is Berlin time. `own_yes`: this person said it.
     """
+    yes = _corrected(yes, today)
     due, now = due_on.toordinal(), today.toordinal()
     sunday = today.isoweekday() == 7
     age = now - max(due, yes.toordinal())
@@ -118,6 +132,7 @@ class RhythmDue:
 
 def rhythm_due(rhythm: Rhythm, yes: datetime, today: date, *, last_daily: date | None) -> RhythmDue:
     """What a rhythm has to say today (E22). `yes` is Berlin time."""
+    yes = _corrected(yes, today)
     now, morning, before = today.toordinal(), _first_morning(yes), _last_before(last_daily, today)
 
     def untold(term: int) -> bool:
@@ -183,6 +198,7 @@ class Item:
     number: int
     text: str
     shows_on: date
+    health: bool  # must never reach Claude
     on: date | None = None
     until: date | None = None
     at: time | None = None
@@ -201,7 +217,7 @@ def _read(conn: Connection, member_id: int, kind: Kind, status: Status) -> tuple
 
 
 def _berlin(at: int | None) -> datetime:
-    return datetime.fromtimestamp(at or 0, TZ)  # never None for an active entry: the store checks that
+    return datetime.fromtimestamp(min(at or 0, LATEST), TZ)  # never None for an active entry: the store checks that
 
 
 def _by_day(item: Item) -> tuple[date, int, str]:
@@ -243,6 +259,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 step.id,
                 step.text,
                 day,
+                head.health,
                 on=step.due_on,
                 title=plan.title,
                 owner=owner,
@@ -257,7 +274,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
 
 def _rhythms(conn: Connection, member_id: int, day: date) -> list[tuple[Rhythm, datetime, Item]]:
     return [
-        (head.content, _berlin(head.decided_at), Item("rhythm", "rhythm", head.id, head.content.text, day))
+        (head.content, _berlin(head.decided_at), Item("rhythm", "rhythm", head.id, head.content.text, day, head.health))
         for head in _read(conn, member_id, "rhythm", "active")
         if isinstance(head.content, Rhythm)
     ]
@@ -271,7 +288,8 @@ def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None
             due = stock_due(head.content, day)
             yes = _berlin(head.decided_at)
             place = placement(due.order_on, yes, day, last_daily=last_daily, responsible=True, own_yes=False)
-            item = Item("stock", "stock", head.id, head.content.label, day, on=due.order_on, days_left=due.days_left)
+            item = Item("stock", "stock", head.id, head.content.label, day, head.health, on=due.order_on)
+            item = replace(item, days_left=due.days_left)
             found.append((place, item))
     return sorted(found, key=lambda pair: _by_day(pair[1]))
 
@@ -304,10 +322,11 @@ def singles(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
     return (*sorted(followups, key=_by_clock), *sorted(rhythms, key=_by_clock))
 
 
-def weekly(conn: Connection, member_id: int, day: date, *, shown: Mapping[int, date]) -> tuple[Item, ...]:
+def weekly(conn: Connection, member_id: int, day: date, *, shown: Mapping[tuple[int, int], date]) -> tuple[Item, ...]:
     """The weekly briefing: from tomorrow to the next Sunday, on a Sunday also what is still open today.
 
-    `shown`: the day a proposal was first shown in full, by its number.
+    `shown`: the day a proposal was first shown in full, by member and number (V10: `shown-<member>-<number>`). Only
+    this member's days count: what the other parent was shown can depend on what is private to them.
     """
     open_now, week, unowned = [], [], []
     now, end = day.toordinal(), _week_end(day)
@@ -326,18 +345,20 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Mapping[int, d
     return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown))
 
 
-def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[int, date]) -> list[Item]:
+def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[tuple[int, int], date]) -> list[Item]:
     """The open proposals this person may see, and only then the limit: what is private must not take a place that the
     other parent would notice."""
     now = int(datetime.combine(day, EVENING, TZ).timestamp())
-    sunday = day.toordinal() - day.isoweekday() % 7  # of this weekly briefing, also when it is caught up later
+    now_day = day.toordinal()
+    sunday = now_day - day.isoweekday() % 7  # of this weekly briefing, also when it is caught up later
     again: list[Item] = []
     new: list[tuple[tuple[bool, date, int], Item]] = []
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
+        # today the second half alone would do; what "open" means stays the decision of the memory
         if not memory.is_open(head, now) or head.asked_again_at is not None:
             continue
-        item = Item("again", head.kind, head.id, memory.label(head.content), day)
+        item = Item("again", head.kind, head.id, memory.label(head.content), day, head.health)
         if isinstance(head.content, Plan):
             plan, checkup = head.content, head.content.kind == "checkup"
             latest = plan.target_on if plan.end_on is None else plan.end_on
@@ -346,13 +367,13 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[int, 
             item = replace(item, title=plan.title, on=plan.target_on, until=plan.end_on, fixed=plan.target_fixed)
             item = replace(item, checkup=checkup, child=plan.about if checkup else None)
             if plan.origin in ("outlook", "code"):
-                if shown.get(head.id, day) < day:
+                if shown.get((member_id, head.id), day) < day:
                     again.append(item)
                 else:
-                    urgent = checkup and latest.toordinal() - day.toordinal() <= URGENT_DAYS
+                    urgent = checkup and latest.toordinal() - now_day <= URGENT_DAYS
                     new.append(((not urgent, latest if urgent else max(plan.target_on, day), head.id), item))
                 continue
-        if _berlin(head.created_at).toordinal() < sunday:  # what a parent said this week is still fresh
+        if not sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             again.append(item)
     ranked = [item for _, item in sorted(new, key=lambda pair: pair[0])]
     return [
@@ -406,6 +427,48 @@ def _preview(conn: Connection, member_id: int, day: date) -> str:
     return "\n".join(out) + "\n"
 
 
+def _look_at(path: Path) -> Connection:
+    """The store read-only, without a single change in its folder: `open_store` migrates, scrubs and makes files.
+
+    A closed store is one file, and `immutable` keeps SQLite from making the other two. Next to a running or killed moss
+    both exist: they are read as they are. A WAL alone could only be read by writing, so moss itself has to do that.
+    """
+    _check_dir(path.parent)
+    fd = _open_file(path, create=False)
+    try:
+        _check_header(fd, path)
+    finally:
+        os.close(fd)
+    size = {end: p.stat().st_size for end in ("-wal", "-shm", "-journal") if (p := Path(f"{path}{end}")).exists()}
+    if size.get("-journal") or (size.get("-wal") and "-shm" not in size):
+        raise StoreError("database was not closed, start moss once")
+    how = "readonly_shm=1" if "-wal" in size and "-shm" in size else "immutable=1"
+    conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&{how}", uri=True, autocommit=True, timeout=5.0)
+    try:
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+        if _check_owner(conn) != len(MIGRATIONS):
+            raise StoreError("database schema is not the current one")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _run(path: Path, member_id: int, day: date) -> int:
+    conn = _look_at(path)
+    try:
+        if not memory.is_active_member(conn, member_id):
+            print("moss-agenda: no such active member", file=sys.stderr)
+            return 4
+        out = _preview(conn, member_id, day)
+    finally:
+        conn.close()
+    sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
+    sys.stdout.write(out)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="moss-agenda")
     parser.add_argument("--db", type=Path, required=True)
@@ -413,21 +476,13 @@ def main() -> int:
     parser.add_argument("--day", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     try:
-        conn = open_store(args.db, create=False)
-    except StoreError as exc:
+        return _run(args.db, args.member, args.day)
+    except StoreError as exc:  # always one of the fixed messages
         print(f"moss-agenda: {exc}", file=sys.stderr)
         return 3
-    try:
-        conn.execute("PRAGMA query_only = ON")
-        if not memory.is_active_member(conn, args.member):
-            print("moss-agenda: no such active member", file=sys.stderr)
-            return 4
-        out = _preview(conn, args.member, args.day)
-    finally:
-        conn.close()
-    sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
-    sys.stdout.write(out)
-    return 0
+    except Exception:  # its text can hold what is stored, also what is private to the other parent
+        print("moss-agenda: the lists could not be calculated", file=sys.stderr)
+        return 5
 
 
 if __name__ == "__main__":

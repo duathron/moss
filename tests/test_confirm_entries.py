@@ -865,11 +865,12 @@ def test_no_character_of_unicode_joins_two_numbers_or_vanishes_with_a_value() ->
     wrong: list[str] = []
     count: Counter[str] = Counter()
     for c in map(chr, range(sys.maxunicode + 1)):
+        if not is_visible(c):  # `_text` asks `text_ok` first; `test_visible.py` W1 holds that it refuses each of these
+            count["invisible"] += 1
+            continue
         between, before, category = stored(f"1{c}5"), stored(f"{c}5"), unicodedata.category(c)
         same = unicodedata.normalize("NFC", c)
-        if not is_visible(c):
-            fate, right = "invisible", between is None and before is None
-        elif category[0] == "M":  # a mark on the 1, no character of its own
+        if category[0] == "M":  # a mark on the 1, no character of its own
             fate, right = "mark", between == "15" and before == "5"
         elif between is None:
             fate, right = "refused", (before is None or c in "′″‴⁗") and c not in PUNCTUATION
@@ -884,6 +885,7 @@ def test_no_character_of_unicode_joins_two_numbers_or_vanishes_with_a_value() ->
             wrong.append(f"U+{ord(c):04X} {between!r} {before!r}")
     assert wrong == []
     assert count.total() == 0x110000
+    assert [stored(f"1{c}5") for c in "\u200b\u202e\n\0\ud800\ue000\u0378\u3164"] == [None] * 8
     assert all(count[fate] > 500 for fate in ("invisible", "mark", "refused", "space", "kept"))
 
 

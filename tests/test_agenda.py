@@ -436,6 +436,7 @@ def propose(
     made: datetime = EARLY,
     health: bool = False,
 ) -> int:
+    health = health or (isinstance(content, memory.Plan) and content.kind == "checkup")  # the memory insists on it
     number = memory.propose(w.conn, content, created_by=by, private=private, health=health, now=int(made.timestamp()))
     assert number is not None
     return number

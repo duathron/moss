@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.14"
+      # after a merge the tests run in one process, in their fixed order; empty = the default of check.sh
+      PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ github.event_name == 'push' && '0' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

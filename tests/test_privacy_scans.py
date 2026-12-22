@@ -195,4 +195,4 @@ def test_the_health_list_is_plain_text_without_doubles() -> None:
     text = (SRC / "wordlists" / "gesundheit.txt").read_text(encoding="utf-8")
     entries = [line for line in text.splitlines() if line and not line.startswith("#")]
     assert len(entries) == len(set(entries)) > 250
-    assert all(e.lstrip("*!").replace(" ", "").isalnum() and e == e.lower().strip() for e in entries)
+    assert all(e.strip("*").removeprefix("!").replace(" ", "").isalnum() and e == e.lower().strip() for e in entries)

@@ -143,19 +143,19 @@ def test_t5_short_words_do_not_melt_into_a_name() -> None:
     assert out("ja, an uns", names=(person("Jaan"),)) == "ja, an uns"
 
 
-KITA, PRAXIS = thing("Einrichtung", "Kita Sonnenschein"), thing("Praxis", "Praxis am Park")
+KITA, PRAXIS = thing("Einrichtung", "Kita Wutzelhausen"), thing("Praxis", "Praxis Drosselbart")
 
 
 def test_t5b_parts_of_places_count_and_generic_words_do_not() -> None:
     names = (KITA, PRAXIS)
-    assert out("Sonnenschein hat zu", names=names) == "KITA_1 hat zu"
-    assert out("Kita Sonnenschein hat zu", names=names) == "KITA_1 hat zu"
+    assert out("Wutzelhausen hat zu", names=names) == "KITA_1 hat zu"
+    assert out("Kita Wutzelhausen hat zu", names=names) == "KITA_1 hat zu"
     assert out("die Kita hat zu", names=names) == "die Kita hat zu"
-    assert reason(send("im Park", names=names)) == "health"
+    assert reason(send("bei Drosselbart", names=names)) == "health"
 
 
-def test_t5b_null_control_without_the_practice_the_park_stays() -> None:
-    assert out("im Park", names=(KITA,)) == "im Park"
+def test_t5b_null_control_without_the_practice_the_word_is_only_unknown() -> None:
+    assert out("bei Drosselbart", names=(KITA,)) == "bei UNBEKANNT_1"
 
 
 # ---- T6: patterns -----------------------------------------------------------------------------------------------
@@ -475,7 +475,7 @@ def test_t10_harmless_counterparts_are_sent(text: str) -> None:
 
 
 def test_t10_the_practice_and_the_flag_count_too() -> None:
-    assert privacy.is_health("im Park", (PRAXIS,)) and not privacy.is_health("im Park", ())
+    assert privacy.is_health("bei Drosselbart", (PRAXIS,)) and not privacy.is_health("bei Drosselbart", ())
     assert reason(send(piece("Kuchen", health=True))) == "health"
 
 
@@ -806,4 +806,5 @@ def test_mixed_texts_never_show_more_than_known_words() -> None:
         assert not any(LISTED.fullmatch(w) for w in words), (text, result.texts)
         assert all(is_known(w, True) or is_known(w.capitalize(), False) for w in words), (text, result.texts)
         assert "2019" not in rest and "2345678" not in rest and "0171" not in rest, (text, result.texts)
-        assert privacy.restore(result, [(result.texts[0], 10_000)]) is not None, (text, result.texts)
+        reply = " ".join(p for p in re.findall(r"[A-Z]+_[0-9]+", result.texts[0]) if p[:4] not in ("EMAI", "LINK"))
+        assert privacy.restore(result, [(reply, 10_000)]) is not None, (text, result.texts)

@@ -345,6 +345,30 @@ def pytest_runtest_protocol(item):
     assert "broken worker: internal error" in out
 
 
+PLANT_LOCK_STATE = """import os
+from pathlib import Path
+
+import netguard
+
+ON = all(getattr(o, a) is netguard._WRAPPERS.get(n) for n, (o, a) in netguard.GUARDED.items())
+Path("lock-" + os.environ["PYTEST_XDIST_WORKER"]).write_text(str(ON))
+"""
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_network_lock_is_on_in_every_worker_before_the_first_test_file(copy: Path, installed: bool) -> None:
+    # False is the null control: without the line in conftest.py every worker reads its test files with the lock off
+    (copy / "tests/test_a_first.py").write_text(PLANT_LOCK_STATE)
+    conftest = copy / "tests/conftest.py"
+    text = conftest.read_text()
+    assert text.count("\nnetguard.install()") == 1
+    if not installed:
+        conftest.write_text(text.replace("\nnetguard.install()", "\nlen(netguard.GUARDED)"))
+    _, out = run_check(copy, workers=3)
+    states = {p.name: p.read_text() for p in copy.glob("lock-*")}
+    assert states == dict.fromkeys(("lock-gw0", "lock-gw1", "lock-gw2"), str(installed)), out
+
+
 @pytest.mark.parametrize("workers", [2, 0])
 def test_check_red_on_a_hanging_test_and_no_process_stays(copy: Path, workers: int) -> None:
     # the shipped limit is 30 s; two seconds here, so the test stays short

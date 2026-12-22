@@ -4,7 +4,8 @@ The lists stand in `wordlists/`:
 - `words-1.txt` to `words-9.txt`: the file `words` of https://github.com/enz/german-wordlist, commit
   1071d87d9535b57b80ec076c699f2578a28ee9dc, unchanged and cut into nine parts at line ends. CC0 1.0, see `cc0.txt`.
 - `removed.txt`, `cities.txt`: first names, surnames and cities that stand in that list but are no ordinary words, and
-  words made from them ("Fritzchen", "Kölner"). One name per line, behind it the forms that stay allowed because they
+  words made from them ("Fritzchen", "Kölner"). A name that is a rare word too ("Knauer") counts as a name; the script
+  below says how rare is measured. One name per line, behind it the forms that stay allowed because they
   are words of their own ("Frank frank"). "^" in front: only at the start of a sentence ("^Groß").
 - `extra.txt`: abbreviations and household words the list does not have.
 - `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
@@ -31,8 +32,8 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "removed.txt": "b305ede23773ae212867476a7f69e6808f2123a01841b718b3d3136e83fa9a37",
-    "surnames.txt": "97f2ec714702cc3e36f2424b76f9c3568354bb13b654d7732e12d11bc26e044a",
+    "removed.txt": "17b444538d234840389d2f2ecf46c7e9448539d1efe43e7df68342e0a14106b6",
+    "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
     "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
     "words-3.txt": "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",

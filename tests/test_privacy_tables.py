@@ -1,0 +1,547 @@
+"""Five tables of forms with the result each one must have, written from the rules and not from the code.
+
+Every wrong answer in these rows of the filter came from a change that was measured in one direction only. So a
+cell says what must be hidden and what must stay. The full run is a script outside the repo; here every n-th cell runs.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterator
+from datetime import date
+from itertools import product
+from typing import NamedTuple
+
+import pytest
+
+from moss import privacy
+
+
+class Cell(NamedTuple):
+    table: str
+    group: str  # what the cell is about, for reading differences
+    text: str
+    words: str  # the words in question: the street, the word behind the name or what stands beside a date
+    number: str  # the house number, or the date itself
+    # for a date also "rest 10 4": only these parts of the text's dates stay
+    want: str  # "hidden", "number" (only the number stays), "word" (only the words stay) or "stays"
+    kept: str = ""  # what must still be there beside a hidden birthday
+
+
+# ---- streets: words in front x kind of place x mark x number x what follows ----------------------------------------
+
+STREETS = {
+    "ending": ["Bahnhofstraße", "Hauptstraße", "Marktplatz", "Krähenbrinkstraße", "Goethestr."],
+    "two words": ["Langen Straße", "Alten Markt", "Breiten Weg", "Runden Platz"],
+    "open place": ["Spielplatz", "Parkplatz"],
+    "known lane": ["Garten", "Park", "Anger", "Bleiche", "Keller"],
+    "unknown lane": ["Krähenbrink"],
+}
+LEADS = {
+    "ending": ["", "in der ", "Wir wohnen ", "Treffpunkt: "],
+    "two words": ["", "am ", "Wir wohnen am ", "Treffpunkt: "],
+    "open place": ["", "am ", "Treffpunkt: "],
+    "known lane": ["am ", "in der ", "hinterm ", "über dem "],
+    "unknown lane": ["am ", "in der ", "hinterm ", "über dem "],
+}
+MARKS = [" ", ", ", ". ", ": ", "; ", " - ", "\n", ",\n", " (", "! ", "? ", " Nr. ", ", Hausnummer "]
+NUMBERS = ["12", "12a", "12-14", "1", "zwölf"]
+PLURALS = [" Kinder", " Treppen", " Personen", " Pakete abholen"]
+AMOUNTS = [" Stunden", " Euro"]
+OTHERS = ["", " und dann los", " Hinterhaus", " Handtuch", " Eingang links"]
+WHEN = [" Uhr", ". Januar"]
+
+
+def _want_street(kind: str, mark: str, number: str, follow: str) -> str:
+    left = "number" if kind == "unknown lane" else "stays"
+    sure = number == "12a" or mark in (" Nr. ", ", Hausnummer ")
+    if follow in WHEN:
+        return left  # a time or a date is no house number
+    if kind in ("ending", "two words"):
+        return "hidden"  # whatever mark, whatever follows
+    if mark in ("! ", "? "):
+        if number == "12a":  # the sentence is over, but "12a" is no ordinary number
+            return "hidden" if kind == "unknown lane" else "word"
+        return left
+    if sure:
+        return "hidden"
+    if kind != "open place" and number == "zwölf":
+        return left  # known gap: a number in words behind an ordinary word
+    if follow in AMOUNTS:
+        return left
+    if follow in PLURALS:
+        # an unknown word in front of a number is a street, unless a mark parts them
+        return "hidden" if kind == "unknown lane" and mark in (" ", " - ", "\n", " (") else left
+    return "hidden"  # also "12 Handtuch": only a plural is counted for sure
+
+
+def _streets() -> Iterator[Cell]:
+    for kind, words in STREETS.items():
+        for lead, word, mark, number, follow in product(
+            LEADS[kind], words, MARKS, NUMBERS, PLURALS + AMOUNTS + OTHERS + WHEN
+        ):
+            if follow in WHEN and (number != "12" or "r" in mark):
+                continue
+            known = "unknown lane" if "Krähen" in word or "Goethe" in word else kind
+            want = _want_street(kind, mark, number, follow)
+            if want == "stays" and known == "unknown lane":
+                want = "number"
+            group, text = f"{kind}|{mark!r}|{number}|{follow}", f"{lead}{word}{mark}{number}{follow}"
+            yield Cell("street", group, text, word, number, want)
+            yield Cell("street", group, text.lower(), word, number, want)
+            if follow in PLURALS:
+                # "An der Bleiche 22 pakete": a small word behind a capital counts only if a mark parts the two
+                if want == "stays" and kind == "known lane" and mark in (" ", " - ", "\n", " (") and number != "zwölf":
+                    want = "hidden"
+                yield Cell("street", group, f"{lead}{word}{mark}{number}{follow.lower()}", word, number, want)
+        # "Hauptstraße 12 April" is a house number, "Hauptstraße 12. April" is a day: no house number has a point
+        for lead, word, mark, month in product(LEADS[kind], words, (" ", "\n", ", "), ("April", "Mai", "Januar 2027")):
+            for number, sure in (("12", kind in ("ending", "two words")), ("12.", False)):
+                left = "number" if kind == "unknown lane" or "Krähen" in word or "Goethe" in word else "stays"
+                text = f"{lead}{word}{mark}{number} {month}"
+                yield Cell("street", f"{kind}|{mark!r}|{number}|month", text, word, "12", "hidden" if sure else left)
+
+
+# ---- a street in several parts: parts x street word x number x spelling ---------------------------------------------
+# whatever a hyphen joins to a street belongs to it, however many parts there are and whether the lists know them; with
+# blanks only a title of the closed list and up to two names behind it do
+
+JOINED = """Kneller|Anna|Smidt|Pfarrer-Kneller|Bürgermeister-Smidt|Bürgermeister-Kneller|Pfarrer-Smidt|Anna-Kneller
+Pfarrer-Karl-Anna-Kneller|Alte-Pfarrer-Smidt|Von-der-Smidt|St.-Anna|Blumen-Baum|Neuer-Garten|Anna–Kneller
+Am-Alten-Hof-Der-Schönen-Blumen-Von-Anna-Maria-Smidt|D'Anna-Kneller""".replace("\n", "|").split("|")
+TITLED = """Pfarrer Kneller|Pfarrer Smidt|Bürgermeister Smidt|Bürgermeister Anna Smidt|Pastor Kneller
+Professor Anna-Kneller|Sankt Anna|St. Anna|Pfarrer Garten|Graf Kneller|Oberst Graf Smidt""".replace("\n", "|").split(
+    "|"
+)
+STREET_WORDS = """Straße Strasse Str Str. Weg Platz Allee Gasse Ring Damm Ufer Markt Chaussee Promenade Stieg Steig Pfad
+Wall Graben Kamp Reihe Zeile Winkel Hof Siedlung""".split()
+HOUSES = [" 12", " 12a", " 12-14", ", 12", " Nr. 12", ", Hausnummer 12a"]
+OTHER_HOUSES = ["{} zwölf", "{} Nummer zwölf", "12 {}", "Nr. 12, {}", "Hausnummer 12 in der {}"]
+NO_STREET_WORD = {"Reihe", "Zeile", "Winkel", "Hof", "Siedlung"}  # too common to be one on the wrong side of a number
+
+
+def _joined_streets() -> Iterator[Cell]:
+    for kind, fronts, joint in (("hyphens", JOINED, "-"), ("title", TITLED, " "), ("title", TITLED, "-")):
+        for front, word in product(fronts, STREET_WORDS):
+            street = front + joint + word
+            forms = [street + house for house in HOUSES]
+            if word not in NO_STREET_WORD:
+                forms += [form.format(street) for form in OTHER_HOUSES]
+            for form in dict.fromkeys(forms):
+                for text in (form, form.lower()):
+                    yield Cell("joined", kind, f"jetzt {text} heute", text, "", "hidden")
+            if word not in NO_STREET_WORD:
+                yield Cell("joined", kind, f"jetzt {street} 12 April", street, "", "hidden")
+
+
+# ---- a word behind a first name: name x small word x kind of word x what follows ------------------------------------
+
+BEHIND = {
+    "surname": ["Koch", "Braun", "Klein", "Lange", "Wolf", "Bauer", "Richter", "König", "Fuß", "Ende"],
+    "land": ["Berg", "Wald", "Stein"],
+    "ordinary": ["Training", "Friseur", "Hause", "Besuch", "Bett", "Abendessen", "Schule"],
+    "unknown": ["Hohenfels", "Krähenbrink"],
+}
+LINKS = ["", "zu ", "zum ", "vom ", "von ", "zur ", "beim ", "im ", "am ", "bei ", "mit ", "und "]
+
+
+def _want_name(kind: str, link: str) -> str:
+    if kind == "unknown":
+        return "hidden"
+    if kind == "ordinary":
+        return "stays"
+    if link in ("", "zu ", "von ", "bei "):
+        return "hidden"  # no article: the word is a family
+    if kind == "land" and link in ("zum ", "vom "):
+        return "hidden"  # "vom Berg" is a surname as a whole
+    return "stays"
+
+
+def _names() -> Iterator[Cell]:
+    for name, link, (kind, words), follow in product(
+        ("Mika", "Mia", "Oma Erna"), LINKS, BEHIND.items(), ("", " bringen", " und Kuchen holen", ", dann los")
+    ):
+        for word in words:
+            text = f"{name} {link}{word}{follow}"
+            for form in (text, text.lower()):
+                yield Cell("name", f"{kind}|{link}|{follow}|{form[0]}", form, word, "", _want_name(kind, link))
+
+
+# ---- the stored birthday, 3 April: how a date is written x where the birthday stands in it -------------------------
+
+BORN = date(2019, 4, 3)
+RANGE_JOINS = ["-", " - ", ".-", ". - ", ".–", "./", "/", ". bis ", " bis ", ". bis zum ", ".-", " bis zum ", ".+"]
+LIST_JOINS = [". und ", " und ", ". oder ", ". & ", "., "]
+WORD_JOINS = [". auf ", ". sowie ", ". bzw. ", ". plus ", ". (Sa) bis ", ". früh bis ", ". … ", ". "]
+GLUED = ["."]  # "12.03.April"
+WITH_WEEKDAY = [". bis Samstag, den ", ". bis Sa., "]
+MONTHS = [".4.", ".04.", ". 4.", ". April", ".April", " April", ". april", ".Apr.", ". Apr", ".4.2027", ". April 2027"]
+OF_THE_BIRTH = [".4.19", ".4.2019", ". April 2019", ". Apr. '19", " April 19"]  # with the year of the birth
+PAIRS = [("3", "4"), ("2", "3"), ("03", "04"), ("3", "14"), ("12", "03"), ("5", "6"), ("13", "14"), ("1", "10")]
+BEFORE = ["", "vom ", "am ", "Urlaub "]
+BEHIND_DATE = ["", " Fest"]
+BIRTH_MONTH = """04/19|4/19|04/2019|4/2019|04.2019|4.2019|04-2019|4 / 19|2019-04|2019/4|April 2019|April 19|April '19
+Apr. 2019|april 2019|April/2019|April, 2019|April des Jahres 2019|2019 April|04.19"""
+# another year, another month, a score, a fraction, an amount
+NO_BIRTH_MONTH = """04/27|4/27|04/2027|2027-04|April 2027|5/27|05/2027|13/19|19/20|4:19|1/2|4.19 Euro|4,19 Euro
+April 19 Kinder|4:2"""
+# a child born on 5 December 2026: another day of that month is a plan like any other
+OTHER_DAY = ["24.12.2026", "24.12.26", "24. Dezember 2026", "24. Dez. 2026", "2026-12-24", "24.-26.12.2026", "24.12."]
+OTHER_DAY += ["24. und 25. Dezember 2026", "24 12 2026", "24/12/2026"]
+BESIDE_A_BIRTHDAY = ["03 04", "3 4", "3. im April", "Tag 3 Monat 4", "Tag: 3, Monat: 4", "Monat 4, Tag 3"]
+SPOKEN = {"3": "dritt", "4": "viert", "2": "zweit", "5": "fünft", "6": "sechst"}
+
+
+def _dates() -> Iterator[Cell]:
+    def cell(group: str, text: str, want: str) -> Cell:
+        return Cell("date", group, text, "", "", want)
+
+    def is_stored(*days: str) -> bool:
+        return any(int(day) == BORN.day for day in days)
+
+    for (a, b), before, behind in product(PAIRS, BEFORE, BEHIND_DATE):
+        want = "hidden" if is_stored(a, b) else "stays"
+        if want == "hidden":
+            for join, month in product(RANGE_JOINS + LIST_JOINS + WORD_JOINS, OF_THE_BIRTH):
+                yield cell(f"with the year|{join}|{month}", f"{before}{a}{join}{b}{month}{behind}", want)
+            for join in ("-", ". und ", " bis "):
+                yield cell(f"with the year|{join}|first", f"{before}April {a}{join}{b}, 2019{behind}", want)
+        for join, month in product(RANGE_JOINS + LIST_JOINS + GLUED + WITH_WEEKDAY, MONTHS):
+            if join in GLUED and month[-1].isdigit() | month.endswith("4."):
+                continue  # "3.4.4." is a date with a year
+            if want == "stays" and join in ("-", " - ", "/") and month[-1].isdigit() | month.endswith("4."):
+                continue  # known cost: "5-6.4." is taken for a number, "5-6.04." for a date in 2004
+            yield cell(f"one month|{join}|{month}", f"{before}{a}{join}{b}{month}{behind}", want)
+        for join, month in product(WORD_JOINS, MONTHS):
+            if join != ". " or "." not in month[1:]:  # "3. 4. 4." is a date with a year
+                yield cell(f"words between|{join}|{month}", f"{before}{a}{join}{b}{month}{behind}", want)
+        for join, month in product(("-", " - ", " und ", ", ", " bis "), (".4.", ". April", ".04.")):
+            yield cell(f"day behind|{join}|{month}", f"{before}{a}{month}{join}{b}.{behind}", want)
+        for shape in ("im April am {}.", "April, der {}.", "{}. im April", "{}. des Monats April", "April: 1., {}."):
+            alone = "hidden" if is_stored(a) else "stays"
+            yield cell(f"month apart|{shape}|", f"{before}{shape.format(a)}{behind}", alone)
+        for month in MONTHS:
+            yield cell(f"three days|{month}", f"{before}1., {a}. und {b}{month}{behind}", want)
+        for month, join in product((".4.", ". April", ".04."), ("-", " - ", " bis ", " bis zum ", "–", "/")):
+            yield cell(f"two months|{join}|{month}", f"{before}{a}{month}{join}{b}{month}{behind}", want)
+        for join in ("-", ". und ", ". bis ", ".-", " bis ", "/"):
+            # "April 13." may be a month in 2013
+            some = "rest 14" if int(a) == 13 and join in (". und ", ". bis ") else want
+            yield cell(f"month first|{join}|", f"{before}April {a}{join}{b}{behind}", some)
+        if a in SPOKEN and b in SPOKEN:
+            for join, month in product((" bis ", " und ", " bis zum ", "/"), ("April", "vierten")):
+                text = f"{before}{SPOKEN[a]}en{join}{SPOKEN[b]}en {month}{behind}"
+                yield cell(f"spoken|{join}|{month}", text, want)
+        for one, month in product((".4.", ". April", ".04."), (".4.", ". April")):
+            for middle in (" Kino, am ", " und ", ", ", " Kino\n"):
+                rest = [f"{int(d)} 4" for d in (a, b) if not is_stored(d)]
+                text = f"{before}{a}{one}{middle}{b}{month}{behind}"
+                yield cell(
+                    f"two dates|{middle!r}|{month}", text, "rest " + " ".join(rest) if is_stored(a, b) else "stays"
+                )
+
+
+def _birth_months() -> Iterator[Cell]:
+    for before, behind in product(("", "im ", "seit ", "Fotos aus ", "Umzug "), ("", " war schön", ", dann weiter")):
+        for text in re.split(r"[|\n]", BIRTH_MONTH):
+            yield Cell("date", "birth month||", f"{before}{text}{behind}", "", "", "hidden")
+            yield Cell("date", "birth month||born", f"geboren {before}{text}{behind}", "", "", "hidden")
+        for text in re.split(r"[|\n]", NO_BIRTH_MONTH):
+            yield Cell("date", "birth month||other", f"{before}{text}{behind}", "", "", "stays")
+        short = "stays" if behind == " war schön" else "rest 4 2027"  # at the end of a clause it is sent as 2027
+        yield Cell("date", "birth month||other", f"{before}April 27{behind}", "", "", short)
+    for before, behind, text in product(("", "am ", "Fest am "), ("", " kommt Oma", ", dann weiter"), OTHER_DAY):
+        yield Cell("date", "birth month||another day", f"{before}{text}{behind}", "", "", "stays")
+    for text, word in product(BESIDE_A_BIRTHDAY, ("Geburtstag", "geboren", "Geburtsdatum", "geb.")):
+        yield Cell("date", "beside a birthday||near", f"{word} {text}", "", "", "hidden")
+        yield Cell("date", "beside a birthday||near", f"{text} {word}", "", "", "hidden")
+        far = "hidden" if "April" in text else "stays"  # "3. im April" names the stored day anywhere
+        yield Cell("date", "beside a birthday||far", f"Umzug {text}", "", "", far)
+
+
+# ---- what stands directly in front of a date and behind it ----------------------------------------------------------
+
+BIRTHDAYS = """3.4.2019|03.04.2019|03.04.19|3.4.19|2019-04-03|2019/4/3|3/4/2019|3/4/19|03-04-2019|03-04-19|3. April 2019
+3 April 2019|3. April '19|3. Apr. 2019|April 3, 2019|3. April|3.4.|03.04.|3.04|April 3|3 4 2019|03 04 19|3.-6.4.2019
+3. und 6. April|3.4. bis 6.4.|2.-3.4.19|04/2019|April 2019|4.2019|2019-04|3. 4. 2019|3 . 4 . 19"""
+PLANS = ["8.6.2027", "08.06.27", "2027-06-08", "8. Juni 2027", "8.6.", "8. Juni"]
+IN_FRONT = """\
+|Kind 2 |Mika (7) |(7) |7 |7, |7. |7.|7-|7/|7:|7;|7–|2 kg |5 Euro |Raum 12 |Raum 12, |Raum 12/|\
+Gartenstraße 7 |Gartenstraße 7, |Gartenstraße 7-|Gartenstraße 7/|Gartenstraße 7a |5.6.2027 |\
+5.6.2027/|5.6.2027-|5.6.2027, |5.6. |5.6./|5.6.-|5. Mai 2027/|5. Mai 2027 |5. Mai 2027, |\
+5. Mai |5. Mai/|Mai |Mai 2027 |Mai 2027, |Mai 2027: |2027 |2027/|2027-|15:30 |15 Uhr |\
+15.30 Uhr, |0171 2345678 |a@b.de |12. |20 |30.|31 """
+BEHIND_IT = """\
+|.|)|!| 7|, 7|/7|-7|–7|.7|; 7| (7)| 7 Kinder| 15 Uhr| 15:30| 5.6.2027|/5.6.2027|-5.6.2027|\
+, 5.6.2027|/5.6.| 5.6.| 5. Mai 2027|/5. Mai| Mai| 2 kg| Raum 12|, Gartenstraße 7|\
+ Gartenstraße 7| 0171 2345678| 2027|/2027|: Mika|\
+. 2. Klasse|. 7.5.|. 7.-8.5.|. Mai|. 7. und 8. Mai|. 15 Uhr"""
+# beside a plan only what cannot belong to it: "7/8.6." is no date for sure
+BESIDE_A_PLAN = """\
+|Kind 2 |Mika (7) |7, |2 kg |5 Euro |Raum 12 |Raum 12, |5.7.2027 |5.7.2027, |5.7. |\
+5. Mai 2027 |5. Mai |Mai 2027, |15:30 |15 Uhr |Gartenstraße 7 """
+BEHIND_A_PLAN = """\
+|.|)| 7| (7)| 7 Kinder| 15 Uhr| 15:30|, 5.7.2027| 5.7.| 2 kg| Raum 12|, Gartenstraße 7|/5.7.|\
+-5.7.2027"""
+
+
+NO_DAY = ("04/2019", "April 2019", "4.2019", "2019-04")
+NO_YEAR = ("3. April", "3.4.", "03.04.", "3.04", "April 3", "3. und 6. April", "3.4. bis 6.4.")
+
+
+def _kept(front: str, form: str, end: str) -> str:
+    """The neighbours of a birthday that must still be there: all that neither a mark joins nor a longer date needs."""
+    if re.fullmatch(r"[0-9]+[.:]|5\.6\. ", front) and form in ("04/2019", "2019-04"):
+        return ""  # "7:2019-04 7" is a row of digits like a phone number
+    alone = [n for n in (front, end) if "straße" not in n and "0171" not in n]  # hidden for themselves
+    joined = [
+        n for n in alone if (n == front and n[-1:] not in ("", " ", "\n")) or (n == end and re.match(r"[./–-]", n))
+    ]
+    completes = [n for n in alone if (form in NO_YEAR and n.strip() == "2027")]
+    # "7 April 2019" and "Raum 12, 04/2019" are read as a day; "7. 3.4." are two days of a month
+    completes += (
+        [front] if re.search(r"[0-9]\. $", front) or (form in NO_DAY and re.search(r"[0-9]\W*$", front)) else []
+    )
+    completes += [front] if front in ("5. Mai ", "5.6. ") and form.startswith("2019") else []  # "5. Mai 2019"
+    completes += [end] if form in NO_DAY and re.match(r"\s[0-9.]+\.$", end) else []
+    return " ".join(n for n in alone if n not in joined and n not in completes)
+
+
+def _split(block: str) -> list[str]:
+    return re.split(r"[|\n]", block)
+
+
+def _joints() -> Iterator[Cell]:
+    fronts, ends = [*_split(IN_FRONT), "7\n", "5.6.2027\n"], [*_split(BEHIND_IT), "\n7", "\n5.6.2027"]
+    for front, form, end in product(fronts, _split(BIRTHDAYS), ends):
+        if front in ("7.", "30.") and form in ("3. und 6. April", "3.4. bis 6.4."):
+            continue  # "7.3. und 6. April" names 7 March and 6 April
+        if form == "April 3" and end == ".7":
+            continue  # "April 3.7" names 3 July
+        kept = _kept(front, form, end)
+        name = f"birthday|{front!r}|{end!r}|{form}"
+        yield Cell("joint", name, front + form + end, f"{front} {end}", form, "hidden", kept)
+    for front, form, end in product(_split(BESIDE_A_PLAN), PLANS, _split(BEHIND_A_PLAN)):
+        yield Cell("joint", f"plan|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "stays")
+
+
+def cells() -> list[Cell]:
+    return list(dict.fromkeys([*_streets(), *_joined_streets(), *_names(), *_dates(), *_birth_months(), *_joints()]))
+
+
+# every n-th cell runs, and always these: a rule that few cells need must not fall between two steps
+STEP = 23
+PINNED = {
+    "in der Bleiche, 12 pakete abholen",  # a mark parts a place from what is counted
+    "in der Bleiche 12 pakete abholen",
+    "am Parkplatz 12 kinder",
+    "Geburtstag Tag 3 Monat 4",
+    "Umzug Tag 3 Monat 4",
+    "Geburtstag 03 04",
+    "Umzug 03 04",
+    "Kind 2 03.04.19",
+    "Mika (7) 03.04.19",
+    "Raum 12, 03.04.19. 2. Klasse",
+    "Gartenstraße 7-2019-04-03",
+    "Hauptstraße 12 April",
+    "Hauptstraße 12. April",
+    "Mika bei Koch",
+}
+
+
+def sample() -> list[Cell]:
+    every = cells()
+    return list(dict.fromkeys(every[::STEP] + [cell for cell in every if cell.text in PINNED]))
+
+
+MIKA = privacy.Name("Person", "Mika Muster", (), "Kind", None)
+BORN_IN_DECEMBER = privacy.Name("Person", "Mia Muster", (), "Kind", date(2026, 12, 5))
+BORN_IN_APRIL = privacy.Name("Person", "Mika Muster", (), "Kind", BORN)
+
+
+def _date_parts(text: str) -> list[str]:
+    """The numbers, months and spoken days that can be read in a text, a month as its number."""
+    spoken = {f"{stem}en": number for number, stem in SPOKEN.items()}
+    words = re.findall(r"[0-9]+|[^\W\d_]+", re.sub(r"[A-ZÄÖÜ]+_\d+", " ", text).lower())
+    return [
+        str(int(w)) if w.isdigit() else "4" if w.startswith("apr") else "12" if w.startswith("dez") else spoken[w]
+        for w in words
+        if w.isdigit() or w.startswith(("apr", "dez")) or w in spoken
+    ]
+
+
+def outcome(cell: Cell) -> str:
+    """What the filter does with a cell: as in `Cell.want`, or why the text is not sent."""
+    piece = privacy.Piece(text=cell.text, private=False, health=False, creator=1)
+    result = privacy.outgoing(
+        "verstehen",
+        [piece],
+        names=(BORN_IN_APRIL, BORN_IN_DECEMBER) if cell.table in ("date", "joint") else (MIKA,),
+        plain_words=(),
+        asked_by=1,
+        today=date(2026, 12, 22),
+        birthday=None,
+    )
+    if not isinstance(result, privacy.Filtered):
+        return result.reason
+    if cell.table == "joined":  # nothing of the street may stand beside its placeholder
+        whole = re.fullmatch(r"jetzt ADRESSE_1 (?:heute|April)", result.texts[0])
+        return "hidden" if whole else result.texts[0]
+    if cell.table == "joint":
+        left = Counter(_date_parts(result.texts[0])) - Counter(_date_parts(cell.words))
+        lost = Counter(_date_parts(cell.kept)) - Counter(_date_parts(result.texts[0]))
+        if not left:
+            return "hidden, and lost " + " ".join(lost) if lost else "hidden"
+        return "stays" if cell.number in result.texts[0] else "rest " + " ".join(left)
+    if cell.table == "date":
+        kept = _date_parts(result.texts[0])
+        return "hidden" if not kept else "stays" if kept == _date_parts(cell.text) else "rest " + " ".join(kept)
+    left = re.findall(r"[^\W_]+", re.sub(r"[A-ZÄÖÜ]+_\d+", " ", result.texts[0]).lower())
+    word = any(part in left for part in re.findall(r"[^\W_]+", cell.words.lower()))
+    number = any(part in left for part in re.findall(r"[^\W_]+", cell.number.lower()))
+    return {(True, True): "stays", (True, False): "word" if cell.number else "stays", (False, True): "number"}.get(
+        (word, number), "hidden"
+    )
+
+
+@pytest.mark.parametrize("start", range(8))
+def test_every_cell_has_the_wanted_result(start: int) -> None:
+    some = sample()[start::8]
+    wrong = [(cell.text, cell.want, got) for cell in some if (got := outcome(cell)) != cell.want]
+    assert wrong == []
+
+
+def test_the_pinned_cells_exist() -> None:
+    assert {cell.text for cell in cells()} >= PINNED
+
+
+def test_the_tables_hold_every_result_and_every_group() -> None:
+    every = cells()
+    assert len(every) == len(set(every)) > 10_000
+    some = sample()
+    results = {
+        "street": ({"hidden", "number", "word", "stays"}, set(STREETS)),
+        "joined": ({"hidden"}, {"hyphens", "title"}),
+        "name": ({"hidden", "stays"}, set(BEHIND)),
+        "joint": ({"hidden", "stays"}, {"birthday", "plan"}),
+        "date": (
+            {"hidden", "stays", "rest"},
+            {
+                "one month",
+                "three days",
+                "two months",
+                "month first",
+                "spoken",
+                "two dates",
+                "words between",
+                "day behind",
+                "month apart",
+                "with the year",
+                "birth month",
+                "beside a birthday",
+            },
+        ),
+    }
+    for table, (wants, groups) in results.items():
+        assert {c.want.split()[0] for c in some if c.table == table} == wants
+        assert {c.group.split("|")[0] for c in some if c.table == table} == groups
+
+
+# ---- what stands behind the year of a birth ---------------------------------------------------------------------
+# birthday forms x openings x followers. A number that equals the year goes with the date; only a follower of one of
+# four closed lists shows that it is an hour, an amount, a count or an ordinal, and next to a birth word none does.
+
+BEHIND_A_BLANK = """3.4. 19|3.4., 19|3. 4. 19|3. April 19|28.11. 16|28.11., 16|28. November 16|3/4 19|3.4.\n19|3.4.: 19\
+|3. April, 19|3. und 4. April 19|2.-3.4. 19|April 3, 19"""
+FOR_SURE = "3.4.19|28.11. 2016|28.11.2016|3. April '19|3 4 19|3.4. (19)"  # joined, four digits or in brackets
+OPENINGS = {"": False, "Mika ": False, "Geburtstag ": False, "geboren ": True, "geb. ": True, "Mia geboren am ": True}
+RELEASES = {
+    "time": "| Uhr|:00|:30 Uhr|.30 Uhr| h|-21 Uhr| - 21 Uhr| bis 21 Uhr",
+    "amount": "| Euro| €| %|,50 Euro|,5|.50 Euro| kg| Grad| Stunden| Jahre| Minuten| km| mal",
+    "counted": "| Gäste| Kinder| Personen| Leute| Freunde| Erwachsene| Einladungen| kinder| Kinder kommen",
+    "numbered": "|. Geburtstag|. Klasse|. Woche|. Stock| . Mal|. geburtstag",
+}
+KEEPS = (  # Security's followers, nouns outside the lists, another line, another sentence
+    """|.|. Danke|. Er liebt Dinos.| Mika| Kita|, 3 Kinder| bis 20| und| in Essen| Anmeldung| Kurs 2| mädchen| Mädchen
+| Jungen| Kinderturnen| Kuchen| Hunde| Bücher| Kindergarten| Gästeliste| Kinder-Turnen| Uhrzeit| Euroscheine|. Haus
+|. Kinder|. Geburtstagsfeier|. Klassenfest|. Mai|-21| - 21|, Kinder|: Kinder|) Kinder|! Kinder|; 3 Gäste"""
+)
+ANOTHER_LINE = ["\nKinder", "\nUhr", "\nEuro", ".\nGeburtstag", ".\nKlasse"]
+
+
+def _year_cells() -> Iterator[tuple[str, str, bool]]:
+    """Text, what follows the year, and whether the number stays readable."""
+    release = [end for ends in RELEASES.values() for end in ends.split("|")[1:] if end[:2] != " ."]
+    keep = [*dict.fromkeys(e.strip("\n") for e in KEEPS.split("|")), *ANOTHER_LINE]
+    for opening, form, end in product(OPENINGS, [*BEHIND_A_BLANK.split("|"), *FOR_SURE.split("|")], keep):
+        yield opening + form + end, end, False
+    for (opening, birth), form, end in product(OPENINGS.items(), BEHIND_A_BLANK.split("|"), release):
+        yield opening + form + end, end, not birth
+    for opening, form, end in product(OPENINGS, FOR_SURE.split("|"), release):
+        yield opening + form + end, end, False
+
+
+def _year_result(text: str, end: str) -> tuple[bool, bool]:
+    """Whether the year of the birth can be read, and whether what follows it is still there."""
+    mia = privacy.Name("Person", "Mia Muster", (), "Kind", date(2016, 11, 28))
+    result = privacy.outgoing(
+        "verstehen",
+        [privacy.Piece(text=text, private=False, health=False, creator=1)],
+        names=(BORN_IN_APRIL, mia),
+        plain_words=(),
+        asked_by=1,
+        today=date(2026, 12, 22),
+        birthday=None,
+    )
+    assert isinstance(result, privacy.Filtered), text
+    plain = re.sub(r"[A-ZÄÖÜ]+_\d+", "#", result.texts[0])
+    return re.search(r"(?<![0-9])(?:19|16|2019|2016)(?![0-9])", plain) is not None, not (
+        Counter(re.findall(r"[0-9]+", end)) - Counter(re.findall(r"[0-9]+", plain))
+    )
+
+
+@pytest.mark.parametrize("start", range(8))
+def test_only_the_four_lists_release_the_year_of_a_birth(start: int) -> None:
+    wrong = []
+    for text, end, stays in [*dict.fromkeys(_year_cells())][start::8]:
+        readable, followed = _year_result(text, end)
+        # next to a birth word more numbers go, and what a mark joins to a hidden year goes with it
+        joined = not readable and re.match(r"[.,-][0-9]", end)
+        if readable != stays or not (followed or "geb" in text or joined):
+            wrong.append((text, stays, readable, followed))
+    assert wrong == []
+
+
+def test_the_four_lists_are_the_whole_lists() -> None:
+    """A noun gets into a list only with a row in the pull request: this test holds the lists word for word."""
+    assert (
+        privacy._AMOUNT_WORDS.split()
+        == (
+            "euro cent prozent grad stunde stunden std minute minuten min mal jahr jahre jahren monat monate monaten "
+            "woche wochen tag tage tagen kilo kg g gramm km m meter cm liter l ml"
+        ).split()
+    )
+    assert (
+        privacy._COUNTED_NOUNS.split()
+        == (
+            "gäste gästen kinder kindern personen leute leuten freunde freunden freundinnen erwachsene erwachsenen "
+            "teilnehmer teilnehmern familien einladungen plätze plätzen karten geschenke geschenken muffins brötchen"
+        ).split()
+    )
+    assert (
+        privacy._NUMBERED_NOUNS.split()
+        == (
+            "geburtstag geburtstags geburtstage jahrestag hochzeitstag klasse woche kalenderwoche schulwoche monat "
+            "lebensjahr mal stock etage runde spieltag"
+        ).split()
+    )
+
+
+def test_a_noun_outside_the_lists_does_not_release() -> None:
+    nouns = "Mädchen Jungen Kuchen Kurse Hunde Bücher Blumen Schuhe Bilder Autos Häuser Turnen Kita Anmeldung".split()
+    known = {*privacy._AMOUNT_WORDS.split(), *privacy._COUNTED_NOUNS.split(), *privacy._NUMBERED_NOUNS.split()}
+    assert not known & {noun.lower() for noun in nouns}
+    texts = [f"Mika 3. April 19{mark}{noun}" for noun in nouns for mark in (" ", ". ", ", ")]
+    assert [text for text in texts if _year_result(text, "")[0]] == []
+    assert _year_result("Mika 3. April 19 Kinder", "")[0]

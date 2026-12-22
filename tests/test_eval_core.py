@@ -4,6 +4,7 @@ No real model, no network (the guard is on), no `subprocess` (this file imports 
 lock and the git calls are tested in `test_eval_git.py`.
 """
 
+import contextlib
 import hashlib
 import importlib.util
 import itertools
@@ -2670,8 +2671,31 @@ def test_r10_6_the_icloud_folder_of_the_account_is_refused_whatever_home_says(co
     assert core.check_out(ordinary / "a.json", repo, scratch_home) == ordinary.resolve() / "a.json"  # null control
 
 
-def open_fds() -> int:
-    return len(os.listdir("/dev/fd"))
+def open_fds() -> set[tuple[int, int, int]]:
+    """Every open descriptor of the process as (number, device, inode).
+
+    A test compares what is new, never the count: files and sockets of earlier tests in the same process close at any
+    moment, by the garbage collector or by a thread that ends. The inode tells a new file from an old one whose number
+    it took.
+    """
+    found: set[tuple[int, int, int]] = set()
+    for name in os.listdir("/dev/fd"):
+        with contextlib.suppress(OSError):  # the descriptor of the listing itself is closed again
+            status = os.fstat(int(name))
+            found.add((int(name), status.st_dev, status.st_ino))
+    return found
+
+
+def test_r10_7_null_control_a_leaked_descriptor_shows_although_an_older_one_was_closed(private: Path) -> None:
+    older = os.open(os.devnull, os.O_RDONLY)
+    before = open_fds()
+    os.close(older)
+    leaked = os.open(private / "leaked", os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        assert {number for number, _, _ in open_fds() - before} == {leaked}
+    finally:
+        os.close(leaked)
+    assert open_fds() - before == set()  # the older one that closed in between is no difference
 
 
 def test_r10_7_a_short_write_of_the_head_leaves_no_file_no_temp_and_no_open_descriptor(
@@ -2682,7 +2706,7 @@ def test_r10_7_a_short_write_of_the_head_leaves_no_file_no_temp_and_no_open_desc
         patch.setattr(os, "write", lambda fd, data: len(data) - 1)
         with pytest.raises(core.OutError):
             core.Ledger.open(private / "a.ledger", bind(core))
-    assert list(private.iterdir()) == [] and open_fds() == before
+    assert list(private.iterdir()) == [] and open_fds() - before == set()
 
 
 def test_r10_7_null_control_a_normal_create_yields_a_head_and_an_appendable_descriptor(
@@ -2710,7 +2734,7 @@ def test_r10_7_a_taken_name_is_never_replaced_by_the_new_ledger(core: ModuleType
     with pytest.raises(core.OutError):
         core.Ledger._create(taken, bind(core), {})
     assert taken.read_bytes() == b"someone else's file\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
-    assert open_fds() == before
+    assert open_fds() - before == set()
 
 
 def test_r10_7_an_entry_the_reader_would_refuse_leaves_no_file_and_no_open_descriptor(
@@ -2720,7 +2744,7 @@ def test_r10_7_an_entry_the_reader_would_refuse_leaves_no_file_and_no_open_descr
     bad = {0: core.LineResult("no_reminder", "no_reminder", "code", release.MAX_MS + 1)}
     with pytest.raises(core.EvalAbort):
         core.Ledger._create(private / "a.ledger", bind(core), bad)
-    assert list(private.iterdir()) == [] and open_fds() == before
+    assert list(private.iterdir()) == [] and open_fds() - before == set()
 
 
 def test_r10_7_a_leftover_temp_file_of_the_same_name_is_not_written_into(core: ModuleType, private: Path) -> None:

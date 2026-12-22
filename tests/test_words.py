@@ -5,6 +5,7 @@ or prints list content in an assertion; words that stand in this file are exampl
 """
 
 import hashlib
+import importlib.util
 import inspect
 import re
 import shutil
@@ -14,6 +15,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from leak_world import Repo
@@ -32,7 +34,16 @@ PARTS = [f"words-{n}.txt" for n in range(1, 10)]
 OWN = ["cities.txt", "extra.txt", "removed.txt", "surnames.txt"]
 NAMES = sorted([*PARTS, *OWN, "cc0.txt", "gesundheit.txt"])  # the health list belongs to `moss.privacy`
 # Plan D7, written out a second time on purpose.
+OPEN_RARE = 46  # see test_a_surname_that_is_a_rare_word_is_removed
 ENDINGS = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")
+
+
+def load_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("wordlist_candidates", ROOT / "scripts" / "wordlist_candidates.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def lines(name: str) -> list[str]:
@@ -381,7 +392,7 @@ def test_words_made_from_a_removed_name_are_removed_too() -> None:
         made = {word for key in names for ending in endings.split() for word in by_fold.get(key + ending, ())}
         return sum(words.is_known(word, True) for word in made)
 
-    assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 34)
+    assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 37)
 
 
 def test_city_adjectives_are_removed_with_every_ending() -> None:
@@ -408,7 +419,34 @@ def test_pet_forms_of_removed_names_are_removed_too() -> None:
         stem = re.sub(r"(?:ie|i|y)$", "", words._fold(word))
         if len(word) <= 7 and stem != words._fold(word) and {stem, re.sub(r"(.)\1$", r"\1", stem)} & starts:
             left += words.is_known(word, True)
-    assert left == 145
+    assert left == 167
+
+
+def test_a_surname_that_is_a_rare_word_is_removed() -> None:
+    """A surname that hardly any compound of the list is made with is no everyday word, so it is unknown.
+
+    The number counts what a review by hand left open ("Ehemann" and "Feldweg" are everyday). Another number
+    means: `scripts/wordlist_candidates.py` explains the rule, decide for each word that is new."""
+    script = load_script()
+    by_fold = script.spellings(words.load())
+    names = {words._fold(line.split(" ")[0]) for line in lines("surnames.txt")}
+    names = {name for name in names if len(name) >= 3 and name in by_fold}
+    count = script.compounds(names, by_fold)
+    known = {name for name in names if any(words.is_known(word, False) for word in by_fold[name] if word[0].isupper())}
+    assert len({name for name in known if count[name] < script.RARE}) == OPEN_RARE
+    assert all(count[words._fold(word)] >= script.RARE for word in "Bach Koch Keller Berg Sommer".split())
+
+
+@pytest.mark.parametrize("word", "Flake Baumann Knauer Hufnagel Kindler Fuhrmann Neubauer Amigo Calypso".split())
+def test_a_rare_word_that_is_a_name_is_unknown(word: str) -> None:
+    for form in (word, word.lower(), word + "s"):
+        assert [words.is_known(form, start) for start in (False, True)] == [False, False]
+
+
+def test_everyday_words_that_look_like_a_name_stay_known() -> None:
+    everyday = """Keller Berg Zimmer Garten Hammer Kiefer Pfeffer Schnecken Krücken Feldweg Ehemann Stiefvater Reha
+    Kamille Minze Euros Zehe Hefter Willkommen Bienen Lappen Kragen jünger spitzer fehlen klauen""".split()
+    assert [word for word in everyday if not words.is_known(word, False)] == []
 
 
 def test_no_letter_opens_a_removed_name_by_its_other_case() -> None:

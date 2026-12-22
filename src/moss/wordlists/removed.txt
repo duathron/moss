@@ -3,6 +3,7 @@ Aase Aasen aasen
 Aba abäs
 Abba
 Abbas
+Abelie
 Abmeier
 Abrecht
 Abstreiter
@@ -107,11 +108,12 @@ Aschenbrenner
 Ascher
 Askari
 Assel
-Assen
+Assen aßen
 Assig assigen assiges
 Assis
 Asten
 Aster Astern
+Asti
 Ataman
 Attila
 Atze
@@ -132,6 +134,7 @@ Baba
 Backes
 Backhaus
 Backs
+Badi
 Baedeker
 Bäte bäten
 Bätz bätzen
@@ -139,12 +142,14 @@ Bahne Bahnen bahnen
 Bahr bahren
 Baier
 Bake
+Bakkie
 Balla
 Baller ballern
 Balles
 Balz Balzen balzen
 Balzer
 Bamberger
+Bambi
 Bandele
 Bandl
 Banse
@@ -161,6 +166,7 @@ Baseler
 Basilia
 Basler
 Bassen
+Bassi Bassin
 Basten
 Bathilde
 Bathildis
@@ -264,6 +270,8 @@ Bohner Bohnern bohnern
 Bohnert bohnerten
 Bohnet
 Bohr Bohren bohr bohren
+Bokkie
+Boli
 Bolle
 Bollert bollerten
 Bolz Bolzen bolzen
@@ -279,6 +287,7 @@ Boßlet
 Botsch
 Bott
 Bourgeois bourgeoisen bourgeoises
+Boy
 Brack
 Bräunlich bräunlichen bräunliches
 Bram
@@ -299,6 +308,7 @@ Brink
 Brock Brocken brocken
 Bröckel bröckeln
 Bromberg
+Brony
 Browning
 Bruck
 Brücher
@@ -308,8 +318,10 @@ Bubi
 Buchner
 Buchter
 Büchl
+Bürli
 Büttner
 Bützchen
+Buffi
 Buhl buhlen
 Buhler
 Buhmann
@@ -321,6 +333,7 @@ Bunge
 Bunny
 Burgi
 Burke
+Burli
 Busche
 Buschmann
 Butscher
@@ -331,10 +344,12 @@ Calwer
 Campe campen
 Candela
 Caprice
+Cardy
 Carver
 Casanova
 Casten
 Castor
+Celli
 Cerci
 Chan
 Charis
@@ -353,10 +368,12 @@ Cord
 Cordes
 Cords
 Cornett
+Corni
 Costa
 Cox
 Cree
 Crystal
+Curie
 Daina
 Dakota
 Dalbert dalberten
@@ -365,6 +382,7 @@ Dan Dann dann
 Dantes
 Danziger
 Daphne
+Daphnie
 Dari darin
 Darmstädter
 Darren
@@ -378,8 +396,10 @@ Davit
 Dehn Dehnen dehnen
 Dehne Dehnen dehnen
 Deist
+Deli
 Dell Dellen dellen
 Delphine
+Dendi
 Dengel dengeln
 Deppe Deppen
 Derrick
@@ -388,6 +408,7 @@ Dessauer
 Deubel
 Deuter
 Devon
+Dezi
 Dibbelt dibbelten
 Dibbern
 Dick Dicken dick dicken dickes
@@ -402,6 +423,7 @@ Dino
 Dion
 Dippel
 Dittchen
+Dixi
 Dixie
 Dodo
 Döbel
@@ -623,6 +645,7 @@ Garden
 Garnier Garnieren garnieren
 Gaube
 Gauch
+Gaudi
 Gault
 Gaus
 Gauß
@@ -644,7 +667,7 @@ Genest
 Gentile gentilen
 Geo
 Georgine
-Ger Geren geren gern
+Ger Geren Gern geren gern
 Germer
 Germes
 Germinal germinalen germinales
@@ -658,6 +681,7 @@ Ginger
 Glatzer
 Gleichauf gleichauf
 Gloria
+Glorie
 Glos glosen
 Gode
 Goder
@@ -666,6 +690,7 @@ Göpel
 Göschen
 Göschlein
 Gössel
+Götti Göttin
 Götze
 Goldbrunner
 Golde golden
@@ -690,6 +715,7 @@ Graulich graulichen grauliches
 Grave
 Graves
 Gray
+Grazie
 Green
 Grieben
 Griese griesen
@@ -701,7 +727,7 @@ Grit
 Groden
 Gröbe
 Gröber gröber gröberen gröberes
-Gros groß
+Gros groß ^Groß
 Grose
 Grosskopf
 Grosz
@@ -711,8 +737,10 @@ Güldner
 Güll güllen
 Gülten
 Gun
+Gusli
 Haber habern
 Haberer
+Habibi
 Hach
 Hackler
 Häfner
@@ -734,6 +762,7 @@ Han
 Hanauer
 Hans
 Hansel
+Hanzi
 Happ Happen happen
 Happe Happen happen
 Harden
@@ -785,6 +814,7 @@ Heller heller helleren helleres
 Helling
 Helmes
 Helms
+Hemi
 Henk henken
 Henke henken
 Henkels
@@ -888,6 +918,7 @@ Iman
 Immanuel
 Imme
 Immelmann
+Indri
 Inka
 Inti
 Ion
@@ -933,6 +964,8 @@ Jin
 Jina
 Jochen
 Jockel
+Jogi
+Johanni
 Johannis
 Jojo
 Joke
@@ -964,6 +997,7 @@ Kalbfell
 Kali
 Kalla
 Kalle
+Kalli
 Kallus
 Kamel
 Kamenz
@@ -997,8 +1031,10 @@ Kaschel kascheln
 Kaschube
 Kasper kaspern
 Kasperl
+Kasperli
 Kaspers
 Kassia
+Kassie
 Kastein
 Kat
 Kata
@@ -1111,6 +1147,7 @@ Koken
 Kollar
 Koller kollern
 Kollert kollerten
+Kolli
 Kollo
 Kolter
 Kondo
@@ -1252,6 +1289,7 @@ Lew
 Lia
 Liane
 Lias
+Lidi
 Liebel liebeln
 Liebelt liebelten
 Liebreich liebreichen liebreiches
@@ -1271,6 +1309,8 @@ Lins Linsen linsen
 Lion
 Lipa
 Lippisch
+Lipsi
+Lobi
 Lobsang
 Lochte lochten
 Löck löcken
@@ -1320,6 +1360,8 @@ Madonna
 Mähler
 Märten
 Mäusel mäuseln
+Maggi
+Magi
 Mahdi
 Mahle Mahlen mahlen
 Mahr
@@ -1345,6 +1387,7 @@ March
 Marchen
 Marelle
 Marga
+Margritli
 Mari
 Marin
 Marina
@@ -1358,6 +1401,7 @@ Marquis
 Marten
 Martens
 Martini
+Mashie
 Mate
 Matern
 Matt Matten matt matten
@@ -1443,8 +1487,11 @@ Mohnen
 Mohns
 Mohr
 Moira
+Moli
 Moll
+Molli
 Molly
+Moly
 Momme
 Monita
 Montezuma
@@ -1461,6 +1508,7 @@ Moses
 Mostert
 Mott Motten motten
 Mottek
+Motti
 Muck Mucken mucken
 Mühlbach
 Müller
@@ -1471,6 +1519,7 @@ Mumme mummen
 Muni
 Murr Murren murren
 Musa
+Musi
 Mutz
 My
 Nacho Nachos
@@ -1479,6 +1528,7 @@ Nagle
 Nahum
 Nassauer
 Nasser nasser nasseren nasseres
+Nastie
 Nati
 Naue
 Nauen
@@ -1499,6 +1549,7 @@ Nick Nicken nicken
 Nicki
 Nicol
 Niederberger
+Nielli
 Nies Niesen niesen
 Niethammer
 Nietnagel
@@ -1525,6 +1576,7 @@ Ochsenkopf
 Öchsle
 Offermann
 Offermanns
+Ogi
 Ohme
 Olea
 Olfert
@@ -1535,6 +1587,7 @@ Olm
 Olms
 Olympia
 Ommen
+Orestie
 Oscar
 Ossi
 Osterfeld
@@ -1544,8 +1597,10 @@ Overath
 Paatsch
 Pablo
 Paddy
+Pali
 Pampel
 Pappus
+Paraski
 Pardun
 Parker
 Pascal
@@ -1565,6 +1620,7 @@ Peine
 Peinen
 Pelle Pellen pellen
 Penn Pennen pennen
+Penni
 Penny
 Penzenstadler
 Pep
@@ -1576,6 +1632,7 @@ Perl Perlen perlen
 Perpetua
 Petereit
 Peterle
+Peterli
 Petit
 Pett
 Petz Petzen petzen
@@ -1604,7 +1661,7 @@ Plagge
 Plenk plenken
 Pöter
 Pogge
-Pol polen
+Pol Polen Polens polen
 Polack
 Polk polken
 Polke polken
@@ -1658,6 +1715,7 @@ Rabau
 Rack
 Radbruch
 Rade
+Radi
 Rädel rädeln
 Rädle
 Rätsch rätschen
@@ -1674,6 +1732,7 @@ Rakel
 Rall
 Ramadan
 Rambo
+Ramie
 Ramm Rammen rammen
 Ramme Rammen rammen
 Rammelt rammelten
@@ -1700,6 +1759,7 @@ Rees
 Reet
 Reger regeren regeres
 Regner
+Reguli
 Rehbein
 Rehling
 Reindl
@@ -1775,6 +1835,7 @@ Roger
 Rohling
 Rohloff
 Roj rojen
+Rolli
 Rollo
 Roma
 Roman
@@ -1815,6 +1876,7 @@ Salem
 Salisch
 Salm
 Salme
+Salmi
 Salvator
 Sam Samen
 Samet
@@ -1822,6 +1884,7 @@ Sami
 Sammet
 Sander
 Sanders
+Sandhi
 Sandler
 Sandt
 Sandten
@@ -1854,6 +1917,7 @@ Schaffer
 Schaller schallern
 Schallert
 Schamberg
+Schani
 Schanz Schanzen schanzen
 Schapp
 Schaub
@@ -2005,6 +2069,7 @@ Serin
 Sester
 Shalom
 Sharon
+Sherry
 Shona
 Sibylle
 Sickert sickerten
@@ -2026,6 +2091,7 @@ Simen
 Simmer
 Simmern
 Simmert simmerten
+Simonie
 Sipho Siphon
 Sivan
 Siwan
@@ -2042,6 +2108,7 @@ Sohr
 Sohre
 Sol
 Solen solenn
+Soli
 Solinger
 Soma
 Sonn Sonnen sonnen
@@ -2080,6 +2147,7 @@ Standfuss
 Standl
 Stannat
 Starost
+Stasi
 Steche Stechen stechen
 Stege
 Stegen
@@ -2099,6 +2167,7 @@ Stettiner
 Steve
 Steven
 Stevens
+Stewi
 Stichler
 Stichling
 Stickel
@@ -2177,6 +2246,7 @@ Tauber tauberen tauberes
 Teutsch
 Tex
 Thais
+Thalli
 Thane
 Thein
 Theremin
@@ -2192,6 +2262,7 @@ Till
 Tille
 Tim timen
 Titsch titschen
+Toddy
 Töpfert töpferten
 Tollens
 Tonie
@@ -2231,6 +2302,7 @@ Unland
 Urban
 Urian
 Urs
+Uzi
 Valencia
 Valentin
 Valentina
@@ -2245,6 +2317,7 @@ Verena
 Veronika
 Vetter
 Vetters
+Vidi
 Viehe
 Viktoria
 Vina
@@ -2338,6 +2411,7 @@ Wiegele
 Wieke
 Wieling
 Wiest
+Wiki
 Wimmers
 Windisch
 Wingert
@@ -2414,10 +2488,12 @@ Ziemer
 Ziems
 Zierenberg
 Ziervogel
+Zilie
 Zille
 Zingel
 Zipf
 Zipp zippen
+Zippi
 Zipser
 Zobel
 Zober

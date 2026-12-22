@@ -12,7 +12,11 @@ from moss import claude, privacy, thinking
 from moss.privacy import Filtered, Name
 
 RUNS = ("durchdenken", "wochenausblick", "vorbereiten")
-LABELS = {name: value for name, value in vars(thinking).items() if name.isupper() and isinstance(value, str)}
+LABELS = {
+    name: value
+    for name, value in vars(thinking).items()
+    if name.isupper() and name[0] != "_" and isinstance(value, str)
+}
 # which labels the instruction of a run has to explain
 EXPLAINED = {
     "durchdenken": set(LABELS) - {"EVENT", "NO_DAY"},

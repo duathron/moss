@@ -51,9 +51,9 @@ genau diesem Tag.
 kennzeichnest du: "üblich sind etwa sechs Wochen vorher".
 
 Verfeinern
-- Stehen da "Bisheriger Schritt" und "Antwort der Eltern", dann schreib den Vorschlag neu und arbeite die Antworten \
-ein. Beantwortete Fragen fallen weg, neue dürfen dazukommen. Ersetzt ein Schritt einen bisherigen, dann steht in \
-ersetzt die Nummer dieses Textes, sonst null.
+- Stehen da Texte mit "Bisheriger Schritt", dann schreib den Vorschlag neu und arbeite jede "Antwort der Eltern" ein. \
+Beantwortete Fragen fallen weg, neue dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher nach als beim \
+ersten Mal. Ersetzt ein Schritt einen bisherigen, dann steht in ersetzt die Nummer dieses Textes, sonst null.
 - Stehen da Texte mit "Schon bestätigt", dann bleibt das alles, wie es ist. Nenne nur Schritte und Fragen, die durch \
 die Antworten dazukommen.
 

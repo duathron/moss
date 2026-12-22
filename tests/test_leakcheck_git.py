@@ -1,11 +1,13 @@
 """Rows L8-L14, L16, L19: ci / staged / msg / hash / new-key against throw-away git repos."""
 
+import hashlib
 import io
 import os
 import re
 import shutil
 import subprocess
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -841,3 +843,220 @@ def test_main_returns_its_exit_code(
 def test_hash_whitespace_only_lines_are_skipped(repo: Repo) -> None:
     r = repo.run("hash", data=b"Erika Musterfrau\r\n \t \r\n\r\n", outputs_digests=True)
     assert (r.returncode, r.stdout) == (0, f"{leakcheck.digest(bytes.fromhex(KEY), TERM)}\n")
+
+
+# ---- V1-0, T34 (rows L6, L9): public lists are exempt by content hash, never by path
+
+PUBLIC = "Apfel\nErika Musterfrau\nZaun\n"  # a "public list" that holds a listed term
+Check = Callable[..., tuple[int, str]]
+
+
+def sha256(content: str | bytes) -> str:
+    return hashlib.sha256(content.encode() if isinstance(content, str) else content).hexdigest()
+
+
+@pytest.fixture
+def check(repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Check:
+    """Run `leakcheck <command>` in this process with the hashes of `public` as the exempt list."""
+    monkeypatch.chdir(repo.root)
+    for name, value in {**repo.env, **SECRET_ENV}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MOSS_PR_TITLE", raising=False)
+
+    def call(command: str, *public: str | bytes) -> tuple[int, str]:
+        monkeypatch.setattr(leakcheck, "PUBLIC_BLOBS", tuple(sha256(c) for c in public))
+        rc = leakcheck.main([command])
+        out = capsys.readouterr()
+        assert out.out == ""
+        return rc, out.err
+
+    return call
+
+
+def test_public_list_is_silent_in_ci_and_staged(repo: Repo, check: Check) -> None:
+    repo.write({"words.txt": PUBLIC})
+    repo.git("add", "-A")
+    assert check("staged", PUBLIC) == (0, "")
+    assert check("staged") == (1, "leak: words.txt:2\n")  # null control: not on the list
+    repo.git("commit", "-q", "-m", "words")
+    assert check("ci", PUBLIC) == (0, "")
+    assert check("ci") == (1, "leak: words.txt:2\n")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [PUBLIC + "\n", PUBLIC[:-1], "a" + PUBLIC[1:], PUBLIC.replace("\n", "\r\n"), f"x\n{LEAK_LINE}"],
+    ids=["byte added", "byte removed", "byte changed", "crlf", "other content"],
+)
+def test_public_list_changed_content_at_the_same_path_is_checked(repo: Repo, check: Check, changed: str) -> None:
+    repo.commit({"words.txt": PUBLIC})
+    repo.write({"words.txt": changed})
+    repo.git("add", "-A")
+    assert check("staged", PUBLIC) == (1, "leak: words.txt:2\n")
+    repo.git("commit", "-q", "-m", "changed")
+    assert check("ci", PUBLIC) == (1, "leak: words.txt:2\n")
+
+
+def test_public_list_old_version_only_in_history_is_silent(repo: Repo, check: Check) -> None:
+    newer = PUBLIC + "Zebra\n"
+    repo.commit({"words.txt": PUBLIC})
+    repo.commit({"words.txt": newer})
+    assert check("ci", PUBLIC, newer) == (0, "")
+    assert check("ci", newer) == (1, "leak: words.txt:2\n")  # null control: the old hash was dropped
+
+
+def test_public_list_one_missing_hash_reports_only_that_file(repo: Repo, check: Check) -> None:
+    other = f"Ast\n{LEAK_LINE}"
+    repo.commit({"src/words.txt": PUBLIC, "src/other.txt": other})
+    assert check("ci", PUBLIC) == (1, "leak: src/other.txt:2\n")
+    assert check("ci", PUBLIC, other) == (0, "")
+
+
+def test_public_list_exempts_only_the_content(repo: Repo, check: Check, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo.write({"erika-musterfrau.txt": PUBLIC})
+    repo.git("add", "-A")
+    path_hit = f"leak: path of {short(repo.rev(':erika-musterfrau.txt'))}"
+    assert check("staged", PUBLIC) == (1, f"{path_hit}\n")
+    repo.git("commit", "-q", "-m", "add Erika Musterfrau", env={"GIT_AUTHOR_NAME": "Erika Musterfrau"})
+    repo.git("tag", "-a", "v1", "-m", "for Erika Musterfrau")
+    monkeypatch.setenv("MOSS_PR_TITLE", "Add Erika Musterfrau")
+    sha, tag = short(repo.rev("HEAD")), short(repo.rev("v1"))
+    rc, err = check("ci", PUBLIC)
+    assert rc == 1
+    assert set(err.splitlines()) == {
+        path_hit,
+        f"leak: commit {sha} author",
+        f"leak: commit {sha} message",
+        f"leak: tag {tag}",
+        "leak: pr title",
+    }
+
+
+def test_public_list_keeps_the_size_and_binary_limits(repo: Repo, check: Check) -> None:
+    big, binary = b"x" * 1048577, b"abc\x00def"
+    expected = (1, "leak: big.txt too large\nleak: bin.dat binary\n")
+    repo.write({"big.txt": big, "bin.dat": binary})
+    repo.git("add", "-A")
+    assert check("staged", big, binary) == expected
+    repo.git("commit", "-q", "-m", "both")
+    assert check("ci", big, binary) == expected
+
+
+# The guard on the list itself. CI scans every blob reachable from HEAD, so a hash has to stay from the first commit
+# that lists it, not only from the merge into main: a hash replaced within a branch would print the line number.
+LEAKCHECK = "src/moss/leakcheck.py"
+MAIN = "refs/remotes/origin/main"
+
+
+def listed(source: str) -> set[str]:
+    """Every quoted SHA-256 in a leakcheck.py, whatever the list looks like there. No list: empty."""
+    return set(re.findall(r"""["']([0-9a-f]{64})["']""", source))
+
+
+def git_out(missing: str, *args: str) -> bytes:
+    try:
+        return leakcheck._git(list(args))
+    except leakcheck.GitError, OSError:
+        pytest.fail(f"PUBLIC_BLOBS guard cannot run: {missing}")
+
+
+def ever_listed() -> set[str]:
+    """The hashes in every version of leakcheck.py reachable from HEAD or origin/main (repo: the current directory)."""
+    shallow = git_out("no git, or not a git repository", "rev-parse", "--is-shallow-repository")
+    assert shallow == b"false\n", "PUBLIC_BLOBS guard cannot run: the history is shallow, fetch all of it"
+    git_out(f"{MAIN} is missing, fetch origin main", "rev-parse", "--verify", f"{MAIN}^{{commit}}")
+    # One diff per parent of a merge. It also keeps a side branch that changed nothing in the end: a plain path log
+    # leaves that one out.
+    options = "--diff-merges=separate --root --raw --no-renames --no-abbrev -z --format=".split()
+    log = git_out("git log failed", "-c", "log.follow=false", "log", *options, "HEAD", MAIN, "--", LEAKCHECK)
+    found: set[str] = set()
+    with leakcheck._Objects() as objects:
+        for oid in {oid for _, oid, _ in leakcheck._raw_entries(log)}:
+            kind, data = objects.get(oid)
+            assert (kind, data is None) == (b"blob", False)
+            found |= listed((data or b"").decode("utf-8", "replace"))
+    return found
+
+
+def test_public_blobs_are_sha256_literals_without_duplicates() -> None:
+    own = leakcheck.PUBLIC_BLOBS
+    assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in own)
+    assert len(set(own)) == len(own)
+    assert listed(Path(leakcheck.__file__).read_text(encoding="utf-8")) == set(own)  # the reader sees the real list
+    assert listed(f"PUBLIC_BLOBS = frozenset({{'{sha256('a')}', \"{sha256('b')}\"}})") == {sha256("a"), sha256("b")}
+
+
+def test_public_blobs_only_grow(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(Path(__file__).resolve().parent.parent)
+    gone = ever_listed() - set(leakcheck.PUBLIC_BLOBS)
+    assert not gone, "hashes were on the list in an earlier commit or on origin/main: put them back (merge main first)"
+
+
+V1, V2 = sha256(PUBLIC), sha256(PUBLIC + "Zebra\n")
+
+
+def with_list(*hashes: str) -> dict[str, str | bytes]:
+    return {LEAKCHECK: "PUBLIC_BLOBS = (\n" + "".join(f'    "{h}",\n' for h in hashes) + ")\n"}
+
+
+@pytest.fixture
+def part(repo: Repo, check: Check) -> Repo:
+    """A repo whose origin/main has a leakcheck.py without the list; HEAD is on a branch. `check` sets cwd and env."""
+    repo.commit({LEAKCHECK: "X = 1\n"}, "base")
+    repo.git("update-ref", MAIN, "HEAD")
+    repo.git("checkout", "-q", "-b", "part")
+    return repo
+
+
+def test_guard_sees_a_hash_replaced_within_the_branch(part: Repo, check: Check) -> None:
+    assert ever_listed() == set()  # versions without the list
+    part.commit({"words.txt": PUBLIC, **with_list(V1)}, "words v1")
+    part.commit({"words.txt": PUBLIC + "Zebra\n", **with_list(V2)}, "words v2, first hash replaced")
+    assert ever_listed() == {V1, V2}
+    assert check("ci", PUBLIC + "Zebra\n") == (1, "leak: words.txt:2\n")  # what the guard has to stop
+
+
+def test_guard_sees_a_hash_dropped_on_a_merged_side_branch(part: Repo) -> None:
+    part.git("checkout", "-q", "-b", "side")
+    part.commit(with_list(V1), "listed")
+    part.commit({LEAKCHECK: "X = 1\n"}, "dropped: the side branch changes nothing in the end")
+    part.git("checkout", "-q", "part")
+    part.commit({"a.txt": "a\n"}, "part goes on")
+    part.git("merge", "-q", "--no-ff", "side", "-m", "merge side")
+    assert ever_listed() == {V1}
+
+
+def test_guard_sees_a_hash_that_only_a_merge_commit_listed(part: Repo) -> None:
+    part.git("checkout", "-q", "-b", "side")
+    part.commit({"s.txt": "s\n"}, "side")
+    part.git("checkout", "-q", "part")
+    part.commit({"a.txt": "a\n"}, "part goes on")
+    part.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    part.commit(with_list(V1), "merge with an edit")
+    part.commit({LEAKCHECK: "X = 1\n"}, "dropped")
+    assert ever_listed() == {V1}
+
+
+def test_guard_sees_a_hash_that_only_origin_main_has(part: Repo) -> None:
+    part.git("checkout", "-q", "main")
+    part.commit(with_list(V1), "listed on main")
+    part.git("update-ref", MAIN, "HEAD")
+    part.git("checkout", "-q", "part")
+    assert ever_listed() == {V1}
+
+
+def test_guard_says_what_is_missing(part: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    part.git("update-ref", "-d", MAIN)
+    with pytest.raises(pytest.fail.Exception, match="refs/remotes/origin/main is missing"):
+        ever_listed()
+    part.git("update-ref", MAIN, "HEAD")
+    (part.root / ".git/shallow").write_text(part.rev("HEAD") + "\n")
+    with pytest.raises(AssertionError, match="history is shallow"):
+        ever_listed()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(part.home)
+    with pytest.raises(pytest.fail.Exception, match="not a git repository"):
+        ever_listed()
+    monkeypatch.setenv("PATH", str(part.home))
+    with pytest.raises(pytest.fail.Exception, match="no git"):
+        ever_listed()

@@ -333,7 +333,7 @@ def valid(tmp_path):
     ref = wjson(tmp_path, json.loads((FIX / "reference.json").read_text(encoding="utf-8")), "reference.json")
     img = wjson(tmp_path, IMAGE, "image.json")
     di = tmp_path / "di"
-    di.write_text(pol.EXPECTED_DOCKERIGNORE, encoding="utf-8")
+    di.write_text(pol.ALLOWED_DOCKERIGNORES[0], encoding="utf-8")
     df = tmp_path / "df"
     df.write_bytes(pol.ALLOWED_DOCKERFILES[0].encode("utf-8"))
     return {
@@ -429,7 +429,7 @@ def test_report_dedupes_lines(capsys):
 
 
 def test_dockerignore_lone_cr_is_a_difference():
-    text = pol.EXPECTED_DOCKERIGNORE.replace("!uv.lock", "!uv.lo\rck")
+    text = pol.ALLOWED_DOCKERIGNORES[0].replace("!uv.lock", "!uv.lo\rck")
     assert pol.dockerignore_violations(text) == ["content: differs"]
 
 

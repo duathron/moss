@@ -7,6 +7,7 @@ Exit codes: 0 clean, 1 leak, 2 configuration / usage / git failure / any unexpec
 
 import argparse
 import contextlib
+import hashlib
 import hmac
 import itertools
 import os
@@ -25,6 +26,16 @@ MAX_RUN: Final = 4096
 MAX_ENV_FILE: Final = 65536
 GIT_TIMEOUT: Final = 600
 CONFIG_MESSAGE: Final = "leak list unavailable"
+
+# SHA-256 of the exact content of public word lists. Their content is not searched: a hit prints a line number in the
+# public CI log, and in a public list the line number is the word. Never a path: one changed byte and it is searched.
+# The size and binary checks stay; the digit-run limit belongs to the search and does not apply.
+# - Only lists from public sources and general knowledge, never from family data.
+# - Add the hash (`shasum -a 256 FILE`, LF line ends) with the file name as a comment before the file is first staged.
+# - Never remove or replace a hash, not even within a branch: CI reads all history. A test checks every earlier version.
+# - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word. If the hit is
+#   already in a public CI log, see docs/leakcheck.md.
+PUBLIC_BLOBS: Final[tuple[str, ...]] = ()
 
 _TOKEN: Final = re.compile(r"[^\W_]+")
 _RUN: Final = re.compile(r"\d(?:[^\w]{0,3}\d)*")
@@ -312,7 +323,7 @@ class _Scan:
             self.hits.add(f"leak: {label} too large")
         elif b"\0" in data:
             self.hits.add(f"leak: {label} binary")
-        else:
+        elif hashlib.sha256(data).hexdigest() not in PUBLIC_BLOBS:
             lines, long_run = _hit_lines(_text(data), self.key, self.hashes)
             self.hits.update(f"leak: {label}:{n}" for n in lines)
             if long_run:

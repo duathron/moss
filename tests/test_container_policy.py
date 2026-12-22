@@ -50,6 +50,25 @@ DOCKERIGNORE = (
     "**/__pycache__\n"
 )
 
+# The one other text (V1-0): the package's word files, one folder. The new line stands before the exclusions, so they
+# still win.
+DOCKERIGNORE_WORDS = (
+    "*\n"
+    "!pyproject.toml\n"
+    "!uv.lock\n"
+    "!README.md\n"
+    "!src/moss/**/*.py\n"
+    "!src/moss/wordlists/*.txt\n"
+    "**/.env*\n"
+    "**/*.db*\n"
+    "**/*.sqlite*\n"
+    "**/*.pem\n"
+    "**/*.key\n"
+    "**/*.p12\n"
+    "**/.git\n"
+    "**/__pycache__\n"
+)
+
 
 def run(*args, env=None):
     proc = subprocess.run(
@@ -840,25 +859,55 @@ def di(tmp_path, text):
     return run("dockerignore", path)
 
 
-def test_dockerignore_exact_extra_missing_crlf(tmp_path):
-    assert di(tmp_path, DOCKERIGNORE) == (0, "dockerignore policy: OK\n", "")
-    assert di(tmp_path, DOCKERIGNORE + "!secret\n")[:2] == (1, "dockerignore: content: differs\n")
-    assert di(tmp_path, DOCKERIGNORE.replace("**/*.pem\n", ""))[:2] == (1, "dockerignore: content: differs\n")
-    assert di(tmp_path, DOCKERIGNORE.replace("\n", "\r\n")) == (0, "dockerignore policy: OK\n", "")
+@pytest.mark.parametrize("text", [DOCKERIGNORE, DOCKERIGNORE_WORDS], ids=["today", "words"])
+def test_dockerignore_exact_extra_missing_crlf(tmp_path, text):
+    assert di(tmp_path, text) == (0, "dockerignore policy: OK\n", "")
+    assert di(tmp_path, text + "!secret\n")[:2] == (1, "dockerignore: content: differs\n")
+    assert di(tmp_path, text.replace("**/*.pem\n", ""))[:2] == (1, "dockerignore: content: differs\n")
+    assert di(tmp_path, text.replace("\n", "\r\n")) == (0, "dockerignore policy: OK\n", "")
 
 
-def test_dockerignore_other_deviations(tmp_path):
-    assert di(tmp_path, DOCKERIGNORE.rstrip("\n"))[0] == 1  # no final newline
-    assert di(tmp_path, DOCKERIGNORE.replace("**/*.pem", "**/*.pem "))[0] == 1  # trailing blank
-    assert di(tmp_path, "\n" + DOCKERIGNORE)[0] == 1
+@pytest.mark.parametrize("text", [DOCKERIGNORE, DOCKERIGNORE_WORDS], ids=["today", "words"])
+def test_dockerignore_other_deviations(tmp_path, text):
+    assert di(tmp_path, text.rstrip("\n"))[0] == 1  # no final newline
+    assert di(tmp_path, text.replace("**/*.pem", "**/*.pem "))[0] == 1  # trailing blank
+    assert di(tmp_path, "\n" + text)[0] == 1
     assert di(tmp_path, "")[0] == 1
-    assert di(tmp_path, DOCKERIGNORE.replace("\n", "\r"))[0] == 1  # lone CR is not a line end
+    assert di(tmp_path, text.replace("\n", "\r"))[0] == 1  # lone CR is not a line end
     rc, out, _ = run("dockerignore", tmp_path / "nope")
     assert (rc, out) == (2, "dockerignore policy: input unreadable\n")
 
 
-def test_expected_dockerignore_constant():
-    assert pol.EXPECTED_DOCKERIGNORE == DOCKERIGNORE
+WORDS_LINE = "!src/moss/wordlists/*.txt\n"
+WORDS_MUTANTS = {
+    # The last matching line wins: after the exclusions the new line would let a `.env.txt` back in.
+    "at the end": DOCKERIGNORE + WORDS_LINE,
+    "after one exclusion": DOCKERIGNORE.replace("**/.env*\n", "**/.env*\n" + WORDS_LINE),
+    "before the star": WORDS_LINE + DOCKERIGNORE,
+    "twice": DOCKERIGNORE_WORDS.replace(WORDS_LINE, WORDS_LINE * 2),
+    "instead of the py line": DOCKERIGNORE.replace("!src/moss/**/*.py\n", WORDS_LINE),
+    "whole repo": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!**/*.txt\n"),
+    "all of src": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/**/*.txt\n"),
+    "any folder of the package": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/**/*.txt\n"),
+    "everything in the folder": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**\n"),
+    "folders below": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/**/*.txt\n"),
+    "the folder itself": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists\n"),
+    "other type": DOCKERIGNORE_WORDS.replace(WORDS_LINE, "!src/moss/wordlists/*.json\n"),
+    "both texts": DOCKERIGNORE + DOCKERIGNORE_WORDS,
+}
+
+
+@pytest.mark.parametrize("label", list(WORDS_MUTANTS))
+def test_dockerignore_words_line_only_in_its_exact_form_and_place(tmp_path, label):
+    assert di(tmp_path, WORDS_MUTANTS[label])[:2] == (1, "dockerignore: content: differs\n")
+
+
+def test_allowed_dockerignores_are_exactly_these_two():
+    assert pol.ALLOWED_DOCKERIGNORES == (DOCKERIGNORE, DOCKERIGNORE_WORDS)
+
+
+def test_the_repo_dockerignore_is_ok():
+    assert run("dockerignore", ROOT / ".dockerignore") == (0, "dockerignore policy: OK\n", "")
 
 
 # -------------------------------------------------------------------- container and image: logic (in-process)

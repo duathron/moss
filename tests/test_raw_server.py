@@ -143,12 +143,12 @@ BAD_VALUES = [
 @pytest.mark.parametrize("value", BAD_VALUES)
 def test_x8_a_bad_value_is_an_error_with_a_fixed_message(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(VAR, value)
-    threads = threading.active_count()
+    threads = set(threading.enumerate())
     with pytest.raises(FakePortError) as caught:
         RawServer("reply")
     assert str(caught.value) == FAKE_PORT_BAD
     assert value.strip() == "" or value not in str(caught.value)
-    assert threading.active_count() == threads
+    assert set(threading.enumerate()) - threads == set()  # a thread of an earlier test may end meanwhile
 
 
 @pytest.mark.parametrize("value", ["1024", "65535", "8079", "8081", "11433", "11435"])

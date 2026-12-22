@@ -1004,10 +1004,10 @@ def test_t29_a_deadline_that_ends_while_connecting_sends_no_request(monkeypatch:
 
 
 def test_t29_no_thread_is_left_behind_on_any_path() -> None:
-    before = threading.active_count()
+    before = set(threading.enumerate())  # servers of earlier tests may end meanwhile
     for reply in (ok(), RuntimeError(MARK), error(401), error(529), TimeoutError(MARK)):
         send(reply)
-        assert watchdogs() == [] and threading.active_count() <= before
+        assert watchdogs() == [] and set(threading.enumerate()) - before == set()
 
 
 # ---- T30 to T33 / L1 to L5, L8: nothing leaves but numbers and fixed words -------------------------------------------

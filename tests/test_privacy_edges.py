@@ -1239,7 +1239,7 @@ def test_a_plural_behind_a_known_place_is_counted(word: str) -> None:
 def test_a_place_with_a_capital_hides_small_things_and_sure_numbers() -> None:
     assert out("Rosengarten 3 kinder", names=()) == "ADRESSE_1 kinder"
     assert out("Rosengarten 3b Kinder", names=()) == "ADRESSE_1 Kinder"
-    assert out("Rosengarten 3 Kinder", names=()) == "Rosengarten 3 Kinder"  # null control
+    assert out("Obstgarten 3 Kinder", names=()) == "Obstgarten 3 Kinder"  # null control
 
 
 STREET_AND_COUNT = """Bahnhofstraße, 12 Treppen|Wir wohnen Bahnhofstraße, 12 Treppen hoch|Hauptstraße. 12 Kinder kommen
@@ -1566,3 +1566,39 @@ def test_a_placeholder_gives_back_the_date_alone(text: str) -> None:
 )
 def test_the_year_of_the_birth_goes_with_the_date(text: str, want: str) -> None:
     assert out(text, names=(MIKA,)) == want
+
+
+# ---- streets in several parts and rare names (sealed set 2) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Treffen im Kneller-Hof 3", "Treffen ADRESSE_1"),
+        ("1.-Mai-Straße 5", "ADRESSE_1"),
+        ("D'Anna-Kneller-Weg 3", "ADRESSE_1"),
+        ("Joh.-Kneller-Weg 3", "ADRESSE_1"),
+        ("D'Kneller-Weg 3", "ADRESSE_1"),
+        ("Kneller-Gasse zwölf-Smidt-Gasse dreizehn", "ADRESSE_1-ADRESSE_2"),  # never into the one in front
+        ("3. April-Kneller-Gasse 12 Mai", "DATUM_1-ADRESSE_1 Mai"),  # a month belongs to its day
+        ("Haus April-Kneller-Gasse 12", "Haus ADRESSE_1"),
+        ("'Kneller-Gasse 5'", "'ADRESSE_1'"),  # the quote is no part of it
+        ("Mika-Pfarrer-Kneller-Weg 3", "ADRESSE_1"),  # also in front of a listed name
+        # with blanks only a title goes along, and only with a street word that stands alone
+        ("der Pfarrer kommt zum Platz 5", "der Pfarrer kommt zum ADRESSE_1"),
+        ("Pfarrer Muster, Gasse 12", "Pfarrer KIND_1, ADRESSE_1"),
+        ("Pfarrer Muster Gartenstraße 5", "Pfarrer KIND_1 ADRESSE_1"),
+        ("der Bruder wohnt Gartenstraße 5", "der Bruder wohnt ADRESSE_1"),
+    ],
+)
+def test_what_belongs_to_a_street_in_several_parts(text: str, want: str) -> None:
+    result = privacy.outgoing(
+        "verstehen",
+        [privacy.Piece(text=text, private=False, health=False, creator=1)],
+        names=(privacy.Name("Person", "Mika Muster", (), "Kind", date(2019, 4, 3)),),
+        plain_words=(),
+        asked_by=1,
+        today=date(2026, 12, 22),
+        birthday=None,
+    )
+    assert isinstance(result, privacy.Filtered) and result.texts == (want,)

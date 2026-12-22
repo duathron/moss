@@ -874,11 +874,30 @@ _ENDINGS: Final = "weg|platz|ring|damm|ufer|markt|chaussee|promenade|stieg|steig
 _NO_ARTICLE: Final = r"(?!(?i:d|dies|jed|(?:[mdsk]?|unser|eur)ein?)(?i:e[rnms]?)[-\s])"
 # behind a street word every mark may stand in front of the number
 _ANY_NUMBER: Final = _STREET_NUMBER.replace(r"[^\w!?]{0,5}", r"\W{0,5}", 1)
+# "Pfarrer Kneller Gasse 12": the title and up to two names go with a street word that stands alone. The list holds
+# only titles that streets are named after, no kin ("Bruder") and no job of everyday messages ("Lehrer")
+_STREET_TITLE: Final = (
+    r"(?i:(?:pfarrer|pastor|pater|propst|probst|dekan|kaplan|vikar|abt|bischof|erzbischof|kardinal|papst|sankt|st|"
+    r"(?:ober)?b(?:ü|ue)rgermeister|landrat|stadtrat|kommerzienrat|geheimrat|minister|pr(?:ä|ae)sident|kanzler|konsul|"
+    r"doktor|dr|professor|prof|rektor|direktor|kaiser|kaiserin|k(?:ö|oe)nig|k(?:ö|oe)nigin|kurf(?:ü|ue)rst|f(?:ü|ue)rst|"
+    r"f(?:ü|ue)rstin|herzog|herzogin|prinz|prinzessin|graf|gr(?:ä|ae)fin|freiherr|baron|general|feldmarschall|marschall|"
+    r"admiral|oberst|major|hauptmann)(?!\w)\.?[-–\s]{1,4})"
+)
+_TITLED_STREET: Final = (
+    rf"{_STREET_TITLE}{{1,3}}"
+    r"(?:(?!(?i:am|an|auf|im|in|ins|zum|zur|bei|beim|vom|von|der|die|das|den|dem)\s)[^\W\d_]{1,30}[-–\s]{1,4}){1,2}"
+    r"(?i:straße|strasse|str|allee|gasse|markt|reihe|zeile|winkel|hof|siedlung|"
+    rf"{_ENDINGS})(?!\w)\.?"
+)
 _STREET: Final = (  # a street in one word or two: "Gartenstraße", "Lange Straße", "Berliner Ring"
+    rf"(?:{_TITLED_STREET}|"
     r"(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4})?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
     r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp)"
-    r"(?!\w)\.?"
+    r"(?!\w)\.?)"
 )
+# what hyphens join to the front of a street; behind a number it has to be in the pattern, `_front` finds the rest
+_JOINED: Final = r"(?:[^\W\d_]{1,30}(?:['’][^\W\d_]{1,30})?\.?[-–])"
+_STREET_BEHIND: Final = rf"(?:{_JOINED}+(?i:markt)(?!\w)|{_JOINED}*{_STREET})"
 _OPEN_PLACE: Final = re.compile(r"(?i:park|spiel)platz(?!\w)")
 _NOT_THERE: Final = "(?!(?i:park|spiel)platz)"  # "am Anger 7 Parkplatz vorhanden": the number belongs to the street
 _ADDRESSES: Final = (
@@ -887,11 +906,12 @@ _ADDRESSES: Final = (
         r"(?<![0-9])[0-9]{5}\s{1,3}(?:(?:Bad|Sankt|St\.|Groß|Klein|Alt|Neu)[ -])?[^\W\d_]{2,40}"
         r"(?:[ -](?i:am|an\sder|ob\sder|im|in)\s[^\W\d_]{2,30})?"
     ),
-    re.compile(  # "Lange Straße 5", "lange reihe 12"
-        r"(?<!\w)(?i:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4}(?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
+    re.compile(rf"(?<!\w){_TITLED_STREET}{_ANY_NUMBER}"),
+    re.compile(  # "Lange Straße 5", "lange reihe 12", "Anna-Zeile 3"
+        r"(?<!\w)(?i:(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4}|[^\W\d_]{1,30}[-–])(?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
         rf"\.?{_ANY_NUMBER}"
     ),
-    re.compile(rf"(?<!\w){_NO_ARTICLE}[^\W\d_]{{1,30}}(?i:e[rnm]?[-\s]{{1,4}}(?:{_ENDINGS})){_ANY_NUMBER}"),
+    re.compile(rf"(?<!\w){_NO_ARTICLE}[^\W\d_]{{1,30}}(?i:(?:e[rnm]?[-\s]{{1,4}}|[-–])(?:{_ENDINGS})){_ANY_NUMBER}"),
     re.compile(
         r"(?<!\w)(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{1,30}"
         r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall"
@@ -909,18 +929,22 @@ _ADDRESSES: Final = (
     # "Hausnummer 12, Gartenstraße", "Nr. 12 in der Gartenstraße"
     re.compile(
         r"(?<!\w)(?i:hausnummer|hausnr|haus|nummer|nr)[^\w!?]{0,4}"
-        rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_NOT_THERE}{_STREET}"
+        rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_NOT_THERE}{_STREET_BEHIND}"
     ),
     # "12 Gartenstraße", but not "um 3 Spielplatz", "2 Kinder Spielplatz" or "1 Sitzplatz"
     re.compile(
         r"(?<![0-9])(?<![0-9][^\w\s])(?<!(?i:um)\s)(?<!(?i:ab)\s)(?<!(?i:bis)\s)(?<!(?i:gegen)\s)(?!1\s)"
-        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET}"
+        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET_BEHIND}"
     ),
-    re.compile(r"(?<!\w)1[ ,]{1,3}[^\W\d_]{1,30}(?i:straße|strasse|str|allee|gasse)(?!\w)"),
+    re.compile(
+        rf"(?<!\w)1[ ,]{{1,3}}(?:(?:{_JOINED}+[^\W\d_]{{0,30}}|[^\W\d_]{{1,30}})"
+        r"(?i:straße|strasse|str|allee|gasse)(?!\w)"
+        rf"|{_JOINED}+(?i:{_ENDINGS})(?!\w)|{_TITLED_STREET})"
+    ),
 )
 # "Hauptstraße 12 April": a number without a point behind a street word is the house; "Hauptstraße 12. April" is a day
 _DATED_STREETS: Final = tuple(
-    re.compile(rf"(?:{pattern.pattern})(?=\s?(?i:{_MONTH_NAME}))", pattern.flags) for pattern in _ADDRESSES[1:5]
+    re.compile(rf"(?:{pattern.pattern})(?=\s?(?i:{_MONTH_NAME}))", pattern.flags) for pattern in _ADDRESSES[1:6]
 )
 # last of all, so that the street in front of it is not left alone
 _HOUSE_ALONE: Final = re.compile(
@@ -933,7 +957,7 @@ _PLACES: Final = (
         rf"(?:{_CAPITAL}[ -]){{0,2}}(?P<last>{_CAPITAL}){_HOUSE_NUMBER}"
     ),
     re.compile(  # "Rosengarten 3" without a word in front
-        r"(?<!\w)(?P<last>[^\W\d_]{3,30}(?:garten|hof|berg|ental|ertal|hang|feld|winkel|hain|grund|höhe|hoehe|heide"
+        r"(?<!\w)(?P<last>[^\W\d_]{3,30}[-–]?(?:garten|hof|berg|ental|ertal|hang|feld|winkel|hain|grund|höhe|hoehe|heide"
         rf"|siedlung|aue|eck|park|mühle|muehle|busch|wiese|wiesen)){_HOUSE_NUMBER}",
         re.IGNORECASE,
     ),
@@ -996,7 +1020,16 @@ class _Claims:
         self.items: list[_Item] = []
 
     def take(self, pattern: re.Pattern[str], make: _Make) -> None:
-        self._claim([item for match in pattern.finditer(self.masked) for item in make(match) or ()])
+        found: list[_Item] = []
+        for match in pattern.finditer(self.masked):
+            for item in make(match) or ():
+                if item.kind == "ADRESSE":
+                    start = _front(self.masked, item.start, found[-1].end if found else 0)
+                    if start < item.start:
+                        value = self.text[start : item.end]
+                        item = _Item(start, item.end, item.kind, _fold(value), value)
+                found.append(item)
+        self._claim(found)
 
     def take_dates(self, pattern: re.Pattern[str], make: _Make) -> None:
         """Like `take`, but a match that is no date does not hide the date that starts inside it."""
@@ -1044,6 +1077,29 @@ class _Claims:
             pieces += [self.masked[last : item.start], "_" * (item.end - item.start)]
             last = item.end
         self.masked = "".join(pieces) + self.masked[last:]
+
+
+_MONTH_ALONE: Final = re.compile(rf"(?i:{_MONTH_NAME})")
+_DAY_IN_FRONT: Final = re.compile(r"[0-9]\.?\s{0,3}\Z")
+
+
+def _front(s: str, start: int, floor: int) -> int:
+    """Where an address starts, for every pattern: whatever hyphens join to its front belongs to it."""
+    while start > floor:
+        end = start
+        if s[end - 1] in "-–":
+            end -= 2 if s[max(floor, end - 2) : end - 1] == "." else 1
+        elif s[end - 1] not in "'’":  # "D'Anna-Weg 3"
+            break
+        at = end
+        while at > floor and (s[at - 1].isalpha() or s[at - 1] in "'’"):
+            at -= 1
+        while at < end and not s[at].isalpha():  # an opening quote
+            at += 1
+        if at == end or (_MONTH_ALONE.fullmatch(s, at, end) and _DAY_IN_FRONT.search(s, max(floor, at - 6), at)):
+            break  # "3. April-Hauptstraße 12": the month belongs to its day
+        start = at
+    return start
 
 
 def _month_beside(match: re.Match[str] | None, is_month: Callable[[str], bool]) -> re.Match[str] | None:

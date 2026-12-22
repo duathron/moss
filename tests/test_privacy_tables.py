@@ -1,4 +1,4 @@
-"""Four tables of forms with the result each one must have, written from the rules and not from the code.
+"""Five tables of forms with the result each one must have, written from the rules and not from the code.
 
 Every wrong answer in these rows of the filter came from a change that was measured in one direction only. So a
 cell says what must be hidden and what must stay. The full run is a script outside the repo; here every n-th cell runs.
@@ -101,6 +101,38 @@ def _streets() -> Iterator[Cell]:
                 left = "number" if kind == "unknown lane" or "Krähen" in word or "Goethe" in word else "stays"
                 text = f"{lead}{word}{mark}{number} {month}"
                 yield Cell("street", f"{kind}|{mark!r}|{number}|month", text, word, "12", "hidden" if sure else left)
+
+
+# ---- a street in several parts: parts x street word x number x spelling ---------------------------------------------
+# whatever a hyphen joins to a street belongs to it, however many parts there are and whether the lists know them; with
+# blanks only a title of the closed list and up to two names behind it do
+
+JOINED = """Kneller|Anna|Smidt|Pfarrer-Kneller|Bürgermeister-Smidt|Bürgermeister-Kneller|Pfarrer-Smidt|Anna-Kneller
+Pfarrer-Karl-Anna-Kneller|Alte-Pfarrer-Smidt|Von-der-Smidt|St.-Anna|Blumen-Baum|Neuer-Garten|Anna–Kneller
+Am-Alten-Hof-Der-Schönen-Blumen-Von-Anna-Maria-Smidt|D'Anna-Kneller""".replace("\n", "|").split("|")
+TITLED = """Pfarrer Kneller|Pfarrer Smidt|Bürgermeister Smidt|Bürgermeister Anna Smidt|Pastor Kneller
+Professor Anna-Kneller|Sankt Anna|St. Anna|Pfarrer Garten|Graf Kneller|Oberst Graf Smidt""".replace("\n", "|").split(
+    "|"
+)
+STREET_WORDS = """Straße Strasse Str Str. Weg Platz Allee Gasse Ring Damm Ufer Markt Chaussee Promenade Stieg Steig Pfad
+Wall Graben Kamp Reihe Zeile Winkel Hof Siedlung""".split()
+HOUSES = [" 12", " 12a", " 12-14", ", 12", " Nr. 12", ", Hausnummer 12a"]
+OTHER_HOUSES = ["{} zwölf", "{} Nummer zwölf", "12 {}", "Nr. 12, {}", "Hausnummer 12 in der {}"]
+NO_STREET_WORD = {"Reihe", "Zeile", "Winkel", "Hof", "Siedlung"}  # too common to be one on the wrong side of a number
+
+
+def _joined_streets() -> Iterator[Cell]:
+    for kind, fronts, joint in (("hyphens", JOINED, "-"), ("title", TITLED, " "), ("title", TITLED, "-")):
+        for front, word in product(fronts, STREET_WORDS):
+            street = front + joint + word
+            forms = [street + house for house in HOUSES]
+            if word not in NO_STREET_WORD:
+                forms += [form.format(street) for form in OTHER_HOUSES]
+            for form in dict.fromkeys(forms):
+                for text in (form, form.lower()):
+                    yield Cell("joined", kind, f"jetzt {text} heute", text, "", "hidden")
+            if word not in NO_STREET_WORD:
+                yield Cell("joined", kind, f"jetzt {street} 12 April", street, "", "hidden")
 
 
 # ---- a word behind a first name: name x small word x kind of word x what follows ------------------------------------
@@ -295,7 +327,7 @@ def _joints() -> Iterator[Cell]:
 
 
 def cells() -> list[Cell]:
-    return list(dict.fromkeys([*_streets(), *_names(), *_dates(), *_birth_months(), *_joints()]))
+    return list(dict.fromkeys([*_streets(), *_joined_streets(), *_names(), *_dates(), *_birth_months(), *_joints()]))
 
 
 # every n-th cell runs, and always these: a rule that few cells need must not fall between two steps
@@ -353,6 +385,9 @@ def outcome(cell: Cell) -> str:
     )
     if not isinstance(result, privacy.Filtered):
         return result.reason
+    if cell.table == "joined":  # nothing of the street may stand beside its placeholder
+        whole = re.fullmatch(r"jetzt ADRESSE_1 (?:heute|April)", result.texts[0])
+        return "hidden" if whole else result.texts[0]
     if cell.table == "joint":
         left = Counter(_date_parts(result.texts[0])) - Counter(_date_parts(cell.words))
         lost = Counter(_date_parts(cell.kept)) - Counter(_date_parts(result.texts[0]))
@@ -387,6 +422,7 @@ def test_the_tables_hold_every_result_and_every_group() -> None:
     some = sample()
     results = {
         "street": ({"hidden", "number", "word", "stays"}, set(STREETS)),
+        "joined": ({"hidden"}, {"hyphens", "title"}),
         "name": ({"hidden", "stays"}, set(BEHIND)),
         "joint": ({"hidden", "stays"}, {"birthday", "plan"}),
         "date": (

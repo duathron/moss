@@ -270,6 +270,25 @@ def test_the_variable_of_xdist_overrides_the_number_of_workers(tmp_path: Path, w
     assert Path(f"{log}.workers").read_text(encoding="utf-8") == f"{workers}\n"
 
 
+@pytest.mark.parametrize("workers", ["", "rubbish", "1.5", "-1", "4 ", "0x4"])
+def test_a_value_that_is_no_number_falls_back_to_the_capped_default(tmp_path: Path, workers: str) -> None:
+    # xdist itself would ignore it and start one worker per core
+    proc, _, log = run_check_with_shim(tmp_path, cores=64, workers=workers)
+    assert proc.returncode == 0, proc.stderr
+    assert Path(f"{log}.workers").read_text(encoding="utf-8") == "6\n"
+
+
+def test_ci_runs_main_in_one_process_and_pull_requests_in_parallel() -> None:
+    # a failure that depends on the order of the tests can hide between workers; the run after a merge shows it.
+    # An empty value is the default of check.sh.
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    line = "      PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ github.event_name == 'push' && '0' || '' }}\n"
+    check_job = text[text.index("\n  check:\n") : text.index("\n  container:\n")]
+    assert line in check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
+    assert "  push:\n    branches: [main]\n" in text
+    assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
+
+
 MATCH_PINS = re.search(r"PINS_PY='\n(.*?)\n'\n", SCRIPT, re.DOTALL)
 assert MATCH_PINS, "PINS_PY block not found in scripts/check.sh"
 PINS_PY = MATCH_PINS.group(1)

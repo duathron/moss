@@ -61,13 +61,18 @@ print("pins: " + ", ".join(f"{name}={seen[name]}" for name in MINIMUM))
 '
 
 # Pytest runs on several cores (pytest-xdist): three quarters of the cores, at most 6, so the machine stays usable and
-# the memory small. PYTEST_XDIST_AUTO_NUM_WORKERS, the variable of xdist itself, overrides it (0 = one process).
-# `--max-worker-restart=0`: a crashed worker ends the run, it is never replaced. tests/conftest.py makes every such
-# run red, also when no test was lost.
+# the memory small. PYTEST_XDIST_AUTO_NUM_WORKERS, the variable of xdist itself, overrides it (0 = one process). Anything
+# but digits is replaced by the default: xdist would ignore it and start one worker per core.
+# `--max-worker-restart=0`: a crashed worker ends the run, it is never replaced. xdist calls a run green when a worker
+# breaks after its last report; tests/conftest.py makes it red for a lost worker, an exit status other than 0 and a
+# thread that never ends.
 cores=$(getconf _NPROCESSORS_ONLN)
 workers=$((cores - cores / 4))
 if [ "$workers" -gt 6 ]; then workers=6; fi
-export PYTEST_XDIST_AUTO_NUM_WORKERS="${PYTEST_XDIST_AUTO_NUM_WORKERS:-$workers}"
+case "${PYTEST_XDIST_AUTO_NUM_WORKERS:-}" in
+'' | *[!0-9]*) PYTEST_XDIST_AUTO_NUM_WORKERS=$workers ;;
+esac
+export PYTEST_XDIST_AUTO_NUM_WORKERS
 
 # `-c pyproject.toml`: the one pytest config. A PR-added pytest.ini, tox.ini or setup.cfg (they win over
 # pyproject.toml) cannot change the options, the timeout or the test paths.

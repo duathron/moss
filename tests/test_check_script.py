@@ -284,6 +284,67 @@ def test_null_control_without_the_conftest_hook_that_worker_end_is_green(copy: P
     assert rc == 0, out
 
 
+# A worker has already reported that it finished when these happen, so xdist calls the run green.
+PLANTS_AFTER_THE_LAST_REPORT = {
+    "exit code 1": "import atexit\nimport os\n\natexit.register(os._exit, 1)\n",
+    "segfault at exit": "import atexit\nimport ctypes\n\natexit.register(ctypes.string_at, 0)\n",
+    "segfault in a finaliser": """import ctypes
+
+
+class Keep:
+    def __del__(self, read=ctypes.string_at) -> None:
+        read(0)
+
+
+KEEP = Keep()
+""",
+}
+PLANT_THREAD = """import threading
+
+
+def test_planted() -> None:
+    threading.Thread(target=threading.Event().wait, name="planted-thread").start()
+"""
+
+
+@pytest.mark.parametrize("plant", PLANTS_AFTER_THE_LAST_REPORT)
+def test_check_red_when_a_worker_fails_after_its_last_report(copy: Path, plant: str) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANTS_AFTER_THE_LAST_REPORT[plant])
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "a worker process ended with exit status " in out
+
+
+def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
+    (copy / "tests/test_planted.py").write_text(PLANT_THREAD)
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "threads still run at the end of the worker: planted-thread" in out
+
+
+def test_check_red_on_an_internal_error_in_a_worker(copy: Path) -> None:
+    # xdist calls the run green when the error comes at the last test. Few trivial tests make that the case every time.
+    trivial = 'import pytest\n\n\n@pytest.mark.parametrize("i", range(40))\ndef test_i(i: int) -> None:\n    pass\n'
+    (copy / "tests/test_container_check_shell_pins.py").write_text(trivial)
+    (copy / "tests/test_container_policy_pins.py").write_text("")
+    (copy / "tests/test_planted.py").write_text("def test_planted() -> None:\n    pass\n")
+    plant_conftest(
+        copy,
+        """@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    yield
+    if item.name == "test_planted":
+        raise RuntimeError("planted")
+""",
+    )
+    rc, out = run_check(copy)
+    assert rc != 0, out
+    assert last_line(out) == "check.sh: FAILED at pytest", out
+    assert "broken worker: internal error" in out
+
+
 @pytest.mark.parametrize("workers", [2, 0])
 def test_check_red_on_a_hanging_test_and_no_process_stays(copy: Path, workers: int) -> None:
     # the shipped limit is 30 s; two seconds here, so the test stays short

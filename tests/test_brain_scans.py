@@ -252,7 +252,7 @@ def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
     "parse_when": {("brain.py", "from_reading"), ("parse.py", "parse")},
-    "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder")},
+    "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     "read": {("brain.py", "understand")},
     "understand": {("chat.py", "respond")},
 }
@@ -283,7 +283,7 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
     assert ("brain.py", "from_reading") in sites["parse_when"]
     assert ("brain.py", "understand") in sites["read"]
     assert ("chat.py", "respond") in sites["understand"]
-    assert sites["text_ok"] >= {("scheduler.py", "add_reminder")}
+    assert sites["text_ok"] >= {("scheduler.py", "add_reminder"), ("memory.py", "_text")}
 
 
 @pytest.mark.parametrize(
@@ -296,6 +296,7 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
         ("chat.py", "def respond_x(m):\n    return parse_when(m, None)\n", "parse_when("),
         ("brain.py", "def combine_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("confirm.py", "def offer_x(m):\n    return text_ok(m)\n", "text_ok("),
+        ("memory.py", "def _text_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("brain.py", "def by_code_x(t):\n    return llm.read(t, 1.0)\n", "read("),
         ("chat.py", "def respond_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),
         ("app.py", "def run_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),

@@ -1,0 +1,1056 @@
+"""The filter in front of every external API (part V1b): text in, filtered text or "do not send" out.
+
+An allow list, not a deny list: every character that leaves is a known word, a placeholder, an allowed number or date
+or a mark of `PUNCTUATION`. `outgoing` filters all pieces of one request, `restore` puts the names back into the reply.
+Pure functions: no clock, no log, no store, no network. The mapping lives only inside the `Filtered` value. An error
+text here never carries input, and a fault inside the filter sends nothing.
+"""
+
+import re
+import unicodedata
+from bisect import bisect_left
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Final, NamedTuple, NoReturn
+
+from moss import leakcheck
+from moss.parse import _MONTH_NUMBER, _MONTHS, DAY_WORDS
+from moss.visible import is_mark, is_visible
+
+RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten")
+MANY_ENTRIES: Final = "wochenausblick"  # the one run that drops a blocked entry and sends the rest
+REASONS: Final = ("health", "private", "marker", "empty", "error")
+HEALTH_FILE = Path(__file__).parent / "wordlists" / "gesundheit.txt"
+PUNCTUATION: str = ".,;:!?()-–—'\"„“”‚‘’/&+%€"
+ENDINGS: tuple[str, ...] = ("s", "es", "n", "en", "ens")
+MARKERS: Final = (
+    "<|",
+    "<think>",
+    "</think>",
+    "<tool_call>",
+    "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+    "<function_calls>",
+    "<invoke",
+    "<antml",
+    "<system",
+    "</system",
+    "[inst]",
+    "[/inst]",
+    "<<sys>>",
+    "\nhuman:",
+    "\nassistant:",
+)
+_BIRTH_REACH: Final = 120  # a date this near (in characters) to a birth word is a date of birth
+_YEARS_AHEAD: Final = 5
+
+
+# ---- values -----------------------------------------------------------------------------------------------------
+
+_ARTS: Final = ("person", "tier", "ort", "einrichtung", "praxis")
+_ROLE_KIND: Final = {"kind": "KIND", "elternteil": "ELTERNTEIL", "verwandte": "VERWANDTE"}
+_KINDS: Final = (
+    *_ROLE_KIND.values(),
+    "PERSON",
+    "FAMILIE",
+    "TIER",
+    "ORT",
+    "KITA",
+    "SCHULE",
+    "EINRICHTUNG",
+    "UNBEKANNT",
+    "DATUM",
+    "TELEFON",
+    "EMAIL",
+    "LINK",
+    "ADRESSE",
+    "KENNZEICHEN",
+    "KENNNUMMER",
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Name:
+    """One entry of the family's name list (`memory.names`). `rolle` counts only for a person."""
+
+    art: str
+    name: str
+    spitznamen: tuple[str, ...]
+    rolle: str
+    geburtsdatum: date | None
+
+    def __post_init__(self) -> None:
+        good = (
+            isinstance(self.art, str)
+            and self.art.casefold() in _ARTS
+            and isinstance(self.name, str)
+            and isinstance(self.spitznamen, tuple)
+            and all(isinstance(n, str) for n in self.spitznamen)
+            and isinstance(self.rolle, str)
+            and (self.geburtsdatum is None or type(self.geburtsdatum) is date)
+        )
+        if not good:
+            raise ValueError("name entry invalid")
+
+
+@dataclass(frozen=True, slots=True, repr=False, kw_only=True)
+class Piece:
+    """One piece of text of a request. The three flags have no default on purpose."""
+
+    text: str
+    private: bool
+    health: bool
+    creator: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise TypeError("piece needs a text")
+        if type(self.private) is not bool or type(self.health) is not bool or type(self.creator) is not int:
+            raise TypeError("piece needs private, health and creator")
+
+
+@dataclass(frozen=True, slots=True)
+class NotSent:
+    """Nothing may be sent, with a fixed reason."""
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.reason not in REASONS:
+            raise ValueError("unknown reason")
+
+
+_SEAL: Final = object()
+
+
+class Filtered:
+    """Filtered text. Only `outgoing` builds it; it shows no content, and cannot be changed, copied or serialised."""
+
+    __slots__ = ("_ages", "_back", "_birthday", "_kept", "_run", "_texts", "_unknown")
+
+    def __init__(
+        self,
+        seal: object,
+        run: str,
+        texts: tuple[str, ...],
+        kept: tuple[int, ...],
+        birthday: str | None,
+        ages: tuple[tuple[str, int], ...],
+        unknown: tuple[tuple[int, str], ...],
+        back: Mapping[str, str],
+    ) -> None:
+        if seal is not _SEAL:
+            raise TypeError("only the filter builds this value")
+        values = {
+            "_run": run,
+            "_texts": texts,
+            "_kept": kept,
+            "_birthday": birthday,
+            "_ages": ages,
+            "_unknown": unknown,
+            "_back": dict(back),
+        }
+        for slot, value in values.items():
+            object.__setattr__(self, slot, value)
+
+    def __init_subclass__(cls) -> NoReturn:
+        raise TypeError("no subclass")
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError("read-only")
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise AttributeError("read-only")
+
+    def __reduce_ex__(self, protocol: object) -> NoReturn:
+        raise TypeError("not copied, not serialised")
+
+    def __repr__(self) -> str:
+        return "<Filtered>"
+
+    @property
+    def run(self) -> str:
+        return self._run  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def texts(self) -> tuple[str, ...]:
+        """What may be sent, one text per kept piece."""
+        return self._texts  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def kept(self) -> tuple[int, ...]:
+        """The position of each text among the pieces that were given (local use only)."""
+        return self._kept  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def birthday(self) -> str | None:
+        """Day and month of the birthday that is being planned; may be sent."""
+        return self._birthday  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def ages(self) -> tuple[tuple[str, int], ...]:
+        """(placeholder, full years) for every person or animal in the texts; may be sent."""
+        return self._ages  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def unknown_words(self) -> tuple[tuple[int, str], ...]:
+        """(piece, word) for the local question "is this a name?". Never sent, never logged."""
+        return self._unknown  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def counts(self) -> dict[str, int]:
+        """How many placeholders of each kind; may be logged."""
+        return dict(Counter(placeholder.rpartition("_")[0] for placeholder in self._back))  # type: ignore[attr-defined]
+
+
+# ---- folding, normal form, vocabulary ---------------------------------------------------------------------------
+
+_UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
+_LOOKALIKES: Final = str.maketrans(
+    dict.fromkeys("´`ʼʹʻ′＇", "’") | dict.fromkeys("‐‑‒−­", "-") | {"\u00ad": None, "\r": "\n"}
+)
+
+
+def _fold(text: str) -> str:
+    """The form names and health words are compared in: no case, ä as ae, ß as ss, no accents."""
+    return leakcheck.fold(unicodedata.normalize("NFC", text).translate(_UMLAUTS))
+
+
+def _normalize(text: str) -> str:
+    """What the sender sees: no invisible character, no loose accent, plain spaces and line breaks."""
+    text = text.replace("\r\n", "\n").translate(_LOOKALIKES)
+    text = "".join(c if is_visible(c) else "\n" if c in "\n\u2028\u2029" else " " if c.isspace() else "" for c in text)
+    text = unicodedata.normalize("NFKC", text).translate(_LOOKALIKES)
+    return "".join(c for c in text if not is_mark(c) and (c == "\n" or is_visible(c)))
+
+
+def _has_marker(text: str) -> bool:
+    """True if the text carries a control mark of a language model, as written or in its normal form."""
+    raw, seen = text.casefold(), _normalize(text).casefold()
+    return any(marker in raw or marker in seen for marker in MARKERS)
+
+
+def _known(word: str, sentence_start: bool) -> bool:
+    """The one place that asks the vocabulary (`words.is_known`, part V1a)."""
+    from moss import words
+
+    return words.is_known(word, sentence_start) is True
+
+
+# ---- health -----------------------------------------------------------------------------------------------------
+
+_PART: Final = re.compile(r"[0-9]+|[^\W\d_]+")
+_HYPHEN: Final = re.compile(r"(?<=[^\W\d_])[-–]\s{0,3}(?=[^\W\d_])")
+
+
+def _parts(text: str) -> str:
+    return " ".join(_PART.findall(text))
+
+
+@lru_cache(maxsize=1)
+def _health_list() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """(exceptions, stems, whole words) of the health file. A missing or empty list is an error: nothing is sent."""
+    exceptions, stems, wholes = [], [], []
+    for line in HEALTH_FILE.read_text(encoding="utf-8").splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        folded = _parts(_fold(entry))
+        if entry.startswith("!"):
+            exceptions.append(folded)
+        elif entry.startswith("*"):
+            stems.append(folded)
+        else:
+            wholes.append(f" {folded} ")
+    if not stems or not wholes:
+        raise ValueError("health list unusable")
+    return tuple(exceptions), tuple(stems), tuple(wholes)
+
+
+def is_health(text: str, names: Sequence[Name]) -> bool:
+    """True if the text has a health word or names a listed practice. In doubt it is health."""
+    text = _normalize(text)
+    folded = _fold(text)
+    joined = _parts(_HYPHEN.sub("", folded))  # a word cut by a hyphen or at the end of a line
+    seen = f" {_parts(folded)} # {joined} "
+    exceptions, stems, wholes = _health_list()
+    for exception in exceptions:
+        seen = seen.replace(exception, "#")
+    if any(stem in seen for stem in stems) or any(whole in seen for whole in wholes):
+        return True
+    practices = _Index([n for n in names if n.art.casefold() == "praxis"])
+    if not practices.forms:
+        return False
+    tokens = _tokens(text, ())
+    return any(_match_name(text, tokens, i, practices) for i in range(len(tokens)))
+
+
+# ---- the list of names ------------------------------------------------------------------------------------------
+
+# never a name on their own, only as part of the whole name
+_PARTICLES: Final = frozenset(
+    """a am an auf bei beim da das de del dem den der des di die du e im in la le of och op te ten ter the und van vom
+    von vor y zu zum zur""".split()
+)
+_TITLES: Final = frozenset(
+    "herr herrn frau fraeulein familie familien fam tante onkel dr doktor prof professor".split()
+)
+_KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
+_GENERIC: Final = frozenset(
+    """kita kindergarten kindertagesstaette krippe hort tagesmutter schule grundschule musikschule schwimmschule verein
+    sportverein turnverein praxis gemeinschaftspraxis zahnarztpraxis arztpraxis klinik krankenhaus apotheke zentrum haus
+    strasse str weg platz allee gasse ring ufer stadt bad sankt st halle turnhalle kirche gemeinde buero amt""".split()
+)
+_KITA_WORDS: Final = frozenset({"kita", "kindergarten", "kindertagesstaette", "krippe"})
+_SAME_BREAK: Final = re.compile(r"\W{0,4}")  # between the parts of a name as it is listed
+_OTHER_BREAK: Final = re.compile(r"|-\s{0,3}")  # inside a name that is listed as one word
+_POSSESSIVE: Final = re.compile(r"['’](?:s(?!\w)|(?!\w))", re.IGNORECASE)
+
+
+class _Entity(NamedTuple):
+    key: str
+    kind: str
+    shown: str
+    born: date | None
+    person: bool
+
+
+class _Form(NamedTuple):
+    entity: _Entity
+    sizes: tuple[int, ...]  # the lengths of its parts
+
+
+def _kind_of(name: Name, parts: Sequence[str]) -> str:
+    art = name.art.casefold()
+    if art == "person":
+        return _ROLE_KIND.get(name.rolle.casefold(), "PERSON")
+    if art == "einrichtung":
+        if any(p in _KITA_WORDS for p in parts):
+            return "KITA"
+        return "SCHULE" if any(p.endswith("schule") for p in parts) else "EINRICHTUNG"
+    return {"tier": "TIER", "ort": "ORT"}.get(art, "EINRICHTUNG")
+
+
+class _Index:
+    """Every spelling of every listed name, by its folded letters without breaks."""
+
+    def __init__(self, names: Sequence[Name]) -> None:
+        self.forms: dict[str, _Form] = {}
+        self.widest = 1
+        parts: dict[str, dict[str, tuple[_Entity, bool]]] = {}
+        for number, name in enumerate(names):
+            spellings = [_PART.findall(_fold(_normalize(s))) for s in (name.name, *name.spitznamen)]
+            person = name.art.casefold() == "person"
+            shown = " ".join(name.name.split())
+            entity = _Entity(f"name {number}", _kind_of(name, spellings[0]), shown, name.geburtsdatum, person)
+            skip = _PARTICLES | (_TITLES | _KIN if person else _GENERIC)
+            for spelling in spellings:
+                if not spelling:
+                    continue
+                self._add(spelling, entity)
+                if len(spelling) == 1:
+                    continue
+                if person:
+                    self._add([spelling[-1], *spelling[:-1]], entity)  # "Muster, Anna"
+                for part in spelling:
+                    if part not in skip and len(part) > 1 and not part.isdigit():
+                        parts.setdefault(part, {})[entity.key] = (entity, part == spelling[-1])
+        for part, owners in parts.items():
+            if part in self.forms:
+                continue
+            found = [entity for entity, _ in owners.values()]
+            if len(found) == 1:
+                self.forms[part] = _Form(found[0], (len(part),))
+                continue
+            family = all(e.person and last for e, last in owners.values())
+            self.forms[part] = _Form(_shared(part, found, "FAMILIE" if family else None), (len(part),))
+        # a name listed as one word may be typed as two or three
+        self.widest = max(self.widest, 3) if self.forms else 0
+
+    def _add(self, spelling: list[str], entity: _Entity) -> None:
+        letters = "".join(spelling)
+        self.widest = max(self.widest, len(spelling))
+        known = self.forms.get(letters)
+        if known is not None and known.entity.key != entity.key:
+            entity = _shared(letters, [known.entity, entity], None)
+        self.forms[letters] = _Form(entity, tuple(len(p) for p in spelling))
+
+    def find(self, letters: str) -> _Form | None:
+        """The form with these letters, as listed or with one of the `ENDINGS`."""
+        if letters in self.forms:
+            return self.forms[letters]
+        for ending in ENDINGS:
+            if letters.endswith(ending) and letters[: -len(ending)] in self.forms:
+                return self.forms[letters[: -len(ending)]]
+        return None
+
+
+def _shared(letters: str, owners: Sequence[_Entity], kind: str | None) -> _Entity:
+    """One entity for a word that several entries share: nobody can say who is meant."""
+    if kind is None:
+        kinds = {e.kind for e in owners}
+        kind = kinds.pop() if len(kinds) == 1 else "PERSON" if all(e.person for e in owners) else "UNBEKANNT"
+    return _Entity(f"shared {letters}", kind, letters.capitalize(), None, all(e.person for e in owners))
+
+
+# ---- tokens and names in a text ---------------------------------------------------------------------------------
+
+
+class _Token(NamedTuple):
+    start: int
+    end: int
+    type: str  # "word", "number" or "opaque"
+    folded: str
+
+
+class _Item(NamedTuple):
+    """A stretch of the text and what replaces it: `value` itself, or a placeholder of `kind` that means `value`."""
+
+    start: int
+    end: int
+    kind: str | None
+    key: str
+    value: str
+
+
+class _Match(NamedTuple):
+    entity: _Entity
+    count: int  # how many tokens
+    end: int
+    bare: bool  # as listed, without an ending
+
+
+_CHUNK: Final = re.compile(r"\w+")
+_SIMPLE_MIX: Final = re.compile(r"[0-9]{1,4}[^\W\d_]+|[^\W\d_]+[0-9]{1,4}|[^\W\d_]+|[0-9]+")
+
+
+def _is_opaque(chunk: str) -> bool:
+    """True for a chunk that is no plain word or number: an underscore (a typed placeholder) or a letter-digit code."""
+    return _SIMPLE_MIX.fullmatch(chunk) is None
+
+
+def _tokens(s: str, claims: Sequence[_Item]) -> list[_Token]:
+    """The words and numbers outside the claimed stretches."""
+    tokens: list[_Token] = []
+    bounds = [0, *(edge for c in claims for edge in (c.start, c.end)), len(s)]
+    for low, high in zip(bounds[0::2], bounds[1::2], strict=True):
+        for chunk in _CHUNK.finditer(s, low, high):
+            text = chunk.group()
+            if not text.strip("_"):
+                continue
+            if _is_opaque(text):
+                tokens.append(_Token(chunk.start(), chunk.end(), "opaque", ""))
+                continue
+            for part in _PART.finditer(s, chunk.start(), chunk.end()):
+                kind = "number" if part.group()[0] in "0123456789" else "word"
+                tokens.append(_Token(part.start(), part.end(), kind, _fold(part.group())))
+    return tokens
+
+
+def _breaks_fit(s: str, window: Sequence[_Token], sizes: tuple[int, ...]) -> bool:
+    breaks = [s[a.end : b.start] for a, b in zip(window, window[1:], strict=False)]
+    if tuple(len(t.folded) for t in window[:-1]) == sizes[:-1] and len(window) == len(sizes):
+        return all(_SAME_BREAK.fullmatch(b) for b in breaks)
+    if all(_OTHER_BREAK.fullmatch(b) for b in breaks):
+        return True
+    # "Rose Marie" for a listed "Rosemarie", but not "ja na" for a listed "Jana"
+    clear = all(len(t.folded) > 2 for t in window) or all(s[t.start].isupper() for t in window)
+    return clear and all(b in (" ", "\n", "") for b in breaks)
+
+
+def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Match | None:
+    """The longest listed name that starts at token `i`."""
+    for count in range(min(index.widest, len(tokens) - i), 0, -1):
+        window = tokens[i : i + count]
+        if any(t.type == "opaque" for t in window):
+            continue
+        form = index.find("".join(t.folded for t in window))
+        if form is not None and _breaks_fit(s, window, form.sizes):
+            end = window[-1].end
+            possessive = _POSSESSIVE.match(s, end)
+            if possessive:
+                end = possessive.end()
+                count += sum(1 for t in tokens[i + count : i + count + 1] if t.start < end)  # the "s" of "Mika's"
+            bare = possessive is None and "".join(t.folded for t in window) in index.forms
+            return _Match(form.entity, count, end, bare)
+    return None
+
+
+# ---- patterns ---------------------------------------------------------------------------------------------------
+
+_D: Final = r"(?P<d>0?[1-9]|[12][0-9]|3[01])"
+_M: Final = r"(?P<m>[0-9]{1,2})"
+_DM_LOOSE: Final = r"(?P<d>[0-9]{1,2})"  # day and month may be swapped: the reader decides
+_Y4: Final = r"(?P<y>(?:19|20)[0-9]{2})"
+_SEP: Final = r"(?:\s?[^\w\s:]\s?|\s)"
+_FRESH: Final = r"(?<![0-9])(?<![0-9][^\w\s])"  # not in the middle of a longer number
+_MONTH: Final = "(?P<mon>" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + r")(?![^\W\d_])\.?"
+
+
+def _ordinals() -> dict[str, int]:
+    units = ("", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun")
+    stems = ["erst", "zweit", "dritt", "viert", "fünft", "sechst", "siebt", "acht", "neunt", "zehnt", "elft", "zwölft"]
+    stems += [u + "zehnt" for u in ("drei", "vier", "fünf", "sech", "sieb", "acht", "neun")]
+    stems += [(u + "und" if u else "") + "zwanzigst" for u in units] + ["dreißigst", "einunddreißigst"]
+    found = {stem: number for number, stem in enumerate(stems, 1)}
+    return found | {_fold(stem): number for stem, number in found.items()}
+
+
+_ORDINALS: Final = _ordinals()
+_ORDINAL: Final = "(?:" + "|".join(sorted(_ORDINALS, key=len, reverse=True)) + ")"
+_HOUR: Final = r"(?:[01]?[0-9]|2[0-4])"
+_CLOCK_TEXT: Final = _HOUR + r"(?:[.:][0-5][0-9])?"
+
+_EMAIL: Final = re.compile(r"[^\s@]{0,64}@[^\s@]{0,255}")
+_LINK: Final = re.compile(
+    r"(?<!\w)(?:(?i:https?|ftp|webcal)://|(?i:www)\.|(?i:mailto|tel):)\S+"
+    r"|(?<![\w.-])(?:[\w-]{1,63}\.){1,8}"
+    r"(?:[a-z]{2,24}|[A-Z]{2,24}|De|Com|Net|Org|Eu|Info|App|At|Ch)(?![\w-])(?:[:/?#]\S*)?"
+)
+_TIMES: Final = (
+    re.compile(
+        rf"{_FRESH}{_CLOCK_TEXT}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT})?\s?(?:uhr|h)(?![^\W_])", re.IGNORECASE
+    ),
+    re.compile(rf"(?<![0-9])(?<![0-9][.:/]){_HOUR}:[0-5][0-9](?!:?[0-9])"),
+)
+_ISO_DATE: Final = re.compile(rf"{_FRESH}{_Y4}{_SEP}{_M}{_SEP}{_DM_LOOSE}(?![0-9])")
+_FULL_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}{_SEP}{_Y4}(?![0-9])")
+_SHORT_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}[^\w\s:](?P<yy>[0-9]{{2}})(?![0-9])")
+_SPACED_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}{_SEP}(?P<yy>[0-9]{{2}})(?![0-9:])")
+_DAY_MONTH: Final = re.compile(rf"{_FRESH}{_D}\s?\.\s?(?P<m>0?[1-9]|1[0-2])\.(?![0-9])")
+_LOOSE_DAY_MONTH: Final = re.compile(
+    rf"{_FRESH}{_DM_LOOSE}\s?[./-]\s?(?P<m>[0-9]{{1,2}})(?!\W{{0,3}}[0-9])", re.IGNORECASE
+)
+_WORD_DATE: Final = re.compile(
+    rf"{_FRESH}{_D}(?P<join>\s?\.\s?|\s|(?:t?e[nrs]?|st|nd|rd|th)\s(?:of\s)?){_MONTH}"
+    rf"(?:\s?,?\s?{_Y4}(?![0-9])|\s?['’]?(?P<yy>[0-9]{{2}})(?![0-9:]))?",
+    re.IGNORECASE,
+)
+_MONTH_FIRST: Final = re.compile(
+    rf"(?<!\w){_MONTH}\s(?P<d>[0-9]{{1,2}})(?:st|nd|rd|th)?,?\s{_Y4}(?![0-9])", re.IGNORECASE
+)
+_MONTH_YEAR: Final = re.compile(
+    rf"(?<!\w){_MONTH}(?:\s?{_Y4}(?![0-9])|\s?['’]?(?P<yy>[0-9]{{2}})(?![0-9:]))", re.IGNORECASE
+)
+_SPOKEN_DATE: Final = re.compile(
+    rf"(?<!\w)(?P<od>{_ORDINAL})e[nrsm]?\s(?:{_MONTH}|(?P<om>{_ORDINAL})e[nrsm]?(?!\w))(?:\s{_Y4}(?![0-9]))?",
+    re.IGNORECASE,
+)
+_BIRTH_WORD: Final = re.compile(
+    r"gebor|geburt|(?<!\w)geb(?!\w)|gebdat|birthday|(?<!\w)(?:born|bday|jahrgang)(?!\w)|zur\swelt|\*(?=\s?[0-9])",
+    re.IGNORECASE,
+)
+_IBAN: Final = re.compile(r"(?<!\w)[A-Za-z]{2}[0-9]{2}(?:\s?[0-9]{4}){2,7}(?:\s?[0-9]{1,3})?(?!\w)")
+_PLATE: Final = re.compile(
+    r"(?<![\w-])(?:[A-ZÄÖÜ]{1,3}\s?[ -]\s?[A-ZÄÖÜ]{1,2}|[a-zäöü]{1,3}-[a-zäöü]{1,2})[ -]?[0-9]{1,4}[EHeh]?(?!\w)"
+)
+_STREET_NUMBER: Final = r"\s{0,2}[0-9]{1,4}(?:\s?[a-zA-Z](?!\w))?(?!\w)"
+_ADDRESSES: Final = (
+    re.compile(
+        r"(?<!\w)(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{1,30}"
+        r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall"
+        rf"|graben|kamp)\.?{_STREET_NUMBER}"
+    ),
+    re.compile(
+        r"(?<!\w)(?:[A-ZÄÖÜ][^\W\d_]{0,30}[ -]){0,3}"
+        rf"(?:(?i:straße|strasse|str)|Weg|Platz|Allee|Gasse|Ring|Damm|Ufer|Markt|Pfad)\.?{_STREET_NUMBER}"
+    ),
+    re.compile(
+        r"(?<![0-9])[0-9]{5}\s{1,3}(?:(?:Bad|Sankt|St\.|Groß|Klein|Alt|Neu)[ -])?[^\W\d_]{2,40}"
+        r"(?:[ -](?i:am|an\sder|ob\sder|im|in)\s[^\W\d_]{2,30})?"
+    ),
+)
+_AT_PLACE: Final = re.compile(
+    r"(?<!\w)(?i:am|an\sder|an\sden|auf\sder|auf\sdem|im|in\sder|zum|zur|beim|hinter\sder|unter\sden)\s"
+    r"(?:[A-ZÄÖÜ][^\W\d_]{1,30}[ -]){0,2}(?P<last>[A-ZÄÖÜ][^\W\d_]{1,30})\s"
+    r"[0-9]{1,3}(?:\s?[a-z])?(?=\s{0,3}(?:[,.;)\n]|$))"
+)
+_RUN: Final = re.compile(r"[+(]{0,2}[0-9]+(?:\W{1,5}[0-9]+)*")
+_DIGITS: Final = re.compile(r"[0-9]+")
+_MONEY: Final = re.compile(r"[0-9]{1,3},[0-9]{2}")
+
+_Make = Callable[[re.Match[str]], Iterable[_Item] | None]
+
+
+class _Claims:
+    """The stretches that the patterns have taken. A later pattern sees them as underscores."""
+
+    def __init__(self, s: str) -> None:
+        self.text = s
+        self.masked = s
+        self.items: list[_Item] = []
+
+    def take(self, pattern: re.Pattern[str], make: _Make) -> None:
+        found = [item for match in pattern.finditer(self.masked) for item in make(match) or ()]
+        if not found:
+            return
+        self.items += found
+        pieces, last = [], 0
+        for item in found:
+            pieces += [self.masked[last : item.start], "_" * (item.end - item.start)]
+            last = item.end
+        self.masked = "".join(pieces) + self.masked[last:]
+
+
+def _whole(kind: str) -> _Make:
+    """Take the whole match as one placeholder."""
+    return lambda m: [_Item(m.start(), m.end(), kind, _fold(m.group()), m.group())]
+
+
+def _keep_digits(match: re.Match[str]) -> list[_Item]:
+    """Protect the digits of a time or date from the number rule; the words between them are judged like all words."""
+    text = match.string
+    return [_Item(m.start(), m.end(), None, "", m.group()) for m in _DIGITS.finditer(text, match.start(), match.end())]
+
+
+def _full_year(short: str, today: date) -> int:
+    year = 2000 + int(short)
+    return year if year <= today.year + _YEARS_AHEAD else year - 100
+
+
+def _must_hide_date(
+    days: Sequence[tuple[int | None, int]], year: int | None, near_birth: bool, births: Sequence[date], today: date
+) -> bool:
+    """The one decision about a date: next to a birth word, a stored birthday, or more than a year ago."""
+    if near_birth:
+        return True
+    for day, month in days:
+        if year is not None and (year, month, day or 1) < (today.year - 1, today.month, today.day):
+            return True
+        for born in births:
+            if month == born.month and (day == born.day or (day is None and year == born.year)):
+                return True
+    return False
+
+
+def _is_day(day: int, month: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= (29 if month == 2 else 30 if month in (4, 6, 9, 11) else 31)
+
+
+def _is_plain_run(run: str, near_birth: bool, today: date) -> bool:
+    """True if a run of digit groups is an amount or a coming year, not an identifier."""
+    if _MONEY.fullmatch(run):
+        return True
+    groups = _DIGITS.findall(run)
+    if sum(len(g) for g in groups) > 4:
+        return False
+    if len(groups[0]) == 4:
+        return not near_birth and today.year <= int(groups[0]) <= today.year + _YEARS_AHEAD
+    return len(groups) < 3 or any(c not in " ./-0123456789" for c in run)
+
+
+def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> list[_Item]:
+    """Everything with a fixed shape: mail, link, time, date, account, plate, address and number."""
+    claims = _Claims(s)
+    spots = [m.start() for m in _BIRTH_WORD.finditer(s)]
+
+    def near(match: re.Match[str]) -> bool:
+        at = bisect_left(spots, match.start() - _BIRTH_REACH)
+        return at < len(spots) and spots[at] <= match.end() + _BIRTH_REACH
+
+    def hidden(match: re.Match[str], key: str) -> list[_Item]:
+        return [_Item(match.start(), match.end(), "DATUM", key, s[match.start() : match.end()])]
+
+    def numeric(match: re.Match[str]) -> list[_Item] | None:
+        """A date in digits. Day and month may be swapped, so either order counts."""
+        groups = match.groupdict()
+        a, b = int(groups["d"]), int(groups["m"])
+        year = int(groups["y"]) if groups.get("y") else None
+        if groups.get("yy"):
+            year = _full_year(groups["yy"], today)
+        days = [(d, m) for d, m in ((a, b), (b, a)) if _is_day(d, m)]
+        if not days:
+            return None
+        if _must_hide_date(days, year, near(match), births, today):
+            return hidden(match, f"{a}.{b}.{year or ''}")
+        return _keep_digits(match)
+
+    def only_hide(match: re.Match[str]) -> list[_Item] | None:
+        """A shape that is too loose to be a date for sure: it counts only when it must be hidden."""
+        items = numeric(match)
+        return items if items and items[0].kind else None
+
+    def spoken(match: re.Match[str]) -> list[_Item] | None:
+        day = _ORDINALS[match["od"].casefold()]
+        month = _MONTH_NUMBER[match["mon"].casefold()] if match["mon"] else _ORDINALS[match["om"].casefold()]
+        year = int(match["y"]) if match["y"] else None
+        if not _is_day(day, month) or not _must_hide_date([(day, month)], year, near(match), births, today):
+            return None
+        return hidden(match, f"{day}.{month}.{year or ''}")
+
+    def with_month(match: re.Match[str]) -> list[_Item] | None:
+        """A date with the name of a month."""
+        groups = match.groupdict()
+        month = _MONTH_NUMBER[groups["mon"].casefold()]
+        day = int(groups["d"]) if groups.get("d") else None
+        year, end = int(groups["y"]) if groups.get("y") else None, match.end()
+        is_near = near(match)
+        if groups.get("yy"):
+            closed = re.match(r"\s*(?:[,.;!?)\n]|$)", s[end : end + 9]) is not None
+            stored = any((b.day, b.month) == (day, month) for b in births)
+            if is_near or stored or closed or s[match.start("yy") - 1] in "'’":
+                year = _full_year(groups["yy"], today)
+            else:
+                end = match.end("mon")  # "5. Mai 15 Kinder": the number is no year
+        if day is None and year is None:
+            return None
+        key = f"{day or ''}.{month}.{year or ''}"
+        if _must_hide_date([(day, month)], year, is_near, births, today):
+            return [_Item(match.start(), end, "DATUM", key, s[match.start() : end])]
+        name = _MONTHS[month - 1]
+        if index.find(_fold(groups["mon"])) is not None:  # the month is also a listed name
+            value = f"{day or ''}.{month}.{year or ''}".lstrip(".")
+        elif groups["mon"].casefold() == name and day is not None and groups.get("join", "?").strip(". ") == "":
+            value = s[match.start() : end]
+        else:
+            value = " ".join(filter(None, (f"{day}." if day else "", name.capitalize(), str(year or ""))))
+        return [_Item(match.start(), end, None, "", value)]
+
+    def number(match: re.Match[str]) -> list[_Item] | None:
+        run = match.group()
+        if _is_plain_run(run, near(match), today):
+            return None
+        phone = run[0] in "+(0" and len(_DIGITS.findall(run)[0]) < 8
+        return _whole("TELEFON" if phone else "KENNNUMMER")(match)
+
+    claims.take(_EMAIL, lambda m: None if m.group() == "@" else _whole("EMAIL")(m))
+    claims.take(_LINK, lambda m: _whole("LINK")(m) if _is_link(m.group()) else None)
+    for pattern in _TIMES:
+        claims.take(pattern, _keep_digits)
+    for pattern in (_ISO_DATE, _FULL_DATE, _SHORT_DATE):
+        claims.take(pattern, numeric)
+    claims.take(_SPACED_DATE, only_hide)
+    for pattern in (_WORD_DATE, _MONTH_FIRST, _MONTH_YEAR):
+        claims.take(pattern, with_month)
+    claims.take(_SPOKEN_DATE, spoken)
+    claims.take(_DAY_MONTH, numeric)
+    claims.take(_LOOSE_DAY_MONTH, only_hide)
+    claims.take(_IBAN, _whole("KENNNUMMER"))
+    claims.take(_PLATE, _whole("KENNZEICHEN"))
+    for pattern in _ADDRESSES:
+        claims.take(pattern, _whole("ADRESSE"))
+    claims.take(_AT_PLACE, lambda m: None if _fold(m["last"]) in DAY_WORDS else _whole("ADRESSE")(m))
+    claims.take(_RUN, number)
+    return sorted(claims.items)
+
+
+def _is_link(found: str) -> bool:
+    """False for "15.kuchen": something before the last dot must have a letter."""
+    return "://" in found or any(c.isalpha() for c in found.rpartition(".")[0])
+
+
+# ---- words ------------------------------------------------------------------------------------------------------
+
+_AFTER_TITLE: Final = re.compile(r"\.?\s{1,3}|\.?-|\.")
+_AFTER_NAME: Final = re.compile(r"\s{1,3}")
+_AFTER_UNKNOWN: Final = re.compile(r"\s{1,3}|\s?[-–]\s?")
+_SENTENCE_END: Final = re.compile(r"[.!?][^\w\s]*\s")
+_ABBREVIATIONS: Final = frozenset(
+    """bzw evtl ggf ca inkl exkl str tel nr usw etc vgl max min std mo di mi do fr sa so jan feb apr jun jul aug sep
+    sept okt nov dez abs betr""".split()
+)
+
+
+def _is_name_context(before: str, gap: str, word: str) -> bool:
+    """True if a word stands where a surname stands: right after a title, a first name or an unknown word."""
+    if before == "title":
+        if _AFTER_TITLE.fullmatch(gap) is None:
+            return False
+        # typed small ("frau koch") it counts when it is a noun
+        return word[0].isupper() or _known(word[0].upper() + word[1:], False)
+    if not word[0].isupper():
+        return False
+    if before == "name":
+        return _AFTER_NAME.fullmatch(gap) is not None
+    return before == "unknown" and _AFTER_UNKNOWN.fullmatch(gap) is not None
+
+
+def _starts_sentence(s: str, previous: _Token | None, start: int, claim_end: int) -> bool:
+    """True if a sentence starts here for sure. After a colon, a line break or an abbreviation it does not count."""
+    if previous is None and claim_end == 0:
+        return True
+    end = max(previous.end if previous else 0, claim_end)
+    gap = s[end:start]
+    if "\n\n" in gap:
+        return True
+    if _SENTENCE_END.search(gap) is None:
+        return False
+    if "!" in gap or "?" in gap:
+        return True
+    if previous is None or previous.end < claim_end or previous.type != "word":
+        return not s[end - 1].isdigit()
+    return len(previous.folded) > 1 and previous.folded not in _ABBREVIATIONS | _TITLES
+
+
+def _allowed_word(word: str, sentence_start: bool) -> bool:
+    if _known(word, sentence_start):
+        return True
+    # written in capitals it counts only as the noun: "KUCHEN" is "Kuchen", but "TILL" is not "till"
+    return len(word) > 1 and word.isupper() and _known(word[0] + word[1:].lower(), False)
+
+
+def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
+    """(name, its length) for a word made of a listed name and a known rest, like "Mikageburtstag"."""
+    if len(word) > 60:
+        return None
+    for cut in range(len(word) - 3, 1, -1):
+        rest = word[cut:]
+        if not rest.islower():
+            continue
+        form = index.find(_fold(word[:cut]))
+        if form is not None and index.find(_fold(rest)) is None and _known(rest, False):
+            return form.entity, cut
+    return None
+
+
+def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str], today: date) -> list[_Item]:
+    """Every stretch of the text that leaves, in order: patterns, listed names, name context, vocabulary, the rest."""
+    claims = _patterns(s, index, births, today)
+    ends = [c.end for c in claims]
+    tokens = _tokens(s, claims)
+    items = list(claims)
+    before, before_end = "", 0  # what stood right before: "title", "name", "unknown" or nothing special
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        word = s[token.start : token.end]
+        match = _match_name(s, tokens, i, index)
+        if match is not None:
+            items.append(_Item(token.start, match.end, match.entity.kind, match.entity.key, match.entity.shown))
+            i += match.count
+            # a surname follows a bare first name, not "Mikas" and not a whole "Anna Muster"
+            surname_next = match.bare and match.count == 1 and match.entity.person
+            before, before_end = "name" if surname_next else "", match.end
+            continue
+        previous = tokens[i - 1] if i else None
+        i += 1
+        if token.type == "number":
+            items.append(_Item(token.start, token.end, None, "", word))
+            before = ""
+            continue
+        unknown = _Item(token.start, token.end, "UNBEKANNT", token.folded or word, word)
+        if token.type == "opaque":
+            items.append(unknown)
+            before, before_end = "unknown", token.end
+            continue
+        title = token.folded in _TITLES
+        if before and not title and _is_name_context(before, s[before_end : token.start], word):
+            items.append(unknown)
+            before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
+            continue
+        at = bisect_left(ends, token.start + 1)
+        start = _starts_sentence(s, previous, token.start, ends[at - 1] if at else 0)
+        if token.folded in plain or _allowed_word(word, start):
+            items.append(_Item(token.start, token.end, None, "", word))
+            before = ""
+        elif (found := _compound(word, index)) is not None:
+            entity, cut = found
+            items.append(_Item(token.start, token.start + cut, entity.kind, entity.key, entity.shown))
+            items.append(_Item(token.start + cut, token.end, None, "", "-" + word[cut:]))
+            before = ""
+        else:
+            items.append(unknown)
+            # a surname follows an initial ("A. Koch"), but nothing follows from "z. B."
+            initial = len(word) == 1 and word.isupper() and not (previous and previous.folded == "z")
+            before = "title" if initial else "unknown"
+        if title:
+            before = "title"
+        before_end = token.end
+    return sorted(items)
+
+
+# ---- numbers and the outgoing text ------------------------------------------------------------------------------
+
+
+class _Numbers:
+    """One mapping per request: the same person or word keeps its number in all pieces."""
+
+    def __init__(self) -> None:
+        self.given: dict[tuple[str, str], str] = {}
+        self.back: dict[str, str] = {}
+        self._last: Counter[str] = Counter()
+
+    def placeholder(self, item: _Item) -> str:
+        assert item.kind is not None  # noqa: S101
+        key = (item.kind, item.key)
+        if key not in self.given:
+            self._last[item.kind] += 1
+            self.given[key] = f"{item.kind}_{self._last[item.kind]}"
+            self.back[self.given[key]] = item.value
+        return self.given[key]
+
+
+def _render(s: str, items: Sequence[_Item], numbers: _Numbers) -> str:
+    """The text that leaves. Between the items only `PUNCTUATION`, spaces and line breaks survive."""
+    out: list[str] = []
+    end, glue = 0, False  # glue: the last item was a placeholder and touches what follows
+    for item in items:
+        gap = "".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[end : item.start])
+        text = item.value if item.kind is None else numbers.placeholder(item)
+        touches = not gap and out and out[-1][-1:].isalnum() and text[:1].isalnum()
+        if touches and (glue or item.kind is not None):
+            gap = " "
+        out += [gap, text] if gap else [text]
+        end, glue = item.end, item.kind is not None
+    out.append("".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[end:]))
+    text = re.sub(r"[ ]{2,}", " ", "".join(out))
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip()
+
+
+def age(born: date, today: date) -> int | None:
+    """Full years; None before the birth. Someone born on 29 February turns older on 1 March in a short year."""
+    years = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+    return years if years >= 0 else None
+
+
+def _birthday_text(run: str, birthday: object) -> str | None:
+    """Day and month for the run that plans a birthday; anything else is a mistake of the caller."""
+    if birthday is None:
+        return None
+    good = (
+        run == "durchdenken"
+        and type(birthday) is tuple
+        and len(birthday) == 2
+        and all(type(n) is int for n in birthday)
+        and _is_day(*birthday)
+    )
+    if not good:
+        raise ValueError("birthday not allowed")
+    day, month = birthday  # type: ignore[misc]
+    return f"{day:02}.{month:02}."
+
+
+def _blocked(run: str, piece: Piece, names: Sequence[Name], asked_by: int | None) -> str | None:
+    """Why this piece may not leave, or None."""
+    if piece.private and not (run == "durchdenken" and asked_by is not None and asked_by == piece.creator):
+        return "private"
+    if _has_marker(piece.text):
+        return "marker"
+    if piece.health or is_health(piece.text, names):
+        return "health"
+    return None
+
+
+def _outgoing(
+    run: str,
+    pieces: Sequence[Piece],
+    names: Sequence[Name],
+    plain_words: Collection[str],
+    asked_by: int | None,
+    today: date,
+    birthday: str | None,
+) -> Filtered | NotSent:
+    index = _Index(names)
+    births = [n.geburtsdatum for n in names if n.geburtsdatum is not None]
+    plain = frozenset(_fold(_normalize(w)) for w in plain_words)
+    numbers = _Numbers()
+    texts: list[str] = []
+    kept: list[int] = []
+    unknown: list[tuple[int, str]] = []
+    first_block: str | None = None
+    for position, piece in enumerate(pieces):
+        block = _blocked(run, piece, names, asked_by)
+        if block is not None:
+            if run != MANY_ENTRIES:
+                return NotSent(block)
+            first_block = first_block or block
+            continue
+        s = _normalize(piece.text)
+        items = _items(s, index, births, plain, today)
+        texts.append(_render(s, items, numbers))
+        kept.append(position)
+        for item in items:
+            asks = item.kind == "UNBEKANNT" and item.value.isalpha() and item.key not in _TITLES
+            if asks and not _allowed_word(item.value, False) and (position, item.value) not in unknown:
+                unknown.append((position, item.value))
+    if not any(c.isalnum() for text in texts for c in text):
+        return NotSent(first_block or "empty")
+    ages: list[tuple[str, int]] = []
+    if run != "verstehen":  # to read a message nobody's age is needed
+        for number, name in enumerate(names):
+            years = age(name.geburtsdatum, today) if name.geburtsdatum else None
+            for (_, key), placeholder in numbers.given.items():
+                if key == f"name {number}" and years is not None:
+                    ages.append((placeholder, years))
+    return Filtered(_SEAL, run, tuple(texts), tuple(kept), birthday, tuple(ages), tuple(unknown), numbers.back)
+
+
+def outgoing(
+    run: str,
+    pieces: Sequence[Piece],
+    *,
+    names: Sequence[Name],
+    plain_words: Collection[str],
+    asked_by: int | None,
+    today: date,
+    birthday: tuple[int, int] | None,
+) -> Filtered | NotSent:
+    """Filter all pieces of one request; the one way to a `Filtered`.
+
+    `names` and `plain_words` come from `memory.names` and `memory.plain_words`, `asked_by` is the person who asked for
+    this run (None: nobody). `birthday` is (day, month) and allowed only when a birthday is thought through. A blocked
+    piece stops the request; only the weekly run leaves that entry out and sends the rest. A wrong call raises, a
+    fault inside the filter sends nothing.
+    """
+    if run not in RUNS:
+        raise ValueError("unknown run")
+    if not all(type(p) is Piece for p in pieces) or not all(type(n) is Name for n in names):
+        raise TypeError("pieces and names needed")
+    if not isinstance(today, date) or isinstance(today, datetime):
+        raise TypeError("today must be a date")
+    birthday_text = _birthday_text(run, birthday)
+    try:
+        return _outgoing(run, pieces, names, plain_words, asked_by, today, birthday_text)
+    except Exception:
+        return NotSent("error")
+
+
+# ---- the way back -----------------------------------------------------------------------------------------------
+
+_PLACEHOLDER: Final = re.compile(r"(?<!\w)((?:" + "|".join(_KINDS) + r")_[1-9][0-9]*)(s?)(?!\w)", re.ASCII)
+_ALMOST: Final = re.compile(
+    r"(?<![^\W_])(?:" + "|".join(_KINDS) + r")[\s*\\-]{0,3}[0-9]+(?![0-9])(?![.:,/][0-9])", re.IGNORECASE
+)
+
+
+def _is_clean(text: str, back: Mapping[str, str]) -> bool:
+    """True if a reply has only placeholders of this request, spelled exactly, no link and nothing invisible."""
+    if any(m[1] not in back for m in _PLACEHOLDER.finditer(text)):
+        return False
+    if any(c != "\n" and not is_visible(c) for c in text) or _has_marker(text):
+        return False
+    rest = unicodedata.normalize("NFKC", _PLACEHOLDER.sub(" ", text))
+    if "_" in rest or "@" in rest or _ALMOST.search(rest):
+        return False
+    return not any(_is_link(m.group()) for m in _LINK.finditer(rest))
+
+
+def restore(filtered: Filtered, reply: Sequence[tuple[str, int]]) -> tuple[str, ...] | None:
+    """The texts of one reply, each with its longest allowed length, with the names back in place.
+
+    One bad place makes the whole reply invalid: None. The length counts after the names are back.
+    """
+    if type(filtered) is not Filtered:
+        raise TypeError("not a filtered value")
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+
+    def original(match: re.Match[str]) -> str:
+        name = back[match[1]]
+        if not match[2]:
+            return name
+        return name + ("’" if name.casefold().endswith(("s", "ß", "x", "z")) else "s")
+
+    done: list[str] = []
+    for text, limit in reply:
+        if not _is_clean(text, back):
+            return None
+        full = _PLACEHOLDER.sub(original, text)
+        if len(full) > limit:
+            return None
+        done.append(full)
+    return tuple(done)

@@ -11,11 +11,15 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime, time
 from typing import Final, Literal, NamedTuple
-from zoneinfo import ZoneInfo
 
 from moss import state
 from moss.channel import Outbound, Sender
-from moss.visible import has_base, is_visible
+from moss.parse import SNOOZE_DEFAULT_SECONDS as SNOOZE_DEFAULT_SECONDS
+from moss.parse import SNOOZE_MAX_SECONDS as SNOOZE_MAX_SECONDS
+from moss.parse import SNOOZE_MIN_SECONDS as SNOOZE_MIN_SECONDS
+from moss.parse import TZ
+from moss.visible import MAX_TEXT as MAX_TEXT
+from moss.visible import text_ok
 
 log = logging.getLogger(__name__)
 
@@ -23,15 +27,10 @@ TICK_SECONDS: Final = 30
 LEASE_SECONDS: Final = 120
 LATE_AFTER_SECONDS: Final = 300
 MAX_DUE_AT: Final = 253402300799  # 9999-12-31T23:59:59Z
-MAX_TEXT: Final = 500
 MAX_MEMBER_ID: Final = 2**63 - 1
-TZ: Final = ZoneInfo("Europe/Berlin")
 AWAITING_SECONDS: Final = (
     43200  # how long a sent reminder waits for an answer; one constant for every user of the window
 )
-SNOOZE_DEFAULT_SECONDS: Final = 1800
-SNOOZE_MIN_SECONDS: Final = 300
-SNOOZE_MAX_SECONDS: Final = 86400
 QUIET_START: Final = time(23, 0)  # decision E5: nothing is sent unasked from QUIET_START (included) to QUIET_END
 QUIET_END: Final = time(6, 0)
 NUDGE_AFTER_SECONDS: Final = 1800
@@ -132,12 +131,6 @@ def in_quiet_hours(at: int) -> bool:
     """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window? One caller: `tick`."""
     wall = datetime.fromtimestamp(at, TZ).time()
     return wall >= QUIET_START or wall < QUIET_END
-
-
-def text_ok(text: str) -> bool:
-    if not text or len(text) > MAX_TEXT or text != text.strip():
-        return False
-    return all(is_visible(c) for c in text) and has_base(text)
 
 
 def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:

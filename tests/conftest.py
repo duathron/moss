@@ -5,6 +5,8 @@ from collections.abc import Iterator
 import netguard
 import pytest
 
+netguard.install()  # already now: code at module level of a test file runs before the first fixture
+
 
 @pytest.fixture(autouse=True)
 def _network_guard() -> Iterator[None]:

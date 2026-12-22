@@ -1,10 +1,16 @@
 """Network guard for the test suite: a test cannot reach a network by accident.
 
 The guard replaces the Python-level entry points of `socket` (connect, connect_ex, sendto, sendmsg,
-getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection). Allowed: AF_INET with an
-IPv4 literal (a `str`) in 127.0.0.0/8 or an address freed with `allow`. Everything else raises
-`NetworkBlocked`, a `BaseException` so that no `except Exception` / `except OSError` in the code under test
-swallows it. Limit: `_socket.socket` (C type) and subprocesses bypass the guard (scanned in test_netguard).
+getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection, getnameinfo), and `bind` with a
+name, which would ask DNS. It is on from the import of `conftest.py`. Allowed: AF_INET with an
+IPv4 literal (a `str`) in 127.0.0.0/8, and no call opens more. Everything else raises `NetworkBlocked`, a
+`BaseException` so that no `except Exception` / `except OSError` in the code under test swallows it. The guard
+imports nothing from moss, so no change in `src` can break it.
+
+Known open, the guard does not stop them:
+- `_socket`, `socket.SocketType`, `ctypes` and other programs (`subprocess`, `os.system`, ...). `reach_around` in
+  test_netguard finds them, but only in the test files it covers (`_STACK`), and by name, not through a variable.
+- A proxy that listens on 127.0.0.1 and forwards.
 """
 
 import contextlib
@@ -12,8 +18,6 @@ import ipaddress
 import socket
 from collections.abc import Callable, Iterator
 from typing import Any
-
-from moss.llm import Endpoint, parse_url
 
 LOOPBACK = ipaddress.IPv4Network("127.0.0.0/8")
 
@@ -28,6 +32,7 @@ GUARDED: dict[str, tuple[Any, str]] = {
     "socket.connect_ex": (socket.socket, "connect_ex"),
     "socket.sendto": (socket.socket, "sendto"),
     "socket.sendmsg": (socket.socket, "sendmsg"),
+    "socket.bind": (socket.socket, "bind"),
     "getaddrinfo": (socket, "getaddrinfo"),
     "gethostbyname": (socket, "gethostbyname"),
     "gethostbyname_ex": (socket, "gethostbyname_ex"),
@@ -40,7 +45,6 @@ GUARDED: dict[str, tuple[Any, str]] = {
 ORIGINALS: dict[str, Callable[..., Any]] = {name: getattr(owner, attr) for name, (owner, attr) in GUARDED.items()}
 _PRISTINE: dict[str, Callable[..., Any]] = dict(ORIGINALS)
 
-_ALLOWED: list[str] = []
 _ENABLED = [True]
 _WRAPPERS: dict[str, Callable[..., Any]] = {}
 
@@ -52,7 +56,7 @@ def _host_ok(host: object) -> bool:
         addr = ipaddress.IPv4Address(host)
     except ValueError:
         return False
-    return addr in LOOPBACK or host in _ALLOWED
+    return addr in LOOPBACK
 
 
 def _addr_ok(addr: object) -> bool:
@@ -60,6 +64,13 @@ def _addr_ok(addr: object) -> bool:
         return False
     host, port = addr
     return isinstance(port, int) and not isinstance(port, bool) and _host_ok(host)
+
+
+def _is_number(host: object) -> bool:
+    try:
+        return isinstance(host, str) and (host == "" or bool(ipaddress.ip_address(host)))
+    except ValueError:
+        return False
 
 
 def _block(name: str) -> NetworkBlocked:
@@ -95,6 +106,12 @@ def _check(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
                 raise _block(name)
         elif sock.family != socket.AF_INET or not _addr_ok(addr):
             raise _block(name)
+    elif name == "socket.bind":  # sends nothing, but a name would be looked up
+        sock = args[0]
+        addr = args[1] if len(args) > 1 else None
+        internet = sock.family in (socket.AF_INET, socket.AF_INET6)
+        if internet and not (isinstance(addr, tuple) and addr and _is_number(addr[0])):
+            raise _block(name)
     elif name in ("create_connection", "getnameinfo"):
         addr = args[0] if args else kwargs.get("address", kwargs.get("sockaddr"))
         if not _addr_ok(addr):
@@ -125,12 +142,9 @@ def check_state() -> None:
             problems.append(f"guard not installed: {name}")
         if ORIGINALS.get(name) is not _PRISTINE[name]:
             problems.append(f"ORIGINALS changed: {name}")
-    if _ALLOWED:
-        problems.append("allow() left an address open")
     if not _ENABLED[0]:
         problems.append("guard switched off")
     ORIGINALS.update(_PRISTINE)
-    _ALLOWED.clear()
     _ENABLED[0] = True
     install()
     if problems:
@@ -154,22 +168,3 @@ def disabled(recorder: Callable[[str, tuple[Any, ...], dict[str, Any]], Any]) ->
     finally:
         _ENABLED[0] = True
         ORIGINALS.update(_PRISTINE)
-
-
-@contextlib.contextmanager
-def allow(addr: tuple[str, int]) -> Iterator[None]:
-    """Free exactly this IPv4 host (any port) inside the block. Only addresses `Endpoint` accepts."""
-    endpoint = Endpoint(*addr)
-    _ALLOWED.append(endpoint.host)
-    try:
-        yield
-    finally:
-        _ALLOWED.remove(endpoint.host)
-
-
-def allow_from_env(value: str | None) -> contextlib.AbstractContextManager[None]:
-    """Parse only (no connection). Empty or None frees nothing; a bad or public URL raises LlmConfigError."""
-    if not value:
-        return contextlib.nullcontext()
-    endpoint = parse_url(value)
-    return allow((endpoint.host, endpoint.port))

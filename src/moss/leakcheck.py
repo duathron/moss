@@ -35,7 +35,10 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 # - Never remove or replace a hash, not even within a branch: CI reads all history. A test checks every earlier version.
 # - A hit in such a file means its hash is missing or wrong: fix the hash, do not look for the word. If the hit is
 #   already in a public CI log, see docs/leakcheck.md.
-PUBLIC_BLOBS: Final[tuple[str, ...]] = ()
+PUBLIC_BLOBS: Final[tuple[str, ...]] = (
+    "fe9b932e37240fd67e66f40f5303df688d3a2a2b5abe317a45a43b8b9d895751",  # evals/filter_recipe.json
+    "b9e1c97a2fcd55a501703fc4dbefb0a7e1a0c096d7ea19d44cbffeb2ec6d203f",  # evals/filter_set.jsonl
+)
 
 _TOKEN: Final = re.compile(r"[^\W_]+")
 _RUN: Final = re.compile(r"\d(?:[^\w]{0,3}\d)*")

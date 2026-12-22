@@ -320,7 +320,7 @@ def _insert(
         raise EntryError from None
     viewer = created_by if private and created_by is not None else SHARED
     if isinstance(content, Plan):
-        _insert_plan(conn, number, content, viewer, private, created_by)
+        _insert_plan(conn, number, content, viewer, private, health, created_by)
     elif isinstance(content, Rhythm):
         conn.execute(
             "INSERT INTO rhythm (entry_id, text, first_on, every, unit, lead_days, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -381,8 +381,16 @@ def _insert(
 
 
 def _insert_plan(
-    conn: sqlite3.Connection, number: int, plan: Plan, viewer: Viewer, private: bool, created_by: int | None
+    conn: sqlite3.Connection,
+    number: int,
+    plan: Plan,
+    viewer: Viewer,
+    private: bool,
+    health: bool,
+    created_by: int | None,
 ) -> None:
+    if plan.kind == "checkup" and not health:  # without the flag it could leave the device
+        raise EntryError from None
     if not 1 <= len(plan.steps) <= MAX_STEPS or len(plan.questions) > MAX_QUESTIONS:
         raise EntryError from None
     if plan.about is not None:

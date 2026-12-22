@@ -55,6 +55,10 @@ PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "ebc404309e18fff40bb1d40b5e71c7e2e3c99f1664207a3c4bea9fe766ece897",  # src/moss/wordlists/cities.txt
     "2f000e3b9a27d7d9fb64b830be70b42449746256ee7c3da5c1e778dd8a8264ff",  # src/moss/wordlists/extra.txt
     "5f68627d9594485debfd18ab3e894a6d6cc0cea1e7755102308a612f05dd5696",  # src/moss/wordlists/removed.txt
+    "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",  # src/moss/wordlists/cities.txt
+    "5f7845900019d7e556c9f81b746290a4e9d3080d8e2964c2a12a99c61abd3564",  # src/moss/wordlists/extra.txt
+    "7835c5d2ee2b3a527f40f13158dd5247f168842d5cf3fb710ba56bc5d2f0fcb8",  # src/moss/wordlists/removed.txt
+    "ca4d8f542b9bb84720d2502b90353dfcfbd7e3ff165d465b346174e4ce9c9efe",  # src/moss/wordlists/surnames.txt
 )
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

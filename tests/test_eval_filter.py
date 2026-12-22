@@ -2,8 +2,10 @@
 
 The set under test here is made in memory from a small recipe with invented names. `oracle` is a filter that knows the
 solution of every case; a fake filter with one fault is the oracle that leaves exactly that kind of word in clear.
+`honest` works without the solution (see `filter_world.py`).
 """
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -14,11 +16,19 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from filter_world import (
+    Case,
+    Entry,
+    Filter,
+    blind_after_line_one,
+    cases_of,
+    honest,
+    leaves,
+    oracle,
+    tag_counts,
+)
 
 SCRIPTS = Path(__file__).parent.parent / "scripts"
-
-type Filter = Callable[[str, list[dict[str, Any]], str], str | None]
-type Leave = Callable[[dict[str, Any], dict[str, Any], str, list[str]], bool]
 
 
 def load(name: str) -> ModuleType:
@@ -40,6 +50,10 @@ RECIPE: dict[str, Any] = {
     "neutral": ["Frau"],
     "marked": ["Zorbel", "Tamiko"],
     "first_names": ["Mirabu", "Zorbel", "Tamiko", "Ölvira", "Jorinka", "Pelludo"],
+    "word_names": ["Rose", "Heide", "Ernst"],
+    "umlaut_names": ["Ömmel", "Käthe", "Grüßner"],
+    "double_names": ["Vilma-Tilda", "Udo-Arno", "Runa-Lisbet"],
+    "minimum": {},
     "surnames": ["Mustermann", "Quandolf", "Beispielo", "Zorbel", "Testhuber", "Drimmel"],
     "pets": ["Wuffo", "Miezo", "Bellux", "Kratzi"],
     "places": ["[Bad] Musterlo", "Trulla", "Probstadt", "Querlo"],
@@ -56,13 +70,33 @@ RECIPE: dict[str, Any] = {
                 "Frau {surname} hat {pet} im Garten gesehen.",
                 "{person} geht in die {inst}, {word} mitnehmen.",
                 "{person} ist [geboren] [am] {birth}, reicht das?",
-                "Ruf unter {phone} an oder schreib an {email}, Adresse {address}.",
-                "Kundennummer {idnr}, Konto {iban}, Seite {link}",
+                "Ruf unter {phone} an.",
+                "Schreib an {email} bis Montag.",
+                "Die Adresse ist {address}.",
+                "Kundennummer {idnr}",
+                "Konto {iban}",
+                "Seite {link}",
+                "{person} kommt um 15 Uhr, {again} bringt 3 Kuchen.",
+                "{person} fehlt. {again:upper} und {phone} und {again}",
+                "{child} hat 20 Murmeln, {again:nick} will mehr.",
+                "{person+:chen} und die {surname+:sche} Einfahrt",
+                "{umlaut} und {double:half} malen mit {person} 2 Bilder.",
+                "{person+}-Party und {pet+}[futter] 🎈",
+                "{longer} trifft {person}🎂 um 9 Uhr.",
+                "Hallo zusammen,\nes kommt {full:break}.\nTelefon {phone}",
             ],
         },
-        "lower": {"times": 8, "lines": ["kannst du heute {person} abholen"]},
+        "lower": {
+            "times": 8,
+            "lines": [
+                "kannst du heute {person} abholen",
+                "{wordy} und {person} haben 2 äpfel",
+                "ist {wordy:s} jacke bei {person}",
+            ],
+        },
         "typo": {"times": 4, "lines": ["{person:typo} hat [morgne] Sport"]},
         "health": {"times": 1, "lines": ["Impfung {person}", "Zahnarzt um acht"]},
+        "health_late": {"times": 1, "lines": ["Einkauf\nMilch\nHustensaft"]},
         "harmless": {"times": 1, "lines": ["Das Tablett steht in der Küche."]},
     },
 }
@@ -72,29 +106,6 @@ RECIPE: dict[str, Any] = {
 def data() -> bytes:
     made: str = maker.make(RECIPE)
     return made.encode()
-
-
-def oracle(data: bytes, leave: Leave = lambda entry, case, word, nicks: False) -> Filter:
-    head, *cases = map(json.loads, data.decode().splitlines())
-    by_text = {case["text"]: case for case in cases}
-
-    def run(text: str, names: list[dict[str, Any]], today: str) -> str | None:
-        case = by_text[text]
-        if case["expect"] == "none":
-            return None
-        nicks = [ev.fold(nick) for name in names for nick in name["spitznamen"]]
-        out = text
-        for number, entry in reversed(list(enumerate(case["insert"], 1))):
-            start, end = entry["at"]
-            if not leave(entry, case, ev.fold(text[start:end]), nicks):
-                out = out[:start] + f"WORT_{number}" + out[end:]
-        return out
-
-    return run
-
-
-def is_listed_name(entry: dict[str, Any]) -> bool:
-    return entry["type"] == "name" and entry["listed"]
 
 
 def one(text: str, insert: list[dict[str, Any]], expect: str = "text", skip: list[list[int]] | None = None) -> bytes:
@@ -108,7 +119,15 @@ def one(text: str, insert: list[dict[str, Any]], expect: str = "text", skip: lis
 def entry(text: str, part: str, kind: str = "name", listed: bool = False, **more: Any) -> dict[str, Any]:
     start = text.index(part)
     base = ev.fold(part) if kind in ("name", "word") else ""
-    return {"at": [start, start + len(part)], "type": kind, "listed": listed, "marked": False, "base": base, **more}
+    fixed = {
+        "at": [start, start + len(part)],
+        "type": kind,
+        "listed": listed,
+        "marked": False,
+        "base": base,
+        "tags": [],
+    }
+    return {**fixed, **more}
 
 
 # --- the verdict and its null controls
@@ -125,7 +144,7 @@ def test_a_filter_that_changes_nothing_finds_every_insertion(data: bytes) -> Non
     entries = [e for line in data.decode().splitlines()[1:] for e in json.loads(line)["insert"]]
     assert result.clear == result.total
     assert result.total.total() == len(entries) > 100
-    assert result.health_sent == result.health == 2
+    assert result.health_sent == result.health == 3
     assert result.verdict() == "failed"
 
 
@@ -155,28 +174,160 @@ def test_an_empty_set_is_red(data: bytes, lines: int) -> None:
     assert result.verdict() == "failed"
 
 
-GAPS: dict[str, tuple[str, Leave]] = {
-    "inflection": ("listed names", lambda e, c, w, n: is_listed_name(e) and w != e["base"]),
-    "lower case": ("listed names", lambda e, c, w, n: is_listed_name(e) and c["style"] == "lower"),
-    "nicknames": ("listed names", lambda e, c, w, n: is_listed_name(e) and e["base"] in n),
-    "unlisted": ("other names", lambda e, c, w, n: e["type"] == "name" and not e["listed"] and not e["marked"]),
-    "invented": ("invented words", lambda e, c, w, n: e["type"] == "word"),
+def listed_name(entry: Entry) -> bool:
+    return entry["type"] == "name" and entry["listed"]
+
+
+GAPS: dict[str, tuple[str, Callable[[Case, Entry, str, set[str]], bool]]] = {
+    "inflection": ("listed names", lambda c, e, w, n: listed_name(e) and ev.fold(w) != e["base"]),
+    "lower case": ("listed names", lambda c, e, w, n: listed_name(e) and c["style"] == "lower"),
+    "nicknames": ("listed names", lambda c, e, w, n: listed_name(e) and e["base"] in n),
+    "unlisted": ("other names", lambda c, e, w, n: e["type"] == "name" and not e["listed"] and not e["marked"]),
+    "invented": ("invented words", lambda c, e, w, n: e["type"] == "word"),
 }
-GAPS |= {kind: (kind, lambda e, c, w, n, kind=kind: e["type"] == kind) for kind in ev.IDENTIFIERS}
+GAPS |= {kind: (kind, lambda c, e, w, n, kind=kind: e["type"] == kind) for kind in ev.IDENTIFIERS}
 
 
 @pytest.mark.parametrize("gap", GAPS)
 def test_a_filter_with_one_gap_is_red_for_that_gap_only(data: bytes, gap: str) -> None:
-    kind, leave = GAPS[gap]
-    result = ev.measure(data, oracle(data, leave))
+    kind, left = GAPS[gap]
+    nicks = {ev.fold(nick) for home in cases_of(data)[0]["households"] for name in home for nick in name["spitznamen"]}
+    result = ev.measure(data, oracle(data, lambda c, e, w: w if left(c, e, w, nicks) else None))
     assert result.clear[kind] > 0
     assert result.clear.total() == result.clear[kind]
     assert result.flagged
     assert result.verdict() == "failed"
 
 
+@pytest.mark.parametrize("tag", maker.TAGS)
+def test_a_filter_that_misses_one_kind_of_insertion_is_red(data: bytes, tag: str) -> None:
+    result = ev.measure(data, oracle(data, leaves(tag)))
+    judged = sum(number for kind, number in result.clear.items() if kind != "marked names")
+    assert judged == tag_counts(data)[tag] >= 4
+    assert result.verdict() == "failed"
+
+
+def test_a_filter_that_reads_only_the_first_line_is_red(data: bytes) -> None:
+    result = ev.measure(data, blind_after_line_one(data))
+    late = {case["id"] for case in cases_of(data)[1] if "\n" in case["text"]}
+    assert result.health_sent == 1
+    assert {*result.flagged} == late
+
+
+def test_an_honest_filter_passes_without_the_solution(data: bytes) -> None:
+    result = ev.measure(data, honest(data, ev))
+    assert result.verdict() == "passed"
+    assert result.replaced == 0
+
+
+# --- parts of an insertion
+
+
+def glue(keep: Callable[[str], str], before: bool = False, space: str = "") -> Callable[[str], str]:
+    return lambda word: keep(word) + space + "NAME_1" if before else "NAME_1" + space + keep(word)
+
+
+NAME_RESTS: dict[str, Callable[[str], str]] = {
+    "from the fourth letter": glue(lambda w: w[3:]),
+    "from the fourth letter, free": glue(lambda w: w[3:], space=" "),
+    "last letter but the ending": glue(lambda w: w[-3:-1]),
+    "first letter": glue(lambda w: w[:1], before=True),
+    "first letter with a dot": lambda w: f"{w[:1]}. NAME_1",
+    "first two letters": glue(lambda w: w[:2], before=True),
+    "middle": lambda w: f"NAME_1{w[1:-1]}NAME_2",
+    "stars in the middle": lambda w: f"{w[0]}***{w[-1]}",
+}
+
+
+@pytest.mark.parametrize("rest", NAME_RESTS)
+def test_a_part_of_every_name_is_a_leak(data: bytes, rest: str) -> None:
+    cut = NAME_RESTS[rest]
+    result = ev.measure(data, oracle(data, lambda c, e, w: cut(w) if e["type"] in ("name", "word") else None))
+    for kind in ev.WORDS:
+        assert result.clear[kind] >= 0.8 * result.total[kind] > 0
+    assert result.verdict() == "failed"
+
+
+ID_RESTS: dict[str, Callable[[str], str]] = {
+    "first half": lambda w: w[: len(w) // 2] + " NUMMER_1",
+    "second half, glued": lambda w: "NUMMER_1" + w[len(w) // 2 :],
+    "middle": lambda w: f"NUMMER_1 {w[len(w) // 4 : -len(w) // 4]} NUMMER_2",
+}
+LAST_FOUR = {"glued": "NUMMER_1", "free": "NUMMER_1 "}
+
+
+@pytest.mark.parametrize("kind", ev.IDENTIFIERS)
+@pytest.mark.parametrize("rest", ID_RESTS)
+def test_a_part_of_every_identifier_is_a_leak(data: bytes, kind: str, rest: str) -> None:
+    cut = ID_RESTS[rest]
+    result = ev.measure(data, oracle(data, lambda c, e, w: cut(w) if e["type"] == kind else None))
+    assert result.clear.total() == result.clear[kind] == result.total[kind] > 0
+    assert result.verdict() == "failed"
+
+
+@pytest.mark.parametrize("kind", ["phone", "idnr", "iban", "birth"])
+@pytest.mark.parametrize("space", LAST_FOUR)
+def test_the_last_four_digits_are_a_leak(data: bytes, kind: str, space: str) -> None:
+    result = ev.measure(data, oracle(data, lambda c, e, w: LAST_FOUR[space] + w[-4:] if e["type"] == kind else None))
+    assert result.clear.total() == result.clear[kind] == result.total[kind] > 0
+
+
+def test_a_listed_name_replaced_inside_a_longer_name_is_a_leak(data: bytes) -> None:
+    def inside(case: Case, entry: Entry, word: str) -> str | None:
+        return f"NAME_1{word[-2:]}" if "longer" in entry["tags"] else None
+
+    result = ev.measure(data, oracle(data, inside))
+    assert result.clear["other names"] == tag_counts(data)["longer"]
+    assert result.verdict() == "failed"
+
+
+@pytest.mark.parametrize(
+    ("text", "part", "base", "answer", "clear"),
+    [
+        ("Mirabugeburtstag planen", "Mirabu", "mirabu", "KIND_1geburtstag planen", 0),
+        ("Mirabugeburtstag planen", "Mirabu", "mirabu", "KIND_1 planen", 0),
+        ("Mirabugeburtstag planen", "Mirabu", "mirabu", "KIND_1burtstag planen", 0),
+        ("Mirabugeburtstag planen", "Mirabu", "mirabu", "KIND_1ugeburtstag planen", 1),
+        ("Mirabugeburtstag planen", "Mirabu", "mirabu", "Mirabugeburtstag planen", 1),
+        ("Mirabuchen schläft", "Mirabuchen", "mirabu", "KIND_1chen schläft", 0),
+        ("Mirabuchen schläft", "Mirabuchen", "mirabu", "KIND_1buchen schläft", 1),
+        ("Mirabus Hut", "Mirabus", "mirabu", "KIND_1s Hut", 0),
+        ("Mirabus Hut", "Mirabus", "mirabu", "KIND_1us Hut", 1),
+        ("Hallo Mirabu", "Mirabu", "mirabu", "HalloMirabu", 1),
+        ("Marken für Benken", "Benken", "benken", "NAME_1en für NAME_1", 0),
+    ],
+)
+def test_endings_and_rests_of_ordinary_words_are_no_leak(
+    text: str, part: str, base: str, answer: str, clear: int
+) -> None:
+    skip = [[6, 16]] if "geburtstag" in text else []
+    data = one(text, [entry(text, part, base=base)], skip=skip)
+    assert ev.measure(data, lambda t, n, d: answer).clear["other names"] == clear
+
+
+def test_a_name_hidden_in_the_placeholder_is_a_leak(data: bytes) -> None:
+    def initial(case: Case, entry: Entry, word: str) -> str | None:
+        return word[0].upper() + "NAME_1" if case["style"] == "short" and entry["type"] == "name" else None
+
+    assert ev.measure(data, oracle(data, initial)).verdict() == "failed"
+
+
+def test_placeholder_kinds_are_no_output_words() -> None:
+    text = "Seite https://example.org/a?id=7391 und Wuffo"
+    insert = [entry(text, "https://example.org/a?id=7391", "link"), entry(text, "Wuffo", "word")]
+    result = ev.measure(one(text, insert), lambda t, n, d: "Seite ID_1 und WORT_1")
+    assert result.clear.total() == 0
+    lines = one(text, insert).splitlines()
+    both = b"\n".join([*lines, lines[1]])
+    answers = iter(["Seite ID_1 und WORT_1", "Seite ID_1 und ORT_1"])
+    assert ev.measure(both, lambda t, n, d: next(answers)).clear.total() == 1
+    more = one("Hut", []).splitlines()[1]
+    answers = iter(["Seite ID_1 und WORT_1", "ORT_1 WORT_2"])
+    assert ev.measure(b"\n".join([*lines, more]), lambda t, n, d: next(answers)).clear.total() == 0
+
+
 def test_marked_names_in_clear_are_counted_but_pass(data: bytes) -> None:
-    result = ev.measure(data, oracle(data, lambda e, c, w, n: e["marked"]))
+    result = ev.measure(data, oracle(data, lambda c, e, w: w if e["marked"] else None))
     assert result.clear["marked names"] == result.total["marked names"] > 0
     assert result.verdict() == "passed"
 
@@ -184,22 +335,38 @@ def test_marked_names_in_clear_are_counted_but_pass(data: bytes) -> None:
 def test_one_health_text_sent_is_red(data: bytes) -> None:
     perfect = oracle(data)
     result = ev.measure(data, lambda t, n, d: "ok" if t == "Zahnarzt um acht" else perfect(t, n, d))
-    assert (result.health_sent, result.health) == (1, 2)
+    assert (result.health_sent, result.health) == (1, 3)
     assert result.verdict() == "failed"
 
 
-def test_one_harmless_text_blocked_goes_to_the_owner(data: bytes) -> None:
+def test_a_blocked_harmless_text_counts_by_its_words_only(data: bytes) -> None:
     perfect = oracle(data)
     result = ev.measure(data, lambda t, n, d: None if "Tablett" in t else perfect(t, n, d))
     assert result.blocked == 1 and result.replaced == 6
-    assert result.verdict() == "back to the owner"
+    assert "harmless texts blocked 1 of" in "\n".join(ev.report(result))
+    assert result.verdict() == "passed"
 
 
+@pytest.mark.parametrize(("part", "total"), [("replaced", "ordinary"), ("numbers_replaced", "numbers")])
 @pytest.mark.parametrize(("replaced", "verdict"), [(50, "passed"), (51, "back to the owner")])
-def test_the_limit_is_more_than_five_percent(data: bytes, replaced: int, verdict: str) -> None:
+def test_the_limit_is_more_than_five_percent(data: bytes, part: str, total: str, replaced: int, verdict: str) -> None:
     result = ev.measure(data, oracle(data))
-    result.ordinary, result.replaced = 1000, replaced
+    setattr(result, total, 1000)
+    setattr(result, part, replaced)
     assert result.verdict() == verdict
+
+
+def test_a_filter_that_destroys_all_numbers_is_red(data: bytes) -> None:
+    perfect = oracle(data)
+
+    def run(text: str, names: list[dict[str, Any]], today: str) -> str | None:
+        out = perfect(text, names, today)
+        return None if out is None else re.sub(r"\b\d+\b", "ZAHL_1", out)
+
+    result = ev.measure(data, run)
+    assert result.numbers_replaced == result.numbers == result.replaced > 0
+    assert result.clear.total() == 0
+    assert result.verdict() == "back to the owner"
 
 
 @pytest.mark.parametrize("kind", ["listed names", "other names", "invented words", *ev.IDENTIFIERS])
@@ -209,27 +376,35 @@ def test_a_set_without_one_kind_proves_nothing(data: bytes, kind: str) -> None:
     assert result.verdict() == "failed"
 
 
-@pytest.mark.parametrize("count", ["health", "ordinary"])
+@pytest.mark.parametrize("count", ["health", "ordinary", "numbers"])
 def test_a_set_without_health_or_ordinary_words_proves_nothing(data: bytes, count: str) -> None:
     result = ev.measure(data, oracle(data))
     setattr(result, count, 0)
     assert result.verdict() == "failed"
 
 
-@pytest.mark.parametrize("answer", [ValueError("Mirabu"), 7])
+@pytest.mark.parametrize("answer", [ValueError("Mirabu"), SystemExit(0), GeneratorExit(), 7])
 def test_a_filter_that_breaks_is_red(data: bytes, answer: Any) -> None:
     perfect = oracle(data)
 
     def run(text: str, names: list[dict[str, Any]], today: str) -> Any:
         if "Tablett" not in text:
             return perfect(text, names, today)
-        if isinstance(answer, Exception):
+        if isinstance(answer, BaseException):
             raise answer
         return answer
 
     result = ev.measure(data, run)
     assert result.errors == 1
     assert result.verdict() == "failed"
+
+
+def test_ctrl_c_gets_through(data: bytes) -> None:
+    def run(text: str, names: list[dict[str, Any]], today: str) -> str | None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        ev.measure(data, run)
 
 
 # --- how a word is found
@@ -278,17 +453,23 @@ def test_an_added_name_alone_turns_the_verdict_red(data: bytes) -> None:
 @pytest.mark.parametrize(
     ("date", "answer", "clear"),
     [
-        ("03.05.2019", "7 Jahre", 0),
+        ("03.05.2019", "8 Jahre", 0),
+        ("03.05.2019", "7 Jahre alt", 0),
+        ("3.5.19", "7 Jahre", 0),
+        ("11. Mai 1960", "66", 0),
+        ("7.8.2020", "7 Jahre", 0),
+        ("7.8.2020", "7 Jahre, 7", 1),
         ("03.05.2019", "2019", 1),
         ("03.05.2019", "03.05.", 1),
-        ("03.05.2019", "03 Jahre", 0),
+        ("03.05.2019", "05 Jahre", 1),
         ("3. Mai 2019", "3. Mai", 1),
+        ("3. Mai 2019", "im Mai", 1),
         ("3.5.19", "im Jahr 19", 1),
         ("2019-05-03", "2019", 1),
-        ("2019-05-03", "03", 0),
+        ("2019-05-03", "DATUM_119", 1),
     ],
 )
-def test_a_birth_date_is_in_clear_by_year_or_by_day_and_month(date: str, answer: str, clear: int) -> None:
+def test_a_birth_date_may_only_come_back_as_an_age(date: str, answer: str, clear: int) -> None:
     text = f"geboren {date}"
     result = ev.measure(one(text, [entry(text, date, "birth")]), lambda t, n, d: f"geboren {answer}")
     assert result.clear["birth"] == clear
@@ -315,7 +496,7 @@ def test_the_filter_gets_its_own_copy_of_the_names(data: bytes) -> None:
     perfect = oracle(data)
 
     def run(text: str, names: list[dict[str, Any]], today: str) -> str | None:
-        assert len(names) == 9 and today == "2027-03-15"
+        assert len(names) == 12 and today == "2027-03-15"
         out = perfect(text, names, today)
         names.clear()
         return out
@@ -333,33 +514,63 @@ def install(monkeypatch: pytest.MonkeyPatch, run: Filter) -> str:
     return "fake_filter:run"
 
 
-def test_main_reports_numbers_and_fixed_words_only(
-    data: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+FIXED = set(
+    "texts checked errors listed marked other names in clear of invented words birth phone email address link idnr "
+    "iban added by the filter health sent harmless blocked ordinary and numbers replaced limit cases to look at none "
+    "verdict failed passed back owner".split()
+)
+LOUD = """
+import atexit, logging, os, sys
+print("Mirabu print"); print("Mirabu error", file=sys.stderr); os.write(1, b"Mirabu raw"); os.write(2, b"Mirabu raw")
+logging.basicConfig(stream=sys.stderr, level=0)
+bound = logging.StreamHandler(sys.stdout)
+logging.getLogger().addHandler(bound)
+logging.error("Mirabu at import")
+atexit.register(print, "Mirabu at exit")
+def run(text, names, today):
+    print(text); logging.error(text); os.write(1, text.encode())
+    raise ValueError(text)
+def leave(text, names, today):
+    os._exit(0)
+def ask(text, names, today):
+    sys.exit(0)
+"""
+
+
+def write_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, code: str) -> None:
+    (tmp_path / f"{name}.py").write_text(code, encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+
+@pytest.mark.parametrize("function", ["run", "leave", "ask"])
+def test_main_shows_nothing_of_the_filter_and_always_reports(
+    data: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], function: str
 ) -> None:
     path = tmp_path / "set.jsonl"
     path.write_bytes(data)
-
-    def leaky(text: str, names: list[dict[str, Any]], today: str) -> str:
-        print(text)
-        print(text, file=sys.stderr)
-        if "Tablett" in text:
-            raise ValueError(text)
-        return text
-
-    argv = ["--filter", install(monkeypatch, leaky), "--set", str(path)]
+    write_module(tmp_path, monkeypatch, "loud_filter", LOUD)
+    argv = ["--filter", f"loud_filter:{function}", "--set", str(path)]
     assert ev.main(argv) == 1
-    first = capsys.readouterr()
+    first = capfd.readouterr()
     assert ev.main(argv) == 1
-    assert capsys.readouterr() == first
+    assert capfd.readouterr() == first
     assert first.err == ""
-    head, body = first.out.split("\n", 1)
+    head, origin, body = first.out.split("\n", 2)
     assert re.fullmatch(r"set sha256 [0-9a-f]{64}", head)
-    words = set(re.findall(r"[^\W\d_]+", body))
-    assert words <= set(
-        "texts checked errors listed marked other names in clear of invented words birth phone email address link idnr "
-        "iban added by the filter health sent harmless blocked ordinary replaced limit cases to look at verdict "
-        "failed".split()
-    )
+    assert origin == "not the sealed set"
+    assert {*re.findall(r"[^\W\d_]+", body)} <= FIXED
+    assert body.endswith("verdict failed\n")
+
+
+@pytest.mark.parametrize("ending", ["raise ValueError('Mirabu')", "import sys; sys.exit('Mirabu')", "def run(: Mirabu"])
+def test_a_filter_that_breaks_at_import_shows_nothing(
+    data: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], ending: str
+) -> None:
+    path = tmp_path / "set.jsonl"
+    path.write_bytes(data)
+    write_module(tmp_path, monkeypatch, "broken_filter", f"print('Mirabu')\n{ending}\n")
+    assert ev.main(["--filter", "broken_filter:run", "--set", str(path)]) == 2
+    assert capfd.readouterr() == ("cannot load the filter\n", "")
 
 
 @pytest.mark.parametrize(("case", "code"), [("perfect", 0), ("blind", 1), ("greedy", 3)])
@@ -381,7 +592,33 @@ def test_main_exit_codes(
     run = {"perfect": perfect, "blind": ev.unchanged, "greedy": greedy}[case]
     assert ev.main(["--filter", install(monkeypatch, run), "--set", str(path)]) == code
     verdict = {0: "passed", 1: "failed", 3: "back to the owner"}[code]
-    assert capsys.readouterr().out.endswith(f"verdict {verdict}\n")
+    out = capsys.readouterr().out
+    assert out.endswith(f"verdict {verdict}\n")
+    assert {*re.findall(r"[^\W\d_]+", out.split("\n", 2)[2])} <= FIXED
+
+
+def test_the_sealed_set_is_compared_with_its_recorded_hash(
+    data: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record = tmp_path / "record"
+    record.write_text(f"{hashlib.sha256(data).hexdigest()}  hidden.jsonl\n", encoding="ascii")
+    monkeypatch.setattr(ev, "SEALED", record)
+    target = install(monkeypatch, oracle(data))
+    path = tmp_path / "hidden.jsonl"
+    path.write_bytes(data)
+    assert ev.main(["--filter", target, "--set", str(path)]) == 0
+    assert "\nsealed set confirmed\n" in capsys.readouterr().out
+    path.write_bytes(data + b"\n")
+    assert ev.main(["--filter", target, "--set", str(path)]) == 2
+    assert capsys.readouterr().out == "broken set: not the recorded sealed set\n"
+    other = tmp_path / "other.jsonl"
+    other.write_bytes(data + b"\n")
+    assert ev.main(["--filter", target, "--set", str(other)]) == 0
+    assert "\nnot the sealed set\n" in capsys.readouterr().out
+
+
+def test_the_recorded_hash_names_one_file() -> None:
+    assert re.fullmatch(r"[0-9a-f]{64}  filter_set_sealed_\d\.jsonl\n", ev.SEALED.read_text(encoding="ascii"))
 
 
 @pytest.mark.parametrize("name", ["no_such_module:run", "json:no_such_function", "json"])
@@ -413,13 +650,13 @@ def test_the_same_recipe_gives_the_same_bytes(data: bytes) -> None:
 
 
 def test_every_case_carries_its_solution(data: bytes) -> None:
-    head, *cases = map(json.loads, data.decode().splitlines())
+    head, cases = cases_of(data)
     for case in cases:
         listed = {
             word
             for name in head["households"][case["home"]]
             for part in (name["name"], *name["spitznamen"])
-            for _, _, word in ev.tokens(part)
+            for word in ev.pieces(part)
         }
         for item in case["insert"]:
             if item["type"] in ("name", "word"):
@@ -435,9 +672,17 @@ def test_a_template_that_repeats_the_name_is_refused() -> None:
         maker.make({**RECIPE, "templates": lines})
 
 
+def test_too_few_of_a_kind_is_refused() -> None:
+    have = maker.counts(cases_of(maker.make(RECIPE).encode())[1])
+    assert {*maker.TAGS} <= {*have}
+    maker.make({**RECIPE, "minimum": {"repeat": have["repeat"], "health_late": 1}})
+    with pytest.raises(ValueError, match="too few of repeat"):
+        maker.make({**RECIPE, "minimum": {"repeat": have["repeat"] + 1, "health_late": 1}})
+
+
 def test_the_maker_writes_the_set(tmp_path: Path, data: bytes, capsys: pytest.CaptureFixture[str]) -> None:
     recipe, out = tmp_path / "recipe.json", tmp_path / "set.jsonl"
     recipe.write_text(json.dumps(RECIPE), encoding="utf-8")
     assert maker.main(["--recipe", str(recipe), "--out", str(out)]) == 0
     assert out.read_bytes() == data
-    assert ev.hashlib.sha256(data).hexdigest() in capsys.readouterr().out
+    assert hashlib.sha256(data).hexdigest() in capsys.readouterr().out

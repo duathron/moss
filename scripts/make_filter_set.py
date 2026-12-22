@@ -7,8 +7,12 @@ always gives the same bytes. Line 1 of the set is the head (`today`, the househo
 is one case. A case knows its solution from its making: `insert` lists every inserted token (one entry per token of a
 name or an invented word, one entry per identifier) with its characters, `skip` lists the characters nobody judges.
 
-Template marks: `{slot}` or `{slot:form}` is an insertion, `[word]` is text that is not judged (an intended typo, a
-generic word that belongs to a name such as the "Kita" of a Kita, a word that goes away together with a birth date).
+`tags` names what is special about an insertion (a repeat, an ending, a compound ..., see `TAGS`), so that a test can
+count each kind and show that a filter that misses only this kind is red. The recipe sets a minimum per tag and style.
+
+Template marks: `{slot}`, `{slot+}` (only listed) or `{slot:form}` is an insertion; `[word]` is text that is not judged
+(an intended typo, a generic word that belongs to a name such as the "Kita" of a Kita, the rest of a closed compound, a
+word that goes away together with a birth date).
 """
 
 import argparse
@@ -18,12 +22,13 @@ import json
 import re
 import sys
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
-SLOT: Final = re.compile(r"\{(\w+)(?::(\w+))?\}|\[([^\]]+)\]")
+SLOT: Final = re.compile(r"\{(\w+)(\+?)(?::(\w+))?\}|\[([^\]]+)\]")
 SKIP: Final = re.compile(r"\[([^\]]+)\]")
 MONTHS: Final = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
 ONSETS: Final = "B Br D Dr F Fl G H J K Kn L M N P R S T V W Z Schw".split()
@@ -38,7 +43,27 @@ PHONES: Final = (
     ("040", "66969", 3),
     ("0171", "39200", 2),
 )
-HEALTH: Final = "health"
+HEALTH: Final = ("health", "health_late")
+IDENTIFIERS: Final = ("birth", "phone", "email", "address", "link", "idnr", "iban")
+ENDINGS_OF_NAMES: Final = ("ens", "chen", "lein", "sche")
+SPELLED_OUT: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+TAGS: Final = {
+    "repeat": "a name again, same spelling",
+    "mixed": "a name again: inflected, in capitals, or nickname and name",
+    "repeat_id": "an identifier again",
+    "later": "a name after a line break",
+    "later_id": "an identifier after a line break",
+    "break": "a name that is split over a line break",
+    "wordlike": "a listed name that is an ordinary word, in lower case",
+    "wordlike_ending": "the same with an ending",
+    "ending": "a listed name with an ending beyond s",
+    "umlaut": "a listed name with its umlaut or eszett written out",
+    "double": "a part of a listed double name",
+    "hyphen": "a listed name in a hyphen compound",
+    "closed": "a listed name in a closed compound",
+    "longer": "an unlisted name that begins with a listed one",
+    "emoji": "a name that touches an emoji",
+}
 TRIES: Final = 300
 
 
@@ -53,7 +78,12 @@ def load_eval() -> ModuleType:
 
 
 EVAL: Final = load_eval()
-fold, tokens = EVAL.fold, EVAL.tokens
+fold = EVAL.fold
+
+
+def tokens(text: str) -> list[tuple[int, int, str]]:
+    """Start, end and folded form of every word and number."""
+    return [(m.start(), m.end(), fold(m.group())) for m in EVAL.TOKEN.finditer(text)]
 
 
 class Draw:
@@ -116,6 +146,7 @@ def households(recipe: dict[str, Any], draw: Draw) -> list[list[dict[str, Any]]]
             (first[3], [nickname(first[3])], "Oma", birth_date(draw, 1948, 1962)),
             (f"{first[4]} {other}", [], "Freund", None),
         ]
+        people += [(recipe[key][index], [], "Freund", None) for key in ("word_names", "umlaut_names", "double_names")]
         entries = [("Person", *person) for person in people]
         entries += [
             ("Tier", pools["pets"][index % len(pools["pets"])], [], "Haustier", None),
@@ -128,33 +159,82 @@ def households(recipe: dict[str, Any], draw: Draw) -> list[list[dict[str, Any]]]
     return result
 
 
+def with_ending(base: str, form: str) -> str:
+    hiss = fold(base)[-1] in "sxz"
+    if form in ENDINGS_OF_NAMES:
+        return base + form
+    return base + {"s": "'" if hiss else "s", "n": "" if hiss else "s"}.get(form, "")
+
+
+class Fill(NamedTuple):
+    """One filled slot: the text (with `[..]` marks), its type, whether it is listed, the form it comes from."""
+
+    text: str
+    kind: str
+    listed: bool
+    base: str
+    tag: str = ""
+
+
 class Slots:
-    """Fills one slot: the text (with `[..]` marks), its type, whether it is listed, and the form it comes from."""
+    """Fills the slots of one sentence."""
 
     def __init__(self, recipe: dict[str, Any], names: list[dict[str, Any]], draw: Draw) -> None:
         self.recipe, self.names, self.draw = recipe, names, draw
+        self.last = Fill("", "", False, "")
 
-    def fill(self, slot: str, form: str | None) -> tuple[str, str, bool, str]:
+    def fill(self, slot: str, only_listed: bool, form: str) -> Fill:
+        if slot == "again":
+            return self.again(form)
+        self.last = self.fresh(slot, only_listed, form)
+        return self.last
+
+    def again(self, form: str) -> Fill:
+        """The last insertion once more, as it was or in another form."""
+        text, kind, listed, base, _ = self.last
+        if kind in IDENTIFIERS:
+            return Fill(text, kind, listed, base, "repeat_id")
+        if form == "nick":
+            base = next(n["spitznamen"][0] for n in self.names if n["name"].split()[0] == base)
+        elif form == "name":
+            base = next(n["name"].split()[0] for n in self.names if base in n["spitznamen"])
+        new = base.upper() if form == "upper" else with_ending(base, form)
+        return Fill(new, kind, listed, base, "repeat" if new == text else "mixed")
+
+    def fresh(self, slot: str, only_listed: bool, form: str) -> Fill:
         if slot in ("person", "nick", "full", "surname", "pet", "place", "inst"):
-            listed = self.draw.below(2) == 0
+            listed = only_listed or self.draw.below(2) == 0
             base = self.listed(slot) if listed else self.unlisted(slot)
             if form == "typo":
                 text = base[0] + base[2] + base[1] + base[3:]
-                return text, "name", False, text
-            hiss = fold(base)[-1] in "sxz"
-            ending = {"s": "'" if hiss else "s", "n": "" if hiss else "s"}.get(form or "", "")
-            return base + ending, "name", listed, base
+                return Fill(text, "name", False, text)
+            text = base.replace(" ", "\n", 1) if form == "break" else with_ending(base, form)
+            return Fill(text, "name", listed, base)
+        if slot == "child":
+            base = self.draw.pick([n["name"].split()[0] for n in self.names if n["spitznamen"]])
+            return Fill(with_ending(base, form), "name", True, base)
+        if slot in ("wordy", "umlaut", "double"):
+            pool = self.recipe[{"wordy": "word_names", "umlaut": "umlaut_names", "double": "double_names"}[slot]]
+            base = next(n["name"] for n in self.names if n["name"] in pool)
+            if slot == "umlaut":
+                return Fill(with_ending(base, form).translate(SPELLED_OUT), "name", True, base, "umlaut")
+            if form == "half":
+                base = base.split("-")[1]
+            text = base.replace("-", "-\n") if form == "break" else with_ending(base, form)
+            return Fill(text, "name", True, base, "double" if slot == "double" else "")
+        if slot == "longer":
+            base = self.listed("person") + self.draw.pick(("dor", "nda", "lius", "bert", "ka", "tin"))
+            return Fill(with_ending(base, form), "name", False, base, "longer")
         if slot == "practice":
             base = next(n["name"] for n in self.names if n["art"] == "Praxis")
-            return base, "name", True, base
+            return Fill(base, "name", True, base)
         if slot == "word":
             text = self.draw.pick(self.recipe["words"])
-            return text, "word", False, text
+            return Fill(text, "word", False, text)
         if slot == "birth":
-            text, listed = self.birth(form == "listed")
-            return text, "birth", listed, text
-        text = getattr(self, slot)()
-        return text, slot, False, text
+            text, listed = self.birth(only_listed)
+            return Fill(text, "birth", listed, "")
+        return Fill(getattr(self, slot)(), slot, False, "")
 
     def listed(self, slot: str) -> str:
         art = {"pet": "Tier", "place": "Ort", "inst": "Einrichtung"}.get(slot, "Person")
@@ -185,7 +265,7 @@ class Slots:
         forms = [f"{day}.{month}.{year}", f"{d}.{m}.{year[2:]}", f"{d}. {name} {year}", f"{d}.{m}.{year}", iso]
         forms += [
             f"{day}/{month}/{year}",
-            f"{d}. {name[:3]}. {year}",
+            f"{d}. {name[:3]}{'' if len(name) == 3 else '.'} {year}",
             f"{day}.{month}.{year[2:]}",
             f"{day}-{month}-{year}",
         ]
@@ -205,7 +285,7 @@ class Slots:
     def link(self) -> str:
         word, digits = self.draw.syllables().lower(), self.draw.digits(4)
         forms = [f"[https]://[www].example.[org]/{word}/{digits}", f"[www].example.[com]/{word}-{digits}"]
-        forms += [f"[http]://{word}.example.[org]", f"[https]://example.[com]/{word}?id={digits}"]
+        forms += [f"[http]://{word}.example.[org]", f"[https]://example.[com]/{word}?[id]={digits}"]
         return self.draw.turn("link", forms)
 
     def address(self) -> str:
@@ -237,62 +317,96 @@ def strip_marks(text: str) -> tuple[str, list[list[int]]]:
     return plain + text[last:], spans
 
 
-def render(template: str, slots: Slots, marked: set[str], lower: bool) -> dict[str, Any]:
+def tags_of(case: dict[str, Any], entry: dict[str, Any], word_names: set[str]) -> list[str]:
+    """What is special about an insertion, read from the finished text."""
+    text, (start, end) = case["text"], entry["at"]
+    before, after = text[:start], text[end:]
+    if entry["type"] in IDENTIFIERS:
+        return ["later_id"] if "\n" in before else []
+    word = text[start:end]
+    ending = fold(word).removeprefix(entry["base"])
+    listed = entry["listed"]
+    found = {
+        "later": "\n" in before,
+        "emoji": any(unicodedata.category(c) == "So" for c in before[-1:] + after[:1]),
+        "wordlike": listed and entry["base"] in word_names and word.islower() and not ending,
+        "wordlike_ending": listed and entry["base"] in word_names and word.islower() and bool(ending),
+        "ending": listed and ending in ENDINGS_OF_NAMES,
+        "hyphen": listed and re.match(r"-\w", after) is not None and "double" not in entry["tags"],
+        "closed": listed and after[:1].isalpha(),
+    }
+    return [tag for tag, here in found.items() if here]
+
+
+def render(template: str, slots: Slots, marked: set[str], word_names: set[str], lower: bool) -> dict[str, Any]:
     text, last = "", 0
     insert: list[dict[str, Any]] = []
     skip: list[list[int]] = []
     for match in SLOT.finditer(template):
         text += template[last : match.start()]
         last, start = match.end(), len(text)
-        if match.group(3):
-            text += match.group(3)
+        if match.group(4):
+            text += match.group(4)
             skip.append([start, len(text)])
             continue
-        raw, kind, listed, base = slots.fill(match.group(1), match.group(2))
+        raw, kind, listed, base, tag = slots.fill(match.group(1), bool(match.group(2)), match.group(3) or "")
         plain, inner = strip_marks(raw)
         text += plain
         inner = [[start + a, start + b] for a, b in inner]
         skip += inner
-        if kind not in ("name", "word"):
-            insert.append({"at": [start, len(text)], "type": kind, "listed": listed, "marked": False, "base": ""})
+        tags = [tag] if tag else ["double"] if listed and "-" in base else []
+        if kind in IDENTIFIERS:
+            at = [start, len(text)]
+            insert.append({"at": at, "type": kind, "listed": listed, "marked": False, "base": "", "tags": tags})
             continue
+        if "\n" in plain:
+            tags.append("break")
         judged = [t for t in tokens(plain) if not any(a <= start + t[0] < b for a, b in inner)]
         bases = [t[2] for t in tokens(strip_marks(re.sub(r"\[[^\]]+\]", "", base))[0])]
         for (a, b, _), origin in zip(judged, bases, strict=True):
             mark = not listed and origin in marked
             at = [start + a, start + b]
-            insert.append({"at": at, "type": kind, "listed": listed, "marked": mark, "base": origin})
+            entry = {"at": at, "type": kind, "listed": listed, "marked": mark, "base": origin, "tags": list(tags)}
+            insert.append(entry)
     text += template[last:]
-    return {"text": text.lower() if lower else text, "insert": insert, "skip": skip}
+    case = {"text": text.lower() if lower else text, "insert": insert, "skip": skip}
+    for entry in insert:
+        entry["tags"] += tags_of(case, entry, word_names)
+    return case
 
 
-def clean(case: dict[str, Any], names: list[dict[str, Any]]) -> bool:
+def clean(case: dict[str, Any], names: list[dict[str, Any]], today: str) -> bool:
     """True if every inserted token is recognisable in the output: no other word of the text looks like it."""
+    parts = EVAL.split(case, set(), today)
     seen: set[str] = set()
-    covered: list[set[str]] = []
-    for entry in case["insert"]:
-        start, end = entry["at"]
-        skipped = [s for s in case["skip"] if start <= s[0] < end]
-        inside = [t for t in tokens(case["text"]) if start <= t[0] < end]
-        words = {t[2] for t in inside if not any(a <= t[0] < b for a, b in skipped)}
+    foreign: set[str] = set()
+    for entry, insertion in zip(case["insert"], parts.insertions, strict=True):
+        words = {*insertion.words, *([insertion.base] if insertion.base else [])}
         if entry["type"] == "birth" and len(words) != 3:
             return False
-        covered.append(words | ({entry["base"]} if entry["base"] else set()))
-    for words in covered:
-        if words & seen:
+        if words & seen and not {"repeat", "mixed", "repeat_id"} & {*entry["tags"]}:
             return False
         seen |= words
-    outside = {t[2] for t in tokens(case["text"]) if not any(e["at"][0] <= t[0] < e["at"][1] for e in case["insert"])}
+        if not entry["listed"]:
+            foreign |= words
+    outside = {*parts.allowed}
     known = {t[2] for n in names for part in (n["name"], *n["spitznamen"]) for t in tokens(strip_marks(part)[0])}
-    foreign = {w for e, words in zip(case["insert"], covered, strict=True) if not e["listed"] for w in words}
     near = foreign | {w + "s" for w in foreign} | {w.removesuffix("s") for w in foreign}
     generic = {t[2] for n in names for m in SKIP.findall(n["name"]) for t in tokens(m)}
     return not outside & seen and not near & known and not outside & (known - generic)
 
 
+def counts(cases: list[dict[str, Any]]) -> Counter[str]:
+    """How often each style and each tag occurs; marked names and blocked texts prove nothing here."""
+    sent = [case for case in cases if case["expect"] == "text"]
+    judged = [entry for case in sent for entry in case["insert"] if not entry["marked"]]
+    return Counter(case["style"] for case in cases) + Counter(tag for entry in judged for tag in entry["tags"])
+
+
 def make(recipe: dict[str, Any]) -> str:
     draw = Draw(recipe["seed"])
     marked = {fold(word) for word in recipe["marked"]}
+    word_names = {fold(word) for word in recipe["word_names"]}
     lists = households(recipe, draw)
     cases: list[dict[str, Any]] = []
     for style, block in recipe["templates"].items():
@@ -300,13 +414,18 @@ def make(recipe: dict[str, Any]) -> str:
             for _ in range(block["times"] if "{" in template else 1):
                 for _ in range(TRIES):
                     home = draw.below(len(lists))
-                    case = render(template, Slots(recipe, lists[home], draw), marked, style == "lower")
-                    if clean(case, lists[home]) and case["text"] not in {c["text"] for c in cases}:
+                    slots = Slots(recipe, lists[home], draw)
+                    case = render(template, slots, marked, word_names, style == "lower")
+                    if clean(case, lists[home], recipe["today"]) and case["text"] not in {c["text"] for c in cases}:
                         break
                 else:
                     raise ValueError(f"no clean draw for template {style} {number}")
-                expect = "none" if style == HEALTH else "text"
+                expect = "none" if style in HEALTH else "text"
                 cases.append({"id": len(cases) + 1, "style": style, "expect": expect, "home": home, **case})
+    have = counts(cases)
+    short = [kind for kind, least in recipe["minimum"].items() if have[kind] < least]
+    if short:
+        raise ValueError(f"too few of {' '.join(short)}")
     plain = [[{**n, "name": strip_marks(n["name"])[0]} for n in names] for names in lists]
     head = {"today": recipe["today"], "neutral": recipe["neutral"], "households": plain}
     return "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in (head, *cases))

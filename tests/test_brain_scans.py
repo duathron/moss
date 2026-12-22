@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import moss
+from moss import app, parse, scheduler, visible
 
 SRC = Path(moss.__file__).parent
 BRAIN = SRC / "brain.py"
@@ -16,8 +17,7 @@ MODEL_LITERAL = "qwen3.8:27b"
 ALLOWED_MOSS = {
     "moss.parse": None,
     "moss.llm": {"Llm", "Reading", "Failure", "Reason"},
-    "moss.app": {"is_help"},
-    "moss.visible": {"is_mark", "is_visible"},
+    "moss.visible": {"is_help", "is_mark", "is_visible"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
 FORBIDDEN_STDLIB = {"logging", "threading", "time", "sqlite3", "subprocess", "socket", "os", "sys", "io", "pathlib"}
@@ -80,8 +80,7 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
     }
     parse_names = {name for module, names in imported if module == "moss.parse" for name in names}
     assert {"DAY_WORDS", "parse", "parse_when", "proposal_of"} <= parse_names
-    assert ("moss.app", ("is_help",)) in imported
-    assert ("moss.visible", ("is_mark", "is_visible")) in imported
+    assert ("moss.visible", ("is_help", "is_mark", "is_visible")) in imported
     assert any(m == "moss.llm" and set(names) <= ALLOWED_MOSS["moss.llm"] for m, names in imported)  # type: ignore[arg-type]
 
 
@@ -109,6 +108,7 @@ PLANTS = [
     "from moss import llm\n",
     "from moss.chat import respond\n",
     "from moss.app import run\n",
+    "from moss.app import is_help\n",
     "from moss.visible import has_base\n",
     "from . import parse\n",
     "import requests\n",
@@ -125,10 +125,87 @@ def test_s2_null_control_each_plant_is_found(plant: str) -> None:
 
 @pytest.mark.parametrize(
     "fine",
-    ["from moss.llm import Llm\n", "from moss.app import is_help\n", "import re\n", "from moss.parse import parse\n"],
+    [
+        "from moss.llm import Llm\n",
+        "from moss.visible import is_help\n",
+        "import re\n",
+        "from moss.parse import parse\n",
+    ],
 )
 def test_s2_null_control_allowed_forms_stay_green(fine: str) -> None:
     assert problems(fine) == []
+
+
+# ---- D11 (part V4a): what `brain.py` rests on, followed through every import, also those inside functions ----------
+
+RESTS_ON = {"__init__.py", "brain.py", "llm.py", "parse.py", "state.py", "visible.py"}
+
+
+def rests_on(files: dict[str, str], start: str = "brain.py") -> set[str]:
+    """The files of moss that `start` imports, directly or through others. A package counts with its `__init__.py`."""
+    seen: set[str] = set()
+    todo = [start]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        modules: set[str] = set()
+        for node in ast.walk(ast.parse(files[name])):
+            if isinstance(node, ast.Import):
+                modules |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                assert not node.level, f"relative import in {name}"
+                modules |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
+        for module in modules:
+            parts = module.split(".")
+            if parts[0] == "moss":
+                paths = ["/".join(parts[1:i]) for i in range(1, len(parts) + 1)]
+                candidates = [c for p in paths for c in (f"{p}.py", f"{p}/__init__.py".lstrip("/"))]
+                todo += [c for c in candidates if c in files]
+    return seen
+
+
+def test_d11_brain_rests_on_few_files_and_not_on_the_scheduler_or_the_store() -> None:
+    assert rests_on(real_sources()) == RESTS_ON
+
+
+@pytest.mark.parametrize(
+    ("name", "plant", "added"),
+    [
+        ("parse.py", "from moss.scheduler import TZ\n", "scheduler.py"),
+        ("parse.py", "def late():\n    from moss import scheduler\n", "scheduler.py"),
+        ("state.py", "import moss.store\n", "store.py"),
+        ("visible.py", "from moss.channels.cli import sanitize\n", "channels/__init__.py"),
+    ],
+)
+def test_d11_null_control_a_planted_import_is_followed(name: str, plant: str, added: str) -> None:
+    files = real_sources()
+    files[name] += "\n" + plant
+    assert added in rests_on(files) - RESTS_ON
+
+
+def test_d11_the_old_names_are_the_moved_ones() -> None:
+    assert app.is_help is visible.is_help
+    assert scheduler.text_ok is visible.text_ok
+    moved = {scheduler: ("TZ", "SNOOZE_DEFAULT_SECONDS", "SNOOZE_MIN_SECONDS", "SNOOZE_MAX_SECONDS")}
+    for old, names in moved.items():
+        for name in names:
+            assert getattr(old, name) is getattr(parse, name), name
+    assert scheduler.MAX_TEXT is visible.MAX_TEXT
+
+
+def test_d11_each_moved_name_is_defined_once() -> None:
+    names = {"is_help", "text_ok", "TZ", "SNOOZE_DEFAULT_SECONDS", "SNOOZE_MIN_SECONDS", "SNOOZE_MAX_SECONDS"}
+    found: list[tuple[str, str]] = []
+    for name, source in real_sources().items():
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.FunctionDef) and node.name in names:
+                found.append((node.name, name))
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
+                found.append((node.target.id, name))
+    text = {("is_help", "visible.py"), ("text_ok", "visible.py")}
+    assert sorted(found) == sorted(text | {(n, "parse.py") for n in names - {"is_help", "text_ok"}})
 
 
 # ---- S6 ----------------------------------------------------------------------------------------------------------

@@ -22,6 +22,7 @@ import pytest
 from release_world import valid_artifact, write_artifact
 
 from moss import __main__ as entry
+from moss import store
 from moss.__main__ import build_parser
 from moss.audit import record
 from moss.auth import Member, member_for
@@ -438,6 +439,64 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     assert "Verworfen. Es wurde nichts gespeichert." in out
     assert "Gespeichert" not in out
     assert rows == []
+
+
+def run_demo(path: str, member: int) -> subprocess.CompletedProcess[bytes]:
+    script = Path(__file__).parents[1] / "scripts" / "memory_demo.py"
+    return subprocess.run(
+        [sys.executable, str(script), "--db", path, "--member", str(member)],
+        input=b"",
+        capture_output=True,
+        timeout=30,
+        env=env(),
+        check=False,
+    )
+
+
+def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = db_path(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", MIGRATIONS[:6])
+        c = store.open_store(p)
+        c.execute("INSERT INTO member (channel, address, role) VALUES ('cli', 'local', 'parent')")
+        assert c.execute("PRAGMA user_version").fetchone() == (6,)
+        c.close()
+    first = run_moss(["--channel", "cli", "--db", str(p)], b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\nja\n")
+    assert (first.returncode, first.stderr) == (0, b"")
+    assert "Gespeichert. Ich erinnere dich am " in first.stdout.decode()
+    demo = run_demo(str(p), 1)
+    assert (demo.returncode, demo.stderr) == (0, b"")
+    assert demo.stdout.decode().splitlines() == [
+        "1 Plan Laternenfest",
+        "2 Rhythm Papiertonne",
+        "3 Stock Katzenfutter",
+        "4 Fact Lena Muster",
+        "5 Word Halskette",
+    ]
+    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nnein 2\nja 1\n")
+    assert (second.returncode, second.stderr) == (0, b"")
+    assert second.stdout.decode() == (
+        UNKNOWN_TEXT
+        + "\nEingeplant: „Laternenfest“.\nGut, „Papiertonne“ merke ich mir nicht.\n"
+        + "Unter dieser Nummer ist kein Vorschlag offen.\n"
+    )
+    c = sqlite3.connect(p)
+    assert c.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == [
+        (1, "active"),
+        (3, "proposed"),
+        (4, "proposed"),
+        (5, "proposed"),
+    ]
+    assert c.execute("SELECT text FROM reminder").fetchall() == [("den Zahnarzt",)]
+    c.close()
+
+
+def test_the_demo_refuses_an_unknown_member_and_a_missing_store(tmp_path: Path) -> None:
+    r = run_demo(enrolled(tmp_path), 9)
+    assert (r.returncode, r.stdout, r.stderr) == (2, b"", b"memory_demo: no such active member\n")
+    assert run_demo(str(tmp_path / "d" / "none.db"), 1).returncode == 3
 
 
 # --- part 1c-3 (row P13): the real entry point honours a pause across two runs ---

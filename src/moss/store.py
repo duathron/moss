@@ -6,14 +6,33 @@ edited (pinned by a test); the schema version is `PRAGMA user_version`.
 """
 
 import errno
+import logging
 import os
 import sqlite3
 import stat
 from pathlib import Path
 from typing import Final
 
+log = logging.getLogger(__name__)
+
 MIN_SQLITE: Final = (3, 51, 3)  # sqlite.org/wal.html: WAL-reset bug in 3.7.0 to 3.51.2, fixed in 3.51.3
 MOSS_APP_ID: Final = 0x6D6F7373  # ASCII "moss"
+
+
+def _is_day(column: str) -> str:
+    """SQL: the text is a day YYYY-MM-DD that exists, as `date.fromisoformat` reads it.
+
+    Not with SQLite's date functions: what they make of '24:00' or of a day too many differs between versions.
+    """
+    year, month, day = f"substr({column}, 1, 4)", f"substr({column}, 6, 2)", f"substr({column}, 9, 2)"
+    return (
+        f"octet_length({column}) = 10 AND {column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+        f" AND {year} >= '0001' AND {month} BETWEEN '01' AND '12' AND {day} BETWEEN '01' AND CASE"
+        f" WHEN {month} IN ('04', '06', '09', '11') THEN '30' WHEN {month} <> '02' THEN '31'"
+        f" WHEN {year} % 4 = 0 AND ({year} % 100 <> 0 OR {year} % 400 = 0) THEN '29' ELSE '28' END"
+    )
+
+
 MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
     (
         "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
@@ -81,6 +100,131 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
 ) STRICT""",
         "CREATE INDEX reminder_sent ON reminder (done_at) WHERE outcome = 'sent'",
     ),
+    (  # the memory (part V3): `entry` is the head of every plan, rhythm, stock, fact and word
+        """CREATE TABLE entry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('plan', 'rhythm', 'stock', 'fact', 'word')),
+  status TEXT NOT NULL CHECK (status IN ('proposed', 'active', 'done', 'rejected')),
+  created_by INTEGER REFERENCES member(id),
+  private INTEGER NOT NULL CHECK (private IN (0, 1)),
+  health INTEGER NOT NULL CHECK (health IN (0, 1)),
+  created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799),
+  asked_again_at INTEGER CHECK (asked_again_at IS NULL OR asked_again_at BETWEEN 0 AND 253402300799),
+  decided_by INTEGER REFERENCES member(id),
+  decided_at INTEGER CHECK (decided_at IS NULL OR decided_at BETWEEN 0 AND 253402300799),
+  finished_at INTEGER CHECK (finished_at IS NULL OR finished_at BETWEEN 0 AND 253402300799),
+  replaces INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  CHECK ((status = 'proposed') = (decided_by IS NULL)),
+  CHECK ((status = 'proposed') = (decided_at IS NULL)),
+  CHECK ((status = 'done') = (finished_at IS NOT NULL)),
+  CHECK (private = 0 OR (created_by IS NOT NULL AND kind IN ('plan', 'word')))
+) STRICT""",
+        """CREATE TRIGGER entry_starts_proposed BEFORE INSERT ON entry
+WHEN NEW.status <> 'proposed' OR EXISTS (SELECT 1 FROM entry WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'entry must start as a new proposal'); END""",
+        """CREATE TRIGGER entry_status_path BEFORE UPDATE OF status ON entry
+WHEN NOT ((OLD.status = 'proposed' AND NEW.status IN ('active', 'rejected'))
+  OR (OLD.status = 'active' AND NEW.status = 'done'))
+BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
+        """CREATE TRIGGER entry_fixed BEFORE UPDATE OF id, kind, private, created_by, created_at ON entry
+BEGIN SELECT RAISE(ABORT, 'entry is fixed'); END""",
+        """CREATE TRIGGER entry_health BEFORE UPDATE OF health ON entry WHEN NEW.health < OLD.health
+BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
+        f"""CREATE TABLE plan (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
+  kind TEXT NOT NULL CHECK (kind IN ('occasion', 'mail', 'season', 'checkup')),
+  occasion TEXT NOT NULL CHECK (length(occasion) BETWEEN 1 AND 100),
+  target_on TEXT NOT NULL CHECK ({_is_day("target_on")}),
+  end_on TEXT CHECK (end_on IS NULL OR ({_is_day("end_on")} AND end_on >= target_on)),
+  target_fixed INTEGER NOT NULL CHECK (target_fixed IN (0, 1)),
+  origin TEXT NOT NULL CHECK (origin IN ('person', 'text', 'outlook', 'code')),
+  about INTEGER REFERENCES entry(id) ON DELETE SET NULL,
+  questions TEXT CHECK (questions IS NULL OR length(questions) BETWEEN 1 AND 3000),
+  note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500)
+) STRICT""",
+        f"""CREATE TABLE step (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+  due_on TEXT NOT NULL CHECK ({_is_day("due_on")}),
+  due_fixed INTEGER NOT NULL CHECK (due_fixed IN (0, 1)),
+  owner TEXT NOT NULL CHECK (owner IN ('open', 'both', 'member')),
+  member_id INTEGER REFERENCES member(id),
+  status TEXT NOT NULL CHECK (status IN ('open', 'done', 'dropped')),
+  CHECK ((owner = 'member') = (member_id IS NOT NULL))
+) STRICT""",
+        f"""CREATE TABLE rhythm (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 100),
+  first_on TEXT NOT NULL CHECK ({_is_day("first_on")}),
+  every INTEGER NOT NULL CHECK (every BETWEEN 1 AND 99),
+  unit TEXT NOT NULL CHECK (unit IN ('week', 'month')),
+  lead_days INTEGER NOT NULL CHECK (lead_days BETWEEN 0 AND 365),
+  at TEXT CHECK (at IS NULL OR (octet_length(at) = 5 AND at GLOB '[0-2][0-9]:[0-5][0-9]' AND at < '24'))
+) STRICT""",
+        f"""CREATE TABLE stock (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 100),
+  amount INTEGER NOT NULL CHECK (amount >= 0),
+  counted_on TEXT NOT NULL CHECK ({_is_day("counted_on")}),
+  per_day INTEGER NOT NULL CHECK (per_day >= 1),
+  lead_days INTEGER NOT NULL CHECK (lead_days >= 0),
+  buffer_days INTEGER NOT NULL CHECK (buffer_days >= 0)
+) STRICT""",
+        f"""CREATE TABLE fact (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('person', 'animal', 'place', 'institution', 'practice', 'circumstance')),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND CASE kind WHEN 'circumstance' THEN 200 ELSE 100 END),
+  nicknames TEXT CHECK (nicknames IS NULL OR length(nicknames) BETWEEN 1 AND 500),
+  role TEXT CHECK (role IS NULL OR role IN ('child', 'parent', 'relative', 'other')),
+  born_on TEXT CHECK (born_on IS NULL OR ({_is_day("born_on")})),
+  foot_length_mm INTEGER CHECK (foot_length_mm IS NULL OR foot_length_mm BETWEEN 50 AND 400),
+  foot_width_mm INTEGER CHECK (foot_width_mm IS NULL OR foot_width_mm BETWEEN 20 AND 200),
+  shoe_size INTEGER CHECK (shoe_size IS NULL OR shoe_size BETWEEN 10 AND 60),
+  measured_on TEXT CHECK (measured_on IS NULL OR ({_is_day("measured_on")})),
+  CHECK ((kind = 'person') = (role IS NOT NULL)),
+  CHECK (kind = 'person' OR measured_on IS NULL),
+  CHECK ((measured_on IS NULL) = (foot_length_mm IS NULL AND foot_width_mm IS NULL AND shoe_size IS NULL)),
+  CHECK (kind <> 'circumstance' OR (nicknames IS NULL AND born_on IS NULL))
+) STRICT""",
+        # the sources have no ON DELETE action: whoever deletes a source must delete the whole word entry first
+        """CREATE TABLE word (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  word TEXT NOT NULL CHECK (length(word) BETWEEN 1 AND 100),
+  folded TEXT NOT NULL CHECK (length(folded) >= 1),
+  source_entry INTEGER REFERENCES entry(id),
+  source_reminder INTEGER REFERENCES reminder(id),
+  CHECK (source_entry IS NULL OR source_reminder IS NULL)
+) STRICT""",
+        f"""CREATE TABLE question (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  action TEXT NOT NULL CHECK (action IN ('activate', 'forget', 'done', 'move', 'drop', 'assign')),
+  entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
+  reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
+  new_due TEXT CHECK (new_due IS NULL OR ({_is_day("new_due")})),
+  new_owner TEXT CHECK (new_owner IS NULL OR new_owner IN ('open', 'both', 'member')),
+  new_member INTEGER REFERENCES member(id),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  CHECK ((entry_id IS NOT NULL) + (step_id IS NOT NULL) + (reminder_id IS NOT NULL) = 1),
+  CHECK (CASE action WHEN 'activate' THEN entry_id IS NOT NULL WHEN 'forget' THEN step_id IS NULL
+    ELSE step_id IS NOT NULL END),
+  CHECK ((action = 'move') = (new_due IS NOT NULL)),
+  CHECK ((action = 'assign') = (new_owner IS NOT NULL)),
+  CHECK ((new_owner IS 'member') = (new_member IS NOT NULL))
+) STRICT""",
+        f"""CREATE TABLE notice (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('daily', 'weekly', 'followup', 'deadline', 'rhythm')),
+  item INTEGER NOT NULL CHECK (item >= 0),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  counts INTEGER NOT NULL CHECK (counts IN (0, 1)),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  PRIMARY KEY (member_id, kind, item, day),
+  CHECK ((kind IN ('daily', 'weekly')) = (item = 0))
+) STRICT""",
+    ),
 )
 
 
@@ -91,6 +235,9 @@ HARDENING: Final = (  # (pragma, value to set, value read back)
     ("foreign_keys", "ON", 1),
     ("synchronous", "FULL", 2),
 )
+
+
+SCRUB_DUE: Final = "scrub_due"  # `app_meta` key: something was forgotten and its bytes may still be in the file
 
 
 class StoreError(Exception):
@@ -218,6 +365,8 @@ def open_store(path: Path, *, create: bool = True) -> sqlite3.Connection:
         os.close(fd)
     try:
         migrate(conn)
+        if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None:
+            scrub(conn)  # a reader or a crash kept the last one from finishing; moss starts either way
     except sqlite3.Error as exc:
         conn.close()
         raise StoreError(_message_for(exc)) from exc
@@ -241,3 +390,30 @@ def migrate(conn: sqlite3.Connection) -> int:
         conn.execute("ROLLBACK")
         raise
     return len(MIGRATIONS)
+
+
+def scrub(conn: sqlite3.Connection) -> bool:
+    """Remove deleted content from the files. True when none is left; else the next `open_store` tries again.
+
+    `secure_delete` alone is not enough: pages that SQLite rebalanced keep old copies. `VACUUM` writes every page anew
+    (its working copy stays in memory), the checkpoint puts them into the main file and empties the WAL.
+
+    Another process may forget something meanwhile. `memory.forget` draws a new value for the mark each time, and only
+    the mark read before the `VACUUM` is removed: another one stays until its own bytes are gone.
+    """
+    try:
+        mark = conn.execute("SELECT value FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone()
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("VACUUM")
+        if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+            if mark is not None:
+                conn.execute("DELETE FROM app_meta WHERE key = ? AND value = ?", (SCRUB_DUE, mark[0]))
+            if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is None:
+                return True
+            reason = "newer mark"
+        else:
+            reason = "busy"
+    except sqlite3.Error as exc:
+        reason = type(exc).__name__
+    log.warning("scrub incomplete, next start repeats it: %s", reason)
+    return False

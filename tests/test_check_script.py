@@ -325,7 +325,8 @@ def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
 
 
 def test_check_red_on_an_internal_error_in_a_worker(copy: Path) -> None:
-    # xdist calls the run green when the error comes at the last test. Few trivial tests make that the case every time.
+    # xdist calls the run green when the error comes at the last test and the other worker is done: few trivial tests
+    # and the wait make that the case. On a full machine it can be red by itself, then without the line of conftest.py.
     trivial = 'import pytest\n\n\n@pytest.mark.parametrize("i", range(40))\ndef test_i(i: int) -> None:\n    pass\n'
     (copy / "tests/test_container_check_shell_pins.py").write_text(trivial)
     (copy / "tests/test_container_policy_pins.py").write_text("")
@@ -336,13 +337,14 @@ def test_check_red_on_an_internal_error_in_a_worker(copy: Path) -> None:
 def pytest_runtest_protocol(item):
     yield
     if item.name == "test_planted":
+        time.sleep(1)
         raise RuntimeError("planted")
 """,
     )
     rc, out = run_check(copy)
     assert rc != 0, out
     assert last_line(out) == "check.sh: FAILED at pytest", out
-    assert "broken worker: internal error" in out
+    assert "INTERNALERROR> " in out
 
 
 PLANT_LOCK_STATE = """import os

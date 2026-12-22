@@ -375,8 +375,12 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             item = replace(item, title=plan.title, on=plan.target_on, until=plan.end_on, fixed=plan.target_fixed)
             item = replace(item, checkup=checkup, child=plan.about if checkup else None)
             urgent = checkup and latest.toordinal() - now_day <= URGENT_DAYS
-            rank = (not urgent, latest if urgent else max(plan.target_on, day), head.id)
             chat = plan.origin in ("person", "text")
+            on = max(plan.target_on, day)
+            if not chat:
+                rank = (not urgent, latest if urgent else on, head.id)
+            elif on.toordinal() <= _week_end(day):  # all else from the chat takes its turn by number
+                rank = (False, on, head.id)
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue
         # the chat has shown it to the one who said it, not to the other parent

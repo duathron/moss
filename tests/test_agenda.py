@@ -1455,18 +1455,49 @@ def test_m4_three_chat_items_every_week_do_not_hold_back_an_idea_of_moss(world: 
 
 
 def test_m4_each_group_has_its_own_limit_and_everything_gets_its_turn(world: World) -> None:
-    propose(world, plan("Fest", target_on=d("05-01")))  # dated, so after what has no date
+    propose(world, plan("Fest", target_on=d("05-01")))  # the lowest number: it has waited longest
     for n in range(4):
         propose(world, rhythm(f"Tonne {n}"))
     for n in range(4):
         propose(world, idea(f"Idee {n}", f"05-0{n + 1}"), by=None)
     sundays = Sundays(world)
     found = [sundays.send(d(day))[M2] for day in ("02-07", "02-14", "02-21", "02-28")]
-    first = ["Idee 0", "Idee 1", "Idee 2", "Tonne 0", "Tonne 1", "Tonne 2"]
-    rest = ["Idee 3", "Tonne 3", "Fest"]
+    first = ["Idee 0", "Idee 1", "Idee 2", "Fest", "Tonne 0", "Tonne 1"]
+    rest = ["Idee 3", "Tonne 2", "Tonne 3"]
     assert [(texts(f, "new"), texts(f, "more"), sorted(texts(f, "again"))) for f in found] == [
         (first, rest, []),
-        (rest, [], first),
+        (rest, [], sorted(first)),
         ([], [], sorted(rest)),
         ([], [], []),
     ]
+
+
+def test_m4_three_chat_items_every_week_do_not_hold_back_a_chat_plan(world: World) -> None:
+    sundays, seen = Sundays(world), []
+    for week in range(5):
+        sunday = d("02-07") + timedelta(days=7 * week)
+        monday = datetime.combine(sunday - timedelta(days=6), time(12, 0), TZ)
+        for n in range(3):
+            propose(world, rhythm(f"Tonne {week} {n}"), made=monday)
+        if week == 0:
+            propose(world, plan("Fest", target_on=d("03-09")), made=monday)
+        seen.append([i.block for i in sundays.send(sunday)[M2] if i.text == "Fest"])
+    assert seen == [["more"], ["new"], ["again"], [], []]
+
+
+def test_m4_from_the_chat_first_what_is_due_until_the_next_weekly_briefing(world: World) -> None:
+    propose(world, rhythm("Tonne"))
+    for title, target, end in (
+        ("in 8 Tagen", "02-15", None),
+        ("in 7 Tagen", "02-14", None),
+        ("morgen", "02-08", None),
+        ("läuft", "02-01", "03-20"),
+    ):
+        propose(world, plan(title, target_on=d(target), end_on=None if end is None else d(end)))
+    for day in ("02-07", "02-08"):  # on the Sunday, and caught up on Monday, when "morgen" is "läuft" as well
+        found = weekly(world, M2, day)
+        assert (sorted(texts(found, "new")), texts(found, "more")) == (
+            ["in 7 Tagen", "läuft", "morgen"],
+            ["Tonne", "in 8 Tagen"],
+        )
+    assert texts(weekly(world, M2, "02-07"), "new") == ["läuft", "morgen", "in 7 Tagen"]

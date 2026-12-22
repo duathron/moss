@@ -6,6 +6,7 @@ the test's own image tags already exists. Every test removes only what it create
 These tests are PR-controlled: they catch accidents. The boundary is `main`'s copy of container_check.sh.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -458,6 +459,7 @@ class Live(unittest.TestCase):
         reincluded = (".env.py", "x.db.py", "a.sqlite.py", ".env.local.py", "x.db-wal.py", "a.sqlite3.py")
         for name in (*plain, *reincluded):
             (package / name).write_text(f"{CANARY}\n", encoding="utf-8")
+        (package / "wordlists" / "note.md").write_text(f"{CANARY}\n", encoding="utf-8")
         (package / "canary_ok.py").write_text("OK = True\n", encoding="utf-8")
         build = dk("build", "--pull=false", "-t", "moss:l5", str(ctx))
         self.own_image("moss:l5")
@@ -468,8 +470,18 @@ class Live(unittest.TestCase):
         dk("export", "-o", str(archive), cid, check=True)
         with tarfile.open(archive) as tar:
             names = tar.getnames()
+            lists = {
+                n.rsplit("/", 1)[-1]: hashlib.sha256(tar.extractfile(n).read()).hexdigest()
+                for n in names
+                if "/moss/wordlists/" in n
+            }
         archive.unlink()
         self.assertTrue(any(n.endswith("moss/canary_ok.py") for n in names), "canary_ok.py missing")
+        # T19 of the filter plan: every word list is in the image, unchanged, and nothing else from that folder
+        want = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT / "src/moss/wordlists").iterdir()}
+        self.assertEqual(len([n for n in want if n.startswith("words-")]), 9)
+        self.assertEqual(sorted(lists), sorted(want))
+        self.assertEqual([n for n in want if lists[n] != want[n]], [])
         for bad in (*plain, *reincluded):
             self.assertEqual([n for n in names if n.rsplit("/", 1)[-1] == bad], [], bad)
         history = dk("history", "--no-trunc", "moss:l5", check=True).stdout

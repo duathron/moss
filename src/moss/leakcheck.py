@@ -38,6 +38,39 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "fe9b932e37240fd67e66f40f5303df688d3a2a2b5abe317a45a43b8b9d895751",  # evals/filter_recipe.json
     "b9e1c97a2fcd55a501703fc4dbefb0a7e1a0c096d7ea19d44cbffeb2ec6d203f",  # evals/filter_set.jsonl
+    "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",  # src/moss/wordlists/cc0.txt
+    "fcacc1d522ee529fc771dfb47bec59e9232888fbf53cb49b5728f7b48feeb0f3",  # src/moss/wordlists/cities.txt
+    "13e20f263da3150b5c806e7913300f73ec109775930a80ff2d8bd3e7c4c2447d",  # src/moss/wordlists/extra.txt
+    "6c6d1b39c21be2407b83425fda39bba9d4300e2c47ab9b04288448b1d4213297",  # src/moss/wordlists/removed.txt
+    "95caa77b5525f0b575e73e723b2a5da52152669da73b2f2c84a4b148c57e4ccb",  # src/moss/wordlists/surnames.txt
+    "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",  # src/moss/wordlists/words-1.txt
+    "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",  # src/moss/wordlists/words-2.txt
+    "d16ccedf119354ac456e26a57cb2c91355f178b743a51b209379b37e9cacc0b5",  # src/moss/wordlists/words-3.txt
+    "92eaa07f116130ce896c4f83c1208236dd8feb7d096ede73ebe51ee38772b89f",  # src/moss/wordlists/words-4.txt
+    "3f402a76138479b7fe93b5963f018d8fba86fb71447081c717be9ddb7df3d86d",  # src/moss/wordlists/words-5.txt
+    "6f5d775f58fca4323d34f287e2a58114d7c2c36f36e264318bab99c68d610089",  # src/moss/wordlists/words-6.txt
+    "f62839d4caf3ff2a88943efb1ac4a81725d73a6ce72b99a829b33e8ff82bfe1f",  # src/moss/wordlists/words-7.txt
+    "3830104714aa23f04821b1ec19ed853029d8e802f9057e53d5dc06f722fe8d51",  # src/moss/wordlists/words-8.txt
+    "fa91078852868a3f0858e814d9a740c3bdbdcf692155d6be8a7f255566917cc5",  # src/moss/wordlists/words-9.txt
+    "ebc404309e18fff40bb1d40b5e71c7e2e3c99f1664207a3c4bea9fe766ece897",  # src/moss/wordlists/cities.txt
+    "2f000e3b9a27d7d9fb64b830be70b42449746256ee7c3da5c1e778dd8a8264ff",  # src/moss/wordlists/extra.txt
+    "5f68627d9594485debfd18ab3e894a6d6cc0cea1e7755102308a612f05dd5696",  # src/moss/wordlists/removed.txt
+    "458e183589a1fb29ef0a078e0c161d84418a01d1db691533542b3dbfdf1e9dac",  # src/moss/wordlists/cities.txt
+    "5f7845900019d7e556c9f81b746290a4e9d3080d8e2964c2a12a99c61abd3564",  # src/moss/wordlists/extra.txt
+    "7835c5d2ee2b3a527f40f13158dd5247f168842d5cf3fb710ba56bc5d2f0fcb8",  # src/moss/wordlists/removed.txt
+    "ca4d8f542b9bb84720d2502b90353dfcfbd7e3ff165d465b346174e4ce9c9efe",  # src/moss/wordlists/surnames.txt
+    "299a0be1280f64332bc8600ba675e09fd6a5cb94ad4a741b60d5d115e380405c",  # src/moss/wordlists/removed.txt
+    "e74ad41b14c07371872e9d484050c27091b10093322857537e13feb9bdad17a0",  # src/moss/wordlists/extra.txt
+    "9e3607465c953581c01e94d76e7fec22da96e88ffceb556057d216d91587bbca",  # src/moss/wordlists/surnames.txt
+    "c51598c278babfa50d6e714f693aab9609e2c45ae693ad205cd1c54d5b4c64aa",  # src/moss/wordlists/extra.txt
+    "c342158579590d3dcc04d889bf3a2a25dac002313f839b941f9fa5398f08b446",  # src/moss/wordlists/surnames.txt
+    "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",  # src/moss/wordlists/extra.txt
+    "02e0c4e6804aa86d803edb63ddfc16656343f52861c796272d275c3892edd94d",  # src/moss/wordlists/cities.txt
+    "ddf80899eb5464d84f449590cf5e720ce378376bcbc31b912967bb0d2e41e2a0",  # src/moss/wordlists/removed.txt
+    "622e5c860f163c97392b75282ea2e9ed492da369ae946cfd294f8adcc2ba5b26",  # src/moss/wordlists/surnames.txt
+    "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",  # src/moss/wordlists/cities.txt
+    "b305ede23773ae212867476a7f69e6808f2123a01841b718b3d3136e83fa9a37",  # src/moss/wordlists/removed.txt
+    "97f2ec714702cc3e36f2424b76f9c3568354bb13b654d7732e12d11bc26e044a",  # src/moss/wordlists/surnames.txt
 )
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

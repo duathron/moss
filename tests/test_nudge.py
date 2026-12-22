@@ -444,15 +444,19 @@ def test_b31_reminders_go_out_before_nudges_and_tick_counts_only_reminders(w: Wo
 # B32: the query plan
 
 
+def fill(w: World, outcome: str, times: range) -> None:
+    """Done reminders in one transaction: a commit per row takes longer than the time limit on a busy machine."""
+    w.conn.execute("BEGIN")
+    w.conn.executemany(
+        "INSERT INTO reminder (member_id, text, due_at, done_at, outcome) VALUES (?, 'x', ?, ?, ?)",
+        [(M1, i, i, outcome) for i in times],
+    )
+    w.conn.execute("COMMIT")
+
+
 def test_b32_the_selection_uses_the_sent_index(w: World) -> None:
-    w.conn.executemany(
-        "INSERT INTO reminder (member_id, text, due_at, done_at, outcome) VALUES (?, 'x', ?, ?, 'sent')",
-        [(M1, i, i) for i in range(1, 20001)],
-    )
-    w.conn.executemany(
-        "INSERT INTO reminder (member_id, text, due_at, done_at, outcome) VALUES (?, 'y', ?, ?, 'member_inactive')",
-        [(M1, i, i) for i in range(20001, 21001)],
-    )
+    fill(w, "sent", range(1, 20001))
+    fill(w, "member_inactive", range(20001, 21001))
     params = {
         "now": 30000,
         "after": scheduler.NUDGE_AFTER_SECONDS,
@@ -470,10 +474,7 @@ def test_b32_the_selection_uses_the_sent_index(w: World) -> None:
 
 
 def test_b32_null_control_without_the_sent_condition_the_plan_scans(w: World) -> None:
-    w.conn.executemany(
-        "INSERT INTO reminder (member_id, text, due_at, done_at, outcome) VALUES (?, 'x', ?, ?, 'sent')",
-        [(M1, i, i) for i in range(1, 20001)],
-    )
+    fill(w, "sent", range(1, 20001))
     params = {
         "now": 30000,
         "after": 1800,

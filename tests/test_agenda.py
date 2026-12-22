@@ -9,6 +9,7 @@ import runpy
 import shutil
 import sqlite3
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -467,10 +468,12 @@ def daily(w: World, member: int, day: str, last: str | None = None) -> tuple[Ite
     return agenda.daily(w.conn, member, d(day), last_daily=None if last is None else d(last))
 
 
-def weekly(w: World, member: int, day: str, shown: dict[int, date] | None = None) -> tuple[Item, ...]:
-    """`shown` by number only: seen by both parents on the same day."""
-    seen = {(m, number): on for number, on in (shown or {}).items() for m in (M1, M2)}
-    return agenda.weekly(w.conn, member, d(day), shown=seen)
+def weekly(
+    w: World, member: int, day: str, shown: dict[int, date] | None = None, asked: dict[int, date] | None = None
+) -> tuple[Item, ...]:
+    """`shown` and `asked` by number only: both parents on the same day."""
+    seen, again = ({(m, n): on for n, on in (by or {}).items() for m in (M1, M2)} for by in (shown, asked))
+    return agenda.weekly(w.conn, member, d(day), shown=seen, asked=again)
 
 
 def singles(w: World, member: int, day: str) -> tuple[Item, ...]:
@@ -581,8 +584,8 @@ def lists(w: World, member: int) -> list[tuple[Item, ...]]:
         for found in (
             agenda.daily(w.conn, member, day, last_daily=None),
             agenda.daily(w.conn, member, day, last_daily=d("01-20")),
-            agenda.weekly(w.conn, member, day, shown={}),
-            agenda.weekly(w.conn, member, day, shown=shown),
+            agenda.weekly(w.conn, member, day, shown={}, asked={}),
+            agenda.weekly(w.conn, member, day, shown=shown, asked={}),
             agenda.singles(w.conn, member, day),
         )
     ]
@@ -631,10 +634,14 @@ def test_l3_a_proposal_of_moss(world: World) -> None:
     shown = {ids["Alter 1"]: d("02-28"), ids["Alter 7"]: d(sunday)}
     found = weekly(world, M1, sunday, shown)
     assert (texts(found, "again"), texts(found, "new")) == (["Alter 1"], ["Alter 7", "Alter 60"])
+    asked = {ids["Alter 1"]: d(sunday)}
+    assert weekly(world, M1, sunday, shown, asked) == found  # calculated once more on the same evening
+    assert "Alter 1" not in {i.text for i in weekly(world, M1, "03-08", shown, asked)}
     assert memory.mark_asked_again(world.conn, M1, ids["Alter 1"], int(at("03-07 18:00").timestamp()))
+    assert texts(weekly(world, M1, "03-13", shown), "again") == ["Alter 1", "Alter 7"]  # the mark alone hides nothing
     memory.reject(world.conn, M1, ids["Alter 60"], int(at("03-07 18:01").timestamp()))
-    for day in (sunday, "03-14", "03-21"):  # asked twice, then expired
-        assert not {"Alter 1", "Alter 60"} & {i.text for i in weekly(world, M1, day, shown)}
+    for day in ("03-14", "03-21"):  # expired, rejected
+        assert [i.text for i in weekly(world, M1, day, shown)] == ["Alter 7"]
 
 
 def test_l3_memory_decides_what_is_open(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -664,6 +671,16 @@ def test_l4_what_came_from_the_chat_is_asked_again_from_the_next_sunday_on(world
         replace(i, shows_on=d("02-08")) for i in first
     )
     assert len(weekly(world, M1, "02-14")) == 10
+
+
+def test_l4_the_other_parent_was_not_in_the_chat_and_sees_it_twice_too(world: World) -> None:
+    numbers = [propose(world, c, made=at("02-06 12:00")) for c in (rhythm("Tonne"), plan("Fest", target_on=d("05-01")))]
+    propose(world, plan("frisch", target_on=d("05-01")), made=at("02-07 12:00"))
+    assert brief(weekly(world, M1, "02-07")) == [("again", "Tonne"), ("again", "Fest")]
+    assert brief(weekly(world, M2, "02-07")) == [("new", "Tonne"), ("new", "Fest")]
+    shown = {n: d("02-07") for n in numbers}
+    assert brief(weekly(world, M2, "02-14", shown))[:2] == [("again", "Tonne"), ("again", "Fest")]
+    assert brief(weekly(world, M2, "02-21", shown, {n: d("02-14") for n in numbers})) == [("new", "frisch")]
 
 
 def test_l5_an_unknown_word_is_never_in_a_list(world: World) -> None:
@@ -718,15 +735,17 @@ def test_l12_every_proposal_is_shown_in_full_exactly_twice(world: World) -> None
     for n, (title, target) in enumerate(targets.items()):
         propose(world, plan(title, origin=("outlook", "code")[n % 2], target_on=d(target)), by=None)
     shown: dict[int, date] = {}
+    asked: dict[int, date] = {}
     seen: list[tuple[list[str], list[str], list[str]]] = []
     for sunday in ("02-07", "02-14", "02-21", "02-28", "03-07"):
-        found = weekly(world, M1, sunday, shown)
-        assert found == weekly(world, M2, sunday, shown)
+        found = weekly(world, M1, sunday, shown, asked)
+        assert found == weekly(world, M2, sunday, shown, asked)
         seen.append((sorted(texts(found, "again")), texts(found, "new"), texts(found, "more")))
         for item in found:  # what V10 will do
             if item.block == "new":
                 shown[item.number] = d(sunday)
             if item.block == "again":
+                asked[item.number] = d(sunday)
                 assert memory.mark_asked_again(world.conn, M1, item.number, int(at(f"{sunday} 18:00").timestamp()))
     assert seen == [
         ([], ["U in 28", "A", "B"], ["C", "D", "E", "F", "G", "U in 29"]),
@@ -843,7 +862,7 @@ def test_s3_one_impossible_stock_does_not_break_the_rest(world: World) -> None:
     assert texts(weekly(world, M1, "02-14"), "stock") == ["lange Lieferzeit", "großer Puffer"]
     for day in (date.min, date.max):
         agenda.daily(world.conn, M1, day, last_daily=None)
-        agenda.weekly(world.conn, M1, day, shown={})
+        agenda.weekly(world.conn, M1, day, shown={}, asked={})
         agenda.singles(world.conn, M1, day)
 
 
@@ -1234,22 +1253,44 @@ def test_a6_a_file_set_to_read_only_keeps_no_trace_that_stops_moss(world: World,
 
 
 class Sundays:
-    """What V10 will do with the weekly lists: calculate both, send, then remember per person what was shown."""
+    """What V10 will do with the weekly lists: calculate, send, note per person, and tell the memory last."""
 
-    def __init__(self, w: World, *, marks: bool = True) -> None:
-        self.w, self.marks = w, marks
+    def __init__(self, w: World) -> None:
+        self.w = w
         self.shown: dict[tuple[int, int], date] = {}
+        self.asked: dict[tuple[int, int], date] = {}
+        self.full: Counter[tuple[int, int]] = Counter()
 
-    def send(self, day: date) -> dict[int, tuple[Item, ...]]:
-        found = {m: agenda.weekly(self.w.conn, m, day, shown=self.shown) for m in (M1, M2)}
-        now = int(datetime.combine(day, EVENING, TZ).timestamp())
+    def lists(self, day: date, members: tuple[int, ...] = (M1, M2)) -> dict[int, tuple[Item, ...]]:
+        return {m: agenda.weekly(self.w.conn, m, day, shown=self.shown, asked=self.asked) for m in members}
+
+    def send(self, day: date, *, paused: int | None = None) -> dict[int, tuple[Item, ...]]:
+        members = tuple(m for m in (M1, M2) if m != paused)
+        found = self.lists(day, members)
         for member, items in found.items():
             for item in items:
-                if item.block == "new":
-                    self.shown.setdefault((member, item.number), day)
-                if item.block == "again" and self.marks:
-                    memory.mark_asked_again(self.w.conn, member, item.number, now)
+                if item.block in ("new", "again"):
+                    (self.shown if item.block == "new" else self.asked)[member, item.number] = day
+                    self.full[member, item.number] += 1
+        for number in {n for _, n in self.asked}:
+            waiting = self.viewers(number)
+            if waiting and all((m, number) in self.asked for m in waiting):
+                memory.mark_asked_again(self.w.conn, waiting[0], number, stamp(day))
+        assert self.lists(day, members) == found  # after a crash the same evening gives the same lists
         return found
+
+    def viewers(self, number: int) -> list[int]:
+        """The active parents who may see it."""
+        conn = self.w.conn
+        return [m for m in (M1, M2) if memory.is_active_member(conn, m) and memory.entry(conn, m, number) is not None]
+
+    def is_open(self, number: int, day: date) -> bool:
+        entry = memory.entry(self.w.conn, self.viewers(number)[0], number)
+        return entry is not None and memory.is_open(entry, stamp(day))
+
+
+def stamp(day: date) -> int:
+    return int(datetime.combine(day, EVENING, TZ).timestamp())
 
 
 def idea(title: str, target: str = "2028-01-01", **changes: Any) -> memory.Plan:
@@ -1261,19 +1302,25 @@ def pick(*key: object, below: int) -> int:
     return int.from_bytes(hashlib.sha256(repr(key).encode()).digest()[:8]) % below
 
 
-def family(base: Path, seed: int, *, secret: bool, others: bool, marks: bool) -> list[tuple[Item, ...]]:
+def family(base: Path, seed: int, *, secret: bool) -> list[tuple[Item, ...]]:
     """Every list of parent 2 over ten Sundays and the days between. Without `secret` the private entries of parent 1
     are forgotten at once, so that all numbers stay the same."""
     base.mkdir()
     w = World(base)
-    sundays, out = Sundays(w, marks=marks), []
+    sundays, out = Sundays(w), []
+    chat: dict[int, int] = {}  # who was asked in the chat already
+    for n in range(14):  # seven private ideas of each parent stand before most of what follows
+        by = (M1, M2)[n % 2]
+        number = propose(w, idea(f"Vorn {n}", "02-22"), by=by, private=True)
+        if by == M1 and not secret:
+            assert memory.forget(w.conn, M1, entry_id=number)
     for week in range(10):
         sunday = d("02-07") + timedelta(days=7 * week)
         monday = datetime.combine(sunday - timedelta(days=6), time(12, 0), TZ)
         for n in range(pick(seed, week, "count", below=24)):
             key = (seed, week, n)
             private = pick(*key, "private", below=2) == 1
-            by = (M1, M2)[pick(*key, "by", below=2)] if others or not private else M1
+            by = (M1, M2)[pick(*key, "by", below=2)]
             origin = ("outlook", "code", "outlook", "code", "person", "text")[pick(*key, "origin", below=6)]
             target = sunday + timedelta(days=pick(*key, "target", below=90))
             due = sunday + timedelta(days=pick(*key, "due", below=20) - 5)
@@ -1283,31 +1330,32 @@ def family(base: Path, seed: int, *, secret: bool, others: bool, marks: bool) ->
                 number = add(w, content, by=by, private=private, yes=monday, yes_by=by)
             else:
                 number = propose(w, content, by=by, private=private, made=monday)
+                if origin in ("person", "text"):
+                    chat[number] = by
             if private and by == M1 and not secret:
                 assert memory.forget(w.conn, M1, entry_id=number)
         out.append(sundays.send(sunday)[M2])
         for day in days(sunday.isoformat(), (sunday + timedelta(days=6)).isoformat()):
             out += [agenda.daily(w.conn, M2, day, last_daily=None), agenda.singles(w.conn, M2, day)]
+    ended = 0
+    for number in {n for _, n in sundays.full}:
+        viewers = sundays.viewers(number)
+        entry = memory.entry(w.conn, viewers[0], number)
+        if entry is not None and entry.asked_again_at is not None:
+            assert [sundays.full[m, number] + (chat.get(number) == m) for m in viewers] == [2] * len(viewers)
+            ended += len(viewers) == 2
+    assert ended  # there are shared proposals that both have seen in full twice
     w.close()
     return out
 
 
-def same_for_parent_2(tmp_path: Path, seed: int, **options: bool) -> None:
-    without = family(tmp_path / "without", seed, secret=False, **options)
-    assert family(tmp_path / "with", seed, secret=True, **options) == without
-    blocks = {i.block for items in without for i in items}
-    assert {"new", "more", "again", "today"} <= blocks  # the family is not too quiet to show anything
-
-
 @pytest.mark.parametrize("seed", range(12))
 def test_m3_private_entries_of_one_parent_change_no_list_of_the_other(tmp_path: Path, seed: int) -> None:
-    """Both have private entries. Without the one mark per proposal of V3, see the known-open below."""
-    same_for_parent_2(tmp_path, seed, others=True, marks=False)
-
-
-@pytest.mark.parametrize("seed", range(12))
-def test_m3_with_the_marks_of_v3_when_only_one_parent_has_private_entries(tmp_path: Path, seed: int) -> None:
-    same_for_parent_2(tmp_path, seed, others=False, marks=True)
+    """Both have private entries, and moss marks what was asked. No proposal ends before both saw it in full twice."""
+    without = family(tmp_path / "without", seed, secret=False)
+    assert family(tmp_path / "with", seed, secret=True) == without
+    blocks = {i.block for items in without for i in items}
+    assert {"new", "more", "again", "today"} <= blocks  # the family is not too quiet to show anything
 
 
 @pytest.mark.parametrize("secret", [False, True])
@@ -1324,24 +1372,55 @@ def test_m3_the_case_of_the_gate_two_weeks(world: World, secret: bool) -> None:
     assert brief(second) == [("again", "Z"), ("again", "A"), ("again", "B"), ("new", "C")]
 
 
-@pytest.mark.parametrize(("secret", "third"), [(False, []), (True, [("again", "C")])])
-def test_m3_known_open_the_one_mark_per_proposal(world: World, secret: bool, third: list[tuple[str, str]]) -> None:
-    """The smallest case that remains. Without X, parent 1 is asked about C again a week earlier; V3 keeps one mark for
-    both, so C is over before parent 2 is asked again. If both cases become the same: strike the residual."""
+@pytest.mark.parametrize("secret", [False, True])
+def test_m3_each_parent_is_asked_again_at_their_own_pace(world: World, secret: bool) -> None:
+    """Without X, parent 1 is asked about C again a week before parent 2. That does not end C for parent 2."""
     if secret:
         propose(world, idea("X", "03-01"), private=True)
     propose(world, idea("Z", "03-01"), by=M2, private=True)
     for title in ("A", "B", "C"):
         propose(world, idea(title), by=None)
     sundays = Sundays(world)
-    assert [brief(sundays.send(d(x))[M2]) for x in ("02-07", "02-14", "02-21")][2] == third
+    found = [brief(sundays.send(d(x))[M2]) for x in ("02-07", "02-14", "02-21", "02-28")]
+    assert found[2:] == [[("again", "C")], []]
 
 
-def test_m3_known_open_a_proposal_can_end_before_one_parent_saw_it_in_full(world: World) -> None:
-    """The same mark: six private ideas of parent 2 come first, and parent 1 has been asked about C twice by then."""
+def six_private_of_parent_2(w: World) -> int:
     for n in range(6):
-        propose(world, idea(f"Z{n}", "03-01"), by=M2, private=True)
-    propose(world, idea("C"), by=None)
-    sundays = Sundays(world)
-    seen = [[i.block for i in sundays.send(d(x))[M2] if i.text == "C"] for x in ("02-07", "02-14", "02-21")]
-    assert seen == [["more"], ["more"], []]
+        propose(w, idea(f"Z{n}", "03-01"), by=M2, private=True)
+    return propose(w, idea("C"), by=None)
+
+
+def blocks_of_c(found: dict[int, tuple[Item, ...]]) -> dict[int, list[str]]:
+    return {m: [i.block for i in items if i.text == "C"] for m, items in found.items()}
+
+
+def test_m3_no_proposal_ends_before_both_parents_saw_it_in_full_twice(world: World) -> None:
+    number, sundays = six_private_of_parent_2(world), Sundays(world)
+    assert [blocks_of_c(sundays.send(d(x))) for x in ("02-07", "02-14", "02-21", "02-28", "03-07")] == [
+        {M1: ["new"], M2: ["more"]},
+        {M1: ["again"], M2: ["more"]},
+        {M1: [], M2: ["new"]},
+        {M1: [], M2: ["again"]},
+        {M1: [], M2: []},
+    ]
+    assert [sundays.is_open(number, d(x)) for x in ("02-28", "03-06", "03-07")] == [True, True, False]
+
+
+def test_m3_a_parent_who_is_switched_off_is_not_waited_for(world: World) -> None:
+    number, sundays = six_private_of_parent_2(world), Sundays(world)
+    for day in ("02-07", "02-14"):
+        sundays.send(d(day))
+    world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    assert blocks_of_c(sundays.send(d("02-21"))) == {M1: [], M2: []}  # the last answer still missing was theirs
+    assert [sundays.is_open(number, d(x)) for x in ("02-27", "02-28")] == [True, False]
+
+
+def test_m3_a_parent_who_is_paused_is_waited_for(world: World) -> None:
+    number, sundays = propose(world, idea("C"), by=None), Sundays(world)
+    alone = [blocks_of_c(sundays.send(d(day), paused=M2))[M1] for day in ("02-07", "02-14", "02-21", "02-28")]
+    assert alone == [["new"], ["again"], [], []]  # nobody is asked a third time while moss waits
+    assert sundays.is_open(number, d("03-07"))
+    found = [blocks_of_c(sundays.send(d(day)))[M2] for day in ("03-07", "03-14", "03-21")]
+    assert found == [["new"], ["again"], []]
+    assert not sundays.is_open(number, d("03-21"))

@@ -7,8 +7,11 @@
 - Known-open: one unreadable row in the store stops the lists with an error, for both parents, because the memory reads
   a row before it asks who may see it. Never a list with a hole. V10 must calculate per person, catch the error and tell
   the parents that the briefing failed. It logs only the type: the text of such an error can hold stored content.
-- Known-open: the memory keeps one "asked again" per proposal, not one per parent. Where both have private proposals it
-  can come from the parent who was asked first, and end a proposal the other has seen in full only once or not at all.
+- For V10: After sending, it stores the day of each "new" item as `shown-<member>-<number>` and of each "again" item as
+  `asked-<member>-<number>`, and passes both back as `shown` and `asked`. After every weekly briefing it goes through
+  all proposals with an `asked` day, also those in no list of today, and calls `memory.mark_asked_again` once every
+  active parent who may see the proposal has one: only then do the seven days begin. A parent who is switched off is not
+  waited for, a paused one is, because a pause ends after two hours and that parent is still active.
 """
 
 import argparse
@@ -170,6 +173,8 @@ def stock_due(stock: Stock, today: date) -> StockDue:
 
 # ---- the lists -----------------------------------------------------------------------------------------------------
 
+type Marks = Mapping[tuple[int, int], date]  # by member and number of the proposal
+
 Block = Literal[
     "overdue",
     "today",
@@ -178,8 +183,8 @@ Block = Literal[
     "week",
     "unowned",
     "stock",
-    "again",  # asked a second time: afterwards `memory.mark_asked_again`
-    "new",  # shown in full for the first time: afterwards V10 notes the day
+    "again",  # asked a second time: afterwards V10 notes the day as `asked`
+    "new",  # shown in full to this person for the first time: afterwards V10 notes the day as `shown`
     "more",  # only number and title, nothing is noted
     "followup",
 ]
@@ -322,11 +327,11 @@ def singles(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
     return (*sorted(followups, key=_by_clock), *sorted(rhythms, key=_by_clock))
 
 
-def weekly(conn: Connection, member_id: int, day: date, *, shown: Mapping[tuple[int, int], date]) -> tuple[Item, ...]:
+def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: Marks) -> tuple[Item, ...]:
     """The weekly briefing: from tomorrow to the next Sunday, on a Sunday also what is still open today.
 
-    `shown`: the day a proposal was first shown in full, by member and number (V10: `shown-<member>-<number>`). Only
-    this member's days count: what the other parent was shown can depend on what is private to them.
+    `shown` and `asked`: the day a proposal was first shown in full and the day it was asked again. Only this member's
+    days count: when the other parent was asked can depend on what is private to them.
     """
     open_now, week, unowned = [], [], []
     now, end = day.toordinal(), _week_end(day)
@@ -342,10 +347,10 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Mapping[tuple[
             week.append(replace(item, block="week", on=date.fromordinal(term), at=rhythm.at))
     stocks = [item for place, item in _stocks(conn, member_id, day, None) if place.weekly is not None]
     blocks = (sorted(open_now, key=_by_day), sorted(week, key=_by_day), sorted(unowned, key=_by_day), stocks)
-    return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown))
+    return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown, asked))
 
 
-def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[tuple[int, int], date]) -> list[Item]:
+def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked: Marks) -> list[Item]:
     """The open proposals this person may see, and only then the limit: what is private must not take a place that the
     other parent would notice."""
     now = int(datetime.combine(day, EVENING, TZ).timestamp())
@@ -355,10 +360,10 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[tuple
     new: list[tuple[tuple[bool, date, int], Item]] = []
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
-        # today the second half alone would do; what "open" means stays the decision of the memory
-        if not memory.is_open(head, now) or head.asked_again_at is not None:
+        if not memory.is_open(head, now) or asked.get((member_id, head.id), day) < day:
             continue
         item = Item("again", head.kind, head.id, memory.label(head.content), day, head.health)
+        rank, chat = (True, day, head.id), True
         if isinstance(head.content, Plan):
             plan, checkup = head.content, head.content.kind == "checkup"
             latest = plan.target_on if plan.end_on is None else plan.end_on
@@ -366,15 +371,16 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Mapping[tuple
                 continue
             item = replace(item, title=plan.title, on=plan.target_on, until=plan.end_on, fixed=plan.target_fixed)
             item = replace(item, checkup=checkup, child=plan.about if checkup else None)
-            if plan.origin in ("outlook", "code"):
-                if shown.get((member_id, head.id), day) < day:
-                    again.append(item)
-                else:
-                    urgent = checkup and latest.toordinal() - now_day <= URGENT_DAYS
-                    new.append(((not urgent, latest if urgent else max(plan.target_on, day), head.id), item))
-                continue
-        if not sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
+            urgent = checkup and latest.toordinal() - now_day <= URGENT_DAYS
+            rank = (not urgent, latest if urgent else max(plan.target_on, day), head.id)
+            chat = plan.origin in ("person", "text")
+        if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
+            continue
+        # the chat has shown it to the one who said it, not to the other parent
+        if (chat and head.created_by == member_id) or shown.get((member_id, head.id), day) < day:
             again.append(item)
+        else:
+            new.append((rank, item))
     ranked = [item for _, item in sorted(new, key=lambda pair: pair[0])]
     return [
         *sorted(again, key=lambda item: item.number),
@@ -418,7 +424,7 @@ def _preview(conn: Connection, member_id: int, day: date) -> str:
     """The three lists as if there had been a briefing every day and no proposal had been shown yet."""
     lists = {
         "Tagesbriefing": daily(conn, member_id, day, last_daily=None),
-        "Wochenbriefing": weekly(conn, member_id, day, shown={}),
+        "Wochenbriefing": weekly(conn, member_id, day, shown={}, asked={}),
         "Einzelmeldungen": singles(conn, member_id, day),
     }
     out = []

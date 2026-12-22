@@ -83,7 +83,6 @@
 *sanatorium*
 *gesundheit*
 *sprechstundenhilfe*
-reha
 kur
 labor
 termin bei dr
@@ -169,7 +168,6 @@ zahn gezogen
 *dosier*
 *rezeptpflicht*
 *beipackzettel*
-*wurmkur*
 *entwurm*
 *flohmittel*
 *vitamin*
@@ -317,9 +315,7 @@ wehen
 *praxis*
 *praxen*
 *spital*
-rehasport*
 *rehabilit*
-rehamaßnahme*
 laborbefund*
 laborergebnis*
 hno
@@ -810,7 +806,6 @@ wurmbefall
 *sodbrennen*
 *reflux*
 *gastrit*
-*norovir*
 *rotavir*
 *salmonell*
 *herpes*
@@ -946,3 +941,40 @@ mir ist schlecht
 ihr ist schlecht
 ihm ist schlecht
 grauer star
+
+# word parts (fix round 2)
+reha*
+*reha
+*kur
+*kuren
+*kindkur*
+*wurmkur*
+kurantr*
+kurklinik*
+kuraufenthalt*
+kurverlänger*
+kurmaßnahme*
+*rückbildung*
+genäht*
+*wundnaht*
+*wundnäht*
+naht gezogen
+klammern raus
+klammern gezogen
+*noro*
+rota
+*gips
+*gipses
+*schorf*
+*geschwollen*
+*schwellung*
+spucktüte*
+ansteckend*
+*kühlpad*
+schramme*
+aphten
+aphthen
+kfo
+zahnt
+zahnung
+entwöhnung

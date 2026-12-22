@@ -151,7 +151,7 @@ NEAR = """KIND: 1|KIND(1)|KIND.1|KIND #1|KIND_1ß|KIND_1ä|KIND 1|KIND-1|KIND1|K
 ÄKIND_1"""
 FINE = """Die Kita 8 Uhr|In der Schule 8 Uhr|in die Schule 2027|ein Kind 7 Jahre|Person 2 Gläser|um 10:30 Uhr
 z.B. um 8 Uhr
-Hinweis: KIND_1 kommt|(KIND_1). Dann Kuchen|Erzieher:innen und KIND_1|am 12.03.2027|KIND_1/Kuchen|usw. und so
+Hinweis: KIND_1 kommt|(KIND_1). Dann Kuchen|Erzieher:innen und KIND_1|am 12.03.2027|KIND_1-Kuchen|usw. und so
 1.250,00 Euro"""
 
 
@@ -181,6 +181,8 @@ def test_a_link_of_the_message_does_not_come_back_as_a_link() -> None:
 
 
 def test_null_control_the_link_check_without_the_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "_REPLY_WORD", re.compile(r"\S+"))
+    assert back("http://KIND_1") is None and back("evil.KIND_1") is None
     monkeypatch.setattr(privacy, "_REPLY_LINK", ())
     assert back("http://KIND_1") == ("http://Mika Muster",)
     monkeypatch.setattr(privacy, "_ALMOST", ())
@@ -394,7 +396,7 @@ def test_a_family_title_with_von_names_nobody(monkeypatch: pytest.MonkeyPatch) -
 
 NOUNS = """Ida Turnen Dienstag 16:00|Mika Schwimmkurs Freitag|Ida Geburtstag Feier Samstag|Mika Muster Training Montag
 Oma Erna Kuchen Sonntag|Anna Lena Freitag|Mika Freitag|mika freitag|Mika-Fest|Mika, Sommer|ich und Mika im Sommer
-Mika sommer schön|mika sommer Fest"""
+Mika schön|mika schön Fest"""
 IDA = (person("Ida"), LENA, MUSTER, person("Oma Erna", "Verwandte"))
 
 
@@ -449,7 +451,8 @@ SMALL += ["Lunchen", "Lünchen", "Mika-chen", "Hänschen", "Lenchen"]
 
 
 @pytest.mark.parametrize("word", SMALL)
-def test_a_small_form_of_a_listed_name_is_the_name(word: str) -> None:
+def test_a_small_form_of_a_listed_name_is_the_name(word: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: not re.search("chens?$|lein$", word))
     result = out(f"mit {word} singen", names=(*FAMILY, person("Hans"), person("Lena")))
     assert re.fullmatch(r"mit [A-Z]+_1 singen", result)
 
@@ -460,8 +463,10 @@ def test_an_ordinary_word_is_no_small_form(word: str) -> None:
 
 
 def test_null_control_without_the_small_endings(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: word != "Mikachen")
+    assert out("mit Mikachen") == "mit KIND_1"
     monkeypatch.setattr(privacy, "DIMINUTIVES", ())
-    assert out("mit Röschen") == "mit Röschen"
+    assert out("mit Mikachen") == "mit UNBEKANNT_1"
 
 
 # ---- 9: compounds with a listed name ----------------------------------------------------------------------------
@@ -572,3 +577,180 @@ def test_nothing_here_is_refused_by_a_fault() -> None:
     for text in ("geboren '", "0:", "Straße 1", "chen", "lein", "*", "von", "Frau", "Dr."):
         result = send(text)
         assert not (isinstance(result, NotSent) and result.reason == "error"), text
+
+
+# ---- 12: fix round 2 --------------------------------------------------------------------------------------------
+
+# 1: a placeholder comes back only between the marks of a normal sentence
+BESIDE = """💩.ws/KIND_1|sms:?&body=KIND_1|sms:(KIND_1)|data:,KIND_1|x=KIND_1|KIND_1=x|x/KIND_1|KIND_1/x|KIND_1?a
+?KIND_1|&KIND_1|a.KIND_1|[KIND_1](x)|tel:"KIND_1"|KIND_1:x|x:-KIND_1|KIND_1&x|#KIND_1|+KIND_1|💩KIND_1|KIND_1💩|KIND_1.x
+%KIND_1|x-KIND_1|KIND_1/KIND_1|KIND_1-KIND_1|KIND_1-3|\\KIND_1|KIND_1%20|KIND_1,x|x,KIND_1|KIND_1(x)|Kuchen:KIND_1"""
+LONE = """💩.ws/x|evil\u0338.com/x|data:,x|sms:?body|x:-3|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|evil-.com"""
+SENTENCE = """(KIND_1)|„KIND_1“, ja|KIND_1s Fest|KIND_1's Fest|KIND_1’s Fest|KIND_1: ja|KIND_1!|KIND_1?|KIND_1...
+KIND_1-Fest|Hallo KIND_1, ja|"KIND_1".|KIND_1; ja|KIND_1 – ja|Kuchen (für KIND_1)!|- KIND_1|„KIND_1.“|KIND_1- und Kuchen
+KIND_1…|am 3.Mai kommt KIND_1|3.Mai|am 3.März, dann|Um 10:30: KIND_1"""
+
+
+@pytest.mark.parametrize("reply", [*re.split(r"[|\n]", BESIDE), "sms:x\u00a0KIND_1/"])
+def test_a_placeholder_beside_anything_else_is_invalid(reply: str) -> None:
+    assert back(reply) is None and back(f"siehe {reply} bitte") is None
+
+
+@pytest.mark.parametrize("reply", re.split(r"[|\n]", LONE))
+def test_a_link_without_a_placeholder_is_invalid(reply: str) -> None:
+    assert back(reply) is None
+
+
+@pytest.mark.parametrize("reply", re.split(r"[|\n]", SENTENCE))
+def test_a_placeholder_in_a_normal_sentence_comes_back(reply: str) -> None:
+    want = reply.replace("KIND_1", "Mika Muster")
+    assert back(reply) == (want,) and back(f"ja\n{reply}\nja") == (f"ja\n{want}\nja",)
+
+
+def test_null_control_without_the_allow_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "_REPLY_WORD", re.compile(r"\S+"))
+    assert back("x=KIND_1") == ("x=Mika Muster",) and back("#KIND_1") == ("#Mika Muster",)
+
+
+# 2: parts of health words
+PARTS = """Rückbildungskurs am Dienstag|Rückbildung|Mutterkindkur|Mutter-Kind-Kur|Vaterkindkur|Vater-Kind-Kuren
+Kurantrag|Kuranträge|Kurklinik|Badekur|Rehaantrag|Reha-Antrag|Rehaklinik|Kinderreha|Reha|wurde genäht|genähte Stelle
+hat Noro|Noro|Noroverdacht|Gehgips|Armgips|Gipsverband|Milchschorf|Schorf|geschwollen|Schwellung|Spucktüte
+ansteckend|Wurmkurtablette|Naht gezogen"""
+NO_PARTS = """Kurs|Kurse|Kurve|kurz|Kurier|Kurort|Drehachse|Rehe|zugenäht|Kostüm nähen|die Nähte|Bildung|Ausbildung
+Fortbildung|Honorar|Gipfel|Norwegen|Merkblatt"""
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", PARTS))
+def test_a_part_of_a_health_word_is_enough(text: str) -> None:
+    assert reason(send(text)) == "health"
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", NO_PARTS))
+def test_words_that_only_look_like_the_parts_are_sent(text: str) -> None:
+    assert isinstance(send(text), Filtered)
+
+
+# 3: more ways to write an address
+ORDERS = """Gartenstraße - 12|Gartenstraße – 12|Gartenstraße #12|Gartenstraße / 12|Gartenstraße; 12|Gartenstraße … 12
+Gartenstraße | 12|Gartenstraße, Hausnummer: 12|Hausnummer 12, Gartenstraße|Nr. 12 in der Gartenstraße|12 Gartenstraße
+12a Gartenstraße|12, Lange Straße|1 Gartenstraße|12 Berliner Ring|Hausnummer 12|Hausnr. 7b|Goethestraße Nummer zwölf
+goethestraße zwölf|Goethestraße dreiundzwanzig kommt|Goethestraße hundertzwölf|Hausnummer zwölf|am Hang 3 heißt
+am Hang 3 klingeln|Wir Rosengarten 3|rosenhof 4 ist|Am Hof - 3|Am Hof #3"""
+NUMBER_WORDS = r"(?i)zwölf|dreiundzwanzig"
+
+
+@pytest.mark.parametrize("text", [t.strip() for t in re.split(r"(?<! )[|]|[|](?! )|\n", ORDERS)])
+def test_an_address_in_any_order_never_leaves(text: str) -> None:
+    result = out(text, names=())
+    assert "ADRESSE_1" in result and digits(result) == [] and not re.search(NUMBER_WORDS, result)
+
+
+NO_ADDRESS = """um 3 Spielplatz|1 Sitzplatz frei|2 Kinder Spielplatz|Spielplatz zwei Stunden|im Topf 3 kg
+zum Fest 20 Euro
+Neue Schuhe 28.|Morgen Raum 2.|Unsere Klasse 2 kommt|Bitte Windeln 4 und|Kleine Gruppe 1 am Montag
+Wir brauchen Kerzen Größe 5.
+Weg ein Eis|15 Uhr Spielplatz|Spielplatz um zwei|am Markt drei Kinder|am 3. Spielplatz|im Garten 3 Kinder"""
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", NO_ADDRESS))
+def test_an_amount_near_a_place_is_no_address(text: str) -> None:
+    assert out(text, names=()) == text
+
+
+def test_a_short_form_of_a_listed_street_is_the_street() -> None:
+    long, short = thing("Einrichtung", "Hort An der Lindenstraße"), thing("Ort", "Gartenstr.")
+    for text in ("an der Lindenstr hat zu", "die Lindenstr. hat zu", "lindenstrasse hat zu"):
+        assert "EINRICHTUNG_1" in out(text, names=(long,)) and "inden" not in out(text, names=(long,))
+        assert "inden" in out(text, names=())  # null control: not listed
+    assert out("bei der Gartenstraße", names=(short,)) == "bei der ORT_1"
+
+
+# 4: surnames
+BEHIND = """Mika von Koch|Mika van Koch|Mika de Koch|Mika zu Koch|Mika vom Koch|Mika zum Koch|mika von koch|Mia von Koch
+Mika van der Koch|Familie von Koch|Familie van der Koch|Frau van der Koch|Familie Sommer/Koch|Familie Sommer - Koch
+Familie Sommer & Koch|Mia Sommer-Koch|Mika/Koch|Mikachen Koch|Mikalein Koch|Mika koch kommt|mika koch Dienstag
+kommt mika koch Morgen|Mika Kochen kommt|Mika Kochs Kuchen|mika kochs Kuchen"""
+FREE = """Mika von Montag bis Freitag|Mika zum Kuchen|Mika und Koch|Tante von Montag|Mika, Koch|Mikas Koch
+Mikachens Koch|von Koch|Mika lang schlafen|Mika klein Kuchen"""
+
+
+def _no_mia(word: str, start: bool) -> bool:
+    return word not in ("Mia", "Mikachen", "Mikachens", "Mikalein", "Lang", "Klein")
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", BEHIND))
+def test_a_surname_is_hidden_behind_a_small_word_a_mark_or_a_small_form(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_words(monkeypatch, _no_mia)
+    result = out(text)
+    assert not re.search("koch", result, re.IGNORECASE) and "UNBEKANNT_1" in result
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", FREE))
+def test_no_surname_after_other_words(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, _no_mia)
+    assert "UNBEKANNT" not in out(text)
+
+
+def test_the_surname_list_is_asked_in_normal_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_words(monkeypatch, lambda word, start: True, lambda word: word == "Koch")
+    for text in ("MIKA KOCH", "mika koch", "Mika koch"):
+        assert out(text) == "KIND_1 UNBEKANNT_1"
+
+
+# 5: hidden without need
+AMOUNTS = """bis zu 100.|Wir sind bei ca 150.|es gab so 200|es sind nur so 100|um 15:00 (120 Euro|16:00 - 100 Meter
+um 15:00 - 120 Kinder|sind es ca 150."""
+
+
+@pytest.mark.parametrize("text", re.split(r"[|\n]", AMOUNTS))
+def test_an_amount_behind_small_words_or_a_time_stays(text: str) -> None:
+    assert out(text, names=()) == text
+
+
+def test_null_control_a_phone_number_with_a_time_in_it() -> None:
+    for text in ("rufe 0171 09:17 234", "rufe 15:00 - 100", "rufe 02 03:45 678 Meter", "hh-zu 123", "es ab 150."):
+        assert len(digits(out(text, names=()))) < len(re.findall("[0-9]+", text))
+
+
+def test_a_small_form_that_is_a_word_itself_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = tuple(person(n) for n in ("Mara", "Kira", "Mona", "Rose", "Röschen"))
+    install_words(
+        monkeypatch, lambda word, start: word in ("Märchen", "Kirchen", "kirchen", "Mönchen", "Rose", "Röschen")
+    )
+    for word in ("Märchen", "Kirchen", "kirchen", "Mönchen"):
+        assert out(word, names=names) == word
+    # what is listed always wins
+    assert out("Rose", names=names) == "KIND_1" and out("Röschen", names=names) == "KIND_1"
+    install_words(monkeypatch, lambda word, start: False)
+    assert out("Märchen", names=names) == "KIND_1"  # null control: no word of its own
+
+
+# 6: back as typed
+def test_a_surname_behind_a_name_or_a_title_comes_back_as_typed() -> None:
+    names = (person("Mika"), person("Anna Muster", "Elternteil"), person("Anna Lena"))
+    for text, want in (
+        ("Mika Muster kommt", "KIND_1 FAMILIE_1 kommt"),
+        ("Familie Muster kommt", "Familie FAMILIE_1 kommt"),
+        ("Frau Muster kommt", "Frau FAMILIE_1 kommt"),
+        ("Mika und Anna Muster", "KIND_1 und ELTERNTEIL_1"),
+    ):
+        result = send(text, names=names)
+        assert isinstance(result, Filtered) and result.texts == (want,)
+        assert privacy.restore(result, [(want, 100)]) == (text,)
+    assert out("Muster kommt", names=names) == "ELTERNTEIL_1 kommt"  # alone it still means the one person
+
+
+@pytest.mark.parametrize(
+    "typed", ["KIND 1", "KIND-1", "KIND1", "KIND: 1", "KIND #1", "ORT 3", "UNBEKANNT - 2", "ＫＩＮＤ 1"]
+)
+def test_a_typed_placeholder_with_another_mark_is_unknown(typed: str) -> None:
+    result = send(f"dann {typed} kommt")
+    assert isinstance(result, Filtered) and result.texts == ("dann UNBEKANNT_1 kommt",)
+    assert out(f"{typed} Koch") == "UNBEKANNT_1 UNBEKANNT_2"
+
+
+def test_null_control_a_child_with_a_number_is_german() -> None:
+    assert out("Kind 1 und kind 2, dann KIND 8 Uhr") == "Kind 1 und kind 2, dann KIND 8 Uhr"

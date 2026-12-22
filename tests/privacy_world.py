@@ -47,7 +47,9 @@ SURNAMES = frozenset({"Koch", "Sommer", "Rose", "Freitag", "Klein"})  # ordinary
 
 
 def is_surname(word: str) -> bool:
-    return word in SURNAMES
+    """In any case and with any ending, like V1a's."""
+    small = word.lower()
+    return any(small in (name.lower() + ending for ending in _ENDINGS) for name in SURNAMES)
 
 
 def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: object = is_surname) -> None:

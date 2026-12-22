@@ -1,11 +1,14 @@
 """Rows L8-L14, L16, L19: ci / staged / msg / hash / new-key against throw-away git repos."""
 
+import ast
+import hashlib
 import io
 import os
 import re
 import shutil
 import subprocess
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -841,3 +844,136 @@ def test_main_returns_its_exit_code(
 def test_hash_whitespace_only_lines_are_skipped(repo: Repo) -> None:
     r = repo.run("hash", data=b"Erika Musterfrau\r\n \t \r\n\r\n", outputs_digests=True)
     assert (r.returncode, r.stdout) == (0, f"{leakcheck.digest(bytes.fromhex(KEY), TERM)}\n")
+
+
+# ---- V1-0, T34 (rows L6, L9): public lists are exempt by content hash, never by path
+
+PUBLIC = "Apfel\nErika Musterfrau\nZaun\n"  # a "public list" that holds a listed term
+Check = Callable[..., tuple[int, str]]
+
+
+def sha256(content: str | bytes) -> str:
+    return hashlib.sha256(content.encode() if isinstance(content, str) else content).hexdigest()
+
+
+@pytest.fixture
+def check(repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Check:
+    """Run `leakcheck <command>` in this process with the hashes of `public` as the exempt list."""
+    monkeypatch.chdir(repo.root)
+    for name, value in {**repo.env, **SECRET_ENV}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MOSS_PR_TITLE", raising=False)
+
+    def call(command: str, *public: str | bytes) -> tuple[int, str]:
+        monkeypatch.setattr(leakcheck, "PUBLIC_BLOBS", tuple(sha256(c) for c in public))
+        rc = leakcheck.main([command])
+        out = capsys.readouterr()
+        assert out.out == ""
+        return rc, out.err
+
+    return call
+
+
+def test_public_list_is_silent_in_ci_and_staged(repo: Repo, check: Check) -> None:
+    repo.write({"words.txt": PUBLIC})
+    repo.git("add", "-A")
+    assert check("staged", PUBLIC) == (0, "")
+    assert check("staged") == (1, "leak: words.txt:2\n")  # null control: not on the list
+    repo.git("commit", "-q", "-m", "words")
+    assert check("ci", PUBLIC) == (0, "")
+    assert check("ci") == (1, "leak: words.txt:2\n")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [PUBLIC + "\n", PUBLIC[:-1], "a" + PUBLIC[1:], PUBLIC.replace("\n", "\r\n"), f"x\n{LEAK_LINE}"],
+    ids=["byte added", "byte removed", "byte changed", "crlf", "other content"],
+)
+def test_public_list_changed_content_at_the_same_path_is_checked(repo: Repo, check: Check, changed: str) -> None:
+    repo.commit({"words.txt": PUBLIC})
+    repo.write({"words.txt": changed})
+    repo.git("add", "-A")
+    assert check("staged", PUBLIC) == (1, "leak: words.txt:2\n")
+    repo.git("commit", "-q", "-m", "changed")
+    assert check("ci", PUBLIC) == (1, "leak: words.txt:2\n")
+
+
+def test_public_list_old_version_only_in_history_is_silent(repo: Repo, check: Check) -> None:
+    newer = PUBLIC + "Zebra\n"
+    repo.commit({"words.txt": PUBLIC})
+    repo.commit({"words.txt": newer})
+    assert check("ci", PUBLIC, newer) == (0, "")
+    assert check("ci", newer) == (1, "leak: words.txt:2\n")  # null control: the old hash was dropped
+
+
+def test_public_list_one_missing_hash_reports_only_that_file(repo: Repo, check: Check) -> None:
+    other = f"Ast\n{LEAK_LINE}"
+    repo.commit({"src/words.txt": PUBLIC, "src/other.txt": other})
+    assert check("ci", PUBLIC) == (1, "leak: src/other.txt:2\n")
+    assert check("ci", PUBLIC, other) == (0, "")
+
+
+def test_public_list_exempts_only_the_content(repo: Repo, check: Check, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo.write({"erika-musterfrau.txt": PUBLIC})
+    repo.git("add", "-A")
+    path_hit = f"leak: path of {short(repo.rev(':erika-musterfrau.txt'))}"
+    assert check("staged", PUBLIC) == (1, f"{path_hit}\n")
+    repo.git("commit", "-q", "-m", "add Erika Musterfrau", env={"GIT_AUTHOR_NAME": "Erika Musterfrau"})
+    repo.git("tag", "-a", "v1", "-m", "for Erika Musterfrau")
+    monkeypatch.setenv("MOSS_PR_TITLE", "Add Erika Musterfrau")
+    sha, tag = short(repo.rev("HEAD")), short(repo.rev("v1"))
+    rc, err = check("ci", PUBLIC)
+    assert rc == 1
+    assert set(err.splitlines()) == {
+        path_hit,
+        f"leak: commit {sha} author",
+        f"leak: commit {sha} message",
+        f"leak: tag {tag}",
+        "leak: pr title",
+    }
+
+
+def test_public_list_keeps_the_size_and_binary_limits(repo: Repo, check: Check) -> None:
+    big, binary = b"x" * 1048577, b"abc\x00def"
+    expected = (1, "leak: big.txt too large\nleak: bin.dat binary\n")
+    repo.write({"big.txt": big, "bin.dat": binary})
+    repo.git("add", "-A")
+    assert check("staged", big, binary) == expected
+    repo.git("commit", "-q", "-m", "both")
+    assert check("ci", big, binary) == expected
+
+
+def public_blobs(source: str) -> tuple[str, ...] | None:
+    """The literal `PUBLIC_BLOBS` of a leakcheck.py, None when that version has none."""
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "PUBLIC_BLOBS" and node.value:
+            return ast.literal_eval(node.value)
+    return None
+
+
+def dropped(main_source: str, own: tuple[str, ...]) -> set[str]:
+    return set(public_blobs(main_source) or ()) - set(own)
+
+
+def test_public_blobs_are_sha256_literals_without_duplicates() -> None:
+    own = leakcheck.PUBLIC_BLOBS
+    assert public_blobs(Path(leakcheck.__file__).read_text(encoding="utf-8")) == own  # the reader sees the real list
+    assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in own)
+    assert len(set(own)) == len(own)
+
+
+def test_public_blobs_only_grow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Old hashes stay: the check reads all history. A main without the list (before V1-0) is tolerated."""
+    monkeypatch.chdir(Path(__file__).resolve().parent.parent)
+    main_source = leakcheck._git(["show", "refs/remotes/origin/main:src/moss/leakcheck.py"]).decode()
+    assert "def scan_ci(" in main_source
+    assert dropped(main_source, leakcheck.PUBLIC_BLOBS) == set()
+
+
+def test_null_control_a_dropped_or_replaced_hash_is_seen() -> None:
+    a, b = sha256("a"), sha256("b")
+    main_source = f"PUBLIC_BLOBS: Final[tuple[str, ...]] = ({a!r}, {b!r})\n"
+    assert dropped(main_source, (a, b, sha256("c"))) == set()
+    assert dropped(main_source, (a, sha256("c"))) == {b}
+    assert dropped(main_source, ()) == {a, b}
+    assert dropped("X = 1\n", ()) == set()  # the first version

@@ -147,7 +147,7 @@ def test_s1_null_control_the_allowed_forms_stay_green(rel: str, form: str) -> No
 
 def test_s3_positive_control_the_scan_sees_real_imports() -> None:
     main = SRC / "__main__.py"
-    assert ("moss", ("chat", "release", "scheduler")) in resolved_imports(main.read_text(), package_of(main))
+    assert ("moss", ("chat", "release", "scheduler", "words")) in resolved_imports(main.read_text(), package_of(main))
     cli = SRC / "channels" / "cli.py"
     assert package_of(cli) == ("moss", "channels")
     assert resolved_imports("from . import x\nfrom .. import y\nfrom ..z import w\n", ("moss", "channels")) == [

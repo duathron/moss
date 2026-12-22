@@ -9,7 +9,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from moss import chat, release, scheduler
+from moss import chat, release, scheduler, words
 from moss.app import run
 from moss.audit import record
 from moss.auth import member_for
@@ -106,8 +106,9 @@ def main() -> int:
     args = parser.parse_args()
     gate = open_gate(parser, args) if llm_wanted(parser, args) else None
     try:
+        words.load()  # a damaged list refuses the start, not the first message; the error names only the file
         conn = open_store(Path(args.db), create=False)
-    except StoreError as exc:
+    except (StoreError, words.WordListError) as exc:
         print(f"moss: {exc}", file=sys.stderr)
         return 3
     sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]

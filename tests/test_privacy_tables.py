@@ -1,4 +1,4 @@
-"""Three tables of forms with the result each one must have, written from the rules and not from the code.
+"""Four tables of forms with the result each one must have, written from the rules and not from the code.
 
 Every wrong answer in these rows of the filter came from a change that was measured in one direction only. So a
 cell says what must be hidden and what must stay. The full run is a script outside the repo; here every n-th cell runs.
@@ -7,6 +7,7 @@ cell says what must be hidden and what must stay. The full run is a script outsi
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date
 from itertools import product
@@ -21,8 +22,8 @@ class Cell(NamedTuple):
     table: str
     group: str  # what the cell is about, for reading differences
     text: str
-    words: str  # the words in question: the street or the word behind the name
-    number: str
+    words: str  # the words in question: the street, the word behind the name or what stands beside a date
+    number: str  # the house number, or the date itself
     # for a date also "rest 10 4": only these parts of the text's dates stay
     want: str  # "hidden", "number" (only the number stays), "word" (only the words stay) or "stays"
 
@@ -93,6 +94,12 @@ def _streets() -> Iterator[Cell]:
                 if want == "stays" and kind == "known lane" and mark in (" ", " - ", "\n", " (") and number != "zwölf":
                     want = "hidden"
                 yield Cell("street", group, f"{lead}{word}{mark}{number}{follow.lower()}", word, number, want)
+        # "Hauptstraße 12 April" is a house number, "Hauptstraße 12. April" is a day: no house number has a point
+        for lead, word, mark, month in product(LEADS[kind], words, (" ", "\n", ", "), ("April", "Mai", "Januar 2027")):
+            for number, sure in (("12", kind in ("ending", "two words")), ("12.", False)):
+                left = "number" if kind == "unknown lane" or "Krähen" in word or "Goethe" in word else "stays"
+                text = f"{lead}{word}{mark}{number} {month}"
+                yield Cell("street", f"{kind}|{mark!r}|{number}|month", text, word, "12", "hidden" if sure else left)
 
 
 # ---- a word behind a first name: name x small word x kind of word x what follows ------------------------------------
@@ -111,7 +118,7 @@ def _want_name(kind: str, link: str) -> str:
         return "hidden"
     if kind == "ordinary":
         return "stays"
-    if link in ("", "zu ", "von "):
+    if link in ("", "zu ", "von ", "bei "):
         return "hidden"  # no article: the word is a family
     if kind == "land" and link in ("zum ", "vom "):
         return "hidden"  # "vom Berg" is a surname as a whole
@@ -187,7 +194,7 @@ def _dates() -> Iterator[Cell]:
             yield cell(f"two months|{join}|{month}", f"{before}{a}{month}{join}{b}{month}{behind}", want)
         for join in ("-", ". und ", ". bis ", ".-", " bis ", "/"):
             # "April 13." may be a month in 2013
-            some = "rest 14" if int(a) == 13 and join[0] == "." else want
+            some = "rest 14" if int(a) == 13 and join in (". und ", ". bis ") else want
             yield cell(f"month first|{join}|", f"{before}April {a}{join}{b}{behind}", some)
         if a in SPOKEN and b in SPOKEN:
             for join, month in product((" bis ", " und ", " bis zum ", "/"), ("April", "vierten")):
@@ -197,8 +204,6 @@ def _dates() -> Iterator[Cell]:
             for middle in (" Kino, am ", " und ", ", ", " Kino\n"):
                 rest = [f"{int(d)} 4" for d in (a, b) if not is_stored(d)]
                 text = f"{before}{a}{one}{middle}{b}{month}{behind}"
-                if is_stored(a) and middle == ", " and len(b) == 2 and one != ". April":
-                    rest = ["4"]  # "3.4., 14" may be a date with its year
                 yield cell(
                     f"two dates|{middle!r}|{month}", text, "rest " + " ".join(rest) if is_stored(a, b) else "stays"
                 )
@@ -222,8 +227,72 @@ def _birth_months() -> Iterator[Cell]:
         yield Cell("date", "beside a birthday||far", f"Umzug {text}", "", "", far)
 
 
+# ---- what stands directly in front of a date and behind it ----------------------------------------------------------
+
+BIRTHDAYS = """3.4.2019|03.04.2019|03.04.19|3.4.19|2019-04-03|2019/4/3|3/4/2019|3/4/19|03-04-2019|03-04-19|3. April 2019
+3 April 2019|3. April '19|3. Apr. 2019|April 3, 2019|3. April|3.4.|03.04.|3.04|April 3|3 4 2019|03 04 19|3.-6.4.2019
+3. und 6. April|3.4. bis 6.4.|2.-3.4.19|04/2019|April 2019|4.2019|2019-04|3. 4. 2019|3 . 4 . 19"""
+PLANS = ["8.6.2027", "08.06.27", "2027-06-08", "8. Juni 2027", "8.6.", "8. Juni"]
+IN_FRONT = """\
+|Kind 2 |Mika (7) |(7) |7 |7, |7. |7.|7-|7/|7:|7;|7–|2 kg |5 Euro |Raum 12 |Raum 12, |Raum 12/|\
+Gartenstraße 7 |Gartenstraße 7, |Gartenstraße 7-|Gartenstraße 7/|Gartenstraße 7a |5.6.2027 |\
+5.6.2027/|5.6.2027-|5.6.2027, |5.6. |5.6./|5.6.-|5. Mai 2027/|5. Mai 2027 |5. Mai 2027, |\
+5. Mai |5. Mai/|Mai |Mai 2027 |Mai 2027, |Mai 2027: |2027 |2027/|2027-|15:30 |15 Uhr |\
+15.30 Uhr, |0171 2345678 |a@b.de |12. |20 |30.|31 """
+BEHIND_IT = """\
+|.|)|!| 7|, 7|/7|-7|–7|.7|; 7| (7)| 7 Kinder| 15 Uhr| 15:30| 5.6.2027|/5.6.2027|-5.6.2027|\
+, 5.6.2027|/5.6.| 5.6.| 5. Mai 2027|/5. Mai| Mai| 2 kg| Raum 12|, Gartenstraße 7|\
+ Gartenstraße 7| 0171 2345678| 2027|/2027|: Mika"""
+# beside a plan only what cannot belong to it: "7/8.6." is no date for sure
+BESIDE_A_PLAN = """\
+|Kind 2 |Mika (7) |7, |2 kg |5 Euro |Raum 12 |Raum 12, |5.7.2027 |5.7.2027, |5.7. |\
+5. Mai 2027 |5. Mai |Mai 2027, |15:30 |15 Uhr |Gartenstraße 7 """
+BEHIND_A_PLAN = """\
+|.|)| 7| (7)| 7 Kinder| 15 Uhr| 15:30|, 5.7.2027| 5.7.| 2 kg| Raum 12|, Gartenstraße 7|/5.7.|\
+-5.7.2027"""
+
+
+def _split(block: str) -> list[str]:
+    return re.split(r"[|\n]", block)
+
+
+def _joints() -> Iterator[Cell]:
+    fronts, ends = [*_split(IN_FRONT), "7\n", "5.6.2027\n"], [*_split(BEHIND_IT), "\n7", "\n5.6.2027"]
+    for front, form, end in product(fronts, _split(BIRTHDAYS), ends):
+        if front in ("7.", "30.") and form in ("3. und 6. April", "3.4. bis 6.4."):
+            continue  # "7.3. und 6. April" names 7 March and 6 April
+        if form == "April 3" and end == ".7":
+            continue  # "April 3.7" names 3 July
+        yield Cell("joint", f"birthday|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "hidden")
+    for front, form, end in product(_split(BESIDE_A_PLAN), PLANS, _split(BEHIND_A_PLAN)):
+        yield Cell("joint", f"plan|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "stays")
+
+
 def cells() -> list[Cell]:
-    return list(dict.fromkeys([*_streets(), *_names(), *_dates(), *_birth_months()]))
+    return list(dict.fromkeys([*_streets(), *_names(), *_dates(), *_birth_months(), *_joints()]))
+
+
+# every n-th cell runs, and always these: a rule that few cells need must not fall between two steps
+STEP = 23
+PINNED = {
+    "in der Bleiche, 12 pakete abholen",  # a mark parts a place from what is counted
+    "in der Bleiche 12 pakete abholen",
+    "Geburtstag Tag 3 Monat 4",
+    "Umzug Tag 3 Monat 4",
+    "Geburtstag 03 04",
+    "Umzug 03 04",
+    "Kind 2 03.04.19",
+    "Mika (7) 03.04.19",
+    "Gartenstraße 7-2019-04-03",
+    "Hauptstraße 12 April",
+    "Hauptstraße 12. April",
+    "Mika bei Koch",
+}
+
+
+def sample() -> list[Cell]:
+    every = cells()
+    return list(dict.fromkeys(every[::STEP] + [cell for cell in every if cell.text in PINNED]))
 
 
 MIKA = privacy.Name("Person", "Mika Muster", (), "Kind", None)
@@ -248,7 +317,7 @@ def outcome(cell: Cell) -> str:
     result = privacy.outgoing(
         "verstehen",
         [piece],
-        names=(BORN_IN_APRIL, BORN_IN_DECEMBER) if cell.table == "date" else (MIKA,),
+        names=(BORN_IN_APRIL, BORN_IN_DECEMBER) if cell.table in ("date", "joint") else (MIKA,),
         plain_words=(),
         asked_by=1,
         today=date(2026, 12, 22),
@@ -256,6 +325,11 @@ def outcome(cell: Cell) -> str:
     )
     if not isinstance(result, privacy.Filtered):
         return result.reason
+    if cell.table == "joint":
+        left = Counter(_date_parts(result.texts[0])) - Counter(_date_parts(cell.words))
+        if not left:
+            return "hidden"
+        return "stays" if cell.number in result.texts[0] else "rest " + " ".join(left)
     if cell.table == "date":
         kept = _date_parts(result.texts[0])
         return "hidden" if not kept else "stays" if kept == _date_parts(cell.text) else "rest " + " ".join(kept)
@@ -267,23 +341,25 @@ def outcome(cell: Cell) -> str:
     )
 
 
-STEP = 23
-
-
 @pytest.mark.parametrize("start", range(8))
 def test_every_cell_has_the_wanted_result(start: int) -> None:
-    some = cells()[::STEP][start::8]
+    some = sample()[start::8]
     wrong = [(cell.text, cell.want, got) for cell in some if (got := outcome(cell)) != cell.want]
     assert wrong == []
+
+
+def test_the_pinned_cells_exist() -> None:
+    assert {cell.text for cell in cells()} >= PINNED
 
 
 def test_the_tables_hold_every_result_and_every_group() -> None:
     every = cells()
     assert len(every) == len(set(every)) > 10_000
-    some = every[::STEP]
+    some = sample()
     results = {
         "street": ({"hidden", "number", "word", "stays"}, set(STREETS)),
         "name": ({"hidden", "stays"}, set(BEHIND)),
+        "joint": ({"hidden", "stays"}, {"birthday", "plan"}),
         "date": (
             {"hidden", "stays", "rest"},
             {

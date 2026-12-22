@@ -1281,7 +1281,9 @@ def test_several_days_next_to_a_birth_are_hidden() -> None:
 
 
 @pytest.mark.parametrize(
-    "unit", ["3. und ", "3.-", "3, ", "3.4.-", "April 3-", "dritten bis ", "3. bis Sa., den ", "3. so ", "April so "]
+    "unit",
+    ["3. und ", "3.-", "3, ", "3.4.-", "April 3-", "dritten bis ", "3. bis Sa., den ", "3. so ", "April so "]
+    + ["3.4.2019 4 ", "3.4.19-4", "11.10.16-4 ", "/4", "Weg 7/4 "],
 )
 def test_several_days_take_linear_time(unit: str) -> None:
     started = time.perf_counter()
@@ -1341,3 +1343,84 @@ def test_no_two_patterns_take_the_same_letters() -> None:
         for text in (f"{first} {second} {third}", f"{first}, {second}\n{third}"):
             items = privacy._patterns(text, privacy._Index((MIKA,)), [date(2019, 4, 3)], date(2026, 12, 22))
             assert all(a.end <= b.start for a, b in pairwise(items)), text
+
+
+@pytest.mark.usefixtures("real_words")
+def test_no_hidden_stretch_ends_inside_a_row_of_numbers() -> None:
+    dates = ["3.4.2019", "03.04.19", "2019-04-03", "3. April '19", "3.4.", "11.10.16", "2-3.4.", "4/2019"]
+    beside = ["7", "Raum 12", "Gartenstraße 7", "2027", "5.6.2027", "0171 2345678", "Mai", "15 Uhr", "7a"]
+    row = re.compile(r"[./–-][0-9]")
+    for given, other, mark in product(dates, beside, (" ", "-", "/", ", ", "\n", ": ", " (")):
+        for text in (f"{given}{mark}{other}", f"{other}{mark}{given}", f"{other}{mark}{given} {other}"):
+            items = privacy._patterns(text, privacy._Index((MIKA,)), [date(2019, 4, 3)], date(2026, 12, 22))
+            taken = {n for item in items for n in range(item.start, item.end)}
+            for item in items:
+                if item.kind is not None and row.match(text, item.end):
+                    assert item.end + 1 in taken, (text, items)
+            assert all(a.end <= b.start for a, b in pairwise(items)), text
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Mika (7) 03.04.19", "KIND_1 (7) DATUM_1"),
+        ("Kind 2 05.06.19", "Kind 2 DATUM_1"),  # nobody's birthday, but long ago
+        ("Kind 2 05.06.27", "Kind 2 05.06.27"),
+        ("Gartenstraße 7-2019-04-03", "ADRESSE_1-DATUM_1"),
+        ("April 2019: 3.4.19", "DATUM_1: DATUM_2"),
+        ("Schuljahr 2026 3.4.19", "Schuljahr 2026 DATUM_1"),
+        ("am 5. Mai 2027/3. und 4. April", "am 5. Mai 2027/DATUM_1"),
+        ("3.4., 14.4. Fest", "DATUM_1, 14.4. Fest"),
+        ("14.\n3.4.", "14.\nDATUM_1"),
+        ("2.5. bis 6.5./3. April", "DATUM_1"),
+        ("5.4.2027 und 3.", "DATUM_1"),  # the month belongs to both days
+        ("11.10.2016 - 7.-8.5.", "DATUM_1 - 7.-8.5."),
+        ("7-3/4/2019", "DATUM_1"),  # what is glued to a hidden date goes with it
+        ("3.4.2019 3 Kinder", "DATUM_1 3 Kinder"),  # the 3 counts something
+        ("30.3.4., 7", "DATUM_1, 7"),
+        ("5.6. 2019-04-03", "5.6. DATUM_1"),
+        ("04/19: Mika", "DATUM_1: KIND_1"),
+        ("geboren 15:30, 4 kg", "geboren 15:30, 4 kg"),
+        ("0203-12-10-27", "TELEFON_1"),  # no plan for October
+    ],
+)
+def test_a_neighbour_does_not_cut_a_date(text: str, want: str) -> None:
+    assert out(text, names=(MIKA,)) == want
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Bahnhofstraße 12 April", "ADRESSE_1 April"),
+        ("Umzug Hauptstraße 12 Januar 2027", "Umzug ADRESSE_1 Januar 2027"),
+        ("hauptstraße 12 april", "ADRESSE_1 april"),
+        ("Hauptstraße 12. April", "Hauptstraße 12. April"),
+        ("Hauptstraße 12 Uhr", "Hauptstraße 12 Uhr"),
+        ("Spielplatz 12 April", "Spielplatz 12 April"),
+        ("Hauptstraße 3 April 2019", "ADRESSE_1 DATUM_1"),
+    ],
+)
+def test_a_month_behind_a_house_number(text: str, want: str) -> None:
+    assert out(text, names=(MIKA,)) == want
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Mika bei Koch abholen", "KIND_1 bei UNBEKANNT_1 abholen"),
+        ("Mika bei Kochs", "KIND_1 bei UNBEKANNT_1"),
+        ("Mika bei den Kochs", "KIND_1 bei den UNBEKANNT_1"),
+        ("mika bei koch", "KIND_1 bei UNBEKANNT_1"),
+        ("Mika bei Oma", "KIND_1 bei Oma"),
+        ("Mika bei der Arbeit", "KIND_1 bei der Arbeit"),
+        ("Mika bei Regen abholen", "KIND_1 bei Regen abholen"),
+        ("Frau bei Regen", "Frau bei Regen"),
+        ("Hilfe bei Koch", "Hilfe bei Koch"),  # no first name in front
+        ("Mika beim Koch", "KIND_1 beim Koch"),
+    ],
+)
+def test_bei_names_a_family(text: str, want: str) -> None:
+    assert out(text, names=(MIKA,)) == want

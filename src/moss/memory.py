@@ -9,7 +9,6 @@
 
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass
@@ -20,6 +19,7 @@ from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hi
 from moss import leakcheck, scheduler
 from moss.store import SCRUB_DUE
 from moss.store import scrub as scrub
+from moss.visible import plain
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
@@ -27,12 +27,6 @@ MAX_STEPS: Final = 20
 MAX_QUESTIONS: Final = 15
 _MARKER_KEY: Final = re.compile(r"intro|outlook|success-[0-9]{4}-[0-9]{2}")
 _MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
-# What a stored text may consist of, besides letters, emoji and dashes: see `_plain`.
-_KEPT: Final = frozenset(" 0123456789.,;:!?…'()[]{}<>/\\&%€$£§@#*+=_~|–—°²³½¼¾×")
-_LETTERS: Final = ((0x0041, 0x052F), (0x1E00, 0x1FFF))  # the blocks of Latin, Greek and Cyrillic
-_EMOJI: Final = ((0x2600, 0x27BF), (0x1F1E6, 0x1F1FF), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF), (0x1F900, 0x1FAFF))
-_EMOJI_LOOK: Final = "\ufe0f"  # asks for the coloured picture; only behind an emoji
-_RUN: Final = re.compile(r"([',<> ])\1+")  # two of them side by side look like one double quotation mark; or a gap
 
 Viewer = int | Literal["shared"]
 Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
@@ -259,40 +253,11 @@ def _check_types(content: Content, created_by: int | None, private: bool, health
         raise EntryError from None
 
 
-def _within(c: str, blocks: tuple[tuple[int, int], ...]) -> bool:
-    return any(first <= ord(c) <= last for first, last in blocks)
-
-
-def _plain(text: str) -> str:
-    """Only what is known to be harmless stays, so that a text can never look like the end of a quotation of moss.
-
-    An unknown mark, accent or modifier falls away, any other unknown character becomes a space.
-    """
-    out: list[str] = []
-    emoji = False  # was the character before an emoji?
-    for c in unicodedata.normalize("NFC", text).replace("\u2019", "'"):  # what a phone types for the apostrophe
-        category = unicodedata.category(c)
-        picture = category in ("So", "Sk") and _within(c, _EMOJI) and "QUOTATION" not in unicodedata.name(c, "")
-        if (
-            c in _KEPT
-            or picture
-            or (category in ("Lu", "Ll", "Lt") and _within(c, _LETTERS))
-            or (c == _EMOJI_LOOK and emoji)
-        ):
-            out.append(c)
-        elif category == "Pd":
-            out.append("-")
-        elif category[0] not in "PM" and category not in ("Lm", "Sk"):
-            out.append(" ")
-        emoji = picture
-    return _RUN.sub(r"\1", "".join(out)).strip()
-
-
 def _text(value: str, limit: int) -> str:
     """The text as it is stored, and so as it is shown."""
     if type(value) is not str or not scheduler.text_ok(value):
         raise EntryError from None
-    kept = _plain(value)
+    kept = plain(value)
     if len(kept) > limit or not scheduler.text_ok(kept):
         raise EntryError from None
     return kept

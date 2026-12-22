@@ -194,8 +194,8 @@ MUTANTS = [
     ),
     (
         "job env added",
-        "    timeout-minutes: 30\n",
-        "    timeout-minutes: 30\n    env:\n      X: y\n",
+        "    timeout-minutes: 30\n    steps:\n",
+        "    timeout-minutes: 30\n    env:\n      X: y\n    steps:\n",
         "no env in container",
     ),
     (
@@ -263,7 +263,12 @@ MUTANTS = [
         "replace objects off by export",
     ),
     ("name-only listing (no mode check)", LS_TREE_FORMAT, "--name-only", "golden job"),
-    ("timeout changed", "timeout-minutes: 30", "timeout-minutes: 90", "golden job"),
+    (
+        "timeout changed",
+        "    timeout-minutes: 30\n    steps:\n",
+        "    timeout-minutes: 90\n    steps:\n",
+        "golden job",
+    ),
     (
         "pipefail removed",
         "          set -o pipefail\n" + EXPORT_LINE,

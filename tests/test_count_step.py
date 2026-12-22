@@ -278,14 +278,12 @@ def test_a_value_that_is_no_number_falls_back_to_the_capped_default(tmp_path: Pa
     assert Path(f"{log}.workers").read_text(encoding="utf-8") == "6\n"
 
 
-def test_ci_runs_main_in_one_process_and_pull_requests_in_parallel() -> None:
-    # a failure that depends on the order of the tests can hide between workers; the run after a merge shows it.
-    # An empty value is the default of check.sh.
+def test_ci_runs_the_tests_in_one_process() -> None:
+    # a failure that depends on the order of the tests can hide between workers; the required check must show it
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    line = "      PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ github.event_name == 'push' && '0' || '' }}\n"
+    line = '      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"\n'
     check_job = text[text.index("\n  check:\n") : text.index("\n  container:\n")]
     assert line in check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
-    assert "  push:\n    branches: [main]\n" in text
     assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
 
 

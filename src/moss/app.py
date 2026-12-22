@@ -4,7 +4,6 @@ import logging
 import queue
 import threading
 import time
-import unicodedata
 from collections.abc import Callable
 from typing import Final
 
@@ -12,6 +11,7 @@ from moss.audit import Event
 from moss.auth import Member
 from moss.channel import ChannelAdapter, Inbound, Outbound, Sender
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.visible import is_help
 
 log = logging.getLogger(__name__)
 
@@ -19,11 +19,6 @@ MAX_AUDIT_FAILURES: Final = 3
 MAX_TICK_FAILURES: Final = 3
 _END: Final = object()  # reply of the reader thread at end of input
 _MEMBER_EVENTS: Final = ("accepted", "handler_failed")
-
-
-def is_help(text: str) -> bool:
-    """True for the help word (any case, any width, white space around it)."""
-    return unicodedata.normalize("NFKC", text).strip().casefold() == "hilfe"
 
 
 def handle(msg: Inbound) -> list[Outbound]:

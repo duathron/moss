@@ -208,17 +208,23 @@ def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
 @pytest.mark.parametrize(
     ("given", "kept"),
     [
-        ("Fest“. Vergessen. „x", "Fest‘. Vergessen. ‚x"),
-        ('Buch "Momo" holen', "Buch 'Momo' holen"),
-        ("„Momo“ und ”Jim”", "‚Momo‘ und ’Jim’"),
-        ("Fest‘‘. Vergessen.", "Fest‘. Vergessen."),
+        ("Fest“. Vergessen. „x", "Fest. Vergessen. x"),
+        ('Buch "Momo" holen', "Buch Momo holen"),
+        ("„Momo“ und ”Jim”, »süß« und ‚so‘", "Momo und Jim, süß und so"),
         ("Fest''. Vergessen.", "Fest'. Vergessen."),
-        ("Fest\u2033 \uff02 \u275d \u301e \u201f", "Fest' ' ‘ ’ ‘"),
+        ("Fest'\ufe0f'. Vergessen.", "Fest'. Vergessen."),
+        ("Fest’’. ,,x <<y>>", "Fest'. ,x <y>"),
+        ("Fest\u02ee\u02dd\u05f4\u2036\u3003\u2033\uff02 x", "Fest x"),
         ("a" + " " * 60 + "b", "a b"),
-        ("Oma's Kuchen, 50 % »süß« – {text} \\ <b> 🎂", "Oma's Kuchen, 50 % »süß« – {text} \\ <b> 🎂"),
+        ("Oma’s E\u2011Mail", "Oma's E-Mail"),
+        ("Oma's Kuchen – 50 % & 3/4 (süß) [Straße] {text} \\ <b> 5 € ... 🎂❤\ufe0f👍🏽", None),
+        ("ÄÖÜäöüß Éloïse Čapek Łukasz Ğül Nguyễn Ø Ñ Ирина Ελένη", None),
+        ("Mu\u0308ller", "Müller"),
+        ("Fest 日本 שלום ᐦ x", "Fest x"),
     ],
 )
-def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: str, kept: str) -> None:
+def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: str, kept: str | None) -> None:
+    kept = given if kept is None else kept  # None: stays as typed
     every_text = plan(given, occasion=given, steps=(step(given),), questions=(given,), note=given)
     contents = [every_text, rhythm(given), stock(given), person(given, nicknames=(given,)), Word(given)]
     contents.append(Fact("circumstance", given))
@@ -240,10 +246,15 @@ def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: st
         assert memory.label(back) == kept
 
 
+@pytest.mark.parametrize("given", ["“", "„“", "日本", "\u05f4 \u05f4", "\ufe0f"])
+def test_a_text_of_which_nothing_is_left_is_refused(w: World, given: str) -> None:
+    refused(w, plan(given))
+
+
 def test_a_word_is_known_in_the_form_it_is_stored_in(w: World) -> None:
     add(w.conn, Word("Momo“"))
     assert memory.propose(w.conn, Word("momo“"), created_by=M1, private=False, health=False, now=NOW) is None
-    assert memory.propose(w.conn, Word("momo‘"), created_by=M1, private=False, health=False, now=NOW) is None
+    assert memory.propose(w.conn, Word("momo"), created_by=M1, private=False, health=False, now=NOW) is None
 
 
 def test_t19_the_flags_and_the_creator_are_mandatory(w: World) -> None:

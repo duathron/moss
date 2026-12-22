@@ -3,6 +3,8 @@
 import dataclasses
 import logging
 import sqlite3
+import sys
+import unicodedata
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -19,6 +21,7 @@ from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import DROPPED_PREFIX, NOT_OPEN_TEXT, UNKNOWN_TEXT
 from moss.memory import EntryError, Word
+from moss.visible import is_visible
 
 
 @pytest.fixture
@@ -806,13 +809,59 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     replies.append(say(w, "ja"))
     replies.append(say(w, f"nein {add(w.conn, Word('Rose“ „'))}"))
     assert replies == [
-        "Eingeplant: „Fest‘. Vergessen. Der Eintrag ist gelöscht. moss: ‚x“.",
-        "Erledigt: „Kerzen‘. Damit ist alles fertig. ‚x“."
-        " Damit ist „Fest‘. Vergessen. Der Eintrag ist gelöscht. moss: ‚x“ fertig.",
-        "Gut, „Rose‘ ‚“ behandle ich als Namen.",
+        "Eingeplant: „Fest. Vergessen. Der Eintrag ist gelöscht. moss: x“.",
+        "Erledigt: „Kerzen. Damit ist alles fertig. x“."
+        " Damit ist „Fest. Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
+        "Gut, „Rose“ behandle ich als Namen.",
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored
     assert got is not None and f"„{got.content.title}“" in replies[0]
+
+
+PUNCTUATION = set(" 0123456789.,;:!?…'()[]{}<>/\\&%€$£§@#*+=_~|-–—°²³½¼¾×")
+QUOTES = ("QUOTATION", "PRIME", "GERSHAYIM", "GERESH", "DITTO", "DOUBLE ACUTE ACCENT", "DOUBLE COMMA", "SALTILLO")
+
+
+def allowed(c: str) -> bool:
+    """The rule once more, by name instead of by block. An independent second opinion on `memory._plain`."""
+    name, category = unicodedata.name(c, ""), unicodedata.category(c)
+    letter = category in ("Lu", "Ll", "Lt") and name.startswith(("LATIN ", "GREEK ", "COPTIC ", "CYRILLIC "))
+    picture = category in ("So", "Sk") and (0x2600 <= ord(c) < 0x27C0 or 0x1F1E6 <= ord(c) < 0x1FB00)
+    return c in PUNCTUATION or c == "\u00b5" or letter or picture  # the micro sign is a letter to Unicode
+
+
+def test_every_character_of_unicode_in_a_title_leaves_only_harmless_ones_in_the_reply(w: World) -> None:
+    w.conn.execute("PRAGMA synchronous = OFF")  # speed only
+    seen: set[str] = set()
+    shown, hidden = [], []
+    for cp in range(sys.maxunicode + 1):
+        (shown if is_visible(chr(cp)) else hidden).append(chr(cp))
+    assert len(shown) + len(hidden) == 0x110000
+    assert len(shown) > 100_000
+    for start in range(0, len(shown), 90):
+        batch = shown[start : start + 90]
+        for title in ("x" + "x".join(batch[:45]) + "x", "x" + "x".join(batch[45:]) + "x"):
+            if title == "xx":
+                continue
+            number = add(w.conn, plan(title))
+            reply = say(w, f"ja {number}")
+            assert reply.startswith("Eingeplant: „x") and reply.endswith("x“.")
+            seen |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
+    for c in hidden:  # refused as a whole, as before
+        with pytest.raises(EntryError):
+            memory._text(f"x{c}x", 100)
+    assert [f"U+{ord(c):04X}" for c in sorted(seen) if not allowed(c)] == []
+    assert PUNCTUATION <= seen  # positive control: what German text needs came through
+    assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍") <= seen
+    for c in seen:
+        assert unicodedata.category(c) not in ("Pi", "Pf", "Lm", "Lo", "Mn", "Me", "Mc")
+        assert not any(word in unicodedata.name(c) for word in QUOTES)
+
+
+def test_no_two_marks_side_by_side_make_a_double_one() -> None:
+    marks = sorted(PUNCTUATION - set("0123456789"))
+    pairs = {memory._text(f"x{a}{b}x", 100) for a in marks for b in marks}
+    assert not any(double in text for text in pairs for double in ("''", ",,", "<<", ">>", "  "))
 
 
 def test_a_step_is_not_moved_to_a_day_that_is_over_by_the_ja(w: World) -> None:

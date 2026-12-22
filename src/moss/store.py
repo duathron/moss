@@ -377,7 +377,7 @@ def migrate(conn: sqlite3.Connection) -> int:
 
 
 def scrub(conn: sqlite3.Connection) -> bool:
-    """Remove deleted content from the files. True when nothing of it is left; else the next `open_store` tries again.
+    """Remove deleted content from the files. True when none is left; else the next `open_store` tries again.
 
     `secure_delete` alone is not enough: pages that SQLite rebalanced keep old copies. `VACUUM` writes every page anew
     (its working copy stays in memory), the checkpoint puts them into the main file and empties the WAL.
@@ -392,8 +392,11 @@ def scrub(conn: sqlite3.Connection) -> bool:
         if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
             if mark is not None:
                 conn.execute("DELETE FROM app_meta WHERE key = ? AND value = ?", (SCRUB_DUE, mark[0]))
-            return True
-        reason = "busy"
+            if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is None:
+                return True
+            reason = "newer mark"
+        else:
+            reason = "busy"
     except sqlite3.Error as exc:
         reason = type(exc).__name__
     log.warning("scrub incomplete, next start repeats it: %s", reason)

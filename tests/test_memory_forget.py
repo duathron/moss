@@ -278,7 +278,9 @@ def test_t33_a_snoozed_reminder_goes_with_all_its_copies(w: World, caplog: pytes
 
 
 @pytest.mark.parametrize("at", ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)", "DELETE FROM app_meta"])
-def test_t32_the_mark_of_another_process_survives_this_scrub(w: World, at: str) -> None:
+def test_t32_the_mark_of_another_process_survives_this_scrub(
+    w: World, caplog: pytest.LogCaptureFixture, at: str
+) -> None:
     first, second = active(w.conn, plan("Geheimwort")), active(w.conn, plan("Schattenwort"))
     other = open_store(w.path)
     memory.forget(w.conn, M1, entry_id=first)
@@ -290,9 +292,10 @@ def test_t32_the_mark_of_another_process_survives_this_scrub(w: World, at: str) 
             memory.forget(other, M1, entry_id=second)
 
     w.conn.set_trace_callback(hook)
-    memory.scrub(w.conn)
+    assert memory.scrub(w.conn) is False
     w.conn.set_trace_callback(None)
     assert len(fired) == 1
+    assert [r.getMessage() for r in caplog.records] == ["scrub incomplete, next start repeats it: newer mark"]
     other.close()  # the other process dies before its own scrub
     assert due(w.conn) is True
     w.conn.close()

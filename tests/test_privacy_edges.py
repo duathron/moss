@@ -817,7 +817,7 @@ def test_a_typed_placeholder_with_another_mark_is_unknown(typed: str) -> None:
 
 
 def test_null_control_a_child_with_a_number_is_german() -> None:
-    assert out("Kind 1 und kind 2, dann KIND 8 Uhr") == "Kind 1 und kind 2, dann KIND 8 Uhr"
+    assert out("Kind 1 und kind 2, dann KIND 8 Uhr") == "Kind 1 und kind 2, dann Kind 8 Uhr"
 
 
 # ---- 13: fix round 3, streets behind a preposition, with the real word lists -------------------------------------
@@ -903,3 +903,133 @@ def test_only_the_spellings_of_the_list_are_free() -> None:
     free = {name for name, sent in results.items() if isinstance(sent, Filtered) and name in sent.texts[0]}
     assert "will" in free and "koch" not in free
     assert {name for name in free if words.is_surname(name)} == {"herr"}  # the title
+
+
+# ---- 14: fix round 5, the way back ------------------------------------------------------------------------------
+
+DASHES = "-‐‑‒–—―−"
+JOINED = [
+    "**KIND_1**",
+    "**KIND_1:** ja",
+    "**KIND_1** kommt",
+    "**„KIND_1“**",
+    "Eltern/KIND_1",
+    "(Eltern/KIND_1)",
+    "KIND_1—",
+]
+JOINED += [f"KIND_1{dash}KIND_2" for dash in DASHES] + ["KIND_1–Fest", "Eltern/KIND_1/KIND_2", "**KIND_1–KIND_2**"]
+NOT_JOINED = """*KIND_1*x|KIND_01|Kind_1|kind_1|KIND_1–3|x.de/KIND_1|Eltern//KIND_1|Eltern/x/KIND_1|/KIND_1|h3/KIND_1
+Eltern/KIND_1/x|sms:**KIND_1**|KIND_1:**x|Eltern:KIND_1|Eltern–KIND_1|KIND_1/Eltern|KIND_1*KIND_2|[Eltern/KIND_1](x)|https:Eltern/KIND_1"""
+
+
+@pytest.mark.parametrize("reply", JOINED)
+def test_bold_a_slash_or_any_dash_comes_back_as_it_stands(reply: str) -> None:
+    want = reply.replace("KIND_1", "Mika").replace("KIND_2", "Ben")
+    assert pair(reply) == (want,) and pair(f"mit {reply} heute") == (f"mit {want} heute",)
+
+
+@pytest.mark.parametrize("reply", re.split(r"[|\n]", NOT_JOINED))
+def test_null_control_other_marks_and_spellings_stay_invalid(reply: str) -> None:
+    assert pair(reply) is None
+
+
+@pytest.mark.parametrize("kind", privacy._KINDS)
+def test_a_placeholder_that_is_cut_off_is_invalid(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = [f"{kind}", f"an {kind}", f"**{kind}", f"**{kind}**", f"Eltern/{kind}", f"{kind}/KIND_1", f"{kind}s Fest"]
+    replies += [f"KIND_1–{kind}", f"({kind})", f"{kind}-Fest", f"{kind}_", f"{kind}: ja"]
+    for reply in replies:
+        assert pair(reply) is None, reply
+    for reply in (kind.capitalize(), kind.lower(), f"an {kind.capitalize()}", f"{kind.capitalize()}ergarten"):
+        assert pair(reply) == (reply,)  # ordinary German
+    monkeypatch.setattr(privacy, "_ALMOST", privacy._ALMOST[:2])
+    assert pair(f"an {kind}") == (f"an {kind}",)  # null control
+
+
+def test_a_number_without_its_placeholder_is_invalid() -> None:
+    assert [pair(reply) for reply in ("_1", "an _1", "**_1**", "Eltern/_1", "KIND_1 und _2")] == [None] * 5
+
+
+@pytest.mark.parametrize("kind", privacy._KINDS)
+def test_the_filter_never_sends_a_kind_in_capitals_without_a_number(kind: str) -> None:
+    result = send(f"heute {kind}", names=(MIKA,))
+    assert isinstance(result, Filtered) and result.texts == (f"heute {kind.capitalize()}",)
+    assert privacy.restore(result, [(result.texts[0], 100)]) is not None
+    assert as_typed(f"heute {kind}", kind.capitalize(), names=(MIKA,)) == kind
+
+
+MIA = person("Mia Muster", "Kind", "Miki")
+
+
+def as_typed(text: str, piece_: str, names: tuple[privacy.Name, ...] = (MIA,), run: str = "verstehen") -> str | None:
+    result = send(text, names=names, run=run)
+    assert isinstance(result, Filtered) and result.texts[0].count(piece_) == 1, (result, piece_)
+    start = result.texts[0].index(piece_)
+    return privacy.as_typed(result, 0, start, start + len(piece_))
+
+
+@pytest.mark.parametrize(
+    ("text", "sent", "want"),
+    [
+        ("an Mia's Laterne denken", "an KIND_1 Laterne", "an Mia's Laterne"),
+        ("morgen mikis  Kuchen\u200b holen", "KIND_1 Kuchen", "mikis Kuchen"),
+        ("Miki und Mia und Mia Muster", "KIND_1 und KIND_1 und KIND_1", "Miki und Mia und Mia Muster"),
+        ("(Mia) Kuchen, 15 Uhr", "(KIND_1) Kuchen, 15", "(Mia) Kuchen, 15"),
+        ("Kuchen am 3. Jan", "3. Januar", "3. Jan"),
+        ("ja 🎉 Mia\n\n\n\nKuchen", "KIND_1\n\nKuchen", "Mia\n\n\n\nKuchen"),
+        ("Kuchen Gartenstraße 5 morgen", "ADRESSE_1", "Gartenstraße 5"),
+        ("Kuchen holen", "Kuchen", "Kuchen"),
+    ],
+)
+def test_a_message_comes_back_as_typed(text: str, sent: str, want: str) -> None:
+    assert as_typed(text, sent) == want
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_word_made_from_a_name_comes_back_as_typed() -> None:
+    assert as_typed("die Miakuchen holen", "KIND_1-kuchen holen") == "Miakuchen holen"
+
+
+def test_every_other_run_keeps_the_name_of_the_list() -> None:
+    for run in privacy.RUNS:
+        result = send("an Mikis Laterne", names=(MIA,), run=run)
+        assert isinstance(result, Filtered) and result.texts == ("an KIND_1 Laterne",)
+        assert privacy.restore(result, [("an KIND_1 Laterne", 100)]) == ("an Mia Muster Laterne",)
+        if run == "verstehen":
+            assert privacy.as_typed(result, 0, 0, 17) == "an Mikis Laterne"
+            continue
+        with pytest.raises(ValueError, match="^only a message comes back as typed$"):
+            privacy.as_typed(result, 0, 0, 17)
+        assert result._typed == ()  # type: ignore[attr-defined]
+
+
+def test_a_piece_that_cuts_a_placeholder_or_is_none_is_refused() -> None:
+    result = send("an Mia Laterne", names=(MIA,))
+    assert isinstance(result, Filtered) and result.texts == ("an KIND_1 Laterne",)
+    assert [privacy.as_typed(result, 0, *cut) for cut in ((0, 6), (5, 17), (3, 8), (2, 3), (4, 4))] == [None] * 5
+    assert privacy.as_typed(result, 0, 2, 10) == "Mia"  # null control: the spaces around it do not matter
+    for cut in ((-1, 3), (3, 2), (0, 18)):
+        with pytest.raises(ValueError, match="^no piece of this text$"):
+            privacy.as_typed(result, 0, *cut)
+    with pytest.raises(TypeError):
+        privacy.as_typed("KIND_1", 0, 0, 6)  # type: ignore[arg-type]
+
+
+def test_the_value_carries_its_names_and_plain_words_as_copies() -> None:
+    names, plain = [MIA], ["Laterne", "GEHEIMWORT"]
+    result = privacy.outgoing(
+        "wochenausblick", [piece("Mia Kuchen")], names=names, plain_words=plain, asked_by=1, today=date(2026, 12, 22),
+        birthday=None,
+    )  # fmt: skip
+    assert isinstance(result, Filtered)
+    names.clear()
+    plain.append("Kuchen")
+    assert result.names == (MIA,) and result.plain_words == ("Laterne", "GEHEIMWORT")
+    assert type(result.names) is tuple and type(result.plain_words) is tuple
+    for field in ("names", "plain_words", "_names", "_plain", "_typed"):
+        with pytest.raises(AttributeError):
+            setattr(result, field, ())
+    shown = repr(result) + str(result) + f"{result}" + repr([result]) + str(result.counts)
+    assert "GEHEIMWORT" not in shown and "Mia" not in shown
+    assert "GEHEIMWORT" in repr(result.plain_words)  # null control: the word would be seen
+    empty = send("Kuchen", names=())
+    assert isinstance(empty, Filtered) and (empty.names, empty.plain_words) == ((), ())

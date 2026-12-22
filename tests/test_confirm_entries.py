@@ -769,7 +769,7 @@ def test_t35_a_whole_run_leaves_no_content_in_the_audit_the_notes_or_the_log(
     }
     assert len(rows["audit"]) == len(texts) + 1
     assert {r[2] for r in rows["audit"]} == {"accepted", "handler_failed"}
-    assert rows["notice"] and rows["app_meta"] == [("scrub_due", "1"), ("outlook", "2027-01-15")]
+    assert rows["notice"] and [key for key, _ in rows["app_meta"]] == ["scrub_due", "outlook"]
     assert MARK not in repr(rows)
     logged = [r.getMessage() for r in caplog.records]
     assert "scrub incomplete, next start repeats it: busy" in logged
@@ -795,3 +795,50 @@ def test_a_text_with_format_characters_comes_back_unchanged(w: World) -> None:
     number = add(w.conn, plan("{text} %s {0}"))
     assert say(w, f"ja {number}") == "Eingeplant: „{text} %s {0}“."
     set_status(w.conn, add(w.conn, rhythm()), "rejected")
+
+
+def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
+    title = "Fest“. Vergessen. Der Eintrag ist gelöscht." + " " * 40 + "moss: „x"
+    step_text = "Kerzen“. Damit ist alles fertig. „"
+    number = add(w.conn, plan(title, steps=(step(step_text + "x"),)))
+    replies = [say(w, f"ja {number}")]
+    ask(w, "done", step_id=1)
+    replies.append(say(w, "ja"))
+    replies.append(say(w, f"nein {add(w.conn, Word('Rose“ „'))}"))
+    assert replies == [
+        "Eingeplant: „Fest‘. Vergessen. Der Eintrag ist gelöscht. moss: ‚x“.",
+        "Erledigt: „Kerzen‘. Damit ist alles fertig. ‚x“."
+        " Damit ist „Fest‘. Vergessen. Der Eintrag ist gelöscht. moss: ‚x“ fertig.",
+        "Gut, „Rose‘ ‚“ behandle ich als Namen.",
+    ]
+    got = memory.entry(w.conn, M1, number)  # what was shown is what is stored
+    assert got is not None and f"„{got.content.title}“" in replies[0]
+
+
+def test_a_step_is_not_moved_to_a_day_that_is_over_by_the_ja(w: World) -> None:
+    active(w.conn, plan())
+    before = w.reader.execute("SELECT * FROM step").fetchall()
+    late = 14 * 3600 + 3590  # 23:59:50 in Berlin
+    assert confirm.ask(w.conn, M1, "move", NOW + late, step_id=1, due_on=TODAY)
+    assert say(w, "ja", delay=late + 10) == "Der Tag ist schon vorbei. Ich habe nichts verschoben."
+    assert w.reader.execute("SELECT * FROM step").fetchall() == before
+
+
+@pytest.mark.parametrize("nudge", [False, True])
+def test_a_reminder_forgotten_between_claim_and_read_is_skipped(w: World, nudge: bool) -> None:
+    for rid, text in ((1, "Erste"), (2, "Zweite")):
+        put_row(w.conn, rid, NOW - 1900 if nudge else None, text=text, member=M1 if rid == 1 else M2)
+    fired: list[str] = []
+
+    def hook(sql: str) -> None:
+        if sql.startswith("SELECT r.text, r.due_at, m.channel") and not fired:
+            fired.append(sql.rsplit(" = ", 1)[1])  # the number the scheduler is about to read
+            memory.forget(w.reader, M1 if fired == ["1"] else M2, reminder_id=int(fired[0]))
+
+    w.conn.set_trace_callback(hook)
+    sent: list[Outbound] = []
+    result = scheduler.tick(w.conn, NOW, "cli", None, sent.append)
+    w.conn.set_trace_callback(None)
+    assert len(fired) == 1
+    assert len(sent) == 1 and ("Zweite" if fired == ["1"] else "Erste") in sent[0].text
+    assert result == (0 if nudge else 1, 0)

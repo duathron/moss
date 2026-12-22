@@ -381,12 +381,17 @@ def scrub(conn: sqlite3.Connection) -> bool:
 
     `secure_delete` alone is not enough: pages that SQLite rebalanced keep old copies. `VACUUM` writes every page anew
     (its working copy stays in memory), the checkpoint puts them into the main file and empties the WAL.
+
+    Another process may forget something meanwhile. `memory.forget` draws a new value for the mark each time, and only
+    the mark read before the `VACUUM` is removed: another one stays until its own bytes are gone.
     """
     try:
+        mark = conn.execute("SELECT value FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone()
         conn.execute("PRAGMA temp_store = MEMORY")
         conn.execute("VACUUM")
         if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
-            conn.execute("DELETE FROM app_meta WHERE key = ?", (SCRUB_DUE,))
+            if mark is not None:
+                conn.execute("DELETE FROM app_meta WHERE key = ? AND value = ?", (SCRUB_DUE, mark[0]))
             return True
         reason = "busy"
     except sqlite3.Error as exc:

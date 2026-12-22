@@ -233,7 +233,7 @@ def test_the_scrub_keeps_its_working_copy_in_memory_and_runs_only_when_due(w: Wo
     w.conn.set_trace_callback(seen.append)
     memory.scrub(w.conn)
     w.conn.set_trace_callback(None)
-    assert seen[:3] == ["PRAGMA temp_store = MEMORY", "VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"]
+    assert seen[1:4] == ["PRAGMA temp_store = MEMORY", "VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"]
 
 
 def test_a_start_without_the_mark_does_not_scrub(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,3 +272,44 @@ def test_t33_a_snoozed_reminder_goes_with_all_its_copies(w: World, caplog: pytes
     assert memory.scrub(w.conn) is True
     assert count(w.path, "Geheimwort") == 0
     assert "Geheimwort" not in caplog.text
+
+
+# Two processes: each one repeats only what it has scrubbed itself
+
+
+@pytest.mark.parametrize("at", ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)", "DELETE FROM app_meta"])
+def test_t32_the_mark_of_another_process_survives_this_scrub(w: World, at: str) -> None:
+    first, second = active(w.conn, plan("Geheimwort")), active(w.conn, plan("Schattenwort"))
+    other = open_store(w.path)
+    memory.forget(w.conn, M1, entry_id=first)
+    fired: list[str] = []
+
+    def hook(sql: str) -> None:
+        if sql.startswith(at) and not fired:
+            fired.append(sql)
+            memory.forget(other, M1, entry_id=second)
+
+    w.conn.set_trace_callback(hook)
+    memory.scrub(w.conn)
+    w.conn.set_trace_callback(None)
+    assert len(fired) == 1
+    other.close()  # the other process dies before its own scrub
+    assert due(w.conn) is True
+    w.conn.close()
+    w.conn = open_store(w.path)
+    assert due(w.conn) is False
+    assert count(w.path, "Geheimwort") + count(w.path, "Schattenwort") == 0
+
+
+def test_t32_a_new_mark_never_equals_an_old_one(w: World) -> None:
+    """The other process may scrub in between and set the mark anew: a counter from 1 would look unchanged."""
+    seen = []
+    for _ in range(20):
+        memory.forget(w.conn, M1, entry_id=add(w.conn, plan()))
+        seen.append(w.conn.execute("SELECT value FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone()[0])
+        memory.forget(w.conn, M1, entry_id=add(w.conn, plan()))  # while the mark is still there
+        seen.append(w.conn.execute("SELECT value FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone()[0])
+        assert memory.scrub(w.conn) is True
+        assert due(w.conn) is False
+    assert len(set(seen)) == 40
+    assert all(value.isascii() and value.isdigit() for value in seen)

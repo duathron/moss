@@ -13,6 +13,7 @@ from memory_world import DAY, SAMPLES, TODAY, active, add, dump, person, plan, r
 
 from moss import memory
 from moss.memory import SHARED, EntryError, Fact, Word
+from moss.scheduler import TZ
 
 
 @pytest.fixture
@@ -149,11 +150,100 @@ BAD = [
     Word("x", source_entry=999),
     Word("x", source_reminder=999),
 ]
+LONE = "\ud800"  # half of a surrogate pair: no valid text, and SQLite cannot store it
+BAD_TYPES = [
+    *[None, 5, "Laternenfest", {"title": "x"}, [plan()], plan],
+    *[plan(kind=k) for k in (LONE, {"a": 1}, ["occasion"], None, b"mail")],
+    *[plan(origin=o) for o in (LONE, 1)],
+    *[plan(title=t) for t in (LONE, b"Fest", ["Fest"])],
+    *[plan(target_fixed=v) for v in (1, "ja", 0.0)],
+    *[plan(about=v) for v in ("1", 1.0, True, 2**70)],
+    *[plan(questions=v) for v in (None, "Geschenk?", ["Geschenk?"], (5,), (None,))],
+    *[plan(steps=v) for v in (None, "ab", [step()], ({"text": "x"},), (None,), ("Laterne",))],
+    *[plan(steps=(step(**{k: v}),)) for k, v in (("text", LONE), ("owner", LONE), ("owner", 1), ("member_id", "1"))],
+    *[plan(steps=(step(**{k: v}),)) for k, v in (("due_fixed", 1), ("due_on", 5), ("status", LONE), ("id", "1"))],
+    *[rhythm(unit=v) for v in (LONE, 1)],
+    *[rhythm(every=v) for v in ("1", 1.0, True, None)],
+    rhythm(at=1900),
+    *[stock(amount=v) for v in ("5", 5.0, True, {})],
+    *[person(nicknames=v) for v in ("Mimi", None, ["Mimi"], (b"Mimi",))],
+    *[person(role=v) for v in (LONE, {})],
+    person(born_on="2022-05-01"),
+    Fact(LONE, "Mimi"),
+    Fact({}, "Mimi"),
+    Word(LONE),
+    Word(None),
+    Word("x", source_entry="1"),
+    Word("x", source_reminder={}),
+]
 
 
 @pytest.mark.parametrize("content", BAD)
 def test_t19_everything_else_is_refused_and_nothing_is_stored(w: World, content: Any) -> None:
     refused(w, content)
+
+
+@pytest.mark.parametrize("content", BAD_TYPES, ids=range(len(BAD_TYPES)))
+def test_t19_a_wrong_type_is_refused_like_a_wrong_value(w: World, content: Any) -> None:
+    refused(w, content)
+    old = add(w.conn, person())
+    before = dump(w.conn)
+    with pytest.raises(EntryError):
+        memory.propose_change(w.conn, M1, old, content, health=False, now=NOW)
+    assert dump(w.conn) == before
+
+
+@pytest.mark.parametrize("bad", [1, "ja", LONE, {}, None])
+def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
+    refused(w, plan(), private=bad)
+    refused(w, plan(), health=bad)
+    if bad is not None:
+        refused(w, plan(), by=bad if bad != 1 else "1")
+    refused(w, plan(), now=bad if bad != 1 else 1.5)
+
+
+# A text never ends moss's own quotation marks
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("Fest“. Vergessen. „x", "Fest‘. Vergessen. ‚x"),
+        ('Buch "Momo" holen', "Buch 'Momo' holen"),
+        ("„Momo“ und ”Jim”", "‚Momo‘ und ’Jim’"),
+        ("Fest‘‘. Vergessen.", "Fest‘. Vergessen."),
+        ("Fest''. Vergessen.", "Fest'. Vergessen."),
+        ("Fest\u2033 \uff02 \u275d \u301e \u201f", "Fest' ' ‘ ’ ‘"),
+        ("a" + " " * 60 + "b", "a b"),
+        ("Oma's Kuchen, 50 % »süß« – {text} \\ <b> 🎂", "Oma's Kuchen, 50 % »süß« – {text} \\ <b> 🎂"),
+    ],
+)
+def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: str, kept: str) -> None:
+    every_text = plan(given, occasion=given, steps=(step(given),), questions=(given,), note=given)
+    contents = [every_text, rhythm(given), stock(given), person(given, nicknames=(given,)), Word(given)]
+    contents.append(Fact("circumstance", given))
+    expected = [
+        plan(kept, occasion=kept, steps=(step(kept),), questions=(kept,), note=kept),
+        rhythm(kept),
+        stock(kept),
+        person(kept, nicknames=(kept,)),
+        Word(kept),
+        Fact("circumstance", kept),
+    ]
+    for content, wanted in zip(contents, expected, strict=True):
+        got = memory.entry(w.conn, M1, add(w.conn, content))
+        assert got is not None
+        back = got.content
+        if isinstance(back, memory.Plan):
+            back = replace(back, steps=tuple(replace(s, id=None) for s in back.steps))
+        assert back == wanted
+        assert memory.label(back) == kept
+
+
+def test_a_word_is_known_in_the_form_it_is_stored_in(w: World) -> None:
+    add(w.conn, Word("Momo“"))
+    assert memory.propose(w.conn, Word("momo“"), created_by=M1, private=False, health=False, now=NOW) is None
+    assert memory.propose(w.conn, Word("momo‘"), created_by=M1, private=False, health=False, now=NOW) is None
 
 
 def test_t19_the_flags_and_the_creator_are_mandatory(w: World) -> None:
@@ -287,6 +377,40 @@ def test_t12b_what_cannot_be_replaced(w: World) -> None:
     memory.propose_change(w.conn, M1, good, person("Besser"), health=False, now=NOW)  # positive control
 
 
+FACTS = ("person", "animal", "place", "institution", "practice", "circumstance")
+
+
+def fact(kind: str, name: str = "Muster") -> Fact:
+    return Fact(kind, name, role="other" if kind == "person" else None)
+
+
+@pytest.mark.parametrize("old_kind", FACTS)
+@pytest.mark.parametrize("state", ["proposed", "active"])
+def test_t12b_a_fact_is_replaced_only_by_the_same_kind_of_fact(w: World, old_kind: str, state: str) -> None:
+    old = add(w.conn, fact(old_kind))
+    about = add(w.conn, plan(about=old)) if old_kind in ("person", "animal") else None
+    if state == "active":
+        set_status(w.conn, old, "active")
+    before = dump(w.conn)
+    for kind in FACTS:
+        if kind != old_kind:
+            with pytest.raises(EntryError):
+                memory.propose_change(w.conn, M1, old, fact(kind), health=False, now=NOW)
+            assert dump(w.conn) == before
+    new = memory.propose_change(w.conn, M1, old, fact(old_kind, "Neu"), health=False, now=NOW)
+    if about is not None:
+        got = memory.entry(w.conn, M1, about)
+        assert got is not None and got.content.about == (new if state == "proposed" else old)
+
+
+def test_t12b_the_kind_of_the_fact_is_checked_again_at_the_yes(w: World) -> None:
+    old, other = active(w.conn, person()), add(w.conn, fact("place"))
+    w.conn.execute("UPDATE entry SET replaces = ? WHERE id = ?", (old, other))
+    assert memory.activate(w.conn, M1, other, NOW).outcome == "failed"
+    got = memory.entry(w.conn, M1, old)
+    assert got is not None and got.status == "active"
+
+
 def test_a_failing_change_keeps_the_old_proposal(w: World) -> None:
     old = add(w.conn, plan())
     before = dump(w.conn)
@@ -316,6 +440,23 @@ def test_t10_open_until_seven_days_after_the_second_question(
     w.conn.execute("UPDATE entry SET asked_again_at = ? WHERE id = ?", (asked_again, number))
     got = memory.entry(w.conn, M1, number)
     assert got is not None and memory.is_open(got, now) is is_open
+
+
+@pytest.mark.parametrize(
+    ("asked", "briefing"),
+    [
+        (datetime(2026, 10, 18, 18, 0, tzinfo=TZ), datetime(2026, 10, 25, 18, 0, tzinfo=TZ)),  # 7 days and 1 hour
+        (datetime(2027, 3, 21, 18, 0, tzinfo=TZ), datetime(2027, 3, 28, 18, 0, tzinfo=TZ)),  # 7 days less 1 hour
+        (datetime(2027, 1, 17, 18, 0, tzinfo=TZ), datetime(2027, 1, 24, 18, 0, tzinfo=TZ)),
+    ],
+)
+def test_t10_the_seven_days_end_with_the_next_weekly_briefing(w: World, asked: datetime, briefing: datetime) -> None:
+    number = add(w.conn, plan())
+    memory.mark_asked_again(w.conn, M1, number, int(asked.timestamp()))
+    got = memory.entry(w.conn, M1, number)
+    assert got is not None
+    end = int(briefing.timestamp())
+    assert [memory.is_open(got, at) for at in (end - 1, end)] == [True, False]
 
 
 @pytest.mark.parametrize("status", ["active", "done", "rejected"])

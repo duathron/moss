@@ -223,7 +223,10 @@ def _nudge(
         _drop_question(conn, reminder_id)
         if not _claim_nudge(conn, reminder_id, now):
             continue
-        text, _due_at, member_channel, address, active = conn.execute(_FRESH, (reminder_id,)).fetchone()
+        row = conn.execute(_FRESH, (reminder_id,)).fetchone()
+        if row is None:  # forgotten since the claim
+            continue
+        text, _due_at, member_channel, address, active = row
         if not active:
             continue
         try:
@@ -252,7 +255,10 @@ def tick(
         _drop_question(conn, reminder_id)
         if not _claim(conn, reminder_id, now):
             continue
-        text, due_at, member_channel, address, active = conn.execute(_FRESH, (reminder_id,)).fetchone()
+        row = conn.execute(_FRESH, (reminder_id,)).fetchone()
+        if row is None:  # forgotten since the claim
+            continue
+        text, due_at, member_channel, address, active = row
         if not active:
             conn.execute(
                 "UPDATE reminder SET done_at = ?, outcome = 'member_inactive' WHERE id = ?", (now, reminder_id)

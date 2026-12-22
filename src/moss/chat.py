@@ -45,6 +45,7 @@ from moss.cli_text import (
     RESUMED_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    STEP_PAST_TEXT,
     STEP_TEXTS,
     UNDONE_TEXTS,
     first_contact_text,
@@ -98,6 +99,8 @@ def entry_text(answered: confirm.Answer) -> str:
         return NOT_OPEN_TEXT
     if outcome == "entry_past":
         return ENTRY_PAST_TEXT
+    if outcome == "step_past":
+        return STEP_PAST_TEXT
     return ENTRY_FAILED_TEXT
 
 

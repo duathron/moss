@@ -33,6 +33,7 @@ EntryOutcome = Literal[
     "forgotten",
     "step_changed",
     "step_finished",
+    "step_past",
     "kept",
     "not_open",
     "entry_past",
@@ -49,6 +50,7 @@ _DECIDED: Final[dict[str, EntryOutcome]] = {
 _STEP: Final[dict[str, EntryOutcome]] = {
     "changed": "step_changed",
     "finished": "step_finished",
+    "past": "step_past",
     "refused": "entry_failed",
     "unknown": "entry_failed",
 }
@@ -170,7 +172,8 @@ def ask(
 ) -> bool:
     """Note the short question moss is about to ask, only ever as the reply to a message of this member.
 
-    False, and nothing noted, for a target that does not exist, that this person may not see or that cannot change so.
+    False, and nothing noted, for a target that does not exist or that this person may not see, and for an action
+    that does not fit the target, the values or the day.
     """
     question = memory.Question(action, now, entry_id, step_id, reminder_id, due_on, owner, assignee)
     return memory.put_question(conn, member_id, question)

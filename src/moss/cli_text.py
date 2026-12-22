@@ -71,6 +71,7 @@ PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
 FORGOTTEN_TEXT = "Vergessen. Der Eintrag ist gelöscht."
 NOT_OPEN_TEXT = "Unter dieser Nummer ist kein Vorschlag offen."
 ENTRY_PAST_TEXT = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
+STEP_PAST_TEXT = "Der Tag ist schon vorbei. Ich habe nichts verschoben."
 ENTRY_FAILED_TEXT = "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
 ENTRY_EXPIRED_PREFIX = "Das ist mehr als 10 Minuten her. "
 # What did not happen, by the question that got no `ja` in time.

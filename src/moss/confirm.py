@@ -1,30 +1,71 @@
-"""The member's own `ja` (decision E6, spec section 4): the only chat path that saves.
+"""The member's own `ja` (decision E6, spec section 4): the only chat path that saves, activates or forgets.
 
 `answer` reads the member's pending proposal, consumes it and acts, all in ONE transaction and ONE function. The
 proposal is consumed by the member's very next message whatever it says, so no offer lingers and no old `ja` can
 save a later offer. A `ja` is a strict literal: no case folding beyond the listed forms, no Unicode normalisation.
+
+The memory (part V3) adds two ways to answer. A bare `ja` or `nein` answers the one short question that `ask` stored,
+under the same rules: ten minutes, the very next message. `ja 14` answers proposal 14 for as long as that one is open.
+A bare `ja` without a question never activates anything, even if only one proposal is open.
 """
 
+import re
 import sqlite3
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from typing import Final, Literal
 
-from moss import scheduler
+from moss import memory, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
 
 TTL_SECONDS: Final = 600
 YES: Final = frozenset({"ja", "Ja", "JA", "ja.", "Ja.", "JA.", "ja!", "Ja!", "JA!"})
 NO: Final = frozenset({"nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein!", "NEIN!"})
+# `ja 14`: the word, one space, 1 to 9 ASCII digits without a leading zero, at most one closing mark
+_NUMBERED: Final = re.compile(r"(ja|Ja|JA|nein|Nein|NEIN) ([1-9][0-9]{0,8})[.!]?")
 
 Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none"]
+# About an entry, a step or something to forget. `kept` is the no to a question that is not about a proposal.
+EntryOutcome = Literal[
+    "activated",
+    "rejected",
+    "forgotten",
+    "step_changed",
+    "step_finished",
+    "kept",
+    "not_open",
+    "entry_past",
+    "entry_expired",
+    "entry_failed",
+]
+_DECIDED: Final[dict[str, EntryOutcome]] = {
+    "activated": "activated",
+    "rejected": "rejected",
+    "not_open": "not_open",
+    "past": "entry_past",
+    "failed": "entry_failed",
+}
+_STEP: Final[dict[str, EntryOutcome]] = {
+    "changed": "step_changed",
+    "finished": "step_finished",
+    "refused": "entry_failed",
+    "unknown": "entry_failed",
+}
 
 
 @dataclass(frozen=True)
 class Answer:
-    outcome: Outcome
+    """`action`: what the answered short question was about. `lost`: what this message left unanswered and therefore
+    undone, a short question or (`save`) an offer that waited while `ja 14` came. Contents never show in `repr`."""
+
+    outcome: Outcome | EntryOutcome
     due_at: int | None
+    action: memory.Action | None = None
+    lost: memory.Action | Literal["save"] | None = None
+    kind: memory.Kind | None = None
+    text: str | None = field(default=None, repr=False)
+    title: str | None = field(default=None, repr=False)
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
@@ -32,12 +73,57 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
     try:
         result = Answer("none", None)
         row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
+        question = memory.take_question(conn, member_id)  # consumed whatever comes next, like the offer
+        reply = text.strip()
+        yes, no = reply in YES, reply in NO
+        asked, lost = question, None if question is None or yes or no else question.action
+        numbered = _NUMBERED.fullmatch(reply)
+        if numbered is not None:  # the number itself is the question, asked just now
+            yes = numbered[1] in YES
+            no = not yes
+            asked = memory.Question("activate", now, entry_id=int(numbered[2]))
+            if question is not None and (question.action, question.entry_id) == ("activate", asked.entry_id):
+                lost = None
         if row is not None:
             conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))  # consumed whatever comes next
+        if asked is not None and (row is None or numbered is not None):
+            if not yes and not no:
+                result = Answer("dropped", None, lost=lost)
+            elif not 0 <= now - asked.asked_at <= TTL_SECONDS:
+                result = Answer("entry_expired", None, asked.action)
+            elif not memory.is_active_member(conn, member_id):
+                result = Answer("entry_failed", None, asked.action)
+            elif asked.action == "activate" and asked.entry_id is not None:
+                if yes:
+                    decision = memory.activate(conn, member_id, asked.entry_id, now)
+                else:
+                    decision = memory.reject(conn, member_id, asked.entry_id, now)
+                result = Answer(_DECIDED[decision.outcome], None, asked.action, kind=decision.kind, text=decision.label)
+            elif no:
+                result = Answer("kept", None, asked.action)
+            elif asked.action == "forget":
+                gone = memory.forget(conn, member_id, entry_id=asked.entry_id, reminder_id=asked.reminder_id)
+                result = Answer("forgotten" if gone else "entry_failed", None, asked.action)
+            elif asked.step_id is not None:
+                step = memory.change_step(
+                    conn,
+                    member_id,
+                    asked.step_id,
+                    asked.action,
+                    now,
+                    due_on=asked.due_on,
+                    owner=asked.owner,
+                    assignee=asked.assignee,
+                )
+                result = Answer(_STEP[step.outcome], None, asked.action, text=step.text, title=step.title)
+            if numbered is not None:
+                result = replace(result, lost="save" if row is not None else lost)
+        elif row is not None:
             pending_text, due_at, created_at = row
-            reply = text.strip()
             if reply in YES:
-                if not 0 <= now - created_at <= TTL_SECONDS:
+                if question is not None:
+                    result = Answer("failed", None)  # two questions at once: nobody knows which one the `ja` means
+                elif not 0 <= now - created_at <= TTL_SECONDS:
                     result = Answer("expired", None)
                 elif due_at <= now:
                     result = Answer("past", None)
@@ -55,6 +141,8 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    if result.outcome == "forgotten":
+        memory.scrub(conn)  # not possible inside the transaction; an incomplete one is repeated at the next start
     return result
 
 
@@ -65,3 +153,29 @@ def offer(conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int
         "created_at = excluded.created_at",
         (member_id, proposal.text, int(proposal.at.timestamp()), now),
     )
+
+
+def ask(
+    conn: sqlite3.Connection,
+    member_id: int,
+    action: memory.Action,
+    now: int,
+    *,
+    entry_id: int | None = None,
+    step_id: int | None = None,
+    reminder_id: int | None = None,
+    due_on: date | None = None,
+    owner: memory.Owner | None = None,
+    assignee: int | None = None,
+) -> bool:
+    """Note the short question moss is about to ask, only ever as the reply to a message of this member.
+
+    False, and nothing noted, for a target that does not exist, that this person may not see or that cannot change so.
+    """
+    question = memory.Question(action, now, entry_id, step_id, reminder_id, due_on, owner, assignee)
+    return memory.put_question(conn, member_id, question)
+
+
+def drop_question(conn: sqlite3.Connection, member_id: int) -> None:
+    """moss sends this member something unasked: a `ja` from now on must not reach the older question."""
+    memory.take_question(conn, member_id)

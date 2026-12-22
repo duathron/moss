@@ -45,6 +45,45 @@ DROPPED_PREFIX = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n
 NO_TIME_TEXT = "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 NO_TEXT_TEXT = "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 
+# The memory (part V3): the answers to `ja`, `nein` and `ja 14`. No text names the number: one that does not exist and
+# one that belongs to the other parent read the same.
+ACTIVATED_TEXTS = {
+    "plan": "Eingeplant: „{text}“.",
+    "rhythm": "Gemerkt: „{text}“.",
+    "stock": "Gemerkt: „{text}“.",
+    "fact": "Gemerkt: „{text}“.",
+    "word": "Gut, „{text}“ ist für mich ein normales Wort.",
+}
+REJECTED_TEXTS = {
+    "plan": "Gut, „{text}“ plane ich nicht ein.",
+    "rhythm": "Gut, „{text}“ merke ich mir nicht.",
+    "stock": "Gut, „{text}“ merke ich mir nicht.",
+    "fact": "Gut, „{text}“ merke ich mir nicht.",
+    "word": "Gut, „{text}“ behandle ich als Namen.",
+}
+STEP_TEXTS = {
+    "done": "Erledigt: „{text}“.",
+    "move": "Verschoben: „{text}“.",
+    "drop": "Gestrichen: „{text}“.",
+    "assign": "Übergeben: „{text}“.",
+}
+PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
+FORGOTTEN_TEXT = "Vergessen. Der Eintrag ist gelöscht."
+NOT_OPEN_TEXT = "Unter dieser Nummer ist kein Vorschlag offen."
+ENTRY_PAST_TEXT = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
+ENTRY_FAILED_TEXT = "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
+ENTRY_EXPIRED_PREFIX = "Das ist mehr als 10 Minuten her. "
+# What did not happen, by the question that got no `ja` in time.
+UNDONE_TEXTS = {
+    "save": "Die Erinnerung von eben habe ich nicht gespeichert.",
+    "activate": "Der Vorschlag bleibt offen.",
+    "forget": "Nichts vergessen.",
+    "done": "Nichts geändert.",
+    "move": "Nichts geändert.",
+    "drop": "Nichts geändert.",
+    "assign": "Nichts geändert.",
+}
+
 RECEIPT_TEXT = "Erledigt: „{text}“. Danke."
 OPEN_NOTE = " Noch offen: {n}."
 LATER_TEXT = "Gut, ich erinnere dich am {when} noch einmal an „{text}“."

@@ -201,6 +201,18 @@ def _claim_nudge(conn: sqlite3.Connection, reminder_id: int, now: int) -> bool:
         return False
 
 
+def _drop_question(conn: sqlite3.Connection, reminder_id: int) -> None:
+    """Before anything goes out unasked: the next `ja` may mean this message, never the question asked before it.
+
+    Runs before the claim: if this write fails, nothing is claimed yet and the next tick sends the message.
+    """
+    from moss import confirm  # here, not above: `confirm` itself imports this module
+
+    row = conn.execute("SELECT member_id FROM reminder WHERE id = ?", (reminder_id,)).fetchone()
+    if row is not None:
+        confirm.drop_question(conn, row[0])
+
+
 def _nudge(
     conn: sqlite3.Connection, now: int, channel: str, only_address: str | None, send: Callable[[Outbound], None]
 ) -> None:
@@ -208,6 +220,7 @@ def _nudge(
     at most once, like after a crash (R-1b-3), never a retry loop against a sender that is down."""
     nudged = 0
     for reminder_id in _nudge_rows(conn, now, channel, only_address):
+        _drop_question(conn, reminder_id)
         if not _claim_nudge(conn, reminder_id, now):
             continue
         text, _due_at, member_channel, address, active = conn.execute(_FRESH, (reminder_id,)).fetchone()
@@ -236,6 +249,7 @@ def tick(
     done = 0
     failed = 0
     for reminder_id in _due_rows(conn, now, channel, only_address):
+        _drop_question(conn, reminder_id)
         if not _claim(conn, reminder_id, now):
             continue
         text, due_at, member_channel, address, active = conn.execute(_FRESH, (reminder_id,)).fetchone()

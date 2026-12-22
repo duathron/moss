@@ -7,24 +7,32 @@
 - No value of these types shows its content in `repr`, no error names it, and nothing here logs.
 """
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import Final, Literal
 
 from moss import leakcheck, scheduler
+from moss.store import SCRUB_DUE
+from moss.store import scrub as scrub
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING_SECONDS: Final = 7 * 86400  # how long a proposal can still be answered after the second question
 MAX_STEPS: Final = 20
 MAX_QUESTIONS: Final = 15
+_MARKER_KEY: Final = re.compile(r"intro|outlook|success-[0-9]{4}-[0-9]{2}")
+_MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
 
 Viewer = int | Literal["shared"]
 Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
+StepAction = Literal["done", "move", "drop", "assign"]
+Action = Literal["activate", "forget"] | StepAction
+NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
 
 
 class EntryError(Exception):
@@ -146,6 +154,38 @@ class OwnReminder:
     done: bool
 
 
+@dataclass(frozen=True, repr=False)
+class Question:
+    """The one short question a member can answer with a bare `ja` or `nein`."""
+
+    action: Action
+    asked_at: int
+    entry_id: int | None = None
+    step_id: int | None = None
+    reminder_id: int | None = None
+    due_on: date | None = None
+    owner: Owner | None = None
+    assignee: int | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Decision:
+    """What `activate` or `reject` did; `kind` and `label` only when it did something."""
+
+    outcome: Literal["activated", "rejected", "not_open", "past", "failed"]
+    kind: Kind | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class StepResult:
+    """`unknown`: no such step for this person. `refused`: visible, but this change is not possible."""
+
+    outcome: Literal["changed", "finished", "refused", "unknown"]
+    text: str | None = None
+    title: str | None = None
+
+
 # ---- rules -------------------------------------------------------------------------------------------------------
 
 
@@ -212,13 +252,17 @@ def _clock(value: time | None) -> str | None:
     return f"{value:%H:%M}"
 
 
+def is_active_member(conn: sqlite3.Connection, member_id: int | None) -> bool:
+    return conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is not None
+
+
 def _may_own(conn: sqlite3.Connection, owner: Owner, member_id: int | None, private: bool, creator: int | None) -> bool:
     """May the step go to this owner? Never to the other parent (or both) while the plan is private."""
     if owner != "member":
         return member_id is None and not (private and owner == "both")
     if private and member_id != creator:
         return False
-    return conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is not None
+    return is_active_member(conn, member_id)
 
 
 def _insert(
@@ -418,6 +462,217 @@ def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
     conn.execute("DELETE FROM entry WHERE id = ?", (entry_id,))
 
 
+def label(content: Content) -> str:
+    if isinstance(content, Plan):
+        return content.title
+    if isinstance(content, Rhythm):
+        return content.text
+    if isinstance(content, Stock):
+        return content.label
+    if isinstance(content, Fact):
+        return content.name
+    return content.word
+
+
+def activate(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) -> Decision:
+    """The yes. Only `confirm.answer` calls this, inside its transaction (a scan holds that)."""
+    found = entry(conn, member_id, entry_id)
+    if found is None or not is_open(found, now):
+        return Decision("not_open")
+    content = found.content
+    if isinstance(content, Plan):
+        last = content.target_on if content.end_on is None else content.end_on
+        if last < datetime.fromtimestamp(now, scheduler.TZ).date():
+            return Decision("past")
+    if found.replaces is not None and not _replaceable(entry(conn, member_id, found.replaces), found.kind):
+        return Decision("failed")  # the target changed since the proposal, and the yes would delete it
+    conn.execute(
+        "UPDATE entry SET status = 'active', decided_by = ?, decided_at = ?, replaces = NULL WHERE id = ?",
+        (member_id, now, entry_id),
+    )
+    if found.replaces is not None:
+        _supersede(conn, found.replaces, entry_id)
+    return Decision("activated", found.kind, label(content))
+
+
+def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) -> Decision:
+    """The no, for both parents. Only plans and words are kept, so that moss does not bring them up again."""
+    found = entry(conn, member_id, entry_id)
+    if found is None or not is_open(found, now):
+        return Decision("not_open")
+    if found.kind in ("plan", "word"):
+        conn.execute(
+            "UPDATE entry SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
+            (member_id, now, entry_id),
+        )
+    else:
+        _delete(conn, entry_id)
+    return Decision("rejected", found.kind, label(found.content))
+
+
+def forget(
+    conn: sqlite3.Connection, member_id: int, *, entry_id: int | None = None, reminder_id: int | None = None
+) -> bool:
+    """Delete an entry, or a reminder with every copy `später` made of it (same member, same text).
+
+    The rows go here, the bytes in the file only with `scrub`, which cannot run inside a transaction: the mark that it
+    is due is part of this one.
+    """
+    if entry_id is not None:
+        if entry(conn, member_id, entry_id) is None:
+            return False
+        _delete(conn, entry_id)
+    else:
+        row = conn.execute(
+            "SELECT text FROM reminder WHERE id = ? AND member_id = ?", (reminder_id, member_id)
+        ).fetchone()
+        if row is None:
+            return False
+        who = (member_id, row[0])
+        conn.execute(
+            "DELETE FROM entry WHERE id IN (SELECT w.entry_id FROM word w JOIN reminder r ON r.id = w.source_reminder "
+            "WHERE r.member_id = ? AND r.text = ?)",
+            who,
+        )
+        conn.execute(
+            "DELETE FROM receipt WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)", who
+        )
+        conn.execute(
+            "DELETE FROM nudge WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)", who
+        )
+        conn.execute("DELETE FROM reminder WHERE member_id = ? AND text = ?", who)
+    conn.execute("INSERT INTO app_meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING", (SCRUB_DUE,))
+    return True
+
+
+def _step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry, Plan, Step] | None:
+    """The step with its plan, read through the head: None when the person may not see the plan."""
+    row = conn.execute("SELECT entry_id FROM step WHERE id = ?", (step_id,)).fetchone()
+    head = None if row is None else entry(conn, actor, row[0])
+    if head is None or not isinstance(head.content, Plan):
+        return None
+    return next((head, head.content, step) for step in head.content.steps if step.id == step_id)
+
+
+def _step_can(
+    conn: sqlite3.Connection,
+    head: Entry,
+    step: Step,
+    action: str,
+    due_on: date | None,
+    owner: Owner | None,
+    assignee: int | None,
+) -> bool:
+    if head.status != "active" or step.status != "open":
+        return False
+    if action == "assign":
+        return owner is not None and _may_own(conn, owner, assignee, head.private, head.created_by)
+    return action in ("done", "drop") or (action == "move" and due_on is not None)
+
+
+def change_step(
+    conn: sqlite3.Connection,
+    actor: int,
+    step_id: int,
+    action: StepAction,
+    now: int,
+    *,
+    due_on: date | None = None,
+    owner: Owner | None = None,
+    assignee: int | None = None,
+) -> StepResult:
+    """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept."""
+    with _transaction(conn):
+        found = _step(conn, actor, step_id)
+        if found is None:
+            return StepResult("unknown")
+        head, plan, step = found
+        if not _step_can(conn, head, step, action, due_on, owner, assignee):
+            return StepResult("refused")
+        if action == "move":  # a person named the day
+            conn.execute("UPDATE step SET due_on = ?, due_fixed = 1 WHERE id = ?", (_day(due_on), step_id))
+        elif action == "assign":
+            conn.execute("UPDATE step SET owner = ?, member_id = ? WHERE id = ?", (owner, assignee, step_id))
+        else:
+            status = "done" if action == "done" else "dropped"
+            conn.execute("UPDATE step SET status = ? WHERE id = ?", (status, step_id))
+            if not any(s.status == "open" for s in plan.steps if s.id != step_id):
+                conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (now, head.id))
+                return StepResult("finished", step.text, plan.title)
+        return StepResult("changed", step.text, plan.title)
+
+
+def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, health: bool) -> bool:
+    """The note for next year on an active or finished plan. A note about health marks the whole plan (never back)."""
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.kind != "plan" or found.status not in ("active", "done"):
+            return False
+        conn.execute("UPDATE plan SET note = ? WHERE entry_id = ?", (_text(note, 500), entry_id))
+        conn.execute("UPDATE entry SET health = ? WHERE id = ?", (found.health or health, entry_id))
+        return True
+
+
+def mark_asked_again(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, now: int) -> bool:
+    """The weekly briefing has asked a second time. Only once per proposal: the seven days never start again."""
+    with _transaction(conn):
+        found = entry(conn, viewer, entry_id)
+        if found is None or found.status != "proposed" or found.asked_again_at is not None:
+            return False
+        conn.execute("UPDATE entry SET asked_again_at = ? WHERE id = ?", (now, entry_id))
+        return True
+
+
+# ---- the short question ------------------------------------------------------------------------------------------
+
+
+def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -> bool:
+    """Store the member's one short question, instead of an older one. False for a target this person does not have."""
+    with _transaction(conn):
+        if question.entry_id is not None:
+            found = entry(conn, member_id, question.entry_id)
+            if found is None or (question.action == "activate" and not is_open(found, question.asked_at)):
+                return False
+        elif question.step_id is not None:
+            at = _step(conn, member_id, question.step_id)
+            if at is None or not _step_can(
+                conn, at[0], at[2], question.action, question.due_on, question.owner, question.assignee
+            ):
+                return False
+        elif question.reminder_id not in {r.id for r in own_reminders(conn, member_id)}:
+            return False
+        conn.execute("DELETE FROM question WHERE member_id = ?", (member_id,))
+        conn.execute(
+            "INSERT INTO question (member_id, action, entry_id, step_id, reminder_id, new_due, new_owner, new_member, "
+            "asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                member_id,
+                question.action,
+                question.entry_id,
+                question.step_id,
+                question.reminder_id,
+                _day(question.due_on),
+                question.owner,
+                question.assignee,
+                question.asked_at,
+            ),
+        )
+        return True
+
+
+def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
+    """Read and consume the member's question."""
+    rows = conn.execute(
+        "DELETE FROM question WHERE member_id = ? RETURNING action, asked_at, entry_id, step_id, reminder_id, "
+        "new_due, new_owner, new_member",
+        (member_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    action, asked_at, entry_id, step_id, reminder_id, due_on, owner, assignee = rows[0]
+    return Question(action, asked_at, entry_id, step_id, reminder_id, _to_day(due_on), owner, assignee)
+
+
 # ---- reading -----------------------------------------------------------------------------------------------------
 
 
@@ -536,3 +791,50 @@ def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder
         "SELECT id, text, due_at, done_at IS NOT NULL FROM reminder WHERE member_id = ? ORDER BY id", (member_id,)
     )
     return tuple(OwnReminder(number, text, due_at, bool(done)) for number, text, due_at, done in rows)
+
+
+# ---- what moss sent on its own, and its markers ------------------------------------------------------------------
+
+
+def claim_notice(
+    conn: sqlite3.Connection, member_id: int, kind: NoticeKind, item: int, day: date, *, counts: bool, now: int
+) -> bool:
+    """Note a message of moss before it goes out. False: it is noted already and must not go out again.
+
+    `item` is the number of the step or rhythm, 0 for a briefing. `counts`: it is one of the three a day.
+    """
+    with _transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO notice (member_id, kind, item, day, counts, at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (member_id, kind, item, day) DO NOTHING",
+            (member_id, kind, item, _day(day), counts, now),
+        )
+        return cur.rowcount == 1
+
+
+def counted(conn: sqlite3.Connection, member_id: int, day: date) -> int:
+    row = conn.execute(
+        "SELECT count(*) FROM notice WHERE member_id = ? AND day = ? AND counts = 1", (member_id, _day(day))
+    ).fetchone()
+    return int(row[0])
+
+
+def marker(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (_marker_key(key),)).fetchone()
+    return None if row is None else row[0]
+
+
+def set_marker(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """A fact about moss itself (a day, a count). Digits and hyphens only: no content can end up here."""
+    if not isinstance(value, str) or _MARKER_VALUE.fullmatch(value) is None:
+        raise EntryError from None
+    conn.execute(
+        "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (_marker_key(key), value),
+    )
+
+
+def _marker_key(key: str) -> str:
+    if not isinstance(key, str) or _MARKER_KEY.fullmatch(key) is None:
+        raise EntryError from None
+    return key

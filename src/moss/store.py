@@ -6,11 +6,14 @@ edited (pinned by a test); the schema version is `PRAGMA user_version`.
 """
 
 import errno
+import logging
 import os
 import sqlite3
 import stat
 from pathlib import Path
 from typing import Final
+
+log = logging.getLogger(__name__)
 
 MIN_SQLITE: Final = (3, 51, 3)  # sqlite.org/wal.html: WAL-reset bug in 3.7.0 to 3.51.2, fixed in 3.51.3
 MOSS_APP_ID: Final = 0x6D6F7373  # ASCII "moss"
@@ -218,6 +221,9 @@ HARDENING: Final = (  # (pragma, value to set, value read back)
 )
 
 
+SCRUB_DUE: Final = "scrub_due"  # `app_meta` key: something was forgotten and its bytes may still be in the file
+
+
 class StoreError(Exception):
     """str(exc) is always one of the fixed messages in this module: never a path or data."""
 
@@ -343,6 +349,8 @@ def open_store(path: Path, *, create: bool = True) -> sqlite3.Connection:
         os.close(fd)
     try:
         migrate(conn)
+        if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None:
+            scrub(conn)  # a reader or a crash kept the last one from finishing; moss starts either way
     except sqlite3.Error as exc:
         conn.close()
         raise StoreError(_message_for(exc)) from exc
@@ -366,3 +374,22 @@ def migrate(conn: sqlite3.Connection) -> int:
         conn.execute("ROLLBACK")
         raise
     return len(MIGRATIONS)
+
+
+def scrub(conn: sqlite3.Connection) -> bool:
+    """Remove deleted content from the files. True when nothing of it is left; else the next `open_store` tries again.
+
+    `secure_delete` alone is not enough: pages that SQLite rebalanced keep old copies. `VACUUM` writes every page anew
+    (its working copy stays in memory), the checkpoint puts them into the main file and empties the WAL.
+    """
+    try:
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("VACUUM")
+        if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+            conn.execute("DELETE FROM app_meta WHERE key = ?", (SCRUB_DUE,))
+            return True
+        reason = "busy"
+    except sqlite3.Error as exc:
+        reason = type(exc).__name__
+    log.warning("scrub incomplete, next start repeats it: %s", reason)
+    return False

@@ -334,10 +334,10 @@ def test_t17_a_proposal_is_not_read_as_active(w: World, kind: str) -> None:
     number = active(w.conn, SAMPLES[kind])
     other = {"plan": plan("B"), "rhythm": rhythm("B"), "stock": stock("B"), "fact": person("B"), "word": Word("B")}
     proposed = add(w.conn, other[kind])
-    assert [e.id for e in memory.entries(w.conn, M1, kind, "active")] == [number]  # type: ignore[arg-type]
-    assert [e.id for e in memory.entries(w.conn, M1, kind, "proposed")] == [proposed]  # type: ignore[arg-type]
+    assert [e.id for e in memory.entries(w.conn, M1, kind, "active")] == [number]
+    assert [e.id for e in memory.entries(w.conn, M1, kind, "proposed")] == [proposed]
     with pytest.raises(TypeError):
-        memory.entries(w.conn, M1, kind)  # type: ignore[call-arg, arg-type]
+        memory.entries(w.conn, M1, kind)
 
 
 @pytest.mark.parametrize("status", ["proposed", "active", "done", "rejected"])
@@ -348,7 +348,7 @@ def test_t20_a_private_entry_is_read_only_by_its_creator(w: World, kind: str, st
     for number in (secret, shared):
         set_status(w.conn, number, status)
     for viewer, seen in ((M1, [secret, shared]), (M2, [shared]), (SHARED, [shared])):
-        got = memory.entries(w.conn, viewer, kind, status)  # type: ignore[arg-type]
+        got = memory.entries(w.conn, viewer, kind, status)
         assert [e.id for e in got] == seen
         assert [n for n in (secret, shared) if memory.entry(w.conn, viewer, n) is not None] == seen
 

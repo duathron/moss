@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from moss import store
+from moss import confirm, store
+from moss.channel import Outbound
+from moss.scheduler import tick
 from moss.store import MOSS_APP_ID, StoreError, open_store
 
 N = len(store.MIGRATIONS)  # schema version after all migrations; derived, never hard-coded
@@ -1100,6 +1102,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "643b3b776224ca460a0b39718fedcf166e01fe17b493573f5e9decbdd036a370",
         "1bb3f97664d0cf7fb312c294c087f46060e5db7f8df7d94321e729c490b14a07",
         "bfc3d651786c7c447ff754a3c474ad1b365c83ffdc6c6181b317f1687f5f60be",
+        "f9c48246f9d98de021ca43ecf05478a8fa4b7f7f701c9c95bd1d913481c5d21f",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1574,8 +1577,7 @@ def _reminder(c: sqlite3.Connection) -> int:
 
 def test_b33_fresh_store_has_receipt_nudge_and_the_sent_index(tmp_path: Path) -> None:
     c = open_store(fresh(tmp_path))
-    assert len(store.MIGRATIONS) == 6
-    assert scalar(c, "PRAGMA user_version") == 6
+    assert scalar(c, "PRAGMA user_version") == N
     assert columns(c, "receipt") == ["reminder_id", "kind", "at"]
     assert columns(c, "nudge") == ["reminder_id", "at"]
     for table in ("receipt", "nudge"):
@@ -1604,7 +1606,7 @@ def test_b33_v5_database_migrates_and_keeps_data(tmp_path: Path, monkeypatch: py
         assert c.execute("SELECT name FROM sqlite_schema WHERE name IN ('receipt', 'nudge')").fetchall() == []
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 6
+    assert scalar(c, "PRAGMA user_version") == N
     assert c.execute("SELECT member_id, text, due_at FROM reminder").fetchall() == [(7351, "Zahnarzt Muster", 5)]
     assert c.execute("SELECT member_id, paused_at FROM member_state").fetchall() == [(7351, 9)]
     assert c.execute("SELECT count(*) FROM receipt").fetchone() == (0,)
@@ -1655,3 +1657,402 @@ def test_b33_nudge_foreign_key_and_one_row_per_reminder(real: sqlite3.Connection
     rid = _reminder(real)
     accepts(real, _NU, rid, 1)
     refuses(real, _NU, rid, 2)
+
+
+# --- migration 7: the memory (part V3, rows T1, U1, U3) ---
+
+V7_TABLES = {"entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice"}
+ENTRY = "INSERT INTO entry (kind, status, created_by, private, health, created_at) VALUES (?, ?, ?, ?, ?, 1)"
+ACTIVATE = "UPDATE entry SET status = 'active', decided_by = 7351, decided_at = 5 WHERE id = ?"
+PLAN = (
+    "INSERT INTO plan (entry_id, title, kind, occasion, target_on, end_on, target_fixed, origin, about, questions,"
+    " note) VALUES (2, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+STEP = "INSERT INTO step (entry_id, text, due_on, due_fixed, owner, member_id, status) VALUES (?, ?, ?, ?, ?, ?, ?)"
+RHYTHM = "INSERT INTO rhythm (entry_id, text, first_on, every, unit, lead_days, at) VALUES (3, ?, ?, ?, ?, ?, ?)"
+STOCK = (
+    "INSERT INTO stock (entry_id, label, amount, counted_on, per_day, lead_days, buffer_days)"
+    " VALUES (4, ?, ?, ?, ?, ?, ?)"
+)
+FACT = (
+    "INSERT INTO fact (entry_id, kind, name, nicknames, role, born_on, foot_length_mm, foot_width_mm, shoe_size,"
+    " measured_on) VALUES (5, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+WORD = "INSERT INTO word (entry_id, word, folded, source_entry, source_reminder) VALUES (6, ?, ?, ?, ?)"
+QUESTION = (
+    "INSERT INTO question (member_id, action, entry_id, step_id, reminder_id, new_due, new_owner, new_member, asked_at)"
+    " VALUES (7352, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+NOTICE = "INSERT INTO notice (member_id, kind, item, day, counts, at) VALUES (?, ?, ?, ?, ?, ?)"
+
+
+@pytest.fixture
+def memo(real: sqlite3.Connection) -> sqlite3.Connection:
+    """Entry 1: an active private plan of 7351 with the open step 1; 2 to 6: a proposed entry per kind, no content."""
+    accepts(real, "INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'other', 'parent')")
+    accepts(real, "INSERT INTO reminder (id, member_id, text, due_at) VALUES (1, 7351, 'Muster', 5)")
+    accepts(real, ENTRY, "plan", "proposed", 7351, 1, 0)
+    accepts(
+        real,
+        "INSERT INTO plan (entry_id, title, kind, occasion, target_on, target_fixed, origin)"
+        " VALUES (1, 'Laternenfest', 'occasion', 'Laterne', '2027-11-11', 1, 'person')",
+    )
+    accepts(real, STEP, 1, "Laterne basteln", "2027-11-01", 0, "open", None, "open")
+    accepts(real, ACTIVATE, 1)
+    for kind in ("plan", "rhythm", "stock", "fact", "word"):
+        accepts(real, ENTRY, kind, "proposed", 7351, 0, 0)
+    return real
+
+
+def test_v7_fresh_store_has_the_nine_strict_tables(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    strict = dict(c.execute("SELECT name, strict FROM pragma_table_list WHERE schema = 'main'").fetchall())
+    assert {name: strict.get(name) for name in V7_TABLES} == dict.fromkeys(V7_TABLES, 1)
+    # "Pflicht": no column of the nine tables has a default value
+    for table in sorted(V7_TABLES):
+        rows = c.execute("SELECT name, dflt_value FROM pragma_table_info(?)", (table,)).fetchall()
+        assert rows and [r for r in rows if r[1] is not None] == []
+    c.close()
+
+
+@pytest.mark.parametrize(
+    ("sql", "args"),
+    [
+        # A1: created as anything but proposed, or under a number that exists
+        (ENTRY, ("plan", "active", 7351, 0, 0)),
+        (ENTRY, ("plan", "done", 7351, 0, 0)),
+        (ENTRY, ("plan", "rejected", 7351, 0, 0)),
+        (
+            "INSERT INTO entry (kind, status, private, health, created_at, decided_by, decided_at)"
+            " VALUES ('plan', 'active', 0, 0, 1, 7351, 5)",
+            (),
+        ),
+        (
+            "INSERT INTO entry (id, kind, status, private, health, created_at) VALUES (2, 'plan', 'proposed', 0, 0, 1)"
+            " ON CONFLICT (id) DO UPDATE SET status = 'active', decided_by = 7351, decided_at = 5",
+            (),
+        ),
+        (
+            "INSERT OR REPLACE INTO entry (id, kind, status, private, health, created_at, decided_by, decided_at)"
+            " VALUES (2, 'plan', 'active', 0, 0, 1, 7351, 5)",
+            (),
+        ),
+        (
+            "INSERT OR REPLACE INTO entry (id, kind, status, created_by, private, health, created_at)"
+            " VALUES (1, 'plan', 'proposed', 7352, 0, 0, 1)",
+            (),
+        ),
+        # A2: a decision needs a known person and a time; forbidden transitions
+        ("UPDATE entry SET status = 'active' WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'active', decided_at = 5 WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'active', decided_by = 7351 WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'active', decided_by = 999, decided_at = 5 WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'rejected' WHERE id = 2", ()),
+        ("UPDATE entry SET decided_by = 7351, decided_at = 5 WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'done', decided_by = 7351, decided_at = 5, finished_at = 6 WHERE id = 2", ()),
+        ("UPDATE entry SET status = 'proposed', decided_by = NULL, decided_at = NULL WHERE id = 1", ()),
+        ("UPDATE entry SET status = 'rejected' WHERE id = 1", ()),
+        ("UPDATE entry SET status = 'done' WHERE id = 1", ()),
+        ("UPDATE entry SET finished_at = 6 WHERE id = 1", ()),
+        # B10: kind, private, creator, number and creation time never change; health only from no to yes
+        ("UPDATE entry SET private = 0 WHERE id = 1", ()),
+        ("UPDATE entry SET created_by = 7352 WHERE id = 1", ()),
+        ("UPDATE entry SET kind = 'word' WHERE id = 1", ()),
+        ("UPDATE entry SET id = 99 WHERE id = 6", ()),
+        ("UPDATE entry SET created_at = 9 WHERE id = 1", ()),
+        ("UPDATE entry SET health = 2 WHERE id = 1", ()),
+        # private needs a creator and is only for plans and words; both flags are mandatory
+        (ENTRY, ("plan", "proposed", None, 1, 0)),
+        (ENTRY, ("fact", "proposed", 7351, 1, 0)),
+        (ENTRY, ("rhythm", "proposed", 7351, 1, 0)),
+        (ENTRY, ("stock", "proposed", 7351, 1, 0)),
+        (ENTRY, ("plan", "proposed", 7351, None, 0)),
+        (ENTRY, ("plan", "proposed", 7351, 0, None)),
+        (ENTRY, ("plan", "proposed", 7351, 2, 0)),
+        (ENTRY, ("note", "proposed", 7351, 0, 0)),
+        (ENTRY, ("plan", "proposed", 999, 0, 0)),
+    ],
+)
+def test_t1_entry_refuses(memo: sqlite3.Connection, sql: str, args: tuple[object, ...]) -> None:
+    before = list(memo.iterdump())
+    refuses(memo, sql, *args)
+    assert list(memo.iterdump()) == before
+
+
+def test_t1_health_never_goes_back(memo: sqlite3.Connection) -> None:
+    accepts(memo, "UPDATE entry SET health = 1 WHERE id = 1")
+    refuses(memo, "UPDATE entry SET health = 0 WHERE id = 1")
+
+
+def test_t1_entry_accepts_the_allowed_paths(memo: sqlite3.Connection) -> None:
+    accepts(memo, "UPDATE entry SET status = 'done', finished_at = 6 WHERE id = 1")
+    accepts(memo, ACTIVATE, 2)
+    accepts(memo, "UPDATE entry SET status = 'rejected', decided_by = 7352, decided_at = 5 WHERE id = 3")
+    accepts(memo, "UPDATE entry SET asked_again_at = 7 WHERE id = 4")
+    accepts(memo, ENTRY, "word", "proposed", 7351, 1, 0)
+    accepts(memo, ENTRY, "plan", "proposed", None, 0, 1)
+    got = memo.execute("SELECT id, status FROM entry ORDER BY id").fetchall()
+    assert got[:4] == [(1, "done"), (2, "active"), (3, "rejected"), (4, "proposed")]
+
+
+def test_t1_a_number_is_never_given_twice(memo: sqlite3.Connection) -> None:
+    accepts(memo, "DELETE FROM entry WHERE id = 6")
+    accepts(memo, ENTRY, "word", "proposed", 7351, 0, 0)
+    accepts(memo, "DELETE FROM step WHERE id = 1")
+    accepts(memo, STEP, 1, "Kerzen kaufen", "2027-11-02", 0, "open", None, "open")
+    assert memo.execute("SELECT max(id) FROM entry").fetchone() == (7,)
+    assert memo.execute("SELECT id FROM step").fetchall() == [(2,)]
+
+
+T100, T101 = "x" * 100, "x" * 101
+OK_PLAN = ("Titel", "occasion", "Anlass", "2027-03-14", None, 1, "person", None, None, None)
+OK_STEP = (1, "Text", "2027-03-14", 0, "open", None, "open")
+OK_RHYTHM = ("Papiertonne", "2027-01-05", 1, "week", 1, "19:00")
+OK_STOCK = ("Katzenfutter", 1000, "2027-01-05", 150, 3, 7)
+OK_FACT = ("person", "Lena", "Leni", "child", "2022-05-01", 160, 62, 26, "2027-01-05")
+OK_WORD = ("Halskette", "halskette", None, None)
+OK_QUESTION = ("activate", 2, None, None, None, None, None, 5)
+OK_NOTICE = (7351, "deadline", 1, "2027-01-05", 1, 5)
+
+
+def put(row: tuple[object, ...], **at: object) -> tuple[object, ...]:
+    """`row` with the values at the positions `p0`, `p1`, ... changed."""
+    return tuple(at.get(f"p{i}", v) for i, v in enumerate(row))
+
+
+GOOD_ROWS = [
+    (PLAN, OK_PLAN),
+    (PLAN, put(OK_PLAN, p0=T100, p2=T100, p4="2027-03-14", p7=5, p8="q" * 3000, p9="n" * 500)),
+    (PLAN, put(OK_PLAN, p1="checkup", p5=0, p6="code")),
+    (STEP, OK_STEP),
+    (STEP, put(OK_STEP, p1="x" * 200, p4="member", p5=7352, p6="dropped")),
+    (STEP, put(OK_STEP, p4="both", p6="done")),
+    (RHYTHM, OK_RHYTHM),
+    (RHYTHM, put(OK_RHYTHM, p0=T100, p2=99, p3="month", p4=0, p5=None)),
+    (STOCK, OK_STOCK),
+    (STOCK, put(OK_STOCK, p0=T100, p1=0, p3=1, p4=0, p5=0)),
+    (FACT, OK_FACT),
+    (FACT, ("animal", T100, "n" * 500, None, None, None, None, None, None)),
+    (FACT, ("circumstance", "x" * 200, None, None, None, None, None, None, None)),
+    (FACT, ("person", "Lena", None, "other", None, 160, None, None, "2027-01-05")),
+    (WORD, OK_WORD),
+    (WORD, (T100, T100, 1, None)),
+    (WORD, put(OK_WORD, p3=1)),
+    (QUESTION, OK_QUESTION),
+    (QUESTION, ("forget", 1, None, None, None, None, None, 5)),
+    (QUESTION, ("forget", None, None, 1, None, None, None, 5)),
+    (QUESTION, ("done", None, 1, None, None, None, None, 5)),
+    (QUESTION, ("drop", None, 1, None, None, None, None, 5)),
+    (QUESTION, ("move", None, 1, None, "2027-03-14", None, None, 5)),
+    (QUESTION, ("assign", None, 1, None, None, "both", None, 5)),
+    (QUESTION, ("assign", None, 1, None, None, "member", 7352, 5)),
+    (NOTICE, OK_NOTICE),
+    (NOTICE, put(OK_NOTICE, p1="weekly", p2=0, p4=0)),
+]
+
+
+@pytest.mark.parametrize(("sql", "args"), GOOD_ROWS)
+def test_t1_content_accepts(memo: sqlite3.Connection, sql: str, args: tuple[object, ...]) -> None:
+    accepts(memo, sql, *args)
+
+
+BAD_DAYS = ("2027-02-30", "2027-2-3", "12:00", "", "2461000", "2027-03-14 10:00")
+
+
+@pytest.mark.parametrize(
+    ("sql", "args"),
+    [
+        *[(PLAN, put(OK_PLAN, p3=d)) for d in (*BAD_DAYS, None)],
+        *[(PLAN, put(OK_PLAN, p4=d)) for d in (*BAD_DAYS, "2027-03-13")],
+        *[(PLAN, put(OK_PLAN, p0=t)) for t in ("", T101, None)],
+        *[(PLAN, put(OK_PLAN, p2=t)) for t in ("", T101, None)],
+        (PLAN, put(OK_PLAN, p1="party")),
+        *[(PLAN, put(OK_PLAN, p5=v)) for v in (None, 2)],
+        (PLAN, put(OK_PLAN, p6="claude")),
+        (PLAN, put(OK_PLAN, p7=999)),
+        (PLAN, put(OK_PLAN, p8="q" * 3001)),
+        (PLAN, put(OK_PLAN, p8="")),
+        (PLAN, put(OK_PLAN, p9="n" * 501)),
+        (PLAN, put(OK_PLAN, p9="")),
+        (STEP, put(OK_STEP, p0=3)),  # no plan
+        *[(STEP, put(OK_STEP, p1=t)) for t in ("", "x" * 201, None)],
+        *[(STEP, put(OK_STEP, p2=d)) for d in (*BAD_DAYS, None)],
+        *[(STEP, put(OK_STEP, p3=v)) for v in (None, 2)],
+        (STEP, put(OK_STEP, p4="nobody")),
+        (STEP, put(OK_STEP, p4="member")),  # without the person
+        (STEP, put(OK_STEP, p5=7352)),  # a person, but the owner is open
+        (STEP, put(OK_STEP, p4="member", p5=999)),
+        (STEP, put(OK_STEP, p6="late")),
+        *[(RHYTHM, put(OK_RHYTHM, p0=t)) for t in ("", T101, None)],
+        *[(RHYTHM, put(OK_RHYTHM, p1=d)) for d in (*BAD_DAYS, None)],
+        *[(RHYTHM, put(OK_RHYTHM, p2=v)) for v in (0, 100, None)],
+        (RHYTHM, put(OK_RHYTHM, p3="day")),
+        *[(RHYTHM, put(OK_RHYTHM, p4=v)) for v in (-1, 366, None)],
+        *[(RHYTHM, put(OK_RHYTHM, p5=v)) for v in ("24:00", "7:00", "19:00:00", "")],
+        *[(STOCK, put(OK_STOCK, p0=t)) for t in ("", T101, None)],
+        *[(STOCK, put(OK_STOCK, p1=v)) for v in (-1, None, 1.5)],
+        *[(STOCK, put(OK_STOCK, p2=d)) for d in (*BAD_DAYS, None)],
+        *[(STOCK, put(OK_STOCK, p3=v)) for v in (0, None)],
+        *[(STOCK, put(OK_STOCK, p4=v)) for v in (-1, None)],
+        *[(STOCK, put(OK_STOCK, p5=v)) for v in (-1, None)],
+        (FACT, put(OK_FACT, p0="thing")),
+        *[(FACT, put(OK_FACT, p1=t)) for t in ("", T101, None)],
+        *[(FACT, put(OK_FACT, p2=t)) for t in ("", "n" * 501)],
+        *[(FACT, put(OK_FACT, p3=v)) for v in (None, "boss")],
+        *[(FACT, put(OK_FACT, p4=d)) for d in BAD_DAYS],
+        *[(FACT, put(OK_FACT, p5=v)) for v in (49, 401)],
+        *[(FACT, put(OK_FACT, p6=v)) for v in (19, 201)],
+        *[(FACT, put(OK_FACT, p7=v)) for v in (9, 61)],
+        *[(FACT, put(OK_FACT, p8=d)) for d in (*BAD_DAYS, None)],
+        (FACT, ("animal", "Mimi", None, "child", None, None, None, None, None)),
+        (FACT, ("animal", "Mimi", None, None, None, 160, None, None, "2027-01-05")),
+        (FACT, ("person", "Lena", None, "child", None, None, None, None, "2027-01-05")),
+        (FACT, ("person", "Lena", None, "child", None, None, 62, None, None)),
+        (FACT, ("person", "Lena", None, "child", None, None, None, 26, None)),
+        (FACT, ("circumstance", "x" * 201, None, None, None, None, None, None, None)),
+        (FACT, ("circumstance", "Satz", "Leni", None, None, None, None, None, None)),
+        (FACT, ("circumstance", "Satz", None, None, "2022-05-01", None, None, None, None)),
+        *[(WORD, put(OK_WORD, p0=t)) for t in ("", T101, None)],
+        *[(WORD, put(OK_WORD, p1=t)) for t in ("", None)],
+        (WORD, ("Halskette", "halskette", 1, 1)),  # two sources
+        (WORD, put(OK_WORD, p2=999)),
+        (WORD, put(OK_WORD, p3=999)),
+        (QUESTION, put(OK_QUESTION, p0="save")),
+        (QUESTION, put(OK_QUESTION, p1=None)),  # no target
+        (QUESTION, put(OK_QUESTION, p2=1)),  # two targets
+        (QUESTION, put(OK_QUESTION, p1=999)),
+        (QUESTION, put(OK_QUESTION, p7=None)),
+        (QUESTION, ("activate", None, 1, None, None, None, None, 5)),
+        (QUESTION, ("activate", None, None, 1, None, None, None, 5)),
+        (QUESTION, ("forget", None, 1, None, None, None, None, 5)),
+        (QUESTION, ("done", 2, None, None, None, None, None, 5)),
+        (QUESTION, ("move", None, None, 1, "2027-03-14", None, None, 5)),
+        (QUESTION, ("move", None, 1, None, None, None, None, 5)),
+        (QUESTION, ("move", None, 1, None, "2027-02-30", None, None, 5)),
+        (QUESTION, ("done", None, 1, None, "2027-03-14", None, None, 5)),
+        (QUESTION, ("assign", None, 1, None, None, None, None, 5)),
+        (QUESTION, ("assign", None, 1, None, None, "member", None, 5)),
+        (QUESTION, ("assign", None, 1, None, None, "both", 7352, 5)),
+        (QUESTION, ("assign", None, 1, None, None, "nobody", None, 5)),
+        (QUESTION, ("drop", None, 1, None, None, "both", None, 5)),
+        (NOTICE, put(OK_NOTICE, p0=999)),
+        (NOTICE, put(OK_NOTICE, p1="hello")),
+        (NOTICE, put(OK_NOTICE, p2=0)),  # only a briefing has no subject
+        (NOTICE, put(OK_NOTICE, p1="daily", p2=3)),
+        *[(NOTICE, put(OK_NOTICE, p3=d)) for d in (*BAD_DAYS, None)],
+        *[(NOTICE, put(OK_NOTICE, p4=v)) for v in (None, 2)],
+        (NOTICE, put(OK_NOTICE, p5=-1)),
+    ],
+)
+def test_t1_content_refuses(memo: sqlite3.Connection, sql: str, args: tuple[object, ...]) -> None:
+    refuses(memo, sql, *args)
+
+
+def test_t1_now_is_no_date(memo: sqlite3.Connection) -> None:
+    for sql, args in ((PLAN, put(OK_PLAN, p3="now")), (RHYTHM, put(OK_RHYTHM, p1="now"))):
+        with pytest.raises(sqlite3.OperationalError, match="non-deterministic"):
+            memo.execute(sql, args)
+    assert memo.execute("SELECT count(*) FROM rhythm").fetchone() == (0,)
+
+
+def test_t1_one_row_per_member_and_per_notice(memo: sqlite3.Connection) -> None:
+    accepts(memo, QUESTION, *OK_QUESTION)
+    refuses(memo, QUESTION, *OK_QUESTION)
+    accepts(memo, NOTICE, *OK_NOTICE)
+    refuses(memo, NOTICE, *OK_NOTICE)
+    for changed in ({"p0": 7352}, {"p1": "rhythm"}, {"p2": 2}, {"p3": "2027-01-06"}):
+        accepts(memo, NOTICE, *put(OK_NOTICE, **changed))
+
+
+def test_t1_the_error_text_carries_no_value(memo: sqlite3.Connection) -> None:
+    for sql, args in ((ENTRY, ("Geheimwort", "proposed", 7351, 0, 0)), (PLAN, put(OK_PLAN, p5="Geheimwort"))):
+        with pytest.raises(sqlite3.IntegrityError) as info:
+            memo.execute(sql, args)
+        assert "Geheimwort" not in str(info.value)
+
+
+def v6_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    """A version 6 file with a row in every table, and its rows as a dump."""
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:6])
+        c = open_store(p)
+        for sql in (
+            "INSERT INTO app_meta VALUES ('k', '1')",
+            "INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')",
+            "INSERT INTO reminder (id, member_id, text, due_at) VALUES (1, 7351, 'Muster offen', 5)",
+            "INSERT INTO reminder (id, member_id, text, due_at, done_at, outcome)"
+            " VALUES (2, 7351, 'Muster', 6, 7, 'sent')",
+            "INSERT INTO receipt VALUES (2, 'done', 8)",
+            "INSERT INTO nudge VALUES (2, 8)",
+            "INSERT INTO pending VALUES (7351, 'Muster Frage', 99, 1)",
+            "INSERT INTO member_state VALUES (7351, 3, 3)",
+            "INSERT INTO audit (event, member_id) VALUES ('accepted', 7351)",
+            "INSERT INTO audit_drop VALUES ('2027-01-01T00', 'gate_failed', 2)",
+        ):
+            c.execute(sql)
+        rows = inserts(c)
+        assert len(rows) == 10
+        assert scalar(c, "PRAGMA user_version") == 6
+        c.close()
+    return p, rows
+
+
+def inserts(c: sqlite3.Connection) -> list[str]:
+    return sorted(line for line in c.iterdump() if line.startswith("INSERT"))
+
+
+def test_u1_a_v6_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p, rows = v6_store(tmp_path, monkeypatch)
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 7
+    assert inserts(c) == rows
+    c.close()
+
+
+def test_u3_a_failing_last_statement_leaves_version_6_and_it_starts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = v6_store(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", (*store.MIGRATIONS[:6], (*store.MIGRATIONS[6], "BOGUS STATEMENT")))
+        refused(p, "database error")
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:6])
+        c = open_store(p)
+        assert scalar(c, "PRAGMA user_version") == 6
+        assert inserts(c) == rows
+        assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'entry'").fetchall() == []
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == 7
+    assert inserts(c) == rows
+    c.close()
+
+
+def test_u2_the_upgrade_changes_nothing_for_open_sent_and_answered_reminders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_800_000_000
+    p = fresh(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:6])
+        c = open_store(p)
+        for sql in (
+            "INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')",
+            "INSERT INTO reminder (id, member_id, text, due_at) VALUES (1, 7351, 'offen', 1799999990)",
+            "INSERT INTO reminder VALUES (2, 7351, 'gesendet', 1799999000, 1799999000, 1799999000, 'sent')",
+            "INSERT INTO reminder VALUES (3, 7351, 'quittiert', 1799990000, 1799990000, 1799990000, 'sent')",
+            "INSERT INTO receipt VALUES (3, 'done', 1799990001)",
+            "INSERT INTO pending VALUES (7351, 'Muster Frage', 1800009999, 1799999999)",
+        ):
+            c.execute(sql)
+        c.close()
+    c = open_store(p)
+    sent: list[Outbound] = []
+    for later in (0, 30, 60):
+        tick(c, now + later, "cli", None, sent.append)
+    assert [o.text for o in sent] == ["Erinnerung: offen"]
+    assert confirm.answer(c, 7351, "ja", now + 61).outcome == "saved"
+    assert c.execute("SELECT text FROM reminder WHERE id > 3").fetchall() == [("Muster Frage",)]
+    c.close()

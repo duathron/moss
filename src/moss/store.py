@@ -81,6 +81,131 @@ MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
 ) STRICT""",
         "CREATE INDEX reminder_sent ON reminder (done_at) WHERE outcome = 'sent'",
     ),
+    (  # the memory (part V3): `entry` is the head of every plan, rhythm, stock, fact and word
+        """CREATE TABLE entry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('plan', 'rhythm', 'stock', 'fact', 'word')),
+  status TEXT NOT NULL CHECK (status IN ('proposed', 'active', 'done', 'rejected')),
+  created_by INTEGER REFERENCES member(id),
+  private INTEGER NOT NULL CHECK (private IN (0, 1)),
+  health INTEGER NOT NULL CHECK (health IN (0, 1)),
+  created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799),
+  asked_again_at INTEGER CHECK (asked_again_at IS NULL OR asked_again_at BETWEEN 0 AND 253402300799),
+  decided_by INTEGER REFERENCES member(id),
+  decided_at INTEGER CHECK (decided_at IS NULL OR decided_at BETWEEN 0 AND 253402300799),
+  finished_at INTEGER CHECK (finished_at IS NULL OR finished_at BETWEEN 0 AND 253402300799),
+  replaces INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  CHECK ((status = 'proposed') = (decided_by IS NULL)),
+  CHECK ((status = 'proposed') = (decided_at IS NULL)),
+  CHECK ((status = 'done') = (finished_at IS NOT NULL)),
+  CHECK (private = 0 OR (created_by IS NOT NULL AND kind IN ('plan', 'word')))
+) STRICT""",
+        """CREATE TRIGGER entry_starts_proposed BEFORE INSERT ON entry
+WHEN NEW.status <> 'proposed' OR EXISTS (SELECT 1 FROM entry WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'entry must start as a new proposal'); END""",
+        """CREATE TRIGGER entry_status_path BEFORE UPDATE OF status ON entry
+WHEN NOT ((OLD.status = 'proposed' AND NEW.status IN ('active', 'rejected'))
+  OR (OLD.status = 'active' AND NEW.status = 'done'))
+BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
+        """CREATE TRIGGER entry_fixed BEFORE UPDATE OF id, kind, private, created_by, created_at ON entry
+BEGIN SELECT RAISE(ABORT, 'entry is fixed'); END""",
+        """CREATE TRIGGER entry_health BEFORE UPDATE OF health ON entry WHEN NEW.health < OLD.health
+BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
+        """CREATE TABLE plan (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
+  kind TEXT NOT NULL CHECK (kind IN ('occasion', 'mail', 'season', 'checkup')),
+  occasion TEXT NOT NULL CHECK (length(occasion) BETWEEN 1 AND 100),
+  target_on TEXT NOT NULL CHECK (date(target_on) IS target_on),
+  end_on TEXT CHECK (end_on IS NULL OR (date(end_on) IS end_on AND end_on >= target_on)),
+  target_fixed INTEGER NOT NULL CHECK (target_fixed IN (0, 1)),
+  origin TEXT NOT NULL CHECK (origin IN ('person', 'text', 'outlook', 'code')),
+  about INTEGER REFERENCES entry(id) ON DELETE SET NULL,
+  questions TEXT CHECK (questions IS NULL OR length(questions) BETWEEN 1 AND 3000),
+  note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500)
+) STRICT""",
+        """CREATE TABLE step (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+  due_on TEXT NOT NULL CHECK (date(due_on) IS due_on),
+  due_fixed INTEGER NOT NULL CHECK (due_fixed IN (0, 1)),
+  owner TEXT NOT NULL CHECK (owner IN ('open', 'both', 'member')),
+  member_id INTEGER REFERENCES member(id),
+  status TEXT NOT NULL CHECK (status IN ('open', 'done', 'dropped')),
+  CHECK ((owner = 'member') = (member_id IS NOT NULL))
+) STRICT""",
+        """CREATE TABLE rhythm (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 100),
+  first_on TEXT NOT NULL CHECK (date(first_on) IS first_on),
+  every INTEGER NOT NULL CHECK (every BETWEEN 1 AND 99),
+  unit TEXT NOT NULL CHECK (unit IN ('week', 'month')),
+  lead_days INTEGER NOT NULL CHECK (lead_days BETWEEN 0 AND 365),
+  at TEXT CHECK (at IS NULL OR strftime('%H:%M', at) IS at)
+) STRICT""",
+        """CREATE TABLE stock (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 100),
+  amount INTEGER NOT NULL CHECK (amount >= 0),
+  counted_on TEXT NOT NULL CHECK (date(counted_on) IS counted_on),
+  per_day INTEGER NOT NULL CHECK (per_day >= 1),
+  lead_days INTEGER NOT NULL CHECK (lead_days >= 0),
+  buffer_days INTEGER NOT NULL CHECK (buffer_days >= 0)
+) STRICT""",
+        """CREATE TABLE fact (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('person', 'animal', 'place', 'institution', 'practice', 'circumstance')),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND CASE kind WHEN 'circumstance' THEN 200 ELSE 100 END),
+  nicknames TEXT CHECK (nicknames IS NULL OR length(nicknames) BETWEEN 1 AND 500),
+  role TEXT CHECK (role IS NULL OR role IN ('child', 'parent', 'relative', 'other')),
+  born_on TEXT CHECK (born_on IS NULL OR date(born_on) IS born_on),
+  foot_length_mm INTEGER CHECK (foot_length_mm IS NULL OR foot_length_mm BETWEEN 50 AND 400),
+  foot_width_mm INTEGER CHECK (foot_width_mm IS NULL OR foot_width_mm BETWEEN 20 AND 200),
+  shoe_size INTEGER CHECK (shoe_size IS NULL OR shoe_size BETWEEN 10 AND 60),
+  measured_on TEXT CHECK (measured_on IS NULL OR date(measured_on) IS measured_on),
+  CHECK ((kind = 'person') = (role IS NOT NULL)),
+  CHECK (kind = 'person' OR measured_on IS NULL),
+  CHECK ((measured_on IS NULL) = (foot_length_mm IS NULL AND foot_width_mm IS NULL AND shoe_size IS NULL)),
+  CHECK (kind <> 'circumstance' OR (nicknames IS NULL AND born_on IS NULL))
+) STRICT""",
+        # the sources have no ON DELETE action: whoever deletes a source must delete the whole word entry first
+        """CREATE TABLE word (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  word TEXT NOT NULL CHECK (length(word) BETWEEN 1 AND 100),
+  folded TEXT NOT NULL CHECK (length(folded) >= 1),
+  source_entry INTEGER REFERENCES entry(id),
+  source_reminder INTEGER REFERENCES reminder(id),
+  CHECK (source_entry IS NULL OR source_reminder IS NULL)
+) STRICT""",
+        """CREATE TABLE question (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  action TEXT NOT NULL CHECK (action IN ('activate', 'forget', 'done', 'move', 'drop', 'assign')),
+  entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
+  reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
+  new_due TEXT CHECK (new_due IS NULL OR date(new_due) IS new_due),
+  new_owner TEXT CHECK (new_owner IS NULL OR new_owner IN ('open', 'both', 'member')),
+  new_member INTEGER REFERENCES member(id),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  CHECK ((entry_id IS NOT NULL) + (step_id IS NOT NULL) + (reminder_id IS NOT NULL) = 1),
+  CHECK (CASE action WHEN 'activate' THEN entry_id IS NOT NULL WHEN 'forget' THEN step_id IS NULL
+    ELSE step_id IS NOT NULL END),
+  CHECK ((action = 'move') = (new_due IS NOT NULL)),
+  CHECK ((action = 'assign') = (new_owner IS NOT NULL)),
+  CHECK ((new_owner IS 'member') = (new_member IS NOT NULL))
+) STRICT""",
+        """CREATE TABLE notice (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('daily', 'weekly', 'followup', 'deadline', 'rhythm')),
+  item INTEGER NOT NULL CHECK (item >= 0),
+  day TEXT NOT NULL CHECK (date(day) IS day),
+  counts INTEGER NOT NULL CHECK (counts IN (0, 1)),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  PRIMARY KEY (member_id, kind, item, day),
+  CHECK ((kind IN ('daily', 'weekly')) = (item = 0))
+) STRICT""",
+    ),
 )
 
 

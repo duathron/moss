@@ -38,6 +38,10 @@ CONFIG_MESSAGE: Final = "leak list unavailable"
 PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "fe9b932e37240fd67e66f40f5303df688d3a2a2b5abe317a45a43b8b9d895751",  # evals/filter_recipe.json
     "b9e1c97a2fcd55a501703fc4dbefb0a7e1a0c096d7ea19d44cbffeb2ec6d203f",  # evals/filter_set.jsonl
+    "b04af93238b448b56a7e9c46a7618b44b879fc0bf8f04dd7b5526b3bd2860b4f",  # src/moss/wordlists/gesundheit.txt
+    "a7cf75237c52a8fae3f16bc4ff2d864194365e410e92df50e45a2b64954c75a4",  # src/moss/wordlists/gesundheit.txt
+    "2a1410288c80f0553cd8cb03630e202e31ddd82399a62bbee76d8966416e6d13",  # src/moss/wordlists/gesundheit.txt
+    "83e1278e4f91350cbc04ba9ee5520fef0a93196b8c788b09c19d77e72b19f796",  # src/moss/wordlists/gesundheit.txt
 )
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

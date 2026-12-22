@@ -623,7 +623,12 @@ def test_s2_null_control(plant: str) -> None:
     assert not llm_imports(LLM.read_text() + "\n" + plant) <= ALLOWED_IMPORTS
 
 
-# V2a (plan rows W7 to W9, W16, T24): the Claude transport has no caller yet, and nothing else reaches the API
+# V2a, V2b (plan rows W7 to W9, W16, T24): one door to the API with named callers, and nothing else reaches it
+
+# who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
+CLAUDE_CALLERS = {
+    "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
+}
 
 
 def script_files() -> list[Path]:
@@ -647,10 +652,27 @@ def shipped() -> dict[str, tuple[str, tuple[str, ...]]]:
     return files | {script_rel(p): (p.read_text(), ()) for p in script_files()}
 
 
-def test_t24_the_claude_transport_has_no_caller_yet() -> None:
+def touches_module(module: str, names: tuple[str, ...], name: str) -> bool:
+    return f"{module}.".startswith(f"moss.{name}.") or (module == "moss" and name in names)
+
+
+def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file that reaches `claude.py` without being named, or takes more of it than its names."""
+    bad = []
+    for rel in callers("claude", files):
+        text, package = files[rel]
+        taken = [(m, names) for m, names in resolved_imports(text, package) if touches_module(m, names, "claude")]
+        allowed = CLAUDE_CALLERS.get(rel, frozenset())
+        if names_as_text(text, "claude") or any(m != "moss.claude" or not n or not set(n) <= allowed for m, n in taken):
+            bad.append(rel)
+    return bad
+
+
+def test_t24_only_the_named_callers_reach_the_door() -> None:
     files = shipped()
     assert {"chat.py", "__main__.py", "channels/cli.py", "scripts/eval_llm.py"} <= set(files)
-    assert callers("claude", files) == []
+    assert callers("claude", files) == sorted(CLAUDE_CALLERS)
+    assert caller_problems(files) == []
 
 
 def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> None:
@@ -662,7 +684,7 @@ def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> 
     ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py"])
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
     "plant",
     [
@@ -670,6 +692,7 @@ def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> 
         "from moss import claude\n",
         "from moss import chat, claude as c\n",
         "from moss.claude import _Transport\n",
+        "from moss.claude import *\n",
         "x = 'moss.claude'\n",
         "import pkgutil\npkgutil.resolve_name('moss.claude:_Transport')\n",
     ],
@@ -678,7 +701,13 @@ def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> Non
     files = shipped()
     text, package = files[rel]
     files[rel] = (text + "\n" + plant, package)
-    assert callers("claude", files) == [rel]
+    assert rel in callers("claude", files) and caller_problems(files) == [rel]
+
+
+def test_t24_null_control_an_unnamed_caller_of_the_door_itself_is_found() -> None:
+    files = shipped()
+    files["chat.py"] = (files["chat.py"][0] + "\nfrom moss.claude import ask\n", ("moss",))
+    assert caller_problems(files) == ["chat.py"]
 
 
 def test_t24_null_control_a_relative_import_is_found() -> None:
@@ -781,29 +810,82 @@ def public_names(source: str) -> list[str]:
 
 CLAUDE_CONSTANTS = [
     "API_VERSION",
+    "FIELDS",
     "HOST",
     "INFERENCE_GEO",
     "KEY_NAME",
     "KEY_PATTERN",
     "LIMIT_CODE",
     "LIMIT_MESSAGES",
+    "MAX_CALLS",
     "MAX_ERROR",
     "MAX_RESPONSE",
     "MAX_TOTAL",
     "MODEL",
+    "OFF",
     "PATH",
+    "PAUSE",
     "PORT",
     "REASONS",
     "RETRY_STATUS",
     "RETRY_WAIT",
+    "RUN_SETTINGS",
     "STOP_REASONS",
+    "WEEKDAYS",
 ]
 
 
-def test_t24_the_transport_has_no_public_door_yet() -> None:
-    """Only constants, two types, the two results and the error are public; the one door comes with V2b."""
-    types = ["Answer", "ConnectionFactory", "Failed", "KeyRefusedError", "Reason"]
-    assert public_names(CLAUDE.read_text()) == sorted(CLAUDE_CONSTANTS + types)
+def test_t24_one_public_function_sends_and_one_only_builds() -> None:
+    types = ["Answer", "ConnectionFactory", "Door", "Failed", "KeyRefusedError", "Reason", "RunSettings"]
+    assert public_names(CLAUDE.read_text()) == sorted([*CLAUDE_CONSTANTS, *types, "ask", "request_bytes"])
+    assert door_problems(CLAUDE.read_text()) == []
+
+
+# the way out, step by step: the attribute -> (the one function that may name it, how often)
+DOOR_STEPS = {"_call": ("ask", 1), "_try": ("_call", 1), "send": ("_try", 1)}
+
+
+def door_problems(source: str) -> list[str]:
+    """Another way to the transport than `ask` -> `Door._call` -> `Door._try`, or one from `request_bytes`."""
+    tree = ast.parse(source)
+    defs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.ClassDef)}
+    bad = []
+    for step, (home, times) in DOOR_STEPS.items():
+        inside = sum(isinstance(n, ast.Attribute) and n.attr == step for n in ast.walk(defs[home]))
+        if inside != times or inside != sum(isinstance(n, ast.Attribute) and n.attr == step for n in ast.walk(tree)):
+            bad.append(f"{step} is used outside {home}")
+    made = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "_Transport"]
+    if [n for n in ast.walk(defs["Door"]) if any(n is m for m in made)] != made:
+        bad.append("_Transport is named outside Door")
+    names = {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(defs["request_bytes"]) if is_name(n)}
+    bad += [f"request_bytes names {name}" for name in sorted(names & ({"Door", "ask", "_https", "_dial"}))]
+    methods = {n.name for n in defs["Door"].body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")}
+    return bad + [f"Door.{name} is public" for name in sorted(methods - {"stats"})]
+
+
+def is_name(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name | ast.Attribute)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def ask(", "def _other(door, body):\n    return door._transport.send(body, 9.0)\n\n\ndef ask("),
+        ("def ask(", "def _other(door, body):\n    return door._call('probe', body, {}, bool)\n\n\ndef ask("),
+        ("def ask(", "_other = Door._try\n\n\ndef ask("),
+        ("def ask(", "_other = _Transport\n\n\ndef ask("),
+        (
+            '    def stats(self) -> dict[str, Any]:\n        """Only',
+            '    def raw(self): ...\n\n    def stats(self):\n        """',
+        ),
+        ("    settings = RUN_SETTINGS.get(run)\n", "    settings = RUN_SETTINGS.get(run)\n    Door('x', print)\n"),
+        ("    settings = RUN_SETTINGS.get(run)\n", "    settings = RUN_SETTINGS.get(run)\n    _https('h', 1)\n"),
+    ],
+)
+def test_t24_null_control_a_second_way_inside_the_file_is_found(old: str, new: str) -> None:
+    source = CLAUDE.read_text()
+    at = source.rindex(old)  # the last one: the door stands below the transport
+    assert door_problems(source[:at] + new + source[at + len(old) :]) != []
 
 
 @pytest.mark.parametrize(
@@ -834,11 +916,18 @@ CLAUDE_IMPORTS = {
     "ssl",
     "threading",
     "time",
+    "types",
+    "unicodedata",
+    "collections",
     "collections.abc",
     "dataclasses",
+    "datetime",
     "typing",
     "moss.leakcheck",
     "moss.llm",
+    "moss.privacy",
+    "moss.prompts",
+    "moss.words",
 }
 
 

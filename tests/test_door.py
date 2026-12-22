@@ -1,0 +1,630 @@
+"""Part V2b: the one door to the Claude API (`claude.ask`), measured at the bytes a loopback server receives.
+
+Row ids (W1, T20, L1 ...) are those of the plan. No socket to the internet, no real key, only the made-up family Muster.
+The filter and the word lists are the real ones. The last check has its own file, `test_door_check.py`.
+"""
+
+import copy
+import hashlib
+import json
+import logging
+import re
+import ssl
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from privacy_world import FAMILY, ME, OTHER, TODAY, person, piece, plain_part, thing, visible
+from privacy_world import send as filtered
+from test_claude import KEY, MARK, Clock, Factory, Resp, Server, error, http_ok, key_file, make, message, ok
+from test_privacy import MARKED, STEPS, T1_FORMS, T6B, T6C, T7, T8B, T10_HITS, boom
+
+from moss import claude, privacy
+from moss.claude import Answer, Door, Failed, ask, request_bytes
+from moss.privacy import RUNS, Filtered, Name, NotSent
+from moss.words import is_known
+
+HEUTE = {"Heute": "Dienstag, 22.12.2026"}
+
+
+class World:
+    """A door with a made-up key whose connections go to `factory`, on a clock and a calendar of its own."""
+
+    def __init__(self, folder: Path, factory: Any = None) -> None:
+        self.lines: list[str] = []
+        self.factory = factory or Factory()
+        self.clock = Clock()
+        self.day = TODAY
+        self.door = Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), self.lines.append)
+        self.door._transport = make(self.factory, self.clock)
+        self.door._clock = self.clock
+        self.door._today = lambda: self.day
+        self.door._day = TODAY
+
+    def ask(self, text: str = "Mika hat morgen Schwimmen", run: str = "verstehen", **more: Any) -> Any:
+        names, plain = more.pop("names", FAMILY), more.pop("plain", ())
+        value = filtered(text, names=names, plain=plain, run="verstehen" if run == "probe" else run, **more)
+        return ask(self.door, run, value, TODAY, names=names)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path)
+
+
+def received(folder: Path, value: Any, run: str, names: Any = FAMILY) -> tuple[bytes, dict[str, Any]]:
+    """(the body as it arrived, the user text in it) of one request over a real socket."""
+    server = Server([(part, 0) for part in http_ok()])
+    door = Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
+    door._transport = claude._Transport(KEY, connection_factory=server.factory)
+    assert isinstance(ask(door, run, value, TODAY, names=names), Answer)
+    [raw] = server.seen
+    body = raw.partition(b"\r\n\r\n")[2]
+    return body, json.loads(json.loads(body)["messages"][0]["content"])
+
+
+def arrived(folder: Path, text: str, names: Any = FAMILY, run: str = "verstehen", **more: Any) -> tuple[str, str]:
+    """(the body in small letters, the one text) that the server got for one message."""
+    body, user = received(folder, filtered(text, names=names, run=run, **more), run, names)
+    return body.decode().lower(), user["Texte"]["1"]
+
+
+# ---- W1, W2, W12 to W15: T1 to T14 once more, on the bytes that arrive -----------------------------------------------
+
+ANNA, TOM = person("Anna Muster", "Elternteil"), person("Tom Muster", "Kind")
+KITA, PRAXIS = thing("Einrichtung", "Kita Sonnenschein"), thing("Praxis", "Praxis am Park")
+HIDDEN: list[tuple[str, str, tuple[str, ...], tuple[Name, ...]]] = [
+    # (row, text, what must not arrive, the listed names)
+    *[("T1", f"heute kommt {form} dazu", ("mika", "miki", form.lower()), FAMILY) for form in T1_FORMS],
+    ("T1", "Jürgen und Juergen kommen", ("jürgen", "juergen"), FAMILY),
+    ("T3", "die Rose blüht", ("rose",), FAMILY),
+    ("T4", "Mikageburtstag und Rosegeburtstag", ("mika", "rose"), FAMILY),
+    ("T4", "Oma-Erna-Fest", ("erna",), FAMILY),
+    ("T4", "MikaMeier und Lieblingsmika", ("mika", "meier"), FAMILY),
+    ("T5", "Muster, Anna und Tom", ("anna", "muster", "tom"), (ANNA, TOM)),
+    ("T5", "Familie Muster feiert", ("muster",), (ANNA, TOM)),
+    ("T5", "Rose Marie kommt", ("rose", "marie"), (person("Rosemarie"),)),
+    ("T5b", "Kita Sonnenschein hat zu", ("sonnenschein",), (KITA, PRAXIS)),
+    ("T6", "rufe +49 (0)171 / 23-45-678 an", ("171", "678"), FAMILY),
+    ("T6", "an erika.muster@example.org bitte", ("erika", "example"), FAMILY),
+    ("T6", "auf https://example.org/a?b=Rose steht", ("example", "rose"), FAMILY),
+    ("T6", "auf DE12 3456 7890 1234 5678 90 bitte", ("3456",), FAMILY),
+    ("T6", "wohnt Bahnhofstraße 12", ("bahnhof", "12"), FAMILY),
+    ("T6", "wohnt in 12345 Sommer", ("12345", "sommer"), FAMILY),
+    *[("T6c", f"Nummer {number} bitte", (number.lower(),), FAMILY) for number in T6C],
+    *[("T7", f"geboren am {day}", ("2019", "19", "april"), FAMILY) for day in T7],
+    ("T7a", "am 3.4. und am dritten April", ("3.4", "dritten", "april"), FAMILY),
+    ("T8", "Laura und till kommen", ("laura",), FAMILY),
+    ("T8", "Frau Koch und Mia Sommer", ("koch", "mia", "sommer"), FAMILY),
+    ("T8", "Herr Dr. Sommer kommt", ("sommer",), FAMILY),
+    ("T9", "der Schnurbelwutz singt mit Мика", ("schnurbelwutz", "мика"), FAMILY),
+    ("T13", "KIND_7 und kind_8 und Mika", ("kind_7", "kind_8"), FAMILY),
+]
+
+
+@pytest.mark.parametrize(("row", "text", "secrets", "names"), HIDDEN, ids=[f"{r[0]}-{n}" for n, r in enumerate(HIDDEN)])
+def test_t1_to_t13_no_secret_is_in_the_bytes_that_arrive(
+    row: str, text: str, secrets: tuple[str, ...], names: tuple[Name, ...], tmp_path: Path
+) -> None:
+    _, shown = arrived(tmp_path, text, names)
+    assert [s for s in secrets if s in shown.lower()] == []
+    assert re.search(r"[A-Z]+_1", shown), "nothing was hidden at all"
+    assert all(is_known(w, True) for w in re.findall(r"[^\W\d_]+", plain_part(shown)))
+
+
+@pytest.mark.parametrize(
+    "text", ["Benzin und Rosenkohl kaufen", "der Brief von Oma", "ja, an uns", *T6B, *T8B[:-1], "3 Kuchen für 125,00 €"]
+)
+def test_t2_t6b_t8b_ordinary_text_arrives_as_it_was(text: str, tmp_path: Path) -> None:
+    assert arrived(tmp_path, text)[1] == text
+
+
+def test_w1_null_control_a_filter_that_does_nothing_never_reaches_the_server(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(privacy, "_items", lambda s, *a: [privacy._Item(0, len(s), None, "", s)])
+    assert world.ask("Mika und Laura") == Failed("blocked")
+    assert world.factory.requests == []
+    # and without the last check the names would arrive: the check is what stops them
+    monkeypatch.setattr(claude, "_is_safe", lambda *a: True)
+    assert isinstance(world.ask("Mika und Laura"), Answer)
+    assert visible(world.factory.requests[0][2].decode(), "Mika", "Laura") == ["Mika", "Laura"]
+
+
+def test_t7_ages_and_the_birthday_go_under_their_labels_and_no_year_of_birth_ever(tmp_path: Path) -> None:
+    value = filtered("Geburtstag von Mika am 3.4.2019 mit Rose", run="durchdenken", birthday=(3, 4))
+    body, user = received(tmp_path, value, "durchdenken")
+    assert user == HEUTE | {
+        "Texte": {"1": "Geburtstag von KIND_1 am DATUM_1 mit KIND_2"},
+        "Alter": {"KIND_1": 7},
+        "Geburtstag": "03.04.",
+    }
+    assert b"2019" not in body and '\\"KIND_1\\":7' in body.decode()
+
+
+def test_t7_without_ages_or_a_birthday_there_is_no_empty_label(tmp_path: Path) -> None:
+    for run in ("verstehen", "durchdenken"):
+        body, user = received(tmp_path, filtered("Rose bringt Kuchen", run=run), run)
+        assert user == HEUTE | {"Texte": {"1": "KIND_1 bringt Kuchen"}}
+        assert b"Alter" not in body and b"Geburtstag" not in body
+    assert received(tmp_path, filtered("Mika", run="wochenausblick"), "wochenausblick")[1]["Alter"] == {"KIND_1": 7}
+
+
+def test_t7_the_labels_are_ordinary_words() -> None:
+    assert claude.FIELDS == ("Heute", "Texte", "Alter", "Geburtstag")
+    assert all(is_known(word, False) for word in claude.FIELDS + claude.WEEKDAYS)
+
+
+@pytest.mark.parametrize(
+    ("day", "want"), [(date(2027, 4, 3), "Samstag, 03.04.2027"), (date(2028, 2, 29), "Dienstag, 29.02.2028")]
+)
+def test_today_is_written_by_the_door_also_on_a_stored_birthday(day: date, want: str, world: World) -> None:
+    value = filtered("am 3.4. kommt Mika", today=day)
+    ask(world.door, "verstehen", value, day, names=FAMILY)  # type: ignore[arg-type]
+    user = json.loads(json.loads(world.factory.requests[0][2])["messages"][0]["content"])
+    assert user == {"Heute": want, "Texte": {"1": "am DATUM_1 kommt KIND_1"}}
+
+
+@pytest.mark.parametrize("today", [None, "22.12.2026", datetime(2026, 12, 22, 8, 0), (2026, 12, 22)])
+def test_today_is_a_date_and_nothing_else(today: Any, world: World) -> None:
+    with pytest.raises(TypeError, match="^today must be a date$"):
+        ask(world.door, "verstehen", filtered("Mika"), today, names=FAMILY)  # type: ignore[arg-type]
+    assert world.factory.conns == []
+
+
+def test_a_day_of_birth_given_as_today_is_stopped(world: World) -> None:
+    result = ask(world.door, "verstehen", filtered("Mika"), date(2019, 4, 3), names=FAMILY)  # type: ignore[arg-type]
+    assert result == Failed("blocked") and world.factory.conns == []
+
+
+@pytest.mark.parametrize("text", T10_HITS)
+def test_t10_health_never_reaches_the_server(text: str, world: World) -> None:
+    with pytest.raises(TypeError, match="^only a filtered value$"):
+        world.ask(text)
+    assert world.factory.conns == []
+
+
+def test_t10_the_weekly_run_sends_the_rest_without_a_trace_of_the_entry(tmp_path: Path) -> None:
+    value = filtered("Kuchen", "Zahnarzt am Montag", "Laterne", run="wochenausblick")
+    body, user = received(tmp_path, value, "wochenausblick")
+    assert user == HEUTE | {"Texte": {"1": "Kuchen", "2": "Laterne"}}  # no gap that would tell of it
+    assert b"Zahn" not in body and b"Montag" not in body
+    assert isinstance(value, Filtered) and value.kept == (0, 2)  # the way back: text n is piece `kept[n - 1]`
+
+
+def test_t11_private_arrives_only_for_its_creator_and_only_in_that_run(world: World, tmp_path: Path) -> None:
+    mine = piece("Kuchen für Rose", private=True, creator=ME)
+    assert received(tmp_path, filtered(mine, run="durchdenken", asked_by=ME), "durchdenken")[1] == HEUTE | {
+        "Texte": {"1": "Kuchen für KIND_1"}
+    }
+    refused = [filtered(mine, run="durchdenken", asked_by=OTHER)]
+    refused += [filtered(mine, run=run, asked_by=ME) for run in RUNS if run != "durchdenken"]
+    for value in refused:
+        with pytest.raises(TypeError):
+            ask(world.door, "durchdenken", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    week = filtered("Laterne", mine, run="wochenausblick", asked_by=ME)
+    assert received(tmp_path, week, "wochenausblick")[1] == HEUTE | {"Texte": {"1": "Laterne"}}
+
+
+@pytest.mark.parametrize("run", [r for r in claude.RUN_SETTINGS if r != "durchdenken"])
+def test_t11_a_text_filtered_for_one_run_goes_out_in_no_other(run: str, world: World) -> None:
+    value = filtered(piece("Kuchen für Rose", private=True), run="durchdenken")
+    with pytest.raises(ValueError, match="^unknown run, or filtered for another one$"):
+        ask(world.door, run, value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    assert world.factory.conns == []
+
+
+def test_t12_every_piece_is_filtered_with_one_numbering(tmp_path: Path) -> None:
+    value = filtered("Mika und Rose", "Rose", "Rose und Mika", run="wochenausblick")
+    body, user = received(tmp_path, value, "wochenausblick")
+    assert user["Texte"] == {"1": "KIND_1 und KIND_2", "2": "KIND_2", "3": "KIND_2 und KIND_1"}
+    assert "rose" not in body.decode().lower()
+
+
+def test_t14_the_names_come_back_only_after_the_door(world: World) -> None:
+    said = json.dumps({"thema": "Schwimmen von KIND_1"})
+    world.factory.replies = (ok(message([{"type": "text", "text": said}])),)
+    value = filtered("Mika hat morgen Schwimmen")
+    answer = ask(world.door, "verstehen", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    assert isinstance(answer, Answer) and answer.text == said and isinstance(value, Filtered)
+    assert privacy.restore(value, [(json.loads(answer.text)["thema"], 100)]) == ("Schwimmen von Mika",)
+
+
+def test_t18_a_listed_name_does_not_arrive_even_if_it_is_confirmed_as_a_word(tmp_path: Path) -> None:
+    assert arrived(tmp_path, "die Rose blüht mit Mika", plain=("Rose", "Mika"))[1] == "die KIND_1 blüht mit KIND_2"
+
+
+# ---- W3: T20, the door takes one type --------------------------------------------------------------------------------
+
+
+class LookAlike:
+    """Has everything a filtered value has, but the filter did not build it."""
+
+    run, texts, kept, birthday, ages = "verstehen", ("Mika",), (0,), None, ()
+    unknown_words, counts = (), {"KIND": 1}
+    __class__ = Filtered  # type: ignore[assignment]
+
+
+WRONG: dict[str, Any] = {
+    "str": "Mika",
+    "bytes": b"Mika",
+    "none": None,
+    "look-alike": LookAlike(),
+    "not sent": NotSent("health"),
+    "a list of one": [filtered("Mika")],
+    "its texts": ("KIND_1",),
+    "the class": Filtered,
+}
+
+
+@pytest.mark.parametrize("name", sorted(WRONG))
+def test_t20_anything_but_a_filtered_value_is_an_error_and_no_request(name: str, world: World) -> None:
+    for call in (
+        lambda: ask(world.door, "verstehen", WRONG[name], TODAY, names=FAMILY),
+        lambda: request_bytes("verstehen", WRONG[name], TODAY),
+    ):
+        with pytest.raises(TypeError, match="^only a filtered value$"):
+            call()
+    assert world.factory.conns == [] and world.door.stats()["results"] == {}
+
+
+def test_t20_there_is_no_subclass_to_try() -> None:
+    assert isinstance(LookAlike(), Filtered)  # `isinstance` would believe it, `type(...) is` does not
+    with pytest.raises(TypeError, match="^no subclass$"):
+        type("Fake", (Filtered,), {})
+
+
+@pytest.mark.parametrize("run", ["", "Verstehen", "prompts.verstehen", "x", None])
+def test_t20_an_unknown_run_is_an_error_without_its_name(run: Any, world: World) -> None:
+    with pytest.raises(ValueError, match="^unknown run, or filtered for another one$"):
+        ask(world.door, run, filtered("Mika"), TODAY, names=FAMILY)  # type: ignore[arg-type]
+    assert world.factory.conns == []
+
+
+def test_t20_names_and_a_door_of_another_type_are_an_error(world: World) -> None:
+    with pytest.raises(TypeError, match="^names needed$"):
+        ask(world.door, "verstehen", filtered("Mika"), TODAY, names=("Mika",))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="^a door is needed$"):
+        ask(world.door._transport, "verstehen", filtered("Mika"), TODAY, names=())  # type: ignore[arg-type]
+    assert world.factory.conns == []
+
+
+# ---- W5 to W7: T22, T23, the finished request ------------------------------------------------------------------------
+
+
+def frame(body: bytes) -> bytes:
+    """The request without its user text."""
+    payload = json.loads(body)
+    payload["messages"][0]["content"] = ""
+    return json.dumps(payload, ensure_ascii=False).encode()
+
+
+@pytest.mark.parametrize("run", list(claude.RUN_SETTINGS))
+def test_t22_instruction_and_schema_are_the_same_whatever_the_input_and_the_names(run: str, world: World) -> None:
+    source = claude.RUN_SETTINGS[run].filtered_as
+    values = [
+        filtered("Mika hat morgen Schwimmen", run=source),
+        filtered("Laura bringt Kuchen", "und Benzin", run=source, names=()),
+        filtered("Familie Muster feiert", run=source, names=(ANNA, TOM), plain=("Wutzel",)),
+    ]
+    bodies = [request_bytes(run, v, TODAY) for v in values]  # type: ignore[arg-type]
+    assert len(set(bodies)) == 3 and len({frame(b) for b in bodies}) == 1
+
+
+GOLD = {
+    "verstehen": ("low", 4096),
+    "durchdenken": ("medium", 16000),
+    "wochenausblick": ("high", 16000),
+    "vorbereiten": ("medium", 16000),
+    "probe": ("low", 4096),
+}
+
+
+GOLD_TEXT = '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"KIND_1 hat morgen Schwimmen"}}'
+
+
+def test_t23_the_whole_request_of_every_run(world: World) -> None:
+    assert list(claude.RUN_SETTINGS) == list(GOLD)
+    for run, (effort, tokens) in GOLD.items():
+        world.factory.requests.clear()
+        assert isinstance(world.ask("Rose hat morgen Schwimmen", run), Answer)
+        [(method, path, body, headers)] = world.factory.requests
+        settings = claude.RUN_SETTINGS[run]
+        assert (method, path) == ("POST", "/v1/messages")
+        assert headers == {
+            "content-type": "application/json",
+            "accept": "application/json",
+            "accept-encoding": "identity",
+            "anthropic-version": "2026-10-21",
+            "x-api-key": KEY,
+        }
+        assert json.loads(body) == {
+            "model": "claude-sonnet-5-6",
+            "max_tokens": tokens,
+            "inference_geo": "us",
+            "system": settings.system,
+            "messages": [{"role": "user", "content": GOLD_TEXT}],
+            "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": settings.schema}},
+        }
+
+
+def test_the_deadlines_are_those_of_the_plan(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert {run: s.seconds for run, s in claude.RUN_SETTINGS.items()} == {
+        "verstehen": 20.0,
+        "durchdenken": 30.0,
+        "wochenausblick": 30.0,
+        "vorbereiten": 30.0,
+        "probe": 20.0,
+    }
+    limits: list[float] = []
+    monkeypatch.setattr(world.door._transport, "send", lambda body, end: limits.append(end) or Failed("net"))
+    now = world.clock.t
+    world.ask(run="verstehen")
+    world.ask(run="vorbereiten")
+    assert [round(end - now) for end in limits] == [20, 30]
+
+
+def test_the_request_is_built_without_sending_and_is_the_one_that_is_sent(world: World) -> None:
+    value = filtered("Mika hat morgen Schwimmen")
+    built = request_bytes("verstehen", value, TODAY)  # type: ignore[arg-type]
+    assert world.factory.conns == []
+    ask(world.door, "verstehen", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    assert [r[2] for r in world.factory.requests] == [built]
+
+
+def test_a_changed_text_in_one_run_leaves_the_other_runs_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hashes() -> dict[str, str]:
+        found = {}
+        for run, settings in claude.RUN_SETTINGS.items():
+            value = filtered("Mika hat morgen Schwimmen", run=settings.filtered_as)
+            found[run] = hashlib.sha256(request_bytes(run, value, TODAY)).hexdigest()  # type: ignore[arg-type]
+        return found
+
+    before = hashes()
+    changed = claude.RUN_SETTINGS["verstehen"]._replace(system="Etwas anderes.")
+    monkeypatch.setattr(claude, "RUN_SETTINGS", dict(claude.RUN_SETTINGS) | {"verstehen": changed})
+    after = hashes()
+    assert len(set(before.values())) == 5 and [run for run in before if before[run] != after[run]] == ["verstehen"]
+
+
+# ---- W10: the retry sends the same filtered bytes --------------------------------------------------------------------
+
+
+def test_t25_the_retry_sends_the_same_bytes_and_counts_as_one_call(world: World) -> None:
+    world.factory.replies = (error(529), ok())
+    assert isinstance(world.ask(), Answer)
+    first, second = world.factory.requests
+    assert first == second and world.door._calls == 1
+
+
+# ---- W17: T27, a fault inside the filter -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_t27_a_fault_in_any_step_of_the_filter_means_no_request(
+    step: str, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(privacy, step, boom)
+    with pytest.raises(TypeError, match="^only a filtered value$"):
+        world.ask(MARKED)
+    assert world.factory.conns == []
+
+
+def nothing_listed(*args: object) -> None:
+    return None
+
+
+BROKEN: dict[str, tuple[str, Any, str]] = {
+    # what is broken in the filter: (its part, what stands there instead, a text that then shows something)
+    "nothing is filtered": ("_items", lambda s, *a: [privacy._Item(0, len(s), None, "", s)], "Laura kommt"),
+    "listed names are not found": ("_match_name", nothing_listed, "der Sonnenschein hat zu"),
+    "every word is known": ("_known", lambda word, start: True, "heute kommt Laura"),
+    "every number is an amount": ("_is_plain_run", lambda *a: True, "Nummer 123456 bitte"),
+    "no date is hidden": ("_must_hide_date", lambda *a: False, "geboren am 3.4.2019"),
+    "every mark stays": ("PUNCTUATION", privacy.PUNCTUATION + "@", "Kuchen @ Garten"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BROKEN))
+def test_t27_what_a_broken_filter_lets_through_stops_at_the_last_check(
+    name: str, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    part, instead, text = BROKEN[name]
+    names = (*FAMILY, KITA)
+    assert isinstance(world.ask(text, names=names), Answer)  # the whole filter: something harmless is sent
+    world.factory.requests.clear()
+    monkeypatch.setattr(privacy, part, instead)
+    assert world.ask(text, names=names) == Failed("blocked")
+    assert world.factory.requests == [] and world.door.stats()["results"] == {"ok": 1, "blocked": 1}
+
+
+# ---- D14: the calls of a day, the pause, the switch ------------------------------------------------------------------
+
+
+def test_t29_sixty_calls_a_day_and_a_new_count_on_the_next(world: World) -> None:
+    assert claude.MAX_CALLS == 60
+    assert all(isinstance(world.ask(), Answer) for _ in range(60))
+    assert world.ask() == Failed("limit") and len(world.factory.requests) == 60
+    world.day -= timedelta(days=1)  # a clock that is set back opens no second day
+    assert world.ask() == Failed("limit")
+    world.day = TODAY + timedelta(days=1)
+    assert all(isinstance(world.ask(), Answer) for _ in range(60))
+    assert world.ask() == Failed("limit") and len(world.factory.requests) == 120
+
+
+def test_t29_failed_calls_count_and_blocked_ones_do_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(claude, "_is_safe", lambda *a: False)
+        assert world.ask() == Failed("blocked") and world.door._calls == 0
+    world.factory.replies = (error(500),)
+    assert world.ask() == Failed("http") and world.door._calls == 1
+
+
+LIMITS = {
+    "402": error(402),
+    "400 organisation": error(400, "You have reached your specified API usage limits. x"),
+    "400 workspace": error(400, "You have reached your specified workspace API usage limits. x"),
+    "429 with the code": error(429, code="enforced_spend_limit_reached"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LIMITS))
+def test_t25b_a_spend_limit_is_a_pause_of_24_hours(name: str, world: World) -> None:
+    world.factory.replies = (LIMITS[name], ok())
+    assert world.ask() == Failed("budget") and len(world.factory.requests) == 1
+    world.clock.t += 24 * 3600 - 10
+    assert world.ask() == Failed("budget") and len(world.factory.requests) == 1
+    world.clock.t += 11
+    assert isinstance(world.ask(), Answer) and len(world.factory.requests) == 2
+
+
+def test_t25b_an_ordinary_error_is_no_pause(world: World) -> None:
+    world.factory.replies = (error(400), ok())
+    assert world.ask() == Failed("http")
+    assert isinstance(world.ask(), Answer)
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [(error(401), "auth"), (error(403), "auth"), (ssl.SSLCertVerificationError(1, MARK), "cert")],
+)
+def test_t25_claude_is_off_until_the_next_start_with_one_notice(reply: Any, reason: str, world: World) -> None:
+    world.factory.replies = (reply, ok())
+    for _ in range(70):  # more than a day may have: the reason stays the true one
+        assert world.ask() == Failed(reason)
+    world.day += timedelta(days=3)
+    world.clock.t += 3 * 86400
+    assert world.ask() == Failed(reason)
+    assert len(world.factory.conns) == 1 and reason in claude.OFF
+    assert [line for line in world.lines if "off" in line] == [f"claude off until restart: {reason}"]
+
+
+def test_t33_without_a_good_key_claude_is_off_from_the_start(tmp_path: Path) -> None:
+    lines: list[str] = []
+    for path in (str(tmp_path / "none"), key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}€\n")):
+        door = Door(path, lines.append)
+        answer = ask(door, "verstehen", filtered("Mika"), TODAY, names=FAMILY)  # type: ignore[arg-type]
+        assert answer == Failed("key") and "key" in claude.OFF
+        assert door.stats() == {"results": {"key": 1}, "input_tokens": 0, "output_tokens": 0, "statuses": {}}
+    assert len(lines) == 4 and "sk-ant" not in str(lines) and str(tmp_path) not in str(lines)
+
+
+def test_the_caller_can_tell_the_four_kinds_of_failure_apart() -> None:
+    assert set(claude.OFF) < set(claude.REASONS)
+    others = set(claude.REASONS) - set(claude.OFF) - {"limit", "budget"}
+    assert others == {
+        *("net", "timeout", "http", "size", "answer", "schema", "refusal", "length", "internal", "blocked")
+    }
+
+
+# ---- N3: the answer after it was read --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'{"thema":"a\u0000b"}',
+        r'{"thema":"a \ud800"}',
+        r'{"a\u0000":1}',
+        r'{"liste":[{"x":["\udc00"]}]}',
+        '{"thema":"x"} und mehr',
+        '{"thema":"x","thema":"y"}',
+        '{"zahl":NaN}',
+        '["x"]',
+        "null",
+        "kein json",
+        "[" * 100_000,
+        '{"a":' * 5000 + "1" + "}" * 5000,
+    ],
+)
+def test_n3_an_answer_that_cannot_be_stored_or_read_is_no_answer(text: str, world: World) -> None:
+    world.factory.replies = (ok(message([{"type": "text", "text": text}])),)
+    assert world.ask() == Failed("answer") and len(world.factory.requests) == 1
+
+
+def test_n3_null_control_good_escapes_are_read(world: World) -> None:
+    said = r'{"thema":"\ud83c\udf82 Kuchen\n\u00fc","liste":[null,1.5,true]}'
+    world.factory.replies = (ok(message([{"type": "text", "text": said}])),)
+    assert world.ask() == Answer(said, 400, 30)
+
+
+# ---- D15, L1 to L5, L8: what the log and every representation may show -----------------------------------------------
+
+LINE = re.compile(
+    r"claude (?:" + "|".join(claude.RUN_SETTINGS) + r") (?:ok|" + "|".join(claude.REASONS) + r") "
+    r"status=(?:-|\d{3}(?:,\d{3})?) ms=\d+ in=\d+ out=\d+(?: [A-Z]+=\d+)*"
+    r"|claude off until restart: (?:" + "|".join(claude.OFF) + ")"
+)
+
+
+def test_d15_one_line_per_call_with_fixed_words_and_numbers(world: World) -> None:
+    world.factory.replies = (error(529), ok(message(stop="refusal")), ok())
+    world.ask("Mika und Rose und Laura am 3.4.2019")
+    world.ask("Rose", run="vorbereiten")
+    kinds = "DATUM=1 KIND=2 UNBEKANNT=1"
+    first, second = (re.sub(r"ms=\d+", "ms=N", line) for line in world.lines)
+    assert first == f"claude verstehen refusal status=529,200 ms=N in=400 out=30 {kinds}"
+    assert second == "claude vorbereiten ok status=200 ms=N in=400 out=30 KIND=1"
+
+
+LEAKS: dict[str, Any] = {
+    "good answer": ok(message([{"type": "text", "text": json.dumps({"thema": MARK})}])),
+    "no json": ok(message([{"type": "text", "text": MARK}])),
+    "error 400": error(400),
+    "limit": error(400, "You have reached your specified API usage limits" + MARK),
+    "error 401": error(401),
+    "error 529": error(529),
+    "no message": Resp(200, MARK.encode()),
+    "any exception": RuntimeError(MARK + KEY),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LEAKS))
+def test_l1_to_l8_nothing_but_numbers_and_fixed_words_is_shown(
+    name: str, world: World, capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    world.factory.replies = (LEAKS[name],)
+    result = world.ask("Mika trägt GEHEIMWORT am Montag")
+    assert world.lines and all(LINE.fullmatch(line) for line in world.lines), world.lines
+    shown = [repr(result), str(result), repr(world.door), str(world.door), json.dumps(world.door.stats())]
+    shown += [repr(vars(world.door)), *world.lines, caplog.text, *capfd.readouterr()]
+    for text in shown:
+        for secret in (MARK, "GEHEIMWORT", "Mika", "Montag", "KIND_1", "sk-ant", "req_", "msg_"):
+            assert secret not in text, (secret, text)
+
+
+def test_l2_a_check_that_fails_itself_stops_and_shows_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude, "is_known", boom)
+    assert world.ask() == Failed("blocked") and world.factory.conns == []
+    assert "GEHEIMWORT" not in str(world.lines)
+
+
+def test_l1_a_log_that_is_gone_does_not_cost_the_answer(world: World) -> None:
+    world.door._log = boom
+    assert isinstance(world.ask(), Answer)
+
+
+def test_l1_the_counters_are_copies(world: World) -> None:
+    world.ask()
+    before = copy.deepcopy(world.door.stats())
+    world.door.stats()["results"]["ok"] = 99
+    world.door.stats()["statuses"][200] = 99
+    assert (
+        world.door.stats()
+        == before
+        == {
+            "results": {"ok": 1},
+            "input_tokens": 400,
+            "output_tokens": 30,
+            "statuses": {200: 1},
+        }
+    )
+
+
+def test_the_door_reads_the_real_clock_and_calendar(tmp_path: Path) -> None:
+    door = Door(key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
+    checks: list[Callable[[], object]] = [door._clock, door._today]
+    assert isinstance(checks[0](), float) and checks[1]() == date.today() and door._off() is None

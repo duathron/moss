@@ -973,6 +973,25 @@ def test_t29_the_handshake_gets_only_what_the_addresses_left(monkeypatch: pytest
     assert 1.4 < time.monotonic() - start < 1.9 and transport.stats()["requests"] == 0
 
 
+def test_t29_a_share_of_the_time_stays_for_the_handshake_when_the_last_address_is_slow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = TlsServer("silent")
+    resolve_to(monkeypatch, (REFUSES, 443), ("127.0.0.1", server.port))
+    connect = socket.create_connection
+
+    def slow(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[0] != REFUSES:
+            time.sleep(timeout * 0.9)  # answers just within its share
+        return connect(address, timeout)
+
+    monkeypatch.setattr(socket, "create_connection", slow)
+    sock = claude._dial((claude.HOST, 443), 1.0)
+    left = sock.gettimeout()
+    sock.close()
+    assert left is not None and 0.4 < left < 0.6
+
+
 def test_t29_the_time_of_the_name_lookup_counts_for_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     dialled = resolve_to(monkeypatch, (HOLE, 443))
     look_up = socket.getaddrinfo

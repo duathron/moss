@@ -29,7 +29,7 @@ from moss import leakcheck
 _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
-    "cities.txt": "02e0c4e6804aa86d803edb63ddfc16656343f52861c796272d275c3892edd94d",
+    "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
     "removed.txt": "ddf80899eb5464d84f449590cf5e720ce378376bcbc31b912967bb0d2e41e2a0",
     "surnames.txt": "622e5c860f163c97392b75282ea2e9ed492da369ae946cfd294f8adcc2ba5b26",

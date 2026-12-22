@@ -78,9 +78,23 @@ def test_own_lists_are_clean_text(name: str) -> None:
     data = (LISTS / name).read_bytes()
     text = data.decode("utf-8")
     assert data.endswith(b"\n") and b"\r" not in data and b"\n\n" not in data, name
-    keys = [words._fold(line.split(" ")[0]) for line in lines(name)]
-    odd = sum(not all(part.removeprefix("^").isalpha() for part in line.split(" ")) for line in lines(name))
-    assert (odd, sorted(keys) == keys, text.isprintable()) == (0, True, False), name
+    assert clean(text.splitlines()) == (0, True), name
+
+
+def clean(entries: list[str]) -> tuple[int, bool]:
+    """How many lines hold anything but words, and whether they are sorted. "^" may stand before a form, never before
+    the name itself: such a name would block nothing."""
+    split = [line.split(" ") for line in entries]
+    odd = sum(not all(map(str.isalpha, [name, *(f.removeprefix("^") for f in forms)])) for name, *forms in split)
+    keys = [words._fold(name) for name, *_ in split]
+    return odd, sorted(keys) == keys
+
+
+def test_null_control_a_mark_before_a_name_is_found_also_after_sorting() -> None:
+    marked = [f"^{line}" if line.startswith("Laura") else line for line in lines("removed.txt")]
+    assert clean(marked)[0] == 1
+    assert clean(sorted(marked, key=lambda line: words._fold(line.split(" ")[0]))) == (1, True)
+    assert clean(["Groß groß ^Groß"]) == (0, True)
 
 
 # ---------------------------------------------------------------- the leak check exemption (L9)
@@ -368,6 +382,20 @@ def test_words_made_from_a_removed_name_are_removed_too() -> None:
         return sum(words.is_known(word, True) for word in made)
 
     assert (left("cities.txt", "er ers ern erin erinnen isch"), left("removed.txt", "chen lein")) == (10, 34)
+
+
+def test_city_adjectives_are_removed_with_every_ending() -> None:
+    """All forms on -isch, -sch, -erisch. The number counts other words that only look like one ("jenisch",
+    "bündisch", "Bonschen"), read by hand."""
+    names = {words._fold(line.split(" ")[0]) for line in lines("cities.txt")}
+    stems = {name for name in names if re.search(r"(?:i|[bln])sch$", name)}
+    for name in names:
+        for core in {name, *(name.removesuffix(end) for end in ("en", "er", "e", "a", "n"))}:
+            stems |= {core + end for end in ("isch", "sch", "erisch")}
+    endings = {step + end for step in ("", "er", "st", "est") for end in ("", "e", "em", "en", "er", "es", "s")}
+    forms = {stem + ending for stem in stems for ending in endings}
+    left = {word for word in words.load().known if words._fold(word) in forms and words.is_known(word, True)}
+    assert len(left) == 24
 
 
 def test_pet_forms_of_removed_names_are_removed_too() -> None:

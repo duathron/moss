@@ -93,6 +93,18 @@ Calwerinnen
 Celler
 Cellerin
 Cellerinnen
+cellesch
+cellesche
+celleschem
+celleschen
+cellescher
+cellesches
+cellisch
+cellische
+cellischem
+cellischen
+cellischer
+cellisches
 Chemnitz
 Chemnitzer
 Chemnitzerin
@@ -166,6 +178,12 @@ Eschwege
 Essener
 Essenerin
 Essenerinnen
+essensch
+essensche
+essenschem
+essenschen
+essenscher
+essensches
 Esslingerin
 Esslingerinnen
 Feuchtwangen
@@ -187,6 +205,18 @@ Fürtherinnen
 Fuldaer
 Fuldaerin
 Fuldaerinnen
+fuldaisch
+fuldaische
+fuldaischem
+fuldaischen
+fuldaischer
+fuldaisches
+fuldisch
+fuldische
+fuldischem
+fuldischen
+fuldischer
+fuldisches
 Garbsen
 Gardelegen
 Geestland
@@ -210,6 +240,7 @@ Göttingerinnen
 Göttingern
 Gothaer
 Gothaerin
+gothaisch
 Grabfelder
 Guben
 Güster
@@ -217,10 +248,12 @@ Gütersloh
 Haager
 Haagerin
 Haagerinnen
-hällisch hällischen
-hällische hällischen
+hällisch
+hällische
 hällischem
+hällischen
 hällischer
+hällisches
 Halle Hallen hallen
 Hallenser
 Hallenserin
@@ -229,10 +262,12 @@ Haller
 Hallerin
 Hallerinnen
 Hallern
-hallesch halleschen
-hallesche halleschen
+hallesch
+hallesche
 halleschem
+halleschen
 hallescher
+hallesches
 hallisch
 hallische
 hallischem
@@ -250,6 +285,7 @@ Hamelerinnen
 Hamelner
 Hamelnerin
 Hamelnerinnen
+hamelnsch
 Hamm
 Hamminkeln
 Hanau
@@ -300,6 +336,12 @@ jenaisches
 Jenenser
 Jenenserin
 Jenenserinnen
+jeversch
+jeversche
+jeverschem
+jeverschen
+jeverscher
+jeversches
 Jülicherin
 Jülicherinnen
 Jüterbog
@@ -327,6 +369,12 @@ Kitzscher
 Klever
 Kleverin
 Kleverinnen
+klevisch
+klevische
+klevischem
+klevischen
+klevischer
+klevisches
 Koblenz
 Koblenzer
 Koblenzerin
@@ -353,10 +401,13 @@ Kölnischwässer
 Kölnischwässern
 Kölnischwasser
 Kölnischwassers
-Kölsch kölschen
-kölsche kölschen
+Kölsch
+kölsche
 kölschem
+kölschen
 kölscher
+kölsches
+Kölschs
 Königslutter
 Königswinter
 Köthener
@@ -408,6 +459,18 @@ Lübecker
 Lübeckerin
 Lübeckerinnen
 Lübeckern
+lübisch
+lübische
+lübischem
+lübischen
+lübischer
+lübisches
+lübsch
+lübsche
+lübschem
+lübschen
+lübscher
+lübsches
 Magdeburg
 Magdeburger
 Magdeburgerin
@@ -529,6 +592,18 @@ Pirmasens
 Plauener
 Plauenerin
 Plauenerinnen
+plauensch
+plauensche
+plauenschem
+plauenschen
+plauenscher
+plauensches
+plauisch
+plauische
+plauischem
+plauischen
+plauischer
+plauisches
 Potsdam
 Potsdamer
 Potsdamerin
@@ -562,20 +637,38 @@ Saarlouiser
 Salzburger
 Salzburgerin
 Salzburgerinnen
-salzburgerisch salzburgerischen
-salzburgerische salzburgerischen
+salzburgerisch
+salzburgerische
 salzburgerischem
-salzburgerischer salzburgerischeren
-salzburgerischere salzburgerischeren
+salzburgerischen
+salzburgerischer
+salzburgerischere
 salzburgerischerem
+salzburgerischeren
 salzburgerischerer
-salzburgisch salzburgischen
-salzburgische salzburgischen
+salzburgerischeres
+salzburgerisches
+salzburgerischste
+salzburgerischstem
+salzburgerischsten
+salzburgerischster
+salzburgerischstes
+salzburgisch
+salzburgische
 salzburgischem
-salzburgischer salzburgischeren
-salzburgischere salzburgischeren
+salzburgischen
+salzburgischer
+salzburgischere
 salzburgischerem
+salzburgischeren
 salzburgischerer
+salzburgischeres
+salzburgisches
+salzburgischste
+salzburgischstem
+salzburgischsten
+salzburgischster
+salzburgischstes
 Salzgitter
 Salzkotten
 Salzwedeler
@@ -622,6 +715,12 @@ Stadtlohn
 Staufer
 Stauferin
 Stauferinnen
+staufisch
+staufische
+staufischem
+staufischen
+staufischer
+staufisches
 Stendal
 Stockach
 Straelen
@@ -691,6 +790,23 @@ Weißwasser
 Weiterstadt
 Wienerin
 Wienerinnen
+wienerisch
+wienerische
+wienerischem
+wienerischen
+wienerischer
+wienerischere
+wienerischerem
+wienerischeren
+wienerischerer
+wienerischeres
+wienerisches
+wienerischst
+wienerischste
+wienerischstem
+wienerischsten
+wienerischster
+wienerischstes
 Wieners
 Wiesbaden
 Wiesbadener
@@ -711,6 +827,12 @@ Wolfsburgerinnen
 Wolfsburgern
 Wormser
 Wormserin
+wormsisch
+wormsische
+wormsischem
+wormsischen
+wormsischer
+wormsisches
 Würzburg
 Würzburgerin
 Würzburgerinnen

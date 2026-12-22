@@ -65,7 +65,7 @@ def main(arguments: list[str]) -> int:
         return 2
     door = Door(key_file, print)
     start = time.monotonic()
-    result = ask(door, RUN, filtered, today, names=FAMILY)
+    result = ask(door, RUN, filtered, today)
     seconds, used = time.monotonic() - start, door.stats()
     word = result.reason if isinstance(result, Failed) else "ok"
     print(f"Ergebnis: {word}")

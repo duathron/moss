@@ -763,16 +763,13 @@ def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
     return _request_body(settings.system, text, settings.schema, effort=settings.effort, max_tokens=settings.max_tokens)
 
 
-def ask(door: Door, run: str, filtered: Filtered, today: date, *, names: Sequence[Name]) -> Answer | Failed:
+def ask(door: Door, run: str, filtered: Filtered, today: date) -> Answer | Failed:
     """Send one filtered request and return its answer. The only way to the Claude API.
 
-    `names` is the list the filter got. The last check needs it; it can only stop more. A wrong call raises and sends
-    nothing. The placeholders stay in the answer: `privacy.restore` puts the names back.
+    The last check takes the names and the confirmed words from the filtered value, so no caller can open it. A wrong
+    call raises and sends nothing. The placeholders stay in the answer: `privacy.restore` puts the names back.
     """
     if type(door) is not Door:
         raise TypeError("a door is needed")
     body = request_bytes(run, filtered, today)
-    names = tuple(names)
-    if not all(type(n) is Name for n in names):
-        raise TypeError("names needed")
-    return door._call(run, body, filtered.counts, lambda: _is_safe(body, names, ()))
+    return door._call(run, body, filtered.counts, lambda: _is_safe(body, filtered.names, filtered.plain_words))

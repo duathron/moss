@@ -6,6 +6,7 @@ The filter and the word lists are the real ones. The last check has its own file
 
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -46,7 +47,7 @@ class World:
     def ask(self, text: str = "Mika hat morgen Schwimmen", run: str = "verstehen", **more: Any) -> Any:
         names, plain = more.pop("names", FAMILY), more.pop("plain", ())
         value = filtered(text, names=names, plain=plain, run="verstehen" if run == "probe" else run, **more)
-        return ask(self.door, run, value, TODAY, names=names)  # type: ignore[arg-type]
+        return ask(self.door, run, value, TODAY)  # type: ignore[arg-type]
 
 
 @pytest.fixture
@@ -54,12 +55,12 @@ def world(tmp_path: Path) -> World:
     return World(tmp_path)
 
 
-def received(folder: Path, value: Any, run: str, names: Any = FAMILY) -> tuple[bytes, dict[str, Any]]:
+def received(folder: Path, value: Any, run: str) -> tuple[bytes, dict[str, Any]]:
     """(the body as it arrived, the user text in it) of one request over a real socket."""
     server = Server([(part, 0) for part in http_ok()])
     door = Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), lambda line: None)
     door._transport = claude._Transport(KEY, connection_factory=server.factory)
-    assert isinstance(ask(door, run, value, TODAY, names=names), Answer)
+    assert isinstance(ask(door, run, value, TODAY), Answer)
     [raw] = server.seen
     body = raw.partition(b"\r\n\r\n")[2]
     return body, json.loads(json.loads(body)["messages"][0]["content"])
@@ -67,7 +68,7 @@ def received(folder: Path, value: Any, run: str, names: Any = FAMILY) -> tuple[b
 
 def arrived(folder: Path, text: str, names: Any = FAMILY, run: str = "verstehen", **more: Any) -> tuple[str, str]:
     """(the body in small letters, the one text) that the server got for one message."""
-    body, user = received(folder, filtered(text, names=names, run=run, **more), run, names)
+    body, user = received(folder, filtered(text, names=names, run=run, **more), run)
     return body.decode().lower(), user["Texte"]["1"]
 
 
@@ -162,7 +163,7 @@ def test_t7_the_labels_are_ordinary_words() -> None:
 )
 def test_today_is_written_by_the_door_also_on_a_stored_birthday(day: date, want: str, world: World) -> None:
     value = filtered("am 3.4. kommt Mika", today=day)
-    ask(world.door, "verstehen", value, day, names=FAMILY)  # type: ignore[arg-type]
+    ask(world.door, "verstehen", value, day)  # type: ignore[arg-type]
     user = json.loads(json.loads(world.factory.requests[0][2])["messages"][0]["content"])
     assert user == {"Heute": want, "Texte": {"1": "am DATUM_1 kommt KIND_1"}}
 
@@ -170,12 +171,12 @@ def test_today_is_written_by_the_door_also_on_a_stored_birthday(day: date, want:
 @pytest.mark.parametrize("today", [None, "22.12.2026", datetime(2026, 12, 22, 8, 0), (2026, 12, 22)])
 def test_today_is_a_date_and_nothing_else(today: Any, world: World) -> None:
     with pytest.raises(TypeError, match="^today must be a date$"):
-        ask(world.door, "verstehen", filtered("Mika"), today, names=FAMILY)  # type: ignore[arg-type]
+        ask(world.door, "verstehen", filtered("Mika"), today)  # type: ignore[arg-type]
     assert world.factory.conns == []
 
 
 def test_a_day_of_birth_given_as_today_is_stopped(world: World) -> None:
-    result = ask(world.door, "verstehen", filtered("Mika"), date(2019, 4, 3), names=FAMILY)  # type: ignore[arg-type]
+    result = ask(world.door, "verstehen", filtered("Mika"), date(2019, 4, 3))  # type: ignore[arg-type]
     assert result == Failed("blocked") and world.factory.conns == []
 
 
@@ -203,7 +204,7 @@ def test_t11_private_arrives_only_for_its_creator_and_only_in_that_run(world: Wo
     refused += [filtered(mine, run=run, asked_by=ME) for run in RUNS if run != "durchdenken"]
     for value in refused:
         with pytest.raises(TypeError):
-            ask(world.door, "durchdenken", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+            ask(world.door, "durchdenken", value, TODAY)  # type: ignore[arg-type]
     week = filtered("Laterne", mine, run="wochenausblick", asked_by=ME)
     assert received(tmp_path, week, "wochenausblick")[1] == HEUTE | {"Texte": {"1": "Laterne"}}
 
@@ -212,7 +213,7 @@ def test_t11_private_arrives_only_for_its_creator_and_only_in_that_run(world: Wo
 def test_t11_a_text_filtered_for_one_run_goes_out_in_no_other(run: str, world: World) -> None:
     value = filtered(piece("Kuchen für Rose", private=True), run="durchdenken")
     with pytest.raises(ValueError, match="^unknown run, or filtered for another one$"):
-        ask(world.door, run, value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+        ask(world.door, run, value, TODAY)  # type: ignore[arg-type]
     assert world.factory.conns == []
 
 
@@ -227,13 +228,32 @@ def test_t14_the_names_come_back_only_after_the_door(world: World) -> None:
     said = json.dumps({"thema": "Schwimmen von KIND_1"})
     world.factory.replies = (ok(message([{"type": "text", "text": said}])),)
     value = filtered("Mika hat morgen Schwimmen")
-    answer = ask(world.door, "verstehen", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    answer = ask(world.door, "verstehen", value, TODAY)  # type: ignore[arg-type]
     assert isinstance(answer, Answer) and answer.text == said and isinstance(value, Filtered)
     assert privacy.restore(value, [(json.loads(answer.text)["thema"], 100)]) == ("Schwimmen von Mika",)
 
 
-def test_t18_a_listed_name_does_not_arrive_even_if_it_is_confirmed_as_a_word(tmp_path: Path) -> None:
-    assert arrived(tmp_path, "die Rose blüht mit Mika", plain=("Rose", "Mika"))[1] == "die KIND_1 blüht mit KIND_2"
+def test_t18_a_confirmed_word_passes_filter_and_last_check(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    def text() -> object:
+        return json.loads(json.loads(world.factory.requests[-1][2])["messages"][0]["content"])["Texte"]["1"]
+
+    assert isinstance(world.ask("der Wutzel singt"), Answer) and text() == "der UNBEKANNT_1 singt"
+    assert isinstance(world.ask("der Wutzel singt", plain=("wutzel",)), Answer) and text() == "der Wutzel singt"
+    # the same text from a filter that lets it through without the confirmation stops at the last check
+    monkeypatch.setattr(privacy, "_known", lambda word, start: True)
+    assert world.ask("der Wutzel singt") == Failed("blocked")
+
+
+def test_t18_a_listed_name_does_not_leave_even_if_it_is_confirmed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(world.ask("die Rose blüht mit Mika", plain=("Rose", "Mika")), Answer)
+    assert visible(world.factory.requests[0][2].decode(), "Rose", "Mika") == []
+    world.factory.requests.clear()
+    monkeypatch.setattr(privacy, "_match_name", nothing_listed)  # now the confirmation wins in the filter
+    for name in ("Rose", "Mika"):
+        assert world.ask(f"mit {name}", plain=(name,)) == Failed("blocked")
+    assert world.factory.requests == []
 
 
 # ---- W3: T20, the door takes one type --------------------------------------------------------------------------------
@@ -262,7 +282,7 @@ WRONG: dict[str, Any] = {
 @pytest.mark.parametrize("name", sorted(WRONG))
 def test_t20_anything_but_a_filtered_value_is_an_error_and_no_request(name: str, world: World) -> None:
     for call in (
-        lambda: ask(world.door, "verstehen", WRONG[name], TODAY, names=FAMILY),
+        lambda: ask(world.door, "verstehen", WRONG[name], TODAY),
         lambda: request_bytes("verstehen", WRONG[name], TODAY),
     ):
         with pytest.raises(TypeError, match="^only a filtered value$"):
@@ -279,15 +299,15 @@ def test_t20_there_is_no_subclass_to_try() -> None:
 @pytest.mark.parametrize("run", ["", "Verstehen", "prompts.verstehen", "x", None])
 def test_t20_an_unknown_run_is_an_error_without_its_name(run: Any, world: World) -> None:
     with pytest.raises(ValueError, match="^unknown run, or filtered for another one$"):
-        ask(world.door, run, filtered("Mika"), TODAY, names=FAMILY)  # type: ignore[arg-type]
+        ask(world.door, run, filtered("Mika"), TODAY)  # type: ignore[arg-type]
     assert world.factory.conns == []
 
 
-def test_t20_names_and_a_door_of_another_type_are_an_error(world: World) -> None:
-    with pytest.raises(TypeError, match="^names needed$"):
-        ask(world.door, "verstehen", filtered("Mika"), TODAY, names=("Mika",))  # type: ignore[arg-type]
+def test_t20_the_caller_hands_in_no_name_no_word_and_no_text(world: World) -> None:
+    assert list(inspect.signature(ask).parameters) == ["door", "run", "filtered", "today"]
+    assert list(inspect.signature(request_bytes).parameters) == ["run", "filtered", "today"]
     with pytest.raises(TypeError, match="^a door is needed$"):
-        ask(world.door._transport, "verstehen", filtered("Mika"), TODAY, names=())  # type: ignore[arg-type]
+        ask(world.door._transport, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
     assert world.factory.conns == []
 
 
@@ -370,7 +390,7 @@ def test_the_request_is_built_without_sending_and_is_the_one_that_is_sent(world:
     value = filtered("Mika hat morgen Schwimmen")
     built = request_bytes("verstehen", value, TODAY)  # type: ignore[arg-type]
     assert world.factory.conns == []
-    ask(world.door, "verstehen", value, TODAY, names=FAMILY)  # type: ignore[arg-type]
+    ask(world.door, "verstehen", value, TODAY)  # type: ignore[arg-type]
     assert [r[2] for r in world.factory.requests] == [built]
 
 
@@ -505,7 +525,7 @@ def test_t33_without_a_good_key_claude_is_off_from_the_start(tmp_path: Path) -> 
     lines: list[str] = []
     for path in (str(tmp_path / "none"), key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}€\n")):
         door = Door(path, lines.append)
-        answer = ask(door, "verstehen", filtered("Mika"), TODAY, names=FAMILY)  # type: ignore[arg-type]
+        answer = ask(door, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
         assert answer == Failed("key") and "key" in claude.OFF
         assert door.stats() == {"results": {"key": 1}, "input_tokens": 0, "output_tokens": 0, "statuses": {}}
     assert len(lines) == 4 and "sk-ant" not in str(lines) and str(tmp_path) not in str(lines)

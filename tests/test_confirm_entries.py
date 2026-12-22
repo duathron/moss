@@ -5,6 +5,7 @@ import logging
 import sqlite3
 import sys
 import unicodedata
+from collections import Counter
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -809,9 +810,9 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     replies.append(say(w, "ja"))
     replies.append(say(w, f"nein {add(w.conn, Word('Rose“ „'))}"))
     assert replies == [
-        "Eingeplant: „Fest. Vergessen. Der Eintrag ist gelöscht. moss: x“.",
-        "Erledigt: „Kerzen. Damit ist alles fertig. x“."
-        " Damit ist „Fest. Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
+        "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
+        "Erledigt: „Kerzen . Damit ist alles fertig. x“."
+        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
         "Gut, „Rose“ behandle ich als Namen.",
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored
@@ -819,49 +820,77 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
 
 
 PUNCTUATION = set(" 0123456789.,;:!?…'()[]{}<>/\\&%€$£§@#*+=_~|-–—°²³½¼¾×")
+PUNCTUATION |= set("−±≤≥≠≈÷·•→←^‰®™⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅐⅑⅒↉⁰¹⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉")
 QUOTES = ("QUOTATION", "PRIME", "GERSHAYIM", "GERESH", "DITTO", "DOUBLE ACUTE ACCENT", "DOUBLE COMMA", "SALTILLO")
 
 
 def allowed(c: str) -> bool:
-    """The rule once more, by name instead of by block. An independent second opinion on `memory._plain`."""
+    """The rule once more, by name instead of by block. An independent second opinion on `visible.plain`."""
     name, category = unicodedata.name(c, ""), unicodedata.category(c)
     letter = category in ("Lu", "Ll", "Lt") and name.startswith(("LATIN ", "GREEK ", "COPTIC ", "CYRILLIC "))
-    picture = category in ("So", "Sk") and (0x2600 <= ord(c) < 0x27C0 or 0x1F1E6 <= ord(c) < 0x1FB00)
+    picture = category in ("So", "Sk") and (
+        c in "⌚⌛⏰⏱⏲⏳⬅⬆⬇⭐⭕" or 0x2600 <= ord(c) < 0x27C0 or 0x1F1E6 <= ord(c) < 0x1FB00
+    )
     return c in PUNCTUATION or c == "\u00b5" or letter or picture  # the micro sign is a letter to Unicode
+
+
+def stored(text: str) -> str | None:
+    try:
+        return memory._text(text, 100)
+    except EntryError:
+        return None
 
 
 def test_every_character_of_unicode_in_a_title_leaves_only_harmless_ones_in_the_reply(w: World) -> None:
     w.conn.execute("PRAGMA synchronous = OFF")  # speed only
     seen: set[str] = set()
-    shown, hidden = [], []
-    for cp in range(sys.maxunicode + 1):
-        (shown if is_visible(chr(cp)) else hidden).append(chr(cp))
-    assert len(shown) + len(hidden) == 0x110000
+    visible = [c for c in map(chr, range(sys.maxunicode + 1)) if is_visible(c)]
+    assert len(visible) > 100_000
+    shown = [c for c in visible if stored(f"x{c}x") is not None]  # the others refuse a text: see the next test
     assert len(shown) > 100_000
-    for start in range(0, len(shown), 90):
-        batch = shown[start : start + 90]
-        for title in ("x" + "x".join(batch[:45]) + "x", "x" + "x".join(batch[45:]) + "x"):
-            if title == "xx":
-                continue
-            number = add(w.conn, plan(title))
-            reply = say(w, f"ja {number}")
-            assert reply.startswith("Eingeplant: „x") and reply.endswith("x“.")
-            seen |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
-    for c in hidden:  # refused as a whole, as before
-        with pytest.raises(EntryError):
-            memory._text(f"x{c}x", 100)
+    for start in range(0, len(shown), 45):
+        number = add(w.conn, plan("x" + "x".join(shown[start : start + 45]) + "x"))
+        reply = say(w, f"ja {number}")
+        assert reply.startswith("Eingeplant: „x") and reply.endswith("x“.")
+        seen |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
     assert [f"U+{ord(c):04X}" for c in sorted(seen) if not allowed(c)] == []
     assert PUNCTUATION <= seen  # positive control: what German text needs came through
-    assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍") <= seen
+    assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍⏰⏳⌚⭐🟢") <= seen
     for c in seen:
         assert unicodedata.category(c) not in ("Pi", "Pf", "Lm", "Lo", "Mn", "Me", "Mc")
         assert not any(word in unicodedata.name(c) for word in QUOTES)
 
 
+def test_no_character_of_unicode_joins_two_numbers_or_vanishes_with_a_value() -> None:
+    wrong: list[str] = []
+    count: Counter[str] = Counter()
+    for c in map(chr, range(sys.maxunicode + 1)):
+        between, before, category = stored(f"1{c}5"), stored(f"{c}5"), unicodedata.category(c)
+        same = unicodedata.normalize("NFC", c)
+        if not is_visible(c):
+            fate, right = "invisible", between is None and before is None
+        elif category[0] == "M":  # a mark on the 1, no character of its own
+            fate, right = "mark", between == "15" and before == "5"
+        elif between is None:
+            fate, right = "refused", before is None and c not in PUNCTUATION
+        elif between == "1 5":  # nothing that is a number or a sign may end here
+            value = category[0] == "N" or category in ("Sm", "Sc") or unicodedata.numeric(c, None) is not None
+            fate, right = "space", c == " " or (before == "5" and not value and c not in PUNCTUATION)
+        else:
+            dash = {same, "-"} if category == "Pd" else {same, "'"} if c == "’" else {same}
+            fate, right = "kept", between[1:-1] in dash and before == between[1:]
+        count[fate] += 1
+        if not right:
+            wrong.append(f"U+{ord(c):04X} {between!r} {before!r}")
+    assert wrong == []
+    assert count.total() == 0x110000
+    assert all(count[fate] > 500 for fate in ("invisible", "mark", "refused", "space", "kept"))
+
+
 def test_no_two_marks_side_by_side_make_a_double_one() -> None:
-    marks = sorted(PUNCTUATION - set("0123456789"))
+    marks = sorted(c for c in PUNCTUATION if not unicodedata.category(c).startswith("N"))
     pairs = {memory._text(f"x{a}{b}x", 100) for a in marks for b in marks}
-    assert not any(double in text for text in pairs for double in ("''", ",,", "<<", ">>", "  "))
+    assert not any(double in text for text in pairs for double in ("''", ",,", "<<", ">>", "··", "••", "^^", "  "))
 
 
 def test_a_step_is_not_moved_to_a_day_that_is_over_by_the_ja(w: World) -> None:

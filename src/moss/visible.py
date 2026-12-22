@@ -30,11 +30,18 @@ HIDDEN: Final = frozenset(
 )
 
 # What a stored text may consist of, besides letters, emoji and dashes: see `plain`.
-_KEPT: Final = frozenset(" 0123456789.,;:!?…'()[]{}<>/\\&%€$£§@#*+=_~|–—°²³½¼¾×")
+_KEPT: Final = frozenset(
+    " 0123456789.,;:!?…'()[]{}<>/\\&%‰€$£§@#*+=_~|^–—°·•®™×÷−±≤≥≠≈→←⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞↉"
+)
 _LETTERS: Final = ((0x0041, 0x052F), (0x1E00, 0x1FFF))  # the blocks of Latin, Greek and Cyrillic
-_EMOJI: Final = ((0x2600, 0x27BF), (0x1F1E6, 0x1F1FF), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF), (0x1F900, 0x1FAFF))
+_EMOJI: Final = (
+    *((0x231A, 0x231B), (0x23F0, 0x23F3), (0x2600, 0x27BF), (0x2B05, 0x2B07), (0x2B50, 0x2B50), (0x2B55, 0x2B55)),
+    *((0x1F1E6, 0x1F1FF), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF), (0x1F7E0, 0x1F7EB), (0x1F900, 0x1FAFF)),
+)
 _EMOJI_LOOK: Final = "\ufe0f"  # asks for the coloured picture; only behind an emoji
-_RUN: Final = re.compile(r"([',<> ])\1+")  # two of them side by side look like one double quotation mark; or a gap
+_APOSTROPHES: Final = "´`\u02bc\u2018"  # typed instead of the apostrophe
+# Two of them side by side look like one double quotation mark; or a gap.
+_RUN: Final = re.compile(r"([',<>·•^ ])\1+")
 
 
 def is_visible(c: str) -> bool:
@@ -59,26 +66,38 @@ def _within(c: str, blocks: tuple[tuple[int, int], ...]) -> bool:
     return any(first <= ord(c) <= last for first, last in blocks)
 
 
-def plain(text: str) -> str:
+def _is_letter(c: str) -> bool:
+    return unicodedata.category(c) in ("Lu", "Ll", "Lt") and _within(c, _LETTERS)
+
+
+def _has_value(c: str) -> bool:
+    """True for a number, a sign, a currency, and for another form of a kept character (a full-width %, one-sign °C)."""
+    if unicodedata.category(c) in ("Sm", "Sc") or unicodedata.numeric(c, None) is not None:  # so all of Nd, Nl and No
+        return True
+    return any(x != " " and (x in _KEPT or _is_letter(x)) for x in unicodedata.normalize("NFKC", c))
+
+
+def plain(text: str) -> str | None:
     """Only what is known to be harmless stays, so that a text can never look like the end of a quotation of moss.
 
-    An unknown mark, accent or modifier falls away, any other unknown character becomes a space.
+    A combining mark falls away, any other unknown character becomes a space, so that nothing is joined. None if a
+    number or a sign would be lost: the text would say something else.
     """
+    text = unicodedata.normalize("NFC", text).replace("\u2019", "'")  # what a phone types for the apostrophe
     out: list[str] = []
     emoji = False  # was the character before an emoji?
-    for c in unicodedata.normalize("NFC", text).replace("\u2019", "'"):  # what a phone types for the apostrophe
+    for i, c in enumerate(text):
         category = unicodedata.category(c)
         picture = category in ("So", "Sk") and _within(c, _EMOJI) and "QUOTATION" not in unicodedata.name(c, "")
-        if (
-            c in _KEPT
-            or picture
-            or (category in ("Lu", "Ll", "Lt") and _within(c, _LETTERS))
-            or (c == _EMOJI_LOOK and emoji)
-        ):
+        if c in _KEPT or picture or _is_letter(c) or (c == _EMOJI_LOOK and emoji):
             out.append(c)
         elif category == "Pd":
             out.append("-")
-        elif category[0] not in "PM" and category not in ("Lm", "Sk"):
+        elif c in _APOSTROPHES and 0 < i < len(text) - 1 and _is_letter(text[i - 1]) and _is_letter(text[i + 1]):
+            out.append("'")
+        elif _has_value(c):
+            return None
+        elif not is_mark(c):
             out.append(" ")
         emoji = picture
     return _RUN.sub(r"\1", "".join(out)).strip()

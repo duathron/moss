@@ -258,7 +258,7 @@ def _text(value: str, limit: int) -> str:
     if type(value) is not str or not scheduler.text_ok(value):
         raise EntryError from None
     kept = plain(value)
-    if len(kept) > limit or not scheduler.text_ok(kept):
+    if kept is None or len(kept) > limit or not scheduler.text_ok(kept):
         raise EntryError from None
     return kept
 

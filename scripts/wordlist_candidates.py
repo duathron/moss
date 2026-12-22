@@ -8,7 +8,8 @@ https://data.stadt-zuerich.ch/dataset/NAME/download/FILE:
 - surnames: bev_bestand_nachnamen_stadtquartier_od3710, BEV371OD3710.csv
 
 A candidate is a name that is in the unchanged word list in any case, alone or with an ending of plan D7. The output is
-a count per group; `--show` prints the names of one group for a review by hand.
+a count per group; `--show` prints the names of one group for a review by hand, with other characters than letters,
+spaces, dots, apostrophes and hyphens as escapes. A file that is not such a table ends with one line and exit code 1.
 """
 
 import argparse
@@ -34,8 +35,16 @@ def read_names(path: Path, column: str) -> list[str]:
     with path.open(encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
         if column not in (reader.fieldnames or ()):
-            raise ValueError(f"no column {column} in {path.name}")
-        return sorted({row[column] for row in reader})
+            raise ValueError(f"no column {column}")
+        names = {row[column] for row in reader}
+    if None in names:
+        raise ValueError("a row is too short")
+    return sorted(names)
+
+
+def printable(name: str) -> str:
+    """The name with every character that could hide or reorder text in a terminal as an escape."""
+    return "".join(c if c.isalpha() or c in " .'’-" else ascii(c)[1:-1] for c in name)
 
 
 def spellings(vocabulary: words.Vocabulary) -> dict[str, list[str]]:
@@ -68,12 +77,16 @@ def main(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     by_fold = spellings(words.load())
     for path, column in zip((args.vornamen, args.nachnamen), COLUMNS, strict=True):
-        names = read_names(path, column)
+        try:
+            names = read_names(path, column)
+        except (OSError, ValueError, csv.Error) as exc:
+            print(f"{printable(path.name)}: not readable ({type(exc).__name__})", file=sys.stderr)
+            return 1
         groups = {name: group(name, by_fold) for name in names}
         counts = " ".join(f"{g}={sum(found == g for found in groups.values())}" for g in GROUPS)
         print(f"{column}: names={len(names)} candidates={sum(g is not None for g in groups.values())} {counts}")
         if args.show:
-            print(" ".join(name for name, found in groups.items() if found == args.show))
+            print(" ".join(printable(name) for name, found in groups.items() if found == args.show))
     return 0
 
 

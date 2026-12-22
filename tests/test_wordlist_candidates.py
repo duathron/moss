@@ -44,7 +44,34 @@ def test_show_prints_one_group(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert capsys.readouterr().out.splitlines()[1::2] == ["Nur", "Koch"]
 
 
-def test_a_file_without_the_column_is_refused(tmp_path: Path) -> None:
+def test_show_prints_invisible_characters_as_escapes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    args = files(tmp_path, "Lau\u200bra Lau\u202era Lau\x07ra", "Koch")
+    assert load().main([*args, "--show", "blocked"]) == 0
+    out = capsys.readouterr().out
+    assert "Lau\\u200bra" in out and "Lau\\u202era" in out
+    assert all(c.isprintable() or c == "\n" for c in out)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"Name\nLaura\n",
+        b"Jahrgang,Vorname\n1990\n",
+        b"Vorname\n\xff\xfe\n",
+        b"Vorname\n" + b"a" * 140_000 + b"\n",
+        None,
+    ],
+    ids=["no column", "short row", "not UTF-8", "huge field", "no file"],
+)
+def test_a_broken_file_ends_with_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: bytes | None
+) -> None:
     first, last = files(tmp_path, "Laura", "Koch")
-    with pytest.raises(ValueError, match=r"no column Vorname in nachnamen\.csv"):
-        load().main([last, first])
+    if content is None:
+        first = str(tmp_path / "gone.csv")
+    else:
+        Path(first).write_bytes(content)
+    assert load().main([first, last]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(f"{Path(first).name}: not readable (") and captured.err.count("\n") == 1

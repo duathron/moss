@@ -978,6 +978,7 @@ Cause = Literal[
     "timeout",
     "answer",  # there is one, and nothing of it may be used
     "filter",  # the filter or the last check let nothing out
+    "memory",  # the names cannot be read, so nothing may leave until the memory is repaired; trying again is no use
     "health",  # what a parent wrote is about health: nothing was sent
     "unknown",  # no such plan for this person
     "over",  # the plan is done, rejected or expired, or changed while Claude was thinking
@@ -1494,8 +1495,8 @@ def think(
     today = _today(now)
     try:
         sheet = _Sheet(conn, "durchdenken", asked_by if order.private else None, today)
-    except ValueError:  # the list of names cannot be read
-        return Result("filter")
+    except ValueError:
+        return Result("memory")
     text = order.text
     letter = order.origin == "text"
     subject = Subject(order.origin, order.day, order="" if letter else text, letter=text if letter else "")
@@ -1567,7 +1568,7 @@ def refine(
     try:
         sheet = _Sheet(conn, "durchdenken", asked_by if entry.private else None, today)
     except ValueError:
-        return Result("filter")
+        return Result("memory")
     subject = Subject(
         "person",
         plan.target_on if plan.target_fixed else None,
@@ -1703,6 +1704,7 @@ class Week:
     blocks: tuple[Block, ...]
     birthdays: tuple[Event, ...]
     rest: tuple[Leftover, ...]
+    cause: Cause | None = None  # only "memory": then there is no block
 
 
 @dataclass(frozen=True, repr=False)
@@ -1760,7 +1762,7 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
         names = family.for_filter(conn)[0]
     except ValueError:  # the list of names cannot be read: nothing may be sent, and nothing gets lost
         coming = _coming(calendar, (), today)
-        return Week((), (), tuple(_leftover(conn, e, "unjudged", ()) for e in coming))
+        return Week((), (), tuple(_leftover(conn, e, "unjudged", ()) for e in coming), "memory")
     known = _every_plan(conn, now)
     events, rest = [], []
     for event in _coming(calendar, names, today):
@@ -1792,7 +1794,7 @@ def judge(
     try:
         sheet = _Sheet(conn, "wochenausblick", None, today)
     except ValueError:
-        return Judged("filter", rest=tuple(_leftover(conn, e, "unjudged", ()) for e in block.events))
+        return Judged("memory", rest=tuple(_leftover(conn, e, "unjudged", ()) for e in block.events))
     names = sheet.names
     events = []
     for event in block.events:  # an unknown word beside a present is not asked about: the question would tell
@@ -1882,7 +1884,7 @@ def think_pick(
     try:
         sheet = _Sheet(conn, "durchdenken", None, today)
     except ValueError:
-        return Result("filter", leftover=_leftover(conn, pick, "unjudged", ()))
+        return Result("memory", leftover=_leftover(conn, pick, "unjudged", ()))
     names = sheet.names
 
     def without(cause: Cause, dropped_gifts: int = 0) -> Result:

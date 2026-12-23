@@ -485,12 +485,18 @@ def test_f39_unknown_words_of_the_calendar_are_asked_once_and_no_others(conn: sq
     assert proposals(conn) == 1
 
 
-def test_the_week_without_a_readable_list_of_names(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(conn: sqlite3.Connection) -> Any:
-        raise ValueError
-
-    monkeypatch.setattr(thinking.family, "for_filter", broken)
-    found = week(conn, on("Turnfest"))
-    assert found.blocks == () and reasons(found.rest) == [("Turnfest", "unjudged")]
+def test_with_a_damaged_memory_nothing_is_sent_and_the_cause_says_so(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = add(conn, plan())
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute("UPDATE fact SET name = '' WHERE name = 'Oma Erna'")
     event = Event(SOON, None, "Turnfest")
-    assert judge(conn, Block((event,), True)).cause == "filter" and pick(conn, event).cause == "filter"
+    before = dump(conn)
+    found = week(conn, on("Turnfest"))
+    assert (found.blocks, found.cause, reasons(found.rest)) == ((), "memory", [("Turnfest", "unjudged")])
+    judged = judge(conn, Block((event,), True))
+    assert (judged.cause, reasons(judged.rest)) == ("memory", [("Turnfest", "unjudged")])
+    order = thinking.Order("Theater mit Mika", "person", None, False)
+    assert thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW) == thinking.Result("memory")
+    assert thinking.refine(conn, DOOR, number, (), (), asked_by=M1, now=NOW) == thinking.Result("memory")
+    assert pick(conn, event).cause == "memory" and reasons([pick(conn, event).leftover]) == [("Turnfest", "unjudged")]
+    assert fake.sent == [] and dump(conn) == before

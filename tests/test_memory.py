@@ -47,7 +47,7 @@ def test_t19_a_complete_entry_is_stored_as_a_proposal(w: World, kind: str) -> No
     assert (got.private, got.health, got.created_at, got.replaces) == (False, True, NOW, None)
     assert (got.asked_again_at, got.decided_by, got.decided_at, got.finished_at) == (None, None, None, None)
     if kind == "plan":
-        assert [s.id for s in got.content.steps] == [1, 2]
+        assert [s.id for s in got.content.steps] == [number + 1, number + 2]
         got = replace(got, content=replace(got.content, steps=tuple(replace(s, id=None) for s in got.content.steps)))
     assert got.content == SAMPLES[kind]
     assert w.conn.in_transaction is False

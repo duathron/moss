@@ -435,12 +435,12 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     assert (demo.returncode, demo.stderr) == (0, b"")
     assert demo.stdout.decode().splitlines() == [
         "1 Plan Laternenfest",
-        "2 Rhythm Papiertonne",
-        "3 Stock Katzenfutter",
-        "4 Fact Lena Muster",
-        "5 Word Halskette",
+        "4 Rhythm Papiertonne",
+        "5 Stock Katzenfutter",
+        "6 Fact Lena Muster",
+        "7 Word Halskette",
     ]
-    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nja\nja 1\nnein 2\nja 1\n")
+    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nja\nja 1\nnein 4\nja 1\n")
     assert (second.returncode, second.stderr) == (0, b"")
     before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
     assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
@@ -452,9 +452,9 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     c = sqlite3.connect(p)
     assert c.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == [
         (1, "active"),
-        (3, "proposed"),
-        (4, "proposed"),
         (5, "proposed"),
+        (6, "proposed"),
+        (7, "proposed"),
     ]
     assert c.execute("SELECT text FROM reminder").fetchall() == [("den Zahnarzt",)]
     c.close()

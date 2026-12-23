@@ -332,9 +332,8 @@ def test_m3_moss_itself_changes_what_it_wants(w: World) -> None:
     lena = child(w)
     (old,) = due(w)
     mine = replace(content(w, old), end_on=None)
-    assert content(w, memory.propose_change(w.conn, SHARED, old, mine, health=True, now=at(START))) == replace(
-        mine, steps=content(w, old + 1).steps
-    )
+    new = memory.propose_change(w.conn, SHARED, old, mine, health=True, now=at(START))
+    assert content(w, new) == replace(mine, steps=content(w, new).steps)
     (again,) = due(w)
     fact = memory.entry(w.conn, SHARED, lena)
     assert fact is not None and isinstance(fact.content, Fact)
@@ -362,7 +361,7 @@ def test_m3_a_first_day_after_the_latest_one_is_refused(w: World) -> None:
 
 def test_the_step_by_number_has_a_public_name(w: World) -> None:
     secret = active(w.conn, plan("Geschenk"), private=True)
-    found = memory.find_step(w.conn, M1, 2)
+    found = memory.find_step(w.conn, M1, secret + 2)
     assert found is not None and (found[0].id, found[1].title, found[2].text) == (secret, "Geschenk", "Kerzen kaufen")
-    assert memory.find_step(w.conn, M2, 2) is None
-    assert memory.find_step(w.conn, M1, 3) is None
+    assert memory.find_step(w.conn, M2, secret + 2) is None
+    assert memory.find_step(w.conn, M1, secret + 3) is None

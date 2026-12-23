@@ -92,6 +92,7 @@ STEP_TEXTS = {
 PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
 FORGOTTEN_TEXT = "Vergessen. Der Eintrag ist gelöscht."
 NOT_OPEN_TEXT = "Unter dieser Nummer ist kein Vorschlag offen."
+STEP_NUMBER_TEXT = "{n} ist ein Schritt, kein Vorschlag. Ist er gemacht, schreib: erledigt {n}."
 UNSEEN_TEXT = "Den hast du noch nicht ganz gesehen."  # above the whole proposal
 ENTRY_PAST_TEXT = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
 STEP_PAST_TEXT = "Der Tag ist schon vorbei. Ich habe nichts verschoben."

@@ -52,7 +52,7 @@ def w(tmp_path: Path) -> Iterator[World]:
     chat_plans._states.clear()
     world = World(tmp_path)
     c = world.conn
-    add(c, person("Leni"))  # an open question that is no plan; and no plan has the number of its own step
+    add(c, person("Leni"))  # an open question that is no plan
     for member, name in ((M1, "Anna Muster"), (M2, "Jonas")):
         number = add(c, person(name, nicknames=(), role="parent", born_on=None))
         assert link_person(c, member, number)
@@ -378,7 +378,7 @@ def test_with_one_number(w: World, form: str, me: int) -> None:
 @pytest.mark.parametrize("form", TWO)
 def test_with_two_numbers(w: World, form: str, me: int) -> None:
     f = Family(w, me)
-    start, known = f.saved(), sorted(f.steps())
+    start, known = f.saved(), sorted(f.plans() if form.startswith(("ja", "zeig")) else f.steps())
     named = sum(check_reply(f, start, form.format(a, b)) for a in known for b in known if a < b)
     assert named > 0 or form.startswith("verschiebe")
 

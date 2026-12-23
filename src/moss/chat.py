@@ -69,6 +69,7 @@ from moss.cli_text import (
     RESUMED_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    STEP_NUMBER_TEXT,
     STEP_PAST_TEXT,
     STEP_TEXTS,
     UNDONE_TEXTS,
@@ -156,7 +157,7 @@ def entry_text(answered: confirm.Answer) -> str:
     if outcome == "entry_expired" and action is not None:
         return ENTRY_EXPIRED_PREFIX + UNDONE_TEXTS[action]
     if outcome == "not_open":
-        return NOT_OPEN_TEXT
+        return STEP_NUMBER_TEXT.format(n=answered.step_id) if answered.about == "step" else NOT_OPEN_TEXT
     if outcome == "entry_past":
         return ENTRY_PAST_TEXT
     if outcome == "step_past":

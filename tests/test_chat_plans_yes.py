@@ -342,10 +342,14 @@ def test_t28_ok_without_an_open_proposal_settles(w: World) -> None:
 # ---- T29: the old number after a change ------------------------------------------------------------------------------
 
 
+def latest(w: World) -> int:
+    return int(w.reader.execute("SELECT max(id) FROM entry").fetchone()[0])
+
+
 def changed(w: World, private: bool = False) -> tuple[int, int]:
     old = add(w.conn, plan(), private=private)
     assert say(w, f"ich {ids(w, old)[0]}").startswith("Du machst")
-    return old, old + 1
+    return old, latest(w)
 
 
 @pytest.mark.parametrize("member", [M1, M2])
@@ -364,8 +368,8 @@ def test_t29_the_latest_number_is_named(w: World) -> None:
     old, new = changed(w)
     say(w, f"beide {ids(w, new)[1]}")
     for number in (old, new):
-        assert say(w, f"ja {number}").endswith(f"Ansehen: zeig {new + 1}.")
-    set_status(w.conn, new + 1, "rejected")
+        assert say(w, f"ja {number}").endswith(f"Ansehen: zeig {latest(w)}.")
+    set_status(w.conn, latest(w), "rejected")
     assert say(w, f"ja {old}") == NOT_OPEN_TEXT
 
 

@@ -2849,6 +2849,11 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
 def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     if answered.outcome in ("activated", "rejected", "not_open", "entry_past"):  # the answers to a proposal
         _state(member_id).asked = None
+        if answered.about == "step" and answered.step_id is not None:
+            # the reply names `erledigt`: that needs no question then, and an `ok` ticks off no reminder
+            _note_named(member_id, now, [_cmd("erledigt", answered.step_id)])
+            _state(member_id).asked = _Asked("other", now)
+            return None
         if answered.entry_id is None:
             return None
         if answered.outcome == "not_open":

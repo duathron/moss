@@ -1182,12 +1182,13 @@ NOT_BOUND = (
         "Paul kommt! Mikas Geburtstag",
     ),
     *("Mikas Geburtstag planen. Nein, der Freundin!", "Mikas Geburtstag planen. Es wird voll"),
+    *("Mikas 7. Geburtstag", "Mikas 40. Geburtstag planen", "Bitte plane Mikas 5. Geburtstag", "Jonas 40. Geburtstag"),
     *("Mikas Geburtstag planen. Nein, vom Onkel", "Mikas Geburtstag planen. Kuchen in die Kita"),
     *("Mikas Geburtstag, bitte bitte", "Mikas bitte Geburtstag", "Bitte, Mikas Geburtstag", "Mikas Geburtstag,"),
 )
 FORMS = (
-    *("Mikas Geburtstag", "Mikas 7. Geburtstag", "Geburtstag von Mika", "Den Geburtstag von Mika planen"),
-    *("Bitte plane Mikas Geburtstag", "Feiern den Geburtstag von Mika", "Organisiere Mikas 7. Geburtstag"),
+    *("Mikas Geburtstag", "Mikas 6. Geburtstag", "Geburtstag von Mika", "Den Geburtstag von Mika planen"),
+    *("Bitte plane Mikas Geburtstag", "Feiern den Geburtstag von Mika", "Organisiere Mikas 6. Geburtstag"),
     *("Mikas Geburtstag feiern", "Mikas Geburtstag vorbereiten", "Mikas Geburtstag organisieren"),
     *("Mika hat Geburtstag", "Mika hat bald Geburtstag", "Mika wird 6", "Mika wird 6 Jahre", "Mika wird 6 Jahre alt"),
 )
@@ -1210,8 +1211,7 @@ def test_f8_one_more_word_keeps_the_stored_birthday_here(form: str) -> None:
     for extra in EXTRA:
         for i in range(len(words) + 1):
             text = " ".join([*words[:i], extra, *words[i:]])
-            if "Mikas 3. Geburtstag" not in text:  # that is a form too
-                assert day(text) is None, text
+            assert day(text) is None, text
 
 
 @pytest.mark.parametrize(("text", "day", "field"), [*BOUND, *((text, None, "") for text in NOT_BOUND)])
@@ -1254,6 +1254,19 @@ def test_f8_the_age_is_that_of_the_next_birthday(today: str, age: int) -> None:
     for n in range(1, 10):
         found = thinking._birthday_field([f"Mika wird {n}"], None, [MIKA], date.fromisoformat(today))
         assert found == ((4, 11) if n == age else None)
+        ordinal = thinking._birthday_field([f"Mikas {n}. Geburtstag"], None, [MIKA], date.fromisoformat(today))
+        assert ordinal == found
+
+
+def test_f8_a_number_without_a_known_year_of_birth_sends_no_day() -> None:
+    for text, field in (("Jonas' Geburtstag", (9, 3)), ("Jonas' 40. Geburtstag", None), ("Jonas wird 40", None)):
+        assert thinking._birthday_field([text], date(2027, 3, 9), NAMES, TODAY) == field
+
+
+@pytest.mark.parametrize("text", ["Mika wird {}", "Mikas {}. Geburtstag"])
+def test_f8_a_very_long_number_is_no_age(text: str) -> None:
+    for number in ("9" * 5000, "0" * 5000 + "6", "0006"):
+        assert thinking._birthday_field([text.format(number)], None, [MIKA], TODAY) is None
 
 
 def test_f8_a_first_birthday_is_one_year() -> None:
@@ -1283,6 +1296,12 @@ def test_f8_all_texts_of_the_run_have_to_agree(conn: sqlite3.Connection, fake: F
 # ---- D7: a deadline of both parents stays, or a step for both stands for it ------------------------------------------
 
 FEE = "Anzahlung leisten"
+
+
+def shared_questions(conn: sqlite3.Connection) -> list[str]:
+    kinds: tuple[Any, ...] = ("proposed", "active")
+    plans = [e.content for state in kinds for e in memory.entries(conn, SHARED, "plan", state)]
+    return [q for one in plans if isinstance(one, Plan) for q in one.questions]
 
 
 def shared_steps(conn: sqlite3.Connection) -> list[Step]:
@@ -1336,7 +1355,66 @@ def test_f26_whatever_claude_returns_a_shared_deadline_stays(
                 stays = (one.text, one.due_on) in now
                 kept += stays
                 assert stays or (text in [t for t, _ in now] and one.text == number)
+                gone = f"Die Frist am {one.due_on:%d.%m.%Y} steht nicht mehr im Plan: {one.text}. Ist das richtig?"
+                assert (gone in shared_questions(conn)) is (
+                    not stays and text != one.text and day != one.due_on.isoformat()
+                )
     assert kept
+
+
+GONE = "Die Frist am 01.02.2027 steht nicht mehr im Plan: Karten kaufen. Ist das richtig?"
+
+
+def test_f26_a_deadline_that_another_step_takes_away_is_named(conn: sqlite3.Connection, fake: Fake) -> None:
+    def guests(sent: Filtered) -> dict[str, Any]:
+        many = [question(f"Was macht Gast {n}?") for n in range(memory.MAX_QUESTIONS)]
+        wrong = step("Gäste empfangen", "2027-02-12", ersetzt=numbers(sent, thinking.OLD_STEP)[0])
+        return answer(wrong, fragen=many)
+
+    fake.answers = [guests]
+    result = refine(conn, add(conn, plan(questions=("Wer fährt?",))), "Am 12.2. kommen Gäste.")
+    now = content(conn, result.number)
+    assert now.questions[:3] == ("Wer fährt?", GONE, "Was macht Gast 0?")  # those of Claude give way
+    assert len(now.questions) == memory.MAX_QUESTIONS and result.dropped_questions == 2
+
+    def closed(sent: Filtered) -> dict[str, Any]:
+        (label,) = [n for n, text in enumerate(sent.texts, 1) if text == GONE]
+        return answer(step("Gäste empfangen", "2027-02-12"), fragen=[], geklaert=[label])
+
+    fake.answers = [closed]
+    assert result.number is not None
+    assert GONE not in content(conn, refine(conn, result.number, "Ja, das stimmt.").number).questions
+
+
+def test_f26_what_is_over_or_has_only_moved_is_not_named(conn: sqlite3.Connection, fake: Fake) -> None:
+    def moved(sent: Filtered) -> dict[str, Any]:
+        first, second = numbers(sent, thinking.OLD_STEP)
+        kept = step("karten  kaufen", "2027-02-12", ersetzt=first)
+        return answer(kept, step("Gäste rufen", "2027-02-12", ersetzt=second), fragen=[])
+
+    fake.answers = [moved]
+    result = refine(conn, add(conn, plan()), "Am 12.2. kommen Gäste.")
+    assert content(conn, result.number).questions == ()  # the second was no deadline
+    first = extension(conn, fake, active(conn, plan()), step(FEE, "2027-02-08"))
+    edited = replace(content(conn, first), steps=(Step(FEE, date(2027, 2, 8), True, "open"),))
+    changed = memory.propose_change(conn, M1, first, edited, health=False, now=NOW)
+    assert changed is not None
+    fake.answers = [answer(step(FEE, "2027-02-12"), fragen=[])]
+    now = content(conn, refine(conn, changed, "Am 12.2. zahlen wir an.").number)
+    assert [(s.text, s.due_on) for s in now.steps] == [(FEE, date(2027, 2, 12))] and now.questions == ()
+    thought = thinking._unchanged(plan(questions=("Wer fährt?",)), (), (), False)
+    for day, fixed, asked in ((TODAY - timedelta(days=1), True, 0), (TODAY, True, 1), (TODAY, False, 0)):
+        found = thinking._with_gone(thought, [Step(FEE, day, fixed, "open")], TODAY)
+        assert len(found.plan.questions) == len(found.question_gifts) == len(thought.plan.questions) + asked
+
+
+def test_f26_the_day_of_a_birthday_leaves_with_no_question(conn: sqlite3.Connection, fake: Fake) -> None:
+    gone = "Die Frist am 04.11.2027 steht nicht mehr im Plan: Kuchen für Mika backen. Ist das richtig?"
+    number = add(conn, plan("Feier", target_on=date(2027, 11, 6), questions=(gone,)))
+    fake.answers = [answer(zieltag="2027-11-06")]
+    refine(conn, number, "Ja.")
+    (left,) = [text for text in fake.sent[-1].texts if "steht nicht mehr im Plan" in text]
+    assert "04.11" not in left and "2027" not in left
 
 
 def test_f26_a_question_about_a_day_stays_until_a_step_for_both_has_it(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -1409,16 +1487,22 @@ def text_fields(schema: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]
 THINK_FIELDS = text_fields(durchdenken.SCHEMA)
 
 
+WEEK_FIELDS = text_fields(wochenausblick.SCHEMA)
+TOO_LONG = ". Bald ist es so weit" * 40  # longer than any text that is stored
+
+
 def test_the_free_texts_of_the_schemas_are_found() -> None:
+    assert [path[2] for path in WEEK_FIELDS] == ["titel", "anlass", "warum_jetzt"]
     assert (
         len(THINK_FIELDS) == 5 and ("warum_jetzt", "text") in THINK_FIELDS and ("schritte", 0, "text") in THINK_FIELDS
     )
 
 
+@pytest.mark.parametrize("more", ["", TOO_LONG], ids=["short", "too long"])
 @pytest.mark.parametrize("run", ["think", "proposal", "running"])
 @pytest.mark.parametrize("path", THINK_FIELDS, ids=str)
 def test_f22_every_text_of_an_answer_is_judged(
-    conn: sqlite3.Connection, fake: Fake, path: tuple[Any, ...], run: str
+    conn: sqlite3.Connection, fake: Fake, path: tuple[Any, ...], run: str, more: str
 ) -> None:
     def reply(sent: Filtered) -> dict[str, Any]:
         made = answer(step("Sache packen", "2027-02-01"), fragen=[question("Wer fährt?")])
@@ -1426,7 +1510,7 @@ def test_f22_every_text_of_an_answer_is_judged(
         place: Any = made
         for one in way:
             place = place[one]
-        place[last] = "Geschenk für ELTERNTEIL_1"
+        place[last] = "Geschenk für ELTERNTEIL_1" + more
         return made
 
     fake.answers = [reply]
@@ -1437,10 +1521,12 @@ def test_f22_every_text_of_an_answer_is_judged(
         number = add(conn, plan()) if run == "proposal" else active(conn, plan())
         result = refine(conn, number, said, by=M2)
     told = shared_words(conn)
-    assert result.is_secret and "Swarovski" not in told and "12.02.2027" not in told and "Geschenk" not in told
+    # an answer without a title or a step that can be stored is refused as a whole, so it tells nobody anything
+    assert result.is_secret or (more and result.cause == "answer")
+    assert "Swarovski" not in told and "12.02.2027" not in told and "Geschenk" not in told
 
 
-@pytest.mark.parametrize("path", text_fields(wochenausblick.SCHEMA), ids=str)
+@pytest.mark.parametrize("path", WEEK_FIELDS, ids=str)
 def test_f22_every_text_of_an_idea_is_judged(path: tuple[Any, ...]) -> None:
     idea: dict[str, Any] = {
         "titel": "Turnfest",
@@ -1452,9 +1538,17 @@ def test_f22_every_text_of_an_idea_is_judged(path: tuple[Any, ...]) -> None:
         "gleich_wie": None,
     }
     assert path[:2] == ("ideen", 0)
-    for text, stays in (("Turnfest", True), ("Geschenk für Erika", False)):
+    for text, stays in (("Turnfest", True), ("Geschenk für Erika", False), ("Geschenk für Erika" + TOO_LONG, False)):
         (*found,), _ = thinking.read_ideas({"ideen": [idea | {path[2]: text}]}, {}, (), NAMES, TODAY)
         assert (found != [] and found[0].gift is None) is stays
+
+
+def test_f22_a_reason_that_is_too_long_is_judged_and_then_left_out() -> None:
+    idea = {"titel": "Ausflug", "anlass": "Ausflug", "art": "anlass", "zieltag": TARGET, "gleich_wie": None}
+    idea |= {"geschenk_fuer": "jemand anderes"}
+    for start, kept in (("Bald", True), ("Eine Überraschung für Erika", False), ("Der Arzt hat es verordnet", None)):
+        found, _ = thinking.read_ideas({"ideen": [idea | {"warum_jetzt": start + TOO_LONG}]}, {}, (), NAMES, TODAY)
+        assert [(i.gift is None, i.why_now) for i in found] == ([] if kept is None else [(kept, "")])
 
 
 @pytest.mark.parametrize(

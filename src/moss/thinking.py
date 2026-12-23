@@ -896,11 +896,13 @@ def read_ideas(
         if title is None or occasion is None or day is None or day < today:
             dropped["invalid"] += 1
             continue
-        if _is_health(names, title, occasion, day_text(day), why_now):
+        # judged as Claude sent it: also a reason that is too long to keep may say that it is a present
+        texts = (title, occasion, raw["warum_jetzt"])
+        if _is_health(names, *texts, day_text(day)):
             dropped["health"] += 1
             continue
         days = [title, occasion, *(e.title for e in calendar if e.day <= day <= (e.last_day or e.day))]
-        gift = claimed_gift((title, occasion, why_now), names, raw[_GIFT_FIELD], day=days)
+        gift = claimed_gift(texts, names, raw[_GIFT_FIELD], day=days)
         idea = Idea(title, occasion, _KINDS[raw["art"]], day, why_now, raw["gleich_wie"], gift)
         # only the same title: two ideas for one occasion are two
         before = {-n: Known(k.title, k.occasion, k.day, None, "planned") for n, k in enumerate(kept, 1)}
@@ -1731,9 +1733,10 @@ def _birthday_field(
 def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[Name]:
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
-    A whole sentence has to be "Mikas 7. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
-    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)" with the right age, with one "bitte"
-    in front or behind. No other sentence may speak of a feast or have a word that may be a name.
+    A whole sentence has to be "Mikas 6. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
+    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 6 (Jahre) (alt)", with one "bitte" in front or
+    behind. A number has to be the age on the next birthday. No other sentence may speak of a feast or have a word that
+    may be a name.
     """
     called: dict[str, set[Name]] = {}
     for n in names:
@@ -1757,11 +1760,13 @@ def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[
 
 def _is_feast_of(name: str, persons: Collection[Name], sentence: str, today: date) -> bool:
     who = re.escape(name)
-    feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: [0-9]+ \.)? geburtstag|(?:den )?geburtstag von {who})"
-    form = rf"{_PLANNING} {feast}|{feast}(?: {_PLANNING})?|{who} hat (?:bald )?geburtstag"
-    form += rf"|{who} wird (?P<age>[0-9]+)(?: jahre?)?(?: alt)?"
+    feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: (?P<nth>[1-9][0-9]{{0,2}}) \.)? geburtstag"
+    feast += rf"|(?:den )?geburtstag von {who})"
+    form = rf"(?P<plan>{_PLANNING} )?{feast}(?(plan)|(?: {_PLANNING})?)|{who} hat (?:bald )?geburtstag"
+    form += rf"|{who} wird (?P<age>[1-9][0-9]{{0,2}})(?: jahre?)?(?: alt)?"
     match = re.fullmatch(rf"(?P<bitte>bitte )?(?:{form})(?(bitte)|(?:(?: ,)? bitte)?)", sentence)
-    return match is not None and (match["age"] is None or {int(match["age"])} == {_next_age(n, today) for n in persons})
+    number = match and (match["nth"] or match["age"])
+    return match is not None and (number is None or {int(number)} == {_next_age(n, today) for n in persons})
 
 
 def _next_age(person: Name, today: date) -> int | None:
@@ -2110,6 +2115,7 @@ def _only_added(
     new: list[tuple[Step, Receivers]] = []
     instead: list[tuple[Step, Receivers]] = []  # each stands for a step of the open extension, so it may not fall away
     moved: list[tuple[Step, date]] = []
+    gone: list[Step] = []
     dropped = 0
     for i, (step, gift) in enumerate(zip(thought.plan.steps, thought.step_gifts, strict=True)):
         if step.text == _OPEN_QUESTIONS:
@@ -2127,6 +2133,7 @@ def _only_added(
                 moved.append((open_steps[0], step.due_on))
             dropped += not same
         elif step.due_on in named and gift is None:
+            gone += [old for old in there if old in ours and not same]
             ours = [old for old in ours if old not in there]
             instead.append((step, gift))
         else:
@@ -2159,7 +2166,21 @@ def _only_added(
         replaces=(None,) * len(steps),
         dropped_steps=thought.dropped_steps + dropped,
     )
-    return _with_old_questions(added, kept), tuple(moved)
+    return _with_old_questions(_with_gone(added, gone, today), kept), tuple(moved)
+
+
+def _with_gone(thought: Thought, gone: Iterable[Step], today: date) -> Thought:
+    """Ask about each deadline that a step with other words and another day has taken away: Claude may be wrong."""
+    asked = tuple(
+        f"Die Frist am {step.due_on:%d.%m.%Y} steht nicht mehr im Plan: {step.text}. Ist das richtig?"
+        for step in gone
+        if step.due_fixed and step.due_on >= today
+    )
+    return replace(
+        thought,
+        plan=replace(thought.plan, questions=(*asked, *thought.plan.questions)),
+        question_gifts=((None,) * len(asked) + thought.question_gifts),
+    )
 
 
 def _still_open(
@@ -2239,18 +2260,25 @@ def _with_old_steps(
 
     instead = {step.id: stands_for(step) for step in old.steps if step.due_fixed}
     stay = [step for step in old.steps if step.due_fixed and instead[step.id] is None]
+    stands = {step.id: new[i][0] for step in old.steps if (i := instead.get(step.id)) is not None}
+    lost = [
+        step
+        for step in old.steps
+        if (now := stands.get(step.id)) and now.due_on != step.due_on and _key_text(now.text) != _key_text(step.text)
+    ]
     kept = [(replace(step, id=None), None, None) for step in stay if step.due_on >= today]
     free = sorted((i for i in range(len(new)) if i not in instead.values()), key=lambda i: (new[i][0].due_fixed, -i))
     gone = free[: max(0, len(new) + len(kept) - memory.MAX_STEPS)]
     new = [one for i, one in enumerate(new) if i not in gone]
     steps = sorted([*new, *kept], key=lambda one: one[0].due_on)
-    return replace(
+    thought = replace(
         thought,
         plan=replace(thought.plan, steps=tuple(step for step, _, _ in steps)),
         step_gifts=tuple(gift for _, gift, _ in steps),
         replaces=tuple(number for _, _, number in steps),
         dropped_steps=thought.dropped_steps + len(thought.plan.steps) - len(new) + len(stay) - len(kept),
     )
+    return _with_gone(thought, lost, today)
 
 
 # ---- the week --------------------------------------------------------------------------------------------------------

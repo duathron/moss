@@ -7,8 +7,8 @@ With `--key` every sentence the code does not understand alone goes through the 
 invented family of `filter_case.py`. Only the set named in `release.py` is sent: the filter does not know the names in
 another one ("abort set"). The door allows 60 requests per start: the run stops with "abort limit", and the same command
 goes on where it stopped. An aborted request counts as wrong and is not asked again, also after Ctrl-C or a crash.
-`--code-only` asks nobody. OPEN: the door sends only for its own day, the set has a fixed one; on any other day the run
-stops with "abort date" before the key is read.
+`--code-only` asks nobody. The door is opened with the day of the set (`measuring_door`), so Claude reads that day as
+today, whatever the calendar says.
 
 A finished run is final: the same command shows its result again and asks nobody. After a change of the code, the set
 or the judge it stops with "abort other_state"; a new measurement takes another ARTIFACT, and no artifact is ever
@@ -29,7 +29,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, NoReturn
@@ -76,8 +76,7 @@ IMPORTED_JUDGE: Final = judge_sha256()
 
 from moss import release
 from moss.brain import request_hash
-from moss.claude import MODEL, Door
-from moss.scheduler import TZ
+from moss.claude import MODEL, measuring_door
 
 core = _load("eval_core")
 eg = _load("eval_git")
@@ -88,7 +87,7 @@ fc = _load("filter_case")
 class Deps:
     """Everything the run takes from outside, so that a test can put a fake in its place."""
 
-    open_door: Callable[[str], Any]
+    open_door: Callable[[str, date], Any]
     locked_set: Callable[[Path], bytes]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
@@ -97,7 +96,6 @@ class Deps:
     judge_at_import: str
     set_sha256: str  # the only set that is sent
     clock: Callable[[], float]
-    today: Callable[[], date]
     repo: Path
     home: Path
 
@@ -114,7 +112,7 @@ def family() -> tuple[tuple[Any, ...], tuple[str, ...]]:
 
 def default_deps() -> Deps:
     return Deps(
-        open_door=lambda key_file: Door(key_file, _log),
+        open_door=lambda key_file, day: measuring_door(key_file, _log, day),
         locked_set=eg.locked_set,
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
@@ -123,7 +121,6 @@ def default_deps() -> Deps:
         judge_at_import=IMPORTED_JUDGE,
         set_sha256=release.SET_SHA256,
         clock=time.monotonic,
-        today=lambda: datetime.now(TZ).date(),
         repo=REPO,
         home=Path.home(),
     )
@@ -194,13 +191,11 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
             raise core.EvalAbort("other_state")
         print("\n".join([*summary(stored), "eval: finished before, nobody was asked"]))
         return 0
-    if not ns.code_only and d.today() != es.now.date():
-        raise core.EvalAbort("date")  # the door would refuse every sentence, and each would count as aborted
     with core.one_run(out.parent):
         ledger = core.Ledger.open(ledger_path, core.ledger_bind(**state))
         resumed = len(ledger.done)
         try:
-            door = None if ns.code_only else d.open_door(ns.key)
+            door = None if ns.code_only else d.open_door(ns.key, es.now.date())
             results = core.run_set(es, core.Evaluator(door, es.now, d.clock, family), ledger)
         except core.EvalAbort:
             print(f"eval: kept {len(ledger.done)} of {len(es.rows)}", file=sys.stderr)

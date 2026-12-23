@@ -578,7 +578,7 @@ def imports_of(source: str) -> set[str]:
 CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
-    "scripts/eval_llm.py": frozenset({"MODEL", "Door"}),  # it opens the door and hands it to `brain.py` (part V4c)
+    "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
 }
 # the only files that may open the door with a fixed day: they measure with invented texts (parts V4c and V5)
 MEASURING = frozenset({"scripts/eval_llm.py", "scripts/thinking_cases.py"})
@@ -696,6 +696,49 @@ def test_v2c_a_measuring_script_with_the_name_stays_green(monkeypatch: pytest.Mo
     files = shipped()
     files[rel] = (files[rel][0] + "\nfrom moss.claude import measuring_door\nmeasuring_door('k', print, x)\n", ())
     assert caller_problems(files) == reach_problems(files) == measuring_problems(files) == []
+
+
+def users_of_measuring_scripts(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file that names a measuring script other than itself, wherever the word stands.
+
+    Such a script may hold an open door with a fixed day, or a function that opens one: nobody may import it.
+    """
+    bad = set()
+    for script in MEASURING:
+        word = re.compile(rf"\b{Path(script).stem}\b")
+        bad |= {rel for rel, (text, _) in files.items() if rel != script and word.search(text)}
+    return sorted(bad)
+
+
+def test_v4c_no_other_shipped_file_imports_a_measuring_script() -> None:
+    assert users_of_measuring_scripts(shipped()) == []
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py", "scripts/eval_core.py"])
+@pytest.mark.parametrize("script", sorted(Path(script).stem for script in MEASURING))
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import {}\n",
+        "import {} as e\n",
+        "from {} import open_fixed\n",
+        "from scripts.{} import open_fixed\n",
+        "from scripts import {}\n",
+        "from .{} import open_fixed\n",
+        "def later():\n    import {}\n",
+        "import importlib\nimportlib.import_module('{}')\n",
+        "import runpy\nrunpy.run_path('scripts/{}.py')\n",
+    ],
+)
+def test_v4c_null_control_every_import_of_a_measuring_script_is_found(rel: str, script: str, plant: str) -> None:
+    files = shipped()
+    files[rel] = (files[rel][0] + "\n" + plant.format(script), files[rel][1])
+    assert users_of_measuring_scripts(files) == [rel]
+
+
+def test_v4c_one_measuring_script_may_not_import_the_other() -> None:
+    files = shipped() | {"scripts/thinking_cases.py": ("import eval_llm\n", ())}
+    assert users_of_measuring_scripts(files) == ["scripts/thinking_cases.py"]
 
 
 def test_t24_only_the_named_callers_reach_the_door() -> None:

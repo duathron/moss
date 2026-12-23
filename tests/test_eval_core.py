@@ -903,7 +903,7 @@ def test_e13_the_target_inside_the_repo_or_in_icloud_is_refused_after_realpath(
 
 def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any:
     base: dict[str, Any] = {
-        "open_door": lambda key_file: door_of(adapter),
+        "open_door": lambda key_file, day: door_of(adapter),
         "locked_set": lambda repo: set_bytes(SMALL_ROWS),
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
@@ -912,7 +912,6 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
         "judge_at_import": runner.judge_sha256(),
         "set_sha256": sha(set_bytes(SMALL_ROWS)),
         "clock": Clock(),
-        "today": NOW.date,
         "repo": tmp / "repo",
         "home": tmp / "home",
     }
@@ -1121,7 +1120,7 @@ def test_e5b_a_broken_private_set_leaks_nothing_to_stdout_stderr_or_the_exit_mes
 def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    def no_door(key_file: str) -> Any:
+    def no_door(key_file: str, day: Any) -> Any:
         raise AssertionError("the door must not be opened")
 
     seen: list[str] = []
@@ -1654,7 +1653,7 @@ def crashing(after: int) -> Fake:
 def test_r7_1_a_finished_run_is_final(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], lost: str
 ) -> None:
-    """The result failed. The same command asks nobody, on any day, and shows it again."""
+    """The result failed. The same command asks nobody and shows it again."""
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
     first = capsys.readouterr().out.splitlines()
     artifact = tmp_path / "out" / "artifact.json"
@@ -1664,8 +1663,7 @@ def test_r7_1_a_finished_run_is_final(
         gone = {"artifact": artifact, "ledger": artifact.with_name("artifact.json.ledger")}[lost]
         gone.rename(tmp_path / "gone")
     better = Fake(SMALL_READS)
-    day = NOW.date() if lost == "artifact" else NOW.date() + timedelta(days=5)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, better, today=lambda: day)) == 0
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, better)) == 0
     assert better.texts == [] and artifact.read_bytes() == data
     again = capsys.readouterr().out.splitlines()
     verdict = [line for line in first if "verdict" in line or "judgments" in line]
@@ -1680,7 +1678,7 @@ def test_r7_1_an_artifact_of_another_state_stops_the_run_and_stays(
     data = (tmp_path / "out" / "artifact.json").read_bytes()
     names = {p.name for p in (tmp_path / "out").iterdir()}
 
-    def no_door(path: str) -> Any:
+    def no_door(path: str, day: Any) -> Any:
         raise AssertionError("opened")
 
     changed = {"src_at_import": "c" * 64, "src_hash": lambda: "c" * 64}

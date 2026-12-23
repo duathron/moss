@@ -4,19 +4,21 @@ The door, its limits and the filter are real, the transport is scripted. The set
 sentences of family Muster.
 """
 
+import io
 import json
 import os
 import re
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from llm_world import door_for
-from test_claude import Factory, error, make
+from door_world import new_process
+from llm_world import answer_text, door_for
+from test_claude import KEY, Factory, error, key_file, make, message
 from test_eval_core import (
     ART_CTX,
     NOW,
@@ -420,7 +422,7 @@ def test_f41_a_lost_request_stays_in_the_ledger_although_its_retry_stops_the_run
     d = deps(
         runner,
         tmp_path,
-        open_door=lambda key_file: door_for(transport, Clock(), NOW.date),
+        open_door=lambda key_file, day: door_for(transport, Clock(), NOW.date),
         **locked(set_bytes(TWELVE)),
     )
     assert runner.main(args(tmp_path), d) == 2
@@ -490,7 +492,7 @@ def test_a_second_start_stops_while_the_first_one_runs(
     twelve = locked(set_bytes(TWELVE))
     second: list[Any] = []
 
-    def no_door(path: str) -> Any:
+    def no_door(path: str, day: date) -> Any:
         raise AssertionError("opened")
 
     def script(text: str) -> Any:
@@ -507,26 +509,42 @@ def test_a_second_start_stops_while_the_first_one_runs(
     assert runner.main(args(folder), deps(runner, folder, Fake(lambda text: UNCLEAR), **twelve)) == 0
 
 
-def test_f41_a_run_past_the_day_after_the_set_stops_and_keeps_every_entry(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_f41_the_real_day_may_move_on_while_the_run_goes_on(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the clock of the door: it still sends for yesterday, and not for the day before."""
-    day = [NOW.date()]
+    """The real door: Claude always reads the day of the set, whatever the calendar says."""
+    day = [date(2026, 12, 23)]
 
     def script(text: str) -> Any:
-        day[0] = date(2027, 1, 16) if number(text) < 5 else date(2027, 1, 17)
+        day[0] += timedelta(days=1)
         return UNCLEAR
 
     fake = Fake(script)
-    d = deps(
-        runner,
-        tmp_path,
-        open_door=lambda key_file: door_for(fake, Clock(), lambda: day[0]),
-        **locked(set_bytes(TWELVE)),
-    )
-    assert runner.main(args(tmp_path), d) == 2
-    assert "eval: abort date\n" in capsys.readouterr().err
-    assert [e["route"] for e in entries(tmp_path)] == ["asked"] * 6 and len(fake.calls) == 6
+
+    def open_door(key_file: str, fixed: date) -> Any:
+        door_for(fake, Clock(), lambda: day[0])
+        monkeypatch.setattr(claude, "_open_door", None)
+        return runner.measuring_door(key_file, fake.lines.append, fixed)
+
+    d = deps(runner, tmp_path, open_door=open_door, **locked(set_bytes(TWELVE)))
+    assert runner.main(args(tmp_path), d) == 0 and len(fake.calls) == 12
+    assert {json.loads(json.loads(c.body)["messages"][0]["content"])["Heute"] for c in fake.calls} == {
+        "Freitag, 15.01.2027"
+    }
+
+
+def test_f25_a_sentence_the_last_check_stops_counts_as_aborted(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D14: Claude would have to answer it and never sees it. Two in a row do not stop the run."""
+    blocked = [{**PLAIN, "id": f"h{i}", "text": f"Bus {i}h"} for i in (7, 8)]
+    fake = Fake(lambda text: UNCLEAR)
+    d = deps(runner, tmp_path, fake, **locked(set_bytes([*blocked, *TWELVE])))
+    assert runner.main(args(tmp_path), d) == 0 and len(fake.calls) == 12
+    assert [line.split()[2] for line in fake.lines] == ["blocked"] * 2 + ["ok"] * 12
+    art = artifact(tmp_path)
+    assert art["routes"] == {"code": 0, "filter": 0, "asked": 12, "aborted": 2}
+    assert (art["judgments"]["fehler"], art["n_claude"], art["claude_richtig"], art["max_ms"]) == (2, 14, 12, 20001)
 
 
 def test_f25_a_time_above_the_most_a_ledger_takes_drops_no_entry(core: ModuleType) -> None:
@@ -542,7 +560,7 @@ def test_only_the_set_in_the_code_is_sent_and_releases(
 ) -> None:
     """A set of the parents holds real sentences, and the filter knows only the invented family."""
 
-    def no_door(path: str) -> Any:
+    def no_door(path: str, day: date) -> Any:
         raise AssertionError("opened")
 
     own = tmp_path / "own.jsonl"
@@ -649,7 +667,7 @@ def test_the_key_file_reaches_the_door_and_no_output(
 ) -> None:
     paths = []
 
-    def open_door(path: str) -> Any:
+    def open_door(path: str, day: date) -> Any:
         paths.append(path)
         return door_for(Fake(SMALL_READS), Clock(), NOW.date)
 
@@ -658,36 +676,91 @@ def test_the_key_file_reaches_the_door_and_no_output(
     assert paths == ["no key file"] and "no key file" not in seen.out + seen.err
 
 
-def test_on_another_day_than_the_one_of_the_set_nothing_starts(
-    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_the_door_gets_the_day_of_the_set(runner: ModuleType, tmp_path: Path) -> None:
+    days = []
+
+    def open_door(path: str, day: date) -> Any:
+        days.append(day)
+        return door_for(Fake(lambda text: UNCLEAR), Clock(), lambda: day)
+
+    for number, now in enumerate((NOW, NOW.replace(year=2026, month=12, day=23))):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        raw = set_bytes(TWELVE, head_line(now))
+        assert runner.main(args(folder), deps(runner, folder, open_door=open_door, **locked(raw))) == 0
+    assert days == [date(2027, 1, 15), date(2026, 12, 23)]
+
+
+# ---- the real command: nothing is replaced but the socket ------------------------------------------------------------
+
+
+class Wire:
+    """What stands in for the TLS socket: it takes the bytes of a request and lets the answer be read."""
+
+    def __init__(self, answer: Callable[[bytes], bytes]) -> None:
+        self.answer = answer
+        self.raw = b""
+
+    def sendall(self, data: bytes) -> None:
+        self.raw += data
+
+    def makefile(self, mode: str) -> io.BytesIO:
+        return io.BytesIO(self.answer(self.raw))
+
+    def close(self) -> None:
+        pass
+
+
+def test_the_real_command_measures_the_142_sentences_in_two_starts_and_releases(
+    core: ModuleType,
+    runner: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Open point: the door sends only for its own day. Without this stop every sentence would count as aborted."""
+    """The real key reader, filter, door and transport, today's calendar, and a Claude that answers right."""
+    known, sent = answers(core, runner), []
 
-    def no_door(path: str) -> Any:
-        raise AssertionError("opened")
+    def answer(raw: bytes) -> bytes:
+        head, _, body = raw.partition(b"\r\n\r\n")
+        assert head.startswith(b"POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\n")
+        assert f"x-api-key: {KEY}".encode() in head
+        sent.append(body)
+        text = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]["1"]
+        reply = json.dumps(message([{"type": "text", "text": answer_text(known[text][1])}])).encode()
+        return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(reply), reply)
 
-    d = deps(runner, tmp_path, open_door=no_door, today=lambda: date(2026, 12, 23))
-    assert runner.main(args(tmp_path), d) == 2
-    assert "eval: abort date" in capsys.readouterr().err and not (tmp_path / "out").exists()
-    head = head_line(NOW.replace(year=2026, month=12, day=23))
-    fake = Fake(lambda text: UNCLEAR)
-    d = deps(
-        runner,
-        tmp_path,
-        open_door=lambda path: door_for(fake, Clock(), lambda: date(2026, 12, 23)),
-        **locked(set_bytes(TWELVE, head)),
-        today=lambda: date(2026, 12, 23),
-    )
-    assert runner.main(args(tmp_path), d) == 0 and len(fake.calls) == 12
+    def connection(*where: Any) -> Any:
+        conn = claude._https(*where)
+        monkeypatch.setattr(conn, "connect", lambda: setattr(conn, "sock", Wire(answer)))
+        return conn
 
+    monkeypatch.setitem(claude._Transport.__init__.__kwdefaults__, "connection_factory", connection)  # type: ignore[arg-type]
+    key = key_file(tmp_path, f"MOSS_CLAUDE_KEY={KEY}\n")
+    command = ["--key", key, "--set", str(SYNTHETIC), "--out", str(tmp_path / "out" / "artifact.json")]
+    starts, lines = [], []
+    for ends in (2, 0, 0):
+        new_process(monkeypatch)
+        before = len(sent)
+        assert runner.main(command) == ends
+        starts.append(len(sent) - before)
+        lines += [line for line in capsys.readouterr().err.splitlines() if " verstehen " in line]
+    assert starts == [60, 34, 0]
 
-def test_the_real_command_asks_for_the_day_in_berlin(runner: ModuleType) -> None:
-    from datetime import datetime
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    day = date(2027, 1, 15)
+    ours = [row.text for row in es.rows if brain.route(brain.by_code(row.text, es.now)) != "code"]
+    built = [brain._filter(text, *family(runner), day) for text in ours]
+    assert sent == [claude.request_bytes("verstehen", f, day) for f in built if not isinstance(f, privacy.NotSent)]
 
-    from moss.scheduler import TZ
-
-    before = datetime.now(TZ).date()
-    assert before <= runner.default_deps().today() <= datetime.now(TZ).date()
+    words = [line.split()[4] for line in lines]
+    assert words == ["ok"] * 60 + ["limit"] + ["ok"] * 34  # none of the 94 is "blocked"
+    assert all(line.startswith("eval: claude measuring verstehen ") for line in lines)
+    art = artifact(tmp_path)
+    assert (art["judgments"]["richtig"], art["n_claude"], art["routes"]["aborted"]) == (142, 94, 0)
+    raw = (tmp_path / "out" / "artifact.json").read_bytes()
+    got = release.check(raw, claude.MODEL, brain.request_hash(), release.src_sha256())
+    assert isinstance(got, release.Release) and got.n == 142 and got.set_kind == "synthetic"
 
 
 def test_the_ledger_takes_every_word_the_judge_knows(core: ModuleType, tmp_path: Path) -> None:

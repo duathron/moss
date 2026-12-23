@@ -21,6 +21,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
 }
 CHAT_MODULES = {"chat.py"}  # the only ones that may ask the short question; none does yet
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
+TABLES += ("person_member", "asking", "asked_topic")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
 SQL_HOMES = {"store.py", "memory.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}
@@ -147,6 +148,7 @@ def test_t2_null_control_a_planted_call_is_found(name: str, plant: str) -> None:
         'def f(c):\n    c.execute("SELECT name FROM fact")\n',
         'def f(c):\n    c.execute("INSERT INTO app_meta VALUES (1, 2)")\n',
         'def f(c, x):\n    c.execute(f"SELECT {x} FROM  plan")\n',
+        'def f(c):\n    c.execute("DELETE FROM asked_topic")\n',
     ],
 )
 def test_t2_null_control_planted_sql_is_found(plant: str) -> None:

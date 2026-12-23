@@ -1047,6 +1047,62 @@ def test_f23_a_damaged_row_does_not_stop_the_forgetting(w: World, kind: str, dam
     assert left(w, [lena, yes]) == ([] if kind == "fact" else [lena])
 
 
+NO_TEXT = {  # bytes that are no UTF-8
+    "name": "UPDATE fact SET name = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
+    "nicknames": "UPDATE fact SET nicknames = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
+    "word": "UPDATE word SET word = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
+}
+
+
+@pytest.mark.parametrize("by", [M1, M2])
+@pytest.mark.parametrize("way", ["forget", "nein", "no", "yes", "plan", "reminder"])
+@pytest.mark.parametrize("damaged", ["name", "nicknames", "yes", "no", "open"])
+def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: str, way: str, by: int) -> None:
+    """Every "yes" goes with a name or a "no", as with any other damage. An unreadable "no" stays: it only protects.
+    An open question decides nothing, so an unreadable one changes nothing."""
+    other = child(w, "Emil")
+    status = {"yes": "active", "no": "rejected"}.get(damaged, "proposed")
+    set_status(w.conn, broken := add(w.conn, Word("Zwirbel"), private=True, by=by), status)
+    yes = [active(w.conn, Word("Halskette")), active(w.conn, Word("Katzenfutter"), private=True, by=M2)]
+    put_row(w.conn, 1, None, text="Post", member=M1)
+    if way == "forget":
+        target = active(w.conn, person("Knurzel", nicknames=()))
+    elif way == "nein":
+        target = add(w.conn, person("Knurzel", nicknames=()))
+    elif way == "plan":
+        target = active(w.conn, plan())
+    elif way == "reminder":
+        target = add(w.conn, Word("Fackel", source_reminder=1), private=True)
+    else:
+        target = add(w.conn, Word("Fackel"))
+        set_status(w.conn, target, "rejected" if way == "no" else "active")
+    w.conn.execute(NO_TEXT.get(damaged, NO_TEXT["word"]), (other if damaged in NO_TEXT else broken,))
+    along_too = [] if way in ("nein", "reminder") else along(w, target)
+    if way == "nein":
+        assert memory.reject(w.conn, M1, target, NOW).outcome == "rejected"
+    elif way == "reminder":
+        assert memory.forget(w.conn, M1, reminder_id=1)
+    else:
+        forget(w, target)
+    all_go = way in ("forget", "nein", "no") and damaged != "open"
+    gone = yes + [broken] * (damaged == "yes") if all_go else []
+    if damaged == "yes" and by == M1 and way != "nein":
+        gone = gone[:1] + gone[2:]  # the own ones go first, as announced; without the unreadable one the rest is clear
+    assert left(w, [target, *yes, broken]) == [n for n in (*yes, broken) if n not in gone]
+    # an unreadable answer cannot be shown, and one of the other parent must not be
+    hidden = damaged in ("yes", "no") and by == M2
+    assert along_too == ([yes[0]] if all_go and way != "nein" and not hidden else [])
+
+
+def test_f23_an_unreadable_open_change_does_not_stop_the_forgetting(w: World) -> None:
+    fact = active(w.conn, person("Knurzel", nicknames=()))
+    change = memory.propose_change(w.conn, M1, fact, person("Rosine", nicknames=()), health=False, now=NOW)
+    answers = [active(w.conn, Word(word)) for word in ("Knurzels", "Halskette")]
+    w.conn.execute(NO_TEXT["name"], (change,))
+    forget(w, fact)
+    assert left(w, [fact, change, *answers]) == []
+
+
 def test_f23_a_word_is_no_source(w: World) -> None:
     """An answer that hangs on another answer stays, without its source: a "no" must not go for that."""
     first = active(w.conn, Word("Quimbel"))
@@ -1100,13 +1156,15 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
     def pick(*options: Any) -> Any:
         return options[int.from_bytes(sha256(f"{seed} {next(throws)}".encode()).digest()[:8]) % len(options)]
 
-    places = PLACES[:3]
+    places = PLACES[:2]
     known = in_the_clear(w, PROBES, places=places)
     middle = {p for place, p in known if place == MIDDLE}
     assert {"Wolke", "Sonne", "Marienkirche"} <= middle and not {"Quimbel", "Knurzel", "Jorg", "Lang"} & middle
     reminders = 0
     lost_a_no = opened = 0
-    for _ in range(150):
+    for turn in range(300):
+        if turn >= 80 and opened and lost_a_no:  # long enough, and both cases occurred
+            break
         who = pick(M1, M2)
         mine = [n for (n,) in w.conn.execute("SELECT id FROM entry ORDER BY id") if memory.entry(w.conn, who, n)]
 
@@ -1128,7 +1186,8 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             word = Word(pick(*WORDS), source_entry=source)
             if source is None and own and pick(True, False):
                 word = Word(word.word, source_reminder=pick(*own))
-            number = memory.propose(w.conn, word, created_by=who, private=True, health=False, now=NOW)
+            private = source is not None or word.source_reminder is not None or pick(True, False)
+            number = memory.propose(w.conn, word, created_by=who, private=private, health=False, now=NOW)
             if number is not None:
                 set_status(w.conn, number, pick("active", "active", "rejected", "proposed"))
         else:

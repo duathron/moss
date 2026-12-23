@@ -24,27 +24,29 @@ _ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte
 _GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
 
 
-def for_filter(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
-    """`names` and `plain_words` for `privacy.outgoing`, as they are now.
+def for_filter(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
+    """`names` and `plain_words` for `privacy.outgoing`, as they are now, for a text written by `viewer`.
 
-    A word a parent has called a name is in the list of names, so that it is replaced everywhere. If one parent says
-    name and the other says word, it is a name.
+    `memory.SHARED` for a text of both parents. A private yes to an ordinary word counts for its creator only: it must
+    not send a word of the other parent out in the clear. A word a parent has called a name, in private too, is in the
+    list of names for everybody, so that it is replaced everywhere. If one parent says name and the other says word, it
+    is a name.
 
     Whatever is wrong with the rows raises ValueError, and then nothing may be sent: a list without one name would let
     that name out. The error says nothing about the family. It comes again with every message until the rows are right,
     or, if the filter does not hide a called name, until the parent takes that answer back.
     """
     with contextlib.suppress(Exception):
-        return _read(conn)
+        return _read(conn, viewer)
     # outside the handler: an exception raised in it would keep the first one, and with it a name, in `__context__`
     raise ValueError("family list unusable")
 
 
-def _read(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
+def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
     if not memory.lists_intact(conn):
         raise ValueError("damaged")
     names = [_translated(name) for name in memory.names(conn)]
-    called, ordinary = memory.called_names(conn), memory.plain_words(conn)
+    called, ordinary = memory.called_names(conn), memory.plain_words(conn, viewer)
     if not all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary))):
         raise ValueError("empty name or word")
     names += _people(called, names)

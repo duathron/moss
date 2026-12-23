@@ -856,14 +856,14 @@ def names(conn: sqlite3.Connection) -> tuple[Name, ...]:
     return tuple(Name(kind, name, _to_lines(nicks), role, _to_day(born)) for kind, name, nicks, role, born in rows)
 
 
-def plain_words(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """The words confirmed as ordinary. One a parent has called a name is not among them, whoever else confirmed it."""
-    rows = conn.execute(
-        "SELECT w.word FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'active' AND NOT EXISTS "
-        "(SELECT 1 FROM word x JOIN entry r ON r.id = x.entry_id WHERE x.folded = w.folded AND r.status = 'rejected') "
-        "ORDER BY e.id"
-    )
-    return tuple(row[0] for row in rows)
+def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
+    """The words confirmed as ordinary, for a text of this viewer: a private yes counts for its creator only.
+
+    One a parent has called a name is not among them, whoever else confirmed it, and in private too.
+    """
+    called = {leakcheck.fold(word) for word in called_names(conn)}
+    words = (label(found.content) for found in entries(conn, viewer, "word", "active"))
+    return tuple(word for word in words if leakcheck.fold(word) not in called)
 
 
 def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:

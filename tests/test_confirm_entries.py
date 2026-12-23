@@ -620,7 +620,7 @@ def test_t24_after_an_answer_the_word_is_never_asked_again(w: World, answer: str
     say(w, f"{answer} {number}")
     got = memory.propose(w.conn, Word("fackel"), created_by=None, private=False, health=False, now=NOW)
     assert got is None
-    assert memory.plain_words(w.conn) == (("Fackel",) if answer == "ja" else ())
+    assert memory.plain_words(w.conn, memory.SHARED) == (("Fackel",) if answer == "ja" else ())
 
 
 # T34: forgetting needs the ja

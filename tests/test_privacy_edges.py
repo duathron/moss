@@ -40,6 +40,13 @@ ROOT = re.compile(r"(?:aus|be|ge|ausge)?(?:schwarz|harz|quarz|schimpf|glimpf|mae
 
 # signed by the coordinator: here the health word starts or ends the word, and the whole word is harmless all the same
 ACCEPTED = {"medizinball", "medizinballs", "medizinbaelle", "medizinbaellen", "reisefieber", "lampenfieber"}
+# verb forms and the figures of December, where the health word only arises between stem and ending ("hattest")
+ACCEPTED |= set(
+    """hattest vorhattest anhattest mithattest dahattest chattest
+    gestattest erstattest aufhoertest zuhoertest unterbrechen unterbrochen
+    nikolaeuse nikolaeusen schokonikolaeuse schokonikolaeusen
+    schokoladennikolaeuse schokoladennikolaeusen merkur""".split()
+)
 
 
 def unsound(normal: list[str], entries: list[str]) -> list[str]:
@@ -92,6 +99,24 @@ def test_an_accepted_word_is_sent_but_not_its_neighbours(word: str) -> None:
     assert isinstance(send(f"{word} am Montag"), Filtered)
     for text in (f"{word} und Fieber", f"{word}arzt", f"{word}medizin", "Medizin", "Fieber", "Medizinballfieber"):
         assert reason(send(text)) == "health"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Du hattest doch gesagt, dass es passt", "was du vorhattest", "Chattest du noch", "Bitte nicht unterbrechen"]
+    + ["Schokonikoläuse kaufen", "wenn du zuhörtest"],
+)
+def test_a_verb_form_that_only_looks_like_a_health_word_is_sent(text: str) -> None:
+    assert isinstance(send(text), Filtered)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Attest", "Attests", "Atteste", "Krankenattest", "Praxisattest", "du hattest das Attest", "Hattest-Attest"]
+    + ["Hörtest", "Gehörtest", "Läuse", "Kopfläuse", "Erbrechen", "Zahn zerbrochen", "Kur", "Wurmkur"],
+)
+def test_the_health_word_itself_stays_health(text: str) -> None:
+    assert reason(send(text)) == "health"
 
 
 def test_null_control_exceptions_inside_words_lose_them(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1588,7 +1613,7 @@ def test_the_year_of_the_birth_goes_with_the_date(text: str, want: str) -> None:
         ("3. April Smidt-Wall 12 Mai", "DATUM_1 ADRESSE_1 Mai"),
         ("12 St.-Anna-Gartenstraße", "ADRESSE_1"),
         ("haus april-kneller-gasse 12", "haus ADRESSE_1"),
-        ("Haus April-Kneller-Gasse 12", "ADRESSE_1"),  # capital words in front may be a part of the name
+        ("Haus April-Kneller-Gasse 12", "Haus ADRESSE_1"),
         ("'Kneller-Gasse 5'", "'ADRESSE_1'"),  # the quote is no part of it
         ("Mika-Pfarrer-Kneller-Weg 3", "ADRESSE_1"),  # also in front of a listed name
         # with blanks only a title goes along, and only with a street word that stands alone

@@ -406,6 +406,7 @@ class _Index:
 
     def __init__(self, names: Sequence[Name]) -> None:
         self.forms: dict[str, _Form] = {}
+        self.places: set[str] = set()  # the listed places as a whole: "zehnmorgen", "anger" for "Am Anger"
         self.widest = 1
         parts: dict[str, dict[str, tuple[_Entity, bool, str]]] = {}
         for number, name in enumerate(names):
@@ -420,6 +421,9 @@ class _Index:
                 if not spelling:
                     continue
                 self._add(spelling, entity)
+                if kind == "ORT":
+                    folded = [_fold(p) for p in spelling]
+                    self.places |= {"".join(folded), "".join(p for p in folded if p not in _PARTICLES)} - {""}
                 if len(spelling) == 1:
                     continue
                 if person:
@@ -1011,6 +1015,7 @@ _LANE: Final = re.compile(
     rf"(?P<number>{_HOUSE_NUMBER}|[^\w!?]{{0,5}}(?:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME})",
     re.IGNORECASE,
 )
+_LAST_WORD: Final = re.compile(r"(?<![^\W\d_])([^\W\d_]{1,30})\.?\s{0,4}\Z")
 _NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
 _NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
 # "300 m", "5. Klasse", but "5g" is a house
@@ -1034,7 +1039,7 @@ _NO_COUNT: Final = frozenset(
     einer er es euch euer fuer gegenueber gerade hab habe halt hast ich ihr ihre ist ja jetzt links los mal man mir
     mittags morgens muss nein oder okay rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
     wenn wie zwei haus fluegel seitenfluegel keller zimmer laden klingel klingeln briefkasten treffen warten feier
-    feiern essen parken anrufen melden grillen""".split()
+    feiern essen parken anrufen melden grillen gruesse""".split()
 )
 # the plural of these does not show
 _SAME_PLURAL: Final = frozenset(
@@ -1044,6 +1049,38 @@ _LIVES_AT: Final = re.compile(
     r"(?<!\w)(?i:wohn(?:e|en|t|st|haft|ort)|adresse|anschrift)\W{1,3}"
     rf"(?P<place>[^\n.,;:!?0-9_]{{1,40}}(?<!\sum)(?<!\sab)(?<!\sbis)(?<!\sseit)(?<!\sgegen)\s{_HOUSE_NUMBER})"
 )
+# "Hauptstraße, das Haus Nr. 7": behind a street a number in the same sentence is its house number, unless the text
+# shows that it is something else. A known way or place ("Schulweg", "Supermarkt") counts like every street word
+_HOUSE_REACH: Final = 200
+_WORDS_BETWEEN: Final = 2  # more only with a word like "Haus" among them
+_ANY_STREET: Final = re.compile(
+    rf"(?<!\w){_NO_ARTICLE}(?:[^\W\d_]{{1,30}}e[rnm]?[-\s]{{1,4}})?[^\W\d_]{{0,30}}"
+    rf"(?i:straße|strasse|str|allee|gasse|{_ENDINGS})(?!\w)\.?"
+)
+_SURE_HOUSE: Final = r"(?:haus|hs|h)[-.\s]{0,2}(?:nummer|nr)|haus|hs|eingang|aufgang|block|tor|geb(?:ä|ae)ude"
+_HOUSE_WORD: Final = rf"(?:{_SURE_HOUSE}|nummer|nr|no)"
+_WORD: Final = re.compile(r"[^\W\d_]+")
+_A_HOUSE_WORD: Final = re.compile(rf"(?<!\w)(?i:{_SURE_HOUSE})(?!\w)")
+# a point behind a word of three letters may belong to the word: "Hauptstraße, geg. Kirche, 7"
+_SENTENCE_END: Final = re.compile(
+    rf"[!?]|(?<=[^\W\d_]{{4}})\.(?=\s{{1,4}}[^\s0-9]|\s*\Z)|\n(?!\s{{0,3}}(?i:{_HOUSE_WORD})(?!\w))"
+)
+_A_NUMBER: Final = rf"[0-9]{{1,4}}{_NUMBER_TAIL}(?:\s?[-–/]\s?[0-9]{{1,4}}{_NUMBER_TAIL})?(?!\w)"
+_HOUSE_BEHIND: Final = re.compile(
+    rf"(?<![\w€$])(?:(?P<label>(?i:{_HOUSE_WORD})(?!\w)[^\w!?,;\n]{{0,4}})(?:{_A_NUMBER}|{_NUMBER_NAME})"
+    rf"|(?<![0-9][.,:/])(?<![€$]\s)(?P<n>{_A_NUMBER})(?![-–.,:/][0-9]))"
+)
+# a word right in front of a number that says what the number is: a time, a day, a count or the number of a thing
+_NO_HOUSE: Final = frozenset(
+    """um ab bis gegen seit vor nach zwischen am vom zum ca etwa circa rund knapp kurz nur noch mit ohne fuer in alle zu
+    je max maximal hoechstens mindestens unter ueber tempo groesse klasse gruppe raum zimmer gleis seite stock etage
+    linie bus bahn woche monat jahr kapitel band teil schrank fach regal kasse tisch reihe platz wagen kurs etappe
+    ausgang halle feld kw kostet kosten und oder""".split()
+)
+_PART_OF_A_HOUSE: Final = re.compile(
+    r"(?i)(?:haus|geb(?:ä|ae)ude|gang|block|tor|t(?:ü|ue)r|villa|wohnung|ecke|grundst(?:ü|ue)ck|familie)\Z"
+)
+_AGE: Final = frozenset("wird werden wurde ist sind war sei jetzt schon bald".split())
 _RUN: Final = re.compile(r"[+(]{0,2}[0-9]+(?:\W{1,8}[0-9]+)*")
 _PHONE_START: Final = re.compile(r"(?<![0-9])(?:\+[0-9]|0[0-9]{2})[0-9\W]*$")
 _DIGITS: Final = re.compile(r"[0-9]+")
@@ -1100,6 +1137,44 @@ class _Claims:
             found += items
             at = max(match.end(), match.start() + 1) if items else match.start() + 1
         self._claim(found)
+
+    def take_houses(self) -> None:
+        """A street and the house number behind it in the same sentence, with whatever stands between them."""
+        streets = [m.span() for m in _ANY_STREET.finditer(self.masked) if not _OPEN_PLACE.search(m.group())]
+        streets += self._listed_places()
+        hidden = sorted(i.start for i in self.items if i.kind is not None)
+        done = 0
+        for start, end in sorted(streets):
+            if start < done:
+                continue
+            stop = _SENTENCE_END.search(self.masked, end, end + _HOUSE_REACH)
+            reach = stop.start() if stop else end + _HOUSE_REACH
+            for number in _HOUSE_BEHIND.finditer(self.masked, end, reach):
+                far = len(_WORD.findall(self.masked, end, number.start())) > _WORDS_BETWEEN
+                # behind a hidden date or phone number a number is no longer the next thing said about the street
+                far = far or bisect_left(hidden, end) < bisect_left(hidden, number.start())
+                if far and not _A_HOUSE_WORD.search(self.masked, end, number.end()):
+                    continue
+                if not _is_house_number(number, end):
+                    continue
+                [item] = self._wide([self._item(start, number.end(), "ADRESSE")])
+                self.items = [i for i in self.items if i.end <= item.start or i.start >= item.end]
+                self._claim([item])
+                done = item.end
+                break
+
+    def _listed_places(self) -> list[tuple[int, int]]:
+        if not self.index.places or not _DIGITS.search(self.masked):
+            return []
+        tokens = _tokens(self.masked, sorted(self.items))
+        found = []
+        for i, token in enumerate(tokens):
+            match = _match_name(self.masked, tokens, i, self.index)
+            if match is not None:
+                letters = "".join(t.folded for t in tokens[i : i + match.count])
+                if any(letters.removesuffix(e) in self.index.places for e in ("", *ENDINGS)):
+                    found.append((token.start, match.end))
+        return found
 
     def close(self, is_month: Callable[[str], bool]) -> None:
         """No hidden stretch ends inside a row of numbers: it takes what is joined to it without a blank.
@@ -1374,6 +1449,43 @@ def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
         if _PHONE_PART.search(s, end, long.end()) is None:
             end = long.end()
     return [_Item(start, end, "ADRESSE", _fold(s[start:end]), s[start:end])]
+
+
+def _is_house_number(match: re.Match[str], street_end: int) -> bool:
+    """True for a number behind a street, unless the text shows that it is something else.
+
+    Shown are an amount or a counted thing behind it on the line, a coming year, and the word right in front ("ab 9",
+    "Bus 7", "wird 7"). Behind a word like "Haus" or "Nr." nothing counts.
+    """
+    if match["label"]:
+        return True
+    s, end = match.string, match.end()
+    behind = s[end : end + 80].partition("\n")[0]
+    unit = match["n"].lstrip("0123456789") + behind  # "300 m": the letter is no part of the number
+    word = _next_word(behind, 0)
+    if word.islower() and _is_adjective(word) and _fold(word) not in _SAME_PLURAL:  # "3 neue Kinder"
+        word = _next_word(behind, behind.index(word) + len(word))
+    if _is_counted(word) or _NEXT_AMOUNT.match(behind) or _UNIT_APART.match(unit) or _YEAR_FIRST.fullmatch(match["n"]):
+        return False
+    if match["n"][-1] in "xX" or re.match(r"\.\s[a-zäöü]", behind):  # "2x", "die 2. rechts"
+        return False
+    front = _LAST_WORD.search(s, street_end, match.start())
+    said = _fold(front[1]) if front else ""
+    if said == "von":
+        return _UP_TO.match(behind) is None
+    if said in _AGE:
+        return _A_HOUSE_WORD.search(s, street_end, match.start()) is not None
+    return said not in _NO_HOUSE | _DAY_WORDS and not (front and _names_its_number(front[1]))
+
+
+def _names_its_number(word: str) -> bool:
+    """True for a noun that says what the number behind it is: "Spind 14", "Preis 25", but not "Hinterhaus 7".
+
+    A word that may be a name says nothing: "Hauptstraße, Familie Kneller 7".
+    """
+    if _PART_OF_A_HOUSE.search(word) or _may_be_a_name(word):
+        return False
+    return word[0].isupper() and _is_noun(word)
 
 
 def _must_hide_date(
@@ -1783,6 +1895,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     claims.take(_HOUSE_ALONE, _address)
     claims.take(_LIVES_AT, lambda m: _address(m, "place"))
     claims.take(_RUN, number)
+    claims.take_houses()  # behind the rows: a house number taken out of a row would leave the rest of it readable
     claims.close(lambda name: any(_MONTH_NUMBER[name.casefold()] == b.month for b in births))
     return sorted(claims.items)
 

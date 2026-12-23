@@ -14,7 +14,7 @@ from privacy_world import FAMILY, MIKA, out, person, piece, plain_part, reason, 
 from privacy_world import install as install_words
 
 from moss import privacy, words
-from moss.privacy import Filtered, NotSent
+from moss.privacy import Filtered, Name, NotSent
 
 
 @pytest.fixture(autouse=True)
@@ -243,6 +243,7 @@ def test_null_control_without_the_address_shapes(monkeypatch: pytest.MonkeyPatch
     for name in ("_DATED_STREETS", "_POSTCODE", "_NUMBER_BEHIND", "_NUMBER_IN_FRONT"):
         monkeypatch.setattr(privacy, name, ())
     monkeypatch.setattr(privacy, "_PLACES", ())
+    monkeypatch.setattr(privacy._Claims, "take_houses", lambda self: None)
     assert out("Gartenstraße Nr. 12", names=()) == "Gartenstraße Nr. 12"
     assert out("Lange Reihe 12", names=()) == "Lange Reihe 12"
 
@@ -317,7 +318,23 @@ RUNS = [
     "A ",
     "'1",
 ]
-RUNS += ["0171 ", "geb 1 ", "Mai ", "am Hof ", "ab 1 ", "Straße ", "wohnt ", "Frau ", "KIND_1 ", "0:", "1,", "//", "a:"]
+RUNS += [
+    "0171 ",
+    "geb 1 ",
+    "Mai ",
+    "am Hof ",
+    "ab 1 ",
+    "Straße ",
+    "Straße, links 7 ",
+    "Straße, um 7 ",
+    "wohnt ",
+    "Frau ",
+    "KIND_1 ",
+    "0:",
+    "1,",
+    "//",
+    "a:",
+]
 
 
 @pytest.mark.parametrize("unit", RUNS)
@@ -1285,6 +1302,126 @@ def test_a_way_without_a_name_is_no_street() -> None:
     for text in ("auf dem weg 2 pakete holen", "auf dem weg, 10 minuten", "Bin auf dem Weg! 10 Minuten"):
         assert out(text, names=()) == text
     assert out("auf dem neuen weg 10", names=()) == "auf dem ADRESSE_1"  # null control
+
+
+# ---- a house number further behind its street (part V1d) ------------------------------------------------------------
+
+HOUSE_FURTHER_ON = """Hauptstraße Eingang 7|Hauptstraße HNr. 7|Straße, 17. Juni 7|Straße des großen 17. Juni 7
+Hauptstraße, das Haus Nr. 7|Hauptstraße, im Haus mit der Nummer 7|Hauptstraße Haus No 7|Hauptstraße Haus-Nr. 7
+Hauptstraße Hsnr. 7|Hauptstraße Hs. 7|Hauptstraße, linkes Haus, die 7|Hauptstraße, die Hausnummer ist die 7
+Hauptstraße, die Hausnummer ist 7
+Hauptstraße, Haus sieben|Hauptstraße, Eingang sieben|Hauptstraße, Aufgang 7 b|Hauptstraße, Block 7-9
+Hauptstraße, Tor 7 Kinder warten|Hauptstraße (Eingang 7)|Hauptstraße – Eingang 7|Hauptstraße, Hinterhaus, 7b
+Hauptstraße, neben der 7|Hauptstraße, gegenüber von 7|Hauptstraße, rechts, 7|Hauptstraße, geg. Kirche, 7
+Hauptstraße§Eingang 7|Hauptstraße, links 7§Kinder abholen|Hauptstraße, links 7 liebe Grüße
+Hauptstraße, das gelbe Haus an der Ecke bei der Kirche ist die 7|Lindenallee, das gelbe Haus mit der 7
+hauptstraße, eingang 7|HAUPTSTRASSE, EINGANG 7|Goethestr., Eingang 7|Alter Markt, Eingang 7|Berliner Ring, Aufgang 7
+August Bebel-Straße, Eingang 7|Hauptstraße, dort 2 Kinder klingeln, Eingang 7"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", HOUSE_FURTHER_ON))
+def test_a_house_number_further_behind_its_street_is_hidden_with_it(text: str) -> None:
+    text = text.replace("§", "\n")
+    result = out(text, names=())
+    assert result.startswith("ADRESSE_1") and digits(result) == [], result
+    assert not re.search("traße|allee|sieben|Markt|Ring|Bebel", result), result
+
+
+SOMETHING_ELSE = """Hauptstraße, dort 3 Kinder abholen|Hauptstraße, dort 3 neue Kinder abholen|Hauptstraße, Kuchen für 8
+Hauptstraße, offen ab 9|Hauptstraße, offen bis 9|Hauptstraße, Treffen um 9|Hauptstraße, offen von 9 bis 12
+Hauptstraße, Treffen 9 Uhr|Hauptstraße, Treffen 9:30|Hauptstraße, Eingang um 7|Hauptstraße, Montag 9
+Hauptstraße, Markt am 9. Juni|Hauptstraße, Eintritt 5 Euro|Hauptstraße, Eintritt 5,50|Hauptstraße, Eintritt € 5
+Hauptstraße, noch 300 m|Hauptstraße, noch etwa 5 km|Hauptstraße, dann Bus 7|Hauptstraße, dann Linie 7
+Hauptstraße, Mika wird 7|Hauptstraße, Mika ist 7|Hauptstraße, Mika ist 7 Jahre alt|Hauptstraße, Mika ist jetzt 7
+Hauptstraße, fertig 2027|Hauptstraße, Seife 2x|Hauptstraße, Wohnung 3. Stock|Hauptstraße, Brot 500 g
+Hauptstraße, Zimmer 7|Hauptstraße, Tempo 30|Hauptstraße, linkes Tor, 3 Kinder warten|auf dem Weg, bin in 10 da
+Hauptstraße! Dort 7|Hauptstraße, warten. Dort 7|Hauptstraße, warten§Dort 7
+Hauptstraße, dort warten Oma und Opa heute auf 7|am Spielplatz, dort 7|in der Schule, dort 7
+Hauptstraße, Heft 2 kaufen|Hauptstraße, Preis 25|Hauptstraße: Eier 6|Hauptstraße, dann die 2. rechts
+Hauptstraße, dort 5 €|Hauptstraße, dort 5€|Hauptstraße, dort 20 %|Hauptstraße, dort 2x|Hauptstraße, morgen 9
+Hauptstraße, zwischen 8 und 12|Hauptstraße, Lied 5 und 6"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", re.split(r"[|\n]", SOMETHING_ELSE))
+def test_a_number_that_the_text_explains_stays_behind_a_street(text: str) -> None:
+    text = text.replace("§", "\n")
+    result = out(text, names=(MIKA,))
+    assert "ADRESSE" not in result and digits(result) == digits(text), result
+
+
+@pytest.mark.usefixtures("real_words")
+def test_only_two_words_may_stand_between_unless_a_house_is_named() -> None:
+    assert out("Hauptstraße, ganz hinten 7", names=()) == "ADRESSE_1"
+    assert out("Hauptstraße, dort ganz hinten 7", names=()) == "Hauptstraße, dort ganz hinten 7"
+    assert out("Hauptstraße, dort ganz hinten Eingang 7", names=()) == "ADRESSE_1"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_phone_number_behind_a_street_is_hidden_as_one() -> None:
+    assert out("Hauptstraße, Oma 0171 2345678", names=()) == "Hauptstraße, Oma TELEFON_1"
+    assert out("Hauptstraße, Eingang 7 0171 2345678", names=()) == "Hauptstraße, Eingang KENNNUMMER_1"
+    assert out("Hauptstraße, Oma 0171 2345678, Eingang 7", names=()) == "ADRESSE_1"
+    # behind something hidden only a word like "Eingang" still speaks of the street
+    assert out("Hauptstraße, Oma 0171 2345678, die 7", names=()) == "Hauptstraße, Oma TELEFON_1, die 7"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_house_number_is_not_taken_out_of_a_row_of_numbers() -> None:
+    """The rest of a torn row is too short for the number rule and would leave."""
+    for text in (
+        "Hauptstraße, Heft 1 2 3 4 5",
+        "Hauptstraße, Haus 1 2 3 4 5",
+        "Hauptstraße, die 12 12 7",
+        "Weg, die 7-9 7-9",
+    ):
+        assert digits(out(text, names=())) == [], text
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(
+    "noun", ["Hinterhaus", "Nebengebäude", "Seiteneingang", "Wohnung", "Tür", "Ecke", "Familie", "Kneller", "Koch"]
+)
+def test_a_part_of_a_house_or_a_name_does_not_explain_the_number(noun: str) -> None:
+    result = out(f"Hauptstraße, {noun} 7", names=())
+    assert result == "ADRESSE_1"
+    # null control: another noun does
+    assert out("Hauptstraße, Heft 7", names=()) == "Hauptstraße, Heft 7"
+
+
+ZEHN_MORGEN = Name("Ort", "Zehn Morgen", ("Omas Garten",), "", None)
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_listed_place_is_a_street_without_a_street_word() -> None:
+    for text in ("Zehn Morgen 7", "Zehn Morgen, Eingang 7", "zehn morgen haus 7", "Omas Garten, die 7"):
+        assert out(text, names=(ZEHN_MORGEN,)) == "ADRESSE_1", text
+    anger = Name("Ort", "Am Anger", (), "", None)
+    assert out("Paket zum Anger, Eingang 7", names=(anger,)) == "Paket zum ADRESSE_1"
+    assert out("Zehn Morgen, 3 Kinder", names=(ZEHN_MORGEN,)) == "ORT_1, 3 Kinder"
+    # one word of the place is not the place
+    assert digits(out("Kommt morgen, Raum hat 7", names=(ZEHN_MORGEN,))) == ["7"]
+    # null control: nobody has listed it, and two capital words are no street (residual)
+    assert out("Zehn Morgen 7", names=()) == "Zehn Morgen 7"
+    assert out("Zehn Morgen 7", names=(Name("Person", "Zehn Morgen", (), "Freund", None),)) == "PERSON_1 7"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_the_words_between_street_and_number_come_back() -> None:
+    result = send("Paket zur Hauptstraße, im Haus mit der Nummer 7, abgeben", names=())
+    assert isinstance(result, Filtered) and result.texts == ("Paket zur ADRESSE_1, abgeben",)
+    back = privacy.restore(result, [("ADRESSE_1", 100)])
+    assert back == ("Hauptstraße, im Haus mit der Nummer 7",)
+
+
+@pytest.mark.parametrize(
+    "unit", ["Straße, links 7 ", "Straße, um 7 ", "Straße Haus ", "Zehn Morgen, um 7 ", "Straße, 3.4. "]
+)
+def test_4096_hostile_characters_take_little_time(unit: str) -> None:
+    start = time.perf_counter()
+    out((unit * 4096)[:4096], names=(MIKA, ZEHN_MORGEN))
+    assert time.perf_counter() - start < 2
 
 
 SEVERAL_DAYS = """12.03.April|am 3.-4.4. Fest|3./4.4.|3. und 4. April|vom 3. bis 5.4.|2.-3.4.|2., 3. und 4. April

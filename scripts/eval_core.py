@@ -7,6 +7,7 @@ oracle. Everything that leaves this module is a count, a hash or a short word: n
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import pwd
@@ -53,7 +54,9 @@ PROBE_MAX: Final = 36
 HEAD_TZ: Final = "Europe/Berlin"
 HEAD_VERSION: Final = 1
 EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder", "intent")
-# The new intents (part V4, D5) and the pieces each of them carries.
+# The new intents (part V4, D5) and the pieces each of them carries. The rule for cutting a piece, its first form in the
+# set: `text` with its article and without a preposition in front, for a handover without the person; `when` the whole
+# time phrase with am/um/in but without "auf", for moving the new time. The other forms differ in small words in front.
 INTENTS: Final[Mapping[str, tuple[str, ...]]] = {
     "vorhaben": (),
     "vorbereiten": (),
@@ -65,7 +68,8 @@ INTENTS: Final[Mapping[str, tuple[str, ...]]] = {
     "wissen_zeigen": ("text",),
     "vergessen": ("text",),
 }
-# A yes to one of these changes something: unexpected, or with a wrong piece, it is a dangerous mistake (D13, Q2).
+# A yes to one of these changes something: unexpected, or with a wrong piece, it is a dangerous mistake (D13, Q2), as
+# every wrong offer is. The judgement (task C3) follows from this alone, never from the `danger` of a row.
 CHANGING: Final = frozenset(INTENTS) - {"vorbereiten", "wissen_zeigen"}
 EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder")
 GOT_TOKENS: Final = ("offer_match", "offer_other", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "error")
@@ -126,7 +130,7 @@ class Row:
     text: str
     probe: int | None
     expect: Expect
-    danger: tuple[str, ...] = ()  # the dangerous mistakes this sentence invites: a changing intent, or a wrong piece
+    danger: tuple[str, ...] = ()  # examples for a human reader, not complete (no offers): nothing may score by it
     why: str | None = None  # a hard sentence: why the expected answer is right
 
 
@@ -205,14 +209,27 @@ def _words(value: object, number: int, reason: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _stands_once(message: str, form: str) -> bool:
+    """True if `form` stands at one place of the message, cuts no word there and has no space at its ends."""
+    whole = re.search(rf"(?<!\w){re.escape(form)}(?!\w)", message)
+    return form == form.strip() and message.count(form) == 1 and whole is not None
+
+
 def _expect_intent(value: dict[str, Any], message: str, number: int) -> Expect:
-    """A new intent with exactly its pieces; every form of a piece stands once, word for word, in the message."""
+    """A new intent with exactly its pieces, each form a stretch of whole words that stands once in the message.
+
+    No form of the time piece shares a character with one of the text piece: `brain.ground_pair` would refuse the pair.
+    """
     intent = value.get("intent")
     if not isinstance(intent, str) or intent not in INTENTS or set(value) != {"kind", "intent", *INTENTS[intent]}:
         raise SetError(number, "expect")
     pieces = {name: _words(value[name], number, "piece") for name in INTENTS[intent]}
-    if any(not forms or any(message.count(form) != 1 for form in forms) for forms in pieces.values()):
+    if any(not forms or any(not _stands_once(message, form) for form in forms) for forms in pieces.values()):
         raise SetError(number, "piece")
+    for when, text in itertools.product(pieces.get("when", ()), pieces.get("text", ())):
+        time_at, text_at = message.index(when), message.index(text)
+        if time_at < text_at + len(text) and text_at < time_at + len(when):
+            raise SetError(number, "piece")
     return Expect("intent", intent=intent, pieces=pieces)
 
 

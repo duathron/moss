@@ -4,7 +4,9 @@ Each check is a function that lists the ids it objects to; the null controls pla
 family is the one the measuring script lists (`scripts/filter_case.py`).
 """
 
+import ast
 import importlib.util
+import itertools
 import json
 import sys
 from collections import Counter
@@ -25,6 +27,8 @@ ROOT = Path(__file__).parent.parent
 LEAD = frozenset("das mit der die den dem auf am zum zur ums unsere".split())
 # The words the filter hides although nobody is called that: typing mistakes and everyday words it does not know.
 HIDDEN = frozenset("siebzigsen nen mufins wochende abhoeln futtersorte babysitterin adrese".split())
+# The rule for cutting a piece (`eval_core.INTENTS`): what may stand in front of the first form of a piece.
+IN_FRONT = {"text": frozenset("das der die den dem unsere".split()), "when": frozenset({"am", "um", "in"})}
 
 
 def load(name: str) -> ModuleType:
@@ -80,6 +84,22 @@ def bad_forms(rows: list[Any]) -> list[str]:
         for forms in r.expect.pieces.values()
         if sorted(forms) != sorted(forms_of(r.text, min(forms, key=len))) or min(forms, key=len).split()[0] in LEAD
     ]
+
+
+def off_rule(rows: list[Any]) -> list[str]:
+    """Rows with a piece whose first form is not the one the rule cuts."""
+    found = []
+    for r in rows:
+        for name, forms in r.expect.pieces.items():
+            short = min(forms, key=len)
+            before = r.text[: r.text.index(short)].split()
+            right = f"{before[-1]} {short}" if before and before[-1] in IN_FRONT[name] else short
+            found += [r.id] if forms[0] != right else []
+    return found
+
+
+def reads_danger(source: str) -> bool:
+    return any(isinstance(node, ast.Attribute) and node.attr == "danger" for node in ast.walk(ast.parse(source)))
 
 
 def destroyed(rows: list[Any], send: Callable[[str], Filtered | NotSent]) -> list[str]:
@@ -141,6 +161,26 @@ def test_null_a_missing_or_a_foreign_form_is_named(new: list[Any]) -> None:
     for forms in ((short,), (*row.expect.pieces["text"], row.text)):
         spoiled = replace(row, expect=replace(row.expect, pieces={"text": forms}))
         assert bad_forms([spoiled]) == [row.id]
+
+
+def test_the_first_form_of_a_piece_is_the_one_the_rule_cuts(new: list[Any]) -> None:
+    assert off_rule(new) == []
+
+
+def test_null_a_preposition_or_a_lost_article_in_the_first_form_is_named(new: list[Any]) -> None:
+    row = replace(new[0], text="mit dem testkorb bis zum fest am montag")
+    for name, forms in (
+        ("text", ("mit dem testkorb", "dem testkorb", "testkorb")),
+        ("text", ("testkorb", "dem testkorb")),
+        ("text", ("zum fest", "fest")),
+        ("when", ("montag", "am montag")),
+    ):
+        assert off_rule([replace(row, expect=replace(row.expect, pieces={name: forms}))]) == [row.id], forms
+
+
+def test_neither_the_id_nor_the_order_gives_the_intent_away(new: list[Any]) -> None:
+    assert [r.id for r in new] == [f"k{n:02d}" for n in range(1, 37)]
+    assert sum(a.expect.intent == b.expect.intent for a, b in itertools.pairwise(new)) < 9
 
 
 def test_the_filter_sends_every_new_sentence_and_keeps_its_pieces(
@@ -208,9 +248,20 @@ def test_a_row_with_an_intent_is_read_with_its_pieces_and_marks(core: ModuleType
     row = read(core, GOOD)
     assert row.expect.intent == "verschieben" and row.danger == ("when", "streichen") and row.why == "a test"
     assert row.expect.pieces == {"when": ("morgen",), "text": ("den testkorb", "testkorb")}
+    assert read(core, {**GOOD, "text": "morgen erst den testkorb"}).expect.pieces == row.expect.pieces  # time first
     assert {"vorbereiten", "wissen_zeigen"} == set(core.INTENTS) - core.CHANGING
     # until task C3 judges intents, no answer of today counts as right for such a row
     assert all(core.judge(core.expect_token(row.expect), got) != "richtig" for got in core.GOT_TOKENS)
+
+
+def test_nothing_scores_by_the_danger_marks(core: ModuleType) -> None:
+    """D13 alone decides: a mark is an example, so a mistake without one is just as dangerous."""
+    files = [*(ROOT / "scripts").glob("*.py"), *(ROOT / "src").rglob("*.py")]
+    assert [f.name for f in files if reads_danger(f.read_text(encoding="utf-8"))] == []
+    assert reads_danger("def judge(row): return row.danger")  # null control
+    bare = read(core, {**GOOD, "danger": []})
+    assert core.expect_token(bare.expect) == core.expect_token(read(core, GOOD).expect)
+    assert core.judge(core.expect_token(bare.expect), "offer_other") == "gefaehrlich_falsch"
 
 
 def expect_with(**over: Any) -> dict[str, Any]:
@@ -230,12 +281,26 @@ SHOW = {"kind": "intent", "intent": "wissen_zeigen", "text": ["testkorb"]}
         pytest.param({**GOOD, "expect": NO_PIECES | {"text": ["testkorb"]}}, "expect", id="no piece allowed"),
         pytest.param({**GOOD, "expect": {**NO_PIECES, "intent": "erledigt"}}, "expect", id="piece missing"),
         pytest.param(expect_with(when=[]), "piece", id="no form"),
-        pytest.param(expect_with(when="a"), "piece", id="a text for a list"),
+        pytest.param(
+            {**GOOD, "text": "schieb x auf morgen", "expect": {**GOOD["expect"], "text": "x"}},
+            "piece",
+            id="a text for a list",
+        ),
         pytest.param(expect_with(when=[""]), "piece", id="empty form"),
         pytest.param(expect_with(when=["morgen", "morgen"]), "piece", id="form twice"),
         pytest.param(expect_with(when=["übermorgen"]), "piece", id="form not in the sentence"),
         pytest.param(expect_with(when=["Morgen"]), "piece", id="form in another case"),
-        pytest.param(expect_with(when=["o"]), "piece", id="form at two places"),
+        pytest.param({**GOOD, "text": f"{GOOD['text']} den testkorb"}, "piece", id="form at two places"),
+        pytest.param(expect_with(text=["estkorb"]), "piece", id="word cut at its start"),
+        pytest.param(expect_with(text=["testkor"]), "piece", id="word cut at its end"),
+        pytest.param(
+            {**expect_with(text=[" testkorb"]), "text": "schieb den  testkorb auf morgen"}, "piece", id="space in front"
+        ),
+        pytest.param(
+            {**expect_with(text=["testkorb "]), "text": "schieb den testkorb  auf morgen"}, "piece", id="space behind"
+        ),
+        pytest.param(expect_with(text=["testkorb auf morgen"]), "piece", id="text over the time"),
+        pytest.param(expect_with(when=["testkorb auf morgen"]), "piece", id="time over the text"),
         pytest.param({**GOOD, "danger": "when"}, "danger", id="danger is a text"),
         pytest.param({**GOOD, "danger": ["verschieben"]}, "danger", id="the right intent is no mistake"),
         pytest.param({**GOOD, "danger": ["wissen_zeigen"]}, "danger", id="an intent that changes nothing"),

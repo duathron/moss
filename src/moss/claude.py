@@ -51,9 +51,9 @@ from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
-from moss.privacy import _KINDS, Filtered, Name
+from moss.privacy import _AFTER_COLON, _KINDS, Filtered, Name, _starts_sentence, _Token
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
-from moss.words import is_known
+from moss.words import is_known, is_surname
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -503,7 +503,8 @@ class _Transport:
 
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
-# same vocabulary, so it finds no gap in the word lists. `test_door_check.py` holds the two together.
+# same vocabulary, so it finds no gap in the word lists, and where a sentence starts is the filter's own rule.
+# `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
 _PLACEHOLDER: Final = re.compile(rf"(?<!\w)(?:{'|'.join(_KINDS)})_[1-9][0-9]*(?!\w)")
@@ -621,6 +622,7 @@ def _tells_birth(text: str, births: _Births) -> bool:
 
 
 _NUMBER_RUN: Final = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+)*")
+_DATE_BEFORE: Final = re.compile(r"[0-9]\.[0-9]{1,2}\.\Z")
 _FOUR_DIGITS: Final = re.compile(r"[0-9]{4}")  # alone only a coming year, which `_long_numbers` has taken out
 # parts of a listed name that say nothing about who or what it is; alone they may leave
 _NO_NAME: Final = frozenset(
@@ -676,6 +678,16 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![^\W\d_])(?:{'|'.join(sorted(forms))})(?![^\W\d_])") if forms else None
 
 
+def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
+    """Does a sentence start at this word, so that it may have a capital? The rule is the filter's own."""
+    end = before.end if before else 0
+    # the point of "24.12." belongs to the date, as in the filter
+    date_end = end + 1 if _DATE_BEFORE.search(text, 0, end + 1) else 0
+    if _starts_sentence(text, before, start, date_end):
+        return True
+    return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
+
+
 def _is_safe_text(
     text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
 ) -> bool:
@@ -685,11 +697,12 @@ def _is_safe_text(
     rest = _PLACEHOLDER.sub("#", text)
     if "_" in rest:
         return False
-    end = 0  # of the word, number or placeholder before
+    before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
-        word, gap = found.group(), rest[end : found.start()]
-        starts = end == 0 or any(mark in gap for mark in ".!?\n")
-        end = found.end()
+        word = found.group()
+        starts = _may_start(rest, before, found.start(), word)
+        kind = "number" if word.isdigit() else "word"
+        before = _Token(found.start(), found.end(), kind, "name" if word == "#" else _plain(word))
         if not word.isalpha() or is_known(word, starts) or _plain(word) in confirmed:
             continue
         if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):

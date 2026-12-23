@@ -8,13 +8,14 @@ import json
 import random
 import re
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from privacy_world import FAMILY, TODAY, person, send, thing
 from test_privacy import GLUE, MIX, T6B, T8B
 
-from moss import claude, privacy
+from moss import claude, privacy, words
 from moss.claude import request_bytes
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name
@@ -425,11 +426,91 @@ def test_nothing_that_a_whole_filter_builds_is_stopped() -> None:
             if not is_safe(request_bytes(run, value, TODAY), names, ("Wutzel",), run):
                 rest = [claude._TIME.sub("#", claude._PLACEHOLDER.sub("#", t)) for t in value.texts]
                 births = claude._births([n.geburtsdatum for n in names if n.geburtsdatum])
-                if any(chain.search(t) or claude._tells_birth(claude._plain(t), births) for t in rest):
+                born = births is not None and any(claude._tells_birth(claude._plain(t), births) for t in rest)
+                if born or any(chain.search(t) for t in rest):
                     glued += 1  # the filter does not see every birthday glued to other numbers, so stopping is right
                 else:
                     stopped.append((text, value.texts))
     assert sent > 5000 and stopped[:5] == [] and glued < sent / 200
+
+
+def test_a_family_without_a_date_of_birth_is_checked_too() -> None:
+    names = (person("Mika"),)
+    assert claude._births([]) is None
+    assert safe("Kuchen am 3.4.", names) and not safe("Kuchen am 3.4.")  # null control: with the date it is stopped
+    assert not safe("Laura kommt", names) and not safe("Mika kommt", names) and not safe("am 3.4.2019", names)
+
+
+HEADS = [
+    *("Bitte beachten", "Beginn um 15 Uhr", "Um 15:30", "Kostet 12,50 €", "Abgabe bis 24.12.", "am 24.12.2026"),
+    *("Hallo Mika", "Mit Laura", "Mit Frau Koch", "Kuchen, Tee usw", "in der Gartenstraße 5", "Zimmer 3b", "z. B"),
+    *("am Montag, den 4. Mai", "KUCHEN", "geboren am 3.4.2019", "ca", "Das kostet 3", ""),
+]
+SEPARATORS = [
+    *(": ", ":\n", ":\n\n", ": „", ': "', ": (", ":\n- ", ":\n• ", ":\n1. ", ": – ", ": 🎉 ", " : ", "“: ", ":: "),
+    *(". ", ".\n", ".\n\n", ".\n- ", ". „", ". (", ".) ", ".“ ", ".. ", ". . ", "… ", "! ", "? ", "!“ ", "! 🎉 "),
+    *("\n", "\n\n", "\n- ", "\n• ", "\n1. ", "\n1.) ", "\n2) ", "\na) "),
+    *(" - ", " – ", " (", " „", ", ", "; ", " / ", "/", " 🎉 "),
+]
+SENTENCES = ["Kommt pünktlich.", "Tragt als Frist Montag ein.", "Wer bringt Tee?", "Stark regnet es", "Mika kommt"]
+
+
+@pytest.mark.parametrize("separator", SEPARATORS)
+def test_a_sentence_after_any_mark_passes_filter_and_check(separator: str) -> None:
+    stopped = []
+    for text in (head + separator + sentence for head in HEADS for sentence in SENTENCES):
+        value = send(text)
+        assert isinstance(value, Filtered), text
+        if not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen"):
+            stopped.append((text, value.texts))
+    assert stopped == []
+
+
+@pytest.mark.parametrize("separator", SEPARATORS)
+def test_an_unknown_name_after_any_mark_is_stopped(separator: str) -> None:
+    """The text as a broken filter would send it: only the name in it is wrong."""
+    checked = 0
+    for head in HEADS:
+        value = send(head + separator + "Kuchen kommt")
+        assert isinstance(value, Filtered)
+        [text] = value.texts
+        if not text.endswith("Kuchen kommt"):  # "Frau Koch / Kuchen" is a name for the filter
+            continue
+        checked += 1
+        assert safe(text), text  # null control: without the name it may leave
+        for name in ("Laura", "Yusuf", "Till", "Yilmaz", "Schnurbelwutz"):
+            assert not safe(text.removesuffix("Kuchen kommt") + f"{name} kommt"), (text, name)
+    assert checked > len(HEADS) / 2
+
+
+@pytest.mark.parametrize(
+    ("before", "starts"),
+    [
+        *(("", True), ("Kuchen. ", True), ("Kuchen! ", True), ("Kuchen: ", True), ("Kuchen\n\n", True)),
+        *(("am 4. Mai.. ", True), ("am 24.12.: ", True), ("heute ", False), ("Kuchen\n", False), ("Kuchen, ", False)),
+        *(("usw. ", False), ("am 24.12. ", False), ("um 15. ", False), ("Kuchen:\n\n1. ", False), ("Kuchen (", False)),
+    ],
+)
+def test_where_a_sentence_starts_is_one_rule(before: str, starts: bool) -> None:
+    names = (person("Mai"),)  # with this name the filter writes "4. Mai" as "4.5."
+    value = send(before + "Kommt pünktlich", names=names)
+    assert isinstance(value, Filtered)
+    [text] = value.texts
+    assert ("Kommt" in text, safe(text.replace("UNBEKANNT_1", "Kommt"), names)) == (starts, starts)
+
+
+def test_after_a_colon_no_name_of_the_lists_passes_that_the_filter_hides() -> None:
+    """A surname that is a small word too ("Stark") counts there as the name, as in the filter."""
+    folder = Path(words.__file__).parent / "wordlists"
+    lists = [(folder / name).read_text(encoding="utf-8").split() for name in ("removed.txt", "surnames.txt")]
+    names = sorted({word.capitalize() for found in lists for word in found if word.isalpha()})
+    unknown = [name for name in names if not words.is_known(name, False)]
+    assert len(unknown) > 1000 and "Stark" in unknown
+    passed = [n for n in unknown if claude._is_safe_text(f"Hinweis: {n} kommt", None, None, frozenset(), TODAY)]
+    for name in passed:  # "Gern", "Raus": the lists count them as ordinary words
+        value = send(f"Hinweis: {name} kommt")
+        assert isinstance(value, Filtered) and name in value.texts[0], name
+    assert "Gern" in passed and len(passed) < 10
 
 
 def exempt(word: str, art: str) -> bool:

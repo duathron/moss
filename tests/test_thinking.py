@@ -629,6 +629,14 @@ def test_f21_two_different_ideas_for_one_occasion_both_stay() -> None:
     assert ideas(*found, known=there) == ([], {"repeat": 2})
 
 
+@pytest.mark.parametrize("number", [-1, 0, -1000])
+def test_f21_a_number_below_one_is_no_number_of_a_text(number: int) -> None:
+    there = {number: known("Laterne")}
+    assert not thinking.is_repeat(an_idea(same_as=number), there)
+    assert ideas(idea("Schuhe"), idea("Mütze", gleich_wie=number)) == (["Schuhe", "Mütze"], {})
+    assert thinking.is_repeat(an_idea(same_as=1), {1: known("Laterne")})
+
+
 def test_f21_a_repeat_takes_no_place_among_the_ideas() -> None:
     there = {2: known("Schuhe", stand="rejected")}
     found = [idea("Neue Schuhe", gleich_wie=2), *(idea(f"Idee {n}") for n in "ABC")]
@@ -821,7 +829,7 @@ SHARED, UNCLEAR = None, thinking.UNCLEAR
 ELSE, CLEAR = "jemand anderes", "kein Geschenk"
 
 
-@pytest.mark.parametrize("rule", [*gift_table.RULES, "5 words before names"])
+@pytest.mark.parametrize("rule", [*gift_table.RULES, "5 words before names", "6 never asked"])
 def test_f22_the_table(rule: str) -> None:
     """Sentence x Claude's answer x parents listed, written by hand; `python tests/gift_table.py` prints the counts."""
     rows = [c for c in gift_table.cases() if c.rule == rule]
@@ -858,7 +866,7 @@ def test_f22_the_table(rule: str) -> None:
     ],
 )
 def test_f22_for_whom_a_present_is(text: str, claim: str, want: tuple[Name, ...]) -> None:
-    assert thinking.gift_for([text], NAMES, claim) == want
+    assert thinking.claimed_gift([text], NAMES, claim) == want
 
 
 def test_f22_a_first_name_that_a_parent_shares_names_nobody() -> None:
@@ -868,13 +876,24 @@ def test_f22_a_first_name_that_a_parent_shares_names_nobody() -> None:
 
 
 def test_f22_an_empty_list_of_names_keeps_every_present_private() -> None:
-    assert thinking.gift_for(["Geschenk für Anna"], (), ELSE) == UNCLEAR
+    assert thinking.claimed_gift(["Geschenk für Anna"], (), ELSE) == UNCLEAR
     assert thinking.gift_for(["Baum kaufen"], ()) is SHARED
+
+
+def test_f22_asked_and_never_asked_cannot_be_mixed_up() -> None:
+    text = ["Geschenk für Mika"]
+    assert thinking.gift_for(text, NAMES) is SHARED
+    for claim in (CLEAR, "unklar", ""):
+        assert thinking.claimed_gift(text, NAMES, claim) == UNCLEAR
+    with pytest.raises(TypeError):
+        thinking.gift_for(text, NAMES, CLEAR)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        thinking.claimed_gift(text, NAMES)  # type: ignore[call-arg]
 
 
 def test_f22_both_parents_are_named_only_if_both_are_listed() -> None:
     one = tuple(n for n in NAMES if n is not ERIKA)
-    assert thinking.gift_for(["Etwas besorgen"], one, "beide") == UNCLEAR
+    assert thinking.claimed_gift(["Etwas besorgen"], one, "beide") == UNCLEAR
 
 
 @pytest.mark.parametrize(("name", "typed"), [("René", "Rene"), ("Änni", "Aenni"), ("Zoë", "Zoe")])

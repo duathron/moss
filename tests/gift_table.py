@@ -96,7 +96,8 @@ R2: list[Row] = [
     ("Geschenk in der Kita basteln", WORD, WORD, WORD),
     ("Überraschungsabend", WORD, WORD, WORD),
     ("Geschenk in der Partnerstadt kaufen", WORD, WORD, WORD),
-    ("Geschenk für deine Liebste besorgen", WORD, WORD, WORD),  # wrong
+    ("Welches Geschenk mag Mika am liebsten?", WORD, WORD, WORD),
+    ("Geschenk für die Schatzsuche", WORD, WORD, WORD),
     ("Überraschungsei für Mika", WORD, WORD, WORD),
     ("Geschenk für dich besorgen", WORD, WORD, WORD),
     ("Geschenk für ihn besorgen", WORD, WORD, WORD),
@@ -174,6 +175,17 @@ R3: list[Row] = [
     ("Geschenk für Mutti", NAMED, NAMED, NAMED),
     ("Geschenk für Mami", NAMED, NAMED, NAMED),
     ("Geschenk für Muttern besorgen", NAMED, NAMED, NAMED),
+    ("Geschenk für Schatz", NAMED, NAMED, NAMED),
+    ("Schatzes Geschenk verstecken", NAMED, NAMED, NAMED),
+    ("Meines Schatzs Geschenk verstecken", NAMED, NAMED, NAMED),
+    ("Geschenk für Schatzi", NAMED, NAMED, NAMED),
+    ("Schatzis Geschenk verstecken", NAMED, NAMED, NAMED),
+    ("Geschenk für deine Liebste besorgen", NAMED, NAMED, NAMED),
+    ("Geschenk für deinen Liebsten besorgen", NAMED, NAMED, NAMED),
+    ("Geschenk von deiner Liebsten", NAMED, NAMED, NAMED),
+    ("Mein Liebster bekommt ein Geschenk", NAMED, NAMED, NAMED),
+    ("Liebstes Geschenk", NAMED, NAMED, NAMED),
+    ("Geschenk von deinem Liebstem", NAMED, NAMED, NAMED),
     ("Geschenk für Vati", NAMED, NAMED, NAMED),
     ("Geschenk für Papi", NAMED, NAMED, NAMED),
     ("Geschenk für den Vater", NAMED, NAMED, NAMED),
@@ -266,7 +278,8 @@ WITH: list[tuple[str, tuple[Name, ...], str]] = [
     ("Geschenk für Mama", (MUM,), NAMED),
     ("Geschenk für Mama", (GRAN,), NAMED),
     ("Geschenk für Mikas Mama", (OUR_MUM,), NAMED),
-    ("Geschenk für Schatz", (SWEET,), WORD),  # wrong: a pet name nobody has listed
+    ("Geschenk für Schatz", (SWEET,), NAMED),
+    ("Geschenk für Opa Schatz", (SWEET,), WORD),
     ("Geschenk für Frau Koch", (KOCH,), WORD),
     # the title of one name is no name: this exception is only for people on the list
     ("Jonas kauft ein Geschenk für Frau Sommerfeld", (KOCH,), NAMED),
@@ -287,6 +300,35 @@ WITH: list[tuple[str, tuple[Name, ...], str]] = [
 ]
 
 
+# Claude was never asked (a sentence a parent has typed, or moss without access). One letter for each list of names:
+# both parents, Jonas alone, none. The text alone shares a present only if somebody else on the list stands right behind
+# "für". The same sentence after a "kein Geschenk" of Claude is private: rule 2 has it
+NEVER = "never asked"
+UNASKED: list[tuple[str, str]] = [
+    ("Geschenk für Mika", "SSS"),
+    ("Geschenk für Mika besorgen", "SSS"),
+    ("Geschenk für Oma Erna abholen", "SSS"),
+    ("Überraschungsei für Mika", "SSS"),
+    ("Jonas besorgt das Geschenk für Mika", "SSP"),
+    ("Mama bastelt ein Geschenk für Mika", "SSS"),
+    ("Baum kaufen", "SSS"),
+    ("Ohrringe für Erika kaufen", "SSS"),  # no word for a present: residual S5
+    ("Geschenke besorgen", "PPP"),
+    ("Geschenk für die Kinder besorgen", "PPP"),
+    ("Mikas Geschenk einpacken", "PPP"),
+    ("Geschenk mit Mika aussuchen", "PPP"),
+    ("Geschenk für Paul besorgen", "PPP"),
+    ("Geschenk für Frau Sommerfeld besorgen", "PPP"),
+    ("Geschenk für dich besorgen", "PPP"),
+    ("geschenk für mika und mausi", "SPP"),  # wrong if it is Erika
+    ("Geschenke für Mika und Jonas kaufen", "PPP"),
+    ("Geschenk für Mika, Überraschung vorbereiten", "PPP"),
+    ("Geschenk für Mika besorgen, Erika bekommt auch eins", "PPP"),
+    ("Für Oma Erna eine Karte kaufen und Erika ein Geschenk besorgen", "PPP"),
+    ("Geschenk für Schatz", "PPP"),
+]
+
+
 @dataclass(frozen=True)
 class Case:
     rule: str
@@ -303,6 +345,10 @@ def cases() -> Iterator[Case]:
             for (listed, names), result in zip(LISTS.items(), results, strict=True):
                 for claim, want in zip(CLAIMS, result, strict=True):
                     yield Case(rule, text, listed, names, claim, want)
+    unasked = [*UNASKED, *((text, "SSS") for text, *_ in R1), *((text, "PPP") for text, *_ in R3)]
+    for text, result in unasked:
+        for (listed, names), want in zip(LISTS.items(), result, strict=True):
+            yield Case("6 never asked", text, listed, names, NEVER, want)
     for text, more, result in WITH:
         base = tuple(n for n in NAMES if n.name not in {m.name for m in more})
         for claim, want in zip(CLAIMS, result, strict=True):
@@ -310,7 +356,9 @@ def cases() -> Iterator[Case]:
 
 
 def got(case: Case) -> str:
-    return "S" if thinking.gift_for([case.text], case.names, case.claim) is None else "P"
+    if case.claim == NEVER:
+        return "S" if thinking.gift_for([case.text], case.names) is None else "P"
+    return "S" if thinking.claimed_gift([case.text], case.names, case.claim) is None else "P"
 
 
 if __name__ == "__main__":

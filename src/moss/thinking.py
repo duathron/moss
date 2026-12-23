@@ -5,7 +5,8 @@ back in place) and then through `read_plan` or `read_ideas`. One foreign placeho
 invalid; after that a bad step, question or idea costs only itself and is counted, never dropped silently.
 
 - Whether a day is a deadline (`given_days`), whether a plan may be stored (`valid`), whether something was there
-  before (`is_repeat`) and whether something is a present between the parents (`gift_for`) is decided only here.
+  before (`is_repeat`) and whether something is a present between the parents (`gift_for`,
+  `claimed_gift`) is decided only here.
 - A time of day is never read: a step has none, "17 Uhr" stays text (a scan holds that).
 - No value of these types shows its content in `repr`, and nothing here logs.
 """
@@ -384,7 +385,7 @@ _SECRET: Final = re.compile(
 _WHOSE: Final = r"(?:mein|dein|eue?r|unser|sein|ihr)(?:e[rnm]?)?"
 _PARENT_WORDS: Final = (  # a parent, whoever is listed
     rf"{_WHOSE} (?:\w+e[nr]? )?(?:frau|mann)|(?:ehefrau|ehemann|partner(?:in)?)s?"
-    r"|(?:mam[ai]|pap[ai]|mutt(?:i|ern?)|vat(?:i|er))s?"
+    r"|(?:mam[ai]|pap[ai]|mutt(?:i|ern?)|vat(?:i|er))s?|schatz(?:e?s|is?)?|(?<!am )liebste[mnrs]?"
     r"|(?:euch|ihr|uns) beiden?|beiden? eltern(?:teilen?)?|fuereinander|gegenseitig"
 )
 _NEVER_ALONE: Final = re.compile(rf"frau|herr|familie|{_WHOSE}")  # as the first word of a name
@@ -501,13 +502,25 @@ def _named(text: _Text, claim: str, parents: Sequence[Name]) -> Receivers:
     return tuple(p for p in parents if p in claimed)
 
 
-def gift_for(texts: Sequence[str], names: Sequence[Name], claim: str = _NO_PRESENT) -> Receivers:
-    """Is this part a present for a parent, and for whom? The one rule for steps, questions, ideas, titles and reasons.
+def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
+    """Is this a present for a parent, and for whom? Only for words that Claude was never asked about.
 
-    `claim` is what Claude says: the name of a parent or one of the four fixed words; without Claude it stays "no
-    present". None: both parents may read it. The parents: they are named as the receivers. `UNCLEAR`: private too, and
-    moss cannot say for whom. A word for a present is shared only if Claude says that somebody else gets it, and no
-    parent stands in the part, or somebody else stands right behind "für".
+    None: both parents may read it. The parents: they are named as the receivers. `UNCLEAR`: private too, and moss
+    cannot say for whom. With a word for a present only "Geschenk für Mika" is shared: somebody else on the list stands
+    right behind "für", and no parent after that. What Claude has answered belongs into `claimed_gift`.
+    """
+    reader = _Reader(names)
+    text = reader.read(*texts)
+    if "G" not in text.kinds or text.is_for_somebody_else():
+        return None
+    return _named(text, _NOT_CLEAR, reader.parents)
+
+
+def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str) -> Receivers:
+    """The same for a part of an answer of Claude: `claim` is its `geschenk_fuer`, with the name of the parent back.
+
+    A word for a present is shared only if Claude says that somebody else gets it, and no parent stands in the part, or
+    somebody else stands right behind "für". Any other claim beside such a word keeps it private.
     """
     reader = _Reader(names)
     return _judged(reader, reader.read(*texts), claim)
@@ -697,7 +710,7 @@ def read_ideas(
         if _is_health(names, title, occasion, day_text(day), why_now):
             dropped["health"] += 1
             continue
-        gift = gift_for((title, occasion, why_now), names, raw[_GIFT_FIELD])
+        gift = claimed_gift((title, occasion, why_now), names, raw[_GIFT_FIELD])
         idea = Idea(title, occasion, _KINDS[raw["art"]], day, why_now, raw["gleich_wie"], gift)
         # only the same title: two ideas for one occasion are two
         before = {-n: Known(k.title, k.occasion, k.day, None, "planned") for n, k in enumerate(kept, 1)}
@@ -731,7 +744,8 @@ def is_repeat(new: Event | Idea | Subject, known: Mapping[int, Known]) -> bool:
             return any(abs(new.day - k.day) < HALF_YEAR for k in same)
         return any(new.day <= (k.last_day or k.day) and k.day <= (new.last_day or new.day) for k in same)
     near = {n: k for n, k in known.items() if abs(new.day - k.day) < HALF_YEAR}
-    return new.same_as in near or any(
+    # the numbers of the texts begin with 1; the keys below that are only for the code
+    return new.same_as in {n for n in near if n > 0} or any(
         title == _key(k.title)
         or (k.standing in ("proposed", "rejected", "expired") and _key(new.occasion) == _key(k.occasion))
         for k in near.values()

@@ -575,12 +575,11 @@ def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
 
 
 def _opened(conn: sqlite3.Connection, going: set[int], viewer: int | None) -> list[int]:
-    """Every "yes" (an ordinary word), of both parents, that a name holds back now and that would count without `going`.
+    """Every "yes" (an ordinary word), of both parents, that must not stay without `going`: see `privacy.opened`.
 
-    Left alone, it would let a word out to Claude that nobody could read there before. One look is enough: a "yes"
-    holds nothing back, so nothing more opens when these go too. And one for both parents: whether a "yes" counts does
-    not depend on the other ones, only on the names and the "no" of either parent. With a viewer only what this person
-    may see counts. If nobody can tell, every "yes" goes: moss asks again.
+    One look for both parents: whether a "yes" counts does not depend on the other ones, only on the names and the "no"
+    of either parent. With a viewer only what this person may see counts. If nobody can tell, every "yes" goes: moss
+    asks again.
     """
     facts = {n for (n,) in conn.execute("SELECT entry_id FROM fact WHERE kind <> 'circumstance'")}
     words = conn.execute(
@@ -593,20 +592,16 @@ def _opened(conn: sqlite3.Connection, going: set[int], viewer: int | None) -> li
     if not yes or going.isdisjoint([*facts, *called]):
         return []
 
-    def of_verdict(verdict: privacy.Verdict, asked: list[int], gone: set[int]) -> list[int]:
-        """Those of the "yes" entries for which this is the verdict without the names and "no" of `gone`."""
+    def without(gone: set[int]) -> privacy.Lists:
         listed = [for_the_filter(name) for n, name in names.items() if n not in gone]
-        no = [word for n, word in called.items() if n not in gone]
-        verdicts = privacy.judge(listed, no, [yes[n] for n in asked]).verdicts
-        uncalled = _uncalled((yes[n] for n in asked), no)
-        return [n for n, v in zip(asked, verdicts, strict=True) if (v if yes[n] in uncalled else "held") == verdict]
+        return listed, [word for n, word in called.items() if n not in gone]
 
     try:
         names = _names(conn)
-        held = of_verdict("held", list(yes), set())
-        return of_verdict("counts", held, going) if held else []
+        opened = privacy.opened(without(set()), without(going), list(yes.values()))
     except ValueError, KeyError:  # a damaged list of words or a damaged row; forgetting must work all the same
         return list(yes)
+    return [n for n, goes in zip(yes, opened, strict=True) if goes]
 
 
 def _delete(conn: sqlite3.Connection, tops: Iterable[int]) -> None:
@@ -1094,15 +1089,9 @@ def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
 
     One a parent has called a name is not among them, whoever else confirmed it, and in private too.
     """
-    words = [label(found.content) for found in entries(conn, viewer, "word", "active")]
-    uncalled = _uncalled(words, called_names(conn))
-    return tuple(word for word in words if word in uncalled)
-
-
-def _uncalled(words: Iterable[str], called: Iterable[str]) -> set[str]:
-    """The words that nobody has called a name, in the form in which two answers are about the same word."""
-    names = set(map(leakcheck.fold, called))
-    return {word for word in words if leakcheck.fold(word) not in names}
+    called = {leakcheck.fold(word) for word in called_names(conn)}
+    words = (label(found.content) for found in entries(conn, viewer, "word", "active"))
+    return tuple(word for word in words if leakcheck.fold(word) not in called)
 
 
 def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:

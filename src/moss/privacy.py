@@ -2153,9 +2153,13 @@ def outgoing(
 # ---- the answers about words ------------------------------------------------------------------------------------
 
 _GENITIVE_END: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
-# "counts": the yes is in force. "held": it is not, a name is in the word. "clear": it is not, and nobody needs it,
-# because the filter lets the word through without any answer ("Halskette" beside a listed "Al").
+# "counts": the yes is in force. "held": it is not, a name is in the word. "clear": it is not, and it is not needed,
+# because the filter lets the word through everywhere without any answer ("Halskette" beside a listed "Al").
 Verdict = Literal["counts", "held", "clear"]
+Lists = tuple[Sequence[Name], Sequence[str]]  # the listed names and the words called a name
+# No real word has more small forms ("Kätzchenkörbchen") or is longer with one; each one costs a look per letter.
+_MOST_SMALL_FORMS: Final = 2
+_LONGEST_WITH_SMALL_FORM: Final = 40
 
 
 class Judged(NamedTuple):
@@ -2167,24 +2171,80 @@ class Judged(NamedTuple):
 def judge(listed: Sequence[Name], called: Sequence[str], ordinary: Sequence[str]) -> Judged:
     """Which of the words confirmed as ordinary count beside the listed names and the words called a name.
 
-    The only place that decides it: `family` for what is sent, `memory` for what a deletion would open.
+    The only place that decides it: `family` for what is sent, `opened` for what a deletion would open.
 
     The filter knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone,
     and counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does
     not depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
 
     A small form has other letters than the name, so every part that ends as one is asked about too: for
-    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
+    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do. A word with
+    too many of them never counts.
 
     ValueError if the filter fails: then nobody knows.
     """
     names = (*listed, *called_people(called, listed))
     words = [_normalize(word) for word in (*called, *ordinary)]
-    parts = [*enumerate(words)]
-    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
+    parts, hidden = [*enumerate(words)], set()
+    for n in range(len(called), len(words)):
+        small = _small_forms(words[n])
+        if small is None:
+            hidden.add(n)
+        else:
+            parts += [(n, part) for part in small]
+    seen = _seen([part for _, part in parts], names)
+    if seen is None:
+        return Judged(names, ("held",) * len(ordinary), False)
+    same, passed = seen
+    hidden |= {number for n, (number, _) in enumerate(parts) if n not in passed}
+    folded = {leakcheck.fold(word) for word in called}  # the form in which two answers are about the same word
+    hidden |= {n for n, word in enumerate(ordinary, len(called)) if leakcheck.fold(word) in folded}
+    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
+    spellings = [re.sub(r"strasse\Z", "str", form) for form in _Index(names).forms]
+    held = {n for n in range(len(called), len(words)) if any(map(_letters(words[n]).__contains__, spellings))}
+    clear = _always_clear({words[n] for n in held - hidden if n in same}, names)
+
+    def verdict(n: int) -> Verdict:
+        if n not in hidden | held:
+            return "counts"
+        return "clear" if n not in hidden and words[n] in clear else "held"
+
+    is_open = any(n in same and words[n].isalpha() for n in range(len(called)))
+    return Judged(names, tuple(verdict(n) for n in range(len(called), len(words))), is_open)
+
+
+def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
+    """For each word confirmed as ordinary: may it not outlive the change from the lists `before` to those `after`?
+
+    Two reasons, and both only if its answer is in force afterwards:
+    - A name holds it back now. In force, it would let out a word that nobody could read before.
+    - It is a piece of a name that is hidden no more. The filter hides "Rosemarie" also when it is typed "Rose Marie".
+      Each piece may count beside the name, but without it they would say the name.
+
+    One look is enough: such a word holds nothing back, so nothing more opens when it goes too.
+    """
+    was = judge(*before, ordinary)
+    lost = _Index(was.names).forms.keys() - _Index((*after[0], *called_people(after[1], after[0]))).forms.keys()
+    asked = [n for n, word in enumerate(ordinary) if was.verdicts[n] == "held" or _is_piece(word, lost)]
+    then = judge(*after, [ordinary[n] for n in asked]).verdicts if asked else ()
+    going = {n for n, verdict in zip(asked, then, strict=True) if verdict == "counts"}
+    return [n in going for n in range(len(ordinary))]
+
+
+def _is_piece(word: str, forms: Collection[str]) -> bool:
+    """May the word be typed as one of several that are such a form together? The last one may have an ending."""
+    letters = _letters(word)
+    ends = [letters.removesuffix(ending) for ending in (*ENDINGS, "asse")]
+    pieces = {letters, *ends, *_without_diminutive(letters)} - {""}
+    return any(piece in form for piece in pieces for form in forms)
+
+
+def _seen(texts: Sequence[str], names: Sequence[Name]) -> tuple[set[int], set[int]] | None:
+    """The numbers of the texts that the filter returns as they are, and with them those that are one unknown word.
+    None if nothing of them all may leave."""
     result = outgoing(
         MANY_ENTRIES,  # the run in which one blocked word does not stop the others
-        [Piece(text=part, private=False, health=False, creator=0) for _, part in parts],
+        [Piece(text=text, private=False, health=False, creator=0) for text in texts],
         names=names,
         plain_words=(),
         asked_by=None,
@@ -2194,22 +2254,25 @@ def judge(listed: Sequence[Name], called: Sequence[str], ordinary: Sequence[str]
     if isinstance(result, NotSent):
         if result.reason == "error":
             raise ValueError("filter failed")
-        return Judged(names, ("held",) * len(ordinary), False)  # no word at all, or none with a letter that may leave
-    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == parts[n][1]}
-    passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
-    hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
-    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
-    spellings = [re.sub(r"strasse\Z", "str", form) for form in _Index(names).forms]
+        return None
+    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == texts[n]}
+    return same, same | {n for n, word in result.unknown_words if word == texts[n]}
 
-    def verdict(n: int) -> Verdict:
-        if n in hidden:
-            return "held"
-        if not any(map(_letters(words[n]).__contains__, spellings)):
-            return "counts"
-        return "clear" if n in same else "held"
 
-    is_open = any(n in same and words[n].isalpha() for n in range(len(called)))
-    return Judged(names, tuple(verdict(n) for n in range(len(called), len(words))), is_open)
+def _always_clear(words: Collection[str], names: Sequence[Name]) -> set[str]:
+    """Those that the filter lets through in every spelling for which the answer counts, also in the middle of a
+    sentence: at its start "Lang" is an ordinary word, behind "für" it may be a surname."""
+    if not words:
+        return set()
+    typed = [
+        (word, spelling)
+        for word in sorted(words)
+        for base in (word, _fold(word))
+        for spelling in (base, base.lower(), base.capitalize(), base.upper())
+    ]
+    seen = _seen([f"Kuchen für {spelling} backen" for _, spelling in typed], names)
+    same = seen[0] if seen else set()
+    return set(words) - {word for n, (word, _) in enumerate(typed) if n not in same}
 
 
 def called_people(called: Sequence[str], names: Sequence[Name]) -> list[Name]:
@@ -2233,9 +2296,11 @@ def called_people(called: Sequence[str], names: Sequence[Name]) -> list[Name]:
     return list(people.values())
 
 
-def _small_forms(word: str) -> list[str]:
-    """Every part of a word that ends as a small form does."""
+def _small_forms(word: str) -> list[str] | None:
+    """Every part of a word that ends as a small form does. None if they are too many to look at."""
     ends = [m.end() for ending in DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
+    if len(ends) > _MOST_SMALL_FORMS or (ends and len(word) > _LONGEST_WITH_SMALL_FORM):
+        return None
     return [word[start:end] for end in ends for start in range(end)]
 
 

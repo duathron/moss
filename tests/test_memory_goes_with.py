@@ -401,7 +401,7 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("person", "Mika Koch", "Koch", True),
         ("person", "Mika Koch", "KOCH", True),
         ("person", "Mika Koch", "Mika Koch", True),
-        ("person", "Mika Koch", "Mik", False),
+        ("person", "Mika Koch", "Mik", "yes"),
         ("person", "Mika Koch", "a K", False),
         ("person", "Mika Koch", "Mikado", False),
         ("person", "Anna-Lena", "Lena", True),
@@ -420,29 +420,30 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("animal", "Struppi", "Struppi's", True),
         ("animal", "Struppi", "Struppichen", True),
         ("animal", "Struppi", "Struppigeburtstag", True),
-        ("animal", "Struppi", "Strupp", False),
+        ("animal", "Struppi", "Strupp", "yes"),
         ("person", "Anna-Lena", "Annalena", True),
         ("person", "Anna-Lena", "Lenas", True),
-        ("person", "Jonas", "Jona", False),
+        ("person", "Jonas", "Jona", "yes"),
         ("person", "Jona", "Jonas", True),  # the filter reads it as "belongs to Jona"
-        ("person", "Rosen", "Rose", False),
+        ("person", "Rosen", "Rose", "yes"),
         ("person", "Rose", "Rosen", True),
         ("person", "Rose", "Rosine", False),
         ("person", "Mia Schule", "Schule", True),
         ("person", "Mia Schule", "Schules", True),  # for a person it is a surname
-        ("institution", "Kita Sonnenschein", "Kitas", False),  # here it says what the place is
+        ("institution", "Kita Sonnenschein", "Kitas", "yes"),  # here it says what the place is
         ("institution", "Kita Sonnenschein", "Kita", True),  # by `leakcheck.fold` too
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
 )
 def test_f23_only_a_whole_part_of_the_name_goes(
-    w: World, kind: Any, name: str, word: str, goes: bool, status: str
+    w: World, kind: Any, name: str, word: str, goes: bool | str, status: str
 ) -> None:
+    """Goes "yes": such a piece of the letters goes only as a "yes". A "no" protects and needs the whole part."""
     fact = active(w.conn, Fact(kind, name, role="other" if kind == "person" else None))
     answer = add(w.conn, Word(word), private=True, by=M2)
     set_status(w.conn, answer, status)
     forget(w, fact)
-    assert left(w, [answer]) == ([] if goes else [answer])
+    assert left(w, [answer]) == ([] if goes is True or (goes == "yes" and status == "active") else [answer])
 
 
 @pytest.mark.parametrize("status", ["proposed", "active"])
@@ -501,23 +502,29 @@ def sent(w: World, word: str) -> str:
     return out.texts[0]
 
 
-def in_the_clear(w: World, probes: Any, viewer: int | None = None) -> set[str]:
-    """Those of the words that Claude gets to read in a text of this parent, or of any of the two."""
+MIDDLE = "Kuchen für {} backen"
+PLACES = (MIDDLE, "{} kommt am Freitag", "Frage: {} backen", "Kuchen für das Sofa-{} backen", "Kuchen für {}s Sofa")
+
+
+def in_the_clear(w: World, probes: Any, viewer: int | None = None, places: tuple[str, ...] = (MIDDLE,)) -> set[Any]:
+    """Those of the words that Claude gets to read in a text of this parent, or of any of the two. With more than one
+    place in a sentence, the pairs of place and word."""
     found = set()
+    asked = [(place, p) for place in places for p in probes]
     for who in (M1, M2) if viewer is None else (viewer,):
         names, plain_words = family.for_filter(w.conn, who)
         out = privacy.outgoing(
             "wochenausblick",
-            [privacy.Piece(text=f"Kuchen für {p} backen", private=False, health=False, creator=who) for p in probes],
+            [privacy.Piece(text=place.format(p), private=False, health=False, creator=who) for place, p in asked],
             names=names,
             plain_words=plain_words,
             asked_by=None,
             today=date(2027, 1, 17),
             birthday=None,
         )
-        assert isinstance(out, privacy.Filtered) and len(out.texts) == len(probes)
-        found |= {p for p, text in zip(probes, out.texts, strict=True) if p in text}
-    return found
+        assert isinstance(out, privacy.Filtered) and len(out.texts) == len(asked)
+        found |= {pair for pair, text in zip(asked, out.texts, strict=True) if pair[1] in text}
+    return found if len(places) > 1 else {p for _, p in found}
 
 
 @pytest.mark.parametrize(
@@ -896,14 +903,124 @@ def test_f23_a_yes_stays_while_another_name_holds_it(w: World, way: str) -> None
     assert left(w, [answer, second]) == [] and in_the_clear(w, ["Dynamiaquark"]) == set()
 
 
-def test_f23_two_answers_that_are_one_name_together(w: World) -> None:
-    """Known to stay open: each of the two words counted before, only side by side they are the name."""
-    rosemarie = active(w.conn, person("Rosemarie", nicknames=()))
-    answers = [active(w.conn, Word(word)) for word in ("Rose", "Marie")]
-    assert in_the_clear(w, ["Rose Marie"]) == set()
-    forget(w, rosemarie)
+def goes_away(w: World, name: str, way: str) -> int | None:
+    """Store the name in one of the ways a name is known; what to forget, or None if `lose` has another way."""
+    if way == "no":
+        trip = active(w.conn, plan())
+        set_status(w.conn, add(w.conn, Word(name, source_entry=trip)), "rejected")
+        return trip
+    fact = person("Emil", nicknames=(name,)) if way == "second name" else person(name, nicknames=())
+    return (active if way in ("name", "second name") else add)(w.conn, fact)
+
+
+def lose(w: World, number: int, way: str) -> None:
+    if way == "nein":
+        assert memory.reject(w.conn, M1, number, NOW).outcome == "rejected"
+    elif way == "change":
+        changed = memory.propose_change(w.conn, M1, number, person("Emil", nicknames=()), health=False, now=NOW)
+        assert memory.activate(w.conn, M1, changed, NOW).outcome == "activated"
+    else:
+        forget(w, number)
+
+
+WAYS = ("name", "second name", "no", "nein", "change")
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize(
+    ("name", "yes"),
+    [("Lan", "Lang"), ("Tar", "Stark"), ("Tim", "Optimal"), ("Ann", "Bekannt"), ("Al", "Royalen"), ("Lan", "lang")],
+)
+def test_f23_a_word_known_only_in_some_places_goes_too(w: World, name: str, yes: str, who: int, way: str) -> None:
+    """The filter passes "Lang" at the start of a sentence without any answer, in the middle only with one."""
+    probes = [yes, yes.lower(), yes.capitalize(), yes.upper()]
+    without = in_the_clear(w, probes, places=PLACES)
+    number = goes_away(w, name, way)
+    assert number is not None
+    answer = active(w.conn, Word(yes), private=True, by=who)
+    before = in_the_clear(w, probes, places=PLACES)
+    lose(w, number, way)
+    assert in_the_clear(w, probes, places=PLACES) - before <= without
+    assert left(w, [answer]) == []
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize(
+    ("name", "answered", "typed"),
+    [
+        ("Rosemarie", ("Rose", "Marie"), "Rose Marie"),
+        ("Rosemarie", ("Rose", "Marie"), "Rose-Marie"),
+        ("Rosemarie", ("Rose", "Maries"), "Rose Maries"),
+        ("Rosemarie", ("Rose", "Mariechen"), "Rose Mariechen"),
+        ("Gartenbert", ("Bert",), "Garten Bert"),
+        ("Sonnenquimbel", ("Quimbel",), "Sonnen Quimbel"),
+        ("Annalenamia", ("Anna", "Lena", "Mia"), "Anna Lena Mia"),
+        ("Quimbelgartenstraße", ("Gartenstr", "Quimbel"), "Quimbel Gartenstr"),
+    ],
+)
+def test_f23_the_pieces_of_a_name_go_with_it(
+    w: World, name: str, answered: tuple[str, ...], typed: str, who: int, way: str
+) -> None:
+    number = goes_away(w, name, way)
+    assert number is not None
+    answers = [active(w.conn, Word(word), private=True, by=who) for word in answered]
+    kept = active(w.conn, Word("Zwirbeltopf"), private=True, by=who)
+    assert in_the_clear(w, [typed]) == set()
+    lose(w, number, way)
+    assert left(w, [*answers, kept]) == [kept]
+    assert in_the_clear(w, [typed]) == set()
+
+
+def test_f23_a_change_that_keeps_the_name_takes_no_piece_along(w: World) -> None:
+    number = active(w.conn, person("Rosemarie", nicknames=()))
+    answers = [active(w.conn, Word(word), private=True, by=M2) for word in ("Rose", "Marie")]
+    for new in (person("Rosemarie", nicknames=(), shoe_size=27, measured_on=date(2027, 1, 15)), person("Rosemarie")):
+        number = memory.propose_change(w.conn, M1, number, new, health=False, now=NOW)
+        assert memory.activate(w.conn, M1, number, NOW).outcome == "activated"
     assert left(w, answers) == answers
-    assert in_the_clear(w, ["Rose Marie"]) == {"Rose Marie"}
+
+
+def test_f23_a_piece_stays_while_another_name_holds_it(w: World) -> None:
+    """It is not in force, so nothing opens. It goes with that other name."""
+    first = add(w.conn, person("Quimbelbert", nicknames=()))
+    second = add(w.conn, person("Bert", nicknames=()))
+    answer = active(w.conn, Word("Bert"), private=True, by=M2)
+    lose(w, first, "nein")
+    assert left(w, [answer]) == [answer] and in_the_clear(w, ["Quimbel Bert"]) == set()
+    lose(w, second, "nein")
+    assert left(w, [answer]) == []
+
+
+def test_along_names_the_own_pieces_and_no_hidden_one(w: World) -> None:
+    fact = active(w.conn, person("Rosemarie", nicknames=()))
+    own = [active(w.conn, Word(word), private=True) for word in ("Rose", "Marie")]
+    assert along(w, fact) == own
+    active(w.conn, Word("Marie"), private=True, by=M2)
+    set_status(w.conn, add(w.conn, Word("Rosen"), private=True, by=M2), "rejected")
+    assert along(w, fact) == own
+    forget(w, fact)
+    assert left(w, own) == []
+
+
+def test_the_work_for_a_hostile_word_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted in pieces for the filter: each word once, and no more than its letters for each of two small endings."""
+    counts: list[int] = []
+    real = privacy.outgoing
+
+    def counting(run: str, pieces: Any, **rest: Any) -> Any:
+        counts.append(len(pieces))
+        return real(run, pieces, **rest)
+
+    monkeypatch.setattr(privacy, "outgoing", counting)
+    hostile = ["chen" * 25, "chen" * 3, "x" * 33 + "chenlein", "x" * 92 + "chen", "x" * 100, "x" * 32 + "chenlein"]
+    verdicts = privacy.judge((), (), hostile).verdicts
+    assert verdicts == ("held", "held", "held", "held", "counts", "counts")
+    assert sum(counts) <= len(hostile) + 2 * 40
+    counts.clear()
+    assert privacy.judge((), (), ["Zwirbelkätzchenkörbchen"]).verdicts == ("counts",)
+    assert sum(counts) <= 1 + 2 * 23
 
 
 def test_along_what_was_announced_goes_even_if_a_hidden_no_still_holds_it(w: World) -> None:
@@ -949,8 +1066,27 @@ def linked(word: Word, names: list[str]) -> bool:
 
 
 FAMILY = ("Mika Quimbel", "Jörg Fackel", "Rosine", "Lena Wolke", "Al", "Rose", "Emil")
+FAMILY += ("Lan", "Tar", "Tim Fackel", "Rosemarie", "Gartenbert", "Sonnenquimbel", "Rosengarten")
 WORDS = ("Quimbel", "Quimbels", "Mika", "Jörg", "Joerg", "Jorg", "Fackel", "Rosine", "Rosines", "Wolke", "Wolken")
 WORDS += ("Sonne", "Marienkirche", "Knurzel", "Knurzels", "Knurzelgeburtstag", "Lieblingsknurzel", "Lena")
+WORDS += ("Lang", "lang", "Stark", "Optimal", "Marie", "Rose", "Bert", "Sonnenquimbel")
+PROBES = (
+    *WORDS,
+    "Sonnen",
+    "Rosen",
+    "Garten",
+    "Maries",
+    "Lieblingsquimbel",
+    "Superröschen",
+    "Halskette",
+    "Rose Marie",
+    "Garten Bert",
+    "Garten-Bert",
+    "Sonnen Quimbel",
+    "Rosen Garten",
+    "LANG",
+    "Rose Maries",
+)
 WORDS += ("Lieblingsquimbel", "Quimbelball", "Superröschen", "Lieblingsröschenfest", "Halskette", "Balquark", "Al")
 
 
@@ -964,8 +1100,10 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
     def pick(*options: Any) -> Any:
         return options[int.from_bytes(sha256(f"{seed} {next(throws)}".encode()).digest()[:8]) % len(options)]
 
-    known = in_the_clear(w, WORDS)
-    assert {"Wolke", "Sonne", "Marienkirche"} <= known and not {"Quimbel", "Knurzel", "Jorg"} & known
+    places = PLACES[:3]
+    known = in_the_clear(w, PROBES, places=places)
+    middle = {p for place, p in known if place == MIDDLE}
+    assert {"Wolke", "Sonne", "Marienkirche"} <= middle and not {"Quimbel", "Knurzel", "Jorg", "Lang"} & middle
     reminders = 0
     lost_a_no = opened = 0
     for _ in range(150):
@@ -1006,7 +1144,7 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             if not target:
                 continue
             before = {n: memory.entry(w.conn, m, n) for m in (M1, M2) for n in every(w, m)}
-            clear = [in_the_clear(w, WORDS, viewer=m) for m in (M1, M2)]
+            clear = [in_the_clear(w, PROBES, m, places) for m in (M1, M2)]
             counted = {m: family.for_filter(w.conn, m)[1] for m in (M1, M2)}
             if do == "no":
                 assert memory.reject(w.conn, who, target["entry_id"], NOW).outcome == "rejected"
@@ -1016,7 +1154,10 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             else:
                 assert memory.forget(w.conn, who, **target)
             for m, was in zip((M1, M2), clear, strict=True):
-                assert in_the_clear(w, WORDS, viewer=m) - was <= known
+                opened_now = in_the_clear(w, PROBES, m, places) - was - known
+                # several words in one: if one of them was hidden for itself, it is judged for itself
+                parts = {(place, p): re.split(r"[ -]", p) for place, p in opened_now}
+                assert not [x for x, ps in parts.items() if len(ps) == 1 or all((MIDDLE, p) in was for p in ps)]
             gone = {n: e for n, e in before.items() if e is not None and not left(w, [n])}
             names = [e.content.name for e in gone.values() if isinstance(e.content, Fact)] if do == "forget" else []
             for n, e in gone.items():
@@ -1026,7 +1167,15 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
                     continue
                 assert e.status != "rejected"  # a "no" goes for no other reason
                 assert e.status == "active" and e.created_by is not None
-                assert e.content.word not in counted[e.created_by]  # and a "yes" only if it was held back
+                # and a "yes" only if it was held back or is a piece of a name that went
+                lost = [f.content.name for f in gone.values() if isinstance(f.content, Fact)]
+                lost += [
+                    f.content.word for f in gone.values() if isinstance(f.content, Word) and f.status == "rejected"
+                ]
+                piece = any(
+                    e.content.word.lower().removesuffix("s") in re.sub(r"\W", "", name.lower()) for name in lost
+                )
+                assert piece or e.content.word not in counted[e.created_by]
                 opened += 1
             lost_a_no += sum(e.status == "rejected" for e in gone.values())
     assert opened

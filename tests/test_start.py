@@ -35,6 +35,8 @@ def one_byte(name: str) -> Callable[[Path], object]:
         ("words-3.txt", one_byte("words-3.txt")),
         ("removed.txt", one_byte("removed.txt")),
         ("surnames.txt", lambda folder: (folder / "surnames.txt").rename(folder / "elsewhere.txt")),
+        ("gesundheit.txt", one_byte("gesundheit.txt")),
+        ("gesundheit.txt", lambda folder: (folder / "gesundheit.txt").rename(folder / "elsewhere.txt")),
     ],
 )
 def test_t16_a_damaged_list_refuses_the_start_with_one_line(

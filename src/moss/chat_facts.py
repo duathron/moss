@@ -1873,12 +1873,19 @@ def handle(
     return chat_family.handle(conn, member_id, now, wish)
 
 
-def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_message: bool = False) -> str | None:
     """The reply to a text that must not go to Claude now: it may hold a name the filter does not know. None: it may go.
 
     Called directly before every text of a parent that is on its way to Claude, whatever was decided before.
+    `is_message`: it is the whole message and nothing keeps it, so a reminder that the code reads by itself may pass.
+    Every other text can be sent later, whatever the code reads in it.
     """
-    return chat_family.hold(conn, member_id, text, now)
+    return chat_family.hold(conn, member_id, text, now, is_message=is_message)
+
+
+def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """What waits for a yes or no of this parent, with the commands. None: nothing."""
+    return chat_family.waiting(conn, member_id, now)
 
 
 def ask_word(

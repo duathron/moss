@@ -244,7 +244,7 @@ def _understood_text(
 ) -> tuple[str, str | None]:
     """The reply of the sentence path, and a question about an unknown word, but not below the first hello."""
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
-    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()))
+    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()), is_message=True)
     if held is not None:
         return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))

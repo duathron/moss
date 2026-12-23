@@ -123,7 +123,7 @@ def test_f19_what_is_over_is_not_shown(t: Talk) -> None:
     reminder(t, 1, "Milch kaufen", due=NOW - DAY, done=True)
     told = t.say("Was weißt du?")
     assert told.splitlines()[:-1] == ["Familie: „Mia“", "Tiere: „Filou“"]
-    for name in ("Ben", "U9", "Sommerfest", "Milch"):
+    for name in ("Ben", "U9", "Milch"):  # a finished plan: see `test_chat_together.py`
         assert t.say(f"Was weißt du über {name}?") == NOTHING
 
 

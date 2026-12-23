@@ -174,6 +174,17 @@ def _to_confirm(entry: Entry) -> str:
     return text.format(number=entry.id)
 
 
+def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """What is not confirmed yet, each with its number and what a yes means. None: nothing."""
+    texts = [
+        f"{e.id} {'Änderung an ' if e.replaces else ''}{quote(memory.label(e.content))}{_whose(conn, member_id, e)}"
+        f" ({_to_confirm(e)})"
+        for e in _current(conn, member_id, now)
+        if e.status == "proposed"
+    ]
+    return f"Noch nicht bestätigt: {_some(texts)}" if texts else None
+
+
 def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     current = _current(conn, member_id, now)
     lines, first = [], None
@@ -186,14 +197,9 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         if names:
             lines.append(f"{title}: {_some(names)}")
             first = first or asked
-    waiting = [
-        f"{e.id} {'Änderung an ' if e.replaces else ''}{quote(memory.label(e.content))}{_whose(conn, member_id, e)}"
-        f" ({_to_confirm(e)})"
-        for e in current
-        if e.status == "proposed"
-    ]
-    if waiting:
-        lines.append(f"Noch nicht bestätigt: {_some(waiting)}")
+    open_ones = waiting(conn, member_id, now)
+    if open_ones is not None:
+        lines.append(open_ones)
         first = first or next(_LINES[_group(e)][1] for e in current)
     reminders = _reminders(conn, member_id, done=False)
     if reminders:
@@ -220,6 +226,8 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
         if chat_family._is_theirs(conn, hit, member_id):
             text = cli_text.FROM_OTHER_TEXT.format(text=text)
         text = f"{hit.id} {text}"
+    if hit.status == "done":
+        return f"{text} {cli_text.DONE_PLAN_TEXT.format(number=hit.id)}"
     return text if hit.status == "active" else f"{text} Noch nicht bestätigt: {_to_confirm(hit)}"
 
 
@@ -245,6 +253,9 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         found = _matching(about, everything)
         named = [hit for hit in found if isinstance(hit, Entry)]
         found += _about(named, everything)
+    if not found:  # `zeig` still shows a finished plan with its note
+        done: list[Hit] = [e for e in memory.entries(conn, member_id, "plan", "done")]
+        found = [hit for hit in done if str(hit.id) == asked] or _matching(about, done)
     if not found:
         return cli_text.NOTHING_KNOWN_TEXT
     lines = [_line(conn, member_id, hit, now) for hit in found[:MOST_LINES]]

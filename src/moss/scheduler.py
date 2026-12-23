@@ -9,7 +9,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Final, Literal, NamedTuple
 
 from moss import state
@@ -133,6 +133,22 @@ def in_quiet_hours(at: int) -> bool:
     """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window?"""
     wall = datetime.fromtimestamp(at, TZ).time()
     return wall >= QUIET_START or wall < QUIET_END
+
+
+def briefing_due(kind: Literal["daily", "weekly"], at: datetime, last: date | None) -> bool:
+    """Is a briefing due at this Berlin time? `last` is the day of the last one, from its marker.
+
+    A missed day is not caught up. A missed Sunday is, on Monday to Wednesday evening. A day after today comes from a
+    clock that ran ahead and must not hold anything back.
+    """
+    today, evening = at.date(), at.time() >= EVENING
+    if kind == "daily":
+        return MORNING <= at.time() and not evening and last != today
+    if not evening:
+        return False
+    if today.isoweekday() == 7:
+        return last != today
+    return today.isoweekday() <= 3 and last is not None and last < today - timedelta(days=today.isoweekday())
 
 
 def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:

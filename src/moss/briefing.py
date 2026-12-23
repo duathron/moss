@@ -15,7 +15,7 @@ from typing import Final, Literal
 
 from moss import agenda, chat_facts, chat_plans, memory, store
 from moss.agenda import Item
-from moss.chat_plans import _day
+from moss.chat_plans import day_words
 from moss.memory import Fact, Plan, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
 from moss.thinking import Leftover
@@ -95,7 +95,7 @@ def _step(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
 
 def _since(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
     """Since when a step waits. A check-up has a last day too, after which it is no longer possible."""
-    text = f"seit {_day(item.on or today, today)}"
+    text = f"seit {day_words(item.on or today, today)}"
     found = memory.find_step(conn, member_id, item.number) if item.checkup else None
     if found is not None and found[1].end_on is not None:
         text += f", spätestens am {found[1].end_on:%d.%m.%Y}"
@@ -108,7 +108,9 @@ def _stock(item: Item, today: date) -> str:
     else:
         left = "dürfte aufgebraucht sein"
     on = item.on or today
-    return f"{quote(item.text)} {left}, " + ("heute bestellen" if on <= today else f"bestellen bis {_day(on, today)}")
+    return f"{quote(item.text)} {left}, " + (
+        "heute bestellen" if on <= today else f"bestellen bis {day_words(on, today)}"
+    )
 
 
 def _own_first(items: Sequence[Item], member_id: int) -> int | None:
@@ -130,7 +132,7 @@ def _rhythm_line(conn: sqlite3.Connection, member_id: int, item: Item, today: da
     if is_today and days <= 1 and item.at is not None and item.at >= _EVENING_FROM:
         when = "Heute Abend"
     else:
-        when = {0: "Heute", 1: "Morgen"}.get(days, f"Am {_day(on, today)}")
+        when = {0: "Heute", 1: "Morgen"}.get(days, f"Am {day_words(on, today)}")
     return f"{when}: {quote(item.text)}"
 
 
@@ -151,7 +153,7 @@ def daily_text(
     appointments: Sequence[Appointment] = (),
 ) -> str:
     """The morning. The caller sends nothing if there is no item and no appointment."""
-    lines = [f"Guten Morgen. Heute, {_day(today, today)}:"]
+    lines = [f"Guten Morgen. Heute, {day_words(today, today)}:"]
     for item in items:
         if item.block == "overdue":
             since = _since(conn, member_id, item, today)
@@ -163,7 +165,7 @@ def daily_text(
         if item.block == "rhythm":
             lines.append(_rhythm_line(conn, member_id, item, today))
         elif item.block == "missed":
-            lines.append(f"Verpasst: {quote(item.text)}, war am {_day(item.on or today, today)}")
+            lines.append(f"Verpasst: {quote(item.text)}, war am {day_words(item.on or today, today)}")
         elif item.block == "stock":
             lines.append(f"Vorrat: {_stock(item, today)}.")
     example = _own_first(items, member_id)
@@ -191,7 +193,7 @@ def rhythm_text(items: Sequence[Item], now: datetime) -> str:
     today, lines = now.date(), []
     for item in items:
         on = item.on or today
-        when = {0: "heute", 1: "morgen ist es so weit"}.get((on - today).days, f"am {_day(on, today)}")
+        when = {0: "heute", 1: "morgen ist es so weit"}.get((on - today).days, f"am {day_words(on, today)}")
         planned = datetime.combine(today, item.at or now.time(), TZ)
         if now.timestamp() - planned.timestamp() > LATE_AFTER_SECONDS:
             when += f" (verspätet, geplant {planned:%H:%M})"
@@ -211,8 +213,8 @@ def _proposal_line(conn: sqlite3.Connection, member_id: int, item: Item, today: 
     if item.checkup and item.until is not None:
         return f"{line}, {item.on:%d.%m.%Y} bis spätestens {item.until:%d.%m.%Y}"
     guess = "" if item.fixed else "etwa "
-    until = "" if item.until in (None, item.on) else f" bis {_day(item.until or item.on, today)}"
-    return f"{line}, {guess}{_day(item.on, today)}{until}"
+    until = "" if item.until in (None, item.on) else f" bis {day_words(item.until or item.on, today)}"
+    return f"{line}, {guess}{day_words(item.on, today)}{until}"
 
 
 def _week_lines(
@@ -226,7 +228,7 @@ def _week_lines(
         elif item.block == "week":
             lines.append((item.on or today, time.min, quote(item.text)))
     lines += [(*_by_time(entry), _clock(entry)) for entry in found]
-    return [f"{_day(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
+    return [f"{day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
 
 
 def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, today: date) -> tuple[list[str], str]:
@@ -236,16 +238,15 @@ def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, toda
     ill = [one for one in mine if one.reason == "health" and 0 <= (one.day - today).days <= HEALTH_DAYS]
     blocks, why = [], "" if gap is None else GAP_TEXTS[gap]
     if others and gap == "down":
-        why += (
-            f" Bitte denkt selbst daran: {_titles([f'{quote(one.title)}, {_day(one.day, today)}' for one in others])}"
-        )
+        dated = [f"{quote(one.title)}, {day_words(one.day, today)}" for one in others]
+        why += f" Bitte denkt selbst daran: {_titles(dated)}"
     elif others:
         blocks.append(
             "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n"
             + _titles([quote(one.title) for one in others])
         )
     if ill:
-        lines = [f"{quote(one.title)}, {_day(one.day, today)}" for one in ill]
+        lines = [f"{quote(one.title)}, {day_words(one.day, today)}" for one in ill]
         blocks.append("\n".join(["Gesundheit schicke ich nie an Claude, denkt bitte auch daran:", *lines]))
     return blocks, why
 
@@ -290,9 +291,9 @@ def weekly_text(
     gap: Gap | None = None,
 ) -> str:
     """The week from tomorrow to Sunday. `words`: number and word, for the question whether they are ordinary ones."""
-    first, last = today + timedelta(days=1), date.fromordinal(agenda._week_end(today))
+    first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
     head = "Eure Woche" if today.isoweekday() == 7 else "Nachgeholt, die Woche ab morgen"
-    head += f", {_day(first, today)} bis {_day(last, today)}"
+    head += f", {day_words(first, today)} bis {day_words(last, today)}"
 
     def of(block: str) -> list[Item]:
         return [item for item in items if item.block == block]
@@ -315,7 +316,7 @@ def weekly_text(
     named = [
         ("Noch offen:", still),
         ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today)),
-        ("Wer übernimmt das?", [f"{step(i)}, bis {_day(i.on or today, today)}" for i in of("unowned")]),
+        ("Wer übernimmt das?", [f"{step(i)}, bis {day_words(i.on or today, today)}" for i in of("unowned")]),
         ("Vorrat:", [_stock(i, today) for i in of("stock")]),
         ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),
         (f"Neu, die Einzelheiten kommen gleich in {parts}:", [proposal(i) for i in new]),

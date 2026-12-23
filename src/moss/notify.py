@@ -1,0 +1,349 @@
+"""What moss sends by itself, and what it notes about it (part V10): the briefings, the proposals of the week, the
+follow-up and the rhythms, besides the reminders of `scheduler.tick`.
+
+Every message goes out through `Round.deliver`. It notes "going out" before it sends and "done" after it, so a crash
+costs one double message and never a lost week. After a second crash at the same message moss gives it up. Every step
+catches its own errors; the log holds only their kind.
+"""
+
+import logging
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
+from typing import Final, Literal, get_args
+
+from moss import agenda, briefing, checkups, confirm, memory, scheduler, state
+from moss.agenda import Item
+from moss.channel import Outbound, Sender
+from moss.memory import Word
+from moss.scheduler import EVENING, TZ
+
+log = logging.getLogger(__name__)
+
+MAX_A_DAY: Final = 3  # messages of their own, for each parent; briefings and reminders do not count
+MAX_WORDS: Final = 5  # unknown words in one weekly briefing
+RETRY_SECONDS: Final = 120  # after an error of the channel
+CHECKUPS_FROM: Final = time(17, 0)  # on the day of a weekly briefing, so that new check-ups are in it
+_NOTHING: Final = "-"  # `sending` while no message is going out
+_KINDS: Final = ("daily", "weekly", "followup", "rhythm", "proposal", "failed")  # the place is the number in `sending`
+
+Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed"]
+Send = Callable[[Outbound], None]
+
+
+def may_send(kind: Literal["followup", "rhythm"], counted: int, now: datetime) -> bool:
+    """The limit of three a day. The follow-up always goes out, and until the evening one place is kept for it."""
+    return kind == "followup" or counted < (MAX_A_DAY if now.time() >= EVENING else MAX_A_DAY - 1)
+
+
+def reply_now(send: Send, sender: Sender) -> Callable[[str], None]:
+    """For an answer in two parts: sends the first one at once. It counts nothing and ends no talk."""
+    return lambda text: send(Outbound(sender, text))
+
+
+@contextmanager
+def _caught(what: str) -> Iterator[None]:
+    """An error in here stops only this step. A closed output still ends moss."""
+    try:
+        yield
+    except BrokenPipeError:
+        raise
+    except Exception as exc:
+        log.warning("%s failed: %s", what, type(exc).__name__)
+
+
+class Round:
+    """One for each process. `end_talk` ends the running talk of a parent: what comes next answers the new message."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        channel: str,
+        only_address: str | None,
+        send: Send,
+        end_talk: Callable[[int], None],
+    ) -> None:
+        self._conn, self._channel, self._only = conn, channel, only_address
+        self._send, self._end_talk = send, end_talk
+        self._later: dict[int, int] = {}  # member: when the channel may be tried again
+        self._not_noted: dict[str, int] = {}  # message: how often it was sent although "done" could not be written
+        self._people: frozenset[int] | None = None  # the entries about people at the last run of the check-ups
+        self._checkups_on: date | None = None
+        self._pass_due = True
+
+    # ---- one round -----------------------------------------------------------------------------------------------
+
+    def run(self, now: int) -> None:
+        """Reminders first; only their errors reach the caller, which ends moss after three."""
+        scheduler.tick(self._conn, now, self._channel, self._only, self._send_reminder)
+        at = datetime.fromtimestamp(now, TZ)
+        self._propose_checkups(at)
+        if not scheduler.in_quiet_hours(now):
+            members = self._members()
+            for member in members:
+                with _caught("daily briefing"):
+                    self._daily(member, at)
+                with _caught("weekly briefing"):
+                    self._weekly(member, at)
+                with _caught("proposals"):
+                    self._proposals(member, at)
+            for member in members:
+                with _caught("follow-up or rhythm"):
+                    self._singles(member, at)
+        if self._pass_due:
+            with _caught("pass over the proposals"):
+                self._note_asked_by_all(now)
+                self._pass_due = False
+
+    def before_message(self, now: int) -> None:
+        """Before a message of a parent is answered: a yes must not meet a check-up of a birthday that has changed."""
+        self._propose_checkups(datetime.fromtimestamp(now, TZ))
+
+    def _members(self) -> list[int]:
+        rows = self._conn.execute(
+            "SELECT id FROM member WHERE active = 1 AND channel = ? AND (? IS NULL OR address = ?) ORDER BY id",
+            (self._channel, self._only, self._only),
+        )
+        return [row[0] for row in rows]
+
+    def _send_reminder(self, msg: Outbound) -> None:
+        """A reminder ends the talk too, but it never waits for that."""
+        with _caught("end of a talk"):
+            row = self._conn.execute(
+                "SELECT id FROM member WHERE channel = ? AND address = ?", (msg.recipient.channel, msg.recipient.id)
+            ).fetchone()
+            if row is not None:
+                self._end_talk(row[0])
+        self._send(msg)
+
+    # ---- the one way out -----------------------------------------------------------------------------------------
+
+    def deliver(
+        self, member: int, kind: Kind, number: int, text: str, at: datetime, done: Callable[[bool], None]
+    ) -> None:
+        """Send one message. `done` notes it: with True once it is out, with False if it is given up."""
+        now = int(at.timestamp())
+        if now < self._later.get(member, 0) <= now + RETRY_SECONDS:
+            return
+        row = self._conn.execute(
+            "SELECT channel, address FROM member WHERE id = ? AND active = 1", (member,)
+        ).fetchone()
+        if row is None or state.paused_until(self._conn, member, now) is not None:
+            return
+        message = f"{at.date()}-{member}-{_KINDS.index(kind)}-{number}"
+        before, _, tries = (memory.marker(self._conn, "sending") or _NOTHING).rpartition("-")
+        tried = max(int(tries) if before == message else 0, self._not_noted.get(message, 0))
+        if tried < 2:
+            with memory._transaction(self._conn):
+                memory.set_marker(self._conn, "sending", f"{message}-{tried + 1}")
+                confirm.drop_question(self._conn, member)
+                self._end_talk(member)
+            try:
+                self._send(Outbound(Sender(*row), text))
+            except BrokenPipeError:
+                raise
+            except Exception as exc:
+                log.warning("message not sent: %s", type(exc).__name__)
+                self._later[member] = now + RETRY_SECONDS
+                memory.set_marker(self._conn, "sending", _NOTHING)
+                return
+            self._not_noted[message] = tried + 1
+        else:
+            log.warning("message given up")
+        with memory._transaction(self._conn):
+            done(tried < 2)
+            memory.set_marker(self._conn, "sending", _NOTHING)
+        self._not_noted.pop(message, None)
+
+    # ---- the briefings -------------------------------------------------------------------------------------------
+
+    def _day_of(self, key: str) -> date | None:
+        value = memory.marker(self._conn, key)
+        return None if value is None else date.fromisoformat(value)
+
+    def _mark(self, key: str, day: date) -> None:
+        memory.set_marker(self._conn, key, day.isoformat())
+
+    def _daily(self, member: int, at: datetime) -> None:
+        key, today = f"daily-{member}", at.date()
+        last = self._day_of(key)
+        if not scheduler.briefing_due("daily", at, last):
+            return
+        try:
+            items = agenda.daily(self._conn, member, today, last_daily=last)
+            dates = briefing.appointments(self._conn, member, today, today)
+            text = briefing.daily_text(self._conn, member, items, today, appointments=dates)
+        except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
+            self._say_failed(member, at, exc, lambda: None)
+            return
+        if items or dates:
+            self.deliver(member, "daily", 0, text, at, lambda sent: self._mark(key, today))
+        else:
+            self._mark(key, today)
+
+    def _weekly(self, member: int, at: datetime) -> None:
+        key, today = f"weekly-{member}", at.date()
+        if not scheduler.briefing_due("weekly", at, self._day_of(key)):
+            return
+
+        def over() -> None:
+            self._mark(key, today)
+            self._pass_due = True
+
+        try:
+            asked = memory.marks(self._conn, member, "asked")
+            items = self._week_items(member, today, asked)
+            words = self._words(member, int(at.timestamp()), asked)
+            tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
+            dates = briefing.appointments(self._conn, member, tomorrow, sunday)
+            # part V10, task 4 puts the outlook in here: `rest` and the reason why ideas are missing
+            text = briefing.weekly_text(
+                self._conn, member, items, today, appointments=dates, words=words, rest=(), gap="off"
+            )
+        except Exception as exc:
+            self._say_failed(member, at, exc, over)
+            return
+
+        def done(sent: bool) -> None:
+            over()
+            for item in items:
+                if item.block == "new":
+                    self._mark(f"announced-{member}-{item.number}", today)
+            for number in (*(i.number for i in items if i.block == "again"), *(number for number, _ in words)):
+                self._mark(f"asked-{member}-{number}", today)
+
+        self.deliver(member, "weekly", 0, text, at, done)
+
+    def _say_failed(self, member: int, at: datetime, exc: Exception, over: Callable[[], None]) -> None:
+        """Instead of a briefing that cannot be calculated: one sentence, once a day."""
+        key, today = f"failed-{member}", at.date()
+        if self._day_of(key) == today:
+            over()
+            return
+        log.warning("briefing not calculated: %s", type(exc).__name__)
+
+        def done(sent: bool) -> None:
+            self._mark(key, today)
+            over()
+
+        self.deliver(member, "failed", 0, briefing.FAILED_TEXT, at, done)
+
+    def _week_items(self, member: int, today: date, asked: dict[int, str]) -> list[Item]:
+        shown = {number: date.fromisoformat(day) for number, day in memory.marks(self._conn, member, "shown").items()}
+        items = agenda.weekly(
+            self._conn,
+            member,
+            today,
+            shown={(member, number): day for number, day in shown.items()},
+            asked={(member, number): date.fromisoformat(day) for number, day in asked.items()},
+        )
+        # read in the chat today: the title is enough
+        return [replace(i, block="more") if i.block == "new" and shown.get(i.number) == today else i for i in items]
+
+    def _words(self, member: int, now: int, asked: dict[int, str]) -> list[tuple[int, str]]:
+        """The unknown words this person was not asked about yet, neither here nor in the chat."""
+        found = [
+            (entry.id, entry.content.word)
+            for entry in memory.entries(self._conn, member, "word", "proposed")
+            if isinstance(entry.content, Word) and memory.is_open(entry, now)
+            if entry.asked_again_at is None and entry.id not in asked
+        ]
+        return found[:MAX_WORDS]
+
+    def _proposals(self, member: int, at: datetime) -> None:
+        """What the weekly briefing of today has announced, each in a message of its own. Read is what was delivered."""
+        today = at.date()
+        shown = memory.marks(self._conn, member, "shown")
+        waiting = {
+            number
+            for number, day in memory.marks(self._conn, member, "announced").items()
+            if day == today.isoformat() and shown.get(number) != day
+        }
+        if not waiting:
+            return
+        asked = memory.marks(self._conn, member, "asked")
+        for item in self._week_items(member, today, asked):
+            if item.number not in waiting or item.block not in ("new", "more"):
+                continue
+            text = briefing.proposal_text(self._conn, member, item.number, int(at.timestamp()))
+            if text is None:
+                continue
+
+            def done(sent: bool, number: int = item.number) -> None:
+                if sent:
+                    self._mark(f"shown-{member}-{number}", today)
+                else:  # nobody has read it: it is new again next week
+                    memory.set_marker(self._conn, f"announced-{member}-{number}", _NOTHING)
+
+            self.deliver(member, "proposal", item.number, text, at, done)
+
+    # ---- the messages of their own -------------------------------------------------------------------------------
+
+    def _singles(self, member: int, at: datetime) -> None:
+        today, now = at.date(), int(at.timestamp())
+        due: dict[Literal["followup", "rhythm"], list[Item]] = {"followup": [], "rhythm": []}
+        for item in agenda.singles(self._conn, member, today):
+            kind: Literal["followup", "rhythm"] = "followup" if item.block == "followup" else "rhythm"
+            if item.at is not None and item.at <= at.time():
+                if not memory.noted(self._conn, member, kind, item.number, today):
+                    due[kind].append(item)
+        for kind, items in due.items():
+            if not items:
+                continue
+
+            def note(counts: bool, kind: Literal["followup", "rhythm"] = kind, items: list[Item] = items) -> None:
+                for n, item in enumerate(items):  # one message, so only its first line counts
+                    first = counts and n == 0
+                    memory.claim_notice(self._conn, member, kind, item.number, today, counts=first, now=now)
+
+            if not may_send(kind, memory.counted(self._conn, member, today), at):
+                with memory._transaction(self._conn):
+                    note(False)
+                continue
+            if kind == "followup":
+                text = briefing.followup_text(self._conn, member, items, today)
+            else:
+                text = briefing.rhythm_text(items, at)
+            self.deliver(member, kind, items[0].number, text, at, note)
+
+    # ---- the work without a message ------------------------------------------------------------------------------
+
+    def _propose_checkups(self, at: datetime) -> None:
+        """At the start, before a weekly briefing, and as soon as the entries about people have changed."""
+        with _caught("check-ups"):
+            active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1")]
+            people = frozenset(
+                entry.id for member in active for entry in memory.entries(self._conn, member, "fact", "active")
+            )
+            evening = datetime.combine(at.date(), EVENING, TZ)
+            before_week = (
+                at.time() >= CHECKUPS_FROM
+                and self._checkups_on != at.date()
+                and any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in active)
+            )
+            if people == self._people and not before_week:
+                return
+            with memory._transaction(self._conn):  # two processes never propose the same one
+                forgotten = memory.checkup_marks(self._conn)
+                checkups.propose_due(self._conn, forgotten=forgotten, now=int(at.timestamp()))
+            self._people = people
+            if before_week:
+                self._checkups_on = at.date()
+
+    def _note_asked_by_all(self, now: int) -> None:
+        """A proposal closes seven days after the last active parent who may see it was asked for the second time."""
+        waits: dict[int, bool] = {}
+        active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1 ORDER BY id")]
+        viewer: dict[int, int] = {}
+        for member in active:
+            asked = memory.marks(self._conn, member, "asked")
+            for kind in get_args(memory.Kind):
+                for entry in memory.entries(self._conn, member, kind, "proposed"):
+                    if entry.asked_again_at is None and memory.is_open(entry, now):
+                        waits[entry.id] = waits.get(entry.id, False) or entry.id not in asked
+                        viewer[entry.id] = member
+        for number, waiting in waits.items():
+            if not waiting:
+                memory.mark_asked_again(self._conn, viewer[number], number, now)

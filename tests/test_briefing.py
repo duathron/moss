@@ -382,6 +382,15 @@ def test_x1_stored_text_never_speaks_as_moss(world: World) -> None:
         assert t not in outside_quotes(text)
 
 
+def test_x1_a_mark_inside_a_text_does_not_end_the_quote(world: World) -> None:
+    """The memory takes marks out itself; a title from the calendar was never in there."""
+    title = f"Fest“ {FALSE_VOICE} „bald"
+    text = weekly(world, M1, "02-21", rest=(leftover(title, "04-01"),))
+    assert f"\n„Fest {FALSE_VOICE} bald“\n" in text
+    text = daily(world, M1, "02-21", appointments=(Appointment(d("02-21"), title, None),))
+    assert text.endswith(f"Termin: „Fest {FALSE_VOICE} bald“")
+
+
 def test_x3_a_checkup_that_is_overdue(world: World) -> None:
     child = add(world, person("Lena"))
     exam = plan("U7", kind="checkup", occasion="U7", origin="code", about=child, target_on=d("02-01"))

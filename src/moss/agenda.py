@@ -60,7 +60,7 @@ def _first_morning(yes: datetime) -> int:
     return yes.toordinal() + (yes.time() >= MORNING)
 
 
-def _week_end(today: date) -> int:
+def week_end(today: date) -> int:
     """The Sunday after today."""
     return today.toordinal() + 7 - today.isoweekday() % 7
 
@@ -95,7 +95,7 @@ def placement(
         weekly = "overdue"
     elif due == now:
         weekly = "today" if sunday else None
-    elif due <= _week_end(today):
+    elif due <= week_end(today):
         weekly = "week"
     return Placement(age == 0 or (age > 0 and responsible and (age <= OVERDUE_DAYS or untold)), followup, weekly)
 
@@ -335,7 +335,7 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
     days count: when the other parent was asked can depend on what is private to them.
     """
     open_now, week, unowned = [], [], []
-    now, end = day.toordinal(), _week_end(day)
+    now, end = day.toordinal(), week_end(day)
     for place, item in _steps(conn, member_id, day, None):
         if place.weekly == "week":
             week.append(replace(item, block="week"))
@@ -378,7 +378,7 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             on = max(plan.target_on, day)
             if not chat:
                 rank = (not urgent, latest if urgent else on, head.id)
-            elif on.toordinal() <= _week_end(day):  # all else from the chat takes its turn by number
+            elif on.toordinal() <= week_end(day):  # all else from the chat takes its turn by number
                 rank = (False, on, head.id)
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue

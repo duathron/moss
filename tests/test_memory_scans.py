@@ -23,7 +23,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
         ("confirm.py", "_replace"),
     },
     "waiting_question": {("confirm.py", "_open")},
-    "drop_question": {("scheduler.py", "_drop_question")},
+    "drop_question": {("scheduler.py", "_drop_question"), ("notify.py", "deliver")},
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")

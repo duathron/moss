@@ -31,6 +31,9 @@ def _day(day: date, today: date) -> str:
     return f"{_WEEKDAYS[day.weekday()]} {day:%d.%m.}{year}"
 
 
+day_words = _day  # the same day reads the same in the briefings
+
+
 def _source(step: Step, plan: Plan) -> str:
     """Who named the day. The days of a check-up are calculated from the official table: nobody named them."""
     if plan.kind == "checkup":

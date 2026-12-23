@@ -896,11 +896,11 @@ def _is_running(talk: Talk | None, now: int) -> bool:
     return talk is not None and talk.since is not None and 0 <= now - talk.since <= TALK_SECONDS
 
 
-def _yes_or_no(text: str, talk: Talk | None, now: int) -> Bare | None:
-    """`ja` and `nein` always, `ok` and the like only while moss talks about a proposal."""
+def _yes_or_no(text: str, is_asked: bool) -> Bare | None:
+    """`ja` and `nein` always, `ok` and the like only after something this file has said."""
     if text in confirm.YES | confirm.NO:
         return Bare(text in confirm.YES)
-    return _bare(text) if _is_running(talk, now) else None
+    return _bare(text) if is_asked else None
 
 
 def _for_somebody_else(text: str, now: int, is_other: Callable[[str], bool]) -> bool:
@@ -947,7 +947,7 @@ def reading(
             return AskBack("text", "antwort")
         if parts[0].letter is not None:
             return parts
-    bare = _yes_or_no(text, talk, now)
+    bare = _yes_or_no(text, _is_running(talk, now))
     if bare is not None or not _is_running(talk, now):
         return bare
     if len(text) > MAX_ANSWER or len(text.splitlines()) != 1 or _for_somebody_else(text, now, is_other):
@@ -982,16 +982,27 @@ class _Last:
     free: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class _Asked:
+    """What a yes or no without a number belongs to, instead of a reminder that waits: the proposal moss speaks about,
+    the question who does its steps, or any other question or command this file has named (`other`)."""
+
+    about: Literal["proposal", "who", "other"]
+    since: int
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
-    `talk`: moss speaks about a proposal, and has asked nothing else since. `who`: about who does its steps.
+    `asked`: what moss has asked last. About a proposal or its steps it stays for `TALK_SECONDS`, anything else
+    (`other`) only for the very next message. `was`: the same before this message, `kept`: what of it stays.
     `renumbered`: as in `_newer`, but not stored yet."""
 
     before: _Last = _Last()
     here: _Last = _Last()
-    talk: Talk | None = None
-    who: bool = False
+    was: _Asked | None = None
+    kept: _Asked | None = None
+    asked: _Asked | None = None
     renumbered: dict[int, int] = field(default_factory=dict)
 
 
@@ -1004,15 +1015,39 @@ def _state(member_id: int) -> _State:
 
 
 def _talk_about(member_id: int, now: int, *, who: bool = False) -> None:
-    """After this sentence an `ok` belongs to the proposal or its steps, not to a reminder that waits."""
-    state = _state(member_id)
-    state.talk, state.who = Talk((), now), who  # the letters come with the answers to them
+    _state(member_id).asked = _Asked("who" if who else "proposal", now)
+
+
+def _asked(member_id: int, now: int) -> str | None:
+    """What a bare `ok` in this message belongs to."""
+    asked = _state(member_id).was
+    return asked.about if asked is not None and 0 <= now - asked.since <= TALK_SECONDS else None
+
+
+_IN_QUOTES: Final = re.compile("„[^“]*“")
+_NAMES_A_COMMAND: Final = re.compile(
+    r"[?…]|\b[Ss]chreib\b|(?<!\w)(?:" + "|".join(sorted({*_OPEN.values(), *_WHO.values(), "ja", "nein"})) + r") (?:\d|…)"
+    r"|: (?:zeig|fertig|zurück|plane das)\b"
+)
+
+
+def _said[T: (str, str | None)](member_id: int, now: int, reply: T) -> T:
+    """The one place that decides whose `ok` the next one is; every text of this file for a parent goes through it. If
+    it asks something or names a command, a bare `ok` or `ja` belongs to that and ticks off no reminder."""
+    state, bare = _state(member_id), _IN_QUOTES.sub("", reply or "")
+    # else moss has just spoken about a proposal or its steps; a question for yes or no is the one of `confirm`
+    is_new = state.asked is not None and state.asked is not state.kept
+    if not is_new and _NAMES_A_COMMAND.search(bare) and not bare.endswith("Antworte ja oder nein."):
+        state.asked = _Asked("other", now)
+    return reply
 
 
 def heard(member_id: int) -> None:
     """`chat.py` calls this first for every message: whatever the answer before the last one left is gone."""
-    kept = _state(member_id)
-    kept.before, kept.here = kept.here, _Last()
+    state = _state(member_id)
+    state.before, state.here = state.here, _Last()
+    state.was = state.asked
+    state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
 
 
 def _note_named(member_id: int, now: int, commands: Iterable[str]) -> None:
@@ -1054,6 +1089,9 @@ def _parents(conn: sqlite3.Connection, viewer: int) -> tuple[_Parent, ...]:
 
 GAP: Final = "…"
 NOTHING_CHANGED: Final = "Es hat sich nichts geändert."
+OK_ALONE: Final = (
+    "Ja oder ok allein ändert hier nichts, schreib bitte den Befehl dazu. Eine Erinnerung hakst du mit erledigt ab."
+)
 WHO_WITH_NUMBER: Final = f"{NOTHING_CHANGED} Schreib ich, beide oder der andere und dahinter die Nummer."
 SHOW_ALL: Final = "Alle Vorhaben mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Laufende Vorhaben mit Nummer zeigt: zeig."  # a note is also for a finished one
@@ -1082,7 +1120,8 @@ class _Target:
 
     @property
     def number(self) -> int:
-        assert self.step.id is not None  # noqa: S101 - a stored step has its number
+        if self.step.id is None:
+            raise RuntimeError("a stored step has its number")
         return self.step.id
 
 
@@ -1280,7 +1319,7 @@ def _too_early(member_id: int, targets: Sequence[_Target], far: Sequence[_Target
 def _ask(conn: sqlite3.Connection, member_id: int, action: memory.StepAction, target: _Target, now: int) -> None:
     if not confirm.ask(conn, member_id, action, now, step_id=target.number):
         raise _No(ENTRY_FAILED_TEXT)
-    _state(member_id).talk = None  # an `ok` is for this question now
+    _state(member_id).asked = None  # an `ok` is for this question now
 
 
 def _drop(conn: sqlite3.Connection, member_id: int, targets: list[_Target], now: int) -> str:
@@ -1327,7 +1366,8 @@ def _reschedule(conn: sqlite3.Connection, member_id: int, targets: list[_Target]
     today, [target] = _today(now), targets
     step, plan = target.step, target.plan
     read = read_day(got.text, now)
-    assert isinstance(read, Day)  # noqa: S101 - `_checked` has asked for it
+    if isinstance(read, DayAsk):
+        raise _No(f"{quote(step.text)} ({quote(plan.title)}): {_which_day(target.number, read, now)}")
     said = [f"Verschoben auf {_day(read.day, today)}: {quote(step.text)} ({quote(plan.title)})."]
     said += [*_too_late("Das", read.day, plan, today), *_no_clock(read, now)]
     if target.entry.status == "active":
@@ -1487,13 +1527,13 @@ def _is_health(conn: sqlite3.Connection, member_id: int, text: str, day: date | 
     return privacy.is_health(text, names)
 
 
-def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> memory.Entry:
+def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
         if found is not None and isinstance(found.content, Plan) and confirm.can_answer(found, found.content, now):
             raise _No(f"Eine Notiz geht erst, wenn der Vorschlag eingeplant ist. Einplanen: {_cmd('ja', found.id)}.")
         raise _No(f"Unter {number} finde ich kein Vorhaben für eine Notiz. {SHOW_RUNNING}")
-    return found
+    return found, found.content
 
 
 def _refuse_gift(
@@ -1525,14 +1565,13 @@ def _note(conn: sqlite3.Connection, member_id: int, got: Command, now: int, name
     number = got.numbers[0] if got.numbers else last.note_for
     if number is None:
         raise _No(f"Zu welchem Vorhaben? Schreib hinter notiz auch seine Nummer. {SHOW_RUNNING}")
-    found = _for_note(conn, member_id, number, now)
-    assert isinstance(found.content, Plan)  # noqa: S101 - `_for_note` takes nothing else
+    found, plan = _for_note(conn, member_id, number, now)
     if not got.numbers and not 0 <= now - last.at <= NOTE_SECONDS:
-        raise _No(f"Zu {quote(found.content.title)}? Dann schreib: {_cmd('notiz', found.id, text=text)}")
+        raise _No(f"Zu {quote(plan.title)}? Dann schreib: {_cmd('notiz', found.id, text=text)}")
     if not found.private:
-        _refuse_gift(conn, member_id, found.content, found.id, text, now, named)
-    if found.content.note is not None:  # a note is never replaced: the other parent may have written it
-        text = "; ".join((found.content.note, text))
+        _refuse_gift(conn, member_id, plan, found.id, text, now, named)
+    if plan.note is not None:  # a note is never replaced: the other parent may have written it
+        text = "; ".join((plan.note, text))
         if len(text) > MAX_TEXT:
             raise _No("Mit der Notiz, die schon da ist: " + too_long.format(len(text), MAX_TEXT))
     try:
@@ -1541,9 +1580,10 @@ def _note(conn: sqlite3.Connection, member_id: int, got: Command, now: int, name
         raise _No(
             "Darin ist ein Zeichen, das ich nicht speichern kann. Ich habe die Notiz nicht gespeichert."
         ) from None
-    stored = memory.entry(conn, member_id, found.id)
-    assert stored is not None and isinstance(stored.content, Plan)  # noqa: S101 - it was stored just now
-    said = f"Gemerkt zu {quote(stored.content.title)}: {quote(stored.content.note)}."
+    _, stored = _for_note(conn, member_id, found.id, now)
+    if stored.note is None:
+        raise _No(ENTRY_FAILED_TEXT)
+    said = f"Gemerkt zu {quote(stored.title)}: {quote(stored.note)}."
     return said if found.private else f"{said} Das lest ihr beide."
 
 
@@ -2186,7 +2226,7 @@ def _offered(conn: sqlite3.Connection, member_id: int, offer: str, now: int, par
         if got.word == "zeig" and not _has_text(found, now):
             raise _No(_nothing_to_show(conn, member_id, found, got.numbers[0], now))
         if got.word == "notiz":
-            found = _for_note(conn, member_id, got.numbers[0], now)
+            found, _ = _for_note(conn, member_id, got.numbers[0], now)
         return "" if found is None else f"{quote(memory.label(found.content))}"
     found = memory.entry(conn, member_id, int(offer.split()[1]))  # `ja 14` and `nein 14`
     closed = found is None or not memory.is_open(found, now)
@@ -2245,7 +2285,7 @@ def _ask_back(conn: sqlite3.Connection, member_id: int, got: AskBack, now: int, 
         ask = f"Welcher Schritt soll zu {quote(plan.title)} dazu? Schreib ihn dahinter"
         return f"{ask}: {_cmd('dazu', found.id, text=GAP)}"
     if got.missing == "text":
-        about = "".join(f" zu {quote(memory.label(_for_note(conn, member_id, n, now).content))}" for n in got.numbers)
+        about = "".join(f" zu {quote(memory.label(_for_note(conn, member_id, n, now)[1]))}" for n in got.numbers)
         return f"Was soll ich mir{about} merken? Schreib es dahinter: {_cmd('notiz', *got.numbers, text=GAP)}"
     if not got.offers:
         return UNSURE_TEXT
@@ -2304,33 +2344,21 @@ def _changed(
     return _assign(conn, member_id, targets, got, now, parents)
 
 
-def claim(
-    conn: sqlite3.Connection,
-    member_id: int,
-    text: str,
-    now: int,
-    engine: brain.Engine | None,
-    send_now: Callable[[str], object] | None,
-) -> str | None:
-    """The answer to a whole message this file knows by itself, before anybody else reads it. None: not ours.
-
-    A `ja` or `nein` without a question comes here too, and `ok`. `engine`: the access to Claude, with or without the
-    release for understanding. `send_now` sends one message before the answer; without it that message is left out. It
-    is bound to the person who writes, for this message only: never keep it, and never use it for the other parent.
-
-    A yes or no without a number decides nothing here: it can be older than the proposal, or meant for something else.
-    """
+def _claimed(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
     last = _state(member_id).before
     named = last.named if 0 <= now - last.at <= TALK_SECONDS else frozenset()
     parents = _parents(conn, member_id)
     names = [p.name for p in parents if p.name is not None]
     got = command(text, names)
     if got is None:
-        bare = _yes_or_no(_one_form(text), _state(member_id).talk, now)
-        if bare is not None and _state(member_id).who and _is_running(_state(member_id).talk, now):
+        asked = _asked(member_id, now)
+        bare = _yes_or_no(_one_form(text), asked is not None)
+        if bare is not None and asked == "who":
             _state(member_id).here = _Last(now, free=last.free)  # `ich` still answers the question
             _talk_about(member_id, now, who=True)
             return WHO_WITH_NUMBER
+        if bare is not None and asked == "other":
+            return OK_ALONE if bare.yes else NOTHING_CHANGED
         if bare is not None and (said := _which_proposal(conn, member_id, bare, now)) is not None:
             return said
         if (said := _only_who(conn, member_id, text, now, parents)) is not None:
@@ -2360,6 +2388,25 @@ def claim(
         raise
 
 
+def claim(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """The answer to a whole message this file knows by itself, before anybody else reads it. None: not ours.
+
+    A `ja` or `nein` without a question comes here too, and `ok`. `engine`: the access to Claude, with or without the
+    release for understanding. `send_now` sends one message before the answer; without it that message is left out. It
+    is bound to the person who writes, for this message only: never keep it, and never use it for the other parent.
+
+    A yes or no without a number decides nothing here: it can be older than the proposal, or meant for something else.
+    """
+    return _said(member_id, now, _claimed(conn, member_id, text, now))
+
+
 def handle(
     conn: sqlite3.Connection,
     member_id: int,
@@ -2375,7 +2422,9 @@ def handle(
     """
     if wish.intent in ("vorhaben", "vorbereiten"):
         return NOT_YET_TEXT
-    return _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, _parents(conn, member_id))
+    parents = _parents(conn, member_id)
+    said = _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, parents)
+    return _said(member_id, now, said)
 
 
 def show_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
@@ -2386,8 +2435,12 @@ def show_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int)
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     """A line below the reply to a yes or no about an entry or a step. What was answered is stored already."""
+    return _said(member_id, now, _added(conn, member_id, answered, now))
+
+
+def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     if answered.outcome in ("activated", "rejected", "not_open", "entry_past"):  # the answers to a proposal
-        _state(member_id).talk = None
+        _state(member_id).asked = None
         if answered.entry_id is None:
             return None
         if answered.outcome == "not_open":

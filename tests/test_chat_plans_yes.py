@@ -280,6 +280,28 @@ def test_t28_after_a_sentence_about_a_proposal_ok_decides_nothing(w: World, ask:
     assert "Zahnarzt" in say(w, "erledigt", delay=1200) and settled(w) is True
 
 
+def test_t28_ok_after_a_named_command_is_not_for_the_reminder(w: World) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    active(w.conn, plan())
+    step_number = max(n for (n,) in w.reader.execute("SELECT id FROM step"))
+    assert say(w, "streiche die Laterne").startswith("Meinst du ")
+    before = dump(w.conn)
+    for text in ("ok", "ja", "Passt"):  # the answer names the way again, so the next one belongs to it too
+        assert say(w, text) == chat_plans.OK_ALONE and dump(w.conn) == before
+    assert say(w, "nein") == chat_plans.NOTHING_CHANGED
+    assert say(w, f"ich {step_number}").startswith("Du machst: ")
+    assert say(w, "ok") == chat_plans.OK_ALONE and settled(w) is False  # below it stands how to undo it
+    assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and "Zahnarzt" in say(w, "ok")
+
+
+def test_t28_only_the_very_next_message_belongs_to_a_named_command(w: World) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    active(w.conn, plan())
+    say(w, "streiche die Laterne")
+    say(w, "Wie wird das Wetter")
+    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+
+
 @pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])
 def test_t28_ok_settles_again_ten_minutes_later(w: World, ask: Any) -> None:
     put_row(w.conn, 1, NOW - 60)

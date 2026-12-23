@@ -576,10 +576,12 @@ def imports_of(source: str) -> set[str]:
 
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
-    "brain.py": frozenset({"REASONS", "Door", "Failed", "ask"}),  # understanding a message (part V4b)
+    "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
-    "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
+    "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
 }
+# the only files that may open the door with a fixed day: they measure with invented texts (parts V4c and V5)
+MEASURING = frozenset({"scripts/eval_llm.py", "scripts/thinking_cases.py"})
 
 
 def script_files() -> list[Path]:
@@ -644,6 +646,101 @@ def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     return sorted(bad)
 
 
+def measuring_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every other file with the word `measuring_door`, wherever it stands: no import, no alias, no text, no comment."""
+    return sorted(rel for rel, (text, _) in files.items() if rel not in MEASURING and "measuring_door" in text)
+
+
+def test_v2c_only_the_two_measuring_scripts_may_open_the_door_with_a_fixed_day() -> None:
+    assert measuring_problems(shipped()) == []
+    assert not [rel for rel in MEASURING if not rel.startswith("scripts/")]
+    assert {rel for rel, names in CLAUDE_CALLERS.items() if "measuring_door" in names} <= MEASURING
+
+
+# in a file that may use `Door` and `ask`, as `brain.py` will
+MEASURING_PLANTS = [
+    "from moss.claude import measuring_door\n",
+    "from moss.claude import measuring_door as d\nd('k', print, day=x)\n",
+    "from moss.claude import measuring_door as d\nd(**{'key_file': 'k', 'log': print, 'day': x})\n",
+    "from moss import claude\nclaude.measuring_door('k', print, x)\n",
+    "from moss import claude as c\nd = c.measuring_door\n",
+    "import moss.claude\nmoss.claude.measuring_door('k', print, x)\n",
+    "from moss import claude\ngetattr(claude, 'measuring_door')\n",
+    "from moss import claude\ngetattr(claude, 'measuring' + '_door')\n",
+    "from moss import claude\nvars(claude)['measuring' + '_door']\n",
+    "from moss import claude\nclaude.__dict__['measuring' + '_door']\n",
+    "from moss.claude import *\n",
+    "from moss.claude import _open_the_door\n",
+    "import eval_llm\neval_llm.measuring_door\n",
+    "from moss.confirm import later\nlater('k', print, x)\n",  # handed on by another file
+]
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py"])
+@pytest.mark.parametrize("plant", MEASURING_PLANTS)
+def test_v2c_null_control_every_other_way_to_a_fixed_day_is_found(
+    rel: str, plant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(CLAUDE_CALLERS, rel, CLAUDE_CALLERS.get(rel, frozenset()) | {"Door", "ask"})
+    files = shipped()
+    if "later" in plant:
+        files["confirm.py"] = ("\nfrom moss.claude import measuring_door\nlater = measuring_door\n", ("moss",))
+    assert rel not in {*caller_problems(files), *reach_problems(files), *measuring_problems(files)}
+    files[rel] = (files[rel][0] + "\n" + plant, files[rel][1])
+    assert rel in {*caller_problems(files), *reach_problems(files), *measuring_problems(files)}
+
+
+def test_v2c_a_measuring_script_with_the_name_stays_green(monkeypatch: pytest.MonkeyPatch) -> None:
+    rel = "scripts/eval_llm.py"
+    monkeypatch.setitem(CLAUDE_CALLERS, rel, frozenset({"MODEL", "measuring_door"}))
+    files = shipped()
+    files[rel] = (files[rel][0] + "\nfrom moss.claude import measuring_door\nmeasuring_door('k', print, x)\n", ())
+    assert caller_problems(files) == reach_problems(files) == measuring_problems(files) == []
+
+
+def users_of_measuring_scripts(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file that names a measuring script other than itself, wherever the word stands.
+
+    Such a script may hold an open door with a fixed day, or a function that opens one: nobody may import it.
+    """
+    bad = set()
+    for script in MEASURING:
+        word = re.compile(rf"\b{Path(script).stem}\b")
+        bad |= {rel for rel, (text, _) in files.items() if rel != script and word.search(text)}
+    return sorted(bad)
+
+
+def test_v4c_no_other_shipped_file_imports_a_measuring_script() -> None:
+    assert users_of_measuring_scripts(shipped()) == []
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py", "scripts/eval_core.py"])
+@pytest.mark.parametrize("script", sorted(Path(script).stem for script in MEASURING))
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "import {}\n",
+        "import {} as e\n",
+        "from {} import open_fixed\n",
+        "from scripts.{} import open_fixed\n",
+        "from scripts import {}\n",
+        "from .{} import open_fixed\n",
+        "def later():\n    import {}\n",
+        "import importlib\nimportlib.import_module('{}')\n",
+        "import runpy\nrunpy.run_path('scripts/{}.py')\n",
+    ],
+)
+def test_v4c_null_control_every_import_of_a_measuring_script_is_found(rel: str, script: str, plant: str) -> None:
+    files = shipped()
+    files[rel] = (files[rel][0] + "\n" + plant.format(script), files[rel][1])
+    assert users_of_measuring_scripts(files) == [rel]
+
+
+def test_v4c_one_measuring_script_may_not_import_the_other() -> None:
+    files = shipped() | {"scripts/thinking_cases.py": ("import eval_llm\n", ())}
+    assert users_of_measuring_scripts(files) == ["scripts/thinking_cases.py"]
+
+
 def test_t24_only_the_named_callers_reach_the_door() -> None:
     files = shipped()
     assert {"chat.py", "__main__.py", "channels/cli.py", "scripts/eval_llm.py"} <= set(files)
@@ -654,7 +751,20 @@ def test_t24_only_the_named_callers_reach_the_door() -> None:
 # every private name between a door and the socket. The door is an empty handle, so nothing a caller holds leads there;
 # the scan finds the attempt before it runs, also the one that only tests may make: putting the open door aside
 WAY_OUT = {
-    *("_open_door", "_OpenDoor", "_Transport", "_https", "_dial", "_factory", "_headers", "_day", "_days", "_requests"),
+    *(
+        "_open_door",
+        "_open_the_door",
+        "_fixed",
+        "_OpenDoor",
+        "_Transport",
+        "_https",
+        "_dial",
+        "_factory",
+        "_headers",
+        "_day",
+        "_days",
+        "_requests",
+    ),
     *(
         "_transport",
         "_call",
@@ -702,13 +812,13 @@ def goes_past_ask(rel: str, text: str, package: tuple[str, ...]) -> bool:
 
 
 def is_door(name: str, files: dict[str, tuple[str, tuple[str, ...]]], seen: frozenset[str] = frozenset()) -> bool:
-    """Is this dotted name `Door` or `ask` of `claude.py`, also when another module hands it on?
+    """Is this dotted name `Door`, `measuring_door` or `ask` of `claude.py`, also when another module hands it on?
 
     `confirm.ask` is not: a name is followed into its module, the word alone says nothing.
     """
     parts = name.split(".")
     if parts[:2] == ["moss", "claude"]:
-        return parts[2:3] in (["Door"], ["ask"])
+        return parts[2:3] in (["Door"], ["measuring_door"], ["ask"])
     for i in range(len(parts) - 1, 0, -1):
         path = "/".join(parts[1:i])
         places = [f"{path}.py", f"{path}/__init__.py" if path else "__init__.py"] if parts[0] == "moss" else []
@@ -773,6 +883,7 @@ def test_t24_null_control_the_line_counts_only_as_code(instead: str) -> None:
 REACH_PLANTS = [
     *(f"def quick(door, text):\n    return door.{name}(text)\n" for name in sorted(WAY_OUT)),
     "def quick(door):\n    door._requests = 0\n",
+    "def quick(door, day):\n    door._fixed = day\n",
     "def quick(door):\n    door._transport.send(b'Mika', 1e18)\n",
     "def quick(door):\n    return getattr(door, '_transport')\n",
     "def quick(door, name):\n    return getattr(door, name)\n",
@@ -1043,9 +1154,11 @@ CLAUDE_CONSTANTS = [
 ]
 
 
-def test_t24_one_public_function_sends_and_one_only_builds() -> None:
+def test_t24_one_public_function_sends_one_only_builds_and_one_opens_for_measuring() -> None:
     types = ["Answer", "ConnectionFactory", "Door", "Failed", "KeyRefusedError", "Reason", "RunSettings"]
-    assert public_names(CLAUDE.read_text()) == sorted([*CLAUDE_CONSTANTS, *types, "ask", "request_bytes"])
+    assert public_names(CLAUDE.read_text()) == sorted(
+        [*CLAUDE_CONSTANTS, *types, "ask", "measuring_door", "request_bytes"]
+    )
     assert door_problems(CLAUDE.read_text()) == []
 
 
@@ -1069,6 +1182,7 @@ def door_problems(source: str) -> list[str]:
     classes = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
     inside: dict[str, Counter[str]] = {}  # a name -> the innermost functions that read it
     stored: list[str] = []
+    fixed: list[str] = []
 
     def walk(node: ast.AST, home: str) -> None:
         for child in ast.iter_child_nodes(node):
@@ -1078,6 +1192,8 @@ def door_problems(source: str) -> list[str]:
                     inside.setdefault(name, Counter())[home] += 1
                 elif name == "_open_door":
                     stored.append(home)
+                elif name == "_fixed":
+                    fixed.append(home)
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
                 walk(child, child.name)
             else:
@@ -1085,15 +1201,19 @@ def door_problems(source: str) -> list[str]:
 
     walk(tree, "")
     bad = [step for step, (home, times) in DOOR_STEPS.items() if inside.get(step) != Counter({home: times})]
-    if inside["_OpenDoor"] != Counter({"": 1, "__init__": 1}):  # the type of `_open_door`, and built by `Door`
+    if inside["_OpenDoor"] != Counter({"": 1, "_open_the_door": 1}):  # the type of `_open_door`, and built
         bad.append("_OpenDoor")
-    if inside["_Transport"] != Counter({"__init__": 2}):  # built by `Door`, named as a type by `_OpenDoor`
+    if inside["_Transport"] != Counter({"_open_the_door": 1, "__init__": 1}):  # built, and named as a type
         bad.append("_Transport")
-    if set(inside["_open_door"]) != {"__init__", "stats", "ask"} or stored != ["", "__init__"]:
+    if set(inside["_open_door"]) != {"_open_the_door", "stats", "ask"} or stored != ["", "_open_the_door"]:
         bad.append("_open_door")
+    if inside["_open_the_door"] != Counter({"__init__": 1, "measuring_door": 1}):
+        bad.append("_open_the_door")
+    if fixed != ["__init__"]:  # the fixed day is set where the door is built, and nowhere later
+        bad.append("_fixed")
     if inside["_https"] != Counter({"__init__": 1}) or inside["_dial"] != Counter({"_https": 1}):
         bad.append("a second connection")
-    if "Door" in inside and set(inside["Door"]) != {"ask"}:
+    if "Door" in inside and inside["Door"] != Counter({"ask": 2, "measuring_door": 3}):
         bad.append("Door")
     members = [n for n in classes["Door"].body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
     if [ast.unparse(members[0]), *(getattr(n, "name", "") for n in members[1:])] != [
@@ -1116,6 +1236,8 @@ def door_problems(source: str) -> list[str]:
         ),
         ("def ask(", "def _other():\n    global _open_door\n    _open_door = None\n\n\ndef ask("),
         ("def ask(", "def _other():\n    return _https(HOST, PORT, _tls_context(), 1.0)\n\n\ndef ask("),
+        ("    return _open_door._call(", "    _open_door._fixed = today\n    return _open_door._call("),
+        ("def ask(", "def _other(day):\n    _open_the_door('k', print, day)\n\n\ndef ask("),
         ("    __slots__ = ()\n", "    __slots__ = ('_inner',)\n"),
         ("    __slots__ = ()\n", "    __slots__ = ()\n    inner = 1\n"),
         ("def ask(", "_other = _Transport\n\n\ndef ask("),

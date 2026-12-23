@@ -527,7 +527,22 @@ BROKEN: dict[str, tuple[str, Any, str]] = {
     "no birthday is hidden": ("_must_hide_date", lambda *a: False, "Kuchen am 3. April"),
     "a placeholder has another number": ("_Numbers.placeholder", lambda self, item: "KIND_3042019", "Mika kommt"),
     "every mark stays": ("PUNCTUATION", privacy.PUNCTUATION + "@", "Kuchen @ Garten"),
+    # the two rules that the last check shares with the filter
+    "every word starts a sentence": ("_starts_sentence", lambda *a: True, "heute kommt Stark"),
+    "a comma ends a sentence": (
+        "_starts_sentence",
+        lambda s, before, start, end: s[start - 2] == ",",
+        "Tee, Stark kommt",
+    ),
+    "every word stands after a colon": ("_AFTER_COLON", re.compile(r"[\s\S]*"), "heute Kommt Oma"),
 }
+
+
+def plant(monkeypatch: pytest.MonkeyPatch, part: str, instead: Any) -> None:
+    """A fault in the source of the filter: a name that `moss.claude` imports from there is wrong there too."""
+    monkeypatch.setattr(f"moss.privacy.{part}", instead)
+    if hasattr(claude, part):
+        monkeypatch.setattr(claude, part, instead)
 
 
 @pytest.mark.parametrize("name", sorted(BROKEN))
@@ -538,7 +553,7 @@ def test_t27_what_a_broken_filter_lets_through_stops_at_the_last_check(
     names = (*FAMILY, KITA)
     assert isinstance(world.ask(text, names=names), Answer)  # the whole filter: something harmless is sent
     world.factory.requests.clear()
-    monkeypatch.setattr(f"moss.privacy.{part}", instead)
+    plant(monkeypatch, part, instead)
     assert world.ask(text, names=names) == Failed("blocked")
     assert world.factory.requests == [] and world.door.stats()["results"] == {"ok": 1, "blocked": 1}
 

@@ -7,6 +7,7 @@ builds. The second half is the drift test: both keep their own lists.
 import json
 import random
 import re
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -489,6 +490,7 @@ def test_an_unknown_name_after_any_mark_is_stopped(separator: str) -> None:
         *(("", True), ("Kuchen. ", True), ("Kuchen! ", True), ("Kuchen: ", True), ("Kuchen\n\n", True)),
         *(("am 4. Mai.. ", True), ("am 24.12.: ", True), ("heute ", False), ("Kuchen\n", False), ("Kuchen, ", False)),
         *(("usw. ", False), ("am 24.12. ", False), ("um 15. ", False), ("Kuchen:\n\n1. ", False), ("Kuchen (", False)),
+        ("Kuchen:", False),
     ],
 )
 def test_where_a_sentence_starts_is_one_rule(before: str, starts: bool) -> None:
@@ -511,6 +513,39 @@ def test_after_a_colon_no_name_of_the_lists_passes_that_the_filter_hides() -> No
         value = send(f"Hinweis: {name} kommt")
         assert isinstance(value, Filtered) and name in value.texts[0], name
     assert "Gern" in passed and len(passed) < 10
+
+
+def test_a_wrong_shared_rule_opens_no_surname_in_mid_sentence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check takes the rule from the filter, but believes a start only where it sees a mark itself."""
+    lines = (Path(words.__file__).parent / "wordlists" / "surnames.txt").read_text(encoding="utf-8").split()
+    names = sorted({w.capitalize() for w in lines if w.isalpha()})
+    both = [n for n in names if words.is_known(n, True) and not words.is_known(n, False)]  # small words too
+    assert len(both) > 500 and "Stark" in both
+    for module in (privacy, claude):
+        monkeypatch.setattr(module, "_starts_sentence", lambda *a: True)
+    shown = 0
+    for name in both[::10] + ["Stark"]:
+        value = send(f"heute kommt {name}")
+        shown += isinstance(value, Filtered) and name in value.texts[0]
+        for text in ("heute kommt {}", "Kuchen mit {}", "Termin bei {} um 15 Uhr", "Kuchen, {} kommt", "Kuchen ({})"):
+            assert not safe(text.format(name)), (text, name)
+    assert shown > 50  # null control: the filter does show them now
+    assert safe("Kuchen. Stark regnet es") and safe("Stark regnet es")
+
+
+def test_the_look_back_for_a_date_is_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+    real = claude._DATE_BEFORE
+
+    class Counted:
+        def search(self, text: str, start: int = 0, end: int = sys.maxsize) -> object:
+            looks.append(min(end, len(text)) - start)
+            return real.search(text, start, end)
+
+    monkeypatch.setattr(claude, "_DATE_BEFORE", Counted())
+    text = "1.1. " * 800
+    claude._is_safe_text(text, None, None, frozenset(), TODAY)
+    assert 0 < len(looks) <= 1600 and max(looks) <= 6
 
 
 def exempt(word: str, art: str) -> bool:

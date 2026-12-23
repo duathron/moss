@@ -503,7 +503,7 @@ class _Transport:
 
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
-# same vocabulary, so it finds no gap in the word lists, and where a sentence starts is the filter's own rule.
+# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence.
 # `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
@@ -679,10 +679,15 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
 
 
 def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
-    """Does a sentence start at this word, so that it may have a capital? The rule is the filter's own."""
+    """Does a sentence start at this word, so that it may have a capital? The rule is the filter's own.
+
+    A mistake in it must not open both layers: here a mark or a line break has to stand before the word as well.
+    """
     end = before.end if before else 0
+    if before and not any(mark in text[end:start] for mark in ".!?:\n"):
+        return False
     # the point of "24.12." belongs to the date, as in the filter
-    date_end = end + 1 if _DATE_BEFORE.search(text, 0, end + 1) else 0
+    date_end = end + 1 if _DATE_BEFORE.search(text, max(0, end - 5), end + 1) else 0
     if _starts_sentence(text, before, start, date_end):
         return True
     return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)

@@ -47,8 +47,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
 
 
 @pytest.fixture
-def linked(monkeypatch: pytest.MonkeyPatch) -> None:
-    link(monkeypatch, "Erika Muster", "Jonas Muster")
+def linked(conn: sqlite3.Connection) -> None:
+    link(conn, "Erika Muster", "Jonas Muster")
 
 
 def on(title: str, day: date = SOON, last: date | None = None) -> CalendarEntry:
@@ -271,7 +271,7 @@ def test_f24_the_birthday_of_a_parent_needs_the_other_one(conn: sqlite3.Connecti
     choice = thinking.choose(conn, Week((), (), ()), [judged])
     # the day is no secret, only the present is
     assert choice == Choice((), (Leftover("Geburtstag von Erika", erika.day, "whom", None),))
-    link(monkeypatch, "Jonas Muster")
+    link(conn, "Jonas Muster")
     assert thinking.choose(conn, Week((), (), ()), [judged]).picks == (erika,)
 
 
@@ -532,7 +532,7 @@ def test_f22_the_one_who_gets_a_present_never_reads_its_title(
         return found
 
     assert readers() == [(), (), None]
-    link(monkeypatch, "Erika Muster")
+    link(conn, "Erika Muster")
     assert readers() == [(M1,), (), None]
 
 
@@ -547,7 +547,7 @@ def test_f22_a_present_as_an_idea_goes_to_the_giver_whatever_the_second_answer_s
     judged = judge(conn, Block((), True))
     choice = thinking.choose(conn, Week((), (), ()), [judged])
     assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", ()),))
-    link(monkeypatch, "Erika Muster", "Jonas Muster")
+    link(conn, "Erika Muster", "Jonas Muster")
     (found,) = thinking.choose(conn, Week((), (), ()), [judged]).picks
     fake.answers = [answer(step(tag="2027-02-01"))]
     result = pick(conn, found)

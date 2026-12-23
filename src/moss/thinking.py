@@ -26,11 +26,12 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal
 
-from moss import claude, family, memory, privacy, scheduler
+from moss import auth, claude, family, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, wochenausblick
+from moss.store import person_of
 from moss.visible import is_visible, plain
 from moss.words import is_known
 
@@ -1151,7 +1152,14 @@ def _today(now: int) -> date:
 
 
 def _member_of(conn: sqlite3.Connection, person: Name) -> int | None:
-    """Which member is this person? V9 stores that link; until then nobody is linked."""
+    """Which active parent is this person? None unless a parent has confirmed it, and for one of two equal names."""
+    names = memory._names(conn)
+    if sum(memory.for_the_filter(name) == person for name in names.values()) != 1:
+        return None
+    for member, active in auth.parents(conn).items():
+        name = names.get(person_of(conn, member) or 0)
+        if active and name is not None and memory.for_the_filter(name) == person:
+            return member
     return None
 
 

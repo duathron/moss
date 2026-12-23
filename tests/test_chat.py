@@ -54,7 +54,7 @@ def say(w: World, text: str, delay: int = 0, member: int = M1) -> str:
 
 def test_texts_are_exact() -> None:
     assert cli_text.ASK_TEXT == "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
-    assert cli_text.SAVED_TEXT == "Gespeichert. Ich erinnere dich am {when}."
+    assert cli_text.SAVED_TEXT == "Gespeichert: „{text}“. Ich erinnere dich am {when}."
     assert cli_text.DISCARDED_TEXT == "Verworfen. Es wurde nichts gespeichert."
     assert cli_text.EXPIRED_TEXT == (
         "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
@@ -102,9 +102,9 @@ def test_c1_the_offer_time_is_the_clock_of_respond(w: World) -> None:
 # C2
 
 
-def test_c2_ja_saves_and_says_when(w: World) -> None:
+def test_c2_ja_saves_and_says_what_and_when(w: World) -> None:
     say(w, SENTENCE)
-    assert say(w, "ja", delay=60) == f"Gespeichert. Ich erinnere dich am {WHEN}."
+    assert say(w, "ja", delay=60) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
     assert w.reminders() == [(M1, TEXT, DUE)]
     assert w.pending() == []
 
@@ -114,7 +114,7 @@ def test_c2_the_reply_does_not_depend_on_the_process_timezone(w: World, monkeypa
     monkeypatch.setenv("TZ", "Pacific/Auckland")
     time.tzset()
     try:
-        assert say(w, "ja", delay=60) == f"Gespeichert. Ich erinnere dich am {WHEN}."
+        assert say(w, "ja", delay=60) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -153,7 +153,7 @@ def test_c5_expired_reply(w: World) -> None:
 
 def test_c6_second_ja_is_the_unknown_text(w: World) -> None:
     say(w, SENTENCE)
-    assert say(w, "ja", delay=1).startswith("Gespeichert.")
+    assert say(w, "ja", delay=1).startswith("Gespeichert: ")
     assert say(w, "ja", delay=2) == UNKNOWN_TEXT
     assert len(w.reminders()) == 1
 
@@ -177,7 +177,7 @@ def test_c7b_a_new_sentence_replaces_the_offer(w: World) -> None:
         say(w, new, delay=1)
         == DROPPED + "Erinnerung am Fr, 15.01.2027 um 18:00 Uhr: „X“\nRichtig? Antworte ja oder nein."
     )
-    assert say(w, "ja", delay=2) == "Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr."
+    assert say(w, "ja", delay=2) == "Gespeichert: „X“. Ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr."
     assert len(w.reminders()) == 1
     assert w.reminders()[0][1] == "X"
     assert w.reminders()[0][2] == int(datetime(2027, 1, 15, 18, 0, tzinfo=TZ).timestamp())
@@ -322,7 +322,7 @@ def test_c13_only_an_exact_ja_in_time_ever_saves(w: World) -> None:
         should_save = msg.strip() in YES_ORACLE and 0 <= delay <= 600 and delay < due_in
         got = len(w.reminders())
         assert got == (1 if should_save else 0), (msg, delay)
-        assert out.startswith("Gespeichert.") == should_save
+        assert out.startswith("Gespeichert: ") == should_save
         assert all(p[1] in ("X", "Y", "Z") for p in w.pending())  # only a fresh offer of a new sentence may remain
         expected += should_save
         saved += got
@@ -396,8 +396,8 @@ def scan(root: Path) -> list[str]:
             settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
                 isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
             )
-            if settles and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
-                bad.append(f"{name}:{line}: receipt.settle used outside chat.respond")
+            if settles and not (name == "chat.py" and _enclosing(tree, line) == "_new_text"):
+                bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text")
             answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
                 isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
             )
@@ -406,8 +406,8 @@ def scan(root: Path) -> list[str]:
             offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
                 isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
             )
-            if offers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
-                bad.append(f"{name}:{line}: confirm.offer used outside chat.respond")
+            if offers and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
+                bad.append(f"{name}:{line}: confirm.offer used outside chat._understood_text")
     return bad
 
 
@@ -434,7 +434,7 @@ def test_c14_offer_has_exactly_one_call_site() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "offer":
                 calls.append((path.relative_to(SRC).as_posix(), _enclosing(tree, node.lineno)))
-    assert calls == [("chat.py", "respond")]
+    assert calls == [("chat.py", "_understood_text")]
 
 
 PLANTS = {

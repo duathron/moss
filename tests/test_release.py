@@ -1,6 +1,6 @@
 """Part 1e-1, rows R1 and E12: `moss.release` checks an eval artifact; it never trusts a number the artifact brings.
 
-The module is pure: no `moss.llm`, no `subprocess`, no network, no environment. Every refusal is a fixed word.
+The module is pure: no other module of moss, no `subprocess`, no network, no environment. Every refusal is a fixed word.
 """
 
 import ast
@@ -17,12 +17,12 @@ from typing import Any
 import pytest
 
 import moss
-from moss import llm as _llm  # the parity corpus compares the strict reader with the one of the adapter
+from moss import claude  # the parity corpus compares the strict reader with the one of the door
 from moss.release import JUDGE_SHA256
 
 SRC = Path(moss.__file__).parent
 RELEASE = SRC / "release.py"
-MODEL = "qwen3.8:27b"
+MODEL = "claude-sonnet-5-6"
 PROMPT = "a" * 64
 SRC_SHA = "b" * 64
 
@@ -225,7 +225,7 @@ def test_r1_each_refusal_artifact_is_refused_with_a_fixed_reason(rel: Any, name:
     assert got.reason in rel.REASONS
     assert not isinstance(got, rel.Release)
     # a reason is a fixed word: it carries neither a value of the artifact nor a name of a model
-    assert MODEL not in str(got) and "qwen" not in str(got)
+    assert MODEL not in str(got) and "sonnet" not in str(got)
 
 
 def test_r1_a_refusal_for_each_named_reason_class(rel: Any) -> None:
@@ -777,7 +777,7 @@ def test_r1_the_module_is_pure(rel: Any) -> None:
     assert not imported & {"subprocess", "socket", "http", "urllib", "ssl", "sys", "importlib"}
     assert "moss" not in imported
     assert not any(
-        isinstance(n, ast.Constant) and isinstance(n.value, str) and "moss.llm" in n.value for n in ast.walk(tree)
+        isinstance(n, ast.Constant) and isinstance(n.value, str) and "moss." in n.value for n in ast.walk(tree)
     )
     attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not attrs & {"answer", "offer", "settle", "environ", "getenv", "argv"}
@@ -809,7 +809,7 @@ def test_r1_read_artifact_refuses_a_symlink_a_fifo_and_a_directory_without_hangi
     assert stat.S_ISFIFO(os.stat(fifo).st_mode)
 
 
-def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus(rel: Any) -> None:
+def test_r1_the_strict_reader_agrees_with_the_reader_of_the_door_on_a_hostile_corpus(rel: Any) -> None:
     corpus = [
         b"{}",
         b'{"a": 1}',
@@ -831,7 +831,7 @@ def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus
     accepted = 0
     for raw in corpus:
         try:
-            _llm._strict_loads(raw)
+            claude._strict_loads(raw)
             theirs = True
         except Exception:
             theirs = False
@@ -841,14 +841,14 @@ def test_r1_the_strict_reader_agrees_with_the_adapter_reader_on_a_hostile_corpus
         except rel.ArtifactError:
             ours = False
         accepted += ours
-        # the adapter reader takes a float and a lone surrogate escape; ours is stricter: it may refuse more, never less
+        # that reader takes a float and a lone surrogate escape; ours is stricter: it may refuse more, never less
         assert not (ours and not theirs), raw[:20]
     assert accepted >= 3
 
 
 def test_r1_a_number_with_ten_digits_is_refused_by_ours_and_taken_by_theirs(rel: Any) -> None:
     raw = b'{"a": 1234567890}'
-    assert _llm._strict_loads(raw) == {"a": 1234567890}
+    assert claude._strict_loads(raw) == {"a": 1234567890}
     with pytest.raises(rel.ArtifactError):
         rel.strict_loads(raw)
 

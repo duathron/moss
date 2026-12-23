@@ -20,27 +20,20 @@ from pathlib import Path
 from typing import Any, Final
 
 from moss import release
-from moss.app import is_help
 from moss.brain import (
     BREAKER_FAILS,
-    LABELS,
-    MAX_MODEL_TEXT,
+    MAX_INPUT_CHARS,
     Ask,
     Engine,
     Health,
     Help,
-    LlmLabel,
-    LlmProposal,
-    NoReminder,
     Offer,
     Outcome,
     PauseHint,
-    combine,
-    pieces_grounded,
-    read_result,
+    Understanding,
     understand,
 )
-from moss.llm import MAX_INPUT_CHARS, Failure, Llm, Reading
+from moss.privacy import REASONS as FILTER_REASONS
 from moss.scheduler import TZ
 
 MAX_SET_BYTES: Final = 262144
@@ -70,7 +63,15 @@ SET_REASONS: Final = (
     "time",
 )
 _SPACES: Final = re.compile(r"\s+")
-_COUNTED: Final = ("special", "skipped", "fallback")
+# The route of the reasons of moss itself and of the filter. Any other reason comes from the door: `failed`.
+_ROUTE_OF_REASON: Final[Mapping[str, str]] = {
+    "off": "code",
+    "long": "special",
+    "pause": "skipped",
+    "family": "fallback",
+    "own": "fallback",
+    **dict.fromkeys(FILTER_REASONS, "special"),
+}
 
 
 # ---- the set ---------------------------------------------------------------------------------------------------------
@@ -283,65 +284,22 @@ def judge(expected: str, got: str) -> str:
 # ---- the route of a line ---------------------------------------------------------------------------------------------
 
 
-def _label_kinds() -> Mapping[str, str]:
-    """Which kind of answer each model label (but `erinnerung`, the proposal path) leads to, read off `combine`.
+def route_of(expect: Expect, understood: Understanding | None) -> str:
+    """The path a line took, read off the one reason of `understand` (None: it raised).
 
-    Asked with a code result of NoReminder, `combine` gives: hilfe -> help, pause -> pause_hint, frage and unklar ->
-    no_reminder. Derived once from the labels of the adapter and the brain's own handling, never listed by hand.
+    Only the outcome is judged, never what Claude wrote: an answer that led to the expected outcome is `llm` (an offer
+    or a question) or `llm_label` (help, the pause hint, no reminder), any other one `llm_ungrounded`. So a line where
+    the code asks for the time and Claude had nothing to add counts as `llm`.
     """
-    return {label: kind_of(combine(NoReminder(), LlmLabel(label))) for label in LABELS if label != "erinnerung"}
-
-
-LABEL_KINDS: Final = _label_kinds()
-
-
-def _fields_fit(text: str, reply: Reading, missing: str | None) -> bool:
-    """The fields of an ask reply: empty only where the message lacks that piece, else grounded as production does."""
-    for piece, lacking in ((reply.when, "time"), (reply.text, "text")):
-        if len(piece) > MAX_MODEL_TEXT or (piece == "" and missing != lacking):
-            return False
-    return pieces_grounded(text, reply.when, reply.text)
-
-
-def route_of(
-    text: str, delta: Mapping[str, int], reading: Reading | Failure | None, now: datetime, expect: Expect
-) -> str:
-    """The path a line took through the model path: one total decision over the oracle and the raw reply.
-
-    The contract of the model is `SYSTEM_PROMPT` (intent, `when` and `text` copied from the message or empty) with the
-    labels of `brain.LABELS`. The reply that follows it, for each expected answer:
-
-    - offer: `erinnerung`, `when` and `text` both grounded; `from_reading` makes a proposal of them (route `llm`).
-    - ask (time missing): `erinnerung`, `text` grounded; `when` empty (there is no time) or a grounded time piece
-      (the message may name a time moss cannot work out: `dienstags`, `Mitte Januar`). Route `llm`.
-    - ask (text missing): `erinnerung`, `when` grounded; `text` empty or grounded. Route `llm`.
-    - help: the label that leads to Help (`hilfe`); pause_hint: `pause`; no_reminder: `frage` or `unklar`
-      (`LABEL_KINDS`, read off `combine`). Route `llm_label`.
-
-    Grounded means what `from_reading` makes of it (`brain.pieces_grounded`, which calls `ground_pair`): each piece one
-    place of the message, and the two pieces share no character.
-
-    `from_reading` calls the empty field of an ask row `Ungrounded`, so the route is not read off its result there.
-    Any other `Reading` (a label for another kind, a piece not in the message, a missing required piece) is
-    `llm_ungrounded`: it counts as unusable, never as a model answer. A `Failure` is `failed`.
-    """
-    if is_help(text):
-        return "help"
-    if delta["special"]:
-        return "special"
-    if delta["skipped"]:
-        return "skipped"
-    if delta["fallback"] or reading is None:
+    if understood is None:
         return "fallback"
-    if isinstance(reading, Failure):
-        return "failed"
-    if reading.intent != "erinnerung":
-        return "llm_label" if LABEL_KINDS.get(reading.intent) == expect.kind else "llm_ungrounded"
-    if expect.kind == "offer":
-        return "llm" if isinstance(read_result(text, reading, now), LlmProposal) else "llm_ungrounded"
-    if expect.kind == "ask":
-        return "llm" if _fields_fit(text, reading, expect.missing) else "llm_ungrounded"
-    return "llm_ungrounded"
+    if understood.reason == "code":
+        return "help" if isinstance(understood.outcome, Help) else "code"
+    if understood.reason != "asked":
+        return _ROUTE_OF_REASON.get(understood.reason, "failed")
+    if got_of(expect, understood.outcome) != expect_token(expect):
+        return "llm_ungrounded"
+    return "llm" if isinstance(understood.outcome, Offer | Ask) else "llm_label"
 
 
 class EvalAbort(Exception):
@@ -360,69 +318,51 @@ class LineResult:
     ms: int
 
 
-class _Recorder:
-    """Stands between the engine and the adapter and keeps what the adapter answered for the current line."""
-
-    def __init__(self, inner: Llm) -> None:
-        self._inner = inner
-        self.last: Reading | Failure | None = None
-
-    def read(self, text: str, deadline: float) -> Reading | Failure:
-        self.last = None
-        result = self._inner.read(text, deadline)
-        self.last = result
-        return result
-
-
-def _quiet(*args: Any) -> None:
+def _quiet(line: str) -> None:
     return None
 
 
+def _no_names() -> tuple[tuple[Any, ...], tuple[str, ...]]:
+    return (), ()  # the sets hold no list of a family yet (part V4c)
+
+
 class Evaluator:
-    """Runs the lines of a set: the model path (an engine with the head `now` as its wall clock) and the code alone."""
+    """Runs the lines of a set: the whole path (an engine with the head `now` as its wall clock) and the code alone."""
 
     def __init__(
-        self,
-        adapter: Llm | None,
-        now: datetime,
-        clock: Callable[[], float],
-        wall: Callable[[], datetime] | None = None,
+        self, door: Any, now: datetime, clock: Callable[[], float], wall: Callable[[], datetime] | None = None
     ) -> None:
         self.now = now
         self.clock = clock
-        self.health = Health(clock)
-        self._recorder = _Recorder(adapter) if adapter is not None else None
-        self.engine: Engine | None = None
-        if self._recorder is not None:
-            self.engine = Engine(self._recorder, self.health, wall or (lambda: now), clock, _quiet, _quiet)
+        self.health = Health(clock, _quiet)
+        # released: this run is what a release is made from
+        self.engine = None if door is None else Engine(door, True, self.health, wall or (lambda: now))
 
-    def _code_alone(self, row: Row) -> str:
-        try:
-            return got_of(row.expect, understand(row.text, self.now, None).outcome)
-        except Exception:
-            return "error"
+    def answers(self, text: str) -> bool:
+        """True if Claude was asked and gave a usable answer."""
+        return understand(text, self.now, self.engine, _no_names).reason == "asked"
 
     def line(self, row: Row) -> LineResult:
         start = self.clock()
-        code_got = self._code_alone(row)
-        if self.engine is None or self._recorder is None:
+        code_got, _ = self._ask(row, None)
+        if self.engine is None:
             return LineResult(code_got, code_got, "code", self._ms(start))
-        before = {key: self.health.counts[key] for key in _COUNTED}
-        self._recorder.last = None
+        got, route = self._ask(row, self.engine)
+        return LineResult(got, code_got, route, self._ms(start))
+
+    def _ask(self, row: Row, engine: Engine | None) -> tuple[str, str]:
         try:
-            outcome: Outcome | None = understand(row.text, self.now, self.engine).outcome
+            understood: Understanding | None = understand(row.text, self.now, engine, _no_names)
         except Exception:
-            outcome = None
-        delta = {key: self.health.counts[key] - before[key] for key in _COUNTED}
-        route = "fallback" if outcome is None else route_of(row.text, delta, self._recorder.last, self.now, row.expect)
-        return LineResult(got_of(row.expect, outcome), code_got, route, self._ms(start))
+            understood = None
+        return got_of(row.expect, understood and understood.outcome), route_of(row.expect, understood)
 
     def _ms(self, start: float) -> int:
         return max(0, round((self.clock() - start) * 1000))
 
     def check_health(self) -> None:
         """A run with an open breaker or a skipped line measures the breaker, not the model: stop."""
-        if self.health.fails >= BREAKER_FAILS or self.health.counts["skipped"] > 0:
+        if self.health.fails >= BREAKER_FAILS or self.health.counts["pause"] > 0:
             raise EvalAbort("breaker")
 
 
@@ -542,12 +482,11 @@ def write_new(path: Path, data: bytes) -> None:
 
 
 def ledger_bind(
-    *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str, url: str
+    *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str
 ) -> str:
-    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode, model and url."""
+    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode and model."""
     parts = {
         "model": model,
-        "url": url,
         "set": set_sha256,
         "prompt": prompt_hash,
         "src": src_sha256,

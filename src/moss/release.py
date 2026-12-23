@@ -3,8 +3,9 @@
 Pure: stdlib only, no model, no network, no process, no environment, no store. `check` reads the bytes of one artifact
 and returns a `Release` or a `Refused` with a fixed reason; it never raises, and the reason carries no value of the
 artifact. The thresholds are constants of this file: the artifact has no field for them, and the verdict is worked out
-here again from the counts, never read from the artifact. Since part 1e-2 `__main__` calls `check` before any store is
-opened; the hash of the eval code that judges is a constant (`JUDGE_SHA256`) the artifact must carry.
+here again from the counts, never read from the artifact. Nothing calls `check` until moss gets its
+switch for Claude (part V4c); the hash of the eval code that judges is a constant (`JUDGE_SHA256`) the artifact must
+carry.
 """
 
 import _imp
@@ -50,7 +51,7 @@ SET_KINDS: Final = (
 # judge hash of the eval runner computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "d5dc0c2f0650d6cdc87090fbc9b657ec1f967f968fa78bda5000d9ca9756de7a"
+JUDGE_SHA256: Final = "66977f3a56ab20608e0ac0b0ee5dddbe8f5d009b5447ee9299427f3a5f624fb9"
 
 JUDGMENT_KEYS: Final = ("richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler")
 ROUTE_KEYS: Final = ("help", "special", "skipped", "failed", "llm_ungrounded", "llm_label", "llm", "fallback", "code")
@@ -182,7 +183,7 @@ def _loads(raw: bytes) -> object:
 
 
 def strict_loads(raw: bytes) -> object:
-    """The strict reader on its own (the parity test compares it with the reader of the adapter)."""
+    """The strict reader on its own (the parity test compares it with the reader of the door)."""
     try:
         return _loads(raw)
     except _Refuse:

@@ -119,7 +119,7 @@ def real_sources() -> dict[str, str]:
 def test_b4_one_definition_one_call_and_the_constants_stay_inside() -> None:
     got = uses(real_sources())
     assert got["def"] == ["scheduler.py"]
-    assert got["call"] == ["scheduler.py:tick"]
+    assert got["call"] == ["chat_facts.py:_is_quiet", "scheduler.py:tick"]
     assert sorted(set(got["const"])) == ["scheduler.py:<module>", "scheduler.py:in_quiet_hours"]
     assert {c for c in got["const"] if c.endswith("<module>")} == {"scheduler.py:<module>"}
 

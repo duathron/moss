@@ -617,7 +617,7 @@ def test_b19_pause_after_an_offer_still_pauses_and_ja_still_saves(w: World) -> N
     assert say(w, "Pause", delay=1).startswith(DROPPED + "Pause bis ")
     say(w, "Weiter", delay=2)
     say(w, SENTENCE, delay=3)
-    assert say(w, "ja", delay=4).startswith("Gespeichert.")
+    assert say(w, "ja", delay=4).startswith("Gespeichert: ")
     assert w.reminders() == [(M1, "den Zahnarzt", DUE)]
 
 

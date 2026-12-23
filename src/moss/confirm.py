@@ -27,6 +27,7 @@ _NUMBERED: Final = re.compile(r"(ja|Ja|JA|nein|Nein|NEIN) ([1-9][0-9]{0,8})[.!]?
 
 Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none"]
 # About an entry, a step or something to forget. `kept` is the no to a question that is not about a proposal.
+# `unseen`: the yes to a plan this person has not been shown in full. Nothing gives it yet, the check comes later.
 EntryOutcome = Literal[
     "activated",
     "rejected",
@@ -39,7 +40,10 @@ EntryOutcome = Literal[
     "entry_past",
     "entry_expired",
     "entry_failed",
+    "unseen",
 ]
+# `word` is an entry too. `alarm` is a reminder: a scan keeps the name of that table out of the strings of this file.
+About = Literal["entry", "step", "word", "alarm"]
 _DECIDED: Final[dict[str, EntryOutcome]] = {
     "activated": "activated",
     "rejected": "rejected",
@@ -59,7 +63,12 @@ _STEP: Final[dict[str, EntryOutcome]] = {
 @dataclass(frozen=True)
 class Answer:
     """`action`: what the answered short question was about. `lost`: what this message left unanswered and therefore
-    undone, a short question or (`save`) an offer that waited while `ja 14` came. Contents never show in `repr`."""
+    undone, a short question or (`save`) an offer that waited while `ja 14` came. Contents never show in `repr`.
+
+    `about` and the numbers say what was answered, let go or came too late; they are None only for `none`. A step has
+    the number of its plan too, an `alarm` has none. A number this person may not see looks like one that never existed:
+    an `entry` with the number that was typed. `==` leaves these three out, it compares what happened.
+    """
 
     outcome: Outcome | EntryOutcome
     due_at: int | None
@@ -68,6 +77,20 @@ class Answer:
     kind: memory.Kind | None = None
     text: str | None = field(default=None, repr=False)
     title: str | None = field(default=None, repr=False)
+    about: About | None = field(default=None, compare=False)
+    entry_id: int | None = field(default=None, compare=False, repr=False)
+    step_id: int | None = field(default=None, compare=False, repr=False)
+
+
+def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -> tuple[About, int | None, int | None]:
+    """What the question is about, with the numbers of entry and step."""
+    if asked.reminder_id is not None:
+        return "alarm", None, None
+    if asked.step_id is not None:
+        at = memory._step(conn, member_id, asked.step_id)
+        return "step", None if at is None else at[0].id, asked.step_id
+    found = None if asked.entry_id is None else memory.entry(conn, member_id, asked.entry_id)
+    return "word" if found is not None and found.kind == "word" else "entry", asked.entry_id, None
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
@@ -89,6 +112,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
         if row is not None:
             conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))  # consumed whatever comes next
         if asked is not None and (row is None or numbered is not None):
+            about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
                 result = Answer("dropped", None, lost=lost)
             elif not 0 <= now - asked.asked_at <= TTL_SECONDS:
@@ -118,6 +142,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     assignee=asked.assignee,
                 )
                 result = Answer(_STEP[step.outcome], None, asked.action, text=step.text, title=step.title)
+            result = replace(result, about=about, entry_id=entry_id, step_id=step_id)
             if numbered is not None:
                 result = replace(result, lost="save" if row is not None else lost)
         elif row is not None:
@@ -139,6 +164,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                 result = Answer("discarded", None)
             else:
                 result = Answer("dropped", None)
+            result = replace(result, about="alarm")
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

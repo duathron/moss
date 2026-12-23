@@ -54,4 +54,4 @@ def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privac
     judged = privacy.judge(names, called, ordinary)
     if judged.is_open:
         raise ValueError("a called name is not hidden")
-    return judged.names, tuple(w for w, verdict in zip(ordinary, judged.verdicts, strict=True) if verdict == "counts")
+    return judged.names, tuple(w for w, counts in zip(ordinary, judged.counts, strict=True) if counts)

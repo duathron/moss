@@ -995,6 +995,15 @@ def test_f23_a_surname_goes_with_the_name_it_stood_behind(w: World, listed: str,
     assert in_the_clear(w, [typed]) == set()
 
 
+def test_f23_a_surname_answered_as_a_small_word_goes_too(w: World) -> None:
+    """The word "bald" is no surname as it was typed, but the answer holds for "Bald" as well."""
+    wolke = active(w.conn, person("Wolke", nicknames=()))
+    answer = active(w.conn, Word("bald"), private=True, by=M2)
+    assert in_the_clear(w, ["Wolke Bald"]) == set()
+    forget(w, wolke)
+    assert left(w, [answer]) == [] and in_the_clear(w, ["Wolke Bald"]) == set()
+
+
 def test_f23_a_name_that_becomes_a_place_no_longer_hides_a_surname(w: World) -> None:
     """The same letters stay listed, but only behind a person the filter looks for a surname."""
     lena = active(w.conn, person("Lena", nicknames=()))
@@ -1070,7 +1079,7 @@ def test_f23_no_way_to_type_a_name_apart_opens(name: str) -> None:
         way = tuple(piece.capitalize() for piece in way) if n % 3 else way
         text = ("-" if n % 2 else " ").join(way)
         judged = privacy.judge(listed, (), way)
-        counted = [word for word, verdict in zip(way, judged.verdicts, strict=True) if verdict == "counts"]
+        counted = [word for word, counts in zip(way, judged.counts, strict=True) if counts]
         if hidden_pieces([text], listed, counted) == [False]:
             continue
         hidden += 1
@@ -1090,7 +1099,14 @@ def test_f23_a_change_that_keeps_the_name_takes_no_piece_along(w: World) -> None
 
 
 @pytest.mark.parametrize(
-    "shape", [lambda n: "chenlein".rjust(32, "q") + n, lambda n: "q" * 57 + n, lambda n: n + "garten", lambda n: n * 33]
+    "shape",
+    [
+        lambda n: "chenlein".rjust(32, "q") + n,
+        lambda n: "q" * 57 + n,
+        lambda n: "q" * 24 + n,
+        lambda n: n + "garten",
+        lambda n: n * 33,
+    ],
 )
 def test_the_work_for_many_hostile_words_is_bounded(monkeypatch: pytest.MonkeyPatch, shape: Any) -> None:
     """Counted in letters for the filter, not with a clock. Beyond the limit nobody knows, so every "yes" goes."""
@@ -1151,11 +1167,10 @@ def test_the_work_for_a_hostile_word_is_bounded(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(privacy, "outgoing", counting)
     hostile = ["chen" * 25, "chen" * 3, "x" * 33 + "chenlein", "x" * 92 + "chen", "x" * 100, "x" * 32 + "chenlein"]
-    verdicts = privacy.judge((), (), hostile).verdicts
-    assert verdicts == ("held", "held", "held", "held", "counts", "counts")
+    assert privacy.judge((), (), hostile).counts == (False, False, False, False, True, True)
     assert sum(counts) <= len(hostile) + 2 * 40
     counts.clear()
-    assert privacy.judge((), (), ["Zwirbelkätzchenkörbchen"]).verdicts == ("counts",)
+    assert privacy.judge((), (), ["Zwirbelkätzchenkörbchen"]).counts == (True,)
     assert sum(counts) <= 1 + 2 * 23
 
 

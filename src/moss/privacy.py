@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Final, Literal, NamedTuple, NoReturn
+from typing import Final, NamedTuple, NoReturn
 
 from moss import leakcheck
 from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
@@ -2163,9 +2163,6 @@ def outgoing(
 # ---- the answers about words ------------------------------------------------------------------------------------
 
 _GENITIVE_END: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
-# "counts": the yes is in force. "held": it is not, a name is in the word. "clear": it is not, and it is not needed,
-# because the filter lets the word through everywhere without any answer ("Halskette" beside a listed "Al").
-Verdict = Literal["counts", "held", "clear"]
 Lists = tuple[Sequence[Name], Sequence[str]]  # the listed names and the words called a name
 # No real word has more small forms ("Kätzchenkörbchen") or is longer with one; each one costs a look per letter.
 _MOST_SMALL_FORMS: Final = 2
@@ -2196,7 +2193,7 @@ class _Budget:
 
 class Judged(NamedTuple):
     names: tuple[Name, ...]  # the listed ones and one for each called name
-    verdicts: tuple[Verdict, ...]  # one for each ordinary word, each independent of the other words
+    counts: tuple[bool, ...]  # for each ordinary word: is the yes in force? Each independent of the other words
     is_open: bool  # a called name is not hidden: then nothing may be sent
 
 
@@ -2231,7 +2228,7 @@ def judge(
         budget.texts(texts)
     seen = _seen(texts, names)
     if seen is None:
-        return Judged(names, ("held",) * len(ordinary), False)
+        return Judged(names, (False,) * len(ordinary), False)
     same, passed = seen
     hidden |= {number for n, (number, _) in enumerate(parts) if n not in passed}
     folded = {leakcheck.fold(word) for word in called}  # the form in which two answers are about the same word
@@ -2241,15 +2238,8 @@ def judge(
     if budget is not None:
         budget.compared(len(ordinary), sum(map(len, spellings)))
     held = {n for n in range(len(called), len(words)) if any(map(_letters(words[n]).__contains__, spellings))}
-    clear = _always_clear({words[n] for n in held - hidden if n in same}, names, budget)
-
-    def verdict(n: int) -> Verdict:
-        if n not in hidden | held:
-            return "counts"
-        return "clear" if n not in hidden and words[n] in clear else "held"
-
     is_open = any(n in same and words[n].isalpha() for n in range(len(called)))
-    return Judged(names, tuple(verdict(n) for n in range(len(called), len(words))), is_open)
+    return Judged(names, tuple(n not in hidden | held for n in range(len(called), len(words))), is_open)
 
 
 def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
@@ -2282,9 +2272,9 @@ def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
     def is_hidden_beside_a_name(word: str) -> bool:
         return hides_less and (_letters(word) in typed or _may_follow_a_name(word))
 
-    asked = [n for n, word in enumerate(words) if was.verdicts[n] == "held" or is_hidden_beside_a_name(word)]
-    then = judge(*after, [words[n] for n in asked], budget).verdicts if asked else ()
-    going = {needed[n] for n, verdict in zip(asked, then, strict=True) if verdict == "counts"}
+    asked = [n for n, word in enumerate(words) if not was.counts[n] or is_hidden_beside_a_name(word)]
+    then = judge(*after, [words[n] for n in asked], budget).counts if asked else ()
+    going = {needed[n] for n, counts in zip(asked, then, strict=True) if counts}
     return [n in going for n in range(len(ordinary))]
 
 
@@ -2351,20 +2341,6 @@ def _seen(texts: Sequence[str], names: Sequence[Name]) -> tuple[set[int], set[in
         return None
     same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == texts[n]}
     return same, same | {n for n, word in result.unknown_words if word == texts[n]}
-
-
-def _always_clear(words: Collection[str], names: Sequence[Name], budget: _Budget | None) -> set[str]:
-    """Those that the filter lets through in every spelling for which the answer counts, also in the middle of a
-    sentence: at its start "Lang" is an ordinary word, behind "für" it may be a surname."""
-    if not words:
-        return set()
-    typed = [(word, spelling) for word in sorted(words) for spelling in _as_typed(word)]
-    texts = [f"Kuchen für {spelling} backen" for _, spelling in typed]
-    if budget is not None:
-        budget.texts(texts)
-    seen = _seen(texts, names)
-    same = seen[0] if seen else set()
-    return set(words) - {word for n, (word, _) in enumerate(typed) if n not in same}
 
 
 def called_people(called: Sequence[str], names: Sequence[Name]) -> list[Name]:

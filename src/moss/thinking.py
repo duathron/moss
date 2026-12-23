@@ -1164,14 +1164,15 @@ def _member_of(conn: sqlite3.Connection, person: Name) -> int | None:
 
 
 def _givers(conn: sqlite3.Connection, receivers: Receivers, names: Sequence[Name]) -> tuple[int, ...]:
-    """The members who give these presents: for each parent who gets one, the other parent."""
+    """The members who give a present to these parents: whoever moss knows for certain not to get one.
+
+    So both parents have to be linked, not only the giver. Two entries can be one person (a change that waits for a yes,
+    a second entry): beside a receiver nobody is linked to, "the other parent" may be the receiver under an old name.
+    """
     members = {p: _member_of(conn, p) for p in _Reader(names).parents}
-    found = []
-    for receiver in receivers or ():
-        others = [member for person, member in members.items() if person != receiver]
-        if len(others) == 1 and others[0] is not None:
-            found.append(others[0])
-    return tuple(found)
+    if not receivers or not members.keys() >= set(receivers) or None in members.values():
+        return ()
+    return tuple(member for p, member in members.items() if p not in receivers and member is not None)
 
 
 # ---- the texts of a request ------------------------------------------------------------------------------------------

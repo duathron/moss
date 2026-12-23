@@ -128,7 +128,7 @@ def render_nudge(text: str) -> str:
 
 
 def in_quiet_hours(at: int) -> bool:
-    """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window? One caller: `tick`."""
+    """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window?"""
     wall = datetime.fromtimestamp(at, TZ).time()
     return wall >= QUIET_START or wall < QUIET_END
 

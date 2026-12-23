@@ -6,6 +6,8 @@ Read it again for every message. A name a parent has just added must be replaced
 import contextlib
 import re
 import sqlite3
+from collections.abc import Sequence
+from datetime import date
 from typing import Final
 
 from moss import memory, privacy
@@ -19,6 +21,7 @@ _KINDS: Final = {
     "practice": "praxis",
 }
 _ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte", "other": "andere"}
+_GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
 
 
 def for_filter(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
@@ -43,48 +46,68 @@ def _read(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str
     called, ordinary = memory.called_names(conn), memory.plain_words(conn)
     if not all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary))):
         raise ValueError("empty name or word")
-    names += _people(called, privacy._Index(names))
-    index = privacy._Index(names)
-    return tuple(names), tuple(word for word in ordinary if not _carries_name(_letters(word), index))
+    names += _people(called, names)
+    return tuple(names), _still_ordinary(ordinary, called, names)
 
 
-def _letters(word: str) -> str:
-    """The form in which the filter compares names, without a genitive: "Gößmann's" is "goessmann"."""
-    return "".join(map(privacy._fold, privacy._PART.findall(_without_apostrophe(word))))
+def _people(called: Sequence[str], names: Sequence[privacy.Name]) -> list[privacy.Name]:
+    """One entry for each called name. Two are one person only if one is the other in the genitive.
 
-
-def _without_apostrophe(word: str) -> str:
-    return privacy._POSSESSIVE.sub("", privacy._normalize(word))
-
-
-def _people(called: tuple[str, ...], listed: privacy._Index) -> list[privacy.Name]:
-    """One entry for each called name, with its forms: whoever confirmed "Starks" may write "Stark" tomorrow.
-
-    Nothing for a spelling that is listed already: a second entry would blur who is meant ("KIND_1" as "PERSON_1").
-    Beside a listed "Jona" the called name "Jonas" is somebody else, and "Jona" stays the listed one.
+    Whoever confirmed "Starks" may write "Stark" tomorrow, so the word without its s belongs to the entry. Nothing for a
+    spelling that is listed already: a second entry would blur who is meant. Beside a listed "Jona" the called name
+    "Jonas" is somebody else, and "Jona" stays the listed one.
     """
+    listed = privacy._Index(names)
     people: dict[str, privacy.Name] = {}
-    for word in sorted(called, key=lambda word: len(_letters(word))):
+    for word in sorted(
+        (_GENITIVE.sub("", privacy._normalize(word)) for word in called), key=lambda word: len(_letters(word))
+    ):
         letters = _letters(word)
-        if letters in listed.forms:
+        base = letters.removesuffix("s") if len(letters) > 2 else letters  # "As" is not every word with an a in it
+        if letters in listed.forms or base in people:
             continue
-        base = letters.removesuffix("s") if len(letters) > 2 else letters
-        key = next((form for form in (base, *privacy._without_diminutive(letters)) if form in people), base)
-        # the filter finds the genitive and the small form of a name by itself
         forms = (base,) if listed.find_word(base) is None else ()
-        people.setdefault(key, privacy.Name("person", _without_apostrophe(word), forms, "andere", None))
+        people[letters] = privacy.Name("person", word, forms, "andere", None)
     return list(people.values())
 
 
-def _carries_name(letters: str, index: privacy._Index) -> bool:
-    """True if a listed spelling stands anywhere in an ordinary word, also in its small form ("Röschenparty").
+def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Sequence[privacy.Name]) -> tuple[str, ...]:
+    """The confirmed words in which the filter, asked without them, finds nobody from the list.
 
-    The filter knows a name inside a word, but it asks for the ordinary words first. In doubt the word stays hidden.
+    It knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone, and
+    counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does not
+    depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
     """
-    if any(spelling in letters for spelling in index.forms):
-        return True
-    ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, letters)]
-    return any(index.find_word(letters[start:end]) for end in ends for start in range(end))
+    words = [privacy._normalize(word) for word in (*called, *ordinary)]
+    result = privacy.outgoing(
+        privacy.MANY_ENTRIES,  # the run in which one blocked word does not stop the others
+        [privacy.Piece(text=word, private=False, health=False, creator=0) for word in words],
+        names=names,
+        plain_words=(),
+        asked_by=None,
+        today=date(2000, 1, 1),  # counts for ages and dates only
+        birthday=None,
+    )
+    if isinstance(result, privacy.NotSent):
+        if result.reason == "error":
+            raise ValueError("filter failed")
+        return ()  # no word at all, or none with a letter that may leave
+    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == words[n]}
+    if any(n in same and words[n].isalpha() for n in range(len(called))):
+        raise ValueError("a called name is not hidden")
+    passed = same | {n for n, word in result.unknown_words if word == words[n]}
+    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
+    spellings = [re.sub(r"strasse\Z", "str", form) for form in privacy._Index(names).forms]
+    return tuple(
+        word
+        for n, word in enumerate(ordinary, len(called))
+        if n in passed and not any(map(_letters(word).__contains__, spellings))
+    )
+
+
+def _letters(word: str) -> str:
+    """The form in which the filter compares names: "Gößmann" is "goessmann"."""
+    return "".join(filter(str.isalnum, privacy._fold(privacy._normalize(word))))
 
 
 def _translated(name: memory.Name) -> privacy.Name:

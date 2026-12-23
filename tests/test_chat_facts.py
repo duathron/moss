@@ -4,6 +4,7 @@ import ast
 import inspect
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date, time, timedelta
 from functools import partial
 from itertools import pairwise
@@ -971,8 +972,8 @@ PRIVATE_FORMS: list[tuple[str, list[object]]] = [
     ("Wir wohnen in Frankfurt am Main", [Fact("place", "Frankfurt am Main")]),
     ("Wir wohnen an der Musterstraße", [Fact("place", "Musterstraße")]),
     ("Wir wohnen in der Musterstraße 5", [Fact("place", "Musterstraße")]),
-    ("Wir wohnen am Alten Markt 3", [Fact("place", "Am Alten Markt")]),
-    ("Wir wohnen im Winkel 3", [Fact("place", "Im Winkel")]),
+    ("Wir wohnen am Alten Markt 3", [Fact("place", "Am Alten Markt", ("Alten Markt",))]),
+    ("Wir wohnen im Winkel 3", [Fact("place", "Im Winkel", ("Winkel",))]),
     ("Wir wohnen in Musterstadt, Lange Reihe 12", [STREET, TOWN]),
     ("Wir wohnen Lange Reihe 12, Musterstadt", [STREET, TOWN]),
     ("Wir wohnen seit 2020 in Musterstadt", [TOWN]),
@@ -1303,7 +1304,7 @@ def samples(tree: Any, chars: str, more: int) -> list[str]:
             times = min(value[0] + more, int(value[1]))
             parts = [text * times for text in samples(value[2], chars, more)]
         elif name in ("ANY", "NOT_LITERAL", "CATEGORY", "IN"):
-            parts = [next(c for c in (*chars, *map(chr, range(0x21, 0x250))) if fits(kind, value, c))]
+            parts = [next(c for c in (*chars, *map(chr, range(0x21, 0x2100))) if fits(kind, value, c))]
         else:  # AT and the looks ahead and behind take no characters
             continue
         texts = [a + b for a in texts[:3] for b in dict.fromkeys(parts)]
@@ -1384,11 +1385,13 @@ def test_the_message_that_stopped_moss() -> None:
 
 def leaves(w: World, text: str) -> str:
     """What the real filter lets out, with the names that are in the memory now."""
-    kinds = {"institution": "einrichtung", "place": "ort"}
+    kinds = {"institution": "einrichtung", "place": "ort", "animal": "tier", "practice": "praxis"}
     listed = [privacy.Name(kinds[n.kind], n.name, n.nicknames, "", None) for n in memory.names(w.conn)]
     piece = privacy.Piece(text=text, private=False, health=False, creator=M1)
     out = privacy.outgoing("verstehen", [piece], names=listed, plain_words=(), asked_by=M1, today=TODAY, birthday=None)
-    assert isinstance(out, privacy.Filtered), out
+    if not isinstance(out, privacy.Filtered):
+        assert privacy.is_health(text, listed), out
+        return ""  # held back
     return out.texts[0]
 
 
@@ -1410,6 +1413,14 @@ KITAS = [
     ("Kita 3 Kirche", "Kita 3 Kirche", ["Kirche"]),
     ("Kita 3 Haus für Kinder", "Kita 3 Haus für Kinder", ["Haus für Kinder"]),
     ("Kinderladen Haus für Kinder", "Kinderladen Haus für Kinder", ["Haus für Kinder"]),
+    # and of the fifth: a mark is no part of a word, and a long dash is a break
+    ("Unsere Kita heißt Kita 3, Kirche", "Kita 3, Kirche", ["Kirche"]),
+    ("Kita 3. Kirche", "Kita 3. Kirche", ["Kirche"]),
+    ("Kita'Kirche", "Kita'Kirche", ["Kirche"]),
+    ("Kita–Kirche", "Kita-Kirche", ["Kirche"]),
+    ("Haus für Kinder—Kita", "Haus für Kinder-Kita", ["Haus für Kinder"]),
+    ("Kita – Kirche", "Kita Kirche", ["Kirche"]),
+    ("Kita…Kirche", "Kita Kirche", ["Kirche"]),
 ]
 
 
@@ -1489,6 +1500,17 @@ def made_names(count: int) -> Iterator[str]:
         yield name
 
 
+BREAKS = [" ", " ", " ", "-", ", ", ". ", ".", "'", "–", "—", " – ", " - "]
+
+
+def marked_names(count: int) -> Iterator[str]:
+    """Like `made_names`, with other marks between the words."""
+    dice = Dice()
+    for name in made_names(count):
+        words = re.split(r"[ -]", name)
+        yield words[0] + "".join(dice.choice(BREAKS) + word for word in words[1:])
+
+
 def long_names(count: int) -> Iterator[str]:
     """Names with so many words that not all pieces fit into the memory, the first as long as a name may be."""
     dice = Dice()
@@ -1509,18 +1531,23 @@ LONGEST = "Kita Haus-Kirche-Turnhalle-Zentrum-Jugend-Garten-Park-Sonne-Mond-Ster
 def content(piece: str) -> int:
     """How many words of a piece say something: no small word, no number, no noun for the kind of house."""
     small = {w for s in SMALL for w in s.split()} | {"in"}
-    return sum(not (w in small or w.isdigit() or w in NOUNS) for w in re.split(r"[ -]", piece))
+    return sum(not (w in small or w.isdigit() or w in NOUNS) for w in words_of(piece))
+
+
+def words_of(name: str) -> list[str]:
+    return re.findall(r"[^\W_]+", name)
 
 
 def pieces_of(name: str) -> list[str]:
-    """Every connected piece, cut at spaces and hyphens."""
-    starts = [0, *(m.end() for m in re.finditer("[ -]", name))]
-    ends = [*(m.start() for m in re.finditer("[ -]", name)), len(name)]
-    return [name[a:b] for a in starts for b in ends if a < b]
+    """Every connected piece, cut at everything that is no letter and no digit."""
+    words = list(re.finditer(r"[^\W_]+", name))
+    return [name[a.start() : b.end()] for n, a in enumerate(words) for b in words[n:]]
 
 
 @pytest.mark.parametrize(
-    ("names", "at_least"), [(made_names(400), (300, 1500)), (long_names(25), (26, 1500))], ids=["usual", "long"]
+    ("names", "at_least"),
+    [(made_names(400), (300, 1500)), (marked_names(400), (200, 600)), (long_names(25), (26, 1500))],
+    ids=["usual", "marks", "long"],
 )
 def test_no_piece_of_a_confirmed_name_leaves(w: World, names: Iterator[str], at_least: tuple[int, int]) -> None:
     """A property, not a list of cases: whatever the name looks like, no piece with two words that say something."""
@@ -1530,7 +1557,8 @@ def test_no_piece_of_a_confirmed_name_leaves(w: World, names: Iterator[str], at_
         if isinstance(reading, Hint) or len(got(reading)) > 1:
             continue  # refused, or "und" separates two of them
         (kita,) = got(reading)
-        assert isinstance(kita, Fact) and kita.name == name
+        assert isinstance(kita, Fact) and words_of(kita.name) == words_of(name)  # no two words became one
+        name = kita.name
         read += 1
         number = add(w.conn, kita)
         assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
@@ -1541,6 +1569,73 @@ def test_no_piece_of_a_confirmed_name_leaves(w: World, names: Iterator[str], at_
             tried += 1
         assert memory.forget(w.conn, M1, entry_id=number)
     assert read >= at_least[0] and tried >= at_least[1], (read, tried)
+
+
+# how the other names come in, and one whose shorter form would leave
+OTHERS = [
+    ("Unsere Kinderarztpraxis heißt {}", "practice", "Zentrum für Kinder Neustadt", "Zentrum für Kinder"),
+    ("Unsere Kinderarztpraxis heißt {}", "practice", "Praxis Haus der Kinder", "Haus der Kinder"),
+    ("Unser Hund heißt {}", "animal", "Haus Kirche Turnhalle", "Haus Kirche"),
+    ("Unser Wohnort heißt {}", "place", "Stadt der Kinder Neustadt", "Stadt der Kinder"),
+    ("Unsere Straße heißt {}", "place", "Haus der Jugend Straße", "Haus der Jugend"),
+    ("Wir wohnen {} 5", "place", "an der Straße der Jugend und Kinder", "Jugend und Kinder"),
+]
+
+
+@pytest.mark.parametrize(("form", "kind", "name", "piece"), OTHERS)
+def test_no_shorter_form_of_another_name_leaves(w: World, form: str, kind: str, name: str, piece: str) -> None:
+    """The filter hides every name of ordinary words only as a whole, not only that of a Kita."""
+    (fact,) = got(sentence(form.format(name), TODAY))
+    assert isinstance(fact, Fact) and fact.kind == kind and fact.name.casefold() == name.casefold()
+    message = f"Morgen Fest: {piece}"
+    assert leaves(w, message) == message
+    number = add(w.conn, fact)
+    assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
+    assert piece not in leaves(w, message)
+    if kind == "practice":
+        assert leaves(w, message) == ""  # as health, like the whole name
+
+
+def test_a_practice_hides_no_single_word_of_two(w: World) -> None:
+    (practice,) = got(sentence("Unsere Kinderarztpraxis heißt Praxis Kirche", TODAY))
+    assert practice == Fact("practice", "Praxis Kirche")
+    add(w.conn, practice)
+    assert leaves(w, "Konzert in der Kirche") == "Konzert in der Kirche"
+
+
+DOG = Fact("animal", "Haus Kirche Turnhalle", ("Haus Kirche", "Kirche Turnhalle"))
+ROAD = Fact("place", "Haus Kirche Straße", ("Haus Kirche", "Kirche Straße"))
+LANE = Fact("place", "An der Alten Kirche", ("Alten Kirche",))
+CITY = Fact("place", "Bad Haus Neustadt", ("Bad Haus", "Haus Neustadt"))
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Unser Hund heißt Haus Kirche Turnhalle", [DOG]),
+        ("Unser Hund heißt Haus Kirche Turnhalle, geboren am 3.4.2020", [replace(DOG, born_on=date(2020, 4, 3))]),
+        ("Unsere Straße heißt Haus Kirche Straße", [ROAD]),
+        ("Unser Wohnort heißt Bad Haus Neustadt", [CITY]),
+        ("Unsere Adresse ist Haus Kirche Straße 5", [ROAD]),
+        ("Unsere Adresse ist Haus Kirche Straße 5, 12345 Bad Haus Neustadt", [ROAD, CITY]),
+        ("Wir wohnen in Bad Haus Neustadt", [CITY]),
+        ("Wir wohnen an der Alten Kirche 5 in Bad Haus Neustadt", [LANE, CITY]),
+        ("Wir wohnen in Bad Haus Neustadt an der Alten Kirche 5", [LANE, CITY]),
+    ],
+)
+def test_every_sentence_gives_the_second_names(text: str, want: list[Fact]) -> None:
+    assert got(sentence(text, TODAY)) == want
+
+
+def test_the_answers_give_the_second_names_too() -> None:
+    assert got(answer("animals", DOG.name, TODAY)) == [DOG]
+    assert got(answer("address", "Haus Kirche Straße 5, 12345 Bad Haus Neustadt", TODAY)) == [ROAD, CITY]
+
+
+def test_only_persons_and_circumstances_are_built_without_second_names() -> None:
+    calls = [n for n in ast.walk(ast.parse(inspect.getsource(chat_facts))) if isinstance(n, ast.Call)]
+    kinds = [ast.unparse(n.args[0]) for n in calls if isinstance(n.func, ast.Name) and n.func.id == "Fact"]
+    assert set(kinds) == {"'person'", "'circumstance'", "kind", "f.kind"}  # `_fact`, and a change of a person's role
 
 
 @pytest.mark.parametrize(

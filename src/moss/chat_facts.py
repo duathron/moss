@@ -294,7 +294,8 @@ def _name(raw: str, *, lower: int = 1, explicit: bool = False, digits: bool = Fa
         raise _Unfit
     if place and kept.split()[1:] and kept[1:].islower():
         kept = kept[0].lower() + kept[1:]  # a phone writes the first word with a capital
-    kept = "".join(c if c.isalnum() or c in " .'-," else " " for c in kept if ord(c) < 0x2000 or c.isalnum())
+    kept = re.sub(r"(?<=\w)[–—](?=\w)", "-", kept)  # "Kita–Kirche"
+    kept = "".join(c if c.isalnum() or c in " .'-," else " " for c in kept)
     words = kept.strip(" .,'-").split()
     text = " ".join(words)
     keys = [_key(w) for w in words]
@@ -585,7 +586,7 @@ def _address(text: str) -> tuple[Fact, ...]:
     if _POSTCODE.match(first) or (_HOUSE.search(second) and not _HOUSE.search(first)) or swapped:
         first, second = second, first
     try:
-        return Fact("place", _street(first)), Fact("place", _town(second))
+        return _fact("place", _street(first)), _fact("place", _town(second))
     except _Everyday:
         raise _Unfit from None
 
@@ -610,7 +611,13 @@ def _institution(raw: str, noun: str | None = None, explicit: bool = False) -> F
         name = f"{noun[0].upper()}{noun[1:].lower()} {name}"
     if len(name) > MAX_NAME:
         raise _Unfit
-    return Fact("institution", name, _second_names(name))
+    return _fact("institution", name)
+
+
+def _fact(kind: Literal["institution", "practice", "place", "animal"], name: str, born: date | None = None) -> Fact:
+    """An entry whose name the filter hides also in a shorter form. A person needs none: every word of the name counts
+    alone there, but for titles and "Oma", and the second name of a person says what the family calls her."""
+    return Fact(kind, name, _second_names(name), born_on=born)
 
 
 def _second_names(name: str) -> tuple[str, ...]:
@@ -624,7 +631,7 @@ def _second_names(name: str) -> tuple[str, ...]:
     The pairs of neighbours are always there; a name of `MAX_NAME` letters has room for them. The longer pieces follow,
     the shorter ones first, while the memory has room. Without them one ordinary word may stay beside a hidden pair.
     """
-    words = list(re.finditer(r"[^\s-]+", name))
+    words = list(re.finditer(r"[^\W_]+", name))
     ends = [m for m in words if not (_key(m[0]) in _FILTER_PARTICLES or m[0].isdigit() or _is_institution(_key(m[0])))]
     if len(ends) == 1:
         return (ends[0][0],) if ends[0][0] != name else ()
@@ -669,17 +676,17 @@ def _entries(group: str, noun: str, text: str, today: date, *, explicit: bool, b
     if group == "institution":
         return Found((_institution(text, noun, explicit),))
     if group == "practice":
-        return Found((Fact("practice", _name(text, lower=2, explicit=explicit)),))
+        return Found((_fact("practice", _name(text, lower=2, explicit=explicit)),))
     if group == "place":
         if _key(noun) not in _STREET:
-            return Found((Fact("place", _town(text)),))
-        street = Fact("place", _street(text))
+            return Found((_fact("place", _town(text)),))
+        street = _fact("place", _street(text))
         return Found((street,), street=street)
     names = _names(text, lambda key: _group(key) == group, 1 if group == "animal" else 2, explicit)
     if born is not None and len(names) != 1:
         raise _Unfit
     if group == "animal":
-        return Found(tuple(Fact("animal", name, born_on=born) for name in names))
+        return Found(tuple(_fact("animal", name, born) for name in names))
     return Found(tuple(_person(name, noun, born) for name in names))
 
 
@@ -811,7 +818,7 @@ def _full_address(text: str) -> Found | None:
         street, town = _address(text)
     except _Unfit:
         if _HOUSE_AT_END.search(text) and "," not in text:
-            street = Fact("place", _street(text))
+            street = _fact("place", _street(text))
             return Found((street,), street=street)
         return None
     return Found((street, town), street=street)
@@ -854,17 +861,17 @@ def _lived_in(where: str) -> Found | None:
         else:
             words = [*m["in"].split(), *words]
             words[0] = words[0].capitalize()
-        street = Fact("place", _street(" ".join(words)))
+        street = _fact("place", _street(" ".join(words)))
         town = m["a"] or m["b"] or m["c"]
-        return Found((street, *(() if town is None else (Fact("place", _town(town)),))), street=street)
+        return Found((street, *(() if town is None else (_fact("place", _town(town)),))), street=street)
     if not re.match(r"in\s", where, re.IGNORECASE):
         return _full_address(where) if not re.match(r"(?:an|auf|bei)\b", where, re.IGNORECASE) else None
     where = where[3:].strip()
     for m in re.finditer(r",?\s+(?=(?:in|an|auf)\s+der\s|[ia]m\s)", where, re.IGNORECASE):
         read = _lived_in(where[m.end() :])  # "in Musterstadt in der Langen Reihe 12", but not "in Frankfurt am Main"
         if read is not None and read.street is not None:
-            return Found((read.street, Fact("place", _town(where[: m.start()]))), street=read.street)
-    return _full_address(where) if "," in where else Found((Fact("place", _town(where)),))
+            return Found((read.street, _fact("place", _town(where[: m.start()]))), street=read.street)
+    return _full_address(where) if "," in where else Found((_fact("place", _town(where)),))
 
 
 def _is_street(words: list[str]) -> bool:
@@ -1494,7 +1501,7 @@ def _answered(topic: Topic, text: str, today: date) -> tuple[Fact | Rhythm | Sto
     if topic == "institutions":
         return _institutions(text)
     if topic == "animals":
-        return tuple(Fact("animal", name) for name in _names(text, _is_animal, 1))
+        return tuple(_fact("animal", name) for name in _names(text, _is_animal, 1))
     if topic == "address":
         return _address(text)
     if topic == "birthday":

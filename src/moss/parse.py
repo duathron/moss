@@ -179,6 +179,9 @@ _JUST_BEFORE: Final = frozenset(
         "vor nach gegen ab bis seit kurz etwa ca circa zirka ungefähr rund spätestens frühestens mo di mi do fr sa so"
     ).split()
 )
+# A number behind one of these is a day ("am 20.", "bis zum 5."), and these abbreviations are one if written like this
+_BEFORE_DAY: Final = frozenset({"am", "zum", "vom", "bis"})
+_SHORT_DAYS: Final = frozenset({"Mo", "Di", "Mi", "Do", "Fr", "Sa"})  # not "So", which begins sentences
 
 
 def _time_form(word: str) -> str:
@@ -208,6 +211,11 @@ def holds_time(word: str) -> bool:
 
 def shifts_time(word: str) -> bool:
     return _time_form(word) in _JUST_BEFORE
+
+
+def is_short_day(word: str, before: str) -> bool:
+    """A day in digits or as an abbreviation, by the word and the one before it."""
+    return word in _SHORT_DAYS or (word.isdigit() and _time_form(before) in _BEFORE_DAY)
 
 
 def names_day(text: str) -> bool:

@@ -45,9 +45,9 @@ DAMAGED = (
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 NOTICE = (
-    "Was ich nicht selbst verstehe, liest Claude, ein Sprachmodell von Anthropic in den USA. Namen, die ich kenne, "
-    "ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. Gespeichert wird nur, "
-    "was du mit ja bestätigst."
+    "Was ich nicht selbst verstehe oder wobei ich weiterdenken soll, liest Claude, ein Sprachmodell von Anthropic in "
+    "den USA. Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich "
+    "nicht. Gespeichert wird nur, was du mit ja bestätigst."
 )
 WHEN = "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 WHEN_PARCEL = (
@@ -198,17 +198,58 @@ def test_d10_the_code_understands_the_example_with_any_text(text: str) -> None:
     assert isinstance(got, Offer) and (got.proposal.text, got.proposal.at.hour) == (text, 15)
 
 
+# ---- an "h" the door does not take for an hour ---------------------------------------------------------------------
+
+
+def an_h(number: str) -> str:
+    return (
+        f"Bei „{number}“ weiß ich nicht, ob du eine Uhrzeit oder eine Hausnummer meinst, deshalb schicke ich es nicht "
+        "an Claude. Schreib die Uhrzeit bitte mit „Uhr“, zum Beispiel: Erinnere mich am Freitag um 19 Uhr an den "
+        "Elternabend."
+    )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Elternabend 19h", an_h("19h")),
+        ("Turnen 15 h", an_h("15 h")),
+        ("Wir wohnen Am Anger 7h, bitte merken", an_h("7h")),
+        ("Elternabend 19 Uhr", DOWN),  # refused for something else
+        ("Elternabend 119h", DOWN),
+        ("Turnen 15 heute", DOWN),
+        ("Elternabend 19:30h", DOWN),  # "30h" would not be the number that was typed
+        ("Erinnere mich bald an den Elternabend 19h", None),  # the code asks for the time by itself
+    ],
+)
+def test_h_a_refused_message_with_an_h_behind_a_number_says_why(w: World, message: str, expected: str | None) -> None:
+    """The refusal is planted: which "h" the door takes for an hour is its own matter."""
+    world = make_engine(ScriptedClaude(Failed("blocked")), wall_start=NOW_DT)
+    [out] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, message), NOW_DT, engine=world.engine)
+    if expected is None:
+        assert out.text.startswith("Wann soll ich dich ")
+    else:
+        assert out.text == expected
+    assert world.health.counts["blocked"] == 1 and sum(world.health.counts.values()) == 1
+
+
+def test_h_any_other_reason_keeps_its_own_text(w: World) -> None:
+    assert say(w, "Die Impfung von Mia ist 15h") == HEALTH
+    for reason in set(REASONS) - {"blocked"}:
+        assert chat.why_text(reason, "Elternabend 19h") == chat.WHY_TEXTS[reason]
+
+
 # ---- F17: the notice ------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("access", "released"), [(False, True), (True, False), (True, True)])
-def test_f17_the_notice_stands_in_the_help_and_the_first_hello_only_if_a_message_can_go_out(
+def test_f17_the_notice_stands_in_the_help_and_the_first_hello_with_every_access(
     tmp_path: Path, access: bool, released: bool
 ) -> None:
     world = World(tmp_path, greeted=False)
     unclear = Reading("unklar", None, None)
     given = {"access": access, "released": released}
-    goes_out = access and released
+    goes_out = access  # thinking may send without the release for understanding
     hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n{NOTICE}" if goes_out else ""
     try:
         first = say(world, "xyz", unclear, **given)

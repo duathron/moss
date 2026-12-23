@@ -38,7 +38,10 @@ def handle(
     send_now: Callable[[str], object] | None,
     wish: brain.Wish,
 ) -> str:
-    """The answer to an intent of `INTENTS` that Claude understood. It never changes anything without a `ja`."""
+    """The answer to an intent of `INTENTS` that Claude understood. It never changes anything without a `ja`.
+
+    It may store a question with `confirm.ask`. If it raises, that question is gone again.
+    """
     return NOT_YET_TEXT
 
 
@@ -47,8 +50,11 @@ def ask_word(
 ) -> str | None:
     """A question below the reply about one of the words the filter did not know, as typed.
 
-    Called once for every message that got past the filter, also with no word. `question_open`: the reply itself asks
-    something.
+    Called once for every message that got past the filter, also with no word. `question_open`: the reply
+    itself asks something, or an offer or a question of this parent waits. Then ask nothing: a new question would take
+    the place of that one, and a `ja` would answer the wrong thing.
+
+    The words are from a message of this parent, so they are private to this parent: never show or store them for both.
     """
     return None
 

@@ -15,8 +15,13 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "activate": {("confirm.py", "answer")},
     "reject": {("confirm.py", "answer")},
     "forget": {("confirm.py", "answer")},
-    "put_question": {("confirm.py", "ask")},
-    "take_question": {("confirm.py", "answer"), ("confirm.py", "drop_question")},
+    "put_question": {("confirm.py", "ask"), ("confirm.py", "_replace")},
+    "take_question": {
+        ("confirm.py", "answer"),
+        ("confirm.py", "drop_question"),
+        ("confirm.py", "_open"),
+        ("confirm.py", "_replace"),
+    },
     "drop_question": {("scheduler.py", "_drop_question")},
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet

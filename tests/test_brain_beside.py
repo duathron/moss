@@ -8,7 +8,7 @@ import pytest
 from llm_world import weigh
 
 from moss.brain import Ask, Offer
-from moss.parse import DAY_WORDS, holds_time, names_day, names_time
+from moss.parse import DAY_WORDS, holds_time, is_short_day, names_day, names_time
 from moss.scheduler import TZ
 
 NOW = datetime(2027, 1, 13, 10, 0, tzinfo=TZ)  # a Wednesday
@@ -65,6 +65,45 @@ def test_a_piece_with_its_day_is_too_short_beside_another_word_of_time(beside: s
 @pytest.mark.parametrize("word", ["vor", "kurz vor", "nach", "gegen", "ab", "bis", "ungefähr"])
 def test_a_word_that_moves_the_clock_time_leads_to_the_question(word: str) -> None:
     assert weigh(f"Kannst du mich {word} 8 Uhr an {TEXT} erinnern?", "8 Uhr", TEXT, NOW) == Ask("time", TEXT)
+
+
+# A second day in digits or as an abbreviation, however far away (Skeptic, m7).
+@pytest.mark.parametrize(
+    "rest",
+    [
+        *("am 20.", "am 5", "bis zum 5.", "erst am 1.", "und zwar am 12.", "die ist vom 3.", "bis 24.12.", "Am 20."),
+        *("Sa reicht", "erst Di", "Mo oder Mi", "Do", "Fr"),
+    ],
+)
+def test_a_second_day_anywhere_outside_the_text_leads_to_the_question(rest: str) -> None:
+    message = f"Kannst du mich um 18 Uhr an {TEXT} erinnern, das wäre wirklich sehr nett von dir, {rest}"
+    assert weigh(message, "um 18 Uhr", TEXT, NOW) == Ask("time", TEXT)
+    first = f"Es geht {rest}, das wäre wirklich sehr nett von dir, erinnerst du mich bitte an {TEXT} um 18 Uhr"
+    assert weigh(first, "um 18 Uhr", TEXT, NOW) == Ask("time", TEXT)
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        *("wir sind 4 Personen", "So ist es besser", "es sind noch 20", "am Regal liegen 3 Hemden"),
+    ],
+)
+def test_a_number_or_a_word_that_is_no_day_stays_an_offer(rest: str) -> None:
+    message = f"Kannst du mich um 18 Uhr an {TEXT} erinnern, das wäre wirklich sehr nett von dir, {rest}"
+    assert isinstance(weigh(message, "um 18 Uhr", TEXT, NOW), Offer)
+
+
+def test_is_short_day() -> None:
+    assert all(is_short_day(day, "") for day in ("Mo", "Di", "Mi", "Do", "Fr", "Sa"))
+    assert not any(is_short_day(word, "am") for word in ("So", "mi", "do", "DI", "Regal"))
+    assert all(is_short_day("5", before) for before in ("am", "zum", "vom", "bis", "Am"))
+    assert not any(is_short_day("5", before) for before in ("", "sind", "um", "Nummer"))
+
+
+@pytest.mark.parametrize("text", ["die 3 Hemden", "den Brief vom 3.", "Mo", "Mi und Di"])
+def test_a_number_or_an_abbreviation_in_the_text_belongs_to_the_text(text: str) -> None:
+    message = f"Kannst du mich um 18 Uhr bitte bitte bitte bitte noch an {text} erinnern?"
+    assert isinstance(weigh(message, "um 18 Uhr", text, NOW), Offer)
 
 
 # The other side: an ordinary sentence stays an offer.

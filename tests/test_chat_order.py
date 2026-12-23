@@ -50,6 +50,7 @@ class Seams:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.answers: dict[str, Any] = {}
+        self.effects: dict[str, Any] = {}  # functions that run in place of an answer
         for owner, names in (
             (chat_plans, ("claim", "handle", "after", "in_talk", "show_unseen")),
             (chat_facts, ("claim", "handle", "after", "ask_word")),
@@ -60,6 +61,8 @@ class Seams:
     def _stand_in(self, name: str) -> Any:
         def stand_in(*args: Any) -> Any:
             self.calls.append((name, args))
+            if name in self.effects:
+                return self.effects[name](*args)
             answer = self.answers.get(name)
             if isinstance(answer, BaseException):
                 raise answer
@@ -193,8 +196,9 @@ def test_f36_a_message_that_is_taken_goes_no_further(w: World, seams: Seams, own
     assert w.pending() == []
 
 
-def test_f36_an_empty_answer_is_an_answer(w: World, seams: Seams) -> None:
-    seams.answers[PLANS] = ""
+@pytest.mark.parametrize("owner", [PLANS, FACTS])
+def test_f36_an_empty_answer_is_an_answer(w: World, seams: Seams, owner: str) -> None:
+    seams.answers[owner] = ""
     assert say(w, OPEN) == ""
 
 
@@ -258,6 +262,26 @@ def test_f46_both_files_get_the_access_with_or_without_a_release_and_the_functio
         assert args[:4] == (w.conn, M1, OPEN, NOW) and args[4] is engine
         args[5]("Moment")
     assert sent == ["Moment", "Moment"]
+
+
+def test_the_owner_gets_the_time_after_the_wait_and_the_function_that_sends(w: World, seams: Seams) -> None:
+    claude = ScriptedClaude(Reading("vorhaben", None, None), wall_cost=20.0)
+    world = make_engine(claude, wall_start=NOW_DT)
+    claude.wall = world.wall
+    sent: list[str] = []
+    seams.answers["chat_plans.handle"] = "Antwort"
+    assert say(w, OPEN, engine=world.engine, send_now=sent.append) == "Antwort"
+    [args] = [args for name, args in seams.calls if name == "chat_plans.handle"]
+    assert args[3] == NOW + 20
+    args[5]("Moment")
+    assert sent == ["Moment"]
+
+
+@pytest.mark.parametrize("owner", [PLANS, FACTS])
+def test_a_claim_gets_the_message_in_one_spelling(w: World, seams: Seams, owner: str) -> None:
+    say(w, "Vergiss Mia\u2019s Pa\u0308ckchen", UNCLEAR)
+    [args] = [args for name, args in seams.calls if name == owner]
+    assert args[2] == "Vergiss Mia's P\u00e4ckchen"
 
 
 def test_f46_without_an_access_there_is_none(w: World, seams: Seams) -> None:
@@ -348,6 +372,20 @@ def test_after_comes_with_every_kind_of_answer_about_an_entry(w: World, seams: S
     assert say(w, message, delay=delay).endswith("\nZusatz.")
 
 
+@pytest.mark.parametrize("plans_too", [False, True])
+def test_after_an_error_of_the_second_file_does_not_hide_the_stored_yes(
+    w: World, seams: Seams, plans_too: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    number = add(w.conn, plan())
+    seams.answers["chat_facts.after"] = RuntimeError(INSIDE)
+    if plans_too:
+        seams.answers["chat_plans.after"] = RuntimeError(INSIDE)
+    with caplog.at_level(logging.DEBUG):
+        assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
+    assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (number,)).fetchone() == ("active",)
+    assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
+
+
 def test_after_is_not_for_a_reminder(w: World, seams: Seams) -> None:
     seams.answers["chat_plans.after"] = seams.answers["chat_facts.after"] = "Zusatz."
     put_row(w.conn, 1, None)
@@ -426,6 +464,7 @@ UNKNOWN_WORDS = "Bringt Schnurbel morgen Kuchen mit, oder Quimbel? Schnurbel!"
         (UNKNOWN_WORDS, "no JSON", ("Schnurbel", "Quimbel"), False),
         (UNKNOWN_WORDS, Reading("vorhaben", None, None), ("Schnurbel", "Quimbel"), False),
         (OPEN, PARCEL, (), True),
+        (OPEN, Reading("vorhaben", None, None), (), False),
         ("Erinnere mich bald an Schnurbel", UNCLEAR, ("Schnurbel",), True),
     ],
 )
@@ -474,6 +513,87 @@ def test_word_the_unknown_words_are_in_no_repr(w: World) -> None:
     engine = make_engine(ScriptedClaude(UNCLEAR), wall_start=NOW_DT).engine
     got = brain.understand(UNKNOWN_WORDS, NOW_DT, engine, lambda: ((), ()))
     assert got.unknown == ("Schnurbel", "Quimbel") and "Schnurbel" not in repr(got)
+
+
+def test_word_a_question_the_owner_of_a_wish_has_asked_counts_as_open(w: World, seams: Seams) -> None:
+    """Else `ja` would answer the word and not the wish (Security, round 2)."""
+    number = add(w.conn, plan())
+    memory.activate(w.conn, M1, number, NOW)
+
+    def asks(*_: Any) -> str:
+        assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=number)
+        return "Soll ich „Laternenfest“ vergessen?"
+
+    seams.effects["chat_facts.handle"] = asks
+    say(w, OPEN, Reading("vergessen", None, "das Paket"))
+    [args] = [args for name, args in seams.calls if name == "chat_facts.ask_word"]
+    assert args[3] is True
+    assert say(w, "ja", delay=1) == cli_text.FORGOTTEN_TEXT
+
+
+def test_word_a_question_of_the_other_parent_does_not_count(w: World, seams: Seams) -> None:
+    assert confirm.ask(w.conn, M2, "activate", NOW, entry_id=add(w.conn, plan()))
+    say(w, OPEN, UNCLEAR)
+    [args] = [args for name, args in seams.calls if name == "chat_facts.ask_word"]
+    assert args[3] is False
+
+
+# ---- a call that fails leaves nothing behind -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize(
+    "name",
+    [
+        *(PLANS, FACTS, "chat_plans.handle", "chat_facts.handle", "chat_plans.after", "chat_facts.after"),
+        *("chat_facts.ask_word", "chat_plans.show_unseen"),
+    ],
+)
+def test_a_call_that_fails_leaves_no_question_and_no_transaction(
+    w: World, seams: Seams, monkeypatch: pytest.MonkeyPatch, name: str, raw: bool
+) -> None:
+    first, second = add(w.conn, plan()), add(w.conn, plan("Fasching"))
+
+    def fails(*_: Any) -> Any:
+        assert confirm.ask(w.conn, M1, "activate", NOW, entry_id=second)
+        if raw:
+            w.conn.execute("BEGIN IMMEDIATE")
+        raise RuntimeError(INSIDE)
+
+    seams.effects[name] = fails
+    message, script = OPEN, UNCLEAR
+    if name.endswith("handle"):
+        script = Reading("vorhaben" if name == "chat_plans.handle" else "vergessen", None, None)
+    if name.endswith("after"):
+        message = f"ja {first}"
+    if name.endswith("show_unseen"):
+        message = f"ja {first}"
+        with monkeypatch.context() as m:
+            unseen(m, first)
+            assert say(w, message) == cli_text.ENTRY_FAILED_TEXT
+    elif name in (PLANS, FACTS) or name.endswith("handle"):
+        with pytest.raises(RuntimeError, match=INSIDE):
+            say(w, message, script)
+    else:
+        say(w, message, script)
+    assert name in seams.called()
+    assert w.conn.in_transaction is False
+    assert w.reader.execute("SELECT count(*) FROM question").fetchone() == (0,)
+    seams.effects.clear()
+    say(w, "ja", UNCLEAR, delay=1)
+    assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (second,)).fetchone() == ("proposed",)
+
+
+def test_an_offer_stays_if_the_question_about_a_word_fails(w: World, seams: Seams) -> None:
+    number = add(w.conn, plan())
+
+    def fails(*_: Any) -> Any:
+        assert confirm.ask(w.conn, M1, "activate", NOW, entry_id=number)
+        raise RuntimeError(INSIDE)
+
+    seams.effects["chat_facts.ask_word"] = fails
+    say(w, OPEN, PARCEL)
+    assert say(w, "ja", delay=1).startswith("Gespeichert: „das Paket“.")
 
 
 # ---- the empty files ------------------------------------------------------------------------------------------------

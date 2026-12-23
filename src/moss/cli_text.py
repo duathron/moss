@@ -10,9 +10,10 @@ HELP_TEXT = (
 FIRST_CONTACT_TEXT = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
 )
-# Behind the help and the first hello, only while a message can go to Claude: with an access and a release.
+# Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
-    "Was ich nicht selbst verstehe, liest Claude, ein Sprachmodell von Anthropic in den USA. "
+    "Was ich nicht selbst verstehe oder wobei ich weiterdenken soll, liest Claude, ein Sprachmodell von Anthropic "
+    "in den USA. "
     "Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. "
     "Gespeichert wird nur, was du mit ja bestätigst."
 )
@@ -32,6 +33,10 @@ HEALTH_TEXT = (
 HEALTH_LONG_TEXT = (
     "In dem Text geht es auch um Gesundheit, darum schicke ich ihn nicht an Claude. "
     "Schreib mir bitte in einem eigenen Satz, woran ich dich wann erinnern soll."
+)
+HOUR_OR_HOUSE_TEXT = (
+    "Bei „{number}“ weiß ich nicht, ob du eine Uhrzeit oder eine Hausnummer meinst, deshalb schicke ich es nicht an "
+    "Claude. Schreib die Uhrzeit bitte mit „Uhr“, zum Beispiel: Erinnere mich am Freitag um 19 Uhr an den Elternabend."
 )
 DOWN_TEXT = (
     "Ich kann gerade nicht nachdenken. Einfache Sätze verstehe ich trotzdem, "

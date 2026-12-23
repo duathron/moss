@@ -117,7 +117,11 @@ def claim(
     """The answer to a whole message this file knows by itself, before anybody else reads it. None: not ours.
 
     A `ja` or `nein` without a question comes here too, and `ok`. `engine`: the access to Claude, with or without the
-    release for understanding. `send_now` sends one message before the answer; without it that message is left out.
+    release for understanding. `send_now` sends one message before the answer; without it that message is left out. It
+    is bound to the person who writes, for this message only: never keep it, and never use it for the other parent.
+
+    Nobody tells this function that an offered reminder was dropped just now: an `ok` can be meant for that one, so it
+    must never decide a proposal.
     """
     return None
 
@@ -131,7 +135,10 @@ def handle(
     send_now: Callable[[str], object] | None,
     wish: brain.Wish,
 ) -> str:
-    """The answer to an intent of `INTENTS` that Claude understood. It never changes anything without a `ja`."""
+    """The answer to an intent of `INTENTS` that Claude understood. It never changes anything without a `ja`.
+
+    It may store a question with `confirm.ask`. If it raises, that question is gone again.
+    """
     return NOT_YET_TEXT
 
 

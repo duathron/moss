@@ -13,9 +13,12 @@ stays pending. After `answer` has committed, the database calls are the ones tha
 (`state.pause`, `state.resume`, `confirm.offer`, `receipt.settle`, `claim`, `handle`); a failure in one of those
 propagates (no reply, the app audits `handler_failed`) and can never hide a committed save. The one exception are the
 additions (`after`, `ask_word`, `show_unseen`): the reply is fixed before them, and `_safely` drops their errors.
+A call into `chat_plans` or `chat_facts` that raises leaves no question behind that nobody has read
+(`confirm.undone_on_error`).
 """
 
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime
@@ -43,6 +46,7 @@ from moss.cli_text import (
     HEALTH_LONG_TEXT,
     HEALTH_TEXT,
     HELP_TEXT,
+    HOUR_OR_HOUSE_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
@@ -75,7 +79,9 @@ from moss.visible import one_form
 
 log = logging.getLogger(__name__)
 
-SendNow = Callable[[str], object] | None  # sends a message before the answer; without it only that message is missing
+# Sends a message before the answer; without it only that message is missing. It names no recipient: whoever calls
+# `respond` binds it for each message to the person who wrote that message.
+SendNow = Callable[[str], object] | None
 
 # The one owner of every intent `brain` hands on.
 OWNERS: Final = {intent: owner for owner in (chat_plans, chat_facts) for intent in owner.INTENTS}
@@ -102,6 +108,9 @@ WHY_TEXTS: Final = MappingProxyType(
         **dict.fromkeys(("date", "auth", "cert", "key"), DOWN_TEXT),
     }
 )
+
+# "19h" or "15 h", as the last check of the door may refuse it: a time or a house number. Not the end of "8:30h".
+_AN_H: Final = re.compile(r"(?<![\w.:,])[0-9]{1,2}\s?h(?!\w)")
 
 
 def when_text(at: datetime) -> str:
@@ -155,6 +164,8 @@ def why_text(reason: str, text: str) -> str:
     """The reply to a message nobody understood."""
     if reason == "health" and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
         return HEALTH_LONG_TEXT  # a letter: an example sentence would not help
+    if reason == "blocked" and (number := _AN_H.search(text)) is not None:
+        return HOUR_OR_HOUSE_TEXT.format(number=number[0])
     return WHY_TEXTS[reason]
 
 
@@ -173,14 +184,16 @@ def _family(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[Name, ...],
         raise brain.Damaged from None
 
 
-def _safely(text: Callable[[], str | None], instead: str | None) -> str | None:
+def _safely(
+    conn: sqlite3.Connection, member_id: int, text: Callable[[], str | None], instead: str | None
+) -> str | None:
     """What stands beside an answer that is stored already: an error there must not hide the answer.
 
-    Only the type of the error is logged, its text can hold what is stored. Nothing is left half written: every write
-    of `memory` and `confirm` undoes itself.
+    Only the type of the error is logged, its text can hold what is stored.
     """
     try:
-        return text()
+        with confirm.undone_on_error(conn, member_id):
+            return text()
     except Exception as exc:
         log.warning("addition failed: %s", type(exc).__name__)
         return instead
@@ -199,13 +212,13 @@ def _answered_text(
         return ALARM_TEXTS[answered.outcome], None
     if answered.outcome == "unseen" and answered.entry_id is not None:
         show = partial(chat_plans.show_unseen, conn, member_id, answered.entry_id, now)
-        return _safely(show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
+        return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
     core = entry_text(answered)
     if answered.about == "alarm":
         return core, None
-    more = _safely(partial(chat_plans.after, conn, member_id, answered, now), None)
+    more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
     if more is None:
-        more = _safely(partial(chat_facts.after, conn, member_id, answered, now), None)
+        more = _safely(conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
     return core, more
 
 
@@ -225,7 +238,8 @@ def _understood_text(
     elif isinstance(outcome, brain.PauseHint):
         core = PAUSE_HINT_TEXT
     elif isinstance(outcome, brain.Wish):
-        core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
+        with confirm.undone_on_error(conn, member_id):
+            core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
     else:
         core = why_text(understood.reason, text)
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask)
@@ -233,9 +247,9 @@ def _understood_text(
     def about_a_word() -> str | None:
         if words is None or chat_plans.in_talk(member_id, fresh):
             return None
-        return chat_facts.ask_word(conn, member_id, words, asks, fresh)
+        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh)
 
-    return core, _safely(about_a_word, None)
+    return core, _safely(conn, member_id, about_a_word, None)
 
 
 def _new_text(
@@ -262,14 +276,16 @@ def _new_text(
             return SNOOZE_UNCLEAR_TEXT, None, False
         return settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))), None, False
     if later is None and (command is None or state.normalize(text) in ("ok", "okay")):
-        claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
+        with confirm.undone_on_error(conn, member_id):
+            claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
         if claimed is not None:
             return claimed, None, True
     if command == "done" and not dropped:
         # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
     if later is None and command is None and typed.strip() not in confirm.YES | confirm.NO:
-        known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
+        with confirm.undone_on_error(conn, member_id):
+            known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
             return known, None, False
     return *_understood_text(conn, member_id, text, now, engine, send_now), False
@@ -295,8 +311,8 @@ def respond(
         core, more = _answered_text(conn, member_id, answered, end, now_ts)
     # decided on the bare core, before any prefix; the help says itself who is speaking
     is_help_text = core == HELP_TEXT
-    # true only while a message can go out: with an access and a release for understanding
-    notice = CLAUDE_NOTICE if engine is not None and engine.released else ""
+    # with every access: thinking may send without the release for understanding
+    notice = CLAUDE_NOTICE if engine is not None else ""
     reply = f"{core}\n{notice}" if is_help_text and notice else core
     if more is not None:
         reply += "\n" + more

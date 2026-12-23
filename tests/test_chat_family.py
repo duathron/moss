@@ -820,6 +820,17 @@ def test_a_second_child_with_a_longer_name(t: Talk) -> None:
     assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
 
 
+def test_a_change_of_a_name_says_that_ordinary_words_are_asked_again(t: Talk) -> None:
+    words = " Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
+    active(t.conn, child())
+    asked = t.say("Unser Kind heißt Mia Sophie")
+    assert asked.endswith(words + RIGHT)
+    assert words in t.say("blaue Autos fahren schnell")
+    t.all("ja")
+    assert words not in t.say("Mia Sophie hat Schuhgröße 28")
+    assert words not in t.say("Unser Hund heißt Filou")
+
+
 def test_a_parent_with_a_longer_name_is_nobody_else(t: Talk) -> None:
     anna = active(t.conn, Fact("person", "Anna", role="parent"))
     t.conn.execute("INSERT INTO person_member (entry_id, member_id) VALUES (?, ?)", (anna, M1))
@@ -907,7 +918,7 @@ NO_ANSWER = (
 DOGS = ["Bello", "Struppi", "Minka", "Zausel", "Mia", "Ben", "Rosa", "Filou"]
 ASKS = [text.partition("{name}")[0] or text for text in Q.values()]
 ASKS += [*cli_text.AGAIN_TEXTS.values(), *cli_text.ANSWER_HINTS.values(), *cli_text.RETURN_TEXTS.values()]
-ASKS += ["heißt …", "Ich heiße …", "schreib den richtigen dahinter", "“ vergessen?", "Danach kann der Name"]
+ASKS += ["heißt …", "Ich heiße …", "schreib den richtigen dahinter", "Danach kann wieder", f"Bedarf neu.{RIGHT}"]
 ASKS += [
     f"{end}{RIGHT}" for end in (" ist ein Tier von euch.", "Kind.", "das bist du.", "Elternteil.", "zu eurer Adresse.")
 ]
@@ -995,6 +1006,7 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
         )
         said.append(f"{t.now} {member} {text!r} -> {out.text!r}")
         story = "\n".join(said)
+        assert "„“" not in out.text, story
         # nothing short goes past the hold
         if member in last_name:
             last_name[member] = min(last_name[member], t.now)  # a clock that was set back: from now on
@@ -1027,12 +1039,25 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
                 about = None if o is None or o.topic not in ("birthday", "shoe", "food") else o.about
                 is_open = o is not None and o.mode == "round" and 0 <= NOW + t.now - o.asked_at <= 600
                 assert not (o and is_open and text != "Überspringen" and key == (o.topic, about, None)), story
-        if any(ask in out.text for ask in ASKS):
+        if any(ask in out.text for ask in ASKS) or (out.text.startswith("Vergessen.") and member in last_name):
             last_name[member], let_go[member] = t.now, False
         elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:
             let_go[member] = True
         before[member] = out.text
     t.w.close()
+
+
+@pytest.mark.parametrize("between", [True, False])
+def test_an_answer_to_a_proposal_that_is_gone_does_not_count_for_the_question(t: Talk, between: bool) -> None:
+    """The other parent has refused the proposal meanwhile. moss has the question of the round once more."""
+    t.until("animals")
+    t.say("Papiermüll jeden Mittwoch" if between else "Filou")
+    if not between:
+        t.say("genau")  # no answer to the proposal: it does not count for the question behind it
+    [number] = [e.id for kind in ("fact", "rhythm") for e in memory.entries(t.conn, M1, kind, "proposed")]
+    t.say(f"nein {number}", member=M2)
+    assert "lasse ich aus" not in t.say("genau")
+    assert "lasse ich aus" in t.say("genau")
 
 
 # ---- F4: another message is no answer --------------------------------------------------------------------------------

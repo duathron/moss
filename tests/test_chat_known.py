@@ -1,22 +1,24 @@
 """Part V9, task 4: `Was weißt du?` and `Vergiss …`, through `chat.respond` with the real memory and filter."""
 
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import pytest
-from confirm_world import M1, M2, NOW
+from confirm_world import M1, M2, NOW, NOW_DT
 from memory_world import DAY, active, add, dump, plan, rhythm, set_status, step, stock
 from test_chat_family import FREE, RIGHT, UNCLEAR, Q, Talk, child, settle_base
 
-from moss import chat_known, chat_plans, cli_text, memory, store
+from moss import chat_known, chat_plans, cli_text, family, memory, privacy, store
 from moss.brain import Reading
 from moss.memory import Fact, Plan, Word
 
 NOTHING = "Dazu weiß ich nichts."
 YES_NO = "\nAntworte ja oder nein."
+WORDS = " Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
 FORGOTTEN = "Vergessen. Der Eintrag ist gelöscht."
 
 
@@ -238,7 +240,7 @@ def test_f18_a_private_entry_looks_like_none(t: Talk) -> None:
         assert t.say(f"Was weißt du über {asked}?", member=M2) == NOTHING
     seen = [
         t.say("Was weißt du?", member=M2),
-        t.say("Vergiss Mia", member=M2),
+        t.say("Vergiss Mia", member=M2).replace(WORDS, ""),  # stands there for everybody
         t.say("Was weißt du über Mia?", member=M2),
     ]
     for hidden in ("Hals", "Halma", "Vorhaben", "Wörter", "bestätigt"):
@@ -270,7 +272,7 @@ def test_g10_forget_a_child(t: Talk) -> None:
     assert t.say("Vergiss Mia") == (
         f"Soll ich „Mia“ vergessen? Das lösche ich mit: {n['U9']} „U9“ für „Mia“."
         f" Stehen bleiben: {n['party']} „Geburtstag Mia“ für „Mia“, Erinnerung 4 „Mia abholen“."
-        " Danach kann der Name wieder an Claude gehen." + YES_NO
+        f"{WORDS} Danach kann wieder an Claude gehen: „Mia“." + YES_NO
     )
     before = all_numbers(t)
     assert t.say("ja") == FORGOTTEN
@@ -380,7 +382,10 @@ def test_an_expired_proposal_can_be_forgotten(t: Talk) -> None:
 
 def test_a_word_that_was_answered_as_a_name(t: Talk) -> None:
     set_status(t.conn, add(t.conn, Word("Halma"), private=True), "rejected")
-    assert t.say("Vergiss Halma") == "Soll ich vergessen, was du mir zu dem Wort „Halma“ gesagt hast?" + YES_NO
+    assert t.say("Vergiss Halma") == (
+        "Soll ich vergessen, was du mir zu dem Wort „Halma“ gesagt hast?"
+        f"{WORDS} Danach kann wieder an Claude gehen: „Halma“." + YES_NO
+    )
 
 
 # ---- F24: what is no wish to forget ----------------------------------------------------------------------------------
@@ -455,9 +460,351 @@ def test_the_proposal_that_was_asked_about_can_be_forgotten(t: Talk) -> None:
 def test_f1_after_forgetting_the_name_goes_out_and_moss_has_said_so(t: Talk) -> None:
     active(t.conn, Fact("animal", "Sonne"))
     assert "TIER" in t.sent("Lass Sonne bitte nicht aufs Sofa")
-    assert "Danach kann der Name wieder an Claude gehen." in t.say("Vergiss Sonne")
+    assert "Danach kann wieder an Claude gehen: „Sonne“." in t.say("Vergiss Sonne")
     t.say("ja")
     assert "Sonne" in t.sent("Lass Sonne bitte nicht aufs Sofa")
+
+
+# Everything that can be stored around the name "Wolke", and what the parent types to forget it.
+def a_word(status: str, **source: int) -> Callable[[Talk], str]:
+    def store_it(t: Talk) -> str:
+        number = add(t.conn, Word("Wolke", **source), private=True)
+        if status != "proposed":
+            set_status(t.conn, number, status)
+        return f"Vergiss {number}"
+
+    return store_it
+
+
+def an_entry(content: Fact | Plan, **more: bool) -> Callable[[Talk], str]:
+    return lambda t: f"Vergiss {active(t.conn, content, **more)}"
+
+
+def a_change(new: Fact) -> Callable[[Talk], str]:
+    def store_it(t: Talk) -> str:
+        old = active(t.conn, child())
+        return f"Vergiss {memory.propose_change(t.conn, M1, old, new, health=False, now=NOW)}"
+
+    return store_it
+
+
+def a_reminder_with_a_word(t: Talk) -> str:
+    reminder(t, 1, "Wolke abholen", due=NOW - DAY, done=True)
+    reminder(t, 2, "Wolke abholen")
+    a_word("rejected", source_reminder=1)(t)
+    return "Vergiss Erinnerung 2"
+
+
+def a_plan_with_a_word(t: Talk) -> str:
+    number = active(t.conn, plan("Besuch"))
+    a_word("rejected", source_entry=number)(t)
+    return f"Vergiss {number}"
+
+
+def a_theirs(t: Talk) -> str:
+    set_status(t.conn, add(t.conn, Word("Wolke"), by=M2, private=True), "rejected", by=M2)
+    return f"Vergiss {active(t.conn, plan('Ausflug'))}"
+
+
+STORED: dict[str, Callable[[Talk], str]] = {
+    "animal": an_entry(Fact("animal", "Wolke")),
+    "child": an_entry(child("Wolke")),
+    "long name": an_entry(child("Wolke Sonne")),
+    "second name": an_entry(child("Lena", nicknames=("Wolke",))),
+    "place": an_entry(Fact("place", "Wolke")),
+    "institution": an_entry(Fact("institution", "Kita Wolke", ("Wolke",))),
+    "practice": an_entry(Fact("practice", "Dr. Wolke"), health=True),
+    "sentence": an_entry(Fact("circumstance", "Wolke springt ein")),
+    "plan": an_entry(plan("Fest für Wolke")),
+    "word is a name": a_word("rejected"),
+    "word is ordinary": a_word("active"),
+    "word is open": a_word("proposed"),
+    "change of the name": a_change(child("Wolke")),
+    "change with a second name": a_change(child(nicknames=("Wolke",))),
+    "change of the size": a_change(child(shoe_size=28, measured_on=date(2027, 1, 15))),
+    "reminder with a word": a_reminder_with_a_word,
+    "plan with a word": a_plan_with_a_word,
+    "word of the other parent": a_theirs,
+}
+# what is said about one of these alone; the rest can say it beside another one only
+OPENS = {"animal", "child", "long name", "second name", "place", "institution", "practice", "word is a name"}
+OPENS |= {"change of the name", "change with a second name", "reminder with a word", "plan with a word"}
+
+
+def is_readable(t: Talk, name: str) -> bool:
+    names, plain_words = family.for_filter(t.conn, M1)
+    text = f"Heute ist {name} wieder da"
+    piece = privacy.Piece(text=text, private=False, health=False, creator=M1)
+    out = privacy.outgoing(
+        "verstehen",
+        [piece],
+        names=names,
+        plain_words=plain_words,
+        asked_by=M1,
+        today=NOW_DT.date(),
+        birthday=None,
+    )
+    return isinstance(out, privacy.Filtered) and out.texts[0] == text
+
+
+@pytest.mark.parametrize("beside", [None, *STORED])
+@pytest.mark.parametrize("forgotten", STORED)
+def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, beside: str | None) -> None:
+    if beside == forgotten:
+        return
+    if beside is not None:
+        if "word" in forgotten and "word" in beside:
+            return  # the same word is stored once for each parent
+        STORED[beside](t)
+    command = STORED[forgotten](t)
+    names = ("Wolke", "Sonne", "Mia", "Lena")
+    before = {name for name in names if is_readable(t, name)}
+    question = t.say(command)
+    assert question.endswith(YES_NO), question
+    assert t.say("ja").startswith(FORGOTTEN)
+    opened = {name for name in names if is_readable(t, name)} - before
+    said = question.partition(" Danach kann wieder an Claude gehen: ")[2]
+    assert all(f"{name}“" in said or f"„{name} " in said for name in opened), (question, opened)
+    if beside is None:
+        assert bool(said) is (forgotten in OPENS) and bool(opened) is (forgotten in OPENS), (question, opened)
+    if opened:
+        t.wait(599)  # counted from the yes, and nine minutes can pass before it
+        for name in opened:
+            t.say(name)
+        assert t.asked == 0
+
+
+def test_f1_the_ten_minutes_begin_again_with_the_yes(t: Talk) -> None:
+    active(t.conn, Fact("animal", "Wolke"))
+    t.say("Vergiss Wolke")
+    t.wait(590)
+    assert t.say("ja") == FORGOTTEN
+    t.wait(595)
+    t.say("Wolke")
+    assert t.asked == 0
+    t.wait(601)
+    t.say("Wolke", UNCLEAR)
+
+
+def test_f1_nothing_is_held_after_forgetting_what_is_no_name(t: Talk) -> None:
+    active(t.conn, rhythm("Papiermüll"))
+    assert t.all("Vergiss Papiermüll", "ja") == FORGOTTEN
+    assert t.say("Wolke", UNCLEAR) == cli_text.UNKNOWN_TEXT
+
+
+def test_f1_a_private_no_of_the_other_parent_is_not_given_away(tmp_path: Path) -> None:
+    """The name stays hidden because of a word this parent cannot see: the question reads as without it."""
+    told = []
+    for private in (False, True):
+        (tmp_path / str(private)).mkdir()
+        talk = Talk(tmp_path / str(private))
+        number = active(talk.conn, Fact("animal", "Wolke"))
+        if private:
+            set_status(talk.conn, add(talk.conn, Word("Wolke"), by=M2, private=True), "rejected", by=M2)
+        told.append([talk.say(f"Vergiss {number}"), talk.say("ja")])
+        talk.w.close()
+    assert told[0] == told[1] and "„Wolke“." in told[0][0].partition("Danach")[2]
+
+
+def test_f25_a_reminder_names_the_words_that_go_with_it(t: Talk) -> None:
+    command = a_reminder_with_a_word(t)
+    [word] = [e.id for e in memory.entries(t.conn, M1, "word", "rejected")]
+    assert t.say(command) == (
+        f"Soll ich deine Erinnerung „Wolke abholen“ vergessen? Das lösche ich mit: {word} „Wolke“ (Wort)."
+        f"{WORDS} Danach kann wieder an Claude gehen: „Wolke“." + YES_NO
+    )
+    t.say("ja")
+    assert all_numbers(t) == set() and memory.own_reminders(t.conn, M1) == ()
+
+
+def test_f25_everything_that_goes_along_is_named(t: Talk) -> None:
+    mia = active(t.conn, child())
+    numbers = [active(t.conn, checkup(mia, title), by=None, health=True) for title in ("U8", "U9", "J1")]
+    asked = t.say("Vergiss Mia")
+    along = asked.partition("Das lösche ich mit: ")[2].partition(". ")[0]
+    assert along == ", ".join(f"{n} „{title}“ für „Mia“" for n, title in zip(numbers, ("U8", "U9", "J1"), strict=True))
+    t.say("ja")
+    assert all_numbers(t) == set()
+
+
+def test_f25_ordinary_words_that_go_with_a_name_are_not_listed(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One sentence, the same with and without such answers: it must not tell that the other parent has some."""
+    filou = active(t.conn, Fact("animal", "Filou"))
+    without = t.say("Vergiss Filou")
+    assert WORDS in without
+    ordinary = [active(t.conn, Word(word), private=True) for word in ("Filousofie", "Halma")]
+    named = add(t.conn, Word("Filouchen"), private=True)
+    set_status(t.conn, named, "rejected")
+    trip = active(t.conn, plan("Ausflug"))
+    real = memory.goes_along
+
+    def all_of_them(*args: int) -> tuple[memory.Entry, ...]:  # as `goes_along` answers once W3-0 is on main
+        found = [memory.entry(t.conn, M1, n) for n in (*ordinary, trip)]
+        return (*real(*args), *(e for e in found if e is not None))
+
+    monkeypatch.setattr(memory, "goes_along", all_of_them)
+    asked = t.say(f"Vergiss {filou}")
+    assert f"{named} „Filouchen“ (Wort)" in asked and f"{trip} „Ausflug“" in asked and WORDS in asked
+    assert "Filousofie" not in asked and "Halma" not in asked
+
+
+def test_f25_a_sentence_about_somebody_is_no_name(t: Talk) -> None:
+    number = active(t.conn, Fact("circumstance", "Oma kann nicht am Mittwoch"))
+    assert t.say(f"Vergiss {number}") == "Soll ich „Oma kann nicht am Mittwoch“ vergessen?" + YES_NO
+
+
+def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
+    trip = active(t.conn, plan("Ausflug"))
+    word = active(t.conn, Word("Halma", source_entry=trip), private=True)
+    asked = t.say(f"Vergiss {trip}")
+    assert f"Das lösche ich mit: {word} „Halma“ (Wort)." in asked and WORDS not in asked
+
+
+@pytest.mark.parametrize(
+    ("new", "is_said"),
+    [
+        (child("Wolke"), True),
+        (child(nicknames=("Wolke",)), True),
+        (child(shoe_size=28, measured_on=date(2027, 1, 15)), False),
+    ],
+)
+def test_f25_a_change_that_is_forgotten_takes_a_name_only_if_it_brought_one(t: Talk, new: Fact, is_said: bool) -> None:
+    assert (WORDS in t.say(a_change(new)(t))) is is_said
+
+
+# Shown somewhere in „…“, typed as it stands there. By kind, with everything that has gone wrong once.
+SHOWN = (
+    Fact("person", "Mia Sophie", role="child"),
+    Fact("animal", "Filou"),
+    Fact("place", "Straße des 17. Juni"),
+    Fact("institution", "Kita Unter den Linden"),
+    Fact("practice", "Dr. Fuchs"),
+    Fact("circumstance", "Bei uns springt selten jemand ein"),
+    Fact("circumstance", "Oma kann nicht am Mittwoch"),
+    Fact("circumstance", "Die Oma hat " + "sehr " * 34 + "viel Zeit"),
+    rhythm("Papiermüll (blaue Tonne)"),
+    stock("Futter für Filou (Dosen)"),
+    plan("Unser Sommerfest: Kuchen, Spiele & mehr!"),
+    Word("Halma"),
+)
+
+
+@pytest.mark.parametrize("content", SHOWN, ids=lambda c: f"{type(c).__name__} {memory.label(c)[:12]}")
+def test_f25_what_moss_shows_is_found_as_it_stands_there(t: Talk, content: memory.Content) -> None:
+    active(t.conn, Fact("animal", "Zausel"))  # so that not everything fits
+    number = active(t.conn, content, private=isinstance(content, Word))
+    shown = cli_text.quote(memory.label(content))
+    assert shown in t.say("Was weißt du?")
+    for typed in (shown, shown.strip("„“"), shown.strip("„“").upper()):
+        assert t.say(f"Was weißt du über {typed}?").startswith(f"{number} "), typed
+        assert shown in t.say(f"Vergiss {typed}").partition("?")[0], typed
+        t.say("nein")
+    assert t.asked == 0
+
+
+def test_f25_a_stock_is_found_without_its_unit(t: Talk) -> None:
+    active(t.conn, rhythm("Katzenfutter bestellen"))
+    active(t.conn, stock("Katzenfutter (Dosen)"))
+    assert t.say("Vergiss Katzenfutter").startswith("Soll ich „Katzenfutter (Dosen)“ vergessen?")
+
+
+def test_f25_a_reminder_is_found_as_it_stands_there(t: Talk) -> None:
+    for number, text in enumerate(("das Paket für uns", "nicht zu spät zur Kita", "die Milch!"), 1):
+        reminder(t, number, text)
+        assert t.say(f"Was weißt du über {text}?").startswith(f"Erinnerung {number} „{text}“")
+        assert t.say(f"Vergiss {text}") == f"Soll ich deine Erinnerung „{text}“ vergessen?" + YES_NO
+        t.say("nein")
+
+
+def test_f25_the_wish_not_to_forget_stays_one(t: Talk) -> None:
+    active(t.conn, Fact("circumstance", "Oma kann nicht am Mittwoch"))
+    t.say("Vergiss nicht, Oma kann am Mittwoch", UNCLEAR)
+    assert t.say("Vergiss uns") == cli_text.FORGET_HINT
+
+
+def test_f19_the_entries_of_a_sister_are_not_listed(t: Talk) -> None:
+    mia, sophie = active(t.conn, child()), active(t.conn, child("Mia Sophie"))
+    active(t.conn, plan("Geburtstag Mia"))
+    active(t.conn, rhythm("Mia Sophie Turnen"))
+    active(t.conn, rhythm("Mia und Mia Sophie baden"))
+    reminder(t, 1, "Mia abholen")
+    assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia Sophie?")) == [
+        *("„Mia Sophie“", "„Mia Sophie Turnen“", "„Mia und Mia Sophie baden“")
+    ]
+    assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia?")) == [
+        *("„Mia“", "„Geburtstag Mia“", "„Mia und Mia Sophie baden“", "„Mia abholen“")
+    ]
+    assert "Mia abholen" not in t.say(f"Vergiss {sophie}") and "Mia Sophie Turnen" not in t.say(f"Vergiss {mia}")
+
+
+def test_f19_the_first_name_counts_if_nobody_else_is_called_so(t: Talk) -> None:
+    active(t.conn, child("Mia Sophie"))
+    reminder(t, 1, "Mia abholen")
+    assert "„Mia abholen“" in t.say("Was weißt du über Mia Sophie?")
+
+
+# ---- a question whose entry is gone ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("topic", ["birthday", "shoe", "food"])
+def test_a_question_about_a_forgotten_one_is_over_and_the_round_goes_on(t: Talk, topic: str) -> None:
+    settle_base(t, animal=True)
+    active(t.conn, child(born=None))
+    t.until(topic)
+    reply = t.say("Vergiss Filou" if topic == "food" else "Vergiss Mia")
+    assert reply.startswith("Soll ich")
+    reply = t.say("ja")
+    following = Q["animals"] if topic == "food" else Q["food"].format(name="„Filou“")
+    assert reply == f"{FORGOTTEN}\n{following}"
+    for text in ("blau", "blau", "Überspringen"):
+        assert "„“" not in t.say(text)
+
+
+@pytest.mark.parametrize("text", ["blau", "04.05.2021", "Überspringen", "ja", "Schluss", "Fragen"])
+def test_a_question_about_one_whom_the_other_parent_has_forgotten_is_over(t: Talk, text: str) -> None:
+    settle_base(t)
+    active(t.conn, child(born=None))
+    t.until("birthday")
+    t.all("Vergiss Mia", "ja", member=M2)
+    reply = t.say(text)
+    assert "„“" not in reply and (Q["relatives"] in reply or text == "Schluss")
+    assert not [s for s in store.topic_states(t.conn) if s.topic == "birthday"]
+
+
+def test_a_question_about_one_who_is_gone_can_run_out(t: Talk) -> None:
+    settle_base(t)
+    active(t.conn, child(born=None))
+    t.until("birthday")
+    t.all("Vergiss Mia", "ja", member=M2)
+    t.wait(700)
+    t.say(FREE, UNCLEAR)
+    assert not [s for s in store.topic_states(t.conn) if s.topic == "birthday"]
+
+
+def test_after_the_proposal_is_forgotten_the_question_comes_again(t: Talk) -> None:
+    t.until("animals")
+    t.all("Filou", "Vergiss Filou")
+    assert t.say("ja") == f"{FORGOTTEN}\n{Q['animals']}"
+    t.say("Schluss")
+    t.all("Unser Tier heißt Bello", "Vergiss Bello", "ja")
+    assert "ganzen Satz" in t.say("Minka")  # outside a round nothing is asked any more
+
+
+# ---- many entries ----------------------------------------------------------------------------------------------------
+
+
+def test_many_entries_with_one_name_take_no_minutes(t: Talk) -> None:
+    for n in range(500):
+        active(t.conn, rhythm("Turnen"))
+        active(t.conn, Fact("animal", f"Tier{n}"))
+        active(t.conn, plan(f"Ausflug {n}", steps=(step(),)))
+        set_status(t.conn, add(t.conn, Word(f"Wort{n}"), private=True), "rejected")
+    asked = []
+    for text in ("Vergiss Turnen", "Was weißt du über Turnen?", "Was weißt du?", "Vergiss Tier7", "ja"):
+        start = time.monotonic()
+        asked.append(t.say(text))
+        assert time.monotonic() - start < 8, text  # seconds; it was minutes
+    assert asked[0].startswith("Das passt auf mehrere: ") and asked[-1] == FORGOTTEN
 
 
 def test_the_name_in_a_question_to_forget_starts_the_ten_minutes(t: Talk) -> None:

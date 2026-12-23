@@ -157,6 +157,11 @@ def _question(asking: Asking) -> Question:
     return asking.topic, asking.about if asking.mode == "round" and asking.topic in _PERSONAL else None
 
 
+def _is_gone(question: Question) -> bool:
+    """Was the question about somebody who is forgotten by now? Then it is over, and nothing is noted about it."""
+    return question[0] in _PERSONAL and question[1] is None
+
+
 def _count(conn: sqlite3.Connection, member_id: int, question: Question, at: int) -> int:
     """The question was put, and it ran out, was refused or got no fitting answer. How often by now."""
     row = _state(conn, member_id, question)
@@ -169,7 +174,8 @@ def _run_out(conn: sqlite3.Connection, member_id: int, now: int) -> None:
     """If the question of the round is older than ten minutes, it counts, and the round is over."""
     asking = _asking(conn, member_id, now)
     if asking is not None and asking.mode == "round" and not _is_recent(asking, now):
-        _count(conn, member_id, _question(asking), asking.asked_at)
+        if not _is_gone(_question(asking)):
+            _count(conn, member_id, _question(asking), asking.asked_at)
         _end(conn, member_id, now)
 
 
@@ -368,6 +374,15 @@ def _is_theirs(conn: sqlite3.Connection, entry: Entry, member_id: int) -> bool:
     return is_new and _author(conn, entry) not in (None, member_id)
 
 
+def _alters_a_name(conn: sqlite3.Connection, member_id: int, entry: Entry) -> bool:
+    """Does this change of an entry give somebody another name, or one name more or less?"""
+    old = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
+    if old is None or not isinstance(old.content, Fact) or not isinstance(entry.content, Fact):
+        return False
+    names = [{c.name, *c.nicknames} for c in (old.content, entry.content) if c.kind != "circumstance"]
+    return any(found != names[0] for found in names)
+
+
 def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int, was: Content | None = None) -> str:
     """What the yes would store, and what it would replace."""
     own = store.member_of(conn, entry.id) == member_id
@@ -382,7 +397,8 @@ def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: 
         text = cli_text.FROM_OTHER_TEXT.format(text=text)
     if was is None or was == entry.content:
         return text
-    return text + cli_text.BEFORE_TEXT.format(text=chat_facts.describe_before(was, entry.content, today=today, own=own))
+    text += cli_text.BEFORE_TEXT.format(text=chat_facts.describe_before(was, entry.content, today=today, own=own))
+    return f"{text} {cli_text.WORDS_AGAIN_TEXT}" if _alters_a_name(conn, member_id, entry) else text
 
 
 # ---- storing what was told ---------------------------------------------------------------------------------------
@@ -679,6 +695,8 @@ def _return_to(conn: sqlite3.Connection, member_id: int, question: Question, now
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     """As `chat_facts.after`."""
+    if answered.outcome == "forgotten":
+        return _after_forgetting(conn, member_id, now)
     asking, number = _asking(conn, member_id, now), answered.entry_id
     if number is None or answered.action != "activate":
         return None
@@ -722,6 +740,24 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
     return None
 
 
+def _after_forgetting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """The ten minutes begin again if they run: only now the filter does not know the name any more.
+
+    A question whose person is gone is over, and so is a question about a proposal that is gone. The round goes on.
+    """
+    asking = _asking(conn, member_id, now)
+    if asking is None or not _holds_back(asking, now):
+        return None
+    asking = replace(asking, asked_at=now)
+    store.set_asking(conn, member_id, asking)
+    if asking.mode == "stopped" or _still_open(conn, member_id, asking.proposal, now) is not None:
+        return None
+    if asking.mode == "single":
+        _end(conn, member_id, now)
+        return None
+    return "\n".join(_return_to(conn, member_id, _question(asking), now))
+
+
 # ---- a message ---------------------------------------------------------------------------------------------------
 
 
@@ -735,10 +771,13 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
         return _skip(conn, member_id, now) if command == "skip" else _stop(conn, member_id, now)
     if command is not None:
         return cli_text.NOT_YET_TEXT  # part V10
-    asked = chat_facts.knows(text)
+    asked, wish = chat_facts.knows(text), chat_facts.forget_wish(text)
+    behind = chat_facts.behind_command(text)
+    if behind is not None and chat_known.is_shown(conn, member_id, behind[1]):  # "Vergiss Bei uns springt niemand ein"
+        asked = chat_facts.Knows(behind[1]) if behind[0] == "show" else None
+        wish = chat_facts.ForgetWish(name=behind[1]) if behind[0] == "forget" else None
     if asked is not None:
         return chat_known.show(conn, member_id, asked.about, now)
-    wish = chat_facts.forget_wish(text)
     if wish is not None:
         hint = wish if isinstance(wish, chat_facts.Hint) else chat_known.ask_to_forget(conn, member_id, wish, now)
         return _tell(conn, member_id, hint, now)
@@ -793,6 +832,8 @@ def _skip(conn: sqlite3.Connection, member_id: int, now: int) -> str:
             _close(conn, member_id, question, "skipped", now)
         _end(conn, member_id, now)
         return lead
+    if _is_gone(question):
+        return "\n".join([lead, *_next(conn, member_id, now, question)])
     return "\n".join([_leave(conn, member_id, question, lead, now), *_next(conn, member_id, now, question)])
 
 
@@ -815,6 +856,8 @@ def _stays(conn: sqlite3.Connection, member_id: int, asking: Asking, now: int) -
 def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str, now: int) -> str:
     """The message is no sentence and no command, and a question is open: it is the answer, or it does not fit."""
     question = _question(asking)
+    if asking.mode == "round" and _is_gone(question):  # the other parent has forgotten that person meanwhile
+        return "\n".join(_next(conn, member_id, now, question))
     read = chat_facts.answer_to(asking.topic, text, _today(now))
     if read == "none" and not _is_none_of(asking.topic, text):
         read = chat_facts.Hint(cli_text.ANSWER_HINTS[asking.topic], asking.topic)
@@ -828,8 +871,10 @@ def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str,
         return cli_text.SKIPPED_TEXT
     # an empty message says nothing, and a bare word was for another question, for example about a reminder
     is_bare = text.strip() in {"", *confirm.YES, *confirm.NO} or state.command(text) == "done"
-    if is_bare or asking.misses == 0:
-        _put(conn, member_id, replace(asking, misses=asking.misses + (not is_bare), asked_at=now), None, now)
+    misses = asking.misses if asking.proposal is None else 0  # they were about a proposal that is gone by now
+    if is_bare or misses == 0:
+        new = replace(asking, proposal=None, misses=misses + (not is_bare), asked_at=now)
+        _put(conn, member_id, new, None, now)
         return read.text
     left = _give_up(conn, member_id, question, now)
     if asking.mode == "round":

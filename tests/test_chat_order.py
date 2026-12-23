@@ -388,15 +388,28 @@ def test_after_an_error_of_the_second_file_does_not_hide_the_stored_yes(
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
 
-def test_after_is_not_for_a_reminder(w: World, seams: Seams) -> None:
-    seams.answers["chat_plans.after"] = seams.answers["chat_facts.after"] = "Zusatz."
+def test_after_is_not_for_a_reminder_unless_it_is_forgotten(w: World, seams: Seams) -> None:
+    """With a reminder goes a word that was called a name, so `chat_facts` has to hear of it (part V9)."""
+    seams.answers["chat_plans.after"] = "Zusatz."
     put_row(w.conn, 1, None)
     confirm.ask(w.conn, M1, "forget", NOW, reminder_id=1)
     assert say(w, "ja", delay=1) == cli_text.FORGOTTEN_TEXT
+    assert "chat_facts.after" in seams.called() and "chat_plans.after" not in seams.called()
+    seams.answers["chat_facts.after"] = "Zusatz."
     say(w, SENTENCE, delay=2)
     assert "Zusatz" not in say(w, "ja", delay=3)
     say(w, SENTENCE, delay=4)
     assert "Zusatz" not in say(w, "nein", delay=5)
+
+
+def test_after_forgetting_both_are_asked_whatever_the_plans_say(w: World, seams: Seams) -> None:
+    seams.answers["chat_plans.after"] = "Zusatz V8."
+    for facts, reply in ((None, "Zusatz V8."), ("Zusatz V9.", "Zusatz V9.")):
+        seams.answers["chat_facts.after"] = facts
+        confirm.ask(w.conn, M1, "forget", NOW, entry_id=add(w.conn, plan()))
+        seams.calls.clear()
+        assert say(w, "ja", delay=1) == f"{cli_text.FORGOTTEN_TEXT}\n{reply}"
+        assert seams.called().count("chat_facts.after") == 1
 
 
 def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(

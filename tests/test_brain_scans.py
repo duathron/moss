@@ -410,39 +410,64 @@ def test_s3_null_control_the_question_to_the_parent_stays_green() -> None:
 
 SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: whoever calls them has to ask first
 # (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
+# Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
 WITHOUT_HOLD: dict[tuple[str, str], str] = {}
 
 
 def ways_to_claude(files: dict[str, str]) -> set[tuple[str, str]]:
-    """(module, function): every public function of the senders that takes the door or the engine."""
+    """(module, name): every public function of the senders that takes the door or the engine, or a parameter without a
+    type, which can be one. And every class with such a method: whoever makes one of it can send."""
     found = set()
     for module in SENDERS:
         for node in ast.parse(files.get(f"{module}.py", "")).body:
-            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
-                kinds = [ast.unparse(a.annotation) for a in (*node.args.args, *node.args.kwonlyargs) if a.annotation]
-                if any(word in kind for kind in kinds for word in ("Door", "Engine")):
-                    found.add((module, node.name))
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                is_way = _can_send(node)
+            elif isinstance(node, ast.ClassDef):
+                is_way = any(_can_send(f) for f in node.body if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef))
+            else:
+                continue
+            if is_way and not node.name.startswith("_"):
+                found.add((module, node.name))
     return found
 
 
-def _holds(first: ast.stmt, then: ast.stmt) -> bool:
-    """`held = chat_facts.hold(...)` and, directly after it, `if held is not None: return ...`."""
+def _can_send(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    spec = node.args
+    named = [*spec.posonlyargs, *spec.args, *spec.kwonlyargs, *filter(None, (spec.vararg, spec.kwarg))]
+    kinds = [None if a.annotation is None else ast.unparse(a.annotation) for a in named if a.arg not in ("self", "cls")]
+    return any(kind is None or "Door" in kind or "Engine" in kind for kind in kinds)
+
+
+def _held(first: ast.stmt, then: ast.stmt) -> str | None:
+    """The text of `held = chat_facts.hold(conn, member, text, now)` with `if held is not None: return ...` after it."""
     if not (isinstance(first, ast.Assign) and isinstance(first.value, ast.Call) and isinstance(then, ast.If)):
-        return False
-    is_set = f"{ast.unparse(first.targets[0])} is not None"
-    asks = ast.unparse(first.value.func) == "chat_facts.hold" and ast.unparse(then.test) == is_set
-    return asks and isinstance(then.body[-1], ast.Return)
+        return None
+    call, is_set = first.value, f"{ast.unparse(first.targets[0])} is not None"
+    asks = ast.unparse(call.func) == "chat_facts.hold" and ast.unparse(then.test) == is_set and len(call.args) == 4
+    return ast.unparse(call.args[2]) if asks and isinstance(then.body[-1], ast.Return) else None
+
+
+def _changes(node: ast.AST, text: str) -> bool:
+    """Is `text` (a name or `got.text`) or what it hangs on set again in here?"""
+    parts = {text, text.partition(".")[0]}
+    return any(isinstance(getattr(n, "ctx", None), ast.Store) and ast.unparse(n) in parts for n in ast.walk(node))
 
 
 def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
-    """(file, function) of every use of a way to Claude without the hold before it, called or only passed on."""
+    """(file, function) of every use of a way to Claude without the hold before it, called or only passed on.
+
+    The text that was asked about has to be in the same call, and nothing may set it again in between.
+    """
     ways, found = ways_to_claude(files), set()
 
-    def walk(node: ast.AST, name: str, where: str, held: bool) -> None:
+    def walk(node: ast.AST, name: str, where: str, held: str | None, given: set[str]) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            where, held = node.name, False
+            where, held = node.name, None
+        if isinstance(node, ast.Call):
+            values = [*node.args, *(k.value for k in node.keywords)]
+            given = {ast.unparse(n) for value in values for n in ast.walk(value) if isinstance(n, ast.expr)}
         if isinstance(node, ast.Attribute) and (ast.unparse(node.value).rpartition(".")[2], node.attr) in ways:
-            if not held:
+            if held is None or held not in given:
                 found.add((name, where))
         elif isinstance(node, ast.ImportFrom):
             module = (node.module or "").rpartition(".")[2]
@@ -456,14 +481,16 @@ def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
             items = value if isinstance(value, list) else [value]
             now = held
             for i, item in enumerate(items):
-                if i > 1 and isinstance(item, ast.stmt) and _holds(items[i - 2], items[i - 1]):
-                    now = True
+                if i > 1 and isinstance(item, ast.stmt):
+                    now = _held(items[i - 2], items[i - 1]) or now
+                if now is not None and isinstance(item, ast.AST) and _changes(item, now):
+                    now = None
                 if isinstance(item, ast.AST):
-                    walk(item, name, where, now)
+                    walk(item, name, where, now, given)
 
     for name, source in files.items():
         if name.removesuffix(".py") not in SENDERS:
-            walk(ast.parse(source), name, "<module>", False)
+            walk(ast.parse(source), name, "<module>", None, set())
     return found
 
 
@@ -490,18 +517,31 @@ IN_A_BRANCH = HOLD.replace("\n", "\n    ")
         ("from moss.brain import understand\n", True),
         ("from moss import brain as b\n", True),
         ("import moss.claude as b\n", True),
-        (f"def f(c):\n    {HOLD}return brain.understand(c)\n", False),
-        (f"def f(c):\n    {HOLD}if c:\n        return brain.understand(c)\n", False),
-        (f"def f(c):\n    {HOLD}def g():\n        return brain.understand(c)\n    return g\n", True),
-        (f"def f(c):\n    x = brain.understand(c)\n    {HOLD}return x\n", True),
-        ("def f(c):\n    chat_facts.hold(c)\n    pass\n    return brain.understand(c)\n", True),
-        (f"def f(c):\n    if c:\n        {IN_A_BRANCH}pass\n    return brain.understand(c)\n", True),
+        (f"def f(c):\n    {HOLD}return brain.understand(text)\n", False),
+        (f"def f(c):\n    {HOLD}if c:\n        return brain.understand(text)\n", False),
+        (f"def f(c):\n    {HOLD}return partial(brain.understand, Piece(text=text))\n", False),
+        (f"def f(c):\n    {HOLD}return brain.understand(c)\n", True),
+        (f"def f(c):\n    {HOLD}return brain.understand(other, c)\n", True),
+        (f"def f(c):\n    {HOLD}text = c\n    return brain.understand(text)\n", True),
+        (f"def f(c):\n    {HOLD}for text in c:\n        brain.understand(text)\n", True),
+        (f"def f(c):\n    {HOLD}go = brain.understand\n    return go(text)\n", True),
+        ("def f(c):\n    return thinking.untyped(c)\n", True),
+        ("def f(c):\n    return thinking.waits(c)\n", True),
+        ("def f(c):\n    return thinking.Planner(c).go()\n", True),
+        ("def f(c):\n    return thinking.Note(c)\n", False),
+        (f"def f(c):\n    {HOLD}def g():\n        return brain.understand(text)\n    return g\n", True),
+        (f"def f(c):\n    x = brain.understand(text)\n    {HOLD}return x\n", True),
+        ("def f(c):\n    chat_facts.hold(c)\n    pass\n    return brain.understand(text)\n", True),
+        (f"def f(c):\n    if c:\n        {IN_A_BRANCH}pass\n    return brain.understand(text)\n", True),
     ],
 )
 def test_hold_null_control_a_way_past_it_is_found(plant: str, is_found: bool) -> None:
     files = real_sources()
     files["thinking.py"] = (
         files.get("thinking.py", "") + "\ndef plan(door: claude.Door | None): ...\ndef words(text: str): ...\n"
+        "def untyped(text, door): ...\nasync def waits(door: claude.Door): ...\n"
+        "class Planner:\n    def __init__(self, engine: Engine): ...\n"
+        "class Note:\n    def __init__(self, text: str): ...\n"
     )
     before = calls_past_the_hold(files)
     files["chat_plans.py"] += "\n" + plant

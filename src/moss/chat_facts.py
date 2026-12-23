@@ -1648,6 +1648,10 @@ _WHAT: Final = re.compile(
 _ABOUT: Final = re.compile(r"\s+(?:über|ueber|von)\s+(?P<about>.+)", re.IGNORECASE)
 _ALL_OF_US: Final = _set("uns mich alles alle")
 _FORGET: Final = re.compile(r"(?:bitte\s+)?vergi(?:ss|ß)\b(?:\s+bitte\b)?(?P<rest>.*?)(?:,?\s*\bbitte)?", re.IGNORECASE)
+_TYPED: Final = re.compile(
+    r"(?:bitte\s+)?vergi(?:ss|ß)\s+(?:bitte\s+)?(?P<gone>.+)|was\s+wei(?:ß|ss|s)t\s+du\s+(?:über|ueber|von)\s+(?P<about>.+)",
+    re.IGNORECASE,
+)
 _BY_NUMBER: Final = re.compile(
     r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
     re.IGNORECASE,
@@ -1672,6 +1676,15 @@ def knows(text: str) -> Knows | None:
     if about is None:
         return None
     return Knows(None if _key(about["about"]) in _ALL_OF_US else _trim(about["about"]))
+
+
+def behind_command(text: str) -> tuple[Literal["show", "forget"], str] | None:
+    """What stands behind `Vergiss` or `Was weißt du über`, as typed: it can be a stored text, letter by letter."""
+    asked = " ".join(_clean(text).split())
+    m = _TYPED.fullmatch(asked)
+    if m is None:
+        return None
+    return ("forget", m["gone"]) if m["gone"] else ("show", m["about"])
 
 
 def forget_wish(text: str) -> ForgetWish | Hint | None:
@@ -1887,7 +1900,7 @@ def ask_word(
 
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
-    """As `chat_plans.after`, and only if that one had nothing to say."""
+    """As `chat_plans.after`, and only if that one had nothing to say. After forgetting always, also of a reminder."""
     return chat_family.after(conn, member_id, answered, now)
 
 

@@ -214,11 +214,16 @@ def _answered_text(
         show = partial(chat_plans.show_unseen, conn, member_id, answered.entry_id, now)
         return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
     core = entry_text(answered)
+    facts = partial(_safely, conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
+    if answered.outcome == "forgotten":  # of a reminder too, and whatever `chat_plans` says: names may be open now
+        more = facts()
+        if more is not None or answered.about == "alarm":
+            return core, more
     if answered.about == "alarm":
         return core, None
     more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
-    if more is None:
-        more = _safely(conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
+    if more is None and answered.outcome != "forgotten":
+        more = facts()
     return core, more
 
 

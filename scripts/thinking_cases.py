@@ -11,7 +11,8 @@ answer counts only for exactly the request it was given to; the others are repor
 `--real` asks Claude for the answers that are missing there, and only the owner starts it. Before each call it stops
 if this one could lift the sum of all calls in the file over `CAP`. The same command goes on where it stopped.
 Each situation has a fixed day, and one start opens the door for one day only: at the first missing answer of another
-day it stops, and the next start goes on there. The limit of requests counts by the real day.
+day it stops, and the next start goes on there. The limit of requests holds in each start, not per real day; over all
+starts `CAP` holds, as long as the file with the answers is kept.
 
 Without an option, for each situation it shows the texts as they would leave, the ages, the birthday
 field, and what stays here: the texts the filter holds back and the words it hides because it does not know them.

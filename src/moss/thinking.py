@@ -1119,6 +1119,8 @@ Cause = Literal[
     "whom",  # a present, and nobody it may be shown to
     "store",
 ]
+# For `chat_plans`: a scan forbids this word there, because it is also the name of `confirm.answer`.
+UNUSABLE: Final[Cause] = "answer"
 _NET: Final = ("net", "http")
 _BUDGET: Final = ("budget", "limit")
 

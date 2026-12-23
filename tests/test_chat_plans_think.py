@@ -294,7 +294,9 @@ def test_t37_the_message_before_is_planned_as_a_letter(say: Chat, claude: Fake) 
     assert content(say.conn, number).origin == "text" and "Brot" in claude.text
 
 
-@pytest.mark.parametrize("between", [None, "zeig", "ja", "Hilfe", "Pause", "ok", "plane Theater am Freitag"])
+@pytest.mark.parametrize(
+    "between", [None, "zeig", "ja", "Hilfe", "Pause", "ok", "plane Theater am Freitag", "Rex ist unser Hund"]
+)
 def test_t37_a_command_before_is_no_letter(say: Chat, claude: Fake, between: str | None) -> None:
     if between is not None:
         say(LETTER)

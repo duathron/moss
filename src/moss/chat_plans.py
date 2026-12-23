@@ -2822,7 +2822,7 @@ _WHY_NOT: Final[Mapping[thinking.Cause, str]] = MappingProxyType(
         "timeout": CANNOT_THINK,
         "store": CANNOT_THINK,
         "budget": "Mein Kontingent für Claude ist gerade aufgebraucht.",
-        "answer": NOTHING_USEFUL,
+        thinking.UNUSABLE: NOTHING_USEFUL,
         "filter": "Den Text kann ich so nicht an Claude schicken.",
         "memory": DAMAGED_TEXT,
         "health": HEALTH_STAYS,
@@ -2833,8 +2833,7 @@ _WHY_NOT: Final[Mapping[thinking.Cause, str]] = MappingProxyType(
         "over": NOT_OPEN_TEXT,
     }
 )
-_UNUSABLE: Final[thinking.Cause] = "answer"
-_TRY_AGAIN: Final = frozenset(("off", "net", "timeout", "store", "budget", "answer"))
+_TRY_AGAIN: Final = frozenset(("off", "net", "timeout", "store", "budget", thinking.UNUSABLE))
 _MARKS_OF_SPEECH: Final = dict.fromkeys(map(ord, '„“”"«»'), "'")
 
 
@@ -3011,7 +3010,7 @@ def _plan(
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(got.text)[1])
     if shown is not None:
         return shown
-    cause = result.cause or _UNUSABLE  # it is only for the other parent: like an answer nobody can use
+    cause = result.cause or thinking.UNUSABLE  # it is only for the other parent: like an answer nobody can use
     if cause in ("whom", "memory"):
         return _WHY_NOT[cause]
     return _plan_alone(conn, member_id, got, now, cause)
@@ -3047,7 +3046,7 @@ def _no_letter(cause: thinking.Cause, word: Literal["plane", "plane das"]) -> st
         )
     if cause not in _TRY_AGAIN:
         return _WHY_NOT[cause]
-    if cause == _UNUSABLE:
+    if cause == thinking.UNUSABLE:
         return f"{NOTHING_USEFUL} Erzähl mir etwas mehr, zum Beispiel wer kommt und was schon feststeht: {own}"
     again = f"mit: {_cmd('plane das')}" if word == "plane das" else "mit demselben Text."
     return f"{_WHY_NOT[cause]} Versuch es später noch einmal {again}\nEilt ein Tag, dann schreib: {own}"
@@ -3090,7 +3089,7 @@ def _plan_letter(
         return result
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, private)
     if shown is None:
-        return _no_letter(result.cause or _UNUSABLE, "plane das")
+        return _no_letter(result.cause or thinking.UNUSABLE, "plane das")
     _state(member_id).text = _state(member_id).earlier = ""  # it is planned: the same command must not plan it twice
     return shown
 
@@ -3110,7 +3109,7 @@ def _plan_understood(
         return result
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(text)[1])
     word: Literal["plane", "plane das"] = "plane das" if len(_words(text)) > 1 else "plane"  # as in `_earlier`
-    return _no_letter(result.cause or _UNUSABLE, word) if shown is None else shown
+    return _no_letter(result.cause or thinking.UNUSABLE, word) if shown is None else shown
 
 
 def _after_a_run(

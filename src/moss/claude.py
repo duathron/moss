@@ -1,10 +1,32 @@
-"""The HTTPS transport to the Claude API (part V2a). Nothing calls it yet: the one public door comes with part V2b.
+"""The one way to the Claude API: the transport (part V2a) and the only door to it, `ask` (part V2b).
 
-Only the standard library. The host is a constant, the certificate is verified, no environment variable chooses an
-address, a proxy or a certificate file, and a redirect is never followed. One absolute deadline covers a call with its
-one retry; only the name lookup is not bound by it (residual S7). What comes back is an `Answer` or a `Failed` with a
-fixed word; texts, messages of the API, request ids and the key are in no `repr`, no exception and no counter. Nothing
-is done at import.
+`ask` takes a `privacy.Filtered` and nothing else, and the caller chooses only the kind of run: instruction and schema
+are constants in `moss.prompts`. The door alone puts the user text together, one JSON object under the labels of
+`FIELDS`:
+
+    {"Heute": "Dienstag, 22.12.2026",
+     "Texte": {"1": "KIND_1 hat am DATUM_1 Geburtstag", "2": "Kuchen backen"},
+     "Alter": {"KIND_1": 7},
+     "Geburtstag": "03.04."}
+
+The texts keep their order and are numbered without a gap: text n is the piece `filtered.kept[n - 1]`. A gap would tell
+Claude that an entry was held back. "Alter" (full years) and "Geburtstag" (day and month) stand there only if the
+filtered value has them. "Heute" does not go through the filter: a stored birthday of today would hide it. So the door
+takes only the day of its own clock or the day before.
+
+Right before the send `_is_safe` reads the finished bytes: the fixed part must be the one built when this file was
+loaded, the rest is judged text by text. It does not use the filter, it changes nothing, it only stops.
+`request_bytes` builds the same bytes without any way to send them.
+
+There is one door per process, and a `Door` is an empty handle: the transport, the count of the day, the pause and the
+switch live in `_open_door`, which only this file names. All of it guards against mistakes, not against hostile code in
+this process.
+
+The transport: only the standard library. The host is a constant, the certificate is verified, no environment variable
+chooses an address, a proxy or a certificate file, and a redirect is never followed. One absolute deadline covers a call
+with its one retry; only the name lookup is not bound by it (residual S7). What comes back is an `Answer` or a `Failed`
+with a fixed word; texts, messages of the API, request ids and the key are in no `repr`, no exception and no counter.
+No key is read and no connection opened at import.
 """
 
 import contextlib
@@ -17,12 +39,32 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Mapping
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal, get_args
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+from types import MappingProxyType
+from typing import Any, Final, Literal, NamedTuple, get_args
+from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
+from moss.privacy import (
+    _ABBREVIATIONS,
+    _AFTER_COLON,
+    _KINDS,
+    _MONTH_NAME,
+    _STREET_WORD,
+    _TITLES,
+    Filtered,
+    Name,
+    _starts_sentence,
+    _Token,
+)
+from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
+from moss.words import is_known, is_surname
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -34,7 +76,7 @@ MAX_TOTAL: Final = 30.0  # seconds for a call with its retry; the loop of moss w
 RETRY_WAIT: Final = 0.5  # seconds before the retry, if the server names no time
 RETRY_STATUS: Final = (429, 500, 504, 529)
 MAX_RESPONSE: Final = 1024 * 1024  # 16,000 tokens fit with room: 65 bytes per token
-MAX_ERROR: Final = 4096
+MAX_ERROR: Final = 65536
 KEY_NAME: Final = "MOSS_CLAUDE_KEY"
 KEY_PATTERN: Final = re.compile(r"[A-Za-z0-9_-]{20,200}")
 STOP_REASONS: Final = (
@@ -54,14 +96,36 @@ LIMIT_MESSAGES: Final = (
     "You have reached your specified workspace API usage limits",
 )
 LIMIT_CODE: Final = "enforced_spend_limit_reached"
+FIELDS: Final = ("Heute", "Texte", "Alter", "Geburtstag")  # the labels in the user text, ordinary words
+WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
+MAX_REQUESTS: Final = 60  # a day, against a loop that never ends; a retry counts, it may be billed
+PAUSE: Final = 24 * 3600.0  # seconds without a call after a spend limit
 _READ_SIZE: Final = 4096
 _COUNT_MAX: Final = 10**9
 _NO_TEXT: Final = re.compile(r"[\x00\ud800-\udfff]")  # cannot be stored or encoded later
 
 Reason = Literal[
-    "net", "timeout", "http", "size", "answer", "schema", "refusal", "length", "auth", "cert", "budget", "internal"
+    # no answer, or none that may be used
+    "net",
+    "timeout",
+    "http",
+    "size",
+    "answer",
+    "schema",
+    "refusal",
+    "length",
+    "internal",
+    "blocked",  # the last check found something in the finished bytes
+    "date",  # `today` is not the day of the door's clock
+    "limit",  # `MAX_REQUESTS` of this day are used up
+    "budget",  # a spend limit is reached; also during the `PAUSE` after it
+    # see `OFF`
+    "auth",
+    "cert",
+    "key",
 ]
 REASONS: Final = get_args(Reason)
+OFF: Final = ("auth", "cert", "key")  # Claude is switched off until the next start
 
 ConnectionFactory = Callable[[str, int, ssl.SSLContext, float], Any]
 
@@ -77,7 +141,7 @@ class Answer:
 
 @dataclass(frozen=True)
 class Failed:
-    """A call without an answer, as a value (never raised). `auth` and `cert` stay until the next start."""
+    """A call without an answer, as a value (never raised). The reasons in `OFF` stay until the next start."""
 
     reason: Reason
 
@@ -280,15 +344,16 @@ class _Transport:
             "statuses": dict(self._statuses),
         }
 
-    def send(self, body: bytes, deadline: float) -> Answer | Failed:
-        """One call. `deadline` is a time of the clock and covers the retry. Never raises an `Exception`."""
+    def send(self, body: bytes, deadline: float, most: int = 2) -> Answer | Failed:
+        """One call of at most `most` requests. `deadline` is a time of the clock and covers the retry. Never raises an
+        `Exception`."""
         self._calls += 1
-        result = self._send(body, deadline)
+        result = self._send(body, deadline, most)
         word = result.reason if isinstance(result, Failed) else "ok"
         self._results[word] = self._results.get(word, 0) + 1
         return result
 
-    def _send(self, body: bytes, deadline: float) -> Answer | Failed:
+    def _send(self, body: bytes, deadline: float, most: int) -> Answer | Failed:
         if self._off is not None:
             return Failed(self._off)
         try:
@@ -302,7 +367,7 @@ class _Transport:
             return self._attempt(body, limit)
         except _Stop as stop:
             reason, wait = stop.reason, stop.wait
-        if wait is None or self._clock() + wait >= limit:
+        if wait is None or most < 2 or self._clock() + wait >= limit:
             return Failed(reason)
         self._sleep(wait)
         try:
@@ -337,7 +402,12 @@ class _Transport:
         return rest
 
     def _exchange(self, body: bytes, limit: float) -> Answer:
-        conn = self._factory(HOST, PORT, _tls_context(), self._rest(limit))
+        try:
+            context = _tls_context()
+        except OSError:  # the list of authorities is damaged or cannot be read: no retry mends that
+            self._off = "cert"
+            raise _Stop("cert") from None
+        conn = self._factory(HOST, PORT, context, self._rest(limit))
         try:
             conn.set_debuglevel(0)
             conn.connect()  # ends within its own timeout; only then is there a socket to watch
@@ -440,3 +510,560 @@ class _Transport:
         if not isinstance(text, str) or not text or _NO_TEXT.search(text):
             raise _Stop("answer")
         return Answer(text, *used)
+
+
+# ---- the last look at the finished bytes -----------------------------------------------------------------------------
+# Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
+# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence,
+# the abbreviations, the names of the months and the street words.
+# `test_door_check.py` holds the two together.
+
+_MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
+_PLACEHOLDER: Final = re.compile(rf"(?<!\w)(?:{'|'.join(_KINDS)})_[1-9][0-9]*(?!\w)")
+_BIRTHDAY: Final = re.compile(r"[0-3][0-9]\.[01][0-9]\.")
+_BERLIN: Final = ZoneInfo("Europe/Berlin")
+_YEARS_AHEAD: Final = 5
+_PIECE: Final = re.compile(r"[^\W\d_]+|[0-9]+|#")  # a word, a number, a placeholder
+_UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+_MOST_DIGITS: Final = 4  # in one run of numbers that is no date, time or amount
+_DAY: Final = r"(?:0?[1-9]|[12][0-9]|3[01])"  # or a month: the two may be swapped
+_SEP: Final = r"(?:\s?[^\w\s:]\s?|\s)"
+_CLOCK: Final = r"[0-2]?[0-9](?:[.:][0-5][0-9])?"
+_TIME: Final = re.compile(
+    rf"(?<![0-9])(?<![0-9][^\w\s]){_CLOCK}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK})?\s?(?:uhr|h)(?![^\W_])"
+    r"|(?<![0-9])(?<![0-9][.:/])[0-2]?[0-9]:[0-5][0-9](?![0-9])",
+    re.IGNORECASE,
+)
+# An "h" behind a number is a house as often as an hour: "Am Anger 7h". It is an hour only if the text says so: with
+# minutes, behind "um" and the like, or behind a day that opens a sentence. "§" stands for a placeholder of a date, "¤"
+# for an unknown word.
+_REACH: Final = r"\s?(?:-|–|bis|und|oder)\s?"
+_WEEKDAY: Final = (
+    r"[^\W\d_]*(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s?"
+    r"(?:früh|morgen|vormittag|mittag|nachmittag|abend|nacht)?|(?-i:Mo|Di|Mi|Do|Fr|Sa|So)\.?"
+)
+_PART_OF_DAY: Final = (
+    r"heute|gestern|(?:über|ueber)?morgen|früh|frueh|(?:vor|nach)?mittags?|morgens|abends?|nachts?|heiligabend|silvester"
+    r"|wochenende|feiertag"
+)
+_A_DATE: Final = rf"§|[0-9]{{1,2}}\.\s?(?:[01]?[0-9]\.(?:(?:20)?[0-9]{{2}})?|{_MONTH_NAME}(?:\s20[0-9]{{2}})?)"
+_DAYS: Final = rf"(?:{_WEEKDAY}|{_PART_OF_DAY})(?:,?[ ](?:{_WEEKDAY}|{_PART_OF_DAY})){{0,2}}"  # "heute Abend"
+_HOURS: Final = re.compile(
+    rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ](?:(?:ca\.?|circa|etwa|ungefähr)[ ])?"
+    rf"|(?P<day>{_A_DATE}|{_DAYS})[,:]?[ ]){_CLOCK}"
+    rf"|(?<!\w)(?:von|zwischen)\s{_CLOCK}(?=(?:\s?(?:uhr|h))?{_REACH}[0-9])"
+    rf"|(?<![0-9])(?<![0-9][^\w\s])(?P<clear>[0-2]?[0-9][.:][0-5][0-9]|[0-2]?[0-9](?=\s?uhr)))"
+    rf"(?:(?:\s?(?:uhr|h))?{_REACH}{_CLOCK})?\s?h(?!\w)",
+    re.IGNORECASE,
+)
+# "Hauptstraße 7 bis 9h", "Hauptstraße 7 bis 9.30h": neither the "bis" nor the minutes tell what the 7 is
+_BEFORE_BIS: Final = re.compile(r"[0-9]\W{0,3}(?:(?:uhr|h)\W{0,3})?\Z", re.IGNORECASE)
+_FIRST_PART: Final = re.compile(rf"[0-9]\W{{0,3}}(?:(?:uhr|h)\W{{0,3}})?{_REACH}\Z", re.IGNORECASE)
+_SENTENCE_END: Final = re.compile(r"(?:#|(?P<word>[^\W\d_]{3,}))\.\Z")
+# "Hauptstraße Haus Nr. 7": only words for a house between the street and its number. The filter has made
+# "No." and "Hausnr." an unknown word with a point.
+_HOUSE_WORD: Final = r"(?:(?i:hausnummer|haus|nummer|nr)(?!\w))"
+_HOUSE_NUMBER: Final = re.compile(
+    rf"{_STREET_WORD.pattern}[^\w#§¤]{{0,5}}(?:{_HOUSE_WORD}[^\w#§¤]{{0,4}})+(?:¤\.[^\w#§¤]{{0,3}})?[0-9]"
+)
+_MONTHS: Final = (  # as `_plain` writes them
+    "jan(?:uar)?|jaen(?:ner)?",
+    "feb(?:ruar)?",
+    "maerz|maer|mrz",
+    "apr(?:il)?",
+    "mai",
+    "jun(?:i|o)?",
+    "jul(?:i|ei)?",
+    "aug(?:ust)?",
+    "sept?(?:ember)?",
+    "okt(?:ober)?",
+    "nov(?:ember)?",
+    "dez(?:ember)?",
+)
+_ORDINALS: Final = tuple(
+    """erst zweit dritt viert fuenft sechst siebt acht neunt zehnt elft zwoelft dreizehnt vierzehnt fuenfzehnt sechzehnt
+    siebzehnt achtzehnt neunzehnt zwanzigst einundzwanzigst zweiundzwanzigst dreiundzwanzigst vierundzwanzigst
+    fuenfundzwanzigst sechsundzwanzigst siebenundzwanzigst achtundzwanzigst neunundzwanzigst dreissigst
+    einunddreissigst""".split()
+)
+
+
+@lru_cache(maxsize=4)
+def _long_numbers(year: int) -> re.Pattern[str]:
+    """The only longer numbers that may leave besides times: amounts, and dates from last year on."""
+    years = "|".join(str(y) for y in range(year - 1, year + _YEARS_AHEAD + 1))
+    short = "|".join(str(y)[2:] for y in range(year - 1, year + _YEARS_AHEAD + 1))
+    return re.compile(
+        r"(?<![0-9])(?:"
+        rf"(?<![0-9][^\w\s])(?:(?:{years}){_SEP}{_DAY}{_SEP}{_DAY}"
+        rf"|{_DAY}{_SEP}{_DAY}(?:{_SEP}(?:{years})|[^\w\s:](?:{short})))"
+        rf"|{_DAY}\s?\.\s?{_DAY}\.|{_DAY}\.(?:{years})|(?:{years})"
+        r"|(?<![0-9][.,])[0-9]{1,3}(?:\.[0-9]{3})?,[0-9]{2}"
+        r")(?![0-9])"
+    )
+
+
+def _birth_forms(born: date) -> str:
+    """The usual ways to write the day of one birth, for a text as `_plain` writes it; the one place that knows them.
+
+    Day and month together count, whatever year stands there or none; day and month in digits also swapped. Without a
+    year two numbers need a mark: "3, 4 Kinder" is no date. Not known are words between the two ("3. im April")
+    and numbers written out ("drei vier").
+    """
+    day, month, year = f"0?{born.day}", f"0?{born.month}", str(born.year)
+    name, end = f"(?:{_MONTHS[born.month - 1]})(?![^\\W\\d_])", "(?![0-9]|:[0-9])"
+    gap, mark = r"[^\w#]{1,5}", r"[^\w#,]{0,2}[./|–—-][^\w#,]{0,2}"
+    any_year = r"(?:(?:19|20)[0-9]{2}|[0-9]{2})" + end
+    spoken = f"{_ORDINALS[born.day - 1]}e[nrsm]?"
+    spoken_month = rf"{_ORDINALS[born.month - 1]}e[nrsm]?(?![^\W\d_])"
+    forms = [f"{a}{gap}{b}{gap}{any_year}" for a, b in ((day, month), (month, day))]
+    forms += [f"{a}{mark}{b}{end}" for a, b in ((day, month), (month, day))]
+    forms += [rf"(?:19|20)[0-9]{{2}}{gap}{a}{gap}{b}{end}" for a, b in ((day, month), (month, day))]
+    forms += [rf"{day}(?:t?e[nrs]?)?[^\w#]{{0,5}}{name}", f"{year}{gap}{day}{gap}{name}"]
+    forms += [rf"{day}\.[^\w#]{{0,4}}{spoken_month}"]
+    words = [rf"{spoken}{gap}(?:{name}|{spoken_month}|{month}\.)"]
+    words += [f"{name}{gap}(?:(?:19|20)[0-9]{{2}}{gap})?{day}{end}"]
+    words += [f"{name}{gap}{spoken}(?![^\\W\\d_])"]
+    return rf"(?<![0-9])(?:{'|'.join(forms)})|(?<![^\W_])(?:{'|'.join(words)})"
+
+
+def _full_dates() -> re.Pattern[str]:
+    """A day, a month and a year in a row: any date, for a text as `_plain` writes it."""
+    gap, year = r"[^\w#,]{1,3}", "(?:(?:19|20)[0-9]{2}|[0-9]{2})(?![0-9])"
+    name, spoken = f"(?:{'|'.join(_MONTHS)})", f"(?:{'|'.join(_ORDINALS)})e[nrsm]?"
+    month = rf"(?:{gap}(?:{_DAY}|{spoken}){gap}|[^\w#]{{0,5}}{name}[^\w#]{{1,5}})"
+    return re.compile(
+        rf"(?<![0-9])(?:{_DAY}(?:t?e[nrs]?)?{month}{year}|(?:19|20)[0-9]{{2}}{gap}{_DAY}{gap}{_DAY}(?![0-9]))"
+        rf"|(?<![^\W_]){spoken}{month}{year}"
+    )
+
+
+_FULL_DATE: Final = _full_dates()
+
+
+def _birth_months(born: date) -> str:
+    """Month and year of one birth. Beside a day they say nothing: a child may be born in the month of a normal date."""
+    month, name, year = f"0?{born.month}", f"(?:{_MONTHS[born.month - 1]})(?![^\\W\\d_])", str(born.year)
+    gap, end = r"[^\w#]{1,5}", "(?![0-9]|:[0-9])"
+    forms = [f"{month}{gap}{year}{end}", f"{year}{gap}(?:{month}{end}|{name})", rf"{month}\s?/\s?{year[2:]}{end}"]
+    words = [rf"{name}\s?['’]?{year[2:]}(?=\s{{0,3}}(?:[,.;!?)]|$))", rf"{name}[^\w#]{{0,5}}{year}{end}"]
+    return rf"(?<![0-9])(?:{'|'.join(forms)})|(?<![^\W_])(?:{'|'.join(words)})"
+
+
+class _Births(NamedTuple):
+    days: re.Pattern[str]
+    months: re.Pattern[str]
+
+
+def _births(dates: Sequence[date]) -> _Births | None:
+    if not dates:
+        return None
+    return _Births(*(re.compile("|".join(map(forms, dates))) for forms in (_birth_forms, _birth_months)))
+
+
+def _tells_birth(text: str, births: _Births) -> bool:
+    return births.days.search(text) is not None or births.months.search(_FULL_DATE.sub("#", text)) is not None
+
+
+_NUMBER_RUN: Final = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+)*")
+_DATE_BEFORE: Final = re.compile(r"[0-9]\.[0-9]{1,2}\.\Z")
+_FOUR_DIGITS: Final = re.compile(r"[0-9]{4}")  # alone only a coming year, which `_long_numbers` has taken out
+# parts of a listed name that say nothing about who or what it is; alone they may leave
+_NO_NAME: Final = frozenset(
+    """a am an auf aus bei beim da das de del dem den der des di die du e ein eine einem einen einer eines fuer
+    hinter ihr ihre im in la le mit nach neben ob oder of och ohne op te ten ter the ueber und unser unsere unserem
+    unseren unserer unter van vom von vor y zu zum zur
+    herr herrn hr hrn frau fr fraeulein frl familie familien fam tante onkel dr doktor prof professor med dent
+    vet""".split()
+)
+_KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
+_HOUSE: Final = re.compile(  # what a place is, not which one
+    r"(?:kitas?|kinderg(?:arten|artens|aerten)|schul(?:e|en)?|praxis|praxen|haus|hauses|haeusern?|zentr(?:um|ums|en)"
+    r"|vereine?|vereine?[ns]|kind|kinde[rs]|kindern|jugend|medizin|heilkunde)+"
+    r"|kindertagesstaette|krippe|hort|tagesmutter|grundschule|musikschule|schwimmschule|sportverein|turnverein"
+    r"|gemeinschaftspraxis|zahnarztpraxis|arztpraxis|klinik|krankenhaus|apotheke|strasse|str|stadt|bad|sankt|st"
+    r"|turnhalle|kirche|gemeinde|buero|amt"
+)
+_ENDING: Final = "(?:s|es|n|en|ens)?"
+_NO_SMALL_NAME: Final = re.compile(  # ordinary words that look like the small form of a listed name
+    "(?:kirchen|maerchen|maedchen|brunchen|jaeckchen|matschen|solchen|haehnchen|plaetzchen|wuerstchen)s?"
+)
+
+
+def _plain(text: str) -> str:
+    """The form in which names are compared: no case, ä as ae, ß as ss, no accents."""
+    text = unicodedata.normalize("NFC", text).casefold().translate(_UMLAUTS)
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def _small_forms(part: str) -> Iterator[str]:
+    """ "roes", "ros" and "rose" of "rose", before "chen" and "lein"."""
+    for stem in {part, re.sub(r"[aeiouy]$", "", part)}:
+        yield from {stem, re.sub(r"a(?=u[^aeiou]*$)|(?<!a)[aou](?=[^aeiou]*$)", r"\g<0>e", stem)}
+
+
+def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
+    """Every listed name and every part of one that tells who or what it is, with the endings a name may have."""
+    forms: set[str] = set()
+    for name in names:
+        person = name.art.casefold() == "person"
+        for written in (name.name, *name.spitznamen):
+            parts = re.findall(r"[0-9]+|[^\W\d_]+", _plain(written))
+            if not parts:
+                continue
+            forms.add(r"\W{0,4}".join(parts) + _ENDING)
+            for part in parts:
+                if len(parts) > 1 and (len(part) < 2 or part.isdigit() or part in _NO_NAME):
+                    continue
+                if len(parts) > 1 and (part in _KIN if person else _HOUSE.fullmatch(part)):
+                    continue
+                forms.add(part + _ENDING)
+                forms |= {f"{stem}(?:chen|lein)s?" for stem in _small_forms(part) if len(stem) > 2}
+    return re.compile(rf"(?<![^\W\d_])(?:{'|'.join(sorted(forms))})(?![^\W\d_])") if forms else None
+
+
+def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
+    """Does a sentence start at this word, so that it may have a capital? The rule is the filter's own.
+
+    A mistake in it must not open both layers: here a mark or a line break has to stand before the word as well.
+    """
+    end = before.end if before else 0
+    if before and not any(mark in text[end:start] for mark in ".!?:\n"):
+        return False
+    # the point of "24.12." belongs to the date, as in the filter
+    date_end = end + 1 if _DATE_BEFORE.search(text, max(0, end - 5), end + 1) else 0
+    if _starts_sentence(text, before, start, date_end):
+        return True
+    return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
+
+
+def _opens(front: str) -> bool:
+    """Does a new sentence start behind this text? A day there is one, elsewhere it may be a street: "Alter Sonntag 7h".
+
+    A line is new only behind a finished one, else "Straße des" could stand there.
+    """
+    before = front.rstrip()
+    gap = front[len(before) :]
+    if not before or gap.count("\n") > 1:
+        return True
+    end = _SENTENCE_END.search(before[-40:])
+    if end is not None and (word := end["word"]):
+        if _plain(word) in _ABBREVIATIONS | _TITLES or _STREET_WORD.fullmatch(word):  # "Lange Straße. 17. Juni 7h"
+            return False
+    return gap != "" and (end is not None or before[-1] in "!?" or (before[-1] == ":" and "\n" in gap))
+
+
+def _hours(text: str) -> set[int]:
+    """The places of the times of day at which an "h" is an hour, because the text says so."""
+    found: set[int] = set()
+    start = 0
+    while hour := _HOURS.search(text, start):
+        front, start = text[: hour.start()], hour.end()
+        if hour["day"] is not None:
+            if not _opens(front):
+                start = hour.end("day")  # an hour with minutes may stand behind it
+                continue
+        elif (hour["clear"] and _FIRST_PART.search(front[-40:])) or (
+            _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front[-40:])
+        ):
+            continue
+        found.update(range(*hour.span()))
+    return found
+
+
+def _is_safe_text(
+    text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
+) -> bool:
+    """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
+    if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
+        return False
+    marked = _PLACEHOLDER.sub(lambda m: {"DATUM": "§", "UNBEKANNT": "¤"}.get(m.group().partition("_")[0], "#"), text)
+    rest = re.sub("[§¤]", "#", marked)
+    if "_" in rest:
+        return False
+    hours = _hours(marked)
+    before: _Token | None = None  # the word, number or placeholder before
+    for found in _PIECE.finditer(rest):
+        word = found.group()
+        if word == "h" and found.start() in hours:
+            before = _Token(found.start(), found.end(), "word", "hour")  # a sentence may start behind it
+            continue
+        starts = _may_start(rest, before, found.start(), word)
+        kind = "number" if word.isdigit() else "word"
+        before = _Token(found.start(), found.end(), kind, "name" if word == "#" else _plain(word))
+        if not word.isalpha() or is_known(word, starts) or _plain(word) in confirmed:
+            continue
+        if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
+            return False
+    if _HOUSE_NUMBER.search(_TIME.sub("#", marked)):
+        return False
+    timeless = _TIME.sub("#", rest)
+    if births is not None and _tells_birth(_plain(timeless), births):
+        return False
+    runs = _NUMBER_RUN.findall(_long_numbers(now.year).sub("#", timeless))
+    if any(sum(c.isdigit() for c in run) > _MOST_DIGITS or _FOUR_DIGITS.search(run) for run in runs):
+        return False
+    return listed is None or all(_NO_SMALL_NAME.fullmatch(m.group()) for m in listed.finditer(_plain(rest)))
+
+
+def _is_age(years: object) -> bool:
+    return type(years) is int and 0 <= years <= 130  # never a year of birth
+
+
+def _are_numbered(placeholders: set[str]) -> bool:
+    """True if every kind is numbered 1, 2, 3 ... without a gap, so that no other number can hide in a placeholder."""
+    found: dict[str, set[int]] = {}
+    for placeholder in placeholders:
+        kind, _, number = placeholder.partition("_")
+        found.setdefault(kind, set()).add(int(number))
+    return all(numbers == set(range(1, len(numbers) + 1)) for numbers in found.values())
+
+
+def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence[str], now: date) -> bool:
+    """The last check of the finished bytes. Whatever it cannot read is not safe."""
+    try:
+        head, tail = _FRAMES[run]
+        middle = body[len(head) : len(body) - len(tail)]
+        if body != head + middle + tail:  # model, instruction, schema, effort, limits: what this file was loaded with
+            return False
+        content = json.loads(middle)
+        user = json.loads(content)
+        if _compact(content).encode() != middle or _compact(user) != content:  # nothing beside the parsed values
+            return False
+        listed, confirmed = _name_forms(names), frozenset(map(_plain, plain_words))
+        births = _births([name.geburtsdatum for name in names if name.geburtsdatum is not None])
+        today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
+        placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
+        return (
+            user == {}
+            and today in {_day_text(day) for day in _todays(now)}
+            and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
+            and all(_is_safe_text(text, listed, births, confirmed, now) for text in texts.values())
+            and _are_numbered(placeholders)
+            and (ages is None or (set(ages) <= placeholders and all(map(_is_age, ages.values()))))
+            and (birthday is None or (run == "durchdenken" and _BIRTHDAY.fullmatch(birthday) is not None))
+        )
+    except Exception:
+        return False
+
+
+def _day_text(day: date) -> str:
+    return f"{WEEKDAYS[day.weekday()]}, {day:%d.%m.%Y}"
+
+
+def _todays(now: date) -> tuple[date, date]:
+    """What a caller may call today: a message sent before midnight may be asked about after it."""
+    return now, now - timedelta(days=1)
+
+
+def _compact(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+# ---- the door --------------------------------------------------------------------------------------------------------
+
+
+class RunSettings(NamedTuple):
+    system: str
+    schema: str  # JSON text: nothing can change a part of it
+    effort: str
+    max_tokens: int  # with the thinking
+    seconds: float  # for the call with its retry
+    filtered_as: str  # the run the text was filtered for: what may leave depends on it
+
+
+RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
+    {
+        "verstehen": RunSettings(verstehen.SYSTEM, _compact(verstehen.SCHEMA), "low", 4096, 20.0, "verstehen"),
+        "durchdenken": RunSettings(
+            durchdenken.SYSTEM, _compact(durchdenken.SCHEMA), "medium", 16000, 30.0, "durchdenken"
+        ),
+        "wochenausblick": RunSettings(
+            wochenausblick.SYSTEM, _compact(wochenausblick.SCHEMA), "high", 16000, 30.0, "wochenausblick"
+        ),
+        "vorbereiten": RunSettings(
+            vorbereiten.SYSTEM, _compact(vorbereiten.SCHEMA), "medium", 16000, 30.0, "vorbereiten"
+        ),
+        "probe": RunSettings(probe.SYSTEM, _compact(probe.SCHEMA), "low", 4096, 20.0, "verstehen"),
+    }
+)
+
+
+def _body(settings: RunSettings, text: str) -> bytes:
+    schema = json.loads(settings.schema)
+    return _request_body(settings.system, text, schema, effort=settings.effort, max_tokens=settings.max_tokens)
+
+
+def _frame(settings: RunSettings) -> tuple[bytes, bytes]:
+    """The request before and after its user text."""
+    head, _, tail = _body(settings, "").partition(b'"content":""}]')
+    return head + b'"content":', b"}]" + tail
+
+
+_FRAMES: Final = MappingProxyType(dict(zip(RUN_SETTINGS, map(_frame, RUN_SETTINGS.values()), strict=True)))
+
+
+def _is_storable(value: object) -> bool:
+    """True if no text in a parsed answer, name or value, has a NUL or half a character ("\\u0000", "\\ud800")."""
+    if isinstance(value, dict):
+        return all(_is_storable(k) and _is_storable(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(map(_is_storable, value))
+    return not (isinstance(value, str) and _NO_TEXT.search(value))
+
+
+def _is_good_json(text: str) -> bool:
+    """True if an answer is one JSON object, read strictly, and every text in it can be stored."""
+    try:
+        data = _strict_loads(text)
+        return isinstance(data, dict) and _is_storable(data)
+    except _Abort, RecursionError:
+        return False
+
+
+def _berlin_today() -> date:
+    return datetime.now(_BERLIN).date()
+
+
+_monotonic: Final = time.monotonic
+
+
+class _OpenDoor:
+    """What belongs to the process until its next start: the transport with its key, the requests of this day, a pause.
+
+    For one thread. `log` gets one line per call and one when Claude is switched off: fixed words and numbers, never a
+    text.
+    """
+
+    def __init__(self, transport: _Transport | None, log: Callable[[str], None]) -> None:
+        self._transport = transport
+        self._log = log
+        self._day = _berlin_today()
+        self._days = {self._day}  # every day that was seen: none of them starts a second count
+        self._sent_before = 0  # requests of the transport before this day; it counts each one before it is sent
+        self._paused_until = float("-inf")
+        self._told = False
+        self._results: Counter[str] = Counter()
+        self._tell()
+
+    def stats(self) -> dict[str, Any]:
+        sent = self._transport.stats() if self._transport else {}
+        return {
+            "results": dict(self._results),
+            "requests": sent.get("requests", 0),
+            "input_tokens": sent.get("input_tokens", 0),
+            "output_tokens": sent.get("output_tokens", 0),
+            "statuses": sent.get("statuses", {}),
+        }
+
+    def _off(self) -> Reason | None:
+        return self._transport._off if self._transport else "key"
+
+    def _say(self, line: str) -> None:
+        with contextlib.suppress(Exception):  # a log that is gone must not cost the answer
+            self._log(line)
+
+    def _tell(self) -> None:
+        """One notice, not one per call."""
+        if (reason := self._off()) is not None and not self._told:
+            self._told = True
+            self._say(f"claude off until restart: {reason}")
+
+    def _call(self, run: str, filtered: Filtered, today: date) -> Answer | Failed:
+        body = request_bytes(run, filtered, today)  # refuses whatever the filter did not build
+        before, start = self.stats(), _monotonic()
+        result = self._try(run, body, filtered, today)
+        after, seconds = self.stats(), _monotonic() - start
+        word = result.reason if isinstance(result, Failed) else "ok"
+        self._results[word] += 1
+        statuses = Counter(after["statuses"]) - Counter(before["statuses"])
+        line = [f"claude {run} {word}", f"status={','.join(map(str, statuses.elements())) or '-'}"]
+        line.append(f"ms={round(seconds * 1000)}")
+        line += [
+            f"{short}={after[key] - before[key]}" for short, key in (("in", "input_tokens"), ("out", "output_tokens"))
+        ]
+        kinds = filtered.counts
+        self._say(" ".join(line + [f"{kind}={kinds[kind]}" for kind in sorted(kinds)]))
+        self._tell()
+        return result
+
+    def _try(self, run: str, body: bytes, filtered: Filtered, today: date) -> Answer | Failed:
+        if self._transport is None:
+            return Failed("key")
+        if (off := self._off()) is not None:
+            return Failed(off)
+        if _monotonic() < self._paused_until:
+            return Failed("budget")
+        now = _berlin_today()
+        if today not in _todays(now):
+            return Failed("date")
+        if now > self._day and now not in self._days:  # a calendar that goes to and fro opens no new count
+            self._sent_before = self._transport.stats()["requests"]
+        self._day = now
+        self._days.add(now)
+        left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
+        if left < 1:
+            return Failed("limit")
+        if not _is_safe(body, run, filtered.names, filtered.plain_words, now):
+            return Failed("blocked")
+        answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
+        if isinstance(answer, Failed):
+            if answer.reason == "budget":
+                self._paused_until = _monotonic() + PAUSE
+            return answer
+        return answer if _is_good_json(answer.text) else Failed("answer")
+
+
+_open_door: _OpenDoor | None = None  # set once by `Door`; only tests put it back
+
+
+class Door:
+    """The one door of this process, an empty handle: nothing a caller holds leads to the transport or its counters.
+
+    `key_file` holds the key, `log` gets the lines of `_OpenDoor`. A second door is refused, because the limit of a day,
+    the pause and "off until restart" must hold for the whole process.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, key_file: str, log: Callable[[str], None]) -> None:
+        global _open_door
+        if _open_door is not None:
+            raise RuntimeError("one door per process")
+        transport = None
+        with contextlib.suppress(KeyRefusedError):
+            transport = _Transport(_read_key(key_file))
+        _open_door = _OpenDoor(transport, log)
+
+    def __repr__(self) -> str:
+        return "Door()"
+
+    def stats(self) -> dict[str, Any]:
+        """Only numbers under fixed words."""
+        return _open_door.stats() if _open_door else {}
+
+
+def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
+    """The finished request, as `ask` sends it. Nothing is sent: the release gate hashes it for fixed probe texts."""
+    if type(filtered) is not Filtered:
+        raise TypeError("only a filtered value")
+    if type(today) is not date:
+        raise TypeError("today must be a date")
+    settings = RUN_SETTINGS.get(run)
+    if settings is None or filtered.run != settings.filtered_as:
+        raise ValueError("unknown run, or filtered for another one")
+    texts = {str(n): text for n, text in enumerate(filtered.texts, 1)}
+    values = (_day_text(today), texts, dict(filtered.ages), filtered.birthday)
+    user = {label: value for label, value in zip(FIELDS, values, strict=True) if value}  # no empty label
+    return _body(settings, _compact(user))
+
+
+def ask(door: Door, run: str, filtered: Filtered, today: date) -> Answer | Failed:
+    """Send one filtered request and return its answer. The only way to the Claude API.
+
+    The last check takes the names and the confirmed words from the filtered value, so no caller can open it. A wrong
+    call raises and sends nothing. The placeholders stay in the answer: `privacy.restore` puts the names back.
+    """
+    if type(door) is not Door or _open_door is None:
+        raise TypeError("a door is needed")
+    return _open_door._call(run, filtered, today)

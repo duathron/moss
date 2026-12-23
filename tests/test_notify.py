@@ -560,6 +560,29 @@ def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arriv
     assert len(live.to(M2)) == 2
 
 
+@pytest.mark.parametrize("last", [None, "2027-01-31"])
+def test_g6_a_week_the_channel_refused_is_caught_up_on_monday(live: Live, last: str | None) -> None:
+    propose(live.w, idea("Zeltlager"), by=None)
+    if last is not None:
+        memory.set_marker(live.w.conn, f"weekly-{M1}", last)
+    tries: list[str] = []
+
+    def fail(member: int, text: str) -> None:
+        if member == M1 and text.startswith(WEEK):
+            tries.append(f"{datetime.fromtimestamp(live.now, scheduler.TZ):%a %H:%M}")
+            if tries[-1].startswith("Sun"):
+                raise OSError
+
+    live.before = fail
+    start = int(at("02-07 18:00").timestamp())
+    for minute in range(29 * 60):
+        live.now = start + 60 * minute
+        live.round.run(live.now)
+    assert tries == ["Sun 18:00", "Sun 18:02", "Sun 18:12", "Sun 19:12", "Sun 20:12", "Mon 18:00"]
+    assert live.mark(f"weekly-{M1}") == "2027-02-08"
+    assert [who for who, _, text in live.sent if "beide: „Zeltlager“" in text] == [M2, M1]
+
+
 def test_g6_nothing_goes_out_if_it_cannot_be_noted(live: Live, caplog: pytest.LogCaptureFixture) -> None:
     busy(live)
     live.w.conn.execute("CREATE TRIGGER t BEFORE INSERT ON app_meta BEGIN SELECT RAISE(ABORT, 'Quastenflosser'); END")

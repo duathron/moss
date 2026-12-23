@@ -148,6 +148,8 @@ class Round:
         if row is None or state.paused_until(self._conn, member, now) is not None:
             return
         message = f"{at.date()}-{member}-{_KINDS.index(kind)}-{number}"
+        if self._failed.get(message, 0) >= MAX_TRIES:
+            return
         before, _, tries = (memory.marker(self._conn, "sending") or _NOTHING).rpartition("-")
         tried = max(int(tries) if before == message else 0, self._not_noted.get(message, 0))
         if tried < 2:
@@ -164,7 +166,7 @@ class Round:
                 log.warning("message not sent: %s", type(exc).__name__)
                 failed = self._failed[message] = self._failed.get(message, 0) + 1
                 self._later[member] = now + WAITS[min(failed, len(WAITS)) - 1]
-                if failed >= MAX_TRIES:
+                if failed >= MAX_TRIES and kind != "weekly":  # a week stays due: the next evening catches up
                     self._give_up(message, done)
                 else:
                     memory.set_marker(self._conn, "sending", _NOTHING)
@@ -213,8 +215,11 @@ class Round:
 
     def _weekly(self, member: int, at: datetime) -> None:
         key, today = f"weekly-{member}", at.date()
-        if not scheduler.briefing_due("weekly", at, self._day_of(key)):
+        last = self._day_of(key)
+        if not scheduler.briefing_due("weekly", at, last):
             return
+        if last is None:  # the very first one is caught up too, if it does not get out today
+            self._mark(key, today - timedelta(days=1))
 
         def over() -> None:
             self._mark(key, today)

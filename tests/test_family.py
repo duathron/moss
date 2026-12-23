@@ -10,7 +10,7 @@ import pytest
 from confirm_world import M1, M2, NOW, World
 from memory_world import active, add, person, plan, set_status
 
-from moss import family, memory
+from moss import family, memory, privacy
 from moss.memory import Fact, Word
 from moss.privacy import Filtered, Name, NotSent, Piece, is_health, outgoing, restore
 
@@ -270,8 +270,7 @@ def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, wh
     ("name", "word"),
     [
         ("Ina", "Chinapfanne"),  # no shortest length: the price is a placeholder too many
-        ("Rose", "Röschenparty"),  # the small form has other letters
-        ("Rose", "Lieblingsröschen"),
+        ("Rose", "Röschenparty"),  # the small form has other letters: here only the filter itself sees the name
     ],
 )
 def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str) -> None:
@@ -280,12 +279,192 @@ def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str
     assert family.for_filter(w.conn)[1] == ()
 
 
+def test_d1_known_a_small_form_behind_another_word_is_not_seen(w: World) -> None:
+    """Known: neither the filter nor the listed spelling finds Rose here. A parent has to call this word ordinary."""
+    active(w.conn, person("Rose", nicknames=()))
+    assert placeholders(w.conn, "Kuchen für Lieblingsröschen") == {"UNBEKANNT": 1}
+    answer(w, M1, "Lieblingsröschen", is_name=False)
+    assert family.for_filter(w.conn)[1] == ("Lieblingsröschen",)
+
+
+# E-1, E-2: the filter itself is asked, so its exceptions and its short forms count here too
+
+
+def looks_like_a_small_form() -> list[tuple[str, str]]:
+    """Each word the filter does not read as a small form, with every name its letters would lead to."""
+    pairs = [(word, stem) for word in privacy._NO_SMALL_FORM for stem in privacy._without_diminutive(word)]
+    return sorted({(word.title(), stem.title()) for word, stem in pairs if len(stem) > 2})
+
+
+def test_e1_no_called_name_covers_another_one_that_the_filter_does_not_find_through_it(w: World) -> None:
+    """All pairs from the filter's own list ("Kirchen" and "Kira"), and the ones of the reviews with umlauts."""
+    typed = [
+        ("Plätzchen", "Platz"),
+        ("Hähnchen", "Hahn"),
+        ("Jäckchen", "Jack"),
+        ("Mädchen", "Mady"),
+        ("Märchen", "Mara"),
+    ]
+    pairs = [*looks_like_a_small_form(), *typed]
+    assert {word.lower() for word, _ in pairs} >= privacy._NO_SMALL_FORM and ("Kirchen", "Kira") in pairs
+    for first, second in (order for pair in pairs for order in permutations(pair)):
+        people = family._people((first, second), [])
+        assert sorted(n.name for n in people) == sorted((first, second))
+        for word in (first, second):
+            pieces = [Piece(text=f"Morgen kommt {word}", private=False, health=False, creator=1)]
+            pieces += [Piece(text=f"{word} kommt", private=False, health=False, creator=1)]
+            today = date(2027, 1, 15)
+            result = outgoing("verstehen", pieces, names=people, plain_words=(), asked_by=1, today=today, birthday=None)
+            assert isinstance(result, Filtered)
+            assert result.texts == ("Morgen kommt PERSON_1", "PERSON_1 kommt"), (first, second)
+
+
+@pytest.mark.parametrize("member_id", [M1, M2])
+@pytest.mark.parametrize(
+    "words",
+    [
+        order
+        for pair in [
+            ("Kirchen", "Kira"),
+            ("Plätzchen", "Platz"),
+            ("Hähnchen", "Hahn"),
+            ("Jäckchen", "Jack"),
+            ("Mädchen", "Mady"),
+            ("Märchen", "Mara"),
+            ("Brunchen", "Bruno"),
+            ("Heinlein", "Hein"),
+            ("Gretchen", "Greta"),
+            ("Quimbelchen", "Quimbel"),
+            ("Röschen", "Rose"),
+        ]
+        for order in permutations(pair)
+    ],
+)
+def test_e1_two_called_names_are_two_people_unless_one_is_the_genitive(
+    w: World, words: tuple[str, str], member_id: int
+) -> None:
+    for asked, word in zip((member_id, M1 + M2 - member_id), words, strict=True):
+        answer(w, asked, word, is_name=True)
+    text = "{} und {} kommen".format(*words)
+    result = sent(w.conn, text)
+    assert result.texts == ("PERSON_1 und PERSON_2 kommen",)
+    assert restore(result, [(result.texts[0], 100)]) == (text,)
+    assert [sent(w.conn, f"Morgen kommt {word}").texts for word in words] == [("Morgen kommt PERSON_1",)] * 2
+
+
+@pytest.mark.parametrize("member_id", [M1, M2])
+@pytest.mark.parametrize("name_first", [True, False])
+@pytest.mark.parametrize(
+    ("street", "word"),
+    [
+        (street, word)
+        for street, words in {
+            "Lindenstraße": ["Lindenstrparty", "Lindenstrfest", "Vorlindenstr", "Lindenstraßenfest", "Lindenstr"],
+            "Lindenstrasse": ["Lindenstrfest", "Vorlindenstr"],
+            "Lindenstr": ["Lindenstraßenfest", "Lindenstrfest", "Vorlindenstraße"],
+            "Lindenstraßenbahn": ["Vorlindenstraßenbahn"],
+        }.items()
+        for word in words
+    ],
+)
+def test_e2_a_listed_street_counts_in_its_long_and_its_short_form(
+    w: World, street: str, word: str, name_first: bool, member_id: int
+) -> None:
+    def the_street() -> None:
+        active(w.conn, Fact("place", street))
+
+    def the_word() -> None:
+        answer(w, member_id, word, is_name=False)
+
+    for step in (the_street, the_word) if name_first else (the_word, the_street):
+        step()
+    answer(w, member_id, "Strandquimbel", is_name=False)
+    assert family.for_filter(w.conn)[1] == ("Strandquimbel",)
+    assert "inden" not in sent(w.conn, f"Treffen beim {word}").texts[0]
+
+
+def test_e2_two_words_that_are_one_listed_name_together_stay_hidden(w: World) -> None:
+    active(w.conn, person("Rosemarie", nicknames=()))
+    for word in ("Rose", "Marie"):
+        answer(w, M1, word, is_name=False)
+    assert placeholders(w.conn, "Kuchen für Rose Marie") == {"KIND": 1}
+
+
+def test_e1_a_called_name_of_two_letters_does_not_hide_every_word_with_the_first(w: World) -> None:
+    answer(w, M1, "As", is_name=True)
+    answer(w, M2, "Halmaturnier", is_name=False)
+    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    assert sent(w.conn, "Morgen kommt As").texts == ("Morgen kommt PERSON_1",)
+
+
+def test_e1_a_called_name_the_filter_would_let_through_stops_everything(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer(w, M1, "Stark", is_name=True)
+    assert len(family.for_filter(w.conn)[0]) == 1
+    monkeypatch.setattr(family, "_people", lambda called, listed: [])
+    with pytest.raises(ValueError) as info:
+        family.for_filter(w.conn)
+    assert_empty(info.value)
+
+
+def test_e1_a_fault_in_the_filter_gives_no_list(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    answer(w, M1, "Halmaturnier", is_name=False)
+    monkeypatch.setattr(privacy, "_items", None)
+    with pytest.raises(ValueError) as info:
+        family.for_filter(w.conn)
+    assert_empty(info.value)
+
+
+@pytest.mark.parametrize("word", ["🎉", "Fieber"])
+def test_a_word_the_filter_drops_or_stops_is_not_handed_on_and_no_fault(w: World, word: str) -> None:
+    answer(w, M1, word, is_name=False)
+    assert family.for_filter(w.conn) == ((), ())
+    answer(w, M1, "Halmaturnier", is_name=False)
+    assert family.for_filter(w.conn) == ((), ("Halmaturnier",))
+
+
+@pytest.mark.parametrize("word", ["🎉", "?!", "18.05."])
+def test_a_called_name_without_a_word_in_it_is_no_fault(w: World, word: str) -> None:
+    answer(w, M1, word, is_name=True)
+    assert len(family.for_filter(w.conn)[0]) == 1
+
+
+def test_a_confirmed_word_the_filter_knows_only_at_the_start_of_a_sentence_is_handed_on(w: World) -> None:
+    assert placeholders(w.conn, "Morgen kommt Stark") == {"UNBEKANNT": 1}
+    answer(w, M1, "Stark", is_name=False)
+    assert sent(w.conn, "Morgen kommt Stark").texts == ("Morgen kommt Stark",)
+
+
+def test_a_word_shared_by_two_entries_is_not_ordinary_either(w: World) -> None:
+    active(w.conn, person("Rose", nicknames=()))
+    active(w.conn, Fact("place", "Rose"))
+    answer(w, M1, "Röschenparty", is_name=False)
+    assert family.for_filter(w.conn)[1] == ()
+
+
+def test_e3_known_the_way_back_writes_the_form_the_parent_was_asked_about(w: World) -> None:
+    """Known: the filter keeps one spelling for a person. Nothing leaves; `as_typed` gives the typed word."""
+    answer(w, M1, "Starks", is_name=True)
+    result = sent(w.conn, "Stark kommt morgen")
+    assert restore(result, [(result.texts[0], 100)]) == ("Starks kommt morgen",)
+    assert privacy.as_typed(result, 0, 0, len("PERSON_1")) == "Stark"
+
+
 def test_d1_a_called_short_form_of_a_street_counts(w: World) -> None:
     active(w.conn, Fact("place", "Quimbelstraße"))
     answer(w, M1, "Quimbelstr", is_name=True)
     answer(w, M1, "Quimbelstrfest", is_name=False)
     names, plain_words = family.for_filter(w.conn)
     assert ([n.name for n in names], plain_words) == (["Quimbelstraße", "Quimbelstr"], ())
+
+
+@pytest.mark.parametrize("word", ["Quimbelstraße", "Quimbelstrasse"])
+def test_d1_a_called_street_in_the_listed_spelling_is_no_second_entry(w: World, word: str) -> None:
+    active(w.conn, Fact("place", "Quimbelstraße"))
+    answer(w, M1, word, is_name=True)
+    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Quimbelstraße"]
+    assert placeholders(w.conn, "Treffen in der Quimbelstraße") == {"ORT": 1}
 
 
 def test_d1_ordinary_words_still_pass(w: World) -> None:
@@ -331,9 +510,9 @@ def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
 
 
 @pytest.mark.parametrize(
-    "words", [w for pair in product(["Quimbel"], ["Quimbels", "Quimbelchen", "Quimbel's"]) for w in permutations(pair)]
+    "words", [w for pair in product(["Quimbel"], ["Quimbels", "Quimbel's", "Quimbel'"]) for w in permutations(pair)]
 )
-def test_d4_two_forms_of_a_called_name_are_one_person(w: World, words: tuple[str, str]) -> None:
+def test_d4_a_called_name_and_its_genitive_are_one_person(w: World, words: tuple[str, str]) -> None:
     for member_id, word in zip((M1, M2), words, strict=True):
         answer(w, member_id, word, is_name=True)
     names, _ = family.for_filter(w.conn)

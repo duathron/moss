@@ -1,7 +1,7 @@
 """Part V5, task 3: `think` and `refine` with a real store and the real filter."""
 
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import astuple, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -26,10 +26,10 @@ from thinking_store import (
     stored,
     tag,
 )
-from thinking_world import question, step
+from thinking_world import MIKA, question, step
 
 from moss import claude, memory, thinking
-from moss.memory import SHARED, Fact, Step, Word
+from moss.memory import SHARED, Fact, Plan, Step, Word
 from moss.privacy import Filtered, Name, NotSent
 from moss.thinking import CalendarEntry, Order, Result
 
@@ -1132,25 +1132,19 @@ def test_f22_a_parents_own_day_in_the_old_title_still_counts(conn: sqlite3.Conne
 
 
 BOUND = (
-    ("Oma Ernas 72. Geburtstag", None, "13."),
-    ("Geburtstag Oma Erna", None, "13."),
-    ("Oma Erna hat Geburtstag", None, "13."),
-    ("Oma Erna wird 72.", None, "13."),
-    ("Oma Erna wird 72 Jahre alt", None, "13."),
-    ("Ernas Geburtstag planen", None, "13."),
-    ("Den Geburtstag von Mika im Zoo planen", None, "04."),
-    ("Mikis 6. Geburtstag mit acht Kindern", None, "04."),
-    ("Kuchen backen. Mika hat Geburtstag", None, "04."),
+    *((text, None, "13.") for text in ("Oma Ernas 72. Geburtstag", "Oma Erna hat Geburtstag", "Oma Erna wird 72.")),
+    *((text, None, "13.") for text in ("Oma Erna wird 72 Jahre alt", "Ernas Geburtstag planen")),
+    *((text, None, "04.") for text in ("Mikas Geburtstag", "Bitte plane Mikas 6. Geburtstag", "Mika wird 1 Jahr alt")),
+    *((text, None, "04.") for text in ("Den Geburtstag von Mika feiern", "Mika hat bald Geburtstag!", "Mika wird 7")),
+    *((text, None, "04.") for text in ("Kuchen backen. Mika hat Geburtstag", "Mikis Geburtstag. Am See, mit Paul")),
+    ("Kuchen backen.\nMikas Geburtstag planen.\nEssen kochen", None, "04."),
     ("Mamas Geburtstag planen", date(2027, 6, 20), "20."),
     ("Jonas Geburtstag planen", date(2027, 3, 9), "09."),  # not stored, so it is the day of the plan
     ("Jonas' Geburtstag planen", date(2027, 3, 9), "09."),
     ("Geburtstag von Mika", date(2027, 11, 6), "06."),  # the party is on another day
     ("Geburtstag von Mika", date(2027, 2, 13), ""),  # but that one is the birthday of Erna
-    ("Paul backt zum Geburtstag von Mika", None, "04."),  # Paul is three words away
-    ("Geburtstag von Mika planen, dann Paul fragen", None, "04."),
-    ("Mika wird 1 Jahr alt", None, "04."),
+    ("Mamas Geburtstag planen", date(2027, 11, 4), ""),
 )
-BOUND += (("Mikas Geburtstag planen, es wird gekocht", None, "04."), ("Mamas Geburtstag planen", date(2027, 11, 4), ""))
 NOT_BOUND = (
     *("Mikas Geburtstag, Oma backt", "Onkels Kuchen, Mikas Geburtstag", "Mika wird 7. Und dann irgendwann wird Paul 8"),
     *("Mika ist zum Kindergeburtstag bei Paul eingeladen", "Oma Erna kommt zum Geburtstag von Paul"),
@@ -1165,7 +1159,41 @@ NOT_BOUND = (
     *("Mikas Geburtstag planen. Geburtstag von Paul auch", "Mikas Geburtstag bei Oma Erna", "Papa hat Geburtstag"),
     *("Mikas Geburtstagsfeier", "Mika feiert Geburtstag", "Mikas Geburtstag, Paul kommt", "Mamas Geburtstag"),
     *("Mika wird 7 und Oma Erna wird 72", "Mika wird 7, und das Kind von nebenan wird 8"),
+    *("Mika wird 2. beim Turnier", "Mika wird 3. Sieger", "Oma Erna wird 14. Februar abgeholt", "Geburtstag Oma Erna"),
+    *("Zum Geburtstag Oma Erna am Bahnhof abholen", "Beim Geburtstag Mika im Blick behalten", "Mika wird 2. Und dann?"),
+    *("Den Geburtstag von Mika im Zoo planen", "Mikis 6. Geburtstag mit acht Kindern", "Kauf 3. Mika hat Geburtstag"),
+    *(
+        "Paul backt zum Geburtstag von Mika",
+        "Geburtstag von Mika planen, dann Paul fragen",
+        "Geburtstag Mika. Paul wird 8",
+    ),
+    *("Mikas Geburtstag planen, es wird gekocht", "Mikas Geburtstag planen. Paul wird 8"),
+    *("Mika wird 2.\nSieger im Turnen", "Der Freund v. Mikas Geburtstag", "Mikas Geburtstag... und Paul"),
+    *("Die Freundin\nMikas Geburtstag", "Mikas Geburtstag\nPaul", "Bitte Mikas Geburtstag planen"),
 )
+FORMS = (
+    *("Mikas Geburtstag", "Mikas 7. Geburtstag", "Geburtstag von Mika", "Den Geburtstag von Mika planen"),
+    *("Bitte plane Mikas Geburtstag", "Feiern den Geburtstag von Mika", "Organisiere Mikas 7. Geburtstag"),
+    *("Mikas Geburtstag feiern", "Mikas Geburtstag vorbereiten", "Mikas Geburtstag organisieren"),
+    *("Mika hat Geburtstag", "Mika hat bald Geburtstag", "Mika wird 7", "Mika wird 7 Jahre", "Mika wird 7 Jahre alt"),
+)
+EXTRA = (
+    "Paul Oma Kuchen nicht mit am im beim bei zum für und oder von nach heute 3 3. , : ; - Bahnhof Blick Sieger".split()
+)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_f8_one_more_word_keeps_the_stored_birthday_here(form: str) -> None:
+    def day(text: str) -> tuple[int, int] | None:
+        return thinking._birthday_field([text], None, [MIKA])
+
+    assert day(form) == day(form + ".") == day(f"Kuchen backen. {form}! Mit Kerzen") == (4, 11)
+    words = form.split()
+    for extra in EXTRA:
+        for i in range(len(words) + 1):
+            text = " ".join([*words[:i], extra, *words[i:]])
+            if "Mikas 3. Geburtstag" not in text:  # that is a form too
+                assert day(text) is None, text
 
 
 @pytest.mark.parametrize(("text", "day", "field"), [*BOUND, *((text, None, "") for text in NOT_BOUND)])
@@ -1177,6 +1205,18 @@ def test_f8_a_stored_birthday_leaves_only_for_the_feast_of_that_person(
     assert (fake.sent[-1].birthday or "")[:3] == field
     if field:  # its day stands in the field alone
         assert fake.sent[-1].texts[0] == f"{thinking.SUBJECT}: {thinking.ORDER}"
+
+
+def test_f8_two_names_one_letter_apart_are_in_doubt() -> None:
+    other = Name("person", "Mikas Peters", (), "bekannt", date(2020, 5, 7))
+    for text, day in (
+        ("Mikas Geburtstag", None),
+        ("Mikas' Geburtstag", (7, 5)),
+        ("Mika hat Geburtstag", (4, 11)),
+        ("Mikas wird 7", (7, 5)),
+    ):
+        assert thinking._birthday_field([text], None, [MIKA, other]) == day
+        assert thinking._birthday_field([text], None, [other, MIKA]) == day
 
 
 @pytest.mark.parametrize("text", [text for text in NOT_BOUND if "Mika" in text or "Erna" in text])
@@ -1623,13 +1663,127 @@ def test_f35_a_deadline_of_today_stays(conn: sqlite3.Connection, fake: Fake) -> 
     assert texts(conn, result.number) == ["Karten kaufen", "Abendessen buchen"] and result.dropped_steps == 0
 
 
-def test_f35_a_day_for_a_running_plan_becomes_a_question_also_if_claude_says_nothing(
-    conn: sqlite3.Connection, fake: Fake
+def shared_words(conn: sqlite3.Connection) -> str:
+    """All that both parents can read of plans and of the words moss asks about."""
+    kinds: tuple[Any, ...] = ("plan", "word")
+    states: tuple[Any, ...] = ("proposed", "active")
+    return " ".join(str(vars_of(e.content)) for k in kinds for s in states for e in memory.entries(conn, SHARED, k, s))
+
+
+def vars_of(content: Any) -> Any:
+    if isinstance(content, Plan):
+        steps = [(s.text, f"{s.due_on:%d.%m.%Y}") for s in content.steps]
+        return content.title, content.occasion, steps, content.questions
+    return content.word
+
+
+FULL = [step(f"Sache {n} packen", "2027-02-01") for n in range(memory.MAX_STEPS)]
+MANY = [question(f"Frage {n}?") for n in range(memory.MAX_QUESTIONS)]
+LONG = [question(f"Frage {n}" + " x" * 235) for n in range(6)]  # 3000 characters for all
+KETTE = "Swarovskikette abholen"
+# why the code drops a part, and the answer with that part last
+DROPPED: dict[str, Callable[[str], dict[str, Any]]] = {
+    "behind the target": lambda e: {"schritte": [FULL[0], step(KETTE, "2027-03-12", geschenk_fuer=e)]},
+    "over": lambda e: {"schritte": [FULL[0], step(KETTE, "2027-01-10", geschenk_fuer=e)]},
+    "no day": lambda e: {"schritte": [FULL[0], step(KETTE, "2027-02-30", geschenk_fuer=e)]},
+    "health": lambda e: {"schritte": [FULL[0], step(f"{KETTE} nach dem Zahnarzt", "2027-02-12", geschenk_fuer=e)]},
+    "too many steps": lambda e: {"schritte": [*FULL, step(KETTE, "2027-02-12", geschenk_fuer=e)]},
+    "step too long": lambda e: {"schritte": [FULL[0], step(KETTE + " x" * 100, "2027-02-12", geschenk_fuer=e)]},
+    "by its words": lambda e: {"schritte": [FULL[0], step(f"Geschenk für {e} abholen", "2027-03-12")]},
+    "too many questions": lambda e: {"fragen": [*MANY, question(f"{KETTE}?", geschenk_fuer=e)]},
+    "question too long": lambda e: {"fragen": [question(KETTE + " x" * 1500 + "?", geschenk_fuer=e)]},
+    "questions too long": lambda e: {"fragen": [*LONG, question(KETTE + " x" * 100, geschenk_fuer=e)]},
+    "question of health": lambda e: {"fragen": [question(f"{KETTE} vor dem Zahnarzt?", geschenk_fuer=e)]},
+    "reason of health": lambda e: {"warum_jetzt": {"text": f"{KETTE}, dann Zahnarzt.", "geschenk_fuer": e}},
+}
+
+
+@pytest.mark.parametrize("run", ["think", "proposal", "running"])
+@pytest.mark.parametrize("why", DROPPED)
+def test_f22_a_present_that_is_dropped_reaches_nobody_else(
+    conn: sqlite3.Connection, fake: Fake, why: str, run: str
 ) -> None:
+    said = "Eine Swarovskikette für Erika am 12.02.2027 abholen."
+
+    def start(marked: bool) -> Result:
+        def reply(sent: Filtered) -> dict[str, Any]:
+            whom = tag(sent, "Erika Muster") if marked else "kein Geschenk"
+            return answer(FULL[0], fragen=[]) | DROPPED[why](whom)
+
+        fake.answers = [reply]
+        if run == "think":
+            return think(conn, order(f"Theater planen. {said}"), by=M2)
+        old = plan(steps=(Step("Programm lesen", date(2027, 2, 5), False, "open"),))
+        number = add(conn, old) if run == "proposal" else active(conn, old)
+        return refine(conn, number, said, by=M2)
+
+    result = start(marked=True)
+    assert result.is_secret and result.cause is None and result.why_now == ""
+    told = shared_words(conn)
+    assert not [w for w in ("Swarovski", "Kette", "12.02.2027", "12.03.2027", "Geschenk") if w in told], told
+    if why != "by its words":  # the same part, but nobody has marked it: that is the residual S5
+        start(marked=False)
+        assert "Swarovskikette" in shared_words(conn) and "12.02.2027" in shared_words(conn)
+
+
+def test_f22_a_dropped_present_counts_for_title_and_marks(conn: sqlite3.Connection, fake: Fake) -> None:
+    def reply(sent: Filtered) -> dict[str, Any]:
+        erika = tag(sent, "Erika Muster")
+        gone = step("Konzertkarten holen", "2027-03-12", geschenk_fuer=erika)
+        return answer(FULL[0], step(f"{erika} ablenken", "2027-02-03"), gone, titel="Theater mit Konzertkarten")
+
+    fake.answers = [reply]
+    result = think(conn, order("Theater planen"), by=M2)
+    assert result.number is None and result.why_private == "title" and shared_words(conn) == ""
+    # on the day of the parent it makes the parts private that name her
+    fake.answers = [lambda sent: reply(sent) | {"titel": "Feier", "anlass": "Feier"}]
+    result = think(conn, order("Erikas Geburtstag feiern"), by=M2)
+    assert "ablenken" not in shared_words(conn) and result.is_secret
+
+
+@pytest.mark.parametrize("settles", [False, True])
+@pytest.mark.parametrize("run", ["proposal", "running", "extension"])
+def test_f22_if_claude_says_nothing_only_the_writer_hears_of_days_and_words(
+    conn: sqlite3.Connection, fake: Fake, run: str, settles: bool
+) -> None:
+    old = plan(questions=("Wer fährt?",))
+    number = add(conn, old) if run == "proposal" else active(conn, old)
+    if run == "extension":
+        fake.answers = [answer(EATING, fragen=[question("Wer kocht?")])]
+        refine(conn, number, "Danach essen wir.")
+    asked = "Wer kocht?" if run == "extension" else "Wer fährt?"
+    before = shared_words(conn)
+
+    def silent(sent: Filtered) -> dict[str, Any]:
+        return answer(schritte=[], fragen=[], geklaert=[sent.texts.index(asked) + 1] if settles else [])
+
+    fake.answers = [silent]
+    result = refine(conn, number, "Eine Swarovskikette am 12.02.2027 abholen.", by=M2)
+    assert (result.missing, result.is_secret, result.settled) == ((date(2027, 2, 12),), True, int(settles))
+    after = shared_words(conn)
+    assert "Swarovski" not in after and "12.02.2027" not in after
+    changed = settles and run != "running"  # a confirmed plan keeps its questions
+    assert (result.cause is None) is changed and after == (before.replace(f"'{asked}',", "") if changed else before)
+    assert asked_words(conn, M2) == {"Swarovskikette"} and asked_words(conn, M1) == set()
+
+
+def test_f22_a_new_word_alone_makes_a_silent_answer_secret(conn: sqlite3.Connection, fake: Fake) -> None:
     fake.answers = [answer(schritte=[], fragen=[])]
-    result = refine(conn, active(conn, plan()), "Am 12.02.2027 ist etwas.")
-    (asked,) = content(conn, result.number).questions
-    assert "12.02.2027" in asked and result.missing == (date(2027, 2, 12),)
+    assert refine(conn, active(conn, plan()), "Eine Swarovskikette.", by=M2) == Result("nothing", is_secret=True)
+    assert asked_words(conn, M2) == {"Swarovskikette"} and asked_words(conn, SHARED) == set()
+
+
+def test_f35_a_day_that_a_step_of_an_extension_has_is_not_open(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, plan())
+    extension(conn, fake, number, EATING)
+    fake.answers = [answer(schritte=[], fragen=[])]
+    assert refine(conn, number, "Am 10.02.2027 und am 01.02.2027.") == Result("nothing")
+
+
+def test_f24_an_order_for_a_day_that_is_over_costs_no_call(conn: sqlite3.Connection, fake: Fake) -> None:
+    assert think(conn, order(day=TODAY - timedelta(1))) == Result("over") and fake.sent == []
+    fake.answers = ["net", "net"]
+    assert think(conn, order(day=TODAY)).cause == think(conn, order(day=None)).cause == "net"
 
 
 def test_f35_only_the_questions_of_moss_keep_a_day_open(conn: sqlite3.Connection, fake: Fake) -> None:

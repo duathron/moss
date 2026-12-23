@@ -154,7 +154,7 @@ class Thought:
     dropped_steps: int
     dropped_questions: int
     why_private: Why | None  # only with `gift`, and only for the one who wrote
-    missing: tuple[date, ...]  # named in the texts and in no step; each is also a question of `plan`
+    missing: tuple[date, ...]  # named in the texts and in no step; after `read_plan` each is a question of `plan` too
     is_secret: bool = False  # something in the answer is about a present between the parents, also if it was left out
 
 
@@ -779,6 +779,8 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
 
     A bad step or question, and one about health, is dropped and counted; health in the title or the occasion costs the
     plan, in "warum jetzt" only that. The day and the occasion of the subject stay, whatever Claude says.
+
+    Every part is judged before one is dropped: a present that falls away still makes the run secret.
     """
     title = _stored(back["titel"], 100)
     occasion = _stored(back["anlass"] if subject.occasion is None else entry_title(subject.occasion), 100)
@@ -797,20 +799,17 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     letter = reader.read(subject.letter, letter=True)
     whose = _whose_day(reader, (headline, *order, letter))
     whole, why_private = _whole_gift(reader, headline, order, letter, back[_GIFT_FIELD], whose)
-    parts: list[tuple[_Text, Receivers]] = []  # the reason, the steps, the questions
+    raws = [back["warum_jetzt"], *back["schritte"], *back["fragen"]]
+    parts = [(part := reader.read(raw["text"]), _judged(reader, part, raw[_GIFT_FIELD])) for raw in raws]
+    marks = _part_gifts(whose, parts)
+    of_questions = marks[1 + len(back["schritte"]) :]
 
-    def judge(text: str, claim: str) -> None:
-        part = reader.read(text)
-        parts.append((part, _judged(reader, part, claim)))
-
-    judge(why_now, back["warum_jetzt"][_GIFT_FIELD])
-
-    steps: list[tuple[Step, int | None, str]] = []
-    for raw in back["schritte"]:
+    steps: list[tuple[Step, int | None, Receivers]] = []
+    for raw, mark in zip(back["schritte"], marks[1:], strict=False):
         text, day = raw["text"], raw["tag"]
         if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
             step = Step(memory._text(text, 200), day, day in given, "open")
-            steps.append((step, raw["ersetzt"], raw[_GIFT_FIELD]))
+            steps.append((step, raw["ersetzt"], mark))
     steps = steps[: memory.MAX_STEPS]
     dropped_steps = len(back["schritte"]) - len(steps)
 
@@ -818,13 +817,15 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     planned = {target, end, *subject.fixed_days, *(step.due_on for step, _, _ in steps)}
     missing = tuple(sorted(d for d in named | set(subject.open_days) if d > today and d not in planned))
     missing = missing[: memory.MAX_QUESTIONS]
-    own = [(f"{_NOT_PLANNED}{day_text(day)}. Was ist an diesem Tag zu tun?", _NO_PRESENT) for day in missing]
+    own: list[tuple[str, Receivers]] = [
+        (f"{_NOT_PLANNED}{day_text(day)}. Was ist an diesem Tag zu tun?", None) for day in missing
+    ]
 
-    questions: list[tuple[str, str]] = []
-    for raw in back["fragen"]:
+    questions: list[tuple[str, Receivers]] = []
+    for raw, mark in zip(back["fragen"], of_questions, strict=True):
         text = _stored(raw["text"], 3000)
         if text is not None and not _is_health(names, *head, text):
-            questions.append((text, raw[_GIFT_FIELD]))
+            questions.append((text, mark))
     questions = questions[: memory.MAX_QUESTIONS - len(own)]  # a day of the text stays, the last ones of Claude go
     while len("\n".join(text for text, _ in (*questions, *own))) > 3000:
         questions.pop()
@@ -832,12 +833,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     questions += own
 
     if subject.confirmed and not steps:
-        steps.append((Step(_OPEN_QUESTIONS, end or target, False, "open"), None, _NO_PRESENT))
-    for step, _, claim in steps:
-        judge(step.text, claim)
-    for text, claim in questions:
-        judge(text, claim)
-    marks = _part_gifts(whose, parts)
+        steps.append((Step(_OPEN_QUESTIONS, end or target, False, "open"), None, None))
     if whole is None and any(mark is not None for mark in marks):
         why_now = ""  # both parents would read it, and something in this run is private
         private = [text for (text, _), mark in zip(parts, marks, strict=True) if mark is not None]
@@ -863,8 +859,8 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     return Thought(
         plan,
         whole,
-        tuple(marks[1 : 1 + len(steps)]),
-        tuple(marks[1 + len(steps) :]),
+        tuple(mark for _, _, mark in steps),
+        tuple(mark for _, mark in questions),
         tuple(number for _, number, _ in steps),
         why_now,
         dropped_steps,
@@ -1695,7 +1691,10 @@ def _store_words(
 # ---- thinking a plan through -----------------------------------------------------------------------------------------
 
 
-_BEHIND_A_FEAST: Final = frozenset("planen feiern vorbereiten organisieren am im mit ist steht".split())
+_PLANNING: Final = "(?:planen?|feiern?|feiere|organisieren?|vorbereiten)"
+_FEAST: Final = re.compile(r"geburtstag|\bwird\b")  # another one in the text may be of somebody moss does not know
+# a full stop behind a number or a short word may not end the sentence ("2. Sieger", "u. Paul"), and "..." does not
+_END: Final = re.compile(r" (?:[!?]|(?<=[^\W\d_]{4} )\.)(?: (?![.!?])|$)| \.$")
 
 
 def _birthday_field(texts: Sequence[str], day: date | None, names: Sequence[Name]) -> tuple[int, int] | None:
@@ -1718,45 +1717,30 @@ def _birthday_field(texts: Sequence[str], day: date | None, names: Sequence[Name
 def _whose_birthday(text: str, names: Sequence[Name]) -> frozenset[Name]:
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
-    "Geburtstag von X", "Xs 5. Geburtstag", "Geburtstag X", "X hat Geburtstag", "X wird 7", and nothing else. Within two
-    words of it no other name and no unknown word may stand, and behind it only what clearly goes on about the feast.
+    A whole sentence has to be "Mikas 7. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
+    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)". With any other word in it, or
+    with a second feast in the text, Claude does not get the day and asks.
     """
     called: dict[str, set[Name]] = {}
     for n in names:
-        for form in _called(n):
-            called.setdefault(" ".join(map(_fold, form)), set()).add(n)
+        for words in _called(n):
+            called.setdefault(" ".join(map(_fold, words)), set()).add(n)
     for word in ("mama", "mami", "mutti", "papa", "papi", "vati"):
         called.setdefault(word, {n for n in names if _has_parent([n])})
-    tokens = _tokens(text)
-    folded = [_fold(t) for t in tokens]
-    who = "|".join(map(re.escape, sorted(called, key=len, reverse=True)))
-    number = r"(?: [0-9]+ \.)?"
-    forms = re.compile(
-        rf"(?<!\S)(?:(?P<a>{who}) (?:hat{number} geburtstag|wird [0-9]+(?: jahre?)?(?: alt)?)"
-        rf"|(?P<b>{who})(?:s|(?<=[sxz])(?: ['’])?){number} geburtstag|geburtstag (?:von )?(?P<c>{who}))(?!\S)"
-    )
-    joined = " ".join(folded)
-    found = []
-    for m in forms.finditer(joined):
-        first, last = joined.count(" ", 0, m.start()), joined.count(" ", 0, m.end())
-        before, behind = folded[:first], folded[last + 1 :]
-        if m["a"] and before and before[-1].isalnum():  # "die Freundin von Mika hat Geburtstag"
-            continue
-        if behind and (behind[0].isalpha() and behind[0] not in _BEHIND_A_FEAST or behind[1:2] and behind[1].isdigit()):
-            continue
-        words = [i for i, w in enumerate(folded) if w.isalpha()]
-        near = [i for i in words if i < first][-2:] + [i for i in words if i > last][:2]
-        if not any(_may_be_a_name(tokens[i], i == 0, called) for i in near):
-            found.append(frozenset(called[m[m.lastgroup or ""]]))
-    # another feast in the same text may be that of somebody moss does not know
-    feasts = sum("geburtstag" in w for w in folded) + joined.count(" wird ") * ("geburtstag" not in joined)
-    return found[0] if len(found) == 1 and feasts <= 1 else frozenset()
+    joined = " ".join(_fold(t) for t in _tokens(text) if t != "\n")  # the end of a line ends no sentence
+    found = [part for part in _END.split(joined) if _FEAST.search(part)]
+    if len(found) != 1:
+        return frozenset()
+    # "Jonas Geburtstag" may be that of Jona and that of Jonas
+    owners = {frozenset(who) for name, who in called.items() if _is_feast_of(re.escape(name), found[0])}
+    return owners.pop() if len(owners) == 1 else frozenset()
 
 
-def _may_be_a_name(word: str, is_first: bool, called: Iterable[str]) -> bool:
-    one = _fold(word)
-    listed = {w for form in called for w in form.split()} | _KIN
-    return one in listed or one.removesuffix("s") in listed or not is_known(word, is_first)
+def _is_feast_of(who: str, sentence: str) -> bool:
+    feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: [0-9]+ \.)? geburtstag|(?:den )?geburtstag von {who})"
+    form = rf"(?:bitte )?{_PLANNING} {feast}|{feast}(?: {_PLANNING})?|{who} hat (?:bald )?geburtstag"
+    form += rf"|{who} wird [0-9]+(?: jahre?)?(?: alt)?"
+    return re.fullmatch(form, sentence) is not None
 
 
 def _has_birthday(text: str, name: Name) -> bool:
@@ -1782,6 +1766,8 @@ def think(
 ) -> Result:
     """Think an order or a letter through and store the plan as a proposal. One call."""
     today = _today(now)
+    if order.day is not None and order.day < today:
+        return Result("over")
     try:
         sheet = _Sheet(conn, "durchdenken", asked_by if order.private else None, today)
     except ValueError:
@@ -1909,12 +1895,12 @@ def refine(
     settled = {q.text for q in meant if isinstance(q, _Asked) and not q.text.startswith(_NOT_PLANNED)}
     named = frozenset(day for answer in answers for day in days_in(answer, today))
     thought: Thought | None
-    if running is None and not raw["schritte"] and not raw["fragen"]:
-        planned = {plan.target_on, plan.end_on, *(step.due_on for step in plan.steps)}
+    words = sheet.new_words(sent)
+    is_silent = not raw["schritte"] and not raw["fragen"]
+    if is_silent:  # nobody has said whether a day or a word is about a present, so only the writer hears of them
+        planned = {day for one in whole for day in (one.target_on, one.end_on, *(step.due_on for step in one.steps))}
         missing = tuple(sorted(day for day in named if day > today and day not in planned))
-        if not settled:  # nobody has said whether such a day is about a present, so only the writer may read it
-            return Result("nothing", missing=missing, is_secret=entry.private or bool(missing))
-        thought = _unchanged(plan, settled, missing)
+        thought = _unchanged(plan, settled, missing, bool(missing or words))
     else:
         thought = read_plan(raw | {"zieltag": plan.target_on} if running else raw, subject, sheet.names, today)
     if thought is None:
@@ -1937,6 +1923,12 @@ def refine(
     replaced = {i: old for i, n in enumerate(thought.replaces) if isinstance(old := sheet.means(sent, n), int)}
     public = {q for one in whole for q in one.questions}
     counts = Result("nothing", settled=len(settled), is_secret=thought.is_secret or entry.private)
+    if is_silent:
+        _store_words(conn, words, asked_by, number, {}, True, now)
+        words = ()
+        counts = replace(counts, missing=thought.missing)
+        if not settled:
+            return counts
     old: Entry | None = again
     if thought.gift is not None and not entry.private:  # the shared plan stays, only what is new is about the present
         old = None
@@ -1978,7 +1970,7 @@ def refine(
         names=sheet.names,
         texts=answers,
         own=answers,
-        words=sheet.new_words(sent),
+        words=words,
         now=now,
         has=has,
         public=public,
@@ -2045,15 +2037,15 @@ def _running(conn: sqlite3.Connection, entry: Entry, viewer: Viewer, now: int) -
     return _Running(original, confirmed, next((e for e in parts if memory.is_open(e, now)), None))
 
 
-def _unchanged(plan: Plan, settled: Collection[str], missing: tuple[date, ...]) -> Thought:
+def _unchanged(plan: Plan, settled: Collection[str], missing: tuple[date, ...], is_secret: bool) -> Thought:
     """The proposal without the settled questions, for an answer of Claude that says nothing else.
 
-    `missing` are days the answers name. They become no question here: both would read it.
+    `missing` are days the answers name. They become no question: both would read it.
     """
     left = tuple(q for q in plan.questions if q not in settled)
     bare = replace(plan, steps=tuple(replace(step, id=None) for step in plan.steps), questions=left)
     none = (None,) * len(plan.steps)
-    return Thought(bare, None, none, (None,) * len(left), none, "", 0, 0, None, missing, bool(missing))
+    return Thought(bare, None, none, (None,) * len(left), none, "", 0, 0, None, missing, is_secret)
 
 
 def _holds(old: memory.Content, new: Plan) -> bool:

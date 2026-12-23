@@ -971,14 +971,8 @@ def test_f22_a_word_that_may_be_a_parent_behind_the_receiver(word: str) -> None:
     assert thinking.gift_for(["Geschenk für Mika, morgen fragen"], NAMES) is SHARED
 
 
-@pytest.mark.parametrize("word", ["Haus", "Kuchen"])
-def test_f8_a_word_that_is_a_listed_name(word: str) -> None:
-    assert not thinking._may_be_a_name(word, False, ()) and thinking._may_be_a_name(word, False, (word.casefold(),))
-
-
 @pytest.mark.parametrize("word", "Oma Opa Omi Opi Tante Onkel Frau Herr Familie Dr".split())
 def test_f8_a_word_for_kin_may_be_a_name(word: str) -> None:
-    assert thinking._may_be_a_name(word, False, ()) and not thinking._may_be_a_name("Kuchen", False, ())
     person = Name("person", f"{word} Berta", (), "verwandte", None)  # so "Berta" is hers, but the word alone is not
     assert [w for form in thinking._called(person) for w in form if len(form) == 1] == ["Berta"]
     assert thinking._has_birthday(f"Geburtstag von {word} Berta", person)

@@ -521,7 +521,8 @@ BROKEN: dict[str, tuple[str, Any, str]] = {
     "listed names are not found": ("_match_name", nothing_listed, "der Sonnenschein hat zu"),
     "every word is known": ("_known", lambda word, start: True, "heute kommt Laura"),
     "every number is an amount": ("_is_plain_run", lambda *a: True, "Nummer 123456 bitte"),
-    "no date is hidden": ("_must_hide_date", lambda *a: False, "geboren am 3.4.2019"),
+    # every rule for dates at once: a full date of birth is hidden by more than one
+    "no date is hidden": ("_patterns", lambda *a: [], "geboren am 3.4.2019"),
     "no short date is hidden": ("_must_hide_date", lambda *a: False, "geboren am 3.4.27"),
     "no birthday is hidden": ("_must_hide_date", lambda *a: False, "Kuchen am 3. April"),
     "a placeholder has another number": ("_Numbers.placeholder", lambda self, item: "KIND_3042019", "Mika kommt"),

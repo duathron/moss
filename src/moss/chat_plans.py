@@ -1848,12 +1848,12 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
         shown = _suggest(conn, member_id, own, now, private=False, health=entry.health, gift=True)
         why = f"Das klingt nach einem Geschenk, und {entry.id} könnt ihr beide lesen. Darum ein eigener Vorschlag:"
         return "\n".join([*hints, why, shown])
-    first, waits = _extended(conn, member_id, entry, now)
+    first, waits = _extended(conn, member_id, entry, plan, now)
     if waits is not None:
-        assert isinstance(waits.content, Plan)  # noqa: S101 - `_extended` finds nothing else
-        if len(waits.content.steps) >= memory.MAX_STEPS:
+        old, content = waits
+        if len(content.steps) >= memory.MAX_STEPS:
             raise _No(f"Mehr als {memory.MAX_STEPS} Schritte gehen nicht. {NOTHING_CHANGED}")
-        _, shown = _new_version(conn, member_id, waits, waits.content, {}, now, (step,))
+        _, shown = _new_version(conn, member_id, old, content, {}, now, (step,))
         return "\n".join([f"Neu dabei: {_dated([step], today)}.", *hints, shown])
     title = thinking.entry_title(f"{thinking.EXTENSION}{plan.title.removeprefix(thinking.EXTENSION)}")
     content = replace(alone, title=title)
@@ -1862,33 +1862,24 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
 
 
 def _extended(
-    conn: sqlite3.Connection, member_id: int, entry: memory.Entry, now: int
-) -> tuple[int, memory.Entry | None]:
+    conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan, now: int
+) -> tuple[int, tuple[memory.Entry, Plan] | None]:
     """The first plan that this one belongs to, and the open proposal that takes a new step for it, if there is one."""
     link = memory.marker(conn, f"extends-{entry.id}")
     first = entry.id if link is None else int(link)
     if entry.status == "proposed":
-        return first, entry
+        return first, (entry, plan)
     for e in memory.entries(conn, member_id, "plan", "proposed"):
         if memory.marker(conn, f"extends-{e.id}") == str(first) and e.private == entry.private:
             if isinstance(e.content, Plan) and confirm.can_answer(e, e.content, now):
-                return first, e
+                return first, (e, e.content)
     return first, None
 
 
-@dataclass(frozen=True, repr=False)
-class _Source:
-    """The plan after which an appointment follows."""
-
-    entry: memory.Entry
-    title: str
-
-
-def _followup(source: _Source) -> str:
-    return _cmd("folgetermin", source.entry.id, text=GAP)
-
-
-def _source_of(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _Source:
+def _visit_after(
+    conn: sqlite3.Connection, member_id: int, got: Command, now: int
+) -> tuple[memory.Entry, Plan, Day | None]:
+    """The plan after which an appointment follows, and its day (None: the command names none)."""
     last = _state(member_id).before
     number = got.numbers[0] if got.numbers else last.visit_for if 0 <= now - last.at <= NOTE_SECONDS else None
     if number is None:
@@ -1899,20 +1890,24 @@ def _source_of(conn: sqlite3.Connection, member_id: int, got: Command, now: int)
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
         raise _No(f"Unter {number} finde ich kein Vorhaben für einen Folgetermin. {SHOW_RUNNING}")
-    source = _Source(found, found.content.title)
-    if got.text and not isinstance(day := read_day(got.text, now), Day):
-        raise _ask_day(day, lambda text: _cmd("folgetermin", found.id, text=text), now, source.title)
-    return source
+    if not got.text:
+        return found, found.content, None
+    day = read_day(got.text, now)
+    if isinstance(day, DayAsk):
+        raise _ask_day(day, lambda text: _cmd("folgetermin", found.id, text=text), now, found.content.title)
+    return found, found.content, day
 
 
 def _plan_visit(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> str:
     """`folgetermin 14: 12.5.` It inherits who may read it and the child, and is always health."""
-    source, day = _source_of(conn, member_id, got, now), read_day(got.text, now)
-    assert isinstance(day, Day) and isinstance(source.entry.content, Plan)  # noqa: S101 - `_source_of` has asked
-    title = thinking.entry_title(f"Folgetermin: {source.title}")
+    entry, before, day = _visit_after(conn, member_id, got, now)
+    if day is None:
+        ask = f"Wann ist er, zu {quote(before.title)}? Schreib den Tag dahinter"
+        raise _No(f"{ask}: {_cmd('folgetermin', entry.id, text=GAP)}")
+    title = thinking.entry_title(f"Folgetermin: {before.title}")
     steps = (Step("zum Folgetermin gehen", day.day, True, "open"),)
-    plan = Plan(title, "occasion", title, day.day, None, True, "person", steps, about=source.entry.content.about)
-    shown = _suggest(conn, member_id, plan, now, private=source.entry.private, health=True)
+    plan = Plan(title, "occasion", title, day.day, None, True, "person", steps, about=before.about)
+    shown = _suggest(conn, member_id, plan, now, private=entry.private, health=True)
     return "\n".join([*_no_clock(day, now), shown])
 
 
@@ -2184,7 +2179,7 @@ def _offered(conn: sqlite3.Connection, member_id: int, offer: str, now: int, par
         if got.word == "dazu":
             return quote(_addition(conn, member_id, got, now).plan.title)
         if got.word == "folgetermin":
-            return quote(_source_of(conn, member_id, got, now).title)
+            return quote(_visit_after(conn, member_id, got, now)[1].title)
         if got.word == "gemeinsam":
             return quote(memory.label(_sharable(conn, member_id, got.numbers[0], now).content))
         found = memory.entry(conn, member_id, got.numbers[0]) if got.numbers else None
@@ -2234,8 +2229,7 @@ def _answers_v9(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
 def _ask_back(conn: sqlite3.Connection, member_id: int, got: AskBack, now: int, parents: Sequence[_Parent]) -> str:
     """What is missing, or which commands may be meant, with the texts of their steps."""
     if got.word == "folgetermin":
-        source = _source_of(conn, member_id, Command("folgetermin", got.numbers), now)
-        return f"Wann ist er, zu {quote(source.title)}? Schreib den Tag dahinter: {_followup(source)}"
+        return _plan_visit(conn, member_id, Command("folgetermin", got.numbers), now)
     if got.missing == "day":
         [target] = _targets(conn, member_id, got.numbers, now)
         asked = _which_day(target.number, DayAsk(), now, said=False)

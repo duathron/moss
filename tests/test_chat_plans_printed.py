@@ -32,7 +32,7 @@ WHO = "ich|beide|offen|der andere|Anna|Jonas|anna|jonas"
 WORDS = "erledigt|streiche|verschiebe|zeig|ja|nein|notiz|antwort|folgetermin|plane|denk|dazu|vorbereiten|gemeinsam"
 # a number or the gap has to follow, so "Antworte ja oder nein" and "ich, beide oder offen" are no commands
 PRINTED = re.compile(
-    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu)(?: \d+:)? (?:…|(?<=: )[^\n]+)"
+    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu|vorbereiten)(?: \d+:)? (?:…|(?<=: )[^\n]+)"
     r"|(?:(?<=: )|(?<=\n))plane [^\n]+)"
     rf"|(?P<move>verschiebe \d+ auf (?:…|[\d.]*\d\b\.?))|(?P<plain>(?:{WORDS}|{WHO})(?: \d+)+))"
 )
@@ -157,13 +157,19 @@ def about(f: Family, command: str) -> list[str]:
     if command.startswith("plane "):
         return [re.sub(r"^plane (?:privat )?|(?: am [\d.]+)?(?:: .*)?$", "", command)]
     word, named, _ = parts(command)
-    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam", "antwort", "denk"):
+    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam", "antwort", "denk", "vorbereiten"):
         found = [memory.entry(f.conn, f.me, n) for n in named]
         return [memory.label(e.content) for e in found if e is not None]
     return [f.steps()[n][1] for n in named]
 
 
-FILL = {"verschiebe": "12.2.", "folgetermin": "12.2.", "notiz": "Mehr Eis", "antwort": "Mehr Eis"}
+FILL = {
+    "verschiebe": "12.2.",
+    "folgetermin": "12.2.",
+    "notiz": "Mehr Eis",
+    "antwort": "Mehr Eis",
+    "vorbereiten": "Einladung",
+}
 
 
 def filled(command: str) -> str:
@@ -222,11 +228,14 @@ def check(f: Family, command: str) -> None:
         if number is not None:  # with the gap filled, the thing with this number changes
             check(f, filled(command))
         return
+    if command == "plane das":  # no text stands before it here
+        assert dump(f.conn) == whole and reply.startswith("Welchen Text meinst du?"), why
+        return
     if command.split()[0] in ("plane", "dazu", "folgetermin", "gemeinsam"):
         check_new(f, command, plans, before, why)
         return
     word, named, rest = parts(command)
-    if word in ("antwort", "denk"):  # noted in memory only, or there is no access to Claude here
+    if word in ("antwort", "denk", "vorbereiten"):  # noted in memory only, or there is no access to Claude here
         [n] = named
         title = plans[n][1].title
         said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
@@ -316,6 +325,11 @@ def check_text(f: Family, text: str, reply: str) -> None:
     for command, texts in beside:
         for one in printed(command):
             assert about(f, one) == re.findall("„(.+?)“", texts), reply
+    beside += [
+        (command, title)
+        for title, command in re.findall(r"(„[^“]*“) hat mit Gesundheit zu tun.*(dazu \d+: …)", reply)
+        + re.findall(r"zu („[^“]*“)(?: schreiben)?\?.* ((?:antwort|vorbereiten) \d+: …)", reply)
+    ]
     beside += [  # below the proposal itself
         (command, title)
         for title, command in re.findall(r"Vorschlag \d+, [\w ]+: („[^“]*“)[^„]*?(?:\n.*)*?(antwort \d+: …)", reply)
@@ -376,6 +390,7 @@ ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.",
        "dazu {}: Geschenk für Jonas bis 12.2.", "dazu {}: Saft bis Freitag", "dazu {}:", "folgetermin {}: 12.2.",
        "folgetermin {}: gestern", "folgetermin {}: Freitag", "folgetermin {}:", "gemeinsam {}",
        "notiz {}: Geschenk für Jonas", "notiz {}: Gutschein war gut",
+       "antwort {}: Kuchen", "antwort {}", "denk {}", "vorbereiten {}: Einladung", "vorbereiten {}", "fertig {}",
        "ok {}", "nee {}", "Oma {}", "ja {}", "nein {}", "Ja {}.")  # fmt: skip
 TWO = ("erledigt {} {}", "ich {} {}", "beide {} {}", "offen {} {}", "der andere {} {}", "streiche {} {}",
        "erledigt {} oder {}", "verschiebe {} und {} auf morgen", "ja {} {}", "zeig {} {}")  # fmt: skip
@@ -416,7 +431,8 @@ def test_a_whole_proposal_and_a_running_plan_at_once(w: World, who: str, me: int
     "verschiebe die Krapfen auf 12.2.", "verschiebe den Kuchen auf Freitag", "verschiebe die Krapfen auf bald",
     "streiche Schnurbelwutz", "streiche Papierkram", "plane", "plane Zoo", "plane Zoo am 12.2.", "plane Zoo am Freitag",
     "plane Geschenk für Jonas am 12.2.", "plane privat Zoo", "plane Zoo am 12.2.: Karten bis 1.2., Brot",
-    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2."])  # fmt: skip
+    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2.",
+    "plane das", "antwort", "denk", "vorbereiten", "fertig", "zurück"])  # fmt: skip
 def test_without_a_number(w: World, text: str, me: int) -> None:
     f = Family(w, me)
     if SECRET[me] in text:

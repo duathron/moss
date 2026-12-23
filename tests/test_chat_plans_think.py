@@ -1,5 +1,6 @@
 """Part V8: planning with Claude in the chat. Every answer of Claude is written by hand, nothing leaves the house."""
 
+import ast
 import logging
 import os
 import sqlite3
@@ -17,7 +18,7 @@ from thinking_store import DOOR, Fake, answer, content, family_store, link, plan
 from thinking_world import question, step
 
 from moss import chat, chat_facts, chat_plans, confirm, memory, thinking
-from moss.brain import Engine, Health
+from moss.brain import Engine, Health, Wish
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 
@@ -170,6 +171,17 @@ def test_a_private_order_is_shown_only_to_the_one_who_asked(say: Chat, claude: F
     [number] = open_plans(say.conn)
     assert stored(say.conn, number, M1).private and f"Vorschlag {number}, nur für dich" in reply
     assert open_plans(say.conn, M2) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "guessed"), [("plane privat Theater am 20.2.", False), ("plane Theater für Papa heimlich am 20.2.", True)]
+)
+def test_moss_says_only_what_it_has_guessed(say: Chat, claude: Fake, text: str, guessed: bool) -> None:
+    claude.answers.append(answer(fragen=[]))
+    reply = say(text)
+    [number] = open_plans(say.conn)
+    assert stored(say.conn, number, M1).private
+    assert (f"gemeinsam {number}" in reply) is ("nach einem Geschenk" in reply) is guessed
 
 
 def test_a_present_for_the_other_parent_becomes_private(say: Chat, claude: Fake) -> None:
@@ -512,6 +524,66 @@ def test_t35_private_and_health_send_nothing(say: Chat, claude: Fake) -> None:
     assert "Gesundheit" in say(f"vorbereiten {healthy}: Einladung")
     assert say(f"vorbereiten {shared}: {HEALTHY}") == chat_plans.HEALTH_STAYS
     assert claude.sent == [] and say.waits == []
+
+
+# ---- what Claude has understood ----
+
+
+def understood(say: Chat, intent: Any, text: str, me: int = M1) -> str:
+    chat_plans.heard(me, text)
+    send, wish = say.waits.append, Wish(intent, None, None)
+    return chat_plans.handle(say.conn, me, text, NOW, say.engine, send, wish)
+
+
+def test_t9_an_understood_plan_is_only_a_proposal(say: Chat, claude: Fake) -> None:
+    claude.answers.append(answer())
+    reply = understood(say, "vorhaben", "Wir gehen am 20.2. ins Theater")
+    [number] = open_plans(say.conn)
+    assert reply.startswith(f"Vorschlag {number}, für euch beide: „Theater“") and len(claude.sent) == 1
+    assert open_plans(say.conn, status="active") == []
+
+
+@pytest.mark.parametrize("reason", ["off", "budget", "answer", "timeout"])
+def test_t9_an_understood_plan_that_fails_stores_nothing(say: Chat, claude: Fake, reason: str) -> None:
+    before = dump(say.conn)
+    claude.answers.append(reason)
+    reply = understood(say, "vorhaben", "Wir gehen am 20.2. ins Theater")
+    assert "plane … am …" in reply and dump(say.conn) == before
+    assert ("plane das" in reply) is (reason != "answer")
+
+
+def test_t9_health_and_regular_things_are_not_sent(say: Chat, claude: Fake) -> None:
+    before = dump(say.conn)
+    assert "um Gesundheit" in understood(say, "vorhaben", f"{HEALTHY} am 20.2.")
+    assert "Regelmäßigem" in understood(say, "vorhaben", "Jeden Montag ist Turnen")
+    assert claude.sent == [] and say.waits == [] and dump(say.conn) == before
+
+
+def test_t35_an_understood_draft_needs_exactly_one_plan(say: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+
+    def prepare(_c: Any, _d: Any, number: int, _o: str, **_: Any) -> thinking.Prepared:
+        asked.append(number)
+        return thinking.Prepared(None, "Komm!")
+
+    monkeypatch.setattr(thinking, "prepare", prepare)
+    text = "Schreib eine Einladung für das Theater"
+    active(say.conn, plan("Frumselfest"), by=M2, private=True)
+    assert understood(say, "vorbereiten", text).startswith("Zu welchem Vorhaben?") and asked == []
+    one = active(say.conn, plan())
+    assert understood(say, "vorbereiten", text).startswith("Entwurf: „Komm!“") and asked == [one]
+    two = active(say.conn, plan("Theaterkurs"))
+    reply = understood(say, "vorbereiten", text)
+    assert asked == [one] and f"vorbereiten {one}: … „Theater“" in reply and f"vorbereiten {two}: …" in reply
+    assert "Frumsel" not in reply
+
+
+def test_t36_the_chat_reaches_claude_only_through_thinking() -> None:
+    source = Path(chat_plans.__file__).read_text(encoding="utf-8")
+    names = {a.name for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
+    used = {n.attr for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute)}
+    assert "thinking" in names and not names & {"claude", "moss.claude", "request_bytes", "door_for", "Door"}
+    assert "door" in used and not used & {"claude", "request_bytes", "_ask_claude"}
 
 
 # ---- what the other parent may not see ----

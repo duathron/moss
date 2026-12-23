@@ -2952,7 +2952,7 @@ def _plan(
     result = _ordered(conn, member_id, got.text, now, engine, send_now)
     if isinstance(result, str):
         return result
-    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now)
+    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(got.text)[1])
     if shown is not None:
         return shown
     cause = result.cause or _UNUSABLE  # it is only for the other parent: like an answer nobody can use
@@ -2993,7 +2993,7 @@ def _no_letter(cause: thinking.Cause, word: Literal["plane", "plane das"]) -> st
         return _WHY_NOT[cause]
     if cause == _UNUSABLE:
         return f"{NOTHING_USEFUL} Erzähl mir etwas mehr, zum Beispiel wer kommt und was schon feststeht: {own}"
-    again = f"mit: {_cmd('plane das')}" if word == "plane das" else "mit demselben Text"
+    again = f"mit: {_cmd('plane das')}" if word == "plane das" else "mit demselben Text."
     return f"{_WHY_NOT[cause]} Versuch es später noch einmal {again}\nEilt ein Tag, dann schreib: {own}"
 
 
@@ -3032,7 +3032,7 @@ def _plan_letter(
     result = _thought(conn, member_id, text, "text", None, private, now, engine, send_now)
     if isinstance(result, str):
         return result
-    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now)
+    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, private)
     if shown is None:
         return _no_letter(result.cause or _UNUSABLE, "plane das")
     _state(member_id).text = _state(member_id).earlier = ""  # it is planned: the same command must not plan it twice
@@ -3052,15 +3052,21 @@ def _plan_understood(
     result = _ordered(conn, member_id, text, now, engine, send_now)
     if isinstance(result, str):
         return result
-    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now)
+    shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(text)[1])
     return _no_letter(result.cause or _UNUSABLE, "plane das") if shown is None else shown
 
 
 def _after_a_run(
-    conn: sqlite3.Connection, member_id: int, result: thinking.Result, now: int, old: memory.Entry | None = None
+    conn: sqlite3.Connection,
+    member_id: int,
+    result: thinking.Result,
+    now: int,
+    private: bool,
+    old: memory.Entry | None = None,
 ) -> str | None:
     """What a run has stored for this parent, each in full, and what did not get in. None: nothing for this parent. If
-    something is only for the other one, this parent must not learn that there is anything."""
+    something is only for the other one, this parent must not learn that there is anything. `private`: the parent wanted
+    it so; everything else moss itself has made private, and says so."""
     mine = [number for member, number in result.private if member == member_id]
     is_new = result.number is not None and (old is None or result.number != old.id)
     numbers = [*mine, *([result.number] if is_new and result.number is not None else [])]  # the talk is about the last
@@ -3072,9 +3078,8 @@ def _after_a_run(
         [*_, new] = numbers
         _newer[old.id] = new
         lines.append(f"Vorschlag {new} ersetzt {old.id}.")
-    was_private = old is not None and old.private
     for number in numbers:
-        if number in mine and not was_private and result.why_private != "order":
+        if number in mine and not private:
             memory.set_marker(conn, f"guessed-{number}", "1")
         lines.append(_show_proposal(conn, member_id, number, now) or ENTRY_FAILED_TEXT)
     return "\n".join([*hints, *lines])
@@ -3240,7 +3245,7 @@ def _think_again(
         raise _No(_not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))
     if replies:
         _answers(member_id).pop(entry.id, None)
-    shown = _after_a_run(conn, member_id, result, now, entry)
+    shown = _after_a_run(conn, member_id, result, now, entry.private, entry)
     if shown is None or (result.cause == "nothing" and not result.settled):
         shown = "\n".join(filter(None, (f"{NOTHING_NEW} Ansehen: {_cmd('zeig', entry.id)}", shown)))
     others = _answers(member_id)

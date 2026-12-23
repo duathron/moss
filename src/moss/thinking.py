@@ -165,7 +165,7 @@ _REFUSED_SIGNS: Final = re.compile("[\u203c\u2049\u2139]\ufe0f?")  # emoji of Cl
 def clean(text: str) -> str:
     """Odd spaces become spaces, invisible characters and joiners go. Line ends stay."""
     text = _REFUSED_SIGNS.sub("", _LINE_ENDS.sub("\n", unicodedata.normalize("NFC", text)))
-    spaced = (" " if c == "\t" or unicodedata.category(c) == "Zs" else c for c in text)
+    spaced = (" " if c.isspace() and c != "\n" else c for c in text)
     return "".join(c for c in spaced if c == "\n" or is_visible(c)).strip()
 
 
@@ -438,7 +438,7 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN.findall("".join(c for c in unicodedata.normalize("NFC", text) if not unicodedata.combining(c)))
 
 
-def _surname(name: str) -> str:
+def _family_name(name: str) -> str:
     """ "Muster" in "Erika Muster" and in "Muster, Erika"."""
     words = _tokens(name.partition(",")[0])
     return _fold(words[-1]) if words else ""
@@ -509,9 +509,9 @@ class _Reader:
         self.parents = tuple(n for n in names if n.rolle.casefold() == "elternteil")
         self.theirs: dict[str, set[Name]] = {}  # how a parent is called
         self.others: set[str] = set()  # and how everybody else is
-        surnames = Counter(_surname(n.name) for n in names)
+        surnames = Counter(_family_name(n.name) for n in names)
         for n in self.parents:
-            surname = _surname(n.name)
+            surname = _family_name(n.name)
             spoken = {" ".join(map(_fold, _tokens(form))) for form in (n.name, *n.spitznamen)}
             for title in ("frau", "herr", "herrn"):  # a parent, but the list does not say who is a woman
                 self.theirs.setdefault(f"{title} {surname}", set())

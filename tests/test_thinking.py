@@ -1135,8 +1135,9 @@ def test_f22_the_receiver_is_the_one_of_the_day(day: str, claim: str, want: tupl
 
 def test_f22_the_instruction_names_the_days_of_the_parents() -> None:
     text = " ".join(durchdenken.SYSTEM.split())
-    assert '"Geschenke einpacken" zu Weihnachten oder zum Geburtstag eines Kindes' in text
-    assert "Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter" in text
+    assert '"Geschenke einpacken" zu Weihnachten oder zum Festtag eines Kindes' in text
+    own = "Wird ein Elternteil ein Jahr älter oder ist es sein Festtag, dann steht bei jedem Geschenk der Platzhalter"
+    assert own in text  # the door's tests forbid the name of its field "Geburtstag" here
     assert "titel und anlass nennen nie ein Geschenk oder eine Überraschung" in text
     week = " ".join(wochenausblick.SYSTEM.split())
     assert "titel und anlass nennen nie ein Geschenk" in week

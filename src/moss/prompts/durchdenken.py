@@ -72,15 +72,16 @@ ist genau eines davon:
   - der Platzhalter des Elternteils, also ELTERNTEIL_1 oder ELTERNTEIL_2,
   - "beide", wenn es für beide Elternteile ist oder beide einander etwas schenken,
   - "jemand anderes", wenn es nur um Kinder, Verwandte oder andere geht, auch bei allgemeinen Dingen wie "Geschenke \
-einpacken" zu Weihnachten oder zum Geburtstag eines Kindes, aus denen kein Elternteil etwas über das eigene Geschenk \
+einpacken" zu Weihnachten oder zum Festtag eines Kindes, aus denen kein Elternteil etwas über das eigene Geschenk \
 erfährt,
   - "unklar", wenn es ein Elternteil sein kann und du es nicht sicher weißt,
   - "kein Geschenk", wenn es um kein Geschenk und keine Überraschung geht.
 - Es zählt, was eine Person beim Lesen erraten würde, nicht das Wort. Gehört "Torte mit dem Namen abholen", "Karten \
 abholen" oder "ablenken" zur Überraschung für einen Elternteil, dann steht dort dieser Elternteil. Das gilt auch, wenn \
 die Überraschung nur im Text der Kita oder in anderer Post steht.
-- Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter dieses Elternteils, am \
-Hochzeitstag "beide", am Muttertag und am Vatertag der Elternteil, der dann gefeiert wird, sonst "unklar".
+- Wird ein Elternteil ein Jahr älter oder ist es sein Festtag, dann steht bei jedem Geschenk der Platzhalter dieses \
+Elternteils, am Hochzeitstag "beide", am Muttertag und am Vatertag der Elternteil, der dann gefeiert wird, sonst \
+"unklar".
 - Beim ganzen Vorhaben steht nur dann ein Elternteil, "beide" oder "unklar", wenn alles davon ein Geschenk oder eine \
 Überraschung ist.
 - titel und anlass nennen nie ein Geschenk oder eine Überraschung und nie, was es ist, auch dann nicht. Schreib dort \

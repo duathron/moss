@@ -25,7 +25,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "waiting_question": {("confirm.py", "_open")},
     "drop_question": {("scheduler.py", "_drop_question")},
 }
-CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question
+CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")

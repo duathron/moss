@@ -1197,11 +1197,11 @@ def _today(now: int) -> date:
 def _member_of(conn: sqlite3.Connection, person: Name) -> int | None:
     """Which active parent is this person? None unless a parent has confirmed it, and for one of two equal names."""
     names = memory._names(conn)
-    if sum(memory.for_the_filter(name) == person for name in names.values()) != 1:
+    if sum(family.translated(name) == person for name in names.values()) != 1:
         return None
     for member, active in auth.parents(conn).items():
         name = names.get(person_of(conn, member) or 0)
-        if active and name is not None and memory.for_the_filter(name) == person:
+        if active and name is not None and family.translated(name) == person:
             return member
     return None
 

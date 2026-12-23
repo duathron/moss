@@ -285,7 +285,7 @@ def test_an_extension_that_goes_too_is_no_heir(w: World) -> None:
     base, early, late, last = (active(w.conn, plan(title)) for title in ("Fest", "Eins", "Zwei", "Drei"))
     for number in (early, late, last):
         memory.set_marker(w.conn, f"extends-{number}", str(base))
-    memory._delete(w.conn, [base, early])
+    memory._delete(w.conn, [early, base])  # by now nothing asks any more who follows the first one
     assert links(w) == {f"extends-{last}": str(late)}
 
 

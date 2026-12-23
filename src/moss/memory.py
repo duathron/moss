@@ -10,7 +10,7 @@
 import re
 import sqlite3
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
@@ -20,16 +20,21 @@ from moss import leakcheck, privacy, scheduler
 from moss.store import SCRUB_DUE
 from moss.store import scrub as scrub
 from moss.visible import plain
-from moss.words import WordListError
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
 MAX_STEPS: Final = 20
 MAX_QUESTIONS: Final = 15
+MAX_SECOND_NAMES: Final = 500  # characters, all second names of one fact together with their line ends
 # Every marker there is. `{}` is the number of an entry, `*` any other number (a member, a check-up). True: the marker
 # goes on to the new number when the entry is replaced. False: it is about the content the old number had.
-MAX_SECOND_NAMES: Final = 500  # characters, all second names of one fact together with their line ends
-_ENTRY_MARKERS: Final = {"checkup-{}-*": True, "asked-*-{}": True, "shown-*-{}": False, "announced-*-{}": False}
+_ENTRY_MARKERS: Final = {
+    "checkup-{}-*": True,
+    "asked-*-{}": True,
+    "shown-*-{}": False,
+    "announced-*-{}": False,
+    "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
+}
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -51,14 +56,6 @@ CHECKUP_NUMBERS: Final = {
     "U7a": 11,
     "J1": 12,
 }
-_FILTER_KINDS: Final = {
-    "person": "person",
-    "animal": "tier",
-    "place": "ort",
-    "institution": "einrichtung",
-    "practice": "praxis",
-}
-_FILTER_ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte", "other": "andere"}
 _MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
 
 Viewer = int | Literal["shared"]
@@ -549,13 +546,45 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
             parts[place] = str(new)
             # the new number may have a marker of its own: that one stays, and `_delete` takes the old one
             conn.execute("UPDATE OR IGNORE app_meta SET key = ? WHERE key = ?", ("-".join(parts), key))
-    _delete(conn, [old])
+    # "extends-<number>" holds the number of the plan that this one extends
+    conn.execute("UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(new), str(old)))
+    conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
+    conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
+    _delete(conn, [old], new)
 
 
-def _goes_with(conn: sqlite3.Connection, tops: Iterable[int], viewer: int | None = None) -> list[int]:
-    """These entries and all that must not stay without them. With a viewer `_opened` looks as this person."""
-    found = _chain(conn, tops)
-    return found + _opened(conn, set(found), viewer)
+def _goes_with(
+    conn: sqlite3.Connection, tops: Iterable[int], viewer: int | None = None, new: int | None = None
+) -> list[int]:
+    """These entries and all that must not stay without them. `new` is the entry that takes the place of a replaced one.
+
+    When a name goes, every "yes" (ordinary word) of both parents goes, whatever the words are: a name hides more than
+    itself, in more ways than anybody can list, and an old "yes" would open what it hid. moss asks again.
+    """
+    going = _chain(conn, tops)
+    if _loses_a_name(conn, going, viewer, new):
+        yes = conn.execute("SELECT id FROM entry WHERE kind = 'word' AND status = 'active' ORDER BY id").fetchall()
+        going += [n for (n,) in yes if n not in going]
+    return going
+
+
+def _loses_a_name(conn: sqlite3.Connection, going: list[int], viewer: int | None, new: int | None) -> bool:
+    """Is a name for the filter among them: a fact that is no circumstance, or a word called a name?
+
+    A fact loses nothing if the entry that replaces it, or the one it was to replace, is the same in all the filter
+    hides by (kind, name, second names, birth date): a new shoe size, or the "nein" to one. The role only chooses the
+    placeholder. (If that other entry goes too, it is looked at itself.) With a viewer only what this person may see
+    counts. The database compares, so bytes that are no text stop nothing.
+    """
+    lost = (
+        "SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id WHERE e.id = :id "
+        "AND (:viewer IS NULL OR e.private = 0 OR e.created_by = :viewer) "
+        "AND (e.kind = 'word' AND e.status = 'rejected' OR f.kind <> 'circumstance' AND NOT EXISTS ("
+        "SELECT 1 FROM fact s WHERE s.entry_id IN (:new, e.replaces) "
+        "AND s.kind = f.kind AND s.name = f.name AND s.nicknames IS f.nicknames "
+        "AND s.born_on IS f.born_on))"
+    )
+    return any(conn.execute(lost, {"id": n, "viewer": viewer, "new": new}).fetchone() for n in going)
 
 
 def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
@@ -574,50 +603,32 @@ def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
     return found
 
 
-def _opened(conn: sqlite3.Connection, going: set[int], viewer: int | None) -> list[int]:
-    """Every "yes" (an ordinary word), of both parents, that a name holds back now and that would count without `going`.
-
-    Left alone, it would let a word out to Claude that nobody could read there before. One look is enough: a "yes"
-    holds nothing back, so nothing more opens when these go too. And one for both parents: whether a "yes" counts does
-    not depend on the other ones, only on the names and the "no" of either parent. With a viewer only what this person
-    may see counts. If nobody can tell, every "yes" goes: moss asks again.
-    """
-    facts = {n for (n,) in conn.execute("SELECT entry_id FROM fact WHERE kind <> 'circumstance'")}
-    words = conn.execute(
-        "SELECT e.id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status <> 'proposed' "
-        "AND (?1 IS NULL OR e.private = 0 OR e.created_by = ?1) ORDER BY e.id",
-        (viewer,),
-    ).fetchall()
-    called = {n: word for n, word, status in words if status == "rejected"}
-    yes = {n: word for n, word, status in words if status == "active" and n not in going}
-    if not yes or going.isdisjoint([*facts, *called]):
-        return []
-
-    def of_verdict(verdict: privacy.Verdict, asked: list[int], gone: set[int]) -> list[int]:
-        """Those of the "yes" entries for which this is the verdict without the names and "no" of `gone`."""
-        listed = [for_the_filter(name) for n, name in names.items() if n not in gone]
-        no = [word for n, word in called.items() if n not in gone]
-        verdicts = privacy.judge(listed, no, [yes[n] for n in asked]).verdicts
-        uncalled = _uncalled((yes[n] for n in asked), no)
-        return [n for n, v in zip(asked, verdicts, strict=True) if (v if yes[n] in uncalled else "held") == verdict]
-
-    try:
-        names = _names(conn)
-        held = of_verdict("held", list(yes), set())
-        return of_verdict("counts", held, going) if held else []
-    except ValueError, KeyError:  # a damaged list of words or a damaged row; forgetting must work all the same
-        return list(yes)
-
-
-def _delete(conn: sqlite3.Connection, tops: Iterable[int]) -> None:
+def _delete(conn: sqlite3.Connection, tops: Iterable[int], new: int | None = None) -> None:
     """The entries with their steps and questions, and all that goes with them, each with the markers of its number."""
-    going = _goes_with(conn, tops)
+    going = _goes_with(conn, tops, new=new)
     for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
+        _pass_on(conn, number)
         for form in _ENTRY_MARKERS:
             conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+
+
+def _pass_on(conn: sqlite3.Connection, number: int) -> None:
+    """If other plans extend this one, which is about to go, the one that was confirmed first takes its place."""
+    heir = conn.execute(
+        "SELECT e.id FROM app_meta m JOIN entry e ON m.key = 'extends-' || e.id "
+        "WHERE m.value = ? AND e.status IN ('active', 'done') ORDER BY e.decided_at, e.id LIMIT 1",
+        (str(number),),
+    ).fetchone()
+    if heir is None:
+        conn.execute("DELETE FROM app_meta WHERE key GLOB 'extends-*' AND value = ?", (str(number),))
+    else:
+        conn.execute("DELETE FROM app_meta WHERE key = ?", (f"extends-{heir[0]}",))
+        conn.execute(
+            "UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(heir[0]), str(number))
+        )
 
 
 def label(content: Content) -> str:
@@ -689,11 +700,11 @@ def forget_key(e: Entry) -> str | None:
 def _shared_checkups(conn: sqlite3.Connection, child: int) -> list[tuple[int, str]]:
     """Number and occasion of every shared check-up of the child, whatever became of it."""
     rows = conn.execute(
-        "SELECT p.entry_id, p.occasion FROM plan p JOIN entry e ON e.id = p.entry_id "
+        "SELECT p.entry_id, CAST(p.occasion AS BLOB) FROM plan p JOIN entry e ON e.id = p.entry_id "
         "WHERE p.about = ? AND p.kind = 'checkup' AND e.private = 0",
         (child,),
     )
-    return rows.fetchall()
+    return [(number, _legible(occasion)) for number, occasion in rows]
 
 
 def _phrase(text: str) -> str:
@@ -702,38 +713,46 @@ def _phrase(text: str) -> str:
 
 
 def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int]) -> list[int]:
-    """The word entries linked with the name of these facts. A circumstance is a sentence and no name.
+    """The "no" answers and open questions linked with the name of these facts. A circumstance is a sentence, no name.
 
-    A word stored as ordinary would let the forgotten name out to Claude. So every answer linked with it goes, "yes" or
-    "no", also a private one of the other parent, and also if somebody else has the same name: moss asks again. A
-    question that is still open goes only if this person can see it.
+    They would still name what is forgotten. A "no" goes also if it is a private one of the other parent, and also if
+    somebody else has the same name. An open question goes only if this person can see it. Each "yes" goes by the rule
+    of `_goes_with`.
+
+    Read as bytes, so that one that is no text does not stop the forgetting: what is legible of it counts.
     """
     names = [
         # to find a name the filter only asks whether it is a person's; every other kind is the same to it
-        privacy.Name("person" if kind == "person" else "ort", name, _to_lines(nicknames), "", None)
-        for number, kind, name, nicknames in conn.execute(
-            "SELECT entry_id, kind, name, nicknames FROM fact WHERE kind <> 'circumstance'"
+        privacy.Name(
+            "person" if person else "ort",
+            _legible(name),
+            _to_lines(nicknames and _legible(nicknames)),
+            "",
+            None,
+        )
+        for number, person, name, nicknames in conn.execute(
+            "SELECT entry_id, kind = 'person', CAST(name AS BLOB), CAST(nicknames AS BLOB) FROM fact "
+            "WHERE kind <> 'circumstance'"
         )
         if number in people
     ]
     if not names:
         return []
 
-    def is_linked(word: str) -> bool:
-        """Is the word a part of one of the names, or does the filter find one in it?"""
-        if any(_phrase(word) in _phrase(spelling) for name in names for spelling in (name.name, *name.spitznamen)):
-            return True
-        try:
-            return privacy.mentions(word, names)
-        except WordListError:  # nobody knows whether the rest behind the name is a word
-            return True
+    rows = conn.execute(
+        "SELECT w.entry_id, CAST(w.word AS BLOB) FROM word w JOIN entry e ON e.id = w.entry_id "
+        "WHERE e.status = 'rejected' OR e.status = 'proposed' AND (e.private = 0 OR e.created_by = ?)",
+        (member_id,),
+    )
+    words = {number: _legible(word) for number, word in rows.fetchall()}
+    # linked: the word is a part of one of the names, or the filter finds one in it
+    spellings = "\n".join(_phrase(spelling) for name in names for spelling in (name.name, *name.spitznamen))
+    found = privacy.mentions(words.values(), names)
+    return [n for (n, word), named in zip(words.items(), found, strict=True) if named or _phrase(word) in spellings]
 
-    rows = conn.execute("SELECT w.entry_id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
-    return [
-        number
-        for number, word, status in rows.fetchall()
-        if (status != "proposed" or entry(conn, member_id, number) is not None) and is_linked(word)
-    ]
+
+def _legible(stored: bytes) -> str:
+    return stored.decode(errors="replace")
 
 
 def _going(conn: sqlite3.Connection, member_id: int, found: Entry) -> list[int]:
@@ -756,13 +775,18 @@ def goes_along(conn: sqlite3.Connection, member_id: int, entry_id: int) -> tuple
     """What `forget` would delete together with this entry, for the question before it. Changes nothing.
 
     Only what this person may see. The answer is the same with and without private entries of the other parent, so it
-    does not say that some of them go too; it is empty for an entry that this person may not see.
+    does not say that some of them go too; it is empty for an entry that this person may not see. An answer that cannot
+    be read cannot be named.
     """
     found = entry(conn, member_id, entry_id)
     if found is None:
         return ()
     numbers = sorted(set(_goes_with(conn, _going(conn, member_id, found), member_id)) - {entry_id})
-    return tuple(e for n in numbers if (e := entry(conn, member_id, n)) is not None)
+    along = []
+    for number in numbers:
+        with suppress(sqlite3.OperationalError):
+            along.append(entry(conn, member_id, number))
+    return tuple(e for e in along if e is not None)
 
 
 def forget(
@@ -781,9 +805,7 @@ def forget(
                 return False
             if (key := forget_key(found)) is not None:
                 set_marker(conn, key, "1")
-            # What was announced goes in any case. That a private "no" of the other parent still holds such a "yes" back
-            # would show if it stayed.
-            _delete(conn, _goes_with(conn, _going(conn, member_id, found), member_id))
+            _delete(conn, _going(conn, member_id, found))
         else:
             row = conn.execute(
                 "SELECT text FROM reminder WHERE id = ? AND member_id = ?", (reminder_id, member_id)
@@ -1072,21 +1094,11 @@ def entries(conn: sqlite3.Connection, viewer: Viewer, kind: Kind, status: Status
 
 def names(conn: sqlite3.Connection) -> tuple[Name, ...]:
     """The list of names for the filter, proposed ones included: replacing too much only costs meaning."""
-    return tuple(_names(conn).values())
-
-
-def _names(conn: sqlite3.Connection) -> dict[int, Name]:
     rows = conn.execute(
-        "SELECT e.id, f.kind, f.name, f.nicknames, f.role, f.born_on FROM fact f JOIN entry e ON e.id = f.entry_id "
+        "SELECT f.kind, f.name, f.nicknames, f.role, f.born_on FROM fact f JOIN entry e ON e.id = f.entry_id "
         "WHERE e.status IN ('proposed', 'active') AND f.kind <> 'circumstance' ORDER BY e.id"
     )
-    return {n: Name(kind, name, _to_lines(nicks), role, _to_day(born)) for n, kind, name, nicks, role, born in rows}
-
-
-def for_the_filter(name: Name) -> privacy.Name:
-    """In the filter's own terms. KeyError for a kind or role that does not exist."""
-    role = _FILTER_ROLES[name.role or ""] if name.kind == "person" else ""
-    return privacy.Name(_FILTER_KINDS[name.kind], name.name, name.nicknames, role, name.born_on)
+    return tuple(Name(kind, name, _to_lines(nicks), role, _to_day(born)) for kind, name, nicks, role, born in rows)
 
 
 def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
@@ -1094,15 +1106,9 @@ def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
 
     One a parent has called a name is not among them, whoever else confirmed it, and in private too.
     """
-    words = [label(found.content) for found in entries(conn, viewer, "word", "active")]
-    uncalled = _uncalled(words, called_names(conn))
-    return tuple(word for word in words if word in uncalled)
-
-
-def _uncalled(words: Iterable[str], called: Iterable[str]) -> set[str]:
-    """The words that nobody has called a name, in the form in which two answers are about the same word."""
-    names = set(map(leakcheck.fold, called))
-    return {word for word in words if leakcheck.fold(word) not in names}
+    called = {leakcheck.fold(word) for word in called_names(conn)}
+    words = (label(found.content) for found in entries(conn, viewer, "word", "active"))
+    return tuple(word for word in words if leakcheck.fold(word) not in called)
 
 
 def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:

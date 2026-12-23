@@ -1732,7 +1732,7 @@ def test_the_second_names(name: str, second: tuple[str, ...]) -> None:
 
 
 def test_the_limit_of_the_second_names_is_the_one_of_the_memory(w: World) -> None:
-    """`memory.py` has no name for its limit. If it changes there, this is red."""
+    """A name as long as the limit is stored, one character more is refused."""
     add(w.conn, Fact("institution", "Kita Muster", ("a" * memory.MAX_SECOND_NAMES,)))
     with pytest.raises(memory.EntryError):
         add(w.conn, Fact("institution", "Kita Muster", ("a" * (memory.MAX_SECOND_NAMES + 1),)))

@@ -234,12 +234,51 @@ def test_t21b_a_marker_holds_digits_and_never_a_text(w: World) -> None:
         ("intro\n", "1"),
         ("scrub_due", "1"),
         ("success-2027-1", "1"),
+        ("extends-", "1"),
+        ("extends-0", "1"),
+        ("extends-7 ", "1"),
     ):
         with pytest.raises(EntryError):
             memory.set_marker(w.conn, key, value)
     with pytest.raises(EntryError):
         memory.marker(w.conn, "scrub_due")
     assert dump(w.conn) == before
+
+
+def links(w: World) -> dict[str, str]:
+    return dict(w.conn.execute("SELECT key, value FROM app_meta WHERE key LIKE 'extends%'"))
+
+
+def test_t21b_a_link_follows_both_plans_to_their_new_numbers(w: World) -> None:
+    base, more, other = (add(w.conn, plan(title)) for title in ("Fest", "Ergänzung", "Ausflug"))
+    memory.set_marker(w.conn, f"extends-{more}", str(base))
+    memory.set_marker(w.conn, "success-2027-02", str(base))  # a count that looks like the number
+    more = memory.propose_change(w.conn, M1, more, plan("Mehr"), health=False, now=NOW)
+    assert links(w) == {f"extends-{more}": str(base)}
+    base = memory.propose_change(w.conn, M1, base, plan("Feier"), health=False, now=NOW)
+    assert links(w) == {f"extends-{more}": str(base)}
+    memory.propose_change(w.conn, M1, other, plan("Reise"), health=False, now=NOW)
+    assert links(w) == {f"extends-{more}": str(base)}
+    memory._supersede(w.conn, more, base)  # an extension with nothing left goes into its plan
+    assert links(w) == {} and memory.entry(w.conn, M1, more) is None
+    assert memory.marker(w.conn, "success-2027-02") == "1"
+
+
+def test_t21b_without_the_original_the_first_confirmed_extension_stands_for_it(w: World) -> None:
+    base, waiting, late, early = (add(w.conn, plan(title)) for title in ("Fest", "Drei", "Zwei", "Eins"))
+    set_status(w.conn, base, "active")
+    for number, at in ((late, NOW + 9), (early, NOW)):
+        set_status(w.conn, number, "active")
+        w.conn.execute("UPDATE entry SET decided_at = ? WHERE id = ?", (at, number))
+    for number in (waiting, late, early):
+        memory.set_marker(w.conn, f"extends-{number}", str(base))
+    memory.set_marker(w.conn, "success-2027-02", str(base))
+    assert memory.forget(w.conn, M1, entry_id=base)
+    assert links(w) == {f"extends-{waiting}": str(early), f"extends-{late}": str(early)}
+    assert memory.forget(w.conn, M1, entry_id=late)
+    assert links(w) == {f"extends-{waiting}": str(early)}
+    assert memory.forget(w.conn, M1, entry_id=early)  # nothing confirmed is left to extend
+    assert links(w) == {} and memory.marker(w.conn, "success-2027-02") == str(base)
 
 
 # T28

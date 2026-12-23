@@ -526,7 +526,8 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
 
 
 def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
-    practices = [memory.for_the_filter(name) for name in memory.names(conn) if name.kind == "practice"]
+    listed = [name for name in memory.names(conn) if name.kind == "practice"]
+    practices = [privacy.Name("praxis", name.name, name.nicknames, "", None) for name in listed]
     return chat_facts.is_health_entry(content, typed, partial(privacy.is_health, names=practices))
 
 

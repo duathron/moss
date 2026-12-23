@@ -9,16 +9,17 @@ from those; no word of Claude is ever shown, saved or handed on.
 Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
 
+import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Final, Literal
 
 from moss.claude import REASONS as DOOR_REASONS
-from moss.claude import Door, Failed, ask
+from moss.claude import Door, Failed, ask, request_bytes
 from moss.parse import (
     MAX_WHEN,
     TZ,
@@ -80,6 +81,15 @@ Route = Literal["code", "claude"]
 Family = Callable[[], tuple[Sequence[Name], Sequence[str]]]
 
 _SPACES: Final = re.compile(r"\s+")
+
+
+# Two invented messages for `request_hash`: a name, a time, a birthday and an unknown word go through the filter.
+PROBES: Final = (
+    "Kannst du mich morgen um 15 Uhr an Mikas Laterne erinnern?",
+    "Mika hat am 3.4. Geburtstag, Laura kommt auch",
+)
+PROBE_NAMES: Final = (Name("Person", "Mika Muster", (), "Kind", date(2019, 4, 3)),)
+PROBE_DAY: Final = date(2027, 1, 15)  # never the day of the clock: the hash would change every night
 
 
 class Damaged(Exception):
@@ -585,8 +595,7 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     except Damaged:  # asking again would not help. Any other error of the list is "own": it may pass by itself
         return Understanding(code, now, "family")
     today = now.astimezone(TZ).date()
-    piece = Piece(text=text, private=False, health=False, creator=0)  # nobody has called the message private yet
-    filtered = outgoing(RUN, [piece], names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
+    filtered = _filter(text, names, plain_words, today)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
     unknown = tuple(word for _, word in filtered.unknown_words)
@@ -598,3 +607,23 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     if reading is None:
         return Understanding(code, fresh, reason, unknown)
     return Understanding(outcome_of(code, reading, filtered, fresh), fresh, reason, unknown)
+
+
+def _filter(text: str, names: Sequence[Name], plain_words: Sequence[str], today: date) -> Filtered | NotSent:
+    piece = Piece(text=text, private=False, health=False, creator=0)  # nobody has called the message private yet
+    return outgoing(RUN, [piece], names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
+
+
+def request_hash() -> str:
+    """SHA-256 over the finished requests for `PROBES`: model, instruction, schema, effort and limits are in them.
+
+    A release is bound to it (`release.check`). Nothing is sent.
+    """
+    digest = hashlib.sha256()
+    for text in PROBES:
+        filtered = _filter(text, PROBE_NAMES, (), PROBE_DAY)
+        if isinstance(filtered, NotSent):
+            raise RuntimeError("a probe was held back")
+        body = request_bytes(RUN, filtered, PROBE_DAY)
+        digest.update(str(len(body)).encode("ascii") + b"\0" + body)
+    return digest.hexdigest()

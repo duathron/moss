@@ -911,6 +911,13 @@ def test_a_change_that_is_corrected_back_takes_no_name_out(t: Talk) -> None:
     t.say(LONG, UNCLEAR)
 
 
+def test_an_entry_that_names_a_listed_practice_is_health(t: Talk) -> None:
+    content, typed = Fact("circumstance", "Bei Quimbel dauert es lange"), "Merke dir: Bei Quimbel dauert es lange"
+    assert not chat_family._is_health(t.conn, content, typed)
+    active(t.conn, Fact("practice", "Dr. Quimbel"), health=True)
+    assert chat_family._is_health(t.conn, content, typed)
+
+
 def test_a_name_that_was_taken_out_is_told_once(t: Talk) -> None:
     active(t.conn, child())
     t.all("Unser Kind heißt Mia Sophie", "ja", "Mia Sophie hat Schuhgröße 28", "ja")

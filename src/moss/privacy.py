@@ -8,14 +8,14 @@ text here never carries input, and a fault inside the filter sends nothing.
 
 import re
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Final, Literal, NamedTuple, NoReturn
+from typing import Final, NamedTuple, NoReturn
 
 from moss import leakcheck
 from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
@@ -382,7 +382,7 @@ class _Entity(NamedTuple):
 
 class _Form(NamedTuple):
     entity: _Entity
-    sizes: tuple[int, ...]  # the lengths of its parts
+    cuts: frozenset[tuple[int, ...]]  # for each way it is listed the lengths of its parts, without the last
     family: _Entity | None = None  # for the surname of one person: the word alone, without saying who is meant
 
 
@@ -402,10 +402,12 @@ class _Index:
 
     Every part of a name counts alone, also an ordinary word ("Sonnenschein" of "Kita Sonnenschein"). Only function
     words, titles and generic words do not; of "Haus für Kinder" nothing is left, so only the whole phrase counts.
+    The order of the names never changes what is hidden: `memory` moves a name with a new shoe size to the end.
     """
 
     def __init__(self, names: Sequence[Name]) -> None:
         self.forms: dict[str, _Form] = {}
+        self.places: set[str] = set()  # the listed places as a whole: "zehnmorgen", "anger" for "Am Anger"
         self.widest = 1
         parts: dict[str, dict[str, tuple[_Entity, bool, str]]] = {}
         for number, name in enumerate(names):
@@ -420,6 +422,14 @@ class _Index:
                 if not spelling:
                     continue
                 self._add(spelling, entity)
+                if kind == "ORT":
+                    street = spelling
+                    while street and street[-1].isdigit():  # "Zehn Morgen 7" is also the place "Zehn Morgen"
+                        street = street[:-1]
+                    if len(street) < len(spelling) and len(_core(street)) > 1:
+                        self._add(street, entity)
+                    folded = [_fold(p) for p in street]
+                    self.places |= {"".join(folded), "".join(p for p in folded if p not in _PARTICLES)} - {""}
                 if len(spelling) == 1:
                     continue
                 if person:
@@ -439,9 +449,9 @@ class _Index:
             family = all(e.person and last for e, last, _ in owners.values())
             shared = _shared(next(iter(owners.values()))[2], found, "FAMILIE" if family else None)
             if len(found) == 1:
-                self.forms[small] = _Form(found[0], (len(small),), shared if family else None)
+                self.forms[small] = _Form(found[0], frozenset({()}), shared if family else None)
             else:
-                self.forms[small] = _Form(shared, (len(small),))
+                self.forms[small] = _Form(shared, frozenset({()}))
         # a name listed as one word may be typed as two or three
         self.widest = max(self.widest, 3) if self.forms else 0
 
@@ -449,10 +459,13 @@ class _Index:
         folded = [_fold(p) for p in spelling]
         letters = "".join(folded)
         self.widest = max(self.widest, len(folded))
+        cuts = frozenset({tuple(len(p) for p in folded[:-1])})
         known = self.forms.get(letters)
-        if known is not None and known.entity.key != entity.key:
-            entity = _shared(" ".join(spelling), [known.entity, entity], None)
-        self.forms[letters] = _Form(entity, tuple(len(p) for p in folded))
+        if known is not None:
+            cuts |= known.cuts  # "Terhorst" and "Ter Horst"
+            if known.entity.key != entity.key:
+                entity = _shared(" ".join(spelling), [known.entity, entity], None)
+        self.forms[letters] = _Form(entity, cuts)
 
     def is_only_a_surname(self, word: str) -> bool:
         """True for a listed word that is the surname of persons: "Koch" of "Mika Koch", but not "Mika"."""
@@ -576,9 +589,9 @@ def _tokens(s: str, claims: Sequence[_Item]) -> list[_Token]:
     return tokens
 
 
-def _breaks_fit(s: str, window: Sequence[_Token], sizes: tuple[int, ...]) -> bool:
+def _breaks_fit(s: str, window: Sequence[_Token], cuts: Collection[tuple[int, ...]]) -> bool:
     breaks = [s[a.end : b.start] for a, b in zip(window, window[1:], strict=False)]
-    if tuple(len(t.folded) for t in window[:-1]) == sizes[:-1] and len(window) == len(sizes):
+    if tuple(len(t.folded) for t in window[:-1]) in cuts:
         return all(_SAME_BREAK.fullmatch(b) for b in breaks)
     if all(_OTHER_BREAK.fullmatch(b) for b in breaks):
         return True
@@ -595,7 +608,7 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
             continue
         word = "".join(s[t.start : t.end] for t in window)
         form = index.find_word(word)
-        if form is not None and _breaks_fit(s, window, form.sizes):
+        if form is not None and _breaks_fit(s, window, form.cuts):
             end = window[-1].end
             possessive = _POSSESSIVE.match(s, end)
             if possessive:
@@ -607,15 +620,25 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
     return None
 
 
-def mentions(text: str, names: Sequence[Name]) -> bool:
-    """Does the filter find one of these names in the text, in any spelling it knows? "Joerg", "Jörgs" and
-    "Jörggeburtstag" for "Jörg". For `memory`, when a name is forgotten."""
-    text = _normalize(text)
-    index, tokens = _Index(names), _tokens(text, ())
-    return any(
-        _match_name(text, tokens, i, index) or _compound(text[token.start : token.end], index)
-        for i, token in enumerate(tokens)
-    )
+def mentions(texts: Iterable[str], names: Sequence[Name]) -> list[bool]:
+    """For each text: does the filter find one of these names in it, in any spelling it knows? "Joerg", "Jörgs" and
+    "Jörggeburtstag" for "Jörg". For `memory`, when a name is forgotten. Without the list of words nobody knows whether
+    the rest behind a name is one: then yes."""
+    from moss import words
+
+    index = _Index(names)
+
+    def is_in(text: str) -> bool:
+        tokens = _tokens(text, ())
+        try:
+            return any(
+                _match_name(text, tokens, i, index) or _compound(text[token.start : token.end], index)
+                for i, token in enumerate(tokens)
+            )
+        except words.WordListError:
+            return True
+
+    return [is_in(_normalize(text)) for text in texts]
 
 
 # ---- patterns ---------------------------------------------------------------------------------------------------
@@ -1022,6 +1045,7 @@ _LANE: Final = re.compile(
     rf"(?P<number>{_HOUSE_NUMBER}|[^\w!?]{{0,5}}(?:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME})",
     re.IGNORECASE,
 )
+_LAST_WORD: Final = re.compile(r"(?<![^\W\d_])([^\W\d_]{1,30})[.:]?\s{0,4}\Z")
 _NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
 _NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
 # "300 m", "5. Klasse", but "5g" is a house
@@ -1045,7 +1069,7 @@ _NO_COUNT: Final = frozenset(
     einer er es euch euer fuer gegenueber gerade hab habe halt hast ich ihr ihre ist ja jetzt links los mal man mir
     mittags morgens muss nein oder okay rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
     wenn wie zwei haus fluegel seitenfluegel keller zimmer laden klingel klingeln briefkasten treffen warten feier
-    feiern essen parken anrufen melden grillen""".split()
+    feiern essen parken anrufen melden grillen gruesse""".split()
 )
 # the plural of these does not show
 _SAME_PLURAL: Final = frozenset(
@@ -1055,6 +1079,105 @@ _LIVES_AT: Final = re.compile(
     r"(?<!\w)(?i:wohn(?:e|en|t|st|haft|ort)|adresse|anschrift)\W{1,3}"
     rf"(?P<place>[^\n.,;:!?0-9_]{{1,40}}(?<!\sum)(?<!\sab)(?<!\sbis)(?<!\sseit)(?<!\sgegen)\s{_HOUSE_NUMBER})"
 )
+# "Hauptstraße, das Haus Nr. 7": behind a street a number in the same sentence is its house number, unless the text
+# shows that it is something else. A known way or place ("Schulweg", "Supermarkt") counts like every street word
+_HOUSE_REACH: Final = 200
+_WORDS_BETWEEN: Final = 2  # more only with a word like "Haus" among them
+_ANY_STREET: Final = re.compile(
+    rf"(?<!\w){_NO_ARTICLE}(?:[^\W\d_]{{1,30}}e[rnm]?[-\s]{{1,4}})?[^\W\d_]{{0,30}}"
+    rf"(?i:straße|strasse|str|allee|gasse|{_ENDINGS})(?!\w)\.?"
+)
+# Known words that end like a street word and are no way, no square and no named place by themselves: one decision for
+# each such word of the vocabulary. A word that may be the name of a street is not listed ("Planetenring"), a new word
+# counts as a street until it is listed: that hides more. The table never counts where a house is named ("Haus 7").
+# Verbs ("bring", "aufsteig") need no line: they are known in small letters only. "Läufer", "Käufer" end in "aeufer"
+_NO_WAY: Final = {
+    "platz": """abenteuerspiel ablade ablagerungs abstiegs allgemein arbeits aufstiegs ballspiel behindertenpark
+    beobachtungs binde brut dauerarbeits disketten fenster festplatten finanz firmenpark frauenarbeits
+    frauenpark gemein hart hort hotelpark hundedressur kehr kindergarten kinderspiel kita kriegsschau
+    krippen kundenpark lehr lehrstellen lieblings listen logen mehr mischarbeits mist montage muellablade
+    neben nebenkriegsschau nebenschau nist notverbands park pausen personalpark podest praktikums privatpark
+    prozentrang schau schlaf schuttablade sende sitz spiel spitzen stamm stand start steck steh stell
+    stockerl taxistand tribuenen verband wandererpark wanderpark""",
+    "ufer": "anr aufr ausr einh paarh po r ra schna unpaarh zweih zwischenr",
+    "graben": "abfall aus orchester tiefsee",
+    "markt": """absatz agrar aktien anleihe arbeits auslands auto bau benzin binnen bond box christ christkindl
+    christkindles devisen effekten elektro energie euro eurobinnen export fach fahrzeug finanz fliesen floh
+    gebrauchtwagen geld gesamt getraenke grundstuecks halbleiter heim heirats heizoel immobilien industrie
+    inland inlands kaeufer kakao kapital kassa kautschuk kraftfahrzeug kredit landwirtschafts lueftungs
+    luftfracht massen mineraloel mittelalter monopol options renten rohkakao rohstoff sklaven spezial spot
+    super teil termin test verbraucher wachstums waren weihnachts welt weltwaren wertpapier wettbewerbs
+    wochen wohnungs zins""",
+    "stieg": """ab an atomaus auf aus ausgabenan druckan durchschnittsan ein konjunkturan kostenan kursan leistungsan
+    neuein nichtaus nichtein notaus preisan produktionsan temperaturan um verstaerkungsan""",
+    "weg": """ab anfahrts atem auf aus ausbreitungs berufs bildungs brems daten dienst fehl flucht foerdererzylinder
+    foerderungs gespraechs heim her hin klage kommunikations luft nachschub pedal privatklage rechts rueck
+    schicksals sonder speise ueber um umfangs versand vertriebs vorlage zahlungs""",
+    "ring": """agenten arm augen bein beiss bismarckhe box brathe carsha cate clea delikatesshe dichtungs dithe dreh
+    ehe eingabest enginee fach facto fuenf gift gummi he hea herd integritaets jahr jahres jobsha knochen
+    lauf leib leim litte mento mu nasen nearsho nuten ohr pickelhe plastik reenginee rende rettungs sabotage
+    salzhe schijoe schikjoe schlag schlepper schluessel sco servietten siegel sitz skijoe skikjoe sortier sp
+    spar spionage sponso spreng st trau verlobungs zehen zelthe zur""",
+    "wall": "blutsch feuer fire hungerkra jugendkra kra pay rassenkra redesch sch wortsch",
+    "gasse": "ba mada made mone",
+    "damm": "zahn",
+    "steig": "bahn flug inselbahn mittelbahn roll zwischenbahn",
+    "pfad": "zustands",
+}
+_NO_WAYS: Final = frozenset(stem + ending for ending, stems in _NO_WAY.items() for stem in stems.split())
+# These say nothing alone: "weg", "Platz für 2", but "am Ring", "Berliner Ring", "Platz der Republik"
+_STREET_ITSELF: Final = re.compile(r"(?:strasse|str|allee|gasse|chaussee|promenade)\Z")
+_LONE_WAY: Final = re.compile(r"weg|platz|ring|damm|ufer|markt|stieg|steig|pfad|wall|graben|kamp")
+_AT_A_WAY: Final = re.compile(r"(?:[-–]|(?<!\w)(?i:am|zum|vom|beim)\s{1,3})\Z")
+_WAY_OF: Final = re.compile(r"\s{1,3}(?i:der|des|zur|zum|am|an|von|vom)\s")
+_OF_A_NAME: Final = re.compile(r"\s{1,3}(?i:der|des)\s{1,3}[^\W\d_]{1,30}")
+_HOUSE_WORD: Final = (
+    r"(?:(?:haus|hs|h)[-.\s]{0,2}(?:nummern?|nr)|haus|h(?:ä|ae)user|hs|eingang|aufgang|block|tor|geb(?:ä|ae)ude"
+    r"|nummern?|nr|no|adresse|anschrift)"
+)
+_A_HOUSE_WORD: Final = re.compile(rf"(?<!\w)(?i:{_HOUSE_WORD})(?!\w)")
+# what does not count as a word between: "Hauptstraße, und zwar in der 7", "Hauptstraße, bei Familie Kneller 7"
+_BETWEEN: Final = re.compile(r"(?i:und\szwar|bei|familie|fam)(?!\w)|(?P<word>[^\W\d_]+)")
+# a point behind a word of three letters may belong to the word: "Hauptstraße, geg. Kirche, 7"
+_SENTENCE_END: Final = re.compile(
+    rf"[!?]|(?<=[^\W\d_]{{4}})\.(?=\s{{1,4}}[^\s0-9]|\s*\Z)|\n(?!\s{{0,3}}(?i:{_HOUSE_WORD})(?!\w))"
+)
+_A_NUMBER: Final = rf"[0-9]{{1,4}}{_NUMBER_TAIL}(?:\s?[-–/]\s?[0-9]{{1,4}}{_NUMBER_TAIL})?(?!\w)"
+_HOUSE_BEHIND: Final = re.compile(
+    rf"(?<![\w€$])(?:(?P<label>(?i:{_HOUSE_WORD})(?!\w)[^\w!?,;\n]{{0,4}})(?:{_A_NUMBER}|{_NUMBER_NAME})"
+    rf"|(?P<name>(?i:die|der)\s{_NUMBER_NAME})(?=\s{{0,3}}(?:[,.;:!?)\n]|\Z))"
+    rf"|(?<![0-9][.,:/])(?<![€$]\s)(?P<n>{_A_NUMBER})(?![-–.,:/][0-9]))"
+)
+_HOUSE_IN_FRONT: Final = re.compile(  # "Die 7 in der Hauptstraße"
+    rf"(?<![^\W\d_])(?P<word>[^\W\d_]{{1,30}})[^\w!?,;\n]{{1,4}}"
+    rf"(?P<n>(?:{_A_NUMBER}\s?(?:und|oder|bis)\s)?(?:{_A_NUMBER}|{_NUMBER_NAME}))"
+    r"(?:\s{1,3}(?i:ist|liegt|steht))?\s{1,3}(?i:(?:in|an|auf|von)\s(?:der|dem)|am|im|vom)\s{1,3}\Z"
+)
+_THE_NUMBER: Final = re.compile(r"(?<!\w)(?i:die|der)\s{1,3}\Z")
+_BEFORE_IT: Final = re.compile(rf"(?i:die|der|dem|das|(?:unser|eur|euer|ihr|mein|dein|sein)(?:e[rnm]?)?|{_HOUSE_WORD})")
+_ORDINAL_BEHIND: Final = re.compile(r"\.\s(?:rechts|links|von|und|bis)(?!\w)")
+# a word right in front of a number that says what the number is: a time, a day, a count or the number of a thing
+_NO_HOUSE: Final = frozenset(
+    """um ab bis gegen seit vor nach zwischen am vom zum ca etwa circa rund knapp kurz nur noch mit ohne fuer in alle zu
+    je max maximal hoechstens mindestens unter ueber tempo groesse klasse gruppe raum zimmer gleis seite
+    linie bus bahn woche monat jahr kapitel band teil schrank fach regal kasse tisch reihe platz wagen kurs etappe
+    ausgang halle feld kw kostet kosten und oder""".split()
+)
+# what a house is, what it consists of and how one finds the door: none of them says what the number behind it is
+_PART_OF_A_HOUSE: Final = re.compile(
+    # kinds of houses and grounds
+    r"(?i)(?:haus|h(?:ä|ae)user|h(?:ä|ae)uschen|geb(?:ä|ae)ude|bau|bauten|block|villa|bungalow|pavillon|baracke|h(?:ü|ue)tte"
+    r"|laube|turm|heim|hof|scheune|remise|schuppen|garage|werkstatt|laden|kiosk|wohnanlage|siedlung|komplex|grundst(?:ü|ue)ck"
+    r"|parzelle|h(?:ä|ae)lfte|wohnung|app?arte?ment|studio|loft|penthouse|maisonette|wohneinheit"
+    # floors and wings
+    r"|geschoss|geschoß|stockwerk|(?<!\w)stock|etage|parterre|(?<!\w)(?:eg|og|dg|ug)|keller|souterrain|dach|dachboden"
+    r"|trakt|fl(?:ü|ue)gel|ecke|front|(?:r(?:ü|ue)ck|vorder|hof|garten|stra(?:ß|ss)en)seite"
+    # ways in, and what hangs there
+    r"|(?:ein|auf|zu|durch|haus|treppen|lauben)gang|(?:(?<!\w)|hof|haus|garten|garagen|eingangs)tor|t(?:ü|ue)re?|pforte|portal|rampe|treppe|treppenhaus|stiege"
+    r"|aufzug|lift|fahrstuhl|flur|diele|balkon|terrasse|garten|vorgarten|zaun|(?:ein|auf|zu)fahrt|carport"
+    r"|klingel|klingelknopf|glocke|sprechanlage|schild|(?:brief|post)kasten|postfach|t(?:ü|ue)rcode|familie)\Z"
+)
+_AGE: Final = frozenset("wird werden wurde ist sind war sei jetzt schon bald".split())
 _RUN: Final = re.compile(r"[+(]{0,2}[0-9]+(?:\W{1,8}[0-9]+)*")
 _PHONE_START: Final = re.compile(r"(?<![0-9])(?:\+[0-9]|0[0-9]{2})[0-9\W]*$")
 _DIGITS: Final = re.compile(r"[0-9]+")
@@ -1071,6 +1194,7 @@ class _Claims:
         self.masked = s
         self.index = index
         self.items: list[_Item] = []
+        self.free = 0  # the token behind the last chain of names that touches nothing hidden
 
     def take(self, pattern: re.Pattern[str], make: _Make) -> None:
         self._claim(self._wide([item for match in pattern.finditer(self.masked) for item in make(match) or ()]))
@@ -1111,6 +1235,145 @@ class _Claims:
             found += items
             at = max(match.end(), match.start() + 1) if items else match.start() + 1
         self._claim(found)
+
+    def take_houses(self) -> None:
+        """A street and the house number behind it in the same sentence, with whatever stands between them."""
+        found = [m for m in _ANY_STREET.finditer(self.masked) if _may_be_a_way(m)]
+        streets = [(m.start(), _street_end(m), _is_a_way(m)) for m in found]
+        streets += [(start, end, True) for start, end in self._listed_places()]
+        if not streets:
+            return
+        hidden = sorted(i.start for i in self.items if i.kind is not None)
+        kept = sorted(i.start for i in self.items if i.kind is None)
+        words = [m.start() for m in _BETWEEN.finditer(self.masked) if m["word"] and self._stands_between(m["word"])]
+        done = 0
+        for start, end, sure in sorted(streets):
+            if start < done:
+                continue
+            front = _HOUSE_IN_FRONT.search(self.masked, max(done, start - 60), start)
+            if front and (_BEFORE_IT.fullmatch(front["word"]) or _PART_OF_A_HOUSE.search(front["word"])):
+                self._replace(front.start("n"), end, number_first=True)
+                done = end
+                continue
+            stop = _SENTENCE_END.search(self.masked, end, end + _HOUSE_REACH)
+            reach = stop.start() if stop else end + _HOUSE_REACH
+            for number in _HOUSE_BEHIND.finditer(self.masked, end, reach):
+                far = bisect_left(words, number.start()) - bisect_left(words, end) > _WORDS_BETWEEN
+                # behind a hidden date or phone number a number is no longer the next thing said about the street
+                far = far or bisect_left(hidden, end) < bisect_left(hidden, number.start())
+                named = _A_HOUSE_WORD.search(self.masked, end, number.end()) is not None
+                # "Planetenring, Eingang 7", "Markt, die 7": the house says that it is a street
+                doubt = not sure and not named and not _THE_NUMBER.search(self.masked, end, number.start())
+                doubt = doubt and number["name"] is None
+                if (far and not named) or doubt or not _is_house_number(number, end):
+                    continue
+                dated = bisect_left(kept, end) < bisect_left(kept, number.start())
+                if dated and named and not _LONE.match(self.masked[start:end]):
+                    # "Gartenweg ab 12. Januar um 9 Uhr, Haus 7": the time stays readable between two stretches
+                    self._replace(start, end)
+                    self._replace(number.start(), number.end())
+                else:
+                    self._replace(start, number.end())
+                done = number.end()
+                break
+
+    def _stands_between(self, word: str) -> bool:
+        """False for a name, listed or unknown: "Hauptstraße, gleich links bei Rose Kneller 7"."""
+        return self.index.find_word(word) is None and (word.islower() or not _surname(word)) and _known(word, True)
+
+    def _replace(self, start: int, end: int, *, number_first: bool = False) -> None:
+        """One address from here to there, whatever was taken inside."""
+        if _LONE.match(self.masked, start) is not None:  # "Haupt Straße, die 7": the word in front is offered too
+            word = _WORD_IN_FRONT.search(self.masked, max(0, start - 40), start)
+            # a word joined to a digit is a code and stays whole: "12Lange Straße"
+            if (
+                word is not None
+                and word["word"][0].isupper()
+                and not self.text[max(0, word.start("word") - 1) : word.start("word")].isdigit()
+            ):
+                start = start if _fold(word["word"]) in _FUNCTION_WORDS else word.start("word")
+        [item] = self._wide([self._item(start, end, "ADRESSE")])
+        if number_first and item.start > start:  # the front may begin later: "sieben in der Hauptstraße"
+            item = self._item(start, end, "ADRESSE")
+        self.items = [i for i in self.items if i.end <= item.start or i.start >= item.end]
+        self._claim([item])
+
+    def whole_names(self) -> None:
+        """No stretch ends inside a listed name, whatever pattern took it: the rest of the name would leave.
+
+        Listed names that share a word ("Kita Sonne", "Sonne für Kinder") count as one where a stretch touches them.
+        Two cases stay apart, because nothing of the name leaves: words that are listed for themselves ("Mika" in front
+        of "Muster Straße 5"), and a time or date behind the words of a name that ends in a number ("Haus 3" in "Haus 3
+        Uhr").
+        """
+        items, i = sorted(self.items), 0
+        edges = [0, *(edge for item in items for edge in (item.start, item.end)), len(self.text)]
+        gaps = [self._item(a, b, None) for a, b in zip(edges[0::2], edges[1::2], strict=True)]
+        tokens = sorted(_tokens(self.text, items) + _tokens(self.text, gaps))  # cut where the stretches are cut
+        while i < len(tokens):
+            match = _match_name(self.text, tokens, i, self.index)
+            if match is None:
+                i += 1
+                continue
+            start, end, stop = tokens[i].start, match.end, i + match.count
+            last_stop = stop if self._is_free(i) else self._chain(tokens, i, stop)
+            if last_stop > stop:
+                chain_end = max(end, tokens[last_stop - 1].end)
+                low, high = _touching(items, start, chain_end)
+                if any(t.kind is not None for t in items[low:high]):
+                    end, stop = chain_end, last_stop
+                else:
+                    self.free = last_stop
+            run = stop > i + match.count  # its placeholder has to mean all of its words, not only the first name
+            window = tokens[i:stop]
+            i = stop
+            low, high = _touching(items, start, end)
+            touched = items[low:high]
+            if not touched or (touched[0].start <= start and touched[0].end >= end):
+                continue
+            cut = [t for t in touched if t.kind is not None and (run or t.start < start or t.end > end)]
+            if cut:
+                rest = [t for t in window if not any(c.start < t.end and t.start < c.end for c in cut)]
+                if match.entity.person and all(self.index.find(t.folded) is not None for t in rest):
+                    continue
+                kind = "ADRESSE" if any(t.kind == "ADRESSE" for t in cut) else cut[0].kind
+                item = self._item(min(start, cut[0].start), max(end, cut[-1].end), kind)
+            else:
+                last = touched[-1]
+                if last.start >= window[0].end and last.end >= end and (last.end > end or last.value.isdigit()):
+                    before = max(t.end for t in window if t.end <= last.start)
+                    if self.text[before : last.start].isspace():
+                        high -= 1
+                        end = before
+                    else:  # "Haus 14.12.": the point belongs to the date in the name, nothing is torn out of it
+                        end, self.free = last.end, 0  # the new stretch may reach into the next name
+                item = _Item(start, end, match.entity.kind, match.entity.key, match.entity.shown)
+            items[low:high] = [item]
+        self.items = items
+
+    def _is_free(self, i: int) -> bool:
+        """True inside a chain that touches nothing hidden: walked again from each of its names it costs a square."""
+        return i < self.free
+
+    def _chain(self, tokens: Sequence[_Token], i: int, stop: int) -> int:
+        """The token behind the last of the listed names that begin inside the one before them, from `i` on."""
+        while (i := i + 1) < stop:
+            match = _match_name(self.text, tokens, i, self.index)
+            stop = max(stop, i + match.count) if match is not None else stop
+        return stop
+
+    def _listed_places(self) -> list[tuple[int, int]]:
+        if not self.index.places or not _DIGITS.search(self.masked):
+            return []
+        tokens = _tokens(self.masked, sorted(self.items))
+        found = []
+        for i, token in enumerate(tokens):
+            match = _match_name(self.masked, tokens, i, self.index)
+            if match is not None:
+                letters = "".join(t.folded for t in tokens[i : i + match.count])
+                if any(letters.removesuffix(e) in self.index.places for e in ("", *ENDINGS)):
+                    found.append((token.start, match.end))
+        return found
 
     def close(self, is_month: Callable[[str], bool]) -> None:
         """No hidden stretch ends inside a row of numbers: it takes what is joined to it without a blank.
@@ -1385,6 +1648,86 @@ def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
         if _PHONE_PART.search(s, end, long.end()) is None:
             end = long.end()
     return [_Item(start, end, "ADRESSE", _fold(s[start:end]), s[start:end])]
+
+
+def _touching(items: Sequence[_Item], start: int, end: int) -> tuple[int, int]:
+    """The slice of the sorted items that share a character with this stretch."""
+    low = bisect_right(items, start, key=lambda item: item.end)
+    return low, bisect_left(items, end, lo=low, key=lambda item: item.start)
+
+
+def _may_be_a_way(match: re.Match[str]) -> bool:
+    """False for a word that is no street even with a house behind it: a playground, a verb ("bring")."""
+    last = re.split(r"[-\s]", match.group().rstrip("."))[-1]
+    verb = _known(last.lower(), False) and not _known(last.capitalize(), False)
+    verb = verb and not _STREET_ITSELF.search(_fold(last)) and not _LONE_WAY.fullmatch(_fold(last))
+    return not verb and _OPEN_PLACE.search(match.group()) is None
+
+
+def _is_a_way(match: re.Match[str]) -> bool:
+    """True for a word that names a street, a way or a square, as far as the words around it tell.
+
+    An unknown word that ends like a street word is one ("Kneller Weg", "Schillerplatz"). Of the known words the table
+    `_NO_WAY` takes out what is none ("Ehering", "Arbeitsplatz"). Asked only for what `_may_be_a_way`.
+    """
+    word = match.group().rstrip(".")
+    front, last = "", re.split(r"[-\s]", word)[-1]
+    if last != word:
+        front = word[: -len(last)].rstrip(" -\n")
+    small = _fold(last)
+    if _LONE_WAY.fullmatch(small) is None:
+        return small not in _NO_WAYS and not small.endswith("aeufer")
+    s, start = match.string, match.start()
+    if not front:
+        found = _WORD_IN_FRONT.search(s, max(0, start - 40), start)
+        front = found["word"] if found is not None else ""
+    named = bool(front) and (_is_adjective(front) or (front[0].isupper() and _may_be_a_name(front)))
+    return (
+        named or _AT_A_WAY.search(s, max(0, start - 8), start) is not None or _WAY_OF.match(s, match.end()) is not None
+    )
+
+
+def _street_end(match: re.Match[str]) -> int:
+    """Where the name of the street ends: "Platz der Republik" is one name, its words do not stand between."""
+    tail = _OF_A_NAME.match(match.string, match.end()) if _LONE.fullmatch(match.group()) else None
+    return tail.end() if tail is not None else match.end()
+
+
+def _is_house_number(match: re.Match[str], street_end: int) -> bool:
+    """True for a number behind a street, unless the text shows that it is something else.
+
+    Shown are an amount or a counted thing behind it on the line, a coming year, and the word right in front ("ab 9",
+    "Bus 7", "wird 7"). Behind a word like "Haus" or "Nr." nothing counts.
+    """
+    if match["n"] is None:
+        return True
+    s, end = match.string, match.end()
+    behind = s[end : end + 80].partition("\n")[0]
+    unit = match["n"].lstrip("0123456789") + behind  # "300 m": the letter is no part of the number
+    word = _next_word(behind, 0)
+    if word.islower() and _is_adjective(word) and _fold(word) not in _SAME_PLURAL:  # "3 neue Kinder"
+        word = _next_word(behind, behind.index(word) + len(word))
+    if _is_counted(word) or _NEXT_AMOUNT.match(behind) or _UNIT_APART.match(unit) or _YEAR_FIRST.fullmatch(match["n"]):
+        return False
+    if match["n"][-1] in "xX" or _ORDINAL_BEHIND.match(behind):  # "2x", "die 2. rechts"
+        return False
+    front = _LAST_WORD.search(s, street_end, match.start())
+    said = _fold(front[1]) if front else ""
+    if said == "von":
+        return _UP_TO.match(behind) is None
+    if said in _AGE:
+        return _A_HOUSE_WORD.search(s, street_end, match.start()) is not None
+    return said not in _NO_HOUSE | _DAY_WORDS and not (front and _names_its_number(front[1]))
+
+
+def _names_its_number(word: str) -> bool:
+    """True for a noun that says what the number behind it is: "Spind 14", "Preis 25", but not "Hinterhaus 7".
+
+    A word that may be a name says nothing: "Hauptstraße, Familie Kneller 7".
+    """
+    if _PART_OF_A_HOUSE.search(word) or _may_be_a_name(word):
+        return False
+    return word[0].isupper() and _is_noun(word)
 
 
 def _must_hide_date(
@@ -1794,7 +2137,9 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     claims.take(_HOUSE_ALONE, _address)
     claims.take(_LIVES_AT, lambda m: _address(m, "place"))
     claims.take(_RUN, number)
+    claims.take_houses()  # behind the rows: a house number taken out of a row would leave the rest of it readable
     claims.close(lambda name: any(_MONTH_NUMBER[name.casefold()] == b.month for b in births))
+    claims.whole_names()
     return sorted(claims.items)
 
 
@@ -2148,100 +2493,6 @@ def outgoing(
         return _outgoing(run, pieces, names, plain_words, asked_by, today, birthday_text)
     except Exception:
         return NotSent("error")
-
-
-# ---- the answers about words ------------------------------------------------------------------------------------
-
-_GENITIVE_END: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
-# "counts": the yes is in force. "held": it is not, a name is in the word. "clear": it is not, and nobody needs it,
-# because the filter lets the word through without any answer ("Halskette" beside a listed "Al").
-Verdict = Literal["counts", "held", "clear"]
-
-
-class Judged(NamedTuple):
-    names: tuple[Name, ...]  # the listed ones and one for each called name
-    verdicts: tuple[Verdict, ...]  # one for each ordinary word, each independent of the other words
-    is_open: bool  # a called name is not hidden: then nothing may be sent
-
-
-def judge(listed: Sequence[Name], called: Sequence[str], ordinary: Sequence[str]) -> Judged:
-    """Which of the words confirmed as ordinary count beside the listed names and the words called a name.
-
-    The only place that decides it: `family` for what is sent, `memory` for what a deletion would open.
-
-    The filter knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone,
-    and counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does
-    not depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
-
-    A small form has other letters than the name, so every part that ends as one is asked about too: for
-    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
-
-    ValueError if the filter fails: then nobody knows.
-    """
-    names = (*listed, *called_people(called, listed))
-    words = [_normalize(word) for word in (*called, *ordinary)]
-    parts = [*enumerate(words)]
-    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
-    result = outgoing(
-        MANY_ENTRIES,  # the run in which one blocked word does not stop the others
-        [Piece(text=part, private=False, health=False, creator=0) for _, part in parts],
-        names=names,
-        plain_words=(),
-        asked_by=None,
-        today=date(2000, 1, 1),  # counts for ages and dates only
-        birthday=None,
-    )
-    if isinstance(result, NotSent):
-        if result.reason == "error":
-            raise ValueError("filter failed")
-        return Judged(names, ("held",) * len(ordinary), False)  # no word at all, or none with a letter that may leave
-    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == parts[n][1]}
-    passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
-    hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
-    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
-    spellings = [re.sub(r"strasse\Z", "str", form) for form in _Index(names).forms]
-
-    def verdict(n: int) -> Verdict:
-        if n in hidden:
-            return "held"
-        if not any(map(_letters(words[n]).__contains__, spellings)):
-            return "counts"
-        return "clear" if n in same else "held"
-
-    is_open = any(n in same and words[n].isalpha() for n in range(len(called)))
-    return Judged(names, tuple(verdict(n) for n in range(len(called), len(words))), is_open)
-
-
-def called_people(called: Sequence[str], names: Sequence[Name]) -> list[Name]:
-    """One entry for each called name. Two are one person only if one is the other in the genitive.
-
-    Whoever confirmed "Starks" may write "Stark" tomorrow, so the word without its s belongs to the entry. Nothing for a
-    spelling that is listed already: a second entry would blur who is meant. Beside a listed "Jona" the called name
-    "Jonas" is somebody else, and "Jona" stays the listed one.
-    """
-    listed = _Index(names)
-    people: dict[str, Name] = {}
-    for word in sorted(
-        (_GENITIVE_END.sub("", _normalize(word)) for word in called), key=lambda word: len(_letters(word))
-    ):
-        letters = _letters(word)
-        base = letters.removesuffix("s") if len(letters) > 2 else letters  # "As" is not every word with an a in it
-        if letters in listed.forms or base in people:
-            continue
-        forms = (base,) if listed.find_word(base) is None else ()
-        people[letters] = Name("person", word, forms, "andere", None)
-    return list(people.values())
-
-
-def _small_forms(word: str) -> list[str]:
-    """Every part of a word that ends as a small form does."""
-    ends = [m.end() for ending in DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
-    return [word[start:end] for end in ends for start in range(end)]
-
-
-def _letters(word: str) -> str:
-    """The form in which the filter compares names: "Gößmann" is "goessmann"."""
-    return "".join(filter(str.isalnum, _fold(_normalize(word))))
 
 
 # ---- the way back -----------------------------------------------------------------------------------------------

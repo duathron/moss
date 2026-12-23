@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT
@@ -276,7 +277,7 @@ def test_g10_forget_a_child(t: Talk) -> None:
     )
     before = all_numbers(t)
     assert t.say("ja") == FORGOTTEN
-    assert before - all_numbers(t) == {n["Mia"], n["U9"]}
+    assert before - all_numbers(t) == {n["Mia"], n["U9"], n["word"]}  # the sentence about ordinary words stands for it
 
 
 def test_g10_a_no_keeps_everything(t: Talk) -> None:
@@ -670,25 +671,18 @@ def test_f25_everything_that_goes_along_is_named(t: Talk) -> None:
     assert all_numbers(t) == set()
 
 
-def test_f25_ordinary_words_that_go_with_a_name_are_not_listed(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f25_ordinary_words_that_go_with_a_name_are_not_listed(t: Talk) -> None:
     """One sentence, the same with and without such answers: it must not tell that the other parent has some."""
     filou = active(t.conn, Fact("animal", "Filou"))
-    without = t.say("Vergiss Filou")
-    assert WORDS in without
-    ordinary = [active(t.conn, Word(word), private=True) for word in ("Filousofie", "Halma")]
     named = add(t.conn, Word("Filouchen"), private=True)
     set_status(t.conn, named, "rejected")
-    trip = active(t.conn, plan("Ausflug"))
-    real = memory.goes_along
-
-    def all_of_them(*args: int) -> tuple[memory.Entry, ...]:  # as `goes_along` answers once W3-0 is on main
-        found = [memory.entry(t.conn, M1, n) for n in (*ordinary, trip)]
-        return (*real(*args), *(e for e in found if e is not None))
-
-    monkeypatch.setattr(memory, "goes_along", all_of_them)
-    asked = t.say(f"Vergiss {filou}")
-    assert f"{named} „Filouchen“ (Wort)" in asked and f"{trip} „Ausflug“" in asked and WORDS in asked
-    assert "Filousofie" not in asked and "Halma" not in asked
+    without = t.say(f"Vergiss {filou}")
+    assert f"{named} „Filouchen“ (Wort)" in without and WORDS in without
+    ordinary = {active(t.conn, Word(word), by=by, private=True) for word, by in (("Filousofie", M1), ("Halma", M2))}
+    assert t.say(f"Vergiss {filou}") == f"Nichts vergessen.\n{without}"
+    assert ordinary <= all_numbers(t) | all_numbers(t, M2)
+    assert t.say("ja") == FORGOTTEN
+    assert all_numbers(t) == set() == all_numbers(t, M2)
 
 
 def test_f25_a_sentence_about_somebody_is_no_name(t: Talk) -> None:
@@ -716,7 +710,43 @@ def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
 def test_f25_a_change_that_is_forgotten_says_it_only_if_the_filter_loses_something(
     t: Talk, new: Fact, is_said: bool
 ) -> None:
+    halma = active(t.conn, Word("Halma"), by=M2, private=True)
     assert (WORDS in t.say(a_change(new)(t))) is is_said
+    assert t.say("ja") == FORGOTTEN
+    assert (halma not in all_numbers(t, M2)) is is_said
+
+
+@pytest.mark.parametrize(
+    ("content", "is_said"),
+    [
+        (Fact("person", "Lena Muster", role="other"), True),
+        (Fact("animal", "Filou"), True),
+        (Fact("place", "Lange Reihe"), True),
+        (Fact("institution", "Sonnenschein"), True),
+        (Fact("practice", "Dr. Fuchs"), True),
+        (Fact("circumstance", "Oma kann nicht am Mittwoch"), False),
+        (plan("Ausflug"), False),
+        (stock("Futter"), False),
+        (rhythm("Papiermüll"), False),
+        (Word("Quimbel"), False),
+    ],
+)
+def test_f25_the_sentence_stands_there_exactly_if_the_yes_takes_the_ordinary_words(
+    t: Talk, content: Any, is_said: bool
+) -> None:
+    """With the real memory, and with an answer that only the other parent has."""
+    halma = active(t.conn, Word("Halma"), by=M2, private=True)
+    number = active(t.conn, content)
+    assert (WORDS in t.say(f"Vergiss {number}")) is is_said
+    assert t.say("ja") == FORGOTTEN
+    assert (halma not in all_numbers(t, M2)) is is_said
+
+
+def test_f25_a_reminder_that_takes_a_called_name_with_it_says_it_too(t: Talk) -> None:
+    halma = active(t.conn, Word("Halma"), by=M2, private=True)
+    assert WORDS in t.say(a_reminder_with_a_word(t))
+    t.say("ja")
+    assert halma not in all_numbers(t, M2)
 
 
 # Shown somewhere in „…“, typed as it stands there. By kind, with everything that has gone wrong once.

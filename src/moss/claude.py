@@ -50,7 +50,6 @@ from typing import Any, Final, Literal, NamedTuple, get_args
 from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
-from moss.llm import _Abort, _strict_loads
 from moss.privacy import _KINDS, Filtered, Name
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
 from moss.words import is_known
@@ -90,6 +89,7 @@ WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "S
 MAX_REQUESTS: Final = 60  # a day, against a loop that never ends; a retry counts, it may be billed
 PAUSE: Final = 24 * 3600.0  # seconds without a call after a spend limit
 _READ_SIZE: Final = 4096
+_MAX_INT_DIGITS: Final = 40  # in one number of a JSON text
 _COUNT_MAX: Final = 10**9
 _NO_TEXT: Final = re.compile(r"[\x00\ud800-\udfff]")  # cannot be stored or encoded later
 
@@ -225,6 +225,40 @@ def _https(host: str, port: int, context: ssl.SSLContext, timeout: float) -> htt
     conn._create_connection = _dial  # type: ignore[attr-defined]
     conn.auto_open = 0  # a lost connection is an error, never silently a second one
     return conn
+
+
+class _Abort(Exception):  # noqa: N818 - internal control flow, never leaves this module or the runs
+    """What `_strict_loads` raises for a text it does not take. It says nothing about the text."""
+
+
+def _strict_loads(data: bytes | str) -> object:
+    """JSON with no duplicate keys, no NaN/Infinity, no huge numbers. Every failure is `_Abort`."""
+
+    def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("duplicate key")
+        return result
+
+    def constant(name: str) -> object:
+        raise ValueError("constant")
+
+    def integer(text: str) -> int:
+        if len(text.lstrip("-")) > _MAX_INT_DIGITS:
+            raise ValueError("number too long")
+        return int(text)
+
+    def real(text: str) -> float:
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("number out of range")
+        return value
+
+    try:
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_int=integer, parse_float=real)
+    except ValueError, RecursionError:
+        raise _Abort from None
 
 
 def _count(value: object) -> int:

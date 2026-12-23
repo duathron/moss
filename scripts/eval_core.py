@@ -24,23 +24,26 @@ from moss.app import is_help
 from moss.brain import (
     BREAKER_FAILS,
     LABELS,
+    MAX_INPUT_CHARS,
     MAX_MODEL_TEXT,
     Ask,
     Engine,
+    Failure,
     Health,
     Help,
+    Llm,
     LlmLabel,
     LlmProposal,
     NoReminder,
     Offer,
     Outcome,
     PauseHint,
+    Reading,
     combine,
     pieces_grounded,
     read_result,
     understand,
 )
-from moss.llm import MAX_INPUT_CHARS, Failure, Llm, Reading
 from moss.scheduler import TZ
 
 MAX_SET_BYTES: Final = 262144
@@ -542,12 +545,11 @@ def write_new(path: Path, data: bytes) -> None:
 
 
 def ledger_bind(
-    *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str, url: str
+    *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str
 ) -> str:
-    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode, model and url."""
+    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode and model."""
     parts = {
         "model": model,
-        "url": url,
         "set": set_sha256,
         "prompt": prompt_hash,
         "src": src_sha256,

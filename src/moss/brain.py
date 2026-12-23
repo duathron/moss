@@ -12,13 +12,11 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, Protocol, get_args
 
-from moss.llm import Failure, Llm, Reading, Reason
 from moss.parse import DAY_WORDS, Missing, Proposal, Unclear, parse, parse_when, proposal_of
 from moss.visible import is_help, is_mark, is_visible
 
-MODEL: Final = "qwen3.8:27b"
 LABELS: Final[Mapping[str, str]] = {
     "erinnerung": "The sender wants to be reminded of something, usually at a time.",
     "hilfe": "The sender asks how this assistant works or what it can do.",
@@ -26,8 +24,9 @@ LABELS: Final[Mapping[str, str]] = {
     "frage": "The sender asks a question that does not create a reminder.",
     "unklar": "Anything else: small talk, or the message cannot be read.",
 }
-TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `llm.CALL_TIMEOUT` (test B1)
-MAX_MODEL_TEXT: Final = 275  # the model's text limit; pinned equal to `llm.MAX_TEXT` (test G15)
+MAX_INPUT_CHARS: Final = 4096  # a longer message never reaches a model
+TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `claude.MAX_TOTAL` (test B1)
+MAX_MODEL_TEXT: Final = 275  # the model's text limit (test G15)
 BREAKER_FAILS: Final = 2
 BREAKER_OPEN_SECONDS: Final = 60
 TIME_NEAR: Final = 4
@@ -43,6 +42,34 @@ SPECIAL_MARKERS: Final = (
 
 Span = tuple[int, int]
 Route = Literal["llm", "code"]
+
+Reason = Literal["net", "timeout", "http", "chunked", "size", "json", "schema", "internal"]
+REASONS: Final = get_args(Reason)
+
+
+@dataclass(frozen=True)
+class Failure:
+    """A failed call, as a value (never raised). Carries a reason and no text."""
+
+    reason: Reason
+
+    def __post_init__(self) -> None:
+        if self.reason not in REASONS:
+            raise ValueError("unknown failure reason")
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What the model read from one message. Values are exactly as delivered (no normalisation)."""
+
+    intent: str
+    when: str
+    text: str
+
+
+class Llm(Protocol):
+    def read(self, text: str, deadline: float) -> Reading | Failure: ...
+
 
 _SPACES: Final = re.compile(r"\s+")
 _ASCII_DIGITS: Final = frozenset("0123456789")

@@ -378,11 +378,11 @@ def test_n8_the_guard_imports_nothing_from_moss(name: str) -> None:
 @pytest.mark.parametrize(
     "plant",
     [
-        "from moss.llm import parse_url\n",
+        "from moss.claude import ask\n",
         "from moss import claude\n",
         "import moss\n",
         "def f():\n    import moss.claude\n",
-        "import importlib\nimportlib.import_module('moss.llm')\n",
+        "import importlib\nimportlib.import_module('moss.claude')\n",
         "import llm_world\n",
         "from . import llm_world\n",
     ],
@@ -417,7 +417,7 @@ def test_n8_the_guard_blocks_when_moss_cannot_be_imported(monkeypatch: pytest.Mo
 # reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
 N9_EXEMPT = ("live/test_container_live.py",)
 
-_STACK = ("moss.llm", "moss.claude", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
+_STACK = ("moss.claude", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
 
 
 def _imported_names(src: str) -> tuple[list[str], list[str]]:
@@ -538,6 +538,7 @@ def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
     here = Path(__file__).parent
     names = {p.name for p in _new_test_files()}
     assert {"test_visible.py", "llm_world.py", "test_claude.py"} <= names
+    assert {"test_door.py", "test_door_check.py", "test_claude_call.py", "test_prompts.py"} <= names
     assert "test_smoke.py" not in names
     assert all((here / name).is_file() for name in N9_EXEMPT)
 
@@ -549,15 +550,14 @@ def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
         ("from moss.visible import is_visible\n", True),
         ("from moss import visible\n", True),
         ("from moss import brain as b\n", True),
-        ("import moss.llm\n", True),
+        ("import moss.llm\n", False),  # gone since part V4a
         ("from llm_world import FakeClock\n", True),
         ("from tests.llm_world import FakeClock\n", True),
-        ("from moss import llm\n", True),
         ("from . import llm_world\n", True),
         ("from .llm_world import FakeClock\n", True),
         ("from . import brain\n", True),
         ("import importlib\nimportlib.import_module('moss.brain')\n", True),
-        ("from importlib import import_module\nimport_module('moss.llm')\n", True),
+        ("from importlib import import_module\nimport_module('moss.claude')\n", True),
         ("__import__('moss.visible')\n", True),
         ("import importlib\nimportlib.import_module('os')\n", False),
         ("from . import chat\n", False),
@@ -583,9 +583,8 @@ def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
         "from . import llm_world\nimport subprocess\n",
         "from .llm_world import X\nimport subprocess\n",
         "from moss import brain\nimport subprocess\n",
-        "from moss import llm\nimport ctypes\n",
         "import importlib\nimportlib.import_module('moss.brain')\nimport subprocess\n",
-        "__import__('moss.llm')\nimport subprocess\n",
+        "__import__('moss.claude')\nimport subprocess\n",
         "from moss import claude\nimport subprocess\n",
         "from moss import claude\nimport ctypes\n",
         "from moss.claude import Answer\nfrom subprocess import run\n",
@@ -652,7 +651,7 @@ def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
 )
 def test_s9_null_control_the_port_rule_selects_every_form_of_the_brain_import(plant: str) -> None:
     assert imports_any(plant, ("moss.brain",)) is True
-    assert imports_any("import moss.llm\nfrom . import chat\n", ("moss.brain",)) is False
+    assert imports_any("import moss.claude\nfrom . import chat\n", ("moss.brain",)) is False
     assert imports_any("import moss.brainstorm\n", ("moss.brain",)) is False
     assert imports_any("from moss import brainstorm\n", ("moss.brain",)) is False
 

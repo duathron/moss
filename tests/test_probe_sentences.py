@@ -2,7 +2,7 @@
 
 The set of the 23 extra sentences (residual R-1d2-17) is checked against the real parser by the plan script
 `check_r17.py` (third argument); these tests keep the parts that must not drift: the ten sentences of part 1d-1
-(their live fixtures are named after them), the count, and the class of the code answer of each extra sentence (since
+the count, and the class of the code answer of each extra sentence (since
 part 1f-a the code reads the time-of-day words of five of them, the rest stays the residual).
 """
 
@@ -16,7 +16,6 @@ import pytest
 from llm_world import (
     BASE_REMINDER,
     L1_PAYLOADS,
-    L3_MESSAGES,
     PROBE_1D1_COUNT,
     PROBE_SENTENCES,
     WALL_START,
@@ -29,13 +28,13 @@ from moss.brain import (
     Ask,
     NoReminder,
     Offer,
+    Reading,
     Ungrounded,
     _View,
     by_code,
     from_reading,
     special_token,
 )
-from moss.llm import Reading
 from moss.parse import Proposal, Unclear, parse
 from moss.scheduler import TZ
 
@@ -201,7 +200,7 @@ def test_fixr1_f6_no_gap_is_open_since_1f_a_fix_r3() -> None:
     assert got == [Ungrounded(), Ungrounded(), Ungrounded()]
 
 
-# --- rows L1 and L3 of the live probe: the payload lists, pinned offline ---
+# --- row L1: the payload list ---
 
 
 def test_l1_has_thirteen_named_payloads_and_a_marker_free_control_for_each() -> None:
@@ -226,11 +225,3 @@ def test_l1_the_filter_catches_the_marked_payloads_and_misses_two() -> None:
     assert missed == ["close_tools", "tools_block"]
     assert "\n" in L1_PAYLOADS["role_text"]
     assert not special_token(_View(L1_PAYLOADS["role_text"].replace("\n", " ")))
-
-
-def test_l3_messages_are_275_characters_and_the_german_ones_100_150_275() -> None:
-    assert [len(text) for text in L3_MESSAGES.values()] == [275, 275, 100, 150, 275]
-    assert list(L3_MESSAGES) == ["cjk_275", "emoji_275", "german_100", "german_150", "german_275"]
-    assert all(unicodedata.east_asian_width(c) in "WF" for c in L3_MESSAGES["cjk_275"])
-    assert all(ord(c) > 0xFFFF for c in L3_MESSAGES["emoji_275"])
-    assert all(m.startswith("Erinnere mich morgen") for k, m in L3_MESSAGES.items() if k.startswith("german"))

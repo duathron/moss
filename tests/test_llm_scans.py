@@ -1,4 +1,4 @@
-"""Source scans for the LLM adapter (plan rows S1-S6): one network point, unreachable from the entry, never writes."""
+"""Source scans of the way to the model (plan rows S1-S4, W7-W9, W16, T24): one network point with named callers."""
 
 import ast
 import re
@@ -8,12 +8,10 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from test_chat import scan as c14_scan
 
 import moss
 
 SRC = Path(moss.__file__).parent
-LLM = SRC / "llm.py"
 CLAUDE = SRC / "claude.py"
 SCRIPTS = SRC.parent.parent / "scripts"
 
@@ -30,7 +28,7 @@ def absolute(node: ast.ImportFrom, package: tuple[str, ...]) -> str | None:
         return node.module or ""
     keep = len(package) - (node.level - 1)
     if keep < 1:
-        return None  # leaves the project; cannot be moss.llm
+        return None  # leaves the project; cannot be moss.claude
     base = ".".join(package[:keep])
     return f"{base}.{node.module}" if node.module else base
 
@@ -56,99 +54,9 @@ def touches(source: str, package: tuple[str, ...], name: str) -> bool:
     return False
 
 
-def touches_llm(source: str, package: tuple[str, ...]) -> bool:
-    return touches(source, package, "llm")
-
-
-def source_files() -> list[Path]:
-    return sorted(p for p in SRC.rglob("*.py") if p != LLM)
-
-
-# S1 (1d-2): the adapter has its importers, each for its own names. `brain.py` reads (the types), `__main__.py`
-# builds (the adapter, the transport, the endpoint parser and its error), `claude.py` takes the strict JSON reader.
-ALLOWED_IMPORTERS = {
-    "brain.py": frozenset({"Llm", "Reading", "Failure", "Reason"}),
-    "__main__.py": frozenset({"OllamaLlm", "SocketTransport", "parse_url", "LlmConfigError", "prompt_hash"}),
-    "claude.py": frozenset({"_Abort", "_strict_loads"}),
-}
-
-
-def imports_adapter_only_as_allowed(rel: str, source: str, package: tuple[str, ...]) -> bool:
-    """True if the file does not touch `moss.llm`, or touches it only as `from moss.llm import <its own names>`."""
-    allowed = ALLOWED_IMPORTERS.get(rel)
-    for module, names in resolved_imports(source, package):
-        touches = module == "moss.llm" or module.startswith("moss.llm.") or (module == "moss" and "llm" in names)
-        if touches and (allowed is None or module != "moss.llm" or not names or not set(names) <= allowed):
-            return False
-    return True
-
-
-def test_s3_the_real_tree_imports_the_adapter_only_where_allowed() -> None:
-    offenders = [
-        p.relative_to(SRC).as_posix()
-        for p in source_files()
-        if not imports_adapter_only_as_allowed(p.relative_to(SRC).as_posix(), p.read_text(), package_of(p))
-    ]
-    assert offenders == []
-
-
-def test_s1_positive_control_the_scan_sees_the_real_import_in_brain() -> None:
-    brain = SRC / "brain.py"
-    found = [names for module, names in resolved_imports(brain.read_text(), package_of(brain)) if module == "moss.llm"]
-    assert found, "brain.py must import from moss.llm"
-    assert all(set(names) <= ALLOWED_IMPORTERS["brain.py"] for names in found)
-    assert touches_llm(brain.read_text(), package_of(brain))
-
-
-def test_s7_positive_control_the_scan_sees_the_real_imports_in_main() -> None:
-    main = SRC / "__main__.py"
-    found: set[str] = set()
-    for module, names in resolved_imports(main.read_text(), package_of(main)):
-        if module == "moss.llm":
-            found |= set(names)
-    assert found == ALLOWED_IMPORTERS["__main__.py"]
-    assert touches_llm(main.read_text(), package_of(main))
-
-
-@pytest.mark.parametrize(
-    ("rel", "plant"),
-    [
-        ("brain.py", "from moss.llm import SocketTransport\n"),
-        ("brain.py", "from moss.llm import OllamaLlm\n"),
-        ("brain.py", "from moss.llm import Llm, parse_url\n"),
-        ("brain.py", "from moss import llm\n"),
-        ("brain.py", "import moss.llm\n"),
-        ("__main__.py", "from moss.llm import Llm\n"),
-        ("__main__.py", "from moss.llm import Reading\n"),
-        ("chat.py", "from moss.llm import Llm\n"),
-        ("chat.py", "from moss.llm import OllamaLlm\n"),
-        ("app.py", "from moss.llm import Reason\n"),
-        ("channels/cli.py", "from moss.llm import Llm\n"),
-        ("claude.py", "from moss.llm import SocketTransport\n"),
-        ("claude.py", "from moss import llm\n"),
-    ],
-)
-def test_s1_null_control_an_import_that_is_not_allowed_is_found(rel: str, plant: str) -> None:
-    package = ("moss", "channels") if rel.startswith("channels/") else ("moss",)
-    assert imports_adapter_only_as_allowed(rel, plant, package) is False
-
-
-@pytest.mark.parametrize(
-    ("rel", "form"),
-    [
-        ("brain.py", "from moss.llm import Llm\n"),
-        ("brain.py", "from moss.llm import Llm, Reading, Failure, Reason\n"),
-        ("__main__.py", "from moss.llm import OllamaLlm, SocketTransport, parse_url, LlmConfigError\n"),
-        ("chat.py", "import moss.llmx\n"),
-    ],
-)
-def test_s1_null_control_the_allowed_forms_stay_green(rel: str, form: str) -> None:
-    assert imports_adapter_only_as_allowed(rel, form, ("moss",)) is True
-
-
 def test_s3_positive_control_the_scan_sees_real_imports() -> None:
     main = SRC / "__main__.py"
-    assert ("moss", ("chat", "release", "scheduler", "words")) in resolved_imports(main.read_text(), package_of(main))
+    assert ("moss", ("chat", "scheduler", "words")) in resolved_imports(main.read_text(), package_of(main))
     cli = SRC / "channels" / "cli.py"
     assert package_of(cli) == ("moss", "channels")
     assert resolved_imports("from . import x\nfrom .. import y\nfrom ..z import w\n", ("moss", "channels")) == [
@@ -160,76 +68,86 @@ def test_s3_positive_control_the_scan_sees_real_imports() -> None:
 
 
 ABSOLUTE = [
-    "import moss.llm\n",
-    "import moss.llm as x\n",
-    "import moss.llm.submodule\n",
-    "from moss import llm\n",
-    "from moss import llm as x\n",
-    "from moss import chat, llm\n",
-    "from moss.llm import X\n",
-    "from moss.llm import *\n",
-    "from moss.llm.sub import Y\n",
+    "import moss.claude\n",
+    "import moss.claude as x\n",
+    "import moss.claude.submodule\n",
+    "from moss import claude\n",
+    "from moss import claude as x\n",
+    "from moss import chat, claude\n",
+    "from moss.claude import X\n",
+    "from moss.claude import *\n",
+    "from moss.claude.sub import Y\n",
 ]
-LEVEL1 = ["from .llm import X\n", "from . import llm\n", "from . import chat, llm as z\n"]
-LEVEL2 = ["from ..llm import X\n", "from .. import llm\n", "from ..llm.sub import Y\n"]
+LEVEL1 = ["from .claude import X\n", "from . import claude\n", "from . import chat, claude as z\n"]
+LEVEL2 = ["from ..claude import X\n", "from .. import claude\n", "from ..claude.sub import Y\n"]
 
 
 def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     plants = 0
-    for path in source_files():
+    for path in sorted(SRC.rglob("*.py")):
         pkg = package_of(path)
-        rel = path.relative_to(SRC).as_posix()
-        forms = list(ABSOLUTE) + (LEVEL1 if len(pkg) == 1 else LEVEL2 if len(pkg) == 2 else [])
         assert len(pkg) in (1, 2), path
         real = path.read_text()
-        assert imports_adapter_only_as_allowed(rel, real, pkg)
-        for form in forms:
+        assert not touches(real, pkg, "claude"), path
+        for form in ABSOLUTE + (LEVEL1 if len(pkg) == 1 else LEVEL2):
             plants += 1
-            assert not imports_adapter_only_as_allowed(rel, real + "\n" + form, pkg), (path, form)
-            assert touches_llm(real + "\n" + form, pkg), (path, form)
-    print(f"S3 plants: {plants}")
-    assert plants == sum(
-        len(ABSOLUTE) + (len(LEVEL1) if len(package_of(p)) == 1 else len(LEVEL2)) for p in source_files()
-    )
+            assert touches(real + "\n" + form, pkg, "claude"), (path, form)
     assert plants >= 100
 
 
 def names_as_text(source: str, name: str) -> bool:
-    """A string constant that names the module (`import_module("moss.llm")`, `resolve_name("moss.llm:parse_url")`)."""
+    """A string constant that names the module (`import_module("moss.claude")`, `resolve_name("moss.claude:ask")`)."""
     return any(
         isinstance(n, ast.Constant) and isinstance(n.value, str) and re.split("[.:]", n.value)[:2] == ["moss", name]
         for n in ast.walk(ast.parse(source))
     )
 
 
-def names_llm_as_text(source: str) -> bool:
-    return names_as_text(source, "llm")
-
-
-def test_s3_no_source_file_names_the_adapter_module_as_text() -> None:
-    assert [p.name for p in source_files() if names_llm_as_text(p.read_text())] == []
-
-
 @pytest.mark.parametrize(
     "plant",
     [
-        'import_module("moss.llm")\n',
-        'x = "moss.llm.OllamaLlm"\n',
-        'x = "moss.llm:OllamaLlm"\n',
-        'import sys\nsys.modules["moss.llm"]\n',
+        'import_module("moss.claude")\n',
+        'x = "moss.claude.ask"\n',
+        'x = "moss.claude:ask"\n',
+        'import sys\nsys.modules["moss.claude"]\n',
     ],
 )
 def test_s3_null_control_text_names_are_found(plant: str) -> None:
-    assert names_llm_as_text(plant)
-    assert not names_llm_as_text('x = "moss.llmx"\ny = "moss"\n')
+    assert names_as_text(plant, "claude")
+    assert not names_as_text('x = "moss.claudette"\ny = "moss"\n', "claude")
 
 
 def test_s3_a_level_that_leaves_the_project_is_ignored() -> None:
-    assert not touches_llm("from ...llm import X\n", ("moss",))
-    assert not touches_llm("import moss.llmx\nfrom moss import llmx\nfrom moss.llmx import y\n", ("moss",))
+    assert not touches("from ...claude import X\n", ("moss",), "claude")
+    assert not touches(
+        "import moss.claudex\nfrom moss import claudex\nfrom moss.claudex import y\n", ("moss",), "claude"
+    )
 
 
-# S4: the adapter never writes
+# The local model and its adapter are gone (part V4a); no file that ships names them
+
+_OLD_WAY = re.compile(r"ollama|qwen|pplx|moss[./]llm\b|--llm|11434", re.IGNORECASE)
+
+
+def names_the_old_way(files: dict[str, str]) -> list[str]:
+    return sorted(rel for rel, text in files.items() if _OLD_WAY.search(text))
+
+
+def test_the_old_way_to_a_model_is_gone_from_what_ships() -> None:
+    assert not (SRC / "llm.py").exists()
+    assert (
+        names_the_old_way({rel: text for rel, (text, _) in shipped().items()} | {"claude.py": CLAUDE.read_text()}) == []
+    )
+
+
+@pytest.mark.parametrize(
+    "plant", ["from moss.llm import x", 'M = "QWEN3"', "# Ollama", 'add_argument("--llm")', "PORT = 11434"]
+)
+def test_the_old_way_null_control(plant: str) -> None:
+    assert names_the_old_way({"chat.py": plant, "app.py": "llm = 1  # moss.llmx"}) == ["chat.py"]
+
+
+# S4: the door never writes
 
 FORBIDDEN_IMPORTS = (
     "sqlite3",
@@ -257,8 +175,8 @@ def writes(source: str, package: tuple[str, ...] = ("moss",)) -> list[str]:
     return bad
 
 
-def test_s4_the_adapter_does_not_write() -> None:
-    assert writes(LLM.read_text()) == []
+def test_s4_the_door_does_not_write() -> None:
+    assert writes(CLAUDE.read_text()) == []
 
 
 @pytest.mark.parametrize(
@@ -277,32 +195,10 @@ def test_s4_the_adapter_does_not_write() -> None:
     ],
 )
 def test_s4_null_control(plant: str) -> None:
-    assert writes(LLM.read_text() + "\n" + plant) != []
+    assert writes(CLAUDE.read_text() + "\n" + plant) != []
 
 
-# S5: the C14 scan from test_chat stays green on the tree with llm.py
-
-
-def test_s5_c14_is_green_with_the_adapter_in_the_tree() -> None:
-    assert LLM.is_file()
-    assert c14_scan(SRC) == []
-
-
-# S6: no model names in the adapter
-
-_MODEL = re.compile(r"qwen|pplx|decider", re.IGNORECASE)
-
-
-def test_s6_no_model_name_literals() -> None:
-    assert _MODEL.findall(LLM.read_text()) == []
-
-
-@pytest.mark.parametrize("plant", ['M = "qwen3.8:27b"\n', "M = 'pplx-decider-flash'\n", "# decider\n", 'M = "QWEN"\n'])
-def test_s6_null_control(plant: str) -> None:
-    assert _MODEL.findall(LLM.read_text() + plant) != []
-
-
-# S1 / W8, W9: the network points are llm.py (until V4) and claude.py, nothing reaches around
+# S1 / W8, W9: the one network point is claude.py, nothing reaches around
 #
 # One function, `reached`, turns imports, aliases, attributes and `getattr` into dotted names; the lists below only
 # name what is forbidden, never a spelling. The scan guards against a mistake, not against somebody who hides a call.
@@ -367,7 +263,6 @@ DYNAMIC_BUILTINS = {"__import__", "__builtins__", "eval", "exec"}
 # the path of a file below its root -> what it may use; everything else is forbidden. The scripts may start git
 # (`tier.py`, `eval_git.py`) and load their sibling files (`eval_llm.py`); none may open a connection.
 MAY_USE = {
-    "llm.py": {"socket"},
     "claude.py": {"http", "ssl", "socket"},  # `transport_problems` says which parts of them
     "leakcheck.py": {"subprocess"},
     "scripts/tier.py": {"subprocess"},
@@ -492,7 +387,6 @@ def test_s1_positive_control() -> None:
         imported, used = reached(path.read_text(), package_of(path))
         return {f for name in imported | set(used) for f in forbidden_in(name)}
 
-    assert seen(LLM) == {"socket"}
     assert seen(CLAUDE) == {"http", "ssl", "socket"}
     assert seen(SRC / "leakcheck.py") == {"subprocess"}
 
@@ -573,7 +467,7 @@ S1_PLANTS = (
 def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
-    may = {"llm.py": {"socket"}, "claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
+    may = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
     for name, plant in S1_PLANTS:
         found = reaches_around(real + "\n" + plant, rel)
         assert (name in found) is (name not in may), (plant, found)
@@ -595,12 +489,7 @@ def test_s1_null_control_harmless_code_stays_green(harmless: str) -> None:
     assert reaches_around(harmless, "chat.py") == []
 
 
-# S2: the imports of llm.py are a subset of the plan's list
-
-ALLOWED_IMPORTS = {"socket", "ipaddress", "json", "hashlib", "math", "time", "dataclasses", "typing", "collections.abc"}
-
-
-def llm_imports(source: str) -> set[str]:
+def imports_of(source: str) -> set[str]:
     found: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -610,31 +499,12 @@ def llm_imports(source: str) -> set[str]:
     return found
 
 
-def test_s2_llm_imports_are_a_subset() -> None:
-    assert llm_imports(LLM.read_text()) <= ALLOWED_IMPORTS
-    assert "socket" in llm_imports(LLM.read_text())
-
-
-@pytest.mark.parametrize(
-    "plant",
-    [
-        "import logging\n",
-        "import urllib.request\n",
-        "import re\n",
-        "from moss import store\n",
-        "from . import state\n",
-        "import os\n",
-    ],
-)
-def test_s2_null_control(plant: str) -> None:
-    assert not llm_imports(LLM.read_text() + "\n" + plant) <= ALLOWED_IMPORTS
-
-
 # V2a, V2b (plan rows W7 to W9, W16, T24): one door to the API with named callers, and nothing else reaches it
 
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
+    "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
 }
 
 
@@ -855,15 +725,6 @@ def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> N
     assert reach_problems(files) == [rel]
 
 
-def test_t24_positive_control_the_caller_scan_sees_the_real_callers_of_llm() -> None:
-    assert callers("llm", shipped()) == [
-        "__main__.py",
-        "brain.py",
-        "scripts/eval_core.py",
-        "scripts/eval_llm.py",
-    ]
-
-
 @pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
     "plant",
@@ -915,7 +776,9 @@ def test_t24_null_control_a_dotted_name_counts_like_an_import(rel: str, plant: s
     files = shipped()
     text, package = files[rel]
     files[rel] = (text + "\n" + plant, package)
-    may = plant == DOTTED_PLANTS[0] and rel in CLAUDE_CALLERS  # only `Door` and `ask`, by a named caller
+    may = plant == DOTTED_PLANTS[0] and {"Door", "ask"} <= CLAUDE_CALLERS.get(
+        rel, frozenset()
+    )  # a caller named for both
     assert caller_problems(files) == ([] if may else [rel])
 
 
@@ -1230,7 +1093,6 @@ CLAUDE_IMPORTS = {
     "typing",
     "zoneinfo",
     "moss.leakcheck",
-    "moss.llm",
     "moss.privacy",
     "moss.prompts",
     "moss.words",
@@ -1285,7 +1147,7 @@ WATCHED_NAMES = {"print", "open", "input", "getattr", "setattr", "delattr", "var
 
 def transport_problems(source: str) -> list[str]:
     """What the transport must not do: another module (a log, a store), a weaker certificate check, output, writes."""
-    bad = [f"import {name}" for name in sorted(llm_imports(source) - CLAUDE_IMPORTS)] + writes(source)
+    bad = [f"import {name}" for name in sorted(imports_of(source) - CLAUDE_IMPORTS)] + writes(source)
     imported, used = reached(source, ("moss",))
     sockets = {name: n for name, n in used.items() if name.startswith("socket.")}
     if sockets != CLAUDE_SOCKET:

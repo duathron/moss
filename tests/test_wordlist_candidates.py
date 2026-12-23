@@ -38,6 +38,13 @@ def test_counts_per_group(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     )
 
 
+def test_compounds_counts_both_sides_and_the_letters_between() -> None:
+    parts = "keller tuer wein treppe loch garten gartens kellertreppe kellertuer weinkeller gartenkeller".split()
+    made = [*parts, "kellersloch", "kellerxyz", "kellerei"]
+    count = load().compounds({"keller", "loch", "flake"}, dict.fromkeys(made))
+    assert count == {"keller": 5, "loch": 1}  # not "kellerxyz": the rest is no word
+
+
 def test_show_prints_one_group(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     args = files(tmp_path, "Laura Frank Nur", "Koch Huber")
     assert load().main([*args, "--show", "allowed"]) == 0

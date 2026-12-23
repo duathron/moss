@@ -7,7 +7,7 @@ requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest", "pytest-timeout", "ruff", "zizmor==1.33.1"]
+dev = ["pytest", "pytest-timeout", "pytest-xdist", "ruff", "zizmor==1.33.1"]
 
 [build-system]
 requires = ["hatchling==1.33.0"]

@@ -169,6 +169,7 @@ for a in "$@"; do
         p=${a#--junitxml=}
         echo "$p" > "$SHIM_LOG"
         echo "$*" > "$SHIM_LOG.args"
+        echo "${PYTEST_XDIST_AUTO_NUM_WORKERS-unset}" > "$SHIM_LOG.workers"
         if [ "${SHIM_MODE:-}" = drop ]; then
             python3 -c "import os,sys; os.remove(sys.argv[1])" "$p"
             exit 1
@@ -194,7 +195,10 @@ exit 0
 """
 
 
-def run_check_with_shim(tmp_path: Path, mode: str = "") -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+def run_check_with_shim(
+    tmp_path: Path, mode: str = "", cores: int | None = None, workers: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """`cores` is what getconf reports (None: the real one), `workers` the variable of the caller (None: unset)."""
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir()
     uv = shim_dir / "uv"
@@ -202,6 +206,10 @@ def run_check_with_shim(tmp_path: Path, mode: str = "") -> tuple[subprocess.Comp
         SHIM.replace("@@SHELL_MIN@@", str(MIN_SHELL)).replace("@@POLICY_MIN@@", str(MIN_POLICY)), encoding="utf-8"
     )
     uv.chmod(0o755)
+    if cores is not None:
+        getconf = shim_dir / "getconf"
+        getconf.write_text(f'#!/bin/sh\n[ "$*" = _NPROCESSORS_ONLN ] && echo {cores}\n', encoding="utf-8")
+        getconf.chmod(0o755)
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
     log = tmp_path / "shim.log"
@@ -212,6 +220,8 @@ def run_check_with_shim(tmp_path: Path, mode: str = "") -> tuple[subprocess.Comp
         "SHIM_MODE": mode,
         "HOME": str(tmp_path),
     }
+    if workers is not None:
+        env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = workers
     proc = subprocess.run(
         ["/bin/sh", str(ROOT / "scripts" / "check.sh")],
         cwd=tmp_path,
@@ -239,8 +249,42 @@ def test_check_sh_runs_pytest_with_the_one_config_and_then_the_pins_step(tmp_pat
     assert proc.returncode == 0, proc.stderr
     args = Path(f"{log}.args").read_text(encoding="utf-8").split()
     assert args[:4] == ["run", "pytest", "-c", "pyproject.toml"]
+    assert args[5:] == ["-n", "auto", "--dist", "worksteal", "--max-worker-restart=0"]
     assert "check.sh: step pins" in proc.stdout.splitlines()
     assert proc.stdout.index("check.sh: step count") < proc.stdout.index("check.sh: step pins")
+
+
+@pytest.mark.parametrize(("cores", "workers"), [(1, 1), (2, 2), (4, 3), (8, 6), (10, 6), (64, 6)])
+def test_check_sh_leaves_cores_free_and_never_starts_more_than_six_workers(
+    tmp_path: Path, cores: int, workers: int
+) -> None:
+    proc, _, log = run_check_with_shim(tmp_path, cores=cores)
+    assert proc.returncode == 0, proc.stderr
+    assert Path(f"{log}.workers").read_text(encoding="utf-8") == f"{workers}\n"
+
+
+@pytest.mark.parametrize("workers", ["0", "9"])
+def test_the_variable_of_xdist_overrides_the_number_of_workers(tmp_path: Path, workers: str) -> None:
+    proc, _, log = run_check_with_shim(tmp_path, cores=4, workers=workers)
+    assert proc.returncode == 0, proc.stderr
+    assert Path(f"{log}.workers").read_text(encoding="utf-8") == f"{workers}\n"
+
+
+@pytest.mark.parametrize("workers", ["", "rubbish", "1.5", "-1", "4 ", "0x4"])
+def test_a_value_that_is_no_number_falls_back_to_the_capped_default(tmp_path: Path, workers: str) -> None:
+    # xdist itself would ignore it and start one worker per core
+    proc, _, log = run_check_with_shim(tmp_path, cores=64, workers=workers)
+    assert proc.returncode == 0, proc.stderr
+    assert Path(f"{log}.workers").read_text(encoding="utf-8") == "6\n"
+
+
+def test_ci_runs_the_tests_in_one_process() -> None:
+    # a failure that depends on the order of the tests can hide between workers; the required check must show it
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    line = '      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"\n'
+    check_job = text[text.index("\n  check:\n") : text.index("\n  container:\n")]
+    assert line in check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
+    assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
 
 
 MATCH_PINS = re.search(r"PINS_PY='\n(.*?)\n'\n", SCRIPT, re.DOTALL)

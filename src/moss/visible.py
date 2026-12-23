@@ -1,6 +1,6 @@
 """One decision for message text: may this character be saved or shown (part 1d-2a).
 
-`is_visible` is used by `scheduler.text_ok` (every save path) and by `channels.cli.sanitize` (the output). Category
+`is_visible` is used by `text_ok` (every save path) and by `channels.cli.sanitize` (the output). Category
 `C*`, `Zl`, `Zp` and `Zs` (except the plain space) are never visible. `HIDDEN` adds the characters that no category
 catches and that render as nothing: Unicode Default_Ignorable_Code_Point without the categories above and without the
 emoji selectors U+FE0E/U+FE0F, plus U+2800 (BRAILLE PATTERN BLANK) and U+1D159 (MUSICAL SYMBOL NULL NOTEHEAD).
@@ -9,6 +9,8 @@ emoji selectors U+FE0E/U+FE0F, plus U+2800 (BRAILLE PATTERN BLANK) and U+1D159 (
 import re
 import unicodedata
 from typing import Final
+
+MAX_TEXT: Final = 500  # characters of a stored text
 
 _HIDDEN_RANGES: Final = (
     (0x034F, 0x034F),
@@ -61,6 +63,17 @@ def is_mark(c: str) -> bool:
 def has_base(text: str) -> bool:
     """True if at least one character is visible and not a combining mark (a text of marks only renders empty)."""
     return any(is_visible(c) and not is_mark(c) for c in text)
+
+
+def text_ok(text: str) -> bool:
+    if not text or len(text) > MAX_TEXT or text != text.strip():
+        return False
+    return all(is_visible(c) for c in text) and has_base(text)
+
+
+def is_help(text: str) -> bool:
+    """True for the help word (any case, any width, white space around it)."""
+    return unicodedata.normalize("NFKC", text).strip().casefold() == "hilfe"
 
 
 def _within(c: str, blocks: tuple[tuple[int, int], ...]) -> bool:

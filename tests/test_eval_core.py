@@ -652,13 +652,10 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
     assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]
     again = Fake(SMALL_READS)
     resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.texts == SENT_ROWS[1:]  # rows 0-2 are not asked again
+    assert again.texts == SENT_ROWS[2:]  # rows 0-2 are not asked again, and row 3 was out
     fresh = core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(tmp_path / "b.ledger", bind(core)))
-    assert [(r.got, r.code_got, r.route) for r in resumed] == [(r.got, r.code_got, r.route) for r in fresh]
-    assert (
-        core.build_artifact(es, resumed, **ART_CTX)["judgments"]
-        == core.build_artifact(es, fresh, **ART_CTX)["judgments"]
-    )
+    got, want = ([(r.got, r.code_got, r.route) for r in run] for run in (resumed, fresh))
+    assert got[3] == ("ask_time", "ask_time", "aborted") and got[:3] + got[4:] == want[:3] + want[4:]
 
 
 def test_f6_a_resume_keeps_a_failed_row_as_it_was_measured(core: ModuleType, tmp_path: Path) -> None:
@@ -699,25 +696,36 @@ def test_f6_two_failures_abort_and_a_healthy_rerun_keeps_both_failed_rows(
     assert not (tmp_path / "out" / "artifact.json").exists()
     ledger = tmp_path / "out" / "artifact.json.ledger"
     first_lines = ledger.read_bytes().splitlines()
-    assert [b'"aborted"' in line for line in first_lines] == [False, False, True, False, True]  # head, then rows 0-3
+    assert [json.loads(line).get("route") for line in first_lines[1:]] == [
+        "code",
+        None,  # "sent"
+        "aborted",
+        "code",
+        None,
+        "aborted",
+    ]
     healthy = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, healthy)) == 0
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
     assert art["routes"]["aborted"] == 2  # the count of the first run stays
     assert healthy.texts == SENT_ROWS[2:]
-    retired = (tmp_path / "out" / "artifact.json.ledger.stale-1").read_bytes().splitlines()
-    assert retired[:5] == first_lines  # the failed lines, with their ms, are the ones of the first run
+    assert (
+        ledger.read_bytes().splitlines()[:7] == first_lines
+    )  # the failed lines, with their ms, are the ones of the first run
 
 
-def test_r10_1_null_control_a_torn_ledger_line_is_still_asked_again(core: ModuleType, tmp_path: Path) -> None:
+def test_f6_a_torn_result_counts_as_aborted_and_a_torn_sent_line_is_asked(core: ModuleType, tmp_path: Path) -> None:
+    """ "sent" is on the disk before the request goes out: a torn one means that nothing went out."""
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
     core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
-    whole = path.read_bytes()
-    path.write_bytes(whole[: whole.rindex(b"\n", 0, len(whole) - 1) + 1] + whole[-7:-1])  # the last line torn
-    again = Fake(SMALL_READS)
-    core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.texts == [SMALL_ROWS[5]["text"]]
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert json.loads(lines[-2])["sent"] == json.loads(lines[-1])["i"] == 5
+    for whole, asked, last in ((lines[:-1], [], "aborted"), (lines[:-2], [SMALL_ROWS[5]["text"]], "asked")):
+        path.write_bytes(b"".join(whole) + lines[len(whole)][:-7])
+        again = Fake(SMALL_READS)
+        results = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
+        assert (again.texts, results[5].route) == (asked, last)
 
 
 def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tmp_path: Path) -> None:
@@ -731,14 +739,14 @@ def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tm
     assert not (tmp_path / "a.ledger.stale-1").exists()  # the file is still a valid ledger
 
 
-def test_e7_a_torn_last_line_is_ignored_and_redone(core: ModuleType, tmp_path: Path) -> None:
+def test_e7_a_torn_last_line_is_ignored(core: ModuleType, tmp_path: Path) -> None:
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
     core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
     data = path.read_bytes()
     path.write_bytes(data[: data.rstrip(b"\n").rfind(b"\n") + 1] + b'{"i": 5, "got": "no_rem')
     ledger = core.Ledger.open(path, bind(core))
-    assert sorted(ledger.done) == [0, 1, 2, 3, 4]
+    assert sorted(ledger.done) == [0, 1, 2, 3, 4] and ledger.out == 5
 
 
 def test_e7_another_hash_moves_the_ledger_aside_and_starts_empty(core: ModuleType, tmp_path: Path) -> None:
@@ -792,6 +800,9 @@ def test_e7_the_ledger_holds_no_text_and_is_0600_and_closed(core: ModuleType, tm
     lines = [json.loads(line) for line in data.decode().splitlines()]
     assert set(lines[0]) == {"bind"}
     for entry_line in lines[1:]:
+        assert re.fullmatch("[0-9a-f]{16}", entry_line.pop("prev"))
+        if set(entry_line) == {"sent"}:
+            continue
         assert set(entry_line) == {"i", "got", "code_got", "route", "ms"}
         assert entry_line["got"] in core.GOT_TOKENS and entry_line["route"] in core.ROUTES
 
@@ -826,10 +837,12 @@ def test_e13_a_new_file_is_0600_even_under_umask_zero_and_the_dir_is_0700(core: 
     assert (tmp_path / "sub" / "a.json").read_bytes() == b"{}"
 
 
-def test_e13_an_existing_target_is_replaced_whole(core: ModuleType, tmp_path: Path) -> None:
-    (tmp_path / "a.json").write_bytes(json.dumps(dict.fromkeys(release.FIELDS, 0)).encode())  # an older artifact
-    core.write_new(tmp_path / "a.json", b"two")
-    assert (tmp_path / "a.json").read_bytes() == b"two"
+def test_e13_an_existing_artifact_is_never_replaced(core: ModuleType, private: Path) -> None:
+    old = json.dumps(dict.fromkeys(release.FIELDS, 0)).encode()
+    (private / "a.json").write_bytes(old)
+    with pytest.raises(core.OutError):
+        core.write_new(private / "a.json", b"two")
+    assert (private / "a.json").read_bytes() == old and [p.name for p in private.iterdir()] == ["a.json"]
 
 
 def test_e13_a_symlink_at_the_target_is_refused_and_not_followed(core: ModuleType, tmp_path: Path) -> None:
@@ -857,7 +870,7 @@ def test_e13_a_crash_after_the_temp_file_leaves_no_half_artifact(
     def boom(src: Any, dst: Any) -> None:
         raise OSError("disk")
 
-    monkeypatch.setattr(os, "replace", boom)
+    monkeypatch.setattr(os, "link", boom)
     with pytest.raises(core.OutError):
         core.write_new(tmp_path / "a.json", b"{}")
     assert not (tmp_path / "a.json").exists()
@@ -895,6 +908,9 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
         "src_at_import": "b" * 64,
+        "judge_hash": lambda: runner.judge_sha256(),
+        "judge_at_import": runner.judge_sha256(),
+        "set_sha256": sha(set_bytes(SMALL_ROWS)),
         "clock": Clock(),
         "today": NOW.date,
         "repo": tmp / "repo",
@@ -903,9 +919,19 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
     return runner.Deps(**{**base, **over})
 
 
+def sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def locked(raw: bytes) -> dict[str, Any]:
+    """The dependencies of a run whose released set is `raw`."""
+    return {"locked_set": lambda repo: raw, "set_sha256": sha(raw)}
+
+
 def args(tmp: Path, *extra: str) -> list[str]:
-    key = () if "--code-only" in extra else ("--key", "no key file")
-    return ["--out", str(tmp / "out" / "artifact.json"), *key, *extra]
+    """With the key; a set of its own runs with the code only."""
+    way = () if "--code-only" in extra else ("--code-only",) if "--set" in extra else ("--key", "no key file")
+    return ["--out", str(tmp / "out" / "artifact.json"), *way, *extra]
 
 
 def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts(
@@ -1066,11 +1092,12 @@ def test_e5_the_synthetic_set_shows_text_only_with_show_text(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wrong = [row(1, "Hallo moss", "offer", at=OFFER_AT, text="x")]
-    d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(wrong))
+    d = deps(runner, tmp_path, Fake(), **locked(set_bytes(wrong)))
     assert runner.main(args(tmp_path), d) == 0
     plain = capsys.readouterr()
     assert "Hallo" not in plain.out
-    assert runner.main(args(tmp_path, "--show-text"), d) == 0
+    (tmp_path / "other").mkdir()
+    assert runner.main(args(tmp_path / "other", "--show-text"), d) == 0
     shown = capsys.readouterr()
     assert "Hallo moss" in shown.out  # positive control: the path that shows text exists
 
@@ -1150,8 +1177,20 @@ def test_f2_null_control_an_unchanged_source_runs_and_binds_to_the_import_hash(
     assert art["src_sha256"] == "a" * 64
 
 
-def test_f2_the_default_deps_carry_the_hash_taken_at_import(runner: ModuleType) -> None:
-    assert runner.default_deps().src_at_import == runner.IMPORTED_SRC == release.src_sha256()
+def test_f2_the_default_deps_carry_the_hashes_taken_at_import(runner: ModuleType) -> None:
+    d = runner.default_deps()
+    assert d.src_at_import == runner.IMPORTED_SRC == release.src_sha256() == d.src_hash()
+    assert d.judge_at_import == runner.IMPORTED_JUDGE == runner.judge_sha256() == d.judge_hash()
+    assert d.set_sha256 == release.SET_SHA256
+
+
+def test_f2_a_judge_that_changes_during_the_run_stops_it_without_an_artifact(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = deps(runner, tmp_path, Fake(SMALL_READS), judge_hash=lambda: "e" * 64)
+    assert runner.main(args(tmp_path), d) == 2
+    assert "eval: abort source_changed" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
 
 
 def test_e11_a_refusal_of_the_set_lock_stops_the_run_with_a_fixed_word(
@@ -1326,11 +1365,14 @@ def test_p9_the_duration_bound_is_one_whole_number_from_0_to_the_cap(core: Modul
         assert not core._ms_ok(bad), bad
 
 
-def test_p9_an_entry_with_a_bad_duration_is_not_written_and_says_timing(core: ModuleType) -> None:
+def test_p9_an_entry_with_a_bad_duration_is_not_written_and_says_timing(core: ModuleType, private: Path) -> None:
+    ledger = core.Ledger.open(private / "a.ledger", bind(core))
     with pytest.raises(core.EvalAbort) as caught:
-        core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", -1))
-    assert caught.value.reason == "timing"
-    assert core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", 0)).endswith(b"\n")
+        ledger.add(0, core.LineResult("no_reminder", "no_reminder", "code", -1))
+    assert caught.value.reason == "timing" and ledger.done == {}
+    ledger.add(0, core.LineResult("no_reminder", "no_reminder", "code", 0))
+    ledger.close()
+    assert sorted(core.Ledger.open(private / "a.ledger", bind(core)).done) == [0]
 
 
 def entry_text(**over: Any) -> str:
@@ -1338,9 +1380,20 @@ def entry_text(**over: Any) -> str:
     return json.dumps(body)
 
 
-def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleType) -> None:
-    parsed_entry = core._entry_of(entry_text(i=3, got="offer_match", code_got="ask_time", route="asked", ms=7))
-    assert parsed_entry == (3, core.LineResult("offer_match", "ask_time", "asked", 7))
+def read_with(core: ModuleType, path: Path, text: str) -> Any:
+    """What the ledger reads from a file with this one line, which names the head in front of it as it should."""
+    head = core.Ledger._head(bind(core))
+    with contextlib.suppress(ValueError):
+        if isinstance(body := json.loads(text), dict):
+            text = json.dumps(body | {"prev": hashlib.sha256(head).hexdigest()[:16]})
+    path.write_bytes(head + text.encode() + b"\n")
+    return core.Ledger._read(path, bind(core))
+
+
+def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleType, private: Path) -> None:
+    text = entry_text(i=3, got="offer_match", code_got="ask_time", route="asked", ms=7)
+    assert read_with(core, private / "a.ledger", text)[0] == {3: core.LineResult("offer_match", "ask_time", "asked", 7)}
+    assert read_with(core, private / "a.ledger", '{"sent": 3}')[1] == 3
 
 
 @pytest.mark.parametrize(
@@ -1365,10 +1418,15 @@ def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleT
         entry_text(code_got="nonsense", route="nonsense"),
         json.dumps({"i": 0, "got": "no_reminder", "code_got": "no_reminder", "route": "code"}),
         "{",
+        "{}",
+        '{"sent": -1}',
+        '{"sent": true}',
+        '{"sent": 1, "ms": 1}',
+        '{"unsent": null}',
     ],
 )
-def test_p10_an_entry_that_is_not_exactly_a_valid_entry_is_none(core: ModuleType, text: str) -> None:
-    assert core._entry_of(text) is None
+def test_p10_an_entry_that_is_not_exactly_a_valid_entry_is_none(core: ModuleType, private: Path, text: str) -> None:
+    assert read_with(core, private / "a.ledger", text) is None
 
 
 def ledger_with(core: ModuleType, path: Path, indexes: list[int]) -> None:
@@ -1382,24 +1440,23 @@ def test_p11_create_never_replaces_a_file_that_exists(core: ModuleType, private:
     path = private / "a.ledger"
     path.write_text("keep")
     with pytest.raises(core.OutError):
-        core.Ledger._create(path, bind(core), {})
+        core._new_file(path, b"new\n")
     assert path.read_text() == "keep"
 
 
-def test_p11_a_torn_ledger_is_rewritten_in_ascending_order_and_the_old_file_is_kept(
+def test_p11_a_torn_ledger_is_written_anew_with_its_whole_lines_and_the_old_file_is_kept(
     core: ModuleType, private: Path
 ) -> None:
     path = private / "a.ledger"
     ledger_with(core, path, [2, 0])
-    with path.open("ab") as handle:
-        handle.write(b'{"i": 5, "got": "no_rem')  # a torn last line
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"i": 5, "got": "no_rem')  # a torn last line
     opened = core.Ledger.open(path, bind(core))
+    assert sorted(opened.done) == [0, 2] and path.read_bytes() == whole
+    assert (private / "a.ledger.stale-1").read_bytes() == whole + b'{"i": 5, "got": "no_rem'
+    opened.add(1, core.LineResult("no_reminder", "no_reminder", "code", 1))
     opened.close()
-    assert sorted(opened.done) == [0, 2]
-    lines = path.read_text().splitlines()
-    assert [json.loads(line)["i"] for line in lines[1:]] == [0, 2] and path.read_text().endswith("\n")
-    assert (private / "a.ledger.stale-1").exists()
-    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 2]  # the rewritten file is a valid ledger
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]  # the chain of the lines goes on
 
 
 HEAD = '{"bind": "x"}\n'  # a ledger head: only a file that starts so is renamed (R8-3)
@@ -1460,7 +1517,10 @@ def test_p11_a_reopened_ledger_keeps_its_lines_and_appends(core: ModuleType, pri
     assert not (private / "a.ledger.stale-1").exists()
 
 
-@pytest.mark.parametrize("damage", ["bytes", "empty", "duplicate"])
+DAMAGE = ["bytes", "empty", "duplicate", "lost line", "swapped lines", "edited line", "unsent alone", "sent twice"]
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
 def test_p11_a_damaged_ledger_is_moved_aside_and_started_again(core: ModuleType, private: Path, damage: str) -> None:
     path = private / "a.ledger"
     ledger_with(core, path, [0, 1])
@@ -1468,9 +1528,16 @@ def test_p11_a_damaged_ledger_is_moved_aside_and_started_again(core: ModuleType,
         path.write_bytes(path.read_bytes().replace(b"no_reminder", b"no_re\xffminder", 1))
     elif damage == "empty":
         path.write_bytes(b"")
+    elif damage in ("unsent alone", "sent twice"):
+        ledger = core.Ledger.open(path, bind(core))
+        for word, index in {"unsent alone": [("unsent", 2)], "sent twice": [("sent", 2), ("sent", 3)]}[damage]:
+            ledger._append({word: index})
+        ledger.close()
     else:
-        lines = path.read_bytes().splitlines(keepends=True)
-        path.write_bytes(b"".join([*lines, lines[1]]))
+        head, one, two = path.read_bytes().splitlines(keepends=True)
+        other = one.replace(b'"ms":1', b'"ms":2')
+        changed = {"duplicate": [one, two, one], "lost line": [two], "swapped lines": [two, one]}
+        path.write_bytes(b"".join([head, *changed.get(damage, [other, two])]))
     reopened = core.Ledger.open(path, bind(core))
     reopened.close()
     assert reopened.done == {} and (private / "a.ledger.stale-1").exists()
@@ -1522,15 +1589,14 @@ def run_twice(
 ) -> bool:
     """Two runs on one --out; True if the second moved the ledger of the first aside (its inputs differ).
 
-    A finished run retires its ledger (R7-1), so the first ledger is put back as a run that died would have left it.
+    An artifact of another state stops a run, so the first one is moved away: only its ledger is left.
     """
     assert runner.main(args(tmp, *first_extra), deps(runner, tmp, Fake(SMALL_READS), **first)) == 0
-    (tmp / "out" / "artifact.json.ledger.stale-1").rename(tmp / "out" / "artifact.json.ledger")
+    (tmp / "out" / "artifact.json").rename(tmp / "first.json")
     if between is not None:
         between()
     assert runner.main(args(tmp, *second_extra), deps(runner, tmp, Fake(SMALL_READS), **second)) == 0
-    # the finished second run retires its own ledger as stale-1; an older one moved aside before it makes stale-2
-    return (tmp / "out" / "artifact.json.ledger.stale-2").exists()
+    return (tmp / "out" / "artifact.json.ledger.stale-1").exists()
 
 
 def test_p13_null_control_the_same_inputs_keep_the_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1538,7 +1604,7 @@ def test_p13_null_control_the_same_inputs_keep_the_ledger(core: ModuleType, runn
 
 
 def test_p13_another_set_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    other = {"locked_set": lambda repo: set_bytes(SMALL_ROWS[:5])}
+    other = locked(set_bytes(SMALL_ROWS[:5]))
     assert run_twice(runner, tmp_path, {}, other) is True
 
 
@@ -1547,12 +1613,9 @@ def test_p13_another_source_starts_a_new_ledger(core: ModuleType, runner: Module
     assert run_twice(runner, tmp_path, {}, other) is True
 
 
-def test_p13_another_judge_starts_a_new_ledger(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert run_twice(
-        runner, tmp_path, {}, {}, between=lambda: monkeypatch.setattr(runner, "judge_sha256", lambda: "f" * 64)
-    )
+def test_p13_another_judge_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    other = {"judge_at_import": "f" * 64, "judge_hash": lambda: "f" * 64}
+    assert run_twice(runner, tmp_path, {}, other) is True
 
 
 def test_p13_another_mode_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1587,18 +1650,59 @@ def crashing(after: int) -> Fake:
     return Fake(script)
 
 
-def test_r7_1_a_finished_run_retires_its_ledger_so_the_same_command_measures_again(
-    core: ModuleType, runner: ModuleType, tmp_path: Path
+@pytest.mark.parametrize("lost", ["nothing", "ledger", "artifact"])
+def test_r7_1_a_finished_run_is_final(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], lost: str
 ) -> None:
-    first, second = Fake(), Fake(lambda text: Reading("hilfe", None, None))
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, first)) == 0
-    art_one = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    ledger = tmp_path / "out" / "artifact.json.ledger"
-    assert not ledger.exists() and (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()  # moved, not deleted
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, second)) == 0
-    art_two = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert len(second.texts) == len(first.texts) > 0  # every line went to the model again
-    assert art_one["judgments"] != art_two["judgments"]  # and the artifact is the one of the second model
+    """The result failed. The same command asks nobody, on any day, and shows it again."""
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    first = capsys.readouterr().out.splitlines()
+    artifact = tmp_path / "out" / "artifact.json"
+    data = artifact.read_bytes()
+    assert json.loads(data)["verdict"] == "fail"
+    if lost != "nothing":
+        gone = {"artifact": artifact, "ledger": artifact.with_name("artifact.json.ledger")}[lost]
+        gone.rename(tmp_path / "gone")
+    better = Fake(SMALL_READS)
+    day = NOW.date() if lost == "artifact" else NOW.date() + timedelta(days=5)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, better, today=lambda: day)) == 0
+    assert better.texts == [] and artifact.read_bytes() == data
+    again = capsys.readouterr().out.splitlines()
+    verdict = [line for line in first if "verdict" in line or "judgments" in line]
+    assert len(verdict) == 2 and set(verdict) < set(again)
+    assert (again[-1] == "eval: finished before, nobody was asked") == (lost != "artifact")
+
+
+def test_r7_1_an_artifact_of_another_state_stops_the_run_and_stays(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    data = (tmp_path / "out" / "artifact.json").read_bytes()
+    names = {p.name for p in (tmp_path / "out").iterdir()}
+
+    def no_door(path: str) -> Any:
+        raise AssertionError("opened")
+
+    changed = {"src_at_import": "c" * 64, "src_hash": lambda: "c" * 64}
+    for over in (changed, locked(set_bytes(SMALL_ROWS[:5])), {"judge_at_import": "f" * 64}):
+        capsys.readouterr()
+        assert runner.main(args(tmp_path), deps(runner, tmp_path, open_door=no_door, **over)) == 2
+        assert capsys.readouterr().err == "eval: abort other_state\n"
+    assert runner.main(args(tmp_path, "--code-only"), deps(runner, tmp_path)) == 2
+    assert (tmp_path / "out" / "artifact.json").read_bytes() == data
+    assert {p.name for p in (tmp_path / "out").iterdir()} == names
+
+
+def test_r7_1_a_stored_artifact_with_other_values_is_refused_and_not_shown(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    path = tmp_path / "out" / "artifact.json"
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | {"n": MARKER}))
+    capsys.readouterr()
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 2
+    seen = capsys.readouterr()
+    assert seen.err == "eval: output refused\n" and seen.out == ""
 
 
 def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1606,7 +1710,9 @@ def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runne
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert again.texts == SENT_ROWS[1:]  # rows 0-2 kept
+    assert again.texts == SENT_ROWS[2:]  # rows 0-2 kept, and row 3 was out: it counts as aborted
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["routes"]["aborted"] == 1 and art["max_ms"] == 20001
 
 
 def test_r7_2_a_resume_against_another_model_asks_every_line_again(
@@ -1626,8 +1732,8 @@ def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: Modu
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert again.texts == SENT_ROWS[1:]
-    assert not (tmp_path / "out" / "artifact.json.ledger.stale-2").exists()  # nothing was moved aside before the run
+    assert again.texts == SENT_ROWS[2:]
+    assert not (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()
 
 
 def test_r7_2_the_bind_names_the_model(core: ModuleType) -> None:
@@ -1649,6 +1755,7 @@ def test_r7_3_the_report_says_how_many_lines_came_from_the_ledger(
 ) -> None:
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
     assert "eval: resumed 0 of 6" in capsys.readouterr().out
+    (tmp_path / "out").rename(tmp_path / "first")
     with pytest.raises(Crash):
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     capsys.readouterr()
@@ -1691,7 +1798,12 @@ def test_r7_4_a_ledger_above_the_cap_is_refused_and_a_full_one_fits_the_cap(core
         max(core.GOT_TOKENS, key=len), max(core.GOT_TOKENS, key=len), max(core.ROUTES, key=len), release.MAX_MS
     )
     head = len(json.dumps({"bind": bind(core)}).encode()) + 1
-    biggest = head + core.MAX_SET_LINES * len(core._entry_line(core.MAX_SET_LINES - 1, longest))
+    ledger = core.Ledger.open(private / "one.ledger", bind(core))
+    ledger.sent(core.MAX_SET_LINES - 1)
+    ledger.add(core.MAX_SET_LINES - 1, longest)
+    ledger.close()
+    one = (private / "one.ledger").stat().st_size - head  # a sentence takes two lines
+    biggest = head + core.MAX_SET_LINES * one
     assert biggest <= release.MAX_ARTIFACT  # the cap of the artifact reader is the cap of a ledger of a full set
     path = private / "a.ledger"
     path.write_bytes(b"x" * (release.MAX_ARTIFACT + 1))
@@ -1718,6 +1830,7 @@ def test_r7_5_open_checks_the_folder_before_it_reads(core: ModuleType, private: 
 
 
 def artifact_bytes() -> bytes:
+    """The keys of an artifact, without its values."""
     return json.dumps(dict.fromkeys(release.FIELDS, 0)).encode()
 
 
@@ -1737,35 +1850,32 @@ def test_r7_6_a_file_that_is_not_an_artifact_is_never_replaced(core: ModuleType,
         core.write_new(private / "folder", b"{}")
 
 
-def test_r7_6_the_existing_file_must_have_exactly_the_keys_of_an_artifact_and_be_a_plain_file(
+def test_r7_6_a_stored_artifact_is_a_plain_file_with_the_keys_and_the_values_of_an_artifact(
     core: ModuleType, private: Path
 ) -> None:
-    fields = list(release.FIELDS)
+    es, results = run_small(core)
+    good = core.build_artifact(es, results, **ART_CTX)
     victim = private / "real.json"
-    victim.write_bytes(artifact_bytes())
+    victim.write_text(json.dumps(good))
+    assert core.stored_artifact(victim) == good  # null control
     cases = {
-        "empty_object.json": b"{}",
-        "fewer_keys.json": json.dumps(dict.fromkeys(fields[1:], 0)).encode(),
-        "more_keys.json": json.dumps({**dict.fromkeys(fields, 0), "extra": 1}).encode(),
-        "a_list_of_the_names.json": json.dumps(fields).encode(),
+        "empty_object.json": {},
+        "fewer_keys.json": {k: v for k, v in good.items() if k != "n"},
+        "more_keys.json": good | {"extra": 1},
+        "a_list_of_the_names.json": list(good),
+        "other_values.json": dict.fromkeys(good, 0),
     }
     for name, content in cases.items():
-        (private / name).write_bytes(content)
+        (private / name).write_text(json.dumps(content))
         with pytest.raises(core.OutError):
-            core.write_new(private / name, b"{}")
-        assert (private / name).read_bytes() == content, name
+            core.stored_artifact(private / name)
     link = private / "link.json"
-    link.symlink_to(victim)  # a link to a real artifact is still a link: refused, and the artifact stays
+    link.symlink_to(victim)  # a link to a real artifact is still a link
     with pytest.raises(core.OutError):
-        core.write_new(link, b"{}")
-    assert victim.read_bytes() == artifact_bytes() and link.is_symlink()
+        core.stored_artifact(link)
 
 
-def test_r7_6_an_older_artifact_is_replaced_and_a_new_name_is_written(core: ModuleType, private: Path) -> None:
-    old = private / "artifact.json"
-    old.write_bytes(artifact_bytes())
-    core.write_new(old, b'{"new": 1}')
-    assert old.read_bytes() == b'{"new": 1}'
+def test_r7_6_a_new_name_is_written(core: ModuleType, private: Path) -> None:
     fresh = private / "fresh.json"
     core.write_new(fresh, b"{}")
     assert fresh.read_bytes() == b"{}"
@@ -1843,42 +1953,21 @@ def out_dir(tmp: Path) -> Path:
     return folder
 
 
-def test_r8_2_a_write_that_fails_after_a_full_run_leaves_no_ledger_to_replay(
+def test_r8_2_a_write_that_fails_after_a_full_run_asks_nobody_again(
     core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A finished measurement is final, also if its artifact could not be written."""
+
     def broken(path: Path, data: bytes) -> None:
         raise core.OutError
 
     monkeypatch.setattr(core, "write_new", broken)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 2
-    folder = tmp_path / "out"
-    assert not (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
-    assert (folder / "artifact.json.ledger.stale-1").exists()  # retired before the write: moved, not deleted
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 2
+    assert not (tmp_path / "out" / "artifact.json").exists()
     monkeypatch.undo()
-    again = Fake(SMALL_READS)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert len(again.texts) == len(SENT_ROWS)  # every line, resumed 0
-
-
-def test_r8_2_a_retire_that_fails_writes_no_artifact_and_the_next_run_resumes(
-    core: ModuleType,
-    runner: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    def broken(path: Path) -> None:
-        raise OSError("disk")
-
-    monkeypatch.setattr(core.Ledger, "retire", staticmethod(broken))
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 1
-    assert not (tmp_path / "out" / "artifact.json").exists()  # nothing was released
-    assert (tmp_path / "out" / "artifact.json.ledger").exists()
-    monkeypatch.undo()
-    capsys.readouterr()
-    again = Fake(SMALL_READS)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert again.texts == [] and "eval: resumed 6 of 6" in capsys.readouterr().out
+    better = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, better)) == 0 and better.texts == []
+    assert json.loads((tmp_path / "out" / "artifact.json").read_bytes())["judgments"]["richtig"] == 4
 
 
 def test_r8_2_the_target_is_checked_before_the_first_request(
@@ -1903,16 +1992,11 @@ def test_r8_2_the_target_is_checked_before_the_first_request(
     assert (folder / "victim.txt").read_bytes() == b"keep"
 
 
-def test_r8_2_null_controls_an_aborted_run_resumes_and_a_normal_run_leaves_one_stale_ledger(
+def test_r8_2_a_finished_run_leaves_its_artifact_and_its_ledger(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    with pytest.raises(Crash):
-        runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
-    assert (tmp_path / "out" / "artifact.json.ledger").exists()
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
-    folder = tmp_path / "out"
-    assert (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
-    assert sorted(p.name for p in folder.iterdir() if ".stale-" in p.name) == ["artifact.json.ledger.stale-1"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["artifact.json", "artifact.json.ledger"]
 
 
 def test_r8_3_a_file_that_is_not_a_ledger_is_never_moved_aside(core: ModuleType, private: Path) -> None:
@@ -1922,7 +2006,7 @@ def test_r8_3_a_file_that_is_not_a_ledger_is_never_moved_aside(core: ModuleType,
         core.Ledger.open(note, bind(core))
     assert note.read_bytes() == b"my notes\nsecond line\n"
     with pytest.raises(core.OutError):
-        core.Ledger.retire(note)
+        core.Ledger._move_aside(note)
     assert note.read_bytes() == b"my notes\nsecond line\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
     other = private / "b.ledger"
     other.write_bytes(json.dumps({"bind": "0" * 64, "extra": 1}).encode() + b"\n")  # a head with another key set
@@ -1936,7 +2020,7 @@ def test_r8_3_null_control_a_stale_ledger_of_another_bind_is_moved_aside(core: M
     old = path.read_bytes()
     core.Ledger.open(path, bind(core, "other")).close()
     assert (private / "a.ledger.stale-1").read_bytes() == old
-    core.Ledger.retire(path)
+    core.Ledger._move_aside(path)
     assert not path.exists() and (private / "a.ledger.stale-2").exists()
 
 
@@ -1998,24 +2082,24 @@ def test_r8_6_a_short_write_leaves_no_temp_file(
 def test_r8_3_an_empty_file_is_a_ledger_and_a_head_with_a_non_text_bind_is_not(core: ModuleType, private: Path) -> None:
     empty = private / "a.ledger"
     empty.write_bytes(b"")
-    core.Ledger.retire(empty)
+    core.Ledger._move_aside(empty)
     assert not empty.exists() and (private / "a.ledger.stale-1").read_bytes() == b""
     odd = private / "b.ledger"
     odd.write_bytes(b'{"bind": 1}\n')
     with pytest.raises(core.OutError):
-        core.Ledger.retire(odd)
+        core.Ledger._move_aside(odd)
     assert odd.read_bytes() == b'{"bind": 1}\n'
     big = private / "c.ledger"
     big.write_bytes(b'{"bind": "x"}\n' + b"y" * (release.MAX_ARTIFACT + 1))
     with pytest.raises(core.OutError):
-        core.Ledger.retire(big)  # too big to be a ledger of a set: not renamed either
+        core.Ledger._move_aside(big)  # too big to be a ledger of a set: not renamed either
 
 
 def test_r8_2_a_target_that_cannot_be_looked_at_is_refused(core: ModuleType, private: Path) -> None:
     (private / "file").write_bytes(b"x")
     with pytest.raises(core.OutError):
-        core.check_target(private / "file" / "artifact.json")  # below a regular file: not "missing", an error
-    core.check_target(private / "free.json")  # null control: a free name passes
+        core.stored_artifact(private / "file" / "artifact.json")  # below a regular file: not "missing", an error
+    assert core.stored_artifact(private / "free.json") is None  # null control: a free name passes
 
 
 def test_r8_4_a_stray_source_file_in_a_cache_folder_is_not_hashed_and_an_unreadable_folder_stops_the_hash(
@@ -2064,7 +2148,7 @@ def test_r9_1_null_controls_an_empty_file_and_a_head_of_another_bind_are_moved_a
     empty = private / "empty.ledger"
     empty.write_bytes(b"")
     core.Ledger.open(empty, bind(core)).close()
-    assert (private / "empty.ledger.stale-1").read_bytes() == b""  # also the retire test of r8 (an empty file)
+    assert (private / "empty.ledger.stale-1").read_bytes() == b""
     other = private / "other.ledger"
     ledger_with(core, other, [0])
     core.Ledger.open(other, bind(core, "other")).close()
@@ -2134,7 +2218,7 @@ def test_r10_5_shown_text_cannot_split_a_line_or_carry_control_bytes(
 ) -> None:
     nasty = "Erinnere mich morgen\nrow 99: fake richtig\x07 an den Kuchen"
     rows = [row(1, nasty, "offer", at=OFFER_AT, text="den Kuchen"), row(2, "Hallo moss")]
-    d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(rows))
+    d = deps(runner, tmp_path, Fake(), **locked(set_bytes(rows)))
     assert runner.main(args(tmp_path, "--show-text"), d) == 0
     printed = capsys.readouterr().out
     lines = printed.splitlines()
@@ -2220,24 +2304,14 @@ def test_r10_7_a_taken_name_is_never_replaced_by_the_new_ledger(core: ModuleType
     taken.write_bytes(b"someone else's file\n")
     before = open_fds()
     with pytest.raises(core.OutError):
-        core.Ledger._create(taken, bind(core), {})
+        core._new_file(taken, b"new\n")
     assert taken.read_bytes() == b"someone else's file\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
     assert open_fds() - before == set()
-
-
-def test_r10_7_an_entry_the_reader_would_refuse_leaves_no_file_and_no_open_descriptor(
-    core: ModuleType, private: Path
-) -> None:
-    before = open_fds()
-    bad = {0: core.LineResult("no_reminder", "no_reminder", "code", release.MAX_MS + 1)}
-    with pytest.raises(core.EvalAbort):
-        core.Ledger._create(private / "a.ledger", bind(core), bad)
-    assert list(private.iterdir()) == [] and open_fds() - before == set()
 
 
 def test_r10_7_a_leftover_temp_file_of_the_same_name_is_not_written_into(core: ModuleType, private: Path) -> None:
     leftover = private / f".a.ledger.tmp{os.getpid()}"
     leftover.write_bytes(b"old\n")
     with pytest.raises(core.OutError):
-        core.Ledger._create(private / "a.ledger", bind(core), {})
+        core._new_file(private / "a.ledger", b"new\n")
     assert leftover.read_bytes() == b"old\n" and not (private / "a.ledger").exists()

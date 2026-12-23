@@ -50,7 +50,7 @@ SET_KINDS: Final = (
 # the files and computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "c709a48b7077deed09f043020f7405cce26dc2db2b5207347daef29e342885e3"
+JUDGE_SHA256: Final = "55311dd43894b7842a705e7dac6b614d7a7585159fd60e3c311ea0399acf3575"
 
 # The same for the set: another sentence or another expected answer means a new eval run. It holds for every `set_kind`.
 SET_SHA256: Final = "dc565e12c13ef90e3b8accc19e1f18fc5924e932a801b25b2541a0852ab12759"
@@ -241,8 +241,9 @@ def _shape(art: object) -> dict[str, Any]:
 
 
 def _consistent(art: Mapping[str, Any]) -> bool:
-    """Do the counts fit together? A gain or a loss is only possible where Claude answered."""
+    """Do the counts fit together? A gain or a loss is only possible where Claude answered; an abort is too slow."""
     judged, routes, claude_right = art["judgments"], art["routes"], art["claude_richtig"]
+    slow, above_p95 = THRESHOLDS["p95_ms_max"], art["n_claude"] - (95 * art["n_claude"] + 99) // 100
     return (
         sum(judged.values()) == art["n"]
         and sum(routes.values()) == art["n"]
@@ -256,6 +257,8 @@ def _consistent(art: Mapping[str, Any]) -> bool:
         and art["loss"] <= routes["asked"] - claude_right
         and art["aborted_richtig"] <= routes["aborted"]
         and art["p50_ms"] <= art["p95_ms"] <= art["max_ms"]
+        and (routes["aborted"] == 0 or art["max_ms"] > slow)
+        and (routes["aborted"] <= above_p95 or art["p95_ms"] > slow)
     )
 
 
@@ -339,7 +342,9 @@ def bound_files(root: Path | None = None) -> dict[str, bytes]:
     """The files that decide how a message is understood, by sorted relative name, below `root` (default: the package).
 
     The set is derived: `brain.py`, every module of the package it imports, directly or through another one, also
-    inside a function, and every word list. An import that cannot be followed stops the hash (`ArtifactError`).
+    inside a function, and every word list. `import moss` alone, a star import and a module that is not there stop the
+    hash (`ArtifactError`). Not seen: an import by a string name (a test forbids it in the package), and a module that
+    is reached as an attribute of another one without an import of its own.
     """
     base = (Path(__file__).resolve().parent if root is None else Path(root)).resolve()
     names = _all_files(base)
@@ -365,8 +370,9 @@ def _all_files(base: Path) -> set[str]:
     That is a link anywhere below `base` (a folder, a file, of any name): the walk follows none, so no file outside
     `base` can be part of the code that is measured. It is also a file Python could import in place of source
     (`importlib.machinery.all_suffixes()` but `.py`: a compiled module, a `.pyc` beside its module) and any `*.pth`. A
-    `__pycache__` folder is not looked into (a pyc there is checked against its source by Python; one made to skip that
-    check is a deliberate act of the same user). Among the word lists only `.txt` files may lie: the image has no other.
+    `__pycache__` folder is not looked into: Python compares a file there with its source only by size and time, so
+    whoever hashes the code that runs must not let it read one (the eval does so). Among the word lists only `.txt`
+    files may lie: the image has no other.
     """
     found: set[str] = set()
     for folder, subfolders, files in os.walk(base, followlinks=False, onerror=_walk_failed):
@@ -413,6 +419,8 @@ def _imports(name: str, source: bytes, modules: set[str]) -> list[tuple[str, ...
     found: list[tuple[str, ...]] = []
     for node in nodes:
         if isinstance(node, ast.Import):
+            if any(alias.name == PACKAGE for alias in node.names):
+                raise ArtifactError  # `moss.x` after it would name a module that no import shows
             found += [tuple(alias.name.split(".")) for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             if node.level > len(here):

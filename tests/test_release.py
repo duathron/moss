@@ -366,6 +366,12 @@ INCONSISTENT: dict[str, dict[str, Any]] = {
     "n_distinct above n": {"n_distinct": 101},
     "p50 above p95": {"p50_ms": 12001},
     "p95 above max": {"p95_ms": 20002},
+    "a lost answer, and none too slow": {"max_ms": 20000},
+    "more than 5 % lost, and p95 in time": {
+        "judgments": {"richtig": 95, "sicher_falsch": 1, "gefaehrlich_falsch": 0, "fehler": 4},
+        "routes": {"code": 35, "filter": 5, "asked": 56, "aborted": 4},
+        "claude_richtig": 56,
+    },
 }
 # one step back, at the edge: consistent, whatever the rule says
 CONSISTENT: dict[str, dict[str, Any]] = {
@@ -376,6 +382,10 @@ CONSISTENT: dict[str, dict[str, Any]] = {
     "loss on every wrong answer": {"loss": 1, "code_richtig": 85},
     "p50 is p95": {"p50_ms": 12000},
     "p95 is max": {"p95_ms": 20001},
+    "5 % lost, and p95 in time": {
+        "judgments": {"richtig": 95, "sicher_falsch": 2, "gefaehrlich_falsch": 0, "fehler": 3},
+        "routes": {"code": 35, "filter": 5, "asked": 57, "aborted": 3},
+    },
 }
 
 

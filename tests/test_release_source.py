@@ -204,6 +204,8 @@ def test_f44_a_folder_of_the_same_name_that_python_would_take_first_stops_the_ha
         "import moss.sub.nowhere",
         "from moss.sub import *",
         "from .. import a",
+        "import moss",  # `moss.a.x` after it names a module that no import shows
+        "import json, moss as m",
         "x = (",
         "x = '\0'",
     ],

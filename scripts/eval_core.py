@@ -7,6 +7,7 @@ a short word: never a sentence of the set.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import itertools
 import json
@@ -15,7 +16,7 @@ import pwd
 import re
 import stat
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -35,12 +36,13 @@ from moss.brain import (
     PauseHint,
     Understanding,
     Wish,
+    route,
     understand,
 )
 from moss.scheduler import TZ
 
 MAX_SET_BYTES: Final = 262144
-MAX_SET_LINES: Final = 500
+MAX_SET_LINES: Final = 300  # the ledger of a full set fits into `release.MAX_ARTIFACT`
 MAX_ID: Final = 40
 PROBE_MAX: Final = 36
 HEAD_TZ: Final = "Europe/Berlin"
@@ -470,6 +472,17 @@ class Evaluator:
         got, code_got = (got_of(row.expect, x and x.outcome) for x in (full, code))
         return LineResult(got, code_got, route, ms)
 
+    def may_send(self, row: Row) -> bool:
+        """Does this sentence go to the filter and the door? (The filter may still hold it back.)"""
+        code = self._ask(row, None)
+        return self.engine is not None and (code is None or route(code.outcome) != "code")
+
+    def lost(self, row: Row) -> LineResult:
+        """The result of a sentence whose run died while it was out: aborted, and the parent has the code's answer."""
+        code = self._ask(row, None)
+        alone = got_of(row.expect, code and code.outcome)
+        return LineResult(alone, alone, "aborted", 0)
+
     def _requests(self) -> int:
         return int(self.engine.door.stats()["requests"]) if self.engine else 0
 
@@ -547,54 +560,72 @@ def _write_all(fd: int, data: bytes) -> None:
         raise OutError
 
 
-def _is_artifact_file(path: Path) -> bool:
-    """True for a regular file (no link followed) whose bytes parse as an object with exactly the artifact's keys."""
-    try:
-        body = release.strict_loads(release.read_artifact(path))
-    except release.ArtifactError:
-        return False
-    return isinstance(body, dict) and set(body) == set(release.FIELDS)
-
-
-def check_target(target: Path) -> None:
-    """`OutError` unless the target is free or an artifact file (never a note, a link, a folder or a pipe)."""
+def stored_artifact(target: Path) -> dict[str, Any] | None:
+    """The artifact at `target`, None if the name is free, `OutError` for anything else (a note, a link, a pipe)."""
     try:
         os.lstat(target)
     except FileNotFoundError:
-        return
+        return None
     except OSError:
         raise OutError from None
-    if not _is_artifact_file(target):
-        raise OutError
-
-
-def write_new(path: Path, data: bytes) -> None:
-    """Write `data` as a whole new file: a temp file in the same folder (0600, never a link), `fsync`, `replace`."""
-    target = Path(path)
-    directory = target.parent
-    _own_private_dir(directory)
-    check_target(target)
-    temp = directory / f".{target.name}.tmp{os.getpid()}"
     try:
-        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        return release._shape(release.strict_loads(release.read_artifact(target)))
+    except release.ArtifactError, release._Refuse:
+        raise OutError from None
+
+
+def _new_file(path: Path, data: bytes) -> int:
+    """`data` as a whole new file (0600) and its descriptor, open to append; `OutError` if the name is taken.
+
+    All or nothing: a temp file in the same folder, `fsync`, then a link into place. Nothing is ever replaced.
+    """
+    _own_private_dir(path.parent)
+    temp = path.parent / f".{path.name}.tmp{os.getpid()}"
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except OSError:
         raise OutError from None
     try:
         try:
             _write_all(fd, data)
             os.fsync(fd)
+            os.link(temp, path)
         finally:
-            os.close(fd)
-        os.replace(temp, target)
-        folder = os.open(directory, os.O_RDONLY)
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+        folder = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(folder)
         finally:
             os.close(folder)
-    except OSError, OutError:  # a short write too: the temp file must not stay
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
+    except OSError, OutError:
+        os.close(fd)
         raise OutError from None
+    return fd
+
+
+def write_new(path: Path, data: bytes) -> None:
+    os.close(_new_file(path, data))
+
+
+@contextlib.contextmanager
+def one_run(folder: Path) -> Iterator[None]:
+    """Hold the folder of the ledger for one run; a second one stops with "running". The system frees a dead one."""
+    _own_private_dir(folder)
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise OutError from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise EvalAbort("running") from None
+        except OSError:
+            raise OutError from None
+        yield
+    finally:
+        os.close(fd)
 
 
 # ---- the ledger ------------------------------------------------------------------------------------------------------
@@ -603,7 +634,7 @@ def write_new(path: Path, data: bytes) -> None:
 def ledger_bind(
     *, set_sha256: str, prompt_hash: str, src_sha256: str, judge_sha256: str, code_only: bool, model: str
 ) -> str:
-    """The one hash a ledger is bound to: set, prompt, all moss code, eval code, mode and model."""
+    """The one hash of a state: set, requests, bound source files, eval code, mode and model."""
     parts = {
         "model": model,
         "set": set_sha256,
@@ -620,67 +651,44 @@ def _ms_ok(ms: object) -> bool:
     return type(ms) is int and 0 <= ms <= release.MAX_MS
 
 
-def _entry_line(index: int, result: LineResult) -> bytes:
-    if not _ms_ok(result.ms):
-        raise EvalAbort("timing")  # an entry that `_entry_of` would refuse must not be written
-    body = {"i": index, "got": result.got, "code_got": result.code_got, "route": result.route, "ms": result.ms}
+def _line(body: Mapping[str, object]) -> bytes:
     return json.dumps(body, separators=(",", ":")).encode("ascii") + b"\n"
 
 
-def _entry_of(text: str) -> tuple[int, LineResult] | None:
-    try:
-        body = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(body, dict) or set(body) != {"i", "got", "code_got", "route", "ms"}:
-        return None
-    index, ms = body["i"], body["ms"]
-    if type(index) is not int or index < 0 or not _ms_ok(ms):
+def _mark(line: bytes) -> str:
+    """What the next line names as "prev": a lost, doubled or edited line in the middle breaks the chain."""
+    return hashlib.sha256(line).hexdigest()[:16]
+
+
+def _is_index(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _entry_of(body: dict[str, Any]) -> tuple[int, LineResult] | None:
+    if set(body) != {"i", "got", "code_got", "route", "ms"} or not _is_index(body["i"]) or not _ms_ok(body["ms"]):
         return None
     if body["got"] not in GOT_TOKENS or body["code_got"] not in GOT_TOKENS or body["route"] not in ROUTES:
         return None
-    return index, LineResult(body["got"], body["code_got"], body["route"], ms)
+    return body["i"], LineResult(body["got"], body["code_got"], body["route"], body["ms"])
 
 
 class Ledger:
-    """One appended line per finished line of the set, bound to a hash.
+    """What a run has measured, bound to a hash: one line per finished sentence, appended and on the disk at once.
+
+    Before a sentence goes out there is a line "sent"; "unsent" cancels it if nothing went out. A "sent" without a
+    result is left by a run that died: Claude may have read the sentence, so it counts as aborted (`out`).
 
     Moved aside (`.stale-N`, never deleted): an empty file, or a file whose head is `{"bind": <text>}` of another bind
     or whose lines after the head are damaged or torn. Refused with `OutError`, file untouched: anything else at the
     ledger's name, including a torn, partial or non-UTF-8 head, a link, a pipe, a folder or a file over the cap.
     """
 
-    def __init__(self, path: Path, fd: int, done: dict[int, LineResult]) -> None:
+    def __init__(self, path: Path, fd: int, done: dict[int, LineResult], out: int | None, last: bytes) -> None:
         self.path = path
         self._fd = fd
         self.done = done
-
-    @staticmethod
-    def _create(path: Path, bind: str, entries: dict[int, LineResult]) -> int:
-        """A new ledger with its head and `entries`, all or nothing: written to a temp file, linked into place."""
-        _own_private_dir(path.parent)
-        temp = path.parent / f".{path.name}.tmp{os.getpid()}"
-        try:
-            fd = os.open(temp, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except OSError:
-            raise OutError from None
-        try:
-            try:
-                _write_all(fd, json.dumps({"bind": bind}).encode("ascii") + b"\n")
-                for index in sorted(entries):
-                    _write_all(fd, _entry_line(index, entries[index]))
-                os.fsync(fd)
-                os.link(temp, path)  # fails if the name is taken: nothing is replaced
-            finally:
-                with contextlib.suppress(OSError):
-                    os.unlink(temp)
-        except OSError, OutError:
-            os.close(fd)
-            raise OutError from None
-        except BaseException:
-            os.close(fd)
-            raise
-        return fd
+        self.out = out
+        self._last = last
 
     @staticmethod
     def _is_ledger(path: Path) -> bool:
@@ -708,15 +716,9 @@ class Ledger:
                 return
         raise OutError
 
-    @classmethod
-    def retire(cls, path: Path) -> None:
-        """Move a finished run's ledger aside (as evidence, never deleted)."""
-        if os.path.lexists(path):
-            cls._move_aside(path)
-
     @staticmethod
-    def _read(path: Path, bind: str) -> tuple[dict[int, LineResult], bool] | None:
-        """(entries, torn tail) of a valid ledger bound to `bind`; None if the file cannot be read as one.
+    def _read(path: Path, bind: str) -> tuple[dict[int, LineResult], int | None, bytes, bool] | None:
+        """(entries, the sentence that was out, whole lines, torn tail) of a ledger bound to `bind`; None if it is none.
 
         The caller moves a None aside through `_move_aside`, which refuses (OutError) whatever is not a ledger.
         """
@@ -724,24 +726,32 @@ class Ledger:
             data = release.read_artifact(path)  # no link, no pipe, at most MAX_ARTIFACT bytes
         except release.ArtifactError:
             return None
-        torn = bool(data) and not data.endswith(b"\n")
-        lines = data.decode("utf-8", errors="replace").split("\n")
-        lines.pop()  # the piece after the last newline: empty, or a torn line
-        if not lines:
-            return None
-        try:
-            head = json.loads(lines[0])
-        except ValueError:
-            return None
-        if not isinstance(head, dict) or head != {"bind": bind}:
+        whole = data[: data.rfind(b"\n") + 1]  # a torn line behind it was never finished
+        lines = whole.splitlines(keepends=True)
+        if not lines or lines[0] != Ledger._head(bind):
             return None
         done: dict[int, LineResult] = {}
-        for text in lines[1:]:
-            parsed = _entry_of(text)
-            if parsed is None or parsed[0] in done:
+        out: int | None = None
+        for before, line in itertools.pairwise(lines):
+            try:
+                body = json.loads(line)
+            except ValueError:
                 return None
-            done[parsed[0]] = parsed[1]
-        return done, torn
+            if not isinstance(body, dict) or body.pop("prev", None) != _mark(before):
+                return None
+            if set(body) == {"sent"} and out is None and _is_index(body["sent"]) and body["sent"] not in done:
+                out = body["sent"]
+            elif set(body) == {"unsent"} and out is not None and body["unsent"] == out:
+                out = None
+            elif (entry := _entry_of(body)) is not None and entry[0] not in done and out in (None, entry[0]):
+                done[entry[0]], out = entry[1], None
+            else:
+                return None
+        return done, out, whole, whole != data
+
+    @staticmethod
+    def _head(bind: str) -> bytes:
+        return json.dumps({"bind": bind}).encode("ascii") + b"\n"
 
     @classmethod
     def open(cls, path: Path, bind: str) -> Ledger:
@@ -750,33 +760,64 @@ class Ledger:
         if found is None:
             if os.path.lexists(path):
                 cls._move_aside(path)
-            return cls(path, cls._create(path, bind, {}), {})
-        done, torn = found
+            head = cls._head(bind)
+            return cls(path, _new_file(path, head), {}, None, head)
         # Every entry is final, an aborted one too: asking it again would re-roll the measurement.
+        done, out, whole, torn = found
         if torn:
-            cls._move_aside(path)  # the old file stays as evidence; the new one holds the finished lines only
-            return cls(path, cls._create(path, bind, done), done)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-        except OSError:
-            raise OutError from None
-        return cls(path, fd, done)
+            cls._move_aside(path)  # the old file stays as evidence; the new one holds its whole lines only
+            fd = _new_file(path, whole)
+        else:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            except OSError:
+                raise OutError from None
+        return cls(path, fd, done, out, whole.splitlines(keepends=True)[-1])
+
+    def _append(self, body: Mapping[str, object]) -> None:
+        line = _line({**body, "prev": _mark(self._last)})
+        _write_all(self._fd, line)
+        os.fsync(self._fd)
+        self._last = line
+
+    def sent(self, index: int) -> None:
+        """Written before the sentence goes out."""
+        self._append({"sent": index})
+        self.out = index
+
+    def cancel(self) -> None:
+        """Nothing went out after all: the sentence is asked again."""
+        if self.out is not None:
+            self._append({"unsent": self.out})
+            self.out = None
 
     def add(self, index: int, result: LineResult) -> None:
-        _write_all(self._fd, _entry_line(index, result))
-        self.done[index] = result
+        if not _ms_ok(result.ms):
+            raise EvalAbort("timing")  # an entry that `_entry_of` would refuse must not be written
+        got = {"got": result.got, "code_got": result.code_got}
+        self._append({"i": index, **got, "route": result.route, "ms": result.ms})
+        self.done[index], self.out = result, None
 
     def close(self) -> None:
         os.close(self._fd)
 
 
 def run_set(es: EvalSet, evaluator: Evaluator, ledger: Ledger) -> list[LineResult]:
-    """Every line once; a line the ledger already holds is not asked again."""
+    """Every line once; a line the ledger already holds, or that was out when a run died, is not asked again."""
     results: list[LineResult] = []
     for index, row in enumerate(es.rows):
         result = ledger.done.get(index)
+        if result is None and ledger.out == index:
+            result = evaluator.lost(row)
+            ledger.add(index, result)
         if result is None:
-            result = evaluator.line(row)
+            if evaluator.may_send(row):
+                ledger.sent(index)
+            try:
+                result = evaluator.line(row)
+            except EvalAbort:
+                ledger.cancel()
+                raise
             ledger.add(index, result)
             evaluator.check_health()
         results.append(result)

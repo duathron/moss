@@ -5,6 +5,7 @@ sentences of family Muster.
 """
 
 import json
+import os
 import re
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -30,6 +31,7 @@ from test_eval_core import (
     core,
     deps,
     head_line,
+    locked,
     parsed,
     runner,
     set_bytes,
@@ -249,7 +251,7 @@ def place(out: Any, form: str) -> str:
 def shipped(runner: ModuleType, tmp: Path, script: Callable[[str], Any], **over: Any) -> tuple[Any, Any]:
     """The dependencies of a run over the shipped set, and its transport."""
     fake = Fake(script)
-    return deps(runner, tmp, fake, locked_set=lambda repo: SYNTHETIC.read_bytes(), **over), fake
+    return deps(runner, tmp, fake, **locked(SYNTHETIC.read_bytes()), **over), fake
 
 
 def artifact(tmp: Path) -> dict[str, Any]:
@@ -363,7 +365,7 @@ def test_f40_one_offer_with_the_wrong_text_among_perfect_answers_fails_the_whole
 
 def entries(tmp: Path) -> list[dict[str, Any]]:
     lines = (tmp / "out" / "artifact.json.ledger").read_text().splitlines()
-    return [json.loads(line) for line in lines[1:]]
+    return [entry for entry in map(json.loads, lines[1:]) if "i" in entry]
 
 
 TWELVE = [{**PLAIN, "id": f"d{i}", "text": f"Hallo moss {i}"} for i in range(12)]
@@ -380,14 +382,14 @@ def test_f41_what_measures_nothing_stops_without_an_entry(
     def script(text: str) -> Any:
         return Failed(reason) if number(text) == 9 else UNCLEAR  # type: ignore[arg-type]
 
-    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    twelve = locked(set_bytes(TWELVE))
     first = Fake(script)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **locked)) == 2
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **twelve)) == 2
     seen = capsys.readouterr()
     assert f"eval: abort {reason}\n" in seen.err and "eval: kept 9 of 12" in seen.err
     assert [e["i"] for e in entries(tmp_path)] == list(range(9)) and len(first.calls) == 10
     again = Fake(lambda text: UNCLEAR)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **twelve)) == 0
     assert [number(text) for text in again.texts] == [9, 10, 11]
     assert artifact(tmp_path)["judgments"]["fehler"] == 0
 
@@ -419,11 +421,90 @@ def test_f41_a_lost_request_stays_in_the_ledger_although_its_retry_stops_the_run
         runner,
         tmp_path,
         open_door=lambda key_file: door_for(transport, Clock(), NOW.date),
-        locked_set=lambda repo: set_bytes(TWELVE),
+        **locked(set_bytes(TWELVE)),
     )
     assert runner.main(args(tmp_path), d) == 2
     assert f"eval: abort {stop}\n" in capsys.readouterr().err and len(factory.requests) == requests
     assert [(e["i"], e["route"]) for e in entries(tmp_path)] == [(0, "aborted")] * aborted
+
+
+def lines_of(tmp: Path) -> list[tuple[str, int]]:
+    """The kind and the number of every line of the ledger behind its head."""
+    lines = map(json.loads, (tmp / "out" / "artifact.json.ledger").read_text().splitlines()[1:])
+    return [next((word, line[word]) for word in ("i", "sent", "unsent") if word in line) for line in lines]
+
+
+def test_f41_sent_is_on_the_disk_before_the_request_goes_out(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[Any] = []
+    write, sync = os.write, os.fsync
+    monkeypatch.setattr(os, "write", lambda fd, data: (events.append(data), write(fd, data))[1])
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), sync(fd))[1])
+
+    def script(text: str) -> Any:
+        events.append("request")
+        return UNCLEAR
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(script), **locked(set_bytes([PLAIN])))) == 0
+    at = events.index("request")
+    assert json.loads(events[at - 2])["sent"] == 0 and events[at - 1] == "fsync"
+    assert json.loads(events[at + 1])["i"] == 0 and events[at + 2] == "fsync"
+
+
+@pytest.mark.parametrize("reason", HALTS)
+def test_f41_a_request_that_did_not_go_out_is_cancelled(runner: ModuleType, tmp_path: Path, reason: str) -> None:
+    script = {3: Failed(reason)}  # type: ignore[arg-type]
+    fake = Fake(lambda text: script.get(number(text), UNCLEAR))
+    d = deps(
+        runner, tmp_path, fake, **locked(set_bytes([{"id": "h", "text": "Hilfe", "expect": {"kind": "help"}}, *TWELVE]))
+    )
+    assert runner.main(args(tmp_path), d) == 2
+    asked = [(word, i) for i in (1, 2, 3) for word in ("sent", "i")]
+    assert lines_of(tmp_path) == [("i", 0), *asked, ("sent", 4), ("unsent", 4)]  # the code answers "Hilfe" alone
+
+
+def test_f41_an_interrupted_request_is_an_abort_and_not_asked_again(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    twelve = locked(set_bytes([ASK_ROW, *TWELVE]))
+
+    def interrupted(text: str) -> Any:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        runner.main(args(tmp_path), deps(runner, tmp_path, Fake(interrupted), **twelve))
+    assert lines_of(tmp_path) == [("sent", 0)]
+    again = Fake(lambda text: UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **twelve)) == 0
+    assert len(again.calls) == 12
+    entry = entries(tmp_path)[0]
+    assert (entry["i"], entry["got"], entry["code_got"], entry["route"]) == (0, "ask_time", "ask_time", "aborted")
+    art = artifact(tmp_path)
+    assert (art["judgments"]["fehler"], art["aborted_richtig"], art["max_ms"]) == (1, 1, 20001)
+
+
+def test_a_second_start_stops_while_the_first_one_runs(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    twelve = locked(set_bytes(TWELVE))
+    second: list[Any] = []
+
+    def no_door(path: str) -> Any:
+        raise AssertionError("opened")
+
+    def script(text: str) -> Any:
+        if not second:
+            second.append(runner.main(args(tmp_path), deps(runner, tmp_path, open_door=no_door, **twelve)))
+            second.append(capsys.readouterr().err)
+        return UNCLEAR
+
+    fake = Fake(script)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, fake, **twelve)) == 0
+    assert second == [2, "eval: abort running\n"] and len(fake.calls) == 12
+    folder = tmp_path / "other"  # null control: another folder is free
+    folder.mkdir()
+    assert runner.main(args(folder), deps(runner, folder, Fake(lambda text: UNCLEAR), **twelve)) == 0
 
 
 def test_f41_a_run_past_the_day_after_the_set_stops_and_keeps_every_entry(
@@ -441,7 +522,7 @@ def test_f41_a_run_past_the_day_after_the_set_stops_and_keeps_every_entry(
         runner,
         tmp_path,
         open_door=lambda key_file: door_for(fake, Clock(), lambda: day[0]),
-        locked_set=lambda repo: set_bytes(TWELVE),
+        **locked(set_bytes(TWELVE)),
     )
     assert runner.main(args(tmp_path), d) == 2
     assert "eval: abort date\n" in capsys.readouterr().err
@@ -456,53 +537,65 @@ def test_f25_a_time_above_the_most_a_ledger_takes_drops_no_entry(core: ModuleTyp
 NO_RELEASE = "eval: this set releases nothing"
 
 
-def test_only_the_set_in_the_code_releases_and_the_run_says_so(
+def test_only_the_set_in_the_code_is_sent_and_releases(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    known = answers(core, runner)
-    finish(runner, tmp_path, lambda text: known[text][1])
-    assert NO_RELEASE not in capsys.readouterr().out  # null control
+    """A set of the parents holds real sentences, and the filter knows only the invented family."""
+
+    def no_door(path: str) -> Any:
+        raise AssertionError("opened")
+
     own = tmp_path / "own.jsonl"
     own.write_bytes(set_bytes(MANY))
-    folder = tmp_path / "other"
-    folder.mkdir()
-    fake = Fake(lambda text: Reading("erinnerung", None, "die Laterne") if "Laterne" in text else UNCLEAR)
-    assert runner.main(args(folder, "--set", str(own)), deps(runner, folder, fake)) == 0
+    key = ["--key", "no key file", "--out", str(tmp_path / "out" / "artifact.json")]
+    other = {"set_sha256": release.SET_SHA256, "open_door": no_door}
+    for argv, over in (([*key, "--set", str(own)], {}), (key, {"locked_set": lambda repo: set_bytes(MANY)})):
+        assert runner.main(argv, deps(runner, tmp_path, **other, **over)) == 2
+        assert capsys.readouterr().err == "eval: abort set\n" and not (tmp_path / "out").exists()
+    assert runner.main(args(tmp_path, "--set", str(own)), deps(runner, tmp_path, **other)) == 0  # with the code only
     assert capsys.readouterr().out.splitlines()[-1] == NO_RELEASE
-    art = artifact(folder)
-    assert (art["set_kind"], art["verdict"]) == ("private", "pass")
-    got = release.check(json.dumps(art).encode(), claude.MODEL, brain.request_hash(), "b" * 64)
-    assert got == release.Refused("set")
+    assert artifact(tmp_path)["set_kind"] == "private"
+
+
+def test_the_set_in_the_code_is_sent_from_any_path_and_counts_as_synthetic(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake(lambda text: Failed("limit"))
+    d = deps(runner, tmp_path, fake, set_sha256=release.SET_SHA256)
+    argv = ["--set", str(SYNTHETIC), "--out", str(tmp_path / "out" / "artifact.json")]
+    assert runner.main([*argv, "--key", "no key file"], d) == 2 and len(fake.calls) == 1
+    assert "eval: abort limit" in capsys.readouterr().err
+    assert runner.main([*argv, "--code-only"], d) == 0
+    assert NO_RELEASE not in capsys.readouterr().out and artifact(tmp_path)["set_kind"] == "synthetic"
 
 
 @pytest.mark.parametrize("reason", brain.LOST)
 def test_f42_two_lost_answers_stop_and_both_stay_wrong(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
-    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    twelve = locked(set_bytes(TWELVE))
     lost: Iterator[Any] = iter([UNCLEAR, UNCLEAR, UNCLEAR, Failed(reason), Failed(reason)])  # type: ignore[arg-type]
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: next(lost)), **locked)) == 2
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: next(lost)), **twelve)) == 2
     assert "eval: abort breaker" in capsys.readouterr().err
     assert [e["route"] for e in entries(tmp_path)] == ["asked"] * 3 + ["aborted"] * 2
     before = entries(tmp_path)
     again = Fake(lambda text: UNCLEAR)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **twelve)) == 0
     assert [number(text) for text in again.texts] == list(range(5, 12))
     art = artifact(tmp_path)
     assert (art["judgments"]["fehler"], art["claude_richtig"], art["n_claude"]) == (2, 10, 12)
-    retired = (tmp_path / "out" / "artifact.json.ledger.stale-1").read_text().splitlines()
-    assert [json.loads(line) for line in retired[1:6]] == before
+    assert entries(tmp_path)[:5] == before
 
 
 def test_f25_a_single_abort_is_not_asked_again_after_a_stop(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
     script = {3: Failed("refusal"), 9: Failed("limit")}
-    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    twelve = locked(set_bytes(TWELVE))
     first = Fake(lambda text: script.get(number(text), UNCLEAR))
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **locked)) == 2
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **twelve)) == 2
     again = Fake(lambda text: UNCLEAR)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **twelve)) == 0
     assert 3 not in map(number, again.texts) and artifact(tmp_path)["routes"]["aborted"] == 1
 
 
@@ -519,16 +612,17 @@ def test_the_first_request_is_the_first_sentence(core: ModuleType, runner: Modul
 def test_the_artifact_and_the_ledger_are_bound_to_the_requests(
     core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    twelve = locked(set_bytes(TWELVE))
     stop = Fake(lambda text: Failed("limit") if number(text) == 9 else UNCLEAR)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, stop, **locked)) == 2
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, stop, **twelve)) == 2
     monkeypatch.setattr(runner, "request_hash", lambda: "9" * 64)
     again = Fake(lambda text: UNCLEAR)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **twelve)) == 0
     assert len(again.calls) == 12  # another instruction: nothing of the old run counts
     assert artifact(tmp_path)["prompt_hash"] == "9" * 64
     monkeypatch.undo()
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: UNCLEAR), **locked)) == 0
+    (tmp_path / "out").rename(tmp_path / "first")
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: UNCLEAR), **twelve)) == 0
     assert artifact(tmp_path)["prompt_hash"] == brain.request_hash()
 
 
@@ -581,7 +675,7 @@ def test_on_another_day_than_the_one_of_the_set_nothing_starts(
         runner,
         tmp_path,
         open_door=lambda path: door_for(fake, Clock(), lambda: date(2026, 12, 23)),
-        locked_set=lambda repo: set_bytes(TWELVE, head),
+        **locked(set_bytes(TWELVE, head)),
         today=lambda: date(2026, 12, 23),
     )
     assert runner.main(args(tmp_path), d) == 0 and len(fake.calls) == 12

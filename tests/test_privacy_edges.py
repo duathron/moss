@@ -215,7 +215,8 @@ def test_a_place_without_a_house_number_stays(text: str) -> None:
 
 
 def test_null_control_without_the_address_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(privacy, "_ADDRESSES", ())
+    for name in ("_DATED_STREETS", "_POSTCODE", "_NUMBER_BEHIND", "_NUMBER_IN_FRONT"):
+        monkeypatch.setattr(privacy, name, ())
     monkeypatch.setattr(privacy, "_PLACES", ())
     assert out("Gartenstraße Nr. 12", names=()) == "Gartenstraße Nr. 12"
     assert out("Lange Reihe 12", names=()) == "Lange Reihe 12"
@@ -1581,7 +1582,13 @@ def test_the_year_of_the_birth_goes_with_the_date(text: str, want: str) -> None:
         ("D'Kneller-Weg 3", "ADRESSE_1"),
         ("Kneller-Gasse zwölf-Smidt-Gasse dreizehn", "ADRESSE_1-ADRESSE_2"),  # never into the one in front
         ("3. April-Kneller-Gasse 12 Mai", "DATUM_1-ADRESSE_1 Mai"),  # a month belongs to its day
-        ("Haus April-Kneller-Gasse 12", "Haus ADRESSE_1"),
+        ("7: 3. April-Hauptstraße 12 Mai", "7: DATUM_1-ADRESSE_1 Mai"),
+        ("3. und 6. April-Hauptstraße 12 Mai", "DATUM_1-ADRESSE_1 Mai"),
+        ("3. april-kneller-gasse 12 mai", "DATUM_1-ADRESSE_1 mai"),
+        ("3. April Smidt-Wall 12 Mai", "DATUM_1 ADRESSE_1 Mai"),
+        ("12 St.-Anna-Gartenstraße", "ADRESSE_1"),
+        ("haus april-kneller-gasse 12", "haus ADRESSE_1"),
+        ("Haus April-Kneller-Gasse 12", "ADRESSE_1"),  # capital words in front may be a part of the name
         ("'Kneller-Gasse 5'", "'ADRESSE_1'"),  # the quote is no part of it
         ("Mika-Pfarrer-Kneller-Weg 3", "ADRESSE_1"),  # also in front of a listed name
         # with blanks only a title goes along, and only with a street word that stands alone

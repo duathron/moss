@@ -6,6 +6,7 @@ cell says what must be hidden and what must stay. The full run is a script outsi
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Iterator
@@ -118,6 +119,10 @@ STREET_WORDS = """Straße Strasse Str Str. Weg Platz Allee Gasse Ring Damm Ufer 
 Wall Graben Kamp Reihe Zeile Winkel Hof Siedlung""".split()
 HOUSES = [" 12", " 12a", " 12-14", ", 12", " Nr. 12", ", Hausnummer 12a"]
 OTHER_HOUSES = ["{} zwölf", "{} Nummer zwölf", "12 {}", "Nr. 12, {}", "Hausnummer 12 in der {}"]
+# a first part in front of a blank, the street itself with a hyphen: "August Bebel-Straße"
+APART = """Stein|Geschwister|Alte|Lange|Sommer|August|Anna|Koch|Smidt|Pfarrer|Weihbischof|Schwester|Geschwister Anna
+Anna Smidt|August Smidt|Pfarrer Anna|Alte Koch""".replace("\n", "|").split("|")
+PREPOSITIONS = ["", "in der ", "an der ", "vor der ", "zur ", "am "]
 NO_STREET_WORD = {"Reihe", "Zeile", "Winkel", "Hof", "Siedlung"}  # too common to be one on the wrong side of a number
 
 
@@ -133,6 +138,16 @@ def _joined_streets() -> Iterator[Cell]:
                     yield Cell("joined", kind, f"jetzt {text} heute", text, "", "hidden")
             if word not in NO_STREET_WORD:
                 yield Cell("joined", kind, f"jetzt {street} 12 April", street, "", "hidden")
+
+
+def _streets_apart() -> Iterator[Cell]:
+    for front, last, word in product(APART, ("Kneller", "Koch"), STREET_WORDS):
+        street = f"{front} {last}-{word}"
+        for house, before in product(HOUSES, PREPOSITIONS):
+            yield Cell("apart", "capital", f"jetzt {before}{street}{house} heute", street, before, "hidden")
+            if before:  # without one nothing says that the small word in front is a part of the street
+                small = f"{street}{house}".lower()
+                yield Cell("apart", "small", f"jetzt {before}{small} heute", street, before, "hidden")
 
 
 # ---- a word behind a first name: name x small word x kind of word x what follows ------------------------------------
@@ -327,7 +342,8 @@ def _joints() -> Iterator[Cell]:
 
 
 def cells() -> list[Cell]:
-    return list(dict.fromkeys([*_streets(), *_joined_streets(), *_names(), *_dates(), *_birth_months(), *_joints()]))
+    streets = [*_streets(), *_joined_streets(), *_streets_apart()]
+    return list(dict.fromkeys([*streets, *_names(), *_dates(), *_birth_months(), *_joints()]))
 
 
 # every n-th cell runs, and always these: a rule that few cells need must not fall between two steps
@@ -385,6 +401,9 @@ def outcome(cell: Cell) -> str:
     )
     if not isinstance(result, privacy.Filtered):
         return result.reason
+    if cell.table == "apart":
+        whole = (f"jetzt {cell.number}ADRESSE_1 heute", "jetzt ADRESSE_1 heute")  # the preposition may go along
+        return "hidden" if result.texts[0] in whole else result.texts[0]
     if cell.table == "joined":  # nothing of the street may stand beside its placeholder
         whole = re.fullmatch(r"jetzt ADRESSE_1 (?:heute|April)", result.texts[0])
         return "hidden" if whole else result.texts[0]
@@ -412,6 +431,85 @@ def test_every_cell_has_the_wanted_result(start: int) -> None:
     assert wrong == []
 
 
+def _sent(text: str) -> str:
+    piece = privacy.Piece(text=text, private=False, health=False, creator=1)
+    result = privacy.outgoing(
+        "verstehen", [piece], names=(MIKA,), plain_words=(), asked_by=1, today=date(2026, 12, 22), birthday=None
+    )
+    return result.texts[0] if isinstance(result, privacy.Filtered) else result.reason
+
+
+GROUPS_OF_PATTERNS = ("_DATED_STREETS", "_NUMBER_BEHIND", "_NUMBER_IN_FRONT", "_PLACES")
+
+
+@pytest.mark.parametrize("order", ["reversed", 1, 2, 3])
+def test_the_order_of_the_address_patterns_means_nothing(order: str | int, monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = [cell.text for cell in (*_streets(), *_joined_streets(), *_streets_apart())][::97]
+    texts += ["Wir sind in der August Bebel-Straße 5", "Stein Koch-Allee 7", "12, am alten Markt 3, Hausnummer 4"]
+    as_written = [_sent(text) for text in texts]
+    for name in GROUPS_OF_PATTERNS:
+        patterns = list(getattr(privacy, name))
+        assert len(patterns) > 1
+        if order == "reversed":
+            patterns.reverse()
+        else:
+            patterns.sort(key=lambda p: hashlib.sha256(f"{order}{p.pattern}".encode()).digest())  # a fixed shuffle
+        monkeypatch.setattr(privacy, name, tuple(patterns))
+    other = [(text, a, b) for text, a in zip(texts, as_written, strict=True) if a != (b := _sent(text))]
+    assert len(texts) > 500
+    assert other == []
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        # the first part in front of a blank
+        ("Wir sind in der August Bebel-Straße 5", "Wir sind in der ADRESSE_1"),
+        ("wir sind in der geschwister scholl-straße 12", "wir sind in der ADRESSE_1"),
+        ("Stein Koch-Allee 7", "ADRESSE_1"),
+        ("heute 3. August Koch-Wall 12", "heute 3. August ADRESSE_1"),
+        ("heute 3. August Koch-Straße 12", "heute 3. August ADRESSE_1"),
+        ("Treffen im Kneller-Hof 3", "Treffen ADRESSE_1"),
+        ("umzug im august koch-straße 12", "umzug im august ADRESSE_1"),
+        ("Treffen in Kita Koch-Wall 12", "Treffen in Kita ADRESSE_1"),
+        ("wir gehen am montag koch-wall 12", "wir gehen am montag ADRESSE_1"),
+        # a dash joins a name, or a street word that stands alone
+        ("morgen 10 Uhr–Gartenstraße 3", "morgen 10 Uhr–ADRESSE_1"),
+        ("Elternabend–Gartenweg 4", "Elternabend–ADRESSE_1"),
+        ("Heute Turnen–Hallenweg 7", "Heute Turnen–ADRESSE_1"),
+        ("Stein–Kneller-Straße 12", "ADRESSE_1"),
+        ("Alte–Garten–Gasse 12", "ADRESSE_1"),
+        # a thing that is counted
+        ("1 Kita-Platz frei", "1 Kita-Platz frei"),
+        ("nur 1 Spiel-Platz", "nur 1 Spiel-Platz"),
+        ("3 Glühwein-Markt", "3 Glühwein-Markt"),
+        ("12 Kneller-Markt", "ADRESSE_1"),
+        ("12 Koch-Markt", "ADRESSE_1"),
+        ("12 Garten-Straße", "ADRESSE_1"),
+        # a verb or a small word ends the name behind a title
+        ("Prinz braucht noch Winkel 3", "Prinz braucht noch Winkel 3"),
+        ("General hat jetzt Hof 3", "General hat jetzt Hof 3"),
+        ("Professor Kneller will Hof 3", "Professor UNBEKANNT_1 will Hof 3"),
+        ("pfarrer lange gasse 12", "ADRESSE_1"),
+        ("pfarrer kurz gasse 12", "ADRESSE_1"),
+        ("heute 3. August Koch-Wall 12 Mai", "heute 3. August ADRESSE_1 Mai"),
+        ("pfarrer garten platz 12", "ADRESSE_1"),
+        ("Oma holt Pfarrer Kneller Gasse 12 ab", "Oma holt ADRESSE_1 ab"),
+        # small words whose noun is a name in our lists: the surname behind a first name, else a word
+        ("Mika jünger 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mika spitzer 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mika oberste 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mika dreißiger 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mika barbieren 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mika ist jünger", "KIND_1 ist jünger"),
+        ("Mika Mangold 3.4.19", "KIND_1 UNBEKANNT_1 DATUM_1"),
+        ("Mangold und Mokka kaufen", "Mangold und Mokka kaufen"),
+    ],
+)
+def test_streets_dashes_titles_and_names_with_the_real_words(text: str, want: str) -> None:
+    assert _sent(text) == want
+
+
 def test_the_pinned_cells_exist() -> None:
     assert {cell.text for cell in cells()} >= PINNED
 
@@ -423,6 +521,7 @@ def test_the_tables_hold_every_result_and_every_group() -> None:
     results = {
         "street": ({"hidden", "number", "word", "stays"}, set(STREETS)),
         "joined": ({"hidden"}, {"hyphens", "title"}),
+        "apart": ({"hidden"}, {"capital", "small"}),
         "name": ({"hidden", "stays"}, set(BEHIND)),
         "joint": ({"hidden", "stays"}, {"birthday", "plan"}),
         "date": (

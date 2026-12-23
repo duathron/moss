@@ -554,8 +554,8 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
     one about health.
     """
     with _transaction(conn):
-        old = entry(conn, actor, entry_id)
-        if old is None or old.created_by != actor or not old.private or old.health or not is_open(old, now):
+        old = entry(conn, actor, entry_id)  # a private one is there only for its writer
+        if old is None or not old.private or old.health or not is_open(old, now):
             raise EntryError from None
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") is None:
             raise EntryError from None

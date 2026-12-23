@@ -117,6 +117,7 @@ def test_t24_without_own_steps_there_is_one(w: World, day: str, due: date) -> No
         ("plane Zoo am Samstag, 3.7.", "Zoo", date(2027, 7, 3)),
         ("plane Zoo am 3.7. um 15 Uhr", "Zoo", date(2027, 7, 3)),
         ("plane Zoo am 3.7. um 15:30", "Zoo", date(2027, 7, 3)),
+        ("plane Zoo ab dem 3.7.", "Zoo", date(2027, 7, 3)),
         ("plane Zoo mit Inge und am 3.7.", "Zoo mit Inge", date(2027, 7, 3)),
         ("plane Zoo am 3.7. ab 14 Uhr", "Zoo ab 14 Uhr", date(2027, 7, 3)),  # what is no day is not lost
         ("plane Neujahr am 1.1.2028", "Neujahr", date(2028, 1, 1)),
@@ -146,6 +147,12 @@ def test_t24_without_a_day_moss_asks_and_keeps_the_words(w: World, day: str, why
     say(w, "plane privat Zoo am 3.7.: Karten bis 1.2.")
     entry, content = newest(w)
     assert entry.private and days(content) == [("Karten", date(2027, 2, 1), True)]
+
+
+def test_t24_two_days_in_one_title_are_asked_for(w: World) -> None:
+    before = dump(w.conn)
+    assert say(w, "plane Zoo am 3.7. und Kino am 10.7.").endswith(": plane Zoo und Kino am …")
+    assert dump(w.conn) == before
 
 
 def test_t24_the_weekday_of_today_asks_with_two_commands(w: World) -> None:
@@ -470,11 +477,13 @@ def test_t22_a_note_about_a_present_for_a_parent_is_not_stored(w: World, title: 
     assert dump(w.conn) == before
 
 
-@pytest.mark.parametrize("title", ["Geburtstag Mika", "Weihnachtsgeschenke"])
-def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str) -> None:
+@pytest.mark.parametrize(
+    ("title", "text"),  # nobody has told moss yet who Anna is
+    [("Geburtstag Mika", "Anna mochte den Gutschein"), ("Weihnachtsgeschenke", "Anna mochte die Kette")],
+)
+def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str, text: str) -> None:
     number = active(w.conn, feast(title=title))
     before = dump(w.conn)
-    text = "Anna mochte den Gutschein"  # nobody has told moss yet who Anna is
     reply = say(w, f"notiz {number}: {text}")
     assert reply == (
         f"Geht es um ein Geschenk für einen von euch? Die Notiz zu „{title}“ könnt ihr beide lesen, darum habe ich "
@@ -708,8 +717,9 @@ def test_who_after_an_ok_in_between(w: World) -> None:
     number = seen(w.conn, add(w.conn, feast(step("Ort buchen"))))
     say(w, f"ja {number}")
     before = dump(w.conn)
-    for text, said in (("ok", "Schreib ich, beide"), ("ich", "Dann schreib: ich"), ("ok", "Schreib ich, beide")) * 2:
-        assert said in say(w, text, delay=500)
+    said = {"ok": "Schreib ich, beide", "ich": "Dann schreib: ich"}
+    for i, text in enumerate(("ok", "ich", "ok", "ich", "ich", "ok"), 1):
+        assert said[text] in say(w, text, delay=500 * i)  # each answer is a sentence about it
         assert dump(w.conn) == before
 
 

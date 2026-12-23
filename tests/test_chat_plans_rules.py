@@ -199,6 +199,9 @@ def day(text: str, now: int = NOW) -> Any:
         ("am Freitag, 12. März", "2027-03-12"),
         ("Freitag 8.1.", "2027-01-08"),
         ("29.2.2028", "2028-02-29"),
+        *(("14 märz", "2027-03-14"), ("14.März", "2027-03-14")),
+        *(("24.8.27", "2027-08-24"), ("in 2 Wochen", "2027-01-22"), ("in einer Woche", "2027-01-15")),
+        ("in drei Wochen", "2027-01-29"),
     ],
 )
 def test_t4_a_day_is_read(text: str, wanted: str) -> None:
@@ -209,7 +212,7 @@ def test_t4_a_day_is_read(text: str, wanted: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        *("1.1.", "30.2.", "31.4.2027", "29.2.2027", "0.3.", "14.13.", "gestern", "7.1.2027", "1.1.2040", "12.3.27"),
+        *("1.1.", "30.2.", "31.4.2027", "29.2.2027", "0.3.", "14.13.", "gestern", "7.1.2027", "1.1.2040"),
         *(
             "nächsten Freitag",
             "kommenden Freitag",
@@ -221,7 +224,8 @@ def test_t4_a_day_is_read(text: str, wanted: str) -> None:
         *(
             "Ende März",
             "März",
-            "in 2 Wochen",
+            "in 0 Wochen",
+            "in 2 Monaten",
             "in 0 Tagen",
             "14.3. oder 15.3.",
             "Samstag oder Sonntag",
@@ -269,6 +273,8 @@ def test_t4_the_weekday_of_today_is_today_or_in_a_week(text: str) -> None:
         ("morgen früh um 8", "2027-01-09"),
         ("heute um 8 Uhr", "2027-01-08"),  # a step has no hour: that this one is over does not matter
         ("Sa 09.01. 15 Uhr", "2027-01-09"),
+        *(("14.3. 19.30 Uhr", "2027-03-14"), ("14.3. ab 14 Uhr", "2027-03-14"), ("am Abend des 6.2.", "2027-02-06")),
+        *(("14.3. von 14 bis 16 Uhr", "2027-03-14"), ("14 märz um 19.30 Uhr", "2027-03-14")),
     ],
 )
 def test_t4_the_day_counts_and_the_time_is_reported(text: str, wanted: str) -> None:

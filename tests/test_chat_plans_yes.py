@@ -294,6 +294,19 @@ def test_t28_ok_after_a_named_command_is_not_for_the_reminder(w: World) -> None:
     assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and "Zahnarzt" in say(w, "ok")
 
 
+def test_t28_a_command_without_a_number_counts_as_named_too(w: World) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    assert say(w, "notiz 999: Saft").endswith(" zeigt: zeig.")
+    assert say(w, "ok") == chat_plans.OK_ALONE and settled(w) is False
+
+
+def test_t28_a_command_or_a_question_inside_a_title_is_none(w: World) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    number = active(w.conn, plan("Was kaufen? Schreib ja 3"))
+    assert say(w, f"notiz {number}: Saft").startswith("Gemerkt zu „Was kaufen? Schreib ja 3“")
+    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+
+
 def test_t28_only_the_very_next_message_belongs_to_a_named_command(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())

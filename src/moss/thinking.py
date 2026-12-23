@@ -610,16 +610,41 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     return None if shared else _named(text, _NOT_CLEAR, reader.parents)
 
 
-def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name]) -> Receivers:
+def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name], others: Sequence[str] = ()) -> Receivers:
     """`gift_for` for a text that comes to others which both parents may read already.
 
-    None too if the new text has no word for a present, names nobody who may be a parent and asks for no secret: then it
-    tells nothing that the others do not.
+    `beside` is read as one text with it: the title. `others` stand next to it, each on its own: the steps, the note.
+    Beside "Geschenk für Mika" the text "eins für Anna" is a present too, and moss cannot say more than that. None too
+    if the new text has no word for a present, names nobody who may be a parent and asks for no secret: then it tells
+    nothing that the others do not.
     """
-    new = _Reader(names).read(text, strict=True)
-    if "G" not in new.kinds and not new.parents() and not _SECRET.search(new.folded):
+    reader = _Reader(names)
+    new = reader.read(text, strict=True)
+    if not _is_about_a_present(new) and not new.parents():
         return None
-    return gift_for((*beside, text), names)
+    found = gift_for((*beside, text), names)
+    if found is not None:
+        return found
+    for other in (reader.read(one, strict=True) for one in others):
+        if any(_is_about_a_present(a) and _names_a_receiver(b) for a, b in ((new, other), (other, new))):
+            return UNCLEAR
+    return None
+
+
+def _is_about_a_present(text: _Text) -> bool:
+    return "G" in text.kinds or _SECRET.search(text.folded) is not None
+
+
+_TOO: Final = re.compile(r"\b(?:auch|ebenso|ebenfalls|eins|be?kommt|kriegt)\b|\beine[nrs]?(?= [!.?,])")
+
+
+def _names_a_receiver(text: _Text) -> bool:
+    """Can it go on with the present of another text: "eins für Anna", "Anna auch", "und Anna"? Not "Anna holt Saft"."""
+    if text.receivers():
+        return True
+    return "P" in text.kinds and (
+        _TOO.search(text.folded) is not None or re.fullmatch("[AP]+S", text.kinds) is not None
+    )
 
 
 def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str, day: Sequence[str] = ()) -> Receivers:

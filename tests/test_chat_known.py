@@ -665,10 +665,14 @@ def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
     [
         (child("Wolke"), True),
         (child(nicknames=("Wolke",)), True),
+        (child(born=date(2023, 5, 6)), True),
+        (child(born=None), True),
         (child(shoe_size=28, measured_on=date(2027, 1, 15)), False),
     ],
 )
-def test_f25_a_change_that_is_forgotten_takes_a_name_only_if_it_brought_one(t: Talk, new: Fact, is_said: bool) -> None:
+def test_f25_a_change_that_is_forgotten_says_it_only_if_the_filter_loses_something(
+    t: Talk, new: Fact, is_said: bool
+) -> None:
     assert (WORDS in t.say(a_change(new)(t))) is is_said
 
 

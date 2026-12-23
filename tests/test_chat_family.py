@@ -565,7 +565,10 @@ def test_m5_the_birthday_of_an_animal_is_shown(t: Talk) -> None:
     assert t.say("Filou ist unser Hund, geboren am 3.4.2020") == first + RIGHT
     t.say("ja")
     second = t.say("Filou ist unser Hund, geboren am 5.6.2021")
-    assert second == f"„Filou“ ist ein Tier von euch, geboren am 05.06.2021. Bisher: {first}{RIGHT}"
+    assert (
+        second
+        == f"„Filou“ ist ein Tier von euch, geboren am 05.06.2021. Bisher: {first} {cli_text.WORDS_AGAIN_TEXT}{RIGHT}"
+    )
 
 
 def test_n2_a_known_animal_is_not_unknown(t: Talk) -> None:
@@ -818,6 +821,25 @@ def test_a_second_child_with_a_longer_name(t: Talk) -> None:
     )
     assert t.say("ja") == "Gemerkt: „Mia Sophie“."
     assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
+
+
+@pytest.mark.parametrize(
+    ("new", "is_said"),
+    [
+        (Fact("person", "Mia Sophie", role="child"), True),
+        (Fact("person", "Mia", ("Mimi",), role="child"), True),
+        (Fact("person", "Mia", role="child", born_on=date(2022, 1, 5)), True),
+        (Fact("person", "Mia", role="child", shoe_size=28, measured_on=date(2027, 1, 15)), False),
+        (Fact("person", "Mia", role="other"), False),
+    ],
+)
+def test_a_change_of_what_the_filter_hides_says_that_words_are_asked_again(t: Talk, new: Fact, is_said: bool) -> None:
+    for old, change in ((Fact("person", "Mia", role="child"), new), (new, Fact("person", "Mia", role="child"))):
+        number = active(t.conn, old)
+        proposal = memory.propose_change(t.conn, M1, number, change, health=False, now=NOW)
+        entry = memory.entry(t.conn, M1, proposal)
+        assert entry is not None
+        assert chat_family._question_text(t.conn, M1, entry, NOW).endswith(cli_text.WORDS_AGAIN_TEXT) is is_said
 
 
 def test_a_change_of_a_name_says_that_ordinary_words_are_asked_again(t: Talk) -> None:

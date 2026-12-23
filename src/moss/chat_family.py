@@ -383,13 +383,17 @@ def _is_theirs(conn: sqlite3.Connection, entry: Entry, member_id: int) -> bool:
     return is_new and _author(conn, entry) not in (None, member_id)
 
 
-def _alters_a_name(conn: sqlite3.Connection, member_id: int, entry: Entry) -> bool:
-    """Does this change of an entry give somebody another name, or one name more or less?"""
+def _alters_the_filter(conn: sqlite3.Connection, member_id: int, entry: Entry) -> bool:
+    """Is this a change of something the filter hides: the kind, a name or the birthday? Not of a shoe size."""
     old = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
     if old is None or not isinstance(old.content, Fact) or not isinstance(entry.content, Fact):
         return False
-    names = [{c.name, *c.nicknames} for c in (old.content, entry.content) if c.kind != "circumstance"]
-    return any(found != names[0] for found in names)
+    hidden = {
+        (c.kind, c.name, frozenset(c.nicknames), c.born_on)
+        for c in (old.content, entry.content)
+        if c.kind != "circumstance"
+    }
+    return len(hidden) > 1
 
 
 def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int, was: Content | None = None) -> str:
@@ -407,7 +411,7 @@ def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: 
     if was is None or was == entry.content:
         return text
     text += cli_text.BEFORE_TEXT.format(text=chat_facts.describe_before(was, entry.content, today=today, own=own))
-    return f"{text} {cli_text.WORDS_AGAIN_TEXT}" if _alters_a_name(conn, member_id, entry) else text
+    return f"{text} {cli_text.WORDS_AGAIN_TEXT}" if _alters_the_filter(conn, member_id, entry) else text
 
 
 # ---- storing what was told ---------------------------------------------------------------------------------------

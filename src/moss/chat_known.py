@@ -394,13 +394,13 @@ def _reminder_question(conn: sqlite3.Connection, member_id: int, reminder: OwnRe
 
 
 def _is_name_going(conn: sqlite3.Connection, member_id: int, going: Sequence[Entry]) -> bool:
-    """Is a name of the filter among these, or a word called a name? A change counts only if it altered the name."""
+    """Is a name of the filter among these, or a word called a name? Of changes see `_alters_the_filter`."""
     return any(
         e.status == "rejected"
         if isinstance(e.content, Word)
         else isinstance(e.content, Fact)
         and e.content.kind != "circumstance"
-        and (e.replaces is None or chat_family._alters_a_name(conn, member_id, e))
+        and (e.replaces is None or chat_family._alters_the_filter(conn, member_id, e))
         for e in going
     )
 

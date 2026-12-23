@@ -778,6 +778,26 @@ def test_r1_read_artifact_reads_a_regular_file_once_up_to_the_cap(rel: Any, tmp_
         rel.read_artifact(big)
 
 
+def test_a_private_artifact_belongs_to_this_user_and_nobody_else_can_open_it(
+    rel: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "a.json"
+    path.write_bytes(b"x")
+    for mode in (0o600, 0o400):
+        path.chmod(mode)
+        assert rel.read_artifact(path, private=True) == b"x"
+    for mode in (0o640, 0o604, 0o620, 0o602, 0o601):
+        path.chmod(mode)
+        assert rel.read_artifact(path) == b"x"  # the eval reads its own output without this rule
+        with pytest.raises(rel.ArtifactError):
+            rel.read_artifact(path, private=True)
+    path.chmod(0o600)
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    with pytest.raises(rel.ArtifactError):
+        rel.read_artifact(path, private=True)
+
+
 def test_r1_read_artifact_refuses_a_symlink_a_fifo_and_a_directory_without_hanging(rel: Any, tmp_path: Path) -> None:
     real = tmp_path / "a.json"
     real.write_bytes(dump(good()))

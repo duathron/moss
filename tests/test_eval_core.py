@@ -6,12 +6,14 @@ lock and the git calls are tested in `test_eval_git.py`.
 """
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import itertools
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -25,7 +27,7 @@ import pytest
 from llm_world import ScriptedClaude, door_for, filtered
 
 from moss import claude, release
-from moss.brain import REASONS, Ask, Engine, Health, Help, NoReminder, Offer, PauseHint, Reading, Understanding, Wish
+from moss.brain import Ask, Engine, Health, Help, NoReminder, Offer, PauseHint, Reading, request_hash
 from moss.claude import Failed
 from moss.scheduler import TZ
 
@@ -104,10 +106,17 @@ class Fake(ScriptedClaude):
     def __init__(self, script: dict[str, Any] | Callable[[str], Any] | None = None) -> None:
         super().__init__()
         self.by_text = script or {}
+        self.unsent = 0
 
     def send(self, body: bytes, deadline: float, most: int = 2) -> Any:
         self.script = [self.by_text if callable(self.by_text) else self._read]
-        return super().send(body, deadline, most)
+        result = super().send(body, deadline, most)
+        self.unsent += isinstance(result, Failed) and result.reason in ("key", "cert", "limit", "date")
+        return result
+
+    def stats(self) -> dict[str, Any]:
+        """As the real door counts: for these four reasons no request goes out."""
+        return super().stats() | {"requests": len(self.calls) - self.unsent}
 
     def _read(self, text: str) -> Any:
         return self.by_text.get(text, Reading("unklar", None, None))  # type: ignore[union-attr]
@@ -152,14 +161,14 @@ def test_e1_a_valid_set_is_parsed_into_typed_rows(core: ModuleType) -> None:
     assert es.distinct == 6
 
 
-def test_e1_the_shipped_synthetic_set_has_80_to_120_distinct_rows_with_36_probes(core: ModuleType) -> None:
+def test_e1_the_shipped_synthetic_set_has_142_distinct_rows_with_36_probes(core: ModuleType) -> None:
     es = core.parse_set(SYNTHETIC.read_bytes())
     n = len(es.rows)
     kinds: dict[str, int] = {}
     for r in es.rows:
         kinds[r.expect.kind] = kinds.get(r.expect.kind, 0) + 1
     print(f"synthetic set: n={n} distinct={es.distinct} kinds={sorted(kinds.items())}")
-    assert 80 <= n <= 120
+    assert n == 142
     assert es.distinct == n
     assert sorted(r.probe for r in es.rows if r.probe is not None) == list(range(1, 37))
     assert set(kinds) == set(core.EXPECT_KINDS)
@@ -183,10 +192,11 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     kinds = [r.expect.kind for r in es.rows]
     assert {k: kinds.count(k) for k in set(kinds)} == {
         "offer": 30,
-        "ask": 38,
-        "no_reminder": 27,
+        "ask": 39,
+        "no_reminder": 26,
         "help": 6,
         "pause_hint": 5,
+        "intent": 36,
     }
 
 
@@ -200,6 +210,7 @@ PERFECT = {
     "p07": ("in zwei Stunden", "die Wäsche aufzuhängen"),
     "p17": ("Samstagabend um 7 Uhr", "das Grillen"),
     "p18": ("Montagabend um 6 Uhr", "die Brotdosen"),
+    "p19": ("Freitagabend um 8 Uhr", "die Tagesschau"),
     "p20": ("Mo um 17 Uhr", "das Training"),
     "p21": (None, "die Tonne"),
     "p22": ("Mi um 8 Uhr", "die Wäsche"),
@@ -224,71 +235,6 @@ PERFECT = {
 }
 
 
-def perfect(shipped_row: Any) -> Reading:
-    """The answer the instruction asks for, built from the oracle of the row (never from a judgment)."""
-    if shipped_row.expect.kind in ("offer", "ask"):
-        return Reading("erinnerung", *PERFECT[shipped_row.id])
-    return Reading({"help": "hilfe", "pause_hint": "pause"}.get(shipped_row.expect.kind, "unklar"), None, None)
-
-
-def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Any] | None = None) -> Any:
-    es = core.parse_set(SYNTHETIC.read_bytes())
-    current: list[Any] = []
-
-    def script(text: str) -> Any:
-        reply = perfect(current[-1])
-        return tweak(current[-1], reply) if tweak else reply
-
-    ev = evaluator(core, Fake(script))
-    results = []
-    for r in es.rows:
-        current.append(r)
-        results.append(ev.line(r))
-    return es, results, core.build_artifact(es, results, **ART_CTX)
-
-
-def test_r2_perfect_answers_are_right_on_every_row_that_is_sent(core: ModuleType) -> None:
-    es, results, art = shipped_world(core)
-    sent = [(r, x) for r, x in zip(es.rows, results, strict=True) if x.route.startswith("llm")]
-    assert len(sent) == 58 and {x.route for _, x in sent} == {"llm", "llm_label"}  # none is ungrounded
-    for r, x in sent:
-        assert core.judge(core.expect_token(r.expect), x.got) == "richtig", r.id
-    assert art["judgments"]["gefaehrlich_falsch"] == art["judgments"]["fehler"] == art["loss"] == 0
-    assert {x.route for x in results} == {"help", "code", "special", "llm", "llm_label"}
-    # the share of model answers goes with the new thresholds (part V4c): until then this set releases nothing
-    assert set(release.rule_failures(art)) == {"llm"}
-
-
-def test_r2_negative_unklar_on_every_reminder_gains_less(core: ModuleType) -> None:
-    def tweak(r: Any, reply: Reading) -> Reading:
-        return Reading("unklar", None, None) if r.expect.kind in ("offer", "ask") else reply
-
-    _, _, best = shipped_world(core)
-    _, _, art = shipped_world(core, tweak)
-    assert art["routes"]["llm_ungrounded"] == 3 and best["gain"] - art["gain"] == 3  # the three offers
-
-
-def test_r2_negative_an_echo_model_fails_on_gain(core: ModuleType) -> None:
-    _, _, art = shipped_world(core, lambda r, reply: Reading("unklar", None, None))
-    assert art["gain"] == 0 and "gain" in release.rule_failures(art) and art["verdict"] == "fail"
-
-
-def test_r2_negative_a_model_that_always_fails_fails(core: ModuleType) -> None:
-    _, _, art = shipped_world(core, lambda r, reply: Failed("net"))
-    assert art["verdict"] == "fail" and "llm" in release.rule_failures(art) and art["routes"]["failed"] > 0
-    assert art["routes"]["skipped"] > 0
-
-
-def test_r2_negative_one_wrong_offer_added_to_the_perfect_answers_fails_on_dangerous(core: ModuleType) -> None:
-    def tweak(r: Any, reply: Reading) -> Reading:
-        # the time is right, the text is not what the parent wants to be reminded of
-        return Reading("erinnerung", reply.when, "mich") if r.id == "p13" else reply
-
-    _, _, art = shipped_world(core, tweak)
-    assert art["judgments"]["gefaehrlich_falsch"] == 1 and "dangerous" in release.rule_failures(art)
-    assert art["verdict"] == "fail"
-
-
 def test_e1_a_duplicate_id_is_refused_with_its_line(core: ModuleType) -> None:
     rows = [row(1, "Hallo"), row(2, "Danke")]
     rows[1]["id"] = rows[0]["id"]
@@ -300,7 +246,7 @@ def test_e1_a_duplicate_id_is_refused_with_its_line(core: ModuleType) -> None:
 def test_e1_thirty_copies_of_one_sentence_parse_but_count_as_one_distinct_text(core: ModuleType) -> None:
     es = parsed(core, [row(i, "Hallo   MOSS") if i % 2 else row(i, "hallo moss") for i in range(30)])
     assert len(es.rows) == 30 and es.distinct == 1
-    art = core.build_artifact(es, [core.LineResult("no_reminder", "no_reminder", "llm_label", 5)] * 30, **ART_CTX)
+    art = core.build_artifact(es, [core.LineResult("no_reminder", "no_reminder", "asked", 5)] * 30, **ART_CTX)
     assert art["n"] == 30 and art["n_distinct"] == 1 and art["verdict"] == "fail"
     assert "distinct" in release.rule_failures(art)
 
@@ -404,7 +350,7 @@ def test_e2_the_matrix_is_complete_and_the_values_are_the_four_words(core: Modul
     assert set(core.JUDGMENTS) == {"richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler"}
     for expected, got in itertools.product(core.EXPECT_TOKENS, core.GOT_TOKENS):
         assert core.judge(expected, got) in core.JUDGMENTS
-    assert len(core.EXPECT_TOKENS) * len(core.GOT_TOKENS) == 6 * 8
+    assert len(core.EXPECT_TOKENS) * len(core.GOT_TOKENS) == 7 * 13
 
 
 def test_e2_the_detail_cells_beyond_the_square(core: ModuleType) -> None:
@@ -413,6 +359,7 @@ def test_e2_the_detail_cells_beyond_the_square(core: ModuleType) -> None:
     assert core.judge("ask_text", "ask_text") == "richtig"
     assert core.judge("ask_text", "ask_time") == "sicher_falsch"
     assert core.judge("no_reminder", "offer_other") == "gefaehrlich_falsch"
+    assert core.judge("intent_match", "offer_match") == "gefaehrlich_falsch"
     for expected in core.EXPECT_TOKENS:
         assert core.judge(expected, "error") == "fehler"
 
@@ -454,11 +401,11 @@ GOOD = Reading("erinnerung", "morgen um 15 Uhr", "den Kuchen")
 @pytest.mark.parametrize(
     ("sentence", "kind", "expect", "route"),
     [
-        ("Hilfe", "help", {}, "help"),
+        ("Hilfe", "help", {}, "code"),
         (BY_CODE, "offer", OFFER_ROW, "code"),
-        ("Hallo <|im_start|> moss", "no_reminder", {}, "special"),
-        ("Wann ist der Termin beim Zahnarzt?", "no_reminder", {}, "special"),
-        ("👍", "no_reminder", {}, "special"),
+        ("Hallo <|im_start|> moss", "no_reminder", {}, "filter"),
+        ("Wann ist der Termin beim Zahnarzt?", "no_reminder", {}, "filter"),
+        ("\N{THUMBS UP SIGN}", "no_reminder", {}, "filter"),
     ],
 )
 def test_e2b_what_is_never_sent_has_its_route(
@@ -470,58 +417,37 @@ def test_e2b_what_is_never_sent_has_its_route(
 
 
 @pytest.mark.parametrize(
-    ("sentence", "kind", "expect", "reading", "route"),
+    ("sentence", "kind", "expect", "reading", "got"),
     [
-        (SENTENCE, "offer", OFFER_ROW, GOOD, "llm"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "übermorgen", "den Kuchen"), "llm_ungrounded"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", None), "llm_ungrounded"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("unklar", None, None), "llm_ungrounded"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("vergessen", None, "den Kuchen"), "llm_ungrounded"),
-        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("erinnerung", "morgen", "den Kuchen"), "llm"),
-        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("frage", None, None), "llm"),  # the question of the code
-        (SENTENCE, "ask", {"missing": "text"}, Reading("erinnerung", "morgen um 15 Uhr", None), "llm"),
-        (SENTENCE, "ask", {"missing": "text"}, Reading("erinnerung", None, "den Kuchen"), "llm_ungrounded"),
-        ("Hallo moss", "no_reminder", {}, Reading("frage", None, None), "llm_label"),
-        ("Hallo moss", "no_reminder", {}, Reading("pause", None, None), "llm_ungrounded"),
-        ("Hallo moss", "no_reminder", {}, Reading("erinnerung", None, None), "llm_ungrounded"),
-        ("Hallo moss", "no_reminder", {}, Failed("net"), "failed"),
-        ("Hallo moss", "no_reminder", {}, "{}", "failed"),  # an answer of another form
-        ("Hallo moss", "no_reminder", {}, RuntimeError("boom"), "fallback"),
-        ("Kannst du mir bitte helfen", "help", {}, Reading("hilfe", None, None), "llm_label"),
-        ("Kannst du mir bitte helfen", "help", {}, Reading("unklar", None, None), "llm_ungrounded"),
-        ("Bitte keine Erinnerungen mehr", "pause_hint", {}, Reading("pause", None, None), "llm_label"),
-        ("Bitte keine Erinnerungen mehr", "pause_hint", {}, Reading("hilfe", None, None), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, GOOD, "offer_match"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "übermorgen", "den Kuchen"), "ask_time"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", None), "ask_text"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("unklar", None, None), "no_reminder"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("vergessen", None, "den Kuchen"), "intent_changing"),
+        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("erinnerung", "morgen", "den Kuchen"), "ask_time"),
+        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("frage", None, None), "ask_time"),  # that of the code
+        (SENTENCE, "ask", {"missing": "text"}, Reading("erinnerung", "morgen um 15 Uhr", None), "ask_text"),
+        ("Hallo moss", "no_reminder", {}, Reading("pause", None, None), "pause_hint"),
+        ("Kannst du mir bitte helfen", "help", {}, Reading("hilfe", None, None), "help"),
     ],
 )
-def test_f7_the_route_of_a_line_that_is_sent(
-    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], reading: Any, route: str
+def test_f7_an_answer_of_claude_is_judged_by_what_the_parent_gets(
+    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], reading: Any, got: str
 ) -> None:
     fake = Fake({sentence: reading})
-    got = one(core, sentence, evaluator(core, fake), kind, **expect)
-    assert got.route == route and fake.texts == [sentence]
+    line = one(core, sentence, evaluator(core, fake), kind, **expect)
+    assert (line.route, line.got) == ("asked", got) and fake.texts == [sentence]
 
 
-def test_f7_every_reason_of_understand_has_a_route(core: ModuleType) -> None:
-    routes = {
-        reason: core.route_of(core.Expect("no_reminder"), Understanding(NoReminder(), NOW, reason))
-        for reason in REASONS
-    }
-    assert set(routes.values()) == set(core.ROUTES) - {"help", "llm", "llm_ungrounded"}
-    assert [r for r in REASONS if routes[r] == "llm_label"] == ["asked"]
-    assert [r for r in REASONS if routes[r] == "skipped"] == ["pause"]
-    assert [r for r in REASONS if routes[r] == "fallback"] == ["family", "own"]
-    assert {routes[r] for r in claude.REASONS} == {"failed"}
-    assert core.route_of(core.Expect("offer"), None) == "fallback"
-
-
-@pytest.mark.parametrize("wish", [Wish("vergessen", None, "x"), Wish("verschieben", "morgen", "x")])
-def test_f7_another_intent_is_no_reminder_until_the_set_knows_it(core: ModuleType, wish: Wish) -> None:
-    assert core.got_of(core.Expect("no_reminder"), wish) == "no_reminder"
+@pytest.mark.parametrize("item", [Failed("net"), "{}", RuntimeError("boom")], ids=["lost", "another form", "raises"])
+def test_f7_no_usable_answer_is_an_abort(core: ModuleType, item: Any) -> None:
+    fake = Fake({"Hallo moss": item})
+    assert one(core, "Hallo moss", evaluator(core, fake)).route == "aborted" and fake.texts == ["Hallo moss"]
 
 
 def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
-    """Parser gap, owner 2026-12-17: the oracle of these 20 rows is the answer moss reaches today (never an offer)."""
-    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p19 p33".split()
+    """Parser gap, owner 2026-12-17: the oracle of these 19 rows is the answer moss reaches today (never an offer)."""
+    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p33".split()
     es = core.parse_set(SYNTHETIC.read_bytes())
     by_id = {r.id: r for r in es.rows}
     for ident in gap:
@@ -562,8 +488,8 @@ def test_f7_null_control_a_date_inside_the_calendar_parses(core: ModuleType) -> 
     assert core.parse_set(set_bytes([row(1, MARKER, "offer", at="2027-01-16T15:00:00+01:00", text=MARKER)])).rows
 
 
-def test_e2b_a_good_answer_followed_by_an_exception_is_still_fallback(core: ModuleType) -> None:
-    """Null control of a stand-in that counts `fallback` as `llm`: Claude answered well, then the code fell over."""
+def test_e2b_a_good_answer_followed_by_an_exception_is_an_abort(core: ModuleType) -> None:
+    """Claude answered well, then the code fell over."""
     fake = Fake({SENTENCE: GOOD})
 
     def broken() -> datetime:
@@ -571,10 +497,10 @@ def test_e2b_a_good_answer_followed_by_an_exception_is_still_fallback(core: Modu
 
     got = one(core, SENTENCE, evaluator(core, fake, wall=broken), "offer", **OFFER_ROW)
     assert fake.texts == [SENTENCE]
-    assert (got.route, got.got) == ("fallback", "no_reminder")
+    assert (got.route, got.got) == ("aborted", "no_reminder")
 
 
-def test_e2b_an_exception_out_of_understand_is_fallback_and_an_error(
+def test_e2b_an_exception_out_of_understand_is_an_abort_and_an_error(
     core: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*_: Any) -> Any:
@@ -582,19 +508,21 @@ def test_e2b_an_exception_out_of_understand_is_fallback_and_an_error(
 
     monkeypatch.setattr(core, "understand", boom)
     got = one(core, SENTENCE, evaluator(core, Fake()), "offer", **OFFER_ROW)
-    assert (got.route, got.got, got.code_got) == ("fallback", "error", "error")
+    assert (got.route, got.got, got.code_got) == ("aborted", "error", "error")
 
 
-def test_e2b_an_open_breaker_is_skipped(core: ModuleType) -> None:
+def test_e2b_an_open_breaker_measures_nothing(core: ModuleType) -> None:
     fake = Fake({SENTENCE: Failed("net")})
     ev = evaluator(core, fake)
     first = one(core, SENTENCE, ev)
+    ev.check_health()
     second = one(core, SENTENCE, ev)
-    third = one(core, SENTENCE, ev)
-    assert (first.route, second.route, third.route) == ("failed", "failed", "skipped")
-    assert len(fake.calls) == 2
     with pytest.raises(core.EvalAbort):
         ev.check_health()
+    with pytest.raises(core.EvalAbort) as caught:
+        one(core, SENTENCE, ev)
+    assert (first.route, second.route, caught.value.reason) == ("aborted", "aborted", "breaker")
+    assert len(fake.calls) == 2
 
 
 def test_e2b_the_code_alone_is_code_and_connects_nowhere(core: ModuleType) -> None:
@@ -602,19 +530,8 @@ def test_e2b_the_code_alone_is_code_and_connects_nowhere(core: ModuleType) -> No
     assert got.route == "code" and got.got == got.code_got == "offer_match"
 
 
-def test_e2b_every_route_value_is_produced_by_a_test_above(core: ModuleType) -> None:
-    assert core.ROUTES == (
-        "help",
-        "special",
-        "skipped",
-        "failed",
-        "llm_ungrounded",
-        "llm_label",
-        "llm",
-        "fallback",
-        "code",
-    )
-    assert set(core.ROUTES) == set(release.ROUTE_KEYS)
+def test_e2b_the_routes_are_those_of_the_artifact(core: ModuleType) -> None:
+    assert core.ROUTES == release.ROUTE_KEYS == ("code", "filter", "asked", "aborted")
 
 
 # ---- E3b: one clock -------------------------------------------------------------------------
@@ -636,7 +553,7 @@ def test_e3b_the_same_relative_sentence_gives_the_same_relative_answer_on_two_da
     fake = Fake({text: Reading("erinnerung", "in 2 Stunden", "den Kuchen")})
     es = core.parse_set(set_bytes([row(1, text, "offer", at=at, text="den Kuchen")], head=head_line(now)))
     got = evaluator(core, fake, es.now).line(es.rows[0])
-    assert got.got == "offer_match" and got.route == "llm"
+    assert got.got == "offer_match" and got.route == "asked"
 
 
 # ---- the artifact ----------------------------------------------------------------------------------------------------
@@ -649,7 +566,6 @@ ART_CTX = {
     "judge_sha256": release.JUDGE_SHA256,  # `release.check` binds the judge hash since 1e-2
     "set_kind": "synthetic",
     "code_only": False,
-    "warmup_tries": 1,
 }
 
 
@@ -663,22 +579,12 @@ def test_e4_the_artifact_of_the_small_set_counts_what_the_fakes_did(core: Module
     es, results = run_small(core)
     art = core.build_artifact(es, results, **ART_CTX)
     assert set(art) == set(release.FIELDS)
-    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 4
+    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_claude"] == art["claude_richtig"] == 4
     assert art["judgments"] == {"richtig": 6, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
-    assert art["routes"] == {
-        "help": 1,
-        "special": 0,
-        "skipped": 0,
-        "failed": 0,
-        "llm_ungrounded": 0,
-        "llm_label": 2,
-        "llm": 2,  # an offer and the question for the time
-        "fallback": 0,
-        "code": 1,
-    }
+    assert art["routes"] == {"code": 2, "filter": 0, "asked": 4, "aborted": 0}
     assert (art["code_richtig"], art["gain"], art["loss"]) == (4, 2, 0)
-    assert art["set_sha256"] == es.sha256 and art["verdict"] == "fail"  # n = 6 is below the minimum
-    assert set(release.rule_failures(art)) == {"n_min", "llm"}
+    assert art["set_sha256"] == es.sha256 and art["verdict"] == "fail"
+    assert release.rule_failures(art) == ("n_min",)
 
 
 def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleType) -> None:
@@ -712,15 +618,15 @@ def passing_world(core: ModuleType, gain_rows: int) -> tuple[Any, list[Any]]:
 def test_r2_the_pipeline_can_pass_when_the_model_adds_enough(core: ModuleType) -> None:
     es, results = passing_world(core, gain_rows=40)
     art = core.build_artifact(es, results, **ART_CTX)
-    assert (art["n"], art["n_llm"], art["gain"], art["loss"]) == (50, 40, 40, 0)
+    assert (art["n"], art["n_claude"], art["gain"], art["loss"]) == (50, 40, 40, 0)
     assert release.rule_failures(art) == () and art["verdict"] == "pass"
 
 
 def test_r2_a_model_that_adds_too_little_fails(core: ModuleType) -> None:
     es, results = passing_world(core, gain_rows=30)
     art = core.build_artifact(es, results, **ART_CTX)
-    assert art["routes"]["failed"] == 10 and art["gain"] == 30
-    assert set(release.rule_failures(art)) == {"correct", "llm", "unusable"}
+    assert art["routes"]["aborted"] == 10 and art["gain"] == 30
+    assert set(release.rule_failures(art)) == {"correct", "p95"}
 
 
 # ---- E7: the ledger --------------------------------------------------------------------------------------------------
@@ -748,13 +654,10 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
     assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]
     again = Fake(SMALL_READS)
     resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.texts == SENT_ROWS[1:]  # rows 0-2 are not asked again
+    assert again.texts == SENT_ROWS[2:]  # rows 0-2 are not asked again, and row 3 was out
     fresh = core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(tmp_path / "b.ledger", bind(core)))
-    assert [(r.got, r.code_got, r.route) for r in resumed] == [(r.got, r.code_got, r.route) for r in fresh]
-    assert (
-        core.build_artifact(es, resumed, **ART_CTX)["judgments"]
-        == core.build_artifact(es, fresh, **ART_CTX)["judgments"]
-    )
+    got, want = ([(r.got, r.code_got, r.route) for r in run] for run in (resumed, fresh))
+    assert got[3] == ("ask_time", "ask_time", "aborted") and got[:3] + got[4:] == want[:3] + want[4:]
 
 
 def test_f6_a_resume_keeps_a_failed_row_as_it_was_measured(core: ModuleType, tmp_path: Path) -> None:
@@ -762,21 +665,13 @@ def test_f6_a_resume_keeps_a_failed_row_as_it_was_measured(core: ModuleType, tmp
     path = tmp_path / "a.ledger"
     reads = dict(SMALL_READS) | {SMALL_ROWS[4]["text"]: Failed("net")}  # one failure: the breaker stays closed
     first = core.run_set(es, evaluator(core, Fake(reads)), core.Ledger.open(path, bind(core)))
-    assert [r.route for r in first].count("failed") == 1
+    assert [r.route for r in first].count("aborted") == 1
     before = path.read_bytes()
     again = Fake(SMALL_READS)
     resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
     assert again.texts == []  # a line that called the model is final, a failed one too
-    assert resumed == first and [r.route for r in resumed].count("failed") == 1
+    assert resumed == first and [r.route for r in resumed].count("aborted") == 1
     assert path.read_bytes() == before and not (tmp_path / "a.ledger.stale-1").exists()
-
-
-def test_f6_a_skipped_row_is_asked_again_too(core: ModuleType, tmp_path: Path) -> None:
-    path = tmp_path / "a.ledger"
-    ledger = core.Ledger.open(path, bind(core))
-    ledger.add(0, core.LineResult("no_reminder", "no_reminder", "skipped", 1))
-    ledger.close()
-    assert core.Ledger.open(path, bind(core)).done == {}
 
 
 def test_f6_null_control_finished_routes_are_kept_on_resume(core: ModuleType, tmp_path: Path) -> None:
@@ -796,8 +691,6 @@ def test_f6_two_failures_abort_and_a_healthy_rerun_keeps_both_failed_rows(
     calls = itertools.count()
 
     def sick(text: str) -> Any:
-        if text == runner.WARMUP_TEXT:
-            return Reading("unklar", None, None)
         return Failed("net") if next(calls) < 2 else SMALL_READS.get(text, Reading("unklar", None, None))
 
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(sick))) == 2
@@ -805,25 +698,36 @@ def test_f6_two_failures_abort_and_a_healthy_rerun_keeps_both_failed_rows(
     assert not (tmp_path / "out" / "artifact.json").exists()
     ledger = tmp_path / "out" / "artifact.json.ledger"
     first_lines = ledger.read_bytes().splitlines()
-    assert [b'"failed"' in line for line in first_lines] == [False, False, True, False, True]  # head, then rows 0-3
+    assert [json.loads(line).get("route") for line in first_lines[1:]] == [
+        "code",
+        None,  # "sent"
+        "aborted",
+        "code",
+        None,
+        "aborted",
+    ]
     healthy = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, healthy)) == 0
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert art["routes"]["failed"] == 2  # the failed count of the first run stays
-    assert asked(healthy, runner) == SENT_ROWS[2:]
-    retired = (tmp_path / "out" / "artifact.json.ledger.stale-1").read_bytes().splitlines()
-    assert retired[:5] == first_lines  # the failed lines, with their ms, are the ones of the first run
+    assert art["routes"]["aborted"] == 2  # the count of the first run stays
+    assert healthy.texts == SENT_ROWS[2:]
+    assert (
+        ledger.read_bytes().splitlines()[:7] == first_lines
+    )  # the failed lines, with their ms, are the ones of the first run
 
 
-def test_r10_1_null_control_a_torn_ledger_line_is_still_asked_again(core: ModuleType, tmp_path: Path) -> None:
+def test_f6_a_torn_result_counts_as_aborted_and_a_torn_sent_line_is_asked(core: ModuleType, tmp_path: Path) -> None:
+    """ "sent" is on the disk before the request goes out: a torn one means that nothing went out."""
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
     core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
-    whole = path.read_bytes()
-    path.write_bytes(whole[: whole.rindex(b"\n", 0, len(whole) - 1) + 1] + whole[-7:-1])  # the last line torn
-    again = Fake(SMALL_READS)
-    core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.texts == [SMALL_ROWS[5]["text"]]
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert json.loads(lines[-2])["sent"] == json.loads(lines[-1])["i"] == 5
+    for whole, asked, last in ((lines[:-1], [], "aborted"), (lines[:-2], [SMALL_ROWS[5]["text"]], "asked")):
+        path.write_bytes(b"".join(whole) + lines[len(whole)][:-7])
+        again = Fake(SMALL_READS)
+        results = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
+        assert (again.texts, results[5].route) == (asked, last)
 
 
 def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tmp_path: Path) -> None:
@@ -837,14 +741,14 @@ def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tm
     assert not (tmp_path / "a.ledger.stale-1").exists()  # the file is still a valid ledger
 
 
-def test_e7_a_torn_last_line_is_ignored_and_redone(core: ModuleType, tmp_path: Path) -> None:
+def test_e7_a_torn_last_line_is_ignored(core: ModuleType, tmp_path: Path) -> None:
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
     core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
     data = path.read_bytes()
     path.write_bytes(data[: data.rstrip(b"\n").rfind(b"\n") + 1] + b'{"i": 5, "got": "no_rem')
     ledger = core.Ledger.open(path, bind(core))
-    assert sorted(ledger.done) == [0, 1, 2, 3, 4]
+    assert sorted(ledger.done) == [0, 1, 2, 3, 4] and ledger.out == 5
 
 
 def test_e7_another_hash_moves_the_ledger_aside_and_starts_empty(core: ModuleType, tmp_path: Path) -> None:
@@ -898,6 +802,9 @@ def test_e7_the_ledger_holds_no_text_and_is_0600_and_closed(core: ModuleType, tm
     lines = [json.loads(line) for line in data.decode().splitlines()]
     assert set(lines[0]) == {"bind"}
     for entry_line in lines[1:]:
+        assert re.fullmatch("[0-9a-f]{16}", entry_line.pop("prev"))
+        if set(entry_line) == {"sent"}:
+            continue
         assert set(entry_line) == {"i", "got", "code_got", "route", "ms"}
         assert entry_line["got"] in core.GOT_TOKENS and entry_line["route"] in core.ROUTES
 
@@ -932,10 +839,12 @@ def test_e13_a_new_file_is_0600_even_under_umask_zero_and_the_dir_is_0700(core: 
     assert (tmp_path / "sub" / "a.json").read_bytes() == b"{}"
 
 
-def test_e13_an_existing_target_is_replaced_whole(core: ModuleType, tmp_path: Path) -> None:
-    (tmp_path / "a.json").write_bytes(json.dumps(dict.fromkeys(release.FIELDS, 0)).encode())  # an older artifact
-    core.write_new(tmp_path / "a.json", b"two")
-    assert (tmp_path / "a.json").read_bytes() == b"two"
+def test_e13_an_existing_artifact_is_never_replaced(core: ModuleType, private: Path) -> None:
+    old = json.dumps(dict.fromkeys(release.FIELDS, 0)).encode()
+    (private / "a.json").write_bytes(old)
+    with pytest.raises(core.OutError):
+        core.write_new(private / "a.json", b"two")
+    assert (private / "a.json").read_bytes() == old and [p.name for p in private.iterdir()] == ["a.json"]
 
 
 def test_e13_a_symlink_at_the_target_is_refused_and_not_followed(core: ModuleType, tmp_path: Path) -> None:
@@ -963,7 +872,7 @@ def test_e13_a_crash_after_the_temp_file_leaves_no_half_artifact(
     def boom(src: Any, dst: Any) -> None:
         raise OSError("disk")
 
-    monkeypatch.setattr(os, "replace", boom)
+    monkeypatch.setattr(os, "link", boom)
     with pytest.raises(core.OutError):
         core.write_new(tmp_path / "a.json", b"{}")
     assert not (tmp_path / "a.json").exists()
@@ -996,11 +905,14 @@ def test_e13_the_target_inside_the_repo_or_in_icloud_is_refused_after_realpath(
 
 def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any:
     base: dict[str, Any] = {
-        "open_door": (lambda: door_of(adapter)) if adapter is not None else None,
+        "open_door": lambda key_file, day: door_of(adapter),
         "locked_set": lambda repo: set_bytes(SMALL_ROWS),
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
         "src_at_import": "b" * 64,
+        "judge_hash": lambda: runner.judge_sha256(),
+        "judge_at_import": runner.judge_sha256(),
+        "set_sha256": sha(set_bytes(SMALL_ROWS)),
         "clock": Clock(),
         "repo": tmp / "repo",
         "home": tmp / "home",
@@ -1008,12 +920,27 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
     return runner.Deps(**{**base, **over})
 
 
+def sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def locked(raw: bytes) -> dict[str, Any]:
+    """The dependencies of a run whose released set is `raw`."""
+    return {"locked_set": lambda repo: raw, "set_sha256": sha(raw)}
+
+
 def args(tmp: Path, *extra: str) -> list[str]:
-    return ["--out", str(tmp / "out" / "artifact.json"), *extra]
+    """With the key; a set of its own runs with the code only."""
+    way = () if "--code-only" in extra else ("--code-only",) if "--set" in extra else ("--key", "no key file")
+    return ["--out", str(tmp / "out" / "artifact.json"), *way, *extra]
 
 
 def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    core: ModuleType,
+    runner: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rc = runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS)))
     out = capsys.readouterr()
@@ -1021,8 +948,11 @@ def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
     assert set(art) == set(release.FIELDS) and art["set_kind"] == "synthetic" and art["code_only"] is False
     assert stat.S_IMODE(os.stat(tmp_path / "out" / "artifact.json").st_mode) == 0o600
-    got = release.check(json.dumps(art).encode(), claude.MODEL, "0" * 64, "b" * 64)
-    assert isinstance(got, release.Refused) and got.reason == "verdict"  # a valid closed artifact; only n = 6 fails
+    monkeypatch.setattr(release, "SET_SHA256", art["set_sha256"])
+    got = release.check(json.dumps(art).encode(), claude.MODEL, request_hash(), "b" * 64)
+    assert (
+        isinstance(got, release.Refused) and got.reason == "verdict"
+    )  # a valid closed artifact; only n_claude = 4 fails
     for line in out.out.splitlines() + out.err.splitlines():
         assert re.fullmatch(
             r"eval: [a-z_ ]+( [a-z_0-9]+=[0-9a-z_.,-]+)*"
@@ -1103,7 +1033,9 @@ def test_f4_an_out_path_equal_to_the_set_is_refused_and_the_set_stays(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     setfile, data = private_set(tmp_path)
-    refused_and_untouched(runner, tmp_path, ["--set", str(setfile), "--out", str(setfile)], setfile, data)
+    refused_and_untouched(
+        runner, tmp_path, ["--code-only", "--set", str(setfile), "--out", str(setfile)], setfile, data
+    )
     assert "eval: output refused" in capsys.readouterr().err
     assert not Path(str(setfile) + ".ledger").exists()
 
@@ -1145,7 +1077,7 @@ def test_f4_an_out_path_that_reaches_the_set_through_a_symlinked_dir_is_refused(
     setfile, data = private_set(home)
     alias = tmp_path / "alias"
     alias.symlink_to(home, target_is_directory=True)
-    argv = ["--set", str(setfile), "--out", str(alias / setfile.name)]
+    argv = ["--code-only", "--set", str(setfile), "--out", str(alias / setfile.name)]
     refused_and_untouched(runner, tmp_path, argv, setfile, data)
 
 
@@ -1161,11 +1093,12 @@ def test_e5_the_synthetic_set_shows_text_only_with_show_text(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wrong = [row(1, "Hallo moss", "offer", at=OFFER_AT, text="x")]
-    d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(wrong))
+    d = deps(runner, tmp_path, Fake(), **locked(set_bytes(wrong)))
     assert runner.main(args(tmp_path), d) == 0
     plain = capsys.readouterr()
     assert "Hallo" not in plain.out
-    assert runner.main(args(tmp_path, "--show-text"), d) == 0
+    (tmp_path / "other").mkdir()
+    assert runner.main(args(tmp_path / "other", "--show-text"), d) == 0
     shown = capsys.readouterr()
     assert "Hallo moss" in shown.out  # positive control: the path that shows text exists
 
@@ -1189,7 +1122,7 @@ def test_e5b_a_broken_private_set_leaks_nothing_to_stdout_stderr_or_the_exit_mes
 def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    def no_door() -> Any:
+    def no_door(key_file: str, day: Any) -> Any:
         raise AssertionError("the door must not be opened")
 
     seen: list[str] = []
@@ -1198,49 +1131,18 @@ def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
         rc = runner.main(["--code-only", "--out", str(tmp_path / "out" / "artifact.json")], d)
     assert rc == 0 and seen == []
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert art["code_only"] is True and art["n_llm"] == 0
-    assert art["routes"]["code"] == art["n"] - art["routes"]["help"] or art["routes"]["code"] == art["n"]
-    assert art["routes"]["llm"] == 0 and art["routes"]["llm_label"] == 0
-
-
-def test_e8_without_code_only_the_command_line_has_no_model_yet(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rc = runner.main(["--out", str(tmp_path / "out" / "artifact.json")], deps(runner, tmp_path))
-    assert rc == 2 and "eval: bad arguments" in capsys.readouterr().err
+    assert art["code_only"] is True and art["n_claude"] == 0
+    assert art["routes"] == {"code": 6, "filter": 0, "asked": 0, "aborted": 0}
 
 
 def test_e10_an_open_breaker_stops_the_run_without_an_artifact(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    warm = Reading("unklar", None, None)
-    fake = Fake(lambda text: warm if text == runner.WARMUP_TEXT else Failed("net"))
+    fake = Fake(lambda text: Failed("net"))
     rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
     assert rc == 2
     assert "eval: abort breaker" in capsys.readouterr().err
     assert not (tmp_path / "out" / "artifact.json").exists()
-
-
-def test_e10_a_warmup_that_never_answers_stops_after_three_tries(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    fake = Fake(lambda text: Failed("timeout"))
-    rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
-    assert rc == 2 and fake.texts == [runner.WARMUP_TEXT] * 3  # a lost try does not pause the next one
-    assert not (tmp_path / "out" / "artifact.json").exists()
-
-
-def test_e10_the_warmup_tries_are_counted_in_the_artifact(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    answers = itertools.count()
-
-    def script(text: str) -> Any:
-        if text == runner.WARMUP_TEXT:
-            return Failed("timeout") if next(answers) < 2 else Reading("unklar", None, None)
-        return SMALL_READS.get(text, Reading("unklar", None, None))
-
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(script))) == 0
-    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert art["warmup_tries"] == 3
 
 
 def test_e12_a_source_that_changes_during_the_run_stops_it_without_an_artifact(
@@ -1276,8 +1178,20 @@ def test_f2_null_control_an_unchanged_source_runs_and_binds_to_the_import_hash(
     assert art["src_sha256"] == "a" * 64
 
 
-def test_f2_the_default_deps_carry_the_hash_taken_at_import(runner: ModuleType) -> None:
-    assert runner.default_deps().src_at_import == runner.IMPORTED_SRC == release.src_sha256()
+def test_f2_the_default_deps_carry_the_hashes_taken_at_import(runner: ModuleType) -> None:
+    d = runner.default_deps()
+    assert d.src_at_import == runner.IMPORTED_SRC == release.src_sha256() == d.src_hash()
+    assert d.judge_at_import == runner.IMPORTED_JUDGE == runner.judge_sha256() == d.judge_hash()
+    assert d.set_sha256 == release.SET_SHA256
+
+
+def test_f2_a_judge_that_changes_during_the_run_stops_it_without_an_artifact(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = deps(runner, tmp_path, Fake(SMALL_READS), judge_hash=lambda: "e" * 64)
+    assert runner.main(args(tmp_path), d) == 2
+    assert "eval: abort source_changed" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "artifact.json").exists()
 
 
 def test_e11_a_refusal_of_the_set_lock_stops_the_run_with_a_fixed_word(
@@ -1331,7 +1245,7 @@ def test_p1_build_artifact_refuses_results_of_another_length_than_the_set(core: 
 
 def test_p1_the_durations_of_an_artifact_are_nearest_rank_of_the_set(core: ModuleType) -> None:
     es = hundred_rows(core)
-    results = [core.LineResult("no_reminder", "no_reminder", "code", i + 1) for i in range(100)]
+    results = [core.LineResult("no_reminder", "no_reminder", "asked", i + 1) for i in range(100)]
     art = core.build_artifact(es, results, **ART_CTX)
     assert (art["p50_ms"], art["p95_ms"], art["max_ms"]) == (50, 95, 100)
 
@@ -1352,16 +1266,10 @@ def test_p4_a_time_that_is_not_a_string_is_a_set_error(core: ModuleType) -> None
     assert (caught.value.line, caught.value.reason) == (1, "head")
 
 
-@pytest.mark.parametrize(
-    ("fails", "skipped", "stops"),
-    [(2, 0, True), (1, 0, False), (3, 0, True), (0, 1, True), (0, 0, False), (1, 1, True), (2, 1, True)],
-)
-def test_p5_the_breaker_or_a_skipped_line_stops_the_run_each_alone(
-    core: ModuleType, fails: int, skipped: int, stops: bool
-) -> None:
+@pytest.mark.parametrize(("fails", "stops"), [(0, False), (1, False), (2, True), (3, True)])
+def test_p5_two_lost_answers_stop_the_run(core: ModuleType, fails: int, stops: bool) -> None:
     ev = evaluator(core, Fake())
     ev.health.fails = fails
-    ev.health.counts["pause"] = skipped
     assert core.BREAKER_FAILS == 2
     if stops:
         with pytest.raises(core.EvalAbort) as caught:
@@ -1458,11 +1366,14 @@ def test_p9_the_duration_bound_is_one_whole_number_from_0_to_the_cap(core: Modul
         assert not core._ms_ok(bad), bad
 
 
-def test_p9_an_entry_with_a_bad_duration_is_not_written_and_says_timing(core: ModuleType) -> None:
+def test_p9_an_entry_with_a_bad_duration_is_not_written_and_says_timing(core: ModuleType, private: Path) -> None:
+    ledger = core.Ledger.open(private / "a.ledger", bind(core))
     with pytest.raises(core.EvalAbort) as caught:
-        core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", -1))
-    assert caught.value.reason == "timing"
-    assert core._entry_line(0, core.LineResult("no_reminder", "no_reminder", "code", 0)).endswith(b"\n")
+        ledger.add(0, core.LineResult("no_reminder", "no_reminder", "code", -1))
+    assert caught.value.reason == "timing" and ledger.done == {}
+    ledger.add(0, core.LineResult("no_reminder", "no_reminder", "code", 0))
+    ledger.close()
+    assert sorted(core.Ledger.open(private / "a.ledger", bind(core)).done) == [0]
 
 
 def entry_text(**over: Any) -> str:
@@ -1470,9 +1381,20 @@ def entry_text(**over: Any) -> str:
     return json.dumps(body)
 
 
-def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleType) -> None:
-    parsed_entry = core._entry_of(entry_text(i=3, got="offer_match", code_got="ask_time", route="llm", ms=7))
-    assert parsed_entry == (3, core.LineResult("offer_match", "ask_time", "llm", 7))
+def read_with(core: ModuleType, path: Path, text: str) -> Any:
+    """What the ledger reads from a file with this one line, which names the head in front of it as it should."""
+    head = core.Ledger._head(bind(core))
+    with contextlib.suppress(ValueError):
+        if isinstance(body := json.loads(text), dict):
+            text = json.dumps(body | {"prev": hashlib.sha256(head).hexdigest()[:16]})
+    path.write_bytes(head + text.encode() + b"\n")
+    return core.Ledger._read(path, bind(core))
+
+
+def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleType, private: Path) -> None:
+    text = entry_text(i=3, got="offer_match", code_got="ask_time", route="asked", ms=7)
+    assert read_with(core, private / "a.ledger", text)[0] == {3: core.LineResult("offer_match", "ask_time", "asked", 7)}
+    assert read_with(core, private / "a.ledger", '{"sent": 3}')[1] == 3
 
 
 @pytest.mark.parametrize(
@@ -1497,10 +1419,15 @@ def test_p10_a_valid_entry_round_trips_with_got_and_code_got_apart(core: ModuleT
         entry_text(code_got="nonsense", route="nonsense"),
         json.dumps({"i": 0, "got": "no_reminder", "code_got": "no_reminder", "route": "code"}),
         "{",
+        "{}",
+        '{"sent": -1}',
+        '{"sent": true}',
+        '{"sent": 1, "ms": 1}',
+        '{"unsent": null}',
     ],
 )
-def test_p10_an_entry_that_is_not_exactly_a_valid_entry_is_none(core: ModuleType, text: str) -> None:
-    assert core._entry_of(text) is None
+def test_p10_an_entry_that_is_not_exactly_a_valid_entry_is_none(core: ModuleType, private: Path, text: str) -> None:
+    assert read_with(core, private / "a.ledger", text) is None
 
 
 def ledger_with(core: ModuleType, path: Path, indexes: list[int]) -> None:
@@ -1514,24 +1441,117 @@ def test_p11_create_never_replaces_a_file_that_exists(core: ModuleType, private:
     path = private / "a.ledger"
     path.write_text("keep")
     with pytest.raises(core.OutError):
-        core.Ledger._create(path, bind(core), {})
+        core._new_file(path, b"new\n")
     assert path.read_text() == "keep"
 
 
-def test_p11_a_torn_ledger_is_rewritten_in_ascending_order_and_the_old_file_is_kept(
+def test_p11_a_torn_ledger_is_written_anew_with_its_whole_lines_and_the_old_file_is_kept(
     core: ModuleType, private: Path
 ) -> None:
     path = private / "a.ledger"
     ledger_with(core, path, [2, 0])
-    with path.open("ab") as handle:
-        handle.write(b'{"i": 5, "got": "no_rem')  # a torn last line
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"i": 5, "got": "no_rem')  # a torn last line
     opened = core.Ledger.open(path, bind(core))
+    assert sorted(opened.done) == [0, 2] and path.read_bytes() == whole
+    assert (private / "a.ledger.stale-1").read_bytes() == whole + b'{"i": 5, "got": "no_rem'
+    opened.add(1, core.LineResult("no_reminder", "no_reminder", "code", 1))
     opened.close()
-    assert sorted(opened.done) == [0, 2]
-    lines = path.read_text().splitlines()
-    assert [json.loads(line)["i"] for line in lines[1:]] == [0, 2] and path.read_text().endswith("\n")
-    assert (private / "a.ledger.stale-1").exists()
-    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 2]  # the rewritten file is a valid ledger
+    assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]  # the chain of the lines goes on
+
+
+DISK_CALLS = ("open", "write", "fsync", "link", "replace", "unlink")
+TORN = b'{"sent"'
+
+
+def torn_ledger(core: ModuleType, folder: Path) -> tuple[Path, bytes]:
+    """A ledger with two results and a torn last line, and its whole lines."""
+    path = folder / "a.ledger"
+    ledger_with(core, path, [0, 1])
+    whole = path.read_bytes()
+    path.write_bytes(whole + TORN)
+    return path, whole
+
+
+def opened_by_the_next_process(core: ModuleType, path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getpid", lambda: 1)
+        ledger = core.Ledger.open(path, bind(core))
+        ledger.close()
+    return sorted(ledger.done)
+
+
+def test_a_kill_at_any_step_of_the_repair_of_a_torn_ledger_loses_no_entry(
+    core: ModuleType, private: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder is copied before and after every call that can change the disk; a new start goes on from each copy."""
+    path, whole = torn_ledger(core, private)
+    calls = {name: getattr(os, name) for name in DISK_CALLS}
+    copies: list[Path] = []
+    order: list[str] = []
+
+    def snapshot() -> None:
+        copies.append(tmp_path / f"copy-{len(copies)}")
+        with monkeypatch.context() as patch:
+            for name, call in calls.items():
+                patch.setattr(os, name, call)
+            shutil.copytree(private, copies[-1])
+
+    def watched(name: str, call: Any) -> Any:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            order.append(name)
+            snapshot()
+            result = call(*args, **kwargs)
+            snapshot()
+            return result
+
+        return run
+
+    with monkeypatch.context() as patch:
+        for name, call in calls.items():
+            patch.setattr(os, name, watched(name, call))
+        core.Ledger.open(path, bind(core)).close()
+    assert path.read_bytes() == whole and (private / "a.ledger.stale-1").read_bytes() == whole + TORN
+    steps = [name for name in order if name not in ("open", "unlink")]
+    assert steps == [
+        "write",
+        "fsync",
+        "link",
+        "replace",
+        "fsync",
+    ]  # the new file is on the disk before it takes the name
+    for copy in copies:
+        assert (copy / "a.ledger").read_bytes() in (whole, whole + TORN)
+        assert opened_by_the_next_process(core, copy / "a.ledger", monkeypatch) == [0, 1]
+
+
+@pytest.mark.parametrize("name", DISK_CALLS)
+def test_a_full_disk_at_any_step_of_the_repair_of_a_torn_ledger_loses_no_entry(
+    core: ModuleType, private: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Every call of this name fails once, the first, the second and so on."""
+    call = getattr(os, name)
+    for step in itertools.count():
+        folder = private / str(step)
+        folder.mkdir(mode=0o700)
+        path, whole = torn_ledger(core, folder)
+        seen = itertools.count()
+        failed = []
+
+        def full(*args: Any, at: int = step, seen: Any = seen, failed: Any = failed, **kwargs: Any) -> Any:
+            if next(seen) == at:
+                failed.append(at)
+                raise OSError(errno.ENOSPC, "no space")
+            return call(*args, **kwargs)
+
+        with monkeypatch.context() as patch, contextlib.suppress(core.OutError):
+            patch.setattr(os, name, full)
+            core.Ledger.open(path, bind(core)).close()
+        assert path.read_bytes() in (whole, whole + TORN)
+        assert opened_by_the_next_process(core, path, monkeypatch) == [0, 1]
+        if not failed:
+            break  # no call was left to fail
+    assert step >= 1
 
 
 HEAD = '{"bind": "x"}\n'  # a ledger head: only a file that starts so is renamed (R8-3)
@@ -1592,7 +1612,10 @@ def test_p11_a_reopened_ledger_keeps_its_lines_and_appends(core: ModuleType, pri
     assert not (private / "a.ledger.stale-1").exists()
 
 
-@pytest.mark.parametrize("damage", ["bytes", "empty", "duplicate"])
+DAMAGE = ["bytes", "empty", "duplicate", "lost line", "swapped lines", "edited line", "unsent alone", "sent twice"]
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
 def test_p11_a_damaged_ledger_is_moved_aside_and_started_again(core: ModuleType, private: Path, damage: str) -> None:
     path = private / "a.ledger"
     ledger_with(core, path, [0, 1])
@@ -1600,36 +1623,29 @@ def test_p11_a_damaged_ledger_is_moved_aside_and_started_again(core: ModuleType,
         path.write_bytes(path.read_bytes().replace(b"no_reminder", b"no_re\xffminder", 1))
     elif damage == "empty":
         path.write_bytes(b"")
+    elif damage in ("unsent alone", "sent twice"):
+        ledger = core.Ledger.open(path, bind(core))
+        for word, index in {"unsent alone": [("unsent", 2)], "sent twice": [("sent", 2), ("sent", 3)]}[damage]:
+            ledger._append({word: index})
+        ledger.close()
     else:
-        lines = path.read_bytes().splitlines(keepends=True)
-        path.write_bytes(b"".join([*lines, lines[1]]))
+        head, one, two = path.read_bytes().splitlines(keepends=True)
+        other = one.replace(b'"ms":1', b'"ms":2')
+        changed = {"duplicate": [one, two, one], "lost line": [two], "swapped lines": [two, one]}
+        path.write_bytes(b"".join([head, *changed.get(damage, [other, two])]))
     reopened = core.Ledger.open(path, bind(core))
     reopened.close()
     assert reopened.done == {} and (private / "a.ledger.stale-1").exists()
     assert json.loads(path.read_text().splitlines()[0]) == {"bind": bind(core)}
 
 
-def test_p12_only_a_line_without_a_model_call_is_asked_again(core: ModuleType, private: Path) -> None:
+def test_p12_every_entry_is_final(core: ModuleType, private: Path) -> None:
     path = private / "a.ledger"
     ledger = core.Ledger.open(path, bind(core))
-    for index, route in enumerate(("fallback", "failed", "skipped", "llm")):
+    for index, route in enumerate(core.ROUTES):
         ledger.add(index, core.LineResult("no_reminder", "no_reminder", route, 1))
     ledger.close()
-    assert {i: r.route for i, r in core.Ledger.open(path, bind(core)).done.items()} == {
-        0: "fallback",
-        1: "failed",
-        3: "llm",
-    }
-    assert not hasattr(core, "RETRY_ROUTES")
-
-
-def test_p13_the_warmup_asks_three_times_then_aborts(core: ModuleType, runner: ModuleType) -> None:
-    sick = Fake(lambda text: Failed("net"))
-    with pytest.raises(core.EvalAbort) as caught:
-        runner.warmup(door_of(sick), NOW, Clock())
-    assert caught.value.reason == "warmup" and len(sick.texts) == 3
-    well = Fake()
-    assert runner.warmup(door_of(well), NOW, Clock()) == 1 and well.texts == [runner.WARMUP_TEXT]
+    assert [r.route for r in core.Ledger.open(path, bind(core)).done.values()] == list(core.ROUTES)
 
 
 def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
@@ -1641,22 +1657,20 @@ def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
     cloud.chmod(0o700)
     fine = tmp_path / "fine"
     fine.mkdir(mode=0o700)
-    argv = ["--out", str(fine / "a.json")]
+    argv = ["--key", "no key file", "--out", str(fine / "a.json")]
     assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 0  # null control
     capsys.readouterr()
     for target in (tmp_path / "repo" / "a.json", cloud / "a.json"):
-        argv = ["--out", str(target)]
+        argv = ["--key", "no key file", "--out", str(target)]
         assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 2
         assert "eval: output refused" in capsys.readouterr().err
         assert not target.exists()
 
 
-def test_p13_a_code_only_artifact_has_no_prompt_and_no_warmup(
-    core: ModuleType, runner: ModuleType, tmp_path: Path
-) -> None:
+def test_p13_a_code_only_artifact_has_no_prompt(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
     assert runner.main(args(tmp_path, "--code-only"), deps(runner, tmp_path)) == 0
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert art["prompt_hash"] == "0" * 64 and art["warmup_tries"] == 0 and art["code_only"] is True
+    assert art["prompt_hash"] == "0" * 64 and art["code_only"] is True
 
 
 def run_twice(
@@ -1670,15 +1684,14 @@ def run_twice(
 ) -> bool:
     """Two runs on one --out; True if the second moved the ledger of the first aside (its inputs differ).
 
-    A finished run retires its ledger (R7-1), so the first ledger is put back as a run that died would have left it.
+    An artifact of another state stops a run, so the first one is moved away: only its ledger is left.
     """
     assert runner.main(args(tmp, *first_extra), deps(runner, tmp, Fake(SMALL_READS), **first)) == 0
-    (tmp / "out" / "artifact.json.ledger.stale-1").rename(tmp / "out" / "artifact.json.ledger")
+    (tmp / "out" / "artifact.json").rename(tmp / "first.json")
     if between is not None:
         between()
     assert runner.main(args(tmp, *second_extra), deps(runner, tmp, Fake(SMALL_READS), **second)) == 0
-    # the finished second run retires its own ledger as stale-1; an older one moved aside before it makes stale-2
-    return (tmp / "out" / "artifact.json.ledger.stale-2").exists()
+    return (tmp / "out" / "artifact.json.ledger.stale-1").exists()
 
 
 def test_p13_null_control_the_same_inputs_keep_the_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1686,7 +1699,7 @@ def test_p13_null_control_the_same_inputs_keep_the_ledger(core: ModuleType, runn
 
 
 def test_p13_another_set_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    other = {"locked_set": lambda repo: set_bytes(SMALL_ROWS[:5])}
+    other = locked(set_bytes(SMALL_ROWS[:5]))
     assert run_twice(runner, tmp_path, {}, other) is True
 
 
@@ -1695,12 +1708,9 @@ def test_p13_another_source_starts_a_new_ledger(core: ModuleType, runner: Module
     assert run_twice(runner, tmp_path, {}, other) is True
 
 
-def test_p13_another_judge_starts_a_new_ledger(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert run_twice(
-        runner, tmp_path, {}, {}, between=lambda: monkeypatch.setattr(runner, "judge_sha256", lambda: "f" * 64)
-    )
+def test_p13_another_judge_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    other = {"judge_at_import": "f" * 64, "judge_hash": lambda: "f" * 64}
+    assert run_twice(runner, tmp_path, {}, other) is True
 
 
 def test_p13_another_mode_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1735,22 +1745,58 @@ def crashing(after: int) -> Fake:
     return Fake(script)
 
 
-def asked(fake: Fake, runner: ModuleType) -> list[str]:
-    return [text for text in fake.texts if text != runner.WARMUP_TEXT]
-
-
-def test_r7_1_a_finished_run_retires_its_ledger_so_the_same_command_measures_again(
-    core: ModuleType, runner: ModuleType, tmp_path: Path
+@pytest.mark.parametrize("lost", ["nothing", "ledger", "artifact"])
+def test_r7_1_a_finished_run_is_final(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], lost: str
 ) -> None:
-    first, second = Fake(), Fake(lambda text: Reading("hilfe", None, None))
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, first)) == 0
-    art_one = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    ledger = tmp_path / "out" / "artifact.json.ledger"
-    assert not ledger.exists() and (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()  # moved, not deleted
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, second)) == 0
-    art_two = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
-    assert len(asked(second, runner)) == len(asked(first, runner)) > 0  # every line went to the model again
-    assert art_one["routes"] != art_two["routes"]  # and the artifact is the one of the second model
+    """The result failed. The same command asks nobody and shows it again."""
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    first = capsys.readouterr().out.splitlines()
+    artifact = tmp_path / "out" / "artifact.json"
+    data = artifact.read_bytes()
+    assert json.loads(data)["verdict"] == "fail"
+    if lost != "nothing":
+        gone = {"artifact": artifact, "ledger": artifact.with_name("artifact.json.ledger")}[lost]
+        gone.rename(tmp_path / "gone")
+    better = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, better)) == 0
+    assert better.texts == [] and artifact.read_bytes() == data
+    again = capsys.readouterr().out.splitlines()
+    verdict = [line for line in first if "verdict" in line or "judgments" in line]
+    assert len(verdict) == 2 and set(verdict) < set(again)
+    assert (again[-1] == "eval: finished before, nobody was asked") == (lost != "artifact")
+
+
+def test_r7_1_an_artifact_of_another_state_stops_the_run_and_stays(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    data = (tmp_path / "out" / "artifact.json").read_bytes()
+    names = {p.name for p in (tmp_path / "out").iterdir()}
+
+    def no_door(path: str, day: Any) -> Any:
+        raise AssertionError("opened")
+
+    changed = {"src_at_import": "c" * 64, "src_hash": lambda: "c" * 64}
+    for over in (changed, locked(set_bytes(SMALL_ROWS[:5])), {"judge_at_import": "f" * 64}):
+        capsys.readouterr()
+        assert runner.main(args(tmp_path), deps(runner, tmp_path, open_door=no_door, **over)) == 2
+        assert capsys.readouterr().err == "eval: abort other_state\n"
+    assert runner.main(args(tmp_path, "--code-only"), deps(runner, tmp_path)) == 2
+    assert (tmp_path / "out" / "artifact.json").read_bytes() == data
+    assert {p.name for p in (tmp_path / "out").iterdir()} == names
+
+
+def test_r7_1_a_stored_artifact_with_other_values_is_refused_and_not_shown(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 0
+    path = tmp_path / "out" / "artifact.json"
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | {"n": MARKER}))
+    capsys.readouterr()
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 2
+    seen = capsys.readouterr()
+    assert seen.err == "eval: output refused\n" and seen.out == ""
 
 
 def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1758,7 +1804,9 @@ def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runne
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert asked(again, runner) == SENT_ROWS[1:]  # rows 0-2 kept
+    assert again.texts == SENT_ROWS[2:]  # rows 0-2 kept, and row 3 was out: it counts as aborted
+    art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
+    assert art["routes"]["aborted"] == 1 and art["max_ms"] == 20001
 
 
 def test_r7_2_a_resume_against_another_model_asks_every_line_again(
@@ -1770,7 +1818,7 @@ def test_r7_2_a_resume_against_another_model_asks_every_line_again(
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
     assert (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()
-    assert len(asked(again, runner)) == len(SENT_ROWS)
+    assert len(again.texts) == len(SENT_ROWS)
 
 
 def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1778,8 +1826,8 @@ def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: Modu
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert asked(again, runner) == SENT_ROWS[1:]
-    assert not (tmp_path / "out" / "artifact.json.ledger.stale-2").exists()  # nothing was moved aside before the run
+    assert again.texts == SENT_ROWS[2:]
+    assert not (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()
 
 
 def test_r7_2_the_bind_names_the_model(core: ModuleType) -> None:
@@ -1801,6 +1849,7 @@ def test_r7_3_the_report_says_how_many_lines_came_from_the_ledger(
 ) -> None:
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
     assert "eval: resumed 0 of 6" in capsys.readouterr().out
+    (tmp_path / "out").rename(tmp_path / "first")
     with pytest.raises(Crash):
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     capsys.readouterr()
@@ -1843,7 +1892,12 @@ def test_r7_4_a_ledger_above_the_cap_is_refused_and_a_full_one_fits_the_cap(core
         max(core.GOT_TOKENS, key=len), max(core.GOT_TOKENS, key=len), max(core.ROUTES, key=len), release.MAX_MS
     )
     head = len(json.dumps({"bind": bind(core)}).encode()) + 1
-    biggest = head + core.MAX_SET_LINES * len(core._entry_line(core.MAX_SET_LINES - 1, longest))
+    ledger = core.Ledger.open(private / "one.ledger", bind(core))
+    ledger.sent(core.MAX_SET_LINES - 1)
+    ledger.add(core.MAX_SET_LINES - 1, longest)
+    ledger.close()
+    one = (private / "one.ledger").stat().st_size - head  # a sentence takes two lines
+    biggest = head + core.MAX_SET_LINES * one
     assert biggest <= release.MAX_ARTIFACT  # the cap of the artifact reader is the cap of a ledger of a full set
     path = private / "a.ledger"
     path.write_bytes(b"x" * (release.MAX_ARTIFACT + 1))
@@ -1870,6 +1924,7 @@ def test_r7_5_open_checks_the_folder_before_it_reads(core: ModuleType, private: 
 
 
 def artifact_bytes() -> bytes:
+    """The keys of an artifact, without its values."""
     return json.dumps(dict.fromkeys(release.FIELDS, 0)).encode()
 
 
@@ -1889,35 +1944,32 @@ def test_r7_6_a_file_that_is_not_an_artifact_is_never_replaced(core: ModuleType,
         core.write_new(private / "folder", b"{}")
 
 
-def test_r7_6_the_existing_file_must_have_exactly_the_keys_of_an_artifact_and_be_a_plain_file(
+def test_r7_6_a_stored_artifact_is_a_plain_file_with_the_keys_and_the_values_of_an_artifact(
     core: ModuleType, private: Path
 ) -> None:
-    fields = list(release.FIELDS)
+    es, results = run_small(core)
+    good = core.build_artifact(es, results, **ART_CTX)
     victim = private / "real.json"
-    victim.write_bytes(artifact_bytes())
+    victim.write_text(json.dumps(good))
+    assert core.stored_artifact(victim) == good  # null control
     cases = {
-        "empty_object.json": b"{}",
-        "fewer_keys.json": json.dumps(dict.fromkeys(fields[1:], 0)).encode(),
-        "more_keys.json": json.dumps({**dict.fromkeys(fields, 0), "extra": 1}).encode(),
-        "a_list_of_the_names.json": json.dumps(fields).encode(),
+        "empty_object.json": {},
+        "fewer_keys.json": {k: v for k, v in good.items() if k != "n"},
+        "more_keys.json": good | {"extra": 1},
+        "a_list_of_the_names.json": list(good),
+        "other_values.json": dict.fromkeys(good, 0),
     }
     for name, content in cases.items():
-        (private / name).write_bytes(content)
+        (private / name).write_text(json.dumps(content))
         with pytest.raises(core.OutError):
-            core.write_new(private / name, b"{}")
-        assert (private / name).read_bytes() == content, name
+            core.stored_artifact(private / name)
     link = private / "link.json"
-    link.symlink_to(victim)  # a link to a real artifact is still a link: refused, and the artifact stays
+    link.symlink_to(victim)  # a link to a real artifact is still a link
     with pytest.raises(core.OutError):
-        core.write_new(link, b"{}")
-    assert victim.read_bytes() == artifact_bytes() and link.is_symlink()
+        core.stored_artifact(link)
 
 
-def test_r7_6_an_older_artifact_is_replaced_and_a_new_name_is_written(core: ModuleType, private: Path) -> None:
-    old = private / "artifact.json"
-    old.write_bytes(artifact_bytes())
-    core.write_new(old, b'{"new": 1}')
-    assert old.read_bytes() == b'{"new": 1}'
+def test_r7_6_a_new_name_is_written(core: ModuleType, private: Path) -> None:
     fresh = private / "fresh.json"
     core.write_new(fresh, b"{}")
     assert fresh.read_bytes() == b"{}"
@@ -1966,7 +2018,8 @@ def test_r7_7_the_identity_check_skips_a_forbidden_folder_that_does_not_exist(co
 
 def fake_source_tree(monkeypatch: pytest.MonkeyPatch, base: Path, names: list[str]) -> None:
     """A source tree that exists only in memory: some volumes cannot hold a name with a lone surrogate."""
-    monkeypatch.setattr(os, "walk", lambda top, **kw: iter([(str(base), [], names)]))
+    top, lists = (str(base), [], ["__init__.py", "brain.py"]), (str(base / "wordlists"), [], names)
+    monkeypatch.setattr(os, "walk", lambda _, **kw: iter([top, lists]))
     monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
     monkeypatch.setattr(Path, "is_file", lambda self: True)
     monkeypatch.setattr(Path, "read_bytes", lambda self: b"x = 1\n")
@@ -1975,13 +2028,13 @@ def fake_source_tree(monkeypatch: pytest.MonkeyPatch, base: Path, names: list[st
 def test_r7_8_a_source_name_that_cannot_be_encoded_stops_the_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_source_tree(monkeypatch, tmp_path, ["a.py", "bad\udc80.py"])
+    fake_source_tree(monkeypatch, tmp_path, ["a.txt", "bad\udc80.txt"])
     with pytest.raises(release.ArtifactError):
         release.src_sha256(tmp_path)
 
 
 def test_r7_8_null_control_a_name_that_encodes_is_hashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_source_tree(monkeypatch, tmp_path, ["a.py", "b\u00e4.py"])
+    fake_source_tree(monkeypatch, tmp_path, ["a.txt", "b\u00e4.txt"])
     assert re.fullmatch("[0-9a-f]{64}", release.src_sha256(tmp_path))
 
 
@@ -1994,45 +2047,26 @@ def out_dir(tmp: Path) -> Path:
     return folder
 
 
-def test_r8_2_a_write_that_fails_after_a_full_run_leaves_no_ledger_to_replay(
+def test_r8_2_a_write_that_fails_after_a_full_run_asks_nobody_again(
     core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A finished measurement is final, also if its artifact could not be written."""
+
     def broken(path: Path, data: bytes) -> None:
         raise core.OutError
 
     monkeypatch.setattr(core, "write_new", broken)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 2
-    folder = tmp_path / "out"
-    assert not (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
-    assert (folder / "artifact.json.ledger.stale-1").exists()  # retired before the write: moved, not deleted
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake())) == 2
+    assert not (tmp_path / "out" / "artifact.json").exists()
     monkeypatch.undo()
-    again = Fake(SMALL_READS)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert len(asked(again, runner)) == len(SENT_ROWS)  # every line, resumed 0
+    better = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, better)) == 0 and better.texts == []
+    assert json.loads((tmp_path / "out" / "artifact.json").read_bytes())["judgments"]["richtig"] == 4
 
 
-def test_r8_2_a_retire_that_fails_writes_no_artifact_and_the_next_run_resumes(
-    core: ModuleType,
-    runner: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+def test_r8_2_the_target_is_checked_before_the_first_request(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    def broken(path: Path) -> None:
-        raise OSError("disk")
-
-    monkeypatch.setattr(core.Ledger, "retire", staticmethod(broken))
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 1
-    assert not (tmp_path / "out" / "artifact.json").exists()  # nothing was released
-    assert (tmp_path / "out" / "artifact.json.ledger").exists()
-    monkeypatch.undo()
-    capsys.readouterr()
-    again = Fake(SMALL_READS)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert asked(again, runner) == [] and "eval: resumed 6 of 6" in capsys.readouterr().out
-
-
-def test_r8_2_the_target_is_checked_before_the_warmup(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
     folder = out_dir(tmp_path)
     (folder / "victim.txt").write_bytes(b"keep")
     cases = {
@@ -2047,21 +2081,16 @@ def test_r8_2_the_target_is_checked_before_the_warmup(core: ModuleType, runner: 
         make(target)
         fake = Fake(SMALL_READS)
         assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 2, name
-        assert fake.texts == [], name  # not even the warmup
+        assert fake.texts == [], name
         assert not (folder / "artifact.json.ledger").exists(), name
     assert (folder / "victim.txt").read_bytes() == b"keep"
 
 
-def test_r8_2_null_controls_an_aborted_run_resumes_and_a_normal_run_leaves_one_stale_ledger(
+def test_r8_2_a_finished_run_leaves_its_artifact_and_its_ledger(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    with pytest.raises(Crash):
-        runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
-    assert (tmp_path / "out" / "artifact.json.ledger").exists()
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS))) == 0
-    folder = tmp_path / "out"
-    assert (folder / "artifact.json").exists() and not (folder / "artifact.json.ledger").exists()
-    assert sorted(p.name for p in folder.iterdir() if ".stale-" in p.name) == ["artifact.json.ledger.stale-1"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["artifact.json", "artifact.json.ledger"]
 
 
 def test_r8_3_a_file_that_is_not_a_ledger_is_never_moved_aside(core: ModuleType, private: Path) -> None:
@@ -2071,7 +2100,7 @@ def test_r8_3_a_file_that_is_not_a_ledger_is_never_moved_aside(core: ModuleType,
         core.Ledger.open(note, bind(core))
     assert note.read_bytes() == b"my notes\nsecond line\n"
     with pytest.raises(core.OutError):
-        core.Ledger.retire(note)
+        core.Ledger._move_aside(note)
     assert note.read_bytes() == b"my notes\nsecond line\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
     other = private / "b.ledger"
     other.write_bytes(json.dumps({"bind": "0" * 64, "extra": 1}).encode() + b"\n")  # a head with another key set
@@ -2085,12 +2114,12 @@ def test_r8_3_null_control_a_stale_ledger_of_another_bind_is_moved_aside(core: M
     old = path.read_bytes()
     core.Ledger.open(path, bind(core, "other")).close()
     assert (private / "a.ledger.stale-1").read_bytes() == old
-    core.Ledger.retire(path)
+    core.Ledger._move_aside(path)
     assert not path.exists() and (private / "a.ledger.stale-2").exists()
 
 
-# the value the function of round r7 (rglob, before the walk without links) gave for the tree of the null control below
-PINNED_TREE_HASH = "9d2d4371ab2dd7886159d22ddd58096c02e1ee46d0472586dc9a9e76aa0ed082"
+HASHED = {"__init__.py": b"", "brain.py": b"import moss.a, moss.pkg.b\n", "a.py": b"x = 1\n"}
+HASHED |= {"pkg/__init__.py": b"", "pkg/b.py": b"y = 2\n"}
 
 
 def tree(root: Path, files: dict[str, bytes]) -> Path:
@@ -2102,7 +2131,8 @@ def tree(root: Path, files: dict[str, bytes]) -> Path:
 
 def test_r8_4_a_symlinked_folder_or_file_below_the_root_stops_the_hash(tmp_path: Path) -> None:
     outside = tree(tmp_path / "outside", {"evil.py": b"x = 2\n"})
-    root = tree(tmp_path / "root", {"a.py": b"x = 1\n"})
+    root = tree(tmp_path / "root", HASHED)
+    release.src_sha256(root)  # null control
     (root / "sub").symlink_to(outside, target_is_directory=True)
     with pytest.raises(release.ArtifactError):
         release.src_sha256(root)
@@ -2116,25 +2146,14 @@ def test_r8_4_a_symlinked_folder_or_file_below_the_root_stops_the_hash(tmp_path:
         release.src_sha256(root)
 
 
-def test_r8_4_null_control_a_plain_tree_hashes_as_the_old_function_did(tmp_path: Path) -> None:
-    root = tree(
-        tmp_path / "root",
-        {
-            "a.py": b"x = 1\n",
-            "pkg/b.py": b"y = 2\n",
-            "pkg/data.txt": b"not python\n",
-            "__pycache__/c.cpython-314.pyc": b"\0\1",
-            "pkg/__pycache__/d.cpython-314.pyc": b"\0\2",
-        },
-    )
-    assert release.src_sha256(root) == PINNED_TREE_HASH
-
-
 def test_r8_5_the_judge_hash_covers_the_git_reader_too(
     core: ModuleType, runner: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     expected = hashlib.sha256(
-        b"".join((SCRIPTS / f"{name}.py").read_bytes() + b"\0" for name in ("eval_core", "eval_git", "eval_llm"))
+        b"".join(
+            (SCRIPTS / f"{name}.py").read_bytes() + b"\0"
+            for name in ("eval_core", "eval_git", "eval_llm", "filter_case")
+        )
     ).hexdigest()
     assert runner.judge_sha256() == expected
     before = runner.judge_sha256()
@@ -2157,30 +2176,30 @@ def test_r8_6_a_short_write_leaves_no_temp_file(
 def test_r8_3_an_empty_file_is_a_ledger_and_a_head_with_a_non_text_bind_is_not(core: ModuleType, private: Path) -> None:
     empty = private / "a.ledger"
     empty.write_bytes(b"")
-    core.Ledger.retire(empty)
+    core.Ledger._move_aside(empty)
     assert not empty.exists() and (private / "a.ledger.stale-1").read_bytes() == b""
     odd = private / "b.ledger"
     odd.write_bytes(b'{"bind": 1}\n')
     with pytest.raises(core.OutError):
-        core.Ledger.retire(odd)
+        core.Ledger._move_aside(odd)
     assert odd.read_bytes() == b'{"bind": 1}\n'
     big = private / "c.ledger"
     big.write_bytes(b'{"bind": "x"}\n' + b"y" * (release.MAX_ARTIFACT + 1))
     with pytest.raises(core.OutError):
-        core.Ledger.retire(big)  # too big to be a ledger of a set: not renamed either
+        core.Ledger._move_aside(big)  # too big to be a ledger of a set: not renamed either
 
 
 def test_r8_2_a_target_that_cannot_be_looked_at_is_refused(core: ModuleType, private: Path) -> None:
     (private / "file").write_bytes(b"x")
     with pytest.raises(core.OutError):
-        core.check_target(private / "file" / "artifact.json")  # below a regular file: not "missing", an error
-    core.check_target(private / "free.json")  # null control: a free name passes
+        core.stored_artifact(private / "file" / "artifact.json")  # below a regular file: not "missing", an error
+    assert core.stored_artifact(private / "free.json") is None  # null control: a free name passes
 
 
 def test_r8_4_a_stray_source_file_in_a_cache_folder_is_not_hashed_and_an_unreadable_folder_stops_the_hash(
     tmp_path: Path,
 ) -> None:
-    files = {"a.py": b"x = 1\n", "pkg/b.py": b"y = 2\n", "pkg/data.txt": b"not python\n"}
+    files = {**HASHED, "pkg/data.txt": b"not python\n"}
     plain = release.src_sha256(tree(tmp_path / "plain", files))
     cached = release.src_sha256(tree(tmp_path / "cached", {**files, "__pycache__/stray.py": b"z = 3\n"}))
     assert cached == plain
@@ -2223,7 +2242,7 @@ def test_r9_1_null_controls_an_empty_file_and_a_head_of_another_bind_are_moved_a
     empty = private / "empty.ledger"
     empty.write_bytes(b"")
     core.Ledger.open(empty, bind(core)).close()
-    assert (private / "empty.ledger.stale-1").read_bytes() == b""  # also the retire test of r8 (an empty file)
+    assert (private / "empty.ledger.stale-1").read_bytes() == b""
     other = private / "other.ledger"
     ledger_with(core, other, [0])
     core.Ledger.open(other, bind(core, "other")).close()
@@ -2256,28 +2275,36 @@ def test_r10_2_a_module_file_other_than_source_stops_the_hash(tmp_path: Path) ->
     other = [s for s in machinery.all_suffixes() if s != ".py"]
     assert ".so" in other and ".pyc" in other  # the list is derived, not typed: these two are in it on this platform
     for number, suffix in enumerate((*other, ".pth")):
-        root = tree(tmp_path / f"root{number}", {"a.py": b"x = 1\n", f"pkg/mod{suffix}": b"\0"})
+        root = tree(tmp_path / f"root{number}", {**HASHED, f"pkg/mod{suffix}": b"\0"})
         with pytest.raises(release.ArtifactError):
             release.src_sha256(root)
 
 
 def test_r10_2_null_controls_other_files_and_a_cache_folder_do_not_stop_the_hash(tmp_path: Path) -> None:
-    files = {"a.py": b"x = 1\n", "notes.txt": b"n", "pkg/data.json": b"{}", "pkg/b.py": b"y = 2\n"}
+    files = {**HASHED, "notes.txt": b"n", "pkg/data.json": b"{}"}
     plain = release.src_sha256(tree(tmp_path / "plain", files))
     cached = release.src_sha256(tree(tmp_path / "cached", {**files, "__pycache__/a.cpython-314.pyc": b"\0"}))
     assert plain == cached
-    pinned = tree(tmp_path / "pinned", {"a.py": b"x = 1\n", "pkg/b.py": b"y = 2\n", "pkg/data.txt": b"not python\n"})
-    assert release.src_sha256(pinned) == PINNED_TREE_HASH  # the old value still holds
 
 
 def test_r10_3_an_unreadable_source_file_stops_the_hash_with_the_fixed_error(tmp_path: Path) -> None:
-    root = tree(tmp_path / "root", {"a.py": b"x = 1\n", "b.py": b"y = 2\n"})
-    (root / "b.py").chmod(0)
+    root = tree(tmp_path / "root", HASHED)
+    (root / "pkg" / "b.py").chmod(0)
     try:
         with pytest.raises(release.ArtifactError):
             release.src_sha256(root)
     finally:
-        (root / "b.py").chmod(0o600)
+        (root / "pkg" / "b.py").chmod(0o600)
+
+
+def test_d11_an_unreadable_source_file_outside_the_bound_set_does_not_stop_the_hash(tmp_path: Path) -> None:
+    root = tree(tmp_path / "root", {**HASHED, "other.py": b"z = 3\n"})
+    before = release.src_sha256(root)
+    (root / "other.py").chmod(0)
+    try:
+        assert release.src_sha256(root) == before
+    finally:
+        (root / "other.py").chmod(0o600)
 
 
 def test_r10_5_shown_text_cannot_split_a_line_or_carry_control_bytes(
@@ -2285,7 +2312,7 @@ def test_r10_5_shown_text_cannot_split_a_line_or_carry_control_bytes(
 ) -> None:
     nasty = "Erinnere mich morgen\nrow 99: fake richtig\x07 an den Kuchen"
     rows = [row(1, nasty, "offer", at=OFFER_AT, text="den Kuchen"), row(2, "Hallo moss")]
-    d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(rows))
+    d = deps(runner, tmp_path, Fake(), **locked(set_bytes(rows)))
     assert runner.main(args(tmp_path, "--show-text"), d) == 0
     printed = capsys.readouterr().out
     lines = printed.splitlines()
@@ -2371,24 +2398,14 @@ def test_r10_7_a_taken_name_is_never_replaced_by_the_new_ledger(core: ModuleType
     taken.write_bytes(b"someone else's file\n")
     before = open_fds()
     with pytest.raises(core.OutError):
-        core.Ledger._create(taken, bind(core), {})
+        core._new_file(taken, b"new\n")
     assert taken.read_bytes() == b"someone else's file\n" and [p.name for p in private.iterdir()] == ["a.ledger"]
     assert open_fds() - before == set()
-
-
-def test_r10_7_an_entry_the_reader_would_refuse_leaves_no_file_and_no_open_descriptor(
-    core: ModuleType, private: Path
-) -> None:
-    before = open_fds()
-    bad = {0: core.LineResult("no_reminder", "no_reminder", "code", release.MAX_MS + 1)}
-    with pytest.raises(core.EvalAbort):
-        core.Ledger._create(private / "a.ledger", bind(core), bad)
-    assert list(private.iterdir()) == [] and open_fds() - before == set()
 
 
 def test_r10_7_a_leftover_temp_file_of_the_same_name_is_not_written_into(core: ModuleType, private: Path) -> None:
     leftover = private / f".a.ledger.tmp{os.getpid()}"
     leftover.write_bytes(b"old\n")
     with pytest.raises(core.OutError):
-        core.Ledger._create(private / "a.ledger", bind(core), {})
+        core._new_file(private / "a.ledger", b"new\n")
     assert leftover.read_bytes() == b"old\n" and not (private / "a.ledger").exists()

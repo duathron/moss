@@ -1,6 +1,6 @@
-"""Part 1e-2, rows F2, F3 and F6: the release check with the live source, the live judge and the model of the door.
+"""Part 1e-2, rows F2, F3 and F6: the release check with the live source, requests and judge and the model of the door.
 
-Nothing calls `moss.release.check` until moss gets its switch for Claude (part V4c). All data is synthetic (family
+`moss.access` calls `moss.release.check` at the start (`test_access.py`). All data is synthetic (family
 Muster).
 """
 
@@ -13,7 +13,7 @@ from types import ModuleType
 from release_world import MODEL, PROMPT_HASH, valid_artifact
 from test_release import REFUSALS
 
-from moss import claude, release
+from moss import brain, claude, release
 
 ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -41,7 +41,8 @@ def test_f3_the_model_of_the_test_world_is_the_one_the_door_asks() -> None:
 def test_f3_the_valid_artifact_of_the_world_is_released_by_the_check() -> None:
     import json
 
-    got = release.check(json.dumps(valid_artifact()).encode(), MODEL, PROMPT_HASH, release.src_sha256())
+    raw = json.dumps(valid_artifact(prompt_hash=brain.request_hash())).encode()
+    got = release.check(raw, claude.MODEL, brain.request_hash(), release.src_sha256())
     assert isinstance(got, release.Release)
     assert got.set_kind == "synthetic"
 
@@ -55,6 +56,7 @@ def test_f2_the_refusals_are_refused_for_their_own_reason_not_for_a_placeholder_
     assert reasons["wrong prompt hash"] == "prompt"
     assert reasons["wrong source hash"] == "source"
     assert reasons["wrong judge hash"] == "judge"
+    assert reasons["another set"] == "set"
     assert reasons["verdict forged"] == "verdict"
     assert reasons["code only"] == "verdict"
     others = {n: r for n, r in reasons.items() if n not in ("wrong prompt hash", "wrong source hash")}
@@ -109,6 +111,9 @@ def test_f6_the_judge_compare_comes_after_model_prompt_and_source() -> None:
     assert release.check(
         json.dumps(valid_artifact(judge_sha256="f" * 64, src_sha256="f" * 64)).encode(), MODEL, PROMPT_HASH, src
     ) == release.Refused("source")
+    assert release.check(
+        json.dumps(valid_artifact(judge_sha256="f" * 64, set_sha256="f" * 64)).encode(), MODEL, PROMPT_HASH, src
+    ) == release.Refused("judge")
 
 
 def test_f6_the_check_compares_the_field_to_the_constant_and_needs_no_script() -> None:
@@ -119,11 +124,11 @@ def test_f6_the_check_compares_the_field_to_the_constant_and_needs_no_script() -
 # --- the hash of the source in the image layout -----------------------------------------------------------------------
 
 
-def test_f3_the_source_hash_is_the_same_for_a_copy_of_only_the_py_files_of_the_image(tmp_path: Path) -> None:
-    """The image holds `src/moss/**/*.py` and nothing else of the repo (`Dockerfile`: `COPY src ./src`)."""
+def test_f3_the_source_hash_is_the_same_for_a_copy_of_only_the_files_of_the_image(tmp_path: Path) -> None:
+    """The image holds `src/moss/**/*.py` and `src/moss/wordlists/*.txt` (`.dockerignore`)."""
     copy = tmp_path / "site-packages" / "moss"
     package = Path(release.__file__).parent
-    for path in package.rglob("*.py"):
+    for path in (*package.rglob("*.py"), *package.glob("wordlists/*.txt")):
         target = copy / path.relative_to(package)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)

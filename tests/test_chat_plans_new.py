@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, NOW, NOW_DT, World
+from confirm_world import M1, M2, NOW, NOW_DT, World, put_row
 from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, seen, set_status, step
 
 from moss import chat, chat_plans, checkups, memory
@@ -483,6 +483,8 @@ def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str) -> None:
     assert dump(w.conn) == before
     assert say(w, reply.partition("schreib: ")[2], delay=1).startswith("Gemerkt zu ")
     assert note(w, number, M2) == text
+    assert say(w, f"notiz {number}: {text}", delay=2).startswith("Geht es um ein Geschenk")  # it counts once
+    assert note(w, number, M2) == text
 
 
 @pytest.mark.usefixtures("parents")
@@ -697,6 +699,18 @@ def test_who_without_a_number_gets_the_commands(w: World, text: str, who: str, s
     assert found is not None and isinstance(found.content, Plan)
     owner = ("both", None) if who == "beide" else ("member", M1 if who == "ich" else M2)
     assert (found.content.steps[0].owner, found.content.steps[0].member_id) == owner
+
+
+@pytest.mark.usefixtures("parents")
+def test_who_after_an_ok_in_between(w: World) -> None:
+    """The `ok` ticks off no reminder, neither after the question nor after its commands, and `ich` still counts."""
+    put_row(w.conn, 1, NOW - 60)
+    number = seen(w.conn, add(w.conn, feast(step("Ort buchen"))))
+    say(w, f"ja {number}")
+    before = dump(w.conn)
+    for text, said in (("ok", "Schreib ich, beide"), ("ich", "Dann schreib: ich"), ("ok", "Schreib ich, beide")) * 2:
+        assert said in say(w, text, delay=500)
+        assert dump(w.conn) == before
 
 
 @pytest.mark.usefixtures("parents")

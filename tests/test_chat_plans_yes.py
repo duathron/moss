@@ -214,7 +214,7 @@ def test_t28_ok_after_a_shown_proposal(w: World, text: str) -> None:
     number = reminded(w)
     assert say(w, text, delay=600) == f"Schreib bitte die Nummer dazu: ja {number}."
     assert settled(w) is False
-    assert "Zahnarzt" in say(w, text, delay=601)
+    assert "Zahnarzt" in say(w, text, delay=1201)  # ten minutes after the last sentence about it
     assert settled(w) is True
 
 
@@ -224,15 +224,15 @@ def test_t28_erledigt_always_settles(w: World, text: str) -> None:
     assert "Zahnarzt" in say(w, text) and settled(w) is True
 
 
-@pytest.mark.parametrize("end", ["end_talk", "ja", "nein", "offer", "ask", "other parent", "restart"])
+@pytest.mark.parametrize("end", ["end_talk", "nein", "offer", "ask", "other parent", "restart"])
 def test_t28_ok_settles_again_once_the_talk_is_over(w: World, end: str) -> None:
     number = reminded(w)
     seen(w.conn, add(w.conn, plan("Fasching")))  # another one still waits
     member = M1
     if end == "end_talk":
         chat_plans.end_talk(M1)
-    elif end in ("ja", "nein"):
-        say(w, f"{end} {number}")
+    elif end == "nein":
+        say(w, f"nein {number}")
     elif end == "offer":
         say(w, SENTENCE)
         say(w, "nein")
@@ -252,6 +252,46 @@ def test_t28_ok_to_an_offered_reminder_is_not_for_the_proposal(w: World) -> None
     say(w, f"zeig {number}")
     say(w, SENTENCE)
     assert say(w, "ok") == DROPPED_PREFIX + UNKNOWN_TEXT
+
+
+def ask_for_the_number(w: World) -> str:
+    """No proposal is shown any more, and moss still speaks about one."""
+    number = seen(w.conn, add(w.conn, plan()))
+    assert say(w, "ja") == f"Schreib bitte die Nummer dazu: ja {number}."
+    return f"Schreib bitte die Nummer dazu: ja {number}."
+
+
+def ask_who(w: World) -> str:
+    seen(w.conn, add(w.conn, plan("Fasching")))  # its number must not be the answer to "Wer macht was?"
+    number = seen(w.conn, add(w.conn, plan()))
+    assert "Wer macht was?" in say(w, f"ja {number}")
+    return chat_plans.WHO_WITH_NUMBER
+
+
+@pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])
+@pytest.mark.parametrize("text", ["ok", "ja"])
+def test_t28_after_a_sentence_about_a_proposal_ok_decides_nothing(w: World, ask: Any, text: str) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    said = ask(w)
+    before = dump(w.conn)
+    for delay in (0, 600, 1200):  # each answer is a sentence about it too
+        assert say(w, text, delay=delay) == said
+        assert dump(w.conn) == before and settled(w) is False
+    assert "Zahnarzt" in say(w, "erledigt", delay=1200) and settled(w) is True
+
+
+@pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])
+def test_t28_ok_settles_again_ten_minutes_later(w: World, ask: Any) -> None:
+    put_row(w.conn, 1, NOW - 60)
+    ask(w)
+    assert "Zahnarzt" in say(w, "ok", delay=601) and settled(w) is True
+
+
+def test_t28_a_proposal_shown_after_the_question_is_the_talk(w: World) -> None:
+    ask_who(w)
+    number = add(w.conn, plan("Ostern"))
+    say(w, f"zeig {number}")
+    assert f"ja {number}" in say(w, "ok")
 
 
 def test_t28_ok_without_an_open_proposal_settles(w: World) -> None:

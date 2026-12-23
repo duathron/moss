@@ -15,9 +15,10 @@ import pytest
 from confirm_world import M1, M2, World
 from memory_world import active, add, person, plan, set_status
 
-from moss import checkups, memory
+from moss import checkups, memory, privacy
 from moss.checkups import EXAMS, Window
 from moss.memory import SHARED, Entry, Fact, Plan, Step
+from moss.privacy import NotSent, Piece
 from moss.scheduler import TZ
 
 ALL = {exam.name: exam for exam in EXAMS}
@@ -912,3 +913,44 @@ def test_o3_another_plan_about_the_child_is_no_check_up(world: World) -> None:
     )
     active(world.conn, own)
     assert len(due(world, date(2026, 11, 15))) == 1
+
+
+# ---- nothing of it goes to Claude --------------------------------------------------------------------------------
+
+
+def outlook(*pieces: Piece) -> privacy.Filtered | NotSent:
+    return privacy.outgoing(
+        "wochenausblick", pieces, names=(), plain_words=(), asked_by=None, today=date(2027, 1, 17), birthday=None
+    )
+
+
+def every_check_up(w: World) -> list[Entry]:
+    born = date(2025, 3, 15)
+    child(w, born)
+    for exam in EXAMS:
+        found = checkups.window(exam, born)
+        if found is not None:
+            due(w, found.first)
+    assert len(stored(w)) == 10
+    return stored(w)
+
+
+def words(e: Entry) -> list[str]:
+    return [checkup(e).title, checkup(e).occasion, *(s.text for s in checkup(e).steps)]
+
+
+def test_o1_the_mark_alone_keeps_a_check_up_out_of_the_weekly_outlook(world: World) -> None:
+    assert not isinstance(
+        outlook(Piece(text="Laterne basteln", private=False, health=False, creator=M1)), NotSent
+    )  # the text itself may go
+    for e in every_check_up(world):
+        assert outlook(Piece(text="Laterne basteln", private=e.private, health=e.health, creator=M1)) == NotSent(
+            "health"
+        )
+
+
+def test_o2_every_text_is_health_without_the_mark(world: World) -> None:
+    for e in every_check_up(world):
+        for text in words(e):
+            assert privacy.is_health(text, ())
+            assert outlook(Piece(text=text, private=False, health=False, creator=M1)) == NotSent("health")

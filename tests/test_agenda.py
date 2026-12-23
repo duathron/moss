@@ -715,12 +715,12 @@ def test_a_checkup_needs_its_child_to_be_asked_but_not_to_go_on(world: World) ->
         target_on=d("03-01"),
         steps=(step("Termin", due_on=d("02-10")),),
     )
-    propose(world, exam, by=None)
-    add(world, exam, by=None)
+    propose(world, exam, private=True)
+    add(world, exam, private=True)
     [due] = daily(world, M1, "02-10")
     [asked] = weekly(world, M1, "02-14")[1:]
     assert [(i.checkup, i.child) for i in (due, asked)] == [(True, child)] * 2
-    assert memory.forget(world.conn, M1, entry_id=child)
+    assert memory.forget(world.conn, M1, entry_id=child)  # a shared check-up goes with the child, a private one stays
     [due] = daily(world, M1, "02-10")
     assert (due.checkup, due.child) == (True, None)
     assert brief(weekly(world, M1, "02-14")) == [("overdue", "Termin")]

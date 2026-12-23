@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from datetime import date
 from itertools import permutations, product
 from pathlib import Path
+from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
@@ -740,3 +741,19 @@ def test_a_circumstance_and_finished_or_rejected_plans_are_no_damage(w: World) -
     set_status(w.conn, add(w.conn, plan()), "done")
     set_status(w.conn, add(w.conn, plan("Fasching")), "rejected")
     assert family.for_filter(w.conn, SHARED) == ((), ())
+
+
+def test_e1_the_work_for_a_hostile_word_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted in pieces for the filter: each word once, and no more than its letters for each of two small endings."""
+    counts: list[int] = []
+    real = privacy.outgoing
+
+    def counting(run: str, pieces: Any, **rest: Any) -> Any:
+        counts.append(len(pieces))
+        return real(run, pieces, **rest)
+
+    monkeypatch.setattr(privacy, "outgoing", counting)
+    fine = ("x" * 100, "x" * 32 + "chenlein", "Zwirbelkätzchenkörbchen")
+    hostile = ("chen" * 25, "chen" * 3, "x" * 33 + "chenlein", "x" * 92 + "chen")
+    assert family._still_ordinary((*hostile, *fine), (), ()) == fine
+    assert sum(counts) <= len(hostile) + len(fine) + 4 * 40

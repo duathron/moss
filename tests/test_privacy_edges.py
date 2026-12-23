@@ -6,9 +6,12 @@ Most tests run with a vocabulary that knows every word: what is hidden here is h
 import re
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date
-from itertools import pairwise, product
+from hashlib import sha256
+from itertools import count, pairwise, product
+from typing import Any
 
 import pytest
 from privacy_world import FAMILY, MIKA, out, person, piece, plain_part, reason, send, thing, visible
@@ -2092,3 +2095,65 @@ def test_what_belongs_to_a_street_in_several_parts(text: str, want: str) -> None
         birthday=None,
     )
     assert isinstance(result, privacy.Filtered) and result.texts == (want,)
+
+
+# ---- the order of the list -------------------------------------------------------------------------------------------
+
+OVERLAPPING = (
+    *(person(n) for n in ("Terhorst", "Ter Horst", "Te Rhorst", "Te R Horst", "Tequimbel", "Te Quimbel", "J Quimbel")),
+    *(
+        person(n)
+        for n in ("Rosemarie", "Rose Marie", "Marie Rose", "Mika Koch", "Koch Mika", "Lena van Bert", "Vanbert")
+    ),
+    *(person(n, "Kind", *nick) for n, *nick in (("Emil", "Rose Marie", "Koch"), ("Mika", "Terhorst", "Ter Horst"))),
+    *(
+        thing("Ort", n)
+        for n in ("Rosemarie", "Haus Sonne", "Haussonne", "Am Anger", "Amanger", "Zehn Morgen 7", "Koch")
+    ),
+    *(thing(art, n) for art, n in (("Tier", "Koch"), ("Praxis", "Ter Horst"), ("Einrichtung", "Kitaquimbel"))),
+    *(thing("Einrichtung", n) for n in ("Kita Quimbel", "Hort Quimbel", "Hortquimbel")),
+)
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("seed", range(40))
+def test_the_order_of_the_names_never_changes_what_is_hidden(seed: int) -> None:
+    """`memory` lists the names by number, and a new shoe size gives a new one."""
+    throws = count()
+
+    def some(options: Sequence[Any], number: int) -> list[Any]:
+        """That many different ones in random order, the same with every run."""
+        turn = next(throws)
+        return sorted(options, key=lambda o: sha256(f"{seed} {turn} {options.index(o)}".encode()).digest())[:number]
+
+    def pick(*options: Any) -> Any:
+        return some(options, 1)[0]
+
+    births = (None, date(2022, 4, 3), date(2021, 3, 14))
+    names = [replace(name, geburtsdatum=pick(*births)) for name in some(OVERLAPPING, pick(2, 3, 4, 5))]
+    plain_words = some("Ter Te Van J Hort Rose Marie Zorbel Stark Bert".split(), 6)
+    around = [*plain_words, *"Kuchen für bei Frau Tante von Haus Hauptstraße 7 12 3.4. 2022 kommt".split()]
+    texts = []
+    for _ in range(25):
+        text = ""
+        for _ in range(3):
+            name = pick(*names)
+            spelling = pick(name.name, *name.spitznamen)
+            for word in (*pick(spelling, spelling, spelling.lower()).split(), pick(*around)):
+                text += word + pick(" ", "  ", "\n", ", ", "/", "-", ". ")
+        texts.append(text)
+    seen = set()
+    for order in (names, names[::-1], *(some(names, len(names)) for _ in range(4))):
+        result = privacy.outgoing(
+            "wochenausblick",  # leaves out a text about a practice and sends the others
+            [privacy.Piece(text=text, private=False, health=False, creator=1) for text in texts],
+            names=order,
+            plain_words=plain_words,
+            asked_by=None,
+            today=date(2026, 12, 22),
+            birthday=None,
+        )
+        assert isinstance(result, Filtered) and "#" not in "".join(result.texts)
+        # which placeholder it is may differ, not where one stands
+        seen.add((result.kept, re.sub(r"[A-Z]+_[0-9]+", "#", "|".join(result.texts))))
+    assert len(seen) == 1

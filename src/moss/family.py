@@ -21,6 +21,9 @@ _KINDS: Final = {
 }
 _ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte", "other": "andere"}
 _GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
+# No real word has more small forms ("Kätzchenkörbchen") or is longer with one. Each one costs a look per letter.
+_MOST_SMALL_FORMS: Final = 2
+_LONGEST_WITH_SMALL_FORM: Final = 40
 
 
 class Damaged(ValueError):
@@ -98,8 +101,10 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
     depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
 
     A small form has other letters than the name, so every part that ends as one is asked about too: for
-    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
+    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do. A word with
+    too many of them never counts.
     """
+    ordinary = [word for word in ordinary if not _is_too_much(privacy._normalize(word))]
     words = [privacy._normalize(word) for word in (*called, *ordinary)]
     parts = [*enumerate(words)]
     parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
@@ -130,10 +135,18 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
     )
 
 
+def _is_too_much(word: str) -> bool:
+    ends = _small_ends(word)
+    return len(ends) > _MOST_SMALL_FORMS or (len(ends) > 0 and len(word) > _LONGEST_WITH_SMALL_FORM)
+
+
+def _small_ends(word: str) -> list[int]:
+    return [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
+
+
 def _small_forms(word: str) -> list[str]:
     """Every part of a word that ends as a small form does."""
-    ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
-    return [word[start:end] for end in ends for start in range(end)]
+    return [word[start:end] for end in _small_ends(word) for start in range(end)]
 
 
 def _letters(word: str) -> str:

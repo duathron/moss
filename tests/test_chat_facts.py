@@ -871,7 +871,8 @@ def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:
     from_store = [
         n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module in ("moss.store", "moss.memory")
     ]
-    assert {a.name for n in from_store for a in n.names} == {"Topic", "Fact", "Rhythm", "Stock"}  # types only
+    types_and_a_limit = {"Topic", "Fact", "Rhythm", "Stock", "MAX_SECOND_NAMES"}
+    assert {a.name for n in from_store for a in n.names} == types_and_a_limit
 
 
 # ---- F34: everyday words -----------------------------------------------------------------------------------------
@@ -1656,10 +1657,10 @@ def test_the_second_names(name: str, second: tuple[str, ...]) -> None:
 
 
 def test_the_limit_of_the_second_names_is_the_one_of_the_memory(w: World) -> None:
-    """`memory.py` has no name for its limit. If it changes there, this is red."""
-    add(w.conn, Fact("institution", "Kita Muster", ("a" * chat_facts.MAX_SECOND_NAMES,)))
+    """A name as long as the limit is stored, one character more is refused."""
+    add(w.conn, Fact("institution", "Kita Muster", ("a" * memory.MAX_SECOND_NAMES,)))
     with pytest.raises(memory.EntryError):
-        add(w.conn, Fact("institution", "Kita Muster", ("a" * (chat_facts.MAX_SECOND_NAMES + 1),)))
+        add(w.conn, Fact("institution", "Kita Muster", ("a" * (memory.MAX_SECOND_NAMES + 1),)))
 
 
 def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
@@ -1673,7 +1674,7 @@ def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
     longer = kita.nicknames[len(pairs) :]
     assert longer and list(longer) == sorted(longer, key=len)
     left_out = min(len(p) for p in pieces_of(LONGEST) if content(p) > 2 and p not in kita.nicknames and "Kita" not in p)
-    assert len("\n".join(kita.nicknames)) + 1 + left_out > chat_facts.MAX_SECOND_NAMES
+    assert len("\n".join(kita.nicknames)) + 1 + left_out > memory.MAX_SECOND_NAMES
     number = add(w.conn, kita)
     assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
     assert memory.names(w.conn)[0].nicknames == kita.nicknames

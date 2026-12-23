@@ -6,8 +6,8 @@ prints the table with its sources and the windows of an invented child, to lay i
 
 - Only what the G-BA lays down is in the table. Nothing is looked up on the net: `CHECKED_ON` says how old it is.
 - A proposal of this module is always marked as health, and so never goes to Claude. It names the check-up, no child.
-- A marker (`forget_key`) carries the number of the child's entry. When that entry is replaced (a new shoe size), its
-  markers must move to the new number, in the same transaction, or the forgotten check-up comes back.
+- A marker (`forget_key`) carries the number of the child's entry. `memory` sets it when a check-up is forgotten, and
+  takes it along when the child's entry gets a new number (a new shoe size).
 - In doubt the window is the narrower one, so that no day is named on which the insurance no longer pays.
 """
 
@@ -37,29 +37,27 @@ STATUSES: Final[tuple[Status, ...]] = ("proposed", "active", "done", "rejected")
 @dataclass(frozen=True)
 class Exam:
     """`period` and `tolerance` are the first and the last day, week or month of life, or year of age, as printed in
-    the source. The day of birth is the first day of life; the n-th month of life starts after n-1 full months.
-    `number` stands for the check-up in a stored marker, so it never changes."""
+    the source. The day of birth is the first day of life; the n-th month of life starts after n-1 full months."""
 
     name: str
-    number: int
     unit: Literal["birth", "day", "week", "month", "year"]
     period: tuple[int, int]
     tolerance: tuple[int, float] | None
 
 
 EXAMS: Final = (
-    Exam("U1", 1, "birth", (0, 0), None),
-    Exam("U2", 2, "day", (3, 10), (3, 14)),
-    Exam("U3", 3, "week", (4, 5), (3, 8)),
-    Exam("U4", 4, "month", (3, 4), (2, 4.5)),
-    Exam("U5", 5, "month", (6, 7), (5, 8)),
-    Exam("U6", 6, "month", (10, 12), (9, 14)),
-    Exam("U7", 7, "month", (21, 24), (20, 27)),
-    Exam("U7a", 11, "month", (34, 36), (33, 38)),
-    Exam("U8", 8, "month", (46, 48), (43, 50)),
-    Exam("U9", 9, "month", (60, 64), (58, 66)),
-    Exam("U10", 10, "year", (9, 10), None),
-    Exam("J1", 12, "year", (13, 14), None),
+    Exam("U1", "birth", (0, 0), None),
+    Exam("U2", "day", (3, 10), (3, 14)),
+    Exam("U3", "week", (4, 5), (3, 8)),
+    Exam("U4", "month", (3, 4), (2, 4.5)),
+    Exam("U5", "month", (6, 7), (5, 8)),
+    Exam("U6", "month", (10, 12), (9, 14)),
+    Exam("U7", "month", (21, 24), (20, 27)),
+    Exam("U7a", "month", (34, 36), (33, 38)),
+    Exam("U8", "month", (46, 48), (43, 50)),
+    Exam("U9", "month", (60, 64), (58, 66)),
+    Exam("U10", "year", (9, 10), None),
+    Exam("J1", "year", (13, 14), None),
 )
 
 SOURCES: Final = (
@@ -158,20 +156,9 @@ def window(exam: Exam, born: date) -> Window | None:
 # ---- the proposals -----------------------------------------------------------------------------------------------
 
 
-def _key(child: int, exam: Exam) -> str:
-    return f"checkup-{child}-{exam.number}"
-
-
 def forget_key(entry: Entry) -> str | None:
-    """The marker to set before this check-up is forgotten; None for an entry that is no check-up of a child.
-
-    None too for a private plan: the marker would end the check-up for the other parent, who knows nothing of it.
-    """
-    plan = entry.content
-    if entry.private or not isinstance(plan, Plan) or plan.kind != "checkup" or plan.about is None:
-        return None
-    exam = next((e for e in EXAMS if e.name == plan.occasion), None)
-    return None if exam is None else _key(plan.about, exam)
+    """The marker that `memory.forget` sets for this check-up; None for an entry that is no check-up of a child."""
+    return memory.forget_key(entry)
 
 
 def _day(at: int) -> date:
@@ -262,7 +249,7 @@ def _proposal(exam: Exam, found: Window, child: int, today: date) -> Plan:
 def propose_due(conn: sqlite3.Connection, *, forgotten: Collection[str], now: int) -> tuple[int, ...]:
     """Store a proposal for every check-up that needs one today and return the numbers. A second call adds nothing.
 
-    `forgotten` are the markers from `forget_key` that are set. Child and occasion together say which check-up it is.
+    `forgotten` are the markers that are set (`memory.checkup_marks`). Child and occasion together name a check-up.
     An open proposal whose days are no longer right, because the child was corrected, is closed.
     So call this after every yes to a fact about a child too, before the next message is handled: until then a yes to
     the old proposal stores the old days.
@@ -283,7 +270,7 @@ def propose_due(conn: sqlite3.Connection, *, forgotten: Collection[str], now: in
         is_child = fact.role == "child" and fact.born_on is not None and fact.born_on <= today
         born = fact.born_on if is_child else None
         for exam in EXAMS:
-            if exam.name in NOT_PROPOSED or _key(person.id, exam) in forgotten:
+            if exam.name in NOT_PROPOSED or memory.checkup_key(person.id, exam.name) in forgotten:
                 continue
             found = None if born is None else window(exam, born)
             earlier = known.get((person.id, exam.name), [])

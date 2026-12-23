@@ -13,6 +13,7 @@ from test_chat_family import RIGHT, UNCLEAR, Q, Talk, child
 
 from moss import chat_plans, cli_text, memory, store
 from moss.brain import Reading
+from moss.claude import Failed
 from moss.memory import Fact
 
 
@@ -104,9 +105,11 @@ def test_t12_the_answer_to_a_question_about_shoes_is_no_step(t: Talk) -> None:
 TEXTS = ("plane Fest mit Filou am 5. Februar", "dazu {}: Filou baden", "notiz {}: Filou mochte es")
 
 
-@pytest.mark.parametrize("text", [*TEXTS, "folgetermin {}: 12.2. mit Filou"])
+@pytest.mark.parametrize(
+    "text", [*TEXTS, "folgetermin {}: 12.2. mit Filou", "antwort {}: Filou kommt", "vorbereiten {}: Text für Filou"]
+)
 def test_hold_stands_before_every_text_that_a_plan_keeps(t: Talk, text: str) -> None:
-    """Part V5 can send what a plan holds to Claude later, and then no hold would stop it."""
+    """Claude can get it now, or later out of the plan, and then no hold would stop it. `say` allows no request."""
     number = seen(t.conn, active(t.conn, plan()))
     t.until("animals")
     before = memory.entry(t.conn, M1, number)
@@ -115,7 +118,7 @@ def test_hold_stands_before_every_text_that_a_plan_keeps(t: Talk, text: str) -> 
     assert cli_text.EXAMPLE_SENTENCES["animals"] in reply
     assert memory.entry(t.conn, M1, number) == before
     assert t.conn.execute("SELECT COUNT(*) FROM entry").fetchone() == entries
-    assert "Filou" not in "".join(dump(t.conn))
+    assert "Filou" not in "".join(dump(t.conn)) and not chat_plans._answers(M1)
 
 
 @pytest.mark.parametrize("text", TEXTS)
@@ -124,7 +127,7 @@ def test_hold_lets_a_plan_have_its_text_once_the_name_is_known(t: Talk, text: st
     t.until("animals")
     t.all("Filou", "ja", "Schluss")
     t.wait(601)
-    t.say(text.format(number))
+    t.say(text.format(number), *([Failed("net")] if text.startswith("plane") else []))
     assert "Filou" in "".join(
         row for row in dump(t.conn) if "INTO plan" in row or 'INTO "' in row or "INTO step" in row
     )

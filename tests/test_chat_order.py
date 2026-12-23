@@ -650,7 +650,6 @@ def test_empty_nobody_claims_adds_or_asks_and_every_place_exists(w: World) -> No
     for owner in (chat_plans, chat_facts):
         assert owner.claim(w.conn, M2, "plan", NOW, None, None) is None
         assert owner.after(w.conn, M2, confirm.Answer("activated", None), NOW) is None
-    assert chat_plans.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("vorhaben", None, None)) == NOT_YET_TEXT
     nothing = chat_facts.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("wissen zeigen", None, None))
     assert nothing == NOTHING_YET_TEXT
     assert chat_plans.in_talk(M2, NOW) is False

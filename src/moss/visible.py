@@ -92,6 +92,11 @@ def _has_value(c: str) -> bool:
     return any(x != " " and (x in _KEPT or _is_letter(x)) for x in unicodedata.normalize("NFKC", c))
 
 
+def one_form(text: str) -> str:
+    """One spelling for what a phone writes in two: composed umlauts, and `'` for the typographic apostrophe."""
+    return unicodedata.normalize("NFC", text).replace("\u2019", "'")
+
+
 def plain(text: str) -> str | None:
     """Only what is known to be harmless stays, so that a text can never look like the end of a quotation of moss.
 
@@ -99,7 +104,7 @@ def plain(text: str) -> str | None:
     letter, a number or a sign would be lost: the text would say something else. Known exception: a symbol that is
     neither a sign nor an emoji (© ⌀) becomes a space too.
     """
-    text = unicodedata.normalize("NFC", text).replace("\u2019", "'")  # what a phone types for the apostrophe
+    text = one_form(text)
     out: list[str] = []
     emoji = False  # was the character before an emoji?
     for i, c in enumerate(text):

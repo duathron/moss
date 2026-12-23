@@ -13,14 +13,18 @@ failure in one of those propagates (no reply, the app audits `handler_failed`) a
 import sqlite3
 from datetime import datetime
 from functools import partial
+from types import MappingProxyType
 from typing import Final
 
-from moss import app, brain, confirm, family, receipt, state
+from moss import brain, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    CLAUDE_NOTICE,
+    DAMAGED_TEXT,
     DISCARDED_TEXT,
+    DOWN_TEXT,
     DROPPED_PREFIX,
     ENTRY_EXPIRED_PREFIX,
     ENTRY_FAILED_TEXT,
@@ -29,10 +33,13 @@ from moss.cli_text import (
     FAILED_TEXT,
     FIRST_CONTACT_TEXT,
     FORGOTTEN_TEXT,
+    HEALTH_LONG_TEXT,
+    HEALTH_TEXT,
     HELP_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
+    NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
@@ -43,6 +50,7 @@ from moss.cli_text import (
     PAUSE_NOTE,
     PAUSED_TEXT,
     PLAN_FINISHED_NOTE,
+    QUOTA_TEXT,
     RECEIPT_TEXT,
     REJECTED_TEXTS,
     RESUMED_TEXT,
@@ -51,11 +59,28 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     UNDONE_TEXTS,
+    UNKNOWN_TEXT,
 )
 from moss.parse import Unclear, snooze
 from moss.scheduler import TZ
+from moss.visible import one_form
 
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+# What a parent reads if nobody understood the message, by the one reason of `brain` (plan V4, D7). A question for the
+# missing piece always comes first. No default: a test compares the keys with the reasons.
+WHY_TEXTS: Final = MappingProxyType(
+    {
+        **dict.fromkeys(("code", "asked", "off", "long", "empty", "marker"), UNKNOWN_TEXT),
+        **dict.fromkeys(("refusal", "answer", "schema", "length"), UNKNOWN_TEXT),
+        "health": HEALTH_TEXT,
+        "family": DAMAGED_TEXT,
+        **dict.fromkeys(("limit", "budget"), QUOTA_TEXT),
+        **dict.fromkeys(("pause", "own", "private", "error"), DOWN_TEXT),
+        **dict.fromkeys(("net", "timeout", "http", "size", "internal", "blocked"), DOWN_TEXT),
+        **dict.fromkeys(("date", "auth", "cert", "key"), DOWN_TEXT),
+    }
+)
 
 
 def when_text(at: datetime) -> str:
@@ -105,6 +130,20 @@ def entry_text(answered: confirm.Answer) -> str:
     return ENTRY_FAILED_TEXT
 
 
+def why_text(reason: str, text: str) -> str:
+    """The reply to a message nobody understood."""
+    if reason == "health" and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
+        return HEALTH_LONG_TEXT  # a letter: an example sentence would not help
+    return WHY_TEXTS[reason]
+
+
+def question_text(asked: brain.Ask) -> str:
+    """The question for the missing piece; for the time with the parent's own words, if they were understood."""
+    if asked.missing == "text":
+        return NO_TEXT_TEXT
+    return NO_TIME_TEXT if asked.text is None else NO_TIME_FOR_TEXT.format(text=asked.text)
+
+
 def respond(
     conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
 ) -> list[Outbound]:
@@ -128,13 +167,14 @@ def respond(
     elif answered.outcome not in ("none", "dropped"):
         core = entry_text(answered)
     else:
-        command = state.command(msg.text)
+        text = one_form(msg.text)  # not before: a `ja` counts letter by letter
+        command = state.command(text)
         later = None
         if answered.outcome == "dropped":
             # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
             command = None if command == "done" else command
         if command is None and (answered.outcome == "none" or answered.lost is not None):
-            later = snooze(msg.text, now)  # not after a dropped offer; a dropped short question holds nothing back
+            later = snooze(text, now)  # not after a dropped offer; a dropped short question holds nothing back
         if command == "pause":
             core = PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts)))
         elif command == "weiter":
@@ -146,26 +186,27 @@ def respond(
         elif later is not None:
             core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
-            understood = brain.understand(msg.text, now, engine, partial(family.for_filter, conn))
+            understood = brain.understand(text, now, engine, partial(family.for_filter, conn))
             outcome = understood.outcome
             if isinstance(outcome, brain.Offer):
                 confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))
                 core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
             elif isinstance(outcome, brain.Ask):
-                core = NO_TIME_TEXT if outcome.missing == "time" else NO_TEXT_TEXT
+                core = question_text(outcome)
             elif isinstance(outcome, brain.Help):
                 core = HELP_TEXT
             elif isinstance(outcome, brain.PauseHint):
                 core = PAUSE_HINT_TEXT
             else:
-                core = app.handle(msg)[0].text
+                core = why_text(understood.reason, text)
     # decided on the bare core, before any prefix; the help says itself who is speaking
     is_help_text = core == HELP_TEXT
-    reply = core
+    notice = "" if engine is None else CLAUDE_NOTICE
+    reply = f"{core}\n{notice}" if is_help_text and notice else core
     if answered.lost is not None:
         reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not is_help_text:
-        reply = FIRST_CONTACT_TEXT + reply
+        reply = FIRST_CONTACT_TEXT + (f"{notice}\n" if notice else "") + reply
     return [Outbound(msg.sender, reply)]

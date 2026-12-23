@@ -29,7 +29,6 @@ from moss.channels.cli import CLI_LOCAL
 from moss.claude import Failed
 from moss.cli_text import (
     DROPPED_PREFIX,
-    NO_TIME_TEXT,
     UNKNOWN_TEXT,
 )
 from moss.memory import Fact
@@ -218,7 +217,7 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
     monkeypatch.setattr(memory, "lists_intact", lambda conn: False)
     script = ScriptedClaude()
     eng = engine_for(script)
-    assert say(w, QUESTION, eng) == UNKNOWN_TEXT
+    assert say(w, QUESTION, eng) == cli_text.DAMAGED_TEXT
     assert say(w, SENTENCE, eng, delay=1).startswith("Erinnerung am ")
     assert script.reads == 0 and eng.health.counts["family"] == 1 and eng.health.fails == 0
 
@@ -276,7 +275,7 @@ def test_e4b_the_hour_passes_during_the_read_and_the_code_asks_for_the_time(w: W
     script = ScriptedClaude(Reading("erinnerung", "heute um 10 Uhr", "den Kuchen"))
     world = make_engine(script, wall_start=sent_at)
     script.wall, script.wall_cost = world.wall, 30.0
-    assert say(w, sentence, world.engine, now=sent_at) == NO_TIME_TEXT
+    assert say(w, sentence, world.engine, now=sent_at) == cli_text.NO_TIME_FOR_TEXT.format(text="den Kuchen")
     assert w.pending() == []
 
 
@@ -336,7 +335,7 @@ def test_e10_an_ordinary_error_in_read_never_reaches_the_app(w: World, monkeypat
     eng = engine_for(script, mono=mono)
     rc, channel, (audit, _) = run_app(w, eng, mono, [QUESTION])
     assert rc == 0
-    assert [o.text for o in channel.sent] == [UNKNOWN_TEXT]
+    assert [o.text for o in channel.sent] == [cli_text.DOWN_TEXT]
     assert audit == ["accepted"]
     assert eng.health.counts["own"] == 1
 
@@ -359,14 +358,14 @@ def test_e11_one_timeout_does_not_open_the_breaker_two_do_for_sixty_seconds(w: W
     script = ScriptedClaude(Failed("timeout"), READ_OFFER, Failed("timeout"), Failed("timeout"), READ_OFFER, mono=mono)
     script.cost = 30.0
     eng = engine_for(script, mono=mono)
-    assert say(w, QUESTION, eng) == UNKNOWN_TEXT  # one answer, no text in between
+    assert say(w, QUESTION, eng) == cli_text.DOWN_TEXT  # one answer, no text in between
     assert script.reads == 1
     mono.advance(5)
     assert say(w, QUESTION, eng, delay=5) == ASK  # one lost answer does not open it: the model is asked again
     assert script.reads == 2
     say(w, "nein", eng, delay=6)
-    assert say(w, "Wie geht es dir?", eng, delay=7) == UNKNOWN_TEXT  # lost
-    assert say(w, "Wie geht es dir?", eng, delay=8) == UNKNOWN_TEXT  # lost, now open
+    assert say(w, "Wie geht es dir?", eng, delay=7) == cli_text.DOWN_TEXT  # lost
+    assert say(w, "Wie geht es dir?", eng, delay=8) == cli_text.DOWN_TEXT  # lost, now open
     assert script.reads == 4
     opened = mono()
     for later in (0.0, 30.0, 59.9):
@@ -387,7 +386,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
         laundry = Reading("erinnerung", "in 1 Minute", "die Wäsche")
         script = ScriptedClaude(READ_OFFER, laundry, READ_OFFER, READ_OFFER)
         eng = engine_for(script)
-        assert say(world, QUESTION, eng) == cli_text.FIRST_CONTACT_TEXT + ASK
+        assert say(world, QUESTION, eng) == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{ASK}"
         assert say(world, "nein", eng, delay=1) == "Verworfen. Es wurde nichts gespeichert."
         assert say(world, "Pause", eng, delay=2).startswith("Pause bis ")
         assert say(world, "Kannst du mich in 1 Minute an die Wäsche erinnern?", eng, delay=3).startswith(
@@ -417,7 +416,7 @@ def test_e13_the_pause_hint_is_pinned() -> None:
     ("reading", "expected"),
     [
         (Reading("pause", None, None), "PAUSE_HINT"),
-        (Reading("hilfe", None, None), cli_text.HELP_TEXT),
+        (Reading("hilfe", None, None), f"{cli_text.HELP_TEXT}\n{cli_text.CLAUDE_NOTICE}"),
         (Reading("frage", None, None), UNKNOWN_TEXT),
         (Reading("unklar", None, None), UNKNOWN_TEXT),
     ],
@@ -526,6 +525,10 @@ def test_f4_the_help_is_never_greeted_and_every_other_first_answer_is(
         try:
             eng = engine_for(ScriptedClaude(READ_UNCLEAR)) if model_on else None
             hello = "" if greeted or text == "Hilfe" else cli_text.FIRST_CONTACT_TEXT
+            if eng is not None and text == "Hilfe":
+                answer += f"\n{cli_text.CLAUDE_NOTICE}"
+            elif eng is not None and hello:
+                hello += f"{cli_text.CLAUDE_NOTICE}\n"
             assert say(world, text, eng) == hello + answer
         finally:
             world.close()

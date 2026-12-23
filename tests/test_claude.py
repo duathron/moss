@@ -164,6 +164,9 @@ def send(*replies: Any, deadline: float = 120.0) -> tuple[Any, Factory, Any, Clo
 GOOD = Answer(REPLY, 400, 30)
 
 
+OTHER_CA_CUT = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+
+
 # ---- a loopback server, for what only a real socket shows ------------------------------------------------------------
 
 
@@ -558,6 +561,26 @@ def test_t25_a_bad_certificate_switches_the_transport_off() -> None:
     assert transport.send(BODY, 120.0) == Failed("cert") and len(factory.conns) == 1
 
 
+@pytest.mark.parametrize("damage", ["", "no list", OTHER_CA_CUT])
+def test_t25_a_damaged_list_of_authorities_switches_the_transport_off(
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "cert.pem"
+    file.write_text(damage)
+    paths = ssl.DefaultVerifyPaths(None, None, "A", str(file), "B", str(tmp_path / "certs"))  # type: ignore[arg-type]
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+    result, factory, transport, _ = send(ok())
+    file.write_text(OTHER_CA)  # mended: it stays off until the next start all the same
+    assert result == Failed("cert") == transport.send(BODY, 120.0) and factory.conns == []
+
+
+@pytest.mark.parametrize(("most", "sent"), [(1, 1), (2, 2)])
+def test_t25_without_a_second_request_left_there_is_no_retry(most: int, sent: int) -> None:
+    factory, clock = Factory(error(529), ok()), Clock()
+    result = make(factory, clock).send(BODY, 120.0, most)
+    assert len(factory.requests) == sent and result == (GOOD if sent == 2 else Failed("http"))
+
+
 @pytest.mark.parametrize(
     "first",
     [
@@ -600,6 +623,7 @@ WORKSPACE = "You have reached your specified workspace API usage limits. You wil
         error(400, ORG),
         error(400, WORKSPACE),
         error(429, "x", SPEND),
+        error(400, ORG + " x" * 4096),
         error(429, "x", SPEND, {"Retry-After": "1"}),
     ],
 )
@@ -626,8 +650,8 @@ def test_t25b_an_ordinary_error_is_no_reached_limit(reply: Resp) -> None:
     assert send(reply, ok())[0] == Failed("http")
 
 
-def test_t25b_at_most_4_kb_of_an_error_are_read_and_only_for_400_and_429() -> None:
-    for status, taken in ((400, 4096), (429, 4096), (402, 0), (404, 0), (500, 0)):
+def test_t25b_at_most_64_kb_of_an_error_are_read_and_only_for_400_and_429() -> None:
+    for status, taken in ((400, 65536), (429, 65536), (402, 0), (404, 0), (500, 0)):
         reply = Resp(status, b"x" * 100_000, {"x-should-retry": "false"})
         send(reply)
         assert reply.taken == taken, status
@@ -838,6 +862,72 @@ def test_t29_the_connection_that_breaks_off_in_the_body_is_retried_over_a_real_s
     assert len(server.seen) == 2 and server.seen[0] == server.seen[1]
 
 
+OK_LINE = b"HTTP/1.1 200 OK\r\n"
+WIRE_BODY = json.dumps(message()).encode()
+LENGTH = b"Content-Length: %d\r\n" % len(WIRE_BODY)
+CHUNKED = b"Transfer-Encoding: chunked\r\n"
+CHUNK = b"%x\r\n" % len(WIRE_BODY) + WIRE_BODY + b"\r\n"
+WIRE: dict[str, tuple[bytes, str, int]] = {
+    # what the server sends before it closes: (the bytes, the reason or "ok", how many requests it gets)
+    "no byte": (b"", "net", 2),
+    "cut in the status line": (b"HTTP/1.1 2", "http", 1),
+    "cut after the status line": (OK_LINE, "answer", 1),
+    "cut in the name of a header": (OK_LINE + b"Content-Le", "answer", 1),
+    "cut after the headers": (OK_LINE + LENGTH, "net", 2),
+    "cut in the body": (OK_LINE + LENGTH + b"\r\n" + WIRE_BODY[:50], "net", 2),
+    "cut in the body, no length": (OK_LINE + b"\r\n" + WIRE_BODY[:50], "answer", 1),
+    "whole, no length": (OK_LINE + b"\r\n" + WIRE_BODY, "ok", 1),
+    "chunks": (OK_LINE + CHUNKED + b"\r\n" + CHUNK + b"0\r\n\r\n", "ok", 1),
+    "cut in a chunk": (OK_LINE + CHUNKED + b"\r\n" + CHUNK[:50], "net", 2),
+    "no last chunk": (OK_LINE + CHUNKED + b"\r\n" + CHUNK, "net", 2),
+    "a chunk size that is no number": (OK_LINE + CHUNKED + b"\r\nzz\r\n" + WIRE_BODY, "net", 2),
+    "an endless status line": (b"HTTP/1.1 200 " + b"a" * 70_000 + b"\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "an endless header": (OK_LINE + b"X: " + b"a" * 70_000 + b"\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "too many headers": (OK_LINE + b"X: a\r\n" * 150 + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "endless 100 Continue": (b"HTTP/1.1 100 C\r\n\r\n" * 2000, "http", 1),
+    "one 100 Continue": (b"HTTP/1.1 100 C\r\n\r\n" + OK_LINE + LENGTH + b"\r\n" + WIRE_BODY, "ok", 1),
+    "no HTTP": (b"garbage\r\n\r\n", "http", 1),
+    "another protocol": (b"HTTP/2 200\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "a status of four digits": (b"HTTP/1.1 2000 OK\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "two lengths": (OK_LINE + LENGTH + b"Content-Length: 5\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length that goes on in the next line": (OK_LINE + LENGTH + b" 7\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length with a sign": (OK_LINE + b"Content-Length: +5\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length that is too short": (OK_LINE + b"Content-Length: 20\r\n\r\n" + WIRE_BODY, "answer", 1),
+}
+
+
+@pytest.mark.parametrize("name", sorted(WIRE))
+def test_t25_a_malformed_or_cut_answer_over_a_real_socket(name: str) -> None:
+    """A malformed answer is not asked for again: the first request may be billed. A lost connection is, once."""
+    data, want, requests = WIRE[name]
+    server = Server([(data, 0)], [(data, 0)])
+    transport = claude._Transport(KEY, connection_factory=server.factory, sleep=lambda seconds: None)
+    result = transport.send(BODY, time.monotonic() + 10)
+    assert result == (GOOD if want == "ok" else Failed(want))  # type: ignore[arg-type]
+    assert len(server.seen) == transport.stats()["requests"] == requests
+
+
+@pytest.mark.parametrize("fault", [MemoryError(MARK), UnicodeError(MARK), RuntimeError(MARK)])
+def test_t25_an_unexpected_error_is_internal_and_is_not_retried(fault: Exception) -> None:
+    result, factory, _, _ = send(fault, ok())
+    assert result == Failed("internal") and len(factory.requests) == 1 and factory.conns[0].closed
+
+
+@pytest.mark.parametrize("fault", [OSError(MARK), http.client.HTTPException(MARK), ValueError(MARK)])
+def test_t25_an_error_while_closing_does_not_cost_the_answer(fault: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = []
+
+    def close(self: Conn) -> None:
+        closed.append(self)
+        raise fault
+
+    monkeypatch.setattr(Conn, "close", close)
+    result, factory, _, _ = send()
+    assert result == GOOD and closed == factory.conns and len(factory.requests) == 1
+    assert send(error(500), ok())[0] == GOOD  # nor the retry
+    assert send(error(400))[0] == Failed("http")  # nor the reason
+
+
 def test_t29_no_call_lasts_longer_than_the_fixed_maximum() -> None:
     class Never(Resp):
         def read1(self, size: int = -1) -> bytes:
@@ -971,6 +1061,25 @@ def test_t29_the_handshake_gets_only_what_the_addresses_left(monkeypatch: pytest
     transport, start = claude._Transport(KEY), time.monotonic()
     assert transport.send(BODY, start + 1.5) == Failed("timeout")
     assert 1.4 < time.monotonic() - start < 1.9 and transport.stats()["requests"] == 0
+
+
+def test_t29_a_share_of_the_time_stays_for_the_handshake_when_the_last_address_is_slow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = TlsServer("silent")
+    resolve_to(monkeypatch, (REFUSES, 443), ("127.0.0.1", server.port))
+    connect = socket.create_connection
+
+    def slow(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[0] != REFUSES:
+            time.sleep(timeout * 0.9)  # answers just within its share
+        return connect(address, timeout)
+
+    monkeypatch.setattr(socket, "create_connection", slow)
+    sock = claude._dial((claude.HOST, 443), 1.0)
+    left = sock.gettimeout()
+    sock.close()
+    assert left is not None and 0.4 < left < 0.6
 
 
 def test_t29_the_time_of_the_name_lookup_counts_for_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:

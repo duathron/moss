@@ -540,6 +540,7 @@ def imports_of(source: str) -> set[str]:
 CLAUDE_CALLERS = {
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "thinking.py": frozenset({"OFF", "Answer", "Door", "Failed", "_Abort", "_strict_loads", "ask"}),
+    "scripts/thinking_cases.py": frozenset({"RUN_SETTINGS", "Answer", "Door", "Failed", "ask", "request_bytes"}),
     "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
 }
 # `from moss import claude`, so that the scan of the memory can tell `claude.ask` from `confirm.ask`. The module is

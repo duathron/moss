@@ -980,6 +980,7 @@ Cause = Literal[
     "filter",  # the filter or the last check let nothing out
     "memory",  # the names cannot be read, so nothing may leave until the memory is repaired; trying again is no use
     "health",  # what a parent wrote is about health: nothing was sent
+    "private",  # for a private plan moss writes nothing
     "unknown",  # no such plan for this person
     "over",  # the plan is done, rejected or expired, or changed while Claude was thinking
     "nothing",  # nothing is added to a plan that runs already
@@ -1148,6 +1149,17 @@ class _Sheet:
     def dated(self, label: str, title: str, day: date, last: date | None = None) -> str:
         """`titled`, but a day that the filter would hide is told as a distance: Christmas may be a birthday too."""
         return self._with_day(titled(label, title, day, last), day_text(day, last), _distance(day, last, self.today))
+
+    def with_hidden_day(self, label: str, title: str, day: date, last: date | None = None) -> str:
+        """For a text the family reads: a day the filter hides leaves as a placeholder, and the reply has it again.
+
+        Then without its weekday: that would tell something of the birthday.
+        """
+        short = f"{day:%d.%m.%Y}" + ("" if last is None or last == day else f" bis {last:%d.%m.%Y}")
+        full = f"{label}: {title}, {day_text(day, last)}"
+        sent = self._filtered([Piece(text=full, private=False, health=False, creator=NOBODY)])
+        seen = isinstance(sent, Filtered) and sent.texts[0].endswith(day_text(day, last))
+        return full if seen else f"{label}: {title}, {short}"
 
     def event(self, label: str, event: Event) -> str:
         text = event_text(label, event)
@@ -1923,3 +1935,55 @@ def think_pick(
         conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), words=(), now=now
     )
     return result if result.cause is None else without(result.cause, result.dropped_gifts)
+
+
+# ---- writing one text ------------------------------------------------------------------------------------------------
+
+MAX_WRITTEN: Final = 2000  # characters, the text and its gaps each
+
+
+@dataclass(frozen=True, repr=False)
+class Prepared:
+    """A text or a list a parent has asked for, and what is missing in it. It is shown and never stored."""
+
+    cause: Cause | None = None
+    text: str = ""
+    gaps: tuple[str, ...] = ()
+
+
+def prepare(
+    conn: sqlite3.Connection, door: claude.Door | None, number: int, order: str, *, asked_by: int, now: int
+) -> Prepared:
+    """Write what a parent has explicitly asked for, with the title, the day and the steps of a shared plan. One call.
+
+    Only the text is made: nothing is sent, ordered or stored. For a private plan or a check-up nothing leaves.
+    """
+    today = _today(now)
+    entry = memory.entry(conn, asked_by, number)
+    if entry is None or not isinstance(plan := entry.content, Plan):
+        return Prepared("unknown")
+    if entry.private:
+        return Prepared("private")
+    if entry.health or plan.kind == "checkup":
+        return Prepared("health")
+    if not _can_change(entry, today, now):
+        return Prepared("over")
+    try:
+        sheet = _Sheet(conn, "vorbereiten", None, today)
+    except ValueError:
+        return Prepared("memory")
+    if _is_health(sheet.names, *plan_texts(PROPOSED, plan), order):
+        return Prepared("health")
+    sheet.add(sheet.with_hidden_day(SUBJECT, plan.title, plan.target_on, plan.end_on))
+    for step in plan.steps:
+        if step.status != "dropped":
+            sheet.add(f"{STEP}: {step.text}, {'erledigt' if step.status == 'done' else 'offen'}")
+    sheet.add(ORDER + ":", order)
+    back = sheet.send(door)
+    if isinstance(back, str):
+        return Prepared(back)
+    text = back[1]["text"]
+    gaps = tuple(gap for gap in back[1]["luecken"] if gap)
+    if not 0 < len(text) <= MAX_WRITTEN or len("\n".join(gaps)) > MAX_WRITTEN:
+        return Prepared("answer")
+    return Prepared(None, text, gaps)

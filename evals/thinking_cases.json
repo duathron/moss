@@ -104,7 +104,7 @@
     },
     {
       "id": "P2", "lauf": "durchdenken", "heute": "2026-10-05", "zieltag": "2026-12-24", "geburtstag": false, "herkunft": "auftrag",
-      "notiz": "Die Geschenke kamen zu spät.",
+      "notiz": "Die Geschenke kamen zu spät.", "notiz_zu": "Weihnachten",
       "text": "Weihnachten planen: Geschenke besorgen und die Feiertage mit Oma Erna und der Familie von Jonas aufteilen."
     },
     {

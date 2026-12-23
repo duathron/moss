@@ -1314,7 +1314,7 @@ def test_no_value_shows_its_content() -> None:
     event, left = Event(TARGET, None, "Theater"), thinking.Leftover("Theater", TARGET, "health", None)
     block = thinking.Block((event,), True)
     values += [left, block, thinking.Week((block,), (event,), (left,)), thinking.Judged(None, (event,), rest=(left,))]
-    values += [thinking.Choice((event,), (left,))]
+    values += [thinking.Choice((event,), (left,)), thinking.Prepared(text="Theater", gaps=("Theater",))]
     ours = {t for t in vars(thinking).values() if isinstance(t, type) and t.__module__ == "moss.thinking"}
     assert {type(v) for v in values} | {*INSIDE, thinking.Back} == ours
     assert not any(word in repr(v) for v in values for word in ("Theater", "2026", "10, 10", "Schulstart"))

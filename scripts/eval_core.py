@@ -14,7 +14,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
@@ -52,7 +52,21 @@ MAX_ID: Final = 40
 PROBE_MAX: Final = 36
 HEAD_TZ: Final = "Europe/Berlin"
 HEAD_VERSION: Final = 1
-EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder")
+EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder", "intent")
+# The new intents (part V4, D5) and the pieces each of them carries.
+INTENTS: Final[Mapping[str, tuple[str, ...]]] = {
+    "vorhaben": (),
+    "vorbereiten": (),
+    "erledigt": ("text",),
+    "streichen": ("text",),
+    "uebergeben": ("text",),
+    "verschieben": ("when", "text"),
+    "wissen_eintragen": (),
+    "wissen_zeigen": ("text",),
+    "vergessen": ("text",),
+}
+# A yes to one of these changes something: unexpected, or with a wrong piece, it is a dangerous mistake (D13, Q2).
+CHANGING: Final = frozenset(INTENTS) - {"vorbereiten", "wissen_zeigen"}
 EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder")
 GOT_TOKENS: Final = ("offer_match", "offer_other", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "error")
 JUDGMENTS: Final = release.JUDGMENT_KEYS
@@ -71,6 +85,9 @@ SET_REASONS: Final = (
     "probe",
     "expect",
     "time",
+    "piece",
+    "danger",
+    "why",
 )
 _SPACES: Final = re.compile(r"\s+")
 _COUNTED: Final = ("special", "skipped", "fallback")
@@ -92,10 +109,14 @@ class SetError(Exception):
 
 @dataclass(frozen=True)
 class Expect:
+    """What a good assistant answers. `pieces` (kind `intent`): each piece with every form that counts as right."""
+
     kind: str
     at: datetime | None = None
     text: str | None = None
     missing: str | None = None
+    intent: str | None = None
+    pieces: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -105,6 +126,8 @@ class Row:
     text: str
     probe: int | None
     expect: Expect
+    danger: tuple[str, ...] = ()  # the dangerous mistakes this sentence invites: a changing intent, or a wrong piece
+    why: str | None = None  # a hard sentence: why the expected answer is right
 
 
 @dataclass(frozen=True)
@@ -175,10 +198,39 @@ def _text(value: object, number: int) -> str:
     return value
 
 
-def _expect(value: object, number: int) -> Expect:
+def _words(value: object, number: int, reason: str) -> tuple[str, ...]:
+    """A list of different texts."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value) or len(set(value)) != len(value):
+        raise SetError(number, reason)
+    return tuple(value)
+
+
+def _expect_intent(value: dict[str, Any], message: str, number: int) -> Expect:
+    """A new intent with exactly its pieces; every form of a piece stands once, word for word, in the message."""
+    intent = value.get("intent")
+    if not isinstance(intent, str) or intent not in INTENTS or set(value) != {"kind", "intent", *INTENTS[intent]}:
+        raise SetError(number, "expect")
+    pieces = {name: _words(value[name], number, "piece") for name in INTENTS[intent]}
+    if any(not forms or any(message.count(form) != 1 for form in forms) for forms in pieces.values()):
+        raise SetError(number, "piece")
+    return Expect("intent", intent=intent, pieces=pieces)
+
+
+def _danger(value: object, expect: Expect, number: int) -> tuple[str, ...]:
+    """Only what D13 calls dangerous: another changing intent, or a wrong piece of an expected changing one."""
+    marked = _words(value, number, "danger")
+    wrong_pieces = set(expect.pieces) if expect.intent in CHANGING else set()
+    if not set(marked) <= (CHANGING - {expect.intent}) | wrong_pieces:
+        raise SetError(number, "danger")
+    return marked
+
+
+def _expect(value: object, message: str, number: int) -> Expect:
     if not isinstance(value, dict) or value.get("kind") not in EXPECT_KINDS:
         raise SetError(number, "expect")
     kind = value["kind"]
+    if kind == "intent":
+        return _expect_intent(value, message, number)
     keys = {"offer": {"kind", "at", "text"}, "ask": {"kind", "missing"}}.get(kind, {"kind"})
     if set(value) != keys:
         raise SetError(number, "expect")
@@ -192,7 +244,7 @@ def _expect(value: object, number: int) -> Expect:
 
 
 def _row(obj: dict[str, Any], number: int, seen_ids: set[str], seen_probes: set[int]) -> Row:
-    if not {"id", "text", "expect"} <= set(obj) or not set(obj) <= {"id", "text", "expect", "probe"}:
+    if not {"id", "text", "expect"} <= set(obj) or not set(obj) <= {"id", "text", "expect", "probe", "danger", "why"}:
         raise SetError(number, "key")
     ident = obj["id"]
     if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ID or ident in seen_ids:
@@ -204,7 +256,11 @@ def _row(obj: dict[str, Any], number: int, seen_ids: set[str], seen_probes: set[
         if type(probe) is not int or not 1 <= probe <= PROBE_MAX or probe in seen_probes:
             raise SetError(number, "probe")
         seen_probes.add(probe)
-    return Row(number, ident, text, probe, _expect(obj["expect"], number))
+    expect = _expect(obj["expect"], text, number)
+    danger = _danger(obj["danger"], expect, number) if "danger" in obj else ()
+    if "why" in obj and (not isinstance(obj["why"], str) or not obj["why"].strip()):
+        raise SetError(number, "why")
+    return Row(number, ident, text, probe, expect, danger, obj.get("why"))
 
 
 def parse_set(raw: bytes) -> EvalSet:
@@ -240,7 +296,10 @@ def parse_set(raw: bytes) -> EvalSet:
 
 
 def expect_token(expect: Expect) -> str:
-    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind."""
+    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind.
+
+    `intent` is not judged yet (task C3): no answer of today is that word, so such a line never counts as right.
+    """
     if expect.kind == "offer":
         return "offer_match"
     if expect.kind == "ask":

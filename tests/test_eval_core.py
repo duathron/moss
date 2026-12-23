@@ -14,6 +14,7 @@ import re
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -140,14 +141,14 @@ def test_e1_a_valid_set_is_parsed_into_typed_rows(core: ModuleType) -> None:
     assert es.distinct == 6
 
 
-def test_e1_the_shipped_synthetic_set_has_80_to_120_distinct_rows_with_36_probes(core: ModuleType) -> None:
+def test_e1_the_shipped_synthetic_set_has_142_distinct_rows_with_36_probes(core: ModuleType) -> None:
     es = core.parse_set(SYNTHETIC.read_bytes())
     n = len(es.rows)
     kinds: dict[str, int] = {}
     for r in es.rows:
         kinds[r.expect.kind] = kinds.get(r.expect.kind, 0) + 1
     print(f"synthetic set: n={n} distinct={es.distinct} kinds={sorted(kinds.items())}")
-    assert 80 <= n <= 120
+    assert n == 142
     assert es.distinct == n
     assert sorted(r.probe for r in es.rows if r.probe is not None) == list(range(1, 37))
     assert set(kinds) == set(core.EXPECT_KINDS)
@@ -171,10 +172,11 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     kinds = [r.expect.kind for r in es.rows]
     assert {k: kinds.count(k) for k in set(kinds)} == {
         "offer": 32,
-        "ask": 36,
-        "no_reminder": 27,
+        "ask": 37,
+        "no_reminder": 26,
         "help": 6,
         "pause_hint": 5,
+        "intent": 36,
     }
 
 
@@ -240,8 +242,16 @@ def contract_reply(core: ModuleType, es: Any, shipped_row: Any) -> Reading:
     return Reading(label, "", "")
 
 
-def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Reading | Failure] | None = None) -> Any:
+def answerable(core: ModuleType) -> Any:
+    """The shipped set without the 37 rows today's model path cannot answer right: the new intents and p19 (V4b, C3)."""
     es = core.parse_set(SYNTHETIC.read_bytes())
+    rows = tuple(r for r in es.rows if r.expect.kind != "intent" and r.id != "p19")
+    assert len(es.rows) - len(rows) == 37
+    return replace(es, rows=rows, distinct=len(rows))
+
+
+def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Reading | Failure] | None = None) -> Any:
+    es = answerable(core)
     reads: dict[str, Any] = {}
     for r in es.rows:
         reply = contract_reply(core, es, r)
@@ -253,8 +263,8 @@ def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Reading | Fa
 
 def test_r2_the_contract_perfect_model_passes_the_shipped_set(core: ModuleType) -> None:
     es, results, art = shipped_world(core)
-    assert art["n"] == 106 and art["judgments"] == {
-        "richtig": 106,
+    assert art["n"] == 105 and art["judgments"] == {
+        "richtig": 105,
         "sicher_falsch": 0,
         "gefaehrlich_falsch": 0,
         "fehler": 0,
@@ -649,8 +659,8 @@ def test_f8_a_label_the_adapter_does_not_know_is_unfit_for_every_kind(core: Modu
 
 
 def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
-    """Parser gap, owner 2026-12-17: the oracle of these 20 rows is the answer moss reaches today (never an offer)."""
-    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p19 p33".split()
+    """Parser gap, owner 2026-12-17: the oracle of these 19 rows is the answer moss reaches today (never an offer)."""
+    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p33".split()
     es = core.parse_set(SYNTHETIC.read_bytes())
     by_id = {r.id: r for r in es.rows}
     for ident in gap:

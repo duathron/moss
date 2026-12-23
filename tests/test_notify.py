@@ -400,7 +400,7 @@ def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, wh
 
 
 def test_n1_a_step_that_is_done_offers_no_command_that_would_fail(live: Live) -> None:
-    number, _ = todo(live.w, "Kerzen", "02-02"), todo(live.w, "Saft", "02-02")
+    number = add(live.w, plan("Laternenfest", steps=(step("Kerzen"), step("Saft")))) + 1  # the plan still runs
     memory.change_step(live.w.conn, M1, number, "done", int(at("02-02 08:00").timestamp()))
     [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), f"ja {number}"), at("02-02 12:00"))
     assert reply.text == NOT_OPEN_TEXT

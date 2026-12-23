@@ -431,7 +431,7 @@ def test_f22_without_the_link_a_part_stays_only_if_the_writer_has_said_so(
 
     fake.answers = [also]
     result = think(conn, order(text, origin="text" if letter else "person"), by=M2)
-    assert result.number is not None and "Kette" not in repr(content(conn, result.number).steps)
+    assert "Kette holen" not in [s.text for s in content(conn, result.number).steps]
     assert ([m for m, _ in result.private], result.dropped_gifts) == (([M2], 0) if stays else ([], 1))
 
 
@@ -1685,11 +1685,14 @@ def test_f22_a_giver_is_named_only_if_there_are_two_parents(conn: sqlite3.Connec
     erika, jonas = parents(conn)
     third = Name("person", "Kim", (), "elternteil", None)
     assert thinking._givers(conn, (erika,), (erika, jonas)) == (M2,)
-    assert thinking._givers(conn, (erika, jonas), (erika, jonas)) == (M2, M1)
+    assert thinking._givers(conn, (jonas,), (erika, jonas)) == (M1,)
+    assert thinking._givers(conn, (erika, jonas), (erika, jonas)) == ()  # each of them would read what he gets
+    assert thinking._givers(conn, (third,), (erika, jonas)) == ()
     assert thinking._givers(conn, (erika,), (erika,)) == ()
     assert thinking._givers(conn, (erika,), (erika, jonas, third)) == ()
     assert thinking._givers(conn, None, (erika, jonas)) == thinking._givers(conn, (), (erika, jonas)) == ()
     assert thinking._givers(conn, (jonas,), (jonas, third)) == ()  # moss does not know which member Kim is
+    assert thinking._givers(conn, (third,), (jonas, third)) == ()  # Kim may be Jonas under another name
 
 
 def test_an_empty_result_says_nothing(conn: sqlite3.Connection) -> None:

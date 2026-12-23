@@ -271,7 +271,9 @@ def test_f24_the_birthday_of_a_parent_needs_the_other_one(conn: sqlite3.Connecti
     choice = thinking.choose(conn, Week((), (), ()), [judged])
     # the day is no secret, only the present is
     assert choice == Choice((), (Leftover("Geburtstag von Erika", erika.day, "whom", None),))
-    link(conn, "Jonas Muster")
+    link(conn, "Jonas Muster")  # Erika may still be Jonas under another name: moss cannot know
+    assert thinking.choose(conn, Week((), (), ()), [judged]) == choice
+    link(conn, "Erika Muster", "Jonas Muster")
     assert thinking.choose(conn, Week((), (), ()), [judged]).picks == (erika,)
 
 
@@ -532,7 +534,9 @@ def test_f22_the_one_who_gets_a_present_never_reads_its_title(
         return found
 
     assert readers() == [(), (), None]
-    link(conn, "Erika Muster")
+    link(conn, "Erika Muster")  # who gives is not enough, moss has to know who gets it too
+    assert readers() == [(), (), None]
+    link(conn, "Erika Muster", "Jonas Muster")
     assert readers() == [(M1,), (), None]
 
 

@@ -1,0 +1,371 @@
+"""Part W3-0: what goes with a forgotten check-up, child or name, and what stays (rows F21 to F23 and F38)."""
+
+import ast
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from confirm_world import M1, M2, NOW, World, put_row
+from memory_world import active, add, dump, person, plan, rhythm, set_status, step, stock
+from test_memory_forget import count, rows
+from test_memory_steps import Failing
+
+from moss import checkups, confirm, memory, privacy
+from moss.memory import SHARED, Fact, Plan, Word
+from moss.scheduler import TZ
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Iterator[World]:
+    world = World(tmp_path)
+    yield world
+    world.close()
+
+
+BORN = date(2022, 9, 15)  # U9 from 15.08.2027 to 14.03.2028
+START = date(2027, 7, 4)
+
+
+def at(day: date) -> int:
+    return int(datetime(day.year, day.month, day.day, 17, tzinfo=TZ).timestamp())
+
+
+def child(w: World, name: str = "Lena", **changes: Any) -> int:
+    return active(w.conn, person(name, **{"nicknames": (), "born_on": BORN, **changes}))
+
+
+def due(w: World, day: date) -> list[tuple[int | None, str]]:
+    """What V10 does: the forgotten check-ups come from the store. The new proposals as (child, check-up)."""
+    made = checkups.propose_due(w.conn, forgotten=memory.checkup_marks(w.conn), now=at(day))
+    found = [memory.entry(w.conn, SHARED, n) for n in made]
+    return [(e.content.about, e.content.occasion) for e in found if e is not None and isinstance(e.content, Plan)]
+
+
+def exam(about: int | None, name: str = "U9", title: str = "", **changes: Any) -> Plan:
+    return plan(title or name, kind="checkup", occasion=name, about=about, **changes)
+
+
+def every_status(w: World, content: Plan) -> list[int]:
+    """The same check-up proposed, active, done, rejected, and as an expired copy."""
+    numbers = [add(w.conn, content, health=True) for _ in range(5)]
+    for number, status in zip(numbers, ("proposed", "active", "done", "rejected"), strict=False):
+        set_status(w.conn, number, status)
+    assert memory.mark_asked_again(w.conn, SHARED, numbers[4], 0)
+    return numbers
+
+
+def left(w: World, numbers: list[int]) -> list[int]:
+    return [n for n in numbers if w.conn.execute("SELECT 1 FROM entry WHERE id = ?", (n,)).fetchone()]
+
+
+def forget(w: World, number: int, who: int = M1) -> None:
+    """The real way: the short question and the yes."""
+    assert confirm.ask(w.conn, who, "forget", NOW, entry_id=number)
+    assert confirm.answer(w.conn, who, "ja", NOW).outcome == "forgotten"
+
+
+# F21
+
+
+def test_f21_a_forgotten_check_up_never_comes_back(w: World) -> None:
+    lena, emil = child(w), child(w, "Emil")
+    assert due(w, START) == [(lena, "U9"), (emil, "U9")]
+    number = next(e.id for e in memory.entries(w.conn, SHARED, "plan", "proposed"))
+    forget(w, number)
+    assert memory.checkup_marks(w.conn) == {f"checkup-{lena}-9"}
+    for week in range(54):
+        made = due(w, START + timedelta(weeks=week))
+        assert (lena, "U9") not in made
+    # a corrected birthday gives the child a new number, and other days for the U9
+    fact = memory.entry(w.conn, SHARED, lena)
+    assert fact is not None and isinstance(fact.content, Fact)
+    later = replace(fact.content, born_on=date(2023, 9, 15))
+    new = memory.propose_change(w.conn, M1, lena, later, health=False, now=NOW)
+    assert confirm.answer(w.conn, M2, f"ja {new}", NOW).outcome == "activated"
+    assert memory.checkup_marks(w.conn) == {f"checkup-{new}-9"}
+    seen = [made for week in range(54) for made in due(w, date(2028, 7, 2) + timedelta(weeks=week))]
+    assert [made for made in seen if made[0] == new] == []
+
+
+def test_f21_a_no_forgets_nothing_and_sets_no_marker(w: World) -> None:
+    lena = child(w)
+    number = add(w.conn, exam(lena), health=True)
+    assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=number)
+    before = dump(w.conn)
+    assert confirm.answer(w.conn, M1, "nein", NOW).outcome == "kept"
+    assert memory.checkup_marks(w.conn) == frozenset()
+    assert left(w, [number]) == [number]
+    assert [line for line in before if '"question"' not in line] == [x for x in dump(w.conn) if '"question"' not in x]
+
+
+def test_f21_all_shared_copies_go_and_nothing_else(w: World) -> None:
+    lena, emil = child(w), child(w, "Emil")
+    shared = every_status(w, exam(lena))
+    kept = [
+        *every_status(w, exam(emil)),
+        *every_status(w, exam(lena, "U8")),
+        *every_status(w, exam(None)),
+        add(w.conn, exam(lena), private=True, health=True),
+        add(w.conn, exam(lena), private=True, health=True, by=M2),
+        add(w.conn, plan("U9", occasion="U9", about=lena)),
+    ]
+    forget(w, shared[1])
+    assert left(w, shared) == []
+    assert left(w, [lena, emil, *kept]) == [lena, emil, *kept]
+    assert memory.checkup_marks(w.conn) == {f"checkup-{lena}-9"}
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+def test_f21_a_private_check_up_goes_alone_and_silences_nobody(w: World, who: int) -> None:
+    lena = child(w)
+    secret = add(w.conn, exam(lena), private=True, health=True, by=who)
+    shared = every_status(w, exam(lena))
+    forget(w, secret, who)
+    assert left(w, [secret, *shared]) == shared
+    assert memory.checkup_marks(w.conn) == frozenset()
+
+
+@pytest.mark.parametrize("content", [exam(None), exam(1, "Zahnarzt"), plan("U9", occasion="U9", about=1)])
+def test_f21_anything_else_goes_alone_without_a_marker(w: World, content: Plan) -> None:
+    assert child(w) == 1
+    first, second = (add(w.conn, content, health=True) for _ in range(2))
+    forget(w, first)
+    assert left(w, [first, second]) == [second]
+    assert memory.checkup_marks(w.conn) == frozenset()
+
+
+@pytest.mark.parametrize("target", ["check-up", "child"])
+def test_f21_a_stop_anywhere_leaves_all_of_it(w: World, target: str) -> None:
+    lena = child(w)
+    exams = every_status(w, exam(lena))
+    active(w.conn, Word("Lena"))
+    memory.set_marker(w.conn, f"checkup-{lena}-8", "1")
+    before = dump(w.conn)
+    stopped = 0
+    for n in range(1, 999):
+        failing: Any = Failing(w.conn, n)
+        w.conn.execute("BEGIN IMMEDIATE")
+        try:
+            memory.forget(failing, M1, entry_id=lena if target == "child" else exams[0])
+        except sqlite3.OperationalError:
+            assert dump(w.conn) == before
+            stopped += 1
+        w.conn.execute("COMMIT")
+        if not failing.hit:
+            break
+    assert stopped > 5
+    assert left(w, exams) == []
+
+
+# F22
+
+
+def test_f22_a_forgotten_child_leaves_nothing_that_names_it(w: World) -> None:
+    lena = child(w, "Quirlinde", nicknames=("Quirli",))
+    emil = child(w, "Emil")
+    gone = [
+        *every_status(w, exam(lena, title="U9 Quirlinde", steps=(step("mit Quirli hingehen"),))),
+        add(w.conn, exam(lena, "Zahnarzt", "Quirlinde zum Zahnarzt"), health=True, by=M2),
+        memory.propose_change(w.conn, M1, lena, person("Quirlindis", born_on=BORN), health=False, now=NOW),
+    ]
+    gone += [
+        active(w.conn, Word("Quirlchen", source_entry=gone[1])),
+        add(w.conn, Word("Quirlspiel", source_entry=gone[4]), private=True, by=M2),
+        active(w.conn, Word("Quirli")),
+    ]
+    set_status(w.conn, name_word := add(w.conn, Word("quirlinde"), private=True, by=M2), "rejected")
+    gone.append(name_word)
+    kept = [
+        emil,
+        *every_status(w, exam(emil)),
+        add(w.conn, exam(lena), private=True, health=True, by=M2),
+        add(w.conn, exam(lena), private=True, health=True),
+        add(w.conn, plan("Fest", about=lena)),
+        active(w.conn, Word("Halskette")),
+    ]
+    put_row(w.conn, 1, None, text="Schuhe kaufen")
+    for number in (lena, *gone):
+        memory.set_marker(w.conn, f"asked-{M1}-{number}", "2027-01-10")
+        memory.set_marker(w.conn, f"shown-{M2}-{number}", "2027-01-10")
+    memory.set_marker(w.conn, f"checkup-{lena}-8", "1")
+    assert count(w.path, "Quirl") > 0
+    forget(w, lena)
+    assert left(w, [lena, *gone]) == []
+    assert left(w, kept) == kept
+    assert rows(w, "reminder") == 1
+    assert w.conn.execute("SELECT key FROM app_meta").fetchall() == []
+    assert count(w.path, "Quirl") + count(w.path, "quirl") == 0
+    # what stays about the child has lost it
+    assert [memory.entry(w.conn, who, n).content.about for who, n in ((M2, kept[6]), (M1, kept[7]), (M1, kept[8]))] == [
+        None
+    ] * 3
+
+
+def test_f22_nothing_private_of_the_other_is_told_or_deleted(w: World) -> None:
+    """The check-up of the other parent and their open question stay, and the answer is the same with and without."""
+    lena = child(w)
+    secret = [
+        add(w.conn, exam(lena, title="Lena heimlich"), private=True, health=True, by=M2),
+        add(w.conn, Word("Lena"), private=True, by=M2),
+    ]
+    assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=lena)
+    told = confirm.answer(w.conn, M1, "ja", NOW)
+    assert left(w, secret) == secret
+    assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=child(w))
+    w.conn.execute("DELETE FROM entry WHERE id IN (?, ?)", secret)
+    assert confirm.answer(w.conn, M1, "ja", NOW) == told
+
+
+def test_f22_an_open_question_goes_if_the_person_can_see_it(w: World) -> None:
+    lena = child(w)
+    own = add(w.conn, Word("Lena"), private=True)
+    shared = add(w.conn, Word("Lena"), by=M2)
+    forget(w, lena)
+    assert left(w, [shared, own]) == []
+
+
+def test_f22_a_check_up_of_a_proposed_change_goes_with_the_child(w: World) -> None:
+    lena = child(w)
+    change = memory.propose_change(w.conn, M1, lena, person(born_on=BORN), health=False, now=NOW)
+    number = add(w.conn, exam(change), health=True)
+    forget(w, lena)
+    assert left(w, [lena, change, number]) == []
+
+
+def test_f22_a_proposed_change_of_a_child_goes_alone(w: World) -> None:
+    lena = child(w)
+    exams = every_status(w, exam(lena))
+    word = active(w.conn, Word("Lena"))
+    change = memory.propose_change(w.conn, M1, lena, person(born_on=BORN), health=False, now=NOW)
+    forget(w, change)
+    assert left(w, [lena, *exams, word, change]) == [lena, *exams, word]
+
+
+def test_f22_the_check_ups_stay_when_the_person_is_no_child(w: World) -> None:
+    oma = child(w, "Olga", role="relative")
+    exams = every_status(w, exam(oma))
+    forget(w, oma)
+    assert left(w, [oma, *exams]) == exams
+
+
+# F23
+
+
+def hidden(w: World, text: str) -> bool:
+    """Does the filter hide the name in `text` from Claude, with the words confirmed so far?"""
+    piece = privacy.Piece(text=text, private=False, health=False, creator=M1)
+    out = privacy.outgoing(
+        "wochenausblick",
+        (piece,),
+        names=(),
+        plain_words=memory.plain_words(w.conn),
+        asked_by=None,
+        today=date(2027, 1, 17),
+        birthday=None,
+    )
+    assert isinstance(out, privacy.Filtered)
+    return text not in out.texts
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
+    pet = active(w.conn, Fact("animal", "Struppi", ("Struppel",)))
+    word = active(w.conn, Word("Struppi"), private=True, by=who)
+    nick = active(w.conn, Word("Struppel"), by=M2)
+    assert not hidden(w, "Struppi bürsten")
+    forget(w, pet)
+    assert left(w, [word, nick]) == []
+    assert hidden(w, "Struppi bürsten") and hidden(w, "Struppel bürsten")
+
+
+@pytest.mark.parametrize("status", ["active", "rejected"])
+@pytest.mark.parametrize(
+    ("kind", "name", "word", "goes"),
+    [
+        ("person", "Mika Koch", "Koch", True),
+        ("person", "Mika Koch", "KOCH", True),
+        ("person", "Mika Koch", "Mika Koch", True),
+        ("person", "Mika Koch", "Mik", False),
+        ("person", "Mika Koch", "a K", False),
+        ("person", "Mika Koch", "Mikado", False),
+        ("person", "Anna-Lena", "Lena", True),
+        ("person", "Anna-Lena", "Anna-Lena", True),
+        ("animal", "Größchen", "GRÖSSCHEN", True),
+        ("place", "Im Winkel", "Winkel", True),
+        ("institution", "Kita Sonnenschein", "Sonnenschein", True),
+        ("practice", "Praxis Dr. Weiß", "Weiss", True),
+        ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
+    ],
+)
+def test_f23_only_a_whole_part_of_the_name_goes(
+    w: World, kind: Any, name: str, word: str, goes: bool, status: str
+) -> None:
+    fact = active(w.conn, Fact(kind, name, role="other" if kind == "person" else None))
+    answer = add(w.conn, Word(word), private=True, by=M2)
+    set_status(w.conn, answer, status)
+    forget(w, fact)
+    assert left(w, [answer]) == ([] if goes else [answer])
+
+
+@pytest.mark.parametrize("status", ["proposed", "active"])
+@pytest.mark.parametrize("other", [("Anna Muster", ()), ("Anna", ("Muster",)), ("Muster-Winkel", ())])
+def test_f23_a_word_of_another_name_stays(w: World, other: tuple[str, tuple[str, ...]], status: str) -> None:
+    mika = active(w.conn, person("Mika Muster", nicknames=(), role="parent"))
+    set_status(w.conn, add(w.conn, person(other[0], nicknames=other[1])), status)
+    family, own = active(w.conn, Word("Muster")), active(w.conn, Word("Mika"))
+    active(w.conn, Fact("circumstance", "Mika und Muster"))  # a sentence is no name
+    forget(w, mika)
+    assert left(w, [family, own]) == [family]
+
+
+def test_f23_the_words_of_other_things_stay(w: World) -> None:
+    word = active(w.conn, Word("Katzenfutter"), private=True)
+    for content in (stock(), rhythm("Katzenfutter"), plan("Katzenfutter")):
+        forget(w, active(w.conn, content))
+    second = active(w.conn, Word("Katzenfutter"), private=True, by=M2)
+    forget(w, word)
+    assert left(w, [word, second]) == [second]
+
+
+# F38
+
+
+def test_f38_the_marker_is_made_in_one_place(w: World) -> None:
+    lena = child(w)
+    for number, name in enumerate(("U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9", "U10", "U7a", "J1"), 1):
+        entry = memory.entry(w.conn, SHARED, add(w.conn, exam(lena, name), health=True))
+        assert entry is not None
+        before = memory.checkup_marks(w.conn)
+        forget(w, entry.id)
+        (key,) = memory.checkup_marks(w.conn) - before
+        assert key == f"checkup-{lena}-{number}" == memory.checkup_key(lena, name) == checkups.forget_key(entry)
+    assert {e.name for e in checkups.EXAMS} == set(memory.CHECKUP_NUMBERS)
+    assert memory.checkup_key(lena, "Zahnarzt") is None
+
+
+@pytest.mark.parametrize("name", [e.name for e in checkups.EXAMS if e.name not in checkups.NOT_PROPOSED])
+def test_f38_the_marker_of_forget_holds_back_exactly_this_check_up(w: World, name: str) -> None:
+    born = date(2026, 1, 15) if name != "U10" else date(2018, 1, 15)
+    lena = child(w, born_on=born)
+    window = checkups.window(next(e for e in checkups.EXAMS if e.name == name), born)
+    assert window is not None
+    day = window.latest
+    w.conn.execute("BEGIN")
+    without = due(w, day)
+    w.conn.execute("ROLLBACK")
+    assert (lena, name) in without
+    forget(w, add(w.conn, exam(lena, name), health=True))
+    assert due(w, day) == [made for made in without if made != (lena, name)]
+
+
+def test_f38_memory_never_imports_the_check_ups() -> None:
+    tree = ast.parse(Path(memory.__file__).read_text(encoding="utf-8"))
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names |= {getattr(node, "module", None) or "", *(alias.name for alias in node.names)}
+    assert "moss" in names and not [name for name in names if "checkups" in name]

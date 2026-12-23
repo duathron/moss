@@ -34,6 +34,21 @@ _MARKER_KEY: Final = re.compile(
     "|".join(form.replace("*", _NUMBER).replace("{}", _NUMBER) for form in (*_ENTRY_MARKERS, *_OTHER_MARKERS))
     + "|success-[0-9]{4}-[0-9]{2}"
 )
+# The number of each check-up of a child in its marker. Stored, so it never changes.
+CHECKUP_NUMBERS: Final = {
+    "U1": 1,
+    "U2": 2,
+    "U3": 3,
+    "U4": 4,
+    "U5": 5,
+    "U6": 6,
+    "U7": 7,
+    "U8": 8,
+    "U9": 9,
+    "U10": 10,
+    "U7a": 11,
+    "J1": 12,
+}
 _MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
 
 Viewer = int | Literal["shared"]
@@ -592,19 +607,94 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         return Decision("rejected", found.kind, label(found.content))
 
 
+def checkup_key(child: int, occasion: str) -> str | None:
+    """The marker of a forgotten check-up of this child; None for an occasion that is no U or J check-up."""
+    number = CHECKUP_NUMBERS.get(occasion)
+    return None if number is None else f"checkup-{child}-{number}"
+
+
+def forget_key(e: Entry) -> str | None:
+    """The marker that ends this check-up when it is forgotten; None for anything but a U or J check-up of a child.
+
+    None too for a private one: the marker would end the check-up for the other parent, who knows nothing of it.
+    """
+    plan = e.content
+    if e.private or not isinstance(plan, Plan) or plan.kind != "checkup" or plan.about is None:
+        return None
+    return checkup_key(plan.about, plan.occasion)
+
+
+def _shared_checkups(conn: sqlite3.Connection, child: int) -> list[tuple[int, str]]:
+    """Number and occasion of every shared check-up of the child, whatever became of it."""
+    rows = conn.execute(
+        "SELECT p.entry_id, p.occasion FROM plan p JOIN entry e ON e.id = p.entry_id "
+        "WHERE p.about = ? AND p.kind = 'checkup' AND e.private = 0",
+        (child,),
+    )
+    return rows.fetchall()
+
+
+def _phrase(text: str) -> str:
+    """The words of a text, folded, with a space around each: a name contains only whole parts of itself."""
+    return f" {' '.join(re.findall(r'\w+', leakcheck.fold(text)))} "
+
+
+def _same_words(conn: sqlite3.Connection, member_id: int, entry_id: int) -> list[int]:
+    """The word entries that are a part of this name (or of an open change of it) and of no other name.
+
+    A word stored as ordinary would let the forgotten name out to Claude. So every answered one goes, also a private
+    one of the other parent. A question that is still open goes only if this person can see it.
+    """
+    going = _goes_with(conn, entry_id)
+    mine, others = [], []
+    for number, name, nicknames in conn.execute(
+        "SELECT entry_id, name, nicknames FROM fact WHERE kind <> 'circumstance'"
+    ):
+        (mine if number in going else others).extend(_phrase(n) for n in (name, *_to_lines(nicknames)))
+    found = []
+    rows = conn.execute("SELECT w.entry_id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
+    for number, word, status in rows.fetchall():
+        part = _phrase(word)
+        if any(part in name for name in mine) and not any(part in name for name in others):
+            if status != "proposed" or entry(conn, member_id, number) is not None:
+                found.append(number)
+    return found
+
+
+def _forget_entry(conn: sqlite3.Connection, member_id: int, found: Entry) -> None:
+    """The entry with what would bring it back or still name it. The rest stays, above all what is private.
+
+    - A shared U or J check-up of a child: its marker is set, and all shared copies of the same check-up go.
+    - A child: all its shared check-ups and the words of its name. Any other name: only the words.
+    """
+    content, also = found.content, []
+    key = forget_key(found)
+    if key is not None and isinstance(content, Plan) and content.about is not None:
+        set_marker(conn, key, "1")
+        also = [n for n, occasion in _shared_checkups(conn, content.about) if occasion == content.occasion]
+    elif isinstance(content, Fact) and content.kind != "circumstance":
+        if content.role == "child":
+            also = [n for person in _goes_with(conn, found.id) for n, _ in _shared_checkups(conn, person)]
+        also += _same_words(conn, member_id, found.id)
+    for number in (*also, found.id):
+        _delete(conn, number)
+
+
 def forget(
     conn: sqlite3.Connection, member_id: int, *, entry_id: int | None = None, reminder_id: int | None = None
 ) -> bool:
-    """Delete an entry, or a reminder with every copy `später` made of it (same member, same text).
+    """Delete an entry with what belongs to it (`_forget_entry`), or a reminder with every copy `später` made of it
+    (same member, same text).
 
     The rows go here, the bytes in the file only with `scrub`, which cannot run inside a transaction: the mark that it
     is due is part of this one.
     """
     with _transaction(conn):
         if entry_id is not None:
-            if entry(conn, member_id, entry_id) is None:
+            found = entry(conn, member_id, entry_id)
+            if found is None:
                 return False
-            _delete(conn, entry_id)
+            _forget_entry(conn, member_id, found)
         else:
             row = conn.execute(
                 "SELECT text FROM reminder WHERE id = ? AND member_id = ?", (reminder_id, member_id)

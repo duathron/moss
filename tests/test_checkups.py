@@ -894,8 +894,7 @@ def test_o11_a_forgotten_child_gets_nothing_new(world: World) -> None:
     assert memory.forget(world.conn, M1, entry_id=lena)
     for day in sundays(start, date(2028, 7, 2)):
         assert due(world, day) == ()
-    (left,) = stored(world)
-    assert (left.id, left.status, checkup(left).about) == (number, "active", None)
+    assert stored(world) == []  # the running one went with the child
 
 
 def test_o3_another_plan_about_the_child_is_no_check_up(world: World) -> None:

@@ -546,28 +546,55 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
 def _goes_with(conn: sqlite3.Connection, entry_id: int, viewer: int | None = None) -> list[int]:
     """The entry and all that must not stay without it. With a viewer only over entries that this person may see.
 
-    - Its open replacements, and the words that came from any of them.
-    - With an answered word every other answer of the same folded form: a "no" holds back the "yes" of the other parent
-      (`plain_words`), and left alone the "yes" would let the word out to Claude.
+    Its open replacements, the words that came from any of them, and with each answered word what `_held_back` says.
+    A word that came from another word stays: a "no" goes only for a reason of its own.
     """
     found = [entry_id]
     for number in found:  # grows on the way
         rows = conn.execute(
-            "SELECT id FROM entry WHERE replaces = ?1 UNION SELECT entry_id FROM word WHERE source_entry = ?1 "
-            "UNION SELECT s.entry_id FROM word w JOIN entry e ON e.id = w.entry_id JOIN word s ON s.folded = w.folded "
-            "JOIN entry o ON o.id = s.entry_id "
-            "WHERE w.entry_id = ?1 AND e.status <> 'proposed' AND o.status <> 'proposed'",
+            "SELECT id FROM entry WHERE replaces = ?1 UNION SELECT w.entry_id FROM word w "
+            "JOIN entry e ON e.id = w.source_entry WHERE w.source_entry = ?1 AND e.kind <> 'word'",
             (number,),
         )
-        new = [row[0] for row in rows.fetchall() if row[0] not in found]
+        new = [n for n in (*(row[0] for row in rows.fetchall()), *_held_back(conn, number)) if n not in found]
         found += [n for n in new if viewer is None or entry(conn, viewer, n) is not None]
     return found
+
+
+def _held_back(conn: sqlite3.Connection, number: int) -> list[int]:
+    """Every "yes" (an ordinary word), of both parents, that must not outlive this answer.
+
+    A "no" (a name) also hides the other spellings of its name. Left alone, a "yes" to one of them would let it out to
+    Claude. A "no" is never in the list: it only protects.
+    """
+    answer = conn.execute(
+        "SELECT w.word, w.folded, e.status FROM word w JOIN entry e ON e.id = w.entry_id "
+        "WHERE e.id = ? AND e.status <> 'proposed'",
+        (number,),
+    ).fetchone()
+    if answer is None:
+        return []
+    word, folded, status = answer
+    rows = conn.execute(
+        "SELECT w.entry_id, w.word, w.folded FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'active'"
+    )
+
+    # called "Quimbels", the name may be "Quimbel"; "As" is not every word with an a in it
+    base = word.removesuffix("s") if len(word) > 2 else word
+    name = [privacy.Name("person", word, (base,), "", None)]
+
+    def is_hidden_by_it(other: str) -> bool:
+        return privacy.is_around(other, name) or _is_linked(other, name)
+
+    return [
+        n for n, other, form in rows.fetchall() if form == folded or (status == "rejected" and is_hidden_by_it(other))
+    ]
 
 
 def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
     """The entry with its steps and questions, and all that goes with it, each with the markers of its number."""
     going = _goes_with(conn, entry_id)
-    for number in going:  # all these words go too, but no order of deleting fits every chain
+    for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
         for form in _ENTRY_MARKERS:

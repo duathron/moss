@@ -1,10 +1,12 @@
 """Part W3-0: what goes with a forgotten check-up, child or name, and what stays (rows F21 to F23 and F38)."""
 
 import ast
+import itertools
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -404,6 +406,37 @@ def sent(w: World, word: str) -> str:
     return out.texts[0]
 
 
+def lists(w: World, facts: bool) -> list[tuple[list[privacy.Name], list[str]]]:
+    """(names, ordinary words) for the filter. A word that a parent has called a name is a name, as V4a does it."""
+
+    def words(status: Any) -> set[str]:
+        found = {e.id: e.content for who in (M1, M2) for e in memory.entries(w.conn, who, "word", status)}
+        return {content.word for content in found.values() if isinstance(content, Word)}
+
+    called = [privacy.Name("person", word, (word.removesuffix("s"),), "", None) for word in words("rejected")]
+    held = [w for w in words("active") if privacy.mentions(w, called) or privacy.is_around(w, called)]
+    listed = [privacy.Name("person", n.name, n.nicknames, "", None) for n in memory.names(w.conn)] if facts else []
+    return [(called + listed, sorted(words("active") - set(held)))]
+
+
+def in_the_clear(w: World, probes: Any, facts: bool = True) -> set[str]:
+    """Those of the words that Claude gets to read."""
+    found = set()
+    for names, plain_words in lists(w, facts):
+        out = privacy.outgoing(
+            "wochenausblick",
+            [privacy.Piece(text=f"Kuchen für {p} backen", private=False, health=False, creator=M1) for p in probes],
+            names=names,
+            plain_words=plain_words,
+            asked_by=None,
+            today=date(2027, 1, 17),
+            birthday=None,
+        )
+        assert isinstance(out, privacy.Filtered) and len(out.texts) == len(probes)
+        found |= {p for p, text in zip(probes, out.texts, strict=True) if p in text}
+    return found
+
+
 @pytest.mark.parametrize(
     ("kind", "name", "other"),
     [
@@ -556,6 +589,10 @@ def test_along_is_empty_for_what_goes_alone(w: World) -> None:
     assert [along(w, n) for n in alone] == [[]] * 4
 
 
+def every(w: World, who: int) -> list[int]:
+    return [n for (n,) in w.conn.execute("SELECT id FROM entry").fetchall() if memory.entry(w.conn, who, n) is not None]
+
+
 SPELLINGS = ("Jörg", "Joerg", "JÖRG", "Jörgs", "Joergs", "Jörg-Quimbel", "Quimbel", "Quimbels", "Gößmann", "Gössmann")
 
 
@@ -637,6 +674,165 @@ def test_f23_a_no_that_goes_takes_every_yes_to_the_word_along(w: World, source: 
     assert "Quimbels" not in sent(w, "Quimbels")
 
 
+@pytest.mark.parametrize("word", ["Wolke", "Sonne", "Marienkirche", "Quimbel"])
+@pytest.mark.parametrize("source", ["plan", "reminder", "word", "no to a fact"])
+def test_f23_a_no_of_the_other_parent_stays_when_a_yes_goes(w: World, word: str, source: str) -> None:
+    """It only protects. Without it an everyday word that is somebody's name would leave in the clear."""
+    set_status(w.conn, no := add(w.conn, Word(word), private=True, by=M2), "rejected")
+    if source == "reminder":
+        put_row(w.conn, 1, None, text="Post holen")
+        yes = active(w.conn, Word(word, source_reminder=1), private=True)
+        assert confirm.ask(w.conn, M1, "forget", NOW, reminder_id=1)
+        text = "ja"
+    elif source == "word":
+        yes = active(w.conn, Word(word))
+        assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=yes)
+        text = "ja"
+    else:
+        number = add(w.conn, plan() if source == "plan" else person("Emil", nicknames=()))
+        yes = active(w.conn, Word(word, source_entry=number))
+        text = f"nein {number}"
+        if source == "plan":
+            assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=number)
+            text = "ja"
+    assert in_the_clear(w, [word]) == set()
+    assert confirm.answer(w.conn, M1, text, NOW).outcome in ("forgotten", "rejected")
+    assert left(w, [yes, no]) == [no]
+    assert in_the_clear(w, [word]) == set()
+
+
+@pytest.mark.parametrize(
+    ("no", "yes"),
+    [
+        ("Quimbel", "Quimbels"),
+        ("Quimbels", "Quimbel"),
+        ("Quimbels", "Quimbelgeburtstag"),
+        ("Quimbel", "Lieblingsquimbel"),
+        ("Jörge", "Joerge"),
+        ("Joerge", "Lieblingsjörge"),
+        ("Quimbel's", "Lieblingsquimbel"),
+        ("Quimbe", "Quimbchen"),
+        ("Kus", "Kuquark"),
+    ],
+)
+def test_f23_a_no_that_goes_takes_every_yes_that_it_held_back(w: World, no: str, yes: str) -> None:
+    trip = active(w.conn, plan())
+    answer = active(w.conn, Word(yes), private=True, by=M2)
+    set_status(w.conn, called := add(w.conn, Word(no, source_entry=trip)), "rejected")
+    assert in_the_clear(w, [yes]) == set()
+    forget(w, trip)
+    assert left(w, [answer, called]) == []
+    assert in_the_clear(w, [yes]) == set()
+
+
+def test_f23_a_very_short_name_is_taken_as_it_is(w: World) -> None:
+    """Without its s it would be found in every word with an "a"."""
+    trip, answer = active(w.conn, plan()), active(w.conn, Word("Quark"), private=True, by=M2)
+    set_status(w.conn, add(w.conn, Word("As", source_entry=trip)), "rejected")
+    forget(w, trip)
+    assert left(w, [answer]) == [answer]
+
+
+def test_f23_a_yes_that_goes_takes_only_the_same_form_along(w: World) -> None:
+    """It holds nothing back, so the other spellings stay."""
+    others = [active(w.conn, Word(word), private=True, by=M2) for word in ("Quimbel", "Quimbels")]
+    forget(w, own := active(w.conn, Word("Quimbel"), private=True))
+    assert left(w, [own, *others]) == [others[1]]
+
+
+def test_f23_a_word_is_no_source(w: World) -> None:
+    """An answer that hangs on another answer stays, without its source: a "no" must not go for that."""
+    first = active(w.conn, Word("Quimbel"))
+    set_status(w.conn, no := add(w.conn, Word("Wolke", source_entry=first), private=True, by=M2), "rejected")
+    forget(w, first)
+    assert left(w, [first, no]) == [no]
+    kept = memory.entry(w.conn, M2, no)
+    assert kept is not None and kept.content == Word("Wolke")
+
+
+FAMILY = ("Mika Quimbel", "Jörg Fackel", "Rosine", "Lena Wolke")
+WORDS = ("Quimbel", "Quimbels", "Mika", "Jörg", "Joerg", "Jorg", "Fackel", "Rosine", "Rosines", "Wolke", "Wolken")
+WORDS += ("Sonne", "Marienkirche", "Knurzel", "Knurzels", "Knurzelgeburtstag", "Lieblingsknurzel", "Lena")
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed: int) -> None:
+    """What was hidden by a "no" or as an unknown word stays hidden, whatever is forgotten.
+
+    The only way out: a "no" that is itself forgotten, or came from what is forgotten, or is about the forgotten name,
+    and then only a word that the filter knows without any answer.
+    """
+    throws = itertools.count()
+
+    def pick(*options: Any) -> Any:
+        return options[int.from_bytes(sha256(f"{seed} {next(throws)}".encode()).digest()[:8]) % len(options)]
+
+    known = in_the_clear(w, WORDS, facts=False)
+    assert {"Wolke", "Sonne", "Marienkirche"} <= known and not {"Quimbel", "Knurzel", "Jorg"} & known
+    reminders = 0
+    lost_a_no = 0
+    for _ in range(150):
+        who = pick(M1, M2)
+        mine = [n for (n,) in w.conn.execute("SELECT id FROM entry ORDER BY id") if memory.entry(w.conn, who, n)]
+
+        def of_kind(kind: str, seen: Any = mine, viewer: int = who) -> list[int]:
+            found = (memory.entry(w.conn, viewer, n) for n in seen)
+            return [e.id for e in found if e is not None and e.kind == kind]
+
+        do = pick("fact", "plan", "reminder", "word", "word", "word", "word", "forget", "no")
+        if do == "fact":
+            add(w.conn, person(pick(*FAMILY), nicknames=()), by=who)
+        elif do == "plan":
+            active(w.conn, plan(), by=who, private=pick(True, False, False))
+        elif do == "reminder":
+            reminders += 1
+            put_row(w.conn, reminders, None, text=f"Post {reminders}", member=who)
+        elif do == "word":
+            source = pick(None, *of_kind("plan"), *of_kind("fact"))
+            own = [r.id for r in memory.own_reminders(w.conn, who)]
+            word = Word(pick(*WORDS), source_entry=source)
+            if source is None and own and pick(True, False):
+                word = Word(word.word, source_reminder=pick(*own))
+            number = memory.propose(w.conn, word, created_by=who, private=True, health=False, now=NOW)
+            if number is not None:
+                set_status(w.conn, number, pick("active", "active", "rejected", "proposed"))
+        else:
+            open_facts = of_kind("fact")  # none is ever confirmed here
+            own = [r.id for r in memory.own_reminders(w.conn, who)]
+            target: dict[str, int] = {}
+            if do == "no" and open_facts:
+                target = {"entry_id": pick(*open_facts)}
+            elif do == "forget" and own and pick(True, False, False):
+                target = {"reminder_id": pick(*own)}
+            elif do == "forget" and mine:
+                target = {"entry_id": pick(*mine)}
+            if not target:
+                continue
+            before = {n: memory.entry(w.conn, m, n) for m in (M1, M2) for n in every(w, m)}
+            by_answer, by_all = in_the_clear(w, WORDS, facts=False), in_the_clear(w, WORDS)
+            if do == "no":
+                assert memory.reject(w.conn, who, target["entry_id"], NOW).outcome == "rejected"
+            else:
+                assert memory.forget(w.conn, who, **target)
+            gone = {n: e for n, e in before.items() if e is not None and not left(w, [n])}
+            facts = [e.content.name for e in gone.values() if isinstance(e.content, Fact)]
+            names = [privacy.Name("person", name, (), "", None) for name in facts]
+            free = []
+            for n, e in gone.items():
+                if isinstance(e.content, Word) and e.status == "rejected":
+                    linked = any(memory._is_linked(e.content.word, [name]) for name in names)
+                    from_it = e.content.source_entry in set(gone) - {None} or "reminder_id" in target
+                    assert n == target.get("entry_id") or linked or from_it, e
+                    free.append(privacy.Name("person", e.content.word, (e.content.word.removesuffix("s"),), "", None))
+                    lost_a_no += 1
+            opened = in_the_clear(w, WORDS, facts=False) - by_answer
+            assert opened <= known
+            assert all(privacy.mentions(word, free) or privacy.is_around(word, free) for word in opened)
+            if do == "forget":
+                assert in_the_clear(w, WORDS) - by_all <= known
+    assert lost_a_no
+
+
 def test_f23_an_open_question_takes_no_answer_along_and_stays_itself(w: World) -> None:
     """Nobody has said anything with it, so it holds nothing back."""
     first = active(w.conn, plan())
@@ -647,19 +843,6 @@ def test_f23_an_open_question_takes_no_answer_along_and_stays_itself(w: World) -
     asked = add(w.conn, Word("Quimbel"), private=True)
     forget(w, yes, M2)
     assert left(w, [yes, asked]) == [asked]
-
-
-def test_f23_words_that_hang_on_each_other_go_in_any_order(w: World) -> None:
-    """The second answer came from a word that is reached only after it."""
-    first = active(w.conn, Word("Quimbel"))
-    middle = active(w.conn, Word("Fackel", source_entry=first))
-    last = active(w.conn, Word("Laterne", source_entry=middle))
-    same = active(w.conn, Word("Quark"))
-    w.conn.execute(
-        "UPDATE word SET word = 'Quimbel', folded = 'quimbel', source_entry = ? WHERE entry_id = ?", (last, same)
-    )
-    forget(w, first)
-    assert left(w, [first, middle, last, same]) == []
 
 
 # F38

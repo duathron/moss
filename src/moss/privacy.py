@@ -618,6 +618,12 @@ def mentions(text: str, names: Sequence[Name]) -> bool:
     )
 
 
+def is_around(text: str, names: Sequence[Name]) -> bool:
+    """Does a spelling of one of these names stand anywhere in the text, also in the middle of a word?"""
+    letters = "".join(filter(str.isalnum, _fold(_normalize(text))))
+    return any(form in letters for form in _Index(names).forms)
+
+
 # ---- patterns ---------------------------------------------------------------------------------------------------
 
 _D: Final = r"(?P<d>0?[1-9]|[12][0-9]|3[01])"

@@ -1137,6 +1137,7 @@ BOUND = (
     *((text, None, "04.") for text in ("Mikas Geburtstag", "Bitte plane Mikas 6. Geburtstag", "Mika wird 1 Jahr alt")),
     *((text, None, "04.") for text in ("Den Geburtstag von Mika feiern", "Mika hat bald Geburtstag!", "Mika wird 7")),
     *((text, None, "04.") for text in ("Kuchen backen. Mika hat Geburtstag", "Mikis Geburtstag. Am See, mit Paul")),
+    *((text, None, "04.") for text in ("Bitte Mikas Geburtstag planen", "Mikas Geburtstag planen, bitte")),
     ("Kuchen backen.\nMikas Geburtstag planen.\nEssen kochen", None, "04."),
     ("Mamas Geburtstag planen", date(2027, 6, 20), "20."),
     ("Jonas Geburtstag planen", date(2027, 3, 9), "09."),  # not stored, so it is the day of the plan
@@ -1169,7 +1170,8 @@ NOT_BOUND = (
     ),
     *("Mikas Geburtstag planen, es wird gekocht", "Mikas Geburtstag planen. Paul wird 8"),
     *("Mika wird 2.\nSieger im Turnen", "Der Freund v. Mikas Geburtstag", "Mikas Geburtstag... und Paul"),
-    *("Die Freundin\nMikas Geburtstag", "Mikas Geburtstag\nPaul", "Bitte Mikas Geburtstag planen"),
+    *("Die Freundin\nMikas Geburtstag", "Mikas Geburtstag\nPaul", "Bitte Mikas Geburtstag planen, bitte"),
+    *("Mikas Geburtstag, bitte bitte", "Mikas bitte Geburtstag", "Bitte, Mikas Geburtstag", "Mikas Geburtstag,"),
 )
 FORMS = (
     *("Mikas Geburtstag", "Mikas 7. Geburtstag", "Geburtstag von Mika", "Den Geburtstag von Mika planen"),
@@ -1188,6 +1190,9 @@ def test_f8_one_more_word_keeps_the_stored_birthday_here(form: str) -> None:
         return thinking._birthday_field([text], None, [MIKA])
 
     assert day(form) == day(form + ".") == day(f"Kuchen backen. {form}! Mit Kerzen") == (4, 11)
+    if not form.startswith("Bitte"):
+        assert day(f"Bitte {form}") == day(f"{form} bitte") == day(f"{form}, bitte.") == (4, 11)
+        assert day(f"Bitte {form} bitte") is None
     words = form.split()
     for extra in EXTRA:
         for i in range(len(words) + 1):

@@ -1718,8 +1718,8 @@ def _whose_birthday(text: str, names: Sequence[Name]) -> frozenset[Name]:
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
     A whole sentence has to be "Mikas 7. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
-    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)". With any other word in it, or
-    with a second feast in the text, Claude does not get the day and asks.
+    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)", with one "bitte" in front
+    or behind. With any other word in it, or with a second feast in the text, Claude does not get the day and asks.
     """
     called: dict[str, set[Name]] = {}
     for n in names:
@@ -1738,9 +1738,9 @@ def _whose_birthday(text: str, names: Sequence[Name]) -> frozenset[Name]:
 
 def _is_feast_of(who: str, sentence: str) -> bool:
     feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: [0-9]+ \.)? geburtstag|(?:den )?geburtstag von {who})"
-    form = rf"(?:bitte )?{_PLANNING} {feast}|{feast}(?: {_PLANNING})?|{who} hat (?:bald )?geburtstag"
+    form = rf"{_PLANNING} {feast}|{feast}(?: {_PLANNING})?|{who} hat (?:bald )?geburtstag"
     form += rf"|{who} wird [0-9]+(?: jahre?)?(?: alt)?"
-    return re.fullmatch(form, sentence) is not None
+    return re.fullmatch(rf"(bitte )?(?:{form})(?(1)|(?:(?: ,)? bitte)?)", sentence) is not None
 
 
 def _has_birthday(text: str, name: Name) -> bool:

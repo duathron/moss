@@ -2170,10 +2170,9 @@ def _only_added(
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     questions = [(q, gift) for q, gift in marked if _key_text(q) not in asked]
-    title = base.title if base.title.startswith(EXTENSION) else EXTENSION + base.title
     plan = replace(
         base,
-        title=entry_title(title),
+        title=extension_title(base.title),
         origin=extension.origin if extension else thought.plan.origin,
         note=extension.note if extension else None,
         steps=tuple(step for step, _ in steps),
@@ -2232,7 +2231,12 @@ def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
     )
 
 
-EXTENSION: Final = "Ergänzung: "
+_EXTENSION: Final = "Ergänzung: "
+
+
+def extension_title(title: str) -> str:
+    """How a proposal is called that adds something to a running plan. One word in front is enough."""
+    return entry_title(title if title.startswith(_EXTENSION) else _EXTENSION + title)
 
 
 def _can_change(entry: Entry, today: date, now: int) -> bool:

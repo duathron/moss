@@ -1454,7 +1454,6 @@ NO_MESSAGE = [
     "_suggest: title",
     "_suggest: text",
     "_addition: text",
-    "_add: title",
     "_plan_visit: title",
 ]
 

@@ -1855,7 +1855,7 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
             raise _No(f"Mehr als {memory.MAX_STEPS} Schritte gehen nicht. {NOTHING_CHANGED}")
         _, shown = _new_version(conn, member_id, old, content, {}, now, (step,))
         return "\n".join([f"Neu dabei: {_dated([step], today)}.", *hints, shown])
-    title = thinking.entry_title(f"{thinking.EXTENSION}{plan.title.removeprefix(thinking.EXTENSION)}")
+    title = thinking.extension_title(plan.title)
     content = replace(alone, title=title)
     shown = _suggest(conn, member_id, content, now, private=entry.private, health=entry.health, extends=first)
     return "\n".join([f"{quote(plan.title)} läuft schon. Darum ein eigener Vorschlag:", *hints, shown])

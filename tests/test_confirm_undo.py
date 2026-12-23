@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World, proposal
-from memory_world import DAY, add, dump, plan
+from memory_world import DAY, add, dump, plan, seen
 
 from moss import confirm, memory
 
@@ -50,7 +50,7 @@ def test_waiting_sees_an_offer_and_a_question_of_this_parent_only_and_keeps_them
     before = rows(w)
     assert (confirm.waiting(w.conn, M1), confirm.waiting(w.conn, M2)) == (True, False)
     assert rows(w) == before
-    ask(w, add(w.conn, plan()), M2)
+    ask(w, seen(w.conn, add(w.conn, plan())), M2)
     before = rows(w)
     assert confirm.waiting(w.conn, M2) is True
     assert rows(w) == before and w.conn.in_transaction is False
@@ -278,7 +278,7 @@ def test_undo_is_not_entered_inside_a_transaction_and_leaves_that_one_alone(w: W
 
 
 def test_undo_without_an_error_everything_stays(w: World) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     with confirm.undone_on_error(w.conn, M1):
         ask(w, number)
     assert confirm.answer(w.conn, M1, "ja", NOW + DAY // 200).outcome == "activated"

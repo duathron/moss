@@ -32,6 +32,12 @@ def member_for(conn: sqlite3.Connection, sender: Sender) -> Member | None:
     return Member(row[0], row[1])
 
 
+def parents(conn: sqlite3.Connection) -> dict[int, bool]:
+    """Every parent who was ever enrolled, by number, and whether they are active now."""
+    rows = conn.execute("SELECT id, active FROM member WHERE role = 'parent' ORDER BY id")
+    return {number: bool(active) for number, active in rows}
+
+
 def add_member(conn: sqlite3.Connection, channel: str, address: str, role: Role) -> Member:
     try:
         cur = conn.execute("INSERT INTO member (channel, address, role) VALUES (?, ?, ?)", (channel, address, role))

@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 MAX_A_DAY: Final = 3  # messages of their own, for each parent; briefings and reminders do not count
 MAX_WORDS: Final = 5  # unknown words in one weekly briefing
-RETRY_SECONDS: Final = 120  # after an error of the channel
+WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every later error of the channel
+MAX_TRIES: Final = 5  # an error of the channel does not mean that the message has not arrived
 _NOTHING: Final = "-"  # `sending` while no message is going out
 _KINDS: Final = ("daily", "weekly", "followup", "rhythm", "proposal", "failed")  # the place is the number in `sending`
 
@@ -70,6 +71,7 @@ class Round:
         self._conn, self._channel, self._only = conn, channel, only_address
         self._send, self._end_talk = send, end_talk
         self._later: dict[int, int] = {}  # member: when the channel may be tried again
+        self._failed: dict[str, int] = {}  # message: how often the channel has refused it
         self._not_noted: dict[str, int] = {}  # message: how often it was sent although "done" could not be written
         self._people: frozenset[int] | None = None  # the entries about people at the last run of the check-ups
         self._checkups_on: date | None = None
@@ -138,7 +140,7 @@ class Round:
     ) -> None:
         """Send one message. `done` notes it: with True once it is out, with False if it is given up."""
         now = int(at.timestamp())
-        if now < self._later.get(member, 0) <= now + RETRY_SECONDS:
+        if now < self._later.get(member, 0) <= now + max(WAITS):
             return
         row = self._conn.execute(
             "SELECT channel, address FROM member WHERE id = ? AND active = 1", (member,)
@@ -160,16 +162,28 @@ class Round:
                 raise
             except Exception as exc:
                 log.warning("message not sent: %s", type(exc).__name__)
-                self._later[member] = now + RETRY_SECONDS
-                memory.set_marker(self._conn, "sending", _NOTHING)
+                failed = self._failed[message] = self._failed.get(message, 0) + 1
+                self._later[member] = now + WAITS[min(failed, len(WAITS)) - 1]
+                if failed >= MAX_TRIES:
+                    self._give_up(message, done)
+                else:
+                    memory.set_marker(self._conn, "sending", _NOTHING)
                 return
             self._not_noted[message] = tried + 1
+            self._note(message, done, sent=True)
         else:
-            log.warning("message given up")
+            self._give_up(message, done)
+
+    def _give_up(self, message: str, done: Callable[[bool], None]) -> None:
+        log.warning("message given up")
+        self._note(message, done, sent=False)
+
+    def _note(self, message: str, done: Callable[[bool], None], *, sent: bool) -> None:
         with memory._transaction(self._conn):
-            done(tried < 2)
+            done(sent)
             memory.set_marker(self._conn, "sending", _NOTHING)
         self._not_noted.pop(message, None)
+        self._failed.pop(message, None)
 
     # ---- the briefings -------------------------------------------------------------------------------------------
 
@@ -212,7 +226,7 @@ class Round:
             words = self._words(member, int(at.timestamp()), asked)
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
-            rest, gap = self._outlook(today)
+            rest, gap = self._outlook(today, int(at.timestamp()))
             text = briefing.weekly_text(
                 self._conn, member, items, today, appointments=dates, words=words, rest=rest, gap=gap
             )
@@ -363,11 +377,14 @@ class Round:
             if at.time() <= LAST_CALL:
                 self._lookahead.step(self._conn, now)
 
-    def _outlook(self, today: date) -> tuple[tuple[Leftover, ...], briefing.Gap | None]:
-        """For the weekly briefing: titles without a plan and why. Without an outlook of this week, only that."""
-        if self._lookahead is not None and scheduler.is_of_this_week(self._lookahead.day, today):
-            with _caught("result of the outlook"):
-                return self._lookahead.result(self._conn)
+    def _outlook(self, today: date, now: int) -> tuple[tuple[Leftover, ...], briefing.Gap | None]:
+        """For the weekly briefing: titles without a plan, and why something is missing."""
+        with _caught("result of the outlook"):
+            ahead = self._lookahead
+            if ahead is None or not scheduler.is_of_this_week(ahead.day, today):
+                ahead = Lookahead(self._thinking, today)  # after a restart: only the titles, never a call
+                ahead.begin(self._conn, now)
+            return ahead.result(self._conn)
         return (), "incomplete"
 
     def _note_asked_by_all(self, now: int) -> None:
@@ -376,11 +393,14 @@ class Round:
         active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1 ORDER BY id")]
         viewer: dict[int, int] = {}
         for member in active:
-            asked = memory.marks(self._conn, member, "asked")
+            asked = memory.marks(self._conn, member, "asked").keys()
+            read = asked & memory.marks(self._conn, member, "shown").keys()
             for kind in get_args(memory.Kind):
                 for entry in memory.entries(self._conn, member, kind, "proposed"):
                     if entry.asked_again_at is None and memory.is_open(entry, now):
-                        waits[entry.id] = waits.get(entry.id, False) or entry.id not in asked
+                        waits[entry.id] = waits.get(entry.id, False) or entry.id not in (
+                            asked if kind == "word" else read
+                        )
                         viewer[entry.id] = member
         for number, waiting in waits.items():
             if not waiting:

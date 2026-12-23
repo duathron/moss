@@ -362,7 +362,9 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     told: list[tuple[tuple[bool, date, int], Item]] = []  # by the other parent, in the chat
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
-        if not memory.is_open(head, now) or asked.get((member_id, head.id), day) < day:
+        # a new version takes the marker of the second question along: that counts only for who has read this version
+        seen = shown.get((member_id, head.id))
+        if not memory.is_open(head, now) or (seen is not None and asked.get((member_id, head.id), day) < day):
             continue
         item = Item("again", head.kind, head.id, memory.label(head.content), day, head.health)
         rank, chat = (True, day, head.id), True
@@ -383,7 +385,7 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue
         # only the marker says who has seen it, never the creator: the other parent may have written the open version
-        if shown.get((member_id, head.id), day) < day:
+        if seen is not None and seen < day:
             again.append(item)
         else:
             (told if chat else new).append((rank, item))

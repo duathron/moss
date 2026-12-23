@@ -289,6 +289,21 @@ def test_w2_what_is_due_is_never_cut(world: World) -> None:
     assert [n for n in numbers if any(line.startswith(f"{n} „") for line in lines)] == numbers
 
 
+def test_w2_the_day_is_never_cut(world: World) -> None:
+    late = [todo(world, f"Spät {n}", "02-01", owner="both") for n in range(12)]
+    today = [todo(world, f"Heute {n}", "02-02", owner="both") for n in range(12)]
+    for n in range(12):
+        add(world, rhythm(f"Rhythmus {n}", first_on=d("02-02"), lead_days=0))
+    text = daily(world, M1, "02-02")
+    assert all(f"Überfällig: {n} „" in text for n in late) and all(f"Fällig: {n} „" in text for n in today)
+    assert text.count("„Rhythmus ") == 12
+
+
+def test_w2_a_step_of_this_week_that_nobody_has_taken_offers_ich(world: World) -> None:
+    number = todo(world, "Turnbeutel", "02-23")
+    assert f", ich {number}\n" in weekly(world, M1, "02-21")
+
+
 def test_w3_a_title_alone_offers_no_yes(world: World) -> None:
     more = [propose(world, idea(f"Idee {n}", f"05-0{n + 1}"), by=None) for n in range(4)][3]
     text = weekly(world, M1, "02-21")

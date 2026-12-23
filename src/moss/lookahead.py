@@ -2,8 +2,8 @@
 three of them. Between the steps reminders go out and messages are answered.
 
 It gets the four functions of `thinking` with the access to Claude already bound, and never the access itself. What
-Claude proposes is stored as a proposal by `thinking`; the titles without a plan live only here. After a restart they
-are gone, and the briefing says that not everything was thought through.
+Claude proposes is stored as a proposal by `thinking`; what was judged lives only here. After a restart the titles come
+from the calendar again, without a call, and the briefing says that not everything was thought through.
 """
 
 import logging

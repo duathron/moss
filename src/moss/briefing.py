@@ -262,8 +262,9 @@ def _commands(
     step = _own_first([*blocks.get("overdue", ()), *blocks.get("today", ()), *blocks.get("week", ())], member_id)
     if step is not None:
         said.append(f"erledigt {step}")
-    if "unowned" in blocks:
-        said.append(f"ich {blocks['unowned'][0].number}")
+    free = [*blocks.get("unowned", ()), *(i for i in items if i.kind == "step" and i.owner == "open")]
+    if free:
+        said.append(f"ich {free[0].number}")
     asked = [*blocks.get("new", ()), *blocks.get("again", ())]
     if asked or words:
         number = asked[0].number if asked else words[0][0]

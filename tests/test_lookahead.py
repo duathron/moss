@@ -287,7 +287,8 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     minutes(live, f"{SUNDAY} 17:05", f"{SUNDAY} 18:00")
     assert len(claude.calls) == 2
     text = week_text(live)
-    assert "„Straßenfest“" in text and "„Hochzeit“" not in text and GAP_TEXTS["incomplete"] in text
+    # the dates come back without a call, so each one without a plan is named, and the health date too
+    assert "„Straßenfest“" in text and "„Hochzeit“, „Ausflug“, „Zoo“" in text and GAP_TEXTS["incomplete"] in text
 
 
 def test_o4_the_day_is_noted_before_the_first_call(live: Live) -> None:
@@ -336,9 +337,11 @@ def test_o4_another_process_begins_at_the_same_moment(live: Live, monkeypatch: p
 def test_o8_jonas_on_monday_costs_no_second_outlook_and_loses_no_title(live: Live, dates: Callable[..., None]) -> None:
     dates(*FOUR)
     claude = Claude(live)
-    live.before = lambda member, text: (_ for _ in ()).throw(OSError) if member == M2 else None
-    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 23:00", 5)
-    live.before = lambda member, text: None
+    for clock in ("17:30", "19:25", "21:20"):  # Jonas wants no messages all evening
+        minutes(live, f"{SUNDAY} {'17:00' if clock == '17:30' else clock}", f"{SUNDAY} {clock}")
+        state.pause(live.w.conn, M2, live.now)
+        end = min(at(f"{SUNDAY} {clock}") + timedelta(minutes=110), at(f"{SUNDAY} 23:00"))
+        minutes(live, f"{SUNDAY} {clock}", f"{end:%m-%d %H:%M}", 5)
     minutes(live, "02-08 16:00", "02-08 18:00", 5)
     assert len(claude.calls) == 4 and {when[:5] for _, when in claude.calls} == {SUNDAY}
     assert live.to(M2, *WEEK) == ["02-08 18:00"] and "„Zoo“" in week_text(live, M2)

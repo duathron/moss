@@ -716,6 +716,20 @@ def test_l5_an_unknown_word_is_never_in_a_list(world: World) -> None:
     assert all(found == () for found in lists(world, M1))
 
 
+def test_l4_a_new_version_nobody_has_seen_is_new_also_after_the_second_question(world: World) -> None:
+    """The marker of the second question moves to the new version, the one of the reading does not (W3-0)."""
+    old = propose(world, idea("Zoo"), by=None)
+    for kind, day in (("shown", "2027-02-07"), ("asked", "2027-02-14")):
+        memory.set_marker(world.conn, f"{kind}-{M1}-{old}", day)
+    new = memory.propose_change(
+        world.conn, M2, old, idea("Zoo teuer"), health=False, now=int(at("02-16 12:00").timestamp())
+    )
+    asked = {n: date.fromisoformat(day) for n, day in memory.marks(world.conn, M1, "asked").items()}
+    assert asked == {new: d("02-14")}
+    [item] = weekly(world, M1, "02-21", {}, asked)
+    assert (item.number, item.block) == (new, "new")
+
+
 def test_l11_a_proposal_whose_day_is_over_is_not_asked(world: World) -> None:
     for title, target, end in (
         ("Ziel gestern", "02-06", None),

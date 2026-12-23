@@ -17,9 +17,10 @@ from confirm_world import M1, M2, World, put_row
 from memory_world import person, plan, rhythm, step
 from test_agenda import MINE, add, at, d, idea, propose, todo
 
-from moss import agenda, app, briefing, checkups, confirm, lookahead, memory, notify, scheduler, state, thinking
+from moss import agenda, app, briefing, chat, checkups, confirm, lookahead, memory, notify, scheduler, state, thinking
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
+from moss.cli_text import NOT_OPEN_TEXT
 from moss.lookahead import Thinking
 from moss.memory import Word
 from moss.notify import Round
@@ -361,6 +362,52 @@ def test_g9_a_rhythm_with_a_lead_that_found_no_place_is_in_the_next_morning(live
     assert "Heute: „Tonne“" in live.sent[-1][2]
 
 
+# ---- one row of numbers for steps and entries --------------------------------------------------------------------
+
+
+def test_n1_no_number_is_both_a_step_and_an_entry(live: Live) -> None:
+    conn = live.w.conn
+    for n in range(4):
+        propose(live.w, Word(f"Wort{n}"), by=None)
+        todo(live.w, f"Schritt {n}", "02-02", owner="both")
+        add(live.w, rhythm(f"Rhythmus {n}"))
+        last = propose(live.w, idea(f"Idee {n}", steps=tuple(step(f"S{k}", due_on=d("05-01")) for k in range(3))))
+        if n % 2:  # what was forgotten never gives its numbers away again
+            assert memory.forget(conn, M1, entry_id=last)
+    found = [row[0] for row in conn.execute("SELECT id FROM entry UNION ALL SELECT id FROM step")]
+    assert len(found) == len(set(found))
+    high = max(found)
+    new = todo(live.w, "Danach", "02-02")
+    assert new > high + 3  # after the highest that was ever given, not the highest that is still there
+
+
+@pytest.mark.parametrize("word", ["ja", "nein"])
+@pytest.mark.parametrize("when", ["02-02 06:45", "02-02 18:00", "02-07 18:00"])
+def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, when: str) -> None:
+    for name in ("Struppi", "Minka"):
+        propose(live.w, Word(name), by=None)
+    propose(live.w, rhythm("Papiertonne", first_on=d("03-03")), by=M2)
+    steps = [todo(live.w, f"Schritt {n}", "02-02", owner="both") for n in range(5)]
+    propose(live.w, idea("Zeltlager"), by=None)
+    live.go(when)
+    before = live.w.conn.execute("SELECT id, status FROM entry ORDER BY id").fetchall()
+    printed = next(text for who, _, text in live.sent if who == M1)
+    for number in steps:
+        assert f"{number} „Schritt" in printed
+        [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), f"{word} {number}"), at(when))
+        assert reply.text == (f"{number} ist ein Schritt, kein Vorschlag. Ist er gemacht, schreib: erledigt {number}.")
+    assert live.w.conn.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == before
+
+
+def test_n1_a_private_step_of_the_other_looks_like_no_number_at_all(live: Live) -> None:
+    number = todo(live.w, "Kette abholen", "02-02", private=True, **MINE)
+    replies = [
+        chat.respond(live.w.conn, M2, Inbound(Sender("cli", "other"), f"ja {n}"), at("02-02 12:00"))[0].text
+        for n in (number, 99)
+    ]
+    assert replies[0] == replies[1] == NOT_OPEN_TEXT
+
+
 # ---- row G6: a crash or an error of the channel, at every message ------------------------------------------------
 
 
@@ -481,6 +528,29 @@ def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
     live.go("02-07 18:00", "02-14 18:00")
     assert live.to(M1, *WEEK) == ["02-14 18:00"]
     assert [when for who, when, text in live.sent if who == M1 and "„Filou“" in text] == ["02-14 18:00"]
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arrives: bool) -> None:
+    """With Signal an error may come although the message has arrived."""
+    todo(live.w, "Kerzen", "02-09", owner="both")
+    tries: list[str] = []
+
+    def fail(member: int, text: str) -> None:
+        if member == M1:
+            tries.append(f"{datetime.fromtimestamp(live.now, scheduler.TZ):%H:%M} {text[:12]}")
+            raise OSError
+
+    setattr(live, "after" if arrives else "before", fail)
+    start = int(at("02-09 06:45").timestamp())
+    for minute in range(17 * 60):
+        live.now = start + 60 * minute
+        live.round.run(live.now)
+    assert tries == [f"{clock} Guten Morgen" for clock in ("06:45", "06:47", "06:57", "07:57", "08:57")] + [
+        f"{clock} Heute noch o" for clock in ("18:00", "18:02", "18:12", "19:12", "20:12")
+    ]
+    assert live.mark(f"daily-{M1}") == "2027-02-09"
+    assert len(live.to(M2)) == 2
 
 
 def test_g6_nothing_goes_out_if_it_cannot_be_noted(live: Live, caplog: pytest.LogCaptureFixture) -> None:
@@ -653,6 +723,23 @@ def test_w5_the_seven_days_begin_when_both_were_asked(live: Live) -> None:
     assert asked_again(live, number) is None and asked_again(live, secret) == int(at("02-14 18:00").timestamp())
     live.go("02-14 19:30")
     assert asked_again(live, number) == int(at("02-14 19:30").timestamp())
+
+
+def test_w5_a_version_nobody_has_seen_does_not_begin_to_close(live: Live) -> None:
+    """The second question of the old version goes along to the new one, its first reading does not."""
+    number = propose(live.w, idea("Zoo"), by=None)
+    live.go("02-07 18:00")
+    state.pause(live.w.conn, M2, int(at("02-14 17:30").timestamp()))
+    live.go("02-14 18:00")
+    new = memory.propose_change(
+        live.w.conn, M2, number, idea("Zoo teuer", "04-20"), health=False, now=int(at("02-14 18:10").timestamp())
+    )
+    memory.set_marker(live.w.conn, f"asked-{M2}-{new}", "2027-02-14")
+    live.restart()
+    live.go("02-14 18:20")
+    assert asked_again(live, new) is None
+    live.go("02-21 18:00")
+    assert live.to(M1, f"Vorschlag {new},") == ["02-21 18:00"]
 
 
 def test_w5_nobody_waits_for_a_parent_who_is_switched_off(live: Live) -> None:
@@ -846,6 +933,7 @@ def test_e3_an_error_in_one_step_stops_nothing_else(live: Live, monkeypatch: pyt
     number = propose(live.w, idea("Zoo"), by=None)
     for member in (M1, M2):
         memory.set_marker(live.w.conn, f"asked-{member}-{number}", "2027-02-01")
+        memory.set_marker(live.w.conn, f"shown-{member}-{number}", "2027-01-31")
     add(live.w, person("Lena", born_on=d("2025-06-01")))
     calls: list[int] = []
 

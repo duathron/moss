@@ -1,8 +1,14 @@
-"""Run the eval of the language model path (part 1e-1).
+"""Measure how well moss understands a message with Claude, and write the artifact a release is checked by.
 
+    uv run --locked python -I scripts/eval_llm.py --key KEYFILE --out ARTIFACT [--set PATH] [--show-text]
     uv run --locked python -I scripts/eval_llm.py --code-only --out ARTIFACT [--set PATH] [--show-text]
 
-`--code-only` is the one mode of the command line until the eval asks Claude (part V4c); the tests hand in a door.
+With `--key` every sentence the code does not understand alone goes through the filter and the door to Claude, for the
+invented family of `filter_case.py`. The door allows 60 requests per start: the run stops with "abort limit", and the
+same command goes on where it stopped. An aborted request counts as wrong and is not asked again. `--code-only` asks
+nobody. OPEN: the door sends only for its own day, the set has a fixed one; on any other day the run stops with
+"abort date" before the key is read.
+
 Without `--set` the set is `evals/synthetic.jsonl`, read once through the set lock (it must equal `HEAD` and
 `origin/main`). With `--set` the set counts as private. Everything printed or written is a count, a hash or a short
 word; a sentence is printed only for the synthetic set and only with `--show-text`.
@@ -16,20 +22,20 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, NoReturn
 
 from moss import release
-from moss.claude import MODEL
+from moss.brain import request_hash
+from moss.claude import MODEL, Door
+from moss.scheduler import TZ
 
 HERE: Final = Path(__file__).resolve().parent
 REPO: Final = HERE.parent
-WARMUP_TEXT: Final = "Guten Morgen, bist du da?"  # the code finds nothing in it, so it is sent
-WARMUP_TRIES: Final = 3
 MAX_ROW_LINES: Final = 200
-NO_PROMPT: Final = "0" * 64  # no request is hashed yet (part V4c)
+NO_PROMPT: Final = "0" * 64  # of a run that asks nobody
 
 
 def _sibling(name: str) -> ModuleType:
@@ -49,6 +55,7 @@ def _sibling(name: str) -> ModuleType:
 
 core = _sibling("eval_core")
 eg = _sibling("eval_git")
+fc = _sibling("filter_case")
 # The hash of the source that was just imported, taken before any file read, git call or set parse: the artifact binds
 # to the code that runs, and an edit later in the run is caught by the comparison at its end.
 IMPORTED_SRC: Final = release.src_sha256()
@@ -58,24 +65,36 @@ IMPORTED_SRC: Final = release.src_sha256()
 class Deps:
     """Everything the run takes from outside, so that a test can put a fake in its place."""
 
-    open_door: Callable[[], Any] | None
+    open_door: Callable[[str], Any]
     locked_set: Callable[[Path], bytes]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
     src_at_import: str
     clock: Callable[[], float]
+    today: Callable[[], date]
     repo: Path
     home: Path
 
 
+def _log(line: str) -> None:
+    """The lines of the door: fixed words and numbers, one per request."""
+    print(f"eval: {line}", file=sys.stderr, flush=True)
+
+
+def family() -> tuple[tuple[Any, ...], tuple[str, ...]]:
+    """The invented family of the measuring scripts, for every sentence the same."""
+    return tuple(fc._name(entry) for entry in fc.MUSTER), ()
+
+
 def default_deps() -> Deps:
     return Deps(
-        open_door=None,
+        open_door=lambda key_file: Door(key_file, _log),
         locked_set=eg.locked_set,
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
         src_at_import=IMPORTED_SRC,
         clock=time.monotonic,
+        today=lambda: datetime.now(TZ).date(),
         repo=REPO,
         home=Path.home(),
     )
@@ -91,26 +110,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="eval_llm", add_help=False)
     parser.add_argument("--out", required=True)
     parser.add_argument("--set", dest="set_path")
-    parser.add_argument("--code-only", action="store_true")
+    way = parser.add_mutually_exclusive_group(required=True)
+    way.add_argument("--key")
+    way.add_argument("--code-only", action="store_true")
     parser.add_argument("--show-text", action="store_true")
     return parser
 
 
-def warmup(door: Any, now: datetime, clock: Callable[[], float]) -> int:
-    """Ask once per try until an answer comes; the number of tries, or an abort after `WARMUP_TRIES`.
-
-    Each try has its own counters: a lost one must not count for the pause of the run.
-    """
-    for tries in range(1, WARMUP_TRIES + 1):
-        if core.Evaluator(door, now, clock).answers(WARMUP_TEXT):
-            return tries
-    raise core.EvalAbort("warmup")
-
-
 def judge_sha256() -> str:
-    """The hash of the eval code that judges (core, git reader, this file): a changed judge starts a new ledger."""
+    """The hash of what judges (core, git reader, this file, the family): a changed judge starts a new ledger."""
     digest = hashlib.sha256()
-    for name in ("eval_core", "eval_git", "eval_llm"):
+    for name in ("eval_core", "eval_git", "eval_llm", "filter_case"):
         digest.update((HERE / f"{name}.py").read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -126,15 +136,15 @@ def report(
         ("out", "eval: routes " + " ".join(f"{k}={v}" for k, v in art["routes"].items())),
         (
             "out",
-            f"eval: model n_llm={art['n_llm']} gain={art['gain']} loss={art['loss']} code_richtig={art['code_richtig']}"
-            f" warmup_tries={art['warmup_tries']}",
+            f"eval: claude n={art['n_claude']} richtig={art['claude_richtig']} gain={art['gain']} loss={art['loss']}"
+            f" code_richtig={art['code_richtig']} aborted_richtig={art['aborted_richtig']}",
         ),
         ("out", f"eval: time p50_ms={art['p50_ms']} p95_ms={art['p95_ms']} max_ms={art['max_ms']}"),
         ("out", f"eval: verdict {art['verdict']} failed={','.join(release.rule_failures(art)) or 'none'}"),
     ]
     shown = 0
     for row, result in zip(es.rows, results, strict=True):
-        judgment = core.judge(core.expect_token(row.expect), result.got)
+        judgment = core.judge_line(core.expect_token(row.expect), result)
         if judgment == "richtig" or shown >= MAX_ROW_LINES:
             continue
         shown += 1
@@ -150,33 +160,35 @@ def _read_set(ns: argparse.Namespace, d: Deps) -> tuple[bytes, str]:
 
 
 def _run(argv: Sequence[str] | None, d: Deps) -> int:
-    parser = build_parser()
-    ns = parser.parse_args(argv)
-    if d.open_door is None and not ns.code_only:
-        parser.error("no model")
+    ns = build_parser().parse_args(argv)
     out = core.check_out(Path(ns.out), d.repo, d.home)
-    core.check_target(out)  # before the warmup and the first model call: a target that would be refused at the end
+    core.check_target(out)  # before the first request: a target that would be refused at the end
     ledger_path = out.with_name(out.name + ".ledger")
     if ns.set_path is not None:
         core.check_not_set(ns.set_path, out, ledger_path)
     raw, kind = _read_set(ns, d)
     es = core.parse_set(raw)
     src_before = d.src_at_import
-    door = None if ns.code_only or d.open_door is None else d.open_door()
+    if not ns.code_only and d.today() != es.now.date():
+        raise core.EvalAbort("date")  # the door would refuse every sentence, and each would count as aborted
+    door = None if ns.code_only else d.open_door(ns.key)
     judge_hash = judge_sha256()
+    prompt_hash = NO_PROMPT if ns.code_only else request_hash()
     bind = core.ledger_bind(
         set_sha256=es.sha256,
-        prompt_hash=NO_PROMPT,
+        prompt_hash=prompt_hash,
         src_sha256=src_before,
         judge_sha256=judge_hash,
         code_only=ns.code_only,
         model=MODEL,
     )
-    ledger = core.Ledger.open(ledger_path, bind)  # first: a folder others can enter is refused before any model call
+    ledger = core.Ledger.open(ledger_path, bind)  # first: a folder others can enter is refused before any request
     resumed = len(ledger.done)
     try:
-        tries = 0 if door is None else warmup(door, es.now, d.clock)
-        results = core.run_set(es, core.Evaluator(door, es.now, d.clock), ledger)
+        results = core.run_set(es, core.Evaluator(door, es.now, d.clock, family), ledger)
+    except core.EvalAbort:
+        print(f"eval: kept {len(ledger.done)} of {len(es.rows)}", file=sys.stderr)
+        raise
     finally:
         ledger.close()
     if d.src_hash() != src_before:
@@ -186,12 +198,11 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         results,
         commit=d.head_commit(d.repo),
         model=MODEL,
-        prompt_hash=NO_PROMPT,
+        prompt_hash=prompt_hash,
         src_sha256=src_before,
         judge_sha256=judge_hash,
         set_kind=kind,
         code_only=ns.code_only,
-        warmup_tries=tries,
     )
     # From here on no complete ledger outlives the measurement. A failure before this line (source_changed, head_commit,
     # build_artifact) or a failed retire leaves the complete ledger: the next run resumes the same bound measurement.

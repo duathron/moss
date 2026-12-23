@@ -578,7 +578,7 @@ def imports_of(source: str) -> set[str]:
 CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
-    "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
+    "scripts/eval_llm.py": frozenset({"MODEL", "Door"}),  # it opens the door and hands it to `brain.py` (part V4c)
 }
 
 

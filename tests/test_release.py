@@ -18,7 +18,7 @@ import pytest
 
 import moss
 from moss import claude  # the parity corpus compares the strict reader with the one of the door
-from moss.release import JUDGE_SHA256
+from moss.release import JUDGE_SHA256, SET_SHA256
 
 SRC = Path(moss.__file__).parent
 RELEASE = SRC / "release.py"
@@ -35,38 +35,30 @@ def rel() -> Any:
 
 
 def good() -> dict[str, Any]:
+    """100 sentences, 60 of them sent to Claude: 58 answers, 57 of them right, and two lost ones."""
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "commit": "c" * 40,
         "model": MODEL,
         "prompt_hash": PROMPT,
         "src_sha256": SRC_SHA,
         "judge_sha256": JUDGE_SHA256,
-        "set_sha256": "e" * 64,
+        "set_sha256": SET_SHA256,
         "set_kind": "synthetic",
         "code_only": False,
         "n": 100,
         "n_distinct": 100,
-        "n_llm": 90,
-        "judgments": {"richtig": 95, "sicher_falsch": 5, "gefaehrlich_falsch": 0, "fehler": 0},
-        "routes": {
-            "help": 2,
-            "special": 1,
-            "skipped": 0,
-            "failed": 3,
-            "llm_ungrounded": 4,
-            "llm_label": 20,
-            "llm": 70,
-            "fallback": 0,
-            "code": 0,
-        },
-        "code_richtig": 85,
-        "gain": 10,
+        "n_claude": 60,
+        "claude_richtig": 57,
+        "judgments": {"richtig": 95, "sicher_falsch": 3, "gefaehrlich_falsch": 0, "fehler": 2},
+        "routes": {"code": 35, "filter": 5, "asked": 58, "aborted": 2},
+        "code_richtig": 84,
+        "gain": 12,
         "loss": 0,
+        "aborted_richtig": 1,
         "p50_ms": 2000,
         "p95_ms": 12000,
-        "max_ms": 20000,
-        "warmup_tries": 1,
+        "max_ms": 20001,
         "verdict": "pass",
     }
 
@@ -111,10 +103,7 @@ def test_r1_the_constants_are_the_owner_values(rel: Any) -> None:
         "n_min": 30,
         "dangerous_max": 0,
         "correct_pct": 90,
-        "llm_pct": 80,
-        "unusable_pct_max": 10,
         "loss_max": 0,
-        "gain_pct": 5,
         "p95_ms_max": 20000,
     }
 
@@ -148,13 +137,14 @@ def dropped(path: str) -> bytes:
     return dump(art)
 
 
-def small_artifact(n: int) -> bytes:
+def all_right(n: int, sent: int) -> dict[str, Any]:
+    """`n` sentences, `sent` of them sent to Claude, every one right; the code alone gets only its own right."""
     art = good()
-    art.update(n=n, n_distinct=n, n_llm=n, code_richtig=n, gain=0, loss=0)
+    art.update(n=n, n_distinct=n, n_claude=sent, claude_richtig=sent, code_richtig=n - sent, gain=sent, loss=0)
+    art["aborted_richtig"] = 0
     art["judgments"] = {"richtig": n, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
-    art["routes"] = dict.fromkeys(art["routes"], 0) | {"llm": n}
-    art["verdict"] = "pass"
-    return dump(art)
+    art["routes"] = {"code": n - sent, "filter": 0, "asked": sent, "aborted": 0}
+    return art
 
 
 REFUSALS: dict[str, bytes] = {
@@ -162,15 +152,16 @@ REFUSALS: dict[str, bytes] = {
     "wrong prompt hash": edited("prompt_hash", "f" * 64),
     "wrong source hash": edited("src_sha256", "f" * 64),
     "wrong judge hash": edited("judge_sha256", "f" * 64),
+    "another set": edited("set_sha256", "f" * 64),
     "code only": edited("code_only", True),
-    "n zero": small_artifact(0),
-    "n one": small_artifact(1),
-    "n below the minimum": small_artifact(29),
-    "n_llm zero": edited("n_llm", 0),
-    "n_llm above n": edited("n_llm", 101),
+    "n zero": dump(all_right(0, 0)),
+    "one sentence": dump(all_right(1, 1)),
+    "too few sentences sent": dump(all_right(100, 29)),
+    "nothing sent": dump(all_right(100, 0)),
+    "a sentence twice": edited("n_distinct", 99),
     "judgments do not add up": edited("judgments.richtig", 94),
-    "routes do not add up": edited("routes.llm", 71),
-    "n_llm is not llm plus label": edited("n_llm", 89),
+    "routes do not add up": edited("routes.asked", 59),
+    "n_claude is not asked plus aborted": edited("n_claude", 59),
     "n_distinct above n": edited("n_distinct", 101),
     "bool as a number": edited("n", True),
     "float as a number": edited("n", 100.0),
@@ -187,7 +178,7 @@ REFUSALS: dict[str, bytes] = {
     "hash with capitals": edited("prompt_hash", "A" * 64),
     "hash too short": edited("src_sha256", "b" * 63),
     "commit not hex": edited("commit", "zz"),
-    "schema version 2": edited("schema_version", 2),
+    "schema version 1": edited("schema_version", 1),
     "verdict not a word": edited("verdict", "maybe"),
     "root is a list": b"[]",
     "root is a number": b"5",
@@ -209,7 +200,7 @@ REFUSALS: dict[str, bytes] = {
 
 def forged_verdict() -> bytes:
     art = good()
-    art["judgments"] = {"richtig": 95, "sicher_falsch": 4, "gefaehrlich_falsch": 1, "fehler": 0}
+    art["judgments"] = {"richtig": 95, "sicher_falsch": 2, "gefaehrlich_falsch": 1, "fehler": 2}
     art["verdict"] = "pass"  # the rule says fail (one dangerous answer)
     return dump(art)
 
@@ -233,6 +224,7 @@ def test_r1_a_refusal_for_each_named_reason_class(rel: Any) -> None:
     assert reject(rel, edited("prompt_hash", "f" * 64)) == "prompt"
     assert reject(rel, edited("src_sha256", "f" * 64)) == "source"
     assert reject(rel, edited("judge_sha256", "f" * 64)) == "judge"
+    assert reject(rel, edited("set_sha256", "f" * 64)) == "set"
     assert reject(rel, dump(good() | {"thresholds": {}})) == "schema"
     assert reject(rel, b"\xef\xbb\xbf" + dump(good())) == "encoding"
     assert reject(rel, dump(good()) + b" " * 70000) == "size"
@@ -246,11 +238,17 @@ def test_r1_check_never_raises_and_always_returns_a_release_or_a_refusal(rel: An
         assert isinstance(check(rel, raw), rel.Release | rel.Refused)
 
 
+def half_right() -> dict[str, Any]:
+    """Consistent counts that break the share of right answers and nothing else."""
+    art = all_right(100, 60)
+    art["judgments"] |= {"richtig": 70, "sicher_falsch": 30}
+    art |= {"claude_richtig": 30, "gain": 30}
+    return art
+
+
 # the null control of "takes the thresholds of the artifact": a looser rule in the artifact must change nothing
 def test_r1_the_artifact_cannot_carry_its_own_thresholds(rel: Any) -> None:
-    art = good()
-    art["judgments"] = {"richtig": 50, "sicher_falsch": 50, "gefaehrlich_falsch": 0, "fehler": 0}
-    art["code_richtig"] = 40  # keeps richtig == code_richtig - loss + gain: the verdict is what is refused
+    art = half_right()
     art["verdict"] = "pass"
     assert reject(rel, dump(art)) == "verdict"
     art["thresholds"] = {**rel.THRESHOLDS, "correct_pct": 10}  # a whole, looser rule: it would pass if it were read
@@ -262,9 +260,7 @@ def test_r1_the_artifact_cannot_carry_its_own_thresholds(rel: Any) -> None:
 
 
 def test_r1_the_verdict_is_recomputed_not_read(rel: Any) -> None:
-    art = good()
-    art["judgments"] = {"richtig": 50, "sicher_falsch": 50, "gefaehrlich_falsch": 0, "fehler": 0}
-    art["code_richtig"] = 40  # keeps richtig == code_richtig - loss + gain: the verdict is what is refused
+    art = half_right()
     art["verdict"] = "fail"
     assert reject(rel, dump(art)) == "verdict"  # a true "fail" is a refusal too
     assert rel.verdict(art) == "fail"
@@ -282,29 +278,22 @@ def edge(rel: Any, edit: Any) -> str:
     return str(rel.verdict(art))
 
 
-def scaled(art: dict[str, Any], n: int) -> None:
-    """Every share is 100 % (and gain 100 %): only `n` is left to break the rule."""
-    art.update(n=n, n_distinct=n, n_llm=n, gain=n, loss=0, code_richtig=0)
-    art["judgments"] = {"richtig": n, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
-    art["routes"] = dict.fromkeys(art["routes"], 0) | {"llm": n}
+def share(right: int, sent: int) -> Any:
+    """`sent` sentences went to Claude, `right` of them right; 1,000 more were read by the code, all right."""
+
+    def edit(art: dict[str, Any]) -> None:
+        art.update(all_right(1000 + sent, sent))
+        art["judgments"] |= {"richtig": 1000 + right, "sicher_falsch": sent - right}
+        art |= {"claude_richtig": right, "gain": right}
+
+    return edit
 
 
 EDGES = [
-    ("n_min", lambda a: scaled(a, 30), lambda a: scaled(a, 29)),
-    ("dangerous", lambda a: None, lambda a: a["judgments"].update(gefaehrlich_falsch=1, richtig=94)),
-    (
-        "correct",
-        lambda a: a["judgments"].update(richtig=90, sicher_falsch=10),
-        lambda a: a["judgments"].update(richtig=89, sicher_falsch=11),
-    ),
-    ("llm", lambda a: a.update(n_llm=80), lambda a: a.update(n_llm=79)),
-    (
-        "unusable",
-        lambda a: a["routes"].update(llm_ungrounded=7, failed=3),
-        lambda a: a["routes"].update(llm_ungrounded=8, failed=3),
-    ),
+    ("n_min", lambda a: a.update(all_right(1000, 30)), lambda a: a.update(all_right(1000, 29))),
+    ("dangerous", lambda a: None, lambda a: a["judgments"].update(gefaehrlich_falsch=1, sicher_falsch=2)),
+    ("correct", share(90, 100), share(89, 100)),
     ("loss", lambda a: None, lambda a: a.update(loss=1)),
-    ("gain", lambda a: a.update(gain=5), lambda a: a.update(gain=4)),
     ("p95", lambda a: a.update(p95_ms=20000), lambda a: a.update(p95_ms=20001)),
     ("distinct", lambda a: None, lambda a: a.update(n_distinct=99)),
     ("code_only", lambda a: None, lambda a: a.update(code_only=True)),
@@ -318,8 +307,9 @@ def test_r1_each_threshold_passes_at_its_edge_and_fails_one_past_it(
 ) -> None:
     assert edge(rel, passing) == "pass", name
     assert edge(rel, failing) == "fail", name
-    base = copy.deepcopy(good())
-    assert rel.verdict(base) == "pass"
+    broken = copy.deepcopy(good())
+    failing(broken)
+    assert rel.rule_failures(broken) == (name,)  # this rule and no other
 
 
 def test_r1_the_shares_use_integers_only(rel: Any) -> None:
@@ -333,8 +323,8 @@ def test_r1_the_shares_use_integers_only(rel: Any) -> None:
 def test_r1_the_rule_names_what_failed(rel: Any) -> None:
     art = good()
     art["loss"] = 2
-    art["gain"] = 0
-    assert set(rel.rule_failures(art)) == {"loss", "gain"}
+    art["p95_ms"] = 20001
+    assert set(rel.rule_failures(art)) == {"loss", "p95"}
     assert rel.rule_failures(good()) == ()
 
 
@@ -349,80 +339,78 @@ def hand(rel: Any, **fields: Any) -> bytes:
     return dump(with_verdict(rel, art))
 
 
-def judged(richtig: int, n: int = 100) -> dict[str, int]:
-    return {"richtig": richtig, "sicher_falsch": n - richtig, "gefaehrlich_falsch": 0, "fehler": 0}
-
-
-def inconsistent_cases(rel: Any) -> dict[str, bytes]:
-    skipped = good()["routes"] | {"llm": 69, "skipped": 1}
-    return {
-        "richtig is not code_richtig - loss + gain": hand(rel, code_richtig=84),
-        "richtig is not code_richtig - loss + gain (loss)": hand(rel, loss=1),
-        "a skipped row": hand(rel, routes=skipped, n_llm=89),
-        "p50 above p95": hand(rel, p50_ms=12001),
-        "p95 above max": hand(rel, max_ms=11999),
-        "no warmup": hand(rel, warmup_tries=0),
-        "code_richtig above n": hand(rel, code_richtig=150, loss=60, gain=0, judgments=judged(90)),
-        "gain above n": hand(rel, code_richtig=0, loss=55, gain=150),
-        "loss above n": hand(rel, code_richtig=100, loss=150, gain=100, judgments=judged(50)),
-    }
-
-
-INCONSISTENT = (
-    "richtig is not code_richtig - loss + gain",
-    "richtig is not code_richtig - loss + gain (loss)",
-    "a skipped row",
-    "p50 above p95",
-    "p95 above max",
-    "no warmup",
-    "code_richtig above n",
-    "gain above n",
-    "loss above n",
-)
-
-
-def test_f3_the_case_list_is_the_parameter_list(rel: Any) -> None:
-    assert set(inconsistent_cases(rel)) == set(INCONSISTENT)
+INCONSISTENT: dict[str, dict[str, Any]] = {
+    "richtig is not what the code, gain, loss and the lost answers give": {"code_richtig": 85},
+    "the same with gain": {"gain": 11},
+    "the same with loss": {"loss": 1},
+    "the same with the right ones among the lost": {"aborted_richtig": 0},
+    "judgments above n": {"judgments": {"richtig": 95, "sicher_falsch": 4, "gefaehrlich_falsch": 0, "fehler": 2}},
+    "routes above n": {"routes": {"code": 36, "filter": 5, "asked": 58, "aborted": 2}},
+    "more errors than lost answers": {
+        "judgments": {"richtig": 95, "sicher_falsch": 2, "gefaehrlich_falsch": 0, "fehler": 3}
+    },
+    "a lost answer that is no error": {
+        "judgments": {"richtig": 95, "sicher_falsch": 4, "gefaehrlich_falsch": 0, "fehler": 1}
+    },
+    "n_claude is not asked plus aborted": {"n_claude": 61},
+    "lost answers left out of n_claude": {"n_claude": 58},
+    "more right answers than answers": {"claude_richtig": 59},
+    "more right answers than right sentences": {
+        "judgments": {"richtig": 56, "sicher_falsch": 42, "gefaehrlich_falsch": 0, "fehler": 2},
+        "code_richtig": 45,
+    },
+    "more right sentences of the code than it read": {"claude_richtig": 54},
+    "more right ones among the lost than lost ones": {"aborted_richtig": 3, "code_richtig": 86},
+    "more gain than right answers": {"gain": 58, "code_richtig": 38},
+    "more loss than wrong answers": {"loss": 2, "code_richtig": 86},
+    "n_distinct above n": {"n_distinct": 101},
+    "p50 above p95": {"p50_ms": 12001},
+    "p95 above max": {"p95_ms": 20002},
+}
+# one step back, at the edge: consistent, whatever the rule says
+CONSISTENT: dict[str, dict[str, Any]] = {
+    "every answer right": {"claude_richtig": 58},
+    "the code right on all it read": {"claude_richtig": 55},
+    "as many right among the lost as lost ones": {"aborted_richtig": 2, "code_richtig": 85},
+    "gain on every right answer": {"gain": 57, "code_richtig": 39},
+    "loss on every wrong answer": {"loss": 1, "code_richtig": 85},
+    "p50 is p95": {"p50_ms": 12000},
+    "p95 is max": {"p95_ms": 20001},
+}
 
 
 @pytest.mark.parametrize("name", INCONSISTENT)
-def test_f3_a_relation_the_counts_break_is_refused_as_inconsistent(rel: Any, name: str) -> None:
-    assert reject(rel, inconsistent_cases(rel)[name]) == "inconsistent", name
+def test_f39_counts_that_contradict_each_other_are_refused(rel: Any, name: str) -> None:
+    assert reject(rel, hand(rel, **INCONSISTENT[name])) == "inconsistent"
 
 
-def test_f3_null_controls_the_same_artifact_without_the_break_is_a_release(rel: Any) -> None:
-    assert isinstance(check(rel, hand(rel)), rel.Release)
-    assert isinstance(check(rel, hand(rel, p50_ms=12000)), rel.Release)  # p50 == p95
-    assert isinstance(check(rel, hand(rel, max_ms=12000)), rel.Release)  # p95 == max
-    assert isinstance(check(rel, hand(rel, warmup_tries=1)), rel.Release)
+@pytest.mark.parametrize("name", CONSISTENT)
+def test_f39_null_control_counts_at_the_edge_are_no_contradiction(rel: Any, name: str) -> None:
+    got = check(rel, hand(rel, **CONSISTENT[name]))
+    assert isinstance(got, rel.Release) or got.reason == "verdict"
 
 
-def test_f3_the_richtig_identity_holds_for_every_artifact_the_eval_builds_and_not_for_a_hand_edit(rel: Any) -> None:
-    ok = good()
-    assert ok["judgments"]["richtig"] == ok["code_richtig"] - ok["loss"] + ok["gain"]
-    for key, value in (("code_richtig", 86), ("gain", 9), ("loss", 1)):
-        assert reject(rel, hand(rel, **{key: value})) == "inconsistent", key
+def test_f27_a_run_that_sent_nothing_contradicts_itself(rel: Any) -> None:
+    assert reject(rel, dump(with_verdict(rel, all_right(100, 0)))) == "inconsistent"
+    assert reject(rel, dump(with_verdict(rel, all_right(100, 1)))) == "verdict"  # one sentence is only too few
 
 
-def test_f3_the_bounds_of_the_counts_are_at_their_edge(rel: Any) -> None:
-    # at the edge of n the refusal is for another reason (a rule), one past it the counts contradict themselves
-    at_n = hand(rel, code_richtig=100, gain=0, loss=0, judgments=judged(100))
-    assert reject(rel, at_n) == "verdict"  # code_richtig == n is allowed; no gain: the rule says fail
-    assert reject(rel, hand(rel, code_richtig=101, gain=0, loss=0, judgments=judged(100))) == "inconsistent"
-    gain_n = hand(rel, code_richtig=0, loss=5, gain=100, judgments=judged(95))
-    assert reject(rel, gain_n) == "verdict"  # gain == n, loss 5: the loss rule fails
-    assert reject(rel, hand(rel, code_richtig=0, loss=0, gain=101, judgments=judged(100))) == "inconsistent"
+def test_f39_another_or_a_smaller_set_is_refused_whatever_it_is_called(rel: Any) -> None:
+    for kind in ("synthetic", "private"):
+        art = good() | {"set_kind": kind, "set_sha256": "e" * 64}
+        assert reject(rel, dump(art)) == "set"
+    assert isinstance(check(rel, dump(good())), rel.Release)
 
 
-def test_f3_the_time_and_warmup_caps_pass_at_the_cap_and_fail_one_past_it(rel: Any) -> None:
+def test_f39_the_constant_is_the_hash_of_the_shipped_set(rel: Any) -> None:
+    data = (SRC.parent.parent / "evals" / "synthetic.jsonl").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == rel.SET_SHA256
+
+
+def test_f3_the_cap_of_a_duration_passes_at_the_cap_and_fails_one_past_it(rel: Any) -> None:
     assert isinstance(check(rel, hand(rel, max_ms=rel.MAX_MS)), rel.Release)
     assert reject(rel, hand(rel, max_ms=rel.MAX_MS + 1)) == "schema"
-    assert isinstance(check(rel, hand(rel, warmup_tries=rel.MAX_WARMUP)), rel.Release)
-    assert reject(rel, hand(rel, warmup_tries=rel.MAX_WARMUP + 1)) == "schema"
-    assert (rel.MAX_MS, rel.MAX_WARMUP) == (
-        600_000,
-        3,
-    )  # the owner values; the plan wording is recorded by the orchestrator
+    assert rel.MAX_MS == 600_000
 
 
 # ---- F8: the numeric limits of the module are pinned at their edge ------------------------------------------------
@@ -451,7 +439,7 @@ def test_t2_the_count_cap_is_10000_at_its_edge(rel: Any) -> None:
     for edit in (
         lambda a, v: a.update(n=v),
         lambda a, v: a.update(gain=v),
-        lambda a, v: a["routes"].update(llm=v),
+        lambda a, v: a["routes"].update(asked=v),
     ):
         ok, over = good(), good()
         edit(ok, 10_000)
@@ -474,12 +462,34 @@ def count_and_ms_fields(rel: Any) -> list[tuple[str, int]]:
 
 
 def test_t4_the_field_lists_are_the_expected_ones(rel: Any) -> None:
-    assert tuple(rel._COUNT_FIELDS) == ("n", "n_distinct", "n_llm", "code_richtig", "gain", "loss")
+    assert tuple(rel._COUNT_FIELDS) == (
+        "n",
+        "n_distinct",
+        "n_claude",
+        "claude_richtig",
+        "code_richtig",
+        "gain",
+        "loss",
+        "aborted_richtig",
+    )
     assert tuple(rel._MS_FIELDS) == ("p50_ms", "p95_ms", "max_ms")
 
 
 @pytest.mark.parametrize(
-    "field", ["n", "n_distinct", "n_llm", "code_richtig", "gain", "loss", "p50_ms", "p95_ms", "max_ms"]
+    "field",
+    [
+        "n",
+        "n_distinct",
+        "n_claude",
+        "claude_richtig",
+        "code_richtig",
+        "gain",
+        "loss",
+        "aborted_richtig",
+        "p50_ms",
+        "p95_ms",
+        "max_ms",
+    ],
 )
 def test_t4_each_count_and_time_field_is_checked_as_a_bounded_whole_number(rel: Any, field: str) -> None:
     cap = dict(count_and_ms_fields(rel))[field]  # derived from the constants of the module
@@ -495,11 +505,7 @@ def test_t4_each_count_and_time_field_is_checked_as_a_bounded_whole_number(rel: 
 
 
 def test_t4_a_count_over_the_cap_with_consistent_parts_is_refused_as_schema(rel: Any) -> None:
-    n = 10_001
-    art = good()
-    art.update(n=n, n_distinct=n, n_llm=n, code_richtig=n, gain=0, loss=0)
-    art["judgments"] = {"richtig": n, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
-    art["routes"] = dict.fromkeys(art["routes"], 0) | {"llm": n}
+    art = all_right(10_001, 10_001)
     assert reject(rel, dump(with_verdict(rel, art))) == "schema"
 
 
@@ -613,7 +619,7 @@ def test_t11_the_commit_may_also_be_the_word_unknown(rel: Any) -> None:
 @pytest.mark.parametrize(
     ("field", "bad", "ok"),
     [
-        ("schema_version", True, 1),
+        ("schema_version", 2.0, 2),
         ("model", 5, "m"),
         ("set_kind", "bogus", "private"),
         ("code_only", 0, False),
@@ -634,61 +640,12 @@ def test_t12_a_closed_counts_object_refuses_an_extra_key_even_if_the_sum_holds(r
     assert shape_refused(rel, art) == "schema"
 
 
-def test_t13_the_sums_of_judgments_and_routes_must_be_n(rel: Any) -> None:
-    more_judged = hand(rel, judgments=good()["judgments"] | {"richtig": 96}, gain=11)  # the identity still holds
-    assert reject(rel, more_judged) == "inconsistent"
-    more_routed = hand(rel, routes=good()["routes"] | {"llm": 71}, n_llm=91)
-    assert reject(rel, more_routed) == "inconsistent"
-
-
-def routed(**routes: int) -> dict[str, int]:
-    return dict.fromkeys(good()["routes"], 0) | routes
-
-
-def test_t13_n_llm_is_between_one_and_n(rel: Any) -> None:
-    none = hand(rel, routes=routed(code=100), n_llm=0)
-    assert reject(rel, none) == "inconsistent"
-    one = hand(rel, routes=routed(code=99, llm=1), n_llm=1)
-    assert reject(rel, one) == "verdict"  # consistent: the rule (llm share) says fail
-    all_of_n = hand(rel, routes=routed(llm=80, llm_label=20), n_llm=100)
-    assert isinstance(check(rel, all_of_n), rel.Release)
-
-
-def test_t13_n_distinct_and_loss_may_be_at_n_and_not_past_it(rel: Any) -> None:
-    assert reject(rel, hand(rel, n_distinct=101)) == "inconsistent"
-    all_lost = hand(rel, code_richtig=100, gain=0, loss=100, judgments=judged(0))
-    assert reject(rel, all_lost) == "verdict"
-
-
-def edge_failures(rel: Any, **fields: Any) -> set[str]:
+def test_t14_the_share_is_exact_at_n_10000_and_counts_only_what_was_sent(rel: Any) -> None:
     art = good()
-    art.update(n=10_000, n_distinct=10_000, n_llm=10_000, gain=10_000, loss=0, code_richtig=0)
-    art["judgments"] = judged(10_000, 10_000)
-    art["routes"] = routed(llm=10_000)
-    for key, value in fields.items():
-        art[key] = art[key] | value if isinstance(value, dict) else value
-    return set(rel.rule_failures(art))
-
-
-def test_t14_each_share_rule_is_exact_at_n_10000(rel: Any) -> None:
-    assert dict(rel.THRESHOLDS) | {} == {
-        "n_min": 30,
-        "dangerous_max": 0,
-        "correct_pct": 90,
-        "llm_pct": 80,
-        "unusable_pct_max": 10,
-        "loss_max": 0,
-        "gain_pct": 5,
-        "p95_ms_max": 20000,
-    }
-    assert "correct" not in edge_failures(rel, judgments=judged(9000, 10_000))
-    assert "correct" in edge_failures(rel, judgments=judged(8999, 10_000))
-    assert "llm" not in edge_failures(rel, n_llm=8000)
-    assert "llm" in edge_failures(rel, n_llm=7999)
-    assert "unusable" not in edge_failures(rel, routes={"llm": 9000, "llm_ungrounded": 1000})
-    assert "unusable" in edge_failures(rel, routes={"llm": 8999, "llm_ungrounded": 1001})
-    assert "gain" not in edge_failures(rel, gain=500)
-    assert "gain" in edge_failures(rel, gain=499)
+    share(8100, 9000)(art)
+    assert rel.rule_failures(art) == ()
+    share(8099, 9000)(art)  # 90.99 % of all 10,000 sentences are right, but only 89.99 % of those that were sent
+    assert rel.rule_failures(art) == ("correct",)
 
 
 @pytest.mark.parametrize("error", [RuntimeError("x"), ValueError("x")])
@@ -703,9 +660,19 @@ def test_t15_check_never_raises_even_if_a_step_raises_something_unforeseen(
 
 
 def tree(root: Path) -> Path:
-    (root / "sub").mkdir(parents=True)
-    (root / "a.py").write_text("x = 1\n")
-    (root / "sub" / "b.py").write_text("y = 2\n")
+    """A small package: `brain.py` imports `a.py` and `sub/b.py`; `other.py` is imported by nobody."""
+    files = {
+        "__init__.py": "",
+        "brain.py": "from moss import a\nfrom moss.sub.b import y\n",
+        "a.py": "x = 1\n",
+        "sub/__init__.py": "",
+        "sub/b.py": "y = 2\n",
+        "other.py": "z = 3\n",
+        "wordlists/words.txt": "wort\n",
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
     return root
 
 
@@ -737,10 +704,16 @@ def test_t16_the_order_of_the_directory_listing_does_not_change_the_hash(
     rel: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = tree(tmp_path / "real")
-    (real / "c.py").write_text("z = 3\n")
+    (real / "wordlists" / "more.txt").write_text("mehr\n")
     expected = rel.src_sha256(real)
-    original = Path.rglob
-    monkeypatch.setattr(Path, "rglob", lambda self, pattern: reversed(list(original(self, pattern))))
+    original = os.walk
+
+    def backwards(top: Any, **kw: Any) -> Any:
+        for folder, subfolders, files in original(top, **kw):
+            subfolders.reverse()
+            yield folder, subfolders, files[::-1]
+
+    monkeypatch.setattr(os, "walk", backwards)
     assert rel.src_sha256(real) == expected
 
 
@@ -863,55 +836,8 @@ def test_r1_reasons_are_closed(rel: Any) -> None:
         "prompt",
         "source",
         "judge",
+        "set",
         "inconsistent",
         "verdict",
     }
     assert len(set(rel.REASONS)) == len(rel.REASONS)
-
-
-# ---- E12: the source hash ------------------------------------------------------------------------------------------
-
-
-def make_tree(root: Path) -> Path:
-    pkg = root / "src" / "moss"
-    (pkg / "sub").mkdir(parents=True)
-    (pkg / "a.py").write_text("A = 1\n")
-    (pkg / "sub" / "b.py").write_text("B = 2\n")
-    return pkg
-
-
-def test_e12_the_hash_covers_name_length_and_bytes_of_every_file_sorted(rel: Any, tmp_path: Path) -> None:
-    pkg = make_tree(tmp_path)
-    digest = hashlib.sha256()
-    for name, data in (("a.py", b"A = 1\n"), ("sub/b.py", b"B = 2\n")):
-        digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
-    assert rel.src_sha256(pkg) == digest.hexdigest()
-
-
-def test_e12_a_change_a_rename_and_a_new_file_each_change_the_hash(rel: Any, tmp_path: Path) -> None:
-    pkg = make_tree(tmp_path)
-    base = rel.src_sha256(pkg)
-    (pkg / "a.py").write_text("A = 2\n")
-    changed = rel.src_sha256(pkg)
-    assert changed != base
-    (pkg / "a.py").rename(pkg / "c.py")
-    renamed = rel.src_sha256(pkg)
-    assert renamed not in (base, changed)
-    (pkg / "d.py").write_text("")
-    assert rel.src_sha256(pkg) != renamed
-
-
-def test_e12_a_file_that_leads_outside_the_tree_stops_the_hash(rel: Any, tmp_path: Path) -> None:
-    pkg = make_tree(tmp_path)
-    outside = tmp_path / "outside.py"
-    outside.write_text("X = 1\n")
-    (pkg / "link.py").symlink_to(outside)
-    with pytest.raises(rel.ArtifactError):
-        rel.src_sha256(pkg)
-
-
-def test_e12_the_real_hash_is_64_hex_and_stable(rel: Any) -> None:
-    first = rel.src_sha256()
-    assert len(first) == 64 and set(first) <= set("0123456789abcdef")
-    assert rel.src_sha256() == first
-    assert rel.src_sha256() == rel.src_sha256(SRC)

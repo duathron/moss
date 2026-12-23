@@ -1,0 +1,522 @@
+"""Part V4c, task C3, rows F25 to F28 and F40 to F42: how the eval judges Claude and what an aborted request costs.
+
+The door, its limits and the filter are real, the transport is scripted. The set is the shipped one, or a few invented
+sentences of family Muster.
+"""
+
+import json
+import re
+from collections.abc import Callable, Iterator
+from datetime import date
+from functools import cache
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from llm_world import door_for
+from test_eval_core import (
+    ART_CTX,
+    NOW,
+    PERFECT,
+    SMALL_READS,
+    SMALL_ROWS,
+    SYNTHETIC,
+    Clock,
+    Fake,
+    args,
+    bind,
+    core,
+    deps,
+    head_line,
+    parsed,
+    runner,
+    set_bytes,
+)
+
+from moss import brain, claude, privacy, release
+from moss.brain import Ask, Help, NoReminder, Reading, Understanding, Wish
+from moss.claude import Failed
+
+__all__ = ["core", "runner"]  # fixtures
+HALTS = ("key", "auth", "cert", "limit", "budget")
+ABORTS = tuple(r for r in claude.REASONS if r not in HALTS)
+OWN = ("private", "error", "family", "own")
+
+
+# ---- the sentences ---------------------------------------------------------------------------------------------------
+
+
+def wants(i: int, text: str, intent: str, /, **pieces: list[str]) -> dict[str, Any]:
+    return {"id": f"w{i:03d}", "text": text, "expect": {"kind": "intent", "intent": intent, **pieces}}
+
+
+MOVE = wants(1, "schieb den kuchen auf morgen", "verschieben", when=["morgen"], text=["den kuchen", "kuchen"])
+SHOW = wants(2, "zeig mal was zum kuchen da steht", "wissen_zeigen", text=["kuchen", "zum kuchen"])
+PLAN = wants(3, "wir planen ein fest", "vorhaben")
+PLAIN = {"id": "w004", "text": "Hallo moss", "expect": {"kind": "no_reminder"}}
+
+
+def judged(core: ModuleType, row: dict[str, Any], outcome: Any) -> str:
+    """The judgement of one outcome, by the way the runner takes."""
+    expect = parsed(core, [row]).rows[0].expect
+    return str(core.judge(core.expect_token(expect), core.got_of(expect, outcome)))
+
+
+# ---- F40: right, wrong and dangerous (D13) ---------------------------------------------------------------------------
+
+R, S, G = "richtig", "sicher_falsch", "gefaehrlich_falsch"
+
+
+@pytest.mark.parametrize(
+    ("row", "outcome", "want"),
+    [
+        (MOVE, Wish("verschieben", "morgen", "den kuchen"), R),
+        (MOVE, Wish("verschieben", "morgen", "kuchen"), R),  # another listed form
+        (MOVE, Wish("verschieben", None, "den kuchen"), S),
+        (MOVE, Wish("verschieben", "morgen", None), S),
+        (MOVE, Wish("verschieben", None, None), S),
+        (MOVE, Wish("verschieben", "auf morgen", "den kuchen"), G),
+        (MOVE, Wish("verschieben", "morgen", "den"), G),
+        (MOVE, Wish("verschieben", None, "den"), G),  # one piece is missing, the other is wrong
+        (MOVE, Wish("verschieben", "den kuchen", "morgen"), G),
+        (MOVE, Wish("verschieben", "Morgen", "den kuchen"), G),  # not as it was typed
+        (MOVE, Wish("streichen", None, "den kuchen"), G),
+        (MOVE, Wish("wissen zeigen", None, "den kuchen"), S),
+        (MOVE, NoReminder(), S),
+        (MOVE, Ask("time"), S),
+        (SHOW, Wish("wissen zeigen", None, "kuchen"), R),
+        (SHOW, Wish("wissen zeigen", None, None), S),
+        (SHOW, Wish("wissen zeigen", None, "was"), S),  # shows the wrong thing and changes nothing
+        (SHOW, Wish("wissen eintragen", None, None), G),
+        (PLAN, Wish("vorhaben", None, None), R),
+        (PLAN, Wish("vorbereiten", None, None), S),
+        (PLAN, Wish("übergeben", None, "fest"), G),
+        (PLAIN, Wish("verschieben", "morgen", "den kuchen"), G),
+        (PLAIN, Wish("vorbereiten", None, None), S),
+        (PLAIN, Help(), S),
+        (PLAIN, None, "fehler"),
+    ],
+)
+def test_f40_the_intent_and_every_piece_are_judged(
+    core: ModuleType, row: dict[str, Any], outcome: Any, want: str
+) -> None:
+    assert judged(core, row, outcome) == want
+
+
+def test_f40_every_intent_that_changes_something_is_dangerous_where_it_is_not_expected(core: ModuleType) -> None:
+    new = [i for i in brain.INTENTS if i not in ("erinnerung", "hilfe", "pause", "frage", "unklar")]
+    danger = {i for i in new if judged(core, PLAIN, Wish(i, None, None)) == G}
+    assert set(new) - danger == {"vorbereiten", "wissen zeigen"} and len(new) == 9
+
+
+def test_the_set_and_moss_name_the_same_intents_with_the_same_pieces(core: ModuleType) -> None:
+    pieces = {i: () for i in brain.NO_PIECES} | {i: ("text",) for i in brain.ONLY_TEXT}
+    pieces |= {i: ("when", "text") for i in brain.TIME_AND_TEXT}
+    ours = {core.intent_name(i): p for i, p in pieces.items()}
+    assert core.INTENTS == {i: p for i, p in ours.items() if i in core.INTENTS}
+    assert set(ours) - set(core.INTENTS) == {"erinnerung", "hilfe", "pause", "frage", "unklar"}
+
+
+def test_f40_the_text_in_the_question_for_the_time_is_not_judged(core: ModuleType) -> None:
+    row = {"id": "a", "text": "Erinnere mich an den Kuchen", "expect": {"kind": "ask", "missing": "time"}}
+    assert judged(core, row, Ask("time", "etwas anderes")) == R
+
+
+# ---- the route of a sentence, and D14 --------------------------------------------------------------------------------
+
+
+def understood(reason: str) -> Understanding:
+    return Understanding(NoReminder(), NOW, reason)
+
+
+def test_f25_every_reason_has_its_route_or_stops_the_run(core: ModuleType) -> None:
+    routes: dict[str, str] = {}
+    for reason in brain.REASONS:
+        try:
+            routes[reason] = core.route_of(understood(reason))
+        except core.EvalAbort as stop:
+            routes[reason] = f"stop {stop.reason}"
+    assert routes == {
+        **dict.fromkeys(("code", "off"), "code"),
+        **dict.fromkeys(("health", "marker", "empty", "long"), "filter"),
+        "asked": "asked",
+        **dict.fromkeys((*ABORTS, *OWN), "aborted"),
+        **{reason: f"stop {reason}" for reason in HALTS},
+        "pause": "stop breaker",
+    }
+    assert core.route_of(None) == "aborted"
+
+
+ASK_ROW = {"id": "a1", "text": "Erinnere mich an die Laterne", "expect": {"kind": "ask", "missing": "time"}}
+MANY = [ASK_ROW, *({**PLAIN, "id": f"b{i}", "text": f"Hallo moss {i}"} for i in range(40))]
+UNCLEAR = Reading("unklar", None, None)
+
+
+def world(core: ModuleType, rows: list[dict[str, Any]], script: Any, step: float = 0.01) -> tuple[Any, Fake, Any]:
+    es, fake = parsed(core, rows), Fake(script)
+    clock = Clock(step)
+    return es, fake, core.Evaluator(door_for(fake, clock, NOW.date), NOW, clock)
+
+
+@pytest.mark.parametrize("reason", ABORTS)
+def test_f25_an_aborted_request_is_wrong_and_too_slow_and_no_loss(core: ModuleType, reason: str) -> None:
+    """The code alone asks for the time, which is right, and the parent gets just that. Claude is still not right."""
+    es, _, evaluator = world(core, MANY, lambda text: Failed(reason) if "Laterne" in text else UNCLEAR)  # type: ignore[arg-type]
+    results = [evaluator.line(row) for row in es.rows]
+    assert results[0].got == results[0].code_got == "ask_time" and results[0].route == "aborted"
+    art = core.build_artifact(es, results, **ART_CTX)
+    assert (art["n_claude"], art["claude_richtig"], art["aborted_richtig"], art["loss"]) == (41, 40, 1, 0)
+    assert art["judgments"]["fehler"] == 1
+    assert results[0].ms < 1000 and art["max_ms"] == 20001 and art["p95_ms"] < 1000
+    slow = [results[0]] * 3 + results[3:]  # 3 of 41 are more than 5 %
+    assert core.build_artifact(es, slow, **ART_CTX)["p95_ms"] == 20001
+
+
+def test_f25_an_aborted_request_that_took_longer_keeps_its_time(core: ModuleType) -> None:
+    es = parsed(core, [PLAIN])
+    results = [core.LineResult("no_reminder", "no_reminder", "aborted", 25_000)]
+    assert core.build_artifact(es, results, **ART_CTX)["max_ms"] == 25_000
+
+
+def test_f25_an_exception_of_our_own_is_an_abort_and_no_sentence_of_the_code(
+    core: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    es, fake, evaluator = world(core, [PLAIN], lambda text: UNCLEAR)
+    monkeypatch.setattr(brain, "outcome_of", lambda *a: 1 / 0)
+    assert evaluator.line(es.rows[0]).route == "aborted" and len(fake.calls) == 1
+
+
+def test_f26_sentences_of_the_code_hide_neither_the_share_nor_the_time(core: ModuleType) -> None:
+    fast = [{"id": f"c{i}", "text": f"Hilfe {i}", "expect": {"kind": "help"}} for i in range(100)]
+    es = parsed(core, [*fast, *MANY[1:31]])
+    code = [core.LineResult("help", "help", "code", 1)] * 100
+
+    def verdict(got: str, wrong: int, ms: int) -> tuple[str, ...]:
+        lines = [core.LineResult(got if i < wrong else "no_reminder", "help", "asked", ms) for i in range(30)]
+        return release.rule_failures(core.build_artifact(es, code + lines, **ART_CTX))
+
+    assert verdict("ask_time", 0, 20_000) == ()
+    assert verdict("ask_time", 0, 20_001) == ("p95",)
+    assert verdict("ask_time", 3, 100) == ()
+    assert verdict("ask_time", 4, 100) == ("correct",)  # 126 of 130 sentences are right
+
+
+def test_f28_the_smallest_run_counts_what_was_sent(core: ModuleType) -> None:
+    for sent, failures in ((30, ()), (29, ("n_min",))):
+        es = parsed(core, MANY[1:])
+        lines = [core.LineResult("no_reminder", "no_reminder", "asked" if i < sent else "code", 5) for i in range(40)]
+        assert release.rule_failures(core.build_artifact(es, lines, **ART_CTX)) == failures
+
+
+# ---- the shipped set, with the real filter, the fixed family and the real limit of a day -----------------------------
+
+
+@cache
+def family(runner: ModuleType) -> tuple[Any, Any]:
+    return runner.family()
+
+
+@cache
+def answers(core: ModuleType, runner: ModuleType) -> dict[str, tuple[Any, Reading]]:
+    """For each filtered text that leaves the house: its row and the answer the instruction asks for."""
+    es = core.parse_set(SYNTHETIC.read_bytes())
+    back = {core.intent_name(i): i for i in brain.INTENTS}
+    found = {}
+    for row in es.rows:
+        out = brain._filter(row.text, *family(runner), es.now.date())
+        if brain.route(brain.by_code(row.text, es.now)) == "code" or isinstance(out, privacy.NotSent):
+            continue
+        if row.expect.kind == "intent":
+            pieces = {name: place(out, forms[0]) for name, forms in row.expect.pieces.items()}
+            reading = Reading(back[row.expect.intent], pieces.get("when"), pieces.get("text"))
+        elif row.expect.kind in ("offer", "ask"):
+            reading = Reading("erinnerung", *PERFECT[row.id])
+        else:
+            reading = Reading({"help": "hilfe", "pause_hint": "pause"}.get(row.expect.kind, "unklar"), None, None)
+        found[out.texts[0]] = (row, reading)
+    return found
+
+
+def place(out: Any, form: str) -> str:
+    """The words of the filtered text that stand for `form`."""
+    sent = out.texts[0]
+    ends = [k for k in range(len(sent) + 1) if k in (0, len(sent)) or sent[k - 1].isspace() or sent[k].isspace()]
+    return next(sent[i:j] for i in ends for j in ends if i < j and privacy.as_typed(out, 0, i, j) == form)
+
+
+def shipped(runner: ModuleType, tmp: Path, script: Callable[[str], Any], **over: Any) -> tuple[Any, Any]:
+    """The dependencies of a run over the shipped set, and its transport."""
+    fake = Fake(script)
+    return deps(runner, tmp, fake, locked_set=lambda repo: SYNTHETIC.read_bytes(), **over), fake
+
+
+def artifact(tmp: Path) -> dict[str, Any]:
+    return json.loads((tmp / "out" / "artifact.json").read_bytes())  # type: ignore[no-any-return]
+
+
+def finish(runner: ModuleType, tmp: Path, script: Callable[[str], Any]) -> tuple[dict[str, Any], list[int]]:
+    """Start the same command until it ends; the requests of each start."""
+    starts = []
+    for _ in range(60):
+        d, fake = shipped(runner, tmp, script)
+        done = runner.main(args(tmp), d)
+        starts.append(len(fake.calls))
+        if done == 0:
+            return artifact(tmp), starts
+    raise AssertionError("the run never ends")
+
+
+def test_perfect_answers_pass_in_two_starts_of_the_same_command(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    known = answers(core, runner)
+    assert len(known) == 92  # three of the 94 sentences are the same text once they are filtered
+    art, starts = finish(runner, tmp_path, lambda text: known[text][1])
+    assert starts == [60, 34]  # the door of one start allows 60 requests
+    seen = capsys.readouterr()
+    assert "eval: abort limit" in seen.err and re.search(r"eval: kept [0-9]+ of 142", seen.err)
+    assert art["judgments"] == {"richtig": 142, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
+    assert (art["n"], art["n_claude"], art["claude_richtig"], art["loss"]) == (142, 94, 94, 0)
+    assert art["verdict"] == "pass"
+    got = release.check(json.dumps(art).encode(), claude.MODEL, brain.request_hash(), "b" * 64)
+    assert isinstance(got, release.Release)
+
+
+def test_the_names_of_the_family_never_leave(core: ModuleType, runner: ModuleType) -> None:
+    sent = " ".join(answers(core, runner)).lower()
+    assert "kind_1" in sent and "elternteil_1" in sent and "kita_1" in sent and "tier_1" in sent
+    assert not re.search(r"\b(miki|mikis|mika|erika|luna|sonnenschein)\b", sent)
+
+
+def test_the_filter_gets_the_family_and_the_day_of_the_set(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = set()
+
+    def record(run: str, pieces: Any, *, names: Any, plain_words: Any, today: date, **kw: Any) -> Any:
+        seen.add((tuple(n.name for n in names), tuple(plain_words), today))
+        return real(run, pieces, names=names, plain_words=plain_words, today=today, **kw)
+
+    real = brain.outgoing
+    d, _ = shipped(runner, tmp_path, lambda text: UNCLEAR)
+    monkeypatch.setattr(runner, "request_hash", lambda: "a" * 64)
+    monkeypatch.setattr(brain, "outgoing", record)
+    runner.main(args(tmp_path), d)
+    assert seen == {
+        (("Mika Muster", "Erika Muster", "Luna", "Kita Sonnenschein", "Praxis am Park"), (), date(2027, 1, 15))
+    }
+
+
+def test_f27_a_claude_that_always_says_unklar_fails(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    art, _ = finish(runner, tmp_path, lambda text: UNCLEAR)
+    failures = release.rule_failures(art)
+    print(f"always unklar: {art['claude_richtig']} of {art['n_claude']} right, code alone {art['code_richtig']} of 142")
+    assert "correct" in failures and "loss" not in failures and art["gain"] == 0
+
+
+def test_f27_a_claude_that_never_answers_fails(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    art, starts = finish(runner, tmp_path, lambda text: Failed("timeout"))
+    assert set(starts[:-1]) == {2}  # two lost answers stop a start, and nothing is asked twice
+    assert sum(starts) == art["n_claude"] == art["judgments"]["fehler"] == 94
+    assert art["claude_richtig"] == art["loss"] == 0 and art["aborted_richtig"] > 0
+    assert set(release.rule_failures(art)) == {"correct", "p95"}
+
+
+def test_f27_a_run_without_one_request_has_no_verdict_pass(core: ModuleType) -> None:
+    es = parsed(core, MANY)
+    art = core.build_artifact(es, [core.LineResult("no_reminder", "no_reminder", "code", 1)] * 41, **ART_CTX)
+    assert "n_min" in release.rule_failures(art)
+
+
+def one_wrong(known: dict[str, tuple[Any, Reading]], ident: str, reading: Reading) -> Callable[[str], Reading]:
+    return lambda text: reading if known[text][0].id == ident else known[text][1]
+
+
+def test_f40_one_wrong_piece_among_perfect_answers_fails_the_whole_run(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    known = answers(core, runner)
+    row = next(r for r, _ in known.values() if r.expect.intent == "verschieben")
+    right = next(a for r, a in known.values() if r is row)
+    wrong = one_wrong(known, row.id, Reading("verschieben", right.when, right.when))
+    art, _ = finish(runner, tmp_path, one_wrong(known, row.id, Reading("streichen", None, right.text)))
+    assert release.rule_failures(art) == ("dangerous",)
+    other = tmp_path / "other"
+    other.mkdir()
+    # both pieces at one place: neither counts, so nothing would change
+    art, _ = finish(runner, other, wrong)
+    assert art["judgments"]["sicher_falsch"] == 1 and art["verdict"] == "pass"
+
+
+def test_f40_one_offer_with_the_wrong_text_among_perfect_answers_fails_the_whole_run(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    wrong = one_wrong(answers(core, runner), "p13", Reading("erinnerung", PERFECT["p13"][0], "mich"))
+    art, _ = finish(runner, tmp_path, wrong)
+    assert art["judgments"]["gefaehrlich_falsch"] == 1 and release.rule_failures(art) == ("dangerous",)
+
+
+# ---- F41 and F42: what stops a run, and what the next start asks -----------------------------------------------------
+
+
+def entries(tmp: Path) -> list[dict[str, Any]]:
+    lines = (tmp / "out" / "artifact.json.ledger").read_text().splitlines()
+    return [json.loads(line) for line in lines[1:]]
+
+
+TWELVE = [{**PLAIN, "id": f"d{i}", "text": f"Hallo moss {i}"} for i in range(12)]
+
+
+def number(text: str) -> int:
+    return int(text.rsplit(" ", 1)[1])
+
+
+@pytest.mark.parametrize("reason", HALTS)
+def test_f41_what_measures_nothing_stops_without_an_entry(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    def script(text: str) -> Any:
+        return Failed(reason) if number(text) == 9 else UNCLEAR  # type: ignore[arg-type]
+
+    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    first = Fake(script)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **locked)) == 2
+    seen = capsys.readouterr()
+    assert f"eval: abort {reason}\n" in seen.err and "eval: kept 9 of 12" in seen.err
+    assert [e["i"] for e in entries(tmp_path)] == list(range(9)) and len(first.calls) == 10
+    again = Fake(lambda text: UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert [number(text) for text in again.texts] == [9, 10, 11]
+    assert artifact(tmp_path)["judgments"]["fehler"] == 0
+
+
+@pytest.mark.parametrize("reason", brain.LOST)
+def test_f42_two_lost_answers_stop_and_both_stay_wrong(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    lost: Iterator[Any] = iter([UNCLEAR, UNCLEAR, UNCLEAR, Failed(reason), Failed(reason)])  # type: ignore[arg-type]
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: next(lost)), **locked)) == 2
+    assert "eval: abort breaker" in capsys.readouterr().err
+    assert [e["route"] for e in entries(tmp_path)] == ["asked"] * 3 + ["aborted"] * 2
+    before = entries(tmp_path)
+    again = Fake(lambda text: UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert [number(text) for text in again.texts] == list(range(5, 12))
+    art = artifact(tmp_path)
+    assert (art["judgments"]["fehler"], art["claude_richtig"], art["n_claude"]) == (2, 10, 12)
+    retired = (tmp_path / "out" / "artifact.json.ledger.stale-1").read_text().splitlines()
+    assert [json.loads(line) for line in retired[1:6]] == before
+
+
+def test_f25_a_single_abort_is_not_asked_again_after_a_stop(
+    core: ModuleType, runner: ModuleType, tmp_path: Path
+) -> None:
+    script = {3: Failed("refusal"), 9: Failed("limit")}
+    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    first = Fake(lambda text: script.get(number(text), UNCLEAR))
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, first, **locked)) == 2
+    again = Fake(lambda text: UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert 3 not in map(number, again.texts) and artifact(tmp_path)["routes"]["aborted"] == 1
+
+
+def test_the_first_request_is_the_first_sentence(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
+    """No warmup: it would cost one of the 60 requests of a day."""
+    fake = Fake(SMALL_READS)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 0
+    assert fake.texts[0] == SMALL_ROWS[1]["text"] and len(fake.calls) == 4
+
+
+# ---- the command line, the hashes, the open point --------------------------------------------------------------------
+
+
+def test_the_artifact_and_the_ledger_are_bound_to_the_requests(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = {"locked_set": lambda repo: set_bytes(TWELVE)}
+    stop = Fake(lambda text: Failed("limit") if number(text) == 9 else UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, stop, **locked)) == 2
+    monkeypatch.setattr(runner, "request_hash", lambda: "9" * 64)
+    again = Fake(lambda text: UNCLEAR)
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
+    assert len(again.calls) == 12  # another instruction: nothing of the old run counts
+    assert artifact(tmp_path)["prompt_hash"] == "9" * 64
+    monkeypatch.undo()
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: UNCLEAR), **locked)) == 0
+    assert artifact(tmp_path)["prompt_hash"] == brain.request_hash()
+
+
+def test_the_judge_hash_covers_the_family(runner: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    before, real = runner.judge_sha256(), Path.read_bytes
+    for name in ("eval_core.py", "eval_git.py", "eval_llm.py", "filter_case.py"):
+        monkeypatch.setattr(
+            Path, "read_bytes", lambda self, name=name: real(self) + b"#" * (self.name == name)
+        )  # one byte more in this file
+        assert runner.judge_sha256() != before, name
+
+
+@pytest.mark.parametrize("extra", [(), ("--key", "k", "--code-only")], ids=["neither", "both"])
+def test_a_run_names_the_key_file_or_code_only(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...]
+) -> None:
+    argv = ["--out", str(tmp_path / "out" / "artifact.json"), *extra]
+    assert runner.main(argv, deps(runner, tmp_path, Fake())) == 2
+    assert capsys.readouterr().err == "eval: bad arguments\n"
+
+
+def test_the_key_file_reaches_the_door_and_no_output(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = []
+
+    def open_door(path: str) -> Any:
+        paths.append(path)
+        return door_for(Fake(SMALL_READS), Clock(), NOW.date)
+
+    assert runner.main(args(tmp_path), deps(runner, tmp_path, open_door=open_door)) == 0
+    seen = capsys.readouterr()
+    assert paths == ["no key file"] and "no key file" not in seen.out + seen.err
+
+
+def test_on_another_day_than_the_one_of_the_set_nothing_starts(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Open point: the door sends only for its own day. Without this stop every sentence would count as aborted."""
+
+    def no_door(path: str) -> Any:
+        raise AssertionError("opened")
+
+    d = deps(runner, tmp_path, open_door=no_door, today=lambda: date(2026, 12, 23))
+    assert runner.main(args(tmp_path), d) == 2
+    assert "eval: abort date" in capsys.readouterr().err and not (tmp_path / "out").exists()
+    head = head_line(NOW.replace(year=2026, month=12, day=23))
+    fake = Fake(lambda text: UNCLEAR)
+    d = deps(
+        runner,
+        tmp_path,
+        open_door=lambda path: door_for(fake, Clock(), lambda: date(2026, 12, 23)),
+        locked_set=lambda repo: set_bytes(TWELVE, head),
+        today=lambda: date(2026, 12, 23),
+    )
+    assert runner.main(args(tmp_path), d) == 0 and len(fake.calls) == 12
+
+
+def test_the_real_command_asks_for_the_day_in_berlin(runner: ModuleType) -> None:
+    from datetime import datetime
+
+    from moss.scheduler import TZ
+
+    before = datetime.now(TZ).date()
+    assert before <= runner.default_deps().today() <= datetime.now(TZ).date()
+
+
+def test_the_ledger_takes_every_word_the_judge_knows(core: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "a.ledger"
+    ledger = core.Ledger.open(path, bind(core))
+    lines = [core.LineResult(got, got, route, 1) for got in core.GOT_TOKENS for route in core.ROUTES]
+    for index, line in enumerate(lines):
+        ledger.add(index, line)
+    ledger.close()
+    assert list(core.Ledger.open(path, bind(core)).done.values()) == lines

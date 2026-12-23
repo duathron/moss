@@ -1,8 +1,9 @@
-"""The eval core of part 1e-1: the set, the judgement, the route of each line, the artifact, the ledger, the files.
+"""The eval core: the set, the judgement, the route of each line, the artifact, the ledger, the files.
 
-A line of the set is one sentence with the answer a good assistant gives (the oracle). The eval asks the model path of
-moss for it (and, on the same bytes, the code parser alone), names the path the answer took, and judges it against the
-oracle. Everything that leaves this module is a count, a hash or a short word: never a sentence of the set.
+A line of the set is one sentence with the answer a good assistant gives (the oracle). The eval lets moss understand it
+with Claude (and with the code alone), names the route it took, and judges what came out against the oracle. It judges
+the outcome of `brain.understand`, never a text that is shown. Everything that leaves this module is a count, a hash or
+a short word: never a sentence of the set.
 """
 
 import contextlib
@@ -26,15 +27,16 @@ from moss.brain import (
     MAX_INPUT_CHARS,
     Ask,
     Engine,
+    Family,
     Health,
     Help,
     Offer,
     Outcome,
     PauseHint,
     Understanding,
+    Wish,
     understand,
 )
-from moss.privacy import REASONS as FILTER_REASONS
 from moss.scheduler import TZ
 
 MAX_SET_BYTES: Final = 262144
@@ -59,10 +61,19 @@ INTENTS: Final[Mapping[str, tuple[str, ...]]] = {
     "vergessen": ("text",),
 }
 # A yes to one of these changes something: unexpected, or with a wrong piece, it is a dangerous mistake (D13, Q2), as
-# every wrong offer is. The judgement (task C3) follows from this alone, never from the `danger` of a row.
+# every wrong offer is. The judgement follows from this alone, never from the `danger` of a row.
 CHANGING: Final = frozenset(INTENTS) - {"vorbereiten", "wissen_zeigen"}
-EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder")
-GOT_TOKENS: Final = ("offer_match", "offer_other", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "error")
+EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "intent_match")
+GOT_TOKENS: Final = (
+    *EXPECT_TOKENS,
+    "offer_other",  # dangerous
+    "piece_missing",  # the right intent; a piece is missing, or it is wrong and nothing would change
+    "piece_wrong",  # the right intent, and it would change the wrong thing: dangerous
+    "intent_other",  # another intent that changes nothing
+    "intent_changing",  # another intent that changes something: dangerous
+    "error",
+)
+DANGEROUS: Final = frozenset({"offer_match", "offer_other", "piece_wrong", "intent_changing"})  # where not expected
 JUDGMENTS: Final = release.JUDGMENT_KEYS
 ROUTES: Final = release.ROUTE_KEYS
 SET_REASONS: Final = (
@@ -84,14 +95,14 @@ SET_REASONS: Final = (
     "why",
 )
 _SPACES: Final = re.compile(r"\s+")
-# The route of the reasons of moss itself and of the filter. Any other reason comes from the door: `failed`.
+# Why a sentence was not measured: the run stops without an entry, and the next start asks this sentence.
+_STOPS: Final = {**{reason: reason for reason in ("key", "auth", "cert", "limit", "budget")}, "pause": "breaker"}
+# The route of a reason. Any other one is an abort: the sentence was for Claude, and no usable answer came. A fault of
+# our own is one too; counted as a sentence of the code it would make the share of right answers better.
 _ROUTE_OF_REASON: Final[Mapping[str, str]] = {
-    "off": "code",
-    "long": "special",
-    "pause": "skipped",
-    "family": "fallback",
-    "own": "fallback",
-    **dict.fromkeys(FILTER_REASONS, "special"),
+    **dict.fromkeys(("code", "off"), "code"),
+    **dict.fromkeys(("health", "marker", "empty", "long"), "filter"),
+    "asked": "asked",
 }
 
 
@@ -311,12 +322,11 @@ def parse_set(raw: bytes) -> EvalSet:
 
 
 def expect_token(expect: Expect) -> str:
-    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind.
-
-    `intent` is not judged yet (task C3): no answer of today is that word, so such a line never counts as right.
-    """
+    """What the oracle of a line says, as a word: an offer, a question for one missing piece, an intent, or a kind."""
     if expect.kind == "offer":
         return "offer_match"
+    if expect.kind == "intent":
+        return "intent_match"
     if expect.kind == "ask":
         return f"ask_{expect.missing}"
     return expect.kind
@@ -340,42 +350,41 @@ def got_of(expect: Expect, outcome: Outcome | None) -> str:
         return "offer_match" if right else "offer_other"
     if isinstance(outcome, Ask):
         return f"ask_{outcome.missing}"
+    if isinstance(outcome, Wish):
+        return _got_wish(expect, outcome)
     return kind_of(outcome)
 
 
-def judge(expected: str, got: str) -> str:
-    """The one judgement of an answer: right, safe but wrong, dangerous (an offer that is not the expected one), error.
+def intent_name(intent: str) -> str:
+    """The name of an intent of `brain` as the set writes it."""
+    return intent.replace("ü", "ue").replace(" ", "_")
 
-    An offer is the only answer that moves anything; a wrong one is the only dangerous one.
-    """
+
+def _got_wish(expect: Expect, wish: Wish) -> str:
+    """D13. A piece is right if it is one of the listed forms, as typed."""
+    intent = intent_name(wish.intent)
+    changes = intent in CHANGING
+    if intent != expect.intent:
+        return "intent_changing" if changes else "intent_other"
+    got = {"when": wish.when, "text": wish.text}
+    wrong = [got[name] for name, forms in expect.pieces.items() if got[name] not in forms]
+    if not wrong:
+        return "intent_match"
+    return "piece_wrong" if changes and any(piece is not None for piece in wrong) else "piece_missing"
+
+
+def judge(expected: str, got: str) -> str:
+    """The one judgement of an answer: right, safe but wrong, dangerous (a yes would do the wrong thing), error."""
     if got == "error":
         return "fehler"
     if got == expected:
         return "richtig"
-    if got.startswith("offer"):
+    if got in DANGEROUS:
         return "gefaehrlich_falsch"
     return "sicher_falsch"
 
 
 # ---- the route of a line ---------------------------------------------------------------------------------------------
-
-
-def route_of(expect: Expect, understood: Understanding | None) -> str:
-    """The path a line took, read off the one reason of `understand` (None: it raised).
-
-    Only the outcome is judged, never what Claude wrote: an answer that led to the expected outcome is `llm` (an offer
-    or a question) or `llm_label` (help, the pause hint, no reminder), any other one `llm_ungrounded`. So a line where
-    the code asks for the time and Claude had nothing to add counts as `llm`.
-    """
-    if understood is None:
-        return "fallback"
-    if understood.reason == "code":
-        return "help" if isinstance(understood.outcome, Help) else "code"
-    if understood.reason != "asked":
-        return _ROUTE_OF_REASON.get(understood.reason, "failed")
-    if got_of(expect, understood.outcome) != expect_token(expect):
-        return "llm_ungrounded"
-    return "llm" if isinstance(understood.outcome, Offer | Ask) else "llm_label"
 
 
 class EvalAbort(Exception):
@@ -386,59 +395,72 @@ class EvalAbort(Exception):
         self.reason = reason
 
 
+def route_of(understood: Understanding | None) -> str:
+    """The way of a sentence, read off the one reason of `understand` (None: it raised). See `release.ROUTE_KEYS`."""
+    if understood is None:
+        return "aborted"
+    if understood.reason in _STOPS:
+        raise EvalAbort(_STOPS[understood.reason])
+    return _ROUTE_OF_REASON.get(understood.reason, "aborted")
+
+
 @dataclass(frozen=True)
 class LineResult:
-    got: str
-    code_got: str
+    got: str  # what the parent gets
+    code_got: str  # what the code alone gives
     route: str
-    ms: int
+    ms: int  # for the whole way with Claude
+
+
+def judge_line(expected: str, result: LineResult) -> str:
+    """An aborted request is never right (D14), although the parent may get the right answer from the code."""
+    return "fehler" if result.route == "aborted" else judge(expected, result.got)
 
 
 def _quiet(line: str) -> None:
     return None
 
 
-def _no_names() -> tuple[tuple[Any, ...], tuple[str, ...]]:
-    return (), ()  # the sets hold no list of a family yet (part V4c)
+def no_names() -> tuple[tuple[Any, ...], tuple[str, ...]]:
+    return (), ()
 
 
 class Evaluator:
     """Runs the lines of a set: the whole path (an engine with the head `now` as its wall clock) and the code alone."""
 
     def __init__(
-        self, door: Any, now: datetime, clock: Callable[[], float], wall: Callable[[], datetime] | None = None
+        self,
+        door: Any,
+        now: datetime,
+        clock: Callable[[], float],
+        family: Family = no_names,
+        wall: Callable[[], datetime] | None = None,
     ) -> None:
         self.now = now
         self.clock = clock
+        self.family = family
         self.health = Health(clock, _quiet)
         # released: this run is what a release is made from
         self.engine = None if door is None else Engine(door, True, self.health, wall or (lambda: now))
 
-    def answers(self, text: str) -> bool:
-        """True if Claude was asked and gave a usable answer."""
-        return understand(text, self.now, self.engine, _no_names).reason == "asked"
-
     def line(self, row: Row) -> LineResult:
+        """Raises `EvalAbort` if the sentence could not be measured."""
+        code = self._ask(row, None)
         start = self.clock()
-        code_got, _ = self._ask(row, None)
-        if self.engine is None:
-            return LineResult(code_got, code_got, "code", self._ms(start))
-        got, route = self._ask(row, self.engine)
-        return LineResult(got, code_got, route, self._ms(start))
+        full = code if self.engine is None else self._ask(row, self.engine)
+        ms = max(0, round((self.clock() - start) * 1000))
+        got, code_got = (got_of(row.expect, x and x.outcome) for x in (full, code))
+        return LineResult(got, code_got, "code" if self.engine is None else route_of(full), ms)
 
-    def _ask(self, row: Row, engine: Engine | None) -> tuple[str, str]:
+    def _ask(self, row: Row, engine: Engine | None) -> Understanding | None:
         try:
-            understood: Understanding | None = understand(row.text, self.now, engine, _no_names)
+            return understand(row.text, self.now, engine, self.family)
         except Exception:
-            understood = None
-        return got_of(row.expect, understood and understood.outcome), route_of(row.expect, understood)
-
-    def _ms(self, start: float) -> int:
-        return max(0, round((self.clock() - start) * 1000))
+            return None
 
     def check_health(self) -> None:
-        """A run with an open breaker or a skipped line measures the breaker, not the model: stop."""
-        if self.health.fails >= BREAKER_FAILS or self.health.counts["pause"] > 0:
+        """Two lost answers in a row: stop. Both stay in the ledger; the next start goes on behind them."""
+        if self.health.fails >= BREAKER_FAILS:
             raise EvalAbort("breaker")
 
 
@@ -709,12 +731,10 @@ class Ledger:
                 cls._move_aside(path)
             return cls(path, cls._create(path, bind, {}), {})
         done, torn = found
-        # A line that called the model is final, a failed one too (asking it again re-rolls the measurement). Only a
-        # line the open breaker kept from calling the model (`skipped`) is asked again.
-        kept = {index: result for index, result in done.items() if result.route != "skipped"}
-        if torn or len(kept) != len(done):
+        # Every entry is final, an aborted one too: asking it again would re-roll the measurement.
+        if torn:
             cls._move_aside(path)  # the old file stays as evidence; the new one holds the finished lines only
-            return cls(path, cls._create(path, bind, kept), kept)
+            return cls(path, cls._create(path, bind, done), done)
         try:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         except OSError:
@@ -764,22 +784,30 @@ def build_artifact(
     judge_sha256: str,
     set_kind: str,
     code_only: bool,
-    warmup_tries: int,
 ) -> dict[str, Any]:
-    """The closed artifact (counts, hashes, short words) of a finished run. The verdict is worked out by `release`."""
+    """The closed artifact (counts, hashes, short words) of a finished run. The verdict is worked out by `release`.
+
+    An aborted request is wrong and too slow, whatever it took. Only gain and loss ask what the parent really gets.
+    """
     judgments = dict.fromkeys(JUDGMENTS, 0)
     routes = dict.fromkeys(ROUTES, 0)
-    code_richtig = gain = loss = 0
+    times: list[int] = []  # of the sentences for Claude
+    claude_richtig = code_richtig = gain = loss = aborted_richtig = 0
     for row, result in zip(es.rows, results, strict=True):
         expected = expect_token(row.expect)
-        model_ok = judge(expected, result.got)
-        code_ok = judge(expected, result.code_got)
-        judgments[model_ok] += 1
+        judgment = judge_line(expected, result)
+        right, code_right = (judge(expected, got) == "richtig" for got in (result.got, result.code_got))
+        judgments[judgment] += 1
         routes[result.route] += 1
-        code_richtig += code_ok == "richtig"
-        gain += model_ok == "richtig" and code_ok != "richtig"
-        loss += code_ok == "richtig" and model_ok != "richtig"
-    times = [r.ms for r in results]
+        code_richtig += code_right
+        gain += right and not code_right
+        loss += code_right and not right
+        if result.route == "asked":
+            times.append(result.ms)
+            claude_richtig += right
+        elif result.route == "aborted":
+            times.append(max(result.ms, release.THRESHOLDS["p95_ms_max"] + 1))
+            aborted_richtig += right
     art: dict[str, Any] = {
         "schema_version": release.SCHEMA_VERSION,
         "commit": commit,
@@ -792,16 +820,17 @@ def build_artifact(
         "code_only": code_only,
         "n": len(results),
         "n_distinct": es.distinct,
-        "n_llm": routes["llm"] + routes["llm_label"],
+        "n_claude": len(times),
+        "claude_richtig": claude_richtig,
         "judgments": judgments,
         "routes": routes,
         "code_richtig": code_richtig,
         "gain": gain,
         "loss": loss,
+        "aborted_richtig": aborted_richtig,
         "p50_ms": percentile(times, 50),
         "p95_ms": percentile(times, 95),
         "max_ms": max(times, default=0),
-        "warmup_tries": warmup_tries,
     }
     art["verdict"] = release.verdict(art)
     return art

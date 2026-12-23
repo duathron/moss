@@ -250,8 +250,8 @@ def test_a_row_with_an_intent_is_read_with_its_pieces_and_marks(core: ModuleType
     assert row.expect.pieces == {"when": ("morgen",), "text": ("den testkorb", "testkorb")}
     assert read(core, {**GOOD, "text": "morgen erst den testkorb"}).expect.pieces == row.expect.pieces  # time first
     assert {"vorbereiten", "wissen_zeigen"} == set(core.INTENTS) - core.CHANGING
-    # until task C3 judges intents, no answer of today counts as right for such a row
-    assert all(core.judge(core.expect_token(row.expect), got) != "richtig" for got in core.GOT_TOKENS)
+    right = [got for got in core.GOT_TOKENS if core.judge(core.expect_token(row.expect), got) == "richtig"]
+    assert right == ["intent_match"]
 
 
 def test_nothing_scores_by_the_danger_marks(core: ModuleType) -> None:

@@ -595,6 +595,30 @@ def test_a_name_shared_with_a_person_protects_the_surname(
     assert out("Mila Schwimmkurs", names=names).endswith("_1 Schwimmkurs")
 
 
+HOLDS_A_NAME = [
+    ("Mikafest", Name("Person", "Mika", (), "Kind", None)),
+    ("MIKAFEST", Name("Person", "Mika Muster", (), "Kind", None)),
+    ("Lieblingsmusterfest", Name("Person", "Mika Muster", (), "Kind", None)),
+    ("Annemariefest", Name("Person", "Mika Annemarie Muster", (), "Kind", None)),
+    ("Schnuffifest", Name("Person", "Mika", ("Schnuffi",), "Kind", None)),
+    ("Goessmarfest", Name("Tier", "Gößmar", (), "", None)),
+    ("Gößmarfest", Name("Tier", "Goessmar", (), "", None)),
+    ("Lindenstrfest", Name("Ort", "Lindenstraße", (), "", None)),
+    ("Annahmefest", Name("Person", "Anna", (), "Kind", None)),  # the price
+    ("Chinafest", Name("Person", "Ina", (), "Kind", None)),
+]
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(("word", "name"), HOLDS_A_NAME)
+def test_no_yes_releases_a_word_with_a_listed_name_in_it(word: str, name: Name) -> None:
+    text = f"{word} planen"
+    assert out(text, names=[name], plain=(word,)) == out(text, names=[name]) != text
+    # null control: without the name the yes counts, and with it another word still does
+    assert out(text, names=[], plain=(word,)) == text
+    assert out("Theaterfest planen", names=[name], plain=(word, "Theaterfest")) == "Theaterfest planen"
+
+
 @pytest.mark.usefixtures("real_words")
 def test_a_name_shared_by_an_animal_and_a_place_is_no_person() -> None:
     """The null control of the test above: "Fuchs" is the animal there. Three owners, one of them a child, are one."""

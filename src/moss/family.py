@@ -72,6 +72,18 @@ def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privac
     return tuple(names), _still_ordinary(ordinary, called, names)
 
 
+def can_be_ordinary(conn: sqlite3.Connection, member_id: int, words: Sequence[str]) -> tuple[str, ...]:
+    """Those of these words that a yes of this parent can make ordinary. A question about any other changes nothing.
+
+    A name only the other parent has called one does not count: without the question this parent could tell.
+    """
+    if not words:
+        return ()
+    names = [translated(name) for name in memory.names(conn)]
+    called = [memory.label(entry.content) for entry in memory.entries(conn, member_id, "word", "rejected")]
+    return _still_ordinary(words, called, [*names, *_people(called, names)])
+
+
 def _people(called: Sequence[str], names: Sequence[privacy.Name]) -> list[privacy.Name]:
     """One entry for each called name. Two are one person only if one is the other in the genitive.
 
@@ -126,13 +138,8 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
         raise ValueError("a called name is not hidden")
     passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
     hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
-    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
-    spellings = [re.sub(r"strasse\Z", "str", form) for form in privacy._Index(names).forms]
-    return tuple(
-        word
-        for n, word in enumerate(ordinary, len(called))
-        if n not in hidden and not any(map(_letters(word).__contains__, spellings))
-    )
+    index = privacy._Index(names)
+    return tuple(word for n, word in enumerate(ordinary, len(called)) if n not in hidden and not index.is_inside(word))
 
 
 def _is_too_much(word: str) -> bool:

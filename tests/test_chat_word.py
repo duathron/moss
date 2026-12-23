@@ -243,6 +243,35 @@ def test_f27_a_word_that_cannot_be_stored_costs_nothing(t: Talk, caplog: pytest.
     assert "XXX" not in caplog.text
 
 
+@pytest.mark.parametrize("word", ["Mikafest", "MIKAFEST", "Lieblingsmika", "Schnurbelfest", "Struppifest"])
+def test_a_word_with_a_name_in_it_gets_no_question_and_no_yes(t: Talk, word: str) -> None:
+    active(t.conn, child("Mika"))
+    active(t.conn, Fact("animal", "Schnurbel"))
+    set_status(t.conn, add(t.conn, Word("Struppi"), private=True), "rejected")
+    text = f"Wir planen das {word}"
+    before = words(t)
+    assert t.say(text, UNCLEAR) == cli_text.UNKNOWN_TEXT and words(t) == before
+    active(t.conn, Word(word))  # a yes from before, or by a number
+    assert word not in t.sent(text)
+    # null control: another word is asked about, and its yes counts
+    assert t.say("Wir planen das Halmafest", UNCLEAR).endswith(ASKED.format("Halmafest"))
+    t.say("ja")
+    assert t.sent("Wir planen das Halmafest") == "Wir planen das Halmafest"
+
+
+def test_a_name_added_later_takes_the_yes_back_and_the_answer_stays(t: Talk) -> None:
+    text = "Wir planen das Struppifest"
+    t.say(text, UNCLEAR)
+    t.say("ja")
+    assert t.sent(text) == text
+    number = active(t.conn, Fact("animal", "Struppi"))
+    assert "Struppifest" not in t.sent(text)
+    assert [status for *_, status in words(t)] == ["active"]
+    t.conn.execute("DELETE FROM fact WHERE entry_id = ?", (number,))
+    t.conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+    assert t.sent(text) == text
+
+
 def test_f27_the_words_of_the_other_parent_are_not_given_away(t: Talk) -> None:
     add(t.conn, Word("Struppi"), by=M2, private=True)
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))  # as if nobody had written it

@@ -149,6 +149,38 @@ def test_t18_a_confirmed_word_is_known_and_does_not_beat_a_listed_name() -> None
     assert not safe("mit Mika", plain=("Mika",))
 
 
+@pytest.mark.parametrize(
+    ("word", "name"),
+    [
+        ("Wutzelfest", person("Wutzel")),
+        ("WUTZELFEST", person("Mika Wutzel")),
+        ("Lieblingswutzel", thing("Tier", "Wutzel")),
+        ("Goessmarfest", person("Gößmar")),
+        ("Gößmarfest", person("Goessmar")),
+        ("Schnuffifest", person("Mika", "Kind", "Schnuffi")),
+        ("Röschenfest", person("Rose")),
+        ("Annahmefest", person("Anna")),  # the price
+    ],
+)
+def test_no_yes_opens_the_door_for_a_word_with_a_listed_name_in_it(word: str, name: Name) -> None:
+    confirmed = claude._confirmed((word, "Theaterfest"), (name,))
+    assert confirmed == {"theaterfest"}
+    assert claude._confirmed((word, "Theaterfest"), ()) == {claude._plain(word), "theaterfest"}  # null control
+
+
+def test_the_door_lets_the_yes_through_that_the_filter_lets_through() -> None:
+    """Else one confirmed word would stop every request it stands in."""
+    kira, house = person("Kira"), thing("Einrichtung", "Kita Haus am Wutzel")
+    words = ("Kirchenfest", "Hausputzaktion", "Amselfest")
+    assert claude._confirmed(words, (kira, house)) == {claude._plain(word) for word in words}
+
+
+def test_the_door_asks_for_the_names_in_the_confirmed_words() -> None:
+    """Through the finished bytes: the word alone is no listed name, only the rule about its inside stops it."""
+    assert safe("das Wutzelfest", (), plain=("Wutzelfest",))
+    assert not safe("das Wutzelfest", (person("Wutzel"),), plain=("Wutzelfest",))
+
+
 SHAPES: dict[str, Any] = {
     "no json": "KIND_1 kommt",
     "a list": ["Kuchen"],

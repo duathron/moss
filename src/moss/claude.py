@@ -739,8 +739,8 @@ def _small_forms(part: str) -> Iterator[str]:
         yield from {stem, re.sub(r"a(?=u[^aeiou]*$)|(?<!a)[aou](?=[^aeiou]*$)", r"\g<0>e", stem)}
 
 
-def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
-    """Every listed name and every part of one that tells who or what it is, with the endings a name may have."""
+def _spellings(names: Sequence[Name]) -> set[str]:
+    """A pattern for every listed name and every part of one that tells who or what it is, with its endings."""
     forms: set[str] = set()
     for name in names:
         person = name.art.casefold() == "person"
@@ -756,7 +756,23 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
                     continue
                 forms.add(part + _ENDING)
                 forms |= {f"{stem}(?:chen|lein)s?" for stem in _small_forms(part) if len(stem) > 2}
+    return forms
+
+
+def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
+    """All of them as words of their own."""
+    forms = _spellings(names)
     return re.compile(rf"(?<![^\W\d_])(?:{'|'.join(sorted(forms))})(?![^\W\d_])") if forms else None
+
+
+def _confirmed(plain_words: Sequence[str], names: Sequence[Name]) -> frozenset[str]:
+    """The confirmed words without those that have a listed name in them: "Mikafest" is about Mika."""
+    inside = re.compile("|".join(sorted(_spellings(names))) or r"(?!)")
+    return frozenset(
+        word
+        for word in map(_plain, plain_words)
+        if all(_NO_SMALL_NAME.fullmatch(found.group()) for found in inside.finditer(word))
+    )
 
 
 def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
@@ -867,7 +883,7 @@ def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence
         user = json.loads(content)
         if _compact(content).encode() != middle or _compact(user) != content:  # nothing beside the parsed values
             return False
-        listed, confirmed = _name_forms(names), frozenset(map(_plain, plain_words))
+        listed, confirmed = _name_forms(names), _confirmed(plain_words, names)
         births = _births([name.geburtsdatum for name in names if name.geburtsdatum is not None])
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
         placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}

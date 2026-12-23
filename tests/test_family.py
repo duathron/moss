@@ -12,7 +12,7 @@ from memory_world import active, add, person, plan, set_status
 
 from moss import family, memory
 from moss.memory import Fact, Word
-from moss.privacy import Filtered, Name, NotSent, Piece, is_health, outgoing
+from moss.privacy import Filtered, Name, NotSent, Piece, is_health, outgoing, restore
 
 
 @pytest.fixture
@@ -22,12 +22,12 @@ def w(tmp_path: Path) -> Iterator[World]:
     world.close()
 
 
-def sent(conn: sqlite3.Connection, text: str) -> Filtered:
+def sent(conn: sqlite3.Connection, text: str, run: str = "verstehen") -> Filtered:
     """What the real filter makes of one message with the list of this moment."""
     names, plain_words = family.for_filter(conn)
     pieces = [Piece(text=text, private=False, health=False, creator=1)]
     today = date(2027, 1, 15)
-    result = outgoing("verstehen", pieces, names=names, plain_words=plain_words, asked_by=1, today=today, birthday=None)
+    result = outgoing(run, pieces, names=names, plain_words=plain_words, asked_by=1, today=today, birthday=None)
     assert not isinstance(result, NotSent), result
     return result
 
@@ -180,11 +180,43 @@ def test_d9_the_price_an_ordinary_word_that_is_also_a_name_is_replaced_too(w: Wo
 def test_d9_a_word_the_list_already_covers_does_not_blur_who_is_meant(w: World) -> None:
     active(w.conn, person("Lena Stark"))
     active(w.conn, person("Anna-Mia", nicknames=()))
-    for word in ("Lena", "Leni", "Stark", "Lenas", "Anna-Mia"):
+    for word in ("Lena", "Leni", "Stark", "Anna-Mia"):
         answer(w, M1, word, is_name=True)
     names, _ = family.for_filter(w.conn)
     assert [n.name for n in names] == ["Lena Stark", "Anna-Mia"]
     assert placeholders(w.conn, "Kuchen für Lena") == {"KIND": 1}
+
+
+@pytest.mark.parametrize("member_id", [M1, M2])
+@pytest.mark.parametrize("name_first", [True, False])
+@pytest.mark.parametrize(
+    ("child", "other"),
+    [("Jona", "Jonas"), ("Jöna", "Joenas"), ("Joena", "Jönas"), ("Han", "Hans"), ("Rose", "Röschen")],
+)
+def test_d9_a_called_name_that_looks_like_a_form_of_a_listed_one_is_a_person_of_its_own(
+    w: World, child: str, other: str, name_first: bool, member_id: int
+) -> None:
+    def the_child() -> None:
+        active(w.conn, person(child, nicknames=()))
+
+    def the_other() -> None:
+        answer(w, member_id, other, is_name=True)
+
+    for step in (the_other, the_child) if name_first else (the_child, the_other):
+        step()
+    both = sent(w.conn, f"{child} und {other} kommen", "durchdenken")
+    assert both.texts == ("KIND_1 und PERSON_1 kommen",)
+    assert both.ages == (("KIND_1", 4),)
+    alone = sent(w.conn, f"{other} Kuchen", "durchdenken")
+    assert (alone.texts, alone.ages) == (("PERSON_1 Kuchen",), ())
+    assert restore(both, [(both.texts[0], 100)]) == (f"{child} und {other} kommen",)
+    assert restore(alone, [(alone.texts[0], 100)]) == (f"{other} Kuchen",)
+
+
+def test_d9_without_a_confirmed_name_the_genitive_reading_stays(w: World) -> None:
+    """Known: moss cannot tell Jonas from the cake of Jona until a parent says that Jonas is somebody."""
+    active(w.conn, person("Jona", nicknames=()))
+    assert sent(w.conn, "Jona und Jonas kommen").texts == ("KIND_1 und KIND_1 kommen",)
 
 
 def test_d9_two_spellings_of_one_name_are_one_entry(w: World) -> None:
@@ -248,12 +280,12 @@ def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str
     assert family.for_filter(w.conn)[1] == ()
 
 
-def test_d1_a_called_name_the_list_covers_in_another_way_still_counts(w: World) -> None:
+def test_d1_a_called_short_form_of_a_street_counts(w: World) -> None:
     active(w.conn, Fact("place", "Quimbelstraße"))
     answer(w, M1, "Quimbelstr", is_name=True)
     answer(w, M1, "Quimbelstrfest", is_name=False)
     names, plain_words = family.for_filter(w.conn)
-    assert ([n.name for n in names], plain_words) == (["Quimbelstraße"], ())
+    assert ([n.name for n in names], plain_words) == (["Quimbelstraße", "Quimbelstr"], ())
 
 
 def test_d1_ordinary_words_still_pass(w: World) -> None:

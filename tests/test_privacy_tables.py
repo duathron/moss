@@ -534,6 +534,8 @@ def test_the_order_of_the_address_patterns_means_nothing(order: str | int, monke
         ("Fest im August Koch-Straße 12", "Fest im August ADRESSE_1"),
         ("Mika Am Markt 3", "KIND_1 ADRESSE_1"),
         ("Mika Garten Weg 4", "KIND_1 ADRESSE_1"),
+        ("Treffen D'Annaweg 3", "Treffen ADRESSE_1"),
+        ("Treffen D'Angelo Straße 5", "Treffen ADRESSE_1"),
         ("Heute 15 Uhr Markt 3", "Heute 15 Uhr ADRESSE_1"),
         ("Zug Am Markt 3", "Zug ADRESSE_1"),
         ("Zug Am-Markt 3", "Zug ADRESSE_1"),

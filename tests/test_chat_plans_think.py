@@ -921,6 +921,33 @@ def test_an_answer_passes_the_hold_again_before_it_is_sent(
     assert len(claude.sent) == sent + 1 and "Garten" in claude.text and "Wolke kommt auch" in claude.text
 
 
+REMINDER = "Erinnere mich morgen um 8 Uhr an Wolke"  # the code reads it, and as a message of its own it stays here
+
+
+@pytest.mark.parametrize(
+    "texts", [["antwort {}: " + REMINDER, "fertig"], ["plane " + REMINDER], ["vorbereiten {}: " + REMINDER]]
+)
+def test_the_real_hold_lets_no_reminder_pass_on_its_way_to_claude(say: Chat, claude: Fake, texts: list[str]) -> None:
+    number = started(say, claude)
+    sent = len(claude.sent)
+    say("Filou ist unser Hund")
+    first, *others = [say(text.format(number)) for text in texts]
+    assert "nichts davon gespeichert" in first and len(claude.sent) == sent
+    assert not chat_plans._answers(M1) and "Wolke" not in "".join([*others, *dump(say.conn)])
+    assert say(REMINDER).startswith("Erinnerung am ")
+
+
+def test_the_real_hold_ends_by_itself_after_a_name_got_its_yes(say: Chat, claude: Fake) -> None:
+    number = started(say, claude)
+    say("Unser Kind heißt Greta")
+    say("ja")
+    for delay in (60, 300, 590):
+        reply = say(f"antwort {number}: 8 Kinder", delay=delay)
+        assert "nichts davon gespeichert" in reply and "heißt" not in reply and "Ich warte" not in reply
+    say(f"antwort {number}: 8 Kinder", delay=661)
+    assert chat_plans._answers(M1) == {number: ["8 Kinder"]}
+
+
 def test_the_hold_sees_a_letter(say: Chat, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
     say(LETTER)
     monkeypatch.setattr(chat_facts, "hold", lambda _c, _m, said, _n: "Wer ist das?" if "Brot" in said else None)

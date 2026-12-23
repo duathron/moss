@@ -1828,9 +1828,9 @@ def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
     A whole sentence has to be "Mikas 6. Geburtstag", "Geburtstag Mika" or "(den) Geburtstag von Mika", alone or with a
-    word for planning in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 6 (Jahre) (alt)", with one "bitte" in
-    front or behind. A number has to be the age on the next birthday. No other sentence may speak of a feast or have a
-    word that may be a name.
+    word for planning in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 6 (Jahre) (alt)", with one "bitte"
+    in front or behind. A number has to be the age on the next birthday. No other sentence may speak of a feast or have
+    a word that may be a name.
     """
     called: dict[str, set[Name]] = {}
     for n in names:

@@ -2491,6 +2491,8 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         lines = [f"{e.id} {_title(conn, member_id, p, today)}{', nur für dich' if e.private else ''}" for e, p in found]
         if lines:
             parts.append((" " if len(lines) == 1 else "\n").join([head, *lines]))
+    if not parts and (others := chat_facts.waiting(conn, member_id, now)) is not None:  # facts, rhythms, stock, words
+        return f"Gerade ist nichts geplant. {others}."
     if not parts:
         return "Gerade ist nichts geplant, und kein Vorschlag ist offen."
     first = next(found for found in lists.values() if found)[0][0]

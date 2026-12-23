@@ -863,7 +863,15 @@ def test_is_command_does_not_depend_on_the_day() -> None:
             assert (sentence(text, day) is not None) is is_command(text) is True, text
 
 
-PLACES = {"claim", "handle", "hold", "ask_word", "after", "stop_asking"}  # what `chat.py` and `chat_plans.py` call
+PLACES = {
+    "claim",
+    "handle",
+    "hold",
+    "ask_word",
+    "after",
+    "waiting",
+    "stop_asking",
+}  # what `chat.py` and `chat_plans.py` call
 
 
 def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:

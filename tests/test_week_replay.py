@@ -178,8 +178,20 @@ def test_z4_the_sunday_evening_comes_without_a_door_and_without_a_release(tmp_pa
     assert start(path, "2027-02-07 17:59") == ""
     week = start(path, "2027-02-07 18:30")
     assert week.startswith("Eure Woche, Mo 08.02. bis So 14.02.")
+    assert week.count("Eure Woche") == 1  # Jonas is not at this terminal: nothing for him is printed here
     assert week.endswith("War diese Woche etwas Nützliches dabei? Antworte: nützlich oder nichts dabei.\n")
     assert start(path, "2027-02-07 18:31") == ""
+
+
+def test_z4_the_checkups_are_looked_at_before_a_message_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(entry.notify.Round, "before_message", lambda self, now: order.append(f"before {now}"))
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, **k: order.append("answer") or [])
+    monkeypatch.setattr(entry, "wall_clock", lambda: datetime.fromtimestamp(1_800_000_000, TZ))
+    none: Any = None
+    _, respond = entry.connect(none, CliChannel(), None)
+    respond(Member(1, "parent"), Inbound(CLI_LOCAL, "ja 1"))
+    assert order == ["before 1800000000", "answer"]
 
 
 def test_z4_a_message_of_moss_ends_the_talk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

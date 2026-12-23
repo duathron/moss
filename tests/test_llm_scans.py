@@ -576,7 +576,7 @@ def imports_of(source: str) -> set[str]:
 
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
-    "brain.py": frozenset({"REASONS", "Door", "Failed", "ask"}),  # understanding a message (part V4b)
+    "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
 }

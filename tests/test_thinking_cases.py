@@ -134,7 +134,7 @@ def test_no_schema_offers_a_check_up_a_time_or_an_underscore_in_a_fixed_word(run
     # `privacy.restore` would refuse the whole answer; only the receiver of a present is brought back on its own
     receivers = '"ELTERNTEIL_1","ELTERNTEIL_2","beide","jemand anderes","unklar","kein Geschenk"'
     assert all("_" not in words for words in fixed if words != receivers)
-    assert fixed.count(receivers) == {"durchdenken": 3, "wochenausblick": 1}.get(run, 0)
+    assert fixed.count(receivers) == {"durchdenken": 4, "wochenausblick": 1}.get(run, 0)
 
 
 def test_the_instructions_explain_the_receiver_of_a_present() -> None:

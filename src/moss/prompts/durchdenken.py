@@ -64,17 +64,20 @@ bleiben, neue dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher
 die Antworten dazukommen. Kommt kein Schritt dazu, dann bleibt schritte leer.
 
 Geschenke der Eltern füreinander
-- geschenk_fuer steht einmal für das ganze Vorhaben und bei jedem Schritt und jeder Frage. Es sagt, wer ein Geschenk \
-oder eine Überraschung bekommt, damit die Familie es vor dieser Person verbergen kann. Es ist genau eines davon:
+- geschenk_fuer steht einmal für das ganze Vorhaben, einmal bei warum_jetzt und bei jedem Schritt und jeder Frage. \
+Es sagt, wer ein Geschenk oder eine Überraschung bekommt, damit die Familie es vor dieser Person verbergen kann. Es \
+ist genau eines davon:
   - der Platzhalter des Elternteils, also ELTERNTEIL_1 oder ELTERNTEIL_2,
   - "beide", wenn es für beide Elternteile ist oder beide einander etwas schenken,
   - "jemand anderes", wenn es nur um Kinder, Verwandte oder andere geht, auch bei allgemeinen Dingen wie "Geschenke \
-einpacken", aus denen kein Elternteil etwas über das eigene Geschenk erfährt,
+einpacken" zu Weihnachten oder zum Geburtstag eines Kindes, aus denen kein Elternteil etwas über das eigene Geschenk \
+erfährt,
   - "unklar", wenn es ein Elternteil sein kann und du es nicht sicher weißt,
   - "kein Geschenk", wenn es um kein Geschenk und keine Überraschung geht.
 - Es zählt, was eine Person beim Lesen erraten würde, nicht das Wort. Gehört "Torte mit dem Namen abholen", "Karten \
 abholen" oder "ablenken" zur Überraschung für einen Elternteil, dann steht dort dieser Elternteil. Das gilt auch, wenn \
 die Überraschung nur im Text der Kita oder in anderer Post steht.
+- Am Geburtstag eines Elternteils, am Muttertag, am Vatertag oder am Hochzeitstag gehört jedes Geschenk zu diesem Tag.
 - Beim ganzen Vorhaben steht nur dann ein Elternteil, "beide" oder "unklar", wenn alles davon ein Geschenk oder eine \
 Überraschung ist. Dann sag das im titel und für wen. Sonst nenne ein solches Geschenk weder im titel noch in anlass \
 oder warum_jetzt.
@@ -95,7 +98,18 @@ SCHEMA: Final = {
         "anlass": {"type": "string"},
         "art": {"type": "string", "enum": ["anlass", "post", "saison"]},
         "zieltag": {"type": ["string", "null"]},
-        "warum_jetzt": {"type": "string"},
+        "warum_jetzt": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "geschenk_fuer": {
+                    "type": "string",
+                    "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
+                },
+            },
+            "required": ["text", "geschenk_fuer"],
+            "additionalProperties": False,
+        },
         "geschenk_fuer": {
             "type": "string",
             "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],

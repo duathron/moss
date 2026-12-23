@@ -43,14 +43,16 @@ def question(text: str = "Wer geht mit?", **more: Any) -> dict[str, Any]:
     return {"text": text, "geschenk_fuer": "kein Geschenk"} | more
 
 
-def plan_answer(**more: Any) -> dict[str, Any]:
+def plan_answer(
+    warum_jetzt: str = "Die Karten sind oft früh weg.", warum_fuer: str = "kein Geschenk", **more: Any
+) -> Any:
     """An answer of "durchdenken", as the JSON reader gives it."""
     return {
         "titel": "Theater",
         "anlass": "Theater",
         "art": "anlass",
         "zieltag": "2026-10-10",
-        "warum_jetzt": "Die Karten sind oft früh weg.",
+        "warum_jetzt": {"text": warum_jetzt, "geschenk_fuer": warum_fuer},
         "geschenk_fuer": "kein Geschenk",
         "schritte": [step()],
         "fragen": [question()],

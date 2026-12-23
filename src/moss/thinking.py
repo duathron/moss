@@ -377,20 +377,27 @@ _NOT_CLEAR: Final = "unklar"
 _NO_PRESENT: Final = "kein Geschenk"
 
 _TOKEN: Final = re.compile(r"[^\W\d_]+|[^\w\s]|[\d_]+|\n")
-_PRESENT: Final = r"(?!(?:ober|unter)?schenkel[sn]?(?!\S))\S*?(?:schenk|ueberrasch|gutschein|praesent(?!ation|ier))\S*"
+_PRESENT: Final = (  # neither a thigh nor what is given away or poured out
+    r"(?!(?:ober|unter)?schenkel[sn]?(?!\S)|(?:ver|aus|ein)(?:ge)?schenk)"
+    r"\S*?(?:schenk|ueberrasch|gutschein|praesent(?!ation|ier))\S*"
+)
 _SECRET: Final = re.compile(
     r"ueberrasch|geheim|heimlich|verrat|verraet"
-    r"|\bnichts? (?:\w+ ){0,3}(?:wissen|merk|erfahren|erfaehrt|mitbekomm)|\bweiss (?:\w+ ){0,2}nichts?\b"
+    r"|\bnichts (?:\w+ ){0,3}(?:wissen|sagen|merk|erfahren|erfaehrt|mitbekomm)|\b(?:weiss|sag\w*) (?:\w+ ){0,2}nichts\b"
 )
 _WHOSE: Final = r"(?:mein|dein|eue?r|unser|sein|ihr)(?:e[rnm]?)?"
 _PARENT_WORDS: Final = (  # a parent, whoever is listed
     rf"{_WHOSE} (?:\w+e[nr]? )?(?:frau|mann)|(?:ehefrau|ehemann|partner(?:in)?)s?"
     r"|(?:mam[ai]|pap[ai]|mutt(?:i|ern?)|vat(?:i|er))s?|schatz(?:e?s|is?)?|(?<!am )liebste[mnrs]?"
-    r"|(?:euch|ihr|uns) beiden?|beiden? eltern(?:teilen?)?|fuereinander|gegenseitig"
+    r"|(?:ihr|uns) beiden?|elternteil\w*|fuereinander|gegenseitig"
 )
+_ALL_PARENTS: Final = r"euch|muettern?|vaetern?|(?<!liebe )(?<!andere )(?<!anderen )eltern"  # a letter speaks to them
 _NEVER_ALONE: Final = re.compile(rf"frau|herr|familie|{_WHOSE}")  # as the first word of a name
-_DAY_OF_SOMEBODY: Final = re.compile(r"geburtstag|namenstag")
-_DAY_OF_PARENTS: Final = re.compile(r"muttertag|vatertag|hochzeitstag|jahrestag|kennenlerntag|valentin")
+_NO_FIRST_NAME: Final = frozenset("frau herr dr prof med von van de der den zu zum zur".split())
+_RECEIVERS: Final = re.compile(r"Fw{0,3}[PNU](?:A[Fw]{0,3}[PNU])*")  # "für Mika und noch für seinen Papa"
+_DAY_OF_ONE: Final = re.compile(r"geburtstag|namenstag")
+_DAY_OF_BOTH: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentin")
+_PARENTS_DAY: Final = re.compile(rf"muttertag|vatertag|{_DAY_OF_BOTH.pattern}")
 
 
 def _fold(text: str) -> str:
@@ -401,6 +408,12 @@ def _fold(text: str) -> str:
 
 def _tokens(text: str) -> list[str]:
     return _TOKEN.findall("".join(c for c in unicodedata.normalize("NFC", text) if not unicodedata.combining(c)))
+
+
+def _surname(name: str) -> str:
+    """ "Muster" in "Erika Muster" and in "Muster, Erika"."""
+    words = _tokens(name.partition(",")[0])
+    return _fold(words[-1]) if words else ""
 
 
 class _Text:
@@ -419,16 +432,20 @@ class _Text:
         return [who for kind, who in zip(self.kinds, self.who, strict=True) if kind in "PU"]
 
     def receivers(self) -> list[frozenset[Name]]:
-        """The parents in a list behind "für": "für Mika und noch für seinen Papa"."""
-        lists = re.finditer(r"Fw{0,3}[PNU](?:A[Fw]{0,3}[PNU])*", self.kinds)
+        """The parents in a list behind "für"."""
+        lists = _RECEIVERS.finditer(self.kinds)
         return [self.who[i] for m in lists for i in range(*m.span()) if self.kinds[i] in "PU"]
 
     def is_for_somebody_else(self) -> bool:
         """One present, and behind its receiver no parent and no unknown word: "Jonas holt das Geschenk für Mika"."""
-        return re.fullmatch(r"[^GU]*Gw{0,2}FN[^GPU]*", self.kinds) is not None
+        return re.fullmatch(r"[^GU]*Gw{0,2}FN[^GPU]*", self.kinds) is not None and not self.receivers()
 
-    def has_both_in_one_sentence(self) -> bool:
-        return any("G" in part and set(part) & {"P", "U"} for part in self.kinds.split("S"))
+    def is_for_a_parent(self) -> bool:
+        """A word for a present, and "für" with a parent, in one sentence."""
+        return any(
+            "G" in part and any(set(m[0]) & {"P", "U"} for m in _RECEIVERS.finditer(part))
+            for part in self.kinds.split("S")
+        )
 
 
 class _Reader:
@@ -438,26 +455,33 @@ class _Reader:
         self.parents = tuple(n for n in names if n.rolle.casefold() == "elternteil")
         self.theirs: dict[str, set[Name]] = {}  # how a parent is called
         self.others: set[str] = set()  # and how everybody else is
+        surnames = Counter(_surname(n.name) for n in names)
+        for n in self.parents:
+            surname = _surname(n.name)
+            spoken = {" ".join(map(_fold, _tokens(form))) for form in (n.name, *n.spitznamen)}
+            spoken |= {f"{title} {surname}" for title in ("frau", "herr", "herrn")}
+            first = {_fold(w) for w in _tokens(n.name) if w.isalpha()} - _NO_FIRST_NAME
+            for one in spoken | (first - {surname} if surnames[surname] > 1 else first):
+                self.theirs.setdefault(one, set()).add(n)
         for n in names:
-            for form in filter(None, map(_tokens, (n.name, *n.spitznamen))):
+            for form in filter(None, map(_tokens, (n.name, *n.spitznamen)) if n not in self.parents else ()):
                 words = [_fold(w) for w in form]
-                spoken = {" ".join(words)}
-                if not _NEVER_ALONE.fullmatch(words[0]):
-                    spoken.add(words[0])
-                if n in self.parents:
-                    for one in spoken | {f"{title} {words[-1]}" for title in ("frau", "herr", "herrn")}:
-                        self.theirs.setdefault(one, set()).add(n)
-                else:
-                    self.others |= spoken
+                self.others.add(" ".join(words))
+                if not _NEVER_ALONE.fullmatch(words[0]) and words[0].removesuffix("s") not in self.theirs:
+                    self.others.add(words[0])  # but "Erikas Mutter" does not make "Erikas" somebody else
+        self.theirs.pop("", None)
         forms = sorted({*self.theirs, *self.others}, key=len, reverse=True)
         listed = "|".join(map(re.escape, forms)) or r"(?!)"
+        parent = "|".join(map(re.escape, self.theirs)) or r"(?!)"
         self._mark = re.compile(
-            rf"(?<!\S)(?:(?P<w>(?:familie|eltern) von (?:{listed})s?)|(?P<listed>{listed})s?|(?P<P>{_PARENT_WORDS})"
-            rf"|(?P<G>{_PRESENT})|(?P<F>fuer)|(?P<A>und|oder|sowie|[,&+/])"
-            r"|(?P<S>(?<![0-9] )[.!?]|\n(?: \n)+)|\S+)(?!\S)"
+            rf"(?<!\S)(?:(?P<w>(?:familie|eltern) von (?:{parent})s?)|(?P<listed>{listed})s?|(?P<P>{_PARENT_WORDS})"
+            rf"|(?P<E>{_ALL_PARENTS})|(?P<G>{_PRESENT})|(?P<F>fuer)|(?P<A>und|oder|sowie|[,&+/])"
+            r"|(?P<S>[!?]|(?<!\b\w )(?<![0-9] )(?<!\bca )(?<!\bdr )(?<!\bbzw )(?<!\bevtl )(?<!\bggf )\."
+            r"|\n(?: \n)+)|\S+)(?!\S)"
         )
 
-    def read(self, *texts: str) -> _Text:
+    def read(self, *texts: str, letter: bool = False) -> _Text:
+        """In a letter "Eltern" and "euch" are those it is written to, and count only behind "für"."""
         tokens = [t for text in texts for t in (*_tokens(text), "!")]  # each text ends a sentence
         folded = [_fold(t) for t in tokens]
         starts = {}
@@ -478,6 +502,11 @@ class _Reader:
             marks.append((kind, who))
             if kind == "G" and re.match(r"mam[ai]|pap[ai]|partner", m[0]):  # "Papageschenk"
                 marks.append(("P", who))
+        kinds = "".join(kind for kind, _ in marks).replace("E", "P")
+        behind = {i for m in _RECEIVERS.finditer(kinds) for i in range(*m.span())}
+        for i, (kind, who) in enumerate(marks):
+            if kind == "E":
+                marks[i] = ("w" if letter and i not in behind else "P", who)
         return _Text(marks, joined)
 
     def _may_be_a_parent(self, tokens: Sequence[str], i: int) -> bool:
@@ -511,61 +540,76 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     """
     reader = _Reader(names)
     text = reader.read(*texts)
-    if "G" not in text.kinds or text.is_for_somebody_else():
-        return None
-    return _named(text, _NOT_CLEAR, reader.parents)
+    shared = "G" not in text.kinds or (text.is_for_somebody_else() and not _PARENTS_DAY.search(text.folded))
+    return None if shared else _named(text, _NOT_CLEAR, reader.parents)
 
 
-def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str) -> Receivers:
+def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str, day: Sequence[str] = ()) -> Receivers:
     """The same for a part of an answer of Claude: `claim` is its `geschenk_fuer`, with the name of the parent back.
 
     A word for a present is shared only if Claude says that somebody else gets it, and no parent stands in the part, or
-    somebody else stands right behind "für". Any other claim beside such a word keeps it private.
+    somebody else stands right behind "für". Any other claim beside such a word keeps it private. `day` are the title
+    and the occasion: on a parent's own day no present is shared.
     """
     reader = _Reader(names)
-    return _judged(reader, reader.read(*texts), claim)
+    text = reader.read(*texts)
+    return _on_the_day(_whose_day(reader, reader.read(*day)), text, _judged(reader, text, claim))
 
 
 def _judged(reader: _Reader, text: _Text, claim: str) -> Receivers:
-    if claim == _NO_PRESENT and "G" not in text.kinds:
+    if claim in (_NO_PRESENT, _SOMEBODY_ELSE) and "G" not in text.kinds:
         return None
-    if claim == _SOMEBODY_ELSE and ("G" not in text.kinds or not text.parents() or text.is_for_somebody_else()):
-        return None
+    if claim == _SOMEBODY_ELSE and not _PARENTS_DAY.search(text.folded):
+        if not text.parents() or text.is_for_somebody_else():
+            return None
     return _named(text, claim, reader.parents)
+
+
+def _whose_day(reader: _Reader, day: _Text) -> frozenset[Name] | None:
+    """The parents whose own day this title names; empty if moss cannot say whose, None if it is no such day."""
+    if _DAY_OF_BOTH.search(day.folded):
+        return frozenset(reader.parents)
+    who = day.parents()
+    if not _PARENTS_DAY.search(day.folded) and not (who and _DAY_OF_ONE.search(day.folded)):
+        return None
+    return frozenset().union(*who) if all(len(one) == 1 for one in who) else frozenset()
+
+
+def _on_the_day(whose: frozenset[Name] | None, part: _Text, gift: Receivers) -> Receivers:
+    """On a parent's own day no present is shared, and only a present for this parent has a named receiver."""
+    if whose is None or (gift is None and "G" not in part.kinds):
+        return gift
+    return gift if gift is not None and whose.issuperset(gift) else UNCLEAR
+
+
+def _part_gifts(whose: frozenset[Name] | None, parts: Sequence[tuple[_Text, Receivers]]) -> list[Receivers]:
+    """The parts of one plan. On a parent's day one present makes each part private that names them ("ablenken")."""
+    marks = [_on_the_day(whose, text, gift) for text, gift in parts]
+    if whose is None or not any(gift is not None for gift in marks):
+        return marks
+
+    def names_them(text: _Text) -> bool:
+        return any(not whose or not who or who & whose for who in text.parents())
+
+    return [
+        UNCLEAR if gift is None and names_them(text) else gift for (text, _), gift in zip(parts, marks, strict=True)
+    ]
 
 
 def _whole_gift(reader: _Reader, title: _Text, claim: str, subject: Subject) -> tuple[Receivers, Why | None]:
     """Is the whole plan a present, and what says so? If not, its parts are judged one by one."""
-    receivers = _judged(reader, title, claim)
+    receivers = _on_the_day(_whose_day(reader, title), title, _judged(reader, title, claim))
     if receivers is not None:
         return receivers, "claude" if claim not in (_SOMEBODY_ELSE, _NO_PRESENT) else "title"
     typed = reader.read(subject.order, *subject.answers)
-    letter = reader.read(subject.letter)
-    if typed.parents() and _SECRET.search(typed.folded):
-        return _named(typed, claim, reader.parents), "secret"
-    if typed.has_both_in_one_sentence() or ("G" in typed.kinds and typed.receivers()):
+    letter = reader.read(subject.letter, letter=True)
+    if (typed.parents() or letter.parents()) and any(_SECRET.search(text.folded) for text in (typed, letter)):
+        return _named(typed if typed.parents() else letter, claim, reader.parents), "secret"
+    if typed.is_for_a_parent():
         return _named(typed, claim, reader.parents), "order"
-    if letter.has_both_in_one_sentence():
+    if letter.is_for_a_parent():
         return _named(letter, claim, reader.parents), "letter"
     return None, None
-
-
-def _tells_on_a_day(day: _Text, parts: Sequence[tuple[_Text, Receivers]]) -> list[Receivers]:
-    """On a parent's own day one present for this parent makes every part private that names them: "Erika ablenken"."""
-    marks = [mark for _, mark in parts]
-    if _DAY_OF_PARENTS.search(day.folded):
-        whose = [*day.parents(), frozenset[Name]()]
-    elif _DAY_OF_SOMEBODY.search(day.folded):
-        whose = day.parents()
-    else:
-        whose = []
-
-    def is_theirs(who: Iterable[Name]) -> bool:
-        return any(not one or not who or one & set(who) for one in whose)
-
-    if not any(mark is not None and is_theirs(mark) for mark in marks):
-        return marks
-    return [UNCLEAR if mark is None and any(is_theirs(who) for who in text.parents()) else mark for text, mark in parts]
 
 
 # ---- what may be stored ----------------------------------------------------------------------------------------------
@@ -623,7 +667,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         return None
     end = subject.last_day if subject.last_day is not None and subject.last_day > target else None
     head = (title, occasion, day_text(target, end))
-    why_now = _stored(back["warum_jetzt"], 500) or ""
+    why_now = _stored(back["warum_jetzt"]["text"], 500) or ""
     if _is_health(names, *head, why_now):
         why_now = ""
     given = given_days(subject, today)
@@ -636,7 +680,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         part = reader.read(text)
         parts.append((part, _judged(reader, part, claim)))
 
-    judge(why_now, back[_GIFT_FIELD])
+    judge(why_now, back["warum_jetzt"][_GIFT_FIELD])
 
     steps: list[tuple[Step, int | None, str]] = []
     for raw in back["schritte"]:
@@ -662,7 +706,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         judge(step.text, claim)
     for text, claim in questions:
         judge(text, claim)
-    marks = _tells_on_a_day(headline, parts)
+    marks = _part_gifts(_whose_day(reader, headline), parts)
     if whole is None and marks[0] is not None:
         why_now = ""  # both parents read it
     plan = Plan(
@@ -710,7 +754,7 @@ def read_ideas(
         if _is_health(names, title, occasion, day_text(day), why_now):
             dropped["health"] += 1
             continue
-        gift = claimed_gift((title, occasion, why_now), names, raw[_GIFT_FIELD])
+        gift = claimed_gift((title, occasion, why_now), names, raw[_GIFT_FIELD], day=(title, occasion))
         idea = Idea(title, occasion, _KINDS[raw["art"]], day, why_now, raw["gleich_wie"], gift)
         # only the same title: two ideas for one occasion are two
         before = {-n: Known(k.title, k.occasion, k.day, None, "planned") for n, k in enumerate(kept, 1)}

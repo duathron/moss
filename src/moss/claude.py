@@ -547,9 +547,10 @@ _PART_OF_DAY: Final = (
     r"|wochenende|feiertag"
 )
 _A_DATE: Final = rf"§|[0-9]{{1,2}}\.\s?(?:[01]?[0-9]\.(?:(?:20)?[0-9]{{2}})?|{_MONTH_NAME}(?:\s20[0-9]{{2}})?)"
+_DAYS: Final = rf"(?:{_WEEKDAY}|{_PART_OF_DAY})(?:,?[ ](?:{_WEEKDAY}|{_PART_OF_DAY})){{0,2}}"  # "heute Abend"
 _HOURS: Final = re.compile(
     rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ](?:(?:ca\.?|circa|etwa|ungefähr)[ ])?"
-    rf"|(?P<day>{_A_DATE}|{_WEEKDAY}|{_PART_OF_DAY})[,:]?[ ]){_CLOCK}"
+    rf"|(?P<day>{_A_DATE}|{_DAYS})[,:]?[ ]){_CLOCK}"
     rf"|(?<!\w)(?:von|zwischen)\s{_CLOCK}(?=(?:\s?(?:uhr|h))?{_REACH}[0-9])"
     rf"|(?<![0-9])(?<![0-9][^\w\s])(?P<clear>[0-2]?[0-9][.:][0-5][0-9]|[0-2]?[0-9](?=\s?uhr)))"
     rf"(?:(?:\s?(?:uhr|h))?{_REACH}{_CLOCK})?\s?h(?!\w)",

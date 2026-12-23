@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, NOW, NOW_DT, World
+from confirm_world import M1, M2, NOW, NOW_DT, World, put_row
 from llm_world import ScriptedClaude, make_engine
 from memory_world import TODAY, active, add, dump, person, plan, set_status, step
 
@@ -82,6 +82,8 @@ def w(tmp_path: Path) -> Iterator[World]:
         text = f"plane Geschenk für {'Jonas' if member == M1 else 'Anna'} am 2.5."
         chat.respond(c, member, Inbound(CLI_LOCAL, text), NOW_DT)
     c.execute("DELETE FROM app_meta WHERE key LIKE 'shown-%'")
+    for number, member in ((1, M1), (2, M2)):
+        put_row(c, number, NOW - 60, member=member)
     chat_plans._states.clear()
     yield world
     world.close()
@@ -317,6 +319,22 @@ def check_text(f: Family, text: str, reply: str) -> None:
                 f.back(here)
 
 
+def settled(f: Family) -> int:
+    return int(f.conn.execute("SELECT count(*) FROM receipt").fetchone()[0])
+
+
+def check_ok(f: Family, here: Any, reply: str) -> None:
+    """A reminder waits. `ok` right after a question or a command is not for it, `erledigt` always is."""
+    asks = printed(reply) or "?" in re.sub("„[^“]*“", "", reply)
+    for word in ("ok", "ja"):
+        f.back(here)
+        f.say(word, delay=1)
+        assert not (asks or word == "ja") or settled(f) == 0, (reply, word)
+    f.back(here)
+    f.say("erledigt", delay=1)
+    assert settled(f) == (0 if reply.endswith("Antworte ja oder nein.") else 1), reply
+
+
 def check_reply(f: Family, start: Any, text: str, *script: Any) -> int:
     """How many commands the reply to this message names. Each of them was typed."""
     f.back(start)
@@ -324,6 +342,7 @@ def check_reply(f: Family, start: Any, text: str, *script: Any) -> int:
     reply = f.say(text, *script)
     check_text(f, text, reply)
     here, commands = f.saved(), printed(reply)
+    check_ok(f, here, reply)
     for command in commands:
         f.back(here)
         check(f, command)

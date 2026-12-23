@@ -435,7 +435,7 @@ ROWS: tuple[tuple[str, ...], ...] = (
     ("plane das morgen", "?unsure plane das"),
     ("plane das am 14.3.", "?unsure plane das"),
     ("plane es bis 3. März", "?unsure plane das"),
-    ("plane Samstag", "?unsure plane das"),
+    ("plane Samstag", "?text plane"),
     ("plane das von oben", "?unsure plane das"),
     ("plane das privat am Freitag", "?unsure plane das privat"),
     ("plane das wann du willst", "plane das wann du willst"),

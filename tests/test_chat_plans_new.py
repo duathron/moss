@@ -119,7 +119,7 @@ def test_t24_without_own_steps_there_is_one(w: World, day: str, due: date) -> No
         ("plane Zoo am 3.7. um 15:30", "Zoo", date(2027, 7, 3)),
         ("plane Zoo ab dem 3.7.", "Zoo", date(2027, 7, 3)),
         ("plane Zoo mit Inge und am 3.7.", "Zoo mit Inge", date(2027, 7, 3)),
-        ("plane Zoo am 3.7. ab 14 Uhr", "Zoo ab 14 Uhr", date(2027, 7, 3)),  # what is no day is not lost
+        ("plane Zoo am 3.7. ab 14 Uhr", "Zoo", date(2027, 7, 3)),
         ("plane Neujahr am 1.1.2028", "Neujahr", date(2028, 1, 1)),
     ],
 )
@@ -127,7 +127,7 @@ def test_t24_the_day_is_taken_out_of_the_title(w: World, text: str, title: str, 
     reply = say(w, text)
     _, content = newest(w)
     assert (content.title, content.target_on) == (title, day)
-    assert ("Eine Uhrzeit merke ich mir dabei nicht." in reply) is ("um 15" in text)
+    assert ("Eine Uhrzeit merke ich mir dabei nicht." in reply) is (" um " in text or " ab 14" in text)
 
 
 @pytest.mark.parametrize(
@@ -142,7 +142,7 @@ def test_t24_the_day_is_taken_out_of_the_title(w: World, text: str, title: str, 
 def test_t24_without_a_day_moss_asks_and_keeps_the_words(w: World, day: str, why: str) -> None:
     before = dump(w.conn)
     reply = say(w, f"plane privat Zoo {day}: Karten bis 1.2.")
-    assert reply.startswith(f"{SAME} {why}") and reply.endswith(": plane privat Zoo am …: Karten bis 1.2.")
+    assert reply.startswith(f"{SAME} {why}") and reply.endswith(": plane privat Zoo am …: Karten bis 01.02.")
     assert dump(w.conn) == before
     say(w, "plane privat Zoo am 3.7.: Karten bis 1.2.")
     entry, content = newest(w)
@@ -168,8 +168,8 @@ def test_t24_the_weekday_of_today_asks_with_two_commands(w: World) -> None:
         (f"plane Zoo am 3.7.: {', '.join(f'Schritt {n}a' for n in range(21))}", "Das sind 21 Schritte, höchstens 20"),
         ("plane " + "Zoo mit Oma " * 9 + "am 3.7.", "Das ist als Titel zu lang"),
         ("plane Zoo am 3.7.: " + "x" * 201, "Ein Schritt ist zu lang: 201 Zeichen"),
-        ("plane Zoo am 3.7.: Karten bis 1.1.2027", "Den Schritt „Karten bis 1.1.2027“ kann ich so nicht nehmen"),
-        ("plane Zoo am 3.7.: Karten bis Freitag", "Den Schritt „Karten bis Freitag“ kann ich so nicht nehmen"),
+        ("plane Zoo am 3.7.: Karten bis 1.1.2027", "Bis wann ist das: „Karten“? Den Tag lese ich nicht"),
+        ("plane Zoo am 3.7.: Karten bis Freitag", "Bis wann ist das: „Karten“? Den Tag lese ich nicht"),
         ("plane Zoo \u05d0 am 3.7.", "Darin ist ein Zeichen, das ich nicht speichern kann."),
         ("plane Zoo am 3.7.: Karten \u05d0", "Darin ist ein Zeichen, das ich nicht speichern kann."),
     ],
@@ -459,6 +459,124 @@ def test_t22_in_a_private_plan_a_present_is_a_step_like_any_other(w: World) -> N
     say(w, f"dazu {number}: Geschenk für Jonas abholen")
     [one] = waiting(w)
     assert isinstance(one.content, Plan) and one.content.steps[-1].text == "Geschenk für Jonas abholen"
+
+
+# ---- what one parent wants to keep, and a present that only two texts together tell ----------------------------------
+
+WISHES = (
+    "privat {}",
+    "Privat: {}",
+    "geheim {}",
+    "nur für mich: {}",
+    "nur fuer mich {}",
+    "{}, nur für mich",
+    "{} (geheim)",
+)
+# every command with a text of the parent behind it; `verschiebe` and `folgetermin` keep only a day
+STORING = {"plane": "plane {} am 12.2.", "dazu": "dazu {n}: {}", "notiz": "notiz {n}: {}"}
+
+
+def test_the_list_of_commands_that_store_words_is_whole() -> None:
+    takes_text = set()
+    for word in set(chat_plans._OPEN.values()):
+        for form in (f"{word} 5: Kette kaufen", f"{word} Kette kaufen am 12.2."):
+            got = chat_plans.command(form, ["Anna", "Jonas"])
+            if isinstance(got, chat_plans.Command) and "Kette" in got.text:
+                takes_text.add(got.word)
+    assert takes_text - {"verschiebe", "folgetermin", "antwort", "vorbereiten"} == set(STORING)
+
+
+@pytest.mark.usefixtures("parents")
+@pytest.mark.parametrize("wish", WISHES)
+@pytest.mark.parametrize("command", STORING)
+@pytest.mark.parametrize("status", ["proposed", "active", "done"])
+def test_t23_what_one_parent_wants_to_keep_is_never_for_both(w: World, command: str, wish: str, status: str) -> None:
+    number = add(w.conn, feast())
+    set_status(w.conn, number, status)
+    before = [memory.entry(w.conn, M2, n) for n in range(1, number + 9)]
+    reply = say(w, STORING[command].format(wish.format("Kette kaufen"), n=number))
+    assert [memory.entry(w.conn, M2, n) for n in range(1, number + 9)] == before  # nothing new for the other parent
+    if command == "notiz":
+        refused = (
+            "Du willst es für dich behalten, aber diese Notiz könnt ihr beide lesen. Ich habe sie nicht gespeichert."
+        )
+        kept = "Eine Notiz geht erst, wenn der Vorschlag eingeplant ist."
+        assert reply.startswith(kept if status == "proposed" else refused)
+        assert note(w, number) is None
+    elif command == "plane" or status != "done":
+        entry, content = newest(w)
+        assert (
+            entry.private
+            and "Kette kaufen" in content.steps[-1].text
+            and f"Vorschlag {entry.id}, nur für dich" in reply
+        )
+        assert "gemeinsam" not in reply  # it is private because the parent wanted it
+        assert say(w, f"gemeinsam {entry.id}") == f"„{content.title}“ sollte nur für dich sein. {SAME}"
+
+
+@pytest.mark.usefixtures("parents")
+def test_t23_the_wish_stays_in_the_command_that_asks_for_the_day(w: World) -> None:
+    number = add(w.conn, feast())
+    assert say(w, f"dazu {number}: privat Kette kaufen am 30.2.").endswith(
+        f": dazu {number}: privat Kette kaufen bis …"
+    )
+
+
+@pytest.mark.usefixtures("parents")
+def test_t23_in_a_private_plan_the_words_change_nothing(w: World) -> None:
+    number = active(w.conn, feast(), private=True)
+    say(w, f"dazu {number}: privat Kette kaufen")
+    assert newest(w)[1].title == "Ergänzung: Geburtstag Mika" and len(waiting(w)) == 1
+    assert say(w, f"notiz {number}: nur für mich: Kette war gut").startswith("Gemerkt zu „Geburtstag Mika“: ")
+
+
+FOR_MIKA = "Geschenk für Mika"
+
+
+@pytest.mark.usefixtures("parents")
+@pytest.mark.parametrize(
+    "too", ["eins für Anna", "und eins für Anna", "Anna auch", "und Anna", "Anna bekommt eine", "Kette für Jonas"]
+)
+def test_t22_a_present_that_two_texts_tell_together(w: World, too: str) -> None:
+    for steps in ((FOR_MIKA, too), (too, FOR_MIKA), (FOR_MIKA, "Saft kaufen", too)):
+        say(w, f"plane Einkauf am 13.2.: {', '.join(steps)}")
+        entry, content = newest(w)
+        assert entry.private and len(content.steps) == len(steps)
+    shared = add(w.conn, plan("Einkauf", steps=(step(FOR_MIKA), step("Saft kaufen"))))
+    say(w, f"dazu {shared}: {too}")
+    entry, content = newest(w)
+    assert entry.private and content.title == too and memory.entry(w.conn, M2, shared) is not None
+    running = active(w.conn, plan("Einkauf", steps=(step(FOR_MIKA), step("Saft kaufen"))))
+    assert say(w, f"notiz {running}: {too}").startswith("Geht es um ein Geschenk") and note(w, running) is None
+
+
+@pytest.mark.usefixtures("parents")
+def test_t22_the_present_word_may_come_second_or_stand_in_what_extends_the_plan(w: World) -> None:
+    number = active(w.conn, plan("Einkauf", steps=(step("eins für Anna"),)))
+    say(w, f"dazu {number}: {FOR_MIKA}")
+    assert newest(w)[0].private
+    number = active(w.conn, plan("Markt", steps=(step("Saft kaufen"),)))
+    say(w, f"dazu {number}: {FOR_MIKA}")
+    extension, content = newest(w)
+    assert not extension.private and content.title == "Ergänzung: Markt"
+    for at in (number, extension.id):
+        say(w, f"dazu {at}: eins für Anna")
+        assert newest(w)[0].private
+    assert say(w, f"notiz {number}: eins für Anna").startswith("Geht es um ein Geschenk")
+    number = active(w.conn, plan("Basar", steps=(step(FOR_MIKA),)))
+    say(w, f"dazu {number}: Saft kaufen")
+    extension, _ = newest(w)
+    assert not extension.private
+    say(w, f"dazu {extension.id}: eins für Anna bis 5.2.")  # the present stands only in the first plan
+    assert newest(w)[0].private
+
+
+@pytest.mark.usefixtures("parents")
+@pytest.mark.parametrize("too", ["Anna holt die Torte", "Jonas grillt", "Saft kaufen", "Geschenk für Leo"])
+def test_t22_a_parent_who_only_does_something_is_no_receiver(w: World, too: str) -> None:
+    active(w.conn, person("Leo"))
+    say(w, f"plane Einkauf am 13.2.: {FOR_MIKA}, {too}")
+    assert newest(w)[0].private is False
 
 
 # ---- a note about a present ------------------------------------------------------------------------------------------
@@ -751,3 +869,125 @@ def test_who_after_the_other_parent_has_done_the_step(w: World) -> None:
     say(w, f"erledigt {ids(w, number)[0]}", M2)
     said = say(w, "ich", delay=1)
     assert "Ort buchen" in said and "Dann schreib" not in said
+
+
+# ---- what is there already, what is over, and who has seen what (task 5, second round) -------------------------------
+
+
+def test_t24_the_same_plan_twice_is_there_already(w: World) -> None:
+    text = "plane Zoo am 3.7.: Karten bis 1.6."
+    say(w, text)
+    number = newest(w)[0].id
+    before = dump(w.conn)
+    assert say(w, text) == f"„Zoo“ gibt es schon genau so. {SAME} Ansehen: zeig {number}"
+    assert dump(w.conn) == before
+    say(w, f"ja {number}")
+    assert say(w, text) == f"„Zoo“ gibt es schon genau so. {SAME} Ansehen: zeig {number}"
+    say(w, "plane Zoo am 4.7.: Karten bis 1.6.")
+    assert newest(w)[1].target_on == date(2027, 7, 4)
+
+
+def test_t24_the_private_plan_of_the_other_parent_is_never_named(w: World) -> None:
+    say(w, "plane privat Zoo am 3.7.", M2)
+    assert "gibt es schon" not in say(w, "plane privat Zoo am 3.7.")
+    assert len(waiting(w)) == 1
+
+
+def test_t24_what_nobody_can_answer_any_more_is_no_twin(w: World) -> None:
+    say(w, "plane Zoo morgen")
+    late = 3 * DAY
+    assert "gibt es schon" not in say(w, "plane Zoo am 16.1.2028", delay=late)
+    say(w, "plane Zoo am 16.1.2028", delay=late)
+    assert sum(isinstance(e.content, Plan) and e.content.target_on == date(2028, 1, 16) for e in waiting(w)) == 1
+
+
+@pytest.mark.parametrize("status", ["proposed", "active"])
+def test_t20_the_same_step_twice_is_there_already(w: World, status: str) -> None:
+    number = active(w.conn, feast()) if status == "active" else add(w.conn, feast())
+    seen(w.conn, number)
+    say(w, f"dazu {number}: Saft kaufen bis 1.3.")
+    open_now = newest(w)[0].id
+    before = dump(w.conn)
+    again = number if status == "active" else open_now
+    assert f"steht schon in „Geburtstag Mika“. {SAME}" in say(w, f"dazu {again}: Saft kaufen bis 1.3.")
+    assert dump(w.conn) == before
+    say(w, f"dazu {again}: Saft kaufen bis 2.3.")  # another day is another step
+    assert [s.due_on for s in newest(w)[1].steps if s.text == "Saft kaufen"] == [date(2027, 3, 1), date(2027, 3, 2)]
+
+
+def test_t16_the_same_appointment_twice_is_there_already(w: World) -> None:
+    number = active(w.conn, feast(title="Zahnarzt"))
+    say(w, f"folgetermin {number}: 12.5.")
+    before = dump(w.conn)
+    assert "gibt es schon genau so." in say(w, f"folgetermin {number}: 12.5.")
+    assert dump(w.conn) == before
+
+
+def test_t16_the_number_counts_without_a_colon(w: World) -> None:
+    number = active(w.conn, feast(title="Zahnarzt"))
+    before = dump(w.conn)
+    assert f"folgetermin {number}: …" in say(w, f"folgetermin {number}")
+    assert dump(w.conn) == before
+    say(w, f"folgetermin {number} 12.5.")
+    assert (newest(w)[1].title, newest(w)[1].target_on) == ("Folgetermin: Zahnarzt", date(2027, 5, 12))
+
+
+def test_t24_the_command_with_the_day_never_says_am_twice(w: World) -> None:
+    for text in ("plane Fest am", "plane Fest am ", "plane Fest zum", "plane Fest bis"):
+        assert say(w, text).endswith(": plane Fest am …")
+
+
+@pytest.mark.parametrize("day", ["jeden Dienstag", "täglich"])
+def test_t20_something_regular_is_no_step(w: World, day: str) -> None:
+    number = active(w.conn, feast())
+    before = dump(w.conn)
+    assert say(w, f"dazu {number}: Blumen gießen {day}").startswith("Das klingt nach etwas Regelmäßigem")
+    assert dump(w.conn) == before
+
+
+def test_t20_a_proposal_that_nobody_can_answer_takes_no_step(w: World) -> None:
+    """The open extension is over: a new step makes a new proposal and leaves the old one alone."""
+    number = active(w.conn, feast())
+    say(w, f"dazu {number}: Saft kaufen bis 1.3.")
+    old, content = newest(w)
+    say(w, f"dazu {number}: Brot kaufen bis 1.4.", delay=60 * DAY)
+    new, added = newest(w)
+    assert new.id != old.id and [s.text for s in added.steps] == ["Brot kaufen"]
+    left = memory.entry(w.conn, M1, old.id)
+    assert left is not None and isinstance(left.content, Plan)
+    assert [s.text for s in left.content.steps] == [s.text for s in content.steps]
+
+
+def test_t20_a_step_without_a_day_for_a_plan_that_runs_now_belongs_to_its_last_day(w: World) -> None:
+    number = active(w.conn, plan("Zelten", target_on=date(2027, 1, 13), end_on=date(2027, 1, 18)))
+    say(w, f"dazu {number}: Fotos drucken")
+    assert days(newest(w)[1]) == [("Fotos drucken", date(2027, 1, 18), False)]
+
+
+def test_t20_a_new_version_counts_as_not_seen_by_the_other_parent(w: World) -> None:
+    """V10 brings to a parent what has no marker `shown-<member>-<number>`, whoever has made it."""
+    say(w, "plane Zoo am 3.7.: Karten bis 1.6.")
+    old = newest(w)[0].id
+    say(w, f"zeig {old}", M2)
+    assert memory.marker(w.conn, f"shown-{M2}-{old}") is not None
+    say(w, f"dazu {old}: Brote schmieren")
+    new = newest(w)[0].id
+    assert new != old
+    assert memory.marker(w.conn, f"shown-{M1}-{new}") is not None
+    assert memory.marker(w.conn, f"shown-{M2}-{new}") is None
+
+
+def test_t24_a_private_plan_is_no_twin_of_one_for_both(w: World) -> None:
+    say(w, "plane privat Zoo am 3.7.")
+    say(w, "plane Zoo am 3.7.")
+    assert [e.private for e in waiting(w)] == [True, False]
+
+
+def test_t24_a_proposal_that_has_run_out_is_no_twin(w: World) -> None:
+    text = "plane Zoo am 3.7.: Karten bis 1.6."
+    say(w, text)
+    old = newest(w)[0].id
+    w.conn.execute("UPDATE entry SET asked_again_at = ? WHERE id = ?", (NOW, old))
+    assert "gibt es schon genau so" in say(w, text, delay=6 * DAY)
+    assert "gibt es schon genau so" not in say(w, text, delay=8 * DAY)
+    assert newest(w)[0].id != old

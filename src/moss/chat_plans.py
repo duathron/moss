@@ -1177,10 +1177,12 @@ def _dated(steps: Iterable[Step], today: date) -> str:
     return ", ".join(f"{quote(step.text)} ({_day(step.due_on, today)})" for step in steps)
 
 
-def _typed_day(day: date, now: int) -> str:
-    """The day as moss writes it into a command: with the year only if it would be read as another day without."""
+def _typed_day(day: date, now: int, beside: str = "") -> str:
+    """The day as moss writes it into a command: with the year only if it would be read as another day without, or if a
+    year stands in the text beside it."""
     short = f"{day:%d.%m.}"
-    return short if read_day(short, now) == Day(day) else f"{day:%d.%m.%Y}"
+    is_clear = read_day(short, now) == Day(day) and _YEAR.search(beside) is None
+    return short if is_clear else f"{day:%d.%m.%Y}"
 
 
 def _has_text(entry: memory.Entry | None, now: int) -> bool:
@@ -1774,6 +1776,7 @@ _VAGUE: Final = re.compile(  # a time without a day, or a day moss does not read
 )
 
 
+_YEAR: Final = re.compile(r"(?<!\d)20\d\d(?!\d)")
 _CLOCK_ALONE: Final = re.compile(r"(?:um )?\d{1,2}(?::\d{2})? uhr\W*|um \d{1,2}(?::\d{2})?\W*", re.IGNORECASE)
 _LATEST: Final = _set("spaetestens genau schon")
 _ABOUT: Final = _set(
@@ -1815,8 +1818,31 @@ def _cut_day(text: str, now: int) -> _Cut:
         kept = _without_end(kept)
     if clock:
         found = {replace(day, clock=True) if isinstance(day, Day) else day for day in found}
+    years = {*_YEAR.findall(text)}  # "Skiurlaub 2028 am 5.2.": only a day that says its year itself is clear
+    if years and any(isinstance(day, Day) and str(day.day.year) not in years for day in found):
+        found.add(DayAsk())
     rest, after_ = (" ".join(some).strip(" \t,.;:-–") for some in (kept, kept[behind:] if behind else []))
     return _Cut(rest, found.pop() if len(found) == 1 else DayAsk() if found else None, after_)
+
+
+def _cut_step(text: str, now: int) -> _Cut:
+    """`_cut_day` for a step. A day inside its words that moss cannot take stays there, and then the one behind a last
+    "bis" counts: "Karten für den 1.3. kaufen bis 20.2." So nothing is missing in a command that asks for the day."""
+    cut = _cut_day(text, now)
+    text = " ".join(_spelled(text, _today(now)).split())
+    if not isinstance(cut.day, DayAsk) or cut.text in text:
+        return cut
+    front, until, end = text.rpartition(" bis ")
+    front, end = front.strip(" ,;:-–"), end.strip(" ,.;:-–")
+    if until and all(map(_is_day_word, end.split())):
+        day = read_day(end, now)
+        # "Zelt bis nächste Woche und Torte bis 10.3." may be two steps
+        is_one = " bis " not in front or _is_day_word(front.split()[-1])
+        if isinstance(day, Day) and is_one and isinstance(_cut_day(front, now).day, DayAsk):
+            return _Cut(front, day)
+        if GAP in end:
+            return _Cut(front, cut.day)
+    return _Cut(text, cut.day)
 
 
 def _pieces(text: str) -> list[str]:
@@ -1887,7 +1913,9 @@ def _head_and_steps(text: str, now: int) -> tuple[str, list[str]]:
         goes_on = [
             w
             for w in begin
-            if key(w) == "sondern" or _is_day_word(w) and (not w.isdecimal() or "uhr" in _words(behind)[:5])
+            if key(w) == "sondern"
+            or _is_day_word(w)
+            and (not w.isdecimal() or _YEAR.fullmatch(w) or "uhr" in _words(behind)[:5])
         ]
         if _words(behind) and not goes_on and _has_day(before, now):
             if _is_beside(behind, now):  # "am 11.6., mit Leo"
@@ -1940,9 +1968,9 @@ def _own_steps(lines: Iterable[str], now: int) -> list[_Own]:
             pieces = _pieces(part)
             for piece in pieces:
                 halves = re.split(r"\s+und\s+", piece)  # "Einladungen bis 1.3. und Torte bis 10.3."
-                cuts = [_cut_day(half, now) for half in halves]
+                cuts = [_cut_step(half, now) for half in halves]
                 if len(cuts) == 1 or not all(cut.text and isinstance(cut.day, Day) for cut in cuts):
-                    halves, cuts = [piece], [_cut_day(piece, now)]
+                    halves, cuts = [piece], [_cut_step(piece, now)]
                 for half, cut in zip(halves, cuts, strict=True):
                     found.append(_Own(cut.text or half, cut.day, piece is not pieces[-1]))
     return found
@@ -1973,7 +2001,11 @@ def _written(steps: Iterable[_Own], now: int) -> str:
     """The steps as moss writes them into a command, so that they are read again as they are now."""
     said = []
     for step in steps:
-        day = "" if step.day is None else f" bis {_typed_day(step.day.day, now) if isinstance(step.day, Day) else GAP}"
+        day = (
+            ""
+            if step.day is None
+            else f" bis {_typed_day(step.day.day, now, step.text) if isinstance(step.day, Day) else GAP}"
+        )
         said.append(f"{step.text}{day}")
     return "; ".join(said)
 
@@ -1983,7 +2015,7 @@ def _ask_day(day: Day | DayAsk | None, write: Callable[[str], str], now: int, ab
     title of the plan whose number stands in it."""
     start = NOTHING_CHANGED if about is None else f"{NOTHING_CHANGED} Es geht um etwas zu {quote(about)}:"
     if isinstance(day, DayAsk) and day.options:
-        ways = [write(_typed_day(one, now)) for one in day.options]
+        ways = [write(_typed_day(one, now, write(GAP))) for one in day.options]
         return _No("\n".join([f"{start} Meinst du heute oder in einer Woche? Schreib eins davon:", *ways]))
     why = "Welcher Tag?"
     if day is not None:
@@ -2030,12 +2062,12 @@ def _wished(got: Command, now: int) -> _Wish:
     if not isinstance(cut.day, Day):
         pair = _step_before(head, now) if isinstance(cut.day, DayAsk) else None
         if pair is not None and isinstance(pair[0].day, Day):
-            way = write(_typed_day(pair[0].day.day, now), pair[0].text, [pair[1], *own])
+            way = write(_typed_day(pair[0].day.day, now, head), pair[0].text, [pair[1], *own])
             raise _No(
                 f"Darin stehen zwei Tage. {NOTHING_CHANGED} Ist der zweite für einen Schritt, dann schreib: {way}"
             )
         raise _ask_day(cut.day, write, now)
-    day, behind = _typed_day(cut.day.day, now), cut.behind
+    day, behind = _typed_day(cut.day.day, now, cut.text), cut.behind
     if (len(behind.split()) > 1 or behind[:1].isupper()) and (
         key(behind.split()[0]) not in _GOES_ON or _is_to_do(behind)
     ):
@@ -2177,7 +2209,7 @@ def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
 def _addition(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _More:
     entry, plan = _plan_for(conn, member_id, got.numbers[0], now)
     text, private = (got.text, False) if entry.private else _for_me(got.text)
-    cut, today = _cut_day(text, now), _today(now)
+    cut, today = _cut_step(text, now), _today(now)
     _not_regular(text, now)
     if not cut.text:
         raise _No(f"Welcher Schritt soll dazu? Schreib ihn dahinter: {_cmd('dazu', entry.id, text=GAP)}")

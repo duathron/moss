@@ -336,3 +336,13 @@ def test_an_ended_entry_is_no_person(w: World) -> None:
     number = me(w)
     set_status(w.conn, number, "done")
     assert person_of(w.conn, M1) is None
+
+
+def test_an_answered_street_is_marked_and_the_count_stays(w: World) -> None:
+    store.mark_answered(w.conn, "address", NOW)  # typed as a sentence, never asked
+    assert store.topic_states(w.conn) == (TopicState("address", None, None, "answered", 0, NOW, None),)
+    store.set_topic_state(w.conn, TopicState("address", None, None, "skipped", 2, NOW + 5, NOW + 6))
+    store.mark_answered(w.conn, "address", NOW + 9)
+    assert store.topic_states(w.conn) == (TopicState("address", None, None, "answered", 2, NOW + 5, NOW + 6),)
+    with pytest.raises(sqlite3.IntegrityError):
+        store.mark_answered(w.conn, "self", NOW)

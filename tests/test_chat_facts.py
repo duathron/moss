@@ -711,13 +711,16 @@ def test_f28_every_sentence_is_read_without_claude(text: str, want: object, end:
         "Filou ist unser Dackel",
         "Erna ist unsere Oma, geboren am",
         "Unsere Straße heißt",
-        "Wir wohnen in",
-        "Wir wohnen",
     ]
-    + ["Wir wohnen in der Langen Reihe", "Mia hat Schuhgröße", "Mias Schuhgröße ist 28", "Unsere Kita heißt"]
+    + [
+        "Wir wohnen in der 12",
+        "Mia hat Schuhgröße",
+        "Mias Schuhgröße ist 28",
+        "Unsere Kita heißt",
+    ]
     + ["Unser Kinderarzt heißt", "Papiermüll jeden", "Papiermüll alle 2 Wochen", "Katzenfutter: 40 Dosen", "Merke dir:"]
     + ["Merke dir", "Filou ist unser Hund und Minka unsere Katze", "Unser Hund heißt nicht mehr Filou"]
-    + ["Unser Sohn heißt Ben und unsere Katze Minka", "Wir wohnen seit 2020 in Musterstadt"]
+    + ["Unsere Adresse ist Lange Reihe"]
     + ["Filou ist unser Hund. Kannst du ihn dir merken?", "Morgen ist unser Hund"],
 )
 def test_f28_a_sentence_that_starts_like_one_gets_an_example(text: str) -> None:
@@ -935,3 +938,147 @@ def test_no_content_shows_in_repr() -> None:
         knows(f"Was weißt du über {word}?"),
     ):
         assert value is not None and word not in repr(value)
+
+
+# ---- F28: the closed list of forms with the most private data -----------------------------------------------------
+
+STREET, TOWN = Fact("place", "Lange Reihe"), Fact("place", "Musterstadt")
+MIA_BORN = Detail("Mia", born_on=date(2022, 1, 5))
+PRIVATE_FORMS: list[tuple[str, list[object]]] = [
+    ("Mia hat am 5.1.2022 Geburtstag", [MIA_BORN]),
+    ("Mia hat am 5. Januar 2022 Geburtstag", [MIA_BORN]),
+    ("Mia ist am 5.1.2022 geboren", [MIA_BORN]),
+    ("Mia wurde am 05.01.2022 geboren", [MIA_BORN]),
+    ("Oma Erna ist am 13.2.1955 geboren", [Detail("Oma Erna", born_on=date(1955, 2, 13))]),
+    ("Unsere Adresse ist Lange Reihe 12, 12345 Musterstadt", [STREET, TOWN]),
+    ("Unsere neue Adresse lautet: Lange Reihe 12, Musterstadt", [STREET, TOWN]),
+    ("unsere adresse ist lange reihe 12, musterstadt", [STREET, TOWN]),
+    ("Wir wohnen in der Langen Reihe 12", [STREET]),
+    ("Wir wohnen in der Langen Reihe", [STREET]),
+    ("Wir wohnen in der Langen Reihe 12 in Musterstadt", [STREET, TOWN]),
+    ("Wir wohnen jetzt in der Langen Reihe 12a, 12345 Musterstadt", [STREET, TOWN]),
+    ("Wir wohnen in der Lange Reihe 12 in 12345 Musterstadt", [STREET, TOWN]),
+    ("Wir wohnen in Musterstadt in der Langen Reihe 12", [STREET, TOWN]),
+    ("Wir wohnen in Frankfurt am Main", [Fact("place", "Frankfurt am Main")]),
+    ("Wir wohnen an der Musterstraße", [Fact("place", "Musterstraße")]),
+    ("Wir wohnen in der Musterstraße 5", [Fact("place", "Musterstraße")]),
+    ("Wir wohnen am Alten Markt 3", [Fact("place", "Am Alten Markt")]),
+    ("Wir wohnen im Winkel 3", [Fact("place", "Im Winkel")]),
+    ("Wir wohnen in Musterstadt, Lange Reihe 12", [STREET, TOWN]),
+    ("Wir wohnen Lange Reihe 12, Musterstadt", [STREET, TOWN]),
+    ("Wir wohnen seit 2020 in Musterstadt", [TOWN]),
+    ("Unser Hund Filou", [FILOU]),
+    ("Unser neuer Hund Filou", [FILOU]),
+    ("Unser Hund Filou und unsere Katze Minka", [FILOU, MINKA]),
+    ("Unser Hund Filou\nUnsere Katze Minka", [FILOU, MINKA]),
+    ("Unser Sohn Ben", [BEN]),
+    ("Unser Sohn heißt Ben und unsere Katze Minka", [BEN, MINKA]),
+    ("Meine Frau Anna", [Fact("person", "Anna", role="parent")]),
+    ("Unser Hund heißt Filou", [FILOU]),
+    ("Ich heiße Jonas", [Fact("person", "Jonas", role="parent")]),
+    ("ich heisse jonas", [Fact("person", "Jonas", role="parent")]),
+    ("Mia geht in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein")]),
+    ("Mia und Ben gehen in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein")]),
+    ("Ben geht jetzt auf die Grundschule am Park", [Fact("institution", "Grundschule am Park")]),
+]
+
+
+@pytest.mark.parametrize(("text", "want"), PRIVATE_FORMS)
+@pytest.mark.parametrize("end", ["", ".", "!"])
+def test_f28_private_forms_stay_on_the_device(text: str, want: list[object], end: str) -> None:
+    assert got(sentence(text + end, TODAY)) == want
+    assert is_command(text + end)
+
+
+@pytest.mark.parametrize("text", ["Mia hat am 5.1.2035 Geburtstag", "Mia ist am 31.2.2022 geboren"])
+def test_f28_an_impossible_birthday_gets_the_example(text: str) -> None:
+    assert hint(sentence(text, TODAY)) == cli_text.BIRTHDAY_HINT
+    assert is_command(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mia hat am Samstag Geburtstag",
+        "Wer hat am 5.1.2022 Geburtstag?",
+        "Mia hat am 5.1. Geburtstag",
+        "Mia hat bald Geburtstag",
+        "Goethe ist am 28.8.1749 geboren",
+        "Mia hat am 5.1.2022 Geburtstag gefeiert",
+        "Unsere Adresse ist falsch",
+        "Unsere Adresse ist falsch, bitte ändern",
+        "Unsere Adresse ist seit 2020 neu",
+        "Unsere Adresse ist Thema beim Elternabend",
+        "Wir wohnen in der Nähe",
+        "Wir wohnen in der Nähe vom Bahnhof",
+        "Wir wohnen in der Nähe in Musterstadt",
+        "Wir wohnen in der Stadt",
+        "Wir wohnen in einem Haus",
+        "Wir wohnen in einer ruhigen Straße",
+        "Wir wohnen in der gleichen Straße",
+        "Wir wohnen im Haus 5",
+        "Wir wohnen in der 3. Etage",
+        "Wir wohnen dann bei Oma",
+        "Wir wohnen am Wochenende bei Oma",
+        "Wir wohnen weit weg, leider",
+        "Wir wohnen",
+        "Unser Hund muss zum Tierarzt",
+        "Unser Hund bellt",
+        "Unser Hund Filou muss zum Tierarzt",
+        "Unser Hund Tierarzt",
+        "Unser Hund Samstag",
+        "Unsere Kinder kommen später",
+        "Unser Kind ist krank",
+        "Unsere Oma kommt morgen",
+        "Unser Urlaub Dänemark",
+        "Ich heiße euch willkommen",
+        "ich heiße alle willkommen",
+        "Mia geht in die Kita",
+        "Mia geht in die Kita und bleibt bis drei",
+        "Mia geht in die Kita am Montag",
+        "Mia geht in die Schule zum Basteln",
+        "Mia geht in die Schule mit Ben",
+        "Morgen geht Mia in die Kita",
+        "Sie geht in die Kita Sonnenschein",
+        "Mia geht nicht in die Kita Sonnenschein",
+        "Oma kommt freitags",
+        "Die Oma kommt jeden Freitag",
+        "Sommerfest: 8 Kinder, 2 am Tag",
+        "Sommerfest: 20 Gäste, 2 am Tag",
+    ],
+)
+def test_f28_everyday_sentences_go_on_to_understanding(text: str) -> None:
+    assert sentence(text, TODAY) is None
+    assert not is_command(text)
+
+
+def test_the_own_person_and_the_street_are_marked() -> None:
+    me = Fact("person", "Jonas", role="parent")
+    for read in (sentence("Ich heiße Jonas", TODAY), answer("self", "Jonas", TODAY)):
+        assert isinstance(read, Found) and (read.own, read.street) == (me, None)
+    for text in ("Wir wohnen in der Langen Reihe 12 in Musterstadt", "Unsere Straße heißt Lange Reihe"):
+        read = sentence(text, TODAY)
+        assert isinstance(read, Found) and (read.own, read.street) == (None, STREET)
+    read = answer("address", "Lange Reihe 12, Musterstadt", TODAY)
+    assert isinstance(read, Found) and read.street == STREET
+    read = sentence("Ich heiße Jonas. Unsere Straße heißt Lange Reihe", TODAY)
+    assert isinstance(read, Found) and (read.own, read.street) == (me, STREET)
+    for read in (sentence("Wir wohnen in Musterstadt", TODAY), answer("partner", "Jonas", TODAY)):
+        assert isinstance(read, Found) and (read.own, read.street) == (None, None)
+
+
+def test_the_time_of_day_that_a_rhythm_cannot_hold_is_shown() -> None:
+    (turnen,) = got(sentence("Turnen jeden Dienstag 16 Uhr", TODAY))
+    assert describe(turnen, health=False, today=TODAY) == (
+        "Turnen 16 Uhr, jeden Dienstag, zuerst am 19.01.2027. Ich melde mich am Montag um 19:00 Uhr."
+    )
+
+
+def test_f24_the_number_with_an_article() -> None:
+    wish = forget_wish("Vergiss die 14")
+    assert isinstance(wish, ForgetWish) and (wish.entry, wish.reminder, wish.name) == (14, None, None)
+
+
+def test_grandma_coming_is_no_rhythm_but_a_note() -> None:
+    assert hint(sentence("Merk dir Oma kommt freitags", TODAY)) == cli_text.SENTENCE_HINTS["note"]
+    assert got(sentence("Merke dir: Oma kommt freitags", TODAY)) == [Fact("circumstance", "Oma kommt freitags")]

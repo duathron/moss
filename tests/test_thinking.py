@@ -4,17 +4,21 @@ Every answer of Claude here is written by hand in the shape the JSON reader give
 """
 
 import ast
+import re
 import sqlite3
+import sys
 from collections.abc import Iterator
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import gift_table
 import pytest
 from thinking_world import (
     ERIKA,
     JONAS,
+    MIKA,
     NAMES,
     TODAY,
     idea,
@@ -112,7 +116,18 @@ def test_f12_a_day_from_elsewhere_is_a_proposal(day: date, subject: Subject) -> 
 def test_f12_a_subject_has_no_place_for_what_never_makes_a_deadline() -> None:
     """Circumstances, days of measuring and other plans cannot be handed in, so they cannot become a deadline."""
     names = [f.name for f in fields(Subject)]
-    assert names == ["origin", "day", "last_day", "occasion", "order", "letter", "note", "answers", "fixed_days"]
+    assert names == [
+        "origin",
+        "day",
+        "last_day",
+        "occasion",
+        "order",
+        "letter",
+        "note",
+        "answers",
+        "fixed_days",
+        "confirmed",
+    ]
 
 
 def test_f12_the_target_named_by_a_person_may_be_today() -> None:
@@ -175,6 +190,17 @@ def test_f13_a_day_of_claude_stays_a_proposal_in_the_second_run() -> None:
         ("um 17 Uhr, 3 Kinder, 4,50 Euro", []),
         ("nächsten Freitag, übermorgen, in drei Wochen", []),
         ("Raum 2.10", []),
+        ("um 3 bis 4.5 Kilo", []),
+        ("um 3 bis 4.5 oder mehr", []),
+        ("ab 1.5 Stunden", []),
+        ("den 2.1 Kinder", []),
+        ("bis 4.5 kg", []),
+        ("bis 20.10 verteilen", ["2026-10-20"]),
+        ("bis 20.10, dann feiern", ["2026-10-20"]),
+        ("Abgabe:6.11.", ["2026-11-06"]),
+        ("bis Freitag, 6.11", ["2026-11-06"]),
+        ("30.10.,6.11.", ["2026-10-30", "2026-11-06"]),
+        ("Punkt 1.2.3.", []),
     ],
 )
 def test_f12_the_days_a_text_names(text: str, want: list[str]) -> None:
@@ -244,6 +270,15 @@ def test_f15_one_bad_idea_costs_only_itself() -> None:
     )
 
 
+def test_f15_after_the_yes_questions_alone_are_enough() -> None:
+    later = replace(THEATER, confirmed=True)
+    thought = good(later, schritte=[], fragen=[question("Wer fährt?")])
+    assert [(s.text, s.due_on, s.due_fixed) for s in thought.plan.steps] == [("Offene Fragen klären", TARGET, False)]
+    assert thought.plan.questions == ("Wer fährt?",) and thought.dropped_steps == 0 and thought.replaces == (None,)
+    assert len(thought.step_gifts) == 1 and thinking.valid(thought.plan, TODAY)
+    assert read(later, schritte=[], fragen=[]) is None and read(schritte=[]) is None
+
+
 def test_f15_a_bad_step_is_dropped_and_counted_and_without_steps_there_is_no_plan() -> None:
     bad = step(tag="2026-01-01")
     thought = good(schritte=[bad, step("Karten kaufen"), bad])
@@ -257,6 +292,24 @@ def test_f16_a_foreign_placeholder_or_a_link_makes_the_whole_answer_invalid(bad:
     answer = outlook_answer(idea("Schuhe"), idea("Laterne", warum_jetzt=bad))
     assert thinking.bring_back(filtered, answer, TODAY) is None
     assert thinking.bring_back(filtered, outlook_answer(idea("Schuhe"), idea("Laterne")), TODAY) is not None
+
+
+def test_f16_a_line_end_inside_a_restored_value_costs_nothing() -> None:
+    filtered = send("Abgeben in der Gartenstraße\n12 bei Mika")
+    place = next(w for w in re.findall(r"[A-Z]+_[0-9]+", filtered.texts[0]) if not w.startswith("KIND"))
+    back = thinking.bring_back(
+        filtered, plan_answer(titel=f"In der {place}", schritte=[step(f"In der {place}")]), TODAY
+    )
+    assert back is not None and back["titel"] == "In der Gartenstraße 12"
+    thought = thinking.read_plan(back, THEATER, NAMES, TODAY)
+    assert thought is not None and thought.plan.steps[0].text == "In der Gartenstraße 12"
+
+
+def test_the_answer_that_comes_back_does_not_show_itself() -> None:
+    back = thinking.bring_back(send("Mika"), plan_answer(), TODAY)
+    assert back is not None
+    for value in (back, back["schritte"], back["schritte"][0], back["fragen"]):
+        assert "Karten" not in repr(value) and "Theater" not in f"{value}" and "Wer" not in str(value)
 
 
 def test_f16_the_names_come_back_in_every_text() -> None:
@@ -416,7 +469,30 @@ def test_f19_health_in_title_or_occasion_costs_the_plan_and_in_the_reason_only_t
     assert read(titel="Termin beim Zahnarzt") is None and read(anlass="Zahnarzt") is None
     assert good(warum_jetzt="Danach ist der Zahnarzt dran.").why_now == ""
     assert good().why_now == "Die Karten sind oft früh weg."
-    assert good(warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt noch.").why_now == ""  # both parents read it
+
+
+def test_f19_a_doctor_and_a_day_are_health_wherever_they_stand() -> None:
+    doctor = step("Bei Dr. Huber anrufen")
+    thought = good(schritte=[doctor, step()], fragen=[question("Was sagt Dr. Huber?"), question()])
+    assert [s.text for s in thought.plan.steps] == ["Karten kaufen"] and thought.plan.questions == ("Wer geht mit?",)
+    assert read(titel="Besuch bei Dr. Huber") is None and read(anlass="Dr. Huber") is None
+    assert good(warum_jetzt="Dr. Huber ist bald im Urlaub.").why_now == ""
+    assert ideas(idea("Besuch bei Dr. Huber"), idea("Fest", warum_jetzt="Dr. Huber kommt.")) == ([], {"health": 2})
+
+
+def test_f19_the_whole_plan_is_judged_once_more_together() -> None:
+    parts = [question("Sitzt ihr in Reihe U?"), question("9 Karten oder mehr?")]
+    assert read(fragen=parts[:1]) is not None and read(fragen=parts[1:]) is not None and read(fragen=parts) is None
+
+
+def test_f19_what_passes_is_no_health_for_the_filter_either() -> None:
+    plan = good(schritte=[step("Karten kaufen"), step("Schuhe putzen")]).plan
+    texts = thinking.plan_texts(thinking.PROPOSED, plan)
+    assert (
+        texts[0] == "Vorgeschlagen: Theater, Samstag, 10.10.2026"
+        and "Bisheriger Schritt: Karten kaufen, Donnerstag, 01.10.2026" in texts
+    )
+    assert send(*texts).kept == tuple(range(len(texts)))
 
 
 def test_f19_a_listed_practice_is_health() -> None:
@@ -529,6 +605,11 @@ def test_f21_a_period_that_has_begun_is_still_the_same() -> None:
     assert not thinking.is_repeat(Event(TARGET + timedelta(4), None, "Dienstreise"), {1: trip})
 
 
+def test_f21_the_same_idea_twice_in_one_answer_is_one() -> None:
+    found = [idea("Schuhe"), idea("SCHUHE"), idea("Neue Stiefel", anlass="Schuhe"), idea("Laterne")]
+    assert ideas(*found) == (["Schuhe", "Laterne"], {"repeat": 2})
+
+
 def test_f21_a_repeat_takes_no_place_among_the_ideas() -> None:
     there = {2: known("Schuhe", stand="rejected")}
     found = [idea("Neue Schuhe", gleich_wie=2), *(idea(f"Idee {n}") for n in "ABC")]
@@ -621,7 +702,7 @@ def shape(entries: list[CalendarEntry]) -> list[tuple[int, int | None, str, int,
     """(day, last day, title, count, every) with days counted from TARGET."""
     return [
         ((e.day - TARGET).days, None if e.last_day is None else (e.last_day - TARGET).days, e.title, e.count, e.every)
-        for e in thinking.merged(entries)
+        for e in thinking.merged(entries, TARGET)
     ]
 
 
@@ -637,6 +718,13 @@ def shape(entries: list[CalendarEntry]) -> list[tuple[int, int | None, str, int,
             on("Kita geschlossen", 0, 14),
             [(0, None, "Kita geschlossen", 1, None), (14, None, "Kita geschlossen", 1, None)],
         ),
+        (on("Schwimmen", 0, 7, 14, 15, 21, 28), [(0, None, "Schwimmen", 5, 7), (15, None, "Schwimmen", 1, None)]),
+        (on("Schwimmen", 0, 14, 21, 35), [(0, None, "Schwimmen", 4, 7)]),
+        (on("Schwimmen", -35, -28, -21, -14, 7, 14), [(7, None, "Schwimmen", 6, 7)]),  # two are left
+        (on("Schwimmen", -14, -7, 0), [(0, None, "Schwimmen", 3, 7)]),
+        (on("Schwimmen", -21, -14, -7), []),
+        (on("Dienstreise", -2, -1, 0, 1), [(-2, 1, "Dienstreise", 1, None)]),  # has begun
+        (on("Elternabend", -30, 3), [(3, None, "Elternabend", 1, None)]),
         (on("Kita geschlossen", 0, 14, 35), [(d, None, "Kita geschlossen", 1, None) for d in (0, 14, 35)]),
         (on("Dienstreise", 0, 1), [(0, 1, "Dienstreise", 1, None)]),
         (on("Dienstreise", 0, 1, 2, 3), [(0, 3, "Dienstreise", 1, None)]),
@@ -661,131 +749,267 @@ def test_f36_no_entry_is_lost() -> None:
     for n in range(1, 400):
         bits = n * 0x9E3779B97F4A7C15
         days = [d for d in range(56) if bits >> d & 1 and (bits >> d + 3 & 1 or n % 3)]
-        found = thinking.merged(on("Schwimmen", *days))
+        found = thinking.merged(on("Schwimmen", *days), TARGET)
         singles = sum(e.count * (((e.last_day or e.day) - e.day).days + 1) for e in found)
         assert singles == len(days)
 
 
+def test_f36_the_last_day_of_the_calendar_is_no_error() -> None:
+    entries = [CalendarEntry(date.max, None, "Fest"), CalendarEntry(date.max, None, "Fest")]
+    assert [e.day for e in thinking.merged(entries, TARGET)] == [date.max]
+
+
+def test_f36_the_rest_of_a_series_stays_locked() -> None:
+    course = on("Schwimmen", *range(0, 63, 7))
+    there = {1: Known("Schwimmsachen richten", "Schwimmen", TARGET, None, "rejected")}
+    for week in range(9):  # also when two dates are left, and one
+        (event,) = thinking.merged(course, TARGET + timedelta(7 * week))
+        assert event.day == TARGET + timedelta(7 * week) and thinking.is_repeat(event, there)
+
+
 def test_f36_next_sunday_the_series_is_still_locked() -> None:
-    (first,) = thinking.merged(on("Schwimmen", *range(0, 56, 7)))
+    (first,) = thinking.merged(on("Schwimmen", *range(0, 56, 7)), TARGET)
     there = {1: Known("Schwimmsachen richten", "Schwimmen", first.day, None, "rejected")}
-    (later,) = thinking.merged(on("Schwimmen", *range(7, 63, 7)))
+    (later,) = thinking.merged(on("Schwimmen", *range(7, 63, 7)), TARGET)
     assert thinking.is_repeat(later, there)
-    (much_later,) = thinking.merged(on("Schwimmen", *range(189, 245, 7)))
+    (much_later,) = thinking.merged(on("Schwimmen", *range(189, 245, 7)), TARGET)
     assert not thinking.is_repeat(much_later, there)
 
 
 # ---- the recognition of F22: a present between the parents -------------------------------------------------------
 
-
-@pytest.mark.parametrize(
-    ("text", "claimed", "about", "want"),
-    [
-        ("Geschenk für Jonas besorgen", None, "", (JONAS,)),
-        ("Geschenk für Jonas Muster besorgen", None, "", (JONAS,)),
-        ("Erikas Geschenk verstecken", None, "", (ERIKA,)),
-        ("Etwas für Papa aussuchen und schenken", None, "", (JONAS,)),
-        ("Geschenk für Mama besorgen", None, "", ()),
-        ("Überraschung für die liebe Erika planen", None, "", (ERIKA,)),
-        ("Was wünscht sich Jonas?", None, "", (JONAS,)),
-        ("Geschenke für Mika und Jonas kaufen", None, "", (JONAS,)),
-        ("Geschenke für Erika und Jonas kaufen", None, "", (ERIKA, JONAS)),
-        ("Klärt die Geschenke der Eltern füreinander", None, "", (ERIKA, JONAS)),
-        ("Geschenk zum Hochzeitstag besorgen", None, "", (ERIKA, JONAS)),
-        ("Geschenk besorgen", None, "Hochzeitstag", (ERIKA, JONAS)),
-        ("Geschenk besorgen", None, "Geburtstag Jonas", (JONAS,)),
-        ("Geschenk besorgen", None, "Muttertag", ()),
-        ("Gutschein für ein Essen mit Jonas kaufen", None, "", (JONAS,)),
-        ("Etwas Schönes besorgen", "Jonas Muster", "", (JONAS,)),
-        ("Etwas Schönes besorgen", "beide", "", (ERIKA, JONAS)),
-        ("Etwas Schönes besorgen", "irgendwer", "", ()),
-        ("Geschenk für Mika besorgen", "Jonas Muster", "", (JONAS,)),
-        ("Jonas besorgt das Geschenk für Mika", None, "", None),
-        ("Jonas besorgt das Geschenk für Oma Erna", None, "Geburtstag Oma Erna", None),
-        ("Erika und Jonas: Geschenk für die Kinder absprechen", None, "", None),
-        ("Geschenk für Mika besorgen", None, "Weihnachten", None),
-        ("Geschenke besorgen", None, "Weihnachten", None),
-        ("Geschenk für Oma Erna besorgen", None, "Muttertag", None),
-        ("Geschenk für die Hochzeit besorgen", None, "Hochzeit Sommerfeld", None),
-        ("Karten für Jonas ausdrucken", None, "Geburtstag Jonas", None),
-        ("Saft wird eingeschenkt, Jonas hilft", None, "", None),
-        ("Geburtstagsüberraschung für Jonas planen", None, "", (JONAS,)),
-        ("Kleingeschenke für Jonas besorgen", None, "", (JONAS,)),
-        ("Reisegutschein für Erika kaufen", None, "", (ERIKA,)),
-        ("Etwas Schönes besorgen", "Mika Muster", "", None),
-        ("Etwas Schönes besorgen", "", "", None),
-    ],
-)
-def test_f22_recognition(text: str, claimed: str | None, about: str, want: tuple[Name, ...] | None) -> None:
-    assert thinking.gift_for(text, claimed, NAMES, about=about) == want
-
-
-BOTH, ONE, NONE = NAMES, tuple(n for n in NAMES if n is not ERIKA), tuple(n for n in NAMES if n.rolle != "elternteil")
-NO_GIFT, UNCLEAR = None, ()
+ONE, NONE = tuple(n for n in NAMES if n is not ERIKA), tuple(n for n in NAMES if n.rolle != "elternteil")
+SHARED, UNCLEAR = None, thinking.UNCLEAR
 
 
 @pytest.mark.parametrize(
-    ("text", "about", "both", "one", "none"),
+    ("texts", "both", "one", "none"),
     [
-        # a child: moss knows who gets it, so nothing is in doubt
-        ("Geschenk für Mika besorgen", "", NO_GIFT, NO_GIFT, NO_GIFT),
-        ("Geschenk für die Kinder besorgen", "", NO_GIFT, NO_GIFT, NO_GIFT),
-        ("Geschenk besorgen", "Geburtstag Mika", NO_GIFT, NO_GIFT, NO_GIFT),
-        ("Annas Geschenk für Mika einpacken", "", NO_GIFT, NO_GIFT, NO_GIFT),
-        # a name nobody has listed: with a parent missing it may be that parent
-        ("Geschenk für Anna", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Annas Geschenk verstecken", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Anna überraschen", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Geschenk besorgen", "Geburtstag Anna", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Geschenk für Mika und Anna besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Geschenk für Mika, Anna und Paul besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Annas Geschenk mit Mika basteln", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        # the one who is listed gives it, and must not be taken for the one who gets it
-        ("Jonas besorgt das Geschenk für Anna", "", (JONAS,), UNCLEAR, UNCLEAR),
-        ("Geschenk für Jonas besorgen", "", (JONAS,), (JONAS,), UNCLEAR),
-        ("Geschenk für Jonas und Anna besorgen", "", (JONAS,), UNCLEAR, UNCLEAR),
-        # a word for a parent; "Papa" is the nickname of Jonas
-        ("Geschenk für Mama besorgen", "", UNCLEAR, UNCLEAR, UNCLEAR),
-        ("Geschenk für Papa besorgen", "", (JONAS,), (JONAS,), UNCLEAR),
-        ("Klärt die Geschenke füreinander", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
-        ("Geschenke füreinander besorgen", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
-        ("Geschenk zum Hochzeitstag", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
-        ("Geschenk für beide Eltern", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
-        # nobody named
-        ("Geschenk besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
-        ("Geschenke besorgen", "Weihnachten", NO_GIFT, UNCLEAR, UNCLEAR),
-        # no word for a present
-        ("Karten für Anna kaufen", "", NO_GIFT, NO_GIFT, NO_GIFT),
+        # a receiver moss knows, who is no parent, is named as the receiver
+        (("Geschenk für Mika besorgen", "Weihnachten"), SHARED, SHARED, SHARED),
+        (("Geschenke für Mika und Oma Erna besorgen",), SHARED, SHARED, SHARED),
+        (("Für Mika und Oma Erna ein Geschenk besorgen",), SHARED, SHARED, SHARED),
+        (("Geschenk für die Kinder besorgen",), SHARED, SHARED, SHARED),
+        (("Mikas Geschenk einpacken", "Weihnachten"), SHARED, SHARED, SHARED),
+        (("Mika bekommt ein Geschenk",), SHARED, SHARED, SHARED),
+        (("Geschenk für die liebe Oma besorgen",), SHARED, SHARED, SHARED),
+        (("Annas Geschenk für Mika einpacken",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika", "Geschenk einpacken"), SHARED, SHARED, SHARED),
+        (("Geschenke für die Erzieherinnen der Kita Sonnenschein",), SHARED, SHARED, SHARED),
+        (("Etwas besorgen", "Geschenk für Mika Muster"), SHARED, SHARED, SHARED),  # what Claude claims
+        # the whole plan is the feast of such a person
+        (("Geschenk besorgen", "Geburtstag Mika"), SHARED, SHARED, SHARED),
+        (("Geschenk besorgen", "Geburtstag von Mika planen. Etwa 8 Kinder kommen."), SHARED, SHARED, SHARED),
+        (("Geschenk besorgen", "Oma Ernas Geburtstag"), SHARED, SHARED, SHARED),
+        (("Geschenk mit Oma Erna aussuchen", "Geburtstag von Mika"), SHARED, SHARED, SHARED),
+        # a parent who gives
+        (("Jonas holt das Geschenk ab", "Geburtstag Mika"), SHARED, SHARED, UNCLEAR),
+        (("Jonas besorgt das Geschenk für Mika",), SHARED, SHARED, SHARED),
+        # strangers with a title, a wedding, a children's party: no parent, once both parents are listed
+        (("Abschiedsgeschenk für Frau Sommerfeld besorgen",), SHARED, UNCLEAR, UNCLEAR),
+        (("Geschenk für Herrn Sommerfeld",), SHARED, UNCLEAR, UNCLEAR),
+        (("Geschenk besorgen", "Hochzeit Sommerfeld"), SHARED, UNCLEAR, UNCLEAR),
+        (("Geschenk für Paul besorgen", "Kindergeburtstag bei Paul"), SHARED, UNCLEAR, UNCLEAR),
+        (("Geschenk für Frau Muster",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für meine Frau",), UNCLEAR, UNCLEAR, UNCLEAR),
+        # nobody is proven
+        (("Geschenk besorgen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenke besorgen", "Weihnachten"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Überraschungsabend planen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk mit Mika basteln", "Weihnachten"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk in der Kita basteln",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika besorgen, Überraschung vorbereiten",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Babysitter für Mika suchen wegen der Überraschung",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mikas Papa",), UNCLEAR, UNCLEAR, UNCLEAR),
+        # a name nobody has listed
+        (("Geschenk für Anna",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk besorgen", "Geburtstag Anna"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika besorgen", "Geburtstag Anna"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika und Anna besorgen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika, Anna und Paul besorgen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Annas Geschenk verstecken", "Geburtstag Mika"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika besorgen, Gutschein Anna",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Mika, Anna bekommt auch ein Geschenk",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Jonas besorgt das Geschenk für Anna",), UNCLEAR, UNCLEAR, UNCLEAR),
+        # the parents
+        (("Geschenk für Jonas besorgen", "Weihnachten"), (JONAS,), (JONAS,), UNCLEAR),
+        (("Geschenk für Jonas Muster besorgen",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Geschenke für Mika und Jonas kaufen",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Erikas Geschenk verstecken",), (ERIKA,), UNCLEAR, UNCLEAR),
+        (("Kleingeschenke für Jonas",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Geburtstagsüberraschung für Jonas",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Jonas bekommt einen Gutschein",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Geschenk besorgen", "Geburtstag Jonas"), (JONAS,), (JONAS,), UNCLEAR),
+        (("Was wünscht sich Jonas?",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Jonas besorgt das Geschenk für Erika",), (ERIKA,), UNCLEAR, UNCLEAR),
+        (("Geschenk für Jonas besorgen", "Geburtstag Erika"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Jonas besorgen, Überraschung vorbereiten",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk mit Jonas kaufen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenk für Papa besorgen",), (JONAS,), (JONAS,), UNCLEAR),
+        (("Geschenk für Mama besorgen",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Geschenke für Erika und Jonas kaufen",), (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        (("Geschenk für beide Eltern",), (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        (("Geschenke füreinander besorgen",), (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        (("Geschenk besorgen", "Hochzeitstag"), (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        (("Geschenk besorgen", "Muttertag"), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Muttertagsgeschenk für Mika basteln",), UNCLEAR, UNCLEAR, UNCLEAR),
+        (("Papageschenk mit Mika basteln", "Geburtstag Mika"), UNCLEAR, UNCLEAR, UNCLEAR),
+        # no present at all
+        (("Karten für Anna kaufen",), SHARED, SHARED, SHARED),
+        (("Saft wird eingeschenkt, Jonas hilft",), SHARED, SHARED, SHARED),
+        (("Glückwunschkarte für Erika schreiben",), SHARED, SHARED, SHARED),
+        (("Wunschtermin mit Jonas abstimmen",), SHARED, SHARED, SHARED),
+        (("Was wünscht ihr euch zum Essen?", "Sommerfest"), SHARED, SHARED, SHARED),
+        ((), SHARED, SHARED, SHARED),
     ],
 )
-def test_f22_a_parent_who_is_not_listed(
-    text: str, about: str, both: tuple[Name, ...] | None, one: tuple[Name, ...] | None, none: tuple[Name, ...] | None
+def test_f22_recognition(
+    texts: tuple[str, ...], both: tuple[Name, ...] | None, one: tuple[Name, ...] | None, none: tuple[Name, ...] | None
 ) -> None:
-    assert [thinking.gift_for(text, None, names, about=about) for names in (BOTH, ONE, NONE)] == [both, one, none]
+    for order in (texts, texts[::-1]):  # no text counts more than another
+        assert [thinking.gift_for(order, names) for names in (NAMES, ONE, NONE)] == [both, one, none]
 
 
-def test_f22_what_claude_claims_when_a_parent_is_not_listed() -> None:
-    claims = {
-        who: thinking.gift_for("Etwas besorgen", who, ONE) for who in ("Jonas Muster", "beide", "Anna", "Mika Muster")
-    }
-    assert claims == {"Jonas Muster": (JONAS,), "beide": UNCLEAR, "Anna": UNCLEAR, "Mika Muster": NO_GIFT}
+@pytest.mark.parametrize(
+    "texts",
+    [
+        # Skeptic M1
+        ("Für Oma Erna eine Karte kaufen und Erika ein Geschenk besorgen",),
+        ("Für die Kinder ist alles da, nun Erikas Geschenk besorgen",),
+        ("Für die Kita Kuchen backen und Jonas mit Konzertkarten überraschen",),
+        ("Für Mika ist alles da, das Geschenk von Erika fehlt noch: Jonas besorgen",),
+        ("Erikas Geschenk für Mikas Feier und Jonas sein Geschenk verstecken",),
+        ("Schuhe", "Für Mika ist alles besorgt, das Geschenk für den Tag von Erika noch nicht."),
+        # Skeptic M2, Security M2
+        ("Für Erika", "Überraschung zum Geburtstag"),
+        ("Kochkurs für Jonas", "Geschenk"),
+        ("Wochenende planen", "Geschenk für Jonas"),
+        ("Abend zu zweit", "Überraschung für Erika"),
+        # Security M1, M4
+        ("Geschenk mit Mika aussuchen", "Geburtstag Erika"),
+        ("Geschenk in der Kita basteln", "Geburtstag von Jonas"),
+        ("Überraschungsabend", "Abend", "Überraschung für Erika planen, sie darf nichts wissen"),
+        # Security m1
+        *((f"Geschenk für {who} besorgen", "Weihnachten") for who in ("dich", "ihn", "sie", "den Ehemann")),
+        *((f"Geschenk für {who} besorgen", "Weihnachten") for who in ("die Ehefrau", "deine Liebste", "Muttern")),
+        *(("Geschenk für Mika", day) for day in ("Jahrestag", "Kennenlerntag", "Hochzeitstage", "Valentin")),
+        # Security m2
+        ("Geschenk für Mika besorgen, Erika bekommt auch eins",),
+        ("Geschenke für Mika, dann Erika",),
+        ("Geschenk für Mika kaufen, Gutschein Erika",),
+        ("Geschenk für Oma Erna und natürlich auch noch Erika",),
+        # Security m3 and m5
+        ("Etwas Schönes besorgen", "Geschenk für Mika Muster und Anna"),
+        ("Etwas Schönes besorgen", "Geschenk für Mika Muster und Mama"),
+        ("Gesche\u0332nk für Erika besorgen",),
+    ],
+)
+def test_f22_no_finding_of_the_gates_is_shared(texts: tuple[str, ...]) -> None:
+    for names in (NAMES, ONE, NONE):
+        assert thinking.gift_for(texts, names) is not SHARED
 
 
-def test_f22_an_idea_for_nobody_knows_whom_is_told_to_nobody() -> None:
-    back = thinking.bring_back(
-        send("Mika", run="wochenausblick"),
-        outlook_answer(
-            idea("Geschenk für Mama"), idea("Laterne", warum_jetzt="Geschenk für Mama fehlt."), idea("Schuhe")
-        ),
-        TODAY,
-    )
-    assert back is not None
-    kept, dropped = thinking.read_ideas(back, {}, NAMES, TODAY)
-    assert [(i.title, i.why_now, i.gift) for i in kept] == [
-        ("Laterne", "", None),
-        ("Schuhe", "Bald wird es kalt.", None),
-    ]
-    assert dropped == {"unclear": 1}
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ("Was schenkt ihr Mika?", "Geburtstag von Mika"),
+        ("Das Geschenk verpacken", "Mikas Geburtstag"),
+        ("Gibt es schon ein Geschenk?", "Geburtstag von Mika"),
+        ("Geschenk für den Geburtstag von Mika besorgen",),
+        ("Geschenk zum Geburtstag von Mika besorgen", "Oktober"),
+        ("Gastgeschenke für die Kinder packen", "Geburtstag Mika"),
+        ("Ideen für ein Geschenk sammeln", "Geburtstag von Mika"),
+        ("Geschenk besorgen", "Geburtstag von Mika", "Mika wird fünf, da lohnt sich ein früher Anfang."),
+        ("Abschiedsgeschenk für Frau Sommerfeld aussuchen", "Abschiedsfeier Kita Sonnenschein"),
+        ("Geschenk für das Brautpaar besorgen", "Hochzeit Sommerfeld"),
+        ("Was soll das Geschenk kosten?", "Hochzeit Sommerfeld"),
+        ("Geschenk für Oma Erna besorgen", "Weihnachten"),
+    ],
+)
+def test_f22_everyday_presents_stay_shared(texts: tuple[str, ...]) -> None:
+    assert thinking.gift_for(texts, NAMES) is SHARED
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ("Geschenk zum Geburtstag von Erika besorgen",),
+        ("Geschenk für den Geburtstag von Anna besorgen",),
+        ("Geschenk zum Geburtstag besorgen",),
+        ("Überraschungsabend planen. Für Mika Babysitter suchen.",),
+        ("Mit Erika essen gehen", "Überraschung besorgen", "Geschenk für Mika"),
+        ("Mit Erika essen gehen", "Geschenk besorgen", "Geschenk für Mika"),
+        ("Geschenk für Mika basteln", "Muttertag"),
+        ("Geschenk für Mika besorgen, nichts der Mama verraten",),
+        ("Geschenk für Oma", "Erika darf nichts wissen"),
+        ("Geburtstag von Mika", "Überraschung für ihn"),
+        ("Geschenk für die Kinder und Schatz",),
+        ("Mika bastelt Jonas ein Geschenk",),
+        ("Geschenk für Mika, du bekommst auch eins",),
+    ],
+)
+def test_f22_and_these_do_not(texts: tuple[str, ...]) -> None:
+    assert thinking.gift_for(texts, NAMES) is not SHARED
+
+
+def test_f22_a_first_name_that_a_parent_shares() -> None:
+    grandpa = Name("person", "Opa Jonas", (), "verwandte", None)
+    child = Name("person", "Jonas Beispiel", (), "kind", None)
+    for more in ((grandpa,), (child,), (grandpa, child)):
+        names = (*NAMES, *more)
+        assert thinking.gift_for(["Geschenk für Jonas"], names) == UNCLEAR
+        assert thinking.gift_for(["Was wünscht sich Jonas?"], names) == UNCLEAR
+        assert thinking.gift_for(["Geschenk für Jonas Muster"], names) == (JONAS,)
+        assert thinking.gift_for(["Geschenk für Opa Jonas"], names) is SHARED
+    assert thinking.gift_for(["Geschenk für Jonas Beispiel"], (*NAMES, child)) is SHARED
+    twin = Name("person", "Jonas Muster", (), "kind", None)
+    assert thinking.gift_for(["Geschenk für Jonas Muster"], (*NAMES, twin)) == UNCLEAR
+
+
+@pytest.mark.parametrize(("name", "typed"), [("René", "Rene"), ("Änni", "Aenni"), ("Zoë", "Zoe")])
+def test_f22_a_name_in_another_spelling(name: str, typed: str) -> None:
+    parent = Name("person", name, (), "elternteil", None)
+    for text in (f"Geschenk für {typed}", f"Geschenk für {name}"):
+        assert thinking.gift_for([text], (parent, JONAS, MIKA)) == (parent,)
+
+
+def test_f22_the_generated_table() -> None:
+    """Receiver x helper x occasion x title x names listed; `python tests/gift_table.py` prints where."""
+    total, where = gift_table.count()
+    assert total["unsafe"] == 0 and total["for a parent"] > 9000 and total["for somebody else"] > 6000
+    # kept from both although it is for somebody else: only while a parent is missing, who may be "Frau Sommerfeld"
+    assert {listed for _, listed, _ in where} == {"one"} and total["safe side"] <= 820
+
+
+def test_f22_the_work_grows_with_the_length_and_not_faster() -> None:
+    """Counted are the lines of the module that run, not seconds: a busy machine changes nothing."""
+    for bit in ("Geschenk für Mika und für Mika und ", "für ", "für die liebe ", "Mika, ", "Geschenk ", "Erikas "):
+        steps = [lines_run(lambda n=n, bit=bit: thinking.gift_for([(bit * n)[:n]], NAMES)) for n in (2500, 10_000)]
+        assert steps[1] < 5 * steps[0], bit
+
+
+def lines_run(call: Any) -> int:
+    count = 0
+
+    def trace(frame: Any, event: str, arg: object) -> Any:
+        nonlocal count
+        if frame.f_code.co_filename != thinking.__file__:
+            return None
+        count += event == "line"
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        call()
+    finally:
+        sys.settrace(before)
+    return count
+
+
+def test_f22_a_long_reason_is_not_judged_at_all() -> None:
+    assert good(warum_jetzt="x" * 500).why_now == "x" * 500
+    assert good(warum_jetzt="Geschenk für Mika und " * 100).why_now == ""
 
 
 def test_f22_a_plan_marks_the_whole_and_each_part() -> None:
@@ -799,19 +1023,43 @@ def test_f22_a_plan_marks_the_whole_and_each_part() -> None:
         fragen=[question("Wer kocht?"), question("Was schenkt ihr ELTERNTEIL_1?")],
     )
     assert thought.gift is None
-    assert thought.step_gifts == (None, (JONAS,), (ERIKA, JONAS)) and thought.question_gifts == (None, (JONAS,))
+    assert thought.step_gifts == (None, (JONAS,), (ERIKA, JONAS)) and thought.question_gifts == (None, UNCLEAR)
+
+
+def test_f22_the_whole_plan_is_judged_by_all_that_belongs_to_it() -> None:
     assert good(titel="Geschenk für ELTERNTEIL_1").gift == (JONAS,)
+    assert good(titel="Abend zu zweit", anlass="Überraschung für ELTERNTEIL_1").gift == (JONAS,)
+    assert good(warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt noch.").gift == (JONAS,)
+    order = replace(THEATER, order="Überraschung für Erika planen, sie darf nichts wissen")
+    thought = good(order, titel="Überraschungsabend", anlass="Abend", schritte=[step("Tisch bestellen")])
+    assert thought.gift == (ERIKA,) and thought.step_gifts == ((ERIKA,),)
+    answered = replace(THEATER, answers=("Das wird ein Geschenk für Jonas",))
+    assert good(answered).gift == (JONAS,)
+    birthday = Subject(origin="person", day=TARGET, order="Geburtstag von Mika planen. Etwa 8 Kinder kommen.")
+    shared = good(birthday, titel="Geburtstag von KIND_1", anlass="Geburtstag", schritte=[step("Geschenk besorgen")])
+    assert shared.gift is None and shared.step_gifts == (None,)
 
 
-def test_f22_an_idea_is_marked_by_title_and_by_reason() -> None:
+def test_f22_an_idea_is_judged_whole_and_told_to_nobody_when_unclear() -> None:
     back = thinking.bring_back(
-        send("Jonas", run="wochenausblick"),
-        outlook_answer(idea("Abend planen", warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt."), idea("Schuhe")),
+        send("Mika und Jonas und Erika", run="wochenausblick"),
+        outlook_answer(
+            idea("Abend planen", warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt."),
+            idea("Geschenk für Mama"),
+            idea("Schuhe", warum_jetzt="Für KIND_1 ist alles besorgt, das Geschenk für ELTERNTEIL_2 noch nicht."),
+            idea("Abend zu zweit", anlass="Überraschung"),
+            idea("Etwas besorgen", geschenk_fuer="KIND_1"),
+        ),
         TODAY,
     )
     assert back is not None
-    kept, _ = thinking.read_ideas(back, {}, NAMES, TODAY)
-    assert [i.gift for i in kept] == [(JONAS,), None]
+    kept, dropped = thinking.read_ideas(back, {}, NAMES, TODAY)
+    assert [(i.title, i.gift) for i in kept] == [
+        ("Abend planen", (JONAS,)),
+        ("Schuhe", (ERIKA,)),
+        ("Etwas besorgen", None),
+    ]
+    assert dropped == {"unclear": 2}
 
 
 # ---- the values --------------------------------------------------------------------------------------------------
@@ -831,5 +1079,5 @@ def test_the_marks_stay_beside_the_steps_that_stay() -> None:
 def test_no_value_shows_its_content() -> None:
     values = [good(), THEATER, known("Theater"), an_idea(), Event(TARGET, None, "Theater"), *on("Theater", 0)]
     ours = {t for t in vars(thinking).values() if isinstance(t, type) and t.__module__ == "moss.thinking"}
-    assert {type(v) for v in values} | {thinking._Who} == ours and all(is_dataclass(t) for t in ours)
+    assert {type(v) for v in values} | {thinking._Mark, thinking._People, thinking._Evidence, thinking.Back} == ours
     assert not any(word in repr(v) for v in values for word in ("Theater", "2026", "10, 10", "Schulstart"))

@@ -20,7 +20,17 @@ LABELS = {
 # which labels the instruction of a run has to explain
 EXPLAINED = {
     "durchdenken": set(LABELS) - {"EVENT", "NO_DAY"},
-    "wochenausblick": {"EVENT", "NO_DAY", "CIRCUMSTANCE", "PLANNED", "PROPOSED", "DONE", "REJECTED", "STEP"},
+    "wochenausblick": {
+        "EVENT",
+        "NO_DAY",
+        "LAST_YEAR",
+        "CIRCUMSTANCE",
+        "PLANNED",
+        "PROPOSED",
+        "DONE",
+        "REJECTED",
+        "STEP",
+    },
     "vorbereiten": {"SUBJECT", "STEP", "ORDER"},
 }
 
@@ -36,7 +46,7 @@ def leaves_unchanged(text: str, run: str) -> bool:
 
 
 def test_f2_the_labels_are_found() -> None:
-    assert len(LABELS) == 18 and LABELS["SUBJECT"] == "Das Vorhaben"
+    assert len(LABELS) == 19 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -68,6 +78,19 @@ def around(run: str, filtered: Filtered) -> tuple[str, str, dict[str, Any]]:
     head, found, tail = body.partition(json.dumps(content, ensure_ascii=False))
     assert found
     return head, tail, json.loads(content)
+
+
+def test_the_instruction_for_a_second_run_explains_questions_and_answers() -> None:
+    system = claude.RUN_SETTINGS["durchdenken"].system
+    second = system[system.index("Verfeinern") :]
+    assert '"Bisherige Frage"' in second and '"Antwort der Eltern"' in second
+
+
+def test_the_instruction_asks_to_think_further_when_little_is_known() -> None:
+    system = claude.RUN_SETTINGS["durchdenken"].system
+    little = system[system.index(thinking.LITTLE_KNOWN) : system.index(thinking.MORE_KNOWN)]
+    for part in ("8 bis 15 Fragen", "mindestens vier", "Schritten", "nicht erwähnt", "Vorschlag"):
+        assert part in little, part
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -116,8 +139,8 @@ def test_no_schema_offers_a_check_up_a_time_or_an_underscore_in_a_fixed_word(run
 NAMES_OF_CASES, CASES = cases.load()
 
 
-def test_there_are_five_weeks_and_five_plans() -> None:
-    assert [c["id"] for c in CASES] == ["W1", "W2", "W3", "W4", "W5", "P1", "P2", "P3", "P4", "P5"]
+def test_there_are_five_weeks_and_six_plans() -> None:
+    assert [c["id"] for c in CASES] == ["W1", "W2", "W3", "W4", "W5", "P1", "P2", "P3", "P4", "P5", "P6"]
     assert {c["lauf"] for c in CASES if c["id"][0] == "W"} == {"wochenausblick"}
     assert {c["lauf"] for c in CASES if c["id"][0] == "P"} == {"durchdenken"}
 
@@ -152,6 +175,33 @@ def test_the_last_check_of_the_door_lets_every_situation_pass(case: dict[str, An
     assert isinstance(result, Filtered)
     body = claude.request_bytes(case["lauf"], result, today)
     assert claude._is_safe(body, case["lauf"], NAMES_OF_CASES, (), today)
+
+
+def test_every_label_of_a_situation_is_explained_to_its_run() -> None:
+    for case in CASES:
+        result = cases.filtered(case, NAMES_OF_CASES)
+        assert isinstance(result, Filtered)
+        heads = {text.split(":")[0] for text in result.texts} & set(LABELS.values())
+        system = claude.RUN_SETTINGS[case["lauf"]].system
+        assert heads and [head for head in heads if f'"{head}"' not in system] == [], case["id"]
+
+
+def test_the_bare_title_from_the_calendar_leaves_with_what_is_around_it() -> None:
+    result = cases.filtered(CASES[-1], NAMES_OF_CASES)
+    assert isinstance(result, Filtered)
+    assert result.texts[0] == "Das Vorhaben: Hochzeit UNBEKANNT_1, Samstag, 24.10.2026"
+    assert thinking.LITTLE_KNOWN in result.texts and thinking.MORE_KNOWN not in result.texts
+    assert not any(text.startswith((thinking.ORDER, thinking.LETTER)) for text in result.texts)
+    assert sum(text.startswith(thinking.OTHER_EVENT + ":") for text in result.texts) >= 2
+    assert thinking.CIRCUMSTANCE + ":" in result.texts
+
+
+def test_the_display_follows_the_rules_of_the_module() -> None:
+    week = {c["id"]: " | ".join(cases.texts_of(c, NAMES_OF_CASES)) for c in CASES}
+    assert "Termin: Erika Dienstreise, Freitag, 20.11.2026 bis Samstag, 21.11.2026" in week["W2"]
+    assert "Geburtstag Oma Erna" not in week["W3"]  # stored, so the code finds it without Claude
+    assert "Termin: Urlaub" not in week["W5"]  # planned already
+    assert "15" not in (cases.ROOT / "scripts" / "thinking_cases.py").read_text(encoding="utf-8")
 
 
 def test_the_display_shows_what_leaves_and_what_stays(capsys: pytest.CaptureFixture[str]) -> None:

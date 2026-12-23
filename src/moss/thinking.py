@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from math import gcd
 from typing import Any, Final, Literal
 
 from moss import memory, privacy
@@ -45,6 +46,7 @@ ORDER: Final = "Auftrag der Eltern"
 LETTER: Final = "Text der Kita"
 LAST_YEAR: Final = "Notiz vom letzten Jahr"
 ANSWER: Final = "Antwort der Eltern"
+QUESTION: Final = "Bisherige Frage"  # before the answers
 OLD_STEP: Final = "Bisheriger Schritt"
 CONFIRMED: Final = "Schon bestätigt"
 EVENT: Final = "Termin"
@@ -97,6 +99,7 @@ class Subject:
     note: str = ""  # of last year
     answers: tuple[str, ...] = ()
     fixed_days: tuple[date, ...] = ()  # of the steps that were fixed before (`fixed_days`)
+    confirmed: bool = False  # the plan runs already, and only what is new is asked for
 
 
 @dataclass(frozen=True, repr=False)
@@ -192,10 +195,17 @@ def _fits(value: object, schema: Mapping[str, Any]) -> bool:
     return "enum" not in schema or value in schema["enum"]
 
 
+class Back(dict[str, Any]):
+    """An answer that came back, or one object in it. It has the words of the family, so it never shows them."""
+
+    def __repr__(self) -> str:
+        return "<answer>"
+
+
 def _each_text(value: Any, change: Callable[[str, str], Any], field: str = "") -> Any:
     """The same value, with every text replaced by `change(name of its field, text)`, always in the same order."""
     if isinstance(value, dict):
-        return {k: _each_text(v, change, k) for k, v in value.items()}
+        return Back((k, _each_text(v, change, k)) for k, v in value.items())
     if isinstance(value, list):
         return [_each_text(v, change, field) for v in value]
     return change(field, value) if isinstance(value, str) else value
@@ -208,7 +218,7 @@ def _iso_day(text: str) -> date | None:
         return None
 
 
-def bring_back(filtered: Filtered, answer: object, today: date) -> dict[str, Any] | None:
+def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
     """An answer in the schema of its run, cleaned and with the names back, each day as a date (None: not a day).
 
     None if the shape is wrong or one text has a foreign placeholder or a link: then nothing of the answer counts.
@@ -232,21 +242,46 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> dict[str, Any
 
     def put(field: str, text: str) -> str | date | None:
         if field not in _DAY_FIELDS:
-            return next(texts)
+            return tidy(next(texts))  # an address comes back with the line end it was typed with
         if not _HIDDEN_DAY.fullmatch(text):
             return _iso_day(text)
         days = days_in("am " + next(texts), today)
         return min(days) if len(days) == 1 else None
 
-    result: dict[str, Any] = _each_text(answer, put)
+    result: Back = _each_text(answer, put)
     return result
+
+
+# ---- how a plan reads ------------------------------------------------------------------------------------------------
+
+_WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
+
+
+def day_text(day: date, last: date | None = None) -> str:
+    text = f"{_WEEKDAYS[day.weekday()]}, {day:%d.%m.%Y}"
+    return text if last is None or last == day else f"{text} bis {day_text(last)}"
+
+
+def titled(label: str, title: str, day: date, last: date | None = None) -> str:
+    """Title and day in one text. The day of a birthday is not told: only `Filtered.birthday` may carry it."""
+    return f"{label}: {title}, {NO_DAY if 'geburtstag' in title.casefold() else day_text(day, last)}"
+
+
+def plan_texts(label: str, plan: Plan) -> tuple[str, ...]:
+    """A plan as the filter gets it. The same texts decide whether it is about health (`read_plan`)."""
+    return (
+        titled(label, plan.title, plan.target_on, plan.end_on),
+        plan.occasion,
+        *(f"{OLD_STEP}: {step.text}, {day_text(step.due_on)}" for step in plan.steps),
+        *plan.questions,
+    )
 
 
 # ---- days and deadlines ----------------------------------------------------------------------------------------------
 
 _MONTH: Final = "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True))
 _DATE: Final = re.compile(
-    r"(?<![0-9.,:])"
+    r"(?<![0-9])(?<![0-9][.,:])"
     # up to five days that share the month behind them: "10. bis", "10./", "10-"
     r"(?P<before>(?:[0-9]{1,2}(?:\.\s*(?:[-–—/,]|und\b|oder\b|bis\b(?:\s+zum\b)?)|\s*[-–—/])\s*){0,5})"
     r"(?P<day>[0-9]{1,2})(?:"
@@ -254,10 +289,12 @@ _DATE: Final = re.compile(
     rf"|\.?\s*(?P<name>{_MONTH})(?![^\W\d_])\.?(?:\s+(?P<year2>[0-9]{{4}})(?![0-9]))?)",
     re.IGNORECASE,
 )
-# "bis 20.10" without the last dot: only behind such a word, because "8.10" is also a time or a price
+# "bis 20.10" without the last dot: only behind such a word, because "8.10" is also a time, a price or an amount. So
+# neither in "3 bis 4.5" nor in front of a noun or a unit: "ab 1.5 Stunden", "bis 4.5 kg".
 _BARE: Final = re.compile(
-    r"\b(?:bis|am|zum|vom|ab|den|spätestens)\s+(?P<day>[0-9]{1,2})\.(?P<month>[0-9]{1,2})"
-    r"(?![0-9.]|\s*(?:uhr|h\b|euro|€|%)|[,:][0-9])",
+    r"(?<![0-9]\s)\b(?:bis|am|zum|vom|ab|den|spätestens)\s+(?:(?:mon|diens|donners|frei|sams|sonn)tag,?\s+|mittwoch,?\s+)?"
+    r"(?P<day>[0-9]{1,2})\.(?P<month>[0-9]{1,2})"
+    r"(?![0-9.]|[,:][0-9]|\s*(?:(?-i:[A-ZÄÖÜ])|(?:uhr|h|k?g|[ckm]?m|m?l|qm|mal)\b|[€%$°]))",
     re.IGNORECASE,
 )
 _ISO_IN_TEXT: Final = re.compile(rf"(?<![0-9]){_ISO.pattern}(?![0-9])")
@@ -316,164 +353,423 @@ def known_sentence(subject: Subject) -> str:
 
 
 # ---- a present between the parents -----------------------------------------------------------------------------------
+# The rule stands on its head: a word for a present anywhere is a present between the parents, unless the texts prove
+# another receiver. So a sentence nobody thought of is kept from both, not told to both.
 
-_WORD: Final = re.compile(r"[^\W\d_]+")
-_GIFT: Final = re.compile(
-    r"(?!(?:ein|aus|nach)(?:ge)?schenk|.*schenkel)"  # what is poured, and the thigh
-    r".*(?:schenk|überrasch|gutschein|präsent(?!ation|ier)|wunsch|wünsch)"
+_TOKEN: Final = re.compile(r"[^\W\d_]+|[^\w\s]|[\d_]+|\n")
+_NO_GIFT: Final = re.compile(r"(?:ein|aus|nach)(?:ge)?schenk|.*schenkel|ueberraschend|glueckwunsch|wunschtermin")
+_GIFT: Final = re.compile(r".*?(schenk|ueberrasch|gutschein|praesent(?!ation|ier))")
+_WISH: Final = re.compile(r".*?(?:wunsch|wuensch)")  # counts only if a parent may be meant
+
+
+def _set(words: str) -> frozenset[str]:
+    return frozenset(words.split())
+
+
+_AND: Final = _set("und oder sowie & + /")
+_STOPS: Final = _set(". , ; : ! ? ( ) … – — -") | {"\n"}
+_ALL_PARENTS: Final = _set("eltern beide beiden")
+_EACH_OTHER: Final = _set("fuereinander einander gegenseitig")
+_THEIR_DAY: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentin")
+_DAY_OF_ONE: Final = re.compile(r"muttertag|vatertag|zweit$|zweisam")  # one of them gives, the other gets
+# may be a parent, whoever is listed
+_MAYBE: Final = _set(
+    "mama mami mutti mutter muttern papa papi vati vater vatern frau mann ehefrau ehemann ehepartner ehepartnerin "
+    "gatte gattin partner partnerin freund freundin liebste liebster liebsten schatz schatzi geburtstagskind"
 )
-_FOR: Final = ("für", "an")
-_AND: Final = ("und", "oder", "sowie")
-_EACH_OTHER: Final = ("füreinander", "einander", "gegenseitig")
-_THEIR_DAY: Final = ("hochzeitstag", "valentinstag")
-_ONE_OF_THEM: Final = ("muttertag", "vatertag")
-_BOTH: Final = ("eltern", "beide", "beiden")
-_FEASTS: Final = frozenset("geburtstag feier fest party weihnachten nikolaus ostern".split())  # name no person
-_A_PARENT: Final = frozenset("mama mami mutti mutter papa papi vati vater frau mann partner partnerin".split())
-_SOMEBODY_ELSE: Final = re.compile(
-    r"kind(?:er|ern|es)?|geburtstagskind|baby|sohn|tochter|oma|opa|großeltern|tante|onkel|erzieher\w*|lehrer\w*|kita|"
-    r"freund\w*|gast|gäste\w*|nachbar\w*|kolleg\w*|hochzeit|brautpaar"
+_PRONOUNS: Final = _set("dich mich ihn sie euch uns jemand jemanden wen")  # behind "für"
+_KIN: Final = _set("oma opa onkel tante sohn tochter kind enkel enkelin")  # with a first name: not the parent
+_TITLES: Final = _set("frau herr herrn familie")
+_OTHERS: Final = re.compile(
+    r"kind(?:er|ern|es)?|soehnen?|toechtern?|oma|opa|omas|opas|sohn|tochter|enkel|grosseltern|schwiegereltern|tanten?|"
+    r"onkel|erzieher(?:in|innen|n)?|lehrer(?:in|innen|n)?|trainer(?:in)?|kita|freunden?|freundinnen|gaesten?|gast|"
+    r"nachbarn?|nachbarin(?:nen)?|kolleg(?:e|en|in|innen)|brautpaar"
 )
+_FEASTS: Final = _set(
+    "geburtstag kindergeburtstag geburtstagsfeier geburtstagsparty namenstag einschulung taufe kommunion konfirmation "
+    "hochzeit abschied abschiedsfeier"
+)
+_NEUTRAL: Final = _FEASTS | _set(
+    "feier fest party weihnachten weihnachtsfest heiligabend nikolaus advent adventskalender ostern schulanfang uhr "
+    "euro "
+    "montag dienstag mittwoch donnerstag freitag samstag sonntag januar februar maerz april mai juni juli august "
+    "september oktober november dezember"
+)
+_BESIDE_A_FEAST: Final = _set("der die das den des dem von vom bei unser unsere unserer feiern planen vorbereiten")
+_GETS: Final = _set("bekommt bekommst bekommen kriegt kriegst kriegen erhaelt erhalten")
+_WHO_GETS: Final = _set("du er sie ihr wir ich")  # "sie bekommt auch eins"
+_GIVES: Final = _set(
+    "besorgt holt kauft bringt bestellt sucht bastelt packt verpackt organisiert bezahlt uebernimmt kuemmert schenkt"
+)
+# may stand between "für Mika" and the word for the present; "für Mika kochen wegen der Überraschung" proves nothing
+_BETWEEN: Final = re.compile(
+    r"ein(?:e|en)?|d(?:er|ie|as|en|em)|mit|in|im|am|auch|noch|schon|gemeinsam|zusammen|zwei|drei|"
+    r"(?:klein|schoen|gross|passend|neu)(?:e|es|en)"
+)
+# begin a sentence with a capital letter and are never a name
+_SMALL: Final = _set(
+    "was das der die den dem ein eine einen wer wie wo wann welche welches welcher soll sollen sollte habt hat haben "
+    "ist sind gibt es alles etwas als falls bis mit von nach vor bei im in am an zum zur noch schon wenn dann auch ihr"
+)
+_FAR: Final = 4  # so many small words may stand between a receiver and the word for the present
 
 
-@dataclass(frozen=True, repr=False)
-class _Who:
-    """Whom some words name."""
-
-    parents: frozenset[int]  # places in the list of the parents
-    unclear: bool  # "Mama", and nobody has that nickname
-    other: bool
+def _fold(text: str) -> str:
+    """One spelling: no case, ä as ae, ß as ss, no accents."""
+    text = text.casefold().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
-def _parents(names: Sequence[Name]) -> tuple[Name, ...]:
-    return tuple(n for n in names if n.art.casefold() == "person" and n.rolle.casefold() == "elternteil")
+def _tokens(text: str) -> list[str]:
+    """Words, marks and line ends, as typed. Marks above and below letters fall away, as they do in the store."""
+    return _TOKEN.findall("".join(c for c in clean(text) if not unicodedata.combining(c)))
 
 
-def _words(text: str) -> list[str]:
-    return [w.casefold() for w in _WORD.findall(clean(text))]
+@dataclass(frozen=True, slots=True, repr=False)
+class _Mark:
+    """What one word is, or several: "Mika Muster" is one mark."""
+
+    kind: str  # gift wish parent maybe all other stranger neutral pronoun and stop word
+    word: str
+    who: int = -1  # the parent, as a place in the list of the parents
+    genitive: bool = False
+    feast: bool = False
+    stem: str = ""  # of a word for a present
+    personal: bool = False  # "Papageschenk"
 
 
-def _who(words: Iterable[str], names: Sequence[Name]) -> _Who:
-    parents = _parents(names)
-    forms = [{w for whole in (n.name, *n.spitznamen) for w in _words(whole)} for n in parents]
-    others = {
-        w
-        for n in names
-        if n.art.casefold() == "person" and n not in parents
-        for whole in (n.name, *n.spitznamen)
-        for w in _words(whole)
-    }
-    count = Counter(w for own in (*forms, others) for w in own)  # a surname that several have names nobody
-    found: set[int] = set()
-    unclear = other = False
-    for word in words:
-        bare = {word, word.removesuffix("s")}  # "Erikas Geschenk"
-        mine = {i for i, own in enumerate(forms) if any(count[w] == 1 for w in bare & own)}
-        found |= mine
-        if mine:
-            continue
-        if word in _BOTH:
-            found |= set(range(len(parents)))
-            unclear |= len(parents) < 2
-        elif any(count[w] == 1 for w in bare & others) or _SOMEBODY_ELSE.fullmatch(word):
-            other = True
-        elif bare & _A_PARENT:
-            unclear = True
-    return _Who(frozenset(found), unclear, other)
+class _People:
+    """Whom a word names: a parent, somebody who is certainly none, or a stranger."""
+
+    def __init__(self, names: Sequence[Name]) -> None:
+        self.parents = [n for n in names if n.art.casefold() == "person" and n.rolle.casefold() == "elternteil"]
+        self.complete = len(self.parents) > 1
+        self.whole: dict[tuple[str, ...], set[int]] = {}  # names of several words
+        self.single: dict[str, set[int]] = {}  # -1 is somebody else
+        self.surnames: set[str] = set()  # of the parents
+        self.told: set[str] = set()  # strangers of whom the texts say that they are no parent
+        for n in names:
+            who = self.parents.index(n) if n in self.parents else -1
+            for form in (n.name, *n.spitznamen):
+                words = tuple(_fold(w) for w in _tokens(form) if w[0].isalpha())
+                if len(words) > 1:
+                    self.whole.setdefault(words, set()).add(who)
+                if who >= 0 and len(words) > 1:
+                    self.surnames.add(words[-1])
+                    words = words[:-1]
+                for word in words:
+                    self.single.setdefault(word, set()).add(who)
+        self.longest = max(map(len, self.whole), default=1)
+
+    def is_stranger(self, token: str) -> bool:
+        return self._one(token).kind == "stranger"
+
+    def _one(self, token: str) -> _Mark:
+        word = _fold(token)
+        if word in _AND:
+            return _Mark("and", word)
+        if not token[0].isalpha():
+            return _Mark("stop" if token in _STOPS else "word", word)
+        for bare in dict.fromkeys((word, word.removesuffix("s"))):  # "Erikas Geschenk"
+            owners = self.single.get(bare)
+            if owners is not None and bare not in self.surnames:
+                kind = "other" if owners == {-1} else "parent" if len(owners) == 1 else "maybe"
+                return _Mark(kind, word, min(owners) if kind == "parent" else -1, word.endswith("s"))
+        if word in _ALL_PARENTS:
+            return _Mark("all", word)
+        if word.removesuffix("s") in _MAYBE | self.surnames:
+            return _Mark("maybe", word, genitive=word.endswith("s"))
+        if _OTHERS.fullmatch(word) or word.removesuffix("s") in self.told:
+            return _Mark("other", word, genitive=word.endswith("s"))
+        if not _NO_GIFT.match(word):
+            if found := _GIFT.match(word):
+                personal = word.startswith(
+                    tuple(_MAYBE | _ALL_PARENTS | {w for w, who in self.single.items() if max(who) >= 0})
+                )
+                return _Mark("gift", word, stem=found[1], personal=personal)
+            if _WISH.match(word):
+                return _Mark("wish", word)
+        if word.removesuffix("s") in _NEUTRAL:
+            return _Mark("neutral", word, feast=word.removesuffix("s") in _FEASTS)
+        if word in _PRONOUNS:
+            return _Mark("pronoun", word)
+        return _Mark(
+            "stranger" if token[0].isupper() and word not in _SMALL else "word", word, genitive=word.endswith("s")
+        )
+
+    def tell_apart(self, tokens: Sequence[str]) -> None:
+        """With both parents listed "Frau Sommerfeld", "Hochzeit Sommerfeld", "Kindergeburtstag bei Paul" name none."""
+        for i, token in enumerate(tokens):
+            word = _fold(token)
+            if word in _TITLES or word in ("hochzeit", "kindergeburtstag"):
+                at = i + 1
+                if word not in _TITLES and at < len(tokens) and tokens[at] in ("von", "bei", "der", "des"):
+                    at += 1
+                if self.complete and at < len(tokens) and self.is_stranger(tokens[at]):
+                    self.told |= {_fold(tokens[at]), _fold(tokens[at]).removesuffix("s")}
+
+    def marks(self, tokens: Sequence[str]) -> list[_Mark]:
+        folded = [_fold(t) for t in tokens]
+        found: list[_Mark] = []
+        i = 0
+        while i < len(tokens):
+            mark, length = self._at(tokens, folded, i)
+            i += length
+            if mark.kind in ("parent", "other") and i < len(tokens) and folded[i] in self.surnames:  # "Miki Muster"
+                i += 1
+            found.append(mark)
+        return found
+
+    def _at(self, tokens: Sequence[str], folded: Sequence[str], i: int) -> tuple[_Mark, int]:
+        for length in range(self.longest, 1, -1):
+            words = tuple(folded[i : i + length])
+            for last in (words[-1], words[-1].removesuffix("s")):
+                owners = self.whole.get((*words[:-1], last))
+                if owners is not None:
+                    kind = "other" if owners == {-1} else "parent" if len(owners) == 1 else "maybe"
+                    return _Mark(kind, words[-1], min(owners), words[-1].endswith("s")), length
+        if i + 1 < len(tokens):
+            after = self._one(tokens[i + 1])
+            if folded[i] in _TITLES and after.word.removesuffix("s") in self.told:
+                return _Mark("other", after.word, genitive=after.genitive), 2
+            if folded[i] in _KIN and tokens[i + 1][0].isupper() and after.kind in ("parent", "maybe", "stranger"):
+                if after.word not in _MAYBE:  # "Opa Jonas", and not "Kind, Mama"
+                    return _Mark("other", after.word, genitive=after.genitive), 2
+            if folded[i] in ("beide", "beiden") and after.kind == "other":  # "die beiden Kinder"
+                return _Mark("word", folded[i]), 1
+        return self._one(tokens[i]), 1
 
 
-def _is_stranger(word: str, names: Sequence[Name]) -> bool:
-    """May this word, as typed, be the name of somebody who is not listed? In German every noun may."""
-    folded = word.casefold()
-    who = _who([folded], names)
-    listed = {w for n in names for whole in (n.name, *n.spitznamen) for w in _words(whole)}
-    known = who.parents or who.unclear or who.other or folded in listed or folded in _FEASTS or _GIFT.match(folded)
-    return word[:1].isupper() and not known
+class _Evidence:
+    """What the texts say about who gets a present. Every text is read once, from left to right."""
 
+    def __init__(self, people: _People) -> None:
+        self.people = people
+        self.gifts: list[tuple[str, bool]] = []  # each word for a present: its stem, and is its receiver named?
+        self.receivers: set[frozenset[int]] = set()  # parents named as receivers, one set for each place
+        self.mentioned: set[int] = set()  # parents who may be receivers
+        self.doubt = False  # somebody may be a receiver, and moss cannot say who
+        self.together = False  # "füreinander", the day of the wedding
+        self.day_of_one = False
+        self.helper = False  # a parent takes part in something beside the present
+        self.wish = False
+        self.feast = False  # one text is the feast of somebody known, and of nobody else
 
-def _behind_for(text: str, names: Sequence[Name]) -> tuple[list[str], bool]:
-    """The words behind "für" that name somebody ("für die liebe Erika", "für Mika und Jonas"), and whether each "für"
-    is settled by them: no stranger before, between or right behind them."""
-    spelled = _WORD.findall(clean(text))
-    words = [w.casefold() for w in spelled]
-    surnames = {w for n in names for w in _words(n.name)}
-    nobody = _who([], names)
-    found: list[str] = []
-    settled = True
-    for start in (i for i, word in enumerate(words) if word in _FOR):
-        at = start + 1
-        while True:
-            first = next((i for i in range(at, min(at + 3, len(words))) if _who([words[i]], names) != nobody), None)
-            if first is None:
-                settled = settled and words[start] != "für"  # "an Weihnachten" names nobody
-                break
-            settled = settled and not any(_is_stranger(w, names) for w in spelled[at:first])
-            at = first
-            while at < len(words) and (_who([words[at]], names) != nobody or words[at] in surnames):  # "Oma Erna"
-                found.append(words[at])
+    def read(self, marks: Sequence[_Mark]) -> None:
+        kinds = [m.kind for m in marks]
+        about_gift = "gift" in kinds or "wish" in kinds
+        named: set[int] = set()  # places of the words for a present whose receiver is named
+        joined: set[int] = set()  # every "und" inside a list of receivers
+        settled_for = False
+        i = 0
+        while i < len(marks):
+            behind_gift = marks[i].word == "an" and i > 0 and kinds[i - 1] == "gift"
+            to_feast = marks[i].word == "zum" and i + 1 < len(marks) and marks[i + 1].feast
+            if marks[i].word == "fuer" or behind_gift or to_feast:
+                end, known, clear = self._list(marks, i + 1, joined)
+                if not clear and (about_gift or any(kinds[k] == "pronoun" for k in range(i, end))):
+                    self.doubt = True
+                if known and clear:
+                    settled_for = True
+                    named |= self._beside(marks, i, end)
+                i = max(end, i + 1)
+            else:
+                i += 1
+        for i, mark in enumerate(marks):
+            before = marks[i - 1] if i > 0 else None
+            after = marks[i + 1] if i + 1 < len(marks) else None
+            person = mark.kind in ("parent", "other", "stranger")
+            free = before is None or before.word not in ("mit", "bei", "von", "in", "zu", "an")
+            if person and after is not None and free:
+                if after.kind == "gift" and mark.genitive:  # "Mikas Geschenk"
+                    self._gets(mark, named, i + 1)
+                elif after.word in _GETS:  # "Mika bekommt ein Geschenk"
+                    self._gets(
+                        mark, named, next((k for k in range(i + 1, min(i + 7, len(marks))) if kinds[k] == "gift"), None)
+                    )
+            if after is not None and after.word in _GETS and mark.word in _WHO_GETS:
+                self.doubt = True
+            if person and before is not None:
+                if before.word == "sich" and i > 1 and kinds[i - 2] == "wish":  # "Was wünscht sich Jonas?"
+                    self._gets(mark, named, None)
+                if mark.kind == "stranger" and before.kind == "gift":  # "Gutschein Anna"
+                    self.doubt = True
+        self._clauses(marks, joined, named)
+        self._feasts(marks)
+        if not self.people.complete and "gift" in kinds and not settled_for and "stranger" in kinds:
+            self.doubt = True  # any noun may be the parent who is not listed
+        for mark in marks:
+            self.wish |= mark.kind == "wish"
+            self.doubt |= mark.personal
+            self.together |= mark.word in _EACH_OTHER or _THEIR_DAY.match(mark.word) is not None
+            self.day_of_one |= _DAY_OF_ONE.match(mark.word) is not None
+
+    def _gets(self, mark: _Mark, named: set[int], gift: int | None) -> None:
+        if mark.kind == "stranger":
+            self.doubt = True
+        elif mark.kind == "parent":
+            self.receivers.add(frozenset({mark.who}))
+        if mark.kind != "stranger" and gift is not None:
+            named.add(gift)
+
+    def _list(self, marks: Sequence[_Mark], at: int, joined: set[int]) -> tuple[int, bool, bool]:
+        """Behind "für": (where the list of receivers ends, does it name one, is nobody in it a doubt)."""
+        receivers: set[int] = set()
+        at, known, clear = self._go_on(marks, at, joined, receivers)
+        if receivers:
+            self.receivers.add(frozenset(receivers))
+        return at, known, clear
+
+    def _go_on(self, marks: Sequence[_Mark], at: int, joined: set[int], receivers: set[int]) -> tuple[int, bool, bool]:
+        known = False
+        small = 0
+        while at < len(marks):
+            mark = marks[at]
+            if mark.kind == "word" and small < _FAR:
+                small += 1
                 at += 1
-            if at >= len(words) or words[at] not in _AND:
-                settled = settled and not any(_is_stranger(w, names) for w in spelled[at : at + 1])
-                break
+                continue
+            if mark.kind in ("parent", "all", "other"):
+                if mark.kind == "parent":
+                    receivers.add(mark.who)
+                elif mark.kind == "all":
+                    receivers |= set(range(len(self.people.parents)))
+                known = True
+            elif mark.kind not in ("neutral", "gift"):
+                return at, known, False
             at += 1
-    return found, settled
+            if mark.feast:  # "zum Geburtstag von Mika": the list goes on with whose feast it is
+                owner = next(
+                    (k for k in range(at, min(at + 3, len(marks))) if marks[k].word not in _BESIDE_A_FEAST), at
+                )
+                if owner > at or (owner < len(marks) and marks[owner].kind in ("parent", "other", "stranger", "maybe")):
+                    at = owner
+                    continue
+            if mark.kind == "other" and at < len(marks) and marks[at].kind in ("other", "neutral"):  # "Mikas Feier"
+                at += 1
+            if at < len(marks) and marks[at].kind in ("stranger", "maybe"):
+                return at, known, False
+            if at >= len(marks) or not (marks[at].kind == "and" or marks[at].word == ","):
+                return at, known, True
+            # does the list go on? only if somebody follows, after a few small words
+            ahead = at + 1
+            while ahead < min(at + 2 + _FAR, len(marks)) and marks[ahead].kind in ("word", "and"):
+                ahead += 1
+            if ahead >= len(marks) or marks[ahead].kind not in (
+                "parent",
+                "all",
+                "other",
+                "maybe",
+                "stranger",
+                "pronoun",
+            ):
+                return at, known, True
+            joined.add(at)
+            at = ahead
+            small = 0
+        return at, known, known
 
+    def _beside(self, marks: Sequence[_Mark], start: int, end: int) -> set[int]:
+        """The words for a present that this "für" belongs to: only small words and helpers in between."""
+        found = set()
+        for k in range(start - 1, max(start - 2 - _FAR, -1), -1):  # "Geschenk mit Oma aussuchen für Mika"
+            if marks[k].kind == "gift":
+                found.add(k)
+            if marks[k].kind not in ("word", "other", "neutral") or marks[k].word == "fuer":
+                break
+        for k in range(end, min(end + 2 * _FAR, len(marks))):  # "Für Mika mit Oma ein Geschenk"
+            if marks[k].kind == "gift":
+                found.add(k)
+            if marks[k].kind not in ("other", "neutral") and not _BETWEEN.fullmatch(marks[k].word):
+                break
+        return found
 
-def _receivers(text: str, names: Sequence[Name]) -> tuple[Receivers, bool]:
-    """(for whom, does this text settle it)."""
-    parents = _parents(names)
-    both = parents if len(parents) > 1 else UNCLEAR
-    words = _words(text)
-    named = _who(_behind_for(text, names)[0], names)
-    every = _who(words, names)
+    def _clauses(self, marks: Sequence[_Mark], joined: set[int], named: set[int]) -> None:
+        """Parents who may be meant, and the words for a present, clause by clause."""
+        start = 0
+        for end in range(len(marks) + 1):
+            if end < len(marks) and (marks[end].kind not in ("stop", "and") or end in joined):
+                continue
+            clause = marks[start:end]
+            with_gift = any(m.kind in ("gift", "wish") for m in clause)
+            for i, mark in enumerate(clause):
+                if mark.kind == "gift":
+                    self.gifts.append((mark.stem, start + i in named))
+                if mark.kind not in ("parent", "maybe", "all"):
+                    continue
+                gives = i == 0 and len(clause) > 1 and clause[1].word in _GIVES and mark.kind != "all"
+                if gives and (start == 0 or marks[start - 1].kind == "stop"):  # "Jonas holt das Geschenk ab"
+                    continue
+                if i > 0 and clause[i - 1].word == "mit" and not with_gift:
+                    self.helper = True
+                elif mark.kind == "parent":
+                    self.mentioned.add(mark.who)
+                elif mark.kind == "all" and self.people.complete:
+                    self.mentioned |= set(range(len(self.people.parents)))
+                else:
+                    self.doubt = True
+            start = end + 1
 
-    def these(who: _Who) -> tuple[Name, ...]:
-        return UNCLEAR if who.unclear else tuple(p for i, p in enumerate(parents) if i in who.parents)
+    def _feasts(self, marks: Sequence[_Mark]) -> None:
+        """ "Geburtstag von Mika": whose feast it is, and whether a sentence is about nothing else."""
+        start = 0
+        for end in range(len(marks) + 1):
+            if end < len(marks) and marks[end].kind != "stop":
+                continue
+            rest = [m for m in marks[start:end] if m.word not in _BESIDE_A_FEAST and not m.word.isdigit()]
+            start = end + 1
+            for one, two in zip(rest, rest[1:], strict=False):
+                owner = two if one.feast else one if two.feast and one.genitive else None
+                if owner is not None and owner.kind == "stranger":
+                    self.doubt = True
+                elif owner is not None and owner.kind == "parent":
+                    self.receivers.add(frozenset({owner.who}))
+            whose = [m for m in rest if m.kind in ("other", "parent")]
+            children = any(m.word == "kindergeburtstag" for m in rest)
+            if len(rest) == len(whose) + 1 and any(m.feast for m in rest) and (whose or children):
+                self.feast = True
 
-    if named.parents or named.unclear:
-        return these(named), True
-    if any(w in _EACH_OTHER for w in words):
-        return both, True
-    if named.other:
-        return None, True
-    if any(w in _THEIR_DAY for w in words):
-        return both, True
-    if any(w in _ONE_OF_THEM for w in words):
-        return UNCLEAR, True
-    if every.parents or every.unclear:
-        return these(every), True
-    return None, every.other
-
-
-def _names_a_stranger(text: str, names: Sequence[Name]) -> bool:
-    """May the receiver be somebody who is not listed? "Annas Geschenk für Mika" is settled by its "für"."""
-    found, settled = _behind_for(text, names)
-    if found or not settled:
-        return not settled
-    return any(_is_stranger(w, names) for w in _WORD.findall(clean(text)))
-
-
-def gift_for(text: str, claimed: str | None, names: Sequence[Name], *, about: str = "") -> Receivers:
-    """Which parents get the present this text is about. In doubt it is one, so that no surprise is told.
-
-    Either is enough: what Claude claims, or a word for a present together with a parent. `about` is the plan around
-    the text and counts only if the text itself names nobody. As long as fewer than two parents are listed, everybody
-    moss does not know may be the missing one: then only a receiver it knows makes it no present between them.
-    """
-    if claimed is not None and claimed.strip():
-        who = _who(_words(claimed), names)
-        if who.parents or not who.other:
-            return UNCLEAR if who.unclear else tuple(p for i, p in enumerate(_parents(names)) if i in who.parents)
-    if not any(_GIFT.match(w) for w in _words(text)):
-        return None
-    missing = len(_parents(names)) < 2
-    for part in (text, about):
-        if missing and _names_a_stranger(part, names):
+    def verdict(self) -> Receivers:
+        may_be_a_parent = bool(self.doubt or self.together or self.day_of_one or self.mentioned or self.receivers)
+        if not self.gifts and not (self.wish and may_be_a_parent):
+            return None
+        proven = {stem for stem, named in self.gifts if named}
+        settled = all(named or (not self.helper and (self.feast or stem in proven)) for stem, named in self.gifts)
+        if settled and self.gifts and not may_be_a_parent:
+            return None
+        parents = tuple(self.people.parents)
+        if self.doubt or len(self.receivers) > 1:  # in two places somebody else is named
             return UNCLEAR
-        receivers, settled = _receivers(part, names)
-        if settled:
-            return receivers
-    return UNCLEAR if missing else None
+        everybody = frozenset(range(len(parents)))
+        if self.together and self.people.complete and self.receivers <= {everybody}:
+            return parents if self.mentioned in (set(), everybody) else UNCLEAR
+        named = next(iter(self.receivers), frozenset[int]())
+        if named and settled and self.mentioned <= named:
+            return tuple(p for i, p in enumerate(parents) if i in named)
+        return UNCLEAR
+
+
+def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
+    """Is there a present between the parents in what belongs together, and for whom?
+
+    `texts` is everything of one entry or step: title, occasion, reason, the step or question, the order of the parent,
+    and what Claude claims as `claimed_gift`. None: no word for a present, or it is proven to be for somebody who is no
+    parent, and no parent and no unknown name may be a receiver as well. The parents: they are named as the receivers.
+    `UNCLEAR`: everything else. Both of the last are kept from the parent who did not write it.
+    """
+    people = _People(names)
+    tokens = [_tokens(text) for text in texts]
+    for one in tokens:
+        people.tell_apart(one)
+    evidence = _Evidence(people)
+    for one in tokens:
+        evidence.read(people.marks(one))
+    return evidence.verdict()
+
+
+def claimed_gift(claimed: str | None) -> tuple[str, ...]:
+    """What Claude writes into `geschenk_fuer`, as a text for `gift_for`."""
+    return (f"Geschenk für {claimed}",) if claimed and claimed.strip() else ()
 
 
 # ---- what may be stored ----------------------------------------------------------------------------------------------
@@ -510,43 +806,54 @@ def valid(plan: Plan, today: date) -> bool:
 _KINDS: Final[Mapping[str, Kind]] = {"anlass": "occasion", "post": "mail", "saison": "season"}
 
 
-def _harmless_reason(text: str, names: Sequence[Name], about: str) -> str:
-    """ "Warum jetzt" is shown to both parents: nothing about health, nothing about a present between them."""
-    return "" if privacy.is_health(text, names) or gift_for(text, None, names, about=about) is not None else text
+_OPEN_QUESTIONS: Final = "Offene Fragen klären"  # the step of an extension that has only questions
+
+
+def _is_health(names: Sequence[Name], *texts: str) -> bool:
+    """One entry is judged as a whole: "Bei Dr. Huber anrufen" is health because a day belongs to it."""
+    return privacy.is_health("\n".join(texts), names)
 
 
 def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], today: date) -> Thought | None:
     """The plan in an answer of "durchdenken" (from `bring_back`), or None if none is left that may be stored.
 
     A bad step or question, and one about health, is dropped and counted; health in the title or the occasion costs the
-    plan. The day and the occasion of the subject stay, whatever Claude says.
+    plan, in "warum jetzt" only that. The day and the occasion of the subject stay, whatever Claude says.
     """
     title = _stored(back["titel"], 100)
     occasion = _stored(back["anlass"] if subject.occasion is None else entry_title(subject.occasion), 100)
     target: date | None = subject.day or back["zieltag"]
     if title is None or occasion is None or target is None:
         return None
-    if privacy.is_health(title, names) or privacy.is_health(occasion, names):
-        return None
     end = subject.last_day if subject.last_day is not None and subject.last_day > target else None
-    about = f"{title} {occasion}"
+    head = (title, occasion, day_text(target, end))
+    why_now = _stored(back["warum_jetzt"], 500) or ""
+    if _is_health(names, *head, why_now):
+        why_now = ""
+    around = (title, occasion, why_now, subject.order, *subject.answers)  # what says for whom a present is
 
     steps: list[tuple[Step, Receivers, int | None]] = []
     for raw in back["schritte"]:
-        if _step_fits(raw["text"], raw["tag"], end or target, today) and not privacy.is_health(raw["text"], names):
-            step = Step(memory._text(raw["text"], 200), raw["tag"], is_given_date(raw["tag"], subject, today), "open")
-            steps.append((step, gift_for(raw["text"], raw["geschenk_fuer"], names, about=about), raw["ersetzt"]))
+        text, day = raw["text"], raw["tag"]
+        if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
+            step = Step(memory._text(text, 200), day, is_given_date(day, subject, today), "open")
+            gift = gift_for((step.text, *claimed_gift(raw["geschenk_fuer"]), *around), names)
+            steps.append((step, gift, raw["ersetzt"]))
     steps = steps[: memory.MAX_STEPS]
+    dropped_steps = len(back["schritte"]) - len(steps)
 
     questions: list[tuple[str, Receivers]] = []
     for raw in back["fragen"]:
         text = _stored(raw["text"], 3000)
-        if text is not None and not privacy.is_health(text, names):
-            questions.append((text, gift_for(text, raw["geschenk_fuer"], names, about=about)))
+        if text is not None and not _is_health(names, *head, text):
+            questions.append((text, gift_for((text, *claimed_gift(raw["geschenk_fuer"]), *around), names)))
     questions = questions[: memory.MAX_QUESTIONS]
     while len("\n".join(text for text, _ in questions)) > 3000:
         questions.pop()
 
+    whole = gift_for(around, names)
+    if subject.confirmed and questions and not steps:
+        steps.append((Step(_OPEN_QUESTIONS, end or target, False, "open"), whole, None))
     plan = Plan(
         title,
         _KINDS[back["art"]],
@@ -558,17 +865,16 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         tuple(step for step, _, _ in steps),
         questions=tuple(text for text, _ in questions),
     )
-    if not valid(plan, today):
+    if not valid(plan, today) or _is_health(names, *plan_texts(PROPOSED, plan)):
         return None
-    gift = gift_for(title, None, names, about=occasion)
     return Thought(
         plan,
-        gift,
-        tuple(g for _, g, _ in steps),
-        tuple(g for _, g in questions),
+        whole,
+        tuple(gift for _, gift, _ in steps),
+        tuple(gift for _, gift in questions),
         tuple(number for _, _, number in steps),
-        _harmless_reason(back["warum_jetzt"], names, about),
-        len(back["schritte"]) - len(steps),
+        why_now,
+        dropped_steps,
         len(back["fragen"]) - len(questions),
     )
 
@@ -578,25 +884,24 @@ def read_ideas(
 ) -> tuple[tuple[Idea, ...], Mapping[str, int]]:
     """The ideas in an answer of "wochenausblick" that stay, and how many fell away for which reason.
 
-    `known` has the plans under the numbers of their texts. A repeat takes none of the three places.
+    `known` has the plans under the numbers of their texts. A repeat takes none of the three places, and neither does
+    the same idea a second time.
     """
     kept: list[Idea] = []
     dropped: Counter[str] = Counter()
     for raw in back["ideen"]:
-        title, occasion, why_now = _stored(raw["titel"], 100), _stored(raw["anlass"], 100), raw["warum_jetzt"]
-        if title is None or occasion is None or raw["zieltag"] is None or raw["zieltag"] < today:
+        title, occasion, day = _stored(raw["titel"], 100), _stored(raw["anlass"], 100), raw["zieltag"]
+        why_now = _stored(raw["warum_jetzt"], 500) or ""
+        if title is None or occasion is None or day is None or day < today:
             dropped["invalid"] += 1
             continue
-        if any(privacy.is_health(text, names) for text in (title, occasion, why_now)):
+        if _is_health(names, title, occasion, day_text(day), why_now):
             dropped["health"] += 1
             continue
-        gift = gift_for(title, raw["geschenk_fuer"], names, about=occasion)
-        if gift is None:
-            gift = gift_for(why_now, None, names, about=f"{title} {occasion}")
-            if gift == UNCLEAR:  # the idea itself is no present, only its reason speaks of one
-                gift, why_now = None, ""
-        idea = Idea(title, occasion, _KINDS[raw["art"]], raw["zieltag"], why_now, raw["gleich_wie"], gift)
-        if is_repeat(idea, known):
+        gift = gift_for((title, occasion, why_now, *claimed_gift(raw["geschenk_fuer"])), names)
+        idea = Idea(title, occasion, _KINDS[raw["art"]], day, why_now, raw["gleich_wie"], gift)
+        before = {-n: Known(k.title, k.occasion, k.day, None, "proposed") for n, k in enumerate(kept, 1)}
+        if is_repeat(idea, {**known, **before}):
             dropped["repeat"] += 1
         elif gift == UNCLEAR:  # no parent asked for it, so there is nobody it may be shown to
             dropped["unclear"] += 1
@@ -633,7 +938,25 @@ def is_repeat(new: Event | Idea | Subject, known: Mapping[int, Known]) -> bool:
     )
 
 
-def _regular(days: Sequence[date]) -> tuple[set[date], int | None]:
+def is_stored_birthday(entry: Event, names: Sequence[Name]) -> bool:
+    """Is this the birthday of somebody in the list, on the stored day? The code finds those without Claude."""
+    words = {_fold(w) for w in _tokens(entry.title)}
+    return any("geburtstag" in w for w in words) and any(
+        n.geburtsdatum is not None
+        and (n.geburtsdatum.day, n.geburtsdatum.month) == (entry.day.day, entry.day.month)
+        and any(_fold(w).removesuffix("s") in {x.removesuffix("s") for x in words} for w in _tokens(n.name))
+        for n in names
+    )
+
+
+def event_text(label: str, event: Event) -> str:
+    if event.count == 1:
+        return titled(label, event.title, event.day, event.last_day)
+    distance = "mehrmals in der Woche" if event.every is None else f"im Abstand von {event.every} Tagen"
+    return f"{label}: {event.title}, {event.count} Termine {distance}, der nächste am {day_text(event.day)}"
+
+
+def _grid(days: Sequence[date]) -> tuple[set[date], int | None]:
     """The days on the grid of the first three in the same distance, and that distance. A gap in between is fine."""
     gaps = [(b - a).days for a, b in zip(days, days[1:], strict=False)]
     for i, (one, two) in enumerate(zip(gaps, gaps[1:], strict=False)):
@@ -642,11 +965,32 @@ def _regular(days: Sequence[date]) -> tuple[set[date], int | None]:
     return set(), None
 
 
-def merged(entries: Iterable[CalendarEntry]) -> list[Event]:
-    """Calendar entries as things to think about, the next day first.
+def _weekly(days: Sequence[date]) -> tuple[set[date], int | None]:
+    """The same for days on one weekday. Four of them, two weeks apart or less, are a series with gaps."""
+    found, every = _grid(days)
+    if not found and len(days) > 3 and (days[-1] - days[0]).days <= 14 * (len(days) - 1):
+        return set(days), gcd(*((b - a).days for a, b in zip(days, days[1:], strict=False)))
+    return found, every
+
+
+def _in_a_row(spans: Iterable[tuple[date, date]]) -> list[tuple[date, date]]:
+    """Days and periods that touch become one period."""
+    found: list[tuple[date, date]] = []
+    for first, last in sorted(spans):
+        if found and (first - found[-1][1]).days <= 1:
+            found[-1] = (found[-1][0], max(found[-1][1], last))
+        else:
+            found.append((first, last))
+    return found
+
+
+def merged(entries: Iterable[CalendarEntry], today: date) -> list[Event]:
+    """Calendar entries as things to think about, the next day first. What is over is left out.
 
     The same title on days in a row is one period. The same title at least three times in the same distance is one
-    series, on one weekday or on several. Everything else stays single, also two days on which the Kita is closed.
+    series, on one weekday or on several; its day is the next one. Everything else stays single, also two days on which
+    the Kita is closed. Entries of the last half year belong into `entries`: they show that the last dates of a course
+    are still the course, so a rejected one stays rejected.
     """
     groups: dict[str, list[CalendarEntry]] = {}
     for entry in entries:
@@ -654,19 +998,18 @@ def merged(entries: Iterable[CalendarEntry]) -> list[Event]:
     events: list[Event] = []
     for group in groups.values():
         group.sort(key=lambda e: e.day)
-        spans: list[tuple[date, date]] = []
-        for entry in group:
-            last = max(entry.day, entry.last_day or entry.day)
-            if spans and entry.day <= spans[-1][1] + timedelta(1):
-                spans[-1] = (spans[-1][0], max(spans[-1][1], last))
-            else:
-                spans.append((entry.day, last))
         title = group[0].title
-        single = [first for first, last in spans if first == last]
-        by_weekday = [_regular([d for d in single if d.weekday() == n]) for n in range(7)]
-        rows = [row for row in by_weekday if row[0]] or [row for row in [_regular(single)] if row[0]]
+        spans = {(e.day, max(e.day, e.last_day or e.day)) for e in group}
+        # an extra date beside a weekly one is no period yet, three days in a row are
+        long = [(a, b) for a, b in _in_a_row(spans) if (b - a).days > 1]
+        single = sorted(a for a, b in spans if a == b and not any(x <= a <= y for x, y in long))
+        rows = [row for n in range(7) if (row := _weekly([d for d in single if d.weekday() == n]))[0]]
+        if not rows:
+            alone = [a for a, b in _in_a_row(spans) if a == b]
+            rows = [row for row in [_grid(alone)] if row[0]]
         series = set().union(*(days for days, _ in rows))
-        if series:
-            events.append(Event(min(series), None, title, len(series), rows[0][1] if len(rows) == 1 else None))
-        events += [Event(a, None if a == b else b, title) for a, b in spans if a not in series]
+        if ahead := [d for d in series if d >= today]:
+            events.append(Event(min(ahead), None, title, len(series), rows[0][1] if len(rows) == 1 else None))
+        rest = _in_a_row(span for span in spans if span[0] not in series or span[0] != span[1])
+        events += [Event(a, None if a == b else b, title) for a, b in rest if b >= today]
     return sorted(events, key=lambda e: e.day)

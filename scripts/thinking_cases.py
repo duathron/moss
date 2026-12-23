@@ -1,34 +1,39 @@
-"""What would leave the house: the ten invented situations of `evals/thinking_cases.json` through the real filter.
+"""What would leave the house: the invented situations of `evals/thinking_cases.json` through the real filter.
 
     uv run --locked python -I scripts/thinking_cases.py [W1 P4 ...]
 
 It sends nothing and costs nothing. For each situation it shows the texts as they would leave, the ages, the birthday
 field, and what stays here: the texts the filter holds back and the words it hides because it does not know them.
 
-`pieces_of` puts the texts together for this display only, and sets no flag for private or health, because the invented
-situations have neither. The real runs build them in `moss.thinking` from the memory.
+What counts as known, which calendar entries belong together and which are planned already: `moss.thinking` decides.
+Only the order of the texts is put together here, and no flag for private or health is set, because the invented
+situations have neither. The real runs build the texts in `moss.thinking` from the memory.
 """
 
 import json
 import sys
 from datetime import date
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from moss import thinking
 from moss.privacy import Filtered, Name, NotSent, Piece, outgoing
 
-CASES: Final = Path(__file__).parent.parent / "evals" / "thinking_cases.json"
+ROOT: Final = Path(__file__).parent.parent
+CASES: Final = ROOT / "evals" / "thinking_cases.json"
 NOBODY: Final = 0  # no member has this number
-WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 MONTHS: Final = tuple("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split())
-STANDS: Final = {
-    "geplant": thinking.PLANNED,
-    "vorgeschlagen": thinking.PROPOSED,
-    "erledigt": thinking.DONE,
-    "abgelehnt": thinking.REJECTED,
+STANDS: Final[dict[str, tuple[str, thinking.Standing]]] = {
+    "geplant": (thinking.PLANNED, "planned"),
+    "vorgeschlagen": (thinking.PROPOSED, "proposed"),
+    "erledigt": (thinking.DONE, "done"),
+    "abgelehnt": (thinking.REJECTED, "rejected"),
 }
-SOURCES: Final = {"auftrag": thinking.ORDER, "kita": thinking.LETTER}
+ORIGINS: Final[dict[str, Literal["person", "text", "outlook"]]] = {
+    "auftrag": "person",
+    "kita": "text",
+    "kalender": "outlook",
+}
 
 Case = dict[str, Any]
 
@@ -48,26 +53,47 @@ def load() -> tuple[tuple[Name, ...], list[Case]]:
     return names, data["lagen"]
 
 
-def day_text(day: str, last: str | None = None) -> str:
-    first = date.fromisoformat(day)
-    text = f"{WEEKDAYS[first.weekday()]}, {first:%d.%m.%Y}"
-    return text if last is None else f"{text} bis {day_text(last)}"
+def day(text: str | None) -> date | None:
+    return None if text is None else date.fromisoformat(text)
 
 
-def titled(label: str, title: str, day: str, last: str | None = None) -> str:
-    """Title and day in one text. Of a birthday the day is not told, only `Filtered.birthday` may carry it."""
-    return f"{label}: {title}, {thinking.NO_DAY if 'geburtstag' in title.casefold() else day_text(day, last)}"
+def events_of(case: Case) -> list[thinking.Event]:
+    entries = [
+        thinking.CalendarEntry(date.fromisoformat(e["tag"]), day(e["bis"]), e["titel"])
+        for e in case.get("kalender", ())
+    ]
+    return thinking.merged(entries, date.fromisoformat(case["heute"]))
+
+
+def subject_of(case: Case) -> thinking.Subject:
+    text = case.get("text", "")
+    return thinking.Subject(
+        origin=ORIGINS[case["herkunft"]],
+        day=day(case["zieltag"]),
+        occasion=case.get("titel"),
+        order=text if case["herkunft"] == "auftrag" else "",
+        letter=text if case["herkunft"] == "kita" else "",
+        note=case.get("notiz") or "",
+    )
+
+
+def subject_texts(case: Case) -> list[str]:
+    subject = subject_of(case)
+    label = {"person": thinking.ORDER, "text": thinking.LETTER}.get(subject.origin, "")
+    if subject.occasion is not None and subject.day is not None:
+        texts = [thinking.titled(thinking.SUBJECT, subject.occasion, subject.day)]
+    elif case["geburtstag"] or subject.day is None:
+        texts = [f"{thinking.SUBJECT}: {label}"]
+    else:
+        texts = [thinking.titled(thinking.SUBJECT, label, subject.day)]
+    texts += [label + ":", case["text"]] if label else []
+    texts += [thinking.LAST_YEAR + ":", subject.note] if subject.note else []
+    return [*texts, thinking.known_sentence(subject)]
 
 
 def texts_of(case: Case, names: tuple[Name, ...]) -> list[str]:
-    texts = []
-    if case["lauf"] == "durchdenken":
-        source = SOURCES[case["herkunft"]]
-        day = "" if case["geburtstag"] else ", " + day_text(case["zieltag"])
-        texts += [f"{thinking.SUBJECT}: {source}{day}", source + ":", case["text"]]
-        texts += [thinking.LAST_YEAR + ":", case["notiz"]] if case.get("notiz") else []
-        little = case["herkunft"] == "auftrag" and not case.get("notiz") and len(case["text"].split()) < 15
-        texts.append(thinking.LITTLE_KNOWN if little else thinking.MORE_KNOWN)
+    think = case["lauf"] == "durchdenken"
+    texts = subject_texts(case) if think else []
     roles = {"kind": "Kind", "elternteil": "Elternteil", "verwandte": "verwandt", "": "Tier"}
     texts += [f"{n.name}: {roles[n.rolle]}" for n in names if n.art in ("person", "tier")]
     if feet := case.get("fuesse"):
@@ -77,12 +103,19 @@ def texts_of(case: Case, names: tuple[Name, ...]) -> list[str]:
             f"{feet['breite_mm']} breit, gemessen im {MONTHS[measured.month - 1]} {measured.year}"
         )
     texts += [text for line in case.get("umstaende", ()) for text in (thinking.CIRCUMSTANCE + ":", line)]
-    for plan in case.get("vorhaben", ()):
-        texts.append(titled(STANDS[plan["stand"]], plan["titel"], plan["tag"], plan.get("bis")))
+    known: dict[int, thinking.Known] = {}
+    for number, plan in enumerate(case.get("vorhaben", ()), 1):
+        target, last = date.fromisoformat(plan["tag"]), day(plan.get("bis"))
+        label, standing = STANDS[plan["stand"]]
+        known[number] = thinking.Known(plan["titel"], plan["anlass"], target, last, standing)
+        texts.append(thinking.titled(label, plan["titel"], target, last))
         for step in plan["schritte"]:
             texts.append(f"{thinking.STEP}: {step['text']}, {'erledigt' if step['erledigt'] else 'offen'}")
         texts += [thinking.LAST_YEAR + ":", plan["notiz"]] if plan["notiz"] else []
-    texts += [titled(thinking.EVENT, e["titel"], e["tag"], e["bis"]) for e in case.get("kalender", ())]
+    label = thinking.OTHER_EVENT if think else thinking.EVENT
+    for event in events_of(case):
+        if not thinking.is_stored_birthday(event, names) and not thinking.is_repeat(event, known):
+            texts.append(thinking.event_text(label, event))
     return texts
 
 
@@ -104,7 +137,7 @@ def filtered(case: Case, names: tuple[Name, ...]) -> Filtered | NotSent:
 
 
 def show(case: Case, names: tuple[Name, ...]) -> list[str]:
-    lines = [f"{case['id']}, Lauf {case['lauf']}, heute {day_text(case['heute'])}"]
+    lines = [f"{case['id']}, Lauf {case['lauf']}, heute {thinking.day_text(date.fromisoformat(case['heute']))}"]
     result = filtered(case, names)
     if isinstance(result, NotSent):
         return [*lines, f"  Es ginge nichts hinaus: {result.reason}"]

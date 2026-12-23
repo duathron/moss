@@ -13,7 +13,8 @@ Jahre.
 absichtlich fehlt.
 - Alles andere ist Wissen über die Familie: Personen, Tiere, Maße, "Umstand", "Geplant", "Vorgeschlagen", "Erledigt" \
 und "Abgelehnt".
-- "Schritt" gehört zu dem Vorhaben, das davor steht. Endet ein Text mit einem Doppelpunkt, gehört der nächste Text \
+- "Schritt" gehört zu dem Vorhaben, das davor steht, ebenso "Notiz vom letzten Jahr": was die Eltern sich dazu gemerkt \
+haben. Endet ein Text mit einem Doppelpunkt, gehört der nächste Text \
 dazu.
 - Namen und manche Angaben sind durch Platzhalter wie KIND_1, ELTERNTEIL_2, KITA_1, DATUM_1 oder UNBEKANNT_1 ersetzt. \
 Übernimm sie Zeichen für Zeichen, erfinde keine neuen und rate nicht, wer oder was dahintersteht.

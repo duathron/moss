@@ -228,6 +228,14 @@ def test_f22_an_open_question_goes_if_the_person_can_see_it(w: World) -> None:
     assert left(w, [shared, own]) == []
 
 
+def test_f22_the_name_in_an_open_change_is_the_same_name(w: World) -> None:
+    lena = child(w)
+    memory.propose_change(w.conn, M1, lena, person("Lena Lotte", born_on=BORN), health=False, now=NOW)
+    both, new = active(w.conn, Word("Lena")), active(w.conn, Word("Lotte"))
+    forget(w, lena)
+    assert left(w, [both, new]) == []
+
+
 def test_f22_a_check_up_of_a_proposed_change_goes_with_the_child(w: World) -> None:
     lena = child(w)
     change = memory.propose_change(w.conn, M1, lena, person(born_on=BORN), health=False, now=NOW)

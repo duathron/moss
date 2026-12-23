@@ -640,7 +640,8 @@ def _phrase(text: str) -> str:
 
 
 def _same_words(conn: sqlite3.Connection, member_id: int, entry_id: int) -> list[int]:
-    """The word entries that are a part of this name (or of an open change of it) and of no other name.
+    """The word entries that are a part of this name (or of an open change of it) and of no other name. A circumstance
+    is a sentence and no name.
 
     A word stored as ordinary would let the forgotten name out to Claude. So every answered one goes, also a private
     one of the other parent. A question that is still open goes only if this person can see it.
@@ -672,7 +673,7 @@ def _forget_entry(conn: sqlite3.Connection, member_id: int, found: Entry) -> Non
     if key is not None and isinstance(content, Plan) and content.about is not None:
         set_marker(conn, key, "1")
         also = [n for n, occasion in _shared_checkups(conn, content.about) if occasion == content.occasion]
-    elif isinstance(content, Fact) and content.kind != "circumstance":
+    elif isinstance(content, Fact):
         if content.role == "child":
             also = [n for person in _goes_with(conn, found.id) for n, _ in _shared_checkups(conn, person)]
         also += _same_words(conn, member_id, found.id)

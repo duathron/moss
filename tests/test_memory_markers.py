@@ -160,7 +160,7 @@ def test_m2_a_marker_goes_on_with_the_number_it_is_about(w: World) -> None:
     ids = [active(w.conn, person(name)) for name in ("Lena", "Emil", *"ABCDEFGHI")]
     one, eleven = ids[0], ids[10]
     assert (one, eleven) == (1, 11)
-    for key in ("checkup-1-9", "checkup-1-10", "checkup-11-9", "checkup-2-1", "asked-1-11", "asked-2-1", "asked-11-2"):
+    for key in ("checkup-1-9", "checkup-1-10", "checkup-11-8", "checkup-2-1", "asked-1-11", "asked-2-1", "asked-11-2"):
         memory.set_marker(w.conn, key, "2027-01-10")
     for key in ("shown-2-1", "announced-2-1", "shown-1-11", "daily-1", "success-2027-01"):
         memory.set_marker(w.conn, key, "2027-01-11")
@@ -169,7 +169,7 @@ def test_m2_a_marker_goes_on_with_the_number_it_is_about(w: World) -> None:
     assert markers(w.conn) == {
         "checkup-12-9": "2027-01-10",
         "checkup-12-10": "2027-01-10",
-        "checkup-11-9": "2027-01-10",
+        "checkup-11-8": "2027-01-10",
         "checkup-2-1": "2027-01-10",
         "asked-1-11": "2027-01-10",
         "asked-2-12": "2027-01-10",

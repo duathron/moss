@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from memory_world import TODAY, active, add, dump, person, plan, rhythm, shoes
 from test_memory_steps import Failing
 
 from moss import checkups, confirm, memory
-from moss.memory import EntryError, Word
+from moss.memory import SHARED, EntryError, Fact, Plan, Word
 from moss.scheduler import TZ
 
 
@@ -260,3 +261,76 @@ def child(w: World, name: str = "Lena", **changes: Any) -> int:
 def due(w: World, day: date = START) -> tuple[int, ...]:
     """What V10 does: the forgotten check-ups come from the store."""
     return checkups.propose_due(w.conn, forgotten=memory.checkup_marks(w.conn), now=at(day))
+
+
+# M3
+
+
+def content(w: World, number: int) -> Plan:
+    got = memory.entry(w.conn, SHARED, number)
+    assert got is not None and isinstance(got.content, Plan)
+    return got.content
+
+
+LATEST = date(2028, 3, 14)
+
+
+@pytest.mark.parametrize("end", [None, date(2027, 9, 30), date(2030, 1, 1)])
+def test_m3_a_parent_changes_a_check_up_and_its_end_stays(w: World, end: date | None) -> None:
+    lena = child(w)
+    (old,) = due(w)
+    mine = replace(content(w, old), title="Zum Kinderarzt", target_on=date(2027, 9, 1), end_on=end, origin="code")
+    new = memory.propose_change(w.conn, M1, old, mine, health=False, now=at(START))
+    got = content(w, new)
+    assert (got.title, got.target_on, got.end_on, got.origin) == (mine.title, mine.target_on, LATEST, "person")
+    assert due(w) == ()  # V7 neither closes it nor proposes the check-up again
+    # the birth date is corrected: the changed proposal has the wrong days and nobody can say yes to it any more
+    fact = memory.entry(w.conn, SHARED, lena)
+    assert fact is not None and isinstance(fact.content, Fact)
+    yes(w, lena, replace(fact.content, born_on=date(2022, 12, 15)), at(START))
+    due(w)
+    assert confirm.answer(w.conn, M1, f"ja {new}", at(START)).outcome == "not_open"
+    copies = [e.content for e in memory.entries(w.conn, SHARED, "plan", "proposed")]
+    assert [(c.title, c.end_on, c.origin) for c in copies if isinstance(c, Plan)] == [(mine.title, LATEST, "person")]
+
+
+def test_m3_moss_itself_changes_what_it_wants(w: World) -> None:
+    """`checkups._close` replaces a proposal as `SHARED`: its copy says "code" as before."""
+    lena = child(w)
+    (old,) = due(w)
+    mine = replace(content(w, old), end_on=None)
+    assert content(w, memory.propose_change(w.conn, SHARED, old, mine, health=True, now=at(START))) == replace(
+        mine, steps=content(w, old + 1).steps
+    )
+    (again,) = due(w)
+    fact = memory.entry(w.conn, SHARED, lena)
+    assert fact is not None and isinstance(fact.content, Fact)
+    yes(w, lena, replace(fact.content, born_on=date(2022, 12, 15)), at(START))
+    due(w)
+    assert memory.entry(w.conn, SHARED, again) is None
+    assert {content(w, e.id).origin for e in memory.entries(w.conn, SHARED, "plan", "proposed")} == {"code"}
+
+
+def test_m3_only_a_check_up_keeps_its_end(w: World) -> None:
+    old = add(w.conn, plan(end_on=date(2027, 2, 12), origin="text"))
+    new = memory.propose_change(w.conn, M1, old, plan(end_on=date(2027, 2, 20), origin="text"), health=False, now=NOW)
+    assert (content(w, new).end_on, content(w, new).origin) == (date(2027, 2, 20), "text")
+
+
+def test_m3_a_first_day_after_the_latest_one_is_refused(w: World) -> None:
+    child(w)
+    (old,) = due(w)
+    before = dump(w.conn)
+    with pytest.raises(EntryError):
+        late = replace(content(w, old), target_on=date(2028, 3, 15), end_on=None)
+        memory.propose_change(w.conn, M1, old, late, health=True, now=at(START))
+    assert dump(w.conn) == before
+
+
+def test_the_step_by_number_has_a_public_name(w: World) -> None:
+    secret = active(w.conn, plan("Geschenk"), private=True)
+    found = memory.find_step(w.conn, M1, 2)
+    assert found is not None and (found[0].id, found[1].title, found[2].text) == (secret, "Geschenk", "Kerzen kaufen")
+    assert memory.find_step(w.conn, M2, 2) is None
+    assert memory.find_step(w.conn, M1, 3) is None
+    assert memory._step is memory.find_step  # until `confirm.py` (V8) uses the public name

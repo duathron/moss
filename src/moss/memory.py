@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -490,7 +490,8 @@ def propose_change(
     """A new proposal instead of `target`, with a new number.
 
     An open proposal is replaced at once. An active entry stays until the yes. Creator and private come from the old
-    one and cannot be passed; health can only be added.
+    one and cannot be passed; health can only be added. When a person changes a check-up, its end stays the latest day
+    the insurance pays for, and it is theirs from then on; for `SHARED` (moss itself) this does not hold.
     """
     _check_types(content, None, False, health, now)
     with _transaction(conn):
@@ -500,6 +501,9 @@ def propose_change(
         editing = is_open(old, now) and old.kind != "word" and _same_kind(old.content, content)
         if not editing and not _replaceable(old, content):
             raise EntryError from None
+        if actor != SHARED and isinstance(old.content, Plan) and isinstance(content, Plan):
+            if old.content.kind == "checkup":
+                content = replace(content, end_on=old.content.end_on, origin="person")
         replaces = old.replaces if editing else old.id
         number = _insert(conn, content, old.created_by, old.private, old.health or health, now, replaces)
         if editing:
@@ -630,13 +634,16 @@ def forget(
         return True
 
 
-def _step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry, Plan, Step] | None:
+def find_step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry, Plan, Step] | None:
     """The step with its plan, read through the head: None when the person may not see the plan."""
     row = conn.execute("SELECT entry_id FROM step WHERE id = ?", (step_id,)).fetchone()
     head = None if row is None else entry(conn, actor, row[0])
     if head is None or not isinstance(head.content, Plan):
         return None
     return next((head, head.content, step) for step in head.content.steps if step.id == step_id)
+
+
+_step = find_step  # the old name, until `confirm.py` uses the new one
 
 
 def _step_can(
@@ -677,7 +684,7 @@ def change_step(
     """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept."""
     new_day = _day(due_on)
     with _transaction(conn):
-        found = _step(conn, actor, step_id)
+        found = find_step(conn, actor, step_id)
         if found is None:
             return StepResult("unknown")
         head, plan, step = found
@@ -732,7 +739,7 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
         return False
     with _transaction(conn):
         if q.step_id is not None:
-            at = _step(conn, member_id, q.step_id)
+            at = find_step(conn, member_id, q.step_id)
             if at is None or not _step_can(conn, at[0], at[2], q.action, q.due_on, q.owner, q.assignee):
                 return False
             if _is_past(q.due_on, q.asked_at):

@@ -7,7 +7,7 @@ import ast
 import re
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import fields, replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,7 +32,7 @@ from thinking_world import (
 from moss import memory, thinking
 from moss.memory import Plan, Step
 from moss.privacy import Name
-from moss.prompts import durchdenken
+from moss.prompts import durchdenken, wochenausblick
 from moss.store import open_store
 from moss.thinking import CalendarEntry, Event, Idea, Known, Subject, Thought
 
@@ -63,17 +63,21 @@ def good(subject: Subject = THEATER, today: date = TODAY, **more: Any) -> Though
 
 
 def ideas(
-    *found: dict[str, Any], known: dict[int, Known] | None = None, today: date = TODAY
+    *found: dict[str, Any],
+    known: dict[int, Known] | None = None,
+    today: date = TODAY,
+    calendar: Sequence[Event] = (),
 ) -> tuple[list[str], dict[str, int]]:
     """(titles that stay, what was dropped and why)."""
     back = thinking.bring_back(send("Mika und Jonas", run="wochenausblick"), outlook_answer(*found), today)
     assert back is not None
-    kept, dropped = thinking.read_ideas(back, known or {}, NAMES, today)
+    kept, dropped = thinking.read_ideas(back, known or {}, calendar, NAMES, today)
     return [i.title for i in kept], dict(dropped)
 
 
 # ---- F12, F13: what is a deadline --------------------------------------------------------------------------------
 
+ONE_DAY = timedelta(days=1)
 NOV_6 = date(2026, 11, 6)
 UNTIL = "Bitte bis zum 6. November abgeben."
 
@@ -955,6 +959,7 @@ CHRISTMAS = {"titel": "Weihnachten", "anlass": "Weihnachten"}
         ({"order": "Geschenk für Erika"}, "order"),
         ({"answers": ("Geschenk für Erika",)}, "order"),
         ({"letter": "Geschenk für Erika"}, "letter"),
+        ({"occasion": "Konzert, Erika soll nichts wissen"}, "secret"),  # the title of a calendar entry
         ({"order": "Geschenke besorgen", "answers": ("Karten für Erika",)}, None),  # not one sentence
     ],
 )
@@ -967,9 +972,18 @@ def test_f22_the_plan_says_why_it_is_private(said: dict[str, Any], why: str | No
     ("said", "claim", "want"),
     [
         ({"order": "Überraschung für Erika planen"}, CLEAR, (ERIKA,)),
-        ({"order": "Überraschung für Erika planen"}, "ELTERNTEIL_1", (JONAS,)),  # the claim for the plan comes first
+        ({"order": "Überraschung für Erika planen"}, "ELTERNTEIL_1", UNCLEAR),  # Claude's number is wrong
+        ({"letter": "Überraschung für Erika: Konzertkarten"}, "ELTERNTEIL_1", UNCLEAR),
+        ({"answers": ("Das Geschenk ist für Erika, Konzertkarten",)}, "ELTERNTEIL_1", UNCLEAR),
+        ({"occasion": "Geschenk für Erika"}, "ELTERNTEIL_1", UNCLEAR),
+        ({"answers": ("Geschenke besorgen",)}, "ELTERNTEIL_1", UNCLEAR),  # nobody is named
+        ({"letter": "Überraschung für Erika und Jonas"}, "ELTERNTEIL_1", UNCLEAR),
+        ({"letter": "Überraschung für Erika und Jonas"}, "beide", (ERIKA, JONAS)),
+        ({"letter": "Hallo Erika, eine Überraschung für Jonas"}, "ELTERNTEIL_1", (JONAS,)),
+        ({"answers": ("Das Geschenk ist für Jonas",)}, "ELTERNTEIL_1", (JONAS,)),
+        ({"order": "Abend mit Erika"}, "ELTERNTEIL_1", (JONAS,)),  # no present is named there
         ({"letter": "Überraschung für Erika planen"}, CLEAR, (ERIKA,)),
-        ({"order": "Es wird eine Überraschung", "letter": "Etwas für Erika"}, CLEAR, (ERIKA,)),
+        ({"order": "Es wird eine Überraschung", "letter": "Etwas für Erika"}, CLEAR, UNCLEAR),
         ({"order": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
         ({"letter": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
         ({"order": "Geschenk für Mama"}, CLEAR, UNCLEAR),
@@ -977,6 +991,28 @@ def test_f22_the_plan_says_why_it_is_private(said: dict[str, Any], why: str | No
 )
 def test_f22_for_whom_a_whole_plan_is(said: dict[str, Any], claim: str, want: tuple[Name, ...]) -> None:
     assert good(replace(THEATER, **({"order": ""} | said)), **CHRISTMAS, geschenk_fuer=claim).gift == want
+
+
+@pytest.mark.parametrize("who", [ERIKA, JONAS])
+@pytest.mark.parametrize(
+    ("said", "named"),
+    [
+        ({"order": "Geburtstag von Erika und Jonas"}, ()),
+        ({"order": "Geburtstag von Erika", "letter": "Geburtstag von Jonas"}, ()),
+        ({"order": "Geburtstag von Erika"}, (ERIKA,)),
+    ],
+)
+def test_f22_the_day_of_two_parents_names_nobody(said: dict[str, Any], named: tuple[Name, ...], who: Name) -> None:
+    step = {"text": f"Geschenk für {who.name}", "tag": TODAY, "ersetzt": None, "geschenk_fuer": who.name}
+    back = {"titel": "Feier", "anlass": "Feier", "art": "anlass", "zieltag": TODAY, "geschenk_fuer": ELSE}
+    back |= {"warum_jetzt": {"text": "", "geschenk_fuer": CLEAR}, "schritte": [step], "fragen": []}
+    thought = thinking.read_plan(back, replace(THEATER, day=TODAY, **said), NAMES, TODAY)
+    assert thought is not None and thought.step_gifts == ((who,) if who in named else UNCLEAR,)
+
+
+def test_f22_a_receiver_does_not_stand_in_the_next_sentence() -> None:
+    assert thinking.claimed_gift(["Geschenk für Samstag. Erika fragen"], NAMES, "unklar") == UNCLEAR
+    assert thinking.claimed_gift(["Geschenk für Erika. Karten holen"], NAMES, "unklar") == (ERIKA,)
 
 
 def test_f22_an_unknown_name_in_the_order_may_be_the_missing_parent() -> None:
@@ -1064,7 +1100,7 @@ def test_f22_the_reason_has_a_receiver_of_its_own() -> None:
         ("Geburtstag von ELTERNTEIL_1", "ELTERNTEIL_1", (JONAS,)),
         ("Geburtstag von Erika", "ELTERNTEIL_1", UNCLEAR),  # the numbers mixed up: Erika would be told as the giver
         ("Geburtstag von ELTERNTEIL_1", "beide", UNCLEAR),
-        ("Geburtstag von ELTERNTEIL_1 und Erika", "beide", (ERIKA, JONAS)),
+        ("Geburtstag von ELTERNTEIL_1 und Erika", "beide", UNCLEAR),
         ("Geburtstag meiner Frau", "ELTERNTEIL_1", UNCLEAR),
         ("Geburtstag meiner Frau und ELTERNTEIL_1", "ELTERNTEIL_1", UNCLEAR),
         ("Muttertag", "ELTERNTEIL_1", UNCLEAR),  # moss does not know who is the mother
@@ -1084,7 +1120,9 @@ def test_f22_the_receiver_is_the_one_of_the_day(day: str, claim: str, want: tupl
 def test_f22_the_instruction_names_the_days_of_the_parents() -> None:
     text = " ".join(durchdenken.SYSTEM.split())
     assert '"Geschenke einpacken" zu Weihnachten oder zum Geburtstag eines Kindes' in text
-    assert "Am Geburtstag eines Elternteils, am Muttertag, am Vatertag oder am Hochzeitstag gehört jedes" in text
+    assert "Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter" in text
+    assert "titel und anlass nennen nie ein Geschenk oder eine Überraschung" in text
+    assert "titel und anlass nennen nie ein Geschenk" in " ".join(wochenausblick.SYSTEM.split())
 
 
 def test_f22_a_question_and_the_reason_know_the_day_too() -> None:
@@ -1105,6 +1143,35 @@ def test_f22_an_idea_knows_its_day() -> None:
     assert ideas(*found) == (["Kuchen backen", "Geschenk einpacken"], {"unclear": 2})
 
 
+def test_f22_an_idea_knows_the_day_in_the_calendar() -> None:
+    found = [idea("Feier im Mai", warum_jetzt="Geschenke sind früh weg.", geschenk_fuer=ELSE), idea("Tisch bestellen")]
+    day = date(2026, 10, 10)
+    for event in (Event(day, None, "Geburtstag Erika"), Event(day - ONE_DAY, day + ONE_DAY, "Erika hat Geburtstag")):
+        assert ideas(*found, calendar=[event]) == (["Tisch bestellen"], {"unclear": 1})
+    for event in (Event(day, None, "Geburtstag Mika"), Event(day + ONE_DAY, None, "Geburtstag Erika")):
+        assert ideas(*found, calendar=[event]) == (["Feier im Mai", "Tisch bestellen"], {})
+
+
+@pytest.mark.parametrize("where", ["order", "letter", "occasion"])
+def test_f22_a_harmless_title_does_not_hide_the_day(where: str) -> None:
+    steps = [
+        step("Geschenke einpacken", geschenk_fuer=ELSE),
+        step("Kette abholen", geschenk_fuer="ELTERNTEIL_1"),
+        step("Tisch bestellen"),
+        step("ELTERNTEIL_2 ablenken"),
+    ]
+    said = {where: "Geburtstag von Erika planen"}
+    subject = replace(THEATER, **({"order": ""} | said))
+    back = thinking.bring_back(
+        send("Jonas und Erika"), plan_answer(titel="Feier", anlass="Feier", schritte=steps), TODAY
+    )
+    assert back is not None
+    thought = thinking.read_plan(back, subject, NAMES, TODAY)
+    # Claude's number is that of Jonas: the wrong one, so nobody is named
+    assert thought is not None and thought.gift is SHARED
+    assert thought.step_gifts == (UNCLEAR, UNCLEAR, SHARED, UNCLEAR)
+
+
 PARTY = ("Torte mit dem Namen von ELTERNTEIL_1 abholen", "ELTERNTEIL_1 ablenken", "Tisch bestellen", "Mit Erika backen")
 
 
@@ -1119,7 +1186,8 @@ PARTY = ("Torte mit dem Namen von ELTERNTEIL_1 abholen", "ELTERNTEIL_1 ablenken"
             (day, "Feier", "ELTERNTEIL_1", (0, 1, 3))
             for day in ("Muttertag", "Vatertag", "Jahrestag", "Valentinstag", "Kennenlerntag", "Hochzeitstage")
         ),
-        ("Besuch von ELTERNTEIL_1", "Feier", "ELTERNTEIL_1", ()),  # no day of theirs
+        ("Besuch von ELTERNTEIL_1", "Feier", "ELTERNTEIL_1", (0, 1)),  # who celebrates is not worked out
+        ("Besuch von ELTERNTEIL_1", "Theater", "ELTERNTEIL_1", ()),  # no day of theirs
         ("Feier", "Geburtstag von ELTERNTEIL_1", CLEAR, ()),  # nobody plans a present
         ("Feier", "Geburtstag von ELTERNTEIL_1", ELSE, ()),
         ("Feier", "Geburtstag von Erika", "ELTERNTEIL_1", (3,)),  # somebody gets a present, moss cannot say who
@@ -1160,6 +1228,14 @@ def test_f22_a_surname_counts_only_if_nobody_shares_it() -> None:
     assert private("Geschenk mit Erika besorgen", *two)
 
 
+def test_f22_a_surname_with_a_title_names_nobody() -> None:
+    koch = replace(ERIKA, name="Erika Koch")
+    for text in ("Geschenk für Frau Muster", "Geschenk für Herrn Muster", "Geschenk für Herr Koch"):
+        assert thinking.claimed_gift((text,), (koch, JONAS), "unklar") == UNCLEAR
+        assert thinking.claimed_gift((text,), (koch, JONAS), JONAS.name) == UNCLEAR
+        assert thinking.gift_for((text,), (koch, JONAS)) == UNCLEAR
+
+
 def test_f22_a_title_is_no_first_name() -> None:
     names = (replace(ERIKA, name="Frau Erika Muster"), replace(JONAS, name="Herr Jonas Muster"))
     assert thinking.claimed_gift(("Geschenk mit Frau Sommerfeld besorgen",), names, "jemand anderes") is SHARED
@@ -1193,7 +1269,7 @@ def test_f22_an_idea_is_judged_whole_and_told_to_nobody_when_unclear() -> None:
         TODAY,
     )
     assert back is not None
-    kept, dropped = thinking.read_ideas(back, {}, NAMES, TODAY)
+    kept, dropped = thinking.read_ideas(back, {}, (), NAMES, TODAY)
     assert [(i.title, i.gift) for i in kept] == [
         ("Abend planen", (JONAS,)),
         ("Kette kaufen", (ERIKA,)),

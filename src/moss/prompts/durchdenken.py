@@ -77,10 +77,13 @@ erfährt,
 - Es zählt, was eine Person beim Lesen erraten würde, nicht das Wort. Gehört "Torte mit dem Namen abholen", "Karten \
 abholen" oder "ablenken" zur Überraschung für einen Elternteil, dann steht dort dieser Elternteil. Das gilt auch, wenn \
 die Überraschung nur im Text der Kita oder in anderer Post steht.
-- Am Geburtstag eines Elternteils, am Muttertag, am Vatertag oder am Hochzeitstag gehört jedes Geschenk zu diesem Tag.
+- Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter dieses Elternteils, am \
+Hochzeitstag "beide", am Muttertag und am Vatertag der Elternteil, der dann gefeiert wird, sonst "unklar".
 - Beim ganzen Vorhaben steht nur dann ein Elternteil, "beide" oder "unklar", wenn alles davon ein Geschenk oder eine \
-Überraschung ist. Dann sag das im titel und für wen. Sonst nenne ein solches Geschenk weder im titel noch in anlass \
-oder warum_jetzt.
+Überraschung ist.
+- titel und anlass nennen nie ein Geschenk oder eine Überraschung und nie, was es ist, auch dann nicht. Schreib dort \
+nur das Ereignis oder etwas Neutrales wie "Etwas besorgen". In warum_jetzt steht nichts von einem Geschenk für einen \
+Elternteil.
 - Mische ein Geschenk für einen Elternteil nie mit etwas anderem in einem Schritt.
 
 Grenzen

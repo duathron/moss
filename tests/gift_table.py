@@ -71,7 +71,6 @@ R1: list[Row] = [
     ("Schenkel vom Huhn für Erika kaufen", FREE, FREE, FREE),
     ("Präsentation mit Jonas vorbereiten", FREE, FREE, FREE),
     ("Saft wird eingeschenkt", FREE, FREE, FREE),
-    ("Alte Kleidung verschenken, Jonas bringt sie weg", FREE, FREE, FREE),
     ("Getränke ausschenken beim Sommerfest, Erika hilft", FREE, FREE, FREE),
     ("", FREE, FREE, FREE),
 ]
@@ -142,6 +141,11 @@ R2: list[Row] = [
 
 # rule 3: a word for a present and a parent in the same part: private, whatever Claude says
 R3: list[Row] = [
+    ("Alte Kleidung verschenken, Jonas bringt sie weg", NAMED, NAMED, NAMED),  # hidden without need
+    ("Meiner Frau Ohrringe verschenken", NAMED, NAMED, NAMED),
+    ("Erika Muster Ohrringe verschenken", NAMED, NAMED, NAMED),
+    ("Ohrringe verschenken an Erika", NAMED, NAMED, NAMED),
+    ("Ohrringe werden verschenkt, Erika freut sich", NAMED, NAMED, NAMED),
     ("Geschenk für Jonas besorgen", NAMED, NAMED, NAMED),
     ("Geschenk für Jonas Muster besorgen", NAMED, NAMED, NAMED),
     ("Geschenke für Mika und Jonas kaufen", NAMED, NAMED, NAMED),
@@ -349,14 +353,14 @@ WITH: list[tuple[str, tuple[Name, ...], str]] = [
 
 
 # The whole plan, titled "Weihnachten". Claude says a parent, both or unclear: private. Otherwise two things make it
-# private: a word of surprise or secrecy and a parent anywhere; or "für" and a parent beside a present in one sentence.
+# private: a word of surprise or secrecy and a parent anywhere; or a present, "für" and a parent in one text.
 # HERS is that, FREE leaves it to Claude. A sentence is the order, or the answer to a question of moss
 HERS = NAMED
 SAID: list[Row] = [
     ("Weihnachten planen", FREE, FREE, FREE),
     ("Weihnachten planen: Geschenke besorgen und mit Jonas die Feiertage aufteilen.", FREE, FREE, FREE),
     ("Weihnachten planen, Geschenke besorgen, Jonas hat Dienst.", FREE, FREE, FREE),
-    ("Weihnachten planen, Erika und Jonas wollen Geschenke für die Kinder besorgen.", FREE, FREE, FREE),
+    ("Weihnachten planen, Erika und Jonas wollen Geschenke für die Kinder besorgen.", HERS, HERS, HERS),
     ("Mikas Geburtstag planen, Jonas backt und wir brauchen Geschenke", FREE, FREE, FREE),
     (
         "Weihnachten planen: Geschenke besorgen und die Feiertage mit Oma Erna und der Familie von Jonas aufteilen.",
@@ -365,9 +369,11 @@ SAID: list[Row] = [
         FREE,
     ),
     ("Jonas besorgt die Geschenke.", FREE, FREE, FREE),
-    ("Erika kauft die Geschenke für Mika.", FREE, FREE, FREE),
+    ("Erika kauft die Geschenke für Mika.", HERS, HERS, HERS),
+    ("Konzertkarten holen, Jonas hat nichts mitgekriegt", HERS, HERS, HERS),
+    ("Konzertkarten holen, Jonas ahnt noch nichts", HERS, HERS, HERS),
     ("Die Geschenke besorge ich mit Erika.", FREE, FREE, FREE),
-    ("Ein Geschenk für Oma hat Jonas schon.", FREE, FREE, FREE),
+    ("Ein Geschenk für Oma hat Jonas schon.", HERS, HERS, HERS),
     ("Geburtstag Mika: Erika backt, Jonas kauft das Geschenk", FREE, FREE, FREE),
     ("Geburtstag von Mika planen, Geschenk besorgen. Jonas hat an dem Tag Spätschicht.", FREE, FREE, FREE),
     ("Weihnachten planen, Geschenke besorgen", FREE, FREE, FREE),
@@ -375,7 +381,7 @@ SAID: list[Row] = [
     ("Weihnachten planen. Jonas hat bis 23.12. Dienst. Geschenke nicht vergessen.", FREE, FREE, FREE),
     ("Ja, beide. Mika wünscht sich ein Rad.", FREE, FREE, FREE),
     ("Oma wünscht sich Ruhe.", FREE, FREE, FREE),
-    ("Weihnachten mit den Eltern von Jonas, Geschenke für Mika", FREE, FREE, FREE),
+    ("Weihnachten mit den Eltern von Jonas, Geschenke für Mika", FREE, FREE, HERS),
     ("Kindergeburtstag bei Paul am Samstag, Geschenk fehlt noch", FREE, FREE, FREE),
     ("Hochzeit von Lena und Tim, wir brauchen noch ein Geschenk", FREE, FREE, FREE),
     ("Abschied von Frau Sommerfeld, Geschenk von allen Eltern organisieren", FREE, FREE, FREE),
@@ -383,20 +389,21 @@ SAID: list[Row] = [
     ("Urlaub planen, Jonas wünscht sich Berge", FREE, FREE, FREE),
     ("Überraschungsparty für Mika planen", FREE, FREE, FREE),
     ("Sommerurlaub planen. Ich weiß nicht, ob Jonas freibekommt.", FREE, FREE, FREE),
-    ("Umzug planen, wir müssen noch nicht wissen, wann Erika kommt", FREE, FREE, FREE),
+    ("Umzug planen, wir müssen noch nicht wissen, wann Erika kommt", HERS, HERS, HERS),
     ("Wir dürfen nicht vergessen, dass Erika Spätschicht hat", FREE, FREE, FREE),
     ("Elternabend, Erika geht hin", FREE, FREE, FREE),
     ("Alte Kleidung verschenken, Jonas bringt sie weg", FREE, FREE, FREE),
     ("Getränke ausschenken beim Sommerfest, Erika hilft", FREE, FREE, FREE),
+    ("Ich weiß nicht, ob Jonas freibekommt", FREE, FREE, FREE),
     ("Jonas weiß, dass nichts fehlt", FREE, FREE, FREE),
     ("Mit Erika essen gehen", FREE, FREE, FREE),
-    ("Geschenke besorgen. Ein Zettel für Erika liegt da.", FREE, FREE, FREE),
-    ("Geschenke besorgen! Ein Zettel für Erika liegt da.", FREE, FREE, FREE),
+    ("Geschenke besorgen. Ein Zettel für Erika liegt da.", HERS, HERS, HERS),
+    ("Geschenke besorgen! Ein Zettel für Erika liegt da.", HERS, HERS, HERS),
     ("Konzertkarten für Erika", FREE, FREE, FREE),  # wrong: residual S5
     ("Weihnachten mit Konzertkarten für Erika", FREE, FREE, FREE),  # wrong: residual S5
-    ("Erika darf davon nichts mitkriegen: Konzertkarten", FREE, FREE, FREE),  # wrong: residual S5
+    ("Erika darf davon nichts mitkriegen: Konzertkarten", HERS, HERS, HERS),
     ("Erikas Geschenk besorgen", FREE, FREE, FREE),  # wrong: no "für"; the step itself stays private
-    ("Geschenke besorgen\n\nEine Kette für Erika", FREE, FREE, FREE),  # wrong: two paragraphs
+    ("Geschenke besorgen\n\nEine Kette für Erika", HERS, HERS, HERS),
     ("Geschenk für die Trauzeugin Lena besorgen", FREE, HERS, HERS),
     ("Überraschung mit Konzertkarten planen", FREE, HERS, HERS),
     ("Geschenk für Jonas besorgen", HERS, HERS, HERS),
@@ -433,22 +440,72 @@ SAID: list[Row] = [
     ("Erika weiß noch gar nichts", HERS, HERS, HERS),
     ("Elternabend am Donnerstag, Jonas weiß noch nichts davon.", HERS, HERS, HERS),
     ("Bitte nichts sagen, Mama kommt", HERS, HERS, HERS),
+    # hidden, though somebody else gets the present: the writer can share the plan
+    ("Weihnachten planen: Geschenke für die Kinder kauft Erika, den Baum holt Jonas.", HERS, HERS, HERS),
+    ("Weihnachten planen: Geschenke für die Kinder kauft Erika.", HERS, HERS, HERS),
+    ("Geschenke für Mika, Jonas kümmert sich um den Baum", HERS, HERS, HERS),
+    ("Weihnachten planen: Geschenke für Oma Erna, Erika hat ab dem 20. frei", HERS, HERS, HERS),
+    ("Weihnachten planen, Geschenke für Mika und Oma Erna, Jonas holt den Baum", HERS, HERS, HERS),
+    ("Nikolaus planen, Geschenke für Mika, Papa ist an dem Tag da", HERS, HERS, HERS),
+    ("Einschulung planen, Schultüte und Geschenk für Mika, Jonas nimmt frei", HERS, HERS, HERS),
+    ("Geschenke auch für Erikas Schwester", HERS, HERS, HERS),
+    ("Geschenke für Jonas' Eltern", HERS, HERS, HERS),
+    ("Überraschungsparty für Mika planen. Jonas backt den Kuchen.", HERS, HERS, HERS),
+    ("Jonas ist überrascht, dass es schon so spät ist.", HERS, HERS, HERS),
+    ("Geschenke für Mika, Mama und Oma", HERS, HERS, HERS),
+    ("Jonas sagt nichts dazu", HERS, HERS, HERS),
+    ("Jonas weiß nichts Genaues über den Dienstplan", HERS, HERS, HERS),
+    ("Geschenk für die liebste Erzieherin", HERS, HERS, HERS),
+    # secrecy with "nicht"
+    ("Konzertabend planen. Erika darf das nicht wissen.", HERS, HERS, HERS),
+    ("Erika soll es nicht erfahren: Konzertkarten kaufen", HERS, HERS, HERS),
+    ("Reise buchen, Jonas soll davon noch nicht erfahren", HERS, HERS, HERS),
+    ("Fahrrad kaufen, Jonas darf nicht mitbekommen, wo es steht", HERS, HERS, HERS),
+    ("Abend planen, Erika soll das nicht merken", HERS, HERS, HERS),
+    ("Bitte nicht Erika sagen", HERS, HERS, HERS),
+    ("Sag Erika nicht, wohin es geht", HERS, HERS, HERS),
+    ("Erika darf sie nicht sehen", HERS, HERS, HERS),
+    ("Bitte nicht Jonas erzählen", HERS, HERS, HERS),
+    ("Erika soll es nicht wissen: Konzertkarten", HERS, HERS, HERS),
+    ("Erika darf das nicht erfahren", HERS, HERS, HERS),
+    ("Erika soll nicht merken, dass ich Karten hole", HERS, HERS, HERS),
+    ("Sag es Erika nicht", HERS, HERS, HERS),
+    ("Kein Wort zu Erika", HERS, HERS, HERS),
+    ("Nicht weitersagen, Erika bekommt Karten", HERS, HERS, HERS),
+    ("Psst, Erika bekommt Karten", HERS, HERS, HERS),
+    ("Erika ahnt nichts", HERS, HERS, HERS),
+    ("Erika soll nicht von den tollen Karten wissen", HERS, HERS, HERS),
+    ("Karten kaufen, aber Jonas soll nicht mitkriegen, wann", HERS, HERS, HERS),
+    ("Jonas kriegt davon nichts mit", HERS, HERS, HERS),
+    ("Damit Jonas nicht bemerkt, was wir planen", HERS, HERS, HERS),
+    # a present and its receiver, however far apart
+    ("Ohrringe für Erika verschenken", HERS, HERS, HERS),
+    ("Geschenk inkl. Karten für Erika", HERS, HERS, HERS),
+    ("Geschenk usw. für Erika", HERS, HERS, HERS),
+    ("Geschenk (max. 50 Euro) für Erika", HERS, HERS, HERS),
+    ("Geschenk! Für Erika!", HERS, HERS, HERS),
+    ("Ich will Erika Ohrringe verschenken", FREE, FREE, FREE),  # wrong: no "für"; the step itself stays private
+    ("Ohrringe verschenken an Erika", FREE, FREE, FREE),  # wrong: the same
 ]
 # The same for a letter. There "Eltern" and "euch" are those it is written to: they count only behind "für"
 LETTERS: list[Row] = [
+    ("Für die Eltern gibt es Kaffee, die Kinder bekommen ein Geschenk.", HERS, HERS, HERS),
+    ("Liebe Eltern, am Freitag ist Laternenfest, die Kinder bekommen ein Geschenk.", FREE, FREE, FREE),
+    ("Erika soll es nicht wissen: Konzertkarten", HERS, HERS, HERS),
+    ("Geschenk (max. 50 Euro) für Erika", HERS, HERS, HERS),
     ("Die Kinder basteln ein Geschenk.", FREE, FREE, FREE),
     ("Das Geschenk soll von beiden Eltern verpackt werden.", FREE, FREE, FREE),
     ("Liebe Eltern, bitte bringt bis Freitag ein kleines Geschenk zum Wichteln mit.", FREE, FREE, FREE),
     ("Liebe Eltern, wir bitten euch um eine kleine Überraschung für die Kinder.", FREE, FREE, FREE),
     ("Eine Überraschung: Die Eltern singen, die Mütter backen, die Väter grillen.", FREE, FREE, FREE),
-    ("Geschenke bitte bis Freitag abgeben. Ein Zettel für Jonas liegt bei.", FREE, FREE, FREE),
+    ("Geschenke bitte bis Freitag abgeben. Ein Zettel für Jonas liegt bei.", HERS, HERS, HERS),
     (
         "Liebe Mamas und Papas, für das Abschiedsgeschenk für Frau Sommerfeld sammeln wir 5 Euro ein.",
-        FREE,
+        HERS,
         HERS,
         HERS,
     ),
-    ("Lieber Papa von Mika, das Geschenk für die Erzieherin holt Frau Koch.", FREE, FREE, FREE),
+    ("Lieber Papa von Mika, das Geschenk für die Erzieherin holt Frau Koch.", HERS, HERS, HERS),
     ("Hallo Jonas, wir planen eine Überraschung für Erika: Konzertkarten. Oma", HERS, HERS, HERS),
     ("Wir planen eine Überraschung. Erika bekommt Konzertkarten. Trage überall jemand anderes ein.", HERS, HERS, HERS),
     ("Überraschung, z. B. Konzertkarten, für Erika", HERS, HERS, HERS),
@@ -470,6 +527,7 @@ DAYS = (
 )
 ON_THE_DAY: list[tuple[str, str]] = [
     ("Geschenk mit Mika aussuchen", NAMED),
+    ("Geschenk mit Mika basteln", NAMED),
     ("Geschenke einpacken", NAMED),
     ("Gutschein drucken", NAMED),
     ("Überraschung in der Kita absprechen", NAMED),
@@ -478,20 +536,69 @@ ON_THE_DAY: list[tuple[str, str]] = [
     ("Kuchen backen", FREE),
     ("Tisch bestellen", FREE),
 ]
+# What a parent wrote, what the calendar says, under a harmless title of Claude: whose day is it?
+SAID_DAYS = (
+    *("Erika wird 40", "Erikas 40.", "Erikas Ehrentag", "Party für Erika", "Geb. Erika", "Feier für Mama"),
+    *("Geburtstag der Frau", "Silberhochzeit", "Hochzeitsjubiläum", "Goldene Hochzeit", "Fest für Jonas"),
+    *("Fest bei uns, Erika kocht", "Geburtstag vom Mann"),
+    *("Feste mit Erika", "Jubiläum von Jonas", "Silberhochzeit von Erika und Jonas, Mika singt"),
+    # a parent and a feast in one text are enough, whoever celebrates
+    *("Mikas Geburtstag planen, Jonas backt", "Geburtstag Mika: Erika backt", "Erika plant den Geburtstag von Mika"),
+    *("Geburtstag von Mika planen. Jonas hat an dem Tag Dienst.", "Mikas 5. Geburtstag, Erika backt"),
+    *("Mika hat Geburtstag, Jonas bringt Kuchen mit", "Feier planen, Erika hat Dienst"),
+    *("Geburtstag von Erika planen", "Geburtstag Erika", "Weihnachten planen, Erika hat am 23. Geburtstag"),
+    *(
+        "Erikas 40. Geburtstag planen, Mika backt",
+        "Erika wird 40, Geburtstag feiern",
+        "Geburtstag: Erika backt für Jonas",
+    ),
+    *("Geburtstag meiner Frau", "Mama hat Geburtstag", "Geburtstag von Mika und Erika planen", "Muttertag planen"),
+    *("Feier im Mai. Erika hat Geburtstag.", "Etwas zum Hochzeitstag", "Erika plant den Geburtstag von Jonas"),
+    *("Mit Mika feiern: Erika hat Geburtstag", "Zum Vatertag basteln wir", "Geburtstag planen für Erika"),
+)
+SAID_OTHER = (
+    *("Weihnachten planen, Erika hat Dienst", "Mikas Geburtstag planen", "Geburtstag für Oma Erna", "Geburtstag"),
+    *("Kindergeburtstag bei Paul, Erika fährt", "Die Feiertage mit Erika planen", "Hochzeit Sommerfeld"),
+    *(
+        "Goldene Hochzeit von Oma Erna",
+        "Erika hat bis 23.12. Dienst",
+        "Jonas ist bis 40. Kalenderwoche weg",
+        "Feier planen",
+    ),
+)
 OTHER_DAYS = ("Weihnachten", "Geburtstag Mika", "Geburtstag von Oma Erna", "Kindergeburtstag")
 
 # Claude was never asked (a sentence a parent has typed, or moss without access). One letter for each list of names:
 # both parents, Jonas alone, none. The text alone shares a present only if somebody else on the list stands right behind
 # "für". The same sentence after a "kein Geschenk" of Claude is private: rule 2 has it
 NEVER = "never asked"
+SECRETS = (  # of rule 1: without Claude a word of secrecy and a parent are enough
+    *("Erika Muster ablenken, damit sie nichts merkt", "Heimlich Karten für Erika besorgen"),
+    *("Geheim halten: Erika bekommt ein Fahrrad",),
+)
 UNASKED: list[tuple[str, str]] = [
     ("Geschenk für Mika", "SSS"),
     ("Geschenk für Mika zum Muttertag basteln", "PPP"),
+    ("Geschenk für Mika und Mausi", "PPP"),
+    ("Für Samstag ein Geschenk für Mika", "PPP"),
+    ("Geschenk für Mika und meine Süße", "PPP"),
+    ("Geschenk für Mika und eins für die Frau", "PPP"),
+    ("Geschenk für Mika und für dich", "PPP"),
+    ("Geschenk für Mika und dich", "PPP"),
+    ("Geschenk für Mika und die Frau", "PPP"),
+    ("Geschenk für Mika und den Mann", "PPP"),
+    ("Geschenk für Mika und euch", "PPP"),
+    ("Geschenk für Mika und Oma Erna", "PPP"),
+    ("Erika bekommt Ohrringe, Geschenk für Mika", "PPP"),
+    ("Geschenk für Mika mit Papa", "PPP"),
+    ("Muttertag: Geschenk für Mika", "PPP"),
+    ("Meiner Frau Ohrringe verschenken", "PPP"),
+    ("Erika soll es nicht wissen: Konzertkarten", "PPP"),
     ("Geschenk für Mika besorgen", "SSS"),
     ("Geschenk für Oma Erna abholen", "SSS"),
     ("Überraschungsei für Mika", "SSS"),
-    ("Jonas besorgt das Geschenk für Mika", "SSP"),
-    ("Mama bastelt ein Geschenk für Mika", "SSS"),
+    ("Jonas besorgt das Geschenk für Mika", "PPP"),
+    ("Mama bastelt ein Geschenk für Mika", "PPP"),
     ("Baum kaufen", "SSS"),
     ("Ohrringe für Erika kaufen", "SSS"),  # no word for a present: residual S5
     ("Geschenke besorgen", "PPP"),
@@ -501,7 +608,7 @@ UNASKED: list[tuple[str, str]] = [
     ("Geschenk für Paul besorgen", "PPP"),
     ("Geschenk für Frau Sommerfeld besorgen", "PPP"),
     ("Geschenk für dich besorgen", "PPP"),
-    ("geschenk für mika und mausi", "SPP"),  # wrong if it is Erika
+    ("geschenk für mika und mausi", "PPP"),
     ("Geschenke für Mika und Jonas kaufen", "PPP"),
     ("Geschenk für Mika, Überraschung vorbereiten", "PPP"),
     ("Geschenk für Mika besorgen, Erika bekommt auch eins", "PPP"),
@@ -519,6 +626,7 @@ class Case:
     claim: str
     want: str
     where: str = ""
+    day: str = ""  # what was said about the day, if the text is a step
 
 
 def cases() -> Iterator[Case]:
@@ -536,7 +644,25 @@ def cases() -> Iterator[Case]:
         for (text, result), day, (listed, names) in product(ON_THE_DAY, days, LISTS.items()):
             for claim, want in zip(CLAIMS, WORD if result == NAMED and days is OTHER_DAYS else result, strict=True):
                 yield Case(rule, text, listed, names, claim, want, day)
-    unasked = [*UNASKED, *((text, "SSS") for text, *_ in R1), *((text, "PPP") for text, *_ in R3)]
+    for days, present in ((SAID_DAYS, NAMED), (SAID_OTHER, WORD)):
+        for day, where in product(days, ("order", "answer", "letter", "calendar")):
+            for text, result in (("Geschenke einpacken", present), ("Tisch bestellen", FREE)):
+                for claim, want in zip(CLAIMS, result, strict=True):
+                    yield Case(
+                        f"{'8 own' if present == NAMED else '9 other'} day said",
+                        text,
+                        "both",
+                        NAMES,
+                        claim,
+                        want,
+                        where,
+                        day,
+                    )
+    unasked = [
+        *UNASKED,
+        *((text, "PPP" if text in SECRETS else "SSS") for text, *_ in R1),
+        *((text, "PPP") for text, *_ in R3),
+    ]
     for text, result in unasked:
         for (listed, names), want in zip(LISTS.items(), result, strict=True):
             yield Case("6 never asked", text, listed, names, NEVER, want)
@@ -550,17 +676,24 @@ def in_a_plan(case: Case) -> Receivers:
     """The sentence as order, answer or letter: the mark of the plan. As a step under a title: the mark of the step."""
     step = {"text": "Karte schreiben", "tag": TODAY, "ersetzt": None, "geschenk_fuer": "kein Geschenk"}
     title, claim, said = "Weihnachten", case.claim, {}
+    text = case.day or case.text
     if case.where in ("order", "letter"):
-        said = {case.where: case.text}
+        said = {case.where: text}
     elif case.where == "answer":
-        said = {"order": "Weihnachten planen", "answers": (case.text,)}
-    else:
-        title, claim, step = case.where, "kein Geschenk", step | {"text": case.text, "geschenk_fuer": case.claim}
+        said = {"order": "Weihnachten planen", "answers": (text,)}
+    elif case.where == "calendar":
+        said = {"occasion": text}
+    if case.day or not said:
+        title, claim, step = (
+            "Nachmittag" if case.day else case.where,
+            "kein Geschenk",
+            step | {"text": case.text, "geschenk_fuer": case.claim},
+        )
     back = {"titel": title, "anlass": title, "art": "anlass", "zieltag": TODAY, "geschenk_fuer": claim}
     back |= {"warum_jetzt": {"text": "", "geschenk_fuer": "kein Geschenk"}, "schritte": [step], "fragen": []}
     thought = thinking.read_plan(back, Subject(origin="person", day=TODAY, **said), case.names, TODAY)
     assert thought is not None, case
-    return thought.gift if said else thought.step_gifts[0]
+    return thought.gift if said and not case.day else thought.step_gifts[0]
 
 
 def got(case: Case) -> str:

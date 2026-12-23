@@ -687,6 +687,9 @@ def test_two_parents_who_wrote_the_version_that_is_open(
     t.say(first, member=one)
     told = t.say(adds, member=two)
     assert told.startswith(f"„{name}“, Kind") and "Elternteil" not in told  # these are the words of `two`
+    assert "Elternteil" not in t.say(f"Was weißt du über {name}?", member=two)
+    assert f"„{name}“ vom anderen Elternteil" in t.say("Was weißt du?", member=one)
+    assert t.say("Was weißt du?", member=two).count("Elternteil") == 0
     assert t.say("Nein, Ina", member=two).startswith("„Ina“, Kind")  # `two` may correct it
     assert t.say("Ina ist unser Kind", member=one).startswith("Vom anderen Elternteil: „Ina“, Kind")
     assert "Stimmt der Name nicht" not in t.say("Nein, Eva", member=one)  # `one` may not
@@ -886,6 +889,7 @@ EVENING += ["genau", "blaue Autos fahren schnell", "Wolke", "und Wolke", "späte
 EVENING += ["Unser Hund heißt {n}", "{n}", "{n}", "Unser Hund heißt {n}. Unser Hund heißt {m}.", "Unser Kind heißt {n}"]
 EVENING += ["Nein, {n}", "Papiermüll jeden Mittwoch", "Unser Hund heißt {n} aber manchmal {m}", "Ich heiße {n} Muster"]
 EVENING += ["Erinnere mich morgen um 16 Uhr an Milch", "Lange Reihe, Musterstadt", "mittwochs", "restart"]
+EVENING += ["Vergiss {n}", "Vergiss {n}", "Was weißt du?", "Was weißt du über {n}?"]
 # whoever writes this has not refused the question and has not answered it wrongly
 NO_ANSWER = (
     "Hallo",
@@ -1657,7 +1661,7 @@ def test_f15_the_intent_alone_stores_nothing(t: Talk) -> None:
     assert [line for line in dump(t.conn) if 'INTO "asking"' not in line] == before
 
 
-@pytest.mark.parametrize("text", ["Was weißt du?", "Vergiss Filou", "nützlich"])
+@pytest.mark.parametrize("text", ["nützlich", "nichts dabei"])
 def test_a_command_of_a_later_task_does_not_go_out(t: Talk, text: str) -> None:
     assert t.say(text) == cli_text.NOT_YET_TEXT
 

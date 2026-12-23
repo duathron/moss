@@ -24,7 +24,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "waiting_question": {("confirm.py", "_open")},
     "drop_question": {("scheduler.py", "_drop_question")},
 }
-CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py"}  # may ask the short question
+CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
@@ -189,6 +189,7 @@ CALLED_BY_CHAT = (
     "chat_plans.py",
     "chat_facts.py",
     "chat_family.py",
+    "chat_known.py",
 )  # `chat.py` calls them inside `confirm.undone_on_error`
 
 

@@ -309,3 +309,21 @@ HOW_TO_TELL_TEXT = (
     "Das kann ich mir so noch nicht merken. Schreib es bitte in einem dieser Sätze, zum Beispiel:\n"
     "Unser Tier heißt …\nUnser Kind heißt …\nPapiermüll jeden Mittwoch"
 )
+
+# What moss knows, and forgetting it (`chat_known`). Stored text comes in through `quote`.
+NOTHING_KNOWN_TEXT = "Dazu weiß ich nichts."  # also for what only the other parent may see
+NOTHING_YET_TEXT = "Noch nichts. Schreib Fragen, dann lerne ich euch kennen."
+MORE_ABOUT_TEXT = "Alles mit Nummern: Was weißt du über {about}? Löschen: Vergiss … (Name oder Nummer)"
+CONFIRM_TEXT = "ja {number} oder nein {number}"
+CONFIRM_WORD_TEXT = "normales Wort: ja {number}, Name: nein {number}"
+WHICH_TO_FORGET_TEXT = "Das passt auf mehrere: {names}. Schreib die Nummer dazu, zum Beispiel: {command}"
+FORGET_TEXT = "Soll ich {name} vergessen?"
+FORGET_CHANGE_TEXT = "Soll ich die Änderung an {name} vergessen? Was vorher galt, bleibt."
+FORGET_WORD_TEXT = "Soll ich vergessen, was du mir zu dem Wort {name} gesagt hast?"
+FORGET_REMINDER_TEXT = "Soll ich deine Erinnerung {text} vergessen?"
+NEVER_AGAIN_TEXT = "Ich schlage sie dann nicht mehr vor."
+GOES_ALONG_TEXT = "Das lösche ich mit: {names}."
+STAYS_TEXT = "Stehen bleiben: {names}."
+NAME_UNPROTECTED_TEXT = "Danach kann der Name wieder an Claude gehen."
+YES_NO_TEXT = "Antworte ja oder nein."
+MEANT_TEXT = "Meinst du {name}? Dann schreib: {command}"

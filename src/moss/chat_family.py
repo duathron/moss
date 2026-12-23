@@ -23,7 +23,7 @@ from datetime import date, datetime
 from functools import partial
 from typing import Any, Final
 
-from moss import brain, chat_facts, chat_plans, cli_text, confirm, memory, privacy, state, store
+from moss import brain, chat_facts, chat_known, chat_plans, cli_text, confirm, memory, privacy, state, store
 from moss.memory import Entry, EntryError, Fact, Rhythm, Stock
 from moss.scheduler import TZ
 from moss.store import Asking, Topic, TopicState
@@ -733,8 +733,15 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
         return _begin(conn, member_id, now, hello=command == "hello")
     if command in ("skip", "end"):
         return _skip(conn, member_id, now) if command == "skip" else _stop(conn, member_id, now)
-    if command is not None or chat_facts.knows(text) is not None or chat_facts.forget_wish(text) is not None:
-        return cli_text.NOT_YET_TEXT  # tasks 4 and 5; the name in it must not go to Claude meanwhile
+    if command is not None:
+        return cli_text.NOT_YET_TEXT  # part V10
+    asked = chat_facts.knows(text)
+    if asked is not None:
+        return chat_known.show(conn, member_id, asked.about, now)
+    wish = chat_facts.forget_wish(text)
+    if wish is not None:
+        hint = wish if isinstance(wish, chat_facts.Hint) else chat_known.ask_to_forget(conn, member_id, wish, now)
+        return _tell(conn, member_id, hint, now)
     asking = _asking(conn, member_id, now)
     if not _holds_back(asking, now, text):
         asking = None
@@ -911,7 +918,9 @@ def handle(conn: sqlite3.Connection, member_id: int, now: int, wish: brain.Wish)
     """As `chat_facts.handle`."""
     if wish.intent == "wissen eintragen":
         return _tell(conn, member_id, chat_facts.how_to_tell(), now)
-    return cli_text.NOT_YET_TEXT
+    if wish.intent == "wissen zeigen":
+        return chat_known.show(conn, member_id, wish.text, now)
+    return _tell(conn, member_id, chat_known.name_command(conn, member_id, wish.text, now), now)
 
 
 def ask_word(conn: sqlite3.Connection, member_id: int, question_open: bool, now: int) -> str | None:

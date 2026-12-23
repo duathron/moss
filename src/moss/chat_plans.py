@@ -267,7 +267,7 @@ _DENIAL: Final = _set("nicht nichts nix nie kein keine keinen keinem keiner")
 # Words without content: with nothing else behind it, `plane` means the message before.
 _NO_CONTENT: Final = _PARTICLES | _set(
     """der die das den dem des ein eine einen einem einer eines es er sie ihn ihm ihr ihnen ich du wir mich mir dich
-    dir uns euch dies diese dieses diesen alles alle fuer nur so ja ok dann noch schon gleich erst also da hier"""
+    dir uns euch dies diese dieses diesen alles alle fuer nur so ja ok dann noch schon gleich erst also da hier mehr"""
 )
 _MONTHS: Final = frozenset(map(key, parse._MONTH_NUMBER))
 _ENDS_A_DAY: Final = _MONTHS | frozenset(map(key, (*parse._WEEKDAYS, *parse._DAY_OFFSET)))
@@ -413,18 +413,21 @@ def _opened(word: CommandWord, raw: str, who: dict[tuple[str, ...], str]) -> Com
 
 def _plane(rest: str) -> Command | AskBack | None:
     words = _words(rest)
-    if not words and not _is_question(rest):
+    if _is_question(_WORD.split(rest)[-1]) or words[:1] in (["ich"], ["wir"]):  # "plane ich später"
+        return None
+    if not words:
         return AskBack("text", "plane")
-    if _is_question(rest) or {*words} & _DENIAL or "spaeter" in words or words[0] in ("ich", "wir"):
-        return None  # a question, a refusal, or a sentence: "plane ich später"
     private = bool({*words} & _PRIVATE) or {"nur", "mich"} <= {*words}
     before = Command("plane das", text="privat" if private else "")
-    content = {*words} - _NO_CONTENT - _PRIVATE
+    refusal = {*words} & (_DENIAL | {"spaeter"})
+    content = {*words} - _NO_CONTENT - _PRIVATE - refusal
+    no_wish = all(w.isdecimal() or w in _ENDS_A_DAY or w in _BESIDE_A_DAY for w in content)  # nothing, or only a day
+    if no_wish and refusal:
+        return None  # "plane erst mal nichts mehr"; but "plane Sommerfest, keine Nüsse" is a wish
     if not content:
         return before
-    # a day alone is no wish ("plane das morgen"), and "das was ...", "das von ..." may be the message before
-    only_a_day = all(w.isdecimal() or w in _ENDS_A_DAY or w in _BESIDE_A_DAY for w in content)
-    if only_a_day or (words[0] == "das" and words[1] in ("was", "von", "hier")):
+    # "plane das morgen"; and "das was ...", "das von ..." may be the message before
+    if no_wish or (words[0] == "das" and words[1] in ("was", "von", "hier")):
         return _doubt(before)
     return Command("plane", text=rest)
 

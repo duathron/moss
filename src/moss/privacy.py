@@ -2266,9 +2266,13 @@ def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
 
     ValueError if the filter fails or there is too much to look at: then nobody knows.
     """
-    # a word of several is none that the filter ever meets, so its answer opens nothing
-    single = [n for n, word in enumerate(ordinary) if _PART.fullmatch(_normalize(word))]
-    words, budget = [ordinary[n] for n in single], _Budget()
+    from moss.words import WordListError
+
+    try:
+        needed = [n for n, word in enumerate(ordinary) if _opens_something(word)]
+    except WordListError:
+        raise ValueError("filter failed") from None
+    words, budget = [ordinary[n] for n in needed], _Budget()
     was = judge(*before, words, budget)
     old, new = _Index(was.names), _Index((*after[0], *called_people(after[1], after[0])))
     hides_less = old.widest > new.widest or any(_reach(old, form) != _reach(new, form) for form in old.forms)
@@ -2280,8 +2284,21 @@ def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
 
     asked = [n for n, word in enumerate(words) if was.verdicts[n] == "held" or is_hidden_beside_a_name(word)]
     then = judge(*after, [words[n] for n in asked], budget).verdicts if asked else ()
-    going = {single[n] for n, verdict in zip(asked, then, strict=True) if verdict == "counts"}
+    going = {needed[n] for n, verdict in zip(asked, then, strict=True) if verdict == "counts"}
     return [n in going for n in range(len(ordinary))]
+
+
+def _opens_something(word: str) -> bool:
+    """Does the answer change what the filter does with the word?
+
+    Not for one of several words, which it never meets as one. And not if it lets the word through without any answer,
+    in each spelling for which the answer counts, also "aße" for "Asse". Capitals in odd places ("KoCH") are not looked
+    at: whoever could read them can read "Koch" anyway.
+    """
+    if _PART.fullmatch(_normalize(word)) is None:
+        return False
+    spellings = {*_as_typed(word), *_as_typed(_fold(word).replace("ss", "ß"))}
+    return not all(_allowed_word(spelling, False) for spelling in spellings)
 
 
 def _reach(index: _Index, letters: str) -> tuple[tuple[int, ...], bool] | None:

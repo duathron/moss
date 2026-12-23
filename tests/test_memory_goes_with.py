@@ -431,7 +431,7 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("person", "Rose", "Rosine", False),
         ("person", "Mia Schule", "Schule", True),
         ("person", "Mia Schule", "Schules", True),  # for a person it is a surname
-        ("institution", "Kita Sonnenschein", "Kitas", "yes"),  # here it says what the place is
+        ("institution", "Kita Sonnenschein", "Kitas", False),  # the filter lets it through without any answer
         ("institution", "Kita Sonnenschein", "Kita", True),  # by `leakcheck.fold` too
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
@@ -957,7 +957,7 @@ def test_f23_a_word_known_only_in_some_places_goes_too(w: World, name: str, yes:
         ("Rosemarie", ("Rose", "Mariechen"), "Rose Mariechen"),
         ("Gartenbert", ("Bert",), "Garten Bert"),
         ("Bergmann", ("Chen",), "Bergmann Chen"),
-        ("Annalena", ("Annalen", "Achen"), "Annalen Achen"),
+        ("Annalena", ("Achen",), "Annalen Achen"),
         ("Gartena", ("Achen",), "Garten Achen"),
         ("Björn", ("Bjö", "Rnchens"), "Bjö Rnchens"),
         ("Weißbach", ("Weißb", "ächlein"), "Weißb-ächlein"),
@@ -965,6 +965,7 @@ def test_f23_a_word_known_only_in_some_places_goes_too(w: World, name: str, yes:
         ("Sonnenquimbel", ("Quimbel",), "Sonnen Quimbel"),
         ("Annalenamia", ("Anna", "Lena", "Mia"), "Anna Lena Mia"),
         ("Quimbelgartenstraße", ("Gartenstr", "Quimbel"), "Quimbel Gartenstr"),
+        ("Quimbelstraße", ("Asse",), "Quimbelstr aße"),
         ("Quimbelgartenstr", ("Gartenstraße", "Quimbel"), "Quimbel Gartenstraße"),
     ],
 )

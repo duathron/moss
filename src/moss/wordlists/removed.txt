@@ -62,7 +62,6 @@ Altan
 Altdorfer
 Altin
 Amara
-Amaryllis
 Amber
 Ambos
 Ambra
@@ -160,7 +159,6 @@ Babel
 Backes
 Backhaus
 Backs
-Bacon
 Badi
 Baedeker
 Bärenklau
@@ -190,7 +188,7 @@ Bankier
 Banse
 Baptist
 Barbe
-Barbier barbieren
+Barbier +barbieren
 Barde
 Barden
 Barisch
@@ -214,7 +212,6 @@ Bastion
 Bathilde
 Bathildis
 Baude
-Bauhaus
 Baule
 Baumann
 Baumanns
@@ -237,7 +234,7 @@ Behnisch
 Beier beiern
 Beinling
 Beisel
-Beißel beißeln
+Beißel +beißeln
 Bell Bellen bellen
 Belladonna
 Belle Bellen bellen
@@ -281,7 +278,7 @@ Bierschenk
 Biese
 Biester
 Bigos
-Bildhauer bildhauern
+Bildhauer +bildhauern
 Bill
 Bille
 Bim
@@ -297,7 +294,7 @@ Birkner
 Birkwald
 Birr
 Bitterling
-Blache ^Blaches blachen blaches
+Blache ^Blaches +blachen blaches
 Blacher blacheren blacheres
 Blake blaken
 Blatter Blattern
@@ -546,7 +543,7 @@ Deist
 Deli
 Dell Dellen dellen
 Delphine
-Demant demanten
+Demant +demanten
 Dendi
 Dengel dengeln
 Deppe Deppen
@@ -599,13 +596,13 @@ Dorr dorren
 Dosse
 Dost
 Dotcom
-Dralle drallen dralles
+Dralle +drallen +dralles
 Drange drangen
 Dransfeld
 Drechsel drechseln
 Drechsler
 Dreifuss
-Dreißiger dreißiger dreißigern
+Dreißiger +dreißiger +dreißigern
 Dremel
 Dreßen
 Driesch
@@ -649,7 +646,6 @@ Eibisch
 Eibner
 Eichbaum
 Eicher
-Eichhorn
 Eichwald
 Eiden
 Eiermann
@@ -736,7 +732,7 @@ Fabri
 Fähnrich
 Fährmann
 Fahl fahl fahlen fahles
-Falbe ^Falbes falben falbes
+Falbe ^Falbes +falben falbes
 Falkner
 Fama
 Fantasia
@@ -933,7 +929,6 @@ Gildemeister
 Gimpel
 Ginger
 Gins
-Glaser
 Glasmacher
 Glatzer
 Gleichauf gleichauf
@@ -943,7 +938,7 @@ Glöckner
 Gloria
 Glorie
 Glos glosen
-Gockel gockeln
+Gockel +gockeln
 Gode
 Godel
 Goder
@@ -1066,7 +1061,6 @@ Hartford
 Hartstein
 Hartung
 Hartz
-Harzer
 Hasenfuß
 Hasse hasse hassen
 Hassel
@@ -1099,7 +1093,7 @@ Heidi
 Heiermann
 Heiland
 Heiler ^Heileren ^Heileres heileren heileres
-Heiles heiles
+Heiles +heiles
 Heimes
 Heini
 Heinisch
@@ -1170,7 +1164,7 @@ Hofer
 Hoff Hoffen hoffen
 Hoffart
 Hofmann
-Hofmeister hofmeistern
+Hofmeister +hofmeistern
 Hohenberg
 Hohne
 Holder holderen holderes
@@ -1243,7 +1237,7 @@ Iman
 Immanuel
 Imme
 Immelmann
-Immergrün ^Immergrünes immergrün immergrünen immergrünes
+Immergrün ^Immergrünes +immergrün +immergrünen immergrünes
 Indri
 Inka
 Inti
@@ -1304,7 +1298,7 @@ Juan
 Juch juchen
 Jucker
 Jülicher
-Jünger jünger jüngeren jüngeres
+Jünger +jünger jüngeren jüngeres
 Jüngling
 Jul
 Julis
@@ -1330,7 +1324,6 @@ Kahn
 Kai
 Kalbe kalben
 Kalbfell
-Kalbfleisch
 Kali
 Kalla
 Kalle
@@ -1580,7 +1573,7 @@ Kremser
 Kreter
 Kretschmer
 Kreuch kreuchen
-Krickel krickeln
+Krickel +krickeln
 Krimmer
 Kris
 Krisch
@@ -1608,7 +1601,6 @@ Kürsten
 Kürten
 Küster
 Küsters
-Kufen
 Kugele
 Kuhfuß
 Kuhle
@@ -1754,7 +1746,6 @@ Listing
 Llanos
 Lobi
 Lobsang
-Locher
 Lochte lochten
 Lodge
 Löck löcken
@@ -1769,7 +1760,6 @@ Loh Lohn lohn
 Lohnes
 Lohr
 Lolita
-Loop
 Lore
 Lori
 Loris
@@ -1837,7 +1827,6 @@ Malten malten
 Malter
 Mandl
 Mang
-Mangold
 Manna
 Manne
 Mannheimer
@@ -1911,7 +1900,6 @@ Menno
 Mensur
 Mentor
 Mergel
-Merino
 Merk merk merken
 Merkens
 Merker
@@ -1934,7 +1922,7 @@ Michaeli
 Michaelis
 Michel
 Michels
-Mieses mieses
+Mieses +mieses
 Mieze
 Mignon
 Miko
@@ -1966,7 +1954,6 @@ Mohnen
 Mohns
 Mohr
 Moira
-Mokka
 Moli
 Moll
 Molle
@@ -2078,7 +2065,7 @@ Nova
 Nyala
 Obenaus obenaus
 Oberhäuser
-Oberste Obersten ^Oberstes oberste obersten oberstes
+Oberste Obersten ^Oberstes +oberste obersten oberstes
 Obrist
 Ochsenkopf
 Öchsle
@@ -2243,7 +2230,7 @@ Praetorius
 Prager
 Prahl prahlen
 Prang prangen
-Pranke pranken
+Pranke +pranken
 Prell Prellen prellen
 Prengel
 Presch preschen
@@ -2267,7 +2254,7 @@ Pütt
 Pütz
 Pusch Puschen puschen
 Puschel
-Putsche putschen
+Putsche +putschen
 Puvogel
 Quade
 Quadflieg
@@ -2321,7 +2308,6 @@ Rapp Rappen rappen
 Rapsch rapschen
 Ratz ratzen
 Rau Raus rau rauen raues raun raus
-Rauchfleisch
 Raue raue rauen raues
 Raumer
 Rauschenberg
@@ -2458,7 +2444,7 @@ Rübsamen
 Rüdiger
 Rüger
 Rüsch Rüschen
-Rüster rüstern
+Rüster +rüstern
 Rugel
 Rumen
 Rumpf
@@ -2568,7 +2554,7 @@ Scherers
 Scherf
 Scheuch scheuchen
 Schickert schickerten
-Schiefen schiefen
+Schiefen +schiefen
 Schiel Schielen schielen
 Schiele Schielen schielen
 Schier schieren schieres
@@ -2589,13 +2575,12 @@ Schippers
 Schirmer
 Schirren
 Schirrmeister
-Schlachter
 Schlack Schlacken schlacken
 Schlächter
 Schlägel
 Schlegel
 Schleifstein
-Schleime schleimen
+Schleime +schleimen
 Schleimer
 Schlemm Schlemmen schlemmen
 Schlenke
@@ -2660,7 +2645,7 @@ Schosser
 Schrag
 Schrage
 Schramm Schrammen schrammen
-Schranz schranzen
+Schranz +schranzen
 Schrapnell
 Schreier
 Schreinert schreinerten
@@ -2695,7 +2680,6 @@ Schwaiger
 Schwanke schwanken
 Schwarzhaupt
 Schwarzmann
-Schwarzwälder
 Schwegler
 Schweiger
 Schweinsteiger
@@ -2709,7 +2693,6 @@ Schwill
 Schwind schwinden
 Schwingel
 Scilla
-Scout
 Secondo
 Seda
 Seefisch
@@ -2780,7 +2763,6 @@ Simmern
 Simmert simmerten
 Simonie
 Sipho Siphon
-Sittich
 Sivan
 Siwan
 Sixt
@@ -2832,7 +2814,6 @@ Spitaler
 Spittel
 Spittler
 Spitzbart
-Spitzer ^Spitzeren ^Spitzeres spitzer spitzeren spitzeres
 Spors
 Spranger
 Sprehe
@@ -3166,7 +3147,6 @@ Weigand
 Weiger Weigern weigern
 Weigert weigert weigerten
 Weih weihen weihn
-Weiher
 Weihs
 Weiland
 Weiler
@@ -3317,7 +3297,6 @@ Ziesel
 Zilie
 Zille
 Zimbal
-Zimmerer
 Zingel
 Zipf
 Zipp zippen

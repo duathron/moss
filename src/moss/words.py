@@ -6,7 +6,8 @@ The lists stand in `wordlists/`:
 - `removed.txt`, `cities.txt`: first names, surnames and cities that stand in that list but are no ordinary words, and
   words made from them ("Fritzchen", "Kölner"). A name that is a rare word too ("Knauer") counts as a name; the script
   below says how rare is measured. One name per line, behind it the forms that stay allowed because they
-  are words of their own ("Frank frank"). "^" in front: only at the start of a sentence ("^Groß").
+  are words of their own ("Frank frank"). "^" in front: only at the start of a sentence ("^Groß"). "+" in front:
+  a word, but behind a first name it is the surname ("+jünger").
 - `extra.txt`: abbreviations and household words the list does not have.
 - `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
   surnames that are everyday words ("Fest") are left out. Behind a name stand the spellings that are another word, also
@@ -32,7 +33,7 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "removed.txt": "17b444538d234840389d2f2ecf46c7e9448539d1efe43e7df68342e0a14106b6",
+    "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
     "words-2.txt": "d30a8c246c9ea18eff5099be886fe784d936f90f20957b03ff599b82685ac38a",
@@ -117,7 +118,7 @@ def is_known(word: str, sentence_start: bool) -> bool:
     """True if the word, as written, is an ordinary German word. A capital in mid-sentence must be in the list."""
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
-    allowed = {word, "^" + word} if sentence_start else {word}
+    allowed = {word, "+" + word, "^" + word} if sentence_start else {word, "+" + word}
     if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in _stems(word)):
         return False
     if word in vocabulary.known:
@@ -129,6 +130,13 @@ def is_known(word: str, sentence_start: bool) -> bool:
     # The removal check above saw the word as written. A letter whose other case is another letter (dotless i) would
     # turn an unremoved spelling into a removed name here.
     return other in vocabulary.known and _fold(other) == _fold(word)
+
+
+def is_name_form(word: str) -> bool:
+    """True for a small word with the mark "+" in `removed.txt`: its noun is a rare word and counts as a name."""
+    removed = load().removed
+    word = unicodedata.normalize("NFC", word)
+    return any("+" + word in removed.get(stem, ()) for stem in _stems(word))
 
 
 def is_surname(word: str) -> bool:

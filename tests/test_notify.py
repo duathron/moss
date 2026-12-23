@@ -453,6 +453,24 @@ def test_g6_an_error_of_the_channel_is_tried_again_after_two_minutes(live: Live,
     assert len([1 for who, _, _ in live.sent if who == M2]) > 0  # the other parent waits for nothing
 
 
+def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
+    propose(live.w, Word("Filou"), by=None)
+
+    def crash(member: int, text: str) -> None:
+        if member == M1:
+            raise Crash
+
+    live.before = crash
+    for _ in range(2):
+        with pytest.raises(Crash):
+            live.go("02-07 18:00")
+        live.restart()
+    live.before = lambda member, text: None
+    live.go("02-07 18:00", "02-14 18:00")
+    assert live.to(M1, *WEEK) == ["02-14 18:00"]
+    assert [when for who, when, text in live.sent if who == M1 and "„Filou“" in text] == ["02-14 18:00"]
+
+
 def test_g6_nothing_goes_out_if_it_cannot_be_noted(live: Live, caplog: pytest.LogCaptureFixture) -> None:
     busy(live)
     live.w.conn.execute("CREATE TRIGGER t BEFORE INSERT ON app_meta BEGIN SELECT RAISE(ABORT, 'Quastenflosser'); END")

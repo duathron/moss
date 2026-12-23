@@ -211,6 +211,8 @@ class Round:
             for item in items:
                 if item.block == "new":
                     self._mark(f"announced-{member}-{item.number}", today)
+            if not sent:  # nobody was asked anything: the questions come again next week
+                return
             for number in (*(i.number for i in items if i.block == "again"), *(number for number, _ in words)):
                 self._mark(f"asked-{member}-{number}", today)
 

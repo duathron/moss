@@ -445,6 +445,7 @@ def test_a_family_without_a_date_of_birth_is_checked_too() -> None:
 HEADS = [
     *("Bitte beachten", "Beginn um 15 Uhr", "Um 15:30", "Kostet 12,50 €", "Abgabe bis 24.12.", "am 24.12.2026"),
     *("Hallo Mika", "Mit Laura", "Mit Frau Koch", "Kuchen, Tee usw", "in der Gartenstraße 5", "Zimmer 3b", "z. B"),
+    *("ab 8 h", "Platz der Republik 1"),
     *("am Montag, den 4. Mai", "KUCHEN", "geboren am 3.4.2019", "ca", "Das kostet 3", ""),
 ]
 SEPARATORS = [
@@ -546,6 +547,45 @@ def test_the_look_back_for_a_date_is_short(monkeypatch: pytest.MonkeyPatch) -> N
     text = "1.1. " * 800
     claude._is_safe_text(text, None, None, frozenset(), TODAY)
     assert 0 < len(looks) <= 1600 and max(looks) <= 6
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("Turnen um 15.30 h", "ab 8 h. Kommt pünktlich", "8h: Kommt pünktlich", "15 bis 17 h, dann Kuchen"),
+        *("Punkt 3: 15.30 h Turnen", "1.) 15.30 h Turnen\n2.) 16.30 h Kuchen", "von 15-17 h", "um 8:15 h!"),
+    ],
+)
+def test_the_h_of_a_time_passes_filter_and_check(text: str) -> None:
+    value = send(text)
+    assert isinstance(value, Filtered) and value.texts == (text,)
+    assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("h kommt", "um 99 h", "Kuchen 123 h", "Kuchen h 8", "8 Kinder h", "um 15.30 H", "um 8 x", "um 8 h Laura"),
+        *("8 h. h", "8 h Kommt"),
+    ],
+)
+def test_a_letter_that_is_no_hour_is_stopped(text: str) -> None:
+    assert not safe(text)
+
+
+def test_ordinary_texts_with_the_words_of_a_street_pass_filter_and_check() -> None:
+    texts = [
+        *("Treffen Platz der Republik 1. Kommt pünktlich.", "Straße des 17. Juni 135: Bringt Kuchen mit"),
+        *("Weg der Besserung 5 Tage", "Platz der Kinder 3 Uhr", "Hof der Schule, 3 Kinder", "1 Kita-Platz"),
+        *("Bei Mika Lange Straße 5", "3 Glühwein-Markt", "10 Uhr–Gartenstraße 3", "Alte Gasse 4, 15.30 h Turnen"),
+    ]
+    stopped = []
+    for text in texts:
+        value = send(text)
+        assert isinstance(value, Filtered), text
+        if not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen"):
+            stopped.append((text, value.texts))
+    assert stopped == []
 
 
 def exempt(word: str, art: str) -> bool:

@@ -702,9 +702,13 @@ def _is_safe_text(
     rest = _PLACEHOLDER.sub("#", text)
     if "_" in rest:
         return False
+    hours = {time.end() - 1 for time in _TIME.finditer(rest) if time.group().endswith("h")}  # "15.30 h", as the filter
     before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
         word = found.group()
+        if found.start() in hours:
+            before = _Token(found.start(), found.end(), "word", "hour")  # a sentence may start behind it
+            continue
         starts = _may_start(rest, before, found.start(), word)
         kind = "number" if word.isdigit() else "word"
         before = _Token(found.start(), found.end(), kind, "name" if word == "#" else _plain(word))

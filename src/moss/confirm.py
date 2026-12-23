@@ -68,9 +68,10 @@ class Answer:
     undone, a short question or (`save`) an offer that waited while `ja 14` came. Contents never show in `repr`.
 
     `about` and the numbers say what was answered, let go or came too late; they are None only for `none`. If an offer
-    and a short question waited at once, they are about the offer; with `ja 14` always about entry 14. A step has the number of its plan too (None if that
-    plan is damaged), an `alarm` has none. A number this person may not see looks like one that never existed:
-    an `entry` with the number that was typed. `==` leaves these three out, it compares what happened.
+    and a short question waited at once, they are about the offer; with `ja 14` always about entry 14. A step has the
+    number of its plan too (None if that plan is damaged), an `alarm` has none. A number this person may not see looks
+    like one that never existed: an `entry` with the number that was typed. `==` leaves these three out, it compares
+    what happened.
     """
 
     outcome: Outcome | EntryOutcome

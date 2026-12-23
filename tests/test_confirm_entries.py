@@ -275,13 +275,14 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
 )
 def test_t7_everything_else_is_no_numbered_answer(w: World, text: str) -> None:
     fourteen(w)
-    assert say(w, text) == UNKNOWN_TEXT
+    reply = say(w, text)
+    assert reply == UNKNOWN_TEXT or "Es hat sich nichts geändert." in reply  # part V8 asks what was meant
     assert status(w, 14) == "proposed"
 
 
 def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
     assert say(w, "ja 999999999") == NOT_OPEN_TEXT
-    assert say(w, "ja 9999999999") == UNKNOWN_TEXT
+    assert say(w, "ja 9999999999").startswith("Das ist mir nicht eindeutig. Es hat sich nichts geändert.")
 
 
 # T7b: a numbered answer while an offer or another question waits
@@ -341,7 +342,8 @@ def test_t8_a_change_has_a_new_number_and_the_old_one_is_gone(w: World) -> None:
 def test_t9_a_foreign_private_number_and_an_unknown_one_get_the_same_reply(w: World, text: str) -> None:
     secret = add(w.conn, plan("Geschenk"), private=True)
     before = dump(w.conn)
-    assert say(w, text.format(secret), member=M2) == say(w, text.format(999), member=M2)
+    replies = [say(w, text.format(n), member=M2).replace(str(n), "N") for n in (secret, 999)]
+    assert replies[0] == replies[1]
     assert confirm.answer(w.conn, M2, text.format(secret), NOW) == confirm.answer(w.conn, M2, text.format(999), NOW)
     assert dump(w.conn) == before
 
@@ -594,7 +596,8 @@ def test_a_ja_changes_the_step_and_a_nein_does_not(w: World) -> None:
         "Erledigt: „A“.",
         "Gestrichen: „B“.",
         "Erledigt: „C“.",
-        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.",
+        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch fürs nächste Jahr merken? "
+        "Zum Beispiel: notiz Ort früher buchen. Sonst einfach nichts schreiben.",
     ]
     got = memory.entry(w.conn, M1, number)
     assert got is not None and got.status == "done"
@@ -812,7 +815,9 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     assert replies == [
         "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
         "Erledigt: „Kerzen . Damit ist alles fertig. x“."
-        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
+        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig."
+        "\nWas wollt ihr euch fürs nächste Jahr merken? Zum Beispiel: notiz Ort früher buchen."
+        " Sonst einfach nichts schreiben.",
         "Gut, „Rose“ behandle ich als Namen.",
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored

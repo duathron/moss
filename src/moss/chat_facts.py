@@ -18,6 +18,7 @@ from typing import Final, Literal
 from moss import cli_text, parse, state
 from moss.brain import NoReminder, by_code
 from moss.memory import Fact, Rhythm, Stock
+from moss.privacy import _PARTICLES as _FILTER_PARTICLES
 from moss.scheduler import TZ, in_quiet_hours
 from moss.store import Topic
 from moss.visible import plain
@@ -131,8 +132,10 @@ _OTHERS: Final = _set(
     """babysitter babysitterin tagesmutter tagesvater freund freundin nachbar nachbarin patentante patenonkel patenkind
     erzieher erzieherin lehrer lehrerin trainer trainerin kinderfrau aupair"""
 )
-_INSTITUTION: Final = re.compile(r"kitas?|krippe|hort|gymnasium|\w*(?:krippe|kita|kindergarten|staette|schule|verein)")
-_MALE: Final = re.compile(r"hort|gymnasium|\w*(?:garten|verein)")  # "euer", not "eure"
+_INSTITUTION: Final = re.compile(
+    r"kitas?|krippe|hort|gymnasium|kinderhaus|\w*(?:krippe|kita|kindergarten|staette|schule|verein)"
+)
+_MALE: Final = re.compile(r"hort|gymnasium|kinderhaus|\w*(?:garten|verein)")  # "euer", not "eure"
 _PRACTICE: Final = re.compile(r"\w*(?:arzt|aerztin|praxis)|hebamme")
 _STREET: Final = _set("strasse")
 _TOWN: Final = _set("ort stadt dorf wohnort gemeinde")
@@ -604,17 +607,27 @@ def _institution(raw: str, noun: str | None = None, explicit: bool = False) -> F
     if all(nouns) or sum(nouns) > 1:  # "Mia Kita Sonnenschein, Ben Schule am Park"
         raise _Unfit
     if noun is not None and not any(nouns):
-        name, nouns = f"{noun[0].upper()}{noun[1:].lower()} {name}", [True, *nouns]
+        name = f"{noun[0].upper()}{noun[1:].lower()} {name}"
     if len(name) > MAX_NAME:
         raise _Unfit
-    # A confirmed name is always hidden, so the filter also gets what stands beside "Kita", even if it is one ordinary
-    # word ("Kirche"). The price: a real church becomes a placeholder too, and Claude understands that sentence less
-    # well (residual V9-R2). Not "am Park", which is a place and no name, and not a bare number.
-    # With nothing behind the noun the name stands in front of it ("Haus der Kinder Kita").
-    words, at = name.split(), nouns.index(True) if True in nouns else 0
-    rest = " ".join(words[at + 1 :] or words[:at]) if True in nouns else ""
-    is_name = any(c.isalpha() for c in rest) and not rest[0].islower()
-    return Fact("institution", name, (rest,) if is_name else ())
+    return Fact("institution", name, _second_names(name))
+
+
+def _second_names(name: str) -> tuple[str, ...]:
+    """The pieces of a confirmed name that the filter has to hide as well, because it hides a name of ordinary words
+    only as a whole.
+
+    Every connected piece that begins and ends with a word that says something, and holds at least two of them; and the
+    one word, if there is only one ("Kirche" of "Kita Kirche"). No word that says something: a small word of the
+    filter, a bare number, the noun for the kind of house.
+    """
+    words = list(re.finditer(r"[^\s-]+", name))
+    ends = [m for m in words if not (_key(m[0]) in _FILTER_PARTICLES or m[0].isdigit() or _is_institution(_key(m[0])))]
+    if len(ends) == 1:
+        found = [ends[0][0]]
+    else:
+        found = [name[a.start() : b.end()] for n, a in enumerate(ends) for b in ends[n + 1 :]]
+    return tuple(piece for piece in dict.fromkeys(found) if piece != name)
 
 
 def _institutions(text: str) -> tuple[Fact, ...]:

@@ -3,12 +3,14 @@
 import ast
 import inspect
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import date, time, timedelta
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 from time import process_time
 from typing import Any, get_args
+from zlib import crc32
 
 import pytest
 from confirm_world import M1, NOW, World
@@ -860,9 +862,9 @@ def test_is_command_does_not_depend_on_the_day() -> None:
 def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:
     tree = ast.parse(inspect.getsource(chat_facts))
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
-    modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert not imported & {"sqlite3", "chat", "confirm", "claude", "privacy", "words", "store", "memory", "checkups"}
-    assert "moss.privacy" not in modules
+    from_filter = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "moss.privacy"]
+    assert [a.name for n in from_filter for a in n.names] == ["_PARTICLES"]  # a set of words, no function
     from_words = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "moss.words"]
     assert {a.name for n in from_words for a in n.names} == {"is_known", "WordListError"}  # is it an ordinary word?
     from_store = [
@@ -986,7 +988,7 @@ PRIVATE_FORMS: list[tuple[str, list[object]]] = [
     ("ich heisse jonas", [Fact("person", "Jonas", role="parent")]),
     ("Mia geht in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))]),
     ("Mia und Ben gehen in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))]),
-    ("Ben geht jetzt auf die Grundschule am Park", [Fact("institution", "Grundschule am Park")]),
+    ("Ben geht jetzt auf die Grundschule am Park", [Fact("institution", "Grundschule am Park", ("Park",))]),
 ]
 
 
@@ -1390,18 +1392,25 @@ def leaves(w: World, text: str) -> str:
     return out.texts[0]
 
 
+# typed, stored, the pieces that must never leave
 KITAS = [
-    ("Kita Haus für Kinder", "Kita Haus für Kinder", "Haus für Kinder"),
-    ("Unsere Kita heißt Haus für Kinder", "Kita Haus für Kinder", "Haus für Kinder"),
-    ("Städtische Kita Haus für Kinder", "Städtische Kita Haus für Kinder", "Haus für Kinder"),
-    ("Evangelische Kita Haus der Kinder", "Evangelische Kita Haus der Kinder", "Haus der Kinder"),
-    ("Unsere Kita heißt Kirche", "Kita Kirche", "Kirche"),
-    ("Kita Kirche", "Kita Kirche", "Kirche"),
-    ("Unsere Kita heißt Turnhalle", "Kita Turnhalle", "Turnhalle"),
-    ("Haus der Kinder Kita", "Haus der Kinder Kita", "Haus der Kinder"),
-    ("Sonnenschein Kita", "Sonnenschein Kita", "Sonnenschein"),
-    ("Kita Sonnenschein", "Kita Sonnenschein", "Sonnenschein"),
-    ("Mia geht in die Kita Sonnenschein", "Kita Sonnenschein", "Sonnenschein"),
+    ("Kita Haus für Kinder", "Kita Haus für Kinder", ["Haus für Kinder"]),
+    ("Unsere Kita heißt Haus für Kinder", "Kita Haus für Kinder", ["Haus für Kinder"]),
+    ("Städtische Kita Haus für Kinder", "Städtische Kita Haus für Kinder", ["Haus für Kinder"]),
+    ("Kita Kirche", "Kita Kirche", ["Kirche"]),
+    ("Unsere Kita heißt Turnhalle", "Kita Turnhalle", ["Turnhalle"]),
+    ("Mia geht in die Kita Sonnenschein", "Kita Sonnenschein", ["Sonnenschein"]),
+    # the six cases of the fourth gate round
+    ("Haus der Kinder Kita Neustadt", "Haus der Kinder Kita Neustadt", ["Haus der Kinder"]),
+    ("Kita Haus für Kinder in Neustadt", "Kita Haus für Kinder in Neustadt", ["Haus für Kinder"]),
+    ("Kita im Haus für Kinder", "Kita im Haus für Kinder", ["Haus für Kinder"]),
+    ("Grundschule an der Kirche", "Grundschule an der Kirche", ["Kirche"]),
+    ("Kita-Kirche", "Kita-Kirche", ["Kirche"]),
+    ("Kita-Haus für Kinder", "Kita-Haus für Kinder", ["Haus für Kinder"]),
+    ("Kita 3 Kirche", "Kita 3 Kirche", ["Kirche"]),
+    ("Kita 3 Haus für Kinder", "Kita 3 Haus für Kinder", ["Haus für Kinder"]),
+    ("Kinderhaus Kirche", "Kinderhaus Kirche", ["Kirche"]),
+    ("Kinderladen Haus für Kinder", "Kinderladen Haus für Kinder", ["Haus für Kinder"]),
 ]
 
 
@@ -1412,36 +1421,137 @@ def w(tmp_path: Path) -> Iterator[World]:
     world.close()
 
 
-@pytest.mark.parametrize(("typed", "name", "second"), KITAS)
-def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, second: str) -> None:
+@pytest.mark.parametrize(("typed", "name", "pieces"), KITAS)
+def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, pieces: list[str]) -> None:
     """Typed, stored, yes, real filter; then changed, and at last forgotten."""
-    message = f"Morgen Fest im {second}"
     (kita,) = got(answer("institutions", typed, TODAY))
-    assert kita == Fact("institution", name, (second,))
-    assert leaves(w, message) == message
-    number = add(w.conn, kita)
-    assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
-    assert second not in leaves(w, message) and second not in leaves(w, f"Morgen Fest im {name}")
+    assert isinstance(kita, Fact) and kita.name == name
+    messages = [f"Morgen Fest im {piece}" for piece in pieces]
+    assert [leaves(w, m) for m in messages] == messages
 
-    (other,) = got(answer("institutions", "Städtische Kita Haus Regenbogen", TODAY))
+    def hidden() -> bool:
+        return all(piece not in leaves(w, f"Morgen Fest im {piece}") for piece in (*pieces, name))
+
+    number = add(w.conn, kita)
+    assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated" and hidden()
+    (other,) = got(answer("institutions", "Kita Regenbogen", TODAY))
     assert isinstance(other, Fact)
     changed = memory.propose_change(w.conn, M1, number, other, health=False, now=NOW)
-    assert second not in leaves(w, message) and "Regenbogen" not in leaves(w, "Fest im Haus Regenbogen")
+    assert hidden() and "Regenbogen" not in leaves(w, "Fest im Regenbogen")
     assert confirm.answer(w.conn, M1, f"ja {changed}", NOW).outcome == "activated"
-    assert "Regenbogen" not in leaves(w, "Fest im Haus Regenbogen")
-
+    assert "Regenbogen" not in leaves(w, "Fest im Regenbogen")
     back = memory.propose_change(w.conn, M1, changed, kita, health=False, now=NOW)
-    assert confirm.answer(w.conn, M1, f"ja {back}", NOW).outcome == "activated"
-    assert second not in leaves(w, message)
+    assert confirm.answer(w.conn, M1, f"ja {back}", NOW).outcome == "activated" and hidden()
     assert memory.forget(w.conn, M1, entry_id=back)
-    assert memory.names(w.conn) == () and leaves(w, message) == message
+    assert memory.names(w.conn) == () and [leaves(w, m) for m in messages] == messages
 
 
-@pytest.mark.parametrize("text", ["Grundschule am Park", "Sonnenschein Musterstadt", "Grundschule 3"])
-def test_what_gives_no_second_name(text: str) -> None:
-    """A place behind the noun ("am Park"), no such noun at all, and a bare number, which would hide every 3."""
-    (school,) = got(answer("institutions", text, TODAY))
-    assert school == Fact("institution", text)
+NOUNS = ["Kita", "Kindergarten", "Grundschule", "Kinderhaus"]
+ORDINARY = """Haus Kinder Kirche Turnhalle Zentrum Jugend Garten Park Sonne Mond Sterne Wald Wiese Forscher
+    Blume Brücke""".split()
+SMALL = ["für", "der", "im", "am", "und", "an der", "zum", "bei den"]
+
+
+class Dice:
+    """Varied and the same in every run."""
+
+    def __init__(self) -> None:
+        self.thrown = 0
+
+    def choice[X](self, of: Sequence[X]) -> X:
+        self.thrown += 1
+        return of[crc32(str(self.thrown).encode()) % len(of)]
+
+    def says(self, of_ten: int) -> bool:
+        return self.choice(range(10)) < of_ten
+
+
+def made_names(count: int) -> Iterator[str]:
+    """Names of ordinary words only: the noun in every place, small words, a number, hyphens, a town at the end."""
+    dice = Dice()
+    for n in range(count):
+        parts = [dice.choice(ORDINARY)]
+        for _ in range(n % 4):
+            small = [dice.choice(SMALL)] if dice.says(5) else []
+            parts += [*small, dice.choice([word for word in ORDINARY if word not in parts])]
+        at = dice.choice([k for k in range(len(parts) + 1) if k == len(parts) or parts[k] not in SMALL])
+        front = [dice.choice(NOUNS)]
+        if dice.says(2):
+            front.append(str(dice.choice(range(1, 31))))
+        if at < len(parts) and dice.says(3):
+            front.append(dice.choice(SMALL))
+        parts[at:at] = front
+        if dice.says(3):
+            parts += dice.choice([["in", "Neustadt"], ["Neustadt"]])
+        name = parts[0]
+        for before, part in pairwise(parts):
+            capitals = before[0].isupper() and part[0].isupper()
+            name += ("-" if capitals and dice.says(2) else " ") + part
+        yield name
+
+
+def content(piece: str) -> int:
+    """How many words of a piece say something: no small word, no number, no noun for the kind of house."""
+    small = {w for s in SMALL for w in s.split()} | {"in"}
+    return sum(not (w in small or w.isdigit() or w in NOUNS) for w in re.split(r"[ -]", piece))
+
+
+def pieces_of(name: str) -> list[str]:
+    """Every connected piece, cut at spaces and hyphens."""
+    starts = [0, *(m.end() for m in re.finditer("[ -]", name))]
+    ends = [*(m.start() for m in re.finditer("[ -]", name)), len(name)]
+    return [name[a:b] for a in starts for b in ends if a < b]
+
+
+def test_no_piece_of_a_confirmed_name_leaves(w: World) -> None:
+    """A property, not a list of cases: whatever the name looks like, no piece with two words that say something."""
+    read = tried = 0
+    for name in dict.fromkeys(made_names(400)):
+        reading = answer("institutions", name, TODAY)
+        if isinstance(reading, Hint) or len(got(reading)) > 1:
+            continue  # refused, or "und" separates two of them
+        (kita,) = got(reading)
+        assert isinstance(kita, Fact) and kita.name == name
+        read += 1
+        number = add(w.conn, kita)
+        assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
+        secret = [p for p in pieces_of(name) if content(p) >= 2 or (content(p) == content(name) and p in ORDINARY)]
+        for piece in secret:
+            out = leaves(w, f"Morgen ist Fest: {piece}")
+            assert not [p for p in secret if p in out], (name, piece, out)
+            tried += 1
+        assert memory.forget(w.conn, M1, entry_id=number)
+    assert read > 300 and tried > 1500, (read, tried)
+
+
+@pytest.mark.parametrize(
+    ("name", "second"),
+    [
+        ("Grundschule am Park", ("Park",)),
+        ("Grundschule 3", ()),
+        ("Haus für Kinder", ()),  # the whole name is on the list anyway
+        ("Kirche", ()),
+        ("Kita Kirche Neustadt", ("Kirche Neustadt",)),
+        ("Kita Haus für Kinder in Neustadt", ("Haus für Kinder", "Haus für Kinder in Neustadt", "Kinder in Neustadt")),
+    ],
+)
+def test_the_second_names(name: str, second: tuple[str, ...]) -> None:
+    assert got(answer("institutions", name, TODAY)) == [Fact("institution", name, second)]
+
+
+def test_the_memory_refuses_a_name_with_too_many_pieces(w: World) -> None:
+    """The memory keeps 500 characters of second names. Over that nothing is stored; open question for task 3."""
+    long = "Evangelisch-lutherische Kindertagesstätte Haus der kleinen Entdecker in Neustadt-Süd"
+    (kita,) = got(answer("institutions", long, TODAY))
+    with pytest.raises(memory.EntryError):
+        add(w.conn, kita)
+    assert memory.names(w.conn) == ()
+
+
+def test_the_parent_reads_only_the_name_as_typed() -> None:
+    (kita,) = got(answer("institutions", "Kita Haus für Kinder in Neustadt", TODAY))
+    assert isinstance(kita, Fact) and kita.nicknames
+    assert describe(kita, health=False, today=TODAY) == "Eure Kita heißt „Haus für Kinder in Neustadt“."
 
 
 @pytest.mark.parametrize("text", ["Schule", "Grundschule", "Unsere Schule heißt Grundschule"])

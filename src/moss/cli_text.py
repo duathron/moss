@@ -14,13 +14,18 @@ def quote(text: str) -> str:
 
 HELP_TEXT = (
     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
-    "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
-    "Erledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\n"
-    "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
-    "Hilfe: diese Übersicht."
+    "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
+    "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
+    "Merken: Papiermüll jeden Mittwoch\n"
+    "Wissen: Was weißt du?, Vergiss …, Fragen\n"
+    "Ruhe: Pause (2 Stunden), Weiter beendet sie\n"
+    "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
 )
+# Above the reply to the very first message. After a hello `HELLO_TEXT` goes on with the rules and the first question.
+WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
 FIRST_CONTACT_TEXT = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
+    "Mit Fragen lerne ich eure Familie kennen.\n"
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
@@ -328,4 +333,13 @@ STAYS_TEXT = "Stehen bleiben: {names}."
 WORDS_AGAIN_TEXT = "Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
 OPENED_TEXT = "Danach kann wieder an Claude gehen: {names}."
 YES_NO_TEXT = "Antworte ja oder nein."
-MEANT_TEXT = "Meinst du {name}? Dann schreib: {command}"
+# No question: below it can stand one about a word, and a "ja" has to mean that one.
+MEANT_TEXT = "Wenn du {name} meinst, schreib: {command}"
+
+# A word the filter does not know, and the answer to the last line of the weekly briefing.
+WORD_QUESTION_TEXT = (
+    "Eine Frage noch: {word} kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
+)
+WHO_IS_IT_TEXT = "Wenn du magst, sag mir, wer das ist, zum Beispiel: {sentence}"
+USEFUL_THANKS_TEXT = "Danke, das merke ich mir."
+NO_BRIEFING_YET_TEXT = "Danke. Ich habe dir noch kein Wochenbriefing geschickt, darum merke ich mir nichts."

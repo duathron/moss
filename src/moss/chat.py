@@ -71,6 +71,7 @@ from moss.cli_text import (
     STEP_TEXTS,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
+    WELCOME_TEXT,
 )
 from moss.parse import Unclear, snooze
 from moss.privacy import Name
@@ -228,9 +229,15 @@ def _answered_text(
 
 
 def _understood_text(
-    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, engine: brain.Engine | None, send_now: SendNow
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: datetime,
+    engine: brain.Engine | None,
+    send_now: SendNow,
+    first: bool,
 ) -> tuple[str, str | None]:
-    """The reply of the sentence path, and a question about an unknown word."""
+    """The reply of the sentence path, and a question about an unknown word, but not below the first hello."""
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
     held = chat_facts.hold(conn, member_id, text, int(now.timestamp()))
     if held is not None:
@@ -254,7 +261,7 @@ def _understood_text(
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask)
 
     def about_a_word() -> str | None:
-        if words is None or chat_plans.in_talk(member_id, fresh):
+        if first or words is None or chat_plans.in_talk(member_id, fresh):
             return None
         return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh)
 
@@ -269,6 +276,7 @@ def _new_text(
     now: datetime,
     engine: brain.Engine | None,
     send_now: SendNow,
+    first: bool,
 ) -> tuple[str, str | None, bool]:
     """The reply to a message that answered nothing, one addition at most, and whether a `claim` took it."""
     now_ts = int(now.timestamp())
@@ -297,7 +305,7 @@ def _new_text(
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
             return known, None, True
-    return *_understood_text(conn, member_id, text, now, engine, send_now), False
+    return *_understood_text(conn, member_id, text, now, engine, send_now, first), False
 
 
 def respond(
@@ -315,7 +323,7 @@ def respond(
     answered = confirm.answer(conn, member_id, msg.text, now_ts)
     claimed = False
     if answered.outcome in ("none", "dropped"):
-        core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now)
+        core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, first)
     else:
         core, more = _answered_text(conn, member_id, answered, end, now_ts)
     # decided on the bare core, before any prefix; the help says itself who is speaking
@@ -333,5 +341,7 @@ def respond(
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not is_help_text:
-        reply = FIRST_CONTACT_TEXT + (f"{notice}\n" if notice else "") + reply.removeprefix("Hallo! ")
+        rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own
+        intro = FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT
+        reply = intro + (f"{notice}\n" if notice else "") + rest
     return [Outbound(msg.sender, reply)]

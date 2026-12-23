@@ -383,11 +383,20 @@ def test_t11_the_first_answer_decides_for_both(w: World) -> None:
     assert got == [("active", M1, NOW), ("rejected", M1, NOW)]
 
 
+ROSE_IS_A_NAME = (
+    "Gut, „Rose“ behandle ich als Namen.\nWenn du magst, sag mir, wer das ist, zum Beispiel: Unser Tier heißt Rose"
+)
+
+
 @pytest.mark.parametrize(
     ("content", "reply", "kept"),
     [
         (plan(), "Gut, „Laternenfest“ plane ich nicht ein.", True),
-        (Word("Rose"), "Gut, „Rose“ behandle ich als Namen.", True),
+        (
+            Word("Rose"),
+            ROSE_IS_A_NAME,
+            True,
+        ),
         (person(), "Gut, „Lena“ merke ich mir nicht.", False),
         (rhythm(), "Gut, „Papiertonne“ merke ich mir nicht.", False),
         (stock(), "Gut, „Katzenfutter“ merke ich mir nicht.", False),
@@ -813,7 +822,7 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
         "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
         "Erledigt: „Kerzen . Damit ist alles fertig. x“."
         " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
-        "Gut, „Rose“ behandle ich als Namen.",
+        ROSE_IS_A_NAME,
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored
     assert got is not None and f"„{got.content.title}“" in replies[0]

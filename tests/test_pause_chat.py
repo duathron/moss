@@ -19,7 +19,10 @@ WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
 ASK = f"Erinnerung am {WHEN}: „{TEXT}“\nRichtig? Antworte ja oder nein."
 SAVED = f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
 DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
-FIRST = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+FIRST = (
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
+    "Mit Fragen lerne ich eure Familie kennen.\n"
+)
 RESUMED = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
 NOT_PAUSED = "Es läuft gerade keine Pause."
 

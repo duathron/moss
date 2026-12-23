@@ -424,7 +424,7 @@ def test_f26a_a_yes_typed_while_claude_was_thinking_deletes_nothing(t: Talk) -> 
     number = active(t.conn, rhythm("Papiermüll"))
     text = "Den Papiermüll kannst du aus deiner Liste streichen"
     told = t.say(text, Reading("vergessen", None, "Papiermüll"))
-    assert told == f"Meinst du „Papiermüll“? Dann schreib: Vergiss {number}"
+    assert told == f"Wenn du „Papiermüll“ meinst, schreib: Vergiss {number}"
     t.say("ja", UNCLEAR)
     t.say("ja", UNCLEAR)
     assert t.stored("active") == ["Papiermüll"]

@@ -645,5 +645,5 @@ def test_empty_nobody_claims_adds_or_asks_and_every_place_exists(w: World) -> No
     assert nothing == NOTHING_YET_TEXT
     assert chat_plans.in_talk(M2, NOW) is False
     assert chat_plans.end_talk(M2) is chat_facts.stop_asking(w.conn, M2) is None
-    assert chat_facts.ask_word(w.conn, M2, ("Quimbel",), False, NOW) is None
+    assert chat_facts.ask_word(w.conn, M2, (), False, NOW) is None
     assert dump(w.conn) == before

@@ -142,6 +142,12 @@ def test_t2_positive_control_the_scan_sees_the_real_places() -> None:
         ("brain.py", "from moss.confirm import ask\n"),
         ("chat.py", "def f(c, q):\n    memory.put_question(c, 1, q)\n"),
         ("app.py", "def f(c):\n    memory.take_question(c, 1)\n"),
+        # part V9 (F30): its files may ask, and `chat_facts` not even that
+        ("chat_facts.py", "def f(c):\n    memory.activate(c, 1, 1, 0)\n"),
+        ("chat_facts.py", "def f(c):\n    memory.forget(c, 1, entry_id=1)\n"),
+        ("chat_facts.py", "def f(c):\n    confirm.ask(c, 1, 'forget', 0, entry_id=1)\n"),
+        ("chat_family.py", "def f(c):\n    memory.activate(c, 1, 1, 0)\n"),
+        ("chat_known.py", "def f(c):\n    memory.forget(c, 1, entry_id=1)\n"),
     ],
 )
 def test_t2_null_control_a_planted_call_is_found(name: str, plant: str) -> None:
@@ -161,9 +167,10 @@ def test_t2_null_control_a_planted_call_is_found(name: str, plant: str) -> None:
     ],
 )
 def test_t2_null_control_planted_sql_is_found(plant: str) -> None:
-    files = real_sources()
-    files["chat.py"] += "\n\n" + plant
-    assert len(sql_problems(files)) == 1
+    for name in ("chat.py", "chat_facts.py", "chat_family.py", "chat_known.py"):
+        files = real_sources()
+        files[name] += "\n\n" + plant
+        assert len(sql_problems(files)) == 1, name
 
 
 @pytest.mark.parametrize(

@@ -518,7 +518,7 @@ def test_e5_the_entry_builds_no_engine_and_connects_nowhere(
 def test_f4_the_help_is_never_greeted_and_every_other_first_answer_is(
     tmp_path: Path, greeted: bool, model_on: bool
 ) -> None:
-    for i, (text, answer) in enumerate((("Hilfe", cli_text.HELP_TEXT), ("xyz", UNKNOWN_TEXT))):
+    for i, (text, answer) in enumerate((("Hilfe", cli_text.HELP_TEXT), ("Das geht so", UNKNOWN_TEXT))):
         folder = tmp_path / str(i)
         folder.mkdir()
         world = World(folder, greeted=greeted)

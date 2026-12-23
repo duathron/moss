@@ -1686,16 +1686,11 @@ def test_f15_the_intent_alone_stores_nothing(t: Talk) -> None:
     assert [line for line in dump(t.conn) if 'INTO "asking"' not in line] == before
 
 
-@pytest.mark.parametrize("text", ["nützlich", "nichts dabei"])
-def test_a_command_of_a_later_task_does_not_go_out(t: Talk, text: str) -> None:
-    assert t.say(text) == cli_text.NOT_YET_TEXT
-
-
 def test_nothing_changes_for_a_family_that_was_never_asked(t: Talk) -> None:
     before = dump(t.conn)
     t.say("Wann kommt der Bus?", UNCLEAR)
     t.say("ja", UNCLEAR)
-    t.say("Struppi", UNCLEAR)
+    t.say("Das geht so", UNCLEAR)
     assert dump(t.conn) == before
 
 

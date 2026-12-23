@@ -1,0 +1,402 @@
+"""Part V9, task 5: the question about an unknown word, `nützlich`, the help and the first hello, through `chat.respond`
+with the real memory and filter."""
+
+import logging
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+from confirm_world import M1, M2, NOW
+from memory_world import DAY, add, dump, set_status
+from test_chat_family import FREE, UNCLEAR, Q, Talk, skipped
+
+from moss import chat_facts, chat_plans, cli_text, confirm, memory
+from moss.brain import Reading
+from moss.memory import Word
+
+PLAY = "Können wir am Samstag Halma bei Struppi spielen?"
+BOTH = "Können wir am Samstag Halma bei Struppi und Schnurbel spielen?"
+ASKED = "Eine Frage noch: „{}“ kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
+WHO = "Wenn du magst, sag mir, wer das ist, zum Beispiel: Unser Tier heißt Struppi"
+NAMED = "Gut, „Struppi“ behandle ich als Namen."
+
+
+@pytest.fixture
+def t(tmp_path: Path) -> Iterator[Talk]:
+    talk = Talk(tmp_path)
+    yield talk
+    talk.w.close()
+
+
+def words(t: Talk, member: int = M1) -> list[tuple[int, str, str]]:
+    statuses = ("active", "proposed", "rejected")
+    found = [e for status in statuses for e in memory.entries(t.conn, member, "word", status)]
+    return sorted((e.id, memory.label(e.content), e.status) for e in found)
+
+
+# ---- F27: each word once ---------------------------------------------------------------------------------------------
+
+
+def test_g12_an_unknown_word_and_a_no(t: Talk) -> None:
+    assert t.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_TEXT}\n{ASKED.format('Struppi')}"
+    assert t.say("nein") == f"{NAMED}\n{WHO}"
+    assert "Struppi" not in t.sent(PLAY)
+    assert t.say("Unser Tier heißt Struppi").startswith("„Struppi“ ist ein Tier von euch.")
+
+
+def test_g12_a_yes_makes_it_an_ordinary_word(t: Talk) -> None:
+    assert "Struppi" not in t.sent(PLAY)
+    t.say(PLAY, UNCLEAR)
+    assert t.say("ja") == "Gut, „Struppi“ ist für mich ein normales Wort."
+    assert t.sent(PLAY) == PLAY
+    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+
+
+def test_f27_the_word_belongs_to_the_parent_who_wrote_it(t: Talk) -> None:
+    t.say(PLAY, UNCLEAR)
+    [(number, word, status)] = words(t)
+    entry = memory.entry(t.conn, M1, number)
+    assert entry is not None and (word, status, entry.private, entry.created_by) == ("Struppi", "proposed", True, M1)
+    assert words(t, M2) == []
+    assert memory.marks(t.conn, M1, "asked") == {number: "2027-01-15"}
+    assert memory.marks(t.conn, M2, "asked") == {}
+
+
+def test_f27_a_word_that_was_collected_from_a_text_is_asked_once(t: Talk) -> None:
+    number = add(t.conn, Word("struppi"), by=M1, private=True)
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("struppi"))
+    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert [n for n, *_ in words(t)] == [number]
+
+
+def test_f27_a_shared_word_is_asked_once_for_each_parent(t: Talk) -> None:
+    number = add(t.conn, Word("Struppi"), by=None)
+    for member in (M1, M2):
+        assert t.say(PLAY, UNCLEAR, member=member).endswith(ASKED.format("Struppi"))
+        assert t.say(PLAY, UNCLEAR, member=member) == cli_text.UNKNOWN_TEXT
+    assert [n for n, *_ in words(t)] == [number]
+
+
+@pytest.mark.parametrize("how", ["chat", "sunday", "active", "rejected", "closed"])
+def test_f27_a_word_with_an_answer_or_a_question_is_never_asked_again(t: Talk, how: str) -> None:
+    # the filter can report a word that has its answer: a stored name stands inside it ("China" beside a child Ina)
+    if how == "chat":
+        t.say(PLAY, UNCLEAR)
+    else:
+        number = add(t.conn, Word("Struppi"), by=M1, private=True)
+        if how == "sunday":
+            memory.set_marker(t.conn, f"asked-{M1}-{number}", "2027-01-10")
+        elif how == "closed":
+            t.conn.execute("UPDATE entry SET asked_again_at = ? WHERE id = ?", (NOW - 30 * DAY, number))
+        else:
+            set_status(t.conn, number, how)
+    before = words(t)
+    t.wait(DAY)
+    for word in ("Struppi", "STRUPPI", "struppi"):
+        assert chat_facts.ask_word(t.conn, M1, (word,), False, NOW + t.now) is None
+    assert words(t) == before
+    # null control: another word is asked about
+    assert chat_facts.ask_word(t.conn, M1, ("Struppi", "Schnurbel"), False, NOW + t.now) == ASKED.format("Schnurbel")
+
+
+def test_f27_two_words_one_question_and_only_that_one_is_stored(t: Talk) -> None:
+    reply = t.say(BOTH, UNCLEAR)
+    assert reply.count("kenne ich nicht") == 1 and reply.endswith(ASKED.format("Struppi"))
+    assert [word for _, word, _ in words(t)] == ["Struppi"]
+    t.say("ja")
+    assert t.say(BOTH, UNCLEAR).endswith(ASKED.format("Schnurbel"))
+    t.say("ja")
+    assert t.say(BOTH, UNCLEAR) == cli_text.UNKNOWN_TEXT
+
+
+def test_f27_answers_that_went_with_a_name_are_asked_again_when_a_word_is_in_the_way(t: Talk) -> None:
+    """Forgetting a name takes the ordinary words along. moss asks again, one word at a time, if it is there."""
+    for _ in range(2):
+        t.say(BOTH, UNCLEAR)
+        t.say("ja")
+    assert [status for *_, status in words(t)] == ["active", "active"]
+    for number, *_ in words(t):
+        assert memory.forget(t.conn, M1, entry_id=number)  # as forgetting a name does
+    t.wait(DAY)
+    assert t.say(FREE, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert t.say(BOTH, UNCLEAR).endswith(ASKED.format("Struppi"))
+    assert t.say("ja").endswith("normales Wort.")
+    assert t.say(FREE, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert t.say(BOTH, UNCLEAR).endswith(ASKED.format("Schnurbel"))
+
+
+@pytest.mark.parametrize("word", ["h", "Ä", "Am", "Zum", "stark"])
+def test_f27_no_question_about_a_letter_or_a_word_moss_knows(t: Talk, word: str) -> None:
+    """The filter can hold back "Am" in "Am Anger 7h". It stays blocked: "kenne ich nicht" would be wrong."""
+    assert chat_facts.ask_word(t.conn, M1, (word,), False, NOW) is None
+    assert words(t) == []
+    assert chat_facts.ask_word(t.conn, M1, (word, "Struppi"), False, NOW) == ASKED.format("Struppi")
+
+
+def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
+    text = "Kannst du mich morgen um 15 Uhr an das Paket erinnern? Struppi holt es."
+    offered = t.say(text, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"))
+    assert offered.startswith("Erinnerung am ") and offered.endswith("Richtig? Antworte ja oder nein.")
+    assert t.w.pending() and words(t) == []
+    t.say("nein")
+    asked = t.say("Erinnere mich bald an Struppi", UNCLEAR)
+    assert asked.startswith("Wann soll ich dich") and words(t) == []
+    assert chat_facts.ask_word(t.conn, M1, ("Struppi",), True, NOW) is None
+    assert words(t) == []
+
+
+def test_f27_not_while_a_talk_of_v8_is_running(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(chat_plans, "in_talk", lambda member, now: member == M1)
+        assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert words(t) == []
+    ended = []
+    monkeypatch.setattr(chat_plans, "end_talk", ended.append)
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
+    assert ended == [M1]
+
+
+def test_f27_not_beside_a_reply_that_asks_for_a_name(t: Talk) -> None:
+    reply = t.say("Übrigens kommt Struppi jetzt in die Schule", Reading("wissen eintragen", None, None))
+    assert reply == cli_text.HOW_TO_TELL_TEXT and words(t) == []
+
+
+def test_f27_not_right_after_a_question_about_the_rubbish(t: Talk) -> None:
+    """The parent writes something else instead of a yes to the rhythm: moss does not start a second subject."""
+    t.say("Papiermüll jeden Mittwoch")
+    assert t.say(PLAY, UNCLEAR).endswith(cli_text.UNKNOWN_TEXT)
+    assert words(t) == []
+    t.wait(601)
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
+
+
+def test_f27_after_the_yes_to_a_name_a_word_can_be_asked(t: Talk) -> None:
+    t.all("Unser Tier heißt Filou", "ja")
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
+    assert t.say("ja") == "Gut, „Struppi“ ist für mich ein normales Wort."
+
+
+def test_f27_the_word_and_the_return_never_come_together(t: Talk) -> None:
+    skipped(t)
+    t.now = 15 * DAY
+    reply = t.say(PLAY, UNCLEAR)
+    assert reply.endswith(ASKED.format("Struppi")) and "Übrigens" not in reply
+    t.say("ja")
+    assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
+
+
+@pytest.mark.parametrize("answer", ["vielleicht", "ok", "Danke"])
+def test_f27_another_answer_leaves_the_word_blocked(t: Talk, answer: str) -> None:
+    t.say(PLAY, UNCLEAR)
+    assert "Vorschlag" not in t.say(answer, UNCLEAR)
+    assert [status for *_, status in words(t)] == ["proposed"]
+    assert "Struppi" not in t.sent(PLAY)
+
+
+def test_f27_a_late_yes_decides_nothing_and_moss_says_how(t: Talk) -> None:
+    t.say(PLAY, UNCLEAR)
+    [(number, *_)] = words(t)
+    t.wait(700)
+    late = t.say("ja")
+    assert late.endswith(f"\n„Struppi“ (normales Wort: ja {number}, Name: nein {number})")
+    assert "Struppi" not in t.sent(PLAY)
+    assert t.say(f"nein {number}") == f"{NAMED}\n{WHO}"
+
+
+def test_f27_the_ten_minutes_do_not_begin_with_the_word_but_with_who_is_it(t: Talk) -> None:
+    t.say(PLAY, UNCLEAR)
+    assert t.say("Und am Sonntag?", UNCLEAR) == cli_text.UNKNOWN_TEXT  # it may go to Claude
+    [(number, *_)] = words(t)
+    t.say(f"nein {number}")
+    assert "ganzen Satz" in t.say("Der von Wolke")  # moss has asked who it is: that can be a name
+    t.wait(601)
+    t.say("Der von Wolke", UNCLEAR)
+
+
+def test_f27_no_second_question_after_a_no_in_the_middle_of_a_round(t: Talk) -> None:
+    number = add(t.conn, Word("Struppi"), by=M1, private=True)
+    t.until("animals")
+    assert t.say(f"nein {number}") == NAMED
+    assert t.say("Filou").startswith("„Filou“ ist ein Tier von euch.")
+
+
+def test_f27_the_example_is_left_out_if_it_cannot_be_read(t: Talk) -> None:
+    for word in ("struppi", "x1", "Struppi's-Dings-Bums-3"):
+        number = add(t.conn, Word(word), by=M1, private=True)
+        reply = t.say(f"nein {number}")
+        tail = reply.partition("zum Beispiel: ")[2]
+        read = chat_facts.sentence(tail, date(2027, 1, 15)) if tail else None
+        assert not tail or isinstance(read, chat_facts.Found)
+        t.wait(700)
+
+
+def test_f27_a_word_that_cannot_be_stored_costs_nothing(t: Talk, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        got = chat_facts.ask_word(t.conn, M1, ("X" * 101, "Struppi"), False, NOW)
+    assert got == ASKED.format("Struppi")
+    assert "XXX" not in caplog.text
+
+
+def test_f27_the_words_of_the_other_parent_are_not_given_away(t: Talk) -> None:
+    add(t.conn, Word("Struppi"), by=M2, private=True)
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))  # as if nobody had written it
+    assert len(words(t)) == 1
+
+
+def test_f31_the_marker_holds_no_word_and_an_error_logs_none(
+    t: Talk, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("Struppi")
+
+    with monkeypatch.context() as m, caplog.at_level(logging.DEBUG):
+        m.setattr(memory, "set_marker", fails)
+        assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert "RuntimeError" in caplog.text and "Struppi" not in caplog.text
+    assert not confirm.waiting(t.conn, M1)
+    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))  # it was not shown, so it is asked now
+    rows = [line for line in dump(t.conn) if 'INTO "app_meta"' in line]
+    assert rows and all("truppi" not in row for row in rows)
+
+
+# ---- F30: `nützlich` and `nichts dabei` ------------------------------------------------------------------------------
+
+THANKS = "Danke, das merke ich mir."
+
+
+@pytest.mark.parametrize(
+    ("day", "said", "value"),
+    [
+        ("2027-01-10", ["nützlich"], "1"),
+        ("2027-01-10", ["nichts dabei"], "0"),
+        ("2027-01-10", ["nichts dabei", "nützlich"], "1"),
+        ("2027-01-10", ["nützlich", "nichts dabei"], "1"),
+        ("2027-01-11", ["Nützlich!"], "1"),  # caught up on Monday: the week of the Sunday before
+    ],
+)
+def test_f30_the_answer_counts_for_the_week_of_the_briefing(t: Talk, day: str, said: list[str], value: str) -> None:
+    memory.set_marker(t.conn, f"weekly-{M1}", day)
+    before = dump(t.conn)
+    for text in said:
+        assert t.say(text) == THANKS
+    new = [line for line in dump(t.conn) if line not in before]
+    assert len(new) == 1 and "'success-2027-01'" in new[0] and f"'{value}'" in new[0]
+
+
+def test_f30_on_monday_morning_it_is_still_the_week_of_sunday(t: Talk) -> None:
+    memory.set_marker(t.conn, f"weekly-{M1}", "2027-01-17")
+    t.now = 3 * DAY - 2 * 3600  # Monday, 07:00
+    assert t.say("nützlich") == THANKS
+    assert memory.marker(t.conn, "success-2027-02") == "1"
+    assert memory.marker(t.conn, "success-2027-03") is None
+
+
+def test_f30_the_year_is_the_one_of_the_week(t: Talk) -> None:
+    memory.set_marker(t.conn, f"weekly-{M1}", "2027-01-03")
+    t.say("nichts dabei")
+    assert memory.marker(t.conn, "success-2026-53") == "0"
+
+
+def test_f30_one_yes_of_two_parents_wins(t: Talk) -> None:
+    for member in (M1, M2):
+        memory.set_marker(t.conn, f"weekly-{member}", "2027-01-10")
+    t.say("nützlich", member=M2)
+    assert t.say("nichts dabei") == THANKS
+    assert memory.marker(t.conn, "success-2027-01") == "1"
+
+
+@pytest.mark.parametrize("text", ["nützlich", "nichts dabei"])
+def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
+    memory.set_marker(t.conn, f"weekly-{M2}", "2027-01-10")
+    before = dump(t.conn)
+    assert t.say(text) == "Danke. Ich habe dir noch kein Wochenbriefing geschickt, darum merke ich mir nichts."
+    assert dump(t.conn) == before
+
+
+# ---- F32: the help ---------------------------------------------------------------------------------------------------
+
+
+def test_f32_the_help_fits_on_one_screen_and_leaves_room_for_the_plans() -> None:
+    lines = cli_text.HELP_TEXT.splitlines()
+    assert len(lines) <= 8 and len(cli_text.HELP_TEXT) <= 400  # V8 adds four lines: 12 lines and 600 characters
+    for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
+        assert word not in cli_text.HELP_TEXT
+
+
+# every command the help names, in its order, and how the reply begins
+COMMANDS = {
+    "Erinnere mich morgen um 15 Uhr an das Paket": "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
+    "erledigt": cli_text.NOTHING_OPEN_TEXT,
+    "später": cli_text.NOTHING_OPEN_TEXT,
+    "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
+    "Was weißt du?": cli_text.NOTHING_YET_TEXT,
+    "Vergiss …": cli_text.FORGET_HINT,
+    "Fragen": Q["self"],
+    "Pause": "Pause bis 11:00 Uhr.",
+    "Weiter": "Pause beendet.",
+}
+
+
+def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
+    rest = cli_text.HELP_TEXT
+    for command, begins in COMMANDS.items():
+        assert command in rest, command
+        rest = rest.partition(command)[2]
+        reply = t.say(command)
+        assert reply.startswith(begins), (command, reply)
+        if "Richtig?" in reply:
+            t.say("nein")
+    assert "ja oder nein" in rest
+
+
+def test_f32_the_help_names_nothing_else() -> None:
+    """What stands between the commands is no command: a new one in the help needs its row above."""
+    rest = cli_text.HELP_TEXT
+    for command in COMMANDS:
+        rest = rest.replace(command, "", 1)
+    assert rest == (
+        "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+        "Erinnern: \n"
+        "Danach: , oder  (nach 30 Minuten noch einmal)\n"
+        "Merken: \n"
+        "Wissen: , , \n"
+        "Ruhe:  (2 Stunden),  beendet sie\n"
+        "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
+    )
+
+
+# ---- G1: the first hello ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def new(tmp_path: Path) -> Iterator[Talk]:
+    """A family moss has never spoken to."""
+    talk = Talk(tmp_path)
+    talk.conn.execute("DELETE FROM member_state")
+    yield talk
+    talk.w.close()
+
+
+INTRO = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch."
+
+
+@pytest.mark.parametrize("hello", ["Hallo", "Start"])
+def test_g1_the_first_hello_begins_the_questions(new: Talk, hello: str) -> None:
+    rules = "Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet."
+    assert new.say(hello) == f"{INTRO}\n{cli_text.CLAUDE_NOTICE}\n{rules}\n{Q['self']}"
+    assert new.say("Anna Muster").startswith("„Anna Muster“, das bist du.")
+
+
+def test_g1_another_first_message_gets_its_answer_and_no_question(new: Talk) -> None:
+    more = "Neues gilt erst nach deinem Ja. Mit Fragen lerne ich eure Familie kennen."
+    reply = new.say(PLAY, UNCLEAR)
+    assert reply == f"{INTRO} {more}\n{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
+    assert words(new) == []
+    assert new.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_TEXT}\n{ASKED.format('Struppi')}"
+
+
+def test_g1_the_example_of_the_first_message_is_a_command() -> None:
+    assert "Mit Fragen lerne ich eure Familie kennen." in cli_text.FIRST_CONTACT_TEXT
+    assert chat_facts.command("Fragen") == "questions"

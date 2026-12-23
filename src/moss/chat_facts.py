@@ -1896,7 +1896,7 @@ def ask_word(
 
     The words are from a message of this parent, so they are private to this parent: never show or store them for both.
     """
-    return chat_family.ask_word(conn, member_id, question_open, now)
+    return chat_family.ask_word(conn, member_id, words, question_open, now)
 
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:

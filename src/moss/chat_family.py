@@ -19,12 +19,12 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any, Final
 
-from moss import brain, chat_facts, chat_known, chat_plans, cli_text, confirm, memory, privacy, state, store
-from moss.memory import Entry, EntryError, Fact, Rhythm, Stock
+from moss import brain, chat_facts, chat_known, chat_plans, cli_text, confirm, leakcheck, memory, privacy, state, store
+from moss.memory import Entry, EntryError, Fact, Rhythm, Stock, Word
 from moss.scheduler import TZ
 from moss.store import Asking, Topic, TopicState
 
@@ -60,6 +60,8 @@ _CORRECTED: Final = re.compile(r"nein(?:\s*[,.:;!–-]\s*|\s+)(?P<name>.+)", re.
 _STARTS: Final = re.compile(r"\bab\b", re.IGNORECASE)
 _REPORTS: Final = re.compile(r"\bmeldung\b", re.IGNORECASE)
 _UNIT: Final = re.compile(r"\s*\([^()]*\)\Z")
+
+_WORD_STATES: Final[tuple[memory.Status, ...]] = ("active", "rejected", "proposed")
 
 type Content = Fact | Rhythm | Stock
 type Question = tuple[Topic, int | None]  # and about whom; None for the family
@@ -260,13 +262,15 @@ def _label(conn: sqlite3.Connection, member_id: int, number: int | None) -> str:
 # ---- putting a question ------------------------------------------------------------------------------------------
 
 
-def _put(conn: sqlite3.Connection, member_id: int, asking: Asking, number: int | None, now: int) -> None:
+def _put(conn: sqlite3.Connection, member_id: int, asking: Asking | None, number: int | None, now: int) -> None:
     """The one place that puts a question: the last question of moss is the one that counts.
 
-    `number`: the proposal that a yes would make valid.
+    `number`: the proposal that a yes would make valid. `asking`: None for a question about a word, which is no question
+    about the family and starts no ten minutes.
     """
     chat_plans.end_talk(member_id)
-    store.set_asking(conn, member_id, asking)
+    if asking is not None:
+        store.set_asking(conn, member_id, asking)
     if number is not None and not confirm.ask(conn, member_id, "activate", now, entry_id=number):
         raise RuntimeError("nothing to ask about")
 
@@ -316,11 +320,16 @@ def _is_recent(asking: Asking, now: int) -> bool:
     return now - asking.asked_at <= confirm.TTL_SECONDS
 
 
+def _is_let_go(asking: Asking | None) -> bool:
+    """Was the last name of moss's questions confirmed, so that nothing is open?"""
+    return asking is not None and asking.mode == "stopped" and asking.misses == _LET_GO
+
+
 def _holds_back(asking: Asking | None, now: int, text: str = "") -> bool:
     """Can `text` be a name that the filter does not know? In a round every question counts."""
     if asking is None or not _is_recent(asking, now) or len(text) > chat_facts.MAX_SENTENCE:
         return False
-    if asking.mode == "stopped" and asking.misses == _LET_GO:
+    if _is_let_go(asking):
         return len(text.split()) <= _FEW_WORDS
     return asking.mode != "single" or asking.topic not in _NO_NAMES
 
@@ -700,6 +709,8 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
     asking, number = _asking(conn, member_id, now), answered.entry_id
     if number is None or answered.action != "activate":
         return None
+    if answered.about == "word":
+        return _after_word(conn, member_id, answered, now)
     is_asked = asking is not None and asking.proposal == number
     if answered.outcome == "entry_expired":
         entry = _still_open(conn, member_id, number, now)
@@ -770,7 +781,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
     if command in ("skip", "end"):
         return _skip(conn, member_id, now) if command == "skip" else _stop(conn, member_id, now)
     if command is not None:
-        return cli_text.NOT_YET_TEXT  # part V10
+        return _was_useful(conn, member_id, command == "useful")
     asked, wish = chat_facts.knows(text), chat_facts.forget_wish(text)
     behind = chat_facts.behind_command(text)
     if behind is not None and chat_known.is_shown(conn, member_id, behind[1]):  # "Vergiss Bei uns springt niemand ein"
@@ -810,6 +821,22 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
     if asking.mode == "single" and asking.proposal is not None:
         return None
     return _answer(conn, member_id, asking, text, now)
+
+
+def _was_useful(conn: sqlite3.Connection, member_id: int, useful: bool) -> str:
+    """The answer to the last line of the weekly briefing: 1 or 0 for its week, without the person. One 1 wins.
+
+    The week is the one of the last Sunday up to the day of the briefing, which is caught up on Monday if need be.
+    """
+    sent = memory.marker(conn, f"weekly-{member_id}")
+    if sent is None:
+        return cli_text.NO_BRIEFING_YET_TEXT
+    day = date.fromisoformat(sent)
+    year, week, _ = (day - timedelta(days=day.isoweekday() % 7)).isocalendar()
+    key = f"success-{year:04}-{week:02}"
+    if useful or memory.marker(conn, key) is None:
+        memory.set_marker(conn, key, "1" if useful else "0")
+    return cli_text.USEFUL_THANKS_TEXT
 
 
 def _begin(conn: sqlite3.Connection, member_id: int, now: int, *, hello: bool) -> str:
@@ -968,10 +995,20 @@ def handle(conn: sqlite3.Connection, member_id: int, now: int, wish: brain.Wish)
     return _tell(conn, member_id, chat_known.name_command(conn, member_id, wish.text, now), now)
 
 
-def ask_word(conn: sqlite3.Connection, member_id: int, question_open: bool, now: int) -> str | None:
-    """As `chat_facts.ask_word`. So far only the one return of a question for the filter that was left out."""
+def ask_word(
+    conn: sqlite3.Connection, member_id: int, words: Iterable[str], question_open: bool, now: int
+) -> str | None:
+    """As `chat_facts.ask_word`. Without a word to ask about: the one return of a question that was left out."""
     asking = _asking(conn, member_id, now)
-    if question_open or (asking is not None and _is_recent(asking, now)):
+    is_quiet = asking is None or not _is_recent(asking, now)
+    if question_open or not (is_quiet or _is_let_go(asking)):
+        return None
+    word = _unasked(conn, member_id, words, now)
+    if word is not None:
+        _put(conn, member_id, None, word.id, now)
+        memory.set_marker(conn, f"asked-{member_id}-{word.id}", _today(now).isoformat())
+        return cli_text.WORD_QUESTION_TEXT.format(word=cli_text.quote(memory.label(word.content)))
+    if not is_quiet:
         return None
     if any(now - (s.returned_at or 0) < RETURN_AFTER for s in store.topic_states(conn)):
         return None
@@ -987,6 +1024,49 @@ def ask_word(conn: sqlite3.Connection, member_id: int, question_open: bool, now:
         _put(conn, member_id, Asking("single", topic, None, None, now, 0), None, now)
         return cli_text.RETURN_TEXTS[topic]
     return None
+
+
+def _unasked(conn: sqlite3.Connection, member_id: int, words: Iterable[str], now: int) -> Entry | None:
+    """The first of these words without an answer that this parent was never asked about. Only this one is stored.
+
+    The filter can also report a word that has its answer, if a stored name stands inside it.
+    """
+    asked = memory.marks(conn, member_id, "asked")
+    for word in words:
+        if len(word) == 1 or chat_facts.is_everyday(word, person=False):
+            continue  # "Am" in "Am Anger" is blocked for its place in the text, and moss knows it
+        try:
+            memory.propose(conn, Word(word), created_by=member_id, private=True, health=False, now=now)
+        except EntryError:  # too long, or with signs that nothing stored may have
+            continue
+        form = leakcheck.fold(word)
+        same = [
+            entry
+            for status in _WORD_STATES
+            for entry in memory.entries(conn, member_id, "word", status)
+            if leakcheck.fold(memory.label(entry.content)) == form
+        ]
+        if all(memory.is_open(entry, now) and entry.id not in asked for entry in same):
+            return same[0]
+    return None
+
+
+def _after_word(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
+    """A late answer: how to give it now. After "it is a name": who that is, unless another question is open."""
+    if answered.outcome == "entry_expired" and answered.entry_id is not None:
+        entry = memory.entry(conn, member_id, answered.entry_id)
+        if entry is None or not memory.is_open(entry, now):
+            return None
+        how = cli_text.CONFIRM_WORD_TEXT.format(number=entry.id)
+        return f"{cli_text.quote(memory.label(entry.content))} ({how})"
+    asking = _asking(conn, member_id, now)
+    is_asked = asking is not None and asking.mode != "stopped" and _is_recent(asking, now)
+    if answered.outcome != "rejected" or answered.text is None or is_asked:
+        return None
+    sentence = cli_text.NAME_SENTENCES["animals"].format(word=answered.text)
+    if not isinstance(chat_facts.sentence(sentence, _today(now)), chat_facts.Found):
+        return None
+    return _tell(conn, member_id, chat_facts.Hint(cli_text.WHO_IS_IT_TEXT.format(sentence=sentence), "animals"), now)
 
 
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None) -> None:

@@ -856,14 +856,40 @@ def names(conn: sqlite3.Connection) -> tuple[Name, ...]:
     return tuple(Name(kind, name, _to_lines(nicks), role, _to_day(born)) for kind, name, nicks, role, born in rows)
 
 
-def plain_words(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """The words confirmed as ordinary. One a parent has called a name is not among them, whoever else confirmed it."""
+def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
+    """The words confirmed as ordinary, for a text of this viewer: a private yes counts for its creator only.
+
+    One a parent has called a name is not among them, whoever else confirmed it, and in private too.
+    """
+    called = {leakcheck.fold(word) for word in called_names(conn)}
+    words = (label(found.content) for found in entries(conn, viewer, "word", "active"))
+    return tuple(word for word in words if leakcheck.fold(word) not in called)
+
+
+def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """The words a parent has called a name ("nein" to the question whether it is an ordinary word)."""
     rows = conn.execute(
-        "SELECT w.word FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'active' AND NOT EXISTS "
-        "(SELECT 1 FROM word x JOIN entry r ON r.id = x.entry_id WHERE x.folded = w.folded AND r.status = 'rejected') "
-        "ORDER BY e.id"
+        "SELECT w.word FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'rejected' ORDER BY e.id"
     )
     return tuple(row[0] for row in rows)
+
+
+def lists_intact(conn: sqlite3.Connection) -> bool:
+    """False if a damaged row would drop out of the lists for the filter without an error.
+
+    That is an entry without its fact or word (or the other way round), an unknown status, a fact or word that is
+    "done" (only a plan can be), and a circumstance with the details of a name.
+    """
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id LEFT JOIN word w "
+        "ON w.entry_id = e.id WHERE e.status NOT IN ('proposed', 'active', 'done', 'rejected') "
+        "OR e.status = 'done' AND e.kind IN ('fact', 'word') "
+        "OR (e.kind = 'fact') <> (f.entry_id IS NOT NULL) OR (e.kind = 'word') <> (w.entry_id IS NOT NULL)) "
+        "OR EXISTS (SELECT 1 FROM fact WHERE entry_id NOT IN (SELECT id FROM entry) "
+        "OR kind = 'circumstance' AND (role IS NOT NULL OR nicknames IS NOT NULL OR born_on IS NOT NULL)) "
+        "OR EXISTS (SELECT 1 FROM word WHERE entry_id NOT IN (SELECT id FROM entry))"
+    ).fetchone()
+    return not row[0]
 
 
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:

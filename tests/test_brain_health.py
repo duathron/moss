@@ -7,12 +7,11 @@ import time
 from typing import get_args
 
 import pytest
-from llm_world import FakeClock, FakeTransport
+from llm_world import FakeClock
 
 from moss import __main__ as entry
-from moss import brain, channel, llm
-from moss.brain import BREAKER_FAILS, BREAKER_OPEN_SECONDS, Health, route
-from moss.llm import Failure, OllamaLlm, Reading, Reason
+from moss import brain, channel, claude
+from moss.brain import BREAKER_FAILS, BREAKER_OPEN_SECONDS, Failure, Health, Reading, Reason, route
 
 REASONS = get_args(Reason)
 FAILS = [r for r in REASONS if r not in ("json", "schema")]  # the reasons that count as "no answer from the model"
@@ -29,11 +28,11 @@ def health() -> tuple[Health, FakeClock]:
 
 
 def test_b1_constants_are_pinned() -> None:
-    assert brain.MODEL == "qwen3.8:27b"
     assert brain.BREAKER_FAILS == 2
     assert brain.BREAKER_OPEN_SECONDS == 60
     assert brain.TIME_NEAR == 4
-    assert brain.TOTAL_BUDGET == 30.0 == llm.CALL_TIMEOUT
+    assert brain.MAX_INPUT_CHARS == 4096
+    assert brain.TOTAL_BUDGET == 30.0 == claude.MAX_TOTAL
     assert tuple(brain.SPECIAL_MARKERS) == (
         "<|",
         "<think>",
@@ -53,12 +52,12 @@ def test_b1_the_labels_are_pinned_in_order_and_text() -> None:
         ("frage", "The sender asks a question that does not create a reminder."),
         ("unklar", "Anything else: small talk, or the message cannot be read."),
     ]
-    assert all(len(d) <= llm.MAX_OPTION_DESC for d in brain.LABELS.values())
 
 
-def test_b1_the_adapter_accepts_the_model_and_the_labels() -> None:
-    adapter = OllamaLlm(FakeTransport(), FakeClock(), model=brain.MODEL, options=brain.LABELS)
-    assert adapter is not None
+def test_b1_a_failure_has_one_of_the_fixed_reasons_and_no_text() -> None:
+    assert brain.REASONS == ("net", "timeout", "http", "size", "json", "schema", "internal")
+    with pytest.raises(ValueError, match="^unknown failure reason$"):
+        Failure("Zahnarzt 7351")  # type: ignore[arg-type]
 
 
 # ---- B2 ----------------------------------------------------------------------------------------------------------
@@ -92,7 +91,7 @@ def test_b2_route_follows_the_breaker() -> None:
 
 def test_b3_the_two_sets_come_from_the_reason_type() -> None:
     assert set(FAILS) | {"json", "schema"} == set(REASONS)
-    assert len(REASONS) == 8
+    assert len(REASONS) == 7
     print(f"B3: {len(REASONS)} reasons, {len(FAILS)} count as lost answers")
 
 
@@ -145,12 +144,6 @@ def test_b4_every_reason_has_its_own_counter(reason: Reason) -> None:
     assert sum(v for k, v in h.counts.items() if k != reason) == 0
 
 
-def test_b4_chunked_and_http_stay_apart() -> None:
-    h, _ = health()
-    h.record(Failure("chunked"))
-    assert (h.counts["chunked"], h.counts["http"]) == (1, 0)
-
-
 def test_b4_the_key_set_is_the_reasons_plus_the_four_fixed_ones() -> None:
     h, _ = health()
     assert set(REASONS).isdisjoint(FIXED)
@@ -183,7 +176,7 @@ def test_b4_note_takes_three_keys_and_says_when_it_is_the_first() -> None:
 
 def test_b4_summary_is_one_fixed_line_with_counters_only() -> None:
     h, _ = health()
-    h.record(Failure("chunked"))
+    h.record(Failure("size"))
     line = h.summary()
     names = "|".join(["ok", *REASONS, "skipped", "special", "fallback"])
     assert re.fullmatch(rf"moss: llm ((?:{names})=[0-9]+)(?: (?:{names})=[0-9]+)*", line)
@@ -194,7 +187,7 @@ def test_b4_summary_is_one_fixed_line_with_counters_only() -> None:
         "special",
         "fallback",
     ]
-    assert "http=0 chunked=1" in line
+    assert "http=0 size=1" in line
 
 
 # ---- B7 ----------------------------------------------------------------------------------------------------------
@@ -215,7 +208,7 @@ def test_b7_a_jump_of_the_wall_clock_does_not_move_the_breaker(monkeypatch: pyte
 
 
 def test_b8_the_channel_limit_is_not_above_the_adapter_limit() -> None:
-    assert channel.MAX_TEXT <= llm.MAX_INPUT_CHARS
+    assert channel.MAX_TEXT <= brain.MAX_INPUT_CHARS
 
 
 def test_b8_a_bad_byte_on_stdin_arrives_as_text_not_as_a_surrogate(monkeypatch: pytest.MonkeyPatch) -> None:

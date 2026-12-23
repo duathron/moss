@@ -10,22 +10,6 @@ HELP_TEXT = (
 FIRST_CONTACT_TEXT = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
 )
-# Owner decision 2026-12-17 (F4): said only when the model is on (`--llm ollama`): in the help and the greeting.
-KI_NOTICE_TEXT = (
-    "Ich verstehe deine Sätze mit einem Sprachmodell auf unserem Heimrechner. "
-    "Gespeichert wird nur, was du mit ja bestätigst."
-)
-HELP_TEXT_LLM = HELP_TEXT + "\n" + KI_NOTICE_TEXT
-FIRST_CONTACT_TEXT_LLM = FIRST_CONTACT_TEXT + KI_NOTICE_TEXT + "\n"
-
-
-def help_text(llm: bool) -> str:
-    return HELP_TEXT_LLM if llm else HELP_TEXT
-
-
-def first_contact_text(llm: bool) -> str:
-    return FIRST_CONTACT_TEXT_LLM if llm else FIRST_CONTACT_TEXT
-
 
 PAUSED_TEXT = "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
 PAUSE_NOTE = "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."

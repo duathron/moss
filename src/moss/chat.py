@@ -26,7 +26,9 @@ from moss.cli_text import (
     ENTRY_PAST_TEXT,
     EXPIRED_TEXT,
     FAILED_TEXT,
+    FIRST_CONTACT_TEXT,
     FORGOTTEN_TEXT,
+    HELP_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
@@ -48,8 +50,6 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     UNDONE_TEXTS,
-    first_contact_text,
-    help_text,
 )
 from moss.parse import Unclear, snooze
 from moss.scheduler import TZ
@@ -107,7 +107,6 @@ def entry_text(answered: confirm.Answer) -> str:
 def respond(
     conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
 ) -> list[Outbound]:
-    llm = engine is not None  # the language model is on: its notice is part of the help and the greeting
     now_ts = int(now.timestamp())
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
@@ -154,18 +153,18 @@ def respond(
             elif isinstance(outcome, brain.Ask):
                 core = NO_TIME_TEXT if outcome.missing == "time" else NO_TEXT_TEXT
             elif isinstance(outcome, brain.Help):
-                core = help_text(llm)
+                core = HELP_TEXT
             elif isinstance(outcome, brain.PauseHint):
                 core = PAUSE_HINT_TEXT
             else:
                 core = app.handle(msg)[0].text
-    # decided on the bare core, before any prefix; the help text of either variant carries the notice itself
-    has_notice = core == help_text(llm)
+    # decided on the bare core, before any prefix; the help says itself who is speaking
+    is_help_text = core == HELP_TEXT
     reply = core
     if answered.lost is not None:
         reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
-    if first and not has_notice:
-        reply = first_contact_text(llm) + reply
+    if first and not is_help_text:
+        reply = FIRST_CONTACT_TEXT + reply
     return [Outbound(msg.sender, reply)]

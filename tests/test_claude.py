@@ -23,7 +23,6 @@ import pytest
 
 from moss import claude
 from moss.claude import Answer, Failed, KeyRefusedError
-from moss.llm import LlmConfigError, parse_url
 
 KEY = "sk-ant-" + "A1b2C3d4" * 5
 MARK = "Zebrastreifen-Sentinel-4417"
@@ -462,6 +461,60 @@ def test_t28_an_emoji_sent_as_a_pair_of_escapes_is_a_good_text() -> None:
     reply = ok(message([{"type": "text", "text": "Schwimmen \U0001f3ca"}]))
     assert b"\\ud83c\\udfca" in reply.body  # `json` writes it as the two halves
     assert send(reply)[0] == Answer("Schwimmen \U0001f3ca", 400, 30)
+
+
+# ---- the strict JSON reader: for this transport, the check of a finished answer and the thinking runs ----------------
+
+UNREADABLE = [
+    b"",
+    b"not json",
+    b'\xef\xbb\xbf{"a": 1}',
+    '{"a": 1}'.encode("utf-16"),
+    '{"a": "ä"}'.encode("latin-1"),
+    b"\xff\xfe",
+    b'{"a": NaN}',
+    b'{"a": Infinity}',
+    b'{"a": -Infinity}',
+    b'{"a": 1e999}',
+    b'{"a": ' + b"1" * 41 + b"}",
+    b'{"a": true, "a": true}',
+    b'{"a": 1',
+]
+
+
+@pytest.mark.parametrize("raw", UNREADABLE)
+def test_the_strict_reader_refuses_what_is_no_plain_json(raw: bytes) -> None:
+    with pytest.raises(claude._Abort) as info:
+        claude._strict_loads(raw)
+    assert info.value.__cause__ is None and info.value.__context__ is None and str(info.value) == ""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return
+    with pytest.raises(claude._Abort) as info:  # the same for the text of an answer
+        claude._strict_loads(text)
+    assert info.value.__context__ is None
+
+
+@pytest.mark.parametrize("wrong", [None, 5, ["{}"]])
+def test_the_strict_reader_has_one_error_also_for_a_wrong_type(wrong: Any) -> None:
+    with pytest.raises(claude._Abort) as info:
+        claude._strict_loads(wrong)
+    assert info.value.__context__ is None
+
+
+def test_the_strict_reader_takes_forty_digits_and_not_one_more() -> None:
+    assert claude._strict_loads(b"[" + b"1" * 40 + b", -" + b"1" * 40 + b"]") == [int("1" * 40), -int("1" * 40)]
+    with pytest.raises(claude._Abort):
+        claude._strict_loads(b"-" + b"1" * 41)
+
+
+def test_the_strict_reader_never_raises_anything_else_for_deep_nesting() -> None:
+    assert claude._strict_loads(b'{"a":' * 700 + b"1" + b"}" * 700) is not None
+    for raw in (b"[" * 4000 + b"]" * 96, b"[" * 300_000 + b"]" * 300_000):  # the second: RecursionError inside
+        with pytest.raises(claude._Abort) as info:
+            claude._strict_loads(raw)
+        assert info.value.__context__ is None
 
 
 # ---- T25: retries ----------------------------------------------------------------------------------------------------
@@ -1272,14 +1325,7 @@ def test_t33_a_key_in_the_environment_is_not_used(tmp_path: Path, monkeypatch: p
         claude._read_key(str(tmp_path / "none"))
 
 
-# ---- W18 / T24b, and the import --------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("host", ["api.anthropic.com", "160.79.104.10", "153.61.224.1"])
-def test_t24b_the_old_way_through_llm_cannot_reach_the_claude_api(host: str) -> None:
-    for url in (f"http://{host}", f"https://{host}", f"http://{host}:443"):
-        with pytest.raises(LlmConfigError):
-            parse_url(url)
+# ---- the import -------------------------------------------------------------------------------------
 
 
 def test_the_module_does_nothing_at_import(monkeypatch: pytest.MonkeyPatch) -> None:

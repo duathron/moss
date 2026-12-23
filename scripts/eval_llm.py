@@ -2,7 +2,7 @@
 
     uv run --locked python -I scripts/eval_llm.py --code-only --out ARTIFACT [--set PATH] [--show-text]
 
-`--code-only` is the one mode of the command line until the eval asks Claude (part V4c); the tests hand in a model.
+`--code-only` is the one mode of the command line until the eval asks Claude (part V4c); the tests hand in a door.
 Without `--set` the set is `evals/synthetic.jsonl`, read once through the set lock (it must equal `HEAD` and
 `origin/main`). With `--set` the set counts as private. Everything printed or written is a count, a hash or a short
 word; a sentence is printed only for the synthetic set and only with `--show-text`.
@@ -16,19 +16,18 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, NoReturn
 
 from moss import release
-from moss.brain import Llm, Reading
 from moss.claude import MODEL
 
 HERE: Final = Path(__file__).resolve().parent
 REPO: Final = HERE.parent
-WARMUP_TEXT: Final = "Erinnere mich morgen um 15 Uhr an den Zahnarzt von Familie Muster"
+WARMUP_TEXT: Final = "Guten Morgen, bist du da?"  # the code finds nothing in it, so it is sent
 WARMUP_TRIES: Final = 3
-WARMUP_SECONDS: Final = 30.0
 MAX_ROW_LINES: Final = 200
 NO_PROMPT: Final = "0" * 64  # no request is hashed yet (part V4c)
 
@@ -59,7 +58,7 @@ IMPORTED_SRC: Final = release.src_sha256()
 class Deps:
     """Everything the run takes from outside, so that a test can put a fake in its place."""
 
-    adapter_factory: Callable[[Callable[[], float]], Llm] | None
+    open_door: Callable[[], Any] | None
     locked_set: Callable[[Path], bytes]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
@@ -71,7 +70,7 @@ class Deps:
 
 def default_deps() -> Deps:
     return Deps(
-        adapter_factory=None,
+        open_door=None,
         locked_set=eg.locked_set,
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
@@ -97,10 +96,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def warmup(adapter: Llm, clock: Callable[[], float]) -> int:
-    """Ask once per try until the model answers; the number of tries, or an abort after `WARMUP_TRIES`."""
+def warmup(door: Any, now: datetime, clock: Callable[[], float]) -> int:
+    """Ask once per try until an answer comes; the number of tries, or an abort after `WARMUP_TRIES`.
+
+    Each try has its own counters: a lost one must not count for the pause of the run.
+    """
     for tries in range(1, WARMUP_TRIES + 1):
-        if isinstance(adapter.read(WARMUP_TEXT, clock() + WARMUP_SECONDS), Reading):
+        if core.Evaluator(door, now, clock).answers(WARMUP_TEXT):
             return tries
     raise core.EvalAbort("warmup")
 
@@ -150,7 +152,7 @@ def _read_set(ns: argparse.Namespace, d: Deps) -> tuple[bytes, str]:
 def _run(argv: Sequence[str] | None, d: Deps) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv)
-    if d.adapter_factory is None and not ns.code_only:
+    if d.open_door is None and not ns.code_only:
         parser.error("no model")
     out = core.check_out(Path(ns.out), d.repo, d.home)
     core.check_target(out)  # before the warmup and the first model call: a target that would be refused at the end
@@ -160,7 +162,7 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     raw, kind = _read_set(ns, d)
     es = core.parse_set(raw)
     src_before = d.src_at_import
-    adapter = None if ns.code_only or d.adapter_factory is None else d.adapter_factory(d.clock)
+    door = None if ns.code_only or d.open_door is None else d.open_door()
     judge_hash = judge_sha256()
     bind = core.ledger_bind(
         set_sha256=es.sha256,
@@ -173,8 +175,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     ledger = core.Ledger.open(ledger_path, bind)  # first: a folder others can enter is refused before any model call
     resumed = len(ledger.done)
     try:
-        tries = 0 if adapter is None else warmup(adapter, d.clock)
-        results = core.run_set(es, core.Evaluator(adapter, es.now, d.clock), ledger)
+        tries = 0 if door is None else warmup(door, es.now, d.clock)
+        results = core.run_set(es, core.Evaluator(door, es.now, d.clock), ledger)
     finally:
         ledger.close()
     if d.src_hash() != src_before:

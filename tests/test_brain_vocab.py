@@ -163,7 +163,7 @@ def derived() -> tuple[set[str], set[str]]:
     return neighbours, every
 
 
-# ---- V1 ----------------------------------------------------------------------------------------------------------
+# ---- V1 --------------------------------------------------------------------------------------------------------------
 
 
 def test_v1_the_day_words_equal_a_second_derivation_from_the_source_text() -> None:
@@ -210,7 +210,7 @@ def test_v1_the_words_the_grammar_knows_but_never_turns_into_a_time_are_matched_
     assert not any(shape.fullmatch(phrase.replace(word, "xyzzy")) for shape in shapes), word  # null control
 
 
-# ---- V2 ----------------------------------------------------------------------------------------------------------
+# ---- V2 --------------------------------------------------------------------------------------------------------------
 
 
 def test_v2_every_module_constant_is_classified() -> None:
@@ -248,7 +248,7 @@ def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own(
     print(f"V2: composing constants {composing}")
 
 
-# ---- V3 ----------------------------------------------------------------------------------------------------------
+# ---- V3 --------------------------------------------------------------------------------------------------------------
 
 POOL = (
     "früh frueh abends abend morgens vormittags vormittag nachmittags nachmittag nachts nacht mittags mittag "

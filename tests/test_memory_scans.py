@@ -63,7 +63,9 @@ def call_problems(files: dict[str, str]) -> list[str]:
                 out.append(f"{name}: {ref} in {where}")
         for node in ast.walk(tree):
             asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
-                isinstance(node, ast.ImportFrom) and any(a.name == "ask" for a in node.names)
+                isinstance(node, ast.ImportFrom)
+                and any(a.name == "ask" for a in node.names)
+                and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
             )
             if asks and name not in CHAT_MODULES:
                 out.append(f"{name}: ask")
@@ -130,6 +132,8 @@ def test_t2_positive_control_the_scan_sees_the_real_places() -> None:
         ("memory.py", "def tidy(conn, member_id):\n    forget(conn, member_id, entry_id=1)\n"),
         ("scheduler.py", "def f(c):\n    confirm.ask(c, 1, 'forget', 0, entry_id=1)\n"),
         ("scheduler.py", "from moss.confirm import ask\n"),
+        ("scheduler.py", "from moss.claude import ask\n"),
+        ("brain.py", "from moss.confirm import ask\n"),
         ("chat.py", "def f(c, q):\n    memory.put_question(c, 1, q)\n"),
         ("app.py", "def f(c):\n    memory.take_question(c, 1)\n"),
     ],

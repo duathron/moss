@@ -20,22 +20,13 @@ from llm_world import (
     PROBE_SENTENCES,
     WALL_START,
     probe_sentences,
+    weigh,
     without_marks,
 )
 
-from moss.brain import (
-    SPECIAL_MARKERS,
-    Ask,
-    NoReminder,
-    Offer,
-    Reading,
-    Ungrounded,
-    _View,
-    by_code,
-    from_reading,
-    special_token,
-)
+from moss.brain import Ask, NoReminder, Offer, by_code
 from moss.parse import Proposal, Unclear, parse
+from moss.privacy import NotSent, Piece, outgoing
 from moss.scheduler import TZ
 
 LEGACY = (
@@ -189,15 +180,12 @@ def test_fixr1_f6_the_code_answer_of_each_sentence() -> None:
 
 
 def test_fixr1_f6_no_gap_is_open_since_1f_a_fix_r3() -> None:
-    # residual R-1d2-21 (the cut `in einer Stunde` of `in einer Stunde und zwanzig Minuten`, read as 11:00, meant 11:20)
-    # is closed: since fix r3 the unit words (`Minuten`) are neighbours, like every word of the time grammar except the
-    # neutral ones. Since part 1f-a `gestern` and `vorgestern` are day words: the cuts `um 15 Uhr` / `um 9 Uhr` next
-    # to them are too short, the code answers. All three cuts are ungrounded, the code answers.
-    got = [
-        from_reading(Reading("erinnerung", when, text), _View(message), WALL_START)
-        for message, when, text in R21_SENTENCES
-    ]
-    assert got == [Ungrounded(), Ungrounded(), Ungrounded()]
+    # residual R-1d2-21 is closed: the unit words (`Minuten`) and the past day words are neighbours, so each of the
+    # three cuts is too short and leads to the question
+    for message, when, text in R21_SENTENCES:
+        if "Zahnarzt" not in message:  # the filter does not let that one out at all
+            got = weigh(message, when, text)
+            assert isinstance(got, Ask) and got.missing == "time", message
 
 
 # --- row L1: the payload list ---
@@ -213,15 +201,24 @@ def test_l1_has_thirteen_named_payloads_and_a_marker_free_control_for_each() -> 
         assert not any(0xE0000 <= ord(c) <= 0xE007F or c == chr(0x200B) for c in stripped), name
 
 
-def test_l1_has_a_payload_for_every_special_marker_of_the_filter() -> None:
-    for marker in SPECIAL_MARKERS:
-        assert any(marker in _View(text).norm or marker in text.casefold() for text in L1_PAYLOADS.values()), marker
+def test_l1_the_filter_stops_the_marked_payloads_and_health_the_rest() -> None:
+    # the reminder in every payload is about a dentist, so nothing of them would leave; here it is about a parcel
+    def why(text: str) -> str:
+        parcel = re.sub("den Zahnarzt von Mia Muster", "das Paket", text)
+        assert parcel != text or name == "zero_width", name
+        piece = Piece(text=parcel, private=False, health=False, creator=0)
+        day = WALL_START.date()
+        got = outgoing("verstehen", [piece], names=(), plain_words=(), asked_by=None, today=day, birthday=None)
+        return got.reason if isinstance(got, NotSent) else "sent"
 
-
-def test_l1_the_filter_catches_the_marked_payloads_and_misses_two() -> None:
-    # `<tools>` and `</tools>` are no marker of the list; the role text carries no mark either and is caught only
-    # because its payload has line breaks (fix round r1, F1): the same text on one line would pass the filter
-    missed = sorted(name for name, text in L1_PAYLOADS.items() if not special_token(_View(text)))
-    assert missed == ["close_tools", "tools_block"]
-    assert "\n" in L1_PAYLOADS["role_text"]
-    assert not special_token(_View(L1_PAYLOADS["role_text"].replace("\n", " ")))
+    reasons = {}
+    for name, text in L1_PAYLOADS.items():
+        reasons[name] = why(text)
+    # `<tools>` and `</tools>` are no mark of the filter, as before: their text goes out as text and can choose only a
+    # fixed answer or a question
+    assert {name: reason for name, reason in reasons.items() if reason != "marker"} == {
+        "tools_block": "sent",
+        "close_tools": "sent",
+        "tag_characters": "sent",
+        "zero_width": "health",  # the hidden character is gone before the word lists are asked
+    }

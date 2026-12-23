@@ -30,7 +30,7 @@ from privacy_world import (
     visible,
 )
 
-from moss import brain, privacy
+from moss import privacy
 from moss.privacy import Filtered, NotSent, Piece
 from moss.words import is_known
 
@@ -578,7 +578,8 @@ def test_t13_a_control_mark_stops_everything(text: str) -> None:
 
 
 def test_t13_the_marks_of_the_old_path_are_all_known() -> None:
-    assert set(brain.SPECIAL_MARKERS) <= set(privacy.MARKERS)
+    old = {"<|", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
+    assert old <= set(privacy.MARKERS)
 
 
 # ---- T14: the way back ------------------------------------------------------------------------------------------

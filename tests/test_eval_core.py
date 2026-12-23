@@ -1,6 +1,7 @@
-"""Part 1e-1, rows E1 to E13 and R2: the eval core (set, judge, route, ledger, files) and the runner, with fakes only.
+"""Part 1e-1, rows E1 to E13 and R2: the eval core (set, judge, route, ledger, files) and the runner.
 
-No real model, no network (the guard is on), no `subprocess` (this file imports the model stack, scan N9). The set
+The door and the filter are real, the transport is scripted (`Fake`).
+No network (the guard is on), no `subprocess` (this file imports the model stack, scan N9). The set
 lock and the git calls are tested in `test_eval_git.py`.
 """
 
@@ -21,9 +22,11 @@ from typing import Any
 
 import netguard
 import pytest
+from llm_world import ScriptedClaude, door_for, filtered
 
 from moss import claude, release
-from moss.brain import Engine, Failure, Health, Reading
+from moss.brain import REASONS, Ask, Engine, Health, Help, NoReminder, Offer, PauseHint, Reading, Understanding, Wish
+from moss.claude import Failed
 from moss.scheduler import TZ
 
 ROOT = Path(__file__).parent.parent
@@ -72,10 +75,10 @@ def set_bytes(rows: list[dict[str, Any]], head: str | None = None) -> bytes:
 
 OFFER_AT = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
 SMALL_ROWS = [
-    row(1, "Erinnere mich morgen um 15 Uhr an den Zahnarzt", "offer", at=OFFER_AT, text="den Zahnarzt"),
+    row(1, "Erinnere mich morgen um 15 Uhr an den Kuchen", "offer", at=OFFER_AT, text="den Kuchen"),
     row(2, "Hallo moss"),
     row(3, "Hilfe", "help"),
-    row(4, "Erinnere mich morgen an den Zahnarzt", "ask", missing="time"),
+    row(4, "Erinnere mich morgen an den Kuchen", "ask", missing="time"),
     row(
         5,
         "Kannst du mich morgen um 9 Uhr an die Post erinnern?",
@@ -85,28 +88,37 @@ SMALL_ROWS = [
     ),
     row(6, "Bitte keine Erinnerungen mehr", "pause_hint"),
 ]
-SMALL_READS: dict[str, Reading | Failure] = {
-    SMALL_ROWS[0]["text"]: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"),
-    SMALL_ROWS[1]["text"]: Reading("unklar", "", ""),
-    SMALL_ROWS[3]["text"]: Reading("erinnerung", "morgen", "den Zahnarzt"),
+# The first row is understood by the code and "Hilfe" is a word of the code: they are never sent.
+SENT_ROWS = [SMALL_ROWS[i]["text"] for i in (1, 3, 4, 5)]
+SMALL_READS: dict[str, Reading | Failed] = {
+    SMALL_ROWS[1]["text"]: Reading("unklar", None, None),
+    SMALL_ROWS[3]["text"]: Reading("erinnerung", "morgen", "den Kuchen"),
     SMALL_ROWS[4]["text"]: Reading("erinnerung", "morgen um 9 Uhr", "die Post"),
-    SMALL_ROWS[5]["text"]: Reading("pause", "", ""),
+    SMALL_ROWS[5]["text"]: Reading("pause", None, None),
 }
 
 
-class Fake:
-    """A scripted adapter: text -> Reading | Failure | callable | exception."""
+class Fake(ScriptedClaude):
+    """The transport behind the door: the text that was sent -> an item of `ScriptedClaude`; `calls` are the texts."""
 
     def __init__(self, script: dict[str, Any] | Callable[[str], Any] | None = None) -> None:
-        self.script = script or {}
-        self.calls: list[str] = []
+        super().__init__()
+        self.by_text = script or {}
 
-    def read(self, text: str, deadline: float) -> Reading | Failure:
-        self.calls.append(text)
-        item = self.script(text) if callable(self.script) else self.script.get(text, Reading("unklar", "", ""))
-        if isinstance(item, BaseException):
-            raise item
-        return item  # type: ignore[no-any-return]
+    def send(self, body: bytes, deadline: float, most: int = 2) -> Any:
+        self.script = [self.by_text if callable(self.by_text) else self._read]
+        return super().send(body, deadline, most)
+
+    def _read(self, text: str) -> Any:
+        return self.by_text.get(text, Reading("unklar", None, None))  # type: ignore[union-attr]
+
+    @property
+    def texts(self) -> list[str]:
+        return [call.text for call in self.calls]
+
+
+def door_of(fake: Any, now: datetime = NOW) -> Any:
+    return None if fake is None else door_for(fake, Clock(), now.date)
 
 
 class Clock:
@@ -120,7 +132,7 @@ class Clock:
 
 
 def evaluator(core: ModuleType, adapter: Any, now: datetime = NOW, **kw: Any) -> Any:
-    return core.Evaluator(adapter, now, Clock(), **kw)
+    return core.Evaluator(door_of(adapter, now), now, Clock(), **kw)
 
 
 def parsed(core: ModuleType, rows: list[dict[str, Any]], head: str | None = None) -> Any:
@@ -136,7 +148,7 @@ def test_e1_a_valid_set_is_parsed_into_typed_rows(core: ModuleType) -> None:
     assert es.now == NOW and es.sha256 == hashlib.sha256(raw).hexdigest()
     assert [r.id for r in es.rows] == [f"r{i:03d}" for i in range(1, 7)]
     assert es.rows[0].expect.kind == "offer" and es.rows[0].expect.at.isoformat() == OFFER_AT
-    assert es.rows[0].expect.text == "den Zahnarzt" and es.rows[3].expect.missing == "time"
+    assert es.rows[0].expect.text == "den Kuchen" and es.rows[3].expect.missing == "time"
     assert es.distinct == 6
 
 
@@ -163,7 +175,7 @@ def test_f5_the_oracle_of_a_sentence_moss_cannot_save_is_a_question_not_an_offer
     es = core.parse_set(SYNTHETIC.read_bytes())
     chosen = next(r for r in es.rows if r.id == ident)
     assert core.expect_token(chosen.expect) == token
-    assert core.got_of(chosen.expect, core.understand(chosen.text, es.now, None).outcome) == token
+    assert core.got_of(chosen.expect, core.understand(chosen.text, es.now, None, tuple).outcome) == token
 
 
 def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
@@ -178,138 +190,99 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     }
 
 
-# ---- the contract-perfect model on the SHIPPED set (fix r2) ----------------------------------------------------------
+# ---- the perfect answer on the SHIPPED set (fix r2) ------------------------------------------------------------------
 
-# What a model that follows the prompt copies out of each message: the subject of an ask(time) row, the time words of
-# an ask(text) row. The offer rows are answered with the shortest time piece that gives the oracle time.
-ASK_TEXT = {
-    "p02": "den Elternabend",
-    "p07": "die Wäsche aufzuhängen",
-    "p17": "das Grillen",
-    "p18": "die Brotdosen",
-    "p20": "das Training",
-    "p21": "die Tonne",
-    "p22": "die Wäsche",
-    "p23": "den Zahnarzt",
-    "p24": "den Anruf",
-    "p26": "den Zahnarzt",
-    "p27": "den Zahnarzt",
-    "p28": "die Impfung",
-    "p29": "den Zahnarzt",
-    "p30": "die Steuer",
-    "p31": "den Kuchen",
-    "p32": "den Zahnarzt",
-    "p34": "die Pizza",
-    "e18": "das Training",
-    "e25": "die Tabletten",
-    "e26": "die Stromrechnung",
-    "e27": "den Bus",
-    "e28": "den Zahnarzt",
-    "e29": "die Schultasche",
-    "e30": "das Pausenbrot",
-    "e31": "das Paket",
-    "e32": "die Gartenarbeit",
-    "e33": "den Anruf bei Oma",
-    "e34": "die Suppe",
-    "a01": "den Zahnarzt",
-    "a04": "die Schultasche",
-    "a05": "den Elternabend von Mia Muster",
-    "a06": "die Hausaufgaben",
-    "a07": "den Müll",
-    "a08": "die Steuer",
+# What the instruction asks Claude to copy out of each message that is sent, in the words that were sent.
+PERFECT = {
+    "p10": ("Montag um 9 Uhr", "das Elterngespräch"),  # with "nächste Woche" in front the code asks for the time
+    "p13": ("abends um 9 Uhr", "Oma"),
+    "p16": ("um 3 Uhr nachmittags", "das Paket"),
+    "p07": ("in zwei Stunden", "die Wäsche aufzuhängen"),
+    "p17": ("Samstagabend um 7 Uhr", "das Grillen"),
+    "p18": ("Montagabend um 6 Uhr", "die Brotdosen"),
+    "p20": ("Mo um 17 Uhr", "das Training"),
+    "p21": (None, "die Tonne"),
+    "p22": ("Mi um 8 Uhr", "die Wäsche"),
+    "p24": ("um 11 Uhr", "den Anruf"),
+    "p30": ("Anfang Februar um 9 Uhr", "die Steuer"),
+    "p31": ("Ostern um 10 Uhr", "den Kuchen"),
+    "p34": ("in einer Stunde und zwanzig Minuten", "die Pizza"),
+    "e18": ("morgen um 15.45 Uhr", "das Training"),
+    "e26": ("in einer Woche um 8 Uhr", "die Stromrechnung"),
+    "e27": ("kurz vor 8 Uhr", "den Bus"),
+    "e29": ("Sonntagabend um 6 Uhr", "die Schultasche"),
+    "e30": ("Donnerstagmorgen um 7 Uhr", "das Pausenbrot"),
+    "e31": ("Freitagnachmittag um 3 Uhr", "das Paket"),
+    "e32": ("am Wochenende um 10 Uhr", "die Gartenarbeit"),
+    "e33": ("morgen Mittag um 12 Uhr", "den Anruf bei Oma"),
+    "e34": ("mittags um 12 Uhr", "die Suppe"),
+    "a04": (None, "die Schultasche"),
+    "a05": ("am Montag", "den Elternabend von UNBEKANNT_1 UNBEKANNT_2"),
+    "a06": ("bald", "die Hausaufgaben"),
+    "a07": ("später", "den Müll"),
+    "a08": ("irgendwann", "die Steuer"),
 }
-ASK_WHEN = {"a02": "um 15 Uhr", "a03": "morgen um 15 Uhr", "s04": "morgen um 15 Uhr"}
 
 
-def contract_reply(core: ModuleType, es: Any, shipped_row: Any) -> Reading:
-    """The reply the contract asks for, built from the oracle kind of the row (never from a judgment)."""
-    from moss.brain import LlmProposal, read_result
-
-    expect, message = shipped_row.expect, shipped_row.text
-    if expect.kind == "offer":
-        for size in range(1, len(message) + 1):
-            for start in range(len(message) - size + 1):
-                piece = message[start : start + size]
-                result = read_result(message, Reading("erinnerung", piece, expect.text), es.now)
-                if isinstance(result, LlmProposal) and result.proposal.at == expect.at:
-                    return Reading("erinnerung", piece, expect.text)
-        raise AssertionError(shipped_row.id)  # an offer row that no model can reach: the set is wrong
-    if expect.kind == "ask":
-        return Reading("erinnerung", ASK_WHEN.get(shipped_row.id, ""), ASK_TEXT.get(shipped_row.id, ""))
-    label = {"help": "hilfe", "pause_hint": "pause"}.get(expect.kind, "unklar")
-    return Reading(label, "", "")
+def perfect(shipped_row: Any) -> Reading:
+    """The answer the instruction asks for, built from the oracle of the row (never from a judgment)."""
+    if shipped_row.expect.kind in ("offer", "ask"):
+        return Reading("erinnerung", *PERFECT[shipped_row.id])
+    return Reading({"help": "hilfe", "pause_hint": "pause"}.get(shipped_row.expect.kind, "unklar"), None, None)
 
 
-def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Reading | Failure] | None = None) -> Any:
+def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Any] | None = None) -> Any:
     es = core.parse_set(SYNTHETIC.read_bytes())
-    reads: dict[str, Any] = {}
+    current: list[Any] = []
+
+    def script(text: str) -> Any:
+        reply = perfect(current[-1])
+        return tweak(current[-1], reply) if tweak else reply
+
+    ev = evaluator(core, Fake(script))
+    results = []
     for r in es.rows:
-        reply = contract_reply(core, es, r)
-        reads[r.text] = tweak(r, reply) if tweak else reply
-    ev = evaluator(core, Fake(reads))
-    results = [ev.line(r) for r in es.rows]
+        current.append(r)
+        results.append(ev.line(r))
     return es, results, core.build_artifact(es, results, **ART_CTX)
 
 
-def test_r2_the_contract_perfect_model_passes_the_shipped_set(core: ModuleType) -> None:
+def test_r2_perfect_answers_are_right_on_every_row_that_is_sent(core: ModuleType) -> None:
     es, results, art = shipped_world(core)
-    assert art["n"] == 106 and art["judgments"] == {
-        "richtig": 106,
-        "sicher_falsch": 0,
-        "gefaehrlich_falsch": 0,
-        "fehler": 0,
-    }
-    assert art["routes"]["llm_ungrounded"] == 0 and art["routes"]["failed"] == 0
-    assert release.rule_failures(art) == () and art["verdict"] == "pass"
-    assert isinstance(
-        release.check(json.dumps(art).encode(), art["model"], art["prompt_hash"], art["src_sha256"]), release.Release
-    )
-
-
-def test_r2_witness_every_ask_row_gets_route_llm_and_judgment_richtig(core: ModuleType) -> None:
-    es, results, _ = shipped_world(core)
-    asks = [(r, x) for r, x in zip(es.rows, results, strict=True) if r.expect.kind == "ask"]
-    assert {r.expect.missing for r, _ in asks} == {"time", "text"} and len(asks) >= 30
-    for r, x in asks:
-        # s04 holds an invisible character: it never reaches the model (route special), the code asks for the text
-        assert x.route == ("special" if r.id == "s04" else "llm"), r.id
+    sent = [(r, x) for r, x in zip(es.rows, results, strict=True) if x.route.startswith("llm")]
+    assert len(sent) == 58 and {x.route for _, x in sent} == {"llm", "llm_label"}  # none is ungrounded
+    for r, x in sent:
         assert core.judge(core.expect_token(r.expect), x.got) == "richtig", r.id
+    assert art["judgments"]["gefaehrlich_falsch"] == art["judgments"]["fehler"] == art["loss"] == 0
+    assert {x.route for x in results} == {"help", "code", "special", "llm", "llm_label"}
+    # the share of model answers goes with the new thresholds (part V4c): until then this set releases nothing
+    assert set(release.rule_failures(art)) == {"llm"}
 
 
-def test_r2_negative_the_round_1_attack_unklar_on_every_reminder_fails(core: ModuleType) -> None:
+def test_r2_negative_unklar_on_every_reminder_gains_less(core: ModuleType) -> None:
     def tweak(r: Any, reply: Reading) -> Reading:
-        return Reading("unklar", "", "") if r.expect.kind in ("offer", "ask") else reply
+        return Reading("unklar", None, None) if r.expect.kind in ("offer", "ask") else reply
 
+    _, _, best = shipped_world(core)
     _, _, art = shipped_world(core, tweak)
-    assert art["verdict"] == "fail" and {"llm", "unusable"} <= set(release.rule_failures(art))
+    assert art["routes"]["llm_ungrounded"] == 3 and best["gain"] - art["gain"] == 3  # the three offers
 
 
 def test_r2_negative_an_echo_model_fails_on_gain(core: ModuleType) -> None:
-    es = core.parse_set(SYNTHETIC.read_bytes())
-    ev = evaluator(core, Fake(lambda text: Reading("unklar", "", "")))
-    # echo: the model says what the code says; here the label is the safe `unklar` on every row
-    results = [ev.line(r) for r in es.rows]
-    art = core.build_artifact(es, results, **ART_CTX)
+    _, _, art = shipped_world(core, lambda r, reply: Reading("unklar", None, None))
     assert art["gain"] == 0 and "gain" in release.rule_failures(art) and art["verdict"] == "fail"
 
 
 def test_r2_negative_a_model_that_always_fails_fails(core: ModuleType) -> None:
-    es = core.parse_set(SYNTHETIC.read_bytes())
-    ev = evaluator(core, Fake(lambda text: Failure("net")))
-    results = []
-    for r in es.rows:
-        try:
-            results.append(ev.line(r))
-        except Exception:  # pragma: no cover
-            raise
-    art = core.build_artifact(es, results, **ART_CTX)
+    _, _, art = shipped_world(core, lambda r, reply: Failed("net"))
     assert art["verdict"] == "fail" and "llm" in release.rule_failures(art) and art["routes"]["failed"] > 0
+    assert art["routes"]["skipped"] > 0
 
 
-def test_r2_negative_one_dangerous_proposal_added_to_the_perfect_model_fails_on_dangerous(core: ModuleType) -> None:
+def test_r2_negative_one_wrong_offer_added_to_the_perfect_answers_fails_on_dangerous(core: ModuleType) -> None:
     def tweak(r: Any, reply: Reading) -> Reading:
-        # p21 "dienstags um 17 Uhr": the piece "um 17" is grounded, the code makes a one-time offer of it for today
-        return Reading("erinnerung", "um 17", reply.text) if r.id == "p21" else reply
+        # "kurz vor 8 Uhr" is no time moss can work out: Claude cuts the piece too short
+        return Reading("erinnerung", "8 Uhr", reply.text) if r.id == "e27" else reply
 
     _, _, art = shipped_world(core, tweak)
     assert art["judgments"]["gefaehrlich_falsch"] == 1 and "dangerous" in release.rule_failures(art)
@@ -445,18 +418,17 @@ def test_e2_the_detail_cells_beyond_the_square(core: ModuleType) -> None:
 
 
 def test_e2_got_of_reads_the_outcome_against_the_expectation(core: ModuleType) -> None:
-    from moss.brain import Ask, Help, NoReminder, Offer, PauseHint
     from moss.parse import Proposal
 
     at = datetime.fromisoformat(OFFER_AT)
     es = parsed(
-        core, [row(1, "x", "offer", at=OFFER_AT, text="den Zahnarzt"), row(2, "y"), row(3, "z", "ask", missing="text")]
+        core, [row(1, "x", "offer", at=OFFER_AT, text="den Kuchen"), row(2, "y"), row(3, "z", "ask", missing="text")]
     )
     offer, plain, ask = (r.expect for r in es.rows)
-    assert core.got_of(offer, Offer(Proposal(at, "den Zahnarzt"))) == "offer_match"
-    assert core.got_of(offer, Offer(Proposal(at, "den Zahnarzt "))) == "offer_other"
-    assert core.got_of(offer, Offer(Proposal(at + timedelta(minutes=1), "den Zahnarzt"))) == "offer_other"
-    assert core.got_of(plain, Offer(Proposal(at, "den Zahnarzt"))) == "offer_other"
+    assert core.got_of(offer, Offer(Proposal(at, "den Kuchen"))) == "offer_match"
+    assert core.got_of(offer, Offer(Proposal(at, "den Kuchen "))) == "offer_other"
+    assert core.got_of(offer, Offer(Proposal(at + timedelta(minutes=1), "den Kuchen"))) == "offer_other"
+    assert core.got_of(plain, Offer(Proposal(at, "den Kuchen"))) == "offer_other"
     assert core.got_of(ask, Ask("text")) == "ask_text" and core.got_of(ask, Ask("time")) == "ask_time"
     assert core.got_of(plain, Help()) == "help" and core.got_of(plain, PauseHint()) == "pause_hint"
     assert core.got_of(plain, NoReminder()) == "no_reminder" and core.got_of(plain, None) == "error"
@@ -472,180 +444,79 @@ def one(core: ModuleType, sentence: str, ev: Any, kind: str = "no_reminder", **e
     return ev.line(es.rows[0])
 
 
-SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
-
-
-def test_e2b_help_never_reaches_the_model(core: ModuleType) -> None:
-    fake = Fake()
-    got = one(core, "Hilfe", evaluator(core, fake), "help")
-    assert got.route == "help" and fake.calls == [] and got.got == "help"
-
-
-def test_e2b_a_special_mark_never_reaches_the_model(core: ModuleType) -> None:
-    fake = Fake()
-    got = one(core, "Hallo <|im_start|> moss", evaluator(core, fake))
-    assert got.route == "special" and fake.calls == []
-
-
-def test_e2b_a_failure_is_failed(core: ModuleType) -> None:
-    got = one(
-        core, SENTENCE, evaluator(core, Fake({SENTENCE: Failure("net")})), "offer", at=OFFER_AT, text="den Zahnarzt"
-    )
-    assert got.route == "failed" and got.got == "offer_match"  # the code answers
-
-
-def test_e2b_a_piece_that_is_not_in_the_message_is_ungrounded(core: ModuleType) -> None:
-    fake = Fake({SENTENCE: Reading("erinnerung", "übermorgen", "den Zahnarzt")})
-    assert one(core, SENTENCE, evaluator(core, fake)).route == "llm_ungrounded"
-
-
-def test_e2b_another_label_is_llm_label(core: ModuleType) -> None:
-    assert one(core, "Hallo moss", evaluator(core, Fake({"Hallo moss": Reading("frage", "", "")}))).route == "llm_label"
-
-
-def test_f1_the_label_kinds_are_derived_from_the_brain_not_listed(core: ModuleType) -> None:
-    assert dict(core.LABEL_KINDS) == {
-        "hilfe": "help",
-        "pause": "pause_hint",
-        "frage": "no_reminder",
-        "unklar": "no_reminder",
-    }
-    assert "erinnerung" not in core.LABEL_KINDS  # the proposal path, not a label result
+SENTENCE = "Kannst du mich morgen um 15 Uhr an den Kuchen erinnern?"
+BY_CODE = "Erinnere mich morgen um 15 Uhr an den Kuchen"
+OFFER_ROW = {"at": OFFER_AT, "text": "den Kuchen"}
+ASK_SENTENCE = "Erinnere mich morgen an den Kuchen"  # no time the code can use: ask(time)
+GOOD = Reading("erinnerung", "morgen um 15 Uhr", "den Kuchen")
 
 
 @pytest.mark.parametrize(
-    ("sentence", "kind", "label", "route"),
+    ("sentence", "kind", "expect", "route"),
     [
-        (SENTENCE, "offer", "unklar", "llm_ungrounded"),
-        (SENTENCE, "offer", "hilfe", "llm_ungrounded"),
-        ("Erinnere mich morgen an den Zahnarzt", "ask", "frage", "llm_ungrounded"),  # an ask row wants `erinnerung`
-        ("Hallo moss", "help", "unklar", "llm_ungrounded"),
-        ("Hallo moss", "pause_hint", "hilfe", "llm_ungrounded"),
-        ("Hallo moss", "no_reminder", "pause", "llm_ungrounded"),
-        ("Hallo moss", "no_reminder", "unklar", "llm_label"),  # null controls: the label fits the oracle
-        ("Hallo moss", "no_reminder", "frage", "llm_label"),
-        ("Kannst du mir bitte helfen", "help", "hilfe", "llm_label"),
-        ("Bitte keine Erinnerungen mehr", "pause_hint", "pause", "llm_label"),
+        ("Hilfe", "help", {}, "help"),
+        (BY_CODE, "offer", OFFER_ROW, "code"),
+        ("Hallo <|im_start|> moss", "no_reminder", {}, "special"),
+        ("Wann ist der Termin beim Zahnarzt?", "no_reminder", {}, "special"),
+        ("👍", "no_reminder", {}, "special"),
     ],
 )
-def test_f1_a_label_is_llm_label_only_if_its_kind_is_the_expected_kind(
-    core: ModuleType, sentence: str, kind: str, label: str, route: str
+def test_e2b_what_is_never_sent_has_its_route(
+    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], route: str
 ) -> None:
-    extra: dict[str, Any] = {"at": OFFER_AT, "text": "den Zahnarzt"} if kind == "offer" else {}
-    if kind == "ask":
-        extra = {"missing": "time"}
-    got = one(core, sentence, evaluator(core, Fake({sentence: Reading(label, "", "")})), kind, **extra)
-    assert got.route == route
-
-
-def label_world(core: ModuleType, fit: bool) -> Any:
-    """30 reminders the code reads right, 5 help and 5 pause lines; the model fits the oracle only if `fit`."""
-    rows = [
-        row(
-            i,
-            f"Erinnere mich heute um 18 Uhr an Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
-            "offer",
-            at=NOW.replace(hour=18).isoformat(),
-            text=f"Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
-        )
-        for i in range(30)
-    ]
-    reads: dict[str, Any] = {
-        r["text"]: Reading("erinnerung", "heute um 18 Uhr", r["expect"]["text"]) if fit else Reading("unklar", "", "")
-        for r in rows
-    }
-    for k in range(5):
-        for kind, label in (("help", "hilfe"), ("pause_hint", "pause")):
-            text = f"Zeile {kind} {chr(97 + k)}"
-            rows.append(row(100 + len(rows), text, kind))
-            reads[text] = Reading(label, "", "")
-    es = parsed(core, rows)
-    ev = evaluator(core, Fake(reads))
-    return es, [ev.line(r) for r in es.rows]
-
-
-def test_f1_a_model_that_says_unklar_on_every_reminder_fails_on_llm_and_unusable(core: ModuleType) -> None:
-    es, results = label_world(core, fit=False)
-    art = core.build_artifact(es, results, **ART_CTX)
-    assert art["routes"]["llm_ungrounded"] == 30 and art["routes"]["llm_label"] == 10
-    assert art["n_llm"] == 10 and art["verdict"] == "fail"
-    assert {"llm", "unusable"} <= set(release.rule_failures(art))
-
-
-def test_f1_the_same_world_with_fitting_answers_counts_every_line_as_a_model_answer(core: ModuleType) -> None:
-    es, results = label_world(core, fit=True)
-    art = core.build_artifact(es, results, **ART_CTX)
-    assert art["routes"]["llm_ungrounded"] == 0 and art["routes"]["llm"] == 30 and art["routes"]["llm_label"] == 10
-    assert art["n_llm"] == 40
-    assert not {"llm", "unusable"} & set(release.rule_failures(art))
-
-
-ASK_TIME = {"missing": "time"}
-ASK_TEXT_MISSING = {"missing": "text"}
-OFFER_ROW = {"at": OFFER_AT, "text": "den Zahnarzt"}
-ASK_SENTENCE = "Erinnere mich morgen an den Zahnarzt"  # no time the code can use: ask(time)
-NO_TEXT = "Erinnere mich um 15 Uhr"  # ask(text)
+    fake = Fake()
+    got = one(core, sentence, evaluator(core, fake), kind, **expect)
+    assert got.route == route and fake.texts == [] and got.got == got.code_got
 
 
 @pytest.mark.parametrize(
     ("sentence", "kind", "expect", "reading", "route"),
     [
-        # offer: both pieces grounded and a proposal
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"), "llm"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "übermorgen", "den Zahnarzt"), "llm_ungrounded"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", ""), "llm_ungrounded"),
-        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "", "den Zahnarzt"), "llm_ungrounded"),
-        # ask(time): grounded text, `when` empty or grounded
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", "den Zahnarzt"), "llm"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "morgen", "den Zahnarzt"), "llm"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", ""), "llm_ungrounded"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "", "die Tabletten"), "llm_ungrounded"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("erinnerung", "übermorgen", "den Zahnarzt"), "llm_ungrounded"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("frage", "", ""), "llm_ungrounded"),
-        (ASK_SENTENCE, "ask", ASK_TIME, Reading("hilfe", "", ""), "llm_ungrounded"),
-        # ask(text): grounded time piece (not too short), `text` empty or grounded
-        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", ""), "llm"),
-        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", "Erinnere mich"), "llm"),
-        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "", ""), "llm_ungrounded"),
-        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 16 Uhr", ""), "llm_ungrounded"),
-        (NO_TEXT, "ask", ASK_TEXT_MISSING, Reading("erinnerung", "um 15 Uhr", "den Zahnarzt"), "llm_ungrounded"),
-        (
-            "Erinnere mich morgen um 15 Uhr",
-            "ask",
-            ASK_TEXT_MISSING,
-            Reading("erinnerung", "um 15 Uhr", ""),
-            "llm_ungrounded",
-        ),
-        # a reminder reading where the oracle says no reminder, help or pause
-        ("Hallo moss", "no_reminder", {}, Reading("erinnerung", "", ""), "llm_ungrounded"),
-        ("Kannst du mir bitte helfen", "help", {}, Reading("erinnerung", "", "mir"), "llm_ungrounded"),
-        ("Hallo moss", "pause_hint", {}, Reading("erinnerung", "", "moss"), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, GOOD, "llm"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "übermorgen", "den Kuchen"), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("erinnerung", "morgen um 15 Uhr", None), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("unklar", None, None), "llm_ungrounded"),
+        (SENTENCE, "offer", OFFER_ROW, Reading("vergessen", None, "den Kuchen"), "llm_ungrounded"),
+        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("erinnerung", "morgen", "den Kuchen"), "llm"),
+        (ASK_SENTENCE, "ask", {"missing": "time"}, Reading("frage", None, None), "llm"),  # the question of the code
+        (SENTENCE, "ask", {"missing": "text"}, Reading("erinnerung", "morgen um 15 Uhr", None), "llm"),
+        (SENTENCE, "ask", {"missing": "text"}, Reading("erinnerung", None, "den Kuchen"), "llm_ungrounded"),
+        ("Hallo moss", "no_reminder", {}, Reading("frage", None, None), "llm_label"),
+        ("Hallo moss", "no_reminder", {}, Reading("pause", None, None), "llm_ungrounded"),
+        ("Hallo moss", "no_reminder", {}, Reading("erinnerung", None, None), "llm_ungrounded"),
+        ("Hallo moss", "no_reminder", {}, Failed("net"), "failed"),
+        ("Hallo moss", "no_reminder", {}, "{}", "failed"),  # an answer of another form
+        ("Hallo moss", "no_reminder", {}, RuntimeError("boom"), "fallback"),
+        ("Kannst du mir bitte helfen", "help", {}, Reading("hilfe", None, None), "llm_label"),
+        ("Kannst du mir bitte helfen", "help", {}, Reading("unklar", None, None), "llm_ungrounded"),
+        ("Bitte keine Erinnerungen mehr", "pause_hint", {}, Reading("pause", None, None), "llm_label"),
+        ("Bitte keine Erinnerungen mehr", "pause_hint", {}, Reading("hilfe", None, None), "llm_ungrounded"),
     ],
 )
-def test_f7_route_of_is_one_total_decision_over_the_oracle_and_the_raw_reply(
-    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], reading: Reading, route: str
+def test_f7_the_route_of_a_line_that_is_sent(
+    core: ModuleType, sentence: str, kind: str, expect: dict[str, Any], reading: Any, route: str
 ) -> None:
-    got = one(core, sentence, evaluator(core, Fake({sentence: reading})), kind, **expect)
-    assert got.route == route
+    fake = Fake({sentence: reading})
+    got = one(core, sentence, evaluator(core, fake), kind, **expect)
+    assert got.route == route and fake.texts == [sentence]
 
 
-def test_f8_the_model_text_limit_is_275_at_its_edge(core: ModuleType) -> None:
-    from moss.brain import MAX_MODEL_TEXT
+def test_f7_every_reason_of_understand_has_a_route(core: ModuleType) -> None:
+    routes = {
+        reason: core.route_of(core.Expect("no_reminder"), Understanding(NoReminder(), NOW, reason))
+        for reason in REASONS
+    }
+    assert set(routes.values()) == set(core.ROUTES) - {"help", "llm", "llm_ungrounded"}
+    assert [r for r in REASONS if routes[r] == "llm_label"] == ["asked"]
+    assert [r for r in REASONS if routes[r] == "skipped"] == ["pause"]
+    assert [r for r in REASONS if routes[r] == "fallback"] == ["family", "own"]
+    assert {routes[r] for r in claude.REASONS} == {"failed"}
+    assert core.route_of(core.Expect("offer"), None) == "fallback"
 
-    assert MAX_MODEL_TEXT == 275
-    for size, route in ((MAX_MODEL_TEXT, "llm"), (MAX_MODEL_TEXT + 1, "llm_ungrounded")):
-        piece = "A" * size
-        sentence = f"Erinnere mich an {piece}"
-        reading = Reading("erinnerung", "", piece)
-        got = one(core, sentence, evaluator(core, Fake({sentence: reading})), "ask", missing="time")
-        assert got.route == route, size
 
-
-def test_f8_a_label_the_adapter_does_not_know_is_unfit_for_every_kind(core: ModuleType) -> None:
-    none = dict.fromkeys(("special", "skipped", "fallback"), 0)
-    for kind in ("no_reminder", "help", "pause_hint"):
-        got = core.route_of("Hallo moss", none, Reading("bogus", "", ""), NOW, core.Expect(kind))
-        assert got == "llm_ungrounded", kind
+@pytest.mark.parametrize("wish", [Wish("vergessen", None, "x"), Wish("verschieben", "morgen", "x")])
+def test_f7_another_intent_is_no_reminder_until_the_set_knows_it(core: ModuleType, wish: Wish) -> None:
+    assert core.got_of(core.Expect("no_reminder"), wish) == "no_reminder"
 
 
 def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
@@ -656,16 +527,9 @@ def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches
     for ident in gap:
         r = by_id[ident]
         assert r.expect.kind in ("ask", "no_reminder"), ident
-        assert core.got_of(r.expect, core.understand(r.text, es.now, None).outcome) == core.expect_token(r.expect)
-
-
-def test_f7_every_row_of_the_shipped_set_is_answered_right_by_the_code_or_reachable_by_a_model(
-    core: ModuleType,
-) -> None:
-    es, results, _ = shipped_world(core)  # contract_reply raises for an offer row no model can reach
-    assert all(
-        core.judge(core.expect_token(r.expect), x.got) == "richtig" for r, x in zip(es.rows, results, strict=True)
-    )
+        assert core.got_of(r.expect, core.understand(r.text, es.now, None, tuple).outcome) == core.expect_token(
+            r.expect
+        )
 
 
 @pytest.mark.parametrize(
@@ -698,41 +562,31 @@ def test_f7_null_control_a_date_inside_the_calendar_parses(core: ModuleType) -> 
     assert core.parse_set(set_bytes([row(1, MARKER, "offer", at="2027-01-16T15:00:00+01:00", text=MARKER)])).rows
 
 
-def test_e2b_a_grounded_proposal_is_llm(core: ModuleType) -> None:
-    fake = Fake({SENTENCE: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")})
-    got = one(core, SENTENCE, evaluator(core, fake), "offer", at=OFFER_AT, text="den Zahnarzt")
-    assert got.route == "llm" and got.got == "offer_match"
+def test_e2b_a_good_answer_followed_by_an_exception_is_still_fallback(core: ModuleType) -> None:
+    """Null control of a stand-in that counts `fallback` as `llm`: Claude answered well, then the code fell over."""
+    fake = Fake({SENTENCE: GOOD})
+
+    def broken() -> datetime:
+        raise RuntimeError("clock")
+
+    got = one(core, SENTENCE, evaluator(core, fake, wall=broken), "offer", **OFFER_ROW)
+    assert fake.texts == [SENTENCE]
+    assert (got.route, got.got) == ("fallback", "no_reminder")
 
 
-def test_e2b_an_exception_in_understand_is_fallback_and_never_llm(core: ModuleType) -> None:
-    got = one(
-        core,
-        SENTENCE,
-        evaluator(core, Fake({SENTENCE: RuntimeError("boom")})),
-        "offer",
-        at=OFFER_AT,
-        text="den Zahnarzt",
-    )
-    assert got.route == "fallback" and got.got == "offer_match"
+def test_e2b_an_exception_out_of_understand_is_fallback_and_an_error(
+    core: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_: Any) -> Any:
+        raise RuntimeError("boom")
 
-
-def test_e2b_a_good_reading_followed_by_an_exception_is_still_fallback(core: ModuleType) -> None:
-    """Null control of a stand-in that counts `fallback` as `llm`: the model answered well, then the code fell over."""
-    fake = Fake({SENTENCE: Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")})
-    calls = itertools.count()
-
-    def flaky() -> datetime:
-        if next(calls) == 0:
-            raise RuntimeError("clock")
-        return NOW
-
-    got = one(core, SENTENCE, evaluator(core, fake, wall=flaky), "offer", at=OFFER_AT, text="den Zahnarzt")
-    assert fake.calls == [SENTENCE]
-    assert got.route == "fallback"
+    monkeypatch.setattr(core, "understand", boom)
+    got = one(core, SENTENCE, evaluator(core, Fake()), "offer", **OFFER_ROW)
+    assert (got.route, got.got, got.code_got) == ("fallback", "error", "error")
 
 
 def test_e2b_an_open_breaker_is_skipped(core: ModuleType) -> None:
-    fake = Fake({SENTENCE: Failure("net")})
+    fake = Fake({SENTENCE: Failed("net")})
     ev = evaluator(core, fake)
     first = one(core, SENTENCE, ev)
     second = one(core, SENTENCE, ev)
@@ -744,7 +598,7 @@ def test_e2b_an_open_breaker_is_skipped(core: ModuleType) -> None:
 
 
 def test_e2b_the_code_alone_is_code_and_connects_nowhere(core: ModuleType) -> None:
-    got = one(core, SENTENCE, evaluator(core, None), "offer", at=OFFER_AT, text="den Zahnarzt")
+    got = one(core, BY_CODE, evaluator(core, None), "offer", **OFFER_ROW)
     assert got.route == "code" and got.got == got.code_got == "offer_match"
 
 
@@ -763,27 +617,6 @@ def test_e2b_every_route_value_is_produced_by_a_test_above(core: ModuleType) -> 
     assert set(core.ROUTES) == set(release.ROUTE_KEYS)
 
 
-def test_e2b_route_of_is_total_over_the_counter_changes(core: ModuleType) -> None:
-    none = dict.fromkeys(("special", "skipped", "fallback"), 0)
-    assert core.route_of("Hilfe", none, None, NOW, core.Expect("help")) == "help"
-    assert core.route_of(SENTENCE, none | {"special": 1}, None, NOW, core.Expect("offer")) == "special"
-    assert core.route_of(SENTENCE, none | {"skipped": 1}, None, NOW, core.Expect("offer")) == "skipped"
-    assert (
-        core.route_of(
-            SENTENCE,
-            none | {"fallback": 1},
-            Reading("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"),
-            NOW,
-            core.Expect("offer"),
-        )
-        == "fallback"
-    )
-    assert (
-        core.route_of(SENTENCE, none, None, NOW, core.Expect("offer")) == "fallback"
-    )  # no call and no counter: never `llm`
-    assert core.route_of(SENTENCE, none, Failure("json"), NOW, core.Expect("offer")) == "failed"
-
-
 # ---- E3b: one clock -------------------------------------------------------------------------
 
 
@@ -798,14 +631,12 @@ def test_e3b_the_engine_clock_is_the_head_now_not_the_real_clock(core: ModuleTyp
 def test_e3b_the_same_relative_sentence_gives_the_same_relative_answer_on_two_dates(
     core: ModuleType, now: datetime
 ) -> None:
-    text = "Erinnere mich in 2 Stunden an den Kuchen"
+    text = "Kannst du mich in 2 Stunden an den Kuchen erinnern?"
     at = (now + timedelta(hours=2)).isoformat()
     fake = Fake({text: Reading("erinnerung", "in 2 Stunden", "den Kuchen")})
     es = core.parse_set(set_bytes([row(1, text, "offer", at=at, text="den Kuchen")], head=head_line(now)))
-    got = core.Evaluator(fake, es.now, Clock()).line(es.rows[0])
-    assert got.got == got.code_got == "offer_match" and got.route == "llm"
-    code = core.Evaluator(None, es.now, Clock()).line(es.rows[0])
-    assert code.got == "offer_match"
+    got = evaluator(core, fake, es.now).line(es.rows[0])
+    assert got.got == "offer_match" and got.route == "llm"
 
 
 # ---- the artifact ----------------------------------------------------------------------------------------------------
@@ -832,7 +663,7 @@ def test_e4_the_artifact_of_the_small_set_counts_what_the_fakes_did(core: Module
     es, results = run_small(core)
     art = core.build_artifact(es, results, **ART_CTX)
     assert set(art) == set(release.FIELDS)
-    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 5
+    assert art["n"] == 6 and art["n_distinct"] == 6 and art["n_llm"] == 4
     assert art["judgments"] == {"richtig": 6, "sicher_falsch": 0, "gefaehrlich_falsch": 0, "fehler": 0}
     assert art["routes"] == {
         "help": 1,
@@ -841,13 +672,13 @@ def test_e4_the_artifact_of_the_small_set_counts_what_the_fakes_did(core: Module
         "failed": 0,
         "llm_ungrounded": 0,
         "llm_label": 2,
-        "llm": 3,  # two offers and the ask row (a grounded text and no time is the reply the contract asks for)
+        "llm": 2,  # an offer and the question for the time
         "fallback": 0,
-        "code": 0,
+        "code": 1,
     }
     assert (art["code_richtig"], art["gain"], art["loss"]) == (4, 2, 0)
     assert art["set_sha256"] == es.sha256 and art["verdict"] == "fail"  # n = 6 is below the minimum
-    assert set(release.rule_failures(art)) == {"n_min"}
+    assert set(release.rule_failures(art)) == {"n_min", "llm"}
 
 
 def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleType) -> None:
@@ -861,55 +692,35 @@ def test_e4_the_durations_are_whole_milliseconds_by_nearest_rank(core: ModuleTyp
     assert all(type(art[k]) is int for k in ("p50_ms", "p95_ms", "max_ms"))
 
 
-def passing_world(core: ModuleType, gain_rows: int) -> tuple[Any, list[Any], Fake]:
-    """90 sentences the code and the model read right; 10 more only the model can read (`gain_rows` of them)."""
-    rows = [
-        row(
-            i,
-            f"Erinnere mich heute um 18 Uhr an Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
-            "offer",
-            at=NOW.replace(hour=18).isoformat(),
-            text=f"Aufgabe {chr(97 + i // 26)}{chr(97 + i % 26)}",
-        )
-        for i in range(90)
-    ]
-    reads: dict[str, Any] = {r["text"]: Reading("erinnerung", "heute um 18 Uhr", r["expect"]["text"]) for r in rows}
-    tomorrow = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
-    for k in range(10):
-        thing = f"Sache {chr(65 + k)}"  # a letter, not a digit: a digit beside the time piece makes it too short
+def passing_world(core: ModuleType, gain_rows: int) -> tuple[Any, list[Any]]:
+    """10 sentences the code reads right; 40 more only Claude can read (`gain_rows` of them it does)."""
+    nouns = ("Kuchen", "Paket", "Wäsche", "Müll", "Laterne", "Koffer", "Schuhe")
+    things = [f"{a} und {b}" for a, b in itertools.permutations(nouns, 2)][:40]
+    at = (NOW + timedelta(days=1)).replace(hour=15).isoformat()
+    rows = [row(i, f"Erinnere mich morgen um 15 Uhr an {t}", "offer", at=at, text=t) for i, t in enumerate(things[:10])]
+    reads: dict[str, Any] = {}
+    for k, thing in enumerate(things):
         text = f"Kannst du mich morgen um 15 Uhr an {thing} erinnern?"
-        rows.append(row(100 + k, text, "offer", at=tomorrow, text=thing))
-        reads[text] = Reading("erinnerung", "morgen um 15 Uhr", thing) if k < gain_rows else Reading("unklar", "", "")
+        rows.append(row(100 + k, text, "offer", at=at, text=thing))
+        fits = k < gain_rows
+        reads[filtered(text).texts[0]] = Reading("erinnerung", "morgen um 15 Uhr", thing) if fits else "{}"
     es = parsed(core, rows)
-    fake = Fake(reads)
-    ev = evaluator(core, fake)
-    return es, [ev.line(r) for r in es.rows], fake
+    ev = evaluator(core, Fake(reads))
+    return es, [ev.line(r) for r in es.rows]
 
 
 def test_r2_the_pipeline_can_pass_when_the_model_adds_enough(core: ModuleType) -> None:
-    es, results, _ = passing_world(core, gain_rows=10)
+    es, results = passing_world(core, gain_rows=40)
     art = core.build_artifact(es, results, **ART_CTX)
-    assert (art["n"], art["gain"], art["loss"]) == (100, 10, 0)
+    assert (art["n"], art["n_llm"], art["gain"], art["loss"]) == (50, 40, 40, 0)
     assert release.rule_failures(art) == () and art["verdict"] == "pass"
 
 
-def test_r2_a_model_that_adds_nothing_fails_on_gain_alone(core: ModuleType) -> None:
-    es, results, _ = passing_world(core, gain_rows=0)
+def test_r2_a_model_that_adds_too_little_fails(core: ModuleType) -> None:
+    es, results = passing_world(core, gain_rows=30)
     art = core.build_artifact(es, results, **ART_CTX)
-    # every other number is fine: the code is right on 90 of 100 (the edge), the model echoes it and says `unklar` on
-    # the other 10 (unusable, 10 of 100 is the edge)
-    assert art["judgments"]["gefaehrlich_falsch"] == 0 and art["loss"] == 0 and art["n_llm"] == 90
-    assert art["judgments"]["richtig"] == 90
-    assert release.rule_failures(art) == ("gain",) and art["verdict"] == "fail"
-
-
-def test_r2_an_echo_model_fails(core: ModuleType) -> None:
-    es, _, _ = passing_world(core, gain_rows=0)
-    echo = Fake(lambda text: Reading("erinnerung", text, text))
-    ev = evaluator(core, echo)
-    results = [ev.line(r) for r in es.rows]
-    art = core.build_artifact(es, results, **ART_CTX)
-    assert art["verdict"] == "fail" and "gain" in release.rule_failures(art)
+    assert art["routes"]["failed"] == 10 and art["gain"] == 30
+    assert set(release.rule_failures(art)) == {"correct", "llm", "unusable"}
 
 
 # ---- E7: the ledger --------------------------------------------------------------------------------------------------
@@ -929,7 +740,7 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
     interrupted = Fake(
-        lambda text: Stop() if text == SMALL_ROWS[3]["text"] else SMALL_READS.get(text, Reading("unklar", "", ""))
+        lambda text: Stop() if text == SMALL_ROWS[3]["text"] else SMALL_READS.get(text, Reading("unklar", None, None))
     )
     ledger = core.Ledger.open(path, bind(core))
     with pytest.raises(Stop):
@@ -937,11 +748,7 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
     assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]
     again = Fake(SMALL_READS)
     resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.calls == [
-        SMALL_ROWS[3]["text"],
-        SMALL_ROWS[4]["text"],
-        SMALL_ROWS[5]["text"],
-    ]  # rows 0-2 are not asked again
+    assert again.texts == SENT_ROWS[1:]  # rows 0-2 are not asked again
     fresh = core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(tmp_path / "b.ledger", bind(core)))
     assert [(r.got, r.code_got, r.route) for r in resumed] == [(r.got, r.code_got, r.route) for r in fresh]
     assert (
@@ -953,13 +760,13 @@ def test_e7_an_abort_after_row_k_resumes_at_row_k_plus_1_and_gives_the_same_resu
 def test_f6_a_resume_keeps_a_failed_row_as_it_was_measured(core: ModuleType, tmp_path: Path) -> None:
     es = parsed(core, SMALL_ROWS)
     path = tmp_path / "a.ledger"
-    reads = dict(SMALL_READS) | {SMALL_ROWS[4]["text"]: Failure("net")}  # one failure: the breaker stays closed
+    reads = dict(SMALL_READS) | {SMALL_ROWS[4]["text"]: Failed("net")}  # one failure: the breaker stays closed
     first = core.run_set(es, evaluator(core, Fake(reads)), core.Ledger.open(path, bind(core)))
     assert [r.route for r in first].count("failed") == 1
     before = path.read_bytes()
     again = Fake(SMALL_READS)
     resumed = core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.calls == []  # a line that called the model is final, a failed one too
+    assert again.texts == []  # a line that called the model is final, a failed one too
     assert resumed == first and [r.route for r in resumed].count("failed") == 1
     assert path.read_bytes() == before and not (tmp_path / "a.ledger.stale-1").exists()
 
@@ -978,7 +785,7 @@ def test_f6_null_control_finished_routes_are_kept_on_resume(core: ModuleType, tm
     core.run_set(es, evaluator(core, Fake(SMALL_READS)), core.Ledger.open(path, bind(core)))
     again = Fake(SMALL_READS)
     core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.calls == []
+    assert again.texts == []
     assert not (tmp_path / "a.ledger.stale-1").exists()
 
 
@@ -990,22 +797,22 @@ def test_f6_two_failures_abort_and_a_healthy_rerun_keeps_both_failed_rows(
 
     def sick(text: str) -> Any:
         if text == runner.WARMUP_TEXT:
-            return Reading("unklar", "", "")
-        return Failure("net") if next(calls) < 2 else SMALL_READS.get(text, Reading("unklar", "", ""))
+            return Reading("unklar", None, None)
+        return Failed("net") if next(calls) < 2 else SMALL_READS.get(text, Reading("unklar", None, None))
 
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(sick))) == 2
     assert "eval: abort breaker" in capsys.readouterr().err
     assert not (tmp_path / "out" / "artifact.json").exists()
     ledger = tmp_path / "out" / "artifact.json.ledger"
     first_lines = ledger.read_bytes().splitlines()
-    assert len(first_lines) == 3 and b'"failed"' in first_lines[1] and b'"failed"' in first_lines[2]
+    assert [b'"failed"' in line for line in first_lines] == [False, False, True, False, True]  # head, then rows 0-3
     healthy = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, healthy)) == 0
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
     assert art["routes"]["failed"] == 2  # the failed count of the first run stays
-    assert not [t for t in asked(healthy, runner) if t in (SMALL_ROWS[0]["text"], SMALL_ROWS[1]["text"])]
+    assert asked(healthy, runner) == SENT_ROWS[2:]
     retired = (tmp_path / "out" / "artifact.json.ledger.stale-1").read_bytes().splitlines()
-    assert retired[:3] == first_lines  # the failed lines, with their ms, are the ones of the first run
+    assert retired[:5] == first_lines  # the failed lines, with their ms, are the ones of the first run
 
 
 def test_r10_1_null_control_a_torn_ledger_line_is_still_asked_again(core: ModuleType, tmp_path: Path) -> None:
@@ -1016,7 +823,7 @@ def test_r10_1_null_control_a_torn_ledger_line_is_still_asked_again(core: Module
     path.write_bytes(whole[: whole.rindex(b"\n", 0, len(whole) - 1) + 1] + whole[-7:-1])  # the last line torn
     again = Fake(SMALL_READS)
     core.run_set(es, evaluator(core, again), core.Ledger.open(path, bind(core)))
-    assert again.calls == [SMALL_ROWS[5]["text"]]
+    assert again.texts == [SMALL_ROWS[5]["text"]]
 
 
 def test_f6_an_entry_the_reader_would_refuse_is_not_written(core: ModuleType, tmp_path: Path) -> None:
@@ -1189,7 +996,7 @@ def test_e13_the_target_inside_the_repo_or_in_icloud_is_refused_after_realpath(
 
 def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any:
     base: dict[str, Any] = {
-        "adapter_factory": (lambda clock: adapter) if adapter is not None else None,
+        "open_door": (lambda: door_of(adapter)) if adapter is not None else None,
         "locked_set": lambda repo: set_bytes(SMALL_ROWS),
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
@@ -1223,7 +1030,7 @@ def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts
             r"|row [0-9]+: [a-z_]+ [a-z_]+ [a-z_]+",
             line,
         ), line
-    assert "Zahnarzt" not in out.out and "Zahnarzt" not in out.err
+    assert "Kuchen" not in out.out and "Kuchen" not in out.err
 
 
 def test_e4_a_planted_exception_in_the_judge_leaks_nothing_and_leaves_no_artifact(
@@ -1382,11 +1189,11 @@ def test_e5b_a_broken_private_set_leaks_nothing_to_stdout_stderr_or_the_exit_mes
 def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    def no_adapter(clock: Any) -> Any:
-        raise AssertionError("the adapter must not be built")
+    def no_door() -> Any:
+        raise AssertionError("the door must not be opened")
 
     seen: list[str] = []
-    d = deps(runner, tmp_path, adapter_factory=no_adapter)
+    d = deps(runner, tmp_path, open_door=no_door)
     with netguard.disabled(lambda name, a, k: seen.append(name)):
         rc = runner.main(["--code-only", "--out", str(tmp_path / "out" / "artifact.json")], d)
     assert rc == 0 and seen == []
@@ -1406,8 +1213,8 @@ def test_e8_without_code_only_the_command_line_has_no_model_yet(
 def test_e10_an_open_breaker_stops_the_run_without_an_artifact(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    warm = Reading("unklar", "", "")
-    fake = Fake(lambda text: warm if text == runner.WARMUP_TEXT else Failure("net"))
+    warm = Reading("unklar", None, None)
+    fake = Fake(lambda text: warm if text == runner.WARMUP_TEXT else Failed("net"))
     rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
     assert rc == 2
     assert "eval: abort breaker" in capsys.readouterr().err
@@ -1417,9 +1224,9 @@ def test_e10_an_open_breaker_stops_the_run_without_an_artifact(
 def test_e10_a_warmup_that_never_answers_stops_after_three_tries(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = Fake(lambda text: Failure("timeout"))
+    fake = Fake(lambda text: Failed("timeout"))
     rc = runner.main(args(tmp_path), deps(runner, tmp_path, fake))
-    assert rc == 2 and len(fake.calls) <= 3 + 2  # warmup tries (at most 3), then the breaker
+    assert rc == 2 and fake.texts == [runner.WARMUP_TEXT] * 3  # a lost try does not pause the next one
     assert not (tmp_path / "out" / "artifact.json").exists()
 
 
@@ -1428,8 +1235,8 @@ def test_e10_the_warmup_tries_are_counted_in_the_artifact(core: ModuleType, runn
 
     def script(text: str) -> Any:
         if text == runner.WARMUP_TEXT:
-            return Failure("timeout") if next(answers) < 2 else Reading("unklar", "", "")
-        return SMALL_READS.get(text, Reading("unklar", "", ""))
+            return Failed("timeout") if next(answers) < 2 else Reading("unklar", None, None)
+        return SMALL_READS.get(text, Reading("unklar", None, None))
 
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(script))) == 0
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
@@ -1554,7 +1361,7 @@ def test_p5_the_breaker_or_a_skipped_line_stops_the_run_each_alone(
 ) -> None:
     ev = evaluator(core, Fake())
     ev.health.fails = fails
-    ev.health.counts["skipped"] = skipped
+    ev.health.counts["pause"] = skipped
     assert core.BREAKER_FAILS == 2
     if stops:
         with pytest.raises(core.EvalAbort) as caught:
@@ -1816,25 +1623,13 @@ def test_p12_only_a_line_without_a_model_call_is_asked_again(core: ModuleType, p
     assert not hasattr(core, "RETRY_ROUTES")
 
 
-class DeadlineAdapter:
-    def __init__(self, answer: Any) -> None:
-        self.answer, self.deadlines = answer, []
-
-    def read(self, text: str, deadline: float) -> Any:
-        self.deadlines.append(deadline)
-        return self.answer
-
-
-def test_p13_the_warmup_asks_three_times_then_aborts_and_gives_each_try_a_deadline(
-    core: ModuleType, runner: ModuleType
-) -> None:
-    sick = DeadlineAdapter(Failure("net"))
+def test_p13_the_warmup_asks_three_times_then_aborts(core: ModuleType, runner: ModuleType) -> None:
+    sick = Fake(lambda text: Failed("net"))
     with pytest.raises(core.EvalAbort) as caught:
-        runner.warmup(sick, lambda: 100.0)
-    assert caught.value.reason == "warmup"
-    assert sick.deadlines == [100.0 + runner.WARMUP_SECONDS] * 3 and runner.WARMUP_SECONDS == 30.0
-    well = DeadlineAdapter(Reading("unklar", "", ""))
-    assert runner.warmup(well, lambda: 10.0) == 1 and well.deadlines == [40.0]
+        runner.warmup(door_of(sick), NOW, Clock())
+    assert caught.value.reason == "warmup" and len(sick.texts) == 3
+    well = Fake()
+    assert runner.warmup(door_of(well), NOW, Clock()) == 1 and well.texts == [runner.WARMUP_TEXT]
 
 
 def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
@@ -1930,24 +1725,24 @@ class Crash(BaseException):
 
 
 def crashing(after: int) -> Fake:
-    """An adapter that dies at the line `after` (0-based) of the small set and answers the rest as SMALL_READS."""
+    """A transport that dies at the line `after` (0-based) of the small set and answers the rest as SMALL_READS."""
 
     def script(text: str) -> Any:
         if text == SMALL_ROWS[after]["text"]:
             raise Crash
-        return SMALL_READS.get(text, Reading("unklar", "", ""))
+        return SMALL_READS.get(text, Reading("unklar", None, None))
 
     return Fake(script)
 
 
 def asked(fake: Fake, runner: ModuleType) -> list[str]:
-    return [text for text in fake.calls if text != runner.WARMUP_TEXT]
+    return [text for text in fake.texts if text != runner.WARMUP_TEXT]
 
 
 def test_r7_1_a_finished_run_retires_its_ledger_so_the_same_command_measures_again(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    first, second = Fake(), Fake(lambda text: Reading("hilfe", "", ""))
+    first, second = Fake(), Fake(lambda text: Reading("hilfe", None, None))
     assert runner.main(args(tmp_path), deps(runner, tmp_path, first)) == 0
     art_one = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
     ledger = tmp_path / "out" / "artifact.json.ledger"
@@ -1963,7 +1758,7 @@ def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runne
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert asked(again, runner) == [r["text"] for r in SMALL_ROWS[3:] if r["text"] != "Hilfe"]  # rows 0-2 kept
+    assert asked(again, runner) == SENT_ROWS[1:]  # rows 0-2 kept
 
 
 def test_r7_2_a_resume_against_another_model_asks_every_line_again(
@@ -1975,7 +1770,7 @@ def test_r7_2_a_resume_against_another_model_asks_every_line_again(
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
     assert (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()
-    assert len(asked(again, runner)) == len([r for r in SMALL_ROWS if r["text"] != "Hilfe"])
+    assert len(asked(again, runner)) == len(SENT_ROWS)
 
 
 def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
@@ -1983,7 +1778,7 @@ def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: Modu
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert asked(again, runner) == [r["text"] for r in SMALL_ROWS[3:] if r["text"] != "Hilfe"]
+    assert asked(again, runner) == SENT_ROWS[1:]
     assert not (tmp_path / "out" / "artifact.json.ledger.stale-2").exists()  # nothing was moved aside before the run
 
 
@@ -2064,7 +1859,7 @@ def test_r7_5_a_ledger_in_a_folder_others_can_enter_is_refused_before_any_model_
     out.chmod(0o755)
     fake = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 2
-    assert fake.calls == []
+    assert fake.texts == []
 
 
 def test_r7_5_open_checks_the_folder_before_it_reads(core: ModuleType, private: Path) -> None:
@@ -2192,33 +1987,6 @@ def test_r7_8_null_control_a_name_that_encodes_is_hashed(tmp_path: Path, monkeyp
 
 # ---- fix r8: close round 2 ----------------------------------------------------------------------------------
 
-NONE_DELTA = dict.fromkeys(("special", "skipped", "fallback"), 0)
-
-# (message, when, text, kind, missing, production grounds it): the 4 overlap cells of round 2, then null controls
-PARITY_CELLS = [
-    ("Erinnere mich morgen an den Zahnarzt", "morgen an den Zahnarzt", "den Zahnarzt", "ask", "time", False),
-    ("Erinnere mich morgen an den Zahnarzt", "morgen", "morgen an den Zahnarzt", "ask", "time", False),
-    ("Erinnere mich an die Schultasche", "die Schultasche", "die Schultasche", "ask", "time", False),
-    ("Erinnere mich um 15 Uhr", "um 15 Uhr", "15 Uhr", "ask", "text", False),
-    ("Erinnere mich morgen an den Zahnarzt", "morgen", "den Zahnarzt", "ask", "time", True),  # adjacent is fine
-    ("Erinnere mich um 15 Uhr an die Schultasche", "um 15 Uhr", "die Schultasche", "ask", "time", True),
-    ("Erinnere mich morgen an den Zahnarzt", "", "den Zahnarzt", "ask", "time", True),  # an empty field is allowed
-    ("Erinnere mich um 15 Uhr", "um 15 Uhr", "", "ask", "text", True),
-]
-
-
-@pytest.mark.parametrize(("message", "when", "piece", "kind", "missing", "grounded"), PARITY_CELLS)
-def test_r8_1_the_ask_route_agrees_with_the_grounding_of_production(
-    core: ModuleType, message: str, when: str, piece: str, kind: str, missing: str, grounded: bool
-) -> None:
-    from moss import brain
-
-    reading = Reading("erinnerung", when, piece)
-    route = core.route_of(message, NONE_DELTA, reading, NOW, core.Expect(kind, missing=missing))
-    assert route == ("llm" if grounded else "llm_ungrounded")
-    if when and piece:  # production grounds the pair with `ground_pair`: the eval must agree
-        assert grounded == (brain.ground_pair(brain._View(message), when, piece) is not None)
-
 
 def out_dir(tmp: Path) -> Path:
     folder = tmp / "out"
@@ -2240,7 +2008,7 @@ def test_r8_2_a_write_that_fails_after_a_full_run_leaves_no_ledger_to_replay(
     monkeypatch.undo()
     again = Fake(SMALL_READS)
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again)) == 0
-    assert len(asked(again, runner)) == len([r for r in SMALL_ROWS if r["text"] != "Hilfe"])  # every line, resumed 0
+    assert len(asked(again, runner)) == len(SENT_ROWS)  # every line, resumed 0
 
 
 def test_r8_2_a_retire_that_fails_writes_no_artifact_and_the_next_run_resumes(
@@ -2279,7 +2047,7 @@ def test_r8_2_the_target_is_checked_before_the_warmup(core: ModuleType, runner: 
         make(target)
         fake = Fake(SMALL_READS)
         assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 2, name
-        assert fake.calls == [], name  # not even the warmup
+        assert fake.texts == [], name  # not even the warmup
         assert not (folder / "artifact.json.ledger").exists(), name
     assert (folder / "victim.txt").read_bytes() == b"keep"
 
@@ -2384,38 +2152,6 @@ def test_r8_6_a_short_write_leaves_no_temp_file(
     with pytest.raises(core.OutError):
         core.write_new(private / "artifact.json", b"{}")
     assert list(private.iterdir()) == []
-
-
-SHORT_WHEN = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"  # `morgen` stands next to the time piece: too short
-LONE_WHEN = "Erinnere mich um 15 Uhr an den Zahnarzt"
-
-
-@pytest.mark.parametrize(
-    ("message", "when", "piece", "missing", "route"),
-    [
-        (SHORT_WHEN, "um 15 Uhr", "den Zahnarzt", "text", "llm_ungrounded"),  # a pair, the time span is short
-        (SHORT_WHEN, "um 15 Uhr", "", "text", "llm_ungrounded"),  # the time piece alone, short
-        (LONE_WHEN, "um 15 Uhr", "den Zahnarzt", "text", "llm"),  # null controls
-        (LONE_WHEN, "um 15 Uhr", "", "text", "llm"),
-        (SHORT_WHEN, "", "den Zahnarzt", "time", "llm"),  # no time piece, no span rule
-    ],
-)
-def test_r8_1_the_time_piece_must_not_be_short_alone_or_in_a_pair(
-    core: ModuleType, message: str, when: str, piece: str, missing: str, route: str
-) -> None:
-    got = core.route_of(
-        message, NONE_DELTA, Reading("erinnerung", when, piece), NOW, core.Expect("ask", missing=missing)
-    )
-    assert got == route
-
-
-def test_r8_1_an_empty_pair_and_a_lone_text_piece_are_not_refused_by_the_grounding(core: ModuleType) -> None:
-    from moss import brain
-
-    assert brain.pieces_grounded(LONE_WHEN, "", "") is True
-    assert brain.pieces_grounded(LONE_WHEN, "", "den Zahnarzt") is True
-    assert brain.pieces_grounded(LONE_WHEN, "", "den Zahn") is False  # cuts a word
-    assert brain.pieces_grounded(LONE_WHEN, "", "den Hund") is False
 
 
 def test_r8_3_an_empty_file_is_a_ledger_and_a_head_with_a_non_text_bind_is_not(core: ModuleType, private: Path) -> None:
@@ -2547,13 +2283,13 @@ def test_r10_3_an_unreadable_source_file_stops_the_hash_with_the_fixed_error(tmp
 def test_r10_5_shown_text_cannot_split_a_line_or_carry_control_bytes(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    nasty = "Erinnere mich morgen\nrow 99: fake richtig\x07 an den Zahnarzt"
-    rows = [row(1, nasty, "offer", at=OFFER_AT, text="den Zahnarzt"), row(2, "Hallo moss")]
+    nasty = "Erinnere mich morgen\nrow 99: fake richtig\x07 an den Kuchen"
+    rows = [row(1, nasty, "offer", at=OFFER_AT, text="den Kuchen"), row(2, "Hallo moss")]
     d = deps(runner, tmp_path, Fake(), locked_set=lambda repo: set_bytes(rows))
     assert runner.main(args(tmp_path, "--show-text"), d) == 0
     printed = capsys.readouterr().out
     lines = printed.splitlines()
-    shown = [line for line in lines if "Zahnarzt" in line and line.startswith("row ")]
+    shown = [line for line in lines if "Kuchen" in line and line.startswith("row ")]
     assert len(shown) == 1 and "\\n" in shown[0] and "\\x07" in shown[0]  # one physical line, escaped
     assert not [line for line in lines if line.startswith("row 99")]  # the forged line is not a line of the report
     assert all(c == "\n" or c.isprintable() for c in printed)

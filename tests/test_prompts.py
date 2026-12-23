@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from llm_world import filtered
 
 import moss
 from moss import brain, claude, privacy, words
@@ -221,7 +222,9 @@ SYSTEM, SCHEMA = verstehen.SYSTEM, verstehen.SCHEMA
 
 def test_b1_the_schema_and_the_instruction_name_the_14_intents_of_the_plan() -> None:
     assert len(PIECES) == 14 and intent_problems(SYSTEM, SCHEMA) == []
-    assert set(brain.LABELS) <= set(PIECES)  # the five of today keep their spelling
+    assert set(PIECES) == set(brain.INTENTS)  # and the code gives each the pieces the instruction names
+    assert {i for i in PIECES if "zeit" in PIECES[i]} == set(brain.TIME_AND_TEXT)
+    assert {i for i in PIECES if "text" in PIECES[i]} == {*brain.TIME_AND_TEXT, *brain.ONLY_TEXT}
 
 
 def test_b1_every_example_is_an_answer_the_code_can_use() -> None:
@@ -237,19 +240,22 @@ def test_b1_the_fixed_limits_are_shown() -> None:
     assert LIMITS.items() <= shown.items()
 
 
-def test_b1_the_code_reads_the_time_of_every_reminder_example() -> None:
+def test_b1_the_code_offers_every_reminder_example_that_names_a_time() -> None:
     now = datetime(2026, 12, 22, 7, 0, tzinfo=UTC)
-    typed = {"DATUM": "12.3.", "UNBEKANNT": "morgen"}  # what stood there before the filter; any other one is a name
+    before = {"DATUM_1": "12.3.", "UNBEKANNT_1": "morgen", "KIND_1s": "KIND_1"}  # what stood there before the filter
 
-    def as_typed(text: str) -> str:
-        return PLACEHOLDER.sub(lambda m: typed.get(m[0].split("_")[0], "Name"), text)
+    def typed(text: str) -> str:
+        return re.sub("|".join(sorted(before, reverse=True)), lambda m: before[m[0]], text)
 
-    read = []
+    child = privacy.Name("Person", "Mia", (), "Kind", None)
+    offers = []
     for message, answer in examples(SYSTEM):
         if answer["absicht"] == "erinnerung" and answer["zeit"] is not None:
-            reading = brain.Reading("erinnerung", as_typed(answer["zeit"]), as_typed(answer["text"]))
-            read.append(brain.read_result(as_typed(message), reading, now))
-    assert len(read) >= 2 and all(isinstance(result, brain.LlmProposal) for result in read)
+            sent = filtered(typed(message).replace("KIND_1", "Mia"), [child], now)
+            assert sent.texts[0] == typed(message)
+            reading = brain.Reading("erinnerung", typed(answer["zeit"]), typed(answer["text"]))
+            offers.append(brain.reminder_of(reading, sent, now))
+    assert len(offers) >= 2 and all(isinstance(offer, brain.Offer) for offer in offers)
 
 
 def test_b1_no_example_is_a_measuring_sentence() -> None:

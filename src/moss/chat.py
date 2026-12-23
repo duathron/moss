@@ -12,9 +12,10 @@ failure in one of those propagates (no reply, the app audits `handler_failed`) a
 
 import sqlite3
 from datetime import datetime
+from functools import partial
 from typing import Final
 
-from moss import app, brain, confirm, receipt, state
+from moss import app, brain, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
@@ -145,7 +146,7 @@ def respond(
         elif later is not None:
             core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
-            understood = brain.understand(msg.text, now, engine)
+            understood = brain.understand(msg.text, now, engine, partial(family.for_filter, conn))
             outcome = understood.outcome
             if isinstance(outcome, brain.Offer):
                 confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))

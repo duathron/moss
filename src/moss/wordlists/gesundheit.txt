@@ -42,6 +42,25 @@
 !medizinbällen
 !reisefieber
 !lampenfieber
+!hattest
+!vorhattest
+!anhattest
+!mithattest
+!dahattest
+!chattest
+!gestattest
+!erstattest
+!aufhörtest
+!zuhörtest
+!unterbrechen
+!unterbrochen
+!nikoläuse
+!nikoläusen
+!schokonikoläuse
+!schokonikoläusen
+!schokoladennikoläuse
+!schokoladennikoläusen
+!merkur
 
 # people and places of medicine
 *arzt*

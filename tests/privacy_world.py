@@ -57,6 +57,7 @@ def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: 
     module = ModuleType("moss.words")
     module.is_known = known  # type: ignore[attr-defined]
     module.is_surname = surname  # type: ignore[attr-defined]
+    module.is_name_form = lambda word: False  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "moss.words", module)
     monkeypatch.setattr("moss.words", module, raising=False)
 

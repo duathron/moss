@@ -31,7 +31,7 @@ def _defined(node: ast.AST) -> set[str]:
 
 # ---- T18: the vocabulary has one home and one reader ------------------------------------------------------------
 
-SEAMS = {"_known": "is_known", "_surname": "is_surname"}
+SEAMS = {"_known": "is_known", "_surname": "is_surname", "_name_form": "is_name_form"}
 HOMES = dict.fromkeys(SEAMS.values(), "words.py") | dict.fromkeys(SEAMS, "privacy.py")
 
 
@@ -86,7 +86,10 @@ def test_t18_null_control_each_plant_is_found(name: str, plant: str) -> None:
 
 def test_t18_the_real_home_is_allowed() -> None:
     home = "def is_known(word: str, sentence_start: bool) -> bool:\n    return False\n"
-    files = sources() | {"words.py": home + "def is_surname(word: str) -> bool:\n    return False\n"}
+    files = sources() | {
+        "words.py": home
+        + "".join(f"def {name}(word: str) -> bool:\n    return False\n" for name in ("is_surname", "is_name_form"))
+    }
     assert vocabulary_problems(files) == []
 
 

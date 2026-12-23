@@ -17,13 +17,13 @@ from moss import brain, confirm, memory
 from moss.cli_text import NOT_YET_TEXT, UNSEEN_TEXT
 from moss.memory import Plan, Step
 from moss.scheduler import TZ
+from moss.thinking import NOT_PLANNED
 
 # What Claude may understand that this file answers. `chat.py` takes the owner of every intent from here.
 INTENTS: Final = ("vorhaben", "vorbereiten", "erledigt", "streichen", "übergeben", "verschieben")
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _FAR: Final = 183  # days: from here on a day without its year could be taken for the one of another year
 _GUESS: Final = "etwa"  # moss proposed this day, nobody named it
-_TEXT_DAY: Final = "Im Text steht auch "  # so `thinking` (V5) begins its question about a day that is in no step
 
 
 def _day(day: date, today: date) -> str:
@@ -96,10 +96,10 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if plan.note is not None:
         lines.append(f"Notiz: „{plan.note}“")
     questions = lettered(plan)
-    days = [f"{letter}) „{q}“" for letter, q in questions.items() if q.startswith(_TEXT_DAY)]
+    days = [f"{letter}) „{q}“" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:
         lines += ["Das kann eine Frist sein, und ich habe keinen Schritt dafür:", *days]
-    optional = [f"{letter}) „{q}“" for letter, q in questions.items() if not q.startswith(_TEXT_DAY)]
+    optional = [f"{letter}) „{q}“" for letter, q in questions.items() if not q.startswith(NOT_PLANNED)]
     if optional:
         lines += ["Du musst nichts beantworten. Es hilft mir aber:", *optional]
     answers = f"Einplanen: ja {number}. Nicht einplanen: nein {number}."

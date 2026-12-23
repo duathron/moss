@@ -675,3 +675,20 @@ def test_e6_scan_every_process_of_this_file_gets_its_stdin() -> None:
 def test_e6_scan_null_control() -> None:
     assert runs_without_stdin("import subprocess\nsubprocess.run(['x'])\nsubprocess.Popen(['x'])\n") == [2, 3]
     assert runs_without_stdin("subprocess.run(['x'], stdin=0)\nsubprocess.run(['x'], input=b'')\n") == []
+
+
+def test_the_thinking_script_runs_every_situation_without_a_call() -> None:
+    root = Path(__file__).parent.parent
+    run = subprocess.run(
+        [sys.executable, "-I", str(root / "scripts" / "thinking_cases.py"), "--stored"],
+        input=b"",
+        capture_output=True,
+        timeout=25,
+        env=env(),
+        check=False,
+    )
+    out = run.stdout.decode()
+    assert run.returncode in (0, 1) and run.stderr == b""  # 1: an answer is missing
+    heads = [line.split(",")[0] for line in out.splitlines() if ", Lauf " in line]
+    assert heads == ["W1", "W2", "W3", "W4", "W5", "P1", "P2", "P3", "P4", "P5", "P6"]
+    assert "Bisher ausgegeben: " in out

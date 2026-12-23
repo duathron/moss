@@ -5,6 +5,7 @@ Most tests run with a vocabulary that knows every word: what is hidden here is h
 
 import re
 import time
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date
 from itertools import pairwise, product
@@ -1453,6 +1454,84 @@ def test_two_listed_names_that_share_a_word_are_not_cut(
         if rest := (front or behind) and _rest_of_the_name(out(text, names=names), text, typed):
             left.append((text, rest))
     assert left == []
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("name", ["Mika Muster", "Jo Li"])
+def test_a_name_repeated_over_the_whole_text_stays_fast(name: str) -> None:
+    """A person is known the other way round too, so the text is one long chain of names that share a word."""
+    text = (name + " ") * (4096 // (len(name) + 1))
+    start = time.perf_counter()
+    result = send(text, names=(Name("Person", name, (), "Kind", None),))
+    assert time.perf_counter() - start < 2
+    assert isinstance(result, Filtered) and set(result.texts[0].split()) == {"KIND_1"}
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_chain_that_is_remembered_changes_no_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    fronts = ["", "47051 ", "www.muster.de/", "um 9 Uhr ", "am 3. April ", "Hauptstraße, "]
+    ends = ["", "-Straße 5", "@muster.de", " Uhr", ". April", ", Eingang 7", " 7"]
+    cases = [([Name(kind, name, (), "", None) for kind, name in (one, other)], typed) for one, other, typed in SHARED]
+    person = [Name("Person", "Mika Muster", (), "Kind", None)]
+    cases += [(person, "Mika Muster Mika Muster Mika"), (person, "Muster Mika 3.4. Mika Muster")]
+    dated = [Name("Ort", "Haus 14.12.", (), "", None), Name("Ort", "12 Haus", (), "", None)]
+    cases += [(dated, "Haus 14.12. Haus 14.12"), (dated, "Haus 14.12 Haus 3 Haus 14.12")]
+    texts = [(names, f + t + m + t + e) for names, t in cases for f, m, e in product(fronts, [" ", ", 7 Uhr "], ends)]
+
+    def results() -> list[tuple[str, ...] | str]:
+        found = [send(text, names=names) for names, text in texts]
+        return [tuple(r.texts) if isinstance(r, Filtered) else r.reason for r in found]
+
+    fast = results()
+    monkeypatch.setattr(privacy._Claims, "_is_free", lambda *_: False)
+    assert fast == results()
+
+
+def _run_of_names(shapes: tuple[str, ...], turn: int) -> tuple[list[Name], str]:
+    """Listed entries, each beginning with the last word of the one before, and the run of them as typed."""
+    heads = iter("Turnverein Ahorn Falken Krähen Distel".split())
+    ways = iter("Birkenweg Lindenstraße Heuweg Schillerplatz".split())
+    kinds = ["Ort", "Einrichtung", "Person", "Einrichtung", "Ort"]
+    typed, names = next(heads), []
+    for i, shape in enumerate(shapes):
+        shared, way = typed.split()[-1], next(ways)
+        head = next(heads)
+        more = {"name": head, "long": f"{head} am {way}", "address": f"{way} {7 + i}", "way": way}[shape]
+        names.append(Name(kinds[(turn + i) % 5], f"{shared} {more}", (), "", None))
+        typed += " " + more
+    return names[:: -1 if turn % 2 else 1], typed
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_run_of_listed_names_comes_back_whole() -> None:
+    """The placeholder of a run means all of its words, not only the first entry; where one is cut, none is readable."""
+    lost, left, turn = [], [], 0
+    runs = [shapes for n in (2, 3, 4) for shapes in product(["name", "long", "address", "way"], repeat=n)]
+    for shapes, front, end in product(runs, ["", "47051 ", "www.muster.de/"], ["", " am Montag", " 7", ", Haus 7"]):
+        turn += 1
+        names, typed = _run_of_names(shapes, turn)
+        text = front + typed + end
+        result = send(text, names=names)
+        assert isinstance(result, Filtered), text
+        if "LINK" in result.texts[0]:  # a reply never brings a link back: its meaning is looked at itself
+            back = " ".join(result._back.values()) + end  # type: ignore[attr-defined]
+        else:
+            [back] = privacy.restore(result, [(result.texts[0], 1000)]) or ("",)
+        if Counter(re.findall(r"\w+", text)) - Counter(re.findall(r"\w+", back)):
+            lost.append((text, result.texts[0], back))
+        if front and (rest := _rest_of_the_name(result.texts[0], text, typed)):
+            left.append((text, result.texts[0], rest))
+    assert lost == []
+    assert left == []
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("order", [1, -1])
+def test_an_institution_and_an_address_that_share_a_word(order: int) -> None:
+    names = [Name("Einrichtung", "Turnverein Ahorn", (), "", None), Name("Ort", "Ahorn Birkenweg 5", (), "", None)]
+    result = send("Fest im Turnverein Ahorn Birkenweg 5", names=names[::order])
+    assert isinstance(result, Filtered) and result.texts[0] == "Fest im ADRESSE_1"
+    assert privacy.restore(result, [("ADRESSE_1", 100)]) == ("Turnverein Ahorn Birkenweg 5",)
 
 
 NAMES_WITH_A_NUMBER = """Haus 14.12.|Haus 14.12|Haus 3|Verein 3. April|Verein 3.4.2019|Verein von 1904|Halle 24.12.

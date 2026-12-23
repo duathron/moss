@@ -1169,6 +1169,7 @@ class _Claims:
         self.masked = s
         self.index = index
         self.items: list[_Item] = []
+        self.free = 0  # the token behind the last chain of names that touches nothing hidden
 
     def take(self, pattern: re.Pattern[str], make: _Make) -> None:
         self._claim(self._wide([item for match in pattern.finditer(self.masked) for item in make(match) or ()]))
@@ -1290,19 +1291,22 @@ class _Claims:
                 i += 1
                 continue
             start, end, stop = tokens[i].start, match.end, i + match.count
-            last_stop = self._chain(tokens, i, stop)
+            last_stop = stop if self._is_free(i) else self._chain(tokens, i, stop)
             if last_stop > stop:
                 chain_end = max(end, tokens[last_stop - 1].end)
                 low, high = _touching(items, start, chain_end)
                 if any(t.kind is not None for t in items[low:high]):
                     end, stop = chain_end, last_stop
+                else:
+                    self.free = last_stop
+            run = stop > i + match.count  # its placeholder has to mean all of its words, not only the first name
             window = tokens[i:stop]
             i = stop
             low, high = _touching(items, start, end)
             touched = items[low:high]
             if not touched or (touched[0].start <= start and touched[0].end >= end):
                 continue
-            cut = [t for t in touched if t.kind is not None and (t.start < start or t.end > end)]
+            cut = [t for t in touched if t.kind is not None and (run or t.start < start or t.end > end)]
             if cut:
                 rest = [t for t in window if not any(c.start < t.end and t.start < c.end for c in cut)]
                 if match.entity.person and all(self.index.find(t.folded) is not None for t in rest):
@@ -1317,10 +1321,14 @@ class _Claims:
                         high -= 1
                         end = before
                     else:  # "Haus 14.12.": the point belongs to the date in the name, nothing is torn out of it
-                        end = last.end
+                        end, self.free = last.end, 0  # the new stretch may reach into the next name
                 item = _Item(start, end, match.entity.kind, match.entity.key, match.entity.shown)
             items[low:high] = [item]
         self.items = items
+
+    def _is_free(self, i: int) -> bool:
+        """True inside a chain that touches nothing hidden: walked again from each of its names it costs a square."""
+        return i < self.free
 
     def _chain(self, tokens: Sequence[_Token], i: int, stop: int) -> int:
         """The token behind the last of the listed names that begin inside the one before them, from `i` on."""

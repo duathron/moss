@@ -104,10 +104,17 @@ class Fake(ScriptedClaude):
     def __init__(self, script: dict[str, Any] | Callable[[str], Any] | None = None) -> None:
         super().__init__()
         self.by_text = script or {}
+        self.unsent = 0
 
     def send(self, body: bytes, deadline: float, most: int = 2) -> Any:
         self.script = [self.by_text if callable(self.by_text) else self._read]
-        return super().send(body, deadline, most)
+        result = super().send(body, deadline, most)
+        self.unsent += isinstance(result, Failed) and result.reason in ("key", "cert", "limit", "date")
+        return result
+
+    def stats(self) -> dict[str, Any]:
+        """As the real door counts: for these four reasons no request goes out."""
+        return super().stats() | {"requests": len(self.calls) - self.unsent}
 
     def _read(self, text: str) -> Any:
         return self.by_text.get(text, Reading("unklar", None, None))  # type: ignore[union-attr]
@@ -2110,6 +2117,16 @@ def test_r10_3_an_unreadable_source_file_stops_the_hash_with_the_fixed_error(tmp
             release.src_sha256(root)
     finally:
         (root / "pkg" / "b.py").chmod(0o600)
+
+
+def test_d11_an_unreadable_source_file_outside_the_bound_set_does_not_stop_the_hash(tmp_path: Path) -> None:
+    root = tree(tmp_path / "root", {**HASHED, "other.py": b"z = 3\n"})
+    before = release.src_sha256(root)
+    (root / "other.py").chmod(0)
+    try:
+        assert release.src_sha256(root) == before
+    finally:
+        (root / "other.py").chmod(0o600)
 
 
 def test_r10_5_shown_text_cannot_split_a_line_or_carry_control_bytes(

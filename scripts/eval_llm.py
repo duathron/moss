@@ -10,7 +10,8 @@ nobody. OPEN: the door sends only for its own day, the set has a fixed one; on a
 "abort date" before the key is read.
 
 Without `--set` the set is `evals/synthetic.jsonl`, read once through the set lock (it must equal `HEAD` and
-`origin/main`). With `--set` the set counts as private. Everything printed or written is a count, a hash or a short
+`origin/main`). With `--set` the set counts as private; only the invented set named in `release.py` releases, any other
+is evidence beside it. Everything printed or written is a count, a hash or a short
 word; a sentence is printed only for the synthetic set and only with `--show-text`.
 """
 
@@ -210,6 +211,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     core.write_new(out, json.dumps(art, indent=2).encode("ascii") + b"\n")
     for stream, line in report(es, results, art, kind, ns.show_text, resumed):
         print(line, file=sys.stderr if stream == "err" else sys.stdout)
+    if es.sha256 != release.SET_SHA256:  # `release.check` refuses it, however good its verdict
+        print("eval: this set releases nothing")
     return 0
 
 

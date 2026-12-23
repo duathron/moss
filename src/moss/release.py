@@ -50,7 +50,7 @@ SET_KINDS: Final = (
 # the files and computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "83c44edc7d420592afc657f15a3c8288cf8635eec528cded00a874e76f16cc27"
+JUDGE_SHA256: Final = "c709a48b7077deed09f043020f7405cce26dc2db2b5207347daef29e342885e3"
 
 # The same for the set: another sentence or another expected answer means a new eval run. It holds for every `set_kind`.
 SET_SHA256: Final = "dc565e12c13ef90e3b8accc19e1f18fc5924e932a801b25b2541a0852ab12759"

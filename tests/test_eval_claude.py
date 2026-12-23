@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from llm_world import door_for
+from test_claude import Factory, error, make
 from test_eval_core import (
     ART_CTX,
     NOW,
@@ -39,7 +40,7 @@ from moss.brain import Ask, Help, NoReminder, Reading, Understanding, Wish
 from moss.claude import Failed
 
 __all__ = ["core", "runner"]  # fixtures
-HALTS = ("key", "auth", "cert", "limit", "budget")
+HALTS = ("key", "auth", "cert", "limit", "budget", "date")
 ABORTS = tuple(r for r in claude.REASONS if r not in HALTS)
 OWN = ("private", "error", "family", "own")
 
@@ -389,6 +390,89 @@ def test_f41_what_measures_nothing_stops_without_an_entry(
     assert runner.main(args(tmp_path), deps(runner, tmp_path, again, **locked)) == 0
     assert [number(text) for text in again.texts] == [9, 10, 11]
     assert artifact(tmp_path)["judgments"]["fehler"] == 0
+
+
+@pytest.mark.parametrize(
+    ("replies", "stop", "requests", "aborted"),
+    [
+        ((OSError(), error(401)), "auth", 2, 1),
+        ((OSError(), error(402)), "budget", 2, 1),
+        ((error(529), error(401)), "auth", 2, 1),
+        ((error(401),), "auth", 1, 0),  # refused and never read: nothing was measured
+        ((error(402),), "budget", 1, 0),
+    ],
+)
+def test_f41_a_lost_request_stays_in_the_ledger_although_its_retry_stops_the_run(
+    runner: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    replies: tuple[Any, ...],
+    stop: str,
+    requests: int,
+    aborted: int,
+) -> None:
+    """With the real transport. Claude may have read the first request; asking again would re-roll the measurement."""
+    factory = Factory(*replies)
+    transport = make(factory)
+    transport.lines = []
+    d = deps(
+        runner,
+        tmp_path,
+        open_door=lambda key_file: door_for(transport, Clock(), NOW.date),
+        locked_set=lambda repo: set_bytes(TWELVE),
+    )
+    assert runner.main(args(tmp_path), d) == 2
+    assert f"eval: abort {stop}\n" in capsys.readouterr().err and len(factory.requests) == requests
+    assert [(e["i"], e["route"]) for e in entries(tmp_path)] == [(0, "aborted")] * aborted
+
+
+def test_f41_a_run_past_the_day_after_the_set_stops_and_keeps_every_entry(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the clock of the door: it still sends for yesterday, and not for the day before."""
+    day = [NOW.date()]
+
+    def script(text: str) -> Any:
+        day[0] = date(2027, 1, 16) if number(text) < 5 else date(2027, 1, 17)
+        return UNCLEAR
+
+    fake = Fake(script)
+    d = deps(
+        runner,
+        tmp_path,
+        open_door=lambda key_file: door_for(fake, Clock(), lambda: day[0]),
+        locked_set=lambda repo: set_bytes(TWELVE),
+    )
+    assert runner.main(args(tmp_path), d) == 2
+    assert "eval: abort date\n" in capsys.readouterr().err
+    assert [e["route"] for e in entries(tmp_path)] == ["asked"] * 6 and len(fake.calls) == 6
+
+
+def test_f25_a_time_above_the_most_a_ledger_takes_drops_no_entry(core: ModuleType) -> None:
+    es, _, evaluator = world(core, [PLAIN], lambda text: UNCLEAR, step=release.MAX_MS)
+    assert evaluator.line(es.rows[0]).ms == release.MAX_MS
+
+
+NO_RELEASE = "eval: this set releases nothing"
+
+
+def test_only_the_set_in_the_code_releases_and_the_run_says_so(
+    core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    known = answers(core, runner)
+    finish(runner, tmp_path, lambda text: known[text][1])
+    assert NO_RELEASE not in capsys.readouterr().out  # null control
+    own = tmp_path / "own.jsonl"
+    own.write_bytes(set_bytes(MANY))
+    folder = tmp_path / "other"
+    folder.mkdir()
+    fake = Fake(lambda text: Reading("erinnerung", None, "die Laterne") if "Laterne" in text else UNCLEAR)
+    assert runner.main(args(folder, "--set", str(own)), deps(runner, folder, fake)) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NO_RELEASE
+    art = artifact(folder)
+    assert (art["set_kind"], art["verdict"]) == ("private", "pass")
+    got = release.check(json.dumps(art).encode(), claude.MODEL, brain.request_hash(), "b" * 64)
+    assert got == release.Refused("set")
 
 
 @pytest.mark.parametrize("reason", brain.LOST)

@@ -96,7 +96,11 @@ SET_REASONS: Final = (
 )
 _SPACES: Final = re.compile(r"\s+")
 # Why a sentence was not measured: the run stops without an entry, and the next start asks this sentence.
-_STOPS: Final = {**{reason: reason for reason in ("key", "auth", "cert", "limit", "budget")}, "pause": "breaker"}
+_STOPS: Final = {
+    **{reason: reason for reason in ("key", "auth", "cert", "limit", "budget", "date")},
+    "pause": "breaker",
+}
+_REFUSED: Final = ("auth", "budget")  # the API may have refused one request itself: it was never read
 # The route of a reason. Any other one is an abort: the sentence was for Claude, and no usable answer came. A fault of
 # our own is one too; counted as a sentence of the code it would make the share of right answers better.
 _ROUTE_OF_REASON: Final[Mapping[str, str]] = {
@@ -444,13 +448,30 @@ class Evaluator:
         self.engine = None if door is None else Engine(door, True, self.health, wall or (lambda: now))
 
     def line(self, row: Row) -> LineResult:
-        """Raises `EvalAbort` if the sentence could not be measured."""
+        """Raises `EvalAbort` if the sentence could not be measured.
+
+        A request that got lost was a measurement, also if its retry ended with a reason to stop: such a sentence is
+        an abort with its entry, and the next sentence stops the run.
+        """
         code = self._ask(row, None)
+        if self.engine is None:
+            alone = got_of(row.expect, code and code.outcome)
+            return LineResult(alone, alone, "code", 0)
+        before = self._requests()
         start = self.clock()
-        full = code if self.engine is None else self._ask(row, self.engine)
-        ms = max(0, round((self.clock() - start) * 1000))
+        full = self._ask(row, self.engine)
+        ms = min(max(0, round((self.clock() - start) * 1000)), release.MAX_MS)
+        try:
+            route = route_of(full)
+        except EvalAbort as stop:
+            if self._requests() - before <= (stop.reason in _REFUSED):
+                raise
+            route = "aborted"
         got, code_got = (got_of(row.expect, x and x.outcome) for x in (full, code))
-        return LineResult(got, code_got, "code" if self.engine is None else route_of(full), ms)
+        return LineResult(got, code_got, route, ms)
+
+    def _requests(self) -> int:
+        return int(self.engine.door.stats()["requests"]) if self.engine else 0
 
     def _ask(self, row: Row, engine: Engine | None) -> Understanding | None:
         try:

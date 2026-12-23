@@ -571,23 +571,18 @@ def _goes_with(
 def _loses_a_name(conn: sqlite3.Connection, going: list[int], viewer: int | None, new: int | None) -> bool:
     """Is a name for the filter among them: a fact that is no circumstance, or a word called a name?
 
-    A fact loses nothing if the entry that replaces it, or the one it was to replace, stays and has the same kind, name
-    and second names: a new shoe size, or the "nein" to one. With a viewer only what this person may see counts. The
-    database compares, so bytes that are no text stop nothing.
+    A fact loses nothing if the entry that replaces it, or the one it was to replace, has the same kind, name and second
+    names: a new shoe size, or the "nein" to one. (If that one goes too, it is looked at itself.) With a viewer only
+    what this person may see counts. The database compares, so bytes that are no text stop nothing.
     """
-    for number in going:
-        (target,) = conn.execute("SELECT replaces FROM entry WHERE id = ?", (number,)).fetchone()
-        lost = conn.execute(
-            "SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id WHERE e.id = :id "
-            "AND (:viewer IS NULL OR e.private = 0 OR e.created_by = :viewer) "
-            "AND (e.kind = 'word' AND e.status = 'rejected' OR f.kind <> 'circumstance' AND NOT EXISTS ("
-            "SELECT 1 FROM fact s WHERE s.entry_id IN (:new, :target) "
-            "AND s.kind = f.kind AND s.name = f.name AND s.nicknames IS f.nicknames))",
-            {"id": number, "viewer": viewer, "new": new, "target": None if target in going else target},
-        ).fetchone()
-        if lost is not None:
-            return True
-    return False
+    lost = (
+        "SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id WHERE e.id = :id "
+        "AND (:viewer IS NULL OR e.private = 0 OR e.created_by = :viewer) "
+        "AND (e.kind = 'word' AND e.status = 'rejected' OR f.kind <> 'circumstance' AND NOT EXISTS ("
+        "SELECT 1 FROM fact s WHERE s.entry_id IN (:new, e.replaces) "
+        "AND s.kind = f.kind AND s.name = f.name AND s.nicknames IS f.nicknames))"
+    )
+    return any(conn.execute(lost, {"id": n, "viewer": viewer, "new": new}).fetchone() for n in going)
 
 
 def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:

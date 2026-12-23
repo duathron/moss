@@ -798,6 +798,7 @@ def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[
     old = person("Knurzel", nicknames=("Emil", "Rosine"), role="other")
     number = (add if way == "open" else active)(w.conn, old)
     yes, stay = answers(w)
+    yes.append(active(w.conn, Word("Knurzels"), private=True))
     change = memory.propose_change(w.conn, M1, number, replace(old, **changes), health=False, now=NOW)
     if way == "ja":
         assert memory.activate(w.conn, M1, change, NOW).outcome == "activated"

@@ -179,3 +179,34 @@ def test_t2_null_control_a_function_without_a_person_is_found(plant: str) -> Non
 def test_t2_a_function_with_a_person_is_fine() -> None:
     plant = "def all_plans(conn, *, viewer):\n    return ()\n"
     assert person_problems(real_sources()["memory.py"] + "\n\n" + plant) == []
+
+
+# ---- only `chat.respond` answers ----
+
+CALLED_BY_CHAT = ("chat_plans.py", "chat_facts.py")  # `chat.py` calls them inside `confirm.undone_on_error`
+
+
+def answer_problems(source: str) -> list[int]:
+    """Where a source gets at `confirm.answer`: by the module, by an import or by its name in a string."""
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if (isinstance(node, ast.Attribute) and node.attr == "answer")
+        or (isinstance(node, ast.ImportFrom) and any(a.name in ("answer", "*") for a in node.names))
+        or (isinstance(node, ast.Constant) and node.value == "answer")
+    ]
+
+
+@pytest.mark.parametrize("name", CALLED_BY_CHAT)
+def test_a_file_the_chat_calls_never_answers(name: str) -> None:
+    """If such a call failed after a yes, the offer would come back and a second yes would save it twice."""
+    source = real_sources()[name]
+    assert answer_problems(source) == []
+    for plant in (
+        "def f(c):\n    confirm.answer(c, 1, 'ja', 0)\n",
+        "go = confirm.answer\n",
+        "from moss.confirm import answer as a\n",
+        "from moss.confirm import *\n",
+        "def f(c):\n    getattr(confirm, 'answer')(c, 1, 'ja', 0)\n",
+    ):
+        assert len(answer_problems(source + "\n\n" + plant)) == 1, plant

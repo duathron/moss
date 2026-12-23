@@ -74,8 +74,7 @@ BESIDE_CONSTANTS = (
     "_TIME_WHOLE",
     "_TIME_INSIDE",
     "_JUST_BEFORE",
-    "_BEFORE_DAY",
-    "_SHORT_DAYS",
+    "_SHORT_DAY",
 )
 WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
 DAYS = {"heute", "morgen", "übermorgen", "uebermorgen"}
@@ -239,13 +238,13 @@ def test_v2_every_module_constant_is_classified() -> None:
 
 
 def test_v2_the_grammar_never_uses_a_word_it_cannot_read() -> None:
-    readers = ("is_time_word", "names_time", "is_ordinal", "holds_time", "shifts_time", "names_day", "is_short_day")
+    readers = ("is_time_word", "names_time", "is_ordinal", "holds_time", "shifts_time", "names_day", "short_days")
     users: dict[str, set[str]] = {}
     for node in ast.parse(PARSE_SRC.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.FunctionDef):
             users[node.name] = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
     found = {name for name, used in users.items() if used & {*BESIDE_CONSTANTS, *readers}}
-    assert found == {"names_time", "is_ordinal", "holds_time", "shifts_time", "is_short_day"}
+    assert found == {"names_time", "is_ordinal", "holds_time", "shifts_time", "short_days"}
 
 
 def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own() -> None:

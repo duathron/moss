@@ -27,7 +27,6 @@ from moss.parse import (
     Unclear,
     holds_time,
     is_ordinal,
-    is_short_day,
     is_time_word,
     names_day,
     names_time,
@@ -35,6 +34,7 @@ from moss.parse import (
     parse_when,
     proposal_of,
     shifts_time,
+    short_days,
 )
 from moss.privacy import REASONS as FILTER_REASONS
 from moss.privacy import Filtered, Name, NotSent, Piece, as_typed, outgoing
@@ -263,14 +263,10 @@ def day_elsewhere(message: str, i: int, j: int, typed: Typed, text: Span | None)
     A number alone does not count here ("wir sind 4 Personen"), nor does an unknown word in the text of the reminder.
     A day in digits or as an abbreviation counts everywhere: "am 20.", "Sa".
     """
-    before = ""
+    if any(start >= j or end <= i for start, end in short_days(message)):
+        return True
     for start, end in _words(message):
-        previous, before = before, message[start:end]
-        if start < j and end > i:
-            continue
-        if is_short_day(before, previous):
-            return True
-        if before.isdigit():
+        if (start < j and end > i) or message[start:end].isdigit():
             continue
         if _within((start, end), text) and _PLACEHOLDER.fullmatch(message[start:end]):
             if _holds_time_word(typed(start, end) or ""):

@@ -258,12 +258,16 @@ def waiting(conn: sqlite3.Connection, member_id: int) -> bool:
 
 @contextmanager
 def undone_on_error(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
-    """If the block raises, no yes can reach what it asked: its text never got to the parent.
+    """If the block raises, what it asked is taken back: its text never got to the parent, so no yes may reach it.
 
     An open transaction is rolled back, and the offer and the question of this member are again those from before, with
     their old times. If one of them cannot come back, both are cleared: rather a lost question than a hidden one. What
     the block has stored elsewhere stays, and its error goes on. Not inside a transaction of the caller, which would be
     rolled back with it.
+
+    Conditions: only one thread writes for the chat (a question another one drops meanwhile would come back), and the
+    block never calls `answer` (an offer it has saved would come back). If the database cannot be written while this
+    cleans up, the question of the block stays until the next message or until it expires.
     """
     if conn.in_transaction:
         raise RuntimeError("a transaction is open")

@@ -179,9 +179,15 @@ _JUST_BEFORE: Final = frozenset(
         "vor nach gegen ab bis seit kurz etwa ca circa zirka ungefähr rund spätestens frühestens mo di mi do fr sa so"
     ).split()
 )
-# A number behind one of these is a day ("am 20.", "bis zum 5."), and these abbreviations are one if written like this
-_BEFORE_DAY: Final = frozenset({"am", "zum", "vom", "bis"})
-_SHORT_DAYS: Final = frozenset({"Mo", "Di", "Mi", "Do", "Fr", "Sa"})  # not "So", which begins sentences
+# A day in digits or as an abbreviation. "So" begins sentences and "sa" is no day, so the spelling counts; behind "den"
+# and the like a number with a noun is no day ("den 3 Kindern"), unless it has a point ("den 3. Oktober").
+_SHORT_DAY: Final = re.compile(
+    r"\b(?:Mo|Di|Mi|Do|Fr|Sa|MO|DI|MI|DO|FR|SA)\b"
+    r"|\b(?i:am|ab|bis|zum|vom)\W+(?:So|SO)\b"
+    r"|\b(?i:am|zum|vom|bis)\W+\d+\b"
+    r"|\b(?i:ab|den|der|dem)\W+\d+\b(?!\s+[A-ZÄÖÜ])"
+    r"|\b\d{1,2}\.\d{1,2}\."
+)
 
 
 def _time_form(word: str) -> str:
@@ -213,9 +219,9 @@ def shifts_time(word: str) -> bool:
     return _time_form(word) in _JUST_BEFORE
 
 
-def is_short_day(word: str, before: str) -> bool:
-    """A day in digits or as an abbreviation, by the word and the one before it."""
-    return word in _SHORT_DAYS or (word.isdigit() and _time_form(before) in _BEFORE_DAY)
+def short_days(text: str) -> list[tuple[int, int]]:
+    """The places of the days in digits or as an abbreviation: "am 20.", "20.1.", "Sa", "bis So"."""
+    return [found.span() for found in _SHORT_DAY.finditer(text)]
 
 
 def names_day(text: str) -> bool:

@@ -1,6 +1,8 @@
 """What moss knows, in the chat (part V9): the places where `chat.py` calls this file.
 
 They are empty until V9 fills them (part V4b made them); `chat.py` stays as it is.
+
+Nothing here calls `confirm.answer`: `chat.py` has done so before, and after an error it brings an offer back.
 """
 
 import sqlite3

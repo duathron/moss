@@ -3,6 +3,8 @@ where `chat.py` calls this file. Those are empty until V8 fills them (part V4b m
 
 Everything is read as the person who gets the text. What is stored stands in „…“, and `memory` keeps no quotation mark
 in a stored text, so a letter of the Kita can never go on in the voice of moss.
+
+Nothing here calls `confirm.answer`: `chat.py` has done so before, and after an error it brings an offer back.
 """
 
 import sqlite3

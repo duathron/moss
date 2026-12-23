@@ -8,7 +8,7 @@ import pytest
 from llm_world import weigh
 
 from moss.brain import Ask, Offer
-from moss.parse import DAY_WORDS, holds_time, is_short_day, names_day, names_time
+from moss.parse import DAY_WORDS, holds_time, names_day, names_time, short_days
 from moss.scheduler import TZ
 
 NOW = datetime(2027, 1, 13, 10, 0, tzinfo=TZ)  # a Wednesday
@@ -72,7 +72,8 @@ def test_a_word_that_moves_the_clock_time_leads_to_the_question(word: str) -> No
     "rest",
     [
         *("am 20.", "am 5", "bis zum 5.", "erst am 1.", "und zwar am 12.", "die ist vom 3.", "bis 24.12.", "Am 20."),
-        *("Sa reicht", "erst Di", "Mo oder Mi", "Do", "Fr"),
+        *("Sa reicht", "erst Di", "Mo oder Mi", "Do", "Fr", "MO", "erst SA", "am So", "bis So.", "ab So"),
+        *("ab 20.", "den 20.", "dem 20.", "der 20. passt", "den 20", "20.1.", "20.01. passt"),
     ],
 )
 def test_a_second_day_anywhere_leads_to_the_question(rest: str) -> None:
@@ -86,6 +87,7 @@ def test_a_second_day_anywhere_leads_to_the_question(rest: str) -> None:
     "rest",
     [
         *("wir sind 4 Personen", "So ist es besser", "es sind noch 20", "am Regal liegen 3 Hemden"),
+        *("mit den 3 Kindern", "der 2 Hunde wegen", "ab 5 Personen", "es war so", "So"),
     ],
 )
 def test_a_number_or_a_word_that_is_no_day_stays_an_offer(rest: str) -> None:
@@ -93,19 +95,32 @@ def test_a_number_or_a_word_that_is_no_day_stays_an_offer(rest: str) -> None:
     assert isinstance(weigh(message, "um 18 Uhr", TEXT, NOW), Offer)
 
 
-def test_is_short_day() -> None:
-    assert all(is_short_day(day, "") for day in ("Mo", "Di", "Mi", "Do", "Fr", "Sa"))
-    assert not any(is_short_day(word, "am") for word in ("So", "mi", "do", "DI", "Regal"))
-    assert all(is_short_day("5", before) for before in ("am", "zum", "vom", "bis", "Am"))
-    assert not any(is_short_day("5", before) for before in ("", "sind", "um", "Nummer"))
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [
+        *((day, [day]) for day in ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "MO", "DI", "MI", "DO", "FR", "SA")),
+        *((f"{word} So", [f"{word} So"]) for word in ("am", "ab", "bis", "zum", "vom", "Am")),
+        ("bis SO", ["bis SO"]),
+        *((f"{w} 5", [f"{w} 5"]) for w in ("am", "zum", "vom", "bis", "ab", "den", "der", "dem", "Am")),
+        *((d, [d]) for d in ("20.1.", "20.01.", "1.2.")),
+        ("den 3. Oktober", ["den 3"]),
+        ("vom 3 Personen", ["vom 3"]),  # these four always mean a day, as before
+        ("Sa oder Mo", ["Sa", "Mo"]),
+        *((t, []) for t in ("So", "so", "sa", "mo", "am so", "wie So", "Mond", "Dino")),
+        *((t, []) for t in ("4 Personen", "den 3 Kindern", "der 2 Hunde", "ab 5 Personen", "den 12 Äpfeln")),
+        *((t, []) for t in ("um 5", "den 5b", "1.2", "3.", "leiden 5", "Nummer 5")),
+    ],
+)
+def test_short_days(text: str, days: list[str]) -> None:
+    assert [text[a:b] for a, b in short_days(text)] == days
 
 
 @pytest.mark.parametrize(
     ("text", "asks"),
     [
         *((t, True) for t in ("das Paket am 20.", "den Brief vom 3.", "die Einladung zum 40.", "die Liste bis 5")),
-        *((t, True) for t in ("Mo", "das Turnen Mi und Di")),
-        *((t, False) for t in ("die 3 Hemden", "die 20 Becher", "die Liste für 4 Personen")),
+        *((t, True) for t in ("Mo", "das Turnen Mi und Di", "das Turnen MO", "das Turnen am So", "den Zettel 20.1.")),
+        *((t, False) for t in ("die 3 Hemden", "die 20 Becher", "die Liste für 4 Personen", "die Schuhe der 3 Kinder")),
     ],
 )
 def test_a_day_in_digits_or_as_an_abbreviation_counts_inside_the_text_too(text: str, asks: bool) -> None:
@@ -134,6 +149,7 @@ def test_a_day_in_digits_or_as_an_abbreviation_counts_inside_the_text_too(text: 
         ),
         ("Erinnerung um 18 Uhr: die Wäsche", "um 18 Uhr", "die Wäsche"),
         ("Bitte eine Erinnerung um 18 Uhr an die Wäsche", "um 18 Uhr", "die Wäsche"),
+        ("Kannst du mich am 18:00 Uhr an die Wäsche erinnern?", "18:00 Uhr", TEXT),  # the number of the time itself
         # a piece with its day: what is said far away is about something else
         (
             "Gestern war ich einkaufen und bin jetzt müde, kannst du mich am Freitag um 18 Uhr an die Wäsche erinnern?",

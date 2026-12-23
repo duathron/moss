@@ -32,7 +32,8 @@ WHO = "ich|beide|offen|der andere|Anna|Jonas|anna|jonas"
 WORDS = "erledigt|streiche|verschiebe|zeig|ja|nein|notiz|antwort|folgetermin|plane|denk|dazu|vorbereiten|gemeinsam"
 # a number or the gap has to follow, so "Antworte ja oder nein" and "ich, beide oder offen" are no commands
 PRINTED = re.compile(
-    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu)(?: \d+:)? (?:…|(?<=: )[^\n]+)|(?:(?<=: )|(?<=\n))plane [^\n]+)"
+    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu)(?: \d+:)? (?:…|(?<=: )[^\n]+)"
+    r"|(?:(?<=: )|(?<=\n))plane [^\n]+)"
     rf"|(?P<move>verschiebe \d+ auf (?:…|[\d.]*\d\b\.?))|(?P<plain>(?:{WORDS}|{WHO})(?: \d+)+))"
 )
 FAR = date(2027, 3, 12)

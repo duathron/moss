@@ -1608,13 +1608,21 @@ def _names_a_day(words: Sequence[str]) -> bool:
     )
 
 
+def _without_end(words: list[str]) -> list[str]:
+    """Without the words that belong to the day behind them: "am", "bis", "oder"."""
+    end = len(words)
+    while end and key(words[end - 1]) in _BEFORE_A_DAY | {"und", "oder"}:
+        end -= 1
+    return words[:end]
+
+
 def _day_in(run: list[str], now: int) -> tuple[Day | DayAsk | None, list[str]]:
     """The day in words that all can belong to one, and the words that are left."""
     spans = [(a, b) for a in range(len(run)) for b in range(a + 1, len(run) + 1)]
     for a, b in sorted(spans, key=lambda span: span[0] - span[1]):
         day = read_day(" ".join(run[a:b]), now)
         if day != DayAsk():
-            left = [w for w in (*run[:a], *run[b:]) if key(w) not in _BEFORE_A_DAY]
+            left = [*_without_end(run[:a]), *run[b:]]
             return (DayAsk(), []) if _names_a_day(left) else (day, left)
     return (DayAsk(), []) if _names_a_day(run) else (None, run)
 
@@ -1633,8 +1641,7 @@ def _cut_day(text: str, now: int) -> _Cut:
         at = end
         if day is not None:
             found.add(day)
-            while kept and key(kept[-1]) in _BEFORE_A_DAY:
-                kept.pop()
+            kept = _without_end(kept)
         kept += left
     rest = " ".join(kept).strip(" \t,.;:-–")
     return _Cut(rest, found.pop() if len(found) == 1 else DayAsk() if found else None)
@@ -1698,7 +1705,7 @@ def _wished(got: Command, now: int) -> _Wish:
 
 
 def _storable(text: str) -> str:
-    """The text as the store will keep it, so that it can stand in „…“ before it is stored."""
+    """The text as the store will keep it, so that it can be quoted before it is stored."""
     kept = plain(text)
     if kept is None:
         raise _No(f"Darin ist ein Zeichen, das ich nicht speichern kann. {NOTHING_CHANGED}")
@@ -2330,6 +2337,7 @@ def claim(
         _state(member_id).renumbered.clear()
         if typed(got) in named:  # of several commands in one answer each one counts, one after the other
             _state(member_id).here = _Last(now, named=named - {typed(got)})
+        # the one way in for a parent's text that is stored: what has to look at it first goes here
         with memory._transaction(conn):
             said = _changed(conn, member_id, got, now, named, parents)
         _newer.update(_state(member_id).renumbered)  # only now: a refused command has renumbered nothing

@@ -424,6 +424,7 @@ WRITES: dict[str, Write] = {
     "take_question": lambda c: memory.take_question(c, M1),
     "claim_notice": lambda c: memory.claim_notice(c, M1, "daily", 0, TODAY, counts=False, now=NOW),
     "set_marker": lambda c: memory.set_marker(c, "intro", "1"),
+    "share": lambda c: memory.share(c, M1, 6, NOW),
 }
 
 
@@ -435,6 +436,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     old = active(w.conn, shoes(26))
     memory.propose_change(w.conn, M1, old, shoes(28), health=False, now=NOW)
     add(w.conn, Word("Fackel", source_entry=fest))
+    memory.set_marker(w.conn, f"guessed-{add(w.conn, plan('Karte'), private=True)}", "1")
     put_row(w.conn, 1, NOW - 9)
     w.conn.execute("INSERT INTO nudge VALUES (1, ?)", (NOW,))
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))

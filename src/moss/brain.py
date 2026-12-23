@@ -261,14 +261,14 @@ def day_elsewhere(message: str, i: int, j: int, typed: Typed, text: Span | None)
     """For a bare clock time: does a word of time stand anywhere else in the message, however far away?
 
     A number alone does not count here ("wir sind 4 Personen"), nor does an unknown word in the text of the reminder.
-    Outside that text a day in digits or as an abbreviation counts: "am 20.", "Sa".
+    A day in digits or as an abbreviation counts everywhere: "am 20.", "Sa".
     """
     before = ""
     for start, end in _words(message):
         previous, before = before, message[start:end]
         if start < j and end > i:
             continue
-        if not _within((start, end), text) and is_short_day(before, previous):
+        if is_short_day(before, previous):
             return True
         if before.isdigit():
             continue

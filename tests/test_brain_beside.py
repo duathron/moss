@@ -75,7 +75,7 @@ def test_a_word_that_moves_the_clock_time_leads_to_the_question(word: str) -> No
         *("Sa reicht", "erst Di", "Mo oder Mi", "Do", "Fr"),
     ],
 )
-def test_a_second_day_anywhere_outside_the_text_leads_to_the_question(rest: str) -> None:
+def test_a_second_day_anywhere_leads_to_the_question(rest: str) -> None:
     message = f"Kannst du mich um 18 Uhr an {TEXT} erinnern, das wäre wirklich sehr nett von dir, {rest}"
     assert weigh(message, "um 18 Uhr", TEXT, NOW) == Ask("time", TEXT)
     first = f"Es geht {rest}, das wäre wirklich sehr nett von dir, erinnerst du mich bitte an {TEXT} um 18 Uhr"
@@ -100,10 +100,18 @@ def test_is_short_day() -> None:
     assert not any(is_short_day("5", before) for before in ("", "sind", "um", "Nummer"))
 
 
-@pytest.mark.parametrize("text", ["die 3 Hemden", "den Brief vom 3.", "Mo", "Mi und Di"])
-def test_a_number_or_an_abbreviation_in_the_text_belongs_to_the_text(text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        *((t, True) for t in ("das Paket am 20.", "den Brief vom 3.", "die Einladung zum 40.", "die Liste bis 5")),
+        *((t, True) for t in ("Mo", "das Turnen Mi und Di")),
+        *((t, False) for t in ("die 3 Hemden", "die 20 Becher", "die Liste für 4 Personen")),
+    ],
+)
+def test_a_day_in_digits_or_as_an_abbreviation_counts_inside_the_text_too(text: str, asks: bool) -> None:
     message = f"Kannst du mich um 18 Uhr bitte bitte bitte bitte noch an {text} erinnern?"
-    assert isinstance(weigh(message, "um 18 Uhr", text, NOW), Offer)
+    got = weigh(message, "um 18 Uhr", text, NOW)
+    assert got == Ask("time", text.rstrip(".")) if asks else isinstance(got, Offer), got
 
 
 # The other side: an ordinary sentence stays an offer.

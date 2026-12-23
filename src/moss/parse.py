@@ -11,12 +11,17 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
+from zoneinfo import ZoneInfo
 
 from moss import state
-from moss.scheduler import SNOOZE_DEFAULT_SECONDS, SNOOZE_MAX_SECONDS, SNOOZE_MIN_SECONDS, TZ, text_ok
+from moss.visible import text_ok
 
 Missing = Literal["time", "text"]
 
+TZ: Final = ZoneInfo("Europe/Berlin")
+SNOOZE_DEFAULT_SECONDS: Final = 1800
+SNOOZE_MIN_SECONDS: Final = 300
+SNOOZE_MAX_SECONDS: Final = 86400
 MAX_WHEN: Final = 64
 MAX_SNOOZE_REST: Final = 24
 MAX_SNOOZE_TEXT: Final = 64  # a snooze sentence is short; a longer raw text is cut before NFKC can inflate it

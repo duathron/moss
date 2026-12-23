@@ -1,0 +1,2251 @@
+"""The filter in front of every external API (part V1b): text in, filtered text or "do not send" out.
+
+An allow list, not a deny list: every character that leaves is a known word, a placeholder, an allowed number or date
+or a mark of `PUNCTUATION`. `outgoing` filters all pieces of one request, `restore` puts the names back into the reply.
+Pure functions: no clock, no log, no store, no network. The mapping lives only inside the `Filtered` value. An error
+text here never carries input, and a fault inside the filter sends nothing.
+"""
+
+import re
+import unicodedata
+from bisect import bisect_left
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Final, NamedTuple, NoReturn
+
+from moss import leakcheck
+from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
+from moss.visible import is_mark, is_visible
+
+RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten")
+MANY_ENTRIES: Final = "wochenausblick"  # the one run that drops a blocked entry and sends the rest
+REASONS: Final = ("health", "private", "marker", "empty", "error")
+HEALTH_FILE = Path(__file__).parent / "wordlists" / "gesundheit.txt"
+PUNCTUATION: str = ".,;:!?()-–—'\"„“”‚‘’/&+%€"
+ENDINGS: tuple[str, ...] = ("s", "es", "n", "en", "ens")
+DIMINUTIVES: tuple[str, ...] = ("chen", "lein")
+MARKERS: Final = (
+    "<|",
+    "<think>",
+    "</think>",
+    "<tool_call>",
+    "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+    "<function_calls>",
+    "<invoke",
+    "<antml",
+    "<system",
+    "</system",
+    "[inst]",
+    "[/inst]",
+    "<<sys>>",
+    "\nhuman:",
+    "\nassistant:",
+)
+_BIRTH_REACH: Final = 120  # a date this near (in characters) to a birth word is a date of birth
+_YEARS_AHEAD: Final = 5
+
+
+# ---- values -----------------------------------------------------------------------------------------------------
+
+_ARTS: Final = ("person", "tier", "ort", "einrichtung", "praxis")
+_ROLE_KIND: Final = {"kind": "KIND", "elternteil": "ELTERNTEIL", "verwandte": "VERWANDTE"}
+_KINDS: Final = (
+    *_ROLE_KIND.values(),
+    "PERSON",
+    "FAMILIE",
+    "TIER",
+    "ORT",
+    "KITA",
+    "SCHULE",
+    "EINRICHTUNG",
+    "UNBEKANNT",
+    "DATUM",
+    "TELEFON",
+    "EMAIL",
+    "LINK",
+    "ADRESSE",
+    "KENNZEICHEN",
+    "KENNNUMMER",
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Name:
+    """One entry of the family's name list (`memory.names`). `rolle` counts only for a person."""
+
+    art: str
+    name: str
+    spitznamen: tuple[str, ...]
+    rolle: str
+    geburtsdatum: date | None
+
+    def __post_init__(self) -> None:
+        good = (
+            isinstance(self.art, str)
+            and self.art.casefold() in _ARTS
+            and isinstance(self.name, str)
+            and isinstance(self.spitznamen, tuple)
+            and all(isinstance(n, str) for n in self.spitznamen)
+            and isinstance(self.rolle, str)
+            and (self.geburtsdatum is None or type(self.geburtsdatum) is date)
+        )
+        if not good:
+            raise ValueError("name entry invalid")
+
+
+@dataclass(frozen=True, slots=True, repr=False, kw_only=True)
+class Piece:
+    """One piece of text of a request. The three flags have no default on purpose."""
+
+    text: str
+    private: bool
+    health: bool
+    creator: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise TypeError("piece needs a text")
+        if type(self.private) is not bool or type(self.health) is not bool or type(self.creator) is not int:
+            raise TypeError("piece needs private, health and creator")
+
+
+@dataclass(frozen=True, slots=True)
+class NotSent:
+    """Nothing may be sent, with a fixed reason."""
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.reason not in REASONS:
+            raise ValueError("unknown reason")
+
+
+_SEAL: Final = object()
+_Spot = tuple[int, int]  # where a visible character of the outgoing text comes from: a stretch of the text as typed
+
+
+class Filtered:
+    """Filtered text. Only `outgoing` builds it; it shows no content, and cannot be changed, copied or serialised."""
+
+    __slots__ = ("_ages", "_back", "_birthday", "_kept", "_names", "_plain", "_run", "_texts", "_typed", "_unknown")
+
+    def __init__(
+        self,
+        seal: object,
+        run: str,
+        texts: tuple[str, ...],
+        kept: tuple[int, ...],
+        birthday: str | None,
+        ages: tuple[tuple[str, int], ...],
+        unknown: tuple[tuple[int, str], ...],
+        back: Mapping[str, str],
+        typed: tuple[tuple[str, tuple[_Spot, ...]], ...],
+        names: tuple[Name, ...],
+        plain_words: tuple[str, ...],
+    ) -> None:
+        if seal is not _SEAL:
+            raise TypeError("only the filter builds this value")
+        values = {
+            "_run": run,
+            "_texts": texts,
+            "_kept": kept,
+            "_birthday": birthday,
+            "_ages": ages,
+            "_unknown": unknown,
+            "_back": dict(back),
+            "_typed": typed,
+            "_names": names,
+            "_plain": plain_words,
+        }
+        for slot, value in values.items():
+            object.__setattr__(self, slot, value)
+
+    def __init_subclass__(cls) -> NoReturn:
+        raise TypeError("no subclass")
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError("read-only")
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise AttributeError("read-only")
+
+    def __reduce_ex__(self, protocol: object) -> NoReturn:
+        raise TypeError("not copied, not serialised")
+
+    def __repr__(self) -> str:
+        return "<Filtered>"
+
+    @property
+    def run(self) -> str:
+        return self._run  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def texts(self) -> tuple[str, ...]:
+        """What may be sent, one text per kept piece."""
+        return self._texts  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def kept(self) -> tuple[int, ...]:
+        """The position of each text among the pieces that were given (local use only)."""
+        return self._kept  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def birthday(self) -> str | None:
+        """Day and month of the birthday that is being planned; may be sent."""
+        return self._birthday  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def ages(self) -> tuple[tuple[str, int], ...]:
+        """(placeholder, full years) for every person or animal in the texts; may be sent."""
+        return self._ages  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def unknown_words(self) -> tuple[tuple[int, str], ...]:
+        """(piece, word) for the local question "is this a name?". Never sent, never logged."""
+        return self._unknown  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def names(self) -> tuple[Name, ...]:
+        """The list of names this request was filtered with. Never sent, never logged."""
+        return self._names  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def plain_words(self) -> tuple[str, ...]:
+        """The confirmed ordinary words this request was filtered with, as given. Never sent, never logged."""
+        return self._plain  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def counts(self) -> dict[str, int]:
+        """How many placeholders of each kind; may be logged."""
+        return dict(Counter(placeholder.rpartition("_")[0] for placeholder in self._back))  # type: ignore[attr-defined]
+
+
+# ---- folding, normal form, vocabulary ---------------------------------------------------------------------------
+
+_UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
+_LOOKALIKES: Final = str.maketrans(
+    dict.fromkeys("´`ʼʹʻ′＇", "’") | dict.fromkeys("‐‑‒−­", "-") | {"\u00ad": None, "\r": "\n"}
+)
+
+
+def _fold(text: str) -> str:
+    """The form names and health words are compared in: no case, ä as ae, ß as ss, no accents."""
+    return leakcheck.fold(unicodedata.normalize("NFC", text).translate(_UMLAUTS))
+
+
+def _normalize(text: str) -> str:
+    """What the sender sees: no invisible character, no loose accent, plain spaces and line breaks."""
+    text = text.replace("\r\n", "\n").translate(_LOOKALIKES)
+    text = "".join(c if is_visible(c) else "\n" if c in "\n\u2028\u2029" else " " if c.isspace() else "" for c in text)
+    text = unicodedata.normalize("NFKC", text).translate(_LOOKALIKES)
+    text = "".join(c for c in text if not is_mark(c) and (c == "\n" or is_visible(c)))
+    return re.sub(r" {2,}", " ", text)
+
+
+_DAY_WORDS: Final = frozenset(_fold(w) for w in DAY_WORDS)
+_NO_UMLAUT: Final = str.maketrans("äöüÄÖÜ", "aouAOU")
+
+
+def _has_marker(text: str) -> bool:
+    """True if the text carries a control mark of a language model, as written or in its normal form."""
+    raw, seen = text.casefold(), _normalize(text).casefold()
+    return any(marker in raw or marker in seen for marker in MARKERS)
+
+
+def _known(word: str, sentence_start: bool) -> bool:
+    """The one place that asks the vocabulary (`words.is_known`, part V1a)."""
+    from moss import words
+
+    return words.is_known(word, sentence_start) is True
+
+
+def _surname(word: str) -> bool:
+    """The one place that asks for the ordinary words that are common surnames too (`words.is_surname`, part V1a)."""
+    from moss import words
+
+    return words.is_surname(word) is True
+
+
+def _name_form(word: str) -> bool:
+    """The one place that asks for small words whose noun is a name in our lists (`words.is_name_form`, part V1a)."""
+    from moss import words
+
+    return words.is_name_form(word) is True
+
+
+# ---- health -----------------------------------------------------------------------------------------------------
+
+_PART: Final = re.compile(r"[0-9]+|[^\W\d_]+")
+_HYPHEN: Final = re.compile(r"(?<=[^\W\d_])[-–]\s{0,3}(?=[^\W\d_])")
+_DOCTOR: Final = frozenset({"dr", "doktor", "doc", "docs", "doktors"})
+
+
+def _parts(text: str) -> str:
+    return " ".join(_PART.findall(text))
+
+
+@lru_cache(maxsize=1)
+def _health_list() -> tuple[frozenset[str], tuple[str, ...]]:
+    """(normal words, health words) of the health file. A list without entries is an error: nothing is sent.
+
+    A health word carries its place in a word as spaces: " blut " is the whole word, "salbe " the end of one, " gips"
+    the start and "arzt" any place.
+    """
+    normal: set[str] = set()
+    health: list[str] = []
+    for line in HEALTH_FILE.read_text(encoding="utf-8").splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        folded = _parts(_fold(entry))
+        if entry.startswith("!"):
+            normal.add(folded)
+        else:
+            health.append(("" if entry[0] == "*" else " ") + folded + ("" if entry[-1] == "*" else " "))
+    if not health:
+        raise ValueError("health list unusable")
+    return frozenset(normal), tuple(health)
+
+
+def _doctor_visit(words: Collection[str]) -> bool:
+    """True for a doctor's title together with a day or a time: "Dr. Huber Dienstag 10 Uhr"."""
+    if words.isdisjoint(_DOCTOR):
+        return False
+    return any(w.isdigit() or w in _DAY_WORDS for w in words)
+
+
+def is_health(text: str, names: Sequence[Name]) -> bool:
+    """True if the text has a health word, a doctor with a time or a listed practice. In doubt it is health."""
+    text = _normalize(text)
+    folded = _fold(text)
+    normal, health = _health_list()
+    # each word as typed, then once more with the words joined that a hyphen or the end of a line cuts
+    words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
+    seen = f" {' '.join('#' if w in normal else w for w in words)} "
+    if any(word in seen for word in health) or _doctor_visit(frozenset(words)):
+        return True
+    practices = _Index([n for n in names if n.art.casefold() == "praxis"])
+    if not practices.forms:
+        return False
+    tokens = _tokens(text, ())
+    return any(_match_name(text, tokens, i, practices) for i in range(len(tokens)))
+
+
+# ---- the list of names ------------------------------------------------------------------------------------------
+
+# never a name on their own, only as part of the whole name
+_PARTICLES: Final = frozenset(
+    """a am an auf bei beim da das de del dem den der des di die du e im in la le of och op te ten ter the und van vom
+    von vor y zu zum zur fuer mit und oder ein eine einem einen einer eines unser unsere unserem unseren unserer ihr
+    ihre aus nach ohne unter ueber neben hinter ob""".split()
+)
+_TITLES: Final = frozenset(
+    """herr herrn hr hrn frau fr fraeulein frl familie familien fam tante onkel dr doktor prof professor med dent
+    vet""".split()
+)
+_FAMILY_TITLES: Final = frozenset("familie familien fam tante onkel".split())
+_KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
+# everyday words that nobody uses as the small form of a name (of Kira, Mara, Mady, Bruno, Jack, Mats, Sol, Hahn,
+# Platz and Wurst); every other word with "chen" or "lein" belongs to the listed name
+_NO_SMALL_FORM: Final = frozenset(
+    "kirchen maerchen maedchen brunchen jaeckchen matschen solchen haehnchen plaetzchen wuerstchen".split()
+)
+_GENERIC: Final = frozenset(
+    """kindertagesstaette krippe hort tagesmutter grundschule musikschule schwimmschule sportverein turnverein
+    gemeinschaftspraxis zahnarztpraxis arztpraxis klinik krankenhaus apotheke strasse str stadt bad sankt st turnhalle
+    kirche gemeinde buero amt""".split()
+)
+# what a place is or whom it is for, in its usual forms and compounds ("Jugendmedizin", "Kinderhaus")
+_GENERIC_WORD: Final = re.compile(
+    r"(?:kitas?|kinderg(?:artens?|aerten)|schul(?:en?)?|prax(?:is|en)|haus(?:es)?|haeusern?|zentr(?:ums?|en)"
+    r"|vereins?|vereinen?|kind(?:es|ern?)?|jugend|medizin|heilkunde)+"
+)
+_KITA_WORDS: Final = frozenset({"kita", "kindergarten", "kindertagesstaette", "krippe"})
+_SAME_BREAK: Final = re.compile(r"\W{0,4}")  # between the parts of a name as it is listed
+_OTHER_BREAK: Final = re.compile(r"|-\s{0,3}")  # inside a name that is listed as one word
+_POSSESSIVE: Final = re.compile(r"['’](?:s(?!\w)|(?!\w))", re.IGNORECASE)
+
+
+class _Entity(NamedTuple):
+    key: str
+    kind: str
+    shown: str
+    born: date | None
+    person: bool
+
+
+class _Form(NamedTuple):
+    entity: _Entity
+    sizes: tuple[int, ...]  # the lengths of its parts
+    family: _Entity | None = None  # for the surname of one person: the word alone, without saying who is meant
+
+
+def _kind_of(name: Name, parts: Sequence[str]) -> str:
+    art = name.art.casefold()
+    if art == "person":
+        return _ROLE_KIND.get(name.rolle.casefold(), "PERSON")
+    if art == "einrichtung":
+        if any(p in _KITA_WORDS for p in parts):
+            return "KITA"
+        return "SCHULE" if any(p.endswith("schule") for p in parts) else "EINRICHTUNG"
+    return {"tier": "TIER", "ort": "ORT"}.get(art, "EINRICHTUNG")
+
+
+class _Index:
+    """Every spelling of every listed name, by its folded letters without breaks.
+
+    Every part of a name counts alone, also an ordinary word ("Sonnenschein" of "Kita Sonnenschein"). Only function
+    words, titles and generic words do not; of "Haus für Kinder" nothing is left, so only the whole phrase counts.
+    """
+
+    def __init__(self, names: Sequence[Name]) -> None:
+        self.forms: dict[str, _Form] = {}
+        self.widest = 1
+        parts: dict[str, dict[str, tuple[_Entity, bool, str]]] = {}
+        for number, name in enumerate(names):
+            spellings = [_PART.findall(_normalize(s)) for s in (name.name, *name.spitznamen)]
+            art = name.art.casefold()
+            person = art == "person"
+            shown = " ".join(name.name.split())
+            kind = _kind_of(name, [_fold(p) for p in spellings[0]])
+            entity = _Entity(f"name {number}", kind, shown, name.geburtsdatum, person)
+            skip = _PARTICLES | _TITLES | (_KIN if person else frozenset())
+            for spelling in spellings:
+                if not spelling:
+                    continue
+                self._add(spelling, entity)
+                if len(spelling) == 1:
+                    continue
+                if person:
+                    self._add([spelling[-1], *spelling[:-1]], entity)  # "Muster, Anna"
+                elif len(core := _core(spelling)) > 1:
+                    self._add(core, entity)
+                for part in spelling:
+                    small = _fold(part)
+                    if small in skip or len(small) < 2 or part.isdigit():
+                        continue
+                    if person or not _is_generic(small):
+                        parts.setdefault(small, {})[entity.key] = (entity, part == spelling[-1], part)
+        for small, owners in parts.items():
+            if small in self.forms:
+                continue
+            found = [entity for entity, _, _ in owners.values()]
+            family = all(e.person and last for e, last, _ in owners.values())
+            shared = _shared(next(iter(owners.values()))[2], found, "FAMILIE" if family else None)
+            if len(found) == 1:
+                self.forms[small] = _Form(found[0], (len(small),), shared if family else None)
+            else:
+                self.forms[small] = _Form(shared, (len(small),))
+        # a name listed as one word may be typed as two or three
+        self.widest = max(self.widest, 3) if self.forms else 0
+
+    def _add(self, spelling: list[str], entity: _Entity) -> None:
+        folded = [_fold(p) for p in spelling]
+        letters = "".join(folded)
+        self.widest = max(self.widest, len(folded))
+        known = self.forms.get(letters)
+        if known is not None and known.entity.key != entity.key:
+            entity = _shared(" ".join(spelling), [known.entity, entity], None)
+        self.forms[letters] = _Form(entity, tuple(len(p) for p in folded))
+
+    def is_only_a_surname(self, word: str) -> bool:
+        """True for a listed word that is the surname of persons: "Koch" of "Mika Koch", but not "Mika"."""
+        form = self.find_word(word)
+        return form is not None and (form.family is not None or form.entity.kind == "FAMILIE")
+
+    def find(self, letters: str) -> _Form | None:
+        """The form with these folded letters: as listed, with one of the `ENDINGS`, "Lindenstr" or "Lindenstraße"."""
+        for word in (letters, letters + "asse" if letters.endswith("str") else letters.removesuffix("asse")):
+            if word in self.forms:
+                return self.forms[word]
+        for ending in ENDINGS:
+            if letters.endswith(ending) and letters[: -len(ending)] in self.forms:
+                return self.forms[letters[: -len(ending)]]
+        return None
+
+    def find_word(self, word: str) -> _Form | None:
+        """The same for a word as typed, or its small form ("Mikachen"). The listed name wins over the vocabulary."""
+        letters = _fold(word)
+        form = self.find(letters)
+        if form is not None or letters.removesuffix("s") in _NO_SMALL_FORM:
+            return form
+        return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
+
+
+def _without_diminutive(letters: str) -> list[str]:
+    """What a folded word with "chen" or "lein" may come from: "roeschen" from "roes", "ros", "rose" and so on.
+
+    The last vowel may be gone and the last umlaut may be new. Under three letters it is another word ("suchen").
+    """
+    small = letters.removesuffix("s")
+    ending = next((e for e in DIMINUTIVES if small.endswith(e)), None)
+    if ending is None or len(small) < len(ending) + 3:
+        return []
+    stem = small[: -len(ending)]
+    stems = [stem, re.sub(r"([aou])e(?=[^aeiou]*$|u[^aeiou]*$)", r"\1", stem)]
+    stems.append(re.sub(r"ae(?=[^aeiou]*$)", "e", stem))  # "Bärtchen" of Bert
+    return [s + vowel for s in stems for vowel in ("", "a", "e", "i", "o", "y")]
+
+
+def _is_generic(small: str) -> bool:
+    """True for a folded word that says what a place is, not which one."""
+    return small in _GENERIC or _GENERIC_WORD.fullmatch(small) is not None
+
+
+def _core(spelling: Sequence[str]) -> list[str]:
+    """The name without the kind of house in front: "Dr. Fuchs" of "Praxis Dr. Fuchs". Empty if only one word is left
+    that says something ("am Park")."""
+    folded = [_fold(p) for p in spelling]
+    start = next((n for n, p in enumerate(folded) if p not in _PARTICLES and not _is_generic(p)), len(spelling))
+    core = list(spelling[start:])
+    return core if sum(_fold(p) not in _PARTICLES for p in core) > 1 else []
+
+
+def _shared(written: str, owners: Sequence[_Entity], kind: str | None) -> _Entity:
+    """One entity for a word that several entries share: nobody can say who is meant."""
+    if kind is None:
+        kinds = {e.kind for e in owners}
+        kind = kinds.pop() if len(kinds) == 1 else "PERSON" if all(e.person for e in owners) else "UNBEKANNT"
+    return _Entity(f"shared {_fold(written)}", kind, written, None, all(e.person for e in owners))
+
+
+# ---- tokens and names in a text ---------------------------------------------------------------------------------
+
+
+class _Token(NamedTuple):
+    start: int
+    end: int
+    type: str  # "word", "number" or "opaque"
+    folded: str
+
+
+class _Item(NamedTuple):
+    """A stretch of the text and what replaces it: `value` itself, or a placeholder of `kind` that means `value`."""
+
+    start: int
+    end: int
+    kind: str | None
+    key: str
+    value: str
+
+
+class _Match(NamedTuple):
+    entity: _Entity
+    count: int  # how many tokens
+    end: int
+    bare: bool  # as listed or in its small form, without an ending: a surname may follow
+    family: _Entity | None
+
+
+_CHUNK: Final = re.compile(r"\w+")
+_NEAR_NUMBER: Final = re.compile(r"[^\w\n]{0,3}")
+_SIMPLE_MIX: Final = re.compile(r"[0-9]{1,4}[^\W\d_]+|[^\W\d_]+[0-9]{1,4}|[^\W\d_]+|[0-9]+")
+
+
+def _is_opaque(chunk: str) -> bool:
+    """True for a chunk that is no plain word or number: an underscore (a typed placeholder) or a letter-digit code."""
+    return _SIMPLE_MIX.fullmatch(chunk) is None
+
+
+def _tokens(s: str, claims: Sequence[_Item]) -> list[_Token]:
+    """The words and numbers outside the claimed stretches."""
+    tokens: list[_Token] = []
+    bounds = [0, *(edge for c in claims for edge in (c.start, c.end)), len(s)]
+    for low, high in zip(bounds[0::2], bounds[1::2], strict=True):
+        for chunk in _CHUNK.finditer(s, low, high):
+            text = chunk.group()
+            if not text.strip("_"):
+                continue
+            if _is_opaque(text):
+                tokens.append(_Token(chunk.start(), chunk.end(), "opaque", ""))
+                continue
+            for part in _PART.finditer(s, chunk.start(), chunk.end()):
+                kind = "number" if part.group()[0] in "0123456789" else "word"
+                last = tokens[-1] if tokens else None
+                typed = last is not None and s[last.start : last.end] in _KINDS
+                if kind == "number" and last and typed and _NEAR_NUMBER.fullmatch(s, last.end, part.start()):
+                    tokens[-1] = _Token(last.start, part.end(), "opaque", "")  # "KIND 1" is meant as "KIND_1"
+                    continue
+                tokens.append(_Token(part.start(), part.end(), kind, _fold(part.group())))
+    return tokens
+
+
+def _breaks_fit(s: str, window: Sequence[_Token], sizes: tuple[int, ...]) -> bool:
+    breaks = [s[a.end : b.start] for a, b in zip(window, window[1:], strict=False)]
+    if tuple(len(t.folded) for t in window[:-1]) == sizes[:-1] and len(window) == len(sizes):
+        return all(_SAME_BREAK.fullmatch(b) for b in breaks)
+    if all(_OTHER_BREAK.fullmatch(b) for b in breaks):
+        return True
+    # "Rose Marie" for a listed "Rosemarie", but not "ja na" for a listed "Jana"
+    clear = all(len(t.folded) > 2 for t in window) or all(s[t.start].isupper() for t in window)
+    return clear and all(b in (" ", "\n", "") for b in breaks)
+
+
+def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Match | None:
+    """The longest listed name that starts at token `i`."""
+    for count in range(min(index.widest, len(tokens) - i), 0, -1):
+        window = tokens[i : i + count]
+        if any(t.type == "opaque" for t in window):
+            continue
+        word = "".join(s[t.start : t.end] for t in window)
+        form = index.find_word(word)
+        if form is not None and _breaks_fit(s, window, form.sizes):
+            end = window[-1].end
+            possessive = _POSSESSIVE.match(s, end)
+            if possessive:
+                end = possessive.end()
+                count += sum(1 for t in tokens[i + count : i + count + 1] if t.start < end)  # the "s" of "Mika's"
+            letters = _fold(word)
+            bare = possessive is None and (letters in index.forms or letters.endswith(DIMINUTIVES))
+            return _Match(form.entity, count, end, bare, form.family)
+    return None
+
+
+# ---- patterns ---------------------------------------------------------------------------------------------------
+
+_D: Final = r"(?P<d>0?[1-9]|[12][0-9]|3[01])"
+_M: Final = r"(?P<m>[0-9]{1,2})"
+_ENDS: Final = (
+    r"(?![0-9]|-(?:[0-9]{2}-|0[1-9](?!\.?[0-9])))"  # the year of "5.7. 2027-06-08" belongs to the date behind it
+)
+_DM_LOOSE: Final = r"(?P<d>[0-9]{1,2})"  # day and month may be swapped: the reader decides
+_Y4: Final = r"(?P<y>(?:19|20)[0-9]{2})"
+_SEP: Final = r"(?:\s?[^\w\s:]\s?|\s)"
+_ALONE: Final = r"(?<![0-9])(?<![0-9][^\w\s])"  # not in the middle of a longer number
+# A date may stand right behind another number ("7-3.4.", "2027/3. April"), only not behind its point or in a time.
+# If it may stay readable, `numeric` asks for `_ALONE` too: "0203-12-10-27" is a phone number.
+_FRESH: Final = r"(?<![0-9])(?<![0-9]\.)(?<![0-9]:(?=[0-5][0-9]))"
+_MONTH: Final = "(?P<mon>" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + r")(?![^\W\d_])\.?"
+
+
+def _ordinals() -> dict[str, int]:
+    units = ("", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun")
+    stems = ["erst", "zweit", "dritt", "viert", "fünft", "sechst", "siebt", "acht", "neunt", "zehnt", "elft", "zwölft"]
+    stems += [u + "zehnt" for u in ("drei", "vier", "fünf", "sech", "sieb", "acht", "neun")]
+    stems += [(u + "und" if u else "") + "zwanzigst" for u in units] + ["dreißigst", "einunddreißigst"]
+    found = {stem: number for number, stem in enumerate(stems, 1)}
+    return found | {_fold(stem): number for stem, number in found.items()}
+
+
+_ORDINALS: Final = _ordinals()
+_ORDINAL: Final = "(?:" + "|".join(sorted(_ORDINALS, key=len, reverse=True)) + ")"
+_HOUR: Final = r"(?:[01]?[0-9]|2[0-4])"
+_CLOCK_TEXT: Final = _HOUR + r"(?:[.:][0-5][0-9])?"
+
+_EMAIL: Final = re.compile(r"[^\s@]{0,64}@[^\s@]{0,255}")
+_LINK: Final = re.compile(
+    r"(?<!\w)(?:(?i:https?|ftp|webcal)://|(?i:www)\.|(?i:mailto):)\S+"
+    r"|(?<![\w.-])(?:[\w-]{1,63}\.){1,8}"
+    r"(?:[a-z]{2,24}|[A-Z]{2,24}|De|Com|Net|Org|Eu|Info|App|At|Ch)(?![\w-])(?:[:/?#]\S*)?"
+)
+_TIMES: Final = (
+    re.compile(
+        rf"{_ALONE}(?<!['’‘]){_CLOCK_TEXT}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT})?[^\S\n]?(?:uhr|h)(?![^\W_])",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"(?<![0-9])(?<![0-9][.:/]){_HOUR}:[0-5][0-9](?![:.]?[0-9]|/(?:19|20)[0-9]{{2}}(?![0-9]))"),
+)
+_ISO_DATE: Final = re.compile(rf"{_FRESH}{_Y4}{_SEP}{_M}{_SEP}{_DM_LOOSE}(?![0-9])")
+_FULL_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}{_SEP}{_Y4}{_ENDS}")
+_SHORT_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}[^\w\s:](?P<yy>[0-9]{{2}})(?![0-9])")
+_SPACED_DATE: Final = re.compile(rf"{_FRESH}{_DM_LOOSE}{_SEP}{_M}{_SEP}(?P<yy>[0-9]{{2}})(?![0-9:])")
+_DAY_MONTH: Final = re.compile(rf"{_FRESH}{_D}\s?\.\s?(?P<m>0?[1-9]|1[0-2])\.(?![0-9])")
+_ANY_DAY_MONTH: Final = re.compile(r"(?<![0-9])(?P<d>[0-9]{1,2})\.(?P<m>[0-9]{1,2})\.(?![0-9])")
+_LOOSE_DAY_MONTH: Final = re.compile(
+    rf"{_FRESH}{_DM_LOOSE}\s?[./-]\s?(?P<m>[0-9]{{1,2}})(?!\W{{0,3}}[0-9])", re.IGNORECASE
+)
+_WORD_DATE: Final = re.compile(
+    rf"{_FRESH}{_D}(?P<join>\s?\.\s?|\s|(?:t?e[nrs]?|st|nd|rd|th)\s(?:of\s)?){_MONTH}"
+    rf"(?:\s?,?\s?{_Y4}{_ENDS}|\s?['’]?(?P<yy>[0-9]{{2}})(?![0-9:]))?",
+    re.IGNORECASE,
+)
+_MONTH_FIRST: Final = re.compile(
+    rf"(?<!\w){_MONTH}\s(?P<d>[0-9]{{1,2}})(?:st|nd|rd|th)?,?\s{_Y4}(?![0-9])", re.IGNORECASE
+)
+_MONTH_YEAR: Final = re.compile(
+    rf"(?<!\w){_MONTH}(?:\s?{_Y4}(?![0-9])|\s?['’]?(?P<yy>[0-9]{{2}})(?![0-9:]|\.?[–-][0-9]))", re.IGNORECASE
+)
+# Loose shapes: any marks and spaces between the parts, any order. They count only when the date must be hidden.
+_YEAR: Final = (  # "3.4., 14. April" and "3.4., 14.4.": the 14 is a day
+    r"(?:(?P<y>(?:19|20)[0-9]{2})(?!-(?:[0-9]{2}-|0[1-9](?!\.?[0-9])))|(?P<yy>[0-9]{2}))(?![0-9]|[:.][0-9]|\.\s?(?:"
+    + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True))
+    + r")(?!\w))"
+)
+_GAP: Final = r"\W{1,5}"
+_LOOSE_DATES: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"{_FRESH}{_Y4}{_GAP}(?:{_M}|{_MONTH}){_GAP}{_DM_LOOSE}(?![0-9]|:[0-9])",
+        rf"{_FRESH}{_DM_LOOSE}(?:t?e[nrs]?|st|nd|rd|th)?(?:\W{{0,5}}|\sof\s){_MONTH}(?:{_GAP}{_YEAR})?",
+        rf"(?<!\w){_MONTH}{_GAP}{_Y4}{_GAP}{_DM_LOOSE}(?![0-9]|:[0-9])",
+        rf"(?<!\w){_MONTH}{_GAP}{_DM_LOOSE}(?:st|nd|rd|th)?(?![0-9]|[:.][0-9])(?:{_GAP}{_YEAR})?",
+        rf"{_FRESH}{_DM_LOOSE}(?!:[0-9])(?P<gap>{_GAP}){_M}(?![0-9]|:[0-9])(?:{_GAP}{_YEAR}|\.(?![0-9]))?",
+    )
+)
+# "Tag 3 Monat 4", only next to a birth or a birthday
+_NAMED_PARTS: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"(?<!\w)Tag\W{{0,3}}{_DM_LOOSE}\W{{1,5}}Monat\W{{0,3}}{_M}(?!\w)",
+        rf"(?<!\w)Monat\W{{0,3}}{_M}\W{{1,5}}Tag\W{{0,3}}{_DM_LOOSE}(?!\w)",
+    )
+)
+_SPOKEN_DATE: Final = re.compile(
+    rf"(?<!\w)(?P<od>{_ORDINAL})e[nrsm]?\s(?:{_MONTH}|(?P<om>{_ORDINAL})e[nrsm]?(?!\w))(?:\W{{1,5}}{_YEAR})?",
+    re.IGNORECASE,
+)
+# Several days that share a month, or a range: "3.-4.4.", "3. und 4. April", "3.4. bis 5.4.", "12.03.April",
+# "April 3-4", "dritten bis vierten April". Such a stretch is one thing: what is left of it would tell the rest.
+_MONTH_NAME: Final = _MONTH.replace("?P<mon>", "?:")
+_ONE_DAY: Final = rf"(?:[0-9]{{1,2}}(?![0-9:])(?:t?e[nrs]?|st|nd|rd|th)?(?!\w)|{_ORDINAL}e[nrsm]?(?!\w))"
+_DAY_POINT: Final = rf"(?:[0-9]{{1,2}}(?:\.(?![0-9])|t?e[nrs]?(?!\w))|{_ORDINAL}e[nrsm]?(?!\w))"
+_TO_DAY: Final = r"(?:(?:zum|den|dem|am)\s)?"
+_RANGE: Final = rf"\s?(?:[-–—/]|bis(?!\w))\s?{_TO_DAY}"
+_AND: Final = rf"\s?(?:[,&+]|(?:und|oder|u)(?!\w)\.?)\s?{_TO_DAY}"
+_SHARED: Final = rf"{_ONE_DAY}(?:\s?\.)?(?:{_RANGE}|{_AND})"
+_NUMBER_MONTH: Final = r"\s?\.\s?(?:0?[1-9]|1[0-2])(?![0-9])\.?"
+_WITH_MONTH: Final = (
+    rf"{_ONE_DAY}(?:{_NUMBER_MONTH}|\s?\.?\s?{_MONTH_NAME}|\s{_ORDINAL}e[nrsm]?(?!\w))"
+    r"(?:\s?(?:19|20)[0-9]{2}(?![0-9]))?"
+)
+_AMOUNT_WORDS: Final = (
+    "euro cent prozent grad stunde stunden std minute minuten min mal jahr jahre jahren monat monate monaten "
+    "woche wochen tag tage tagen kilo kg g gramm km m meter cm liter l ml"
+)
+_COUNTED_NOUNS: Final = (
+    "gäste gästen kinder kindern personen leute leuten freunde freunden freundinnen erwachsene erwachsenen teilnehmer "
+    "teilnehmern familien einladungen plätze plätzen karten geschenke geschenken muffins brötchen"
+)
+_NUMBERED_NOUNS: Final = (
+    "geburtstag geburtstags geburtstage jahrestag hochzeitstag klasse woche kalenderwoche schulwoche monat lebensjahr "
+    "mal stock etage runde spieltag"
+)
+
+
+def _one_of(words: str) -> str:
+    return "(?:" + "|".join(words.split()) + r")(?!\w|-\w)"
+
+
+_AN_AMOUNT: Final = rf"(?:€|%|{_one_of(_AMOUNT_WORDS)})"
+_AN_AMOUNT_OR_HOUR: Final = rf"(?:{_AN_AMOUNT}|(?:uhr|h)(?!\w))"
+# a year of two digits, or behind any mark: "3.-4.4.19", "3. und 4. April '19"
+_END_YEAR: Final = (
+    rf"(?P<end>\W{{0,5}}(?:19|20)?[0-9]{{2}}(?![0-9]|\s[0-9]|\.\s?[0-9](?![0-9][^\S\n]?{_AN_AMOUNT_OR_HOUR}))"
+    # joined by a mark it is the year whatever follows: "3.-4.4.19 Mai", "3.4.19. 2. Klasse"
+    r"|(?:\s?['’‘]|\s?[/–-]|\s\.\s?|(?<=\.))[0-9]{2}(?![0-9]|[:/–-][0-9]))?"
+)
+_SEVERAL_DAYS: Final = tuple(
+    re.compile(shape + _END_YEAR, re.IGNORECASE)
+    for shape in (
+        rf"{_FRESH}(?<!\w)(?:(?:{_SHARED}){{1,12}}{_WITH_MONTH}(?:{_RANGE}{_WITH_MONTH})?"
+        rf"|{_WITH_MONTH}(?:{_RANGE}{_WITH_MONTH}){{1,3}}|{_ONE_DAY}\.{_ONE_DAY}\s?\.?\s?{_MONTH_NAME})",
+        # "3.4. - 4.", "2. April und 3."
+        rf"{_FRESH}(?<!\w){_WITH_MONTH}(?:(?:{_RANGE}|{_AND}){_DAY_POINT}(?!\s?(?:[0-9]|{_MONTH_NAME}))){{1,12}}",
+        rf"(?<!\w){_MONTH_NAME}\W{{1,3}}{_ONE_DAY}\.?"
+        rf"(?:\s?(?:[-–—/&+]|(?:bis|und|oder|u)(?!\w)\.?)\s?{_TO_DAY}{_ONE_DAY}\.?){{1,6}}(?!\w)",
+    )
+)
+# With other words between the day and its month ("3. sowie 4. April", "im April am 3.") only a stored birthday counts:
+# any word may stand there, so there is no list of them.
+_FILLER: Final = r"[^0-9!?\n_]{1,20}?"  # never across "_", a stretch that is taken already
+_DAY_AND_MONTH: Final = (
+    re.compile(
+        rf"{_FRESH}(?<!\w){_DAY_POINT}{_FILLER}(?:{_SHARED}){{0,6}}(?:{_WITH_MONTH}|{_MONTH_NAME}){_END_YEAR}",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"(?<!\w){_MONTH_NAME}{_FILLER}(?:{_SHARED}){{0,6}}{_DAY_POINT}{_END_YEAR}", re.IGNORECASE),
+)
+# The month of a birth with its year and no day: "04/19", "4.2019", "2019-04", "April '19", "April des Jahres 2019".
+# "4:19" is a time or a score and never matches.
+_YEAR_ENDS: Final = r"(?![0-9]|[:./-][0-9])"
+_IN_A_NUMBER: Final = re.compile(r"[0-9][^\w\s]\Z")
+_MORE_DIGITS: Final = re.compile(r"\W{0,3}[0-9]")
+_BIRTH_MONTH: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"{_FRESH}(?<!\w)(?P<m>0?[1-9]|1[0-2])\s?[./–-]\s?(?P<y>(?:19|20)?[0-9]{{2}}){_YEAR_ENDS}(?!\w)",
+        rf"{_FRESH}(?<!\w)(?P<y>(?:19|20)[0-9]{{2}})\s?[./–-]\s?(?P<m>0?[1-9]|1[0-2]){_YEAR_ENDS}(?!\w)",
+        rf"(?<!\w){_MONTH}(?:{_FILLER}(?P<y>(?:19|20)[0-9]{{2}})|\W{{0,5}}(?P<yy>[0-9]{{2}})){_YEAR_ENDS}(?!\w)",
+        rf"{_FRESH}(?<!\w)(?P<y>(?:19|20)[0-9]{{2}})\W{{1,5}}{_MONTH}(?!\w)",
+    )
+)
+# Dates that say day, month and year, with one kind of mark. They are read before everything looser, wherever they stand
+# in a row of numbers, so that no other reading cuts them.
+_COMPLETE: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"(?<![0-9]){_DM_LOOSE}(?P<k>[./–-]){_M}(?P=k){_Y4}(?![0-9])",
+        rf"(?<![0-9]){_Y4}(?P<k>[./–-]){_M}(?P=k){_DM_LOOSE}(?!(?P=k)?[0-9])",
+        rf"(?<![0-9]){_DM_LOOSE}(?P<k>[./–-]){_M}(?P=k)(?P<yy>[0-9]{{2}})(?!(?P=k)?[0-9])",
+        rf"(?<![0-9]){_DM_LOOSE}\s?\.\s?{_M}\s?\.\s?{_Y4}{_ENDS}",
+    )
+)
+_COMPLETE_NAMED: Final = re.compile(
+    rf"(?<![0-9])(?<![0-9]:(?=[0-5][0-9]\s)){_D}\s?\.?\s?{_MONTH}\s?{_Y4}{_ENDS}", re.IGNORECASE
+)
+_LAST_DAY: Final = re.compile(r"(?<![0-9])(?<![0-9]\.)(?<![0-9]\.\s)(?P<n>[0-9]+)\.?\Z")
+_BARE_FIRST: Final = re.compile(r"[0-9]{1,2}\s?,")
+_MONTH_BEFORE: Final = re.compile(rf"(?<!\w){_MONTH_NAME}\s?\Z", re.IGNORECASE)
+_MONTH_BEHIND: Final = re.compile(rf"\s?\.?\s?{_MONTH_NAME}", re.IGNORECASE)
+_ISO: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_BLANKS: Final = re.compile(r"[0-9]+ [0-9]+ [0-9]+")  # "03 04 19" shares its month with no other day
+_OTHER_DATE: Final = re.compile(rf"(?<!\w){_MONTH_NAME}|[0-9]\.[0-9]{{1,2}}\.\s\Z", re.IGNORECASE)
+_SHARED_BEFORE: Final = re.compile(rf"(?<![0-9])(?:{_SHARED}|{_DAY_POINT}{_FILLER})\Z", re.IGNORECASE)
+_SHARED_BEHIND: Final = re.compile(rf"(?:{_RANGE}|{_AND}){_DAY_POINT}(?!\s?(?:[0-9–/-]|{_MONTH_NAME}))", re.IGNORECASE)
+# The three parts of a date in any order and with any marks: only a complete stored birth date counts.
+_NUMBER_OR_MONTH: Final = rf"(?:[0-9]{{1,2}}(?:t?e[nrs]?(?!\w))?|{_MONTH_NAME})"
+_EXACT: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"(?<![0-9])(?<!\w){_NUMBER_OR_MONTH}\W{{0,5}}{_NUMBER_OR_MONTH}\W{{0,5}}(?P<last>(?:19|20)[0-9]{{2}}|[0-9]{{2}})(?![0-9])",
+        rf"(?<![0-9])(?<!\w)(?P<last>(?:19|20)[0-9]{{2}})\W{{1,5}}{_NUMBER_OR_MONTH}\W{{0,5}}{_NUMBER_OR_MONTH}(?![0-9])",
+    )
+)
+# What a claim leaves of the row of numbers it stands in: "ADRESSE_1-04-03", "DATUM_1.19".
+_TIGHT_BEHIND: Final = re.compile(r"[.,/'’–-]{0,2}[0-9]+|\s?['’‘][0-9]{2}(?![0-9])")
+_TIGHT_BEFORE: Final = re.compile(r"(?<![0-9])[0-9]+[.,/'’–-]{1,2}\Z")
+_YEAR_FIRST: Final = re.compile(r"(?:19|20)[0-9]{2}(?![0-9])")
+_WITH_YEAR: Final = re.compile(r"(?<![0-9])(?:(?:19|20)[0-9]{2}|[0-9]{1,2}([./])[0-9]{1,2}\1[0-9]{2})(?![0-9])")
+_NAME_BEHIND: Final = re.compile(rf"[^\w\n]{{0,5}}{_MONTH}", re.IGNORECASE)
+_NAME_BEFORE: Final = re.compile(rf"(?<!\w){_MONTH}[^\w\n]{{0,5}}\Z", re.IGNORECASE)
+# what may follow a number that is no year: "22,50", "19. Geburtstag"
+_DECIMAL: Final = re.compile(r",[0-9]")
+_BEFORE_A_WORD: Final = re.compile(rf"\.\s?(?!{_MONTH_NAME})[^\W\d_]", re.IGNORECASE)
+_UP_TO: Final = re.compile(r"\s?(?:[-–]|bis(?!\w))\s?([0-9]{1,2})(?![0-9]|\.[0-9])")
+_TIME_BEHIND: Final = re.compile(
+    rf"(?::[0-5][0-9]|\.[0-5][0-9](?=[^\S\n]?(?:uhr|h)(?!\w)))?(?:[^\S\n]?(?:-|–|bis|und|oder)[^\S\n]?{_CLOCK_TEXT})?[^\S\n]?(?:uhr|h)(?![^\W_])"
+    r"|:[0-5][0-9](?![0-9])",
+    re.IGNORECASE,
+)
+# The number behind a hidden birthday that equals its year goes with the date. Only these four lists, on the same line,
+# show that it is something else. No list holds "any noun": "3. April 19 Kurs 2" is a birth date on a list.
+_NO_YEAR: Final = tuple(
+    re.compile(shape, re.IGNORECASE)
+    for shape in (
+        rf"[^\S\n]?(?:,[0-9]|\.[0-9]{{1,2}}[^\S\n]?(?={_AN_AMOUNT})|{_AN_AMOUNT})",
+        rf"[^\S\n]{_one_of(_COUNTED_NOUNS)}",
+        rf"\.[^\S\n]?{_one_of(_NUMBERED_NOUNS)}",
+    )
+)
+# "Party am 3.04 - 15 Uhr": a stored birthday in front of a time and no time itself
+_DAY_BEFORE_A_TIME: Final = tuple(
+    re.compile(shape + rf"(?=\s?(?:-|–|bis|und|oder)\s?{_CLOCK_TEXT}\s?(?:uhr|h)(?![^\W_]))", re.IGNORECASE)
+    for shape in (rf"{_ALONE}(?P<d>[0-9]{{1,2}})\.{_M}", rf"(?<!\w){_MONTH}\s{_DM_LOOSE}")
+)
+_DATE_PART: Final = re.compile(rf"(?P<n>[0-9]+)|(?P<mon>{_MONTH_NAME})|(?P<o>{_ORDINAL})e", re.IGNORECASE)
+# words that name a birth itself; "Geburtstag" is weaker, because a party has guests and times
+_BIRTH: Final = (
+    r"gebor|geburt(?!stag)|(?<!\w)geb(?!\w)|gebdat|(?<!\w)(?:born|jahrgang|jg)(?!\w)|zur\swelt|\*(?=[\s'’(]{0,3}[0-9])"
+)
+_BIRTH_ITSELF: Final = re.compile(_BIRTH, re.IGNORECASE)
+_BIRTH_WORD: Final = re.compile(_BIRTH + r"|geburtstag|birthday|(?<!\w)b-?day(?!\w)", re.IGNORECASE)
+_BIRTH_NUMBER: Final = re.compile(
+    r"(?:gebor[a-zäöü]{0,4}|geb|geburts(?:jahr|datum)|born|jahrgang|jg|\*)\W{0,4}"
+    r"(?:(?:am|im|in|on|jahre?)\W{1,3}){0,2}(?P<n>[0-9]{1,4})(?![0-9]|:[0-9]|\s?(?:uhr|h)(?!\w))",
+    re.IGNORECASE,
+)
+_SHORT_YEAR: Final = re.compile(r"['’‘](?P<n>[0-9]{2})(?![0-9])")
+_AMOUNT: Final = (
+    "euro|uhr|h|stunden?|minuten?|mal|jahren?|jahre?|monaten?|monate?|wochen?|tagen?|tage?|kg|g|gramm|cm|liter|l"
+)
+_COUNTED: Final = re.compile(  # what may follow a number that is no part of a date
+    rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w)"
+    r"|(?!(?i:" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + r")(?!\w))[A-ZÄÖÜ][a-zäöü]{3})"
+)
+_IBAN: Final = re.compile(r"(?<!\w)[A-Za-z]{2}[0-9]{2}(?:\s?[0-9]{4}){2,7}(?:\s?[0-9]{1,3})?(?!\w)")
+_PLATE: Final = re.compile(
+    r"(?<![\w-])(?:[A-ZÄÖÜ]{1,3}\s?[ -]\s?[A-ZÄÖÜ]{1,2}|[a-zäöü]{1,3}-[a-zäöü]{1,2})[ -]?[0-9]{1,4}[EHeh]?(?!\w)"
+)
+_SMALL_PLATE: Final = re.compile(  # "du ab 123" at the end of a clause; "ab 123 Euro" is an amount
+    r"(?<![\w-])(?P<a>[^\W\d_]{1,3})[ -](?P<b>[^\W\d_]{1,2})[ -]?(?P<n>[0-9]{1,4})[EHeh]?(?=\s{0,3}(?:[,.;:!?)\n]|$))"
+)
+# small words in front of an amount that are no code of a German plate
+_NO_CODE: Final = frozenset(
+    "bis gab bei wir sie mit der die das ist nur und auf aus für hat vor von wie was oft".split()
+)
+_NUMBER_WORD: Final = r"[^\w!?]{0,5}(?:(?i:hausnummer|hausnr|haus|nummer|nr|no)[^\w!?]{0,4})?"
+_NUMBER_TAIL: Final = r"(?:\s?[a-zA-Z](?!\w))?"
+_STREET_NUMBER: Final = rf"{_NUMBER_WORD}[0-9]{{1,4}}{_NUMBER_TAIL}(?:\s?[-/]\s?[0-9]{{1,4}}{_NUMBER_TAIL})?(?!\w)"
+_UNITS: Final = "zwei|zwo|drei|vier|fünf|fuenf|sechs|sieben|acht|neun"
+_NUMBER_NAME: Final = (  # "zwölf", "dreiundzwanzig", "hundertzehn"
+    rf"(?i:(?:{_UNITS}|eins|zehn|elf|zwölf|zwoelf|(?:drei|vier|fünf|fuenf|sech|sieb|acht|neun)zehn"
+    rf"|(?:(?:ein|{_UNITS})und)?(?:zwan|vier|fünf|fuenf|sech|sieb|acht|neun)zig"
+    rf"|(?:(?:ein|{_UNITS})und)?drei(?:ß|ss)ig|(?:ein|{_UNITS})?hundert[^\W\d_]{{0,20}}))(?!\w)"
+)
+_HOUSE_NUMBER: Final = (
+    rf"{_NUMBER_WORD}(?<![0-9])[0-9]{{1,3}}{_NUMBER_TAIL}(?:\s?[-/]\s?[0-9]{{1,3}}{_NUMBER_TAIL})?(?!\w)"
+)
+# street words that also stand alone behind an adjective: "Alter Markt", "am breiten weg", but not "auf dem weg"
+_ENDINGS: Final = "weg|platz|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp"
+_NO_ARTICLE: Final = r"(?!(?i:d|dies|jed|(?:[mdsk]?|unser|eur)ein?)(?i:e[rnms]?)[-\s])"
+# behind a street word every mark may stand in front of the number
+_ANY_NUMBER: Final = _STREET_NUMBER.replace(r"[^\w!?]{0,5}", r"\W{0,5}", 1)
+# "Pfarrer Kneller Gasse 12": the title and up to two names go with a street word that stands alone. The list holds
+# only titles that streets are named after, no kin ("Bruder") and no job of everyday messages ("Lehrer")
+_STREET_TITLE: Final = (
+    r"(?i:(?:pfarrer|pastor|pater|propst|probst|dekan|kaplan|vikar|abt|bischof|erzbischof|kardinal|papst|sankt|st|"
+    r"(?:ober)?b(?:ü|ue)rgermeister|landrat|stadtrat|kommerzienrat|geheimrat|minister|pr(?:ä|ae)sident|kanzler|konsul|"
+    r"doktor|dr|professor|prof|rektor|direktor|kaiser|kaiserin|k(?:ö|oe)nig|k(?:ö|oe)nigin|kurf(?:ü|ue)rst|f(?:ü|ue)rst|"
+    r"f(?:ü|ue)rstin|herzog|herzogin|prinz|prinzessin|graf|gr(?:ä|ae)fin|freiherr|baron|general|feldmarschall|marschall|"
+    r"admiral|oberst|major|hauptmann)(?!\w)\.?[-–\s]{1,4})"
+)
+_TITLE_NAMES: Final = (
+    r"(?:(?!(?i:am|an|auf|im|in|ins|zum|zur|bei|beim|vom|von|der|die|das|den|dem)\s)[^\W\d_]{1,30}[-–\s]{1,4}){1,2}"
+)
+_LONE_STREET_WORD: Final = (
+    r"(?i:straße|strasse|str|allee|gasse|markt|reihe|zeile|winkel|hof|siedlung|"
+    rf"{_ENDINGS})(?!\w)\.?"
+)
+_TITLED_STREET: Final = rf"{_STREET_TITLE}{{1,3}}{_TITLE_NAMES}{_LONE_STREET_WORD}"  # `_street` reads the names again
+_TITLED: Final = re.compile(rf"{_STREET_TITLE}{{1,3}}(?P<names>{_TITLE_NAMES}){_LONE_STREET_WORD}")
+_STREET: Final = (  # a street in one word or two: "Gartenstraße", "Lange Straße", "Berliner Ring"
+    rf"(?:{_TITLED_STREET}|"
+    r"(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4})?(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{0,30}"
+    r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee|promenade|stieg|steig|pfad|wall|graben|kamp)"
+    r"(?!\w)\.?)"
+)
+# what hyphens join to the front of a street; behind a number it has to be in the pattern, `_front` finds the rest
+_JOINED: Final = r"(?:[^\W\d_]{1,30}(?:['’][^\W\d_]{1,30})?\.?[-–])"
+_STREET_BEHIND: Final = rf"(?:{_JOINED}+{_LONE_STREET_WORD}|{_JOINED}*{_STREET})"
+_CAPITAL: Final = r"[A-ZÄÖÜ][^\W\d_]{1,30}"
+_OPEN_PLACE: Final = re.compile(r"(?i:park|spiel)platz(?!\w)")
+_NOT_THERE: Final = "(?!(?i:park|spiel)platz)"  # "am Anger 7 Parkplatz vorhanden": the number belongs to the street
+# "1 Kita-Platz", "3 Glühwein-Markt", "10 Uhr–Gartenstraße": a number in front of these counts or is an hour
+_A_THING: Final = re.compile(
+    r"(?<![\w-])(?P<word>[^\W\d_]{1,30})[-–](?!(?i:straße|strasse|str|allee|gasse)\b)[^\W\d_]+\Z"
+)
+# the postcode first, so that it is not read as the rest of a longer house number
+_POSTCODE: Final = (
+    re.compile(
+        r"(?<![0-9])[0-9]{5}\s{1,3}(?:(?:Bad|Sankt|St\.|Groß|Klein|Alt|Neu)[ -])?[^\W\d_]{2,40}"
+        r"(?:[ -](?i:am|an\sder|ob\sder|im|in)\s[^\W\d_]{2,30})?"
+    ),
+)
+# The patterns of a group are looked for together, and the widest reading of a street wins: their order means nothing.
+# A number behind a street belongs to it, so this group comes before the numbers in front.
+_NUMBER_BEHIND: Final = (
+    re.compile(rf"(?<!\w){_TITLED_STREET}{_ANY_NUMBER}"),
+    re.compile(  # "Lange Straße 5", "lange reihe 12", "Anna-Zeile 3"
+        r"(?<!\w)(?i:(?:[^\W\d_]{1,30}e[rnm]?[-\s]{1,4}|[^\W\d_]{1,30}[-–])(?:straße|strasse|str|gasse|allee|reihe|zeile|winkel))"
+        rf"\.?{_ANY_NUMBER}"
+    ),
+    re.compile(rf"(?<!\w){_NO_ARTICLE}[^\W\d_]{{1,30}}(?i:(?:e[rnm]?[-\s]{{1,4}}|[-–])(?:{_ENDINGS})){_ANY_NUMBER}"),
+    re.compile(
+        r"(?<!\w)(?:[^\W\d_]{1,30}-){0,4}[^\W\d_]{1,30}"
+        r"(?i:straße|strasse|str|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee|promenade|stieg|steig|pfad|wall"
+        rf"|graben|kamp)\.?{_ANY_NUMBER}"
+    ),
+    re.compile(
+        r"(?<!\w)(?:[A-ZÄÖÜ][^\W\d_]{0,30}[ -]){0,3}"
+        rf"(?:(?i:straße|strasse|str)|Weg|Platz|Allee|Gasse|Ring|Damm|Ufer|Markt|Pfad)\.?{_STREET_NUMBER}"
+    ),
+    # "Goethestraße zwölf", "Goethestraße Nummer zwölf", "Alter Markt zwölf"
+    re.compile(
+        rf"(?<!\w)(?:{_STREET}|(?:[^\W\d_]{{1,30}}e[rnm]?[-\s]{{1,4}})?[^\W\d_]{{0,30}}(?i:markt))"
+        rf"\W{{0,5}}(?:(?i:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}})?{_NUMBER_NAME}(?!\s(?i:uhr))"
+    ),
+)
+_NUMBER_IN_FRONT: Final = (
+    # "Hausnummer 12, Gartenstraße", "Nr. 12 in der Gartenstraße"
+    re.compile(
+        r"(?<!\w)(?i:hausnummer|hausnr|haus|nummer|nr)[^\w!?]{0,4}"
+        rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_NOT_THERE}"
+        rf"(?:(?:{_CAPITAL}\s){{1,2}}(?={_JOINED}))?{_STREET_BEHIND}"
+    ),
+    # "12 Gartenstraße", but not "um 3 Spielplatz", "2 Kinder Spielplatz" or "1 Sitzplatz"
+    re.compile(
+        r"(?<![0-9])(?<![0-9][^\w\s])(?<!(?i:um)\s)(?<!(?i:ab)\s)(?<!(?i:bis)\s)(?<!(?i:gegen)\s)(?!1\s)"
+        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET_BEHIND}"
+    ),
+    re.compile(
+        rf"(?<!\w)1[ ,]{{1,3}}(?:(?:{_JOINED}+[^\W\d_]{{0,30}}|[^\W\d_]{{1,30}})"
+        r"(?i:straße|strasse|str|allee|gasse)(?!\w)"
+        rf"|{_JOINED}+{_LONE_STREET_WORD}|{_TITLED_STREET})"
+    ),
+)
+# "Allee der Kosmonauten 5", "Platz der Republik 1": the street word stands in front of its name
+_STREET_OF: Final = rf"(?<!\w){_LONE_STREET_WORD}\s{{1,3}}(?i:der|des|von\s{{1,3}}(?:der|den|dem))\s{{1,3}}"
+_STREET_OF_WORDS: Final = re.compile(
+    rf"{_STREET_OF}(?:[^\W\d_]{{1,30}}[-\s]{{1,3}}){{0,2}}(?P<last>[^\W\d_]{{1,30}})"
+    rf"(?P<house>{_STREET_NUMBER}|{_NUMBER_WORD}{_NUMBER_NAME})"
+)
+# "Straße des 17. Juni 135": looked for before the dates, so the number may not be the start of a date or a phone number
+_STREET_OF_A_DAY: Final = re.compile(
+    rf"{_STREET_OF}(?:[0-9]{{1,2}}\.?|(?i:{_ORDINAL}e[nrsm]?))\s{{0,3}}(?i:{_MONTH_NAME})(?!\w)"
+    rf"(?P<last>)(?P<house>(?!{_NUMBER_WORD}0){_STREET_NUMBER})"
+    rf"(?![.:/–-]\s?[0-9]|\.\s?(?i:{_MONTH_NAME})|[^\w\n]{{1,3}}[0-9]{{1,2}}[^\w\n]{{1,3}}[0-9])"
+)
+_STREETS_OF: Final = (_STREET_OF_WORDS, _STREET_OF_A_DAY)
+# "Hauptstraße 12 April": a number without a point behind a street word is the house; "Hauptstraße 12. April" is a day
+_DATED_STREETS: Final = tuple(
+    re.compile(rf"(?:{pattern.pattern})(?=\s?(?i:{_MONTH_NAME}))", pattern.flags) for pattern in _NUMBER_BEHIND[:5]
+)
+# last of all, so that the street in front of it is not left alone
+_HOUSE_ALONE: Final = re.compile(
+    rf"(?<!\w)(?i:hausnummer|hausnr)[^\w!?]{{0,4}}(?:[0-9]{{1,4}}{_NUMBER_TAIL}(?!\w)|{_NUMBER_NAME})"
+)
+_PLACES: Final = (
+    re.compile(
+        r"(?<!\w)(?i:am|an\sder|an\sden|auf\sder|auf\sdem|im|in\sder|zum|zur|beim|hinter\sder|unter\sden)\s"
+        rf"(?:{_CAPITAL}[ -]){{0,2}}(?P<last>{_CAPITAL}){_HOUSE_NUMBER}"
+    ),
+    re.compile(  # "Rosengarten 3" without a word in front
+        r"(?<!\w)(?P<last>[^\W\d_]{3,30}[-–]?(?:garten|hof|berg|ental|ertal|hang|feld|winkel|hain|grund|höhe|hoehe|heide"
+        rf"|siedlung|aue|eck|park|mühle|muehle|busch|wiese|wiesen)){_HOUSE_NUMBER}",
+        re.IGNORECASE,
+    ),
+)
+# the same typed small or after any preposition of place: "an der bleiche 22", "am alten markt 5"; `lane` decides
+_LANE: Final = re.compile(
+    r"(?<!\w)(?P<prep>am|im|ans|ins|zum|zur|vom|beim|aufm|aufs|(?:hinter|unter|über|ueber|vor)[ms]"
+    r"|(?:an|auf|in|hinter|unter|über|ueber|vor|bei|neben|zu|von|aus|durch|gegenüber|gegenueber|nahe|entlang|zwischen"
+    r"|oberhalb|unterhalb)\s{1,4}(?:der|dem|den|die|das|des))\s{1,4}"
+    r"(?P<more>(?:[^\W\d_]{1,30}(?:e|en|er|em)[-\s]{1,4}){0,2})"
+    r"(?P<last>[^\W\d_]{2,30})"
+    rf"(?P<number>{_HOUSE_NUMBER}|[^\w!?]{{0,5}}(?:hausnummer|hausnr|nummer|nr)[^\w!?]{{0,4}}{_NUMBER_NAME})",
+    re.IGNORECASE,
+)
+_NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
+_NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
+# "300 m", "5. Klasse", but "5g" is a house
+_UNIT_APART: Final = re.compile(rf"\s(?i:{_AN_AMOUNT})|\.[^\S\n]?(?i:{_one_of(_NUMBERED_NOUNS)})")
+_MARK: Final = re.compile(r"[.,;:]")  # parts a place from what is counted: "am Anger, 3 Kinder"
+# nobody counts with these: "an der Bleiche 22b Pakete", "am Anger Nr. 7 Kinder"
+_SURE_NUMBER: Final = re.compile(
+    rf"(?i:hausnummer|hausnr|haus|nummer|nr)\W{{0,4}}(?:[0-9]|{_NUMBER_NAME})|[0-9]\s?[a-fA-F]$"
+)
+_LONG_NUMBER: Final = re.compile(r"[0-9]+(?:[^\w,;\n]{1,3}[0-9]+)*")
+_PHONE_PART: Final = re.compile(r"(?<![0-9])0[0-9]|\+")
+# a number behind these is no house number: "in der klasse 2", "auf dem weg 2 pakete"
+_NO_LANE: Final = frozenset(
+    """weg klasse gruppe raum zimmer gleis seite stock etage linie bus bahn woche monat jahr kapitel band teil schrank
+    fach regal kasse tisch reihe platz spielplatz parkplatz um ab bis gegen seit mit fuer noch nur ca etwa und
+    oder""".split()
+)
+# words that count nothing, though they look like a plural or are nouns too: "an der bleiche 22 morgen", "7 Klingeln"
+_NO_COUNT: Final = frozenset(
+    """bitte danke heute morgen gestern mittag abend nacht vormittag nachmittag aber abends aus bei des die dies drei du
+    einer er es euch euer fuer gegenueber gerade hab habe halt hast ich ihr ihre ist ja jetzt links los mal man mir
+    mittags morgens muss nein oder okay rechts rein ruf sein seine sie so soll statt unter von warte weg wegen
+    wenn wie zwei haus fluegel seitenfluegel keller zimmer laden klingel klingeln briefkasten treffen warten feier
+    feiern essen parken anrufen melden grillen""".split()
+)
+# the plural of these does not show
+_SAME_PLURAL: Final = frozenset(
+    "leute erwachsene stueck paar dutzend bund kilo prozent grad knie cent mann glas haken betten".split()
+)
+_LIVES_AT: Final = re.compile(
+    r"(?<!\w)(?i:wohn(?:e|en|t|st|haft|ort)|adresse|anschrift)\W{1,3}"
+    rf"(?P<place>[^\n.,;:!?0-9_]{{1,40}}(?<!\sum)(?<!\sab)(?<!\sbis)(?<!\sseit)(?<!\sgegen)\s{_HOUSE_NUMBER})"
+)
+_RUN: Final = re.compile(r"[+(]{0,2}[0-9]+(?:\W{1,8}[0-9]+)*")
+_PHONE_START: Final = re.compile(r"(?<![0-9])(?:\+[0-9]|0[0-9]{2})[0-9\W]*$")
+_DIGITS: Final = re.compile(r"[0-9]+")
+_MONEY: Final = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})?,[0-9]{2}")
+
+_Make = Callable[[re.Match[str]], Iterable[_Item] | None]
+
+
+class _Claims:
+    """The stretches that the patterns have taken. A later pattern sees them as underscores."""
+
+    def __init__(self, s: str, index: _Index) -> None:
+        self.text = s
+        self.masked = s
+        self.index = index
+        self.items: list[_Item] = []
+
+    def take(self, pattern: re.Pattern[str], make: _Make) -> None:
+        self._claim(self._wide([item for match in pattern.finditer(self.masked) for item in make(match) or ()]))
+
+    def take_widest(self, patterns: Iterable[re.Pattern[str]], make: _Make) -> None:
+        """Take several patterns at once: overlapping matches become one, from the first start to the last end.
+
+        So it does not depend on their order, and no narrow match hides the text in front of it from a wider one.
+        """
+        found = [item for pattern in patterns for match in pattern.finditer(self.masked) for item in make(match) or ()]
+        merged: list[_Item] = []
+        for item in sorted(found, key=lambda i: (i.start, i.end)):
+            if merged and item.start < merged[-1].end:
+                last = merged.pop()
+                item = self._item(last.start, max(last.end, item.end), item.kind)
+            merged.append(item)
+        self._claim(self._wide(merged))
+
+    def _item(self, start: int, end: int, kind: str | None) -> _Item:
+        return _Item(start, end, kind, _fold(self.text[start:end]), self.text[start:end])
+
+    def _wide(self, found: list[_Item]) -> list[_Item]:
+        """Every address with its whole front."""
+        items: list[_Item] = []
+        for item in found:
+            if item.kind == "ADRESSE":
+                start = _front(self.masked, item.start, item.end, items[-1].end if items else 0, self.index)
+                item = item if start == item.start else self._item(start, item.end, item.kind)
+            items.append(item)
+        return items
+
+    def take_dates(self, pattern: re.Pattern[str], make: _Make) -> None:
+        """Like `take`, but a match that is no date does not hide the date that starts inside it."""
+        found: list[_Item] = []
+        at = 0
+        while (match := pattern.search(self.masked, at)) is not None:
+            items = list(make(match) or ())
+            found += items
+            at = max(match.end(), match.start() + 1) if items else match.start() + 1
+        self._claim(found)
+
+    def close(self, is_month: Callable[[str], bool]) -> None:
+        """No hidden stretch ends inside a row of numbers: it takes what is joined to it without a blank.
+
+        A hidden date without a year also takes the name of a stored birth's month beside it on the line (`is_month`).
+        """
+        items: list[_Item] = []
+        for item in sorted(self.items):
+            start, end = item.start, item.end
+            while item.kind is not None:
+                before = self.masked[max(0, start - 24) : start]
+                left, right = _TIGHT_BEFORE.search(before), _TIGHT_BEHIND.match(self.masked, end)
+                if item.kind == "DATUM":
+                    complete, year_first = _WITH_YEAR.search(self.text[start:end]), _YEAR_FIRST.match(self.text, start)
+                    if not complete or year_first:  # "April 2019-12-14"
+                        left = left or _month_beside(_NAME_BEFORE.search(before), is_month)
+                    if not complete:
+                        right = right or _month_beside(_NAME_BEHIND.match(self.masked, end), is_month)
+                if left is None and right is None:
+                    break
+                start -= len(left.group()) if left else 0
+                end = right.end() if right else end
+                self.masked = self.masked[:start] + "_" * (end - start) + self.masked[end:]
+            if (start, end) != (item.start, item.end):
+                item = _Item(start, end, item.kind, _fold(self.text[start:end]), self.text[start:end])
+            items.append(item)
+        self.items = items
+
+    def _claim(self, found: list[_Item]) -> None:
+        if not found:
+            return
+        self.items += found
+        pieces, last = [], 0
+        for item in found:
+            pieces += [self.masked[last : item.start], "_" * (item.end - item.start)]
+            last = item.end
+        self.masked = "".join(pieces) + self.masked[last:]
+
+
+_MONTH_ALONE: Final = re.compile(rf"(?i:{_MONTH_NAME})")
+_DAY_IN_FRONT: Final = re.compile(r"[0-9]\.?\s{0,3}\Z")
+
+
+# the street word stands alone behind a dash: "Kneller–Gasse", but not "Elternabend–Gartenweg"
+_DASHED: Final = re.compile(rf"[^\d]*?–{_LONE_STREET_WORD}")
+_LONE: Final = re.compile(_LONE_STREET_WORD)
+_STREET_WORD: Final = re.compile(rf"(?<![^\W\d_])[^\W\d_]*?{_LONE_STREET_WORD}")
+_CHAIN: Final = re.compile(r"[^\W\d_]{1,30}(?:['’][^\W\d_]{1,30})?\.?[-–][^\W\d_]")
+_WORD_IN_FRONT: Final = re.compile(r"(?<![^\W\d_])(?P<word>[^\W\d_]{1,30})\.?\s{1,4}\Z")
+_IN_THE_MONTH: Final = re.compile(r"(?<!\w)(?i:im|seit|ab|bis)\s{1,3}\Z")
+_A_STREET_TITLE: Final = re.compile(rf"{_STREET_TITLE}|(?i:geschwister|weihbischof|schwester)\s")
+_DETERMINER: Final = re.compile(r"(?:d|dies|jed|jen|welch|unser|eur|ihr|[mdsk]?ein)e[rnms]?")
+_SMALL_IN_FRONT: Final = re.compile(
+    r"(?<!\w)(?i:(?:in|an|auf|vor|bei|zu|von|aus|neben|hinter)\s(?:der|dem|den)|am|im|zum|zur|vom|beim)\s"
+    r"(?P<words>(?:[^\W\d_]{2,30}[ ]{1,2}){1,2})\Z"
+)
+_FUNCTION_WORDS: Final = frozenset(
+    """am an auf aus bei beim das dem den der die du er es fuer hinter ich ihr im
+    in ins ist mit nach neben oder ohne sie sind um und vom von vor wir zu zum zur""".split()
+)
+
+
+def _front(s: str, start: int, end_of_all: int, floor: int, index: _Index) -> int:
+    """Where an address starts, for every pattern. A match only offers a start: the words in front of the street decide.
+
+    Whatever hyphens join to the street word belongs to it. A dash joins only a name, or anything where it stands in
+    front of the street word itself too. Behind a blank, `_belongs_to_a_street` decides word by word. The small words of
+    a match go along only if nothing but the street stands behind them, so "Bei" and "Mika" stay out of "Bei Mika Lange
+    Straße 5".
+    """
+    streets = list(_STREET_WORD.finditer(s, start, end_of_all))
+    # "12 Gartenstraße" and "Nr. 12, Gartenstraße" are whole
+    if s[start].isdigit() or _SURE_NUMBER.match(s, start):
+        streets = []
+    if streets and re.match(_STREET_OF, s[start:end_of_all]):
+        streets = streets[:1]  # "Platz der Siedlung 3" begins at "Platz"
+    core = streets[-1].start() if streets else start
+    lone = bool(streets) and _LONE.match(streets[-1].group()) is not None
+    at = _joined_front(s, core, floor, _DASHED.match(s, max(floor, core - 1), end_of_all) is not None)
+    chain = _CHAIN.match(s, at, end_of_all) is not None
+    if not (streets or chain) or _fold(_next_word(s, at)) in _FUNCTION_WORDS:
+        return at
+    # beyond the match only a street with a hyphen goes on, in small letters only behind "in der" and the like
+    small = _SMALL_IN_FRONT.search(s, max(floor, at - 90), at) if chain else None
+    reach = min(start, small.start("words")) if small is not None else start
+    named, adjective, small_words = not lone or at < core, False, False
+    while (found := _WORD_IN_FRONT.search(s, max(floor, at - 40), at)) is not None:
+        begin, word = found.start("word"), found["word"]
+        if begin < reach and not (chain and word[0].isupper()):
+            break
+        first = _joined_front(s, begin, floor, False)
+        if begin >= start and _fold(word) in _FUNCTION_WORDS:
+            small_words = True  # "Am Markt 3", "In der Alten Gasse 4": only such words may stand in front of them
+        elif small_words:
+            break
+        elif not adjective and _is_adjective(word):
+            adjective = True
+        elif not _belongs_to_a_street(s, first, found.end("word"), floor, index, named):
+            break
+        at, named = first, True
+    return at
+
+
+def _belongs_to_a_street(s: str, start: int, end: int, floor: int, index: _Index, named: bool) -> bool:
+    """True for a word in front of a street that could be a name or is a title. A listed name stays its own.
+
+    A street word that stands alone (`named` is False) has its name in front, so any word belongs to it: "Garten Weg 3".
+    """
+    words = re.findall(r"[^\W\d_]+", s[start:end])
+    small = _fold(words[-1])
+    if small in _DAY_WORDS:
+        before = s[max(floor, start - 8) : start]
+        dated = _DAY_IN_FRONT.search(before) is not None or _IN_THE_MONTH.search(before) is not None
+        return _MONTH_ALONE.fullmatch(words[-1]) is not None and not dated and (not named or small == "august")
+    if any(index.find_word(word) is not None and (named or not index.is_only_a_surname(word)) for word in words):
+        return False
+    if not named:
+        return small != "uhr"
+    if _GENERIC_WORD.fullmatch(small):
+        return False
+    return _may_be_a_name(words[-1]) or _A_STREET_TITLE.match(words[-1] + " ") is not None
+
+
+def _is_adjective(word: str) -> bool:
+    """True for "lange", "alter", "oberen": only an adjective has a form on "-em" beside it."""
+    small = word.lower()
+    stem = re.sub(r"e[rnms]?\Z", "", small)
+    return 1 < len(stem) < len(small) and not _DETERMINER.fullmatch(small) and _known(stem + "em", False)
+
+
+def _joined_front(s: str, start: int, floor: int, dashed: bool) -> int:
+    while start > floor:
+        end = start
+        if s[end - 1] in "-–":
+            end -= 2 if s[max(floor, end - 2) : end - 1] == "." else 1
+        elif s[end - 1] not in "'’":  # "D'Anna-Weg 3"
+            break
+        at = end
+        while at > floor and (s[at - 1].isalpha() or s[at - 1] in "'’"):
+            at -= 1
+        while at < end and not s[at].isalpha():  # an opening quote
+            at += 1
+        if at == end or (_MONTH_ALONE.fullmatch(s, at, end) and _DAY_IN_FRONT.search(s, max(floor, at - 6), at)):
+            break  # "3. April-Hauptstraße 12": the month belongs to its day
+        if s[start - 1] == "–" and not dashed and not _may_be_a_name(s[at:end]):
+            break  # "Elternabend–Gartenweg 4"
+        start = at
+    return start
+
+
+def _month_beside(match: re.Match[str] | None, is_month: Callable[[str], bool]) -> re.Match[str] | None:
+    return match if match is not None and is_month(match["mon"]) else None
+
+
+def _whole(kind: str) -> _Make:
+    """Take the whole match as one placeholder."""
+    return lambda m: [_Item(m.start(), m.end(), kind, _fold(m.group()), m.group())]
+
+
+def _keep_digits(match: re.Match[str]) -> list[_Item]:
+    """Protect the digits of a time or date from the number rule; the words between them are judged like all words."""
+    text = match.string
+    return [_Item(m.start(), m.end(), None, "", m.group()) for m in _DIGITS.finditer(text, match.start(), match.end())]
+
+
+def _keep_time(match: re.Match[str]) -> list[_Item]:
+    """The digits of a time and the "h" behind them: "15.30 h". "Uhr" is a word like all words."""
+    end = match.end()
+    hour = [_Item(end - 1, end, None, "", "h")] if match.group().endswith("h") else []
+    return _keep_digits(match) + hour
+
+
+def _full_year(short: str, today: date) -> int:
+    year = 2000 + int(short)
+    return year if year <= today.year + _YEARS_AHEAD else year - 100
+
+
+def _is_plural(word: str) -> bool:
+    """True if a noun may be a plural: its singular is in the vocabulary, or it looks the same in both ("Kuchen")."""
+    small = _fold(word)
+    if small in _SAME_PLURAL:
+        return True
+    noun = word[0].upper() + word[1:].lower()
+    if noun.endswith(("er", "el")):
+        return True
+    # "Parken" and "Anrufen" are no plural of "Park" and "Anruf"
+    endings = ("n", "e", "s") if _is_verb(word) else ("en", "n", "e", "s")
+    stems = [noun.removesuffix(e) for e in endings if noun.endswith(e)]
+    stems += [stem.translate(_NO_UMLAUT) for stem in stems]
+    return any(len(stem) > 1 and _is_noun(stem) for stem in stems) or (noun.endswith("en") and not _is_verb(word))
+
+
+def _is_counted(word: str) -> bool:
+    """True if a number in front of this word counts it: "3 Kinder", but not "7 Hinterhaus" or "7 dritter Stock"."""
+    small = _fold(word)
+    if not word or small in _NO_COUNT | _DAY_WORDS | _KIN:
+        return False
+    if any(small.endswith(e) and small.removesuffix(e) in _ORDINALS for e in ("er", "en", "es", "em", "e")):
+        return False
+    return _is_noun(word) and _is_plural(word) and not (word.islower() and _is_verb(word))
+
+
+def _next_word(s: str, end: int) -> str:
+    match = _NEXT_WORD.match(s, end)
+    return match[1] if match else ""
+
+
+def _counts(match: re.Match[str]) -> bool:
+    """True if the number at the end of a match counts what follows: "3 Kinder", "3 Euro", but not "Nr. 3 Kinder"."""
+    s, end = match.string, match.end()
+    counted = _is_counted(_next_word(s, end)) or _NEXT_AMOUNT.match(s, end) is not None
+    return counted and _SURE_NUMBER.search(match.group()) is None
+
+
+def _may_be_a_name(word: str) -> bool:
+    return not _known(word, True) or _surname(word)
+
+
+def _ends_a_name(word: str) -> bool:
+    """True for a small word that is neither noun nor surname, such as a verb: a name behind a title holds none."""
+    return word.islower() and _known(word, False) and not _is_noun(word) and not _surname(word)
+
+
+def _is_a_house(match: re.Match[str]) -> bool:
+    """False for "Platz der Kinder 3 Uhr", "Weg der Besserung 5 Tage", "Weg der Kinder 3 km", "Platz der Klasse 3"."""
+    last = match["last"]
+    if _counts(match) or _fold(last) in _NO_LANE | _DAY_WORDS or _ends_a_name(last):
+        return False
+    digits = _DIGITS.search(match.string, match.start("house"), match.end())
+    if digits is None:
+        return True
+    return _TIMES[0].match(match.string, digits.start()) is None and not _UNIT_APART.match(match.string, digits.end())
+
+
+def _street(match: re.Match[str]) -> list[_Item] | None:
+    """A street word with a number is an address, whatever stands between them and whatever follows.
+
+    Only a playground and a car park are places where things are counted ("Parkplatz, 3 Stunden").
+    """
+    titled = _TITLED.search(match.group())
+    thing = _A_THING.search(match.group()) if titled is None and match.re in _NUMBER_IN_FRONT else None
+    if thing is not None and not _may_be_a_name(thing["word"]):
+        return None
+    if titled is not None and any(_ends_a_name(word) for word in re.findall(r"[^\W\d_]+", titled["names"])):
+        return None  # "General hat jetzt Hof 3"
+    if match.re in _STREETS_OF and not _is_a_house(match):
+        return None
+    if _OPEN_PLACE.search(match.group()) and (_counts(match) or re.search("[!?]", match.group())):
+        return None
+    return _address(match)
+
+
+def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
+    """The one decision about the end of an address, for every pattern.
+
+    The number is never the front of a longer one: a phone number is left to the number rule, any other long number
+    belongs to the address as a whole.
+    """
+    s = match.string
+    start, end = match.span(group)
+    digits = _DIGITS.search(s, start, end)
+    if digits is not None and digits.start() == start:
+        phone = _PHONE_START.search(s, max(0, start - 24), start)
+        if phone and not re.search(r"[,\n]\s*$", phone.group()) and sum(c.isdigit() for c in phone.group()) < 7:
+            return None  # the end of a phone number, not a postcode
+    long = _LONG_NUMBER.match(s, digits.start()) if digits is not None else None
+    # behind "12-14" one more small number is a new one: "12-14, 3. Stock"
+    most = 4 if digits is None or len(_DIGITS.findall(s[start:end])) == 1 else 6
+    if long is not None and long.end() > end and sum(c.isdigit() for c in long.group()) > most:
+        if long.group()[0] == "0":
+            return None
+        if _PHONE_PART.search(s, end, long.end()) is None:
+            end = long.end()
+    return [_Item(start, end, "ADRESSE", _fold(s[start:end]), s[start:end])]
+
+
+def _must_hide_date(
+    days: Sequence[tuple[int | None, int]], year: int | None, near_birth: bool, births: Sequence[date], today: date
+) -> bool:
+    """The one decision about a date: next to a birth word, a stored birthday, or more than a year ago."""
+    if near_birth:
+        return True
+    for day, month in days:
+        if year is not None and (year, month, day or 1) < (today.year - 1, today.month, today.day):
+            return True
+        for born in births:
+            if month == born.month and (day == born.day or (day is None and year == born.year)):
+                return True
+    return False
+
+
+def _is_day(day: int, month: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= (29 if month == 2 else 30 if month in (4, 6, 9, 11) else 31)
+
+
+def _is_plain_run(run: str, near_birth: bool, today: date) -> bool:
+    """True if a run of digit groups is an amount or a coming year, not an identifier."""
+    if _MONEY.fullmatch(run):
+        return True
+    groups = _DIGITS.findall(run)
+    if sum(len(g) for g in groups) > 4:
+        return False
+    if len(groups[0]) == 4:
+        return not near_birth and today.year <= int(groups[0]) <= today.year + _YEARS_AHEAD
+    return len(groups) < 3 or any(c not in " ./-0123456789" for c in run)
+
+
+def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> list[_Item]:
+    """Everything with a fixed shape: mail, link, time, date, account, plate, address and number."""
+    claims = _Claims(s, index)
+    any_spot = [m.start() for m in _BIRTH_WORD.finditer(s)]
+    birth_spot = [m.start() for m in _BIRTH_ITSELF.finditer(s)]
+
+    def near(match: re.Match[str], spots: Sequence[int] = any_spot) -> bool:
+        at = bisect_left(spots, match.start() - _BIRTH_REACH)
+        return at < len(spots) and spots[at] <= match.end() + _BIRTH_REACH
+
+    def hidden(match: re.Match[str], key: str, end: int | None = None) -> list[_Item]:
+        end = match.end() if end is None else end
+        return [_Item(match.start(), end, "DATUM", key, s[match.start() : end])]
+
+    def is_no_year(match: re.Match[str], after: int) -> bool:
+        """The one decision about a number behind a hidden date that equals the year (or the day) of the birth.
+
+        It goes with the date unless a time, an amount, a counted or a numbered noun of the lists follows. Next to a
+        word like "geboren" nothing releases it.
+        """
+        if near(match, birth_spot):
+            return False
+        return _TIME_BEHIND.match(s, after) is not None or any(shape.match(s, after) for shape in _NO_YEAR)
+
+    def counts_behind(after: int) -> bool:
+        """True if the number that ends here counts or measures something: "16 Gäste", "22,50 Euro"."""
+        behind = _NEXT_AMOUNT.match(s, after) or _DECIMAL.match(s, after)
+        return behind is not None or _is_counted(_next_word(s, after))
+
+    def year_apart(match: re.Match[str], days: Sequence[tuple[int, int]]) -> bool:
+        """True if the year in front belongs to something else than the number behind it.
+
+        "April 2019/5.6." is no date in May, "April 2019 7 Kinder" and "2019-04 (7)" are a month and a number.
+        """
+        groups = match.groupdict()
+        if not groups.get("y") or match.start("y") > match.start("d"):
+            return False
+        if _MONTH_BEHIND.match(s, match.end()):
+            return True  # "2027-30-3. April"
+        if match.start("y") == match.start() and follows_month(match) and not _ISO.fullmatch(match.group()):
+            return True
+        if len(set(re.findall(r"(?<=\w)[^\w]+(?=\w)", match.group()))) == 1 and not groups.get("mon"):
+            return False
+        if not re.search(r"[\s(:]", s[match.end("y") : match.start("d")]) or near(match, birth_spot):
+            return False
+        born = any((b.day, b.month, b.year) == (d, m, int(groups["y"])) for b in births for d, m in days)
+        return not born or is_no_year(match, match.end())
+
+    def end_without(match: re.Match[str], group: str, days: Sequence[tuple[int | None, int]]) -> int | None:
+        """Where the date ends if its year of two digits is no year; None if it is one.
+
+        Joined to the date it is one. Behind a blank, a bracket or a colon it may be an age, a time or an amount:
+        then it counts only if a stored birth on that day has it, or if the parts are digits with one mark ("3. 4. 19").
+        """
+        number = _DIGITS.search(s, match.start(group), match.end(group))
+        if number is None or len(number.group()) == 4:
+            return None
+        front = s[match.start() : number.start()]
+        gap = front[len(front.rstrip(" \n.,;:!?()[]/|+*&_–—-'’‘\"„“”")) :]
+        if not re.search(r"[\s(:]", gap) or gap[-1] in "'’‘":
+            return None
+        marks = re.findall(r"(?<=\w)[^\w]+(?=\w)", front + "0")
+        born = [b for b in births if any(month == b.month and day in (b.day, None) for day, month in days)]
+        in_digits = not re.search(r"[^\W\d_]", front)
+        whole = len(marks) == 2 and marks[0] == marks[1] and in_digits
+        if born and whole and marks[0].startswith(" "):
+            return None  # "28 11 16 Uhr", "28 . 11 . 16 Uhr": the blanks part nothing here
+        after, value = number.end(), int(number.group())
+        end = match.start() + len(front) - len(gap) + (gap[0] == ".")
+        by_birth = near(match, birth_spot)
+        if any(b.year % 100 == value for b in born) or (by_birth and not born):
+            return end if is_no_year(match, after) else None
+        if born and not whole and not by_birth:
+            return end  # an age, an hour, a count: no birth on this day has this year
+        up_to = _UP_TO.match(s, after)
+        other = _TIME_BEHIND.match(s, after) or counts_behind(after)
+        other = other or (not whole and (_BEFORE_A_WORD.match(s, after) or (up_to and int(up_to[1]) > value)))
+        return end if other else None
+
+    def follows_month(match: re.Match[str]) -> bool:
+        """True if the name of a month stands in front: "April 2019/5.6." is no date in May."""
+        return _MONTH_BEFORE.search(s[max(0, match.start() - 14) : match.start()]) is not None
+
+    def numeric(match: re.Match[str]) -> list[_Item] | None:
+        """A date in digits. Day and month may be swapped, so either order counts."""
+        groups = match.groupdict()
+        a, b = int(groups["d"]), int(groups["m"])
+        year = int(groups["y"]) if groups.get("y") else None
+        if groups.get("yy"):
+            year = _full_year(groups["yy"], today)
+        days = [(d, m) for d, m in ((a, b), (b, a)) if _is_day(d, m)]
+        if not days or (year or 0) > today.year + _YEARS_AHEAD or year_apart(match, days):
+            return None
+        if groups.get("yy") and end_without(match, "yy", days) is not None:
+            return None
+        if _must_hide_date(days, year, near(match), births, today):
+            return hidden(match, f"{a}.{b}.{year or ''}")
+        # what stays readable must be a date for sure and no part of a longer number
+        if _IN_A_NUMBER.search(match.string[max(0, match.start() - 2) : match.start()]):
+            return None
+        return _keep_digits(match)
+
+    def is_shared(match: re.Match[str]) -> bool:
+        """True if a day in front or behind belongs to this date: "3.-4.4.2019", "4.4.2019 und 5."."""
+        front = s[max(0, match.start() - 40) : match.start()]
+        before = _SHARED_BEFORE.search(front)
+        if before and (
+            _BARE_FIRST.fullmatch(before.group().rstrip()) or _OTHER_DATE.search(front, max(0, before.start() - 3))
+        ):
+            before = None  # "Raum 7, 3. April 2019", "5. Mai 3. April 2019", "5.6. 3. April 2019"
+        return bool(before or _SHARED_BEHIND.match(s, match.end()))
+
+    def exact(match: re.Match[str]) -> list[_Item] | None:
+        """A stored birth date with all its parts, whatever marks and neighbours it has."""
+        marks = re.findall(r"(?<=\w)[^\w]+(?=\w)", match.group())
+        if len(set(marks)) > 1 and follows_month(match):
+            return None  # "April 3-4, 2019"
+        parts = [p.group() for p in _DATE_PART.finditer(match.group())]
+        numbers = [_MONTH_NUMBER.get(p.casefold().rstrip(".")) or int(p) for p in parts if p[0].isalnum()]
+        year = numbers.pop(0) if numbers[0] > 99 else numbers.pop()
+        if any(year in (b.year, b.year % 100) and sorted(numbers) == sorted((b.day, b.month)) for b in births):
+            if end_without(match, "last", [(a, b) for a in numbers for b in numbers]):
+                return None
+            if match.start("last") == match.start() and is_no_year(match, match.end()):
+                return None  # "2019 April 3 Kinder"
+            return hidden(match, f"{numbers[0]}.{numbers[1]}.{year % 100}")
+        return None
+
+    def only_hide(match: re.Match[str]) -> list[_Item] | None:
+        """A shape that is too loose to be a date for sure: it counts only when it must be hidden."""
+        items = numeric(match)
+        return items if items and items[0].kind else None
+
+    def loose(match: re.Match[str]) -> list[_Item] | None:
+        """A date with any marks between its parts: hidden near a birth, on a stored birthday, or with a past '19."""
+        groups = match.groupdict()
+        a = int(groups["d"])
+        b = _MONTH_NUMBER[groups["mon"].casefold()] if groups.get("mon") else int(groups["m"])
+        days = [(d, m) for d, m in ((a, b), (b, a)) if _is_day(d, m) and (m == b or not groups.get("mon"))]
+        if not days or year_apart(match, days):
+            return None
+        year = int(groups["y"]) if groups.get("y") else None
+        clear = year is not None
+        end = end_without(match, "yy", days) if groups.get("yy") else None
+        if groups.get("yy") and end is None:
+            year = _full_year(groups["yy"], today)
+            clear = s[match.start("yy") - 1] in "'’‘"
+        # "3, 4 Kinder" is a date only next to a birth
+        joined = year is not None or groups.get("gap", ".").strip() in (".", "/", "-", "–", "|")
+        listed = (joined or near(match, birth_spot)) and _must_hide_date(days, None, near(match), births, today)
+        # "Geburtstag 03 04": far from such a word two numbers are only two numbers
+        pair = near(match) and not joined and _must_hide_date(days, None, False, births, today)
+        if listed or pair or (clear and _must_hide_date(days, year, False, (), today)):
+            return hidden(match, f"{a}.{b}.{year or ''}", end)
+        return None
+
+    def stored_day(match: re.Match[str]) -> list[_Item] | None:
+        """Day and month of a stored birth, in either order if both are digits."""
+        groups = match.groupdict()
+        a, b = int(groups["d"]), int(groups.get("m") or _MONTH_NUMBER[groups["mon"].casefold()])
+        pairs = [(a, b)] if groups.get("mon") else [(a, b), (b, a)]
+        return hidden(match, f"{a}.{b}.") if any((c.day, c.month) in pairs for c in births) else None
+
+    def several(match: re.Match[str], birth_counts: bool = True) -> list[_Item] | None:
+        """Several days in one stretch: hidden as a whole if one of them must be hidden, otherwise left alone."""
+        numbers, names, year = [], [], None
+        for part in _DATE_PART.finditer(
+            match.string, match.start(), match.start("end") if match["end"] else match.end()
+        ):
+            if part["mon"]:
+                names.append(_MONTH_NUMBER[part["mon"].casefold().rstrip(".")])
+            elif part["o"]:
+                numbers.append(_ORDINALS[part["o"].casefold()])
+            elif len(part["n"]) == 4:
+                year = int(part["n"])
+            else:
+                numbers.append(int(part["n"]))
+        # without the name of a month any number but the first may be the month: "3.-4.4.", "2.4.-3."
+        if names:
+            pairs = [(day, month) for month in names for day in numbers]
+            pairs += [(int(p["d"]), int(p["m"])) for p in _ANY_DAY_MONTH.finditer(match.group())]
+        else:
+            pairs = [(day, numbers[m]) for m in range(1, len(numbers)) for d, day in enumerate(numbers) if d != m]
+        days = [(day, month) for day, month in pairs if _is_day(day, month)]
+        is_near = birth_counts and near(match)
+        last = _LAST_DAY.search(match.group())
+        if last and not match["end"] and is_no_year(match, match.start() + last.end("n")):
+            return None  # "3.4., 19. Geburtstag", "April 3, 4. Klasse"
+        if _BARE_FIRST.match(match.group()):  # "Raum 12, 3.4." and "April 3, 5.4.": the first number stands alone
+            others = [(day, month) for day, month in days if numbers[0] not in (day, month)]
+            if follows_month(match) or _must_hide_date(others, year, is_near, births, today):
+                return None
+        if _must_hide_date(days, year, is_near, births, today):
+            end = end_without(match, "end", days) if match["end"] else None
+            if match["end"] and year is not None:
+                end = match.start("end")  # "3.-6.4.2019 2027": it has its year
+            return hidden(match, " ".join(s[match.start() : end or match.end()].casefold().split()), end)
+        return None
+
+    def birth_only(match: re.Match[str]) -> list[_Item] | None:
+        return loose(match) if near(match, birth_spot) else None
+
+    def spoken(match: re.Match[str]) -> list[_Item] | None:
+        day = _ORDINALS[match["od"].casefold()]
+        month = _MONTH_NUMBER[match["mon"].casefold()] if match["mon"] else _ORDINALS[match["om"].casefold()]
+        end = end_without(match, "yy", [(day, month)]) if match["yy"] else None
+        year = int(match["y"]) if match["y"] else None
+        if match["yy"] and end is None:
+            year = _full_year(match["yy"], today)
+        if not _is_day(day, month) or not _must_hide_date([(day, month)], year, near(match), births, today):
+            return None
+        return hidden(match, f"{day}.{month}.{year or ''}", end)
+
+    def with_month(match: re.Match[str]) -> list[_Item] | None:
+        """A date with the name of a month."""
+        groups = match.groupdict()
+        month = _MONTH_NUMBER[groups["mon"].casefold()]
+        day = int(groups["d"]) if groups.get("d") else None
+        year, end = int(groups["y"]) if groups.get("y") else None, match.end()
+        is_near = near(match)
+        if groups.get("yy"):
+            closed = re.match(r"\s*(?:[,.;!?)\n]|$)", s[end : end + 9]) is not None
+            stored = any((b.day, b.month) == (day, month) for b in births)
+            no_year = end_without(match, "yy", [(day, month)]) if stored else None
+            if no_year is None and (is_near or stored or closed or s[match.start("yy") - 1] in "'’"):
+                year = _full_year(groups["yy"], today)
+            else:
+                end = match.end("mon")  # "5. Mai 15 Kinder": the number is no year
+        if day is None and year is None:
+            return None
+        key = f"{day or ''}.{month}.{year or ''}"
+        if _must_hide_date([(day, month)], year, is_near, births, today):
+            return [_Item(match.start(), end, "DATUM", key, s[match.start() : end])]
+        if _IN_A_NUMBER.search(match.string[max(0, match.start() - 2) : match.start()]):
+            return None  # "2019-04 Mai"
+        name = _MONTHS[month - 1]
+        if index.find(_fold(groups["mon"])) is not None:  # the month is also a listed name
+            value = f"{day or ''}.{month}.{year or ''}".lstrip(".")
+        elif groups["mon"].casefold() == name and day is not None and groups.get("join", "?").strip(". ") == "":
+            value = s[match.start() : end]
+        else:
+            value = " ".join(filter(None, (f"{day}." if day else "", name.capitalize(), str(year or ""))))
+        return [_Item(match.start(), end, None, "", value)]
+
+    def birth_month(match: re.Match[str]) -> list[_Item] | None:
+        """Month and year of a stored birth, without the day. Another year and "4.19 Euro" or "April 19 Kinder" stay."""
+        groups = match.groupdict()
+        month = _MONTH_NUMBER[groups["mon"].casefold()] if groups.get("mon") else int(groups["m"])
+        year = groups["y"] or groups["yy"]
+        if not any(month == b.month and int(year) in (b.year, b.year % 100) for b in births):
+            # "05/2027" is a plan and no account number, unless more digits stand around it
+            coming = today.year <= int(year) <= today.year + _YEARS_AHEAD and not near(match)
+            alone = not re.search(r"[0-9]\W{0,3}$", s[: match.start()][-4:]) and not _MORE_DIGITS.match(s, match.end())
+            return _keep_digits(match) if coming and alone and not groups.get("mon") else None
+        if len(year) == 2 and is_no_year(match, match.end()):
+            return None
+        return hidden(match, f"{month}.{year[-2:]}")
+
+    def number(match: re.Match[str]) -> list[_Item] | None:
+        run = match.group()
+        if _is_plain_run(run, near(match), today):
+            # near a birth only a counted thing keeps its number
+            loose_number = near(match, birth_spot) and _COUNTED.match(s, match.end()) is None
+            return hidden(match, _fold(run)) if loose_number else None
+        phone = run[0] in "+(0" and len(_DIGITS.findall(run)[0]) < 8
+        return _whole("TELEFON" if phone else "KENNNUMMER")(match)
+
+    def clock(match: re.Match[str]) -> list[_Item] | None:
+        """A time in digits, unless it is the middle of a phone number that somebody wrote with colons."""
+        before = _PHONE_START.search(s, max(0, match.start() - 24), match.start())
+        more = re.compile(r"[^\w,\n]{1,3}[0-9]{3,}").match(s, match.end())
+        # "um 15:00 (120 Euro" is a time and an amount
+        if more and (re.search(r"[0-9]\W{0,3}$", s[: match.start()][-4:]) or not _COUNTED.match(s, more.end())):
+            return None
+        if before is None or re.search(r"[,\n]\s*$", before.group()):
+            return _keep_digits(match)
+        # with seven digits the number is complete and a time may follow
+        return None if sum(c.isdigit() for c in before.group()) < 7 else _keep_digits(match)
+
+    def small_plate(match: re.Match[str]) -> list[_Item] | None:
+        number = match["n"]
+        letters = (match["a"], match["b"])
+        if len(number) < 3 and all(_allowed_word(w, True) for w in letters):
+            return None  # "bis zu 15"
+        if match.group().islower() and "-" not in match.group() and (letters[0] in _NO_CODE or letters[1] == "ca"):
+            return None  # "bis zu 100"
+        if len(number) == 4 and _is_plain_run(number, False, today):
+            return None  # "wir ab 2027"
+        return _whole("KENNZEICHEN")(match)
+
+    def place(match: re.Match[str]) -> list[_Item] | None:
+        """A place with a capital: "Am Hof 3", "Rosengarten 3", but "Im Garten 3 Kinder"."""
+        s, end = match.string, match.end()
+        # "An der Bleiche 22 pakete": the small word may go on with the sentence, unless a mark parts it from the place
+        clear = _OPEN_PLACE.search(match.group()) or _MARK.search(s, match.end("last"), end)
+        clear = clear or _next_word(s, end)[:1].isupper() or _NEXT_AMOUNT.match(s, end)
+        counts = clear and _counts(match)
+        return None if counts or _fold(match["last"]) in _DAY_WORDS else _address(match)
+
+    def lane(match: re.Match[str]) -> list[_Item] | None:
+        """A street without a street word. An unknown word is one for sure, a known one unless things are counted."""
+        last, more = match["last"], match["more"]
+        if _fold(last) == "markt":
+            return _address(match)
+        if _fold(last) in _NO_LANE | _DAY_WORDS:
+            return None
+        s, end = match.string, match.end()
+        # "am Anger, 3 Kinder" and "am Anger 3 Euro", also behind an unknown word
+        if _counts(match) and (_MARK.search(match["number"]) or _NEXT_AMOUNT.match(s, end)):
+            return None
+        if _allowed_word(last, False):
+            summer = more.rstrip(" -\n").casefold().endswith("er")
+            if _is_verb(last) and (summer or match["prep"].casefold() in ("zum", "beim", "vom")):
+                return None  # "zum schwimmen 16", "im sommer fahren 3"
+            if _counts(match) and (_next_word(s, end)[0].isupper() or last.islower()):
+                return None  # "im Garten 3 Kinder", "im garten 3 kinder"
+        return _address(match)
+
+    def group(name: str, kind: str) -> _Make:
+        return lambda m: [_Item(m.start(name), m.end(name), kind, _fold(m[name]), m[name])]
+
+    claims.take(_EMAIL, lambda m: None if m.group() == "@" else _whole("EMAIL")(m))
+    claims.take(_LINK, lambda m: _whole("LINK")(m) if _is_link(m.group()) else None)
+    claims.take_widest(
+        (*_DATED_STREETS, _STREET_OF_A_DAY), lambda m: None if _OPEN_PLACE.search(m.group()) else _street(m)
+    )
+    for pattern in _EXACT:
+        claims.take_dates(pattern, lambda m: None if is_shared(m) and not _BLANKS.fullmatch(m.group()) else exact(m))
+    for pattern in _COMPLETE:
+        claims.take_dates(pattern, lambda m: None if is_shared(m) else numeric(m))
+    claims.take_dates(_COMPLETE_NAMED, lambda m: None if is_shared(m) else with_month(m))
+    for pattern in _SEVERAL_DAYS:
+        claims.take_dates(pattern, lambda m: several(m) if near(m, birth_spot) else None)
+    for pattern in _LOOSE_DATES:
+        claims.take_dates(pattern, birth_only)
+    for pattern in _DAY_BEFORE_A_TIME:
+        claims.take_dates(pattern, stored_day)
+    claims.take(_TIMES[0], _keep_time)
+    claims.take(_TIMES[1], clock)
+    for pattern in _SEVERAL_DAYS:
+        claims.take_dates(pattern, several)
+    for pattern in _DAY_AND_MONTH:
+        claims.take_dates(pattern, lambda m: several(m, birth_counts=False))
+    for pattern in _EXACT:
+        claims.take_dates(pattern, exact)
+    for pattern in _COMPLETE:
+        claims.take_dates(pattern, numeric)
+    claims.take_dates(_COMPLETE_NAMED, with_month)
+    for pattern in _LOOSE_DATES:
+        claims.take_dates(pattern, loose)
+    for pattern in _NAMED_PARTS:
+        claims.take_dates(pattern, lambda m: only_hide(m) if near(m) else None)
+    for pattern in (_ISO_DATE, _FULL_DATE, _SHORT_DATE):
+        claims.take_dates(pattern, numeric)
+    claims.take_dates(_SPACED_DATE, only_hide)
+    for pattern in (_WORD_DATE, _MONTH_FIRST):
+        claims.take_dates(pattern, with_month)
+    for pattern in _BIRTH_MONTH:
+        claims.take_dates(pattern, birth_month)
+    claims.take_dates(_MONTH_YEAR, with_month)
+    claims.take_dates(_SPOKEN_DATE, spoken)
+    claims.take_dates(_DAY_MONTH, numeric)
+    claims.take_dates(_LOOSE_DAY_MONTH, only_hide)
+    claims.take_dates(_ANY_DAY_MONTH, only_hide)
+    claims.take(_BIRTH_NUMBER, lambda m: group("n", "DATUM")(m) if near(m, birth_spot) else None)
+    claims.take(_SHORT_YEAR, lambda m: group("n", "DATUM")(m) if near(m) else None)
+    claims.take(_IBAN, _whole("KENNNUMMER"))
+    claims.take(_PLATE, _whole("KENNZEICHEN"))
+    claims.take(_SMALL_PLATE, small_plate)
+    for patterns in (_POSTCODE, (*_NUMBER_BEHIND, _STREET_OF_WORDS), _NUMBER_IN_FRONT):
+        claims.take_widest(patterns, _street)
+    claims.take_widest(_PLACES, place)
+    claims.take(_LANE, lane)
+    claims.take(_HOUSE_ALONE, _address)
+    claims.take(_LIVES_AT, lambda m: _address(m, "place"))
+    claims.take(_RUN, number)
+    claims.close(lambda name: any(_MONTH_NUMBER[name.casefold()] == b.month for b in births))
+    return sorted(claims.items)
+
+
+def _is_link(found: str) -> bool:
+    """False for "15.kuchen": something before the last dot must have a letter."""
+    return "://" in found or any(c.isalpha() for c in found.rpartition(".")[0])
+
+
+# ---- words ------------------------------------------------------------------------------------------------------
+
+_AFTER_TITLE: Final = re.compile(r"[^\w!?]{1,6}")  # "Frau Koch", "Fr. Koch", "Frau (Koch)", "Familie: Koch"
+_AFTER_COLON: Final = re.compile(r"\W{0,3}:\s\W{0,3}")
+_AFTER_NAME: Final = re.compile(r"\s{1,3}|\s?[-–/&+]\s?")
+_NOBLE: Final = frozenset({"von", "van", "de", "zu", "vom", "zum", "bei"})  # "Mika von Koch", "Mika bei den Kochs"
+_NOBLE_MORE: Final = frozenset({"der", "den", "dem"})
+# "Mika zum Ball" is on the way: behind these a known word is a surname only if it says where a family comes from
+# bare "zu" has no article: "Mika zu Koch bringen" is the family
+_NOBLE_TO: Final = frozenset({"vom", "zum"})
+_LAND: Final = frozenset(
+    """acker bach baum berg brink bruch buehl burg busch damm eck feld felde fels forst grund hagen hain heide hof hoff
+    hohe holz horst kamp kreuz linde loh moor muehle rode stein steinen wald walde wiese winkel""".split()
+)
+_ABBREVIATIONS: Final = frozenset(
+    """bzw evtl ggf ca inkl exkl str tel nr usw etc vgl max min std mo di mi do fr sa so jan feb apr jun jul aug sep
+    sept okt nov dez abs betr""".split()
+)
+
+
+def _is_noun(word: str) -> bool:
+    return _known(word[0].upper() + word[1:].lower(), False) or _name_form(word.lower())
+
+
+def _is_verb(word: str) -> bool:
+    """True for an infinitive: "klingeln" has "klingelt" beside it, "Blumen" has nothing."""
+    small = word.lower()
+    stem = small[:-2] if small.endswith("en") else small[:-1] if small.endswith(("ln", "rn")) else ""
+    return len(stem) > 1 and (_known(stem + "t", False) or _known(stem + "et", False))
+
+
+def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
+    """True if a word stands where a surname stands (plan D5, step 5).
+
+    After a title every noun counts. After a first name or an unknown word a known word counts only if it is also a
+    common surname: "Mia Sommer", but "Mika Schwimmkurs" and "Mika Freitag" stay. Typed small it must be a noun
+    ("Mika koch kommt", not "Mika lang schlafen") or stand between small words (`small`).
+    """
+    if before == "title":
+        return _AFTER_TITLE.fullmatch(gap) is not None and (word[0].isupper() or _is_noun(word))
+    if _AFTER_NAME.fullmatch(gap) is None or _fold(word) in _WEEKDAYS:
+        return False
+    if not _surname(word):  # as typed: "mika morgen" is the day, "Mika Morgen" is a name
+        return False
+    return word[0].isupper() or small or _is_noun(word)
+
+
+_SHORTEST_REST: Final = 5
+
+
+def _starts_sentence(s: str, previous: _Token | None, start: int, claim_end: int) -> bool:
+    """True if a sentence starts here for sure. After a colon, a line break or an abbreviation it does not count."""
+    if previous is None and claim_end == 0:
+        return True
+    end = max(previous.end if previous else 0, claim_end)
+    gap = s[end:start]
+    if "\n\n" in gap:
+        return True
+    # a closing mark with a space somewhere behind it; the last piece has none
+    if not any(mark in piece for piece in re.split(r"\s", gap)[:-1] for mark in ".!?"):
+        return False
+    if "!" in gap or "?" in gap:
+        return True
+    if previous is None or previous.end < claim_end or previous.type != "word":
+        return not s[end - 1].isdigit()
+    return len(previous.folded) > 1 and previous.folded not in _ABBREVIATIONS | _TITLES
+
+
+def _allowed_word(word: str, sentence_start: bool) -> bool:
+    if _known(word, sentence_start):
+        return True
+    # written in capitals it counts only as the noun: "KUCHEN" is "Kuchen", but "TILL" is not "till"
+    return word.isupper() and _known(word[0] + word[1:].lower(), False)
+
+
+def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
+    """(name, its length) for a word made of a listed name and a known rest, like "Mikageburtstag".
+
+    A short rest does not count: "Rosenberg" and "Benecke" are surnames of other people.
+    """
+    if len(word) > 60:
+        return None
+    for cut in range(len(word) - _SHORTEST_REST, 1, -1):
+        rest = word[cut:]
+        if not rest.islower():
+            continue
+        form = index.find_word(word[:cut])
+        if form is not None and index.find(_fold(rest)) is None and _known(rest, False):
+            return form.entity, cut
+    return None
+
+
+def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str], today: date) -> list[_Item]:
+    """Every stretch of the text that leaves, in order: patterns, listed names, name context, vocabulary, the rest."""
+    claims = _patterns(s, index, births, today)
+    ends = [c.end for c in claims]
+    tokens = _tokens(s, claims)
+    items = list(claims)
+    before, before_end = "", 0  # what stood right before: "title", "name", "unknown" or nothing special
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        word = s[token.start : token.end]
+        match = _match_name(s, tokens, i, index)
+        if match is not None:
+            # behind a name or a title the surname means the word, not the one listed person who has it
+            shape = _AFTER_TITLE if before == "title" else _AFTER_NAME
+            follows = before and shape.fullmatch(s, before_end, token.start)
+            entity = match.family if match.family and follows else match.entity
+            items.append(_Item(token.start, match.end, entity.kind, entity.key, entity.shown))
+            i += match.count
+            # a surname may follow any name of a person ("Oma Erna Koch"), only not "Mikas"
+            before, before_end = "name" if match.bare and match.entity.person else "", match.end
+            continue
+        previous = tokens[i - 1] if i else None
+        i += 1
+        if token.type == "number":
+            items.append(_Item(token.start, token.end, None, "", word))
+            before = ""
+            continue
+        unknown = _Item(token.start, token.end, "UNBEKANNT", word.lower(), word)
+        if token.type == "opaque":
+            items.append(unknown)
+            before, before_end = "unknown", token.end
+            continue
+        title = token.folded in _TITLES
+        gap = s[before_end : token.start]
+        noble = word in _NOBLE or (word in _NOBLE_MORE and previous is not None and previous.folded in _NOBLE)
+        if noble and before and _AFTER_TITLE.fullmatch(gap) and _allowed_word(word, False):
+            items.append(_Item(token.start, token.end, None, "", word))
+            # "Familie von Mika", "Tante von Montag", "Frau bei Regen": here only a common surname counts
+            if word == "bei" or (previous is not None and previous.folded in _FAMILY_TITLES):
+                before = "name"
+            before_end = token.end
+            continue
+        small = previous is not None and s[previous.start].islower() and word.islower()
+        small = small and (i == len(tokens) or not s[tokens[i].start].isupper())
+        # "Mika zum Ball" stays, "Mia vom Berg" does not; behind a title every noun is a name ("Frau zum Ball")
+        way = before != "title" and previous is not None and previous.folded in _NOBLE_TO
+        way = way and token.folded not in _LAND and _allowed_word(word, False)
+        if before and not title and not way and _is_name_context(before, gap, word, small):
+            items.append(unknown)
+            before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
+            continue
+        at = bisect_left(ends, token.start + 1)
+        claim_end = ends[at - 1] if at else 0
+        start = _starts_sentence(s, previous, token.start, claim_end)
+        if not start and _AFTER_COLON.fullmatch(s, max(previous.end if previous else 0, claim_end), token.start):
+            start = not _surname(word)  # "Frage: Wer kommt?", but "Kontakt: Stark" is a name
+        if token.folded in plain or _allowed_word(word, start):
+            # "KIND" typed in capitals leaves as "Kind": in capitals it is always a placeholder
+            items.append(_Item(token.start, token.end, None, "", word.capitalize() if word in _KINDS else word))
+            before = ""
+        elif (found := _compound(word, index)) is not None:
+            entity, cut = found
+            items.append(_Item(token.start, token.start + cut, entity.kind, entity.key, entity.shown))
+            items.append(_Item(token.start + cut, token.end, None, "", "-" + word[cut:]))
+            before = ""
+        else:
+            items.append(unknown)
+            # a surname follows an initial ("A. Koch"), but nothing follows from "z. B."
+            initial = len(word) == 1 and word.isupper() and not (previous and previous.folded == "z")
+            before = "title" if initial else "unknown"
+        if title:
+            before = "title"
+        before_end = token.end
+    return sorted(items)
+
+
+# ---- numbers and the outgoing text ------------------------------------------------------------------------------
+
+
+class _Numbers:
+    """One mapping per request: the same person or word keeps its number in all pieces."""
+
+    def __init__(self) -> None:
+        self.given: dict[tuple[str, str], str] = {}
+        self.back: dict[str, str] = {}
+        self._last: Counter[str] = Counter()
+
+    def placeholder(self, item: _Item) -> str:
+        kind = item.kind or "UNBEKANNT"
+        key = (kind, item.key)
+        if key not in self.given:
+            self._last[kind] += 1
+            self.given[key] = f"{kind}_{self._last[kind]}"
+            self.back[self.given[key]] = item.value
+        return self.given[key]
+
+
+def _render(s: str, items: Sequence[_Item], numbers: _Numbers) -> tuple[str, tuple[_Spot, ...]]:
+    """The text that leaves, and for each of its characters that is no space the stretch of `s` it stands for.
+
+    Between the items only `PUNCTUATION`, spaces and line breaks survive.
+    """
+    out: list[str] = []
+    spots: list[_Spot] = []
+
+    def between(low: int, high: int) -> str:
+        spots.extend((n, n + 1) for n in range(low, high) if s[n] in PUNCTUATION)
+        return "".join(c if c in PUNCTUATION or c in " \n" else " " for c in s[low:high])
+
+    end, glue = 0, False  # glue: the last item was a placeholder and touches what follows
+    for item in items:
+        gap = between(end, item.start)
+        text = item.value if item.kind is None else numbers.placeholder(item)
+        same = text == s[item.start : item.end]
+        spots += [
+            (item.start + n, item.start + n + 1) if same else item[:2] for n, c in enumerate(text) if c not in " \n"
+        ]
+        touches = not gap and out and out[-1][-1:].isalnum() and text[:1].isalnum()
+        if touches and (glue or item.kind is not None):
+            gap = " "
+        out += [gap, text] if gap else [text]
+        end, glue = item.end, item.kind is not None
+    out.append(between(end, len(s)))
+    text = re.sub(r"[ ]{2,}", " ", "".join(out))
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip(), tuple(spots)
+
+
+def age(born: date, today: date) -> int | None:
+    """Full years; None before the birth. Someone born on 29 February turns older on 1 March in a short year."""
+    years = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+    return years if years >= 0 else None
+
+
+def _birthday_text(run: str, birthday: object) -> str | None:
+    """Day and month for the run that plans a birthday; anything else is a mistake of the caller."""
+    if birthday is None:
+        return None
+    good = (
+        run == "durchdenken"
+        and type(birthday) is tuple
+        and len(birthday) == 2
+        and all(type(n) is int for n in birthday)
+        and _is_day(*birthday)
+    )
+    if not good:
+        raise ValueError("birthday not allowed")
+    day, month = birthday  # type: ignore[misc]
+    return f"{day:02}.{month:02}."
+
+
+def _blocked(run: str, piece: Piece, names: Sequence[Name], asked_by: int | None) -> str | None:
+    """Why this piece may not leave, or None."""
+    if piece.private and not (run == "durchdenken" and asked_by is not None and asked_by == piece.creator):
+        return "private"
+    if _has_marker(piece.text):
+        return "marker"
+    if piece.health or is_health(piece.text, names):
+        return "health"
+    return None
+
+
+def _outgoing(
+    run: str,
+    pieces: Sequence[Piece],
+    names: Sequence[Name],
+    plain_words: Collection[str],
+    asked_by: int | None,
+    today: date,
+    birthday: str | None,
+) -> Filtered | NotSent:
+    _surname("Koch")  # without the list of surnames nothing is sent, whether this text needs it or not
+    names, plain_words = tuple(names), tuple(plain_words)
+    index = _Index(names)
+    births = [n.geburtsdatum for n in names if n.geburtsdatum is not None]
+    plain = frozenset(_fold(_normalize(w)) for w in plain_words)
+    numbers = _Numbers()
+    texts: list[str] = []
+    kept: list[int] = []
+    typed: list[tuple[str, tuple[_Spot, ...]]] = []
+    unknown: dict[tuple[int, str], None] = {}  # an ordered set
+    first_block: str | None = None
+    for position, piece in enumerate(pieces):
+        block = _blocked(run, piece, names, asked_by)
+        if block is not None:
+            if run != MANY_ENTRIES:
+                return NotSent(block)
+            first_block = first_block or block
+            continue
+        s = _normalize(piece.text)
+        items = _items(s, index, births, plain, today)
+        text, spots = _render(s, items, numbers)
+        texts.append(text)
+        if run == "verstehen":  # stored entries go back with the name of the list, so nothing is kept for them
+            typed.append((s, spots))
+        kept.append(position)
+        for item in items:
+            asks = item.kind == "UNBEKANNT" and item.value.isalpha() and _fold(item.value) not in _TITLES
+            if asks and (position, item.value) not in unknown and not _allowed_word(item.value, False):
+                unknown[position, item.value] = None
+    if not any(c.isalnum() for text in texts for c in text):
+        return NotSent(first_block or "empty")
+    ages: list[tuple[str, int]] = []
+    if run != "verstehen":  # to read a message nobody's age is needed
+        for number, name in enumerate(names):
+            years = age(name.geburtsdatum, today) if name.geburtsdatum else None
+            for (_, key), placeholder in numbers.given.items():
+                if key == f"name {number}" and years is not None:
+                    ages.append((placeholder, years))
+    return Filtered(
+        _SEAL,
+        run,
+        tuple(texts),
+        tuple(kept),
+        birthday,
+        tuple(ages),
+        tuple(unknown),
+        numbers.back,
+        tuple(typed),
+        names,
+        plain_words,
+    )
+
+
+def outgoing(
+    run: str,
+    pieces: Sequence[Piece],
+    *,
+    names: Sequence[Name],
+    plain_words: Collection[str],
+    asked_by: int | None,
+    today: date,
+    birthday: tuple[int, int] | None,
+) -> Filtered | NotSent:
+    """Filter all pieces of one request; the one way to a `Filtered`.
+
+    `names` and `plain_words` come from `memory.names` and `memory.plain_words`, `asked_by` is the person who asked for
+    this run (None: nobody). `birthday` is (day, month) and allowed only when a birthday is thought through. A blocked
+    piece stops the request; only the weekly run leaves that entry out and sends the rest. A wrong call raises, a
+    fault inside the filter sends nothing.
+    """
+    if run not in RUNS:
+        raise ValueError("unknown run")
+    pieces, names = tuple(pieces), tuple(names)  # an iterator would be empty after the first look
+    if not all(type(p) is Piece for p in pieces) or not all(type(n) is Name for n in names):
+        raise TypeError("pieces and names needed")
+    if not isinstance(today, date) or isinstance(today, datetime):
+        raise TypeError("today must be a date")
+    birthday_text = _birthday_text(run, birthday)
+    try:
+        return _outgoing(run, pieces, names, plain_words, asked_by, today, birthday_text)
+    except Exception:
+        return NotSent("error")
+
+
+# ---- the way back -----------------------------------------------------------------------------------------------
+
+_ANY_KIND: Final = "(?:" + "|".join(_KINDS) + ")"
+_PLACEHOLDER: Final = re.compile(rf"(?<!\w)({_ANY_KIND}_[1-9][0-9]*)(s?)(?!\w)")
+_ALMOST: Final = (
+    # "Kind1" and "kind-1" are meant as a placeholder, but "ein Kind 7 Jahre" is German
+    re.compile(rf"(?<![^\W_]){_ANY_KIND}[*\\-]{{0,3}}\d", re.IGNORECASE),
+    # cut off: `outgoing` never sends such a word in capitals without a number, see `_items`
+    re.compile(rf"(?<![^\W_]){_ANY_KIND}s?(?![^\W_])"),
+)
+# The whole word around a placeholder: marks in front, the placeholder, perhaps an ending or "-Fest", marks behind it.
+# Only between two placeholders "/" or a dash may stand as well ("KIND_1/KIND_2"), and a plain word with "/" in front
+# ("Eltern/KIND_1").
+# Everything else in the same word ("x/KIND_1", "sms:(KIND_1)", "KIND_1?a") could make it part of an address.
+_OPENING, _CLOSING = r"[(\[\"'„“”‚‘’»«*]{0,4}", r"[)\]\"'„“”‚‘’»«*]{0,4}"
+_DASH: Final = "[-‐‑‒–—―−]"
+_REPLY_WORD: Final = re.compile(
+    rf"{_OPENING}(?:[^\W\d_]{{2,40}}/)?(?:{_PLACEHOLDER.pattern}(?:/|{_DASH}))*{_PLACEHOLDER.pattern}(?:['’]s)?"
+    rf"(?:{_DASH}[^\W\d_]{{1,40}}){{0,3}}{_DASH}?{_CLOSING}[.,;:!?…]{{0,4}}{_CLOSING}"
+)
+_REPLY_LINK: Final = (
+    # any domain form, in any script; not "3.Mai"
+    re.compile(
+        r"(?<=[^\s.])[.。](?=[^\W\d_]{2})(?!(?<=[0-9]\.)(?:"
+        + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True))
+        + r")(?!\w))",
+        re.IGNORECASE,
+    ),
+    # any scheme: behind a colon only a space or a closing mark; not "Erzieher:innen"
+    re.compile(r"[^\W\d_][0-9]{0,3}:(?!in(?:nen)?(?!\w)|\*{1,3}(?!\S))[^\s)\]\"'„“”‚‘’»«]"),
+    re.compile(r"//|\\\\|(?<!\w)www(?!\w)", re.IGNORECASE),
+    re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"),
+)
+_REPLY_SPACES: Final = str.maketrans(dict.fromkeys("\u00a0\u202f\u2009\t", " "))  # typed in normal German texts
+
+
+def _is_clean(text: str, back: Mapping[str, str]) -> bool:
+    """True if a reply has only placeholders of this request, spelled exactly, no link and nothing invisible.
+
+    The link is looked for in the text as it will be read: a placeholder stands there as a word, and one that means a
+    link or an address as that link.
+    """
+    if any(m[1] not in back for m in _PLACEHOLDER.finditer(text)):
+        return False
+    if any(_PLACEHOLDER.search(word) and not _REPLY_WORD.fullmatch(word) for word in text.split()):
+        return False
+    if any(c != "\n" and not is_visible(c) for c in text) or _has_marker(text):
+        return False
+    rest = unicodedata.normalize("NFKC", _PLACEHOLDER.sub(" ", text))
+    if "_" in rest or any(pattern.search(rest) for pattern in _ALMOST):
+        return False
+    read = _PLACEHOLDER.sub(lambda m: back[m[1]] if m[1].startswith(("LINK_", "EMAIL_")) else "Name", text)
+    read = unicodedata.normalize("NFKC", read)
+    return "@" not in read and not any(pattern.search(read) for pattern in _REPLY_LINK)
+
+
+def restore(filtered: Filtered, reply: Sequence[tuple[str, int]]) -> tuple[str, ...] | None:
+    """The texts of one reply, each with its longest allowed length, with the names back in place.
+
+    One bad place makes the whole reply invalid: None. The length counts after the names are back.
+    """
+    if type(filtered) is not Filtered:
+        raise TypeError("not a filtered value")
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+
+    def original(match: re.Match[str]) -> str:
+        name = back[match[1]]
+        if not match[2]:
+            return name
+        return name + ("’" if name.casefold().endswith(("s", "ß", "x", "z")) else "s")
+
+    done: list[str] = []
+    for raw, limit in reply:
+        text = raw.replace("\r\n", "\n").translate(_REPLY_SPACES)
+        if not _is_clean(text, back):
+            return None
+        full = _PLACEHOLDER.sub(original, text)
+        if len(full) > limit:
+            return None
+        done.append(full)
+    return tuple(done)
+
+
+def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:
+    """The parent's own words behind `filtered.texts[text][start:end]`: "KIND_1 Laterne" is "Mia's Laterne" again.
+
+    Only for "verstehen", where the text is the message itself; every other run gets the names of the list from
+    `restore`. The caller finds the piece in the filtered text and never hands in the words of a reply.
+
+    None if there is no such piece of the message: the piece is empty, or it cuts through something that the filter
+    has written itself (a placeholder, "Kind" for a typed "KIND", "-geburtstag" behind a name). Then the sent text is
+    all there is. An index that is no index of a text or a piece raises ValueError.
+    """
+    if type(filtered) is not Filtered:
+        raise TypeError("not a filtered value")
+    if filtered.run != "verstehen":
+        raise ValueError("only a message comes back as typed")
+    if any(type(n) is not int for n in (text, start, end)) or not 0 <= text < len(filtered.texts):
+        raise ValueError("no such text")
+    sent = filtered.texts[text]
+    if not 0 <= start <= end <= len(sent):
+        raise ValueError("no piece of this text")
+    source, spots = filtered._typed[text]  # type: ignore[attr-defined]
+    first = sum(not c.isspace() for c in sent[:start])
+    last = first + sum(not c.isspace() for c in sent[start:end])
+    if first == last or len(spots) != sum(not c.isspace() for c in sent):
+        return None
+    cut_left = first > 0 and spots[first - 1] == spots[first]
+    cut_right = last < len(spots) and spots[last - 1] == spots[last]
+    return None if cut_left or cut_right else source[spots[first][0] : spots[last - 1][1]]

@@ -71,6 +71,14 @@ PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",  # src/moss/wordlists/cities.txt
     "b305ede23773ae212867476a7f69e6808f2123a01841b718b3d3136e83fa9a37",  # src/moss/wordlists/removed.txt
     "97f2ec714702cc3e36f2424b76f9c3568354bb13b654d7732e12d11bc26e044a",  # src/moss/wordlists/surnames.txt
+    "b04af93238b448b56a7e9c46a7618b44b879fc0bf8f04dd7b5526b3bd2860b4f",  # src/moss/wordlists/gesundheit.txt
+    "a7cf75237c52a8fae3f16bc4ff2d864194365e410e92df50e45a2b64954c75a4",  # src/moss/wordlists/gesundheit.txt
+    "2a1410288c80f0553cd8cb03630e202e31ddd82399a62bbee76d8966416e6d13",  # src/moss/wordlists/gesundheit.txt
+    "83e1278e4f91350cbc04ba9ee5520fef0a93196b8c788b09c19d77e72b19f796",  # src/moss/wordlists/gesundheit.txt
+    "17b444538d234840389d2f2ecf46c7e9448539d1efe43e7df68342e0a14106b6",  # src/moss/wordlists/removed.txt
+    "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",  # src/moss/wordlists/surnames.txt
+    "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",  # src/moss/wordlists/removed.txt
+    "92bb29d02684d2a2c15dfe25bc9724e8af35fe5c533f5877dc8c86c9d14fccc5",  # src/moss/wordlists/gesundheit.txt
 )
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

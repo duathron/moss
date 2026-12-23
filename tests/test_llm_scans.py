@@ -88,7 +88,8 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     for path in sorted(SRC.rglob("*.py")):
         pkg = package_of(path)
         assert len(pkg) in (1, 2), path
-        real = path.read_text()
+        # a named caller has its own import already: there the forms are looked at alone
+        real = "" if path.relative_to(SRC).as_posix() in CLAUDE_CALLERS else path.read_text()
         assert not touches(real, pkg, "claude"), path
         for form in ABSOLUTE + (LEVEL1 if len(pkg) == 1 else LEVEL2):
             plants += 1
@@ -575,6 +576,7 @@ def imports_of(source: str) -> set[str]:
 
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
+    "brain.py": frozenset({"REASONS", "Door", "Failed", "ask"}),  # understanding a message (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
 }

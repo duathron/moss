@@ -66,7 +66,7 @@ def test_t3_a_bare_ja_activates_nothing_even_with_one_open_proposal(w: World) ->
 def test_t4_a_ja_to_a_reminder_leaves_the_old_proposal_alone(w: World) -> None:
     number = add(w.conn, plan(), now=NOW - 3 * DAY)
     say(w, SENTENCE)
-    assert say(w, "ja", delay=5).startswith("Gespeichert.")
+    assert say(w, "ja", delay=5).startswith("Gespeichert: ")
     assert len(w.reminders()) == 1
     assert status(w, number) == "proposed"
 

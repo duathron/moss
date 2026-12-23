@@ -747,9 +747,21 @@ def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
         "new_due, new_owner, new_member",
         (member_id,),
     ).fetchall()
-    if not rows:
-        return None
-    action, asked_at, entry_id, step_id, reminder_id, due_on, owner, assignee = rows[0]
+    return _to_question(rows[0]) if rows else None
+
+
+def waiting_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
+    """Read the member's question and leave it where it is."""
+    row = conn.execute(
+        "SELECT action, asked_at, entry_id, step_id, reminder_id, new_due, new_owner, new_member "
+        "FROM question WHERE member_id = ?",
+        (member_id,),
+    ).fetchone()
+    return None if row is None else _to_question(row)
+
+
+def _to_question(row: tuple[Any, ...]) -> Question:
+    action, asked_at, entry_id, step_id, reminder_id, due_on, owner, assignee = row
     return Question(action, asked_at, entry_id, step_id, reminder_id, _to_day(due_on), owner, assignee)
 
 

@@ -15,11 +15,16 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "activate": {("confirm.py", "answer")},
     "reject": {("confirm.py", "answer")},
     "forget": {("confirm.py", "answer")},
-    "put_question": {("confirm.py", "ask")},
-    "take_question": {("confirm.py", "answer"), ("confirm.py", "drop_question")},
+    "put_question": {("confirm.py", "ask"), ("confirm.py", "_replace")},
+    "take_question": {
+        ("confirm.py", "answer"),
+        ("confirm.py", "drop_question"),
+        ("confirm.py", "_replace"),
+    },
+    "waiting_question": {("confirm.py", "_open")},
     "drop_question": {("scheduler.py", "_drop_question")},
 }
-CHAT_MODULES = {"chat.py"}  # the only ones that may ask the short question; none does yet
+CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
@@ -64,7 +69,9 @@ def call_problems(files: dict[str, str]) -> list[str]:
                 out.append(f"{name}: {ref} in {where}")
         for node in ast.walk(tree):
             asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
-                isinstance(node, ast.ImportFrom) and any(a.name == "ask" for a in node.names)
+                isinstance(node, ast.ImportFrom)
+                and any(a.name == "ask" for a in node.names)
+                and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
             )
             if asks and name not in CHAT_MODULES:
                 out.append(f"{name}: ask")
@@ -131,6 +138,8 @@ def test_t2_positive_control_the_scan_sees_the_real_places() -> None:
         ("memory.py", "def tidy(conn, member_id):\n    forget(conn, member_id, entry_id=1)\n"),
         ("scheduler.py", "def f(c):\n    confirm.ask(c, 1, 'forget', 0, entry_id=1)\n"),
         ("scheduler.py", "from moss.confirm import ask\n"),
+        ("scheduler.py", "from moss.claude import ask\n"),
+        ("brain.py", "from moss.confirm import ask\n"),
         ("chat.py", "def f(c, q):\n    memory.put_question(c, 1, q)\n"),
         ("app.py", "def f(c):\n    memory.take_question(c, 1)\n"),
     ],
@@ -172,3 +181,34 @@ def test_t2_null_control_a_function_without_a_person_is_found(plant: str) -> Non
 def test_t2_a_function_with_a_person_is_fine() -> None:
     plant = "def all_plans(conn, *, viewer):\n    return ()\n"
     assert person_problems(real_sources()["memory.py"] + "\n\n" + plant) == []
+
+
+# ---- only `chat.respond` answers ----
+
+CALLED_BY_CHAT = ("chat_plans.py", "chat_facts.py")  # `chat.py` calls them inside `confirm.undone_on_error`
+
+
+def answer_problems(source: str) -> list[int]:
+    """Where a source gets at `confirm.answer`: by the module, by an import or by its name in a string."""
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if (isinstance(node, ast.Attribute) and node.attr == "answer")
+        or (isinstance(node, ast.ImportFrom) and any(a.name in ("answer", "*") for a in node.names))
+        or (isinstance(node, ast.Constant) and node.value == "answer")
+    ]
+
+
+@pytest.mark.parametrize("name", CALLED_BY_CHAT)
+def test_a_file_the_chat_calls_never_answers(name: str) -> None:
+    """If such a call failed after a yes, the offer would come back and a second yes would save it twice."""
+    source = real_sources()[name]
+    assert answer_problems(source) == []
+    for plant in (
+        "def f(c):\n    confirm.answer(c, 1, 'ja', 0)\n",
+        "go = confirm.answer\n",
+        "from moss.confirm import answer as a\n",
+        "from moss.confirm import *\n",
+        "def f(c):\n    getattr(confirm, 'answer')(c, 1, 'ja', 0)\n",
+    ):
+        assert len(answer_problems(source + "\n\n" + plant)) == 1, plant

@@ -1,15 +1,20 @@
-"""Shared world of the model tests: fake clocks, a scripted model, an `Engine`, the probe sentences."""
+"""Shared world of the model tests: fake clocks, a door with a scripted transport, an `Engine`, the probe sentences."""
 
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from moss.brain import Failure, Reading
+import pytest
+
+from moss import claude
+from moss.brain import Ask, Engine, Health, Offer, Reading, reminder_of
+from moss.claude import Answer, Door, Failed
+from moss.privacy import Filtered, Name, Piece, outgoing
 from moss.scheduler import TZ
 
 
@@ -24,7 +29,7 @@ class FakeClock:
         self.now += seconds
 
 
-# ---- the scripted model and the world of an `Engine` (part 1d-2 task 3) ----
+# ---- the scripted transport and the world of an `Engine` ----
 
 
 class FakeWall:
@@ -41,19 +46,23 @@ class FakeWall:
 
 
 @dataclass(frozen=True)
-class ReadCall:
-    text: str
-    deadline: float
+class Sent:
+    """One request as it reached the transport."""
+
+    text: str  # the one text of the message, filtered
+    body: bytes  # the finished request
     in_transaction: bool | None  # None when no connection was given
 
 
-class ScriptedLlm:
-    """An `Llm` that answers from a script, one item per `read`.
+class ScriptedClaude:
+    """The transport of a real door: it answers from a script, one item per request.
 
-    An item is a `Reading`, a `Failure`, an exception (raised) or a function of the text. A `read` records the
-    text, the deadline and `conn.in_transaction`; it costs `cost` seconds on `mono` and `wall_cost` seconds on `wall`.
-    A `read` past the end of the script is a test bug (AssertionError), so an unexpected call is loud.
+    An item is a `Reading` (sent as the JSON of the schema), a text (the raw answer), a `Failed`, an exception (raised)
+    or a function of the text that was sent, which returns one of these. A request costs `cost` seconds on `mono` and
+    `wall_cost` seconds on `wall`. A request past the end of the script is a test bug and fails the test, see `reads`.
     """
+
+    _off = None
 
     def __init__(
         self,
@@ -70,68 +79,109 @@ class ScriptedLlm:
         self.wall = wall
         self.wall_cost = wall_cost
         self.conn = conn
-        self.calls: list[ReadCall] = []
+        self.calls: list[Sent] = []
+        self.unexpected = False
+        self.lines: list[str] = []  # what the door logged
 
     @property
     def reads(self) -> int:
+        """The number of requests. Loud after one the script does not know: `understand` would swallow the error."""
+        assert not self.unexpected, "ScriptedClaude: a request past the end of the script"
         return len(self.calls)
 
-    def read(self, text: str, deadline: float) -> Reading | Failure:
-        self.calls.append(ReadCall(text, deadline, None if self.conn is None else self.conn.in_transaction))
+    def stats(self) -> dict[str, Any]:
+        return {"requests": len(self.calls), "input_tokens": 0, "output_tokens": 0, "statuses": {}}
+
+    def send(self, body: bytes, deadline: float, most: int = 2) -> Answer | Failed:
+        text = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]["1"]
+        self.calls.append(Sent(text, body, None if self.conn is None else self.conn.in_transaction))
         if self.mono is not None:
             self.mono.advance(self.cost)
         if self.wall is not None:
             self.wall.advance(self.wall_cost)
-        assert self.script, "ScriptedLlm: read past the end of the script"
+        if not self.script:
+            self.unexpected = True
+            raise AssertionError("past the end of the script")
         item = self.script.pop(0)
+        if callable(item):
+            item = item(text)
         if isinstance(item, BaseException):
             raise item
-        if callable(item):
-            return item(text)  # type: ignore[no-any-return]
-        return item  # type: ignore[no-any-return]
+        return item if isinstance(item, Failed) else Answer(answer_text(item), 1, 1)
+
+
+def answer_text(item: Reading | str) -> str:
+    """The JSON Claude would write for a reading."""
+    if isinstance(item, str):
+        return item
+    return json.dumps({"absicht": item.intent, "zeit": item.when, "text": item.text}, ensure_ascii=False)
+
+
+# What `door_for` puts into `moss.claude`. `conftest.py` undoes it after each test.
+PATCH = pytest.MonkeyPatch()
+
+
+def door_for(transport: Any, clock: Callable[[], float], today: Callable[[], date]) -> Door:
+    """A real door, as after a start of moss, whose requests go to `transport`. The one before it is closed."""
+    PATCH.setattr(claude, "_open_door", None)
+    PATCH.setattr(claude, "_read_key", lambda path: "made up")
+    PATCH.setattr(claude, "_Transport", lambda key: transport)
+    PATCH.setattr(claude, "_monotonic", clock)
+    PATCH.setattr(claude, "_berlin_today", today)
+    return Door("no file", transport.lines.append)
+
+
+def no_family() -> tuple[tuple[Name, ...], tuple[str, ...]]:
+    return (), ()
 
 
 @dataclass
 class EngineWorld:
-    engine: Any
-    health: Any
+    engine: Engine
+    health: Health
     mono: FakeClock
     wall: FakeWall
-    breaker: list[tuple[str, int]]
-    first: list[str]
+    claude: ScriptedClaude
+    said: list[str]
 
 
 WALL_START = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)
 
 
 def make_engine(
-    llm: Any,
+    transport: ScriptedClaude,
     *,
-    on_breaker: Callable[[str, int], None] | None = None,
-    on_first: Callable[[str], None] | None = None,
+    released: bool = True,
+    say: Callable[[str], None] | None = None,
+    mono: FakeClock | None = None,
     wall_start: datetime = WALL_START,
 ) -> EngineWorld:
-    """An `Engine` with a fake monotonic clock, a fake wall clock and a recorder for both callbacks."""
-    from moss.brain import Engine, Health
-
-    mono = FakeClock(100.0)
+    """An `Engine` with a real door, a fake monotonic clock, a fake wall clock and a recorder for the lines."""
+    mono = FakeClock(100.0) if mono is None else mono
     wall = FakeWall(wall_start)
-    health = Health(mono)
-    breaker: list[tuple[str, int]] = []
-    first: list[str] = []
+    said: list[str] = []
 
-    def record_breaker(event: str, fails: int) -> None:
-        breaker.append((event, fails))
-        if on_breaker is not None:
-            on_breaker(event, fails)
+    def record(line: str) -> None:
+        said.append(line)
+        if say is not None:
+            say(line)
 
-    def record_first(key: str) -> None:
-        first.append(key)
-        if on_first is not None:
-            on_first(key)
+    health = Health(mono, record)
+    door = door_for(transport, mono, lambda: wall().astimezone(TZ).date())
+    return EngineWorld(Engine(door, released, health, wall), health, mono, wall, transport, said)
 
-    engine = Engine(llm, health, wall, mono, record_breaker, record_first)
-    return EngineWorld(engine, health, mono, wall, breaker, first)
+
+def filtered(message: str, names: Sequence[Name] = (), now: datetime = WALL_START) -> Filtered:
+    """The message as it would be sent; fails when nothing would."""
+    piece = Piece(text=message, private=False, health=False, creator=0)
+    result = outgoing("verstehen", [piece], names=names, plain_words=(), asked_by=None, today=now.date(), birthday=None)
+    assert isinstance(result, Filtered), (message, result)
+    return result
+
+
+def weigh(message: str, when: str | None, text: str | None, now: datetime = WALL_START) -> Offer | Ask:
+    """What the code makes of a reminder Claude read from the message."""
+    return reminder_of(Reading("erinnerung", when, text), filtered(message, now=now), now)
 
 
 # ---- the probe sentences ----

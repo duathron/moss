@@ -51,7 +51,20 @@ from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
-from moss.privacy import _AFTER_COLON, _KINDS, _STREET_WORD, Filtered, Name, _starts_sentence, _Token
+from moss.privacy import (
+    _AFTER_COLON,
+    _DAY_WORDS,
+    _HOUSE_ALONE,
+    _KINDS,
+    _NO_LANE,
+    _NUMBER_IN_FRONT,
+    _STREET_WORD,
+    _STREETS_OF,
+    Filtered,
+    Name,
+    _starts_sentence,
+    _Token,
+)
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
 from moss.words import is_known, is_surname
 
@@ -503,7 +516,8 @@ class _Transport:
 
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
-# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence.
+# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence
+# and the patterns of a street.
 # `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
@@ -524,7 +538,7 @@ _TIME: Final = re.compile(
 )
 # "Lange Straße 7h", "Hauptstraße, Nr. 7 h": a house with a letter, no hour. The street words are those of the filter
 _HOUSE_H: Final = re.compile(
-    rf"{_STREET_WORD.pattern}[^\w#]{{0,5}}(?:(?i:hausnummer|hausnr|nummer|nr)[^\w#]{{0,4}})?"
+    rf"{_STREET_WORD.pattern}[^\w#]{{0,5}}(?:(?i:hausnummer|hausnr|haus|nummer|nr)[^\w#]{{0,4}})?"
     r"[0-9]{1,2}(?:\s?(?:-|–|bis|und|oder)\s?[0-9]{1,2})?\s?h(?!\w)"
 )
 _MONTHS: Final = (  # as `_plain` writes them
@@ -698,6 +712,20 @@ def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
     return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
 
 
+def _houses(rest: str) -> set[int]:
+    """Where the letter of a house number stands: "Lange Straße 7h", "Straße der Jugend 7 h", "Nr. 7h, Lange Straße".
+
+    The filter takes such an "h" for an hour, so here its own patterns for addresses are asked once more.
+    """
+    text = rest.replace("#", "x")  # for them a placeholder is a word
+    found = [house.span() for house in _HOUSE_H.finditer(rest)]
+    found += [house.span() for pattern in (*_NUMBER_IN_FRONT, _HOUSE_ALONE) for house in pattern.finditer(text)]
+    for house in (house for pattern in _STREETS_OF for house in pattern.finditer(text)):
+        if _plain(house["last"]) not in _NO_LANE | _DAY_WORDS:  # "Hof der Schule um 15h", "Platz der Kinder Montag 15h"
+            found.append(house.span())
+    return {n for start, end in found for n in range(start, end) if text[n] == "h"}
+
+
 def _is_safe_text(
     text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
 ) -> bool:
@@ -708,7 +736,7 @@ def _is_safe_text(
     if "_" in rest:
         return False
     hours = {time.end() - 1 for time in _TIME.finditer(rest) if time.group().endswith("h")}  # "15.30 h", as the filter
-    hours -= {house.end() - 1 for house in _HOUSE_H.finditer(rest)}
+    hours -= _houses(rest)
     before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
         word = found.group()

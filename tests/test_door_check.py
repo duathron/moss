@@ -577,6 +577,41 @@ HOUSES = [
     *("Wir wohnen Lange Straße 7h", "Hauptstraße 7h", "Hauptstr. 7h", "Schillerweg 12h", "Lindenallee 7h, 2. Stock"),
     *("Hauptstraße, 7h", "Hauptstraße\n7h", "Hauptstraße: 7h", "hauptstraße 7h", "lange strasse 7h", "hauptstr 7h"),
     *("Hauptstraße Nr. 7h", "Hauptstraße, Hausnummer 7h", "Hauptstraße 7-9h", "um 15h Hauptstraße 7h"),
+    # every form of a street that the filter knows
+    *(
+        f"{street} {number}"
+        for number in ("7h", "7 h")
+        for street in (
+            *(
+                "Gartenstraße",
+                "Berliner Ring",
+                "Alter Markt",
+                "breiter weg",
+                "Alte Allee",
+                "Lange Reihe",
+                "Lange Zeile",
+            ),
+            *("Prinz Heinrich Straße", "König Ludwig Allee", "Pfarrer Kneller Gasse", "Sankt Peter Weg"),
+            *("Garten-Weg", "Rosen-Tal-Straße", "Glühwein-Markt", "Anna-Zeile", "Kneller–Gasse"),
+            *("Straße der Jugend", "Allee der Kosmonauten", "Platz der Republik", "Platz der Deutschen Einheit"),
+            *(
+                "platz der republik",
+                "Weg von der Wiese",
+                "Straße der Jugend,",
+                "Straße der Jugend\n",
+                "Hof der Schule Nr.",
+            ),
+            *("Straße des 17. Juni", "Straße des dritten Oktober", "Lange Straße Haus", "Hausnummer"),
+        )
+    ),
+    *(
+        "7h Lange Straße",
+        "7 h Lange Straße",
+        "Nr. 7h, Lange Straße",
+        "Haus 7 h, Lange Straße",
+        "Nr. 7h in der Alten Gasse",
+    ),
+    *("7h Garten-Weg", "7 h, Prinz Heinrich Straße"),
     *("Lange Straße 7 h", "Hauptstraße, Nr. 7 h", "hauptstraße 7 h", "Hauptstraße\n7 h", "Schulhof 7 h"),
 ]
 
@@ -586,7 +621,9 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
     assert not safe(text)
     value = send(text)
     assert isinstance(value, Filtered)
-    if privacy._STREET_WORD.search(value.texts[0]):  # else the filter has hidden the street: "UNBEKANNT_1. 7h"
+    if re.search(
+        r"(?i)straße|gasse|weg|platz|allee|hof|markt|ring|reihe|zeile|hausnummer", value.texts[0]
+    ):  # else the filter has hidden the street: "UNBEKANNT_1. 7h"
         assert not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
     other = send(re.sub(r"(?:7-9|7|12) ?h", "15.30 h", text))
     assert isinstance(other, Filtered)  # null control: a time there may leave
@@ -596,12 +633,19 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        *("Turnen 15.30 h", "Turnen 15 h", "Turnen 15h", "Montag 15h", "15h Hauptstraße", "Hauptstraße 15.30h"),
+        *("Turnen 15.30 h", "Turnen 15 h", "Turnen 15h", "Montag 15h", "um 15h Lange Straße", "Hauptstraße 15.30h"),
         *(
             "Hauptstraße 15.30 h",
             "Hauptstraße um 15 h",
             "Hauptstraße um 15h",
             "Am Anger um 7h",
+            "15.30 h Lange Straße",
+            "Hof der Schule um 15h",
+            "Platz der Republik ab 15 h",
+            "Platz der Republik Montag 15h",
+            "Straße des 17. Juni 15.30 h",
+            "15h Spielplatz",
+            "Haus 15h",
             "Hauptstraße Turnen 15h",
             "Straßenfest 15h",
             "Kuchen, 15-17h",

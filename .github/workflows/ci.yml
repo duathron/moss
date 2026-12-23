@@ -19,11 +19,11 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       UV_PYTHON: "3.14"
-      # all four cores of the runner; a failure that depends on the order of the tests can hide between the workers
-      PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+      # one process, fixed order: a failure that depends on the order of the tests can hide between parallel workers
+      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

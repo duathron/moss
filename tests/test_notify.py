@@ -399,6 +399,13 @@ def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, wh
     assert live.w.conn.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == before
 
 
+def test_n1_a_step_that_is_done_offers_no_command_that_would_fail(live: Live) -> None:
+    number, _ = todo(live.w, "Kerzen", "02-02"), todo(live.w, "Saft", "02-02")
+    memory.change_step(live.w.conn, M1, number, "done", int(at("02-02 08:00").timestamp()))
+    [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), f"ja {number}"), at("02-02 12:00"))
+    assert reply.text == NOT_OPEN_TEXT
+
+
 def test_n1_a_private_step_of_the_other_looks_like_no_number_at_all(live: Live) -> None:
     number = todo(live.w, "Kette abholen", "02-02", private=True, **MINE)
     replies = [

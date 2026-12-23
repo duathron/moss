@@ -866,6 +866,32 @@ def plain_words(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(row[0] for row in rows)
 
 
+def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """The words a parent has called a name ("nein" to the question whether it is an ordinary word)."""
+    rows = conn.execute(
+        "SELECT w.word FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'rejected' ORDER BY e.id"
+    )
+    return tuple(row[0] for row in rows)
+
+
+def lists_intact(conn: sqlite3.Connection) -> bool:
+    """False if a damaged row would drop out of the lists for the filter without an error.
+
+    That is an entry without its fact or word (or the other way round), an unknown status, a fact or word that is
+    "done" (only a plan can be), and a circumstance with the details of a name.
+    """
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id LEFT JOIN word w "
+        "ON w.entry_id = e.id WHERE e.status NOT IN ('proposed', 'active', 'done', 'rejected') "
+        "OR e.status = 'done' AND e.kind IN ('fact', 'word') "
+        "OR (e.kind = 'fact') <> (f.entry_id IS NOT NULL) OR (e.kind = 'word') <> (w.entry_id IS NOT NULL)) "
+        "OR EXISTS (SELECT 1 FROM fact WHERE entry_id NOT IN (SELECT id FROM entry) "
+        "OR kind = 'circumstance' AND (role IS NOT NULL OR nicknames IS NOT NULL OR born_on IS NOT NULL)) "
+        "OR EXISTS (SELECT 1 FROM word WHERE entry_id NOT IN (SELECT id FROM entry))"
+    ).fetchone()
+    return not row[0]
+
+
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:
     rows = conn.execute(
         "SELECT id, text, due_at, done_at IS NOT NULL FROM reminder WHERE member_id = ? ORDER BY id", (member_id,)

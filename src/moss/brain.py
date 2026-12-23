@@ -24,7 +24,7 @@ LABELS: Final[Mapping[str, str]] = {
     "frage": "The sender asks a question that does not create a reminder.",
     "unklar": "Anything else: small talk, or the message cannot be read.",
 }
-MAX_INPUT_CHARS: Final = 4096  # a longer message never reaches a model
+MAX_INPUT_CHARS: Final = 4096  # the longest message for a model; the channel keeps to it, nothing here checks it
 TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `claude.MAX_TOTAL` (test B1)
 MAX_MODEL_TEXT: Final = 275  # the model's text limit (test G15)
 BREAKER_FAILS: Final = 2
@@ -43,7 +43,7 @@ SPECIAL_MARKERS: Final = (
 Span = tuple[int, int]
 Route = Literal["llm", "code"]
 
-Reason = Literal["net", "timeout", "http", "chunked", "size", "json", "schema", "internal"]
+Reason = Literal["net", "timeout", "http", "size", "json", "schema", "internal"]
 REASONS: Final = get_args(Reason)
 
 

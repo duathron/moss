@@ -486,11 +486,21 @@ UNREADABLE = [
 def test_the_strict_reader_refuses_what_is_no_plain_json(raw: bytes) -> None:
     with pytest.raises(claude._Abort) as info:
         claude._strict_loads(raw)
-    assert info.value.__cause__ is None and info.value.__suppress_context__ is True and str(info.value) == ""
-    with contextlib.suppress(UnicodeDecodeError):  # the same for the text of an answer
+    assert info.value.__cause__ is None and info.value.__context__ is None and str(info.value) == ""
+    try:
         text = raw.decode("utf-8")
-        with pytest.raises(claude._Abort):
-            claude._strict_loads(text)
+    except UnicodeDecodeError:
+        return
+    with pytest.raises(claude._Abort) as info:  # the same for the text of an answer
+        claude._strict_loads(text)
+    assert info.value.__context__ is None
+
+
+@pytest.mark.parametrize("wrong", [None, 5, ["{}"]])
+def test_the_strict_reader_has_one_error_also_for_a_wrong_type(wrong: Any) -> None:
+    with pytest.raises(claude._Abort) as info:
+        claude._strict_loads(wrong)
+    assert info.value.__context__ is None
 
 
 def test_the_strict_reader_takes_forty_digits_and_not_one_more() -> None:
@@ -502,8 +512,9 @@ def test_the_strict_reader_takes_forty_digits_and_not_one_more() -> None:
 def test_the_strict_reader_never_raises_anything_else_for_deep_nesting() -> None:
     assert claude._strict_loads(b'{"a":' * 700 + b"1" + b"}" * 700) is not None
     for raw in (b"[" * 4000 + b"]" * 96, b"[" * 300_000 + b"]" * 300_000):  # the second: RecursionError inside
-        with pytest.raises(claude._Abort):
+        with pytest.raises(claude._Abort) as info:
             claude._strict_loads(raw)
+        assert info.value.__context__ is None
 
 
 # ---- T25: retries ----------------------------------------------------------------------------------------------------

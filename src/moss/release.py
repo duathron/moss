@@ -183,7 +183,7 @@ def _loads(raw: bytes) -> object:
 
 
 def strict_loads(raw: bytes) -> object:
-    """The strict reader on its own (the parity test compares it with the reader of the adapter)."""
+    """The strict reader on its own (the parity test compares it with the reader of the door)."""
     try:
         return _loads(raw)
     except _Refuse:

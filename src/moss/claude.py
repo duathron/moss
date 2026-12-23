@@ -18,6 +18,10 @@ Right before the send `_is_safe` reads the finished bytes: the fixed part must b
 loaded, the rest is judged text by text. It does not use the filter, it changes nothing, it only stops.
 `request_bytes` builds the same bytes without any way to send them.
 
+`measuring_door` opens the same door with a fixed day, for the two scripts that measure with invented texts of that day:
+only this day is "Heute" and the day of the last check. Everything else, also the count of the requests, goes by the
+real clock, and every line of the log says "measuring".
+
 There is one door per process, and a `Door` is an empty handle: the transport, the count of the day, the pause and the
 switch live in `_open_door`, which only this file names. All of it guards against mistakes, not against hostile code in
 this process.
@@ -965,12 +969,13 @@ class _OpenDoor:
     """What belongs to the process until its next start: the transport with its key, the requests of this day, a pause.
 
     For one thread. `log` gets one line per call and one when Claude is switched off: fixed words and numbers, never a
-    text.
+    text. `fixed` is the day of a measuring door; the normal way of moss has none.
     """
 
-    def __init__(self, transport: _Transport | None, log: Callable[[str], None]) -> None:
+    def __init__(self, transport: _Transport | None, log: Callable[[str], None], fixed: date | None) -> None:
         self._transport = transport
         self._log = log
+        self._fixed = fixed
         self._day = _berlin_today()
         self._days = {self._day}  # every day that was seen: none of them starts a second count
         self._sent_before = 0  # requests of the transport before this day; it counts each one before it is sent
@@ -994,13 +999,13 @@ class _OpenDoor:
 
     def _say(self, line: str) -> None:
         with contextlib.suppress(Exception):  # a log that is gone must not cost the answer
-            self._log(line)
+            self._log(f"claude {line}" if self._fixed is None else f"claude measuring {line}")
 
     def _tell(self) -> None:
         """One notice, not one per call."""
         if (reason := self._off()) is not None and not self._told:
             self._told = True
-            self._say(f"claude off until restart: {reason}")
+            self._say(f"off until restart: {reason}")
 
     def _call(self, run: str, filtered: Filtered, today: date) -> Answer | Failed:
         body = request_bytes(run, filtered, today)  # refuses whatever the filter did not build
@@ -1010,7 +1015,7 @@ class _OpenDoor:
         word = result.reason if isinstance(result, Failed) else "ok"
         self._results[word] += 1
         statuses = Counter(after["statuses"]) - Counter(before["statuses"])
-        line = [f"claude {run} {word}", f"status={','.join(map(str, statuses.elements())) or '-'}"]
+        line = [f"{run} {word}", f"status={','.join(map(str, statuses.elements())) or '-'}"]
         line.append(f"ms={round(seconds * 1000)}")
         line += [
             f"{short}={after[key] - before[key]}" for short, key in (("in", "input_tokens"), ("out", "output_tokens"))
@@ -1028,7 +1033,7 @@ class _OpenDoor:
         if _monotonic() < self._paused_until:
             return Failed("budget")
         now = _berlin_today()
-        if today not in _todays(now):
+        if today not in (_todays(now) if self._fixed is None else (self._fixed,)):
             return Failed("date")
         if now > self._day and now not in self._days:  # a calendar that goes to and fro opens no new count
             self._sent_before = self._transport.stats()["requests"]
@@ -1037,7 +1042,7 @@ class _OpenDoor:
         left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
         if left < 1:
             return Failed("limit")
-        if not _is_safe(body, run, filtered.names, filtered.plain_words, now):
+        if not _is_safe(body, run, filtered.names, filtered.plain_words, self._fixed or now):
             return Failed("blocked")
         answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
         if isinstance(answer, Failed):
@@ -1047,7 +1052,17 @@ class _OpenDoor:
         return answer if _is_good_json(answer.text) else Failed("answer")
 
 
-_open_door: _OpenDoor | None = None  # set once by `Door`; only tests put it back
+_open_door: _OpenDoor | None = None  # set once by `_open_the_door`; only tests put it back
+
+
+def _open_the_door(key_file: str, log: Callable[[str], None], fixed: date | None) -> None:
+    global _open_door
+    if _open_door is not None:
+        raise RuntimeError("one door per process")
+    transport = None
+    with contextlib.suppress(KeyRefusedError):
+        transport = _Transport(_read_key(key_file))
+    _open_door = _OpenDoor(transport, log, fixed)
 
 
 class Door:
@@ -1060,13 +1075,7 @@ class Door:
     __slots__ = ()
 
     def __init__(self, key_file: str, log: Callable[[str], None]) -> None:
-        global _open_door
-        if _open_door is not None:
-            raise RuntimeError("one door per process")
-        transport = None
-        with contextlib.suppress(KeyRefusedError):
-            transport = _Transport(_read_key(key_file))
-        _open_door = _OpenDoor(transport, log)
+        _open_the_door(key_file, log, None)
 
     def __repr__(self) -> str:
         return "Door()"
@@ -1074,6 +1083,17 @@ class Door:
     def stats(self) -> dict[str, Any]:
         """Only numbers under fixed words."""
         return _open_door.stats() if _open_door else {}
+
+
+def measuring_door(key_file: str, log: Callable[[str], None], day: date) -> Door:
+    """The one door of this process with `day` as its today until the process ends. Only for invented texts.
+
+    `tests/test_llm_scans.py` names the only two scripts that may call it.
+    """
+    if type(day) is not date:
+        raise TypeError("a measuring door needs a date")
+    _open_the_door(key_file, log, day)
+    return Door.__new__(Door)
 
 
 def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:

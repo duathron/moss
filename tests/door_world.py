@@ -26,10 +26,15 @@ def open_door(
     transport: Any,
     log: Callable[[str], None] = lambda line: None,
     today: Callable[[], date] = lambda: TODAY,
+    fixed: date | None = None,
 ) -> Door:
-    """A door with a made-up key whose requests go through `transport`, on the clock of that and on `today`."""
+    """A door with a made-up key whose requests go through `transport`, on the clock of that and on `today`.
+
+    With `fixed` it is the measuring door for that day.
+    """
     new_process(monkeypatch)
     monkeypatch.setattr(claude, "_Transport", lambda key: transport)
     monkeypatch.setattr(claude, "_monotonic", transport._clock)
     monkeypatch.setattr(claude, "_berlin_today", today)
-    return Door(key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n"), log)
+    path = key_file(folder, f"MOSS_CLAUDE_KEY={KEY}\n")
+    return Door(path, log) if fixed is None else claude.measuring_door(path, log, fixed)

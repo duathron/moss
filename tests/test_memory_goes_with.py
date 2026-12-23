@@ -895,6 +895,31 @@ def test_f23_a_role_hides_nothing(around: str) -> None:
     assert "Zorbel" in str(seen) and "#" in str(seen)
 
 
+@pytest.mark.parametrize("way", ["open", "ja"])
+@pytest.mark.parametrize(
+    ("joined", "apart", "word", "text", "want"),
+    [
+        ("Terhorst", "Ter Horst", "Ter", "Ter, Horst kommt", "PERSON_1 kommt"),
+        ("Terhorst", "Ter Horst", "Ter", "Kuchen für Ter/Horst backen", "Kuchen für PERSON_1 backen"),
+        ("Tequimbel", "Te Quimbel", "Te", "Kuchen für te quimbel backen", "Kuchen für PERSON_1 backen"),
+    ],
+)
+def test_f23_a_new_shoe_size_opens_nothing_although_the_entry_moves(
+    w: World, joined: str, apart: str, word: str, text: str, want: str, way: str
+) -> None:
+    """The changed entry goes to the end of the list, the "yes" stays, and the same is hidden."""
+    old = fact("person", joined, shoe_size=25, measured_on=date(2026, 12, 1))
+    number = active(w.conn, old)
+    active(w.conn, fact("person", apart))
+    yes = active(w.conn, Word(word), private=True)
+    assert leaves(w, text) == want
+    change = memory.propose_change(w.conn, M1, number, replace(old, shoe_size=26), health=False, now=NOW)
+    if way == "ja":
+        assert memory.activate(w.conn, M1, change, NOW).outcome == "activated"
+    assert left(w, [yes]) == [yes]
+    assert leaves(w, text) == want
+
+
 APRIL = person("Mika Quimbel", nicknames=(), born_on=date(2022, 4, 3))
 
 

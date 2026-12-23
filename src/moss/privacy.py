@@ -382,7 +382,7 @@ class _Entity(NamedTuple):
 
 class _Form(NamedTuple):
     entity: _Entity
-    sizes: tuple[int, ...]  # the lengths of its parts
+    cuts: frozenset[tuple[int, ...]]  # for each way it is listed the lengths of its parts, without the last
     family: _Entity | None = None  # for the surname of one person: the word alone, without saying who is meant
 
 
@@ -402,6 +402,7 @@ class _Index:
 
     Every part of a name counts alone, also an ordinary word ("Sonnenschein" of "Kita Sonnenschein"). Only function
     words, titles and generic words do not; of "Haus für Kinder" nothing is left, so only the whole phrase counts.
+    The order of the names never changes what is hidden: `memory` moves a name with a new shoe size to the end.
     """
 
     def __init__(self, names: Sequence[Name]) -> None:
@@ -448,9 +449,9 @@ class _Index:
             family = all(e.person and last for e, last, _ in owners.values())
             shared = _shared(next(iter(owners.values()))[2], found, "FAMILIE" if family else None)
             if len(found) == 1:
-                self.forms[small] = _Form(found[0], (len(small),), shared if family else None)
+                self.forms[small] = _Form(found[0], frozenset({()}), shared if family else None)
             else:
-                self.forms[small] = _Form(shared, (len(small),))
+                self.forms[small] = _Form(shared, frozenset({()}))
         # a name listed as one word may be typed as two or three
         self.widest = max(self.widest, 3) if self.forms else 0
 
@@ -458,10 +459,13 @@ class _Index:
         folded = [_fold(p) for p in spelling]
         letters = "".join(folded)
         self.widest = max(self.widest, len(folded))
+        cuts = frozenset({tuple(len(p) for p in folded[:-1])})
         known = self.forms.get(letters)
-        if known is not None and known.entity.key != entity.key:
-            entity = _shared(" ".join(spelling), [known.entity, entity], None)
-        self.forms[letters] = _Form(entity, tuple(len(p) for p in folded))
+        if known is not None:
+            cuts |= known.cuts  # "Terhorst" and "Ter Horst"
+            if known.entity.key != entity.key:
+                entity = _shared(" ".join(spelling), [known.entity, entity], None)
+        self.forms[letters] = _Form(entity, cuts)
 
     def is_only_a_surname(self, word: str) -> bool:
         """True for a listed word that is the surname of persons: "Koch" of "Mika Koch", but not "Mika"."""
@@ -585,9 +589,9 @@ def _tokens(s: str, claims: Sequence[_Item]) -> list[_Token]:
     return tokens
 
 
-def _breaks_fit(s: str, window: Sequence[_Token], sizes: tuple[int, ...]) -> bool:
+def _breaks_fit(s: str, window: Sequence[_Token], cuts: Collection[tuple[int, ...]]) -> bool:
     breaks = [s[a.end : b.start] for a, b in zip(window, window[1:], strict=False)]
-    if tuple(len(t.folded) for t in window[:-1]) == sizes[:-1] and len(window) == len(sizes):
+    if tuple(len(t.folded) for t in window[:-1]) in cuts:
         return all(_SAME_BREAK.fullmatch(b) for b in breaks)
     if all(_OTHER_BREAK.fullmatch(b) for b in breaks):
         return True
@@ -604,7 +608,7 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
             continue
         word = "".join(s[t.start : t.end] for t in window)
         form = index.find_word(word)
-        if form is not None and _breaks_fit(s, window, form.sizes):
+        if form is not None and _breaks_fit(s, window, form.cuts):
             end = window[-1].end
             possessive = _POSSESSIVE.match(s, end)
             if possessive:

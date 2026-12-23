@@ -1302,7 +1302,6 @@ class _Claims:
         of "Muster Straße 5"), and a time or date behind the words of a name that ends in a number ("Haus 3" in "Haus 3
         Uhr").
         """
-        self.free = 0
         items, i = sorted(self.items), 0
         edges = [0, *(edge for item in items for edge in (item.start, item.end)), len(self.text)]
         gaps = [self._item(a, b, None) for a, b in zip(edges[0::2], edges[1::2], strict=True)]

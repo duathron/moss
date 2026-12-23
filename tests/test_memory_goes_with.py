@@ -2,9 +2,10 @@
 
 import ast
 import itertools
+import re
 import sqlite3
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -776,7 +777,7 @@ def test_f23_every_yes_goes_when_a_name_goes_or_changes(w: World, kind: Any, nam
         to = {"second name": (name, "Emil"), "no second name": (name,)}.get(way, ("Rosine",))
         change = memory.propose_change(w.conn, who, number, fact(kind, *to), health=False, now=NOW)
         if way != "open":  # an open proposal is replaced at once, an active entry with the yes
-            assert left(w, yes) == yes  # a name that is only added takes nothing with it
+            assert left(w, yes) == yes  # nothing goes before the change is confirmed
             assert memory.activate(w.conn, who, change, NOW).outcome == "activated"
     assert left(w, [*yes, *stay]) == stay
 
@@ -792,7 +793,7 @@ def test_f23_every_yes_goes_when_the_kind_of_a_name_changes(w: World) -> None:
 @pytest.mark.parametrize("way", ["ja", "nein", "forget", "open"])
 @pytest.mark.parametrize(
     "changes",
-    [{"born_on": date(2020, 5, 4)}, {"shoe_size": 27, "measured_on": date(2027, 1, 15)}, {"role": "relative"}],
+    [{"shoe_size": 27, "measured_on": date(2027, 1, 15)}, {"role": "relative"}],
 )
 def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[str, Any], way: str) -> None:
     old = person("Knurzel", nicknames=("Emil", "Rosine"), role="other")
@@ -814,6 +815,89 @@ def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[
     ]
 
 
+@pytest.mark.parametrize("way", ["ja", "nein", "forget", "open"])
+@pytest.mark.parametrize(("was", "then"), [(None, BORN), (BORN, date(2022, 9, 16)), (BORN, None)])
+def test_f23_every_yes_goes_when_a_birth_date_changes(w: World, was: date | None, then: date | None, way: str) -> None:
+    """The filter hides the birth date too, and what stands inside it: added, changed and taken out."""
+    old = fact("person", "Knurzel", born_on=was)
+    number = (add if way == "open" else active)(w.conn, old)
+    yes, stay = answers(w)
+    change = memory.propose_change(w.conn, M1, number, replace(old, born_on=then), health=False, now=NOW)
+    if way == "ja":
+        assert memory.activate(w.conn, M1, change, NOW).outcome == "activated"
+    elif way == "nein":
+        assert memory.reject(w.conn, M1, change, NOW).outcome == "rejected"
+    elif way == "forget":
+        assert along(w, change) == [n for n in yes if memory.entry(w.conn, M1, n) is not None]
+        forget(w, change)
+    assert left(w, [number, change, *yes, *stay]) == [number if way in ("nein", "forget") else change, *stay]
+
+
+# Every field of a name the filter gets, with a change of that field alone. True: the filter hides by it.
+FIELDS: dict[str, tuple[dict[str, Any], bool]] = {
+    "art": ({"kind": "animal", "role": None}, True),
+    "name": ({"name": "Rosine"}, True),
+    "spitznamen": ({"nicknames": ("Emil",)}, True),
+    "geburtsdatum": ({"born_on": BORN}, True),
+    "rolle": ({"role": "child"}, False),  # shown by the next test
+}
+
+
+def test_f23_every_field_the_filter_gets_is_decided() -> None:
+    """Red as soon as `privacy.Name` gets a field nobody has decided on."""
+    assert set(FIELDS) == {field.name for field in fields(privacy.Name)}
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_f23_a_yes_goes_with_every_field_the_filter_hides_by(w: World, field: str) -> None:
+    changes, hides = FIELDS[field]
+    old = fact("person", "Knurzel")
+    first, second = active(w.conn, old), active(w.conn, replace(old, **changes))
+    (one, other), _plain_words = family.for_filter(w.conn, M1)  # nothing else is handed over
+    differs = {f.name for f in fields(privacy.Name) if getattr(one, f.name) != getattr(other, f.name)}
+    assert differs == ({"art", "rolle"} if field == "art" else {field})  # only a person has a role
+    yes, stay = answers(w)
+    memory._supersede(w.conn, first, second)
+    assert left(w, [*yes, *stay]) == (stay if hides else [*yes, *stay])
+
+
+@pytest.mark.parametrize("around", ["", "Mika Quimbel", "Knurzel Haus", "Lina Knurzel"])
+def test_f23_a_role_hides_nothing(around: str) -> None:
+    """Why the role is not compared: with every role the same stretches are hidden, only the placeholder differs."""
+    texts = [
+        "Knurzel am Dienstag, Zorbel mitbringen",
+        "Jonte Knurzel Zorbel und Knurzels Zorbel, Emil Koch",
+        "Frau Knurzel, Tante Emil und Oma Knurzel Sommer",
+        "Familie Knurzel, die Knurzels, Knurzelgeburtstag, KNURZEL",
+        "Hauptstraße, gleich links Knurzel Zorbel 7",
+        "Knurzel, Haus 7, bei Zorbel",
+        "Im April mit Zorbel 2022 gefeiert, am 3.4. bei Knurzel, 2022",
+        "Hauptstraße, 3.4. bei Zorbel 7",
+        "Mika Quimbel und Quimbel Knurzel, Lina Zorbel",
+    ]
+    others = [privacy.Name("ort" if "Haus" in around else "person", around, (), "kind", None)] if around else []
+    seen = set()
+    for role in family._ROLES.values():
+        names = [privacy.Name("person", "Jonte Knurzel", ("Emil",), role, date(2022, 4, 3)), *others]
+        for listed in (names, names[::-1]):  # a changed entry gets a new number, so another place in the list
+            out = privacy.outgoing(
+                "wochenausblick",
+                [privacy.Piece(text=text, private=False, health=False, creator=M1) for text in texts],
+                names=listed,
+                plain_words=("Zorbel",),
+                asked_by=None,
+                today=date(2027, 1, 17),
+                birthday=None,
+            )
+            assert isinstance(out, privacy.Filtered) and len(out.texts) == len(texts)
+            seen.add(tuple(re.sub(rf"{privacy._ANY_KIND}_[0-9]+", "#", text) for text in out.texts))
+    assert len(seen) == 1
+    assert "Zorbel" in str(seen) and "#" in str(seen)
+
+
+APRIL = person("Mika Quimbel", nicknames=(), born_on=date(2022, 4, 3))
+
+
 @pytest.mark.parametrize(
     ("before", "after", "text"),
     [
@@ -823,6 +907,8 @@ def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[
         (person("Wolke", nicknames=()), None, "Hauptstraße, gleich links Wolke Zorbel 7"),
         (person("Mika Koch", nicknames=()), person("Koch", nicknames=()), "Treffen Zorbel Koch Weg 3"),
         (person("Rosemarie", nicknames=()), None, "Kuchen für Zorbel Rose Marie backen"),
+        (APRIL, replace(APRIL, born_on=date(2022, 8, 14)), "Im April mit Zorbel 2022 gefeiert"),
+        (APRIL, replace(APRIL, born_on=None), "April Zorbel, 2022"),
     ],
 )
 def test_f23_what_a_name_hid_around_it_stays_hidden(w: World, before: Fact, after: Fact | None, text: str) -> None:
@@ -904,7 +990,7 @@ def test_f23_a_yes_goes_exactly_when_a_name_goes_or_changes(w: World, seed: int)
             gone = {n: e for n, e in every.items() if n not in stayed}
 
             def same(one: Any, other: Any) -> bool:
-                pair = [(e.content.kind, e.content.name, e.content.nicknames) for e in (one, other)]
+                pair = [(c.kind, c.name, c.nicknames, c.born_on) for c in (one.content, other.content)]
                 return pair[0] == pair[1]
 
             lost = [

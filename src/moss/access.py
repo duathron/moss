@@ -53,7 +53,7 @@ def _is_released(path: Path, hashed: str | None) -> bool:
     """Does the artifact at `path` allow understanding with the code that runs? Every doubt and every error is a no."""
     try:
         raw = release.read_artifact(path, private=True)
-        requests = brain.request_hash()
+        requests = brain.request_hash()  # reads the list of health words, which is measured too
         source = release.src_sha256()  # last: by now everything it covers is loaded
         found = release.check(raw, MODEL, requests, source)
         return isinstance(found, release.Release) and source == hashed and _runs_from_source()

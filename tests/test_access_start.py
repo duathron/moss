@@ -2,6 +2,8 @@
 
 Every start is `python -m moss` in a process of its own with an empty home. A `sitecustomize` module records each file
 under `.config/moss` that is opened and each try to reach the network, and replaces the socket by a scripted Claude.
+Only its last line tells moss where the home with the key and the release is: if the module does not load, or stops on
+the way, moss finds neither and has nothing to send a request with.
 This file imports nothing of the model stack, so `subprocess` is allowed here. Synthetic data only (Familie Muster).
 """
 
@@ -68,6 +70,8 @@ class Wire:
         pass
 
 http.client.HTTPSConnection.connect = lambda self: setattr(self, "sock", Wire())
+
+os.environ["HOME"] = os.environ["TEST_HOME"]  # last: from here on moss can find a key
 """
 
 
@@ -89,6 +93,7 @@ class World:
     def python(self, *args: str, data: str = "", **extra: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
         env |= {"HOME": str(self.root / "home"), "PYTHONPATH": str(self.root / "site"), "PYTHONUTF8": "1", **extra}
+        env |= {"TEST_HOME": env["HOME"], "HOME": str(self.root / "nowhere")}  # RECORDER puts it back
         return subprocess.run(
             [sys.executable, *args],
             input=data,
@@ -182,6 +187,21 @@ def test_null_control_the_recorder_sees_a_connection_and_an_opened_file(world: W
     world.python("-c", "import socket; socket.create_connection(('127.0.0.1', 1))")
     world.python("-c", f"open({str(world.config / 'claude.env')!r})")
     assert world.seen()[0].startswith("network socket.") and world.seen()[-1] == "file claude.env"
+
+
+@pytest.mark.parametrize("recorder", ["missing", "stops on the way"])
+def test_without_the_recorder_moss_finds_no_key_and_no_release(world: World, recorder: str) -> None:
+    """No sentence is sent here, so this test cannot reach the network either when it fails."""
+    world.with_key()
+    world.with_release()
+    assert world.moss("--llm", "claude").stderr == ""
+    path = world.root / "site" / "sitecustomize.py"
+    if recorder == "missing":
+        path.rename(world.root / "recorder")
+    else:
+        path.write_text(path.read_text().replace("http.client.HTTPSConnection.connect =", "raise OSError\n#"))
+    done = world.moss("--llm", "claude")
+    assert done.returncode == 0 and done.stderr.splitlines()[-2:] == [NO_KEY, NO_RELEASE]
 
 
 BROKEN = [
@@ -425,6 +445,48 @@ def test_every_file_of_the_release_is_loaded_before_the_second_hash(world: World
     )
     count, missing = world.python("-c", code).stdout.split(" ", 1)
     assert int(count) >= 8 and missing == "[]\n"
+
+
+def test_moss_reads_no_file_of_the_package_after_the_second_hash(world: World) -> None:
+    """The list of health words is read late, by the filter. Read after the hash it would be a list nobody measured."""
+    world.with_key()
+    world.with_release()
+    log, package = str(world.root / "late"), str(world.package)
+    with (world.package / "scheduler.py").open("a") as handle:  # no file a release is bound to
+        handle.write(LATE.format(log=log, package=package))
+    assert understands(world.moss("--llm", "claude", data=f"{SENTENCE}\n"))
+    assert Path(log).read_text().splitlines() == ["hashed"]
+
+
+# Notes the second hash and every file of the package that is opened after it.
+LATE = """
+import os as _os
+import sys as _sys
+from moss import release as _release
+
+_real = _release.src_sha256
+
+
+def _note(line):
+    fd = _os.open({log!r}, _os.O_WRONLY | _os.O_APPEND | _os.O_CREAT, 0o600)
+    _os.write(fd, (line + "\\n").encode())
+    _os.close(fd)
+
+
+def _audit(event, args):
+    if event == "open" and str(args[0]).startswith({package!r}):
+        _note(_os.path.basename(str(args[0])))
+
+
+def _hash():
+    found = _real()
+    _note("hashed")
+    _sys.addaudithook(_audit)
+    return found
+
+
+_release.src_sha256 = _hash
+"""
 
 
 @pytest.mark.parametrize("name", ["parse", "words", "privacy", "claude", "scheduler"])

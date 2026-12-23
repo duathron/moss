@@ -159,7 +159,7 @@ FORGET_HINT = (
     "Oder nimm die Nummer aus „Was weißt du über Filou?“, zum Beispiel: Vergiss 14"
 )
 
-ROLE_TEXTS = {"child": "Kind", "parent": "Elternteil", "relative": "Verwandtschaft", "other": "andere Person"}
+ROLE_TEXTS = {"child": "Kind", "relative": "Verwandtschaft", "other": "andere Person"}
 OWN_PERSON_TEXT = "das bist du"
 OTHER_PARENT_TEXT = "der andere Elternteil"
 FACT_TEXTS = {

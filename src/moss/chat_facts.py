@@ -300,7 +300,7 @@ def _name(raw: str, *, lower: int = 1, explicit: bool = False, digits: bool = Fa
     if _is_mixed(text):
         raise _Mixed
     if not explicit:
-        if len(words) == 1 and _bare(keys[0]) in _NO_ANSWER:
+        if len(words) == 1 and _says_no(words[0], _NO_ANSWER):
             raise _Unfit
         if all(k in _EVERYDAY for k in keys):
             raise _Everyday(text)
@@ -321,9 +321,10 @@ def _name(raw: str, *, lower: int = 1, explicit: bool = False, digits: bool = Fa
     return " ".join(words)
 
 
-def _bare(key: str) -> str:
-    """ "neeee" is "nee"."""
-    return re.sub(r"(.)\1{2,}", r"\1\1", key)
+def _says_no(word: str, words: frozenset[str]) -> bool:
+    """Is it one of `words`, also drawn out ("nöö", "neeee")? Looked at as typed: `_key` turns "ö" into two letters."""
+    word = word.casefold()
+    return _key(re.sub(r"(.)\1+", r"\1", word)) in words or _key(re.sub(r"(.)\1{2,}", r"\1\1", word)) in words
 
 
 def _speaks_of(word: str) -> Literal["quality", "noun"] | None:
@@ -424,7 +425,7 @@ _POLITE_START: Final = re.compile(
     re.IGNORECASE,
 )
 _POLITE_END: Final = re.compile(
-    r"(?:[\s,.!-]+(?:bitte|danke|dankesch(?:ö|oe)n|vielen\s+dank|lg|gell)\b[\s.!]*)+\Z", re.IGNORECASE
+    r"(?:[\s,.!-]+(?:bitte|danke|dankesch(?:ö|oe)n|vielen\s+dank|lg|gell)\b)+[\s.!]*\Z", re.IGNORECASE
 )
 
 
@@ -606,7 +607,11 @@ def _institution(raw: str, noun: str | None = None, explicit: bool = False) -> F
         name = f"{noun[0].upper()}{noun[1:].lower()} {name}"
     if len(name) > MAX_NAME:
         raise _Unfit
-    return Fact("institution", name)
+    # The filter must also know the name without "Kita" in front ("Haus für Kinder"). Not a single word ("Kirche",
+    # residual V9-R2), and not "am Park": that would hide every park.
+    first, _, rest = name.partition(" ")
+    alone = _is_institution(_key(first)) and " " in rest and rest[0].isupper()
+    return Fact("institution", name, (rest,) if alone else ())
 
 
 def _institutions(text: str) -> tuple[Fact, ...]:
@@ -1417,7 +1422,11 @@ _KIND_OF: Final[dict[str, tuple[str, str | None]]] = {
 
 
 def answer(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
-    """The answer to a question of moss that is still open. `none`: there is nothing of that kind."""
+    """The answer to a question of moss that is still open. `none`: there is nothing of that kind.
+
+    Over MAX_SENTENCE characters it only gives the example. By the plan (D5) such a message is no answer at all: the
+    caller looks at the length first.
+    """
     if len(text) > MAX_SENTENCE:
         return Hint(cli_text.ANSWER_HINTS[topic])
     cleaned = _clean(text)
@@ -1546,7 +1555,7 @@ def _named(text: str, fact: Fact) -> bool:
 
 def _told(text: str) -> tuple[Fact, ...]:
     words = _trim(text).split()
-    if len(words) < 2 or text.endswith("?") or all(_key(w) in _EVERYDAY | _NO_NAME | _SAYS_NOTHING for w in words):
+    if len(words) < 2 or text.endswith("?") or all(_says_no(w, _EVERYDAY | _NO_NAME | _SAYS_NOTHING) for w in words):
         raise _Unfit
     read = _circumstance(" ".join(text.split()))
     return tuple(c for c in read.contents if isinstance(c, Fact)) if isinstance(read, Found) else ()
@@ -1592,14 +1601,14 @@ def command(text: str) -> Command | None:
 def knows(text: str) -> Knows | None:
     """`Was weißt du?` and `Was weißt du über Mia?`"""
     asked = _trim(_clean(text))
-    m = _WHAT.match(asked)
+    m = _WHAT.match(asked) if len(asked) <= MAX_SENTENCE else None
     if m is None:
         return None
     rest = asked[m.end() :]
     if not rest:
         return Knows(None)
     about = _ABOUT.fullmatch(rest)
-    if about is None or len(asked) > MAX_SENTENCE:
+    if about is None:
         return None
     return Knows(None if _key(about["about"]) in _ALL_OF_US else _trim(about["about"]))
 
@@ -1607,8 +1616,8 @@ def knows(text: str) -> Knows | None:
 def forget_wish(text: str) -> ForgetWish | Hint | None:
     """`Vergiss Filou`. "Vergiss nicht, ..." asks for the opposite and is none."""
     asked = _trim(_clean(text))
-    m = _FORGET.fullmatch(asked)
-    if m is None or len(asked) > MAX_SENTENCE:
+    m = _FORGET.fullmatch(asked) if len(asked) <= MAX_SENTENCE else None
+    if m is None:
         return None
     words = _trim(m["rest"]).split()
     keys = [_key(w) for w in words]
@@ -1661,8 +1670,8 @@ def is_health_entry(content: Fact | Rhythm | Stock, typed: str, is_health: Calla
 def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: bool | None = None) -> str:
     """The entry in words, only from what is stored: this is what the parent says yes to.
 
-    `own`: is a parent the one who reads this, or the other one? The yes links the two, so the question has to say it.
-    None where nothing is linked.
+    `own`: is a parent the one who reads this, or the other one? The yes links the two, so the question has to say it,
+    and without `own` there is no question about a parent (ValueError). Nobody else needs it.
     """
     if isinstance(content, Rhythm):
         text = _describe_rhythm(content)
@@ -1690,8 +1699,11 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
 
 def _describe_person(person: Fact, own: bool | None) -> str:
     called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
-    role = cli_text.ROLE_TEXTS[person.role or "other"]
-    if own is not None and person.role == "parent":
+    if person.role != "parent":
+        role = cli_text.ROLE_TEXTS[person.role or "other"]
+    elif own is None:
+        raise ValueError("own is missing")
+    else:
         role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
     parts = [person.name, called or role]
     if person.born_on is not None:

@@ -5,7 +5,8 @@ It holds the sentences of both gates of tasks 1 and 2. All invented.
 
 `@topic` starts the answers to one question, `@sentence` the messages without one. Behind `=>` stands what is wanted:
 entries, `none` (there is nothing of that kind), `hint` (moss shows an example, the text stays on the device) or `-`
-(not for this part, the message goes on to the understanding). `/` in a message is a line break.
+(not for this part, the message goes on to the understanding). `/` in a message is a line break. `~` marks an accepted
+misreading: before it stands what moss does, behind it what the parent means. The forms are frozen, so these stay.
 """
 
 from datetime import date
@@ -104,7 +105,7 @@ Papa => hint
 Schatz => hint
 @children
 noch eins unterwegs => hint
-Rosa => hint
+Rosa => hint ~ kind Rosa
 anna rosa => kind Anna Rosa
 Mia und Ben => kind Mia; kind Ben
 mia und ben => kind Mia; kind Ben
@@ -186,7 +187,11 @@ Filou u. Minka => tier Filou; tier Minka
 Filou, Minka => tier Filou; tier Minka
 Filou/Minka => tier Filou; tier Minka
 Filou, Minka und Momo => tier Filou; tier Minka; tier Momo
-Filou Minka => tier Filou Minka
+Filou Minka => tier Filou Minka ~ tier Filou; tier Minka
+ka => tier Ka ~ hint
+nöö => hint
+NÖÖÖ => hint
+hää => hint
 zwei Katzen, Filou und Minka => tier Filou; tier Minka
 2 katzen: filou und minka => tier Filou; tier Minka
 Ein Hund, Filou => tier Filou
@@ -272,7 +277,7 @@ Straße des 17. Juni 5, Musterstadt => strasse Straße des 17. Juni; ort Musters
 Wir wohnen in der Langen Reihe 12 in Musterstadt => strasse Lange Reihe; ort Musterstadt
 Unsere Adresse ist Lange Reihe 12, Musterstadt => strasse Lange Reihe; ort Musterstadt
 Lange Reihe 12, Musterstadt bitte => strasse Lange Reihe; ort Musterstadt
-lange reihe musterstadt => hint
+lange reihe musterstadt => hint ~ strasse Lange Reihe; ort Musterstadt
 Musterstadt => hint
 Lange Reihe 12 => hint
 sind gerade umgezogen => hint
@@ -393,6 +398,8 @@ keine => none
 weiß nicht => hint
 nö => hint
 @circumstances
+bin grad am kochen => umstand bin grad am kochen ~ hint
+nöö danke => hint
 Bei uns springt selten jemand ein => umstand Bei uns springt selten jemand ein
 Meistens Oma Erna => umstand Meistens Oma Erna
 Wir sind getrennt => umstand Wir sind getrennt
@@ -579,7 +586,8 @@ def rows() -> list[tuple[str, str, str]]:
             topic = line[1:]
             continue
         text, _, want = line.partition(" => ")
-        assert topic and want, line
+        want, _, meant = want.partition(" ~ ")
+        assert topic and want and want != meant, line
         found.append((topic, text, want))
     return found
 

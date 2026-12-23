@@ -3,15 +3,18 @@
 import ast
 import inspect
 import re
+from collections.abc import Iterator
 from datetime import date, time, timedelta
+from functools import partial
 from pathlib import Path
-from typing import get_args
+from time import process_time
+from typing import Any, get_args
 
 import pytest
 from confirm_world import M1, NOW, World
 from memory_world import TODAY, add, set_status
 
-from moss import chat_facts, cli_text, memory
+from moss import chat_facts, cli_text, memory, privacy
 from moss.chat_facts import (
     PLAN_OPENINGS,
     Detail,
@@ -1096,13 +1099,14 @@ def test_grandma_coming_is_no_rhythm_but_a_note() -> None:
     [
         (True, "Jonas Muster, das bist du."),
         (False, "Jonas Muster, der andere Elternteil."),
-        (None, "Jonas Muster, Elternteil."),
     ],
 )
-def test_the_question_says_who_is_meant(own: bool | None, shown: str) -> None:
+def test_the_question_says_who_is_meant(own: bool, shown: str) -> None:
     """Security M1: the yes links a person to a parent, so the parent has to read which one."""
     jonas = Fact("person", "Jonas Muster", role="parent")
     assert describe(jonas, health=False, today=TODAY, own=own) == shown
+    with pytest.raises(ValueError, match="own"):
+        describe(jonas, health=False, today=TODAY)
 
 
 def test_only_a_parent_is_you_or_the_other_one() -> None:
@@ -1217,3 +1221,188 @@ def test_the_limits_of_the_forms() -> None:
 def test_a_very_long_answer_is_not_read_at_all() -> None:
     assert isinstance(answer("animals", "Filou und Minka" + " und Momo" * 40, TODAY), Hint)
     assert isinstance(answer("circumstances", "Meistens hilft Oma Erna. " * 20, TODAY), Hint)
+
+
+# ---- running time ------------------------------------------------------------------------------------------------
+# One message must never hold moss, and with it the reminders of both parents. The hostile texts are not a list: they
+# are made from the patterns themselves, every repeated part of every pattern in `chat_facts.py`.
+
+LIMIT = 0.5  # seconds of computing for one call
+
+
+def written(node: ast.expr) -> str:
+    """The pattern in a call inside a function. Anything this cannot read fails the test."""
+    if isinstance(node, ast.Constant):
+        return str(node.value)
+    if isinstance(node, ast.Name):
+        return str(getattr(chat_facts, node.id))
+    if isinstance(node, ast.FormattedValue):
+        return written(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(map(written, node.values))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return written(node.left) + written(node.right)
+    assert isinstance(node, ast.Attribute) and node.attr == "pattern" and isinstance(node.value, ast.Name)
+    return str(getattr(chat_facts, node.value.id).pattern)
+
+
+def patterns() -> dict[str, str]:
+    """Every pattern in the module, by its name or, inside a function, by its place."""
+    found = {name: p.pattern for name, p in vars(chat_facts).items() if isinstance(p, re.Pattern)}
+    found |= {f"_CADENCES {n}": p.pattern for n, p in enumerate(chat_facts._CADENCES)}
+    for node in ast.walk(ast.parse(inspect.getsource(chat_facts))):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+        ):
+            if node.func.value.id == "re" and node.func.attr != "compile":
+                found[f"line {node.lineno}:{node.col_offset}"] = written(node.args[0])
+    return found
+
+
+def test_every_pattern_is_looked_at() -> None:
+    source = inspect.getsource(chat_facts)
+    assert len(patterns()) == len(re.findall(r"\bre\.(?!Pattern|Match|IGNORECASE|ASCII|DOTALL|I\b)\w+\(", source)) + (
+        len(chat_facts._CADENCES) - 1
+    )
+
+
+def fits(kind: object, value: Any, char: str) -> bool:
+    name = str(kind)
+    if name == "ANY":
+        return True
+    if name == "NOT_LITERAL":
+        return ord(char) != value
+    if name == "CATEGORY":
+        category = str(value)
+        inside = char.isspace() if "SPACE" in category else char.isdigit() if "DIGIT" in category else char.isalnum()
+        return inside != ("NOT" in category)
+    if name == "RANGE":
+        return bool(value[0] <= ord(char) <= value[1])
+    if name == "LITERAL":
+        return ord(char) == value
+    negated = str(value[0][0]) == "NEGATE"  # IN
+    return any(fits(k, v, char) for k, v in value[negated:]) != negated
+
+
+def samples(tree: Any, chars: str, more: int) -> list[str]:
+    """Texts that match: one for each way through, every repeat `more` times beyond the least."""
+    texts = [""]
+    for kind, value in tree:
+        name = str(kind)
+        if name == "LITERAL":
+            parts = [chr(value)]
+        elif name == "SUBPATTERN":
+            parts = samples(value[3], chars, more)
+        elif name == "BRANCH":
+            parts = [text for way in value[1] for text in samples(way, chars, more)[:2]]
+        elif name.endswith("REPEAT"):
+            times = min(value[0] + more, int(value[1]))
+            parts = [text * times for text in samples(value[2], chars, more)]
+        elif name in ("ANY", "NOT_LITERAL", "CATEGORY", "IN"):
+            parts = [next((c for c in chars if fits(kind, value, c)), "")]
+        else:  # AT and the looks ahead and behind take no characters
+            continue
+        texts = [a + b for a in texts[:3] for b in dict.fromkeys(parts)]
+    return texts
+
+
+def repeats(tree: Any, before: str = "") -> Iterator[tuple[str, Any]]:
+    """Every repeated part, with a text that leads up to it."""
+    for item in tree:
+        kind, value = str(item[0]), item[1]
+        if kind.endswith("REPEAT"):
+            if value[1] > 1:
+                yield before, value[2]
+            yield from repeats(value[2], before)
+        elif kind == "SUBPATTERN":
+            yield from repeats(value[3], before)
+        elif kind == "BRANCH":
+            for way in value[1]:
+                yield from repeats(way, before)
+        before += samples([item], " a1,.!-", 0)[0]
+
+
+def hostile(pattern: str, size: int) -> set[str]:
+    texts = set()
+    for before, part in repeats(re._parser.parse(pattern, re.IGNORECASE)):
+        for chars in (" a1,.!-", "a1 ,.!-", "!., a1-", "1a ,.!-"):
+            for more in (0, 1, 2):
+                for unit in filter(None, samples(part, chars, more)):
+                    for end in ("x", " x", "!?", "\n"):
+                        texts.add((before + unit * size)[: size - len(end)] + end)
+    return texts
+
+
+@pytest.mark.parametrize("line", patterns())
+def test_no_pattern_takes_long_on_a_hostile_text(line: str) -> None:
+    """Up to the longest text that reaches the patterns; a longer one is refused before them (the test below)."""
+    pattern = re.compile(patterns()[line], re.IGNORECASE)
+    for text in sorted(hostile(pattern.pattern, chat_facts.MAX_SENTENCE)):
+        begin = process_time()
+        pattern.search(text)
+        pattern.fullmatch(text)
+        assert process_time() - begin < LIMIT, (pattern.pattern, text)
+
+
+@pytest.mark.parametrize("line", patterns())
+def test_no_call_takes_long_on_a_hostile_text(line: str) -> None:
+    for size in (chat_facts.MAX_SENTENCE, 4096):
+        texts = sorted(hostile(patterns()[line], size))
+        for text in texts[:: max(1, len(texts) // 60)]:
+            for call in (
+                is_command,
+                lambda t: sentence(t, TODAY),
+                *(partial(answer, topic, today=TODAY) for topic in TOPICS),
+            ):
+                begin = process_time()
+                call(text)
+                assert process_time() - begin < LIMIT, (line, text[:80])
+
+
+def test_the_message_that_stopped_moss() -> None:
+    for text in ("Kommst du " + "bitte!!! " * 20 + "heim", "danke. " * 28 + "x", "Merke dir: " + "danke. " * 580 + "x"):
+        begin = process_time()
+        is_command(text)
+        assert process_time() - begin < LIMIT
+
+
+# ---- the name as typed, for the filter ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reading", "typed"),
+    [
+        (sentence("Unsere Kita heißt Haus für Kinder", TODAY), "Haus für Kinder"),
+        (sentence("Unsere Kita heißt Haus der Kinder", TODAY), "Haus der Kinder"),
+        (answer("institutions", "Kita Haus für Kinder", TODAY), "Haus für Kinder"),
+    ],
+)
+def test_the_filter_hides_a_kita_also_without_the_noun_in_front(reading: object, typed: str) -> None:
+    """Through the real filter: what the parent believes to be hidden is hidden."""
+    (kita,) = got(reading)
+    assert isinstance(kita, Fact) and (kita.name, kita.nicknames) == (f"Kita {typed}", (typed,))
+
+    def sent(nicknames: tuple[str, ...]) -> str:
+        name = privacy.Name("einrichtung", kita.name, nicknames, "", None)
+        piece = privacy.Piece(text=f"Morgen Fest im {typed}", private=False, health=False, creator=M1)
+        out = privacy.outgoing(
+            "verstehen", [piece], names=[name], plain_words=(), asked_by=M1, today=TODAY, birthday=None
+        )
+        assert isinstance(out, privacy.Filtered), out
+        return out.texts[0]
+
+    assert typed not in sent(kita.nicknames) and sent(()) == f"Morgen Fest im {typed}"
+
+
+@pytest.mark.parametrize("text", ["Unsere Kita heißt Kirche", "Unsere Kita heißt Goethe Grundschule"])
+def test_one_ordinary_word_is_no_second_name(text: str) -> None:
+    (kita,) = got(sentence(text, TODAY))
+    assert isinstance(kita, Fact) and kita.nicknames == ()
+
+
+def test_a_place_that_begins_with_a_small_word_is_no_second_name() -> None:
+    """ "am Park" would hide every park."""
+    (school,) = got(answer("institutions", "Grundschule am Park", TODAY))
+    assert isinstance(school, Fact) and school.nicknames == ()

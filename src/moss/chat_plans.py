@@ -2177,7 +2177,8 @@ def _wished(got: Command, now: int) -> _Wish:
         raise _ask_day(cut.day, write, now)
     day, behind = _typed_day(cut.day.day, now, cut.text), cut.behind
     if span is not None:
-        day = " bis ".join((day, _typed_day(span.last, now, cut.text)))
+        last = _typed_day(span.last, now, cut.text)
+        day = f"{day} bis {last}"
     if (len(behind.split()) > 1 or behind[:1].isupper()) and (
         key(behind.split()[0]) not in _GOES_ON or _is_to_do(behind)
     ):

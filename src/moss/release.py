@@ -1,14 +1,15 @@
-"""The release check of part 1e: does an eval artifact allow the language model to be used?
+"""The release check: does an eval artifact allow Claude to be used for understanding?
 
 Pure: stdlib only, no model, no network, no process, no environment, no store. `check` reads the bytes of one artifact
 and returns a `Release` or a `Refused` with a fixed reason; it never raises, and the reason carries no value of the
 artifact. The thresholds are constants of this file: the artifact has no field for them, and the verdict is worked out
-here again from the counts, never read from the artifact. Nothing calls `check` until moss gets its
-switch for Claude (part V4c); the hash of the eval code that judges is a constant (`JUDGE_SHA256`) the artifact must
-carry.
+here again from the counts, never read from the artifact. An artifact is bound to the model, the finished requests, the
+source files that understand a message (`bound_files`), the eval code that judged (`JUDGE_SHA256`) and the set
+(`SET_SHA256`). `access.py` calls `check` once at the start of moss, behind its switch for Claude.
 """
 
 import _imp
+import ast
 import hashlib
 import json
 import os
@@ -19,23 +20,21 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 MAX_ARTIFACT: Final = 65536
 MAX_COUNT: Final = 10_000
 MAX_MS: Final = 600_000
 MAX_JSON_DIGITS: Final = 9
-MAX_WARMUP: Final = 3
 
-# owner decision 2026-12-17 (F2): fixed in the code, no option and no environment variable moves them
+# Fixed in the code, no option and no environment variable moves them (owner decision 2026-12-17, F2). The values are
+# those of the spec, approved on 2026-12-22 (plan V4, D12). `n_min`, `correct_pct` and `p95_ms_max` count only the
+# sentences that went to Claude: those the code reads alone are fast and nearly all right. The other two count all.
 THRESHOLDS: Final[Mapping[str, int]] = MappingProxyType(
     {
         "n_min": 30,
         "dangerous_max": 0,
         "correct_pct": 90,
-        "llm_pct": 80,
-        "unusable_pct_max": 10,
         "loss_max": 0,
-        "gain_pct": 5,
         "p95_ms_max": 20000,
     }
 )
@@ -47,14 +46,19 @@ SET_KINDS: Final = (
     "other",
 )  # the words an artifact may carry; only `ALLOWED_SET_KINDS` release
 
-# owner decision 2026-12-18 (R-1e-9): the hash of the eval code that judged (the three files of the eval, as the
-# judge hash of the eval runner computes it). `check` only compares the field of the artifact to this constant (the
+# owner decision 2026-12-18 (R-1e-9): the hash of the eval code that judged (the eval runner names
+# the files and computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "66977f3a56ab20608e0ac0b0ee5dddbe8f5d009b5447ee9299427f3a5f624fb9"
+JUDGE_SHA256: Final = "ebc1552f4aba1ddd996ce0783cf191552ffd461ba932aeb312ee4f53d97230c8"
+
+# The same for the set: another sentence or another expected answer means a new eval run. It holds for every `set_kind`.
+SET_SHA256: Final = "dc565e12c13ef90e3b8accc19e1f18fc5924e932a801b25b2541a0852ab12759"
 
 JUDGMENT_KEYS: Final = ("richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler")
-ROUTE_KEYS: Final = ("help", "special", "skipped", "failed", "llm_ungrounded", "llm_label", "llm", "fallback", "code")
+# "code": the code was enough. "filter": the filter sent nothing. "asked": Claude answered. "aborted": the sentence was
+# for Claude, and no usable answer came.
+ROUTE_KEYS: Final = ("code", "filter", "asked", "aborted")
 FIELDS: Final = (
     "schema_version",
     "commit",
@@ -67,23 +71,31 @@ FIELDS: Final = (
     "code_only",
     "n",
     "n_distinct",
-    "n_llm",
+    "n_claude",  # sentences for Claude, with those that got no usable answer
+    "claude_richtig",  # of these
     "judgments",
     "routes",
-    "code_richtig",
-    "gain",
-    "loss",
-    "p50_ms",
+    "code_richtig",  # the code alone
+    "gain",  # right, and the code alone is not
+    "loss",  # the code alone is right, and what the parent gets is not
+    "aborted_richtig",  # judged as an error, but the parent gets the right answer of the code: no loss
+    "p50_ms",  # the durations of the sentences for Claude
     "p95_ms",
     "max_ms",
-    "warmup_tries",
     "verdict",
 )
 VERDICTS: Final = ("pass", "fail")
-REASONS: Final = ("size", "encoding", "json", "schema", "model", "prompt", "source", "judge", "inconsistent", "verdict")
+REASONS: Final = (
+    *("size", "encoding", "json", "schema"),
+    *("model", "prompt", "source", "judge", "set"),
+    *("inconsistent", "verdict"),
+)
 
 _HEX: Final = frozenset("0123456789abcdef")
-_COUNT_FIELDS: Final = ("n", "n_distinct", "n_llm", "code_richtig", "gain", "loss")
+_COUNT_FIELDS: Final = (
+    *("n", "n_distinct", "n_claude", "claude_richtig"),
+    *("code_richtig", "gain", "loss", "aborted_richtig"),
+)
 _MS_FIELDS: Final = ("p50_ms", "p95_ms", "max_ms")
 _BOM: Final = b"\xef\xbb\xbf"
 
@@ -123,8 +135,11 @@ class Refused:
             raise ValueError("unknown reason")
 
 
-def read_artifact(path: Path | str) -> bytes:
-    """The bytes of one regular file of at most `MAX_ARTIFACT` bytes (no link, no pipe, no device, read once)."""
+def read_artifact(path: Path | str, *, private: bool = False) -> bytes:
+    """The bytes of one regular file of at most `MAX_ARTIFACT` bytes (no link, no pipe, no device, read once).
+
+    `private`: only a file of this user that nobody else can open, the rule of the key file.
+    """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -132,6 +147,8 @@ def read_artifact(path: Path | str) -> bytes:
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT:
+            raise ArtifactError
+        if private and (info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise ArtifactError
         data = b""
         while len(data) <= MAX_ARTIFACT:
@@ -219,7 +236,6 @@ def _shape(art: object) -> dict[str, Any]:
         and isinstance(art["code_only"], bool)
         and all(_is_count(art[k]) for k in _COUNT_FIELDS)
         and all(_is_count(art[k], MAX_MS) for k in _MS_FIELDS)
-        and _is_count(art["warmup_tries"], MAX_WARMUP)
         and _closed_counts(art["judgments"], JUDGMENT_KEYS)
         and _closed_counts(art["routes"], ROUTE_KEYS)
         and art["verdict"] in VERDICTS
@@ -230,36 +246,37 @@ def _shape(art: object) -> dict[str, Any]:
 
 
 def _consistent(art: Mapping[str, Any]) -> bool:
-    n, routes = art["n"], art["routes"]
+    """Do the counts fit together? A gain or a loss is only possible where Claude answered; an abort is too slow."""
+    judged, routes, claude_right = art["judgments"], art["routes"], art["claude_richtig"]
+    slow, above_p95 = THRESHOLDS["p95_ms_max"], art["n_claude"] - (95 * art["n_claude"] + 99) // 100
     return (
-        sum(art["judgments"].values()) == n
-        and sum(routes.values()) == n
-        and routes["skipped"] == 0
-        and art["judgments"]["richtig"] == art["code_richtig"] - art["loss"] + art["gain"]
-        and art["n_llm"] == routes["llm"] + routes["llm_label"]
-        and 0 < art["n_llm"] <= n
-        and art["n_distinct"] <= n
-        and art["code_richtig"] <= n
-        and art["gain"] <= n
-        and art["loss"] <= n
+        sum(judged.values()) == art["n"]
+        and sum(routes.values()) == art["n"]
+        and art["n_distinct"] <= art["n"]
+        and art["n_claude"] == routes["asked"] + routes["aborted"]
+        and art["n_claude"] > 0
+        and judged["fehler"] == routes["aborted"]
+        and judged["richtig"] == art["code_richtig"] + art["gain"] - art["loss"] - art["aborted_richtig"]
+        and 0 <= judged["richtig"] - claude_right <= routes["code"] + routes["filter"]
+        and art["gain"] <= claude_right
+        and art["loss"] <= routes["asked"] - claude_right
+        and art["aborted_richtig"] <= routes["aborted"]
         and art["p50_ms"] <= art["p95_ms"] <= art["max_ms"]
-        and 1 <= art["warmup_tries"]
+        and (routes["aborted"] == 0 or art["max_ms"] > slow)
+        and (routes["aborted"] <= above_p95 or art["p95_ms"] > slow)
     )
 
 
 def rule_failures(art: Mapping[str, Any]) -> tuple[str, ...]:
-    """The names of the rules the counts of `art` break (an empty tuple: the model may be used). Integers only."""
-    n, judged, routes, limit = art["n"], art["judgments"], art["routes"], THRESHOLDS
+    """The names of the rules the counts of `art` break (none: Claude may be used). Integers only."""
+    sent, limit = art["n_claude"], THRESHOLDS
     rules = (
-        ("n_min", n >= limit["n_min"]),
-        ("dangerous", judged["gefaehrlich_falsch"] <= limit["dangerous_max"]),
-        ("correct", judged["richtig"] * 100 >= limit["correct_pct"] * n),
-        ("llm", art["n_llm"] * 100 >= limit["llm_pct"] * n),
-        ("unusable", (routes["llm_ungrounded"] + routes["failed"]) * 100 <= limit["unusable_pct_max"] * n),
+        ("n_min", sent >= limit["n_min"]),
+        ("dangerous", art["judgments"]["gefaehrlich_falsch"] <= limit["dangerous_max"]),
+        ("correct", art["claude_richtig"] * 100 >= limit["correct_pct"] * sent),
         ("loss", art["loss"] <= limit["loss_max"]),
-        ("gain", art["gain"] * 100 >= limit["gain_pct"] * n),
         ("p95", art["p95_ms"] <= limit["p95_ms_max"]),
-        ("distinct", art["n_distinct"] == n),
+        ("distinct", art["n_distinct"] == art["n"]),
         ("code_only", art["code_only"] is False),
         ("set_kind", art["set_kind"] in ALLOWED_SET_KINDS),
     )
@@ -280,6 +297,8 @@ def _check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release
         raise _Refuse("source")
     if art["judge_sha256"] != JUDGE_SHA256:
         raise _Refuse("judge")
+    if art["set_sha256"] != SET_SHA256:
+        raise _Refuse("set")
     if not _consistent(art):
         raise _Refuse("inconsistent")
     computed = verdict(art)
@@ -291,7 +310,8 @@ def _check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release
 
 
 def check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release | Refused:
-    """The one decision: a `Release` for a valid artifact bound to this model, prompt and source; else a `Refused`."""
+    """The one decision: a `Release` for a valid artifact bound to this model, these requests
+    (`brain.request_hash`) and this source (`src_sha256`); else a `Refused`."""
     try:
         return _check(raw, model, prompt_hash, src_sha256)
     except _Refuse as refusal:
@@ -306,42 +326,119 @@ def check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release 
 NOT_SOURCE_SUFFIXES: Final = (*_imp.extension_suffixes(), ".pyc", ".pth")
 
 
-def src_sha256(root: Path | None = None) -> str:
-    """SHA-256 over every `*.py` file below `root` (default: the `moss` package), sorted by relative name.
+PACKAGE: Final = "moss"
+START: Final = ("brain",)
+WORD_LISTS: Final = "wordlists"
+# The one rule by hand: the door imports the instruction of every run. Without this rule each change to the text of
+# another run would switch understanding off. The files hold constants only.
+PROMPTS: Final = "prompts/"
+BOUND_PROMPTS: Final = ("prompts/__init__.py", "prompts/verstehen.py")
 
-    Each file contributes its name, its length and its bytes. A link anywhere below `root` (a folder, a file, of any
-    name) stops the hash: the walk follows none, so no file outside `root` can be part of the code that is measured.
-    A file Python could import in place of source (`importlib.machinery.all_suffixes()` but `.py`: a compiled
-    module, a `.pyc` beside its module) and any `*.pth` stop the hash too. A `__pycache__` folder is not looked into
-    (a pyc there is checked against its source by Python; one made to skip that check is a deliberate act of the
-    same user) and other files (`.txt`, `.json`) are not part of the hash.
+
+def src_sha256(root: Path | None = None) -> str:
+    """SHA-256 over the files a release is bound to, sorted by name: of each its name, its length and its bytes."""
+    digest = hashlib.sha256()
+    for name, data in bound_files(root).items():
+        digest.update(name.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+    return digest.hexdigest()
+
+
+def bound_files(root: Path | None = None) -> dict[str, bytes]:
+    """The files that decide how a message is understood, by sorted relative name, below `root` (default: the package).
+
+    The set is derived: `brain.py`, every module of the package it imports, directly or through another one, also
+    inside a function, and every word list. `import moss` alone, a star import and a module that is not there stop the
+    hash (`ArtifactError`). Not seen: an import by a string name (a test forbids it in the package), and a module that
+    is reached as an attribute of another one without an import of its own.
     """
     base = (Path(__file__).resolve().parent if root is None else Path(root)).resolve()
-    digest = hashlib.sha256()
-    names: list[str] = []
+    names = _all_files(base)
+    modules = {name for name in names if name.endswith(".py")}
+    bound = {name: _read(base, name) for name in names - modules}
+    waiting = [START]
+    while waiting:
+        parts = waiting.pop()
+        for depth in range(len(parts) + 1):  # Python runs the `__init__.py` of every package on the way first
+            name = _file_of(parts[:depth], modules)
+            if name is None:
+                raise ArtifactError
+            if name in bound or (name.startswith(PROMPTS) and name not in BOUND_PROMPTS):
+                continue
+            bound[name] = _read(base, name)
+            waiting += _imports(name, bound[name], modules)
+    return dict(sorted(bound.items()))
+
+
+def _all_files(base: Path) -> set[str]:
+    """Every source file and word list below `base`. Whatever could stand in for one of them stops the hash.
+
+    That is a link anywhere below `base` (a folder, a file, of any name): the walk follows none, so no file outside
+    `base` can be part of the code that is measured. It is also a file Python could import in place of source
+    (`importlib.machinery.all_suffixes()` but `.py`: a compiled module, a `.pyc` beside its module) and any `*.pth`. A
+    `__pycache__` folder is not looked into: Python compares a file there with its source only by size and time, so
+    whoever hashes the code that runs must not let it read one (the eval does so). Among the word lists only `.txt`
+    files may lie: the image has no other.
+    """
+    found: set[str] = set()
     for folder, subfolders, files in os.walk(base, followlinks=False, onerror=_walk_failed):
         if any(os.path.islink(os.path.join(folder, entry)) for entry in (*subfolders, *files)):
             raise ArtifactError
         if any(entry.endswith(NOT_SOURCE_SUFFIXES) for entry in files):
             raise ArtifactError
-        names += [
-            Path(folder, entry).relative_to(base).as_posix() for entry in (*files, *subfolders) if entry.endswith(".py")
-        ]
-        subfolders[:] = [entry for entry in subfolders if entry != "__pycache__"]
-    for name in sorted(names):
-        path = (base / name).resolve()
-        if not path.is_relative_to(base) or not path.is_file():
+        if any(entry.endswith(".py") for entry in subfolders):
             raise ArtifactError
-        try:
-            data = path.read_bytes()
-        except OSError:
-            raise ArtifactError from None
-        try:
-            encoded = name.encode("utf-8")
-        except UnicodeEncodeError:
-            raise ArtifactError from None
-        digest.update(encoded + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
-    return digest.hexdigest()
+        place = Path(folder).relative_to(base)
+        if place.parts[:1] == (WORD_LISTS,):
+            if subfolders or not all(entry.endswith(".txt") for entry in files):
+                raise ArtifactError
+        else:
+            files = [entry for entry in files if entry.endswith(".py")]
+        found |= {(place / entry).as_posix() for entry in files}
+        subfolders[:] = [entry for entry in subfolders if entry != "__pycache__"]
+    return found
+
+
+def _read(base: Path, name: str) -> bytes:
+    try:
+        name.encode("utf-8")
+        return (base / name).read_bytes()
+    except OSError, UnicodeEncodeError:
+        raise ArtifactError from None
+
+
+def _file_of(parts: tuple[str, ...], modules: set[str]) -> str | None:
+    """The file of a module, given as its names below the package. A module and a package of one name stop the hash."""
+    found = {"/".join((*parts, "__init__.py")), f"{'/'.join(parts)}.py"} & modules
+    if len(found) > 1:
+        raise ArtifactError
+    return found.pop() if found else None
+
+
+def _imports(name: str, source: bytes, modules: set[str]) -> list[tuple[str, ...]]:
+    """The modules of the package a file imports, anywhere in it. `from x import y`: also `x.y`, if that is a module."""
+    try:
+        nodes = list(ast.walk(ast.parse(source)))
+    except SyntaxError, ValueError, RecursionError:
+        raise ArtifactError from None
+    here = (PACKAGE, *name.split("/")[:-1])
+    found: list[tuple[str, ...]] = []
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            if any(alias.name == PACKAGE for alias in node.names):
+                raise ArtifactError  # `moss.x` after it would name a module that no import shows
+            found += [tuple(alias.name.split(".")) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > len(here):
+                raise ArtifactError
+            front = here[: len(here) + 1 - node.level] if node.level else ()
+            origin = (*front, *(node.module.split(".") if node.module else ()))
+            if origin[0] != PACKAGE:
+                continue
+            if any(alias.name == "*" for alias in node.names):
+                raise ArtifactError
+            found.append(origin)
+            found += [(*origin, a.name) for a in node.names if _file_of((*origin[1:], a.name), modules)]
+    return [module[1:] for module in found if module[0] == PACKAGE]
 
 
 def _walk_failed(error: OSError) -> None:

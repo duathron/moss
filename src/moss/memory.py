@@ -9,7 +9,7 @@
 
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -29,7 +29,13 @@ MAX_QUESTIONS: Final = 15
 # Every marker there is. `{}` is the number of an entry, `*` any other number (a member, a check-up). True: the marker
 # goes on to the new number when the entry is replaced. False: it is about the content the old number had.
 MAX_SECOND_NAMES: Final = 500  # characters, all second names of one fact together with their line ends
-_ENTRY_MARKERS: Final = {"checkup-{}-*": True, "asked-*-{}": True, "shown-*-{}": False, "announced-*-{}": False}
+_ENTRY_MARKERS: Final = {
+    "checkup-{}-*": True,
+    "asked-*-{}": True,
+    "shown-*-{}": False,
+    "announced-*-{}": False,
+    "extends-{}": False,  # the plan that this one extends: `_supersede` and `_inherit` move it by rules of its own
+}
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -542,6 +548,10 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
     conn.execute("UPDATE word SET source_entry = ? WHERE source_entry = ?", (new, old))
+    # "extends-<number>" holds the number of the plan that this one extends
+    conn.execute("UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(new), str(old)))
+    conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
+    conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     for form in (form for form, moves in _ENTRY_MARKERS.items() if moves):
         place = form.split("-").index("{}")
         for (key,) in conn.execute("SELECT key FROM app_meta WHERE key GLOB ?", (form.format(old),)).fetchall():
@@ -609,9 +619,26 @@ def _opened(conn: sqlite3.Connection, going: set[int], viewer: int | None) -> li
         return list(yes)
 
 
+def _inherit(conn: sqlite3.Connection, number: int, going: Collection[int]) -> None:
+    """If other plans extend this one that goes, the one that was confirmed first takes its place."""
+    rows = conn.execute(
+        "SELECT e.id FROM app_meta m JOIN entry e ON m.key = 'extends-' || e.id "
+        "WHERE m.value = ? AND e.status IN ('active', 'done') ORDER BY e.decided_at, e.id",
+        (str(number),),
+    ).fetchall()
+    heir = next((n for (n,) in rows if n not in going), None)
+    if heir is None:
+        conn.execute("DELETE FROM app_meta WHERE key GLOB 'extends-*' AND value = ?", (str(number),))
+        return
+    conn.execute("DELETE FROM app_meta WHERE key = ?", (f"extends-{heir}",))
+    conn.execute("UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(heir), str(number)))
+
+
 def _delete(conn: sqlite3.Connection, tops: Iterable[int]) -> None:
     """The entries with their steps and questions, and all that goes with them, each with the markers of its number."""
     going = _goes_with(conn, tops)
+    for number in going:
+        _inherit(conn, number, going)
     for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:

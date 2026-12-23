@@ -239,7 +239,6 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
     ("intent", "said"),
     [
         ("vergessen", cli_text.NOT_YET_TEXT),
-        ("vorhaben", cli_text.NOT_YET_TEXT),
         ("verschieben", "Dazu finde ich keinen offenen Schritt."),
     ],
 )

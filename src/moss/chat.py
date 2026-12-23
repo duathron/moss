@@ -230,6 +230,10 @@ def _understood_text(
     conn: sqlite3.Connection, member_id: int, text: str, now: datetime, engine: brain.Engine | None, send_now: SendNow
 ) -> tuple[str, str | None]:
     """The reply of the sentence path, and a question about an unknown word."""
+    # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
+    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()))
+    if held is not None:
+        return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
     outcome, fresh = understood.outcome, int(understood.now.timestamp())
     if isinstance(outcome, brain.Offer):
@@ -307,7 +311,7 @@ def respond(
     send_now: SendNow = None,
 ) -> list[Outbound]:
     now_ts = int(now.timestamp())
-    chat_plans.heard(member_id)
+    chat_plans.heard(member_id, msg.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)

@@ -1801,6 +1801,17 @@ def handle(
     return cli_text.NOT_YET_TEXT
 
 
+HOLD_IS_A_STAND_IN: Final = True  # goes with part V9; a test keeps it off `main`
+
+
+def hold(conn: object, member_id: int, text: str, now: int) -> str | None:
+    """The reply to a text that must not go to Claude now: it may hold a name the filter does not know. None: it may go.
+
+    Called directly before every text of a parent that is on its way to Claude, whatever was decided before.
+    """
+    return None
+
+
 def ask_word(conn: object, member_id: int, words: Sequence[str], question_open: bool, now: int) -> str | None:
     """A question below the reply about one of the words the filter did not know, as typed.
 
@@ -1818,5 +1829,5 @@ def after(conn: object, member_id: int, answered: object, now: int) -> str | Non
     return None
 
 
-def stop_asking(conn: object, member_id: int) -> None:
+def stop_asking(conn: object, member_id: int, now: int | None = None) -> None:
     """End the open round of questions for this member."""

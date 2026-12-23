@@ -623,8 +623,8 @@ def test_empty_nobody_claims_adds_or_asks_and_every_place_exists(w: World) -> No
     before = dump(w.conn)
     for owner in (chat_plans, chat_facts):
         assert owner.claim(w.conn, M2, "plan", NOW, None, None) is None
-        assert owner.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("vorhaben", None, None)) == NOT_YET_TEXT
         assert owner.after(w.conn, M2, confirm.Answer("activated", None), NOW) is None
+    assert chat_facts.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("vergessen", None, None)) == NOT_YET_TEXT
     assert chat_plans.in_talk(M2, NOW) is False
     assert chat_plans.end_talk(M2) is chat_facts.stop_asking(w.conn, M2) is None
     assert chat_facts.ask_word(w.conn, M2, ("Quimbel",), False, NOW) is None

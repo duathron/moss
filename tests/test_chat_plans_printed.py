@@ -139,6 +139,13 @@ class Family:
         return {s.id: (p.title, s.text) for _, p in self.plans().values() for s in p.steps if s.id is not None}
 
 
+def in_full(f: Family, number: int) -> str:
+    """The proposal as the chat shows it."""
+    entry, text = memory.entry(f.conn, f.me, number), chat_plans.plan_text(f.conn, f.me, number, NOW)
+    assert entry is not None and isinstance(entry.content, Plan) and text is not None
+    return f"{text}\n{chat_plans.ANSWER_FREELY}" if entry.content.questions else text
+
+
 def parts(command: str) -> tuple[str, list[int], str]:
     m = re.fullmatch(rf"({WORDS}|{WHO})((?: \d+)*)(?::? ?(?:auf )?(.*))?", command)
     assert m is not None, command
@@ -150,13 +157,13 @@ def about(f: Family, command: str) -> list[str]:
     if command.startswith("plane "):
         return [re.sub(r"^plane (?:privat )?|(?: am [\d.]+)?(?:: .*)?$", "", command)]
     word, named, _ = parts(command)
-    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam"):
+    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam", "antwort", "denk"):
         found = [memory.entry(f.conn, f.me, n) for n in named]
         return [memory.label(e.content) for e in found if e is not None]
     return [f.steps()[n][1] for n in named]
 
 
-FILL = {"verschiebe": "12.2.", "folgetermin": "12.2.", "notiz": "Mehr Eis"}
+FILL = {"verschiebe": "12.2.", "folgetermin": "12.2.", "notiz": "Mehr Eis", "antwort": "Mehr Eis"}
 
 
 def filled(command: str) -> str:
@@ -206,7 +213,7 @@ def check(f: Family, command: str) -> None:
     if command.startswith("ja ") and was is not None and isinstance(was.content, Plan):
         if was.id not in memory.marks(f.conn, f.me, "shown"):  # it is shown first, and the same command counts then
             reply = f.say(command, delay=1)
-            assert reply == f"{UNSEEN_TEXT}\n{chat_plans.plan_text(f.conn, f.me, was.id, NOW)}", (command, reply)
+            assert reply == f"{UNSEEN_TEXT}\n{in_full(f, was.id)}", (command, reply)
             assert f.kept() == before and command in printed(reply), (command, reply)
     reply = f.say(command, delay=2)
     after, why = f.kept(), (command, reply)
@@ -219,6 +226,12 @@ def check(f: Family, command: str) -> None:
         check_new(f, command, plans, before, why)
         return
     word, named, rest = parts(command)
+    if word in ("antwort", "denk"):  # noted in memory only, or there is no access to Claude here
+        [n] = named
+        title = plans[n][1].title
+        said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
+        assert reply.startswith(said) and dump(f.conn) == whole, why
+        return
     if word in ("ja", "nein", "zeig", "notiz"):
         [n] = named
         found = memory.entry(f.conn, f.me, n)
@@ -303,6 +316,10 @@ def check_text(f: Family, text: str, reply: str) -> None:
     for command, texts in beside:
         for one in printed(command):
             assert about(f, one) == re.findall("„(.+?)“", texts), reply
+    beside += [  # below the proposal itself
+        (command, title)
+        for title, command in re.findall(r"Vorschlag \d+, [\w ]+: („[^“]*“)[^„]*?(?:\n.*)*?(antwort \d+: …)", reply)
+    ]
     with_gap = {command for command in printed(reply) if re.search(r"^(?!plane).*\d.*…", command)}
     assert with_gap <= {one for command, _ in beside for one in printed(command)}, reply  # none without its name
     m = re.search(r"[Ss]chreib (ich[\w, ]*? oder offen) (?:und dahinter|vor)", reply)

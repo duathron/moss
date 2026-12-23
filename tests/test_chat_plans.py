@@ -47,7 +47,7 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
         "Du musst nichts beantworten. Es hilft mir aber:\n"
         "a) „Zu Hause oder woanders?“\n"
         "b) „Darf ein Kind etwas nicht essen?“\n"
-        "Einplanen: ja 2. Nicht einplanen: nein 2."
+        "Einplanen: ja 2. Nicht einplanen: nein 2. Fragen beantworten: antwort 2: …"
     )
 
 
@@ -117,7 +117,7 @@ def test_t2_a_day_that_is_in_no_step_is_in_the_message(conn: sqlite3.Connection)
         "a) „Welches Kostüm?“",
         "c) „Wer kommt mit?“",
     ]
-    assert got[-1] == "Einplanen: ja 1. Nicht einplanen: nein 1."
+    assert got[-1] == "Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …"
 
 
 def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connection) -> None:
@@ -125,13 +125,9 @@ def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connectio
     assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text
 
 
-def test_the_command_for_answers_is_named_as_soon_as_it_works(
-    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    number = add(conn, BIRTHDAY)
-    assert "antwort" in chat_plans._NOT_YET and "antwort" not in lines(conn, number)[-1]
-    monkeypatch.setattr(chat_plans, "_NOT_YET", frozenset())
-    assert lines(conn, number)[-1].endswith(" Fragen beantworten: antwort 1: …")
+def test_the_command_for_answers_is_named_only_with_a_question(conn: sqlite3.Connection) -> None:
+    assert lines(conn, add(conn, BIRTHDAY))[-1].endswith(" Fragen beantworten: antwort 1: …")
+    assert "antwort" not in lines(conn, add(conn, plan(questions=())))[-1]
 
 
 def test_the_letter_finds_the_question_that_is_shown_with_it(conn: sqlite3.Connection) -> None:

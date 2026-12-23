@@ -328,7 +328,7 @@ def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
-    "parse_when": {("brain.py", "from_reading"), ("parse.py", "parse")},
+    "parse_when": {("brain.py", "from_reading"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     "read": {("brain.py", "understand")},
     "understand": {("chat.py", "respond")},
@@ -371,6 +371,7 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
         ("app.py", "def h(t, n):\n    return parse(t, n)\n", "parse("),
         ("brain.py", "def span_short_x(m):\n    return parse_when(m, None)\n", "parse_when("),
         ("chat.py", "def respond_x(m):\n    return parse_when(m, None)\n", "parse_when("),
+        ("chat_plans.py", "def read_x(m):\n    return parse.parse_when(m, None)\n", "parse_when("),
         ("brain.py", "def combine_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("confirm.py", "def offer_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("memory.py", "def _text_x(m):\n    return text_ok(m)\n", "text_ok("),

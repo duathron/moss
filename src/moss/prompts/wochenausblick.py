@@ -40,7 +40,9 @@ Jahreszeit, "post" bei Papieren und Formularen, sonst "anlass".
 - geschenk_fuer: wer ein Geschenk oder eine Überraschung bekommt, genau eines davon: der Platzhalter des Elternteils, \
 also ELTERNTEIL_1 oder ELTERNTEIL_2; "beide"; "jemand anderes" bei Kindern, Verwandten und anderen; "unklar", wenn \
 es ein Elternteil sein kann und du es nicht sicher weißt; "kein Geschenk". Es zählt, was die Person beim Lesen erraten \
-würde, auch wenn das Wort Geschenk nicht vorkommt. titel und anlass nennen nie ein Geschenk für einen Elternteil und \
+würde, auch wenn das Wort Geschenk nicht vorkommt. Am Geburtstag oder Festtag eines Elternteils steht bei jedem \
+Geschenk der Platzhalter dieses Elternteils, am Hochzeitstag "beide", am Muttertag und am Vatertag der Elternteil, der \
+dann gefeiert wird, sonst "unklar". titel und anlass nennen nie ein Geschenk für einen Elternteil und \
 nie, was es ist.
 - gleich_wie: Geht es im Grunde um dasselbe wie in einem Text mit "Geplant", "Vorgeschlagen", "Erledigt" oder \
 "Abgelehnt", auch in anderen Worten, dann die Nummer dieses Textes. Sonst null. Lass solche Ideen am besten weg.

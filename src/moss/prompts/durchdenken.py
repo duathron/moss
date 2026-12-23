@@ -58,8 +58,10 @@ Verfeinern
 - Stehen da Texte mit "Bisheriger Schritt", dann schreib den Vorschlag neu. Ersetzt ein Schritt einen bisherigen, dann \
 steht in ersetzt die Nummer dieses Textes, sonst null.
 - "Bisherige Frage" ist eine Frage, die du den Eltern beim letzten Mal gestellt hast. Eine "Antwort der Eltern" gehört \
-zu den Fragen, die davor stehen. Lies beides zusammen und arbeite es ein. Beantwortete Fragen fallen weg, offene \
-bleiben, neue dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher nach als beim ersten Mal.
+zu den Fragen, die davor stehen. Lies beides zusammen und arbeite es ein. geklaert nennt die Nummern der bisherigen \
+Fragen, die eine Antwort wirklich beantwortet; sonst bleibt geklaert leer. Alle anderen bleiben von selbst stehen, \
+wiederhole sie nicht. Neue Fragen dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher nach als beim \
+ersten Mal.
 - Stehen da Texte mit "Schon bestätigt", dann bleibt das alles, wie es ist. Nenne nur Schritte und Fragen, die durch \
 die Antworten dazukommen. Kommt kein Schritt dazu, dann bleibt schritte leer.
 
@@ -117,6 +119,7 @@ SCHEMA: Final = {
             "type": "string",
             "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
         },
+        "geklaert": {"type": "array", "items": {"type": "integer"}},
         "schritte": {
             "type": "array",
             "items": {
@@ -150,6 +153,6 @@ SCHEMA: Final = {
             },
         },
     },
-    "required": ["titel", "anlass", "art", "zieltag", "warum_jetzt", "geschenk_fuer", "schritte", "fragen"],
+    "required": ["titel", "anlass", "art", "zieltag", "warum_jetzt", "geschenk_fuer", "geklaert", "schritte", "fragen"],
     "additionalProperties": False,
 }

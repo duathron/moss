@@ -21,6 +21,7 @@ Only the order of the texts is put together here, and no flag for private or hea
 situations have neither. With an option `moss.thinking` builds the texts itself, from the memory.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -390,6 +391,18 @@ def play_week(
 
 
 def with_answers(cases: list[Case], names: tuple[Name, ...], key_file: str | None) -> int:
+    if key_file is None:
+        return run_cases(cases, names, None)
+    with ANSWERS.open("a", encoding="utf-8") as lock:  # held until this run ends, also if it dies
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:  # two runs would each count the costs of one
+            print("Es läuft schon ein echter Lauf. Warte, bis er fertig ist.", file=sys.stderr)
+            return 1
+        return run_cases(cases, names, key_file)
+
+
+def run_cases(cases: list[Case], names: tuple[Name, ...], key_file: str | None) -> int:
     answers = Answers(ANSWERS, None if key_file is None else Door(key_file, print))
     before, stopped = thinking._ask_claude, ""
     thinking._ask_claude = answers

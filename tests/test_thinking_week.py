@@ -329,7 +329,40 @@ def test_f24_the_stored_birthdays_of_eight_weeks() -> None:
     assert thinking.birthdays([Name("tier", "Luna", (), "", date(2020, 1, 20))], TODAY) == []
 
 
+def test_f24_what_nobody_judged_is_named_too(conn: sqlite3.Connection, fake: Fake) -> None:
+    found = week(conn, *many(40))
+    fake.answers = ["budget"]
+    choice = thinking.choose(conn, found, [judge(conn, found.blocks[0])])  # the caller stops here
+    assert len(choice.rest) == 40 and {left.reason for left in choice.rest} == {"unjudged"}
+    fake.answers = ["timeout", outlook_answer()]
+    late = judge(conn, found.blocks[0])
+    assert late.events == () and len(thinking.choose(conn, found, [late]).rest) == 40
+    half = judge(conn, late.halves[0])
+    choice = thinking.choose(conn, found, [late, half])
+    assert len(half.events) == 15 and len(found.birthdays) == 1
+    titles = [pick.title for pick in (*choice.picks, *choice.rest)]
+    assert len(titles) == len(set(titles)) == 41
+
+
+def test_f24_a_pick_that_is_over_costs_no_call(conn: sqlite3.Connection, fake: Fake) -> None:
+    gone, running = TODAY - timedelta(days=1), Event(TODAY - timedelta(days=1), TODAY, "Turnfest")
+    assert pick(conn, Event(gone, None, "Turnfest")) == thinking.Result("over") and fake.sent == []
+    fake.answers = ["net"]
+    assert pick(conn, running).cause == "net"
+
+
 # ---- F25: not every week the same
+
+
+def test_f25_two_runs_at_once_store_an_event_once(conn: sqlite3.Connection, fake: Fake) -> None:
+    event = Event(SOON, None, "Turnfest")
+
+    def meanwhile(sent: Filtered) -> dict[str, Any]:
+        assert pick(conn, event).number is not None
+        return answer(step(tag="2027-01-20"))
+
+    fake.answers = [meanwhile, answer(step(tag="2027-01-20"))]
+    assert pick(conn, event) == thinking.Result("nothing") and proposals(conn) == 1
 
 
 def test_f25_what_was_proposed_does_not_come_again(conn: sqlite3.Connection, fake: Fake) -> None:

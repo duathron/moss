@@ -89,6 +89,21 @@ def test_f31_the_cap_is_checked_before_the_call_and_holds_over_all_runs(
     assert cases.CAP == 0.6 and sum({line["versuch"]: line["usd"] for line in lines(file)}.values()) < 0.6
 
 
+def test_f31_a_second_run_at_the_same_time_asks_nothing(
+    file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    codes = []
+
+    def second() -> Answer:
+        codes.append(cases.main(["--real", "key", "P2"]))
+        return Answer(PLAN, 1, 1)
+
+    ask = paid(monkeypatch, second)
+    assert cases.main(["--real", "key", "P1"]) == 0 and codes == [1] and ask.calls == 1
+    assert "schon ein echter Lauf" in capsys.readouterr().err
+    assert cases.main(["--stored", "P1"]) == 0
+
+
 def test_f31_the_cap_is_three_dollars_and_no_answer_can_cost_more_than_assumed() -> None:
     assert cases.CAP == 3.0
     assert cases.most_it_can_cost("durchdenken", b"x" * 1000) == pytest.approx(2 * (1000 * 2.2 + 16_000 * 11) / 1e6)

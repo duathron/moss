@@ -15,6 +15,7 @@ invalid; after that a bad step, question or idea costs only itself and is counte
 - No value of these types shows its content in `repr`, and nothing here logs.
 """
 
+import functools
 import re
 import sqlite3
 import unicodedata
@@ -42,7 +43,7 @@ UNCLEAR: Final = ()  # a present, and moss cannot say for which parent: never sh
 
 AHEAD: Final = timedelta(weeks=8)  # so far moss looks into the calendar
 MAX_IDEAS: Final = 3
-LITTLE_ORDER: Final = 15  # an order with fewer words says little
+LITTLE_ORDER: Final = 15  # an order or an answer with fewer words says little
 HALF_YEAR: Final = timedelta(days=183)
 
 # ---- the labels of the texts that leave ------------------------------------------------------------------------------
@@ -370,10 +371,14 @@ def fixed_days(plan: Plan) -> tuple[date, ...]:
     return tuple(step.due_on for step in plan.steps if step.due_fixed)
 
 
+def _word_count(text: str) -> int:
+    return sum(any(c.isalnum() for c in w) for w in text.split())
+
+
 def known_sentence(subject: Subject) -> str:
-    """How much is known, as Claude reads it: the less there is, the more it asks."""
-    words = [w for w in subject.order.split() if any(c.isalnum() for c in w)]
-    more = len(words) >= LITTLE_ORDER or any(t.strip() for t in (subject.letter, subject.note, *subject.answers))
+    """How much is known, as Claude reads it: the less there is, the more it asks. "Ja." makes nothing known."""
+    more = max(map(_word_count, (subject.order, *subject.answers))) >= LITTLE_ORDER
+    more = more or any(t.strip() for t in (subject.letter, subject.note))
     return MORE_KNOWN if more else LITTLE_KNOWN
 
 
@@ -413,9 +418,7 @@ _DAY_OF_ONE: Final = re.compile(  # with a parent in the same text
     r"|\b(?:wird|werde\w*|wurde\w*) [0-9]|(?<!\bbi)s [1-9][0-9] \.(?! [0-9])"  # "wird 40", "Erikas 40."
 )
 _DAY_OF_BOTH: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentin")
-_WEDDING: Final = re.compile(
-    r"\w+hochzeit|\b(?:silbern|golden)\w* hochzeit|hochzeitsjub"
-)  # unless it is that of others
+_WEDDING: Final = re.compile(r"\whochzeit|\b(?:silbern|golden)\w* hochzeit|hochzeitsjub")  # unless it is that of others
 _DAY_OF_MOTHERS: Final = re.compile(r"muttertag|vatertag|geburtstag (?:von )?(?:der|des|dem|vom) (?:frau|mann)")
 # The marks around a word for a feast: "," any other sign, ";" the end of a sentence, "v" for "von", "d" a number. The
 # feast is that of somebody else only if such a name stands right there. Who is listed with it or follows it counts too
@@ -468,7 +471,11 @@ class _Text:
         around = "".join(map(_near_mark, self.kinds, words, strict=True))
         for feast in _DAY_OF_ONE.finditer(self.folded):
             first, last = (bisect_right(self.starts, at) - 1 for at in (feast.start(), feast.end() - 1))
-            before, inside, behind = around[:first], around[first : last + 1], around[last + 1 :]
+            before, inside, behind = (
+                around[max(0, first - 40) : first],
+                around[first : last + 1],
+                around[last + 1 :][:40],
+            )
             theirs = [m[0] for m in (_THEIRS_BEFORE.search(before), _THEIRS_BEHIND.match(behind)) if m]
             near = re.sub("[A,;]", "", before)[-2:] + inside + re.sub("[A,;]", "", behind)[:2] + "".join(theirs)
             if set(near) & {"P", "U"} or not (theirs or "N" in inside):
@@ -690,6 +697,14 @@ def _whole_gift(
     return receivers, why
 
 
+def _one_receiver(marks: Iterable[Receivers], whose: frozenset[Name] | None) -> Receivers:
+    """For whom a plan is that became private because of its parts."""
+    found = {mark for mark in marks if mark is not None}
+    if len(found) == 1 and UNCLEAR not in found:
+        return found.pop()
+    return tuple(whose) if whose is not None and len(whose) == 1 else UNCLEAR
+
+
 # ---- what may be stored ----------------------------------------------------------------------------------------------
 
 
@@ -797,8 +812,10 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     for text, claim in questions:
         judge(text, claim)
     marks = _part_gifts(whose, parts)
-    if whole is None and marks[0] is not None:
-        why_now = ""  # both parents read it
+    if whole is None and any(mark is not None for mark in marks):
+        why_now = ""  # both parents would read it, and something in this run is private
+        if "P" in headline.kinds:  # "Weihnachten mit Karten für Erika"
+            whole, why_private = _one_receiver(marks, whose), "title"
     plan = Plan(
         title,
         _KINDS[back["art"]],
@@ -1070,9 +1087,10 @@ class Leftover:
 class Result:
     """What became of a run. With a `cause` nothing was stored.
 
-    `number` is a plan both parents may see. `private` has the numbers only one parent may know of, as (member, number):
-    the other one must not even learn that they exist, and neither that `dropped_gifts` is not 0 or `why_private` (why
-    the whole plan is) is set. Steps and questions stand in the stored plan.
+    `number` is a plan both parents may see. `private` has the numbers only one parent may know of, as (member, number).
+    If `is_secret`, everything else here is only for the one who asked, or in the week for the one `private` names: the
+    other parent must not even learn that something is private. That holds for `why_now`, `missing`, `dropped_gifts` and
+    `why_private` (why the whole plan is) too. Steps and questions stand in the stored plan.
     """
 
     cause: Cause | None = None
@@ -1085,6 +1103,10 @@ class Result:
     missing: tuple[date, ...] = ()
     why_private: Why | None = None
     leftover: Leftover | None = None  # only of `think_pick`: what the briefing names instead of a plan
+
+    @property
+    def is_secret(self) -> bool:
+        return bool(self.private or self.dropped_gifts or self.why_private)
 
 
 def _today(now: int) -> date:
@@ -1135,6 +1157,22 @@ def _distance(day: date, last: date | None, today: date) -> str:
     if first <= 0:
         return f"noch {end} Tage"
     return f"in {first} Tagen" if first == end else f"in {first} bis {end} Tagen"
+
+
+def _born_between(person: Name, first: date, last: date) -> bool:
+    born = person.geburtsdatum
+    days = (first + timedelta(days=n) for n in range(min((last - first).days, 366) + 1))
+    return born is not None and any((d.day, d.month) == (born.day, born.month) for d in days)
+
+
+def _is_named(text: str, person: Name) -> bool:
+    """Any word of the name is enough, and for a parent "Mama" too: here a doubt only costs a distance."""
+    words = {_fold(w).removesuffix("s") for w in _tokens(text)}
+    called = {_fold(w).removesuffix("s") for form in _called(person) for w in form if len(w) > 2}
+    folded = " ".join(map(_fold, _tokens(text)))
+    return bool(words & called) or (
+        person.rolle.casefold() == "elternteil" and re.search(rf"\b(?:{_PARENT_WORDS})\b", folded) is not None
+    )
 
 
 class _Sheet:
@@ -1190,7 +1228,7 @@ class _Sheet:
 
     def dated(self, label: str, title: str, day: date, last: date | None = None) -> str:
         """`titled`, but a day that the filter would hide is told as a distance: Christmas may be a birthday too."""
-        return self._with_day(titled(label, title, day, last), day_text(day, last), _distance(day, last, self.today))
+        return self._with_day(titled(label, title, day, last), title, day, last, day_text(day, last))
 
     def with_hidden_day(self, label: str, title: str, day: date, last: date | None = None) -> str:
         """For a text the family reads: a day the filter hides leaves as a placeholder, and the reply has it again.
@@ -1206,17 +1244,18 @@ class _Sheet:
     def event(self, label: str, event: Event) -> str:
         text = event_text(label, event)
         if event.count == 1:
-            return self._with_day(
-                text, day_text(event.day, event.last_day), _distance(event.day, event.last_day, self.today)
-            )
-        return self._with_day(text, f"am {day_text(event.day)}", _distance(event.day, None, self.today))
+            return self._with_day(text, event.title, event.day, event.last_day, day_text(event.day, event.last_day))
+        return self._with_day(text, event.title, event.day, None, f"am {day_text(event.day)}")
 
-    def _with_day(self, text: str, day: str, distance: str) -> str:
+    def _with_day(self, text: str, title: str, first: date, last: date | None, day: str) -> str:
         if not text.endswith(day):  # a birthday: its day is not told, and no distance either
             return text
         sent = self._filtered([Piece(text=text, private=False, health=False, creator=NOBODY)])
         if isinstance(sent, NotSent) or sent.texts[0].endswith(day):
             return text
+        distance = _distance(first, last, self.today)
+        if any(_born_between(n, first, last or first) and _is_named(title, n) for n in self.names):
+            distance = ""  # with today's date it would tell the birthday of the one who stands beside it
         return text.removesuffix(day) + distance if distance else text.removesuffix(day).rstrip(", ")
 
     def send(self, door: claude.Door | None, birthday: tuple[int, int] | None = None) -> tuple[Filtered, Back] | Cause:
@@ -1263,6 +1302,43 @@ def _cause(reason: str) -> Cause:
     return "filter" if reason in ("blocked", "date") else "answer"
 
 
+# ---- reading the memory ----------------------------------------------------------------------------------------------
+
+
+class _DamagedError(ValueError):
+    """A row that cannot be read. It never has the value."""
+
+
+def _entry(conn: sqlite3.Connection, viewer: Viewer, number: int) -> Entry | None:
+    try:
+        return memory.entry(conn, viewer, number)
+    except ValueError, TypeError:
+        raise _DamagedError from None
+
+
+def _entries(conn: sqlite3.Connection, viewer: Viewer, kind: memory.Kind, status: memory.Status) -> tuple[Entry, ...]:
+    try:
+        return memory.entries(conn, viewer, kind, status)
+    except ValueError, TypeError:
+        raise _DamagedError from None
+
+
+def _if_damaged[**P, R](otherwise: Callable[P, R]) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """A run that meets a damaged row stops and returns `otherwise`, called with its own arguments."""
+
+    def around(run: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(run)
+        def safe(*args: P.args, **more: P.kwargs) -> R:
+            try:
+                return run(*args, **more)
+            except _DamagedError:
+                return otherwise(*args, **more)
+
+        return safe
+
+    return around
+
+
 # ---- what the family knows -------------------------------------------------------------------------------------------
 
 
@@ -1283,7 +1359,7 @@ def _plans(conn: sqlite3.Connection, viewer: Viewer, now: int) -> list[tuple[Ent
     )
     found = []
     for status, standing in standings:
-        for entry in memory.entries(conn, viewer, "plan", status):
+        for entry in _entries(conn, viewer, "plan", status):
             plan = entry.content
             if isinstance(plan, Plan):
                 stands: Standing = "expired" if status == "proposed" and not memory.is_open(entry, now) else standing
@@ -1322,7 +1398,7 @@ def _add_family(
 
     `without` is the plan the run is about, `without_note` a plan whose note stands with the subject already.
     """
-    for entry in memory.entries(conn, sheet.viewer, "fact", "active"):
+    for entry in _entries(conn, sheet.viewer, "fact", "active"):
         fact = entry.content
         if not isinstance(fact, Fact):
             continue
@@ -1405,6 +1481,38 @@ def _gift_title(plan: Plan, receivers: Iterable[Receivers]) -> str:
     return entry_title(whom)
 
 
+def _is_same(old: memory.Content, new: Plan) -> bool:
+    if not isinstance(old, Plan):
+        return False
+    return replace(old, steps=tuple(replace(step, id=None) for step in old.steps)) == new
+
+
+class _Said:
+    """What a parent wrote. Whom it names is not the one who wrote it: of oneself one says "ich"."""
+
+    def __init__(self, texts: Sequence[str], names: Sequence[Name]) -> None:
+        self.reader = _Reader(names)
+        self.texts = [self.reader.read(text) for text in texts]
+        self.parents = [who for text in self.texts for who in text.parents()]
+        self.named = frozenset[Name]().union(*(who for who in self.parents if len(who) == 1))
+
+    def names_all(self, receivers: Receivers) -> bool:
+        return bool(receivers) and self.named.issuperset(receivers or ())
+
+    def allows(self, receivers: Receivers) -> bool:
+        """May the writer read this part? The receiver is named, or nobody is and the writer speaks of a present."""
+        return self.names_all(receivers) or (receivers == UNCLEAR and any("G" in text.kinds for text in self.texts))
+
+    def may_read(self, plan: Plan) -> bool:
+        """Do title and occasion name only parents whom the writer has named too?"""
+        head = self.reader.read(plan.title, plan.occasion)
+        return all(
+            self.named.issuperset(who) and bool(who or self.parents)
+            for kind, who in zip(head.kinds, head.who, strict=True)
+            if kind == "P"
+        )
+
+
 def _store_plan(
     conn: sqlite3.Connection,
     thought: Thought,
@@ -1414,33 +1522,47 @@ def _store_plan(
     old: Entry | None,
     names: Sequence[Name],
     texts: Sequence[str],
+    own: Sequence[str],
     words: Sequence[str],
     now: int,
     has: Callable[[int, Plan], bool] = lambda giver, plan: False,
 ) -> Result:
     """Store what Claude proposes, all of it or nothing: the shared plan, the private parts, the unknown words.
 
-    `writer` asked for it (None: nobody did). `private_to`: the whole plan is for this parent alone. Otherwise a plan
-    that is a present as a whole goes to the one who gives it, and so do the present parts of a shared plan; the giver
-    is the parent who does not get it, and as long as moss does not know who that is, the one who wrote. Without either
-    the parts fall away. `old` is an open proposal that this one replaces. What a giver `has` already is
-    not stored again, and nothing says so.
+    `writer` asked for it (None: nobody did). `private_to`: the whole plan is for this parent alone. Otherwise the
+    present parts of a shared plan go to the giver, the parent who does not get it. As long as moss does not know who
+    that is they stay with the writer, but only if `own`, what the writer typed, says enough (`_Said`): else the writer
+    may be the one who gets it. All others fall away and are counted. A whole plan stays with the writer unless Claude
+    alone says that it is for a certain parent. `old` is an open proposal that this one replaces. What a giver `has`
+    already is not stored again, and nothing says so.
     """
     plan = thought.plan
     parts: dict[int | None, list[int]] = {}  # to whom -> the steps, then the questions
     marks = [*thought.step_gifts, *thought.question_gifts]
+    whole = thought.gift
+    # one condition for everything that reaches both parents
+    secret = private_to is None and (whole is not None or any(mark is not None for mark in marks))
+    typed, read = _Said(own, names), _Said(texts, names)
+    stays = writer is not None and (not whole or thought.why_private == "title" or read.names_all(whole))
+    if whole is not None and private_to is None and stays and not read.may_read(plan):
+        plan = replace(plan, title=(neutral := f"Vorhaben am {plan.target_on:%d.%m.%Y}"), occasion=neutral)
     dropped = 0
     for i, mark in enumerate(marks):
+        to: Iterable[int | None]
         if private_to is not None:
-            parts.setdefault(private_to, []).append(i)
-        elif thought.gift is None and mark is None:
-            parts.setdefault(None, []).append(i)
-        else:
-            whole = thought.gift is not None
-            givers = () if whole and writer is not None else _givers(conn, thought.gift if whole else mark, names)
-            for giver in givers or (() if writer is None else (writer,)):
-                parts.setdefault(giver, []).append(i)
-            dropped += not givers and writer is None
+            to = (private_to,)
+        elif whole is not None and stays:
+            to = (writer,) if not mark or read.names_all(mark) else ()
+        elif whole is not None:
+            to = _givers(conn, whole, names) if mark in (None, whole) else ()
+        elif mark is not None:
+            to = _givers(conn, mark, names) or ((writer,) if writer is not None and typed.allows(mark) else ())
+        else:  # the day of an open question may be the one of the present
+            is_day = i >= len(plan.steps) and plan.questions[i - len(plan.steps)].startswith(_NOT_PLANNED)
+            to = (writer if secret and is_day else None,)
+        for owner in to:
+            parts.setdefault(owner, []).append(i)
+        dropped += not to
     if not parts:
         return Result("whom", dropped_gifts=dropped)
 
@@ -1456,15 +1578,19 @@ def _store_plan(
                 )
                 if owner is None or private_to is not None or thought.gift is not None:
                     title = plan.title
+                elif gifts := [marks[i] for i in places if marks[i] is not None]:
+                    title = _gift_title(plan, gifts)
                 else:
-                    title = _gift_title(plan, (marks[i] for i in places))
+                    title = plan.title
                 origin = plan.origin if owner in (None, private_to, writer) else "outlook"
                 content = _as_plan(plan, part, title, origin)
-                if owner is not None and has(owner, content):
+                if owner not in (None, private_to) and has(owner, content):
                     continue
-                if old is not None and owner == private_to:
+                if old is not None and owner == private_to and _is_same(old.content, content):
+                    stored: int | None = old.id
+                elif old is not None and owner == private_to:
                     viewer = memory.SHARED if owner is None else owner
-                    stored: int | None = memory.propose_change(conn, viewer, old.id, content, health=False, now=now)
+                    stored = memory.propose_change(conn, viewer, old.id, content, health=False, now=now)
                 else:
                     by = writer if owner is None else owner
                     stored = memory.propose(
@@ -1476,7 +1602,8 @@ def _store_plan(
                     number = stored
                 else:
                     private.append((owner, stored))
-            _store_words(conn, words, writer, number, dict(private), gift_for(texts, names) is not None, now)
+            alone = secret or gift_for(texts, names) is not None
+            _store_words(conn, words, writer, number, dict(private), alone, now)
     except memory.EntryError:
         return Result("store")
     if number is None and not private:
@@ -1500,16 +1627,17 @@ def _store_words(
     writer: int | None,
     shared: int | None,
     private: Mapping[int, int],
-    about_gift: bool,
+    alone: bool,
     now: int,
 ) -> None:
     """The question "is this a name?" for each unknown word a parent wrote, with the plan as its source.
 
-    If the text speaks of a present, or no shared plan came of it, the other parent is not asked: the word would tell.
+    `alone`: something in this run is private, so the other parent is not asked, the word would tell. The same if no
+    shared plan came of it.
     """
     if writer is None:
         return
-    alone = about_gift or shared is None
+    alone = alone or shared is None
     source = private.get(writer, shared) if alone else shared
     for word in words:
         try:
@@ -1522,13 +1650,37 @@ def _store_words(
 
 
 def _birthday_field(text: str, day: date | None, names: Sequence[Name]) -> tuple[int, int] | None:
-    """Day and month, only if a birthday is planned: the day of the plan, or the stored one of whose birthday it is."""
+    """Day and month, only if a birthday is planned: the day of the plan, or the stored one of whose birthday it is.
+
+    A stored birthday goes out only if the feast belongs to that person, not for "Mika ist zum Geburtstag von Paul".
+    """
     if not _is_birthday(text):
         return None
+    born = [n for n in names if n.geburtsdatum is not None]
     if day is None:
-        born = {n.geburtsdatum for n in names if n.geburtsdatum is not None and _has_birthday(text, n)}
-        day = born.pop() if len(born) == 1 else None
+        days = {n.geburtsdatum for n in born if _is_birthday_of(text, n)}
+        day = days.pop() if len(days) == 1 else None
+    elif (that_day := [n for n in born if _born_between(n, day, day)]) and not any(
+        _is_birthday_of(text, n) for n in that_day
+    ):
+        return None
     return None if day is None else (day.day, day.month)
+
+
+def _is_birthday_of(text: str, name: Name) -> bool:
+    """ "Mikas 5. Geburtstag", "Geburtstag von Mika", "Mika hat Geburtstag": as near as `is_feast_of_somebody_else`."""
+    text = " ".join(map(_fold, _tokens(text)))
+    forms = [" ".join(w if w[0] in _KIN else w[:1]) for form in _called(name) if (w := list(map(_fold, form)))]
+    forms += ["mama", "mami", "mutti", "papa", "papi", "vati"] if _has_parent([name]) else []
+    who = "|".join(map(re.escape, forms)) or r"(?!)"
+    return (
+        re.search(
+            rf"\b(?:{who})s? (?:[0-9]+ (?:\. )?)?\w*geburtstag|geburtstag\w* (?:von |fuer )?(?:{who})\b"
+            rf"|\b(?:{who}) \w+ (?:[0-9]+ \. )?\w*geburtstag(?! (?:von|vom|fuer|bei|mit|der|des)\b)",
+            text,
+        )
+        is not None
+    )
 
 
 def _has_birthday(text: str, name: Name) -> bool:
@@ -1542,6 +1694,7 @@ def _has_birthday(text: str, name: Name) -> bool:
     return False
 
 
+@_if_damaged(lambda *_, **__: Result("memory"))
 def think(
     conn: sqlite3.Connection,
     door: claude.Door | None,
@@ -1589,6 +1742,7 @@ def think(
         old=None,
         names=sheet.names,
         texts=(text,),
+        own=() if letter else (text,),
         words=sheet.new_words(back[0]),
         now=now,
     )
@@ -1600,6 +1754,7 @@ def _add_note(sheet: _Sheet, source: Entry | None) -> str:
     return note if note and sheet.add_known(LAST_YEAR + ":", note, entry=source) else ""
 
 
+@_if_damaged(lambda *_, **__: Result("memory"))
 def refine(
     conn: sqlite3.Connection,
     door: claude.Door | None,
@@ -1613,11 +1768,11 @@ def refine(
     """Think a plan through again, with the answers of a parent or without any. One call.
 
     An open proposal is replaced by the new one. A plan that runs already stays as it is, and what is new becomes a
-    proposal of its own, "Ergänzung: ...". If the answers turn a shared plan into a present, the shared one stays and
-    the new steps go into a private plan of the one who wrote.
+    proposal of its own, "Ergänzung: ...", or goes into the one that is still open. If the answers turn a shared plan
+    into a present, the shared one stays and the new steps go into a private plan of the one who wrote.
     """
     today = _today(now)
-    entry = memory.entry(conn, asked_by, number)
+    entry = _entry(conn, asked_by, number)
     if entry is None or not isinstance(entry.content, Plan):
         return Result("unknown")
     if entry.health:
@@ -1647,8 +1802,8 @@ def refine(
     for place, step in enumerate(plan.steps):
         if step.status != "dropped":
             sheet.add(sheet.dated(CONFIRMED if confirmed else OLD_STEP, step.text, step.due_on), means=place)
-    for question in plan.questions:
-        sheet.add(QUESTION + ":", question)
+    for place, question in enumerate(plan.questions):
+        sheet.add(QUESTION + ":", question, means=_Asked(place))
     for answer in answers:
         sheet.add(ANSWER + ":")
         sheet.add(answer, typed=True)
@@ -1660,41 +1815,151 @@ def refine(
     back = sheet.send(door, birthday)
     if isinstance(back, str):
         return Result(back)
-    if confirmed and not back[1]["schritte"] and not back[1]["fragen"]:
+    if not back[1]["schritte"] and not back[1]["fragen"]:
         return Result("nothing")
     thought = read_plan(back[1], subject, sheet.names, today)
     if thought is None:
         return Result("answer")
-    again = memory.entry(conn, asked_by, number)  # the parents can write while Claude thinks
+    again = _entry(conn, asked_by, number)  # the parents can write while Claude thinks
     if again is None or again.status != entry.status or not _can_change(again, today, now):
         return Result("over")
+    if not isinstance(plan := again.content, Plan):
+        return Result("over")
 
-    replaced = {i: found for i, n in enumerate(thought.replaces) if (found := sheet.means(back[0], n)) is not None}
+    meant = {i: sheet.means(back[0], n) for i, n in enumerate(thought.replaces)}
+    replaced = {i: place for i, place in meant.items() if isinstance(place, int)}  # never a text of another plan
+    named = frozenset(day for answer in answers for day in days_in(answer, today))
+    old: Entry | None = again
     alone = thought.gift is not None and not entry.private
     if alone:  # the shared plan stays, only what is new is about the present
+        old = None
         thought = _only_new(thought, replaced)
         thought = replace(thought, plan=replace(thought.plan, title=_gift_title(plan, [thought.gift])))
     elif confirmed:
         title = plan.title if plan.title.startswith(_EXTENSION) else _EXTENSION + plan.title
-        thought = replace(thought, plan=replace(thought.plan, title=entry_title(title)))
+        old = _open_extension(conn, again, entry_title(title), sheet.viewer, now)
+        added = _only_added(thought, plan, old.content if old else None, replaced, named)
+        if added is None:
+            return Result("nothing")
+        thought = replace(added, plan=replace(added.plan, title=entry_title(title)))
     else:
-        thought = _with_old_steps(thought, plan, replaced, today)
+        settled = [sheet.means(back[0], n) for n in back[1]["geklaert"]] if answers else []
+        asked = {place.place for place in settled if isinstance(place, _Asked)}
+        thought = _with_old_steps(thought, plan, replaced, named, today)
+        # a question about a day in no step is not carried: `read_plan` asks it again as long as it is open
+        still = [q for n, q in enumerate(plan.questions) if n not in asked and not q.startswith(_NOT_PLANNED)]
+        thought = _with_old_questions(thought, still)
         thought = replace(thought, plan=replace(thought.plan, note=plan.note))
     thought = replace(thought, plan=replace(thought.plan, about=plan.about))
+
+    def has(giver: int, content: Plan) -> bool:  # the same refine twice makes no second private plan
+        return any(_holds(entry.content, content) for entry, _ in _plans(conn, giver, now))
+
     result = _store_plan(
         conn,
         thought,
         writer=asked_by,
         private_to=asked_by if entry.private else None,
-        old=None if alone or confirmed else entry,
+        old=old,
         names=sheet.names,
         texts=answers,
+        own=answers,
         words=sheet.new_words(back[0]),
         now=now,
+        has=has,
     )
     if result.cause is None and result.number is None and not entry.private and not confirmed:
         return replace(result, number=number)  # the shared proposal stayed as it was
     return result
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """What the number of an old question stands for: its place in the plan."""
+
+    place: int
+
+
+def _holds(old: memory.Content, new: Plan) -> bool:
+    """Does this plan have everything of the new one already?"""
+    if not isinstance(old, Plan) or (_key(old.title), old.target_on) != (_key(new.title), new.target_on):
+        return False
+    texts = {_key_text(text) for text in (*(step.text for step in old.steps), *old.questions)}
+    return texts.issuperset(_key_text(text) for text in (*(step.text for step in new.steps), *new.questions))
+
+
+def _open_extension(conn: sqlite3.Connection, running: Entry, title: str, viewer: Viewer, now: int) -> Entry | None:
+    """The proposal that already extends this plan, if the parents have not answered it yet."""
+    for found in _entries(conn, viewer, "plan", "proposed"):
+        plan = found.content
+        same = isinstance(plan, Plan) and isinstance(running.content, Plan) and plan.title == title
+        if same and found.private == running.private and memory.is_open(found, now):
+            if plan.occasion == running.content.occasion:
+                return found
+    return None
+
+
+def _only_added(
+    thought: Thought,
+    running: Plan,
+    extension: memory.Content | None,
+    replaced: Mapping[int, int],
+    named: frozenset[date],
+) -> Thought | None:
+    """What neither the running plan nor its open extension has, behind what the extension has. None if that is nothing.
+
+    A known step on another day counts as new only if the answers name that day.
+    """
+    before = extension if isinstance(extension, Plan) else replace(running, steps=(), questions=())
+    there = [step for step in (*running.steps, *before.steps) if step.text != _OPEN_QUESTIONS]
+    new = []
+    for i, (step, gift) in enumerate(zip(thought.plan.steps, thought.step_gifts, strict=True)):
+        days = {old.due_on for old in there if _key_text(old.text) == _key_text(step.text)}
+        days |= {running.steps[replaced[i]].due_on} if i in replaced else set()
+        if step.text != _OPEN_QUESTIONS and (not days or (step.due_on in named and step.due_on not in days)):
+            new.append((step, gift))
+    asked = {_key_text(q) for q in (*running.questions, *before.questions)}
+    questions = [
+        (q, gift)
+        for q, gift in zip(thought.plan.questions, thought.question_gifts, strict=True)
+        if _key_text(q) not in asked
+    ]
+    if not new and not questions:
+        return None
+    old_steps = [(replace(step, id=None), None) for step in before.steps if step.text != _OPEN_QUESTIONS]
+    room = max(0, memory.MAX_STEPS - len(old_steps))
+    steps: list[tuple[Step, Receivers]] = sorted([*old_steps, *new[:room]], key=lambda one: one[0].due_on)
+    target = max(before.target_on, thought.plan.target_on)
+    if not steps:
+        steps = [(Step(_OPEN_QUESTIONS, thought.plan.end_on or target, False, "open"), None)]
+    plan = thought.plan
+    if isinstance(extension, Plan):
+        plan = replace(extension, target_on=target)
+    added = replace(
+        thought,
+        plan=replace(plan, steps=tuple(step for step, _ in steps), questions=tuple(q for q, _ in questions)),
+        step_gifts=tuple(gift for _, gift in steps),
+        question_gifts=tuple(gift for _, gift in questions),
+        replaces=(None,) * len(steps),
+        dropped_steps=thought.dropped_steps + len(new[room:]),
+    )
+    return _with_old_questions(added, before.questions)
+
+
+def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
+    """The open questions stay in front. If there are too many, the last new ones of Claude go."""
+    there = {_key_text(q) for q in old}
+    marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
+    new = [(q, gift) for q, gift in marked if _key_text(q) not in there]
+    count = len(new)
+    while new and (len(new) + len(old) > memory.MAX_QUESTIONS or len("\n".join((*old, *(q for q, _ in new)))) > 3000):
+        new.pop(max((i for i, (q, _) in enumerate(new) if not q.startswith(_NOT_PLANNED)), default=len(new) - 1))
+    return replace(
+        thought,
+        plan=replace(thought.plan, questions=(*old, *(q for q, _ in new))),
+        question_gifts=((None,) * len(old) + tuple(gift for _, gift in new)),
+        dropped_questions=thought.dropped_questions + count - len(new),
+    )
 
 
 _EXTENSION: Final = "Ergänzung: "
@@ -1717,13 +1982,16 @@ def _only_new(thought: Thought, replaced: Mapping[int, int]) -> Thought:
     )
 
 
-def _with_old_steps(thought: Thought, old: Plan, replaced: Mapping[int, int], today: date) -> Thought:
-    """The deadlines of the old proposal stay, unless a new step with a given day stands for them.
+def _with_old_steps(
+    thought: Thought, old: Plan, replaced: Mapping[int, int], named: frozenset[date], today: date
+) -> Thought:
+    """The deadlines of the old proposal stay, unless a new step on the same day, or on one the answers name, stands for
+    them: Claude alone moves no deadline.
 
     With more than 20 steps the last ones of Claude that are no deadline give way.
     """
     new = [*zip(thought.plan.steps, thought.step_gifts, thought.replaces, strict=True)]
-    done = {place for i, place in replaced.items() if thought.plan.steps[i].due_fixed}
+    done = {place for i, place in replaced.items() if thought.plan.steps[i].due_on in {old.steps[place].due_on, *named}}
     done |= {n for n, o in enumerate(old.steps) if any((o.text, o.due_on) == (s.text, s.due_on) for s, _, _ in new)}
     stay = [step for n, step in enumerate(old.steps) if step.due_fixed and n not in done]
     kept = [(replace(step, id=None), None, None) for step in stay if step.due_on >= today]
@@ -1777,8 +2045,9 @@ class Judged:
     rest: tuple[Leftover, ...] = ()
     halves: tuple[Block, ...] = ()
     added: int = 0  # entries without one clear verdict, taken as "vorbereiten"
+    events: tuple[Event, ...] = ()  # the entries this call was about, also if it failed; none if it came back in halves
     ignored: int = 0  # numbers that are no entry
-    dropped_ideas: Mapping[str, int] = field(default_factory=dict)  # "unclear" is for nobody's eyes: maybe a present
+    dropped_ideas: Mapping[str, int] = field(default_factory=dict)  # for nobody's eyes: may be about a present
 
 
 @dataclass(frozen=True, repr=False)
@@ -1831,10 +2100,10 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     names: Sequence[Name]
     try:
         names = family.for_filter(conn)[0]
-    except ValueError:  # the list of names cannot be read: nothing may be sent, and nothing gets lost
+        views = _views(conn, now)
+    except ValueError:  # the memory cannot be read: nothing may be sent, and nothing gets lost
         coming = _coming(calendar, (), today)
         return Week((), (), tuple(_leftover(conn, e, "unjudged", ()) for e in coming), "memory")
-    views = _views(conn, now)
     events, rest = [], []
     for event in _coming(calendar, names, today):
         if _is_there(conn, event, views, names):
@@ -1853,6 +2122,14 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     return Week(tuple(blocks) or (Block((), with_ideas=True),), born, tuple(rest))
 
 
+def _not_judged(
+    conn: sqlite3.Connection, door: claude.Door | None, block: Block, calendar: Sequence[CalendarEntry], now: int
+) -> Judged:
+    rest = tuple(_leftover(conn, e, "unjudged", ()) for e in block.events)
+    return Judged("memory", rest=rest, events=block.events)
+
+
+@_if_damaged(_not_judged)
 def judge(
     conn: sqlite3.Connection,
     door: claude.Door | None,
@@ -1865,7 +2142,7 @@ def judge(
     try:
         sheet = _Sheet(conn, "wochenausblick", None, today)
     except ValueError:
-        return Judged("memory", rest=tuple(_leftover(conn, e, "unjudged", ()) for e in block.events))
+        return _not_judged(conn, door, block, calendar, now)
     names = sheet.names
     events = []
     for event in block.events:  # an unknown word beside a present is not asked about: the question would tell
@@ -1880,7 +2157,8 @@ def judge(
         first, second = block.events[:middle], block.events[middle:]
         return Judged(back, halves=(Block(first, block.with_ideas, True), Block(second, False, True)))
     if isinstance(back, str):
-        return Judged(back, rest=tuple(_leftover(conn, e, "unjudged", names) for e in block.events))
+        rest = tuple(_leftover(conn, e, "unjudged", names) for e in block.events)
+        return Judged(back, rest=rest, events=block.events)
     sent, answer = back
     verdicts: dict[Event, set[str]] = {e: set() for e in events}
     ignored = 0
@@ -1911,16 +2189,21 @@ def judge(
         except memory.EntryError:
             continue
     added = sum(len(v) != 1 for v in verdicts.values())
-    return Judged(None, prepare, ideas, tuple(away), (), added, ignored, dropped)
+    return Judged(None, prepare, ideas, tuple(away), (), added, block.events, ignored, dropped)
 
 
 def choose(conn: sqlite3.Connection, week: Week, judged: Sequence[Judged]) -> Choice:
-    """The three things that are thought through this week, the next day first, and all others with their reason."""
+    """The three things that are thought through this week, the next day first, and all others with their reason.
+
+    An entry that no call was about is among them too: the caller may stop early.
+    """
     try:
         names: Sequence[Name] = family.for_filter(conn)[0]
     except ValueError:
         names = ()
     rest = [*week.rest, *(left for one in judged for left in one.rest)]
+    done = {event for one in judged for event in one.events}
+    rest += [_leftover(conn, e, "unjudged", names) for block in week.blocks for e in block.events if e not in done]
     found: list[Pick] = [*week.birthdays]
     for one in judged:
         found += [*one.prepare, *one.ideas]
@@ -1943,6 +2226,13 @@ def _needs_giver(conn: sqlite3.Connection, pick: Pick, names: Sequence[Name]) ->
     return any(not _givers(conn, (n,), names) for n in whose)
 
 
+def _not_thought(
+    conn: sqlite3.Connection, door: claude.Door | None, pick: Pick, calendar: Sequence[CalendarEntry], now: int
+) -> Result:
+    return Result("memory", leftover=_leftover(conn, pick, "unjudged", ()))
+
+
+@_if_damaged(_not_thought)
 def think_pick(
     conn: sqlite3.Connection,
     door: claude.Door | None,
@@ -1955,10 +2245,12 @@ def think_pick(
     Without a plan the result has the `leftover` for the briefing. A plan that came in the meantime is not made twice.
     """
     today = _today(now)
+    if ((pick.last_day if isinstance(pick, Event) else None) or pick.day) < today:
+        return Result("over")
     try:
         sheet = _Sheet(conn, "durchdenken", None, today)
     except ValueError:
-        return Result("memory", leftover=_leftover(conn, pick, "unjudged", ()))
+        return _not_thought(conn, door, pick, calendar, now)
     names = sheet.names
 
     def without(cause: Cause, dropped_gifts: int = 0) -> Result:
@@ -1994,12 +2286,16 @@ def think_pick(
         if pick.gift is not None:
             thought = replace(thought, gift=pick.gift if thought.gift in (None, pick.gift) else UNCLEAR)
 
+    views = _views(conn, now)  # another run may have stored it while Claude was thinking
+    if _is_there(conn, pick, views, names):
+        return Result("nothing")
+
     def has(giver: int, content: Plan) -> bool:  # only now it is known what is private, and to whom
         new = pick if thought.gift is not None else Event(content.target_on, content.end_on, content.title)
         return _is_there_for(new, views[giver], names)
 
     result = _store_plan(
-        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), words=(), now=now, has=has
+        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), own=(), words=(), now=now, has=has
     )
     return result if result.cause in (None, "nothing") else without(result.cause, result.dropped_gifts)
 
@@ -2018,6 +2314,7 @@ class Prepared:
     gaps: tuple[str, ...] = ()
 
 
+@_if_damaged(lambda *_, **__: Prepared("memory"))
 def prepare(
     conn: sqlite3.Connection, door: claude.Door | None, number: int, order: str, *, asked_by: int, now: int
 ) -> Prepared:
@@ -2026,7 +2323,7 @@ def prepare(
     Only the text is made: nothing is sent, ordered or stored. For a private plan or a check-up nothing leaves.
     """
     today = _today(now)
-    entry = memory.entry(conn, asked_by, number)
+    entry = _entry(conn, asked_by, number)
     if entry is None or not isinstance(plan := entry.content, Plan):
         return Prepared("unknown")
     if entry.private:

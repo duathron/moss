@@ -54,6 +54,7 @@ def plan_answer(
         "zieltag": "2026-10-10",
         "warum_jetzt": {"text": warum_jetzt, "geschenk_fuer": warum_fuer},
         "geschenk_fuer": "kein Geschenk",
+        "geklaert": [],
         "schritte": [step()],
         "fragen": [question()],
     } | more

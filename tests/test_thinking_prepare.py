@@ -1,6 +1,7 @@
 """Part V5, task 5: `prepare`, and what holds for every run. Every answer of Claude is written by hand."""
 
 import sqlite3
+import traceback
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -143,6 +144,50 @@ def test_f27_every_reason_of_the_door_costs_one_call_per_run_and_stores_nothing(
     ]
     assert len(fake.sent) == 5 and dump(conn) == before
     assert None not in causes and len(set(causes)) == 1
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE step SET due_on = 'Zwirbel'",
+        "UPDATE plan SET target_on = 'Zwirbel'",
+        "DELETE FROM plan",
+    ],
+)
+def test_f27_a_damaged_plan_sends_nothing_and_has_a_cause(
+    conn: sqlite3.Connection, fake: Fake, capsys: Any, damage: str
+) -> None:
+    number = active(conn, plan())
+    event = Event(date(2027, 2, 1), None, "Turnfest")
+    calendar = [CalendarEntry(event.day, None, "Turnfest")]
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute(damage)
+    week = thinking.outlook(conn, calendar, NOW)
+    judged = thinking.judge(conn, DOOR, Block((event,), True), (), NOW)
+    picked = thinking.think_pick(conn, DOOR, event, (), NOW)
+    results = [
+        week,
+        thinking.think(conn, DOOR, Order("Theater", "person", None, False), (), asked_by=M1, now=NOW),
+        thinking.refine(conn, DOOR, number, (), (), asked_by=M1, now=NOW),
+        judged,
+        picked,
+        prepare(conn, number),
+    ]
+    assert [r.cause for r in results] == ["memory"] * 6 and fake.sent == []  # type: ignore[attr-defined]
+    assert picked.leftover is not None
+    for rest in (week.rest, judged.rest, (picked.leftover,), thinking.choose(conn, week, []).rest):
+        assert [(left.title, left.reason) for left in rest] == [("Turnfest", "unjudged")]
+    assert "Zwirbel" not in repr(results) + "".join(capsys.readouterr())
+
+
+def test_f27_a_damaged_row_never_shows_its_value(conn: sqlite3.Connection) -> None:
+    number = active(conn, plan())
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute("UPDATE plan SET target_on = 'Zwirbel'")
+    for read in (lambda: thinking._entry(conn, M1, number), lambda: thinking._entries(conn, M1, "plan", "active")):
+        with pytest.raises(thinking._DamagedError) as error:
+            read()
+        assert "Zwirbel" not in "".join(traceback.format_exception(error.value))
 
 
 # ---- F28: nothing becomes active

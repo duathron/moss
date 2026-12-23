@@ -7,6 +7,7 @@ import ast
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import fields, replace
 from datetime import date, timedelta
@@ -725,7 +726,9 @@ FOURTEEN = "Wir wollen im Herbst mit den Kindern und Freunden in ein kleines Hau
         (Subject(origin="person", order=FOURTEEN + " – "), True),
         (Subject(origin="person", order=FOURTEEN + " bitte"), False),
         (Subject(origin="outlook", occasion="Hochzeit", note="früher anfangen"), False),
-        (Subject(origin="outlook", occasion="Hochzeit", answers=("wir gehen beide",)), False),
+        (Subject(origin="outlook", occasion="Hochzeit", answers=("wir gehen beide",)), True),
+        (Subject(origin="outlook", occasion="Hochzeit", answers=("Ja.", FOURTEEN, FOURTEEN)), True),
+        (Subject(origin="outlook", occasion="Hochzeit", answers=("Ja.", FOURTEEN + " bitte")), False),
         (Subject(origin="outlook", occasion="Hochzeit", letter=" ", note="", answers=("", " ")), True),
     ],
 )
@@ -1135,7 +1138,9 @@ def test_f22_the_instruction_names_the_days_of_the_parents() -> None:
     assert '"Geschenke einpacken" zu Weihnachten oder zum Geburtstag eines Kindes' in text
     assert "Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter" in text
     assert "titel und anlass nennen nie ein Geschenk oder eine Überraschung" in text
-    assert "titel und anlass nennen nie ein Geschenk" in " ".join(wochenausblick.SYSTEM.split())
+    week = " ".join(wochenausblick.SYSTEM.split())
+    assert "titel und anlass nennen nie ein Geschenk" in week
+    assert "Am Geburtstag oder Festtag eines Elternteils steht bei jedem Geschenk der Platzhalter" in week
 
 
 def test_f22_a_question_and_the_reason_know_the_day_too() -> None:
@@ -1181,7 +1186,8 @@ def test_f22_a_harmless_title_does_not_hide_the_day(where: str) -> None:
     assert back is not None
     thought = thinking.read_plan(back, subject, NAMES, TODAY)
     # Claude's number is that of Jonas: the wrong one, so nobody is named
-    assert thought is not None and thought.gift is SHARED
+    # the occasion of the calendar becomes the one of the plan, and there Erika can be read
+    assert thought is not None and thought.gift == ((ERIKA,) if where == "occasion" else SHARED)
     assert thought.step_gifts == (UNCLEAR, UNCLEAR, SHARED, UNCLEAR)
 
 
@@ -1213,7 +1219,9 @@ def test_f22_on_a_parents_own_day_the_name_alone_tells(
 ) -> None:
     steps = [*(step(text) for text in PARTY), step("Kette abholen", geschenk_fuer=present)]
     thought = good(titel=titel, anlass=anlass, schritte=steps)
-    assert thought.gift is SHARED
+    # a parent in the title or the occasion, and something in the plan is private: then all of it is
+    told = any(name in titel + anlass for name in ("ELTERNTEIL_1", "Erika")) and present not in (CLEAR, ELSE)
+    assert (thought.gift is not SHARED) is told and thought.why_private == ("title" if told else None)
     assert tuple(n for n, gift in enumerate(thought.step_gifts[:-1]) if gift is not SHARED) == private
 
 
@@ -1242,6 +1250,38 @@ def test_f22_the_feast_of_a_child_keeps_its_presents_shared(where: str, day: str
     assert marks("Geburtstag von Jonas planen. Mika hat Turnen.") == (UNCLEAR, SHARED)
     assert marks("Geburtstag von Mika und Jonas planen.") == (UNCLEAR, SHARED)
     assert marks("Geburtstag am Samstag planen. Jonas hat Spätschicht.") == (UNCLEAR, SHARED)
+
+
+@pytest.mark.parametrize(
+    ("titel", "steps", "want"),
+    [
+        ("Weihnachten mit Karten für ELTERNTEIL_1", [step(geschenk_fuer="ELTERNTEIL_1")], (JONAS,)),
+        ("Weihnachten mit ELTERNTEIL_1", [step(geschenk_fuer="ELTERNTEIL_1"), step(geschenk_fuer="unklar")], UNCLEAR),
+        ("Weihnachten mit ELTERNTEIL_1", [step()], SHARED),
+        ("Weihnachten mit KIND_1", [step(geschenk_fuer="ELTERNTEIL_1")], SHARED),
+    ],
+)
+def test_f22_a_parent_in_the_title_makes_a_plan_with_a_private_part_private(
+    titel: str, steps: list[dict[str, Any]], want: Any
+) -> None:
+    assert good(titel=titel, anlass="Winter", schritte=steps).gift == want
+    assert good(titel="Winter", anlass=titel, schritte=steps).gift == want
+
+
+def test_f22_the_reason_is_not_shown_beside_a_private_part() -> None:
+    assert good(titel="Fest", anlass="Fest", schritte=[step(geschenk_fuer="unklar")]).why_now == ""
+    assert good(titel="Fest", anlass="Fest", fragen=[question(geschenk_fuer="unklar")]).why_now == ""
+
+
+def test_one_very_long_word_does_not_hold_moss_up() -> None:
+    start = time.perf_counter()
+    for day in (
+        "Erika " + "a" * 100_000,
+        "Erika " * 8_000 + "Feier " * 50,
+        "Erika, " + "Mika, " * 8_000 + "Geburtstag",
+    ):
+        thinking.claimed_gift(("Geschenk einpacken",), NAMES, ELSE, day=(day,))
+    assert time.perf_counter() - start < 5
 
 
 def test_f22_mama_may_be_the_one_of_the_day() -> None:
@@ -1326,7 +1366,10 @@ def test_the_marks_stay_beside_the_steps_that_stay() -> None:
     assert thought.replaces == (4, 6, None) and len(thought.step_gifts) == len(thought.plan.steps) == 3
 
 
-INSIDE = (thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet)
+INSIDE = (
+    *(thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
+    thinking._DamagedError,
+)
 
 
 def test_no_value_shows_its_content() -> None:

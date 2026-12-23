@@ -958,6 +958,7 @@ def test_f23_a_word_known_only_in_some_places_goes_too(w: World, name: str, yes:
         ("Sonnenquimbel", ("Quimbel",), "Sonnen Quimbel"),
         ("Annalenamia", ("Anna", "Lena", "Mia"), "Anna Lena Mia"),
         ("Quimbelgartenstraße", ("Gartenstr", "Quimbel"), "Quimbel Gartenstr"),
+        ("Quimbelgartenstr", ("Gartenstraße", "Quimbel"), "Quimbel Gartenstraße"),
     ],
 )
 def test_f23_the_pieces_of_a_name_go_with_it(
@@ -1094,11 +1095,12 @@ def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: s
     assert along_too == ([yes[0]] if all_go and way != "nein" and not hidden else [])
 
 
-def test_f23_an_unreadable_open_change_does_not_stop_the_forgetting(w: World) -> None:
+@pytest.mark.parametrize("column", ["name", "nicknames"])
+def test_f23_an_unreadable_open_change_does_not_stop_the_forgetting(w: World, column: str) -> None:
     fact = active(w.conn, person("Knurzel", nicknames=()))
     change = memory.propose_change(w.conn, M1, fact, person("Rosine", nicknames=()), health=False, now=NOW)
     answers = [active(w.conn, Word(word)) for word in ("Knurzels", "Halskette")]
-    w.conn.execute(NO_TEXT["name"], (change,))
+    w.conn.execute(NO_TEXT[column], (change,))
     forget(w, fact)
     assert left(w, [fact, change, *answers]) == []
 

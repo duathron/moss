@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -205,12 +205,13 @@ class Question:
 @dataclass(frozen=True, repr=False)
 class Decision:
     """What `activate` or `reject` did; `kind` and `label` only when it did something. `stays`: the no was to a change
-    of an active entry, and `label` is the one of that entry."""
+    of an active entry, and `label` is the one of that entry; `refused` is the one of the change."""
 
     outcome: Literal["activated", "rejected", "not_open", "past", "failed"]
     kind: Kind | None = None
     label: str | None = None
     stays: bool = False
+    refused: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, repr=False)
@@ -700,7 +701,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         else:
             _delete(conn, [entry_id])
         if old is not None and old.status == "active":
-            return Decision("rejected", found.kind, label(old.content), stays=True)
+            return Decision("rejected", found.kind, label(old.content), stays=True, refused=label(found.content))
         return Decision("rejected", found.kind, label(found.content))
 
 

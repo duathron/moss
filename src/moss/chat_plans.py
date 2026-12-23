@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from moss import auth, brain, chat_facts, confirm, family, memory, parse, privacy, state, thinking
-from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT
+from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 from moss.store import asking, person_of
@@ -37,11 +37,6 @@ INTENTS: Final = ("vorhaben", "vorbereiten", "erledigt", "streichen", "übergebe
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _FAR: Final = 183  # days: from here on a day without its year could be taken for the one of another year
 _GUESS: Final = "etwa"  # moss proposed this day, nobody named it
-
-
-def quote(text: str) -> str:
-    """The one way for a stored text into a message: it never speaks as moss. `memory` keeps no quotation mark in it."""
-    return f"„{text}“"
 
 
 def _day(day: date, today: date) -> str:
@@ -1141,6 +1136,12 @@ def heard(member_id: int, text: str) -> None:
     state.before, state.here = state.here, _Last()
     state.was = state.asked
     state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
+
+
+def has_asked(member_id: int) -> bool:
+    """Has this file asked something or named a command in its answer to this message? Then nobody asks below it."""
+    state = _states.get(member_id)
+    return state is not None and state.asked is not None and state.asked is not state.kept
 
 
 def _note_named(member_id: int, now: int, commands: Iterable[str]) -> None:
@@ -3469,7 +3470,9 @@ def _claimed(
             return WHO_WITH_NUMBER
         if bare is not None and asked == "other":
             return OK_ALONE if bare.yes else NOTHING_CHANGED
-        if bare is not None and (said := _which_proposal(conn, member_id, bare, now)) is not None:
+        # the last question counts: after one of part V9 a yes or no is not for a proposal that was shown before
+        ours = bare is not None and not _answers_v9(conn, member_id, now)
+        if ours and (said := _which_proposal(conn, member_id, bare, now)) is not None:
             return said
         if (said := _only_who(conn, member_id, text, now, parents)) is not None:
             return said

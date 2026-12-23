@@ -74,7 +74,8 @@ class Answer:
     like one that never existed: an `entry` with the number that was typed. `==` leaves these three out, it compares
     what happened.
 
-    `stays`: the no was to a change, and the entry `text` is still there as it was.
+    `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
+    of it.
     """
 
     outcome: Outcome | EntryOutcome
@@ -85,6 +86,7 @@ class Answer:
     text: str | None = field(default=None, repr=False)
     title: str | None = field(default=None, repr=False)
     stays: bool = False
+    refused: str | None = field(default=None, compare=False, repr=False)
     about: About | None = field(default=None, compare=False)
     entry_id: int | None = field(default=None, compare=False, repr=False)
     step_id: int | None = field(default=None, compare=False, repr=False)
@@ -167,7 +169,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     decision = memory.reject(conn, member_id, asked.entry_id, now)
                 result = Answer(_DECIDED[decision.outcome], None, asked.action, kind=decision.kind, text=decision.label)
                 if decision.stays:
-                    result = replace(result, stays=True)
+                    result = replace(result, stays=True, refused=decision.refused)
             elif no:
                 result = Answer("kept", None, asked.action)
             elif asked.action == "forget":

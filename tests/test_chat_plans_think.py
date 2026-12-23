@@ -2,7 +2,6 @@
 
 import ast
 import logging
-import os
 import sqlite3
 from collections.abc import Iterator
 from datetime import date, timedelta
@@ -775,42 +774,6 @@ def test_the_hold_sees_a_letter(say: Chat, claude: Fake, monkeypatch: pytest.Mon
     say(LETTER)
     monkeypatch.setattr(chat_facts, "hold", lambda _c, _m, said, _n: "Wer ist das?" if "Brot" in said else None)
     assert say("plane das") == "Wer ist das?" and claude.sent == [] and say.waits == []
-
-
-def stand_in_is_a_fault(has_stand_in: bool, on_github: bool, is_main: bool) -> bool:
-    return has_stand_in and (on_github or is_main)
-
-
-def on_branch(git: Path) -> str:
-    """The branch of a checkout, or of a worktree, where `.git` is a file with the way to the real one."""
-    if not git.exists():  # a copy without the history
-        return ""
-    if git.is_file():
-        git = Path(git.read_text(encoding="utf-8").removeprefix("gitdir: ").strip())
-    return (git / "HEAD").read_text(encoding="utf-8").strip().removeprefix("ref: refs/heads/")
-
-
-def test_null_control_the_branch_is_read(tmp_path: Path) -> None:
-    (tmp_path / "real").mkdir()
-    (tmp_path / "real" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-    (tmp_path / ".git").write_text(f"gitdir: {tmp_path / 'real'}\n", encoding="utf-8")
-    assert on_branch(tmp_path / "real") == on_branch(tmp_path / ".git") == "main"
-    assert on_branch(tmp_path / "none") == ""
-
-
-def test_the_stand_in_for_the_hold_never_reaches_main() -> None:
-    """Part V9 brings the real `chat_facts.hold` and takes `HOLD_IS_A_STAND_IN` away."""
-    is_main = on_branch(Path(__file__).parents[1] / ".git") == "main"
-    assert not stand_in_is_a_fault(hasattr(chat_facts, "HOLD_IS_A_STAND_IN"), "GITHUB_ACTIONS" in os.environ, is_main)
-
-
-@pytest.mark.parametrize(
-    ("given", "is_fault"),
-    [((True, True, False), True), ((True, False, True), True), ((True, False, False), False),
-     ((False, True, True), False)],
-)  # fmt: skip
-def test_null_control_of_the_stand_in(given: tuple[bool, bool, bool], is_fault: bool) -> None:
-    assert stand_in_is_a_fault(*given) is is_fault
 
 
 # ---- printed commands ----

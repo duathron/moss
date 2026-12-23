@@ -711,7 +711,7 @@ def test_v2c_a_measuring_script_with_the_name_stays_green(monkeypatch: pytest.Mo
 
 
 # They name the run for the filter, and the scan of the callers keeps them away from the door.
-FILTER_ONLY = frozenset({"privacy.py", "scripts/filter_case.py"})
+FILTER_ONLY = frozenset({"privacy.py", "scripts/filter_case.py", "scripts/family_demo.py"})
 
 
 def asks_to_understand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:

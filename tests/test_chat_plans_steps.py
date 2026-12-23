@@ -1429,7 +1429,7 @@ def by_hand(source: str) -> list[str]:
     found = []
     for name, function in functions(source).items():
         for n in ast.walk(function):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value and name != "quote":
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value:
                 found.append(f"{name}: a quotation mark")
             sums = isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add | ast.Mod)
             calls = isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("format", "join")

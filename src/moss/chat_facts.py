@@ -5,12 +5,13 @@
 - `is_command` and `sentence` decide by the text alone whether a message is for this part. Such a message never goes to
   Claude, readable or not, because the name in it may be one the filter does not know yet.
 - What is read is already in the form in which the memory stores it, so what moss shows is what it stores.
-- The places where `chat.py` calls this file stand at the end (part V4b). They are empty: nothing read here is used in
-  the chat yet. They never call the function of `confirm` that answers a question: `chat.py` has done so before, and
-  after an error it brings an offer back.
+- The places where `chat.py` calls this file stand at the end (part V4b). They only hand over to `chat_family`, which
+  knows the memory. Nothing there calls the function of `confirm` that answers a question: `chat.py` has done so before,
+  and after an error it brings an offer back.
 """
 
 import re
+import sqlite3
 import unicodedata
 from calendar import monthrange
 from collections.abc import Callable, Iterator, Sequence
@@ -19,14 +20,14 @@ from datetime import date, datetime, time, timedelta
 from itertools import accumulate, pairwise
 from typing import Final, Literal
 
-from moss import cli_text, parse, state
+from moss import chat_family, chat_plans, cli_text, confirm, parse, state
 from moss.brain import Engine, NoReminder, Wish, by_code
 from moss.memory import MAX_SECOND_NAMES, Fact, Rhythm, Stock
 from moss.privacy import _PARTICLES as _FILTER_PARTICLES
 from moss.scheduler import TZ, in_quiet_hours
 from moss.store import Topic
 from moss.visible import plain
-from moss.words import WordListError, is_known
+from moss.words import WordListError, is_known, is_surname, load
 
 MAX_SENTENCE: Final = 200  # characters; anything longer goes the normal way (residual V9-R8)
 MAX_NAME: Final = 100
@@ -65,9 +66,10 @@ class Found:
 
 @dataclass(frozen=True, repr=False)
 class Hint:
-    """The example moss shows instead of an entry."""
+    """The example moss shows instead of an entry. `topic`: what it asks the parent to write once more."""
 
     text: str
+    topic: Topic
 
 
 @dataclass(frozen=True, repr=False)
@@ -137,7 +139,6 @@ _OTHERS: Final = _set(
     erzieher erzieherin lehrer lehrerin trainer trainerin kinderfrau aupair"""
 )
 _INSTITUTION: Final = re.compile(r"kitas?|krippe|hort|gymnasium|\w*(?:krippe|kita|kindergarten|staette|schule|verein)")
-_MALE: Final = re.compile(r"hort|gymnasium|\w*(?:garten|verein)")  # "euer", not "eure"
 _PRACTICE: Final = re.compile(r"\w*(?:arzt|aerztin|praxis)|hebamme")
 _STREET: Final = _set("strasse")
 _TOWN: Final = _set("ort stadt dorf wohnort gemeinde")
@@ -149,12 +150,8 @@ _LEADS: Final = _set(
     """ein eine einen der die das den unser unsere unseren mein meine meinen beide beiden noch auch dann und zwei drei
     vier fuenf sechs sieben acht 2 3 4 5 6 7 8"""
 )
-# The commands of V8 begin like this (section 2 of its plan, table of D1). They are never for this part. The words of
-# `_BEFORE_NUMBERS` are one only with numbers behind them ("ich 31 32", "Jonas 34"), a letter only with a colon.
-PLAN_OPENINGS: Final = _set(
-    """plane plan zeig zeige antwort fertig zurueck denk erledigt verschiebe streiche dazu vorbereiten notiz
-    folgetermin gemeinsam"""
-)
+# Commands of `chat_plans` that begin with no word of its `OPENINGS`: a word is one only with numbers behind it
+# ("ich 31 32", "Jonas 34"), a letter only with a colon.
 _BEFORE_NUMBERS: Final = re.compile(r"[^\W\d]+(?:\s+\d+)+|[a-o]\s*:.*", re.IGNORECASE | re.DOTALL)
 # Never part of a name, however it is written: with one of them the text is a sentence or a question.
 _NO_NAME: Final = _set(
@@ -243,8 +240,22 @@ _HINT_OF: Final = {
 }
 
 
+_HINT_TOPICS: Final[dict[str, Topic]] = {
+    "animal": "animals",
+    "person": "children",
+    "shoe": "shoe",
+    "place": "address",
+    "institution": "institutions",
+    "practice": "institutions",
+    "rhythm": "paper",
+    "stock": "food",
+    "note": "circumstances",
+    "any": "children",
+}
+
+
 def _sentence_hint(kind: str) -> Hint:
-    return Hint(cli_text.SENTENCE_HINTS[kind])
+    return Hint(cli_text.SENTENCE_HINTS[kind], _HINT_TOPICS[kind])
 
 
 def _clean(text: str) -> str:
@@ -344,6 +355,22 @@ def _speaks_of(word: str) -> Literal["quality", "noun"] | None:
         return "quality" if is_known(word.lower(), False) and _key(word) != "will" else None  # a name as well
     except WordListError:
         return "quality"
+
+
+def is_everyday(name: str, *, person: bool) -> bool:
+    """Is this one word more likely a word than the right name behind "Nein,"? "Nein, Halt!" is no correction.
+
+    Animals, houses and streets are called by nouns ("Filou" is one in the list), so only a word written small counts
+    there. A person is called by a noun only if it is a surname too.
+    """
+    if len(name.split()) != 1:
+        return False
+    try:
+        if person:
+            return is_known(name[0].upper() + name[1:], False) and not is_surname(name)
+        return name.lower() in load().known
+    except WordListError:
+        return True
 
 
 def _names_somebody(text: str, *, place: bool = False, before: str | None = None) -> Literal["name", "perhaps"] | None:
@@ -1193,9 +1220,9 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
         if start is None and weekday is None and day is None:
             missing = f"{title} alle {every} {'Wochen' if unit == 'week' else 'Monate'}"
             if unit == "week":
-                return Hint(cli_text.WEEKDAY_HINT.format(text=missing))
+                return Hint(cli_text.WEEKDAY_HINT.format(text=missing), "paper")
             following = _first_with(1, today + timedelta(1))
-            return Hint(cli_text.FIRST_DAY_HINT.format(text=missing, day=f"{following:%d.%m.%Y}"))
+            return Hint(cli_text.FIRST_DAY_HINT.format(text=missing, day=f"{following:%d.%m.%Y}"), "paper")
         first = start or today + timedelta(1)
         if weekday is not None:
             first += timedelta((weekday - first.weekday()) % 7)
@@ -1210,7 +1237,7 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
     if _is_quiet(content):
         since = f" ab {first:%d.%m.%Y}" if start is not None else ""
         better = f"{title} {_cadence_text(content)}{since}, Meldung um {WEEKLY_AT.hour} Uhr"
-        return Hint(cli_text.QUIET_HINT.format(text=better))
+        return Hint(cli_text.QUIET_HINT.format(text=better), "paper")
     return Found((content,))
 
 
@@ -1295,7 +1322,7 @@ def _stock(text: str, today: date, label: str | None = None) -> Found | Hint | N
         if not colon or m is None or not m["u"] or _key(m["u"]) not in _UNITS or name is None:
             return None
         if m[0] == _trim(body):
-            return Hint(cli_text.DAILY_USE_HINT.format(text=f"{name}: {m[0]}"))
+            return Hint(cli_text.DAILY_USE_HINT.format(text=f"{name}: {m[0]}"), "food")
         return hint if re.search(r"\btag\b|t(?:ä|ae)glich", body, re.IGNORECASE) else None
     rest = body[: per.start()] + " " + body[per.end() :]
     m = _AMOUNT.search(rest)
@@ -1393,7 +1420,7 @@ def _sentence(text: str, today: date) -> Found | Hint | None:
 
 
 def _is_for_plans(text: str) -> bool:
-    return _key(text.split()[0]) in PLAN_OPENINGS or _BEFORE_NUMBERS.fullmatch(_trim(text)) is not None
+    return _key(text.split()[0]) in chat_plans.OPENINGS or _BEFORE_NUMBERS.fullmatch(_trim(text)) is not None
 
 
 def _one_sentence(text: str, today: date) -> Found | Hint | None:
@@ -1407,9 +1434,9 @@ def _one_sentence(text: str, today: date) -> Found | Hint | None:
             or _rhythm(text, today)
         )
     except _Birthday:
-        return Hint(cli_text.BIRTHDAY_HINT)
+        return Hint(cli_text.BIRTHDAY_HINT, "birthday")
     except _Mixed:
-        return Hint(cli_text.LETTERS_HINT)
+        return Hint(cli_text.LETTERS_HINT, "children")
 
 
 def _circumstance(text: str) -> Found | Hint:
@@ -1451,29 +1478,29 @@ _KIND_OF: Final[dict[str, tuple[str, str | None]]] = {
 }
 
 
-def answer(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
+def answer_to(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
     """The answer to a question of moss that is still open. `none`: there is nothing of that kind.
 
     Over MAX_SENTENCE characters it only gives the example. By the plan (D5) such a message is no answer at all: the
     caller looks at the length first.
     """
     if len(text) > MAX_SENTENCE:
-        return Hint(cli_text.ANSWER_HINTS[topic])
+        return Hint(cli_text.ANSWER_HINTS[topic], topic)
     cleaned = _clean(text)
     if topic in _CAN_BE_NONE and _is_none(topic, cleaned):
         return "none"
     if topic != "circumstances":
         cleaned = _to_the_point(cleaned)
-    refused = Hint(cli_text.ANSWER_HINTS[topic])
+    refused = Hint(cli_text.ANSWER_HINTS[topic], topic)
     contents: tuple[Fact | Rhythm | Stock | Detail, ...] = ()
     try:
         contents = _answered(topic, cleaned, today)
     except _Everyday as exc:
         refused = _everyday_hint(topic, str(exc.args[0])) or refused
     except _Birthday:
-        refused = Hint(cli_text.ANSWER_HINTS["birthday"])
+        refused = Hint(cli_text.ANSWER_HINTS["birthday"], "birthday")
     except _Mixed:
-        return Hint(cli_text.LETTERS_HINT)
+        return Hint(cli_text.LETTERS_HINT, topic)
     except _Unfit:
         pass
     if contents:
@@ -1591,12 +1618,12 @@ def _told(text: str) -> tuple[Fact, ...]:
     return tuple(c for c in read.contents if isinstance(c, Fact)) if isinstance(read, Found) else ()
 
 
-def _everyday_hint(topic: str | None, word: str) -> Hint | None:
+def _everyday_hint(topic: Topic | None, word: str) -> Hint | None:
     offered = cli_text.NAME_SENTENCES.get(topic or "")
-    if offered is None:
+    if topic is None or offered is None:
         return None
     named = word[0].upper() + word[1:]
-    return Hint(cli_text.EVERYDAY_HINT.format(word=word, sentence=offered.format(word=named)))
+    return Hint(cli_text.EVERYDAY_HINT.format(word=cli_text.quote(word), sentence=offered.format(word=named)), topic)
 
 
 # ---- fixed commands ----------------------------------------------------------------------------------------------
@@ -1617,6 +1644,10 @@ _WHAT: Final = re.compile(
 _ABOUT: Final = re.compile(r"\s+(?:über|ueber|von)\s+(?P<about>.+)", re.IGNORECASE)
 _ALL_OF_US: Final = _set("uns mich alles alle")
 _FORGET: Final = re.compile(r"(?:bitte\s+)?vergi(?:ss|ß)\b(?:\s+bitte\b)?(?P<rest>.*?)(?:,?\s*\bbitte)?", re.IGNORECASE)
+_TYPED: Final = re.compile(
+    r"(?:bitte\s+)?vergi(?:ss|ß)\s+(?:bitte\s+)?(?P<gone>.+)|was\s+wei(?:ß|ss|s)t\s+du\s+(?:über|ueber|von)\s+(?P<about>.+)",
+    re.IGNORECASE,
+)
 _BY_NUMBER: Final = re.compile(
     r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
     re.IGNORECASE,
@@ -1643,6 +1674,15 @@ def knows(text: str) -> Knows | None:
     return Knows(None if _key(about["about"]) in _ALL_OF_US else _trim(about["about"]))
 
 
+def behind_command(text: str) -> tuple[Literal["show", "forget"], str] | None:
+    """What stands behind `Vergiss` or `Was weißt du über`, as typed: it can be a stored text, letter by letter."""
+    asked = " ".join(_clean(text).split())
+    m = _TYPED.fullmatch(asked)
+    if m is None:
+        return None
+    return ("forget", m["gone"]) if m["gone"] else ("show", m["about"])
+
+
 def forget_wish(text: str) -> ForgetWish | Hint | None:
     """`Vergiss Filou`. "Vergiss nicht, ..." asks for the opposite and is none."""
     asked = _trim(_clean(text))
@@ -1663,8 +1703,13 @@ def forget_wish(text: str) -> ForgetWish | Hint | None:
         words, keys = words[1:], keys[1:]
     name = " ".join(words)
     if not words or len(name) > MAX_NAME or keys[0] in ("alles", "alle") or any(k in _NO_NAME for k in keys):
-        return Hint(cli_text.FORGET_HINT)
+        return Hint(cli_text.FORGET_HINT, "children")
     return ForgetWish(name=name)
+
+
+def how_to_tell() -> Hint:
+    """If Claude understood that there is something to remember: the sentences this file can read."""
+    return Hint(cli_text.HOW_TO_TELL_TEXT, "animals")
 
 
 def is_command(text: str) -> bool:
@@ -1708,7 +1753,7 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
     elif isinstance(content, Stock):
         counted = "heute" if content.counted_on == today else f"am {content.counted_on:%d.%m.%Y} noch"
         text = cli_text.STOCK_TEXT.format(
-            label=content.label,
+            label=cli_text.quote(content.label),
             counted=counted,
             amount=_shown_number(content.amount),
             per_day=_shown_number(content.per_day),
@@ -1716,34 +1761,61 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
             buffer=content.buffer_days,
         )
     elif content.kind == "person":
-        return _describe_person(content, own)
+        text = _describe_person(content, own)
     else:
-        first, _, rest = content.name.partition(" ")
-        if content.kind == "institution" and rest and _is_institution(_key(first)):
-            whose = "Euer" if _MALE.fullmatch(_key(first)) else "Eure"
-            return f"{whose} {first} heißt „{rest}“."
-        text = cli_text.FACT_TEXTS[content.kind].format(name=content.name)
-        health = health and content.kind == "circumstance"
+        text = cli_text.FACT_TEXTS[content.kind].format(name=cli_text.quote(content.name))
+        # the parts of the name that the reader adds by itself follow from what is shown
+        others = () if content.nicknames == _second_names(content.name) else content.nicknames
+        if details := _details(content, others):
+            text = f"{text.removesuffix('.')}, {', '.join(details)}."
+        health = health and content.kind != "practice"  # a practice never goes out in any case
     return text + (cli_text.NEVER_SENT_NOTE if health else "")
 
 
+def describe_before(
+    was: Fact | Rhythm | Stock, new: Fact | Rhythm | Stock, *, today: date, own: bool | None = None
+) -> str:
+    """What is stored so far, below what is to replace it. Of a rhythm only the days, if they are what changes."""
+    if isinstance(was, Stock):
+        return cli_text.STOCK_BEFORE_TEXT.format(
+            amount=_shown_number(was.amount), day=f"{was.counted_on:%d.%m.%Y}", per_day=_shown_number(was.per_day)
+        )
+    if isinstance(was, Rhythm) and isinstance(new, Rhythm) and _cadence_text(was) != _cadence_text(new):
+        return _cadence_text(was) + "."
+    return describe(was, health=False, today=today, own=own)
+
+
 def _describe_person(person: Fact, own: bool | None) -> str:
-    called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
+    called, *others = person.nicknames or ("",)
+    called = called.removesuffix(" " + person.name) if called.endswith(" " + person.name) else ""
+    if _group(_key(called)) != person.role:  # only a word of the family stands outside the quotation marks
+        called, others = "", [*person.nicknames]
     if person.role != "parent":
         role = cli_text.ROLE_TEXTS[person.role or "other"]
     elif own is None:
         raise ValueError("own is missing")
     else:
         role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
-    parts = [person.name, called or role]
-    if person.born_on is not None:
-        parts.append(f"geboren am {person.born_on:%d.%m.%Y}")
-    measured = "" if person.measured_on is None else f" (gemessen am {person.measured_on:%d.%m.%Y})"
-    if person.shoe_size is not None:
-        parts.append(f"Schuhgröße {person.shoe_size}{measured}")
-    if person.foot_length_mm is not None:
-        parts.append(f"Fuß {person.foot_length_mm} mm{measured}")
-    return ", ".join(parts) + "."
+    parts = [cli_text.quote(person.name), called or role]
+    return ", ".join([*parts, *_details(person, others)]) + "."
+
+
+def _details(fact: Fact, others: Sequence[str]) -> list[str]:
+    """Everything stored besides the name and the kind: a yes must not store what the question does not show."""
+    parts = [f"auch {' und '.join(cli_text.quote(name) for name in others)}"] if others else []
+    if fact.born_on is not None:
+        parts.append(f"geboren am {fact.born_on:%d.%m.%Y}")
+    measured = "" if fact.measured_on is None else f"gemessen am {fact.measured_on:%d.%m.%Y}"
+    sizes = []
+    if fact.shoe_size is not None:
+        sizes.append(f"Schuhgröße {fact.shoe_size}")
+    if fact.foot_length_mm is not None:
+        sizes.append(f"Fuß {fact.foot_length_mm} mm")
+    if fact.foot_width_mm is not None:
+        sizes.append(f"Fußbreite {fact.foot_width_mm} mm")
+    if not sizes:
+        return [*parts, measured] if measured else parts
+    return [*parts, *(f"{size} ({measured})" if measured else size for size in sizes)]
 
 
 def _describe_rhythm(rhythm: Rhythm) -> str:
@@ -1758,20 +1830,19 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
     else:
         report = cli_text.REPORT_DAYS_TEXT.format(days=rhythm.lead_days, clock=f"{rhythm.at:%H:%M}")
     return cli_text.RHYTHM_TEXT.format(
-        text=rhythm.text, cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
+        text=cli_text.quote(rhythm.text), cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
     )
 
 
 # ---- the places where `chat.py` calls this file ------------------------------------------------------------------
-# `conn` is the open database and `answered` a `confirm.Answer`. Both are only `object` as long as nothing here uses
-# them, because the reading part of this file imports neither a database nor `confirm`.
+# They hold no rule of their own: what needs the database is in `chat_family`.
 
 # What Claude may understand that this file answers. `chat.py` takes the owner of every intent from here.
 INTENTS: Final = ("wissen eintragen", "wissen zeigen", "vergessen")
 
 
 def claim(
-    conn: object,
+    conn: sqlite3.Connection,
     member_id: int,
     text: str,
     now: int,
@@ -1780,13 +1851,14 @@ def claim(
 ) -> str | None:
     """The answer to a whole message this file knows by itself, after `chat_plans.claim`. None: not ours.
 
-    A bare `ja` or `nein` and the fixed words never come here. The rest is as in `chat_plans.claim`.
+    A bare `ja` or `nein` comes here if it answered nothing, and `ok` if a question was let go just before. The other
+    fixed words never do. The rest is as in `chat_plans.claim`.
     """
-    return None
+    return chat_family.claim(conn, member_id, text, now)
 
 
 def handle(
-    conn: object,
+    conn: sqlite3.Connection,
     member_id: int,
     text: str,
     now: int,
@@ -1798,22 +1870,21 @@ def handle(
 
     It may store a question with `confirm.ask`. If it raises, that question is gone again.
     """
-    return cli_text.NOT_YET_TEXT
+    return chat_family.handle(conn, member_id, now, wish)
 
 
-HOLD_IS_A_STAND_IN: Final = True  # goes with part V9; a test keeps it off `main`
-
-
-def hold(conn: object, member_id: int, text: str, now: int) -> str | None:
+def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
     """The reply to a text that must not go to Claude now: it may hold a name the filter does not know. None: it may go.
 
     Called directly before every text of a parent that is on its way to Claude, whatever was decided before.
     """
-    return None
+    return chat_family.hold(conn, member_id, text, now)
 
 
-def ask_word(conn: object, member_id: int, words: Sequence[str], question_open: bool, now: int) -> str | None:
-    """A question below the reply about one of the words the filter did not know, as typed.
+def ask_word(
+    conn: sqlite3.Connection, member_id: int, words: Sequence[str], question_open: bool, now: int, text: str = ""
+) -> str | None:
+    """A question below the reply about one of the words the filter did not know, as typed. `text`: the message.
 
     Called once for every message that got past the filter, also with no word. `question_open`: the reply
     itself asks something, or an offer or a question of this parent waits. Then ask nothing: a new question would take
@@ -1821,13 +1892,19 @@ def ask_word(conn: object, member_id: int, words: Sequence[str], question_open: 
 
     The words are from a message of this parent, so they are private to this parent: never show or store them for both.
     """
-    return None
+    return chat_family.ask_word(conn, member_id, words, question_open, now, text)
 
 
-def after(conn: object, member_id: int, answered: object, now: int) -> str | None:
-    """As `chat_plans.after`, and only if that one had nothing to say."""
-    return None
+def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
+    """As `chat_plans.after`, and only if that one had nothing to say. After forgetting, also of a reminder,
+    and after the yes to a fact always."""
+    return chat_family.after(conn, member_id, answered, now)
 
 
-def stop_asking(conn: object, member_id: int, now: int | None = None) -> None:
-    """End the open round of questions for this member."""
+def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None = None) -> None:
+    """End the open round of questions for this member. Without an open question nothing changes.
+
+    A question that is pushed aside does not count as put, so that it comes again. Only with `now` can moss see that it
+    had run out before, and then it counts.
+    """
+    chat_family.stop_asking(conn, member_id, now)

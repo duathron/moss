@@ -1151,11 +1151,13 @@ def _front(s: str, start: int, end_of_all: int, floor: int, index: _Index) -> in
     """Where an address starts, for every pattern. A match only offers a start: the words in front of the street decide.
 
     Whatever hyphens join to the street word belongs to it. A dash joins only a name, or anything where it stands in
-    front of the street word itself too. Behind a blank, `_belongs_to_a_street` decides word by word.
+    front of the street word itself too. Behind a blank, `_belongs_to_a_street` decides word by word. The small words of
+    a match go along only if nothing but the street stands behind them, so "Bei" and "Mika" stay out of "Bei Mika Lange
+    Straße 5".
     """
     streets = list(_STREET_WORD.finditer(s, start, end_of_all))
-    # "im Kneller-Hof", "12 Gartenstraße" and "Nr. 12, Gartenstraße" are whole
-    if _fold(_next_word(s, start)) in _FUNCTION_WORDS or s[start].isdigit() or _SURE_NUMBER.match(s, start):
+    # "12 Gartenstraße" and "Nr. 12, Gartenstraße" are whole
+    if s[start].isdigit() or _SURE_NUMBER.match(s, start):
         streets = []
     core = streets[-1].start() if streets else start
     lone = bool(streets) and _LONE.match(streets[-1].group()) is not None
@@ -1166,15 +1168,17 @@ def _front(s: str, start: int, end_of_all: int, floor: int, index: _Index) -> in
     # beyond the match only a street with a hyphen goes on, in small letters only behind "in der" and the like
     small = _SMALL_IN_FRONT.search(s, max(floor, at - 90), at) if chain else None
     reach = min(start, small.start("words")) if small is not None else start
-    named, adjective = not lone or at < core, False
+    named, adjective, small_words = not lone or at < core, False, False
     while (found := _WORD_IN_FRONT.search(s, max(floor, at - 40), at)) is not None:
         begin, word = found.start("word"), found["word"]
         if begin < reach and not (chain and word[0].isupper()):
             break
         first = _joined_front(s, begin, floor, False)
-        if not named and _fold(word) in _FUNCTION_WORDS:
-            return first  # "Am Markt 3"
-        if not adjective and _is_adjective(word):
+        if begin >= start and _fold(word) in _FUNCTION_WORDS:
+            small_words = True  # "Am Markt 3", "In der Alten Gasse 4": only such words may stand in front of them
+        elif small_words:
+            break
+        elif not adjective and _is_adjective(word):
             adjective = True
         elif not _belongs_to_a_street(s, first, found.end("word"), floor, index, named):
             break

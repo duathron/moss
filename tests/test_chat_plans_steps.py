@@ -1377,6 +1377,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.prepare",
         "thinking.days_in",
         "thinking.day_text",
+        "thinking.spans_in",
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()

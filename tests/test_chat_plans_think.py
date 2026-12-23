@@ -193,6 +193,59 @@ def test_a_present_for_the_other_parent_becomes_private(say: Chat, claude: Fake)
     assert "Ring holen" not in texts and any(stored(say.conn, n, M1).private for n in mine)
 
 
+PRESENTS = ("Ich schenke Papa ein Fahrrad", "Das Geschenk für Papa ist ein Fahrrad", "Wir schenken ihm ein Fahrrad")
+
+
+@pytest.mark.parametrize("way", ["antwort {}: {}", "b: {1}", "{1}"])
+@pytest.mark.parametrize("text", PRESENTS)
+def test_an_answer_about_a_present_never_comes_to_a_plan_for_both(say: Chat, claude: Fake, text: str, way: str) -> None:
+    """Also if Claude forgets the mark: the words never reach it."""
+    claude.answers.append(
+        answer(titel="Geburtstag Papa", anlass="Geburtstag", fragen=[question("Wo?"), question("Wer kommt?")])
+    )
+    say("plane Geburtstag von Papa am 20.2.")
+    [number] = open_plans(say.conn, M2)
+    sent = len(claude.sent)
+    reply = say(way.format(number, text))
+    assert "Geschenk" in reply and "könnt ihr beide lesen" in reply and "Notiert" not in reply
+    assert chat_plans._answers(M1) == {}
+    assert say("fertig").startswith("Du hast noch nichts geantwortet.") and len(claude.sent) == sent
+
+
+def test_an_answer_that_only_may_be_about_a_present_is_noted_the_second_time(say: Chat, claude: Fake) -> None:
+    number = started(say, claude)
+    again = f"antwort {number}: Wir schenken ihm ein Fahrrad"
+    assert say("Wir schenken ihm ein Fahrrad").endswith(f"Soll es trotzdem hinein, schreib: {again}")
+    say("Hilfe")
+    assert "Notiert" not in say(again)  # only right after the question
+    assert say(again).startswith("Notiert für „Theater“")
+
+
+@pytest.mark.parametrize("text", ["8 Kinder", "Papa holt den Kuchen", "Das Geschenk für Mika ist ein Roller"])
+def test_an_everyday_answer_is_noted_at_once(say: Chat, claude: Fake, text: str) -> None:
+    number = started(say, claude)
+    assert say(f"antwort {number}: {text}").startswith("Notiert für „Theater“")
+
+
+def test_an_answer_to_a_private_plan_may_be_about_a_present(say: Chat, claude: Fake) -> None:
+    claude.answers.append(answer(fragen=[]))
+    say("plane privat Theater am 20.2.")
+    [number] = open_plans(say.conn)
+    assert say(f"antwort {number}: {PRESENTS[0]}").startswith("Notiert für „Theater“")
+
+
+def test_answers_to_a_private_plan_do_not_go_along_when_it_is_shared(say: Chat, claude: Fake) -> None:
+    claude.answers.append(answer(fragen=[]))
+    say("plane Theater für Papa heimlich am 20.2.")
+    [number] = open_plans(say.conn)
+    say(f"antwort {number}: Er soll es nicht vorher erfahren")
+    sent = len(claude.sent)
+    reply = say(f"gemeinsam {number}")
+    assert "Was du dazu geantwortet hast, war nur für dich: Ich habe es gestrichen." in reply
+    assert chat_plans._answers(M1) == {} and say("fertig").startswith("Du hast noch nichts geantwortet.")
+    assert len(claude.sent) == sent
+
+
 def test_what_is_only_for_the_other_parent_is_not_mentioned(say: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
     number = add(say.conn, plan("Frumselfest"), by=M2, private=True)
     result = thinking.Result(
@@ -279,6 +332,87 @@ def test_a_long_list_of_steps_is_not_lost_when_claude_fails(say: Chat, claude: F
 
 def test_a_private_regular_order_is_asked_before_claude(say: Chat, claude: Fake) -> None:
     assert say("plane privat jeden Montag Turnen").endswith("Nur für dich geht es nicht.") and claude.sent == []
+
+
+# ---- after the Skeptic: a time of several days, one word, a letter that waits ----
+
+SPAN = "plane Urlaub an der Ostsee vom 7.8. bis 21.8."
+
+
+@pytest.mark.parametrize("reason", ["off", "budget"])
+def test_a_time_of_several_days_is_kept_without_claude(say: Chat, monkeypatch: pytest.MonkeyPatch, reason: Any) -> None:
+    monkeypatch.setattr(thinking, "think", lambda *_, **__: thinking.Result(reason))
+    for text in (SPAN, "plane Zelten vom 7. bis 21.8.: Zelt holen bis 1.8.", "plane Zirkus 7.8. - 21. August"):
+        say(text)
+        found = content(say.conn, max(open_plans(say.conn)))
+        assert (found.target_on, found.end_on) == (date(2027, 8, 7), date(2027, 8, 21)), text
+        assert found.title in ("Urlaub an der Ostsee", "Zelten", "Zirkus")
+
+
+def test_the_command_moss_writes_for_several_days_has_the_last_one(say: Chat) -> None:
+    say.engine = None
+    reply = say("plane Urlaub vom 7.8. bis 21.8. Koffer packen")
+    way = "plane Urlaub am 07.08. bis 21.08.: Koffer packen"
+    assert way in reply
+    say(way)
+    [number] = open_plans(say.conn)
+    assert content(say.conn, number).end_on == date(2027, 8, 21)
+    assert "Welcher Tag?" in say("plane Elternabend")
+
+
+def test_the_end_of_a_time_is_no_missed_deadline(say: Chat, claude: Fake) -> None:
+    claude.answers += [answer(zieltag="2027-08-07", fragen=[])] * 2
+    reply = say(SPAN)
+    found = content(say.conn, open_plans(say.conn)[-1])
+    assert (found.target_on, found.end_on, found.questions) == (date(2027, 8, 7), date(2027, 8, 21), ())
+    assert "Frist" not in reply and "21.08." in reply
+    reply = say("plane Zelten vom 7.8. bis 21.8., Anmeldung bis 3.6.")  # null control: another day is still named
+    assert "03.06." in reply and "Frist" in reply
+
+
+def test_one_word_and_a_name_find_the_stored_birthday(say: Chat, claude: Fake) -> None:
+    claude.answers += [answer(fragen=[]), answer(fragen=[])]
+    say("plane Mikas Geburtstag")
+    say("plane Geburtstag Mika")
+    assert claude.sent[0].birthday is not None and claude.sent[1].birthday == claude.sent[0].birthday
+
+
+def test_a_letter_waits_until_it_is_planned(say: Chat, claude: Fake) -> None:
+    say(LETTER)
+    assert "später noch einmal mit: plane das" in say("plane das")  # Claude is away: no answer is prepared
+    say("Hilfe")
+    say("Danke dir")
+    claude.answers.append(answer(fragen=[]))
+    assert say("plane das").startswith("Vorschlag ") and "gehen wir ins Theater" in claude.text
+    say("Hilfe")
+    assert say("plane das").startswith("Welchen Text meinst du?")
+
+
+def test_a_new_long_text_takes_the_place_of_the_letter(say: Chat, claude: Fake) -> None:
+    say(LETTER)
+    say("plane das")
+    say("Liebe Eltern,\nam 5.3. ist Flohmarkt in der Turnhalle.")
+    say("Danke dir")
+    sent = len(claude.sent)
+    say("plane das")
+    assert "Theater" not in "".join(t for one in claude.sent[sent:] for t in one.texts)
+
+
+def test_moss_tells_what_to_do_with_a_forwarded_text(say: Chat, claude: Fake) -> None:
+    hint = "Soll ich aus dem Text einen Plan machen, dann schreib: plane das"
+    assert say(LETTER).endswith(f"\n{hint}")
+    claude.answers.append(answer(fragen=[]))
+    assert say("plane das").startswith("Vorschlag ")
+    assert hint not in say("Wie geht es dir?")
+    say.engine = None  # there is nobody who could read it
+    assert hint not in say(LETTER)
+
+
+def test_after_another_question_of_moss_nothing_is_an_answer_to_the_plan(say: Chat, claude: Fake) -> None:
+    started(say, claude)
+    assert say("im Garten").startswith("Notiert")
+    chat_plans.end_talk(M1)
+    assert not chat_plans.in_talk(M1, NOW) and "Notiert" not in say("mit acht Kindern")
 
 
 # ---- `plane das` ----
@@ -768,6 +902,50 @@ def test_the_hold_stops_a_message_before_it_leaves_or_is_stored(
     assert say(text.format(number)) == "Wer ist das?"
     assert len(asked) == 1 and len(claude.sent) == sent and len(say.waits) == 1
     assert dump(say.conn) == before and chat_plans._answers(M1) == {}
+
+
+def test_an_answer_passes_the_hold_again_before_it_is_sent(
+    say: Chat, claude: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Since it was noted, moss may have asked for a name, or a name was forgotten."""
+    number = started(say, claude)
+    say("a: im Garten")
+    say(f"antwort {number}: Wolke kommt auch")
+    before, sent = dump(say.conn), len(claude.sent)
+    with monkeypatch.context() as m:
+        m.setattr(chat_facts, "hold", lambda _c, _m, said, _n: "Wer ist das?" if said == "Wolke kommt auch" else None)
+        assert say("fertig") == ("Wer ist das?\nDeine Antworten zu „Theater“ bleiben notiert. Danach: fertig")
+        assert len(claude.sent) == sent and dump(say.conn) == before
+    claude.answers.append(answer(fragen=[]))
+    say("fertig")
+    assert len(claude.sent) == sent + 1 and "Garten" in claude.text and "Wolke kommt auch" in claude.text
+
+
+REMINDER = "Erinnere mich morgen um 8 Uhr an Wolke"  # the code reads it, and as a message of its own it stays here
+
+
+@pytest.mark.parametrize(
+    "texts", [["antwort {}: " + REMINDER, "fertig"], ["plane " + REMINDER], ["vorbereiten {}: " + REMINDER]]
+)
+def test_the_real_hold_lets_no_reminder_pass_on_its_way_to_claude(say: Chat, claude: Fake, texts: list[str]) -> None:
+    number = started(say, claude)
+    sent = len(claude.sent)
+    say("Filou ist unser Hund")
+    first, *others = [say(text.format(number)) for text in texts]
+    assert "nichts davon gespeichert" in first and len(claude.sent) == sent
+    assert not chat_plans._answers(M1) and "Wolke" not in "".join([*others, *dump(say.conn)])
+    assert say(REMINDER).startswith("Erinnerung am ")
+
+
+def test_the_real_hold_ends_by_itself_after_a_name_got_its_yes(say: Chat, claude: Fake) -> None:
+    number = started(say, claude)
+    say("Unser Kind heißt Greta")
+    say("ja")
+    for delay in (60, 300, 590):
+        reply = say(f"antwort {number}: 8 Kinder", delay=delay)
+        assert "nichts davon gespeichert" in reply and "heißt" not in reply and "Ich warte" not in reply
+    say(f"antwort {number}: 8 Kinder", delay=661)
+    assert chat_plans._answers(M1) == {number: ["8 Kinder"]}
 
 
 def test_the_hold_sees_a_letter(say: Chat, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:

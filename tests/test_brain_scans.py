@@ -416,7 +416,6 @@ SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: 
 # (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
 # Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
 WITHOUT_HOLD: dict[tuple[str, str], str] = {
-    ("chat_plans.py", "_think_again"): "the answers were held back before they were noted, and `denk` has no text",
     ("__main__.py", "ahead"): "the outlook of the week reads the calendar and what is stored, never a message",
 }
 
@@ -452,6 +451,15 @@ def _held(first: ast.stmt, then: ast.stmt) -> str | None:
     call, is_set = first.value, f"{ast.unparse(first.targets[0])} is not None"
     asks = ast.unparse(call.func) == "chat_facts.hold" and ast.unparse(then.test) == is_set and len(call.args) == 4
     return ast.unparse(call.args[2]) if asks and isinstance(then.body[-1], ast.Return) else None
+
+
+def _each_held(loop: ast.stmt) -> str | None:
+    """`replies` of `for reply in replies:` with the hold for each `reply`, or a text of it, and nothing else in it."""
+    if not (isinstance(loop, ast.For) and len(loop.body) == 2 and not loop.orelse):
+        return None
+    text = _held(loop.body[0], loop.body[1])
+    names = {n.id for n in ast.walk(ast.parse(text or "", mode="exec")) if isinstance(n, ast.Name)}
+    return ast.unparse(loop.iter) if ast.unparse(loop.target) in names else None
 
 
 def _changes(node: ast.AST, text: str) -> bool:
@@ -490,6 +498,8 @@ def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
             for i, item in enumerate(items):
                 if i > 1 and isinstance(item, ast.stmt):
                     now = _held(items[i - 2], items[i - 1]) or now
+                if i > 0 and isinstance(item, ast.stmt):
+                    now = _each_held(items[i - 1]) or now
                 if now is not None and isinstance(item, ast.AST) and _changes(item, now):
                     now = None
                 if isinstance(item, ast.AST):
@@ -509,6 +519,7 @@ def test_hold_stands_before_every_way_to_claude() -> None:
 
 HOLD = "held = chat_facts.hold(c, m, text, now)\n    if held is not None:\n        return held\n    "
 IN_A_BRANCH = HOLD.replace("\n", "\n    ")
+EACH = f"for text in texts:\n        {IN_A_BRANCH.rstrip()}\n    "
 
 
 @pytest.mark.parametrize(
@@ -539,6 +550,11 @@ IN_A_BRANCH = HOLD.replace("\n", "\n    ")
         (f"def f(c):\n    {HOLD}def g():\n        return brain.understand(text)\n    return g\n", True),
         (f"def f(c):\n    x = brain.understand(text)\n    {HOLD}return x\n", True),
         ("def f(c):\n    chat_facts.hold(c)\n    pass\n    return brain.understand(text)\n", True),
+        (f"def f(c):\n    {EACH}return brain.understand(texts)\n", False),
+        (f"def f(c):\n    {EACH}return brain.understand(others)\n", True),
+        (f"def f(c):\n    {EACH}texts = c\n    return brain.understand(texts)\n", True),
+        (f"def f(c):\n    {EACH.replace('for text', 'for one')}return brain.understand(texts)\n", True),
+        (f"def f(c):\n    {EACH.replace('return held', 'break')}return brain.understand(texts)\n", True),
         (f"def f(c):\n    if c:\n        {IN_A_BRANCH}pass\n    return brain.understand(text)\n", True),
     ],
 )

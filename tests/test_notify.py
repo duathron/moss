@@ -6,6 +6,7 @@ P1, P4 and X6 of the plan. Looked at are the messages that went out and the stor
 
 import ast
 import logging
+import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, time, timedelta
@@ -20,7 +21,7 @@ from test_agenda import MINE, add, at, d, idea, propose, todo
 from moss import agenda, app, briefing, chat, checkups, confirm, lookahead, memory, notify, scheduler, state, thinking
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
-from moss.cli_text import NOT_OPEN_TEXT
+from moss.cli_text import NOT_OPEN_TEXT, USEFUL_THANKS_TEXT
 from moss.lookahead import Thinking
 from moss.memory import Word
 from moss.notify import Round
@@ -558,6 +559,17 @@ def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arriv
     ]
     assert live.mark(f"daily-{M1}") == "2027-02-09"
     assert len(live.to(M2)) == 2
+
+
+@pytest.mark.parametrize(("place", "stored"), [(1, "1"), (2, "0")])
+@pytest.mark.parametrize("when", ["02-07 18:05", "02-08 07:00"])
+def test_w8_the_answers_that_the_week_asks_for_count(live: Live, when: str, place: int, stored: str) -> None:
+    live.go("02-07 18:00")
+    text = next(text for who, _, text in live.sent if who == M1)
+    said = re.search(r"Antworte: (.+) oder (.+)\.$", text)
+    assert said is not None
+    [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), said[place]), at(when))
+    assert (reply.text, live.mark("success-2027-05")) == (USEFUL_THANKS_TEXT, stored)
 
 
 @pytest.mark.parametrize("last", [None, "2027-01-31"])

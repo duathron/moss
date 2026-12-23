@@ -16,6 +16,7 @@ from typing import Final, Literal
 from moss import agenda, chat_facts, chat_plans, memory, store
 from moss.agenda import Item
 from moss.chat_plans import day_words
+from moss.cli_text import quote
 from moss.memory import Fact, Plan, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
 from moss.thinking import Leftover
@@ -54,13 +55,6 @@ def appointments(conn: sqlite3.Connection, member_id: int, first: date, last: da
 
 
 # ---- words -------------------------------------------------------------------------------------------------------
-
-_NO_MARKS: Final = dict.fromkeys(map(ord, '„“”"'))
-
-
-def quote(text: str) -> str:
-    """Stand-in for `cli_text.quote` of part V9, word for word: once that is merged, import it and delete this one."""
-    return f"„{text.translate(_NO_MARKS)}“"
 
 
 def _titles(found: Sequence[str]) -> str:

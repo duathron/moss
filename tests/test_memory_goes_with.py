@@ -263,6 +263,12 @@ def test_f22_the_check_ups_stay_when_the_person_is_no_child(w: World) -> None:
 # F23
 
 
+def ordinary(w: World) -> list[str]:
+    """Every word confirmed as ordinary, whoever did it: more than the list of one parent, so the harder case."""
+    found = {e.id: e.content for who in (M1, M2) for e in memory.entries(w.conn, who, "word", "active")}
+    return [content.word for content in found.values() if isinstance(content, Word)]
+
+
 def hidden(w: World, text: str) -> bool:
     """Does the filter hide the name in `text` from Claude, with the words confirmed so far?"""
     piece = privacy.Piece(text=text, private=False, health=False, creator=M1)
@@ -270,7 +276,7 @@ def hidden(w: World, text: str) -> bool:
         "wochenausblick",
         (piece,),
         names=(),
-        plain_words=memory.plain_words(w.conn),
+        plain_words=ordinary(w),
         asked_by=None,
         today=date(2027, 1, 17),
         birthday=None,
@@ -306,6 +312,25 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("place", "Im Winkel", "Winkel", True),
         ("institution", "Kita Sonnenschein", "Sonnenschein", True),
         ("practice", "Praxis Dr. Weiß", "Weiss", True),
+        ("person", "Jörg", "Joerg", True),
+        ("person", "Joerg", "JÖRG", True),
+        ("person", "Jörg", "Jorg", False),
+        ("person", "Mia Strauß", "Strauss", True),
+        ("person", "Mia Strauss", "Strauß", True),
+        ("animal", "Struppi", "Struppis", True),
+        ("animal", "Struppi", "Struppi's", True),
+        ("animal", "Struppi", "Struppichen", True),
+        ("animal", "Struppi", "Struppigeburtstag", True),
+        ("animal", "Struppi", "Strupp", False),
+        ("person", "Anna-Lena", "Annalena", True),
+        ("person", "Anna-Lena", "Lenas", True),
+        ("person", "Jonas", "Jona", False),
+        ("person", "Jona", "Jonas", True),  # the filter reads it as "belongs to Jona"
+        ("person", "Rosen", "Rose", False),
+        ("person", "Rose", "Rosen", True),
+        ("person", "Rose", "Rosine", False),
+        ("person", "Mia Schule", "Schule", True),  # for a person it is a surname
+        ("institution", "Kita Sonnenschein", "Kita", False),  # says what it is, not which one
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
 )
@@ -328,6 +353,76 @@ def test_f23_a_word_of_another_name_stays(w: World, other: tuple[str, tuple[str,
     active(w.conn, Fact("circumstance", "Mika und Muster"))  # a sentence is no name
     forget(w, mika)
     assert left(w, [family, own]) == [family]
+
+
+@pytest.mark.parametrize(
+    ("name", "other", "word"),
+    [("Jörg", "Joerg Muster", "Joerg"), ("Jona", "Jonas", "Jonas"), ("Anna-Lena", "Lena", "Lenas")],
+)
+def test_f23_a_word_of_another_name_stays_in_every_spelling(w: World, name: str, other: str, word: str) -> None:
+    first, _second = active(w.conn, person(name, nicknames=())), active(w.conn, person(other, nicknames=()))
+    answer = active(w.conn, Word(word))
+    forget(w, first)
+    assert left(w, [answer]) == [answer]
+
+
+@pytest.mark.parametrize(
+    ("name", "other", "word", "goes"),
+    [
+        ("Mika Koch", "Lena Koch", "Mika Koch", True),  # names the child, whoever else is called Koch
+        ("Mika Koch", "Lena Koch", "Koch Mika", True),
+        ("Mika Koch", "Lena Koch", "Kochs", False),
+        ("Anna-Lena", "Lena", "Anna-Lena", True),
+        ("Anna-Lena", "Lena", "Annalena", True),
+        ("Marie", "Rosemarie", "Rose Marie", False),  # one name, typed as two words
+        ("Struppi", "Struppi Muster", "Struppigeburtstag", False),
+        ("Jona", "Jonas", "Jonasgeburtstag", False),
+    ],
+)
+def test_f23_the_closer_name_decides(w: World, name: str, other: str, word: str, goes: bool) -> None:
+    first, _second = active(w.conn, person(name, nicknames=())), active(w.conn, person(other, nicknames=()))
+    answer = active(w.conn, Word(word))
+    forget(w, first)
+    assert left(w, [answer]) == ([] if goes else [answer])
+
+
+SPELLINGS = ("Jörg", "Joerg", "JÖRG", "Jörgs", "Joergs", "Jörg-Quimbel", "Quimbel", "Quimbels", "Gößmann", "Gössmann")
+
+
+def test_f23_a_forgotten_child_leaves_in_no_spelling(w: World) -> None:
+    """The whole way: the lists of the store go to the filter, before and after the yes."""
+
+    def leaves(text: str) -> list[str]:
+        """The spellings that go out in the clear."""
+        names = [privacy.Name("person", n.name, n.nicknames, "kind", n.born_on) for n in memory.names(w.conn)]
+        out = []
+        for spelling in SPELLINGS:
+            got = privacy.outgoing(
+                "wochenausblick",
+                [privacy.Piece(text=text.format(spelling), private=False, health=False, creator=M1)],
+                names=names,
+                plain_words=ordinary(w),
+                asked_by=None,
+                today=date(2027, 1, 17),
+                birthday=None,
+            )
+            assert isinstance(got, privacy.Filtered)
+            out += [spelling] if any(part in got.texts[0] for part in spelling.split("-")) else []
+        return out
+
+    lena = child(w, "Jörg-Quimbel Gößmann")
+    for spelling in SPELLINGS:
+        for who in (M1, M2):
+            flags: dict[str, Any] = {"created_by": who, "private": True, "health": False, "now": NOW}
+            number = memory.propose(w.conn, Word(spelling), **flags)
+            if number is not None:  # stored already, only in capitals
+                set_status(w.conn, number, "active")
+    assert len(ordinary(w)) == 2 * (len(SPELLINGS) - 2)  # "JÖRG" and "Gössmann" are stored with "Jörg" and "Gößmann"
+    for text in ("Kuchen für {}", "Kuchen für {} backen"):
+        assert leaves(text) == []
+    forget(w, lena)
+    for text in ("Kuchen für {}", "Kuchen für {} backen"):
+        assert leaves(text) == []
 
 
 def test_f23_the_words_of_other_things_stay(w: World) -> None:

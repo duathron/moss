@@ -607,6 +607,20 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
     return None
 
 
+def named_words(text: str, names: Sequence[Name]) -> set[int]:
+    """The words of the text (by number) in which the filter finds one of these names, in any spelling it knows:
+    "Joerg", "Jörgs" and "Jörggeburtstag" for "Jörg". For `memory`, when a name is forgotten."""
+    text = _normalize(text)
+    index, tokens = _Index(names), _tokens(text, ())
+    found: set[int] = set()
+    for i, token in enumerate(tokens):
+        if match := _match_name(text, tokens, i, index):
+            found.update(range(i, i + match.count))
+        elif _compound(text[token.start : token.end], index):
+            found.add(i)
+    return found
+
+
 # ---- patterns ---------------------------------------------------------------------------------------------------
 
 _D: Final = r"(?P<d>0?[1-9]|[12][0-9]|3[01])"

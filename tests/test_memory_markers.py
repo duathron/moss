@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
-from memory_world import TODAY, active, add, dump, person, plan, rhythm, shoes
+from memory_world import TODAY, active, add, dump, person, plan, rhythm, shoes, step
 from test_memory_steps import Failing
 
 from moss import checkups, confirm, memory
@@ -292,6 +292,34 @@ def test_m3_a_parent_changes_a_check_up_and_its_end_stays(w: World, end: date | 
     assert confirm.answer(w.conn, M1, f"ja {new}", at(START)).outcome == "not_open"
     copies = [e.content for e in memory.entries(w.conn, SHARED, "plan", "proposed")]
     assert [(c.title, c.end_on, c.origin) for c in copies if isinstance(c, Plan)] == [(mine.title, LATEST, "person")]
+
+
+@pytest.mark.parametrize("changes", [{"kind": "occasion"}, {"occasion": "Kinderarzt"}, {"about": 2}, {"about": None}])
+def test_m3_a_changed_check_up_is_still_this_check_up_of_this_child(w: World, changes: dict[str, Any]) -> None:
+    lena, _emil = child(w), active(w.conn, person("Emil", role="relative"))
+    (old,) = due(w)
+    mine = replace(content(w, old), title="Zum Kinderarzt", note="Impfpass", steps=(step("anrufen"),), **changes)
+    new = memory.propose_change(w.conn, M1, old, mine, health=False, now=at(START))
+    got = content(w, new)
+    assert (got.kind, got.occasion, got.about) == ("checkup", "U9", lena)
+    assert (got.title, got.note, [s.text for s in got.steps]) == ("Zum Kinderarzt", "Impfpass", ["anrufen"])
+    assert due(w) == ()
+    assert confirm.answer(w.conn, M1, f"nein {new}", at(START)).outcome == "rejected"
+    assert due(w, date(2027, 9, 5)) == ()
+
+
+def test_m3_a_check_up_with_another_occasion_is_free(w: World) -> None:
+    lena, emil = child(w), child(w, "Emil")
+    old = add(w.conn, plan(kind="checkup", occasion="Zahnarzt", about=lena), health=True)
+    mine = plan(kind="season", occasion="Kieferorthopäde", about=emil, end_on=date(2027, 5, 1), origin="text")
+    new = content(w, memory.propose_change(w.conn, M1, old, mine, health=False, now=NOW))
+    assert (new.kind, new.occasion, new.about, new.end_on, new.origin) == (
+        "season",
+        "Kieferorthopäde",
+        emil,
+        date(2027, 5, 1),
+        "text",
+    )
 
 
 def test_m3_moss_itself_changes_what_it_wants(w: World) -> None:

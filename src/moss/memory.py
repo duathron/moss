@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
-from moss import leakcheck, scheduler
+from moss import leakcheck, privacy, scheduler
 from moss.store import SCRUB_DUE
 from moss.store import scrub as scrub
 from moss.visible import plain
@@ -505,8 +505,8 @@ def propose_change(
     """A new proposal instead of `target`, with a new number.
 
     An open proposal is replaced at once. An active entry stays until the yes. Creator and private come from the old
-    one and cannot be passed; health can only be added. When a person changes a check-up, its end stays the latest day
-    the insurance pays for, and it is theirs from then on; for `SHARED` (moss itself) this does not hold.
+    one and cannot be passed; health can only be added. When a person changes a U or J check-up, it stays this
+    check-up of this child with its latest day, and is theirs from then on; not so for `SHARED` (moss itself).
     """
     _check_types(content, None, False, health, now)
     with _transaction(conn):
@@ -516,9 +516,11 @@ def propose_change(
         editing = is_open(old, now) and old.kind != "word" and _same_kind(old.content, content)
         if not editing and not _replaceable(old, content):
             raise EntryError from None
-        if actor != SHARED and isinstance(old.content, Plan) and isinstance(content, Plan):
-            if old.content.kind == "checkup":
-                content = replace(content, end_on=old.content.end_on, origin="person")
+        was = old.content
+        if actor != SHARED and isinstance(was, Plan) and isinstance(content, Plan):
+            if was.kind == "checkup" and was.occasion in CHECKUP_NUMBERS:
+                same = {"kind": was.kind, "occasion": was.occasion, "about": was.about, "end_on": was.end_on}
+                content = replace(content, **same, origin="person")
         replaces = old.replaces if editing else old.id
         number = _insert(conn, content, old.created_by, old.private, old.health or health, now, replaces)
         if editing:
@@ -634,32 +636,28 @@ def _shared_checkups(conn: sqlite3.Connection, child: int) -> list[tuple[int, st
     return rows.fetchall()
 
 
-def _phrase(text: str) -> str:
-    """The words of a text, folded, with a space around each: a name contains only whole parts of itself."""
-    return f" {' '.join(re.findall(r'\w+', leakcheck.fold(text)))} "
-
-
 def _same_words(conn: sqlite3.Connection, member_id: int, entry_id: int) -> list[int]:
-    """The word entries that are a part of this name (or of an open change of it) and of no other name. A circumstance
-    is a sentence and no name.
+    """The word entries with a part in which the filter finds this name (or an open change of it) and no other name.
+    A circumstance is a sentence and no name.
 
     A word stored as ordinary would let the forgotten name out to Claude. So every answered one goes, also a private
     one of the other parent. A question that is still open goes only if this person can see it.
     """
     going = _goes_with(conn, entry_id)
     mine, others = [], []
-    for number, name, nicknames in conn.execute(
-        "SELECT entry_id, name, nicknames FROM fact WHERE kind <> 'circumstance'"
+    for number, kind, name, nicknames in conn.execute(
+        "SELECT entry_id, kind, name, nicknames FROM fact WHERE kind <> 'circumstance'"
     ):
-        (mine if number in going else others).extend(_phrase(n) for n in (name, *_to_lines(nicknames)))
-    found = []
+        # to find a name the filter only asks whether it is a person's; every other kind is the same to it
+        listed = privacy.Name("person" if kind == "person" else "ort", name, _to_lines(nicknames), "", None)
+        (mine if number in going else others).append(listed)
     rows = conn.execute("SELECT w.entry_id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
-    for number, word, status in rows.fetchall():
-        part = _phrase(word)
-        if any(part in name for name in mine) and not any(part in name for name in others):
-            if status != "proposed" or entry(conn, member_id, number) is not None:
-                found.append(number)
-    return found
+    return [
+        number
+        for number, word, status in rows.fetchall()
+        if (status != "proposed" or entry(conn, member_id, number) is not None)
+        and privacy.named_words(word, mine) - privacy.named_words(word, others)
+    ]
 
 
 def _forget_entry(conn: sqlite3.Connection, member_id: int, found: Entry) -> None:

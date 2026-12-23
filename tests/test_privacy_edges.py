@@ -571,6 +571,55 @@ def test_null_control_an_amount_is_no_plate(text: str) -> None:
     assert out(text, names=()) == text
 
 
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("listed_first", [True, False])
+@pytest.mark.parametrize("child", ["Mila", "Mila Muster"])
+@pytest.mark.parametrize(
+    ("kind", "other"),
+    [
+        ("Tier", "Mila"),
+        ("Tier", "Mila Miez"),
+        ("Einrichtung", "Turnverein Mila"),
+        ("Ort", "Mila"),
+        ("Einrichtung", "Kita Mila"),
+    ],
+)
+def test_a_name_shared_with_a_person_protects_the_surname(
+    kind: str, other: str, child: str, listed_first: bool
+) -> None:
+    names = [Name("Person", child, (), "Kind", None), Name(kind, other, (), "", None)]
+    names = names if listed_first else names[::-1]
+    for text in ("Mila Fuchs kommt", "Fest bei Mila von Berg", "mila koch kommt"):
+        assert not re.search("Mila|Fuchs|Berg|koch", out(text, names=names)), text
+    # null control: only a surname is hidden behind the name, as behind the name of the child alone
+    assert out("Mila Schwimmkurs", names=names).endswith("_1 Schwimmkurs")
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_name_shared_by_an_animal_and_a_place_is_no_person() -> None:
+    """The null control of the test above: "Fuchs" is the animal there. Three owners, one of them a child, are one."""
+    animal, place = Name("Tier", "Mila", (), "", None), Name("Ort", "Mila", (), "", None)
+    child = Name("Person", "Mila", (), "Kind", None)
+    assert out("Mila Fuchs kommt", names=[animal, place]) == "UNBEKANNT_1 Fuchs kommt"
+    for names in ([animal, place, child], [child, animal, place], [animal, child, place]):
+        assert out("Mila Fuchs kommt", names=names) == "UNBEKANNT_1 UNBEKANNT_2 kommt"
+
+
+@pytest.mark.usefixtures("real_words")
+def test_persons_alone_keep_the_kind_of_a_shared_name() -> None:
+    child, aunt = Name("Person", "Mila Muster", (), "Kind", None), Name("Person", "Mila Kneller", (), "Verwandte", None)
+    assert out("Mila kommt", names=[child, aunt]) == "PERSON_1 kommt"
+    animal = Name("Tier", "Mila", (), "", None)
+    result = send("Mila kommt", names=[animal, child])
+    assert isinstance(result, Filtered) and privacy.restore(result, [("UNBEKANNT_1", 100)]) == ("Mila",)
+    assert out("Mila kommt", names=[animal, child, aunt]) == "UNBEKANNT_1 kommt"
+    # a whole name wins over a part of another one, unless only the part belongs to a person
+    whole = Name("Person", "Mila", (), "Kind", None)
+    assert out("Mila kommt", names=[whole, aunt]) == "KIND_1 kommt"
+    assert out("Mila kommt", names=[whole, Name("Einrichtung", "Kita Mila", (), "", None)]) == "KIND_1 kommt"
+    assert out("Mila kommt", names=[animal, Name("Ort", "Mila Miez", (), "", None)]) == "TIER_1 kommt"
+
+
 def test_a_shared_surname_comes_back_as_it_is_written() -> None:
     names = (person("Anna Müller", "Elternteil"), person("Tom Müller"))
     result = send("Müller und Frau Busse und Frau Buße", names=names)

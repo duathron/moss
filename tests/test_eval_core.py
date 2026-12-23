@@ -22,10 +22,8 @@ from typing import Any
 import netguard
 import pytest
 
-import moss.__main__ as entry
-from moss import release
+from moss import claude, release
 from moss.brain import Engine, Failure, Health, Reading
-from moss.llm import prompt_hash
 from moss.scheduler import TZ
 
 ROOT = Path(__file__).parent.parent
@@ -786,61 +784,7 @@ def test_e2b_route_of_is_total_over_the_counter_changes(core: ModuleType) -> Non
     assert core.route_of(SENTENCE, none, Failure("json"), NOW, core.Expect("offer")) == "failed"
 
 
-# ---- E3, E3b: one adapter builder, one clock -------------------------------------------------------------------------
-
-
-def test_e3_main_builds_the_adapter_with_build_adapter_and_the_eval_calls_the_same_function(
-    core: ModuleType, runner: ModuleType
-) -> None:
-    import ast
-
-    main_src = ast.parse((ROOT / "src" / "moss" / "__main__.py").read_text())
-    main_fn = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "main")
-    build_engine = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "build_engine")
-
-    def calls(fn: ast.FunctionDef) -> set[str]:
-        return {n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-
-    gate = next(n for n in ast.walk(main_src) if isinstance(n, ast.FunctionDef) and n.name == "open_gate")
-    # since 1e-2 `main` calls `open_gate`, which builds the adapter once (its prompt hash goes into the release check),
-    # and `main` hands that adapter to `build_engine`
-    assert "open_gate" in calls(main_fn) and "build_engine" in calls(main_fn)
-    assert "build_adapter" in calls(gate) and not calls(gate) & {"OllamaLlm", "SocketTransport"}
-    assert not calls(build_engine) & {"OllamaLlm", "SocketTransport", "build_adapter"}
-    assert not calls(main_fn) & {"OllamaLlm", "SocketTransport", "build_adapter"}
-    assert hasattr(entry, "build_adapter")
-    eval_src = (SCRIPTS / "eval_llm.py").read_text()
-    assert "entry.build_adapter" in eval_src and "OllamaLlm(" not in eval_src and "SocketTransport(" not in eval_src
-
-
-def test_e3_the_adapter_of_build_adapter_is_the_adapter_of_the_engine(core: ModuleType) -> None:
-    clock = Clock()
-    adapter = entry.build_adapter("http://127.0.0.1:18999", clock)
-    engine = entry.build_engine(
-        entry.build_adapter("http://127.0.0.1:18999", clock), release.Release("m", "a" * 64, "b" * 64, "synthetic", 30)
-    )
-    assert prompt_hash(adapter) == prompt_hash(engine.llm)
-    assert type(adapter) is type(engine.llm)
-
-
-def test_e3_the_runner_gets_its_adapter_from_entry_build_adapter(
-    core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[tuple[str, Any]] = []
-
-    def spy(url: str, clock: Any) -> Fake:
-        seen.append((url, clock))
-        return Fake(SMALL_READS)
-
-    monkeypatch.setattr(entry, "build_adapter", spy)
-    d = deps(runner, tmp_path, adapter=None, adapter_factory=None)
-    setfile = tmp_path / "set.jsonl"
-    setfile.write_bytes(set_bytes(SMALL_ROWS))
-    rc = runner.main(
-        ["--url", "http://127.0.0.1:18999", "--out", str(tmp_path / "out" / "a.json"), "--set", str(setfile)], d
-    )
-    assert rc == 0
-    assert [u for u, _ in seen] == ["http://127.0.0.1:18999"]
+# ---- E3b: one clock -------------------------------------------------------------------------
 
 
 def test_e3b_the_engine_clock_is_the_head_now_not_the_real_clock(core: ModuleType) -> None:
@@ -868,7 +812,7 @@ def test_e3b_the_same_relative_sentence_gives_the_same_relative_answer_on_two_da
 
 ART_CTX = {
     "commit": "c" * 40,
-    "model": "qwen3.8:27b",
+    "model": "claude-sonnet-5-6",
     "prompt_hash": "a" * 64,
     "src_sha256": "b" * 64,
     "judge_sha256": release.JUDGE_SHA256,  # `release.check` binds the judge hash since 1e-2
@@ -1115,7 +1059,6 @@ def test_e7_the_binding_covers_set_prompt_source_and_the_judge_code(core: Module
         judge_sha256="4" * 64,
         code_only=False,
         model="m:1",
-        url="u",
     )
     ref = core.ledger_bind(**base)
     for key, value in (
@@ -1125,7 +1068,6 @@ def test_e7_the_binding_covers_set_prompt_source_and_the_judge_code(core: Module
         ("judge_sha256", "9" * 64),
         ("code_only", True),
         ("model", "m:2"),
-        ("url", "v"),
     ):
         assert core.ledger_bind(**{**base, key: value}) != ref, key
     assert core.ledger_bind(**base) == ref
@@ -1247,12 +1189,11 @@ def test_e13_the_target_inside_the_repo_or_in_icloud_is_refused_after_realpath(
 
 def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any:
     base: dict[str, Any] = {
-        "adapter_factory": (lambda url, clock: adapter) if adapter is not None else None,
+        "adapter_factory": (lambda clock: adapter) if adapter is not None else None,
         "locked_set": lambda repo: set_bytes(SMALL_ROWS),
         "head_commit": lambda repo: "c" * 40,
         "src_hash": lambda: "b" * 64,
         "src_at_import": "b" * 64,
-        "prompt_hash": lambda a: "a" * 64,
         "clock": Clock(),
         "repo": tmp / "repo",
         "home": tmp / "home",
@@ -1261,7 +1202,7 @@ def deps(runner: ModuleType, tmp: Path, adapter: Any = None, **over: Any) -> Any
 
 
 def args(tmp: Path, *extra: str) -> list[str]:
-    return ["--url", "http://127.0.0.1:18999", "--out", str(tmp / "out" / "artifact.json"), *extra]
+    return ["--out", str(tmp / "out" / "artifact.json"), *extra]
 
 
 def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts(
@@ -1273,7 +1214,7 @@ def test_e4_a_run_over_the_locked_set_writes_a_closed_artifact_and_prints_counts
     art = json.loads((tmp_path / "out" / "artifact.json").read_bytes())
     assert set(art) == set(release.FIELDS) and art["set_kind"] == "synthetic" and art["code_only"] is False
     assert stat.S_IMODE(os.stat(tmp_path / "out" / "artifact.json").st_mode) == 0o600
-    got = release.check(json.dumps(art).encode(), "qwen3.8:27b", "a" * 64, "b" * 64)
+    got = release.check(json.dumps(art).encode(), claude.MODEL, "0" * 64, "b" * 64)
     assert isinstance(got, release.Refused) and got.reason == "verdict"  # a valid closed artifact; only n = 6 fails
     for line in out.out.splitlines() + out.err.splitlines():
         assert re.fullmatch(
@@ -1355,9 +1296,7 @@ def test_f4_an_out_path_equal_to_the_set_is_refused_and_the_set_stays(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     setfile, data = private_set(tmp_path)
-    refused_and_untouched(
-        runner, tmp_path, ["--url", "http://127.0.0.1:1", "--set", str(setfile), "--out", str(setfile)], setfile, data
-    )
+    refused_and_untouched(runner, tmp_path, ["--set", str(setfile), "--out", str(setfile)], setfile, data)
     assert "eval: output refused" in capsys.readouterr().err
     assert not Path(str(setfile) + ".ledger").exists()
 
@@ -1399,7 +1338,7 @@ def test_f4_an_out_path_that_reaches_the_set_through_a_symlinked_dir_is_refused(
     setfile, data = private_set(home)
     alias = tmp_path / "alias"
     alias.symlink_to(home, target_is_directory=True)
-    argv = ["--url", "http://127.0.0.1:1", "--set", str(setfile), "--out", str(alias / setfile.name)]
+    argv = ["--set", str(setfile), "--out", str(alias / setfile.name)]
     refused_and_untouched(runner, tmp_path, argv, setfile, data)
 
 
@@ -1443,7 +1382,7 @@ def test_e5b_a_broken_private_set_leaks_nothing_to_stdout_stderr_or_the_exit_mes
 def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
     core: ModuleType, runner: ModuleType, tmp_path: Path
 ) -> None:
-    def no_adapter(url: str, clock: Any) -> Any:
+    def no_adapter(clock: Any) -> Any:
         raise AssertionError("the adapter must not be built")
 
     seen: list[str] = []
@@ -1457,7 +1396,7 @@ def test_e8_code_only_connects_nowhere_asks_no_model_and_says_so(
     assert art["routes"]["llm"] == 0 and art["routes"]["llm_label"] == 0
 
 
-def test_e8_a_url_is_required_unless_code_only(
+def test_e8_without_code_only_the_command_line_has_no_model_yet(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rc = runner.main(["--out", str(tmp_path / "out" / "artifact.json")], deps(runner, tmp_path))
@@ -1907,11 +1846,11 @@ def test_p13_an_out_path_in_the_repo_or_in_icloud_is_refused_by_the_run(
     cloud.chmod(0o700)
     fine = tmp_path / "fine"
     fine.mkdir(mode=0o700)
-    argv = ["--url", "http://127.0.0.1:18999", "--out", str(fine / "a.json")]
+    argv = ["--out", str(fine / "a.json")]
     assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 0  # null control
     capsys.readouterr()
     for target in (tmp_path / "repo" / "a.json", cloud / "a.json"):
-        argv = ["--url", "http://127.0.0.1:18999", "--out", str(target)]
+        argv = ["--out", str(target)]
         assert runner.main(argv, deps(runner, tmp_path, Fake(SMALL_READS))) == 2
         assert "eval: output refused" in capsys.readouterr().err
         assert not target.exists()
@@ -1956,10 +1895,6 @@ def test_p13_another_set_starts_a_new_ledger(core: ModuleType, runner: ModuleTyp
     assert run_twice(runner, tmp_path, {}, other) is True
 
 
-def test_p13_another_prompt_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    assert run_twice(runner, tmp_path, {}, {"prompt_hash": lambda a: "c" * 64}) is True
-
-
 def test_p13_another_source_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
     other = {"src_at_import": "c" * 64, "src_hash": lambda: "c" * 64}
     assert run_twice(runner, tmp_path, {}, other) is True
@@ -1974,8 +1909,7 @@ def test_p13_another_judge_starts_a_new_ledger(
 
 
 def test_p13_another_mode_starts_a_new_ledger(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    same_prompt = {"prompt_hash": lambda a: "0" * 64}  # what the code-only run uses, so only the mode differs
-    assert run_twice(runner, tmp_path, same_prompt, same_prompt, first_extra=("--code-only",)) is True
+    assert run_twice(runner, tmp_path, {}, {}, first_extra=("--code-only",)) is True
 
 
 def test_p13_a_source_hash_that_cannot_be_read_is_a_refusal_not_a_crash(
@@ -1986,21 +1920,6 @@ def test_p13_a_source_hash_that_cannot_be_read_is_a_refusal_not_a_crash(
 
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(SMALL_READS), src_hash=broken)) == 2
     assert "eval: output refused" in capsys.readouterr().err
-
-
-def test_p14_build_adapter_gives_the_transport_the_clock_it_was_given(
-    core: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[Any] = []
-
-    class Spy:
-        def __init__(self, target: Any, clock: Any) -> None:
-            seen.append(clock)
-
-    monkeypatch.setattr(entry, "SocketTransport", Spy)
-    tick = Clock()
-    entry.build_adapter("http://127.0.0.1:18999", tick)
-    assert seen == [tick]
 
 
 # ---- fix r7: the close-gate findings ---------------------------------------------------------------------------------
@@ -2047,18 +1966,6 @@ def test_r7_1_null_control_a_run_that_died_still_resumes(core: ModuleType, runne
     assert asked(again, runner) == [r["text"] for r in SMALL_ROWS[3:] if r["text"] != "Hilfe"]  # rows 0-2 kept
 
 
-def test_r7_2_a_resume_against_another_server_asks_every_line_again(
-    core: ModuleType, runner: ModuleType, tmp_path: Path
-) -> None:
-    with pytest.raises(Crash):
-        runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
-    other = ["--url", "http://127.0.0.1:18998", "--out", str(tmp_path / "out" / "artifact.json")]
-    again = Fake(SMALL_READS)
-    assert runner.main(other, deps(runner, tmp_path, again)) == 0
-    assert (tmp_path / "out" / "artifact.json.ledger.stale-1").exists()
-    assert len(asked(again, runner)) == len([r for r in SMALL_ROWS if r["text"] != "Hilfe"])
-
-
 def test_r7_2_a_resume_against_another_model_asks_every_line_again(
     core: ModuleType, runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2071,9 +1978,7 @@ def test_r7_2_a_resume_against_another_model_asks_every_line_again(
     assert len(asked(again, runner)) == len([r for r in SMALL_ROWS if r["text"] != "Hilfe"])
 
 
-def test_r7_2_null_control_the_same_server_and_model_resume(
-    core: ModuleType, runner: ModuleType, tmp_path: Path
-) -> None:
+def test_r7_2_null_control_the_same_model_resumes(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
     with pytest.raises(Crash):
         runner.main(args(tmp_path), deps(runner, tmp_path, crashing(3)))
     again = Fake(SMALL_READS)
@@ -2082,7 +1987,7 @@ def test_r7_2_null_control_the_same_server_and_model_resume(
     assert not (tmp_path / "out" / "artifact.json.ledger.stale-2").exists()  # nothing was moved aside before the run
 
 
-def test_r7_2_the_bind_names_the_model_and_the_url(core: ModuleType) -> None:
+def test_r7_2_the_bind_names_the_model(core: ModuleType) -> None:
     base: dict[str, Any] = {
         "set_sha256": "a" * 64,
         "prompt_hash": "b" * 64,
@@ -2090,12 +1995,10 @@ def test_r7_2_the_bind_names_the_model_and_the_url(core: ModuleType) -> None:
         "judge_sha256": "d" * 64,
         "code_only": False,
         "model": "m:1",
-        "url": "http://127.0.0.1:1",
     }
     one = core.ledger_bind(**base)
     assert core.ledger_bind(**base) == one
-    for key, value in (("model", "m:2"), ("url", "http://127.0.0.1:2")):
-        assert core.ledger_bind(**(base | {key: value})) != one, key
+    assert core.ledger_bind(**(base | {"model": "m:2"})) != one
 
 
 def test_r7_3_the_report_says_how_many_lines_came_from_the_ledger(

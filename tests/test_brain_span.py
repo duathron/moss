@@ -8,9 +8,9 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from llm_world import ScriptedLlm, chat_reply, make_engine
+from llm_world import ScriptedLlm, make_engine
 
-from moss import brain, llm
+from moss import brain
 from moss.brain import Ask, NoReminder, Offer, Reading, Ungrounded, _View, by_code, from_reading, llm_class, understand
 from moss.parse import DAY_WORDS, Proposal
 from moss.scheduler import TZ
@@ -204,6 +204,10 @@ def test_g15_up_to_the_limit_the_text_is_taken(length: int) -> None:
     assert outcome == Offer(Proposal(SAT_15, text))
 
 
+def test_g15_the_limit_is_275() -> None:
+    assert brain.MAX_MODEL_TEXT == 275
+
+
 def test_g15_the_unit_is_the_length_of_the_model_text_not_of_the_piece() -> None:
     piece = "a" * 137 + "ﬁ" + "b" * 137  # 275 characters in the message; 276 once the ligature is `fi`
     model = "a" * 137 + "fi" + "b" * 137
@@ -212,23 +216,6 @@ def test_g15_the_unit_is_the_length_of_the_model_text_not_of_the_piece() -> None
     row, cls, outcome, _ = look(sentence, "morgen um 15 Uhr", model, NOW)
     assert (row, cls) == ("NONE", "G")
     assert outcome == NoReminder()
-
-
-def test_g15_the_real_adapter_already_refuses_a_text_over_the_limit() -> None:
-    from llm_world import FakeClock, FakeTransport
-
-    from moss.llm import OllamaLlm
-
-    adapter = OllamaLlm(
-        FakeTransport(chat_reply("erinnerung", "morgen um 15 Uhr", "x" * 276)),
-        FakeClock(100.0),
-        model=brain.MODEL,
-        options=brain.LABELS,
-    )
-    world = make_engine(adapter)
-    assert understand(SENTENCES["NONE"], NOW, world.engine).outcome == NoReminder()
-    assert world.health.counts["schema"] == 1
-    assert llm.MAX_TEXT == 275 == brain.MAX_MODEL_TEXT
 
 
 # ---- fix round r3: pins for the gaps the mutation sweep found ----------------------------------------------------

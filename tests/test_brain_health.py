@@ -7,12 +7,11 @@ import time
 from typing import get_args
 
 import pytest
-from llm_world import FakeClock, FakeTransport
+from llm_world import FakeClock
 
 from moss import __main__ as entry
-from moss import brain, channel, llm
+from moss import brain, channel, claude
 from moss.brain import BREAKER_FAILS, BREAKER_OPEN_SECONDS, Failure, Health, Reading, Reason, route
-from moss.llm import OllamaLlm
 
 REASONS = get_args(Reason)
 FAILS = [r for r in REASONS if r not in ("json", "schema")]  # the reasons that count as "no answer from the model"
@@ -29,12 +28,11 @@ def health() -> tuple[Health, FakeClock]:
 
 
 def test_b1_constants_are_pinned() -> None:
-    assert brain.MODEL == "qwen3.8:27b"
     assert brain.BREAKER_FAILS == 2
     assert brain.BREAKER_OPEN_SECONDS == 60
     assert brain.TIME_NEAR == 4
     assert brain.MAX_INPUT_CHARS == 4096
-    assert brain.TOTAL_BUDGET == 30.0 == llm.CALL_TIMEOUT
+    assert brain.TOTAL_BUDGET == 30.0 == claude.MAX_TOTAL
     assert tuple(brain.SPECIAL_MARKERS) == (
         "<|",
         "<think>",
@@ -54,12 +52,6 @@ def test_b1_the_labels_are_pinned_in_order_and_text() -> None:
         ("frage", "The sender asks a question that does not create a reminder."),
         ("unklar", "Anything else: small talk, or the message cannot be read."),
     ]
-    assert all(len(d) <= llm.MAX_OPTION_DESC for d in brain.LABELS.values())
-
-
-def test_b1_the_adapter_accepts_the_model_and_the_labels() -> None:
-    adapter = OllamaLlm(FakeTransport(), FakeClock(), model=brain.MODEL, options=brain.LABELS)
-    assert adapter is not None
 
 
 def test_b1_a_failure_has_one_of_the_fixed_reasons_and_no_text() -> None:

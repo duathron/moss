@@ -17,7 +17,6 @@ from typing import Any, Final, Literal, Protocol, get_args
 from moss.parse import DAY_WORDS, Missing, Proposal, Unclear, parse, parse_when, proposal_of
 from moss.visible import is_help, is_mark, is_visible
 
-MODEL: Final = "qwen3.8:27b"
 LABELS: Final[Mapping[str, str]] = {
     "erinnerung": "The sender wants to be reminded of something, usually at a time.",
     "hilfe": "The sender asks how this assistant works or what it can do.",
@@ -26,8 +25,8 @@ LABELS: Final[Mapping[str, str]] = {
     "unklar": "Anything else: small talk, or the message cannot be read.",
 }
 MAX_INPUT_CHARS: Final = 4096  # a longer message never reaches a model
-TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `llm.CALL_TIMEOUT` (test B1)
-MAX_MODEL_TEXT: Final = 275  # the model's text limit; pinned equal to `llm.MAX_TEXT` (test G15)
+TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `claude.MAX_TOTAL` (test B1)
+MAX_MODEL_TEXT: Final = 275  # the model's text limit (test G15)
 BREAKER_FAILS: Final = 2
 BREAKER_OPEN_SECONDS: Final = 60
 TIME_NEAR: Final = 4

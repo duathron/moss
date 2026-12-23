@@ -23,7 +23,6 @@ import pytest
 
 from moss import claude
 from moss.claude import Answer, Failed, KeyRefusedError
-from moss.llm import LlmConfigError, parse_url
 
 KEY = "sk-ant-" + "A1b2C3d4" * 5
 MARK = "Zebrastreifen-Sentinel-4417"
@@ -1249,14 +1248,7 @@ def test_t33_a_key_in_the_environment_is_not_used(tmp_path: Path, monkeypatch: p
         claude._read_key(str(tmp_path / "none"))
 
 
-# ---- W18 / T24b, and the import --------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("host", ["api.anthropic.com", "160.79.104.10", "153.61.224.1"])
-def test_t24b_the_old_way_through_llm_cannot_reach_the_claude_api(host: str) -> None:
-    for url in (f"http://{host}", f"https://{host}", f"http://{host}:443"):
-        with pytest.raises(LlmConfigError):
-            parse_url(url)
+# ---- the import -------------------------------------------------------------------------------------
 
 
 def test_the_module_does_nothing_at_import(monkeypatch: pytest.MonkeyPatch) -> None:

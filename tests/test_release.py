@@ -1,6 +1,6 @@
 """Part 1e-1, rows R1 and E12: `moss.release` checks an eval artifact; it never trusts a number the artifact brings.
 
-The module is pure: no `moss.llm`, no `subprocess`, no network, no environment. Every refusal is a fixed word.
+The module is pure: no other module of moss, no `subprocess`, no network, no environment. Every refusal is a fixed word.
 """
 
 import ast
@@ -22,7 +22,7 @@ from moss.release import JUDGE_SHA256
 
 SRC = Path(moss.__file__).parent
 RELEASE = SRC / "release.py"
-MODEL = "qwen3.8:27b"
+MODEL = "claude-sonnet-5-6"
 PROMPT = "a" * 64
 SRC_SHA = "b" * 64
 
@@ -225,7 +225,7 @@ def test_r1_each_refusal_artifact_is_refused_with_a_fixed_reason(rel: Any, name:
     assert got.reason in rel.REASONS
     assert not isinstance(got, rel.Release)
     # a reason is a fixed word: it carries neither a value of the artifact nor a name of a model
-    assert MODEL not in str(got) and "qwen" not in str(got)
+    assert MODEL not in str(got) and "sonnet" not in str(got)
 
 
 def test_r1_a_refusal_for_each_named_reason_class(rel: Any) -> None:
@@ -777,7 +777,7 @@ def test_r1_the_module_is_pure(rel: Any) -> None:
     assert not imported & {"subprocess", "socket", "http", "urllib", "ssl", "sys", "importlib"}
     assert "moss" not in imported
     assert not any(
-        isinstance(n, ast.Constant) and isinstance(n.value, str) and "moss.llm" in n.value for n in ast.walk(tree)
+        isinstance(n, ast.Constant) and isinstance(n.value, str) and "moss." in n.value for n in ast.walk(tree)
     )
     attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not attrs & {"answer", "offer", "settle", "environ", "getenv", "argv"}

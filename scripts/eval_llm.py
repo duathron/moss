@@ -1,8 +1,8 @@
 """Run the eval of the language model path (part 1e-1).
 
-    uv run --locked python -I scripts/eval_llm.py --url http://127.0.0.1:11434 --out ARTIFACT [--set PATH]
-        [--code-only] [--show-text]
+    uv run --locked python -I scripts/eval_llm.py --code-only --out ARTIFACT [--set PATH] [--show-text]
 
+`--code-only` is the one mode of the command line until the eval asks Claude (part V4c); the tests hand in a model.
 Without `--set` the set is `evals/synthetic.jsonl`, read once through the set lock (it must equal `HEAD` and
 `origin/main`). With `--set` the set counts as private. Everything printed or written is a count, a hash or a short
 word; a sentence is printed only for the synthetic set and only with `--show-text`.
@@ -20,10 +20,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, NoReturn
 
-import moss.__main__ as entry
 from moss import release
-from moss.brain import MODEL, Llm, Reading
-from moss.llm import prompt_hash
+from moss.brain import Llm, Reading
+from moss.claude import MODEL
 
 HERE: Final = Path(__file__).resolve().parent
 REPO: Final = HERE.parent
@@ -31,6 +30,7 @@ WARMUP_TEXT: Final = "Erinnere mich morgen um 15 Uhr an den Zahnarzt von Familie
 WARMUP_TRIES: Final = 3
 WARMUP_SECONDS: Final = 30.0
 MAX_ROW_LINES: Final = 200
+NO_PROMPT: Final = "0" * 64  # no request is hashed yet (part V4c)
 
 
 def _sibling(name: str) -> ModuleType:
@@ -59,12 +59,11 @@ IMPORTED_SRC: Final = release.src_sha256()
 class Deps:
     """Everything the run takes from outside, so that a test can put a fake in its place."""
 
-    adapter_factory: Callable[[str, Callable[[], float]], Llm] | None
+    adapter_factory: Callable[[Callable[[], float]], Llm] | None
     locked_set: Callable[[Path], bytes]
     head_commit: Callable[[Path], str]
     src_hash: Callable[[], str]
     src_at_import: str
-    prompt_hash: Callable[[Any], str]
     clock: Callable[[], float]
     repo: Path
     home: Path
@@ -77,7 +76,6 @@ def default_deps() -> Deps:
         head_commit=eg.head_commit,
         src_hash=release.src_sha256,
         src_at_import=IMPORTED_SRC,
-        prompt_hash=prompt_hash,
         clock=time.monotonic,
         repo=REPO,
         home=Path.home(),
@@ -92,7 +90,6 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="eval_llm", add_help=False)
-    parser.add_argument("--url")
     parser.add_argument("--out", required=True)
     parser.add_argument("--set", dest="set_path")
     parser.add_argument("--code-only", action="store_true")
@@ -153,8 +150,8 @@ def _read_set(ns: argparse.Namespace, d: Deps) -> tuple[bytes, str]:
 def _run(argv: Sequence[str] | None, d: Deps) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv)
-    if ns.url is None and not ns.code_only:
-        parser.error("url")
+    if d.adapter_factory is None and not ns.code_only:
+        parser.error("no model")
     out = core.check_out(Path(ns.out), d.repo, d.home)
     core.check_target(out)  # before the warmup and the first model call: a target that would be refused at the end
     ledger_path = out.with_name(out.name + ".ledger")
@@ -163,20 +160,15 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     raw, kind = _read_set(ns, d)
     es = core.parse_set(raw)
     src_before = d.src_at_import
-    adapter = None
-    ph = "0" * 64
-    if not ns.code_only:
-        adapter = (d.adapter_factory or entry.build_adapter)(ns.url, d.clock)
-        ph = d.prompt_hash(adapter)
+    adapter = None if ns.code_only or d.adapter_factory is None else d.adapter_factory(d.clock)
     judge_hash = judge_sha256()
     bind = core.ledger_bind(
         set_sha256=es.sha256,
-        prompt_hash=ph,
+        prompt_hash=NO_PROMPT,
         src_sha256=src_before,
         judge_sha256=judge_hash,
         code_only=ns.code_only,
         model=MODEL,
-        url=ns.url or "",
     )
     ledger = core.Ledger.open(ledger_path, bind)  # first: a folder others can enter is refused before any model call
     resumed = len(ledger.done)
@@ -192,7 +184,7 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
         results,
         commit=d.head_commit(d.repo),
         model=MODEL,
-        prompt_hash=ph,
+        prompt_hash=NO_PROMPT,
         src_sha256=src_before,
         judge_sha256=judge_hash,
         set_kind=kind,

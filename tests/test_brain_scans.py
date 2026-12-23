@@ -11,7 +11,7 @@ from moss import app, parse, scheduler, visible
 
 SRC = Path(moss.__file__).parent
 BRAIN = SRC / "brain.py"
-MODEL_LITERAL = "qwen3.8:27b"
+MODEL_LITERAL = "claude-sonnet-5-6"
 
 # What `brain.py` may import: module -> allowed names (None = any name).
 ALLOWED_MOSS = {
@@ -212,17 +212,16 @@ def files_with_the_model_literal(texts: dict[str, str]) -> list[str]:
     return sorted(name for name, text in texts.items() if MODEL_LITERAL in text)
 
 
-def test_s6_the_model_literal_stands_only_in_brain() -> None:
+def test_s6_the_model_literal_stands_only_in_the_door() -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
-    assert files_with_the_model_literal(texts) == ["brain.py"]
-    assert "llm.py" in texts and MODEL_LITERAL not in texts["llm.py"]
+    assert files_with_the_model_literal(texts) == ["claude.py"]
 
 
-@pytest.mark.parametrize("name", ["chat.py", "__main__.py", "app.py", "llm.py", "channels/cli.py"])
+@pytest.mark.parametrize("name", ["chat.py", "__main__.py", "app.py", "brain.py", "channels/cli.py"])
 def test_s6_null_control_a_plant_in_another_file_is_found(name: str) -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
     texts[name] += f'\nM = "{MODEL_LITERAL}"\n'
-    assert files_with_the_model_literal(texts) == sorted({"brain.py", name})
+    assert files_with_the_model_literal(texts) == sorted({"claude.py", name})
 
 
 # ---- S8: where the outcome cases are built -----------------------------------------------------------------------

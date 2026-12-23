@@ -13,13 +13,8 @@ from typing import Any
 import pytest
 from llm_world import (
     FakeClock,
-    FakeFactory,
-    FakeSocket,
-    FakeTransport,
     FakeWall,
     ScriptedLlm,
-    chat_reply,
-    http_response,
     make_engine,
 )
 
@@ -42,7 +37,6 @@ from moss.brain import (
     llm_class,
     understand,
 )
-from moss.llm import Endpoint, OllamaLlm, SocketTransport
 from moss.parse import Proposal, parse_when
 from moss.scheduler import TZ, text_ok
 
@@ -283,37 +277,7 @@ def test_c5_the_help_word_never_asks_the_model() -> None:
     assert world.engine.llm.reads == 0
 
 
-# ---- C6: the real adapter ------------------------------------------------------------------------------------
-
-
-def real_engine(reply: bytes | BaseException) -> Any:
-    clock = FakeClock(100.0)
-    adapter = OllamaLlm(FakeTransport(reply), clock, model=brain.MODEL, options=brain.LABELS)
-    world = make_engine(adapter)
-    return world
-
-
-def test_c6_a_valid_answer_gives_an_offer() -> None:
-    world = real_engine(chat_reply("erinnerung", "morgen um 15 Uhr", "den Zahnarzt"))
-    got = understand(ROWS["NONE"], NOW, world.engine)
-    assert got.outcome == Offer(Proposal(SAT_15, "den Zahnarzt"))
-    assert world.health.counts["ok"] == 1
-
-
-def test_c6_an_extra_key_is_a_schema_failure_and_the_code_answers() -> None:
-    reply = chat_reply("erinnerung", "morgen um 15 Uhr", "den Zahnarzt")
-    reply = reply.replace(b'{\\"intent', b'{\\"action\\":\\"save\\",\\"intent')
-    world = real_engine(reply)
-    got = understand(ROWS["PROPOSAL"], NOW, world.engine)
-    assert got.outcome == by_code(ROWS["PROPOSAL"], NOW)
-    assert world.health.counts["schema"] == 1
-
-
-def test_c6_a_too_long_text_is_a_schema_failure_and_the_code_answers() -> None:
-    world = real_engine(chat_reply("erinnerung", "morgen um 15 Uhr", "x" * 276))
-    got = understand(ROWS["NONE"], NOW, world.engine)
-    assert got.outcome == by_code(ROWS["NONE"], NOW)
-    assert world.health.counts["schema"] == 1
+# ---- C6: a model that fails -----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("reason", brain.REASONS)
@@ -322,14 +286,6 @@ def test_c6_every_failure_reason_is_counted_and_the_code_answers(reason: str) ->
     got = understand(ROWS["PROPOSAL"], NOW, world.engine)
     assert got.outcome == by_code(ROWS["PROPOSAL"], NOW)
     assert world.health.counts[reason] == 1
-
-
-def test_c6_an_adapter_that_breaks_is_an_internal_failure_not_a_fallback() -> None:
-    world = real_engine(OSError("Zahnarzt local 7351"))
-    got = understand(ROWS["PROPOSAL"], NOW, world.engine)
-    assert got.outcome == by_code(ROWS["PROPOSAL"], NOW)
-    assert world.health.counts["internal"] == 1
-    assert world.health.counts["fallback"] == 0
 
 
 # ---- C8 ------------------------------------------------------------------------------------------------------
@@ -693,29 +649,6 @@ def test_b6_no_engine_means_no_model_call() -> None:
     scripted = ScriptedLlm()
     assert understand(ROWS["NONE"], NOW, None).outcome == by_code(ROWS["NONE"], NOW)
     assert scripted.reads == 0
-
-
-class _Chunked:
-    """A model server that answers with `Transfer-Encoding: chunked`, through the real transport."""
-
-    def __init__(self) -> None:
-        clock = FakeClock(100.0)
-        reply = http_response(b"5\r\nhello\r\n0\r\n\r\n", headers=[b"Transfer-Encoding: chunked"])
-        self.factory = FakeFactory(FakeSocket(clock, [reply]), FakeSocket(clock, [reply]))
-        self.transport = SocketTransport(Endpoint("127.0.0.1", 18999), clock, self.factory)
-        self.adapter = OllamaLlm(self.transport, clock, model=brain.MODEL, options=brain.LABELS)
-
-
-def test_b9_chunked_is_counted_apart_from_http() -> None:
-    chunked = _Chunked()
-    world = make_engine(chunked.adapter)
-    first = understand(ROWS["PROPOSAL"], NOW, world.engine)
-    understand("Hilfe", NOW, world.engine)
-    assert first.outcome == by_code(ROWS["PROPOSAL"], NOW)
-    assert (world.health.counts["chunked"], world.health.counts["http"]) == (1, 0)
-    non_help = 1
-    counted = sum(v for k, v in world.health.counts.items() if k != "fallback")
-    assert counted == non_help
 
 
 # ---- C11: the catch -------------------------------------------------------------------------------------------

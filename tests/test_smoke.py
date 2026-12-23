@@ -73,7 +73,10 @@ def enrolled(tmp_path: Path) -> str:
 
 HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
-FIRST_CONTACT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+FIRST_CONTACT = (
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
+    "Mit Fragen lerne ich eure Familie kennen.\n"
+)
 
 
 def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
@@ -458,6 +461,59 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     ]
     assert c.execute("SELECT text FROM reminder").fetchall() == [("den Zahnarzt",)]
     c.close()
+
+
+def family_demo(path: str, *more: str) -> subprocess.CompletedProcess[bytes]:
+    script = Path(__file__).parents[1] / "scripts" / "family_demo.py"
+    return subprocess.run(
+        [sys.executable, str(script), "--db", path, *more],
+        input=b"",
+        capture_output=True,
+        timeout=30,
+        env=env(),
+        check=False,
+    )
+
+
+def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path: Path) -> None:
+    """Part V9: the round with the Muster family, and beside it what Claude would get before and after."""
+    p = enrolled(tmp_path)
+
+    def says(*texts: str) -> str:
+        r = run_moss(["--channel", "cli", "--db", p], "".join(f"{text}\n" for text in texts).encode())
+        assert (r.returncode, r.stderr) == (0, b"")
+        return r.stdout.decode()
+
+    def claude_gets() -> str:
+        r = family_demo(p, "--member", "1")
+        assert (r.returncode, r.stderr) == (0, b"")
+        return r.stdout.decode()
+
+    open_sentence = "Du schreibst:   Lass Filou bitte nicht aufs Sofa\nClaude bekäme:  {}\nGesendet wurde nichts.\n"
+    assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
+    hello = says("Hallo", "Anna Muster", "ja", "Jonas Muster", "ja", "Mia 05.01.2022", "ja", "Kita Sonnenschein", "ja")
+    assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nNeues gilt erst nach deinem Ja.")
+    assert hello.endswith("Habt ihr keine, schreib: keine.\n")
+    rest = says("Filou", "ja", "Lange Reihe, Musterstadt", "ja", "ja", "mittwochs", "ja")
+    assert "Das Wichtigste weiß ich jetzt." in rest
+    assert claude_gets() == open_sentence.format("Lass TIER_1 bitte nicht aufs Sofa")
+    known = says("Was weißt du?")
+    for line in ("Familie: „Anna Muster“ (du), „Jonas Muster“, „Mia“", "Tiere: „Filou“", "Regelmäßig: „Papiermüll“"):
+        assert line in known
+    asked = says("Vergiss Filou", "nein", "Vergiss Filou", "ja", "Was weißt du?")
+    assert "Danach kann wieder an Claude gehen: „Filou“." in asked and "Nichts vergessen." in asked
+    assert "Vergessen. Der Eintrag ist gelöscht.\n" in asked and "Tiere:" not in asked
+    assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
+    assert says("Hilfe") == HELP_TEXT + "\n"
+
+
+def test_the_family_demo_says_if_nothing_would_go_out_and_refuses_as_the_other_one(tmp_path: Path) -> None:
+    p = enrolled(tmp_path)
+    r = family_demo(p, "--member", "1", "Wann ist die Impfung von Mia?")
+    assert r.stdout.decode().splitlines()[1] == "Claude bekäme:  nichts (health)"
+    r = family_demo(p, "--member", "9")
+    assert (r.returncode, r.stdout, r.stderr) == (2, b"", b"family_demo: no such active member\n")
+    assert family_demo(str(tmp_path / "d" / "none.db"), "--member", "1").returncode == 3
 
 
 def test_the_demo_refuses_an_unknown_member_and_a_missing_store(tmp_path: Path) -> None:

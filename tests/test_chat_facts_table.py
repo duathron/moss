@@ -14,7 +14,7 @@ from typing import get_args
 
 import pytest
 
-from moss.chat_facts import Detail, Found, Hint, answer, is_command, sentence
+from moss.chat_facts import Detail, Found, Hint, answer_to, is_command, sentence
 from moss.memory import Fact, Rhythm, Stock
 from moss.store import Topic
 
@@ -628,7 +628,7 @@ def test_the_wanted_reading(topic: str, text: str, want: str) -> None:
         read = sentence(typed, TODAY)
         assert is_command(typed) is (want != "-")
     else:
-        read = answer(topic, typed, TODAY)
+        read = answer_to(topic, typed, TODAY)
     got = "-" if read is None else "hint" if isinstance(read, Hint) else read
     if isinstance(read, Found):
         got = "; ".join(shown(read, content) for content in read.contents)

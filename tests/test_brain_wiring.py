@@ -238,7 +238,6 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
 @pytest.mark.parametrize(
     ("intent", "said"),
     [
-        ("vergessen", cli_text.NOT_YET_TEXT),
         ("vorhaben", cli_text.NOT_YET_TEXT),
         ("verschieben", "Dazu finde ich keinen offenen Schritt."),
     ],
@@ -526,7 +525,7 @@ def test_e5_without_the_switch_the_entry_builds_no_engine_and_connects_nowhere(
 def test_f4_the_help_is_never_greeted_and_every_other_first_answer_is(
     tmp_path: Path, greeted: bool, model_on: bool
 ) -> None:
-    for i, (text, answer) in enumerate((("Hilfe", cli_text.HELP_TEXT), ("xyz", UNKNOWN_TEXT))):
+    for i, (text, answer) in enumerate((("Hilfe", cli_text.HELP_TEXT), ("Das geht so", UNKNOWN_TEXT))):
         folder = tmp_path / str(i)
         folder.mkdir()
         world = World(folder, greeted=greeted)

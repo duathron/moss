@@ -22,7 +22,7 @@ from string import ascii_lowercase
 from typing import Any, Final, Literal
 
 from moss import auth, brain, chat_facts, confirm, family, memory, parse, privacy, state, thinking
-from moss.cli_text import ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, NOT_YET_TEXT, UNSEEN_TEXT
+from moss.cli_text import ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, NOT_YET_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 from moss.store import asking, person_of
@@ -36,11 +36,6 @@ INTENTS: Final = ("vorhaben", "vorbereiten", "erledigt", "streichen", "übergebe
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _FAR: Final = 183  # days: from here on a day without its year could be taken for the one of another year
 _GUESS: Final = "etwa"  # moss proposed this day, nobody named it
-
-
-def quote(text: str) -> str:
-    """The one way for a stored text into a message: it never speaks as moss. `memory` keeps no quotation mark in it."""
-    return f"„{text}“"
 
 
 def _day(day: date, today: date) -> str:
@@ -1098,6 +1093,12 @@ def heard(member_id: int) -> None:
     state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
 
 
+def has_asked(member_id: int) -> bool:
+    """Has this file asked something or named a command in its answer to this message? Then nobody asks below it."""
+    state = _states.get(member_id)
+    return state is not None and state.asked is not None and state.asked is not state.kept
+
+
 def _note_named(member_id: int, now: int, commands: Iterable[str]) -> None:
     _state(member_id).here = _Last(now, named=frozenset(commands))
 
@@ -1273,7 +1274,7 @@ def _show_proposal(conn: sqlite3.Connection, member_id: int, number: int, now: i
     shown = plan_text(conn, member_id, number, now)
     if shown is not None:
         memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
-        chat_facts.stop_asking(conn, member_id)
+        chat_facts.stop_asking(conn, member_id, now)
         _talk_about(member_id, now)
     return shown
 
@@ -2714,6 +2715,10 @@ def _ask_back(conn: sqlite3.Connection, member_id: int, got: AskBack, now: int, 
     return "\n".join([f"{NOTHING_CHANGED} Was davon meinst du?", *lines])
 
 
+# Their text is stored, and part V5 can send it to Claude later: `chat_facts.hold` is asked before.
+_KEEPS_WORDS: Final = frozenset(("plane", "dazu", "folgetermin", "notiz"))
+
+
 def _is_not_yet(got: Command | AskBack, parents: Iterable[str]) -> bool:
     if isinstance(got, Command) or got.word is not None:
         return got.word in _NOT_YET
@@ -2767,7 +2772,9 @@ def _claimed(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> s
             return WHO_WITH_NUMBER
         if bare is not None and asked == "other":
             return OK_ALONE if bare.yes else NOTHING_CHANGED
-        if bare is not None and (said := _which_proposal(conn, member_id, bare, now)) is not None:
+        # the last question counts: after one of part V9 a yes or no is not for a proposal that was shown before
+        ours = bare is not None and not _answers_v9(conn, member_id, now)
+        if ours and (said := _which_proposal(conn, member_id, bare, now)) is not None:
             return said
         if (said := _only_who(conn, member_id, text, now, parents)) is not None:
             return said
@@ -2779,10 +2786,12 @@ def _claimed(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> s
             return _ask_back(conn, member_id, got, now, parents)
         if got.word == "zeig":
             return _show(conn, member_id, got.numbers[0], now) if got.numbers else _overview(conn, member_id, now)
+        held = chat_facts.hold(conn, member_id, got.text, now) if got.word in _KEEPS_WORDS else None
+        if held is not None:
+            return held
         _state(member_id).renumbered.clear()
         if typed(got) in named:  # of several commands in one answer each one counts, one after the other
             _state(member_id).here = _Last(now, named=named - {typed(got)})
-        # the one way in for a parent's text that is stored: what has to look at it first goes here
         with memory._transaction(conn):
             said = _changed(conn, member_id, got, now, named, parents)
         _newer.update(_state(member_id).renumbered)  # only now: a refused command has renumbered nothing

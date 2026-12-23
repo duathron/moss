@@ -74,6 +74,7 @@ from moss.cli_text import (
     STEP_TEXTS,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
+    WELCOME_TEXT,
 )
 from moss.parse import Unclear, snooze
 from moss.privacy import Name
@@ -219,18 +220,34 @@ def _answered_text(
         show = partial(chat_plans.show_unseen, conn, member_id, answered.entry_id, now)
         return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
     core = entry_text(answered)
+    facts = partial(_safely, conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
+    by_facts = answered.outcome == "forgotten" or (answered.outcome == "activated" and answered.kind == "fact")
+    if by_facts:  # of a reminder too, and whatever `chat_plans` says: names may be open now
+        more = facts()
+        if more is not None or answered.about == "alarm":
+            return core, more
     if answered.about == "alarm":
         return core, None
     more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
-    if more is None:
-        more = _safely(conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
+    if more is None and not by_facts:
+        more = facts()
     return core, more
 
 
 def _understood_text(
-    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, engine: brain.Engine | None, send_now: SendNow
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: datetime,
+    engine: brain.Engine | None,
+    send_now: SendNow,
+    first: bool,
 ) -> tuple[str, str | None]:
-    """The reply of the sentence path, and a question about an unknown word."""
+    """The reply of the sentence path, and a question about an unknown word, but not below the first hello."""
+    # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
+    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()))
+    if held is not None:
+        return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
     outcome, fresh = understood.outcome, int(understood.now.timestamp())
     if isinstance(outcome, brain.Offer):
@@ -249,12 +266,12 @@ def _understood_text(
             core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
     else:
         core = why_text(understood.reason, text)
-    words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask)
+    words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:
-        if words is None or chat_plans.in_talk(member_id, fresh):
+        if first or words is None or chat_plans.in_talk(member_id, fresh):
             return None
-        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh)
+        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh, text)
 
     return core, _safely(conn, member_id, about_a_word, None)
 
@@ -267,8 +284,9 @@ def _new_text(
     now: datetime,
     engine: brain.Engine | None,
     send_now: SendNow,
+    first: bool,
 ) -> tuple[str, str | None, bool]:
-    """The reply to a message that answered nothing, one addition at most, and whether `chat_plans.claim` took it."""
+    """The reply to a message that answered nothing, one addition at most, and whether a `claim` took it."""
     now_ts = int(now.timestamp())
     text = one_form(typed)  # not before: a `ja` counts letter by letter
     command, later = state.command(text), snooze(text, now)
@@ -287,15 +305,16 @@ def _new_text(
             claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
         if claimed is not None:
             return claimed, None, True
-    if command == "done" and not dropped:
+    about_a_word = dropped and answered.about == "word" and state.normalize(text) not in ("ok", "okay")
+    if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
         # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
-    if later is None and command is None and typed.strip() not in confirm.YES | confirm.NO:
+    if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
-            return known, None, False
-    return *_understood_text(conn, member_id, text, now, engine, send_now), False
+            return known, None, True
+    return *_understood_text(conn, member_id, text, now, engine, send_now, first), False
 
 
 def respond(
@@ -314,7 +333,7 @@ def respond(
     answered = confirm.answer(conn, member_id, msg.text, now_ts)
     claimed = False
     if answered.outcome in ("none", "dropped"):
-        core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now)
+        core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, first)
     else:
         core, more = _answered_text(conn, member_id, answered, end, now_ts)
     # decided on the bare core, before any prefix; the help says itself who is speaking
@@ -334,5 +353,7 @@ def respond(
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not is_help_text:
-        reply = FIRST_CONTACT_TEXT + (f"{notice}\n" if notice else "") + reply
+        rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own
+        intro = FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT
+        reply = intro + (f"{notice}\n" if notice else "") + rest
     return [Outbound(msg.sender, reply)]

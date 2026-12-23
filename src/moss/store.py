@@ -599,18 +599,6 @@ def topic_states(conn: sqlite3.Connection) -> tuple[TopicState, ...]:
     return tuple(TopicState(*row) for row in rows)
 
 
-def mark_answered(conn: sqlite3.Connection, topic: Topic, now: int) -> None:
-    """The family has answered this question about itself, in the round or with a sentence of its own.
-
-    For what no entry can tell: a stored place does not say whether it is the street. Not for `self`.
-    """
-    conn.execute(
-        "INSERT INTO asked_topic (topic, closed, asked, left_at) VALUES (?, 'answered', 0, ?) "
-        "ON CONFLICT (topic, ifnull(about, 0), ifnull(member_id, 0)) DO UPDATE SET closed = 'answered'",
-        (topic, now),
-    )
-
-
 def set_topic_state(conn: sqlite3.Connection, state: TopicState) -> None:
     """One row for each question: the same topic about the same entry, and `self` for each parent."""
     conn.execute(

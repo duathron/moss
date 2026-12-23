@@ -164,8 +164,8 @@ def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, tex
         ("Hilfe", [PLANS, FACTS]),
         ("Vergiss das Laternenfest", [PLANS, FACTS]),
         ("erledigt 37", [PLANS, FACTS]),
-        ("ja", [PLANS]),
-        ("Nein!", [PLANS]),
+        ("ja", [PLANS, FACTS]),  # moss may have asked for a name: then it does not go to Claude (plan V9, D4)
+        ("Nein!", [PLANS, FACTS]),
         ("ok", [PLANS]),
         ("Okay.", [PLANS]),
         *((word, []) for word in ("erledigt", "gemacht", "Pause", "stopp", "Weiter", "später", "später 2 Stunden")),
@@ -224,7 +224,9 @@ def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) 
 
 
 @pytest.mark.parametrize(
-    ("message", "asked"), [("ok", [PLANS]), ("erledigt", []), ("später", []), ("Weiter", []), (OPEN, [PLANS, FACTS])]
+    ("message", "asked"),
+    # `ok` and `erledigt` can be the reply to "Ist das richtig?" about a name (plan V9, F33)
+    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", []), ("Weiter", []), (OPEN, [PLANS, FACTS])],
 )
 def test_f36_after_a_dropped_offer_nothing_is_settled(w: World, seams: Seams, message: str, asked: list[str]) -> None:
     put_row(w.conn, 1, NOW - 10)
@@ -301,14 +303,12 @@ def asked_about(w: World, content: Any) -> int:
 def test_open_the_line_stands_if_nobody_takes_the_message(w: World, seams: Seams) -> None:
     asked_about(w, plan())
     assert say(w, "Wie geht es dir?", UNCLEAR, delay=1) == f"{STAYS_OPEN}\n{UNKNOWN_TEXT}"
-    asked_about(w, plan("Fasching"))
-    seams.answers[FACTS] = "Übernommen."
-    assert say(w, "Wie geht es dir?", delay=1) == f"{STAYS_OPEN}\nÜbernommen."
 
 
-def test_open_the_line_goes_if_the_plans_take_the_message(w: World, seams: Seams) -> None:
+@pytest.mark.parametrize("owner", [PLANS, FACTS])
+def test_open_the_line_goes_if_somebody_takes_the_message(w: World, seams: Seams, owner: str) -> None:
     asked_about(w, plan())
-    seams.answers[PLANS] = "Übernommen."
+    seams.answers[owner] = "Übernommen."
     assert say(w, "nur bis Freitag", delay=1) == "Übernommen."
 
 

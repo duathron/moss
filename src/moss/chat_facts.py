@@ -5,12 +5,13 @@
 - `is_command` and `sentence` decide by the text alone whether a message is for this part. Such a message never goes to
   Claude, readable or not, because the name in it may be one the filter does not know yet.
 - What is read is already in the form in which the memory stores it, so what moss shows is what it stores.
-- The places where `chat.py` calls this file stand at the end (part V4b). They are empty: nothing read here is used in
-  the chat yet. They never call the function of `confirm` that answers a question: `chat.py` has done so before, and
-  after an error it brings an offer back.
+- The places where `chat.py` calls this file stand at the end (part V4b). They only hand over to `chat_family`, which
+  knows the memory. Nothing there calls the function of `confirm` that answers a question: `chat.py` has done so before,
+  and after an error it brings an offer back.
 """
 
 import re
+import sqlite3
 import unicodedata
 from calendar import monthrange
 from collections.abc import Callable, Iterator, Sequence
@@ -19,7 +20,7 @@ from datetime import date, datetime, time, timedelta
 from itertools import accumulate, pairwise
 from typing import Final, Literal
 
-from moss import cli_text, parse, state
+from moss import chat_family, cli_text, confirm, parse, state
 from moss.brain import Engine, NoReminder, Wish, by_code
 from moss.memory import MAX_SECOND_NAMES, Fact, Rhythm, Stock
 from moss.privacy import _PARTICLES as _FILTER_PARTICLES
@@ -1451,7 +1452,7 @@ _KIND_OF: Final[dict[str, tuple[str, str | None]]] = {
 }
 
 
-def answer(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
+def answer_to(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
     """The answer to a question of moss that is still open. `none`: there is nothing of that kind.
 
     Over MAX_SENTENCE characters it only gives the example. By the plan (D5) such a message is no answer at all: the
@@ -1727,6 +1728,19 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
     return text + (cli_text.NEVER_SENT_NOTE if health else "")
 
 
+def describe_before(
+    was: Fact | Rhythm | Stock, new: Fact | Rhythm | Stock, *, today: date, own: bool | None = None
+) -> str:
+    """What is stored so far, below what is to replace it. Of a rhythm only the days, if they are what changes."""
+    if isinstance(was, Stock):
+        return cli_text.STOCK_BEFORE_TEXT.format(
+            amount=_shown_number(was.amount), day=f"{was.counted_on:%d.%m.%Y}", per_day=_shown_number(was.per_day)
+        )
+    if isinstance(was, Rhythm) and isinstance(new, Rhythm) and _cadence_text(was) != _cadence_text(new):
+        return _cadence_text(was) + "."
+    return describe(was, health=False, today=today, own=own)
+
+
 def _describe_person(person: Fact, own: bool | None) -> str:
     called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
     if person.role != "parent":
@@ -1763,15 +1777,14 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
 
 
 # ---- the places where `chat.py` calls this file ------------------------------------------------------------------
-# `conn` is the open database and `answered` a `confirm.Answer`. Both are only `object` as long as nothing here uses
-# them, because the reading part of this file imports neither a database nor `confirm`.
+# They hold no rule of their own: what needs the database is in `chat_family`.
 
 # What Claude may understand that this file answers. `chat.py` takes the owner of every intent from here.
 INTENTS: Final = ("wissen eintragen", "wissen zeigen", "vergessen")
 
 
 def claim(
-    conn: object,
+    conn: sqlite3.Connection,
     member_id: int,
     text: str,
     now: int,
@@ -1780,13 +1793,14 @@ def claim(
 ) -> str | None:
     """The answer to a whole message this file knows by itself, after `chat_plans.claim`. None: not ours.
 
-    A bare `ja` or `nein` and the fixed words never come here. The rest is as in `chat_plans.claim`.
+    A bare `ja` or `nein` comes here if it answered nothing, and `ok` if a question was let go just before. The other
+    fixed words never do. The rest is as in `chat_plans.claim`.
     """
-    return None
+    return chat_family.claim(conn, member_id, text, now)
 
 
 def handle(
-    conn: object,
+    conn: sqlite3.Connection,
     member_id: int,
     text: str,
     now: int,
@@ -1798,10 +1812,12 @@ def handle(
 
     It may store a question with `confirm.ask`. If it raises, that question is gone again.
     """
-    return cli_text.NOT_YET_TEXT
+    return chat_family.handle(wish)
 
 
-def ask_word(conn: object, member_id: int, words: Sequence[str], question_open: bool, now: int) -> str | None:
+def ask_word(
+    conn: sqlite3.Connection, member_id: int, words: Sequence[str], question_open: bool, now: int
+) -> str | None:
     """A question below the reply about one of the words the filter did not know, as typed.
 
     Called once for every message that got past the filter, also with no word. `question_open`: the reply
@@ -1810,13 +1826,18 @@ def ask_word(conn: object, member_id: int, words: Sequence[str], question_open: 
 
     The words are from a message of this parent, so they are private to this parent: never show or store them for both.
     """
-    return None
+    return chat_family.ask_word(conn, member_id, question_open, now)
 
 
-def after(conn: object, member_id: int, answered: object, now: int) -> str | None:
+def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     """As `chat_plans.after`, and only if that one had nothing to say."""
-    return None
+    return chat_family.after(conn, member_id, answered, now)
 
 
-def stop_asking(conn: object, member_id: int) -> None:
-    """End the open round of questions for this member."""
+def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None = None) -> None:
+    """End the open round of questions for this member. Without an open question nothing changes.
+
+    With `now` a question that is still open does not count as put, so that it comes again. Without it moss cannot tell
+    an open question from an old one, and it counts.
+    """
+    chat_family.stop_asking(conn, member_id, now)

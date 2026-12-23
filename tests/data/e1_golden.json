@@ -588,19 +588,19 @@
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet.\nWie heißt du? Am besten mit Nachnamen."
     ]
    ],
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "„Danke“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. Stimmt der Name wirklich, schreib: Ich heiße Danke"
     ]
    ],
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das kann ich nicht als Namen lesen. Schreib zum Beispiel: Anna Muster. Oder: Überspringen"
     ]
    ]
   ],

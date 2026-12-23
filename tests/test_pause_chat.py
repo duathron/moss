@@ -510,4 +510,4 @@ def test_p10c_a_command_does_not_run_the_parser(w: World, monkeypatch: pytest.Mo
     say(w, "Weiter", delay=1)
     assert seen == []
     say(w, "xyz", delay=2)
-    assert seen == ["xyz"]
+    assert set(seen) == {"xyz"}  # `chat_facts.sentence` asks too: a reminder is none of its sentences

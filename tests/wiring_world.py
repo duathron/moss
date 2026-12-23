@@ -2,6 +2,7 @@
 
 The scenarios are synthetic (family Muster). `tests/data/e1_golden.json` holds the replies and the end state of each
 scenario as the code answered them BEFORE the engine was wired in (made from the tree of task 3, `chat.py` untouched).
+Scenario 24 is newer: since part V9 "Hallo" begins the questions about the family.
 """
 
 import json

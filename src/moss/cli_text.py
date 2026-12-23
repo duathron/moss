@@ -200,3 +200,94 @@ STOCK_TEXT = (
     "gerechnet mit {lead} Tagen Lieferzeit und {buffer} Tagen Reserve."
 )
 NEVER_SENT_NOTE = " Das geht nie an Claude."
+
+# The questions about the family (part V9). None of them can be answered with ja or nein.
+QUESTION_TEXTS = {
+    "self": "Wie heißt du? Am besten mit Nachnamen.",
+    "partner": "Wie heißt der andere Elternteil? Gibt es keinen, schreib: keiner.",
+    "children": "Wie heißen eure Kinder, und wann sind sie geboren? Zum Beispiel: Mia 04.05.2021, Ben 12.08.2023",
+    "institutions": "Wie heißt eure Kita oder Schule? Zum Beispiel: Kita Sonnenschein. Habt ihr keine, schreib: keine.",
+    "animals": "Wie heißen eure Haustiere? Ich ersetze ihre Namen, bevor etwas an Claude geht. "
+    "Habt ihr keine, schreib: keine.",
+    "address": "In welcher Straße und welchem Ort wohnt ihr? Beides bleibt auf diesem Gerät. Ich brauche es nur, um es "
+    "zu ersetzen, bevor etwas an Claude geht. Zum Beispiel: Lange Reihe, Musterstadt",
+    "paper": "An welchem Tag wird bei euch der Papiermüll geholt? "
+    "Zum Beispiel: mittwochs, oder: alle 2 Wochen mittwochs",
+    "birthday": "Wann ist {name} geboren? Zum Beispiel: 04.05.2021",
+    "shoe": "Welche Schuhgröße hat {name} gerade? Dann denke ich rechtzeitig an Winter- und Sommerschuhe. "
+    "Zum Beispiel: 27, oder: Fuß 168 mm",
+    "food": "Welches Futter bekommt {name}, und wie viel habt ihr noch? Zum Beispiel: Katzenfutter: 40 Dosen, 2 am Tag",
+    "relatives": "Wer hat noch Geburtstag, an den ich denken soll? Zum Beispiel: Oma Erna 13.02.1955. "
+    "Sonst schreib: keiner.",
+    "circumstances": "Wer springt ein, wenn ein Kind krank ist? Schreib es in einem Satz, "
+    "zum Beispiel: Bei uns springt selten jemand ein",
+}
+AGAIN_TEXTS = {"animals": "Wie heißt euer Tier dann? Habt ihr keins, schreib: keine."}  # after a nein
+# One whole sentence for each question: it counts at any time, also when moss does not ask.
+EXAMPLE_SENTENCES = {
+    "self": "Ich heiße Anna Muster",
+    "partner": "Mein Partner heißt Jonas Muster",
+    "children": "Unser Kind heißt Ben",
+    "institutions": "Unsere Kita heißt Sonnenschein",
+    "animals": "Filou ist unser Hund",
+    "address": "Unsere Straße heißt Lange Reihe",
+    "paper": "Papiermüll jeden Mittwoch",
+    "birthday": "Mia ist unser Kind, geboren am 05.01.2022",
+    "shoe": "Mia hat Schuhgröße 28",
+    "food": "Katzenfutter: 40 Dosen, 2 am Tag",
+    "relatives": "Erna ist unsere Oma, geboren am 13.02.1955",
+    "circumstances": "Merke dir: Bei uns springt selten jemand ein",
+}
+# What a gap means, said when the question is left out (residual V9-R1).
+GAP_TEXTS = {
+    "animals": "Heißt ein Tier wie ein normales Wort, kann der Name an Claude gehen.",
+    "address": "Eine Straße mit Hausnummer erkenne ich auch so. Ohne Hausnummer kann der Name an Claude gehen.",
+    "institutions": "Besteht der Name eurer Kita oder Schule aus normalen Wörtern, kann er an Claude gehen.",
+}
+_ONCE = " Sonst schreib: Überspringen. Ich frage nicht noch einmal."
+RETURN_TEXTS = {
+    "animals": "Übrigens: Eure Haustiere kenne ich noch nicht und kann ihre Namen darum nicht immer ersetzen. "
+    "Wie heißen sie? Habt ihr keine, schreib: keine." + _ONCE,
+    "address": "Übrigens: Eure Straße kenne ich noch nicht und kann sie darum nicht immer ersetzen. "
+    "Wie heißen Straße und Ort? Zum Beispiel: Lange Reihe, Musterstadt." + _ONCE,
+    "institutions": "Übrigens: Eure Kita oder Schule kenne ich noch nicht und kann den Namen darum nicht immer "
+    "ersetzen. Wie heißt sie? Habt ihr keine, schreib: keine." + _ONCE,
+}
+HELLO_TEXT = "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet."
+SKIPPED_TEXT = "Gut."
+LEFT_OUT_TEXT = "Ich lasse die Frage aus."
+STAYS_PROPOSED_TEXT = "„{name}“ bleibt als Vorschlag offen. Später bestätigen: ja {number}"
+ENDED_TEXT = "Gut, Schluss für jetzt. Schreib Fragen, wann immer du weitermachen magst."
+NO_QUESTION_TEXT = "Gerade ist keine Frage offen. Schreib Fragen, dann mache ich weiter."
+ALL_KNOWN_TEXT = "Das Wichtigste weiß ich jetzt."
+ALL_ASKED_TEXT = "Das waren die wichtigsten Fragen."
+MORE_TEXT = " Ich hätte noch {n}{about}. Schreib Fragen, wann immer du magst."
+NO_MORE_TEXT = "Ich habe gerade keine Fragen mehr."
+STILL_POSSIBLE_TEXT = " Was du ausgelassen hast, kannst du mir jederzeit schreiben, zum Beispiel: {sentence}"
+STOPPED_TEXT = (
+    "Meinst du meine Frage von eben? Dann schreib einen ganzen Satz, zum Beispiel: {sentence}\n"
+    "Gleich nach so einer Frage schicke ich nichts Kurzes an Claude, es könnte ein Name darin stehen. "
+    "Meinst du etwas anderes, schreib es mir in zehn Minuten noch einmal."
+)
+RIGHT_TEXT = "\nRichtig? Antworte ja oder nein."
+YES_OR_NO_TEXT = "Antworte bitte mit ja oder nein: {text} Richtig?"
+OTHER_NAMES = {
+    "self": "Anna Muster",
+    "partner": "Jonas Muster",
+    "children": "Ben",
+    "institutions": "Sonnenschein",
+    "animals": "Minka",
+    "address": "Lange Reihe",
+    "relatives": "Erna",
+}
+OTHER_NAME_TEXT = " Stimmt der Name nicht, schreib zum Beispiel: Nein, {name}"
+BEFORE_TEXT = " Bisher: {text}"
+STOCK_BEFORE_TEXT = "{amount} vom {day}, {per_day} am Tag."
+KNOWN_TEXT = "Das weiß ich schon: {text}"
+SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
+NOBODY_TEXT = "„{name}“ kenne ich noch nicht. Schreib mir zuerst, wer das ist, zum Beispiel: Unser Kind heißt {name}"
+TAKEN_TEXT = "„{name}“ ist schon der andere Elternteil. Schreib bitte deinen eigenen Namen, zum Beispiel: {sentence}"
+HOW_TO_TELL_TEXT = (
+    "Das kann ich mir so noch nicht merken. Schreib es bitte in einem dieser Sätze, zum Beispiel:\n"
+    "Filou ist unser Hund\nUnser Kind heißt Ben\nPapiermüll jeden Mittwoch"
+)

@@ -24,7 +24,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "waiting_question": {("confirm.py", "_open")},
     "drop_question": {("scheduler.py", "_drop_question")},
 }
-CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet
+CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py"}  # may ask the short question
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
@@ -185,7 +185,11 @@ def test_t2_a_function_with_a_person_is_fine() -> None:
 
 # ---- only `chat.respond` answers ----
 
-CALLED_BY_CHAT = ("chat_plans.py", "chat_facts.py")  # `chat.py` calls them inside `confirm.undone_on_error`
+CALLED_BY_CHAT = (
+    "chat_plans.py",
+    "chat_facts.py",
+    "chat_family.py",
+)  # `chat.py` calls them inside `confirm.undone_on_error`
 
 
 def answer_problems(source: str) -> list[int]:

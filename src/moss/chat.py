@@ -261,7 +261,7 @@ def _new_text(
     engine: brain.Engine | None,
     send_now: SendNow,
 ) -> tuple[str, str | None, bool]:
-    """The reply to a message that answered nothing, one addition at most, and whether `chat_plans.claim` took it."""
+    """The reply to a message that answered nothing, one addition at most, and whether a `claim` took it."""
     now_ts = int(now.timestamp())
     text = one_form(typed)  # not before: a `ja` counts letter by letter
     command, later = state.command(text), snooze(text, now)
@@ -283,11 +283,11 @@ def _new_text(
     if command == "done" and not dropped:
         # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
-    if later is None and command is None and typed.strip() not in confirm.YES | confirm.NO:
+    if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
-            return known, None, False
+            return known, None, True
     return *_understood_text(conn, member_id, text, now, engine, send_now), False
 
 

@@ -146,9 +146,11 @@ def test_f13_f30_the_owner_gets_the_whole_message_and_the_pieces_as_typed(w: Wor
 def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, text: str) -> None:
     number = add(w.conn, plan())
     assert number == 1
-    before = [line for line in dump(w.conn) if 'INTO "pending"' not in line and "INTO pending" not in line]
+    # "asking" only says that moss has asked for a name just now
+    tables = ('INTO "pending"', "INTO pending", 'INTO "asking"')
+    before = [line for line in dump(w.conn) if not any(table in line for table in tables)]
     say(w, f"Mach bitte am Freitag um 16 Uhr {text} fertig", Reading(intent, "am Freitag um 16 Uhr", text))
-    after = [line for line in dump(w.conn) if 'INTO "pending"' not in line and "INTO pending" not in line]
+    after = [line for line in dump(w.conn) if not any(table in line for table in tables)]
     assert after == before
     assert (len(w.pending()) == 1) == (intent == "erinnerung" and text != "ja 1")  # a number near the time: a question
 

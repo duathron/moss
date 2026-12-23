@@ -490,6 +490,7 @@ class Asking:
 
     `mode`: part of a round, a single question, or stopped (then only `asked_at` still counts). `about`: the person or
     animal; None for a question about the family and for one whose entry is gone. `proposal`: what the answer became.
+    While moss waits for the yes to it and the question is about the family, `about` is the entry that comes after a no.
     """
 
     mode: Literal["round", "single", "stopped"]
@@ -581,6 +582,14 @@ def asking(conn: sqlite3.Connection, member_id: int) -> Asking | None:
         "SELECT mode, topic, about, proposal, asked_at, misses FROM asking WHERE member_id = ?", (member_id,)
     ).fetchone()
     return None if row is None else Asking(*row)
+
+
+def asking_others(conn: sqlite3.Connection, member_id: int) -> tuple[Asking, ...]:
+    """The last question to everybody else."""
+    rows = conn.execute(
+        "SELECT mode, topic, about, proposal, asked_at, misses FROM asking WHERE member_id <> ?", (member_id,)
+    )
+    return tuple(Asking(*row) for row in rows)
 
 
 def set_asking(conn: sqlite3.Connection, member_id: int, state: Asking) -> None:

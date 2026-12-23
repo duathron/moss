@@ -148,7 +148,7 @@ ANSWER_HINTS = {
     "Schreib zum Beispiel: mittwochs, oder: alle 2 Wochen mittwochs, oder: keiner" + _SKIP,
     "birthday": BIRTHDAY_HINT + _SKIP,
     "shoe": "Das kann ich nicht als Schuhgröße lesen. Schreib zum Beispiel: 27, oder: Fuß 168 mm" + _SKIP,
-    "food": "Das kann ich nicht als Vorrat lesen. Schreib zum Beispiel: Katzenfutter: 40 Dosen, 2 am Tag" + _SKIP,
+    "food": "Das kann ich nicht als Vorrat lesen. Schreib zum Beispiel: 40 Dosen, 2 am Tag" + _SKIP,
     "relatives": "Ich brauche den Namen und den Tag mit Jahr. Schreib zum Beispiel: Oma … 13.02.1955" + _SKIP,
     "circumstances": "Schreib es mir bitte in einem ganzen Satz" + _SKIP,
 }
@@ -225,7 +225,7 @@ QUESTION_TEXTS = {
     "birthday": "Wann ist {name} geboren? Zum Beispiel: 04.05.2021",
     "shoe": "Welche Schuhgröße hat {name} gerade? Dann denke ich rechtzeitig an Winter- und Sommerschuhe. "
     "Zum Beispiel: 27, oder: Fuß 168 mm",
-    "food": "Welches Futter bekommt {name}, und wie viel habt ihr noch? Zum Beispiel: Katzenfutter: 40 Dosen, 2 am Tag",
+    "food": "Welches Futter bekommt {name}, und wie viel habt ihr noch? Zum Beispiel: 40 Dosen, 2 am Tag",
     "relatives": "Wer hat noch Geburtstag, an den ich denken soll? Zum Beispiel: Oma … 13.02.1955. "
     "Sonst schreib: keiner.",
     "circumstances": "Wer springt ein, wenn ein Kind krank ist? Schreib es in einem ganzen Satz.",
@@ -263,7 +263,20 @@ RETURN_TEXTS = {
 }
 HELLO_TEXT = "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet."
 SKIPPED_TEXT = "Gut."
-LEFT_OUT_TEXT = "Ich lasse die Frage aus."
+LEFT_OUT_TEXTS = {
+    "self": "Die Frage nach deinem Namen lasse ich aus.",
+    "partner": "Die Frage nach dem anderen Elternteil lasse ich aus.",
+    "children": "Die Frage nach euren Kindern lasse ich aus.",
+    "institutions": "Die Frage nach Kita und Schule lasse ich aus.",
+    "animals": "Die Frage nach euren Haustieren lasse ich aus.",
+    "address": "Die Frage nach eurer Straße lasse ich aus.",
+    "paper": "Die Frage nach dem Papiermüll lasse ich aus.",
+    "birthday": "Die Frage nach dem Geburtstag von {name} lasse ich aus.",
+    "shoe": "Die Frage nach der Schuhgröße von {name} lasse ich aus.",
+    "food": "Die Frage nach dem Futter für {name} lasse ich aus.",
+    "relatives": "Die Frage nach weiteren Geburtstagen lasse ich aus.",
+    "circumstances": "Die Frage, wer bei Krankheit einspringt, lasse ich aus.",
+}
 STAYS_PROPOSED_TEXT = "{name} bleibt als Vorschlag offen. Später bestätigen: ja {number}"
 ENDED_TEXT = "Gut, Schluss für jetzt. Schreib Fragen, wann immer du weitermachen magst."
 NO_QUESTION_TEXT = "Gerade ist keine Frage offen. Schreib Fragen, dann mache ich weiter."
@@ -283,10 +296,13 @@ OTHER_NAME_TEXT = " Stimmt der Name nicht, schreib den richtigen dahinter: Nein,
 EVERYDAY_CORRECTION_TEXT = (
     " {word} ist auch ein Alltagswort. Ist es wirklich der Name, antworte erst nein und schreib danach: {sentence}"
 )
+FROM_OTHER_TEXT = "Vom anderen Elternteil: {text}"
+SOMEBODY_ELSE_TEXT = "Oder ist das noch jemand? "
 BEFORE_TEXT = " Bisher: {text}"
 STOCK_BEFORE_TEXT = "{amount} vom {day}, {per_day} am Tag."
 KNOWN_TEXT = "Das weiß ich schon: {text}"
 SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
+OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"
 NOBODY_TEXT = "{name} kenne ich noch nicht. Schreib mir zuerst, wer das ist, zum Beispiel: Unser Kind heißt {typed}"
 TAKEN_TEXT = "{name} ist schon der andere Elternteil. Schreib bitte deinen eigenen Namen, zum Beispiel: {sentence}"
 HOW_TO_TELL_TEXT = (

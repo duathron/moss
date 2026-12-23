@@ -66,9 +66,10 @@ class Found:
 
 @dataclass(frozen=True, repr=False)
 class Hint:
-    """The example moss shows instead of an entry."""
+    """The example moss shows instead of an entry. `topic`: what it asks the parent to write once more."""
 
     text: str
+    topic: Topic
 
 
 @dataclass(frozen=True, repr=False)
@@ -243,8 +244,22 @@ _HINT_OF: Final = {
 }
 
 
+_HINT_TOPICS: Final[dict[str, Topic]] = {
+    "animal": "animals",
+    "person": "children",
+    "shoe": "shoe",
+    "place": "address",
+    "institution": "institutions",
+    "practice": "institutions",
+    "rhythm": "paper",
+    "stock": "food",
+    "note": "circumstances",
+    "any": "children",
+}
+
+
 def _sentence_hint(kind: str) -> Hint:
-    return Hint(cli_text.SENTENCE_HINTS[kind])
+    return Hint(cli_text.SENTENCE_HINTS[kind], _HINT_TOPICS[kind])
 
 
 def _clean(text: str) -> str:
@@ -1209,9 +1224,9 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
         if start is None and weekday is None and day is None:
             missing = f"{title} alle {every} {'Wochen' if unit == 'week' else 'Monate'}"
             if unit == "week":
-                return Hint(cli_text.WEEKDAY_HINT.format(text=missing))
+                return Hint(cli_text.WEEKDAY_HINT.format(text=missing), "paper")
             following = _first_with(1, today + timedelta(1))
-            return Hint(cli_text.FIRST_DAY_HINT.format(text=missing, day=f"{following:%d.%m.%Y}"))
+            return Hint(cli_text.FIRST_DAY_HINT.format(text=missing, day=f"{following:%d.%m.%Y}"), "paper")
         first = start or today + timedelta(1)
         if weekday is not None:
             first += timedelta((weekday - first.weekday()) % 7)
@@ -1226,7 +1241,7 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
     if _is_quiet(content):
         since = f" ab {first:%d.%m.%Y}" if start is not None else ""
         better = f"{title} {_cadence_text(content)}{since}, Meldung um {WEEKLY_AT.hour} Uhr"
-        return Hint(cli_text.QUIET_HINT.format(text=better))
+        return Hint(cli_text.QUIET_HINT.format(text=better), "paper")
     return Found((content,))
 
 
@@ -1311,7 +1326,7 @@ def _stock(text: str, today: date, label: str | None = None) -> Found | Hint | N
         if not colon or m is None or not m["u"] or _key(m["u"]) not in _UNITS or name is None:
             return None
         if m[0] == _trim(body):
-            return Hint(cli_text.DAILY_USE_HINT.format(text=f"{name}: {m[0]}"))
+            return Hint(cli_text.DAILY_USE_HINT.format(text=f"{name}: {m[0]}"), "food")
         return hint if re.search(r"\btag\b|t(?:ä|ae)glich", body, re.IGNORECASE) else None
     rest = body[: per.start()] + " " + body[per.end() :]
     m = _AMOUNT.search(rest)
@@ -1423,9 +1438,9 @@ def _one_sentence(text: str, today: date) -> Found | Hint | None:
             or _rhythm(text, today)
         )
     except _Birthday:
-        return Hint(cli_text.BIRTHDAY_HINT)
+        return Hint(cli_text.BIRTHDAY_HINT, "birthday")
     except _Mixed:
-        return Hint(cli_text.LETTERS_HINT)
+        return Hint(cli_text.LETTERS_HINT, "children")
 
 
 def _circumstance(text: str) -> Found | Hint:
@@ -1474,22 +1489,22 @@ def answer_to(topic: Topic, text: str, today: date) -> Found | Hint | Literal["n
     caller looks at the length first.
     """
     if len(text) > MAX_SENTENCE:
-        return Hint(cli_text.ANSWER_HINTS[topic])
+        return Hint(cli_text.ANSWER_HINTS[topic], topic)
     cleaned = _clean(text)
     if topic in _CAN_BE_NONE and _is_none(topic, cleaned):
         return "none"
     if topic != "circumstances":
         cleaned = _to_the_point(cleaned)
-    refused = Hint(cli_text.ANSWER_HINTS[topic])
+    refused = Hint(cli_text.ANSWER_HINTS[topic], topic)
     contents: tuple[Fact | Rhythm | Stock | Detail, ...] = ()
     try:
         contents = _answered(topic, cleaned, today)
     except _Everyday as exc:
         refused = _everyday_hint(topic, str(exc.args[0])) or refused
     except _Birthday:
-        refused = Hint(cli_text.ANSWER_HINTS["birthday"])
+        refused = Hint(cli_text.ANSWER_HINTS["birthday"], "birthday")
     except _Mixed:
-        return Hint(cli_text.LETTERS_HINT)
+        return Hint(cli_text.LETTERS_HINT, topic)
     except _Unfit:
         pass
     if contents:
@@ -1607,12 +1622,12 @@ def _told(text: str) -> tuple[Fact, ...]:
     return tuple(c for c in read.contents if isinstance(c, Fact)) if isinstance(read, Found) else ()
 
 
-def _everyday_hint(topic: str | None, word: str) -> Hint | None:
+def _everyday_hint(topic: Topic | None, word: str) -> Hint | None:
     offered = cli_text.NAME_SENTENCES.get(topic or "")
-    if offered is None:
+    if topic is None or offered is None:
         return None
     named = word[0].upper() + word[1:]
-    return Hint(cli_text.EVERYDAY_HINT.format(word=cli_text.quote(word), sentence=offered.format(word=named)))
+    return Hint(cli_text.EVERYDAY_HINT.format(word=cli_text.quote(word), sentence=offered.format(word=named)), topic)
 
 
 # ---- fixed commands ----------------------------------------------------------------------------------------------
@@ -1679,8 +1694,13 @@ def forget_wish(text: str) -> ForgetWish | Hint | None:
         words, keys = words[1:], keys[1:]
     name = " ".join(words)
     if not words or len(name) > MAX_NAME or keys[0] in ("alles", "alle") or any(k in _NO_NAME for k in keys):
-        return Hint(cli_text.FORGET_HINT)
+        return Hint(cli_text.FORGET_HINT, "children")
     return ForgetWish(name=name)
+
+
+def how_to_tell() -> Hint:
+    """If Claude understood that there is something to remember: the sentences this file can read."""
+    return Hint(cli_text.HOW_TO_TELL_TEXT, "animals")
 
 
 def is_command(text: str) -> bool:
@@ -1732,10 +1752,14 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
             buffer=content.buffer_days,
         )
     elif content.kind == "person":
-        return _describe_person(content, own)
+        text = _describe_person(content, own)
     else:
         text = cli_text.FACT_TEXTS[content.kind].format(name=cli_text.quote(content.name))
-        health = health and content.kind == "circumstance"
+        # the parts of the name that the reader adds by itself follow from what is shown
+        others = () if content.nicknames == _second_names(content.name) else content.nicknames
+        if details := _details(content, others):
+            text = f"{text.removesuffix('.')}, {', '.join(details)}."
+        health = health and content.kind != "practice"  # a practice never goes out in any case
     return text + (cli_text.NEVER_SENT_NOTE if health else "")
 
 
@@ -1753,9 +1777,10 @@ def describe_before(
 
 
 def _describe_person(person: Fact, own: bool | None) -> str:
-    called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
-    if called is not None and _group(_key(called)) is None:
-        called = None  # only a word of the family stands outside the quotation marks
+    called, *others = person.nicknames or ("",)
+    called = called.removesuffix(" " + person.name) if called.endswith(" " + person.name) else ""
+    if _group(_key(called)) != person.role:  # only a word of the family stands outside the quotation marks
+        called, others = "", [*person.nicknames]
     if person.role != "parent":
         role = cli_text.ROLE_TEXTS[person.role or "other"]
     elif own is None:
@@ -1763,14 +1788,25 @@ def _describe_person(person: Fact, own: bool | None) -> str:
     else:
         role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
     parts = [cli_text.quote(person.name), called or role]
-    if person.born_on is not None:
-        parts.append(f"geboren am {person.born_on:%d.%m.%Y}")
-    measured = "" if person.measured_on is None else f" (gemessen am {person.measured_on:%d.%m.%Y})"
-    if person.shoe_size is not None:
-        parts.append(f"Schuhgröße {person.shoe_size}{measured}")
-    if person.foot_length_mm is not None:
-        parts.append(f"Fuß {person.foot_length_mm} mm{measured}")
-    return ", ".join(parts) + "."
+    return ", ".join([*parts, *_details(person, others)]) + "."
+
+
+def _details(fact: Fact, others: Sequence[str]) -> list[str]:
+    """Everything stored besides the name and the kind: a yes must not store what the question does not show."""
+    parts = [f"auch {' und '.join(cli_text.quote(name) for name in others)}"] if others else []
+    if fact.born_on is not None:
+        parts.append(f"geboren am {fact.born_on:%d.%m.%Y}")
+    measured = "" if fact.measured_on is None else f"gemessen am {fact.measured_on:%d.%m.%Y}"
+    sizes = []
+    if fact.shoe_size is not None:
+        sizes.append(f"Schuhgröße {fact.shoe_size}")
+    if fact.foot_length_mm is not None:
+        sizes.append(f"Fuß {fact.foot_length_mm} mm")
+    if fact.foot_width_mm is not None:
+        sizes.append(f"Fußbreite {fact.foot_width_mm} mm")
+    if not sizes:
+        return [*parts, measured] if measured else parts
+    return [*parts, *(f"{size} ({measured})" if measured else size for size in sizes)]
 
 
 def _describe_rhythm(rhythm: Rhythm) -> str:
@@ -1825,7 +1861,15 @@ def handle(
 
     It may store a question with `confirm.ask`. If it raises, that question is gone again.
     """
-    return chat_family.handle(wish)
+    return chat_family.handle(conn, member_id, now, wish)
+
+
+def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """The reply to a text that must not go to Claude now: it may hold a name the filter does not know. None: it may go.
+
+    Called directly before every text of a parent that is on its way to Claude, whatever was decided before.
+    """
+    return chat_family.hold(conn, member_id, text, now)
 
 
 def ask_word(
@@ -1850,7 +1894,7 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None = None) -> None:
     """End the open round of questions for this member. Without an open question nothing changes.
 
-    With `now` a question that is still open does not count as put, so that it comes again. Without it moss cannot tell
-    an open question from an old one, and it counts.
+    A question that is pushed aside does not count as put, so that it comes again. Only with `now` can moss see that it
+    had run out before, and then it counts.
     """
     chat_family.stop_asking(conn, member_id, now)

@@ -1,7 +1,9 @@
 """Part V9, task 2: reading the answers and sentences about the family (rows F2, F10 to F14, F17, F24, F28, F34)."""
 
 import ast
+import dataclasses
 import inspect
+import itertools
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -10,7 +12,7 @@ from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from time import process_time
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 from zlib import crc32
 
 import pytest
@@ -862,7 +864,7 @@ def test_is_command_does_not_depend_on_the_day() -> None:
             assert (sentence(text, day) is not None) is is_command(text) is True, text
 
 
-PLACES = {"claim", "handle", "ask_word", "after", "stop_asking"}  # what `chat.py` and `chat_plans.py` call
+PLACES = {"claim", "handle", "hold", "ask_word", "after", "stop_asking"}  # what `chat.py` and `chat_plans.py` call
 
 
 def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:
@@ -1225,7 +1227,7 @@ def test_a_name_of_two_alphabets_is_asked_again() -> None:
         sentence(f"Unser Hund heißt {mixed}", TODAY),
         sentence(f"Unsere Kita ist {mixed}", TODAY),
     ):
-        assert read == Hint(cli_text.LETTERS_HINT)
+        assert isinstance(read, Hint) and read.text == cli_text.LETTERS_HINT
 
 
 def test_without_the_word_list_nothing_is_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1762,3 +1764,77 @@ def test_the_parent_reads_only_the_name_as_typed() -> None:
 @pytest.mark.parametrize("text", ["Schule", "Grundschule", "Unsere Schule heißt Grundschule"])
 def test_a_noun_alone_is_no_name(text: str) -> None:
     assert isinstance(answer_to("institutions", text, TODAY), Hint)
+
+
+# ---- a question shows everything that its yes stores ----------------------------------------------------------------
+
+_DAYS = (date(2020, 4, 3), date(2021, 6, 5))
+_FACT_VALUES: dict[str, tuple[object, ...]] = {
+    "kind": ("animal", "place", "institution", "practice", "person"),
+    "name": ("Filou", "Minka"),
+    "nicknames": ((), ("Miez",), ("Oma Filou",), ("Miez", "Mauz"), ("Oma Filou", "Miez")),
+    "born_on": (None, *_DAYS),
+    "foot_length_mm": (None, 168, 170),
+    "foot_width_mm": (None, 64, 66),
+    "shoe_size": (None, 27, 28),
+    "measured_on": (None, *_DAYS),
+}
+_RHYTHM_VALUES: dict[str, tuple[object, ...]] = {
+    "text": ("Papiermüll", "Biomüll"),
+    "first_on": tuple(TODAY + timedelta(n) for n in (1, 2, 8, 31, 62)),
+    "every": (1, 2, 12),
+    "unit": ("week", "month"),
+    "lead_days": (0, 1, 6, 7, 8, 14),
+    "at": (None, time(18), time(18, 30)),
+}
+_STOCK_VALUES: dict[str, tuple[object, ...]] = {
+    "label": ("Futter", "Windeln"),
+    "amount": (4000, 4001, 4010),
+    "counted_on": (TODAY, *_DAYS),
+    "per_day": (200, 205),
+    "lead_days": (2, 3),
+    "buffer_days": (2, 3),
+}
+
+
+def _all_of(cls: type, values: dict[str, tuple[object, ...]]) -> list[Fact | Rhythm | Stock]:
+    assert set(values) | {"role"} >= {f.name for f in dataclasses.fields(cls)}, "a field nobody shows"
+    return [cls(**dict(zip(values, row, strict=True))) for row in itertools.product(*values.values())]
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_m5_no_two_entries_have_the_same_question(own: bool) -> None:
+    facts = [f for f in _all_of(Fact, _FACT_VALUES) if isinstance(f, Fact)]
+    roles: tuple[Literal["child", "parent", "relative", "other"], ...] = ("child", "parent", "relative", "other")
+    facts = [dataclasses.replace(f, role=role) for f in facts for role in (roles if f.kind == "person" else (None,))]
+    facts += [Fact("circumstance", name) for name in ("Filou", "Minka")]
+    entries = [*facts, *_all_of(Rhythm, _RHYTHM_VALUES), *_all_of(Stock, _STOCK_VALUES)]
+    shown = {describe(e, health=False, today=TODAY, own=own) for e in entries}
+    assert len(shown) == len(entries) > 10_000
+
+
+def test_every_hint_knows_what_it_asks_for() -> None:
+    """`chat_family` takes from the topic whether the next message may be a name."""
+    no_names = {"paper", "food", "circumstances"}
+    hints: list[object] = [chat_facts._sentence_hint(kind) for kind in cli_text.SENTENCE_HINTS]
+    hints += [answer_to(topic, "x" * 201, TODAY) for topic in TOPICS]
+    hints.append(chat_facts.how_to_tell())
+    for shown in hints:
+        assert isinstance(shown, Hint)
+        asks = re.search(r"heißt …|Namen|… hat|Oma …|: … 0|Straße", shown.text) is not None
+        assert asks is (shown.topic not in no_names) or shown.topic in ("shoe", "birthday"), shown.text
+
+
+def test_m5_only_the_parts_of_the_name_are_not_shown() -> None:
+    """They follow from the name. Every other second name stands in the question."""
+    (kita,) = got(answer_to("institutions", "Kita Sonnenschein", TODAY))
+    assert isinstance(kita, Fact) and kita.nicknames == ("Sonnenschein",)
+    plain = "Eure Einrichtung: „Kita Sonnenschein“."
+    assert describe(kita, health=False, today=TODAY) == plain
+    more = replace(kita, nicknames=("Sonnenschein", "Sonne"))
+    assert describe(more, health=False, today=TODAY) == f"{plain[:-1]}, auch „Sonnenschein“ und „Sonne“."
+
+
+def test_m5_the_note_about_health_is_shown_wherever_it_is_not_plain() -> None:
+    for content in (Fact("animal", "Filou"), Fact("person", "Mia", role="child"), Fact("place", "Lange Reihe")):
+        assert describe(content, health=True, today=TODAY).endswith(cli_text.NEVER_SENT_NOTE)

@@ -2,12 +2,15 @@
 memory, the real filter and a Claude that fails the test when it is asked unexpectedly."""
 
 import importlib
+import itertools
 import logging
+import re
 import sys
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from zlib import crc32
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, World
@@ -72,13 +75,13 @@ class Talk:
         assert isinstance(out, privacy.Filtered)
         return out.texts[0]
 
-    def until(self, topic: str) -> str:
+    def until(self, topic: str, member: int = M1) -> str:
         """A round in which everything before `topic` is left out."""
-        reply = self.say("Fragen")
+        reply = self.say("Fragen", member=member)
         for _ in range(12):
             if Q[topic].partition("{name}")[0] in reply:
                 return reply
-            reply = self.say("Überspringen")
+            reply = self.say("Überspringen", member=member)
         raise AssertionError(topic)
 
 
@@ -140,7 +143,9 @@ def test_g1_g2_g5_a_whole_round(t: Talk) -> None:
     assert t.stored() == [] and t.asked == 0
     assert store.person_of(t.conn, M1) == 1
     assert t.say("ok") == cli_text.NOTHING_OPEN_TEXT
-    t.say(FREE, UNCLEAR)  # the round is over: nothing is held back any more
+    t.say(FREE)  # the round is over, the ten minutes are not
+    t.wait(601)
+    t.say(FREE, UNCLEAR)
 
 
 def test_g5_the_other_questions_come_with_fragen_only(t: Talk) -> None:
@@ -185,7 +190,9 @@ def test_g4_left_out_with_the_reason(t: Talk) -> None:
 def test_g6_the_answer_does_not_fit(t: Talk) -> None:
     t.until("address")
     assert t.say("sind gerade umgezogen") == cli_text.ANSWER_HINTS["address"]
-    assert t.say("ach egal") == f"Ich lasse die Frage aus. {cli_text.GAP_TEXTS['address']}\n{Q['paper']}"
+    assert (
+        t.say("ach egal") == f"Die Frage nach eurer Straße lasse ich aus. {cli_text.GAP_TEXTS['address']}\n{Q['paper']}"
+    )
 
 
 def test_g7_late_answers(t: Talk) -> None:
@@ -364,9 +371,516 @@ def test_f3_the_other_parent_is_not_held_back(t: Talk) -> None:
     t.say("Wann kommt der Bus?", UNCLEAR, member=M2)
 
 
-def test_f3_an_answered_name_holds_nothing_back(t: Talk) -> None:
+def test_f3_an_answered_name_lets_a_question_go(t: Talk) -> None:
     t.all("Filou ist unser Hund. Papiermüll jeden Mittwoch.", "ja", "ja")
     t.say("Wann kommt der Bus?", UNCLEAR)
+
+
+# ---- the ten minutes: whatever ends a question, and whatever way a message takes ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        ["Unser Hund heißt Sonne", "nein"],
+        ["Unser Hund heißt Sonne", "Überspringen"],
+        ["Unser Hund heißt Sonne", "Schluss"],
+        ["Unser Hund heißt Sonne. Papiermüll jeden Mittwoch.", "nein"],
+        ["Unser Hund heißt Sonne", "genau", "vielleicht"],
+        ["Unser Hund heißt Sonne", "Papiermüll jeden Mittwoch", "ja"],
+        ["address?", "na Lange Reihe eben", "nochmal Lange Reihe"],
+        ["address?", "Überspringen"],
+        ["animals?", "keine"],
+        ["animals?", "Schluss"],
+    ],
+)
+@pytest.mark.parametrize("text", ["Wolke", "ach doch, dann eben Wolke"])
+def test_hold_however_the_question_ended(t: Talk, ends: list[str], text: str) -> None:
+    active(t.conn, Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, None))  # the address is the last question
+    for message in ends:
+        t.until(message[:-1]) if message.endswith("?") else t.say(message)
+    t.say(text)  # `say` fails if Claude is asked
+    t.wait(500)
+    t.say(text)
+    assert t.asked == 0
+    t.wait(700)
+    asked = store.asking(t.conn, M1)
+    assert asked is not None
+    if asked.mode == "stopped":
+        t.say(text, UNCLEAR)
+
+
+def test_hold_after_the_question_that_came_back(t: Talk) -> None:
+    store.set_topic_state(t.conn, store.TopicState("animals", None, None, "skipped", 1, NOW - 15 * DAY, None))
+    assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
+    t.all("Überspringen", "Sonne", "dann also doch die Sonne")
+    assert t.asked == 1
+
+
+@pytest.mark.parametrize("in_round", [True, False])
+def test_hold_after_the_yes_only_a_few_words(t: Talk, in_round: bool) -> None:
+    if in_round:
+        active(t.conn, Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, None))
+        t.until("address")
+        t.all("Lange Reihe, Musterstadt", "ja")
+    else:
+        t.say("Unser Hund heißt Sonne")
+    t.say("ja")
+    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Papiermüll alle 2 Wochen mittwochs")
+    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.all("und noch Wolke", "und Wolke")
+    t.say("Wann kommt der Bus?")  # moss has just asked for a whole sentence with the name
+    t.wait(601)
+    t.say("und Wolke", UNCLEAR)
+
+
+def test_hold_the_yes_to_a_rhythm_is_no_yes_to_the_name(t: Talk) -> None:
+    t.all("Unser Hund heißt Sonne", "nein", "Papiermüll jeden Mittwoch", "ja", "dann eben die liebe Wolke")
+    assert t.asked == 0
+
+
+@pytest.mark.parametrize("back", [1, 5, 3600, 40 * DAY])
+@pytest.mark.parametrize("stopped", [True, False])
+def test_hold_when_the_clock_goes_back(t: Talk, back: int, stopped: bool) -> None:
+    t.now = 50 * DAY
+    t.until("animals")
+    if stopped:
+        t.say("Schluss")
+    t.wait(-back)
+    t.say("ach ja, die Sonne vielleicht")
+    asked = store.asking(t.conn, M1)
+    assert asked is not None and asked.asked_at <= NOW + t.now
+    t.wait(1300)
+    t.say("ach ja, die Sonne vielleicht", UNCLEAR)
+
+
+@pytest.mark.parametrize("back", [60, 40 * DAY])
+def test_hold_when_the_clock_goes_back_and_another_message_comes_first(t: Talk, back: int) -> None:
+    t.now = 50 * DAY
+    t.until("animals")
+    t.wait(-back)
+    t.say("Hilfe")  # asks for no name and starts nothing: the ten minutes count from here
+    t.wait(1300)
+    t.say("ach ja, die Sonne vielleicht", UNCLEAR)
+
+
+def test_hold_a_rhythm_starts_nothing(t: Talk) -> None:
+    t.all("Papiermüll jeden Mittwoch", "ja")
+    t.say(FREE, UNCLEAR)
+
+
+def test_hold_a_rhythm_after_the_last_name_holds_only_what_is_short(t: Talk) -> None:
+    t.all("Unser Hund heißt Filou", "ja", "Papiermüll jeden Mittwoch", "ja", "und Wolke")
+    t.wait(601)
+    t.all("Unser Hund heißt Bello", "ja", "Biomüll jeden Montag", "ja")
+    t.say(FREE, UNCLEAR)
+
+
+def test_hold_a_hint_about_a_rhythm_starts_nothing(t: Talk) -> None:
+    hint = chat_family._tell(t.conn, M1, chat_facts.Hint("Schreib den Tag dazu.", "paper"), NOW)
+    assert hint == "Schreib den Tag dazu." and store.asking(t.conn, M1) is None
+
+
+def test_hold_a_hint_leaves_the_question_open(t: Talk) -> None:
+    t.until("animals")
+    assert not t.say("Unsere Schule heißt Grundschule").endswith(RIGHT)
+    assert t.say("Filou").endswith("„Filou“ ist ein Tier von euch." + RIGHT)
+
+
+HINTS_FOR_A_NAME = [
+    "Unser Hund heißt Sonne aber manchmal auch Mond",
+    "Unsere Schule heißt Grundschule",
+    "Unser Kind heißt Sonne, geboren am 5.1.22",
+    "Sonne hat Schuhgröße 28",
+    "Sonne hat Schuhgröße viel zu groß",
+    "Unser Kind heißt Mia 5.1.",
+    "Ich heiße Jonas Muster",
+]
+
+
+@pytest.mark.parametrize("message", HINTS_FOR_A_NAME)
+def test_hold_after_a_hint_that_asks_for_a_name(t: Talk, message: str) -> None:
+    t.all("Ich heiße Jonas Muster", "ja", member=M2)
+    assert not t.say(message).endswith(RIGHT)
+    t.all("Sonne", "dann halt doch die Sonne")
+    assert t.asked == 0
+
+
+def test_hold_after_claude_understood_that_there_is_something_to_remember(t: Talk) -> None:
+    told = t.say("Übrigens kommt Mia jetzt in die Schule", Reading("wissen eintragen", None, None))
+    assert told == cli_text.HOW_TO_TELL_TEXT
+    t.all("Sonne", "dann halt doch die Sonne")
+    assert t.asked == 1
+
+
+def test_hold_after_a_list_of_what_is_still_possible(t: Talk) -> None:
+    settle_base(t)
+    for topic in ("relatives", "circumstances"):
+        store.set_topic_state(t.conn, store.TopicState(topic, None, None, "skipped", 1, NOW, None))
+    store.set_topic_state(t.conn, store.TopicState("animals", None, None, "skipped", 1, NOW, None))
+    assert t.say("Fragen").endswith("Unser Tier heißt …")
+    t.say("dann halt doch die Sonne")
+    assert t.asked == 0
+
+
+NAMES_ON_EVERY_WAY = [
+    "Sonne",
+    "später Sonne",
+    "später 10 Minuten Sonne",
+    "Sonne später",
+    "in 10 Minuten Sonne",
+    "ok Sonne",
+    "erledigt Sonne",
+    "ja Sonne",
+    "Pause Sonne",
+    "Weiter Sonne",
+    "Hilfe Sonne",
+    "Denk nach über Sonne",
+]
+
+
+@pytest.mark.parametrize("before", ["", "Erinnere mich morgen um 16 Uhr an Milch", "Papiermüll jeden Mittwoch"])
+@pytest.mark.parametrize("text", NAMES_ON_EVERY_WAY)
+@pytest.mark.parametrize("claims", [True, False])
+def test_hold_stands_before_claude_whatever_the_way(
+    t: Talk, monkeypatch: pytest.MonkeyPatch, before: str, text: str, claims: bool
+) -> None:
+    t.until("animals")
+    if before:
+        t.say(before)
+    if not claims:  # nobody before it has to help
+        monkeypatch.setattr(chat_facts, "claim", lambda *a: None)
+        monkeypatch.setattr(chat_plans, "claim", lambda *a: None)
+    t.say(text)
+    t.say(text)
+    assert t.asked == 0
+
+
+# ---- the yes stores nothing that the question does not show ----------------------------------------------------------
+
+
+def test_m5_the_birthday_of_an_animal_is_shown(t: Talk) -> None:
+    first = "„Filou“ ist ein Tier von euch, geboren am 03.04.2020."
+    assert t.say("Filou ist unser Hund, geboren am 3.4.2020") == first + RIGHT
+    t.say("ja")
+    second = t.say("Filou ist unser Hund, geboren am 5.6.2021")
+    assert second == f"„Filou“ ist ein Tier von euch, geboren am 05.06.2021. Bisher: {first}{RIGHT}"
+
+
+def test_n2_a_known_animal_is_not_unknown(t: Talk) -> None:
+    active(t.conn, Fact("animal", "Filou"))
+    assert t.say("Filou hat am 3.4.2020 Geburtstag").startswith("„Filou“ ist ein Tier von euch, geboren am 03.04.2020.")
+    assert t.say("ja") == "Gemerkt: „Filou“."
+    assert t.say("Filou hat Schuhgröße 28") == (
+        "Das kann ich mir dazu nicht merken. Ich weiß: „Filou“ ist ein Tier von euch, geboren am 03.04.2020."
+    )
+
+
+def test_one_parent_as_the_other_is_shown(t: Talk) -> None:
+    active(t.conn, Fact("person", "Jonas Muster", role="parent"))
+    t.all("Ich heiße Anna Muster", "ja")
+    asked = "„Jonas Muster“, das bist du. Bisher: „Anna Muster“, das bist du."
+    assert t.say("Ich heiße Jonas Muster") == asked + RIGHT
+    assert asked in t.say("genau")
+
+
+# ---- two parents ---------------------------------------------------------------------------------------------------
+
+
+def test_two_parents_a_no_never_reaches_what_the_other_one_told(t: Talk) -> None:
+    t.say("Unser Hund heißt Bello")
+    t.say("Unser Hund heißt Struppi", member=M2)
+    t.say("genau")
+    assert t.say("nein") == "Gut, „Bello“ merke ich mir nicht."
+    assert t.stored() == ["Struppi"]
+    assert t.say("ja", member=M2) == "Gemerkt: „Struppi“."
+
+
+def test_two_parents_the_row_of_one_message_survives_a_no(t: Talk) -> None:
+    t.say("Unser Hund heißt Bello. Unser Hund heißt Minka. Papiermüll jeden Mittwoch.")
+    t.say("Unser Hund heißt Struppi", member=M2)
+    t.conn.close()
+    t.conn = t.w.conn = store.open_store(t.w.path)
+    t.say("genau")
+    assert "„Minka“ ist ein Tier von euch." in t.say("nein")
+    assert "„Papiermüll“" in t.say("nein")
+    assert "Struppi" not in t.say("nein")
+    assert t.stored() == ["Struppi"]
+
+
+def test_two_parents_in_the_same_second(t: Talk) -> None:
+    t.say("Unser Hund heißt Bello")
+    t.wait(-1)
+    t.say("Unser Hund heißt Struppi", member=M2)
+    assert t.say("nein") == "Gut, „Bello“ merke ich mir nicht."
+
+
+def test_two_messages_are_no_row(t: Talk) -> None:
+    t.all("Unser Hund heißt Bello", "Unser Hund heißt Minka", "Unser Hund heißt Bello")
+    assert t.say("nein") == "Gut, „Bello“ merke ich mir nicht."
+    assert t.stored() == ["Minka"]
+
+
+def test_two_parents_moss_says_whose_proposal_it_is(t: Talk) -> None:
+    t.say("Unser Hund heißt Struppi", member=M2)
+    for topic in ("partner", "children", "institutions"):
+        store.set_topic_state(t.conn, store.TopicState(topic, None, None, "none", 0, NOW, None))
+    t.say("Fragen")
+    assert t.say("Überspringen").endswith("Vom anderen Elternteil: „Struppi“ ist ein Tier von euch." + RIGHT)
+
+
+def test_two_parents_a_yes_does_not_lead_to_what_the_other_one_told(t: Talk) -> None:
+    active(t.conn, child())
+    t.say("Unser Hund heißt Bello")
+    t.now -= 1  # in the same second
+    t.say("Unser Hund heißt Struppi", member=M2)
+    assert t.say("ja") == "Gemerkt: „Bello“."
+    t.wait(700)
+    t.say("Unser Hund heißt Filou")
+    t.say("Mia hat Schuhgröße 28", member=M2)  # a change: only the time tells that it is another message
+    assert t.say("ja") == "Gemerkt: „Filou“."
+
+
+def test_two_parents_no_other_name_for_what_the_other_one_told(t: Talk) -> None:
+    t.say("Unser Hund heißt Struppi", member=M2)
+    t.say("Unser Hund heißt Struppi")
+    asked = "Antworte bitte mit ja oder nein: Vom anderen Elternteil: „Struppi“ ist ein Tier von euch. Richtig?"
+    assert t.say("Nein, Bello") == asked
+    assert t.stored() == ["Struppi"]
+
+
+def test_two_parents_a_question_open_with_one_is_not_left_out_by_the_other(t: Talk) -> None:
+    for member in (M1, M2):
+        reply = t.say("Fragen", member=member)
+        while Q["children"] not in reply:
+            reply = t.say("Überspringen", member=member)
+    assert "lasse ich aus" not in t.all("blaue Autos fahren schnell", "ach was weiß ich", member=M2)
+    assert [s.closed for s in store.topic_states(t.conn) if s.topic == "children"] == [None]
+    assert t.say("Mia 5.1.2022").startswith("„Mia“, Kind")
+
+
+def test_two_parents_a_round_of_the_other_one_does_not_count(t: Talk) -> None:
+    for _ in range(4):
+        for member in (M1, M2):
+            t.until("address", member=member)
+            t.say("Schluss", member=member)
+    assert t.until("address").endswith(Q["address"])
+
+
+@pytest.mark.parametrize("word", ["Hallo", "Fragen"])
+def test_f9_asking_for_the_question_does_not_count(t: Talk, word: str) -> None:
+    assert {t.say(word).splitlines()[-1] for _ in range(6)} == {Q["self"]}
+
+
+def test_f9_the_line_names_the_question(t: Talk) -> None:
+    settle_base(t, children=("Mia",))
+    t.until("shoe")
+    left = t.all("blaue Autos fahren schnell", "ach was weiß ich")
+    assert left.startswith("Die Frage nach der Schuhgröße von „Mia“ lasse ich aus.")
+
+
+def test_f9_something_in_between_never_counts(t: Talk) -> None:
+    t.until("animals")
+    t.all("Erna ist unsere Oma", "nein", "Emma ist unsere Oma", "nein", "Berta ist unsere Oma", "genau")
+    assert t.say("jo").endswith(Q["animals"])
+
+
+@pytest.mark.parametrize("text", ["Keine Kita", "keine Schule", "keine Kinder", "Kein Partner"])
+def test_none_of_something_else_is_no_answer(t: Talk, text: str) -> None:
+    t.until("animals")
+    assert t.say(text) == cli_text.ANSWER_HINTS["animals"]
+    assert [s.closed for s in store.topic_states(t.conn) if s.topic == "animals"] == [None]
+
+
+@pytest.mark.parametrize(
+    ("topic", "text"),
+    [("animals", "keine Haustiere"), ("animals", "wir haben keinen Hund"), ("institutions", "keine Kita")]
+    + [
+        ("children", "keine Kinder"),
+        ("partner", "kein Partner"),
+        ("paper", "kein Papiermüll"),
+        ("animals", "nein, keine"),
+    ],
+)
+def test_none_with_the_noun_of_the_question(t: Talk, topic: str, text: str) -> None:
+    t.until(topic)
+    t.say(text)
+    assert "none" in [s.closed for s in store.topic_states(t.conn) if s.topic == topic]
+
+
+@pytest.mark.parametrize("how", ["Schluss", "silence"])
+def test_f16_what_the_end_cut_off_comes_back_too(t: Talk, how: str) -> None:
+    t.say("Hallo")
+    if how == "Schluss":
+        t.say(how)
+    start = t.now
+    t.now = start + 14 * DAY - 700
+    assert "Übrigens" not in t.say(FREE, UNCLEAR)
+    replies = []
+    t.now = start + 14 * DAY + 60
+    for _ in range(6):
+        replies.append(t.say(FREE, UNCLEAR))
+        t.wait(14 * DAY)
+    for topic, reply in zip(chat_family.FOR_FILTER, replies[:3], strict=True):
+        assert cli_text.RETURN_TEXTS[topic] in reply
+    assert not any("Übrigens" in reply for reply in replies[3:])
+
+
+# ---- a longer name ---------------------------------------------------------------------------------------------------
+
+
+def test_a_second_child_with_a_longer_name(t: Talk) -> None:
+    active(t.conn, child())
+    assert "Bisher: „Mia“" in t.say("Unser Kind heißt Mia Sophie")
+    assert (
+        t.say("nein") == "Gut, „Mia Sophie“ merke ich mir nicht.\nOder ist das noch jemand? „Mia Sophie“, Kind." + RIGHT
+    )
+    assert t.say("ja") == "Gemerkt: „Mia Sophie“."
+    assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
+
+
+def test_a_second_child_is_offered_once(t: Talk) -> None:
+    active(t.conn, child())
+    t.all("Unser Kind heißt Mia Sophie", "nein")
+    assert t.say("nein") == "Gut, „Mia Sophie“ merke ich mir nicht."
+    assert t.stored("active") == ["Mia"] and t.stored() == []
+
+
+def test_a_second_child_with_its_own_birthday(t: Talk) -> None:
+    active(t.conn, child())
+    assert (
+        t.say("Unser Kind heißt Mia Sophie, geboren am 3.4.2024")
+        == "„Mia Sophie“, Kind, geboren am 03.04.2024." + RIGHT
+    )
+    assert t.stored("active") == ["Mia"]
+
+
+def test_nein_with_the_name_of_another_entry_changes_nothing(t: Talk) -> None:
+    active(t.conn, Fact("animal", "Minka"))
+    t.say("Unser Hund heißt Filou")
+    assert t.say("Nein, Minka").startswith("Antworte bitte mit ja oder nein: „Filou“")
+    assert t.stored() == ["Filou"] and t.stored("active") == ["Minka"]
+
+
+def test_the_example_for_food_works_for_the_second_animal(t: Talk) -> None:
+    settle_base(t, animal=True)
+    active(t.conn, Fact("animal", "Minka"))
+    t.until("food")
+    example = Q["food"].partition("Zum Beispiel: ")[2]
+    assert example == "40 Dosen, 2 am Tag"
+    t.all(example, "ja")
+    assert t.say(example).startswith("„Futter für Minka (Dosen)“")
+
+
+def test_the_first_hello_greets_once(tmp_path: Path) -> None:
+    talk = Talk(tmp_path)
+    talk.conn.execute("DELETE FROM member_state")
+    assert talk.say("Hallo").count("Hallo!") == 1
+    assert talk.say("Hallo").startswith("Hallo! Neues gilt")
+    talk.w.close()
+
+
+# ---- whole evenings of two parents -----------------------------------------------------------------------------------
+
+EVENING = [
+    "Hallo",
+    "Fragen",
+    "Fragen",
+    "Schluss",
+    "Überspringen",
+    "keine",
+    "keine Kita",
+    "ja",
+    "ja",
+    "ja",
+    "nein",
+    "nein",
+]
+EVENING += ["genau", "blaue Autos fahren schnell", "Wolke", "und Wolke", "später Wolke", "ach nimm halt Sonne dafür"]
+EVENING += ["Unser Hund heißt {n}", "{n}", "{n}", "Unser Hund heißt {n}. Unser Hund heißt {m}.", "Unser Kind heißt {n}"]
+EVENING += ["Nein, {n}", "Papiermüll jeden Mittwoch", "Unser Hund heißt {n} aber manchmal {m}", "Ich heiße {n} Muster"]
+EVENING += ["Erinnere mich morgen um 16 Uhr an Milch", "Lange Reihe, Musterstadt", "mittwochs", "restart"]
+# whoever writes this has not refused the question and has not answered it wrongly
+NO_ANSWER = ("Hallo", "Fragen", "Schluss", "ja", "Erinnere", "Papiermüll", "Unser", "Ich heiße", "später")
+DOGS = ["Bello", "Struppi", "Minka", "Zausel", "Mia", "Ben", "Rosa", "Filou"]
+ASKS = [text.partition("{name}")[0] or text for text in Q.values()]
+ASKS += [*cli_text.AGAIN_TEXTS.values(), *cli_text.ANSWER_HINTS.values(), *cli_text.RETURN_TEXTS.values()]
+ASKS += ["heißt …", "Ich heiße …", "schreib den richtigen dahinter"]
+ASKS += [
+    f"{end}{RIGHT}" for end in (" ist ein Tier von euch.", "Kind.", "das bist du.", "Elternteil.", "zu eurer Adresse.")
+]
+
+
+def told(t: Talk) -> set[tuple[int | None, str]]:
+    """Who has told what that is still open. Not the changes: there the author is that of the older entry."""
+    found = [e for kind in ("fact", "rhythm") for e in memory.entries(t.conn, M1, kind, "proposed")]
+    return {(e.created_by, memory.label(e.content)) for e in found if e.replaces is None}
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
+    t, rolls = Talk(tmp_path), itertools.count()
+
+    def pick[X](options: list[X]) -> X:  # the same evening for the same seed
+        return options[crc32(f"{seed} {next(rolls)}".encode()) % len(options)]
+
+    last_name: dict[int, int] = {}  # when moss last asked this parent for a name or showed one
+    let_go: dict[int, bool] = {M1: False, M2: False}
+    before: dict[int, str] = {M1: "", M2: ""}  # the last reply to each
+    failed: dict[tuple[str, int | None, int | None], int] = {}
+    counted: set[tuple[int, int]] = set()
+    said: list[str] = []
+    for _ in range(45):
+        member, text = pick([M1, M1, M2]), pick(EVENING)
+        text = text.format(n=pick(DOGS), m=pick(DOGS))
+        t.now += pick([1, 1, 1, 1, 1, 5, 60, 400, 700, 2 * DAY, 15 * DAY, -30, -3000])
+        if text == "restart":
+            t.conn.close()
+            t.conn = t.w.conn = store.open_store(t.w.path)
+            continue
+        was = told(t)
+        closed = {(s.topic, s.about, s.member_id): s.closed for s in store.topic_states(t.conn)}
+        for who in (M1, M2):  # what happened to the open questions, seen from outside
+            a = store.asking(t.conn, who)
+            if a is None or a.mode == "stopped" or (a.mode == "single" and a.proposal is not None):
+                continue
+            about = a.about if a.topic in ("birthday", "shoe", "food") else None
+            key = (a.topic, about, who if a.topic == "self" else None)
+            if NOW + t.now - a.asked_at > 600 and (who, a.asked_at) not in counted:
+                counted.add((who, a.asked_at))
+                failed[key] = failed.get(key, 0) + 1
+            elif who == member and not text.startswith(NO_ANSWER):
+                failed[key] = failed.get(key, 0) + 1
+        claude = ScriptedClaude(UNCLEAR)
+        at = NOW_DT + timedelta(seconds=t.now)
+        [out] = chat.respond(
+            t.conn, member, Inbound(CLI_LOCAL, text), at, engine=make_engine(claude, wall_start=at).engine
+        )
+        said.append(f"{t.now} {member} {text!r} -> {out.text!r}")
+        story = "\n".join(said)
+        # nothing short goes past the hold
+        if member in last_name:
+            last_name[member] = min(last_name[member], t.now)  # a clock that was set back: from now on
+        if t.now - last_name.get(member, t.now) > 600:
+            del last_name[member]
+        if claude.reads and member in last_name:
+            assert let_go[member] and len(text.split()) > 3, story
+        # nobody deletes or confirms what only the other one has told, without having read whose it is
+        for author, name in was - told(t):
+            if author != member:
+                assert re.search(f"Vom anderen Elternteil: .*„{name}“", before[member]), story
+        # no question is left out that this family has not left unanswered twice
+        for s in store.topic_states(t.conn):
+            key = (s.topic, s.about, s.member_id)
+            if s.closed == "skipped" and closed.get(key) is None:
+                assert text == "Überspringen" or failed.get(key, 0) >= 2, story
+        if any(ask in out.text for ask in ASKS):
+            last_name[member], let_go[member] = t.now, False
+        elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:
+            let_go[member] = True
+        before[member] = out.text
+    t.w.close()
 
 
 # ---- F4: another message is no answer --------------------------------------------------------------------------------
@@ -590,6 +1104,15 @@ def test_f16_the_return_can_be_left_out(t: Talk, word: str) -> None:
     assert t.say(word).startswith("Gut.")
     t.wait(30 * DAY)
     assert cli_text.RETURN_TEXTS["animals"] not in t.say(FREE, UNCLEAR)
+
+
+def test_f16_the_return_of_what_was_cut_off_can_be_left_out(t: Talk) -> None:
+    t.until("animals")
+    t.say("Schluss")
+    t.now = 15 * DAY
+    assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
+    assert t.say("Überspringen").startswith("Gut.")
+    assert [s.closed for s in store.topic_states(t.conn) if s.topic == "animals"] == ["skipped"]
 
 
 # ---- F20: no second entry --------------------------------------------------------------------------------------------
@@ -917,7 +1440,10 @@ def test_f37_two_silences_say_what_the_gap_means(t: Talk) -> None:
     t.wait(DAY)
     assert t.say("Fragen") == Q["animals"]
     t.wait(DAY)
-    assert t.say("Fragen") == f"Ich lasse die Frage aus. {cli_text.GAP_TEXTS['animals']}\n{Q['address']}"
+    assert (
+        t.say("Fragen")
+        == f"Die Frage nach euren Haustieren lasse ich aus. {cli_text.GAP_TEXTS['animals']}\n{Q['address']}"
+    )
 
 
 def test_f37_the_end_of_a_round_leaves_the_return(t: Talk) -> None:
@@ -979,7 +1505,8 @@ def test_f15_the_intent_alone_stores_nothing(t: Talk) -> None:
     before = dump(t.conn)
     reply = t.say("Übrigens kommt Mia jetzt in die Schule", Reading("wissen eintragen", None, None))
     assert reply == cli_text.HOW_TO_TELL_TEXT
-    assert dump(t.conn) == before
+    # only that moss has asked for a name just now
+    assert [line for line in dump(t.conn) if 'INTO "asking"' not in line] == before
 
 
 @pytest.mark.parametrize("text", ["Was weißt du?", "Vergiss Filou", "nützlich"])

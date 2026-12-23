@@ -1409,7 +1409,6 @@ KITAS = [
     ("Kita-Haus für Kinder", "Kita-Haus für Kinder", ["Haus für Kinder"]),
     ("Kita 3 Kirche", "Kita 3 Kirche", ["Kirche"]),
     ("Kita 3 Haus für Kinder", "Kita 3 Haus für Kinder", ["Haus für Kinder"]),
-    ("Kinderhaus Kirche", "Kinderhaus Kirche", ["Kirche"]),
     ("Kinderladen Haus für Kinder", "Kinderladen Haus für Kinder", ["Haus für Kinder"]),
 ]
 
@@ -1446,7 +1445,7 @@ def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, pieces: 
     assert memory.names(w.conn) == () and [leaves(w, m) for m in messages] == messages
 
 
-NOUNS = ["Kita", "Kindergarten", "Grundschule", "Kinderhaus"]
+NOUNS = ["Kita", "Kindergarten", "Grundschule"]
 ORDINARY = """Haus Kinder Kirche Turnhalle Zentrum Jugend Garten Park Sonne Mond Sterne Wald Wiese Forscher
     Blume Brücke""".split()
 SMALL = ["für", "der", "im", "am", "und", "an der", "zum", "bei den"]
@@ -1490,6 +1489,23 @@ def made_names(count: int) -> Iterator[str]:
         yield name
 
 
+def long_names(count: int) -> Iterator[str]:
+    """Names with so many words that not all pieces fit into the memory, the first as long as a name may be."""
+    dice = Dice()
+    yield LONGEST
+    for _ in range(count):
+        name = dice.choice(NOUNS)
+        spaces = 0
+        while len(name) < 85:
+            space = spaces < 6 and dice.says(4)
+            spaces += space
+            name += (" " if space else "-") + dice.choice([word for word in ORDINARY if word not in name])
+        yield name
+
+
+LONGEST = "Kita Haus-Kirche-Turnhalle-Zentrum-Jugend-Garten-Park-Sonne-Mond-Sterne-Wald-Wiesen-Forscher-Brücken"
+
+
 def content(piece: str) -> int:
     """How many words of a piece say something: no small word, no number, no noun for the kind of house."""
     small = {w for s in SMALL for w in s.split()} | {"in"}
@@ -1503,10 +1519,13 @@ def pieces_of(name: str) -> list[str]:
     return [name[a:b] for a in starts for b in ends if a < b]
 
 
-def test_no_piece_of_a_confirmed_name_leaves(w: World) -> None:
+@pytest.mark.parametrize(
+    ("names", "at_least"), [(made_names(400), (300, 1500)), (long_names(25), (26, 1500))], ids=["usual", "long"]
+)
+def test_no_piece_of_a_confirmed_name_leaves(w: World, names: Iterator[str], at_least: tuple[int, int]) -> None:
     """A property, not a list of cases: whatever the name looks like, no piece with two words that say something."""
     read = tried = 0
-    for name in dict.fromkeys(made_names(400)):
+    for name in dict.fromkeys(names):
         reading = answer("institutions", name, TODAY)
         if isinstance(reading, Hint) or len(got(reading)) > 1:
             continue  # refused, or "und" separates two of them
@@ -1521,7 +1540,7 @@ def test_no_piece_of_a_confirmed_name_leaves(w: World) -> None:
             assert not [p for p in secret if p in out], (name, piece, out)
             tried += 1
         assert memory.forget(w.conn, M1, entry_id=number)
-    assert read > 300 and tried > 1500, (read, tried)
+    assert read >= at_least[0] and tried >= at_least[1], (read, tried)
 
 
 @pytest.mark.parametrize(
@@ -1531,21 +1550,38 @@ def test_no_piece_of_a_confirmed_name_leaves(w: World) -> None:
         ("Grundschule 3", ()),
         ("Haus für Kinder", ()),  # the whole name is on the list anyway
         ("Kirche", ()),
+        ("Kinderhaus Kirche", ()),  # two words that say something, so the same
+        ("Kita Kinderhaus Sonne", ("Kinderhaus Sonne",)),
         ("Kita Kirche Neustadt", ("Kirche Neustadt",)),
-        ("Kita Haus für Kinder in Neustadt", ("Haus für Kinder", "Haus für Kinder in Neustadt", "Kinder in Neustadt")),
+        ("Kita Haus für Kinder in Neustadt", ("Haus für Kinder", "Kinder in Neustadt", "Haus für Kinder in Neustadt")),
     ],
 )
 def test_the_second_names(name: str, second: tuple[str, ...]) -> None:
     assert got(answer("institutions", name, TODAY)) == [Fact("institution", name, second)]
 
 
-def test_the_memory_refuses_a_name_with_too_many_pieces(w: World) -> None:
-    """The memory keeps 500 characters of second names. Over that nothing is stored; open question for task 3."""
-    long = "Evangelisch-lutherische Kindertagesstätte Haus der kleinen Entdecker in Neustadt-Süd"
-    (kita,) = got(answer("institutions", long, TODAY))
+def test_the_limit_of_the_second_names_is_the_one_of_the_memory(w: World) -> None:
+    """`memory.py` has no name for its limit. If it changes there, this is red."""
+    add(w.conn, Fact("institution", "Kita Muster", ("a" * chat_facts.MAX_SECOND_NAMES,)))
     with pytest.raises(memory.EntryError):
-        add(w.conn, kita)
-    assert memory.names(w.conn) == ()
+        add(w.conn, Fact("institution", "Kita Muster", ("a" * (chat_facts.MAX_SECOND_NAMES + 1),)))
+
+
+def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
+    """No name fails because of its second names: the pairs come first, then the longer pieces while there is room."""
+    assert len(LONGEST) == chat_facts.MAX_NAME
+    (kita,) = got(answer("institutions", LONGEST, TODAY))
+    assert isinstance(kita, Fact)
+    words = LONGEST.removeprefix("Kita ").split("-")
+    pairs = [f"{a}-{b}" for a, b in pairwise(words)]
+    assert list(kita.nicknames[: len(pairs)]) == pairs
+    longer = kita.nicknames[len(pairs) :]
+    assert longer and list(longer) == sorted(longer, key=len)
+    left_out = min(len(p) for p in pieces_of(LONGEST) if content(p) > 2 and p not in kita.nicknames and "Kita" not in p)
+    assert len("\n".join(kita.nicknames)) + 1 + left_out > chat_facts.MAX_SECOND_NAMES
+    number = add(w.conn, kita)
+    assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
+    assert memory.names(w.conn)[0].nicknames == kita.nicknames
 
 
 def test_the_parent_reads_only_the_name_as_typed() -> None:

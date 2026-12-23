@@ -13,6 +13,7 @@ from calendar import monthrange
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from itertools import accumulate, pairwise
 from typing import Final, Literal
 
 from moss import cli_text, parse, state
@@ -26,6 +27,7 @@ from moss.words import WordListError, is_known
 
 MAX_SENTENCE: Final = 200  # characters; anything longer goes the normal way (residual V9-R8)
 MAX_NAME: Final = 100
+MAX_SECOND_NAMES: Final = 500  # all together with their line ends, as `memory` takes them (a test compares)
 MAX_NOTE: Final = 200
 MAX_AGE: Final = 120
 WEEKLY_AT: Final = time(19, 0)  # a weekly rhythm is reported on the evening before, any other one in the briefing
@@ -132,10 +134,8 @@ _OTHERS: Final = _set(
     """babysitter babysitterin tagesmutter tagesvater freund freundin nachbar nachbarin patentante patenonkel patenkind
     erzieher erzieherin lehrer lehrerin trainer trainerin kinderfrau aupair"""
 )
-_INSTITUTION: Final = re.compile(
-    r"kitas?|krippe|hort|gymnasium|kinderhaus|\w*(?:krippe|kita|kindergarten|staette|schule|verein)"
-)
-_MALE: Final = re.compile(r"hort|gymnasium|kinderhaus|\w*(?:garten|verein)")  # "euer", not "eure"
+_INSTITUTION: Final = re.compile(r"kitas?|krippe|hort|gymnasium|\w*(?:krippe|kita|kindergarten|staette|schule|verein)")
+_MALE: Final = re.compile(r"hort|gymnasium|\w*(?:garten|verein)")  # "euer", not "eure"
 _PRACTICE: Final = re.compile(r"\w*(?:arzt|aerztin|praxis)|hebamme")
 _STREET: Final = _set("strasse")
 _TOWN: Final = _set("ort stadt dorf wohnort gemeinde")
@@ -620,14 +620,19 @@ def _second_names(name: str) -> tuple[str, ...]:
     Every connected piece that begins and ends with a word that says something, and holds at least two of them; and the
     one word, if there is only one ("Kirche" of "Kita Kirche"). No word that says something: a small word of the
     filter, a bare number, the noun for the kind of house.
+
+    The pairs of neighbours are always there; a name of `MAX_NAME` letters has room for them. The longer pieces follow,
+    the shorter ones first, while the memory has room. Without them one ordinary word may stay beside a hidden pair.
     """
     words = list(re.finditer(r"[^\s-]+", name))
     ends = [m for m in words if not (_key(m[0]) in _FILTER_PARTICLES or m[0].isdigit() or _is_institution(_key(m[0])))]
     if len(ends) == 1:
-        found = [ends[0][0]]
-    else:
-        found = [name[a.start() : b.end()] for n, a in enumerate(ends) for b in ends[n + 1 :]]
-    return tuple(piece for piece in dict.fromkeys(found) if piece != name)
+        return (ends[0][0],) if ends[0][0] != name else ()
+    pairs = [name[a.start() : b.end()] for a, b in pairwise(ends)]
+    longer = [name[a.start() : b.end()] for n, a in enumerate(ends) for b in ends[n + 2 :]]
+    found = [piece for piece in dict.fromkeys([*pairs, *sorted(longer, key=len)]) if piece != name]
+    sizes = accumulate(len(piece) + 1 for piece in found)  # with its line end; the last one has none
+    return tuple(piece for piece, size in zip(found, sizes, strict=True) if size - 1 <= MAX_SECOND_NAMES)
 
 
 def _institutions(text: str) -> tuple[Fact, ...]:

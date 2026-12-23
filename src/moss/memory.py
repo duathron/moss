@@ -28,7 +28,13 @@ MAX_QUESTIONS: Final = 15
 MAX_SECOND_NAMES: Final = 500  # characters, all second names of one fact together with their line ends
 # Every marker there is. `{}` is the number of an entry, `*` any other number (a member, a check-up). True: the marker
 # goes on to the new number when the entry is replaced. False: it is about the content the old number had.
-_ENTRY_MARKERS: Final = {"checkup-{}-*": True, "asked-*-{}": True, "shown-*-{}": False, "announced-*-{}": False}
+_ENTRY_MARKERS: Final = {
+    "checkup-{}-*": True,
+    "asked-*-{}": True,
+    "shown-*-{}": False,
+    "announced-*-{}": False,
+    "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
+}
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -548,6 +554,10 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
             parts[place] = str(new)
             # the new number may have a marker of its own: that one stays, and `_delete` takes the old one
             conn.execute("UPDATE OR IGNORE app_meta SET key = ? WHERE key = ?", ("-".join(parts), key))
+    # "extends-<number>" holds the number of the plan that this one extends
+    conn.execute("UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(new), str(old)))
+    conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
+    conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     _delete(conn, [old])
 
 
@@ -613,9 +623,26 @@ def _delete(conn: sqlite3.Connection, tops: Iterable[int]) -> None:
     for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
+        _pass_on(conn, number)
         for form in _ENTRY_MARKERS:
             conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+
+
+def _pass_on(conn: sqlite3.Connection, number: int) -> None:
+    """If other plans extend this one, which is about to go, the one that was confirmed first takes its place."""
+    heir = conn.execute(
+        "SELECT e.id FROM app_meta m JOIN entry e ON m.key = 'extends-' || e.id "
+        "WHERE m.value = ? AND e.status IN ('active', 'done') ORDER BY e.decided_at, e.id LIMIT 1",
+        (str(number),),
+    ).fetchone()
+    if heir is None:
+        conn.execute("DELETE FROM app_meta WHERE key GLOB 'extends-*' AND value = ?", (str(number),))
+    else:
+        conn.execute("DELETE FROM app_meta WHERE key = ?", (f"extends-{heir[0]}",))
+        conn.execute(
+            "UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(heir[0]), str(number))
+        )
 
 
 def label(content: Content) -> str:

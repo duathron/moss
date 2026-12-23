@@ -739,7 +739,7 @@ def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
 
 
 def _hours(text: str) -> set[int]:
-    """Where an "h" is an hour because the text says so."""
+    """The places of the times of day at which an "h" is an hour, because the text says so."""
     found: set[int] = set()
     start = 0
     while hour := _HOURS.search(text, start):
@@ -753,7 +753,7 @@ def _hours(text: str) -> set[int]:
             _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front)
         ):
             continue
-        found |= {n for n in range(*hour.span()) if text[n] == "h"}
+        found.update(range(*hour.span()))
     return found
 
 

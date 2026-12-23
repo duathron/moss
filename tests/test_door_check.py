@@ -569,7 +569,7 @@ def test_the_h_of_a_time_passes_filter_and_check(text: str) -> None:
     "text",
     [
         *("h kommt", "um 99 h", "Kuchen 123 h", "Kuchen h 8", "8 Kinder h", "um 15.30 H", "um 8 x", "um 8 h Laura"),
-        *("8 h. h", "8 h Kommt"),
+        *("um 8 h. h", "um 8 h Kommt"),
     ],
 )
 def test_a_letter_that_is_no_hour_is_stopped(text: str) -> None:

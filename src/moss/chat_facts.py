@@ -27,7 +27,7 @@ from moss.privacy import _PARTICLES as _FILTER_PARTICLES
 from moss.scheduler import TZ, in_quiet_hours
 from moss.store import Topic
 from moss.visible import plain
-from moss.words import WordListError, is_known
+from moss.words import WordListError, is_known, is_surname, load
 
 MAX_SENTENCE: Final = 200  # characters; anything longer goes the normal way (residual V9-R8)
 MAX_NAME: Final = 100
@@ -138,7 +138,6 @@ _OTHERS: Final = _set(
     erzieher erzieherin lehrer lehrerin trainer trainerin kinderfrau aupair"""
 )
 _INSTITUTION: Final = re.compile(r"kitas?|krippe|hort|gymnasium|\w*(?:krippe|kita|kindergarten|staette|schule|verein)")
-_MALE: Final = re.compile(r"hort|gymnasium|\w*(?:garten|verein)")  # "euer", not "eure"
 _PRACTICE: Final = re.compile(r"\w*(?:arzt|aerztin|praxis)|hebamme")
 _STREET: Final = _set("strasse")
 _TOWN: Final = _set("ort stadt dorf wohnort gemeinde")
@@ -345,6 +344,22 @@ def _speaks_of(word: str) -> Literal["quality", "noun"] | None:
         return "quality" if is_known(word.lower(), False) and _key(word) != "will" else None  # a name as well
     except WordListError:
         return "quality"
+
+
+def is_everyday(name: str, *, person: bool) -> bool:
+    """Is this one word more likely a word than the right name behind "Nein,"? "Nein, Halt!" is no correction.
+
+    Animals, houses and streets are called by nouns ("Filou" is one in the list), so only a word written small counts
+    there. A person is called by a noun only if it is a surname too.
+    """
+    if len(name.split()) != 1:
+        return False
+    try:
+        if person:
+            return is_known(name[0].upper() + name[1:], False) and not is_surname(name)
+        return name.lower() in load().known
+    except WordListError:
+        return True
 
 
 def _names_somebody(text: str, *, place: bool = False, before: str | None = None) -> Literal["name", "perhaps"] | None:
@@ -1597,7 +1612,7 @@ def _everyday_hint(topic: str | None, word: str) -> Hint | None:
     if offered is None:
         return None
     named = word[0].upper() + word[1:]
-    return Hint(cli_text.EVERYDAY_HINT.format(word=word, sentence=offered.format(word=named)))
+    return Hint(cli_text.EVERYDAY_HINT.format(word=cli_text.quote(word), sentence=offered.format(word=named)))
 
 
 # ---- fixed commands ----------------------------------------------------------------------------------------------
@@ -1709,7 +1724,7 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
     elif isinstance(content, Stock):
         counted = "heute" if content.counted_on == today else f"am {content.counted_on:%d.%m.%Y} noch"
         text = cli_text.STOCK_TEXT.format(
-            label=content.label,
+            label=cli_text.quote(content.label),
             counted=counted,
             amount=_shown_number(content.amount),
             per_day=_shown_number(content.per_day),
@@ -1719,11 +1734,7 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
     elif content.kind == "person":
         return _describe_person(content, own)
     else:
-        first, _, rest = content.name.partition(" ")
-        if content.kind == "institution" and rest and _is_institution(_key(first)):
-            whose = "Euer" if _MALE.fullmatch(_key(first)) else "Eure"
-            return f"{whose} {first} heißt „{rest}“."
-        text = cli_text.FACT_TEXTS[content.kind].format(name=content.name)
+        text = cli_text.FACT_TEXTS[content.kind].format(name=cli_text.quote(content.name))
         health = health and content.kind == "circumstance"
     return text + (cli_text.NEVER_SENT_NOTE if health else "")
 
@@ -1743,13 +1754,15 @@ def describe_before(
 
 def _describe_person(person: Fact, own: bool | None) -> str:
     called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
+    if called is not None and _group(_key(called)) is None:
+        called = None  # only a word of the family stands outside the quotation marks
     if person.role != "parent":
         role = cli_text.ROLE_TEXTS[person.role or "other"]
     elif own is None:
         raise ValueError("own is missing")
     else:
         role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
-    parts = [person.name, called or role]
+    parts = [cli_text.quote(person.name), called or role]
     if person.born_on is not None:
         parts.append(f"geboren am {person.born_on:%d.%m.%Y}")
     measured = "" if person.measured_on is None else f" (gemessen am {person.measured_on:%d.%m.%Y})"
@@ -1772,7 +1785,7 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
     else:
         report = cli_text.REPORT_DAYS_TEXT.format(days=rhythm.lead_days, clock=f"{rhythm.at:%H:%M}")
     return cli_text.RHYTHM_TEXT.format(
-        text=rhythm.text, cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
+        text=cli_text.quote(rhythm.text), cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
     )
 
 

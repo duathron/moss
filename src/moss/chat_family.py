@@ -14,6 +14,7 @@ questions. `chat.py` calls it through the functions of the same names at the end
 
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date, datetime
 from functools import partial
@@ -176,7 +177,11 @@ def _ask(
         return _question_text(conn, member_id, waiting[0], now) + cli_text.RIGHT_TEXT
     _put(conn, member_id, Asking("round", topic, about, None, now, 0), None, now)
     text = cli_text.AGAIN_TEXTS.get(topic) if again else None
-    return text or cli_text.QUESTION_TEXTS[topic].format(name=_label(conn, member_id, about))
+    return text or cli_text.QUESTION_TEXTS[topic].format(name=cli_text.quote(_label(conn, member_id, about)))
+
+
+def _quoted(entries: Iterable[Entry]) -> str:
+    return ", ".join(cli_text.quote(memory.label(entry.content)) for entry in entries)
 
 
 def _label(conn: sqlite3.Connection, member_id: int, number: int | None) -> str:
@@ -402,14 +407,14 @@ def _target(
     if own:
         if any(store.member_of(conn, e.id) not in (None, member_id) for e in found):
             sentence = cli_text.EXAMPLE_SENTENCES["self"]
-            return cli_text.TAKEN_TEXT.format(name=memory.label(new), sentence=sentence)
+            return cli_text.TAKEN_TEXT.format(name=cli_text.quote(memory.label(new)), sentence=sentence)
         if not found:  # a new name of the same person
             entries = [*_proposed(conn, member_id, now), *_active(conn, member_id)]
             return next((e for e in entries if store.member_of(conn, e.id) == member_id), None)
     if len(found) > 1:
-        return cli_text.SEVERAL_TEXT.format(names=", ".join(memory.label(e.content) for e in found))
+        return cli_text.SEVERAL_TEXT.format(names=_quoted(found))
     if not found and isinstance(new, chat_facts.Detail):
-        return cli_text.NOBODY_TEXT.format(name=new.name)
+        return cli_text.NOBODY_TEXT.format(name=cli_text.quote(new.name or ""), typed=new.name)
     return found[0] if found else None
 
 
@@ -573,7 +578,7 @@ def _stays(conn: sqlite3.Connection, member_id: int, asking: Asking, now: int) -
     entry = _still_open(conn, member_id, asking.proposal, now)
     if entry is None:
         return []
-    return [cli_text.STAYS_PROPOSED_TEXT.format(name=memory.label(entry.content), number=entry.id)]
+    return [cli_text.STAYS_PROPOSED_TEXT.format(name=cli_text.quote(memory.label(entry.content)), number=entry.id)]
 
 
 def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str, now: int) -> str:
@@ -606,13 +611,17 @@ def _not_yes_or_no(conn: sqlite3.Connection, member_id: int, entry: Entry, askin
         return _confirm(conn, member_id, entry, now, answers=True)
     name = _corrected(entry.content, text, _today(now))
     own = store.member_of(conn, entry.id) == member_id
-    if name is not None and all(e.id == entry.id for e in _same(conn, member_id, name, own, now)):
+    no_name = name is not None and chat_facts.is_everyday(name.name, person=name.kind == "person")
+    if name is not None and not no_name and all(e.id == entry.id for e in _same(conn, member_id, name, own, now)):
         return _replace(conn, member_id, entry, name, asking, text, now)
     if asking.misses == 0:
         _put(conn, member_id, replace(asking, misses=1, asked_at=now), entry.id, now)
         asked = cli_text.YES_OR_NO_TEXT.format(text=_question_text(conn, member_id, entry, now))
-        other = cli_text.OTHER_NAMES.get(_topic_of(entry.content, own))
-        return asked if other is None else asked + cli_text.OTHER_NAME_TEXT.format(name=other)
+        topic = _topic_of(entry.content, own)
+        if name is not None and no_name:
+            sentence = cli_text.EXAMPLE_SENTENCES[topic].partition(",")[0].replace("…", name.name)
+            return asked + cli_text.EVERYDAY_CORRECTION_TEXT.format(word=cli_text.quote(name.name), sentence=sentence)
+        return asked if topic in _NO_NAMES else asked + cli_text.OTHER_NAME_TEXT
     lines = _stays(conn, member_id, asking, now)
     question = (asking.topic, asking.about)
     if asking.mode == "round":

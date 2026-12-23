@@ -5,7 +5,7 @@ and returns a `Release` or a `Refused` with a fixed reason; it never raises, and
 artifact. The thresholds are constants of this file: the artifact has no field for them, and the verdict is worked out
 here again from the counts, never read from the artifact. An artifact is bound to the model, the finished requests, the
 source files that understand a message (`bound_files`), the eval code that judged (`JUDGE_SHA256`) and the set
-(`SET_SHA256`). Nothing calls `check` until moss gets its switch for Claude (task C4).
+(`SET_SHA256`). `access.py` calls `check` once at the start of moss, behind its switch for Claude.
 """
 
 import _imp
@@ -135,8 +135,11 @@ class Refused:
             raise ValueError("unknown reason")
 
 
-def read_artifact(path: Path | str) -> bytes:
-    """The bytes of one regular file of at most `MAX_ARTIFACT` bytes (no link, no pipe, no device, read once)."""
+def read_artifact(path: Path | str, *, private: bool = False) -> bytes:
+    """The bytes of one regular file of at most `MAX_ARTIFACT` bytes (no link, no pipe, no device, read once).
+
+    `private`: only a file of this user that nobody else can open, the rule of the key file.
+    """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -144,6 +147,8 @@ def read_artifact(path: Path | str) -> bytes:
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT:
+            raise ArtifactError
+        if private and (info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise ArtifactError
         data = b""
         while len(data) <= MAX_ARTIFACT:

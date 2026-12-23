@@ -1,6 +1,6 @@
 """Part 1e-2, rows F2, F3 and F6: the release check with the live source, requests and judge and the model of the door.
 
-Nothing calls `moss.release.check` until moss gets its switch for Claude (task C4). All data is synthetic (family
+`moss.access` calls `moss.release.check` at the start (`test_access.py`). All data is synthetic (family
 Muster).
 """
 

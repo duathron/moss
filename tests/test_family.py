@@ -389,7 +389,7 @@ def test_e1_no_called_name_covers_another_one_that_the_filter_does_not_find_thro
     pairs = [*looks_like_a_small_form(), *typed]
     assert {word.lower() for word, _ in pairs} >= privacy._NO_SMALL_FORM and ("Kirchen", "Kira") in pairs
     for first, second in (order for pair in pairs for order in permutations(pair)):
-        people = family._people((first, second), [])
+        people = privacy.called_people((first, second), [])
         assert sorted(n.name for n in people) == sorted((first, second))
         for word in (first, second):
             pieces = [Piece(text=f"Morgen kommt {word}", private=False, health=False, creator=1)]
@@ -483,7 +483,7 @@ def test_e1_a_called_name_the_filter_would_let_through_stops_everything(
 ) -> None:
     answer(w, M1, "Stark", is_name=True)
     assert len(family.for_filter(w.conn, SHARED)[0]) == 1
-    monkeypatch.setattr(family, "_people", lambda called, listed: [])
+    monkeypatch.setattr(privacy, "called_people", lambda called, listed: [])
     with pytest.raises(ValueError) as info:
         family.for_filter(w.conn, SHARED)
     assert_empty(info.value)

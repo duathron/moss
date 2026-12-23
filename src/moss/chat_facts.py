@@ -21,7 +21,7 @@ from typing import Final, Literal
 
 from moss import cli_text, parse, state
 from moss.brain import Engine, NoReminder, Wish, by_code
-from moss.memory import Fact, Rhythm, Stock
+from moss.memory import MAX_SECOND_NAMES, Fact, Rhythm, Stock
 from moss.privacy import _PARTICLES as _FILTER_PARTICLES
 from moss.scheduler import TZ, in_quiet_hours
 from moss.store import Topic
@@ -30,7 +30,6 @@ from moss.words import WordListError, is_known
 
 MAX_SENTENCE: Final = 200  # characters; anything longer goes the normal way (residual V9-R8)
 MAX_NAME: Final = 100
-MAX_SECOND_NAMES: Final = 500  # all together with their line ends, as `memory` takes them (a test compares)
 MAX_NOTE: Final = 200
 MAX_AGE: Final = 120
 WEEKLY_AT: Final = time(19, 0)  # a weekly rhythm is reported on the evening before, any other one in the briefing

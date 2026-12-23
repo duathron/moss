@@ -3,24 +3,10 @@
 Read it again for every message. A name a parent has just added must be replaced in the next one.
 """
 
-import re
 import sqlite3
-from collections.abc import Sequence
-from datetime import date
-from typing import Final
 
 from moss import memory, privacy
 from moss.visible import plain
-
-_KINDS: Final = {
-    "person": "person",
-    "animal": "tier",
-    "place": "ort",
-    "institution": "einrichtung",
-    "practice": "praxis",
-}
-_ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte", "other": "andere"}
-_GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
 
 
 class Damaged(ValueError):
@@ -54,7 +40,7 @@ def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privac
     if not memory.lists_intact(conn):
         raise Damaged
     try:
-        names = [_translated(name) for name in memory.names(conn)]
+        names = [memory.for_the_filter(name) for name in memory.names(conn)]
         called, ordinary = memory.called_names(conn), memory.plain_words(conn, viewer)
         readable = all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary)))
     except sqlite3.Error as error:
@@ -65,82 +51,7 @@ def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privac
         readable = False
     if not readable:
         raise Damaged
-    names += _people(called, names)
-    return tuple(names), _still_ordinary(ordinary, called, names)
-
-
-def _people(called: Sequence[str], names: Sequence[privacy.Name]) -> list[privacy.Name]:
-    """One entry for each called name. Two are one person only if one is the other in the genitive.
-
-    Whoever confirmed "Starks" may write "Stark" tomorrow, so the word without its s belongs to the entry. Nothing for a
-    spelling that is listed already: a second entry would blur who is meant. Beside a listed "Jona" the called name
-    "Jonas" is somebody else, and "Jona" stays the listed one.
-    """
-    listed = privacy._Index(names)
-    people: dict[str, privacy.Name] = {}
-    for word in sorted(
-        (_GENITIVE.sub("", privacy._normalize(word)) for word in called), key=lambda word: len(_letters(word))
-    ):
-        letters = _letters(word)
-        base = letters.removesuffix("s") if len(letters) > 2 else letters  # "As" is not every word with an a in it
-        if letters in listed.forms or base in people:
-            continue
-        forms = (base,) if listed.find_word(base) is None else ()
-        people[letters] = privacy.Name("person", word, forms, "andere", None)
-    return list(people.values())
-
-
-def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Sequence[privacy.Name]) -> tuple[str, ...]:
-    """The confirmed words in which the filter, asked without them, finds nobody from the list.
-
-    It knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone, and
-    counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does not
-    depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
-
-    A small form has other letters than the name, so every part that ends as one is asked about too: for
-    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
-    """
-    words = [privacy._normalize(word) for word in (*called, *ordinary)]
-    parts = [*enumerate(words)]
-    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
-    result = privacy.outgoing(
-        privacy.MANY_ENTRIES,  # the run in which one blocked word does not stop the others
-        [privacy.Piece(text=part, private=False, health=False, creator=0) for _, part in parts],
-        names=names,
-        plain_words=(),
-        asked_by=None,
-        today=date(2000, 1, 1),  # counts for ages and dates only
-        birthday=None,
-    )
-    if isinstance(result, privacy.NotSent):
-        if result.reason == "error":
-            raise ValueError("filter failed")
-        return ()  # no word at all, or none with a letter that may leave
-    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == parts[n][1]}
-    if any(n in same and words[n].isalpha() for n in range(len(called))):
+    judged = privacy.judge(names, called, ordinary)
+    if judged.is_open:
         raise ValueError("a called name is not hidden")
-    passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
-    hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
-    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
-    spellings = [re.sub(r"strasse\Z", "str", form) for form in privacy._Index(names).forms]
-    return tuple(
-        word
-        for n, word in enumerate(ordinary, len(called))
-        if n not in hidden and not any(map(_letters(word).__contains__, spellings))
-    )
-
-
-def _small_forms(word: str) -> list[str]:
-    """Every part of a word that ends as a small form does."""
-    ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
-    return [word[start:end] for end in ends for start in range(end)]
-
-
-def _letters(word: str) -> str:
-    """The form in which the filter compares names: "Gößmann" is "goessmann"."""
-    return "".join(filter(str.isalnum, privacy._fold(privacy._normalize(word))))
-
-
-def _translated(name: memory.Name) -> privacy.Name:
-    role = _ROLES[name.role or ""] if name.kind == "person" else ""
-    return privacy.Name(_KINDS[name.kind], name.name, name.nicknames, role, name.born_on)
+    return judged.names, tuple(w for w, verdict in zip(ordinary, judged.verdicts, strict=True) if verdict == "counts")

@@ -2,6 +2,7 @@
 
 import ast
 import itertools
+import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
@@ -16,9 +17,10 @@ from memory_world import active, add, dump, person, plan, rhythm, set_status, st
 from test_memory_forget import count, rows
 from test_memory_steps import Failing
 
-from moss import checkups, confirm, leakcheck, memory, privacy, words
+from moss import checkups, confirm, family, leakcheck, memory, privacy, store, words
 from moss.memory import SHARED, Fact, Plan, Word
 from moss.scheduler import TZ
+from moss.store import Asking, TopicState, carry_over, link_person, person_of
 
 
 @pytest.fixture
@@ -207,6 +209,92 @@ def test_f22_a_forgotten_child_leaves_nothing_that_names_it(w: World) -> None:
     ] * 3
 
 
+def told(w: World, about: int, member: int = M1) -> None:
+    """The last question to the member, and how far it is, are about this person."""
+    store.set_asking(w.conn, member, Asking("round", "shoe", about, about, NOW, 1))
+    store.set_topic_state(w.conn, TopicState("shoe", about, None, "skipped", 2, NOW, None))
+
+
+def parent(w: World, name: str, member: int) -> int:
+    number = add(w.conn, person(name, nicknames=(), role="parent"), by=member)
+    assert link_person(w.conn, member, number)
+    assert memory.activate(w.conn, member, number, NOW).outcome == "activated"
+    return number
+
+
+def points_to(w: World) -> dict[str, set[int]]:
+    """Every number of an entry that is kept outside of it, by the place. Only the places that have one."""
+    places = {
+        "link": "SELECT entry_id FROM person_member",
+        "asking": "SELECT about FROM asking WHERE about IS NOT NULL",
+        "topic": "SELECT about FROM asked_topic WHERE about IS NOT NULL",
+        "word": "SELECT source_entry FROM word WHERE source_entry IS NOT NULL",
+        "question": "SELECT entry_id FROM question WHERE entry_id IS NOT NULL",
+        "replaces": "SELECT replaces FROM entry WHERE replaces IS NOT NULL",
+    }
+    found = {place: {n for (n,) in w.conn.execute(sql)} for place, sql in places.items()}
+    keys = [key for (key,) in w.conn.execute("SELECT key FROM app_meta WHERE key GLOB 'asked-*'")]
+    found["marker"] = {int(key.rsplit("-", 1)[1]) for key in keys}
+    return {place: numbers for place, numbers in found.items() if numbers}
+
+
+ANNE = person("Anne Muster", nicknames=(), role="parent")
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+def test_f22_a_forgotten_parent_leaves_no_link_no_question_and_no_marker(w: World, who: int) -> None:
+    anna, jonas = parent(w, "Anna Muster", M1), parent(w, "Jonas Muster", M2)
+    change = memory.propose_change(w.conn, M1, anna, ANNE, health=False, now=NOW)
+    assert link_person(w.conn, M1, change)
+    for about, member in ((anna, M1), (jonas, M2), (change, M2)):
+        told(w, about, member)
+    for number in (anna, change, jonas):
+        memory.set_marker(w.conn, f"asked-{M2}-{number}", "2027-01-10")
+    words = [active(w.conn, Word("Anna")), active(w.conn, Word("Fackel", source_entry=change))]
+    assert confirm.ask(w.conn, M1 + M2 - who, "activate", NOW, entry_id=change)
+    assert confirm.ask(w.conn, who, "forget", NOW, entry_id=anna)
+    assert confirm.answer(w.conn, who, "ja", NOW).outcome == "forgotten"
+    assert left(w, [anna, change, *words, jonas]) == [jonas]
+    assert points_to(w) == {"link": {jonas}, "topic": {jonas}, "marker": {jonas}}
+    assert (person_of(w.conn, M1), person_of(w.conn, M2)) == (None, jonas)
+    # the time still protects, and the number of the last answer is never given to another entry
+    assert store.asking(w.conn, M1) == Asking("round", "shoe", None, anna, NOW, 1)
+    assert store.asking(w.conn, M2) == Asking("round", "shoe", None, change, NOW, 1)
+    assert add(w.conn, Word("Halskette")) > words[-1]
+    assert w.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_f22_a_forgotten_change_leaves_the_parent_and_the_questions(w: World) -> None:
+    anna = parent(w, "Anna Muster", M1)
+    told(w, anna)
+    memory.set_marker(w.conn, f"asked-{M1}-{anna}", "2027-01-10")
+    before = points_to(w)
+    change = memory.propose_change(w.conn, M2, anna, ANNE, health=False, now=NOW)
+    memory.set_marker(w.conn, f"asked-{M1}-{change}", "2027-01-17")
+    told(w, change, M2)
+    forget(w, change)
+    assert points_to(w) == before
+    assert person_of(w.conn, M1) == anna
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_f22_all_that_points_to_a_parent_goes_on_to_the_new_number(w: World, confirmed: bool) -> None:
+    if confirmed:
+        old = parent(w, "Anna Muster", M1)
+    else:
+        old = add(w.conn, person("Anna Muster", nicknames=(), role="parent"))
+        assert link_person(w.conn, M1, old)
+    told(w, old)
+    memory.set_marker(w.conn, f"asked-{M1}-{old}", "2027-01-10")
+    word = active(w.conn, Word("Halskette", source_entry=old))
+    number = carry_over(w.conn, old, lambda: memory.propose_change(w.conn, M1, old, ANNE, health=False, now=NOW))
+    assert memory.activate(w.conn, M1, number, NOW).outcome == "activated"
+    assert left(w, [old, number, word]) == [number, word]
+    assert points_to(w) == dict.fromkeys(("link", "asking", "topic", "word", "marker"), {number})
+    forget(w, number)
+    assert points_to(w) == {} and left(w, [word]) == []
+
+
 def test_f22_nothing_private_of_the_other_is_told_or_deleted(w: World) -> None:
     """The check-up of the other parent and their open question stay, and the answer is the same with and without."""
     lena = child(w)
@@ -382,6 +470,13 @@ def test_f23_a_word_goes_also_if_another_name_has_it(
     assert left(w, [answer, second]) == [second]
 
 
+def test_f23_a_no_to_the_second_name_goes_too(w: World) -> None:
+    pet = active(w.conn, Fact("animal", "Struppi", ("Quimbel",)))
+    set_status(w.conn, no := add(w.conn, Word("Quimbels"), private=True, by=M2), "rejected")
+    forget(w, pet)
+    assert left(w, [no]) == []
+
+
 def test_f23_a_sentence_is_no_name(w: World) -> None:
     fact, word = active(w.conn, Fact("circumstance", "Mika und Muster")), active(w.conn, Word("Muster"))
     forget(w, fact)
@@ -406,26 +501,14 @@ def sent(w: World, word: str) -> str:
     return out.texts[0]
 
 
-def lists(w: World, facts: bool) -> list[tuple[list[privacy.Name], list[str]]]:
-    """(names, ordinary words) for the filter. A word that a parent has called a name is a name, as V4a does it."""
-
-    def words(status: Any) -> set[str]:
-        found = {e.id: e.content for who in (M1, M2) for e in memory.entries(w.conn, who, "word", status)}
-        return {content.word for content in found.values() if isinstance(content, Word)}
-
-    called = [privacy.Name("person", word, (word.removesuffix("s"),), "", None) for word in words("rejected")]
-    held = [w for w in words("active") if privacy.mentions(w, called) or privacy.is_around(w, called)]
-    listed = [privacy.Name("person", n.name, n.nicknames, "", None) for n in memory.names(w.conn)] if facts else []
-    return [(called + listed, sorted(words("active") - set(held)))]
-
-
-def in_the_clear(w: World, probes: Any, facts: bool = True) -> set[str]:
-    """Those of the words that Claude gets to read."""
+def in_the_clear(w: World, probes: Any, viewer: int | None = None) -> set[str]:
+    """Those of the words that Claude gets to read in a text of this parent, or of any of the two."""
     found = set()
-    for names, plain_words in lists(w, facts):
+    for who in (M1, M2) if viewer is None else (viewer,):
+        names, plain_words = family.for_filter(w.conn, who)
         out = privacy.outgoing(
             "wochenausblick",
-            [privacy.Piece(text=f"Kuchen für {p} backen", private=False, health=False, creator=M1) for p in probes],
+            [privacy.Piece(text=f"Kuchen für {p} backen", private=False, health=False, creator=who) for p in probes],
             names=names,
             plain_words=plain_words,
             asked_by=None,
@@ -501,10 +584,12 @@ def test_f23_the_name_stays_hidden_when_its_second_entry_goes_too(w: World, late
 
 
 def test_f23_a_damaged_word_list_does_not_stop_the_yes(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without the list nobody knows whether "geburtstag" is a word: then it counts as one."""
+    """Without the list nobody knows which "yes" the name has held back: then moss asks again about all of them."""
     lena = child(w)
-    going = [active(w.conn, Word("Lenageburtstag")), active(w.conn, Word("Lenaxyzquark"), private=True, by=M2)]
-    kept = active(w.conn, Word("Katzenfutter"))
+    going = [active(w.conn, Word("Katzenfutter")), active(w.conn, Word("Lenaxyzquark"), private=True, by=M2)]
+    set_status(w.conn, linked := add(w.conn, Word("Lenageburtstag")), "rejected")
+    going.append(linked)
+    set_status(w.conn, kept := add(w.conn, Word("Wolke")), "rejected")
     monkeypatch.setitem(words._SHA256, "words-1.txt", "0")
     words._load.cache_clear()
     try:
@@ -733,11 +818,116 @@ def test_f23_a_very_short_name_is_taken_as_it_is(w: World) -> None:
     assert left(w, [answer]) == [answer]
 
 
-def test_f23_a_yes_that_goes_takes_only_the_same_form_along(w: World) -> None:
-    """It holds nothing back, so the other spellings stay."""
-    others = [active(w.conn, Word(word), private=True, by=M2) for word in ("Quimbel", "Quimbels")]
-    forget(w, own := active(w.conn, Word("Quimbel"), private=True))
-    assert left(w, [own, *others]) == [others[1]]
+def test_f23_a_yes_that_goes_takes_nothing_along(w: World) -> None:
+    """It holds nothing back, so the private answers of the other parent stay."""
+    others = [active(w.conn, Word(word), private=True, by=M2) for word in ("Halskette", "Quimbel", "Quimbels")]
+    for word in ("Halskette", "Quimbel"):
+        forget(w, active(w.conn, Word(word), private=True))
+    assert left(w, others) == others
+
+
+HELD = [
+    ("Quimbel", "Lieblingsquimbel"),
+    ("Quimbel", "Quimbelball"),
+    ("Quimbel", "Quimbelxyzzy"),
+    ("Knurzel", "Schlossknurzel"),
+    ("Rose", "Lieblingsröschenfest"),
+    ("Rose", "Superröschen"),
+    ("Bert", "Lieblingsbärtchen"),
+    ("Mia", "Dynamiakram"),
+]
+
+
+@pytest.mark.parametrize("way", ["forget", "no", "change", "change after the yes"])
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize(("name", "yes"), HELD)
+def test_f23_a_yes_that_the_name_held_back_goes_with_it(w: World, name: str, yes: str, who: int, way: str) -> None:
+    fact = person(name, nicknames=())
+    number = (add if way in ("no", "change") else active)(w.conn, fact)
+    answer = active(w.conn, Word(yes), private=True, by=who)
+    kept = active(w.conn, Word("Zwirbeltopf"), private=True, by=who)
+    assert in_the_clear(w, [yes, "Zwirbeltopf"]) == {"Zwirbeltopf"}
+    if way == "forget":
+        forget(w, number)
+    elif way == "no":
+        assert memory.reject(w.conn, M1, number, NOW).outcome == "rejected"
+    else:
+        new = person("Emil", nicknames=())
+        changed = memory.propose_change(w.conn, M1, number, new, health=False, now=NOW)
+        assert left(w, [answer]) == ([] if way == "change" else [answer])
+        assert memory.activate(w.conn, M1, changed, NOW).outcome == "activated"
+    assert left(w, [answer, kept]) == [kept]
+    assert in_the_clear(w, [yes, "Zwirbeltopf"]) == {"Zwirbeltopf"}
+
+
+def test_f23_an_open_question_about_a_word_with_the_name_in_it_stays(w: World) -> None:
+    lena = active(w.conn, person("Quimbel", nicknames=()))
+    asked = [add(w.conn, Word("Quimbelball"), private=True, by=who) for who in (M1, M2)]
+    forget(w, lena)
+    assert left(w, asked) == asked
+
+
+@pytest.mark.parametrize("way", ["name", "no"])
+def test_f23_a_short_name_takes_only_what_would_open(w: World, way: str) -> None:
+    """Claude reads "Halskette" with any answer and with none, "Balquark" only with a yes that "Al" holds back."""
+    trip = active(w.conn, plan())
+    if way == "name":
+        going = active(w.conn, person("Al", nicknames=()))
+    else:
+        set_status(w.conn, going := add(w.conn, Word("Al", source_entry=trip)), "rejected")
+    chain, quark = (active(w.conn, Word(word), private=True, by=M2) for word in ("Halskette", "Balquark"))
+    assert in_the_clear(w, ["Halskette", "Balquark"]) == {"Halskette"}
+    forget(w, going if way == "name" else trip)
+    assert left(w, [going, chain, quark]) == [chain]
+    assert in_the_clear(w, ["Halskette", "Balquark"]) == {"Halskette"}
+
+
+@pytest.mark.parametrize("way", ["name", "no"])
+def test_f23_a_yes_stays_while_another_name_holds_it(w: World, way: str) -> None:
+    """And goes with that one."""
+    trip = active(w.conn, plan())
+    first = active(w.conn, person("Mia", nicknames=()))
+    set_status(w.conn, second := add(w.conn, Word("Quark", source_entry=trip)), "rejected")
+    answer = active(w.conn, Word("Dynamiaquark"), private=True, by=M2)
+    order = (first, trip) if way == "name" else (trip, first)
+    forget(w, order[0])
+    assert left(w, [answer]) == [answer] and in_the_clear(w, ["Dynamiaquark"]) == set()
+    forget(w, order[1])
+    assert left(w, [answer, second]) == [] and in_the_clear(w, ["Dynamiaquark"]) == set()
+
+
+def test_f23_two_answers_that_are_one_name_together(w: World) -> None:
+    """Known to stay open: each of the two words counted before, only side by side they are the name."""
+    rosemarie = active(w.conn, person("Rosemarie", nicknames=()))
+    answers = [active(w.conn, Word(word)) for word in ("Rose", "Marie")]
+    assert in_the_clear(w, ["Rose Marie"]) == set()
+    forget(w, rosemarie)
+    assert left(w, answers) == answers
+    assert in_the_clear(w, ["Rose Marie"]) == {"Rose Marie"}
+
+
+def test_along_what_was_announced_goes_even_if_a_hidden_no_still_holds_it(w: World) -> None:
+    """If it stayed, the person would learn of the private "no" of the other parent."""
+    trip = active(w.conn, plan())
+    set_status(w.conn, own := add(w.conn, Word("Quimbel", source_entry=trip)), "rejected")
+    yes = active(w.conn, Word("Quimbelball"))
+    set_status(w.conn, hidden_no := add(w.conn, Word("Quimbels"), private=True, by=M2), "rejected")
+    assert along(w, trip) == [own, yes]
+    forget(w, trip)
+    assert left(w, [own, yes, hidden_no]) == [hidden_no]
+
+
+@pytest.mark.parametrize(
+    "damage", ["UPDATE fact SET role = 'pilot'", "UPDATE fact SET born_on = 'Rose'", "UPDATE fact SET kind = 'robot'"]
+)
+@pytest.mark.parametrize("kind", ["fact", "word"])
+def test_f23_a_damaged_row_does_not_stop_the_forgetting(w: World, kind: str, damage: str) -> None:
+    lena, yes = child(w), active(w.conn, Word("Halskette"))
+    other = child(w, "Emil")
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute(f"{damage} WHERE entry_id = ?", (other,))
+    forget(w, lena if kind == "fact" else yes)
+    assert left(w, [lena, yes]) == ([] if kind == "fact" else [lena])
 
 
 def test_f23_a_word_is_no_source(w: World) -> None:
@@ -750,27 +940,34 @@ def test_f23_a_word_is_no_source(w: World) -> None:
     assert kept is not None and kept.content == Word("Wolke")
 
 
-FAMILY = ("Mika Quimbel", "Jörg Fackel", "Rosine", "Lena Wolke")
+def linked(word: Word, names: list[str]) -> bool:
+    """A whole part of the name, or the filter finds the name in it."""
+    parts = [f" {' '.join(re.findall(r'\\w+', leakcheck.fold(text)))} " for text in (word.word, *names)]
+    return any(parts[0] in name for name in parts[1:]) or privacy.mentions(
+        word.word, [privacy.Name("person", name, (), "", None) for name in names]
+    )
+
+
+FAMILY = ("Mika Quimbel", "Jörg Fackel", "Rosine", "Lena Wolke", "Al", "Rose", "Emil")
 WORDS = ("Quimbel", "Quimbels", "Mika", "Jörg", "Joerg", "Jorg", "Fackel", "Rosine", "Rosines", "Wolke", "Wolken")
 WORDS += ("Sonne", "Marienkirche", "Knurzel", "Knurzels", "Knurzelgeburtstag", "Lieblingsknurzel", "Lena")
+WORDS += ("Lieblingsquimbel", "Quimbelball", "Superröschen", "Lieblingsröschenfest", "Halskette", "Balquark", "Al")
 
 
 @pytest.mark.parametrize("seed", range(40))
 def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed: int) -> None:
-    """What was hidden by a "no" or as an unknown word stays hidden, whatever is forgotten.
-
-    The only way out: a "no" that is itself forgotten, or came from what is forgotten, or is about the forgotten name,
-    and then only a word that the filter knows without any answer.
+    """Asked as moss asks before it sends, for both parents: nothing hidden is in the clear after a deletion, but for
+    words that the filter knows without any answer. And no answer goes without a reason.
     """
     throws = itertools.count()
 
     def pick(*options: Any) -> Any:
         return options[int.from_bytes(sha256(f"{seed} {next(throws)}".encode()).digest()[:8]) % len(options)]
 
-    known = in_the_clear(w, WORDS, facts=False)
+    known = in_the_clear(w, WORDS)
     assert {"Wolke", "Sonne", "Marienkirche"} <= known and not {"Quimbel", "Knurzel", "Jorg"} & known
     reminders = 0
-    lost_a_no = 0
+    lost_a_no = opened = 0
     for _ in range(150):
         who = pick(M1, M2)
         mine = [n for (n,) in w.conn.execute("SELECT id FROM entry ORDER BY id") if memory.entry(w.conn, who, n)]
@@ -779,7 +976,7 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             found = (memory.entry(w.conn, viewer, n) for n in seen)
             return [e.id for e in found if e is not None and e.kind == kind]
 
-        do = pick("fact", "plan", "reminder", "word", "word", "word", "word", "forget", "no")
+        do = pick("fact", "plan", "reminder", "word", "word", "word", "word", "forget", "no", "change")
         if do == "fact":
             add(w.conn, person(pick(*FAMILY), nicknames=()), by=who)
         elif do == "plan":
@@ -800,7 +997,7 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             open_facts = of_kind("fact")  # none is ever confirmed here
             own = [r.id for r in memory.own_reminders(w.conn, who)]
             target: dict[str, int] = {}
-            if do == "no" and open_facts:
+            if do in ("no", "change") and open_facts:
                 target = {"entry_id": pick(*open_facts)}
             elif do == "forget" and own and pick(True, False, False):
                 target = {"reminder_id": pick(*own)}
@@ -809,27 +1006,30 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
             if not target:
                 continue
             before = {n: memory.entry(w.conn, m, n) for m in (M1, M2) for n in every(w, m)}
-            by_answer, by_all = in_the_clear(w, WORDS, facts=False), in_the_clear(w, WORDS)
+            clear = [in_the_clear(w, WORDS, viewer=m) for m in (M1, M2)]
+            counted = {m: family.for_filter(w.conn, m)[1] for m in (M1, M2)}
             if do == "no":
                 assert memory.reject(w.conn, who, target["entry_id"], NOW).outcome == "rejected"
+            elif do == "change":
+                new = person(pick(*FAMILY), nicknames=())
+                memory.propose_change(w.conn, who, target["entry_id"], new, health=False, now=NOW)
             else:
                 assert memory.forget(w.conn, who, **target)
+            for m, was in zip((M1, M2), clear, strict=True):
+                assert in_the_clear(w, WORDS, viewer=m) - was <= known
             gone = {n: e for n, e in before.items() if e is not None and not left(w, [n])}
-            facts = [e.content.name for e in gone.values() if isinstance(e.content, Fact)]
-            names = [privacy.Name("person", name, (), "", None) for name in facts]
-            free = []
+            names = [e.content.name for e in gone.values() if isinstance(e.content, Fact)] if do == "forget" else []
             for n, e in gone.items():
-                if isinstance(e.content, Word) and e.status == "rejected":
-                    linked = any(memory._is_linked(e.content.word, [name]) for name in names)
-                    from_it = e.content.source_entry in set(gone) - {None} or "reminder_id" in target
-                    assert n == target.get("entry_id") or linked or from_it, e
-                    free.append(privacy.Name("person", e.content.word, (e.content.word.removesuffix("s"),), "", None))
-                    lost_a_no += 1
-            opened = in_the_clear(w, WORDS, facts=False) - by_answer
-            assert opened <= known
-            assert all(privacy.mentions(word, free) or privacy.is_around(word, free) for word in opened)
-            if do == "forget":
-                assert in_the_clear(w, WORDS) - by_all <= known
+                if not isinstance(e.content, Word) or n == target.get("entry_id"):
+                    continue
+                if e.content.source_entry in set(gone) - {None} or "reminder_id" in target or linked(e.content, names):
+                    continue
+                assert e.status != "rejected"  # a "no" goes for no other reason
+                assert e.status == "active" and e.created_by is not None
+                assert e.content.word not in counted[e.created_by]  # and a "yes" only if it was held back
+                opened += 1
+            lost_a_no += sum(e.status == "rejected" for e in gone.values())
+    assert opened
     assert lost_a_no
 
 

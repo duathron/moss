@@ -55,7 +55,7 @@ def test_b1_the_labels_are_pinned_in_order_and_text() -> None:
 
 
 def test_b1_a_failure_has_one_of_the_fixed_reasons_and_no_text() -> None:
-    assert brain.REASONS == ("net", "timeout", "http", "chunked", "size", "json", "schema", "internal")
+    assert brain.REASONS == ("net", "timeout", "http", "size", "json", "schema", "internal")
     with pytest.raises(ValueError, match="^unknown failure reason$"):
         Failure("Zahnarzt 7351")  # type: ignore[arg-type]
 
@@ -91,7 +91,7 @@ def test_b2_route_follows_the_breaker() -> None:
 
 def test_b3_the_two_sets_come_from_the_reason_type() -> None:
     assert set(FAILS) | {"json", "schema"} == set(REASONS)
-    assert len(REASONS) == 8
+    assert len(REASONS) == 7
     print(f"B3: {len(REASONS)} reasons, {len(FAILS)} count as lost answers")
 
 
@@ -144,12 +144,6 @@ def test_b4_every_reason_has_its_own_counter(reason: Reason) -> None:
     assert sum(v for k, v in h.counts.items() if k != reason) == 0
 
 
-def test_b4_chunked_and_http_stay_apart() -> None:
-    h, _ = health()
-    h.record(Failure("chunked"))
-    assert (h.counts["chunked"], h.counts["http"]) == (1, 0)
-
-
 def test_b4_the_key_set_is_the_reasons_plus_the_four_fixed_ones() -> None:
     h, _ = health()
     assert set(REASONS).isdisjoint(FIXED)
@@ -182,7 +176,7 @@ def test_b4_note_takes_three_keys_and_says_when_it_is_the_first() -> None:
 
 def test_b4_summary_is_one_fixed_line_with_counters_only() -> None:
     h, _ = health()
-    h.record(Failure("chunked"))
+    h.record(Failure("size"))
     line = h.summary()
     names = "|".join(["ok", *REASONS, "skipped", "special", "fallback"])
     assert re.fullmatch(rf"moss: llm ((?:{names})=[0-9]+)(?: (?:{names})=[0-9]+)*", line)
@@ -193,7 +187,7 @@ def test_b4_summary_is_one_fixed_line_with_counters_only() -> None:
         "special",
         "fallback",
     ]
-    assert "http=0 chunked=1" in line
+    assert "http=0 size=1" in line
 
 
 # ---- B7 ----------------------------------------------------------------------------------------------------------

@@ -126,7 +126,19 @@ def test_s3_a_level_that_leaves_the_project_is_ignored() -> None:
 
 # The local model and its adapter are gone (part V4a); no file that ships names them
 
-_OLD_WAY = re.compile(r"ollama|qwen|pplx|moss[./]llm\b|--llm|11434", re.IGNORECASE)
+_OLD_WAY = re.compile(
+    r"ollama|qwen|pplx|moss[./]llm\b|--llm|11434"
+    r"|home[ -](?:network|computer)|heimnetz|heimrechner"
+    r"|language model runs|local model|lokales (?:sprach)?modell",
+    re.IGNORECASE,
+)
+REPO = Path(__file__).parent.parent
+
+
+def public_texts() -> dict[str, str]:
+    """What a visitor of the repository reads about moss."""
+    files = [*REPO.glob("*.md"), *REPO.glob("docs/**/*.md"), *REPO.glob(".github/**/*.md")]
+    return {p.relative_to(REPO).as_posix(): p.read_text() for p in files}
 
 
 def names_the_old_way(files: dict[str, str]) -> list[str]:
@@ -138,6 +150,26 @@ def test_the_old_way_to_a_model_is_gone_from_what_ships() -> None:
     assert (
         names_the_old_way({rel: text for rel, (text, _) in shipped().items()} | {"claude.py": CLAUDE.read_text()}) == []
     )
+
+
+def test_the_old_way_to_a_model_is_gone_from_the_public_texts() -> None:
+    texts = public_texts()
+    assert {"README.md", "AGENTS.md", "CONTRIBUTING.md", "docs/leakcheck.md"} <= texts.keys()
+    assert names_the_old_way(texts) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "The language model runs on a machine at home.",
+        "It asks a machine in the home network.",
+        "Das Modell steht auf dem Heimrechner.",
+        "moss nutzt ein lokales Sprachmodell.",
+    ],
+)
+def test_the_old_way_null_control_in_a_public_text(plant: str) -> None:
+    texts = public_texts()
+    assert names_the_old_way(texts | {"README.md": texts["README.md"] + plant}) == ["README.md"]
 
 
 @pytest.mark.parametrize(

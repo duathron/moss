@@ -15,7 +15,8 @@ RUNS = ("durchdenken", "wochenausblick", "vorbereiten")
 LABELS = {
     name: value
     for name, value in vars(thinking).items()
-    if name.isupper() and name[0] != "_" and isinstance(value, str) and name != "NOT_PLANNED"  # begins a question
+    if name.isupper() and name[0] != "_" and isinstance(value, str)
+    if name not in ("NOT_PLANNED", "UNUSABLE")  # the first begins a question, the second is a cause
 }
 # which labels the instruction of a run has to explain
 EXPLAINED = {

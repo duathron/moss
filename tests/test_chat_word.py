@@ -10,12 +10,13 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW
-from memory_world import DAY, active, add, dump, set_status
+from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
 from moss import chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
+from moss.claude import Failed
 from moss.memory import Fact, Word
 
 PLAY = "Können wir am Samstag Halma bei Struppi spielen?"
@@ -150,14 +151,15 @@ def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
     assert words(t) == []
 
 
-def test_f27_not_while_a_talk_of_v8_is_running(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    with monkeypatch.context() as m:
-        m.setattr(chat_plans, "in_talk", lambda member, now: member == M1)
-        assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+def test_f27_not_while_a_talk_of_v8_is_running(t: Talk) -> None:
+    number = add(t.conn, plan(questions=("Wer kommt?",)))
+    assert chat_plans.ANSWER_FREELY in t.say(f"zeig {number}")
+    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
     assert words(t) == []
+    chat_plans.end_talk(M1)
     chat_plans._talk_about(M1, NOW + t.now)
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
-    assert M1 not in chat_plans._states
+    assert chat_plans._states[M1].asked is None
 
 
 def test_f27_not_beside_a_reply_that_asks_for_a_name(t: Talk) -> None:
@@ -372,20 +374,27 @@ def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
 # ---- F32: the help ---------------------------------------------------------------------------------------------------
 
 
-def test_f32_the_help_fits_on_one_screen_and_leaves_room_for_the_plans() -> None:
+def test_f32_the_help_fits_on_one_screen() -> None:
     lines = cli_text.HELP_TEXT.splitlines()
-    assert len(lines) <= 8 and len(cli_text.HELP_TEXT) <= 400  # V8 adds four lines: 12 lines and 600 characters
+    assert len(lines) <= 12 and len(cli_text.HELP_TEXT) <= 600
     for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
         assert word not in cli_text.HELP_TEXT
 
 
 # every command the help names, in its order, and how the reply begins
 COMMANDS = {
+    "plane Sommerfest am 5. Juli": "Ich kann gerade nicht nachdenken. So kann ich es mir schon merken:",
+    "zeig 14": "Unter 14 finde ich nichts.",
+    "antwort 14: 8 Kinder": "Unter 14 finde ich kein offenes Vorhaben.",
+    "erledigt 37": "Unter 37 finde ich keinen offenen Schritt.",
+    "verschiebe 37 auf Freitag": "Unter 37 finde ich keinen offenen Schritt.",
+    "ich 37": "Unter 37 finde ich keinen offenen Schritt.",
+    "vorbereiten 14: Einladung": "Unter 14 finde ich kein offenes Vorhaben.",
     "Erinnere mich morgen um 15 Uhr an das Paket": "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
-    "Was weißt du?": cli_text.NOTHING_YET_TEXT,
+    "Was weißt du?": "Noch nicht bestätigt: 1 „Sommerfest“",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Pause": "Pause bis 11:00 Uhr.",
@@ -398,7 +407,7 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
     for command, begins in COMMANDS.items():
         assert command in rest, command
         rest = rest.partition(command)[2]
-        reply = t.say(command)
+        reply = t.say(command, *([Failed("net")] if command.startswith("plane") else []))
         assert reply.startswith(begins), (command, reply)
         if "Richtig?" in reply:
             t.say("nein")
@@ -412,6 +421,10 @@ def test_f32_the_help_names_nothing_else() -> None:
         rest = rest.replace(command, "", 1)
     assert rest == (
         "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+        "Vorausdenken: \n"
+        "Ansehen, antworten: , \n"
+        "Schritte: , , \n"
+        "Schreiben: \n"
         "Erinnern: \n"
         "Danach: , oder  (nach 30 Minuten noch einmal)\n"
         "Merken: \n"

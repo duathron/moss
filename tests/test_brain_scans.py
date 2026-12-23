@@ -415,7 +415,9 @@ def test_s3_null_control_the_question_to_the_parent_stays_green() -> None:
 SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: whoever calls them has to ask first
 # (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
 # Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
-WITHOUT_HOLD: dict[tuple[str, str], str] = {}
+WITHOUT_HOLD: dict[tuple[str, str], str] = {
+    ("chat_plans.py", "_think_again"): "the answers were held back before they were noted, and `denk` has no text",
+}
 
 
 def ways_to_claude(files: dict[str, str]) -> set[tuple[str, str]]:

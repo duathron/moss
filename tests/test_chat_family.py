@@ -1368,11 +1368,14 @@ def test_f16_never_beside_another_question_or_for_a_message_of_the_code(t: Talk)
     assert "Übrigens" in t.say(FREE, UNCLEAR)
 
 
-def test_f16_not_during_a_talk_about_a_plan(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f16_not_during_a_talk_about_a_plan(t: Talk) -> None:
     skipped(t)
     t.now = 15 * DAY
-    monkeypatch.setattr(chat_plans, "in_talk", lambda *_: True)
+    number = add(t.conn, plan(questions=("Wer kommt?",)))
+    assert chat_plans.ANSWER_FREELY in t.say(f"zeig {number}")
     assert "Übrigens" not in t.say(FREE, UNCLEAR)
+    t.wait(601)
+    assert "Übrigens" in t.say(FREE, UNCLEAR)
 
 
 def test_f16_the_paper_never_comes_back(t: Talk) -> None:
@@ -1685,7 +1688,7 @@ def test_f36_every_question_ends_a_talk_about_a_plan(t: Talk) -> None:
     for message in ("Hallo", "Anna Muster", "Nein, Anna Beispiel", "ja", "Jonas", "genau", "Filou ist unser Hund"):
         chat_plans._talk_about(M1, NOW + t.now)
         t.say(message)
-        assert M1 not in chat_plans._states, message
+        assert chat_plans._states[M1].asked is None, message
 
 
 def test_f36_stopping_does_not_count_as_asked(t: Talk) -> None:

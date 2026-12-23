@@ -207,7 +207,7 @@ def test_the_question_to_forget_ends_a_talk_about_a_plan(t: Talk) -> None:
     reminder(t, 4, "Mia abholen")
     chat_plans._talk_about(M1, NOW + t.now)
     t.say("Vergiss Erinnerung 4")
-    assert M1 not in chat_plans._states
+    assert chat_plans._states[M1].asked is None
 
 
 def test_an_open_change_is_shown_with_its_numbers(t: Talk) -> None:

@@ -326,7 +326,7 @@ def respond(
     send_now: SendNow = None,
 ) -> list[Outbound]:
     now_ts = int(now.timestamp())
-    chat_plans.heard(member_id)
+    chat_plans.heard(member_id, msg.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)

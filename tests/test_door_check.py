@@ -577,6 +577,7 @@ HOUSES = [
     *("Wir wohnen Lange Straße 7h", "Hauptstraße 7h", "Hauptstr. 7h", "Schillerweg 12h", "Lindenallee 7h, 2. Stock"),
     *("Hauptstraße, 7h", "Hauptstraße\n7h", "Hauptstraße: 7h", "hauptstraße 7h", "lange strasse 7h", "hauptstr 7h"),
     *("Hauptstraße Nr. 7h", "Hauptstraße, Hausnummer 7h", "Hauptstraße 7-9h", "um 15h Hauptstraße 7h"),
+    *("Lange Straße 7 h", "Hauptstraße, Nr. 7 h", "hauptstraße 7 h", "Hauptstraße\n7 h", "Schulhof 7 h"),
 ]
 
 
@@ -587,7 +588,7 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
     assert isinstance(value, Filtered)
     if privacy._STREET_WORD.search(value.texts[0]):  # else the filter has hidden the street: "UNBEKANNT_1. 7h"
         assert not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
-    other = send(re.sub(r"(?:7-9|7|12)h", "15.30 h", text))
+    other = send(re.sub(r"(?:7-9|7|12) ?h", "15.30 h", text))
     assert isinstance(other, Filtered)  # null control: a time there may leave
     assert is_safe(request_bytes("verstehen", other, TODAY), run="verstehen")
 
@@ -596,7 +597,15 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
     "text",
     [
         *("Turnen 15.30 h", "Turnen 15 h", "Turnen 15h", "Montag 15h", "15h Hauptstraße", "Hauptstraße 15.30h"),
-        *("Hauptstraße 15 h", "Hauptstraße um 15h", "Hauptstraße Turnen 15h", "Straßenfest 15h", "Kuchen, 15-17h"),
+        *(
+            "Hauptstraße 15.30 h",
+            "Hauptstraße um 15 h",
+            "Hauptstraße um 15h",
+            "Am Anger um 7h",
+            "Hauptstraße Turnen 15h",
+            "Straßenfest 15h",
+            "Kuchen, 15-17h",
+        ),
     ],
 )
 def test_an_hour_that_stands_behind_no_street_may_leave(text: str) -> None:

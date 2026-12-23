@@ -1450,7 +1450,7 @@ NO_MESSAGE = [
     *["_question_after: occasion"] * 3,
     "_note: text",
     "_note: note",
-    "_written: text",
+    *["_written: text"] * 2,
     "_suggest: title",
     "_suggest: text",
     "_addition: text",

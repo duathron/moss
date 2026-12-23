@@ -204,6 +204,16 @@ MORE: list[tuple[str, str, str, Steps]] = [
     ("plane Besuch in drei Tagen", "Besuch", "2027-01-18", NONE),
     ("plane Besuch bis spätestens 5.4.", "Besuch", "2027-04-05", NONE),
     ("plane Besuch am Sonntagnachmittag", "Besuch", "2027-01-17", NONE),
+    # a year that is not the one of the day: only with the year at the day itself it is clear
+    ("plane Skiurlaub 2028 am 5.2.2028", "Skiurlaub 2028", "2028-02-05", NONE),
+    ("plane Skiurlaub 2027 am 5.2.", "Skiurlaub 2027", "2027-02-05", NONE),
+    ("plane Treffen Abitur 2008 am 5.2.2027: Fotos 2008 suchen bis 1.2.2027", "Treffen Abitur 2008", "2027-02-05",
+     (("Fotos 2008 suchen", "2027-02-01"),)),
+    ("plane Fest am 14.3.: Katalog 2028 bestellen", "Fest", "2027-03-14", (("Katalog 2028 bestellen", None),)),
+    ("plane Fest am 14.3.: Rechnung von 2.2. bezahlen bis 1.3. und Torte bis 10.3.", "Fest", "2027-03-14",
+     (("Rechnung von 2.2. bezahlen", "2027-03-01"), ("Torte", "2027-03-10"))),
+    ("plane Fest am 14.3.: Rechnung von 2.2. bezahlen bis 1.3.", "Fest", "2027-03-14",
+     (("Rechnung von 2.2. bezahlen", "2027-03-01"),)),
 ]  # fmt: skip
 MORE_ASKED: list[tuple[str, str, Steps]] = [
     *((f"plane Besuch {day}", "Besuch", NONE) for day in (
@@ -216,6 +226,11 @@ MORE_ASKED: list[tuple[str, str, Steps]] = [
     ("plane Besuch am 5.4. Salat, Saft", "Besuch", (("Salat", None), ("Saft", None))),
     ("plane Besuch am 5.4., 6 Uhr am Bahnhof abholen", "Besuch", (("am Bahnhof abholen", None),)),
     ("plane Besuch am 5.4.: Bett beziehen am Tag vorher", "Besuch", (("Bett beziehen", "2027-02-20"),)),
+    # nothing is taken out of the middle of a step
+    *((f"plane Fest am 14.3.: {step}", "Fest", ((step, "2027-02-20"),)) for step in (
+        "Karten für den 1.3. kaufen", "Karten vom 30.2. abholen", "Essen am 1.3. holen am 5.3. bringen",
+        "Zelt bis nächste Woche und Torte bis 10.3.", "Einladungen am 1.3. Torte bis 10.3.")),
+    ("plane Fest am 14.3.: Essen am 30.2.", "Fest", (("Essen", "2027-02-20"),)),
 ]  # fmt: skip
 
 
@@ -227,6 +242,67 @@ def test_more_that_is_read(w: World, text: str, title: str, day: str, steps: Ste
 @pytest.mark.parametrize(("text", "title", "steps"), MORE_ASKED)
 def test_more_that_is_asked(w: World, text: str, title: str, steps: Steps) -> None:
     test_a_question_whose_command_brings_everything_back(w, text, title, steps)
+
+
+@pytest.mark.parametrize(
+    ("text", "way"),
+    [
+        ("plane Skiurlaub 2028 am 5.2.", "plane Skiurlaub 2028 am …"),
+        ("plane Skiurlaub am 5.2., 2028", "plane Skiurlaub 2028 am …"),
+        ("plane Skiurlaub am 5.2. (2028)", "plane Skiurlaub 2028 am …"),
+        ("plane Fest am 14.3.: Fotos 2008 suchen bis 1.3.", "plane Fest am 14.03.: Fotos 2008 suchen bis …"),
+    ],
+)
+def test_a_year_that_does_not_fit_the_day_is_asked(w: World, text: str, way: str) -> None:
+    before = dump(w.conn)
+    assert say(w, text).endswith(f": {way}")
+    assert dump(w.conn) == before and stored(w) is None
+
+
+def test_a_command_beside_a_year_has_the_year_at_its_day(w: World) -> None:
+    """Else moss would ask again about the command it has printed itself."""
+    reply = say(w, "plane Abitur 2008 am Freitag")
+    ways = [line for line in reply.splitlines() if line.startswith("plane ")]
+    assert ways == ["plane Abitur 2008 am 15.01.2027", "plane Abitur 2008 am 22.01.2027"]
+    say(w, ways[1])
+    check(w, "Abitur 2008", date(2027, 1, 22), NONE)
+
+
+def test_a_command_with_two_days_has_the_year_at_its_day_too(w: World) -> None:
+    [offer] = re.findall(r"plane .*", say(w, "plane Treffen 2008 am 14.3.2027 Fotos suchen bis 1.3."))
+    say(w, offer)
+    check(w, "Treffen 2008", date(2027, 3, 14), (("Fotos suchen", "2027-03-01"),))
+
+
+@pytest.mark.parametrize(
+    ("text", "way"),
+    [
+        (
+            "plane Abitur 2008 am 14.3.2027: Fotos 2008 suchen bis 1.3.2027; Saft bis nächste Woche",
+            "plane Abitur 2008 am 14.03.2027: Fotos 2008 suchen bis 01.03.2027; Saft bis …",
+        ),
+        (
+            "plane Fest am 14.3.: Karten für den 1.3. kaufen",
+            "plane Fest am 14.03.: Karten für den 1.3. kaufen bis …",
+        ),
+    ],
+)
+def test_a_printed_command_sent_as_it_stands_comes_back(w: World, text: str, way: str) -> None:
+    assert say(w, text).endswith(f": {way}")
+    assert say(w, way).endswith(f": {way}")
+
+
+def test_a_step_for_a_plan_keeps_its_words_too(w: World) -> None:
+    say(w, "plane Fest am 14.3.: Saft")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    for text in ("Karten für den 1.3. kaufen", "Rechnung vom 1.2. oder 2.2. bezahlen"):
+        [offer] = re.findall(r"dazu \d+: .*", say(w, f"dazu {number}: {text}"))
+        assert offer == f"dazu {number}: {text} bis …"
+        say(w, offer.replace("…", DAY))
+        found = memory.entries(w.conn, M1, "plan", "proposed")[-1]
+        assert isinstance(found.content, Plan)
+        number = found.id
+        assert (text, date(2027, 2, 20)) in [(s.text, s.due_on) for s in found.content.steps]
 
 
 def test_a_day_that_was_taken_for_the_whole_list_is_said(w: World) -> None:

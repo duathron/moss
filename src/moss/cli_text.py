@@ -135,6 +135,10 @@ SENTENCE_HINTS = {
     "any": "Das wollte ich mir merken, habe es aber nicht verstanden. Schreib bitte eins nach dem anderen, "
     "zum Beispiel: Filou ist unser Hund · Unser Kind heißt Ben · Unsere Kita heißt Sonnenschein",
 }
+LETTERS_HINT = (
+    "In dem Namen stecken Buchstaben aus einem anderen Alphabet, die nur so aussehen wie unsere. "
+    "Tippe ihn bitte selbst noch einmal ein."
+)
 EVERYDAY_HINT = (
     "„{word}“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. "
     "Stimmt der Name wirklich, schreib: {sentence}"
@@ -156,6 +160,8 @@ FORGET_HINT = (
 )
 
 ROLE_TEXTS = {"child": "Kind", "parent": "Elternteil", "relative": "Verwandtschaft", "other": "andere Person"}
+OWN_PERSON_TEXT = "das bist du"
+OTHER_PARENT_TEXT = "der andere Elternteil"
 FACT_TEXTS = {
     "animal": "„{name}“ ist ein Tier von euch.",
     "place": "„{name}“ gehört zu eurer Adresse.",

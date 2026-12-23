@@ -346,3 +346,12 @@ def test_an_answered_street_is_marked_and_the_count_stays(w: World) -> None:
     assert store.topic_states(w.conn) == (TopicState("address", None, None, "answered", 2, NOW + 5, NOW + 6),)
     with pytest.raises(sqlite3.IntegrityError):
         store.mark_answered(w.conn, "self", NOW)
+
+
+def test_f5_the_yes_leaves_the_other_open_name_of_this_parent_alone(w: World) -> None:
+    """Two names proposed, both still open: the yes to one must not break the link of the other."""
+    first, second = me(w), me(w, replace(ANNA, name="Anne Muster"))
+    says(w, first)
+    assert links(w) == [(M1, first), (M1, second)]
+    says(w, second)
+    assert person_of(w.conn, M1) == second and links(w) == [(M1, second)]

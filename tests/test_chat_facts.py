@@ -13,6 +13,7 @@ from memory_world import TODAY, add, set_status
 
 from moss import chat_facts, cli_text, memory
 from moss.chat_facts import (
+    PLAN_OPENINGS,
     Detail,
     ForgetWish,
     Found,
@@ -29,6 +30,7 @@ from moss.chat_facts import (
 )
 from moss.memory import Fact, Rhythm, Stock
 from moss.store import Topic
+from moss.words import WordListError
 
 TOPICS: tuple[Topic, ...] = get_args(Topic.__value__)
 NAME_TOPICS: tuple[Topic, ...] = ("self", "partner", "children", "institutions", "animals", "address")
@@ -202,7 +204,7 @@ def test_f11_a_child_without_a_birthday_and_a_day_without_a_child() -> None:
 
 def test_f11_one_name_that_does_not_fit_saves_none() -> None:
     assert isinstance(answer("animals", "Filou und noch einer", TODAY), Hint)
-    assert "Danke" in hint(answer("animals", "Filou, Danke", TODAY))
+    assert "Genau" in hint(answer("animals", "Filou, Genau", TODAY))
 
 
 def test_f11_the_two_parents_are_one_name_each() -> None:
@@ -857,7 +859,9 @@ def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
     modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert not imported & {"sqlite3", "chat", "confirm", "claude", "privacy", "words", "store", "memory", "checkups"}
-    assert "moss.privacy" not in modules and "moss.words" not in modules
+    assert "moss.privacy" not in modules
+    from_words = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "moss.words"]
+    assert {a.name for n in from_words for a in n.names} == {"is_known", "WordListError"}  # is it an ordinary word?
     from_store = [
         n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module in ("moss.store", "moss.memory")
     ]
@@ -1082,3 +1086,134 @@ def test_f24_the_number_with_an_article() -> None:
 def test_grandma_coming_is_no_rhythm_but_a_note() -> None:
     assert hint(sentence("Merk dir Oma kommt freitags", TODAY)) == cli_text.SENTENCE_HINTS["note"]
     assert got(sentence("Merke dir: Oma kommt freitags", TODAY)) == [Fact("circumstance", "Oma kommt freitags")]
+
+
+# ---- after the gates of tasks 1 and 2 ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("own", "shown"),
+    [
+        (True, "Jonas Muster, das bist du."),
+        (False, "Jonas Muster, der andere Elternteil."),
+        (None, "Jonas Muster, Elternteil."),
+    ],
+)
+def test_the_question_says_who_is_meant(own: bool | None, shown: str) -> None:
+    """Security M1: the yes links a person to a parent, so the parent has to read which one."""
+    jonas = Fact("person", "Jonas Muster", role="parent")
+    assert describe(jonas, health=False, today=TODAY, own=own) == shown
+
+
+def test_only_a_parent_is_you_or_the_other_one() -> None:
+    assert describe(Fact("person", "Mia", role="child"), health=False, today=TODAY, own=True) == "Mia, Kind."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mein Mann heißt Jonas",
+        "mein mann jonas",
+        "Sie heißt Anna",
+        "Das ist Jonas",
+        "Unser Hund heißt Filou",
+        "Ihr Anna",
+    ],
+)
+def test_a_name_of_somebody_else_never_becomes_the_own_one(text: str) -> None:
+    assert isinstance(answer("self", text, TODAY), Hint)
+
+
+NO_ANSWERS = """ne nee neee noe nö nope no nix jaa mhm hä lol idk kp Schatz Test Wozu Geheim Privat Danke später
+    egal genau nein Nein! NÖ""".split()
+
+
+@pytest.mark.parametrize("topic", get_args(Topic.__value__))
+@pytest.mark.parametrize("text", [*NO_ANSWERS, "weiß nicht", "mach ich später", "Danke dir", "keine Ahnung", "was?"])
+def test_what_is_no_answer_is_none_for_every_question(topic: Topic, text: str) -> None:
+    """One list for every question, not one for each."""
+    assert isinstance(answer(topic, text, TODAY), Hint), topic
+
+
+def test_a_name_of_two_alphabets_is_asked_again() -> None:
+    mixed = "Sonn\N{CYRILLIC SMALL LETTER IE}"
+    for read in (
+        answer("animals", mixed, TODAY),
+        answer("institutions", f"Kita {mixed}", TODAY),
+        answer("relatives", f"Oma {mixed} 13.2.1955", TODAY),
+        sentence(f"Unser Hund heißt {mixed}", TODAY),
+        sentence(f"Unsere Kita ist {mixed}", TODAY),
+    ):
+        assert read == Hint(cli_text.LETTERS_HINT)
+
+
+def test_without_the_word_list_nothing_is_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The message then goes on to the filter, and that one refuses to send without the list."""
+
+    def broken(word: str, sentence_start: bool) -> bool:
+        raise WordListError
+
+    monkeypatch.setattr(chat_facts, "is_known", broken)
+    assert sentence("Unser Hund ist Minka", TODAY) is None
+    assert sentence("Unser Hund heißt Minka", TODAY) == Found((Fact("animal", "Minka"),))
+
+
+@pytest.mark.parametrize(
+    "text",
+    # V8 plan, section 2: the table of D1, `gemeinsam` of D11, and "b: 8 Kinder" of D6
+    """plane Geburtstag Mika am 14.3.|plane das|zeig 14|zeig|antwort 14: freitags|fertig|zurück|denk 14|erledigt 37
+    verschiebe 37 auf Freitag|streiche 37|ich 31 32|beide 33|Jonas 34|offen 34|dazu 14: Kuchen jeden Freitag
+    dazu 14: 8 Flaschen, 2 am Tag|vorbereiten 14: Unser Hund heißt Filou|notiz 14: immer freitags|notiz: immer freitags
+    folgetermin 12.5.|folgetermin 18 alle 6 Monate|gemeinsam 17|a: freitags|b: 8 Kinder|b: Unser Hund heißt Filou
+    o: immer samstags|Dazu 14: Unsere Kita heißt Sonnenschein|DAZU 14: immer freitags""".replace("\n", "|").split("|"),
+)
+def test_the_commands_of_the_plans_are_never_taken(text: str) -> None:
+    assert not is_command(text.strip()) and sentence(text.strip(), TODAY) is None
+
+
+def test_every_opening_of_the_plans_keeps_a_sentence_away() -> None:
+    for word in PLAN_OPENINGS:
+        assert not is_command(f"{word} 14: Papiermüll jeden Mittwoch"), word
+        assert not is_command(f"{word} Papiermüll jeden Mittwoch"), word
+    assert is_command("Papiermüll jeden Mittwoch")
+
+
+# m8 of the review: lines that no test had noticed
+
+
+def test_a_circumstance_about_health_says_that_it_stays_here() -> None:
+    fact = Fact("circumstance", "Mia hat Asthma")
+    assert "nie an Claude" in describe(fact, health=True, today=TODAY)
+    assert "nie an Claude" not in describe(fact, health=False, today=TODAY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Katzenfutter: 3 Säcke, 150 g am Tag",
+        "Gutes neues teures Bio Futter: 40 Dosen, 2 am Tag",
+    ],
+)
+def test_a_stock_that_does_not_fit_is_not_stored(text: str) -> None:
+    assert not isinstance(sentence(text, TODAY), Found)
+
+
+def test_the_limits_of_the_forms() -> None:
+    assert isinstance(sentence("Zahnarzt alle 99 Wochen ab 1.3.2027", TODAY), Found)
+    assert not isinstance(sentence("Zahnarzt alle 100 Wochen ab 1.3.2027", TODAY), Found)
+    assert isinstance(answer("children", "Mia 5.1.2022, Mia 12.8.2024", TODAY), Hint)
+    assert isinstance(answer("relatives", "Oma Erna 13.2.1955 und noch viele", TODAY), Hint)
+    assert sentence("Wir wohnen bei Musterstadt", TODAY) is None and sentence("wir wohnen bei oma", TODAY) is None
+    about = "Was weißt du über Mia" + " Mia" * 44  # 197 characters
+    assert knows(about) is not None and knows(about + " Mia") is None
+    assert forget_wish("Vergiss " + "Mia " * 47) is not None and forget_wish("Vergiss " + "Mia " * 49) is None
+    eight = "Kita Eins Zwo Dru Vir Fum Sex Sib"
+    assert isinstance(answer("institutions", eight, TODAY), Found)
+    assert isinstance(answer("institutions", f"{eight} Och", TODAY), Hint)
+    for word in ("vielleicht", "gleich", "Vielleicht", "Gleich"):
+        assert isinstance(answer("animals", word, TODAY), Hint)
+
+
+def test_a_very_long_answer_is_not_read_at_all() -> None:
+    assert isinstance(answer("animals", "Filou und Minka" + " und Momo" * 40, TODAY), Hint)
+    assert isinstance(answer("circumstances", "Meistens hilft Oma Erna. " * 20, TODAY), Hint)

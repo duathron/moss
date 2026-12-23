@@ -21,6 +21,7 @@ from moss.memory import Fact, Rhythm, Stock
 from moss.scheduler import TZ, in_quiet_hours
 from moss.store import Topic
 from moss.visible import plain
+from moss.words import WordListError, is_known
 
 MAX_SENTENCE: Final = 200  # characters; anything longer goes the normal way (residual V9-R8)
 MAX_NAME: Final = 100
@@ -88,6 +89,10 @@ class _Birthday(Exception):
     """A birthday that is not complete, does not exist or is not possible."""
 
 
+class _Mixed(Exception):
+    """A name with letters of two alphabets: it looks right, and the filter would never find it."""
+
+
 class _Everyday(Exception):
     """An everyday word where a name should be; `args[0]` is the word."""
 
@@ -139,6 +144,13 @@ _LEADS: Final = _set(
     """ein eine einen der die das den unser unsere unseren mein meine meinen beide beiden noch auch dann und zwei drei
     vier fuenf sechs sieben acht 2 3 4 5 6 7 8"""
 )
+# The commands of V8 begin like this (section 2 of its plan, table of D1). They are never for this part. The words of
+# `_BEFORE_NUMBERS` are one only with numbers behind them ("ich 31 32", "Jonas 34"), a letter only with a colon.
+PLAN_OPENINGS: Final = _set(
+    """plane plan zeig zeige antwort fertig zurueck denk erledigt verschiebe streiche dazu vorbereiten notiz
+    folgetermin gemeinsam"""
+)
+_BEFORE_NUMBERS: Final = re.compile(r"[^\W\d]+(?:\s+\d+)+|[a-o]\s*:.*", re.IGNORECASE | re.DOTALL)
 # Never part of a name, however it is written: with one of them the text is a sentence or a question.
 _NO_NAME: Final = _set(
     """ich du er sie es wir ihr mich dich uns euch mir dir ihm ihn ihnen sich mein meine dein deine sein seine unser
@@ -146,10 +158,13 @@ _NO_NAME: Final = _set(
     bist seid hat haben habe hast hatte hatten wird werden wurde kann koennen koennt muss muessen soll sollen sollte
     wollen moechte moechten darf duerfen gibt geht gehen gehst kommt kommen macht machen brauchen braucht heisst heissen
     wie was wer wen wem wo wann warum wieso weshalb welche welcher welches wohin woher nicht nie nichts dass ob weil
+    jahre jahr alt monate
     wenn als aber oder seit dann alleinerziehend schon mal gerade jetzt anders mehr so ja nein man hier dort"""
 )
 # Small words that belong to a name, but never begin one in lower case.
-_PARTICLES: Final = _set("von van de der den dem des di da la le zu zum zur am an im in auf bei und unter ueber ob")
+_PARTICLES: Final = _set(
+    "von van de der den dem des di da la le zu zum zur am an im in auf bei und unter ueber ob fuer"
+)
 _ABBREVIATED: Final = {*parse._MONTH_ABBR, *parse._MONTH_ALIAS} - {*parse._MONTHS}  # "Jan" is a name
 # On their own they are an answer, a greeting or a day, and hardly ever a name (decision D12a).
 _EVERYDAY: Final = (
@@ -164,6 +179,26 @@ _EVERYDAY: Final = (
         nochmal nochmals wirklich vielleicht nuetzlich dabei nichts vergiss merken merke"""
     )
 )
+# What parents type when they do not answer: no, don't know, not now, what? One list for every question.
+_NO_ANSWER: Final = _set(
+    """nein nee ne noe nope no nix nichts ja jaa jau mhm hae wie was wozu wieso warum lol idk kp test schatz geheim
+    privat
+    getrennt verstorben geschieden weiss weissnicht passe skip stop stopp leider"""
+)
+# With these around it, the text still says nothing: "mach ich später", "sag ich dir morgen", "gute Nacht moss".
+_SAYS_NOTHING: Final = (_NO_ANSWER - _set("getrennt verstorben geschieden")) | _set(
+    """weisst sag sage frag frage mach mache ueberlegen ueberlege meinst meinen damit zeit moss nacht nochmal doch lass
+    antworte antworten nachdenken schau schaue nach bescheid verstehe verstehen dazu dafuer darueber zum glueck"""
+)
+# What a parent says about a dog, a child or a Kita, and the word list has a noun for it too: "unser hund ist weg"
+_PREDICATES: Final = _set(
+    """weg klein gross suess alt jung lieb wild blind taub tot schwarz weiss braun grau rot blau gruen gelb bunt dick
+    duenn faul frech brav treu gesund los zu auf aus ruede weibchen maennchen klasse spitze mist pech glueck leine
+    futter
+    urlaub baustelle pflicht thema essen spielen turnen basteln schlafen schwimmen singen lernen malen abholen bringen
+    helfen"""
+)
+_TITLES: Final = _set("dr prof herr frau mr mrs st")
 
 
 def _is_animal(key: str) -> bool:
@@ -230,33 +265,106 @@ def _trim(text: str) -> str:
 # ---- names -------------------------------------------------------------------------------------------------------
 
 
-def _name(raw: str, *, lower: int = 1, explicit: bool = False, digits: bool = False) -> str:
+_ALPHABETS: Final = _set("LATIN GREEK CYRILLIC ARMENIAN COPTIC CHEROKEE")
+
+
+def _is_mixed(text: str) -> bool:
+    return len({unicodedata.name(c, "").split(" ")[0] for c in text if c.isalpha()} & _ALPHABETS) > 1
+
+
+_OPEN_A_NAME: Final = _PARTICLES | {"die", "das"}
+
+
+def _is_small_word(key: str, before: str | None, is_last: bool) -> bool:
+    """A word that stays small inside the name of a house or street: "Haus der kleinen Forscher", "Am alten Markt"."""
+    return key in _PARTICLES or (before in _OPEN_A_NAME and not is_last and key[-2:] in ("en", "er", "es", "em"))
+
+
+def _name(raw: str, *, lower: int = 1, explicit: bool = False, digits: bool = False, place: bool = False) -> str:
     """The name as it is stored. `lower`: how many words may all be in small letters ("filou").
 
-    `explicit`: the parent wrote "heißt", so an everyday word is a name. `digits`: of a school or a street.
+    `explicit`: the parent wrote "heißt", so an everyday word is a name. `digits`: of a school or a street. `place`:
+    a name that may have small words inside.
     """
     kept = plain(raw)
     if kept is None or "(" in kept or ":" in kept:
         raise _Unfit
+    if place and kept.split()[1:] and kept[1:].islower():
+        kept = kept[0].lower() + kept[1:]  # a phone writes the first word with a capital
     kept = "".join(c if c.isalnum() or c in " .'-," else " " for c in kept if ord(c) < 0x2000 or c.isalnum())
     words = kept.strip(" .,'-").split()
     text = " ".join(words)
     keys = [_key(w) for w in words]
     if not any(c.isalpha() for c in text) or len(text) > MAX_NAME or len(words) > 8:
         raise _Unfit
-    if not explicit and all(k in _EVERYDAY for k in keys):
-        raise _Everyday(text)
+    if _is_mixed(text):
+        raise _Mixed
+    if not explicit:
+        if len(words) == 1 and _bare(keys[0]) in _NO_ANSWER:
+            raise _Unfit
+        if all(k in _EVERYDAY for k in keys):
+            raise _Everyday(text)
     if any(k in _NO_NAME for k in keys) or (any(c.isdigit() for c in text) and not digits):
         raise _Unfit
-    small = [w[0].islower() and k not in _PARTICLES for w, k in zip(words, keys, strict=True)]
-    if any(small) or words[0][0].islower():
-        if not text.islower() or len(words) > lower:
+    if not explicit and not place and len(words) > 1 and text.islower() and all(_speaks_of(w) for w in words):
+        raise _Everyday(text)  # "noch eins unterwegs"
+    if not explicit and len(words) == 1 and _speaks_of(words[0]) == "quality":
+        raise _Everyday(text)  # "müde"
+    small = [k in _PARTICLES for k in keys]
+    if place:
+        before = [None, *keys]
+        small = [_is_small_word(k, before[n], n == len(keys) - 1) for n, k in enumerate(keys)]
+    if any(w[0].islower() and not s for w, s in zip(words, small, strict=True)) or words[0][0].islower():
+        if not (text.islower() or (place and small[0])) or len(words) > lower:
             raise _Unfit
-        words = [w if n and keys[n] in _PARTICLES else w[0].upper() + w[1:] for n, w in enumerate(words)]
+        words = [w if n and small[n] else w[0].upper() + w[1:] for n, w in enumerate(words)]
     return " ".join(words)
 
 
-_BETWEEN: Final = re.compile(r"\s*(?:[\n,;&+/]|\bund\b)\s*", re.IGNORECASE)
+def _bare(key: str) -> str:
+    """ "neeee" is "nee"."""
+    return re.sub(r"(.)\1{2,}", r"\1\1", key)
+
+
+def _speaks_of(word: str) -> Literal["quality", "noun"] | None:
+    """What the word list of the filter says: a word that is no noun ("krank", "bellt"), a noun, or no word at all.
+
+    Without the list every word counts as ordinary. The message then goes on to the filter, which refuses to send it.
+    """
+    try:
+        if is_known(word[0].upper() + word[1:], False):
+            return "noun"
+        return "quality" if is_known(word.lower(), False) and _key(word) != "will" else None  # a name as well
+    except WordListError:
+        return "quality"
+
+
+def _names_somebody(text: str, *, place: bool = False, before: str | None = None) -> Literal["name", "perhaps"] | None:
+    """May this stand behind "ist" or a noun as a name? None: it is something else. `perhaps`: all words are nouns."""
+    parts = text.split()
+    keys = [_key(w) for w in parts]
+    if not parts or not any(w[0].isalpha() for w in parts) or len(parts) > 6:
+        return None
+    unknown = False
+    for n, (word, key) in enumerate(zip(parts, keys, strict=True)):
+        if key in _TITLES:
+            unknown = True
+            continue
+        behind = keys[n - 1] if n else before
+        if behind and _is_small_word(key, behind, n == len(keys) - 1) and (place or key == "und"):
+            continue
+        if not key or key in _NO_NAME | _EVERYDAY | _NO_ANSWER | _PREDICATES | _PARTICLES or _group(key) is not None:
+            return None
+        kind = _speaks_of(word.strip(".,"))
+        if kind == "quality":
+            return None
+        unknown = unknown or kind is None
+        if word[0].islower() and not text.islower() and key not in _PARTICLES:
+            return None
+    return "name" if unknown else "perhaps"
+
+
+_BETWEEN: Final = re.compile(r"\s*(?:[\n,;&+/]|\bund\b|\bu\b\.?)\s*", re.IGNORECASE)
 _OPENING: Final = re.compile(
     r"(?:(?:ja|also)\b[,!.]?\s+)?"
     r"(?:(?P<said>(?:sie|er|es|das\s+tier|der\s+andere\s+elternteil)\s+" + _IS_CALLED + r"|ich\s+hei(?:ß|ss)e|"
@@ -311,9 +419,68 @@ def _names(text: str, is_noun: Callable[[str], bool], lower: int, explicit: bool
     return list(found.values())
 
 
-def _one_name(text: str, lower: int = 2, explicit: bool = False) -> str:
-    names = _names(text, lambda key: key in _PARENTS, lower, explicit)
-    if len(names) != 1:
+_POLITE_START: Final = re.compile(
+    r"(?:(?:hallo|hi|hey|moin|guten\s+(?:morgen|tag|abend)|moss|ach|äh|ähm|also|naja|bitte|nur|ja(?=\s*,))\b[\s,.!:-]*)+",
+    re.IGNORECASE,
+)
+_POLITE_END: Final = re.compile(
+    r"(?:[\s,.!-]+(?:bitte|danke|dankesch(?:ö|oe)n|vielen\s+dank|lg|gell)\b[\s.!]*)+\Z", re.IGNORECASE
+)
+
+
+def _to_the_point(text: str) -> str:
+    """Without greeting, thanks and "bitte" around it: they would end up in the entry."""
+    m = _POLITE_START.match(text)
+    rest = text[m.end() :] if m else text
+    rest = _POLITE_END.sub("", rest)
+    if not _trim(rest) or re.search(rf"\b{_IS_CALLED}\Z", rest, re.IGNORECASE):  # "Unser Tier heißt Danke"
+        rest = text
+    # A phone writes only the first word with a capital: "Unser hund heißt filou" is a message in small letters.
+    return rest[0].lower() + rest[1:] if rest[1:].islower() and len(rest.split()) > 1 else rest
+
+
+_I_AM: Final = re.compile(
+    r"(?P<said>ich\s+hei(?:ß|ss)e|mein\s+name\s+ist)\s+(?P<a>.+)|ich\s+bin\s+(?P<b>.+)", re.IGNORECASE
+)
+_AS_PARENT: Final = re.compile(
+    r"\A(?:der|die)\s+(?:(?:mama|papa|mutter|vater)\b\s*)?|,\s*(?:der|die)\s+(?:mama|papa|mutter|vater)\Z",
+    re.IGNORECASE,
+)
+_OF_SOMEBODY: Final = re.compile(r"(?:sie|er|es|das|wir|der\s+andere)\b", re.IGNORECASE)
+_ALONE: Final = re.compile(
+    r"(?:ich\s+bin\s+|bin\s+)?(?:alleinerziehend|nur\s+ich|ich\s+allein|alleine?)", re.IGNORECASE
+)
+
+
+def _own_name(text: str) -> str:
+    """The name of the parent who writes. What names somebody else ("mein Mann heißt Jonas") never counts."""
+    text = _trim(text)
+    m = _I_AM.fullmatch(text)
+    said = m is not None and m["said"] is not None
+    if m is not None:
+        text = _AS_PARENT.sub("", m["a"] or m["b"])
+    parts = text.split()
+    if _OF_SOMEBODY.match(text) or not parts:
+        raise _Unfit
+    if said is False and m is not None and _names_somebody(text) != "name":
+        raise _Unfit  # "Ich bin die Letzte"
+    if (
+        _key(parts[-1]) == "willkommen"
+        or any(_group(_key(w)) or _POSSESSED.fullmatch(_key(w)) or _BETWEEN.fullmatch(w) for w in parts)
+        or "," in text
+    ):
+        raise _Unfit
+    return _name(text, lower=2, explicit=said)
+
+
+def _other_name(text: str) -> str:
+    """The name of the other parent, so nothing that begins with "ich"."""
+    if re.match(r"(?:ich|mein\s+name)\b", _trim(text), re.IGNORECASE):
+        raise _Unfit
+    text = re.sub(r"\A(?:(?:der|die)\s+)?(?:mama|papa)\s+(?=\S)", "sie ", _trim(text), flags=re.IGNORECASE)
+    text = text if re.match(rf"sie\s+{_IS_CALLED}", text, re.IGNORECASE) else text.removeprefix("sie ")
+    names = _names(text, lambda key: key in _PARENTS, 2)
+    if len(names) != 1 or _group(_key(names[0])) is not None:
         raise _Unfit
     return names[0]
 
@@ -322,7 +489,7 @@ def _one_name(text: str, lower: int = 2, explicit: bool = False) -> str:
 
 _MONTH: Final = "(?:" + "|".join(sorted(parse._MONTH_NUMBER, key=len, reverse=True)) + ")"
 _DAY: Final = re.compile(
-    r"(?<!\d)(?P<d>\d{1,2})\.\s*(?:(?P<m>\d{1,2})(?:\.\s*(?P<y>\d{4}))?|(?P<name>"
+    r"(?<!\d)(?P<d>\d{1,2})(?:\.\s*(?P<m>\d{1,2})(?:\.\s*(?P<y>\d{4}))?|\.?\s*(?P<name>"
     + _MONTH
     + r")\b\.?(?:\s*(?P<yn>\d{4}))?)"
     r"(?!\d)\.?",
@@ -359,6 +526,8 @@ def _people(
     found: list[tuple[str, date | None]] = []
     at = 0
     for m in [*_DAY.finditer(text), None]:
+        if m is None and re.search(r"(?:\bund|,)\s+(?:ist|sind)\b", text[at:], re.IGNORECASE):
+            raise _Unfit  # "Ben und ist da"
         part = _BORN_WORDS.sub(" ", text[at : m.start() if m else len(text)])
         if any(c.isdigit() for c in re.sub(r"^\W*\d\s", " ", part)):
             raise _Birthday
@@ -377,7 +546,9 @@ def _people(
 
 # ---- places ------------------------------------------------------------------------------------------------------
 
-_HOUSE: Final = re.compile(r"\s+\d{1,4}\s?[a-z]?(?:\s?[-/]\s?\d{1,4}\s?[a-z]?)?\Z", re.IGNORECASE | re.ASCII)
+_HOUSE: Final = re.compile(
+    r"\s+(?:(?:nr\.?|nummer)\s*)?\d{1,4}\s?[a-z]?(?:\s?[-/]\s?\d{1,4}\s?[a-z]?)?\Z", re.IGNORECASE | re.ASCII
+)
 _POSTCODE: Final = re.compile(r"\A(?:D\s?-?\s?)?\d{5}\s+", re.IGNORECASE | re.ASCII)
 _TWO_PLACES: Final = re.compile(r"(?P<street>.+?)\s+(?:in\s+(?P<a>.+)|(?P<b>(?:D-?)?\d{5}\s.+))", re.IGNORECASE)
 _AFTER_HOUSE: Final = re.compile(r"(?P<street>\D+\s\d{1,4}[a-z]?)\s+(?P<a>[^\W\d]\D+)(?P<b>)", re.IGNORECASE)
@@ -388,7 +559,7 @@ def _street(raw: str) -> str:
     name = _HOUSE.sub("", _trim(raw))
     if re.search(r"\d(?!\d?\.\s\w)", name):  # "Straße des 17. Juni" keeps its number, everything else has none
         raise _Unfit
-    return _name(name, lower=3, digits=True)
+    return _name(name, lower=5, digits=True, place=True)
 
 
 def _town(raw: str) -> str:
@@ -397,7 +568,6 @@ def _town(raw: str) -> str:
 
 def _address(text: str) -> tuple[Fact, ...]:
     """Street and town as two entries, without house number and postcode (decision D9)."""
-    text = re.sub(r"\Awir\s+wohnen\s+(?:in\b)?", "", text, flags=re.IGNORECASE)
     parts = [_PLACE_LABEL.sub("", p, count=1) for p in re.split(r"[\n,;]", text) if _trim(p)]
     if len(parts) > 2 and _key(parts[-1]) in ("deutschland", "germany"):
         parts.pop()
@@ -407,7 +577,8 @@ def _address(text: str) -> tuple[Fact, ...]:
     if len(parts) != 2:
         raise _Unfit
     first, second = map(_trim, parts)
-    if _POSTCODE.match(first) or (_HOUSE.search(second) and not _HOUSE.search(first)):
+    swapped = _is_street(second.split()) and not _is_street(first.split()) and not _HOUSE.search(first)
+    if _POSTCODE.match(first) or (_HOUSE.search(second) and not _HOUSE.search(first)) or swapped:
         first, second = second, first
     try:
         return Fact("place", _street(first)), Fact("place", _town(second))
@@ -427,8 +598,9 @@ def _institution(raw: str, noun: str | None = None, explicit: bool = False) -> F
     words = _trim(raw).split()
     while words and _key(words[0]) in _LEADS:
         words.pop(0)
-    name = _name(" ".join(words), lower=3, explicit=explicit, digits=True)
-    if all(_is_institution(_key(w)) for w in name.split()):
+    name = _name(" ".join(words), lower=6, explicit=explicit, digits=True, place=True)
+    nouns = [_is_institution(_key(w)) for w in name.split()]
+    if all(nouns) or sum(nouns) > 1:  # "Mia Kita Sonnenschein, Ben Schule am Park"
         raise _Unfit
     if noun is not None and not any(_is_institution(_key(w)) for w in name.split()):
         name = f"{noun[0].upper()}{noun[1:].lower()} {name}"
@@ -504,6 +676,8 @@ def _about_someone(text: str, today: date) -> Found | Hint | None:
         if group is None:  # "Unser Dackel heißt Filou": moss does not know the noun, but there is a name
             return _sentence_hint("any") if m["our"] else None
         x, born = m["x"] or "", None
+        if _key(x.split()[-1] if x else "") == "willkommen":
+            return None
         tail = None if group == "child" else re.search(_BORN.pattern + r"\Z", x, re.IGNORECASE)
         try:
             if tail is not None:
@@ -529,6 +703,8 @@ def _is_ours(x: str, after: str, today: date) -> Found | Hint | None:
     except _Unfit:
         return None
     if group is None:
+        if _group(_key(x.split()[-1])) is not None:  # "Oma ist unsere Rettung"
+            return None
         near = any(_group(_key(w)) for w in words[:3])  # "Filou ist unser Hund und Minka unsere Katze"
         return _sentence_hint("any") if near or len(words) <= 2 else None
     try:
@@ -560,12 +736,18 @@ _IN_STREET: Final = re.compile(
 _STREET_WORD: Final = re.compile(
     r"\w+(?:strasse|str|weg|gasse|allee|platz|ring|damm|ufer|markt|steig|pfad)|(?:reihe|gasse|allee|chaussee|strasse)"
 )
+# "in der Langen Reihe" is in "Lange Reihe"; "in der Birken Allee" is in "Birken Allee"
+_INFLECTED: Final = _set(
+    """langen kurzen breiten schmalen engen weiten hohen tiefen alten neuen grossen kleinen schoenen gruenen roten
+    weissen schwarzen blauen goldenen krummen geraden steilen stillen heiligen freien dunklen hellen oberen unteren
+    vorderen hinteren mittleren inneren aeusseren ersten zweiten dritten"""
+)
 _NO_STREET: Final = _set("haus wohnung etage stock stockwerk zimmer hotel block nummer og eg woche")
 _HOUSE_AT_END: Final = re.compile(r"[^\W\d]\s+\d{1,3}\s?[a-z]?\Z", re.IGNORECASE)
 _OUR_X: Final = re.compile(rf"{_POSSESSIVE}\s+(?P<rest>.+)", re.IGNORECASE)
-_I_AM: Final = re.compile(r"ich\s+hei(?:ß|ss)e\s+(?P<name>.+)", re.IGNORECASE)
 _GOES_TO: Final = re.compile(
-    r"(?P<who>.+?)\s+(?:geht|gehen)\s+(?:jetzt\s+)?(?:in|auf)\s+(?:die|den|das)\s+(?P<noun>\S+)\s+(?P<name>.+)",
+    r"(?P<who>.+?)\s+(?:geht|gehen|ist|sind)\s+(?:(?:jetzt|nun|auch|(?:seit|ab)\s+\w+)\s+)?(?:in|auf)\s+"
+    r"(?:die|den|das|der|dem)\s+(?P<noun>\S+)\s+(?P<name>.+)",
     re.IGNORECASE,
 )
 
@@ -576,23 +758,13 @@ def _private_form(text: str, today: date) -> Found | Hint | None:
             _birthday_of(text, today)
             or _our_address(text)
             or _we_live(text)
-            or _our_x(text)
+            or _our_x(text, today)
             or _i_am(text)
             or _goes_to(text)
+            or _we_have(text, today)
         )
     except _Unfit, _Everyday:
         return None
-
-
-def _looks_like_names(text: str) -> bool:
-    """Every word with a capital letter, except "und" and the like, and none that says something else."""
-    words = text.split()
-    keys = [_key(w) for w in words]
-    small = _PARTICLES | {"und"}
-    return bool(words) and all(
-        (w[0].isupper() or (n > 0 and k in small)) and k not in _EVERYDAY | _NO_NAME and _group(k) is None
-        for n, (w, k) in enumerate(zip(words, keys, strict=True))
-    )
 
 
 def _birthday_of(text: str, today: date) -> Found | None:
@@ -624,7 +796,8 @@ def _our_address(text: str) -> Found | Hint | None:
     if m is None:
         return None
     read = _full_address(m["a"])
-    return _sentence_hint("place") if read is None and _looks_like_names(m["a"]) else read
+    unread = read is None and m["a"][0].isupper() and _names_somebody(m["a"], place=True) is not None
+    return _sentence_hint("place") if unread else read
 
 
 def _we_live(text: str) -> Found | Hint | None:
@@ -649,9 +822,9 @@ def _lived_in(where: str) -> Found | None:
         if _NO_STREET & {_key(w) for w in words} or (m["number"] is None and not _is_street(words)):
             return None
         if m["in"].split()[0].lower() == "in" or (len(m["in"]) > 2 and _key(words[-1]).endswith("strasse")):
-            # "in der Langen Reihe" is in "Lange Reihe"; "Am Markt" keeps its first word
-            if len(words) == 2 and words[0].endswith("en"):
-                words[0] = words[0][:-1]
+            # "Am Markt" keeps its first word
+            if len(words) == 2 and _key(words[0]) in _INFLECTED:
+                words[0] = words[0][0].upper() + words[0][1:-1]
         else:
             words = [*m["in"].split(), *words]
             words[0] = words[0].capitalize()
@@ -675,41 +848,90 @@ def _is_street(words: list[str]) -> bool:
     return named and (words[0][0].isupper() or " ".join(words).islower() and len(words) == 1)
 
 
-def _our_x(text: str) -> Found | None:
-    """ "Unser Hund Filou", and nothing after the name."""
+def _our_x(text: str, today: date) -> Found | Hint | None:
+    """ "Unser Hund Filou" and "Unser Hund ist Filou", and nothing after the name."""
     m = _OUR_X.fullmatch(text)
-    words = [] if m is None else m["rest"].split()
-    at = next(
-        (n for n in (0, 1) if n < len(words) and _HINT_OF.get(_group(_key(words[n])) or "") in ("animal", "person")),
-        None,
-    )
+    parts = [] if m is None else m["rest"].split()
+    at = next((n for n in (0, 1) if n < len(parts) and _group(_key(parts[n]))), None)
     if at is None:
         return None
-    group, name = _group(_key(words[at])), " ".join(words[at + 1 :])
-    if group is None or not _looks_like_names(name):
+    rest = parts[at + 1 :]
+    says_is = bool(rest) and _key(rest[0]) in ("ist", "sind")
+    return _called(parts[at], " ".join(rest[1:] if says_is else rest), says_is, today)
+
+
+_KIND_OF_WORD: Final = re.compile(r"(?:ung|heit|keit|termin|arzt|futter|kurs|schule|fest|feier)\Z")
+
+
+def _called(noun: str, name: str, says_is: bool, today: date) -> Found | Hint | None:
+    """The entry for `name` as what `noun` says, if it is a name at all. If only perhaps, moss shows the example: that
+    keeps the text on the device."""
+    group = _group(_key(noun)) or ""
+    parts = name.split()
+    if says_is and len(parts) > 1 and _key(parts[0]) in ("der", "die", "das"):
+        parts.pop(0)
+        if group == "institution" and len(parts) > 1 and _is_institution(_key(parts[0])):
+            noun = parts.pop(0)
+    name = " ".join(parts)
+    if group in ("institution", "practice", "place") and not says_is:
         return None
-    names = _names(name, lambda key: False, 1)
-    if group == "animal":
-        return Found(tuple(Fact("animal", n) for n in names))
-    return Found(tuple(_person(n, words[at], None) for n in names))
+    sure = _names_somebody(name, place=group in ("institution", "place"))
+    if sure is None or not (name.islower() or name[0].isupper()):
+        return None
+    if sure == "perhaps" and (_KIND_OF_WORD.search(_key(name)) or (name.islower() and noun[0].isupper())):
+        return None  # "unser hund impfung", "Unsere Straße ist laut"
+    if sure == "perhaps" and not (group in ("animal", "institution") or _is_street(name.split())):
+        return _sentence_hint(_HINT_OF[group])
+    return _entries(group, noun, name, today, explicit=True, born=None)
+
+
+_WE_HAVE: Final = re.compile(
+    r"(?:wir\s+haben|ich\s+habe)\s+(?:(?:jetzt|nun|auch|seit\s+\w+)\s+)?"
+    r"(?:eine?n?|zwei|drei|vier|\d)\s+(?:\w+\s+)?(?P<noun>\w+)"
+    r"(?:,?\s+(?:der|die|das)\s+(?P<d>\w+)\s+"
+    + _IS_CALLED
+    + r"|,?\s+(?:und\s+)?(?:(?:der|die|das|er|sie|es)\s+"
+    + _IS_CALLED
+    + r"|namens|mit\s+(?:dem\s+)?namen)\s+(?P<a>.+)|[,:]\s*(?P<b>.+))"
+    rf"|{_POSSESSIVE}\s+(?:\w+\s+)?(?P<noun2>\w+)\s+ist\s+(?:da|hier|eingezogen)\s+und\s+{_IS_CALLED}\s+(?P<c>.+)",
+    re.IGNORECASE,
+)
+
+
+def _we_have(text: str, today: date) -> Found | Hint | None:
+    """ "Wir haben einen Hund, der heißt Filou"."""
+    m = _WE_HAVE.fullmatch(text)
+    noun = None if m is None else m["noun"] or m["noun2"]
+    if m is None or noun is None or _HINT_OF.get(_group(_key(noun)) or "") not in ("animal", "person"):
+        return None
+    if m["b"] is not None:
+        return _called(noun, m["b"].replace(",", " und"), False, today)
+    return _entries(_group(_key(noun)) or "", noun, m["a"] or m["c"] or m["d"], today, explicit=True, born=None)
 
 
 def _i_am(text: str) -> Found | None:
+    """ "Ich heiße Jonas", "Ich bin der Jonas". Behind "ich bin" only what is no word: not "Ich bin die Letzte"."""
     m = _I_AM.fullmatch(text)
     if m is None:
         return None
-    me = Fact("person", _name(m["name"], explicit=True), role="parent")
+    me = Fact("person", _own_name(text), role="parent")
     return Found((me,), own=me)
 
 
 def _goes_to(text: str) -> Found | None:
     """ "Mia geht in die Kita Sonnenschein": only the Kita is new, Mia is somebody the parents tell about elsewhere."""
     m = _GOES_TO.fullmatch(text)
-    if m is None or not _is_institution(_key(m["noun"])) or not _looks_like_names(m["who"]):
+    if m is None or not _is_institution(_key(m["noun"])) or _names_somebody(m["who"]) is None:
         return None
-    name = m["name"].removeprefix("am ")  # "Grundschule am Park"
-    called = f"{m['noun'][0].upper()}{m['noun'][1:]} {m['name']}"
-    return Found((_institution(called),)) if _looks_like_names(name) else None
+    noun, name, before = m["noun"], m["name"], None
+    first, _, rest = name.partition(" ")
+    if rest and (first == "am" or (first[0].isupper() and _key(first) in _OPEN_A_NAME)):  # "Kita Die kleinen Strolche"
+        before, rest = _key(first), rest
+    else:
+        rest = name
+    if _names_somebody(rest, place=True, before=before) is None:
+        return None
+    return Found((_institution(f"{noun.lower() if name.islower() else noun} {name}", explicit=True),))
 
 
 _SHOE_WORD: Final = r"schuhgr(?:ö|oe)(?:ß|ss)e"
@@ -747,6 +969,7 @@ _CADENCES: Final = tuple(
     re.compile(rf"\b(?:{pattern})(?!\w)", re.IGNORECASE)
     for pattern in (
         rf"(?:am\s+)?(?P<day0>{_WEEKDAY})s?,?\s+alle\s+(?P<weeks0>{_COUNT})\s+wochen",
+        rf"(?:am\s+)?(?P<day8>{_WEEKDAY})s?,?\s+alle\s+(?P<days0>{_COUNT})\s+tage",
         rf"alle\s+(?P<weeks>{_COUNT})\s+wochen(?:\s+" + _ON_WEEKDAY % "day1" + ")?",
         rf"alle\s+(?P<days>{_COUNT})\s+tage(?:\s+" + _ON_WEEKDAY % "day2" + ")?",
         r"(?:jede\s+(?:(?P<nth1>zweite|dritte|vierte|[234]\.)\s+)?woche|w(?:ö|oe)chentlich)(?:\s+"
@@ -763,18 +986,47 @@ _CADENCES: Final = tuple(
     )
 )
 _BARE_WEEKDAY: Final = re.compile(rf"(?:am\s+)?(?P<day7>{_WEEKDAY})", re.IGNORECASE)
-_FROM: Final = re.compile(r"[\s,]*\bab\s+(?:dem\s+)?(?P<day>\d.*?)(?=,|\s+meldung\b|\Z)", re.IGNORECASE)
+_FROM: Final = re.compile(
+    r"[\s,]*\b(?:ab|(?:das\s+)?n(?:ä|ae)chste[ns]?\s+mal(?:\s+am)?)\s+(?:dem\s+)?(?P<day>\d.*?)(?=,|\s+meldung\b|\Z)",
+    re.IGNORECASE,
+)
 _REPORT: Final = re.compile(r"[\s,]*\b(?:mit\s+)?meldung\b(?P<at>.*)\Z", re.IGNORECASE)
 _CLOCK: Final = re.compile(r"(?:um\s+)?(?P<h>\d{1,2})(?:[:.](?P<m>\d{2}))?(?:\s*uhr)?", re.IGNORECASE | re.ASCII)
 # a rhythm, but one that moss cannot store
 _OTHER_CADENCE: Final = re.compile(
-    rf"\b(?:jede[nrs]?|alle|t(?:ä|ae)glich|jeden\s+tag|(?:jeden|am)\s+(?:ersten|letzten|1\.)\s+{_WEEKDAY}.*)\Z",
+    rf"\b(?:jede[nrs]?|alle|t(?:ä|ae)glich|jeden\s+tag|jede[nrs]?\s+\d\.\s+und\s.*"
+    rf"|(?:jeden|am)\s+(?:ersten|letzten|1\.)\s+{_WEEKDAY}.*|\w+mal\s+(?:im|in\s+der|pro|die)\s+(?:woche|monat|jahr)\w*)\Z",
     re.IGNORECASE,
 )
 _CADENCE_WORDS: Final = _set(
     "ab seit bis jede jeden jeder jedes alle woche wochen monat monats monate jahr tag tage und immer"
 ) | {_key(day) + s for day in (*parse._WEEKDAYS, "sonnabend") for s in ("", "s")}
 _TAKES_PLACE: Final = _set("ist wird kommt")
+# "14-tägig" is "alle 14 Tage", "zweiwöchentlich" is "alle zwei Wochen"
+_NUMBERS: Final = {**parse._NUMBER_OF, "vierzehn": 14}
+_IN_ONE_WORD: Final = re.compile(
+    r"\b(?P<n>\d{1,2}|"
+    + "|".join(_NUMBERS)
+    + r")[\s-]*(?:(?P<days>t(?:ä|ae)g(?:ig|lich))|(?P<weeks>w(?:ö|oe)ch(?:ig|entlich))"
+    r"|(?P<months>monatlich)|(?P<years>j(?:ä|ae)hrlich))\b",
+    re.IGNORECASE,
+)
+# Something is said about how often, and moss does not know what: it asks, it never leaves it out.
+_UNKNOWN_CADENCE: Final = re.compile(
+    r"\S*(?:taegig|taeglich|woechig|woechentlich|monatlich|jaehrlich|rhythmus|turnus)e?[nrs]?|takt|\w*[^\W\d]mal|\d+x|kw"
+    r"|\d*(?:tg|tgl|taegl|woech|woechentl|mtl)|selten|manchmal|meist|meistens|oft|nur|sommer|winter|ferien|schulzeit"
+    r"|abwechselnd|wechsel|ausser|(?:erste|letzte|naechste|vorletzte|ungerade)[nrs]?|oder"
+)
+_ENDS_IT: Final = _set(
+    """faellt entfaellt ausfall ausgefallen loesche loesch loeschen entferne entfernen stopp stoppe stoppen schluss
+    streich streiche streichen beende beenden beendet gekuendigt
+    abbestellen abbestellt abgesagt absagen aufhoeren pausieren pause vorbei"""
+)
+_DAYTIME: Final = _set("frueh morgens vormittags mittags nachmittags abends nachts immer")
+_ABOUT_PAPER: Final = _set(
+    "der die das papiermuell papiertonne papier muell tonne blaue kommt wird ist abgeholt geholt geleert bei uns"
+)
+_SHORT_DAYS: Final = dict(zip(("mo", "di", "mi", "do", "fr", "sa", "so"), parse._WEEKDAYS, strict=True))
 _TAKEN: Final = _set("abgeholt geholt geleert dran statt")
 
 
@@ -847,13 +1099,18 @@ def _title(before: str, after: str) -> str | None:
             return None
     if left and _key(left[0]) in ("der", "die", "das"):
         left.pop(0)
-    words = left + right
-    keys = [_key(w) for w in words]
-    if not words or len(words) > 6 or any(k in _NO_NAME for k in keys):
-        return None
-    if any(k in _CADENCE_WORDS for k in keys):  # "jeden Mittwoch und Samstag"
+    parts = [w for w in left + right if _key(w) not in _DAYTIME]
+    keys = [_key(w) for w in parts]
+    if "gerade" in keys and {"woche", "wochen", "kw"} & {*keys}:
         raise _Cadence
-    title = plain(" ".join(words))
+    if not parts or len(parts) > 6 or any(k in _NO_NAME | _ENDS_IT for k in keys):
+        return None
+    # "Bis montags", "Endlich freitags": nothing it could be about
+    if all(k in _EVERYDAY | _CADENCE_WORDS or _speaks_of(w) == "quality" for w, k in zip(parts, keys, strict=True)):
+        return None
+    if any(k in _CADENCE_WORDS or _UNKNOWN_CADENCE.fullmatch(k) for k in keys):  # "jeden Mittwoch und Samstag"
+        raise _Cadence
+    title = plain(" ".join(parts))
     if title is None or not any(c.isalpha() for c in title) or len(title) > MAX_NAME:
         raise _Cadence
     return title[0].upper() + title[1:]
@@ -861,7 +1118,7 @@ def _title(before: str, after: str) -> str | None:
 
 def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | None:
     """ "Papiermüll alle 2 Wochen mittwochs ab 27.1., Meldung um 18 Uhr". With a `title` the text is only the rhythm."""
-    rest = text
+    rest = _IN_ONE_WORD.sub(_in_words, text)
     start_text = report = None
     m = _FROM.search(rest)
     if m is not None:
@@ -871,7 +1128,9 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
         report, rest = m["at"], rest[: m.start()]
     found = next((m for m in (c.search(rest) for c in _CADENCES) if m), None)
     if found is None and title is not None:
-        found = _BARE_WEEKDAY.fullmatch(_trim(rest))
+        day = " ".join(w for w in rest.split() if _key(w) not in _ABOUT_PAPER | _DAYTIME)
+        found = _BARE_WEEKDAY.fullmatch(_SHORT_DAYS.get(_key(day), _trim(day)))
+        rest = rest if found is None else day
     hint = _sentence_hint("rhythm")
     try:
         if found is None:
@@ -882,7 +1141,14 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
             title = _title(rest[: found.start()], rest[found.end() :])
             if title is None:
                 return None
-        elif _trim(rest[: found.start()] + rest[found.end() :]):
+        elif (
+            any(
+                _key(w) not in _ABOUT_PAPER | _DAYTIME
+                for w in f"{rest[: found.start()]} {rest[found.end() :]}".split()
+                if _trim(w)
+            )
+            and found.re is not _BARE_WEEKDAY
+        ):
             raise _Cadence
         unit, every, weekday, day = _cadence_of(found)
         start = None if start_text is None else _start(start_text, today)
@@ -911,6 +1177,11 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
         better = f"{title} {_cadence_text(content)}{since}, Meldung um {WEEKLY_AT.hour} Uhr"
         return Hint(cli_text.QUIET_HINT.format(text=better))
     return Found((content,))
+
+
+def _in_words(m: re.Match[str]) -> str:
+    unit = "Tage" if m["days"] else "Wochen" if m["weeks"] else "Monate" if m["months"] else "Jahre"
+    return f"alle {_NUMBERS.get(m['n'].lower(), m['n'])} {unit}"
 
 
 def _clock(text: str) -> time:
@@ -1042,11 +1313,9 @@ _NOTE: Final = re.compile(
     r"\s*(?:bitte\s*[,:]\s*)?(?:dass\s+)?(?P<note>.*)",
     re.IGNORECASE | re.DOTALL,
 )
-# the first words of what other parts read themselves: "antwort 14: 40 Dosen, 2 am Tag" is about plan 14
-_OF_OTHERS: Final = _set("plane plan zeig zeige antwort erledigt verschiebe vorbereiten denk vergiss")
 _SOME_DAY: Final = datetime(2027, 1, 1, 12, tzinfo=TZ)
 _SENTENCE_END: Final = re.compile(r"(?<=[a-zäöüß]{3}[.!?])\s+|\n")
-_AND: Final = re.compile(r",?\s+und\s+|\n", re.IGNORECASE)
+_AND: Final = re.compile(r",?\s+und\s+|,\s+|\n", re.IGNORECASE)
 
 
 def sentence(text: str, today: date) -> Found | Hint | None:
@@ -1066,7 +1335,8 @@ def sentence(text: str, today: date) -> Found | Hint | None:
 
 
 def _sentence(text: str, today: date) -> Found | Hint | None:
-    if not _trim(text) or _key(text.split()[0]) in _OF_OTHERS:
+    text = _to_the_point(text)
+    if not _trim(text) or _is_for_plans(text) or _key(text.split()[0]) == "vergiss":
         return None
     if not isinstance(by_code(text, _SOME_DAY), NoReminder):
         return None
@@ -1087,6 +1357,10 @@ def _sentence(text: str, today: date) -> Found | Hint | None:
     return whole
 
 
+def _is_for_plans(text: str) -> bool:
+    return _key(text.split()[0]) in PLAN_OPENINGS or _BEFORE_NUMBERS.fullmatch(_trim(text)) is not None
+
+
 def _one_sentence(text: str, today: date) -> Found | Hint | None:
     text = _trim(text)
     try:
@@ -1099,6 +1373,8 @@ def _one_sentence(text: str, today: date) -> Found | Hint | None:
         )
     except _Birthday:
         return Hint(cli_text.BIRTHDAY_HINT)
+    except _Mixed:
+        return Hint(cli_text.LETTERS_HINT)
 
 
 def _circumstance(text: str) -> Found | Hint:
@@ -1109,10 +1385,11 @@ def _circumstance(text: str) -> Found | Hint:
     return Found((Fact("circumstance", kept),))
 
 
-_NONE: Final = re.compile(
-    r"(?:nein,?\s+)?(?:(?:wir\s+haben|es\s+gibt|gibt(?:\s+es)?)\s+)?(?:noch\s+)?(?:keine?|keiner|keins|keines|keinen)(?:\s+(?P<noun>\S+))?"
-    r"|(?:gibt\s+es|haben\s+wir)\s+(?:nicht|keine?n?)",
-    re.IGNORECASE,
+# "nein haben wir nicht", "gibts keinen", "keine, zum Glück": one word that says none, and nothing but these around it
+_SAY_NONE: Final = _set("kein keine keiner keins keines keinen")
+_AROUND_NONE: Final = _set(
+    """nein nee ne noe leider zum glueck haben hab wir ich habe gibt gibts es bei uns noch gar mehr im moment momentan
+    derzeit gerade aktuell zurzeit bisher da eins"""
 )
 _CAN_BE_NONE: Final[frozenset[Topic]] = frozenset(
     {"partner", "children", "institutions", "animals", "paper", "food", "relatives", "circumstances"}
@@ -1120,35 +1397,67 @@ _CAN_BE_NONE: Final[frozenset[Topic]] = frozenset(
 _NONE_NOUNS: Final = _set("elternteil papiermuell papiertonne vorrat futter")
 
 
-def _is_none(text: str) -> bool:
-    m = _NONE.fullmatch(_trim(text))
-    noun = None if m is None or m["noun"] is None else _key(m["noun"])
-    return m is not None and (noun is None or noun in _NONE_NOUNS or _group(noun) is not None)
+def _is_none(topic: Topic, text: str) -> bool:
+    if topic == "partner" and _ALONE.fullmatch(_trim(text)):
+        return True
+    keys = [_key(w) for w in _trim(text).split() if _trim(w)]
+    said = _SAY_NONE & {*keys} or ("nicht" in keys and {"haben", "gibt", "gibts"} & {*keys})
+    if not said and not ("leider" in keys and "nein" in keys):  # a bare "nein" is for the question before (D4)
+        return False
+    return all(k in _SAY_NONE | _AROUND_NONE | _NONE_NOUNS or k == "nicht" or _group(k) is not None for k in keys)
+
+
+_KIND_OF: Final[dict[str, tuple[str, str | None]]] = {
+    "partner": ("person", "parent"),
+    "children": ("person", "child"),
+    "institutions": ("institution", None),
+    "animals": ("animal", None),
+    "address": ("place", None),
+}
 
 
 def answer(topic: Topic, text: str, today: date) -> Found | Hint | Literal["none"]:
     """The answer to a question of moss that is still open. `none`: there is nothing of that kind."""
+    if len(text) > MAX_SENTENCE:
+        return Hint(cli_text.ANSWER_HINTS[topic])
     cleaned = _clean(text)
-    if topic in _CAN_BE_NONE and _is_none(cleaned):
+    if topic in _CAN_BE_NONE and _is_none(topic, cleaned):
         return "none"
+    if topic != "circumstances":
+        cleaned = _to_the_point(cleaned)
+    refused = Hint(cli_text.ANSWER_HINTS[topic])
+    contents: tuple[Fact | Rhythm | Stock | Detail, ...] = ()
     try:
         contents = _answered(topic, cleaned, today)
     except _Everyday as exc:
-        hint = _everyday_hint(topic, str(exc.args[0]))
-        return hint or Hint(cli_text.ANSWER_HINTS[topic])
+        refused = _everyday_hint(topic, str(exc.args[0])) or refused
     except _Birthday:
-        return Hint(cli_text.ANSWER_HINTS["birthday"])
+        refused = Hint(cli_text.ANSWER_HINTS["birthday"])
+    except _Mixed:
+        return Hint(cli_text.LETTERS_HINT)
     except _Unfit:
-        contents = ()
-    if not contents:
-        return Hint(cli_text.ANSWER_HINTS[topic])
-    first = contents[0] if isinstance(contents[0], Fact) else None
-    return Found(contents, first if topic == "self" else None, first if topic == "address" else None)
+        pass
+    if contents:
+        first = contents[0] if isinstance(contents[0], Fact) else None
+        return Found(contents, first if topic == "self" else None, first if topic == "address" else None)
+    read = sentence(cleaned, today)  # "Unsere Kita heißt Sonnenschein" is an answer too
+    return read if isinstance(read, Found) and _fits(topic, read) else refused
+
+
+def _fits(topic: Topic, read: Found) -> bool:
+    """Is the sentence about what moss asked for?"""
+    if topic == "address":
+        return read.street is not None and len(read.contents) == 2
+    if topic in ("birthday", "shoe"):
+        first = read.contents[0]
+        return len(read.contents) == 1 and isinstance(first, Detail) and (first.born_on is None) == (topic == "shoe")
+    wanted = _KIND_OF.get(topic)
+    return read.own is None and all(isinstance(c, Fact) and (c.kind, c.role) == wanted for c in read.contents)
 
 
 def _answered(topic: Topic, text: str, today: date) -> tuple[Fact | Rhythm | Stock | Detail, ...]:
     if topic in ("self", "partner"):
-        return (Fact("person", _one_name(text), role="parent"),)
+        return (Fact("person", _own_name(text) if topic == "self" else _other_name(text), role="parent"),)
     if topic == "children":
         people = _people(text, today, lambda key: _group(key) == "child")
         return tuple(Fact("person", name, role="child", born_on=day) for name, day in people)
@@ -1159,7 +1468,7 @@ def _answered(topic: Topic, text: str, today: date) -> tuple[Fact | Rhythm | Sto
     if topic == "address":
         return _address(text)
     if topic == "birthday":
-        text = re.sub(r"\Aam\s+", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\A(?:am|im)\s+", "", text, flags=re.IGNORECASE)
         if _DAY.fullmatch(_trim(text)) or not any(c.isalpha() for c in _DAY.sub(" ", text)):
             return (Detail(born_on=_born(_DAY.fullmatch(_trim(text)), today)),)
         ((name, born),) = _only(_people(text, today, lambda key: _group(key) == "child"))
@@ -1185,7 +1494,15 @@ def _only[T](found: list[T]) -> list[T]:
 
 
 def _shoe(text: str, today: date) -> Detail:
-    text = re.sub(r"\A(?:sie|er|es)\s+hat\s+", "", text, flags=re.IGNORECASE)
+    m = re.fullmatch(
+        r"(?:(?P<who>\w+)\s+)?(?:hat\s+)?(?:(?:jetzt|ca\.?|circa|etwa|ungef(?:ä|ae)hr)\s+)?(?P<size>\d\d)", text, re.I
+    )
+    if m is not None and (size := _shoe_size(m["size"])) is not None:
+        who = m["who"] or ""
+        filler = _key(who) in _set("sie er es jetzt ca circa etwa ungefaehr") or re.fullmatch(
+            _SHOE_WORD + "|gr(?:ö|oe)(?:ß|ss)e", who, re.I
+        )
+        return Detail(None if not who or filler else _name(who), shoe_size=size, measured_on=today)
     m = re.fullmatch(rf"(?:{_SHOE_WORD}|gr(?:ö|oe)(?:ß|ss)e)?\s*(?P<size>\d\d)", text, re.IGNORECASE | re.ASCII)
     size = None if m is None else _shoe_size(m["size"])
     if size is not None:
@@ -1229,7 +1546,7 @@ def _named(text: str, fact: Fact) -> bool:
 
 def _told(text: str) -> tuple[Fact, ...]:
     words = _trim(text).split()
-    if len(words) < 2 or text.endswith("?") or all(_key(w) in _EVERYDAY for w in words):
+    if len(words) < 2 or text.endswith("?") or all(_key(w) in _EVERYDAY | _NO_NAME | _SAYS_NOTHING for w in words):
         raise _Unfit
     read = _circumstance(" ".join(text.split()))
     return tuple(c for c in read.contents if isinstance(c, Fact)) if isinstance(read, Found) else ()
@@ -1341,8 +1658,12 @@ def is_health_entry(content: Fact | Rhythm | Stock, typed: str, is_health: Calla
     return any([is_health(text) for text in (typed, *texts)])
 
 
-def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date) -> str:
-    """The entry in words, only from what is stored: this is what the parent says yes to."""
+def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: bool | None = None) -> str:
+    """The entry in words, only from what is stored: this is what the parent says yes to.
+
+    `own`: is a parent the one who reads this, or the other one? The yes links the two, so the question has to say it.
+    None where nothing is linked.
+    """
     if isinstance(content, Rhythm):
         text = _describe_rhythm(content)
     elif isinstance(content, Stock):
@@ -1356,7 +1677,7 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date) -> st
             buffer=content.buffer_days,
         )
     elif content.kind == "person":
-        return _describe_person(content)
+        return _describe_person(content, own)
     else:
         first, _, rest = content.name.partition(" ")
         if content.kind == "institution" and rest and _is_institution(_key(first)):
@@ -1367,9 +1688,12 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date) -> st
     return text + (cli_text.NEVER_SENT_NOTE if health else "")
 
 
-def _describe_person(person: Fact) -> str:
+def _describe_person(person: Fact, own: bool | None) -> str:
     called = next((n.removesuffix(" " + person.name) for n in person.nicknames if n.endswith(" " + person.name)), None)
-    parts = [person.name, called or cli_text.ROLE_TEXTS[person.role or "other"]]
+    role = cli_text.ROLE_TEXTS[person.role or "other"]
+    if own is not None and person.role == "parent":
+        role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
+    parts = [person.name, called or role]
     if person.born_on is not None:
         parts.append(f"geboren am {person.born_on:%d.%m.%Y}")
     measured = "" if person.measured_on is None else f" (gemessen am {person.measured_on:%d.%m.%Y})"

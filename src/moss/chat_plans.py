@@ -15,7 +15,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from string import ascii_lowercase
 from typing import Any, Final, Literal
@@ -105,7 +105,7 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if found is None or not isinstance(found.content, Plan):
         return None
     plan = found.content
-    if not _can_answer(found, plan, now):
+    if not confirm.can_answer(found, plan, now):
         return None
     today = datetime.fromtimestamp(now, TZ).date()
     readers = "nur für dich" if found.private else "für euch beide"
@@ -881,6 +881,13 @@ def _is_running(talk: Talk | None, now: int) -> bool:
     return talk is not None and talk.since is not None and 0 <= now - talk.since <= TALK_SECONDS
 
 
+def _yes_or_no(text: str, talk: Talk | None, now: int) -> Bare | None:
+    """`ja` and `nein` always, `ok` and the like only while moss talks about a proposal."""
+    if text in confirm.YES | confirm.NO:
+        return Bare(text in confirm.YES)
+    return _bare(text) if _is_running(talk, now) else None
+
+
 def _for_somebody_else(text: str, now: int, is_other: Callable[[str], bool]) -> bool:
     """A question, a reminder, a fixed word of another part, or nothing at all."""
     at = datetime.fromtimestamp(now, TZ)
@@ -925,12 +932,8 @@ def reading(
             return AskBack("text", "antwort")
         if parts[0].letter is not None:
             return parts
-    if text in confirm.YES | confirm.NO:
-        return Bare(text in confirm.YES)
-    if not _is_running(talk, now):
-        return None
-    bare = _bare(text)
-    if bare is not None:
+    bare = _yes_or_no(text, talk, now)
+    if bare is not None or not _is_running(talk, now):
         return bare
     if len(text) > MAX_ANSWER or len(text.splitlines()) != 1 or _for_somebody_else(text, now, is_other):
         return None
@@ -963,13 +966,18 @@ class _Last:
 
 @dataclass(repr=False)
 class _State:
-    """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it."""
+    """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
+    `talk`: moss has shown a proposal, and has asked nothing else since. `renumbered`: as in `_newer`, but not stored
+    yet."""
 
     before: _Last = _Last()
     here: _Last = _Last()
+    talk: Talk | None = None
+    renumbered: dict[int, int] = field(default_factory=dict)
 
 
 _states: dict[int, _State] = {}
+_newer: dict[int, int] = {}  # the number of a changed proposal -> the one it has now, for both parents
 
 
 def _state(member_id: int) -> _State:
@@ -1070,18 +1078,11 @@ def _typed_day(day: date, now: int) -> str:
     return short if read_day(short, now) == Day(day) else f"{day:%d.%m.%Y}"
 
 
-def _can_answer(entry: memory.Entry, plan: Plan, now: int) -> bool:
-    """Can a parent still say yes to this proposal? As `memory.activate` decides."""
-    return memory.is_open(entry, now) and not memory._is_past(
-        plan.target_on if plan.end_on is None else plan.end_on, now
-    )
-
-
 def _has_text(entry: memory.Entry | None, now: int) -> bool:
     """Is there a plan or a proposal that `zeig` shows?"""
     if entry is None or not isinstance(entry.content, Plan):
         return False
-    return entry.status in ("active", "done") or _can_answer(entry, entry.content, now)
+    return entry.status in ("active", "done") or confirm.can_answer(entry, entry.content, now)
 
 
 def _targets(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int) -> list[_Target]:
@@ -1109,7 +1110,7 @@ def _targets(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], n
 def _why_closed(target: _Target, now: int) -> str | None:
     if target.step.status != "open":
         return "ist schon erledigt." if target.step.status == "done" else "ist schon gestrichen."
-    if target.entry.status == "active" or _can_answer(target.entry, target.plan, now):
+    if target.entry.status == "active" or confirm.can_answer(target.entry, target.plan, now):
         return None
     return "gehört zu keinem offenen Vorhaben mehr."
 
@@ -1156,6 +1157,7 @@ def _show_proposal(conn: sqlite3.Connection, member_id: int, number: int, now: i
     if shown is not None:
         memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
         chat_facts.stop_asking(conn, member_id)
+        _state(member_id).talk = Talk((), now)  # the letters come with the answers to them
     return shown
 
 
@@ -1180,6 +1182,7 @@ def _new_version(
     shown = _show_proposal(conn, member_id, number, now)
     if stored is None or not isinstance(stored.content, Plan) or shown is None:
         raise _No(ENTRY_FAILED_TEXT)
+    _state(member_id).renumbered[old.id] = number
     lines = [f"Vorschlag {number} ersetzt {old.id}."]
     if freed:
         lines.append(f"Jetzt offen, weil der Elternteil dafür nicht mehr dabei ist: {_quoted(freed)}.")
@@ -1240,6 +1243,7 @@ def _too_early(member_id: int, targets: Sequence[_Target], far: Sequence[_Target
 def _ask(conn: sqlite3.Connection, member_id: int, action: memory.StepAction, target: _Target, now: int) -> None:
     if not confirm.ask(conn, member_id, action, now, step_id=target.number):
         raise _No(ENTRY_FAILED_TEXT)
+    _state(member_id).talk = None  # an `ok` is for this question now
 
 
 def _drop(conn: sqlite3.Connection, member_id: int, targets: list[_Target], now: int) -> str:
@@ -1407,7 +1411,7 @@ def _is_health(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
 def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> memory.Entry:
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
-        if found is not None and isinstance(found.content, Plan) and _can_answer(found, found.content, now):
+        if found is not None and isinstance(found.content, Plan) and confirm.can_answer(found, found.content, now):
             raise _No(f"Eine Notiz geht erst, wenn der Vorschlag eingeplant ist. Einplanen: {_cmd('ja', found.id)}.")
         raise _No(f"Unter {number} finde ich kein Vorhaben für eine Notiz. {SHOW_RUNNING}")
     return found
@@ -1449,7 +1453,7 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     lists: dict[str, list[tuple[memory.Entry, Plan]]] = {"Geplant:": [], "Noch offen:": []}
     for head, status in zip(lists, ("active", "proposed"), strict=True):
         for e in memory.entries(conn, member_id, "plan", status):
-            if isinstance(e.content, Plan) and (status == "active" or _can_answer(e, e.content, now)):
+            if isinstance(e.content, Plan) and (status == "active" or confirm.can_answer(e, e.content, now)):
                 lists[head].append((e, e.content))
     parts = []
     for head, found in lists.items():
@@ -1463,9 +1467,22 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     return "\n".join([*parts, f"Einzelheiten: {_cmd('zeig', first.id)}."])
 
 
-def _nothing_to_show(found: memory.Entry | None, number: int) -> str:
+def _newer_number(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
+    """Where a proposal is that got a new number by a change. None too if this person may not see the new one."""
+    latest = number
+    while latest in _newer:
+        latest = _newer[latest]
+    if latest == number or not _has_text(memory.entry(conn, member_id, latest), now):
+        return None
+    return f"Der geänderte Vorschlag hat die Nummer {latest}. Ansehen: {_cmd('zeig', latest)}."
+
+
+def _nothing_to_show(
+    conn: sqlite3.Connection, member_id: int, found: memory.Entry | None, number: int, now: int
+) -> str:
     if found is None or not isinstance(found.content, Plan):
-        return f"Unter {number} finde ich nichts."
+        newer = _newer_number(conn, member_id, number, now)
+        return f"Unter {number} finde ich nichts." + (f" {newer}" if newer is not None else "")
     return f"{quote(found.content.title)} ist kein offener Vorschlag mehr."
 
 
@@ -1476,7 +1493,7 @@ def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> st
         return shown
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
-        return _nothing_to_show(found, number)
+        return _nothing_to_show(conn, member_id, found, number, now)
     plan, today, names = found.content, _today(now), _names(conn, member_id)
     readers = "nur für dich" if found.private else "für euch beide"
     lines = [f"Vorhaben {number}, {readers}: {_title(conn, member_id, plan, today)}"]
@@ -1492,6 +1509,38 @@ def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> st
         else "Schritte ändern mit erledigt, verschiebe, streiche oder ich und der Nummer."
     )
     return "\n".join(lines)
+
+
+# ---- a yes or no to a proposal -----------------------------------------------------------------------------------
+
+
+def _which_proposal(conn: sqlite3.Connection, member_id: int, bare: Bare, now: int) -> str | None:
+    """The answer to a yes or no without a number: only the command, and only for what this person has read in full.
+    It stores no question: two impatient `ja` must not decide anything."""
+    found = [memory.entry(conn, member_id, n) for n in sorted(memory.marks(conn, member_id, "shown"), reverse=True)]
+    seen = [e for e in found if e is not None and isinstance(e.content, Plan) and confirm.can_answer(e, e.content, now)]
+    if not seen:
+        return None
+    word: CommandWord = "ja" if bare.yes else "nein"
+    which = "" if bare.yes else ", wenn du den ganzen Vorschlag meinst"
+    if len(seen) == 1:
+        return f"Schreib bitte die Nummer dazu{which}: {_cmd(word, seen[0].id)}."
+    lines = [f"{_cmd(word, e.id)}: {quote(memory.label(e.content))}" for e in seen[:MAX_HITS]]
+    more = [f"Es gibt noch mehr. {SHOW_ALL}"] if len(seen) > MAX_HITS else []
+    return "\n".join([f"Schreib bitte die Nummer dazu{which}:", *lines, *more])
+
+
+def _who_does_it(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan) -> str | None:
+    """The question after the yes, when the numbers of the steps stay. None if only one parent can do them."""
+    free = [str(step.id) for step in plan.steps if step.status == "open" and step.owner == "open"]
+    if entry.private or not free or not any(p.active and p.id != member_id for p in _parents(conn, member_id)):
+        return None
+    one = len(free) == 1
+    named = free[0] if one else f"{', '.join(free[:-1])} und {free[-1]}"
+    return (
+        f"Noch hat niemand {named}. Wer macht {'das' if one else 'was'}? Schreib ich, beide oder der andere und "
+        f"dahinter die Nummer{'' if one else 'n'}. Ohne Antwort erinnere ich euch beide."
+    )
 
 
 # ---- words instead of a number, and questions back ---------------------------------------------------------------
@@ -1521,7 +1570,7 @@ def _by_words(
     waiting = [
         e
         for e in memory.entries(conn, member_id, "plan", "proposed")
-        if isinstance(e.content, Plan) and _can_answer(e, e.content, now)
+        if isinstance(e.content, Plan) and confirm.can_answer(e, e.content, now)
     ]
     # nothing of a proposal is done yet: such a step is named only if nothing else fits
     groups = [running, waiting] if intent == "erledigt" else [[*running, *waiting]]
@@ -1592,13 +1641,17 @@ def _offered(conn: sqlite3.Connection, member_id: int, offer: str, now: int, par
             return _quoted(t.step.text for t in _checked(conn, member_id, got, now, parents))
         found = memory.entry(conn, member_id, got.numbers[0]) if got.numbers else None
         if got.word == "zeig" and not _has_text(found, now):
-            raise _No(_nothing_to_show(found, got.numbers[0]))
+            raise _No(_nothing_to_show(conn, member_id, found, got.numbers[0], now))
         if got.word == "notiz":
             found = _for_note(conn, member_id, got.numbers[0], now)
         return "" if found is None else f"{quote(memory.label(found.content))}"
     found = memory.entry(conn, member_id, int(offer.split()[1]))  # `ja 14` and `nein 14`
     closed = found is None or not memory.is_open(found, now)
-    if found is None or closed or (isinstance(found.content, Plan) and not _can_answer(found, found.content, now)):
+    if (
+        found is None
+        or closed
+        or (isinstance(found.content, Plan) and not confirm.can_answer(found, found.content, now))
+    ):
         raise _No(f"{NOT_OPEN_TEXT} {NOTHING_CHANGED}")
     return f"{quote(memory.label(found.content))}"
 
@@ -1668,6 +1721,26 @@ def _is_not_yet(got: Command | AskBack, parents: Iterable[str]) -> bool:
 # ---- where `chat.py` calls this file ----
 
 
+def _changed(
+    conn: sqlite3.Connection,
+    member_id: int,
+    got: Command,
+    now: int,
+    named: frozenset[str],
+    parents: Sequence[_Parent],
+) -> str:
+    if got.word == "notiz":
+        return _note(conn, member_id, got, now)
+    targets = _checked(conn, member_id, got, now, parents)
+    if got.word == "erledigt":
+        return _done(conn, member_id, targets, got, now, named)
+    if got.word == "streiche":
+        return _drop(conn, member_id, targets, now)
+    if got.word == "verschiebe":
+        return _reschedule(conn, member_id, targets, got, now)
+    return _assign(conn, member_id, targets, got, now, parents)
+
+
 def claim(
     conn: sqlite3.Connection,
     member_id: int,
@@ -1682,8 +1755,7 @@ def claim(
     release for understanding. `send_now` sends one message before the answer; without it that message is left out. It
     is bound to the person who writes, for this message only: never keep it, and never use it for the other parent.
 
-    Nobody tells this function that an offered reminder was dropped just now: an `ok` can be meant for that one, so it
-    must never decide a proposal.
+    A yes or no without a number decides nothing here: it can be older than the proposal, or meant for something else.
     """
     last = _state(member_id).before
     named = last.named if 0 <= now - last.at <= TALK_SECONDS else frozenset()
@@ -1691,6 +1763,9 @@ def claim(
     names = [p.name for p in parents if p.name is not None]
     got = command(text, names)
     if got is None:
+        bare = _yes_or_no(_one_form(text), _state(member_id).talk, now)
+        if bare is not None and (said := _which_proposal(conn, member_id, bare, now)) is not None:
+            return said
         return _not_a_command(conn, member_id, text, now, parents)
     if _is_not_yet(got, names):
         return NOT_YET_TEXT
@@ -1699,17 +1774,11 @@ def claim(
             return _ask_back(conn, member_id, got, now, parents)
         if got.word == "zeig":
             return _show(conn, member_id, got.numbers[0], now) if got.numbers else _overview(conn, member_id, now)
+        _state(member_id).renumbered.clear()
         with memory._transaction(conn):
-            if got.word in ("erledigt", "streiche", "verschiebe", "wer"):
-                targets = _checked(conn, member_id, got, now, parents)
-                if got.word == "erledigt":
-                    return _done(conn, member_id, targets, got, now, named)
-                if got.word == "streiche":
-                    return _drop(conn, member_id, targets, now)
-                if got.word == "verschiebe":
-                    return _reschedule(conn, member_id, targets, got, now)
-                return _assign(conn, member_id, targets, got, now, parents)
-            return _note(conn, member_id, got, now)
+            said = _changed(conn, member_id, got, now, named, parents)
+        _newer.update(_state(member_id).renumbered)  # only now: a refused command has renumbered nothing
+        return said
     except _No as no:
         return no.reply
     except memory.EntryError:
@@ -1736,12 +1805,22 @@ def handle(
 
 def show_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
     """The whole proposal for a parent who said yes before having seen it. None if there is nothing left to show."""
-    shown = plan_text(conn, member_id, number, now)
+    shown = _show_proposal(conn, member_id, number, now)
     return None if shown is None else f"{UNSEEN_TEXT}\n{shown}"
 
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     """A line below the reply to a yes or no about an entry or a step. What was answered is stored already."""
+    if answered.outcome in ("activated", "rejected", "not_open", "entry_past"):  # the answers to a proposal
+        _state(member_id).talk = None
+        if answered.entry_id is None:
+            return None
+        if answered.outcome == "not_open":
+            return _newer_number(conn, member_id, answered.entry_id, now)
+        planned = memory.entry(conn, member_id, answered.entry_id) if answered.outcome == "activated" else None
+        if planned is None or not isinstance(planned.content, Plan):
+            return None
+        return _who_does_it(conn, member_id, planned, planned.content)
     if answered.action != "done" or answered.outcome not in ("step_changed", "step_finished"):
         return None
     found = None if answered.entry_id is None else memory.entry(conn, member_id, answered.entry_id)
@@ -1757,5 +1836,6 @@ def in_talk(member_id: int, now: int) -> bool:
 
 
 def end_talk(member_id: int) -> None:
-    """The next message is no free answer any more, and no note without a number: moss has said something else."""
+    """The next message is no free answer, no `ok` to a proposal and no note without a number any more: moss has said
+    something else."""
     _states.pop(member_id, None)

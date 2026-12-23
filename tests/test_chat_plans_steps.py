@@ -1250,7 +1250,8 @@ def test_only_the_first_way_in_changes_anything() -> None:
     assert {"memory.change_step", "memory.set_note", "memory.propose_change", "memory.set_marker", "confirm.ask"} == {
         c for c in changers(source, "claim") if not c.startswith("chat_facts.")
     }  # the scan sees the real calls
-    for start in ("handle", "after", "show_unseen", "plan_text", "reading", "in_talk", "end_talk", "heard"):
+    assert changers(source, "show_unseen") == {"memory.set_marker"}  # only that this person has seen it
+    for start in ("handle", "after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
     imported = {a.name for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ImportFrom) for a in n.names}
     assert not imported & {w.split(".")[1] for w in WRITERS}

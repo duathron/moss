@@ -31,6 +31,7 @@ from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    CHANGE_REJECTED_TEXT,
     CLAUDE_NOTICE,
     DAMAGED_TEXT,
     DISCARDED_TEXT,
@@ -140,6 +141,8 @@ def entry_text(answered: confirm.Answer) -> str:
     outcome, action = answered.outcome, answered.action
     if outcome == "activated" and answered.kind is not None:
         return ACTIVATED_TEXTS[answered.kind].format(text=answered.text)
+    if outcome == "rejected" and answered.stays:
+        return CHANGE_REJECTED_TEXT.format(text=answered.text)
     if outcome == "rejected" and answered.kind is not None:
         return REJECTED_TEXTS[answered.kind].format(text=answered.text)
     if outcome in ("step_changed", "step_finished") and action is not None:
@@ -230,9 +233,11 @@ def _understood_text(
     outcome, fresh = understood.outcome, int(understood.now.timestamp())
     if isinstance(outcome, brain.Offer):
         confirm.offer(conn, member_id, outcome.proposal, fresh)
+        chat_plans.end_talk(member_id)  # the last question of moss counts: an `ok` is not for a proposal any more
         core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
     elif isinstance(outcome, brain.Ask):
         core = question_text(outcome)
+        chat_plans.end_talk(member_id)
     elif isinstance(outcome, brain.Help):
         core = HELP_TEXT
     elif isinstance(outcome, brain.PauseHint):

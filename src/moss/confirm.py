@@ -6,7 +6,8 @@ save a later offer. A `ja` is a strict literal: no case folding beyond the liste
 
 The memory (part V3) adds two ways to answer. A bare `ja` or `nein` answers the one short question that `ask` stored,
 under the same rules: ten minutes, the very next message. `ja 14` answers proposal 14 for as long as that one is open.
-A bare `ja` without a question never activates anything, even if only one proposal is open.
+A bare `ja` without a question never activates anything, even if only one proposal is open. No yes activates a plan that
+this person has not been shown in full (part V8): the marker `shown-<member>-<number>` says who has seen what.
 """
 
 import re
@@ -29,7 +30,7 @@ _NUMBERED: Final = re.compile(r"(ja|Ja|JA|nein|Nein|NEIN) ([1-9][0-9]{0,8})[.!]?
 
 Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none"]
 # About an entry, a step or something to forget. `kept` is the no to a question that is not about a proposal.
-# `unseen`: the yes to a plan this person has not been shown in full. Nothing gives it yet, the check comes later.
+# `unseen`: the yes to a plan this person has not been shown in full.
 EntryOutcome = Literal[
     "activated",
     "rejected",
@@ -72,6 +73,8 @@ class Answer:
     number of its plan too (None if that plan is damaged), an `alarm` has none. A number this person may not see looks
     like one that never existed: an `entry` with the number that was typed. `==` leaves these three out, it compares
     what happened.
+
+    `stays`: the no was to a change, and the entry `text` is still there as it was.
     """
 
     outcome: Outcome | EntryOutcome
@@ -81,6 +84,7 @@ class Answer:
     kind: memory.Kind | None = None
     text: str | None = field(default=None, repr=False)
     title: str | None = field(default=None, repr=False)
+    stays: bool = False
     about: About | None = field(default=None, compare=False)
     entry_id: int | None = field(default=None, compare=False, repr=False)
     step_id: int | None = field(default=None, compare=False, repr=False)
@@ -106,6 +110,21 @@ def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -
     if asked.step_id is not None:
         return "step", None if head is None else head.id, asked.step_id
     return "word" if head is not None and head.kind == "word" else "entry", asked.entry_id, None
+
+
+def can_answer(entry: memory.Entry, plan: memory.Plan, now: int) -> bool:
+    """Can a parent still say yes to this proposal? As `memory.activate` decides."""
+    return memory.is_open(entry, now) and not memory._is_past(
+        plan.target_on if plan.end_on is None else plan.end_on, now
+    )
+
+
+def _is_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> bool:
+    """Would the yes activate a plan that this person has not read? Any other number gets the answer of `activate`."""
+    found = memory.entry(conn, member_id, number)
+    if found is None or not isinstance(found.content, memory.Plan) or not can_answer(found, found.content, now):
+        return False
+    return memory.marker(conn, f"shown-{member_id}-{number}") is None
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
@@ -134,12 +153,21 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                 result = Answer("entry_expired", None, asked.action)
             elif not memory.is_active_member(conn, member_id):
                 result = Answer("entry_failed", None, asked.action)
+            elif (
+                asked.action == "activate"
+                and asked.entry_id is not None
+                and yes
+                and _is_unseen(conn, member_id, asked.entry_id, now)
+            ):
+                result = Answer("unseen", None, asked.action)
             elif asked.action == "activate" and asked.entry_id is not None:
                 if yes:
                     decision = memory.activate(conn, member_id, asked.entry_id, now)
                 else:
                     decision = memory.reject(conn, member_id, asked.entry_id, now)
                 result = Answer(_DECIDED[decision.outcome], None, asked.action, kind=decision.kind, text=decision.label)
+                if decision.stays:
+                    result = replace(result, stays=True)
             elif no:
                 result = Answer("kept", None, asked.action)
             elif asked.action == "forget":

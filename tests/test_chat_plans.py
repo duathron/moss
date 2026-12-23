@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
-from memory_world import DAY, TODAY, add, person, plan, rhythm, set_status, step
+from memory_world import DAY, TODAY, add, person, plan, rhythm, seen, set_status, step
 
 from moss import chat_plans, checkups, confirm, memory
 from moss.chat_plans import plan_text
@@ -298,6 +298,8 @@ def test_a_proposal_whose_day_is_over_has_no_text(
     until = None if end is None else TODAY + timedelta(days=end)
     number = add(conn, plan(target_on=TODAY + timedelta(days=target), end_on=until))
     assert (plan_text(conn, M1, number, NOW) is not None) is shown
+    if shown:
+        seen(conn, number)
     decided = confirm.answer(conn, M1, f"ja {number}", NOW).outcome  # the same line as for the yes
     assert decided == ("activated" if shown else "entry_past")
 

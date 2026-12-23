@@ -206,11 +206,13 @@ class Question:
 
 @dataclass(frozen=True, repr=False)
 class Decision:
-    """What `activate` or `reject` did; `kind` and `label` only when it did something."""
+    """What `activate` or `reject` did; `kind` and `label` only when it did something. `stays`: the no was to a change
+    of an active entry, and `label` is the one of that entry."""
 
     outcome: Literal["activated", "rejected", "not_open", "past", "failed"]
     kind: Kind | None = None
     label: str | None = None
+    stays: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -659,6 +661,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         found = entry(conn, member_id, entry_id)
         if found is None or not is_open(found, now):
             return Decision("not_open")
+        old = None if found.replaces is None else entry(conn, member_id, found.replaces)
         if found.kind in ("plan", "word"):
             conn.execute(
                 "UPDATE entry SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
@@ -666,6 +669,8 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
             )
         else:
             _delete(conn, [entry_id])
+        if old is not None and old.status == "active":
+            return Decision("rejected", found.kind, label(old.content), stays=True)
         return Decision("rejected", found.kind, label(found.content))
 
 

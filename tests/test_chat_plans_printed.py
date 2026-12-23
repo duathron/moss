@@ -23,6 +23,7 @@ from moss import chat, chat_plans, memory
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
+from moss.cli_text import UNSEEN_TEXT
 from moss.memory import Plan, Step
 from moss.store import link_person
 
@@ -95,15 +96,17 @@ class Family:
             "offen": ("open", None),
         }
 
-    def saved(self) -> tuple[sqlite3.Connection, Any]:
+    def saved(self) -> tuple[sqlite3.Connection, Any, Any]:
         store = sqlite3.connect(":memory:")
         self.conn.backup(store)
-        return store, copy.deepcopy(chat_plans._states)
+        return store, copy.deepcopy(chat_plans._states), dict(chat_plans._newer)
 
-    def back(self, to: tuple[sqlite3.Connection, Any]) -> None:
+    def back(self, to: tuple[sqlite3.Connection, Any, Any]) -> None:
         to[0].backup(self.conn)
         chat_plans._states.clear()
         chat_plans._states.update(copy.deepcopy(to[1]))
+        chat_plans._newer.clear()
+        chat_plans._newer.update(to[2])
 
     def say(self, text: str, *script: Any, delay: int = 0) -> str:
         engine = make_engine(ScriptedClaude(*script), wall_start=NOW_DT).engine if script else None
@@ -147,6 +150,11 @@ def check(f: Family, command: str) -> None:
     before, at, plans, whole = f.kept(), f.steps(), f.plans(), dump(f.conn)
     number = re.search(r"\d+", command)
     was = None if number is None else memory.entry(f.conn, f.me, int(number[0]))
+    if command.startswith("ja ") and was is not None and isinstance(was.content, Plan):
+        if was.id not in memory.marks(f.conn, f.me, "shown"):  # it is shown first, and the same command counts then
+            reply = f.say(command, delay=1)
+            assert reply == f"{UNSEEN_TEXT}\n{chat_plans.plan_text(f.conn, f.me, was.id, NOW)}", (command, reply)
+            assert f.kept() == before and command in printed(reply), (command, reply)
     reply = f.say(command, delay=2)
     after, why = f.kept(), (command, reply)
     if "…" in command:
@@ -244,7 +252,7 @@ ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.",
        "verschiebe {} auf gestern", "verschiebe {} auf 12.2. um 15 Uhr", "ich {}", "beide {}", "offen {}",
        "der andere {}", "Jonas {}", "zeig {}", "zeig{}", "notiz {}", "notiz {}: Mehr Eis", "notiz {} Mehr Eis",
        "{} erledigt", "{} streichen", "{} auf 12.2.", "{} auf Freitag", "ich mache {}", "Jonas macht {}",
-       "ok {}", "nee {}", "Oma {}")  # fmt: skip
+       "ok {}", "nee {}", "Oma {}", "ja {}", "nein {}", "Ja {}.")  # fmt: skip
 TWO = ("erledigt {} {}", "ich {} {}", "beide {} {}", "offen {} {}", "der andere {} {}", "streiche {} {}",
        "erledigt {} oder {}", "verschiebe {} und {} auf morgen", "ja {} {}", "zeig {} {}")  # fmt: skip
 BOTH = pytest.mark.parametrize("me", [M1, M2])
@@ -256,7 +264,7 @@ def test_with_one_number(w: World, form: str, me: int) -> None:
     f = Family(w, me)
     start, highest = f.saved(), max(*f.steps(), *f.plans())
     named = sum(check_reply(f, start, form.format(n)) for n in [*range(1, highest + 1), 99])
-    assert named > 0 or form == "Oma {}"
+    assert named > 0 or form in ("Oma {}", "nein {}")
 
 
 @BOTH
@@ -331,6 +339,65 @@ def test_a_bare_note_goes_where_the_question_was(w: World, me: int) -> None:
         assert printed(reply) == [reply.partition("schreib: ")[2]]
         check(f, printed(reply)[0])
     assert asked == 2
+
+
+@BOTH
+@pytest.mark.parametrize("bare", ["ja", "nein", "ok", "passt"])
+def test_a_yes_or_no_without_a_number(w: World, bare: str, me: int) -> None:
+    f = Family(w, me)
+    start, waiting = f.saved(), [n for n, (e, _) in f.plans().items() if e.status == "proposed"]
+    assert len(waiting) > 3
+    for some in (waiting[:1], waiting[1:3], waiting):
+        f.back(start)
+        for n in some:
+            f.say(f"zeig {n}")
+        assert check_reply(f, f.saved(), bare) == min(len(some), chat_plans.MAX_HITS)
+
+
+@BOTH
+def test_the_question_after_the_yes(w: World, me: int) -> None:
+    f = Family(w, me)
+    start, asked = f.saved(), 0
+    for number, (entry, content) in f.plans().items():
+        if entry.status != "proposed":
+            continue
+        f.back(start)
+        f.say(f"zeig {number}")
+        reply = f.say(f"ja {number}")
+        check_text(f, "", reply)
+        free = [s.id for s in content.steps if s.owner == "open"]
+        named = re.search(r"Noch hat niemand ([\d, und]+)\. Wer macht \w+\? Schreib (.+) und dahinter", reply)
+        assert (named is None) is (entry.private or not free), reply
+        if named is None:
+            continue
+        numbers = " ".join(re.findall(r"\d+", named[1]))
+        assert numbers == " ".join(map(str, free)), reply
+        here, asked = f.saved(), asked + 1
+        for who in re.split(", | oder ", named[2]):
+            f.back(here)
+            check(f, f"{who} {numbers}")
+    assert asked > 1
+
+
+@BOTH
+def test_the_old_number_of_a_changed_proposal(w: World, me: int) -> None:
+    f = Family(w, me)
+    start, renumbered = f.saved(), 0
+    for number, (entry, content) in f.plans().items():
+        if entry.status != "proposed":
+            continue
+        f.back(start)
+        f.say(f"verschiebe {content.steps[0].id} auf 12.2.")
+        here = f.saved()
+        for word in ("ja", "nein", "zeig", "notiz"):
+            commands = check_reply(f, here, f"{word} {number}")
+            assert commands == 1 or word == "notiz"
+        f.back(here)
+        f.me, f.other = f.other, f.me
+        assert (check_reply(f, here, f"ja {number}") == 1) is not entry.private
+        f.me, f.other = f.other, f.me
+        renumbered += 1
+    assert renumbered > 3
 
 
 def test_earlier_owners_in_a_proposal(w: World) -> None:

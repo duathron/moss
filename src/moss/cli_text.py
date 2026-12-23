@@ -214,8 +214,8 @@ FACT_TEXTS = {
 }
 RHYTHM_TEXT = "{text}, {cadence}, zuerst am {first}. {report}"
 REPORT_WEEK_TEXT = "Ich melde mich am {day} um {clock} Uhr."
-REPORT_DAYS_TEXT = "Ich melde mich {days} Tage vorher um {clock} Uhr."
-REPORT_BRIEFING_TEXT = "Es steht {days} Tage vorher im Briefing."
+REPORT_DAYS_TEXT = "Ich melde mich {days} vorher um {clock} Uhr."
+REPORT_BRIEFING_TEXT = "Es steht {days} vorher im Briefing."
 STOCK_TEXT = (
     "{label}: {counted} {amount}, {per_day} am Tag. Ich melde mich, bevor es knapp wird, "
     "gerechnet mit {lead} Tagen Lieferzeit und {buffer} Tagen Reserve."

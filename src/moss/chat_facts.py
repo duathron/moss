@@ -1822,13 +1822,14 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
     cadence = _cadence_text(rhythm)
     if rhythm.unit == "month" and rhythm.every == 1 and rhythm.first_on.day > 28:
         cadence += " (in kürzeren Monaten am letzten Tag)"
+    days = "1 Tag" if rhythm.lead_days == 1 else f"{rhythm.lead_days} Tage"
     if rhythm.at is None:
-        report = cli_text.REPORT_BRIEFING_TEXT.format(days=rhythm.lead_days)
+        report = cli_text.REPORT_BRIEFING_TEXT.format(days=days)
     elif 0 < rhythm.lead_days < 7:
         day = parse._WEEKDAYS[(rhythm.first_on.weekday() - rhythm.lead_days) % 7].capitalize()
         report = cli_text.REPORT_WEEK_TEXT.format(day=day, clock=f"{rhythm.at:%H:%M}")
     else:
-        report = cli_text.REPORT_DAYS_TEXT.format(days=rhythm.lead_days, clock=f"{rhythm.at:%H:%M}")
+        report = cli_text.REPORT_DAYS_TEXT.format(days=days, clock=f"{rhythm.at:%H:%M}")
     return cli_text.RHYTHM_TEXT.format(
         text=cli_text.quote(rhythm.text), cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
     )

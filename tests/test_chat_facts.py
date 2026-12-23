@@ -342,6 +342,20 @@ def test_f12_the_question_says_exactly_what_is_stored(tmp_path: Path, text: str,
     assert describe(stored.content, health=False, today=TODAY) == shown
 
 
+@pytest.mark.parametrize(
+    ("lead", "clock", "report"),
+    [
+        (1, None, "Es steht 1 Tag vorher im Briefing."),
+        (2, None, "Es steht 2 Tage vorher im Briefing."),
+        (1, time(19), "Ich melde mich am Dienstag um 19:00 Uhr."),
+        (7, time(19), "Ich melde mich 7 Tage vorher um 19:00 Uhr."),
+    ],
+)
+def test_f12_one_day_is_no_plural(lead: int, clock: time | None, report: str) -> None:
+    shown = describe(Rhythm("Papiertonne", date(2027, 1, 20), 1, "week", lead, clock), health=False, today=TODAY)
+    assert shown.endswith(f"zuerst am 20.01.2027. {report}")
+
+
 def test_f12_a_month_that_has_no_31st() -> None:
     assert rhythm("Miete jeden Monat am 31.", date(2027, 2, 1)).first_on == date(2027, 3, 31)
     assert rhythm("Miete jeden Monat am 15.").first_on == date(2027, 2, 15)  # never today

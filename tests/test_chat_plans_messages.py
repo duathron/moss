@@ -8,12 +8,13 @@ import re
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
-from confirm_world import M1, NOW_DT, World
+from confirm_world import M1, NOW, NOW_DT, World
 from memory_world import active, dump, rhythm
 
-from moss import chat, memory
+from moss import chat, chat_facts, chat_plans, memory
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.memory import Plan
@@ -327,3 +328,131 @@ def test_what_is_not_sure_is_asked(w: World, text: str, way: str) -> None:
 
 def test_a_time_away_from_the_day_is_named_too(w: World) -> None:
     assert "Eine Uhrzeit merke ich mir dabei nicht." in say(w, "plane Besuch am 5.4. bei Oma ab 10 Uhr")
+
+
+# The time of the reading may grow with a message only as the message does. Counted are the characters that are looked
+# through for a day, not seconds, so a busy machine changes nothing.
+HOSTILE = (
+    "1.2., ",
+    "nächste ",
+    "in 3 - 5 ",
+    "Fest am 1.2. ",
+    "a bis 1.2., ",
+    "a, ",
+    " - ",
+    "a und b ",
+    "(1.2.) ",
+    "bis ",
+)
+
+
+def work(w: World, monkeypatch: pytest.MonkeyPatch, text: str) -> int:
+    looked, real = [0], chat_plans._cut_day
+
+    def counting(some: str, now: int) -> Any:
+        looked[0] += len(some)
+        return real(some, now)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_plans, "_cut_day", counting)
+        say(w, text)
+    return looked[0]
+
+
+@pytest.mark.parametrize(
+    "start", ["plane ", "plane Fest am 14.3. ", "plane Fest am 14.3.: ", "plane Fest\n", "dazu 6: "]
+)
+@pytest.mark.parametrize("piece", HOSTILE)
+def test_a_long_message_is_not_read_again_and_again(
+    w: World, monkeypatch: pytest.MonkeyPatch, start: str, piece: str
+) -> None:
+    say(w, "plane Zoo am 12.2.")
+    whole = (start + piece * 4096)[:4096]
+    assert work(w, monkeypatch, whole) <= 12 * len(whole)
+
+
+@pytest.mark.parametrize("piece", HOSTILE)
+def test_the_longest_head_that_is_read(w: World, monkeypatch: pytest.MonkeyPatch, piece: str) -> None:
+    text = ("Fest am 14.3. " + piece * 300)[: chat_plans._MAX_HEAD]
+    assert work(w, monkeypatch, f"plane {text}") <= 200 * len(text)
+
+
+def test_a_head_that_is_too_long_is_asked_like_a_long_title(w: World) -> None:
+    before, most = dump(w.conn), chat_plans._MAX_HEAD
+    reply = say(w, f"plane {'x' * 101} am 12.2.")
+    assert reply.startswith("Das ist als Titel zu lang")
+    for text in ("Zoo am 12.2. " + "1.2. " * 99, "x" * (most + 1), f"Zoo: {'1.2. ' * 99}, Brot"):
+        assert say(w, f"plane {text}") == reply
+    assert dump(w.conn) == before
+
+
+def test_a_step_far_too_long_is_said_with_its_length(w: World) -> None:
+    long = "a" * (chat_plans._MAX_RAW_STEP + 1)
+    said = "Ein Schritt ist zu lang: 401 Zeichen, höchstens 200 gehen."
+    assert say(w, f"plane Fest am 14.3.: {long}, Brot").startswith(said)
+    say(w, "plane Zoo am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    assert say(w, f"dazu {number}: {long}").startswith(said)
+    days = "Ort " + "1.2. " * 99  # the days are cut out, but the length is asked before that
+    for text in (f"plane Fest am 14.3.: {days}", f"dazu {number}: {days}"):
+        assert say(w, text).startswith("Ein Schritt ist zu lang: 498 Zeichen")
+
+
+# ---- something regular that a parent wants to keep ----
+
+WISHES = (
+    "privat jeden Montag Therapie",
+    "geheim: jeden Montag Therapie",
+    "nur für mich jeden Montag Therapie",
+    "jeden Montag Therapie privat",
+    "jeden Montag Therapie, geheim",
+    "jeden Montag Therapie nur für mich",
+)
+
+
+@pytest.mark.parametrize("command", ["plane ", "dazu {}: "])
+@pytest.mark.parametrize("text", WISHES)
+def test_something_regular_that_is_private_gets_no_command(
+    w: World, monkeypatch: pytest.MonkeyPatch, command: str, text: str
+) -> None:
+    regular = memory.Rhythm("Therapie", date(2027, 1, 18), 1, "week", 1, None)
+    monkeypatch.setattr(chat_facts, "sentence", lambda *_: chat_facts.Found((regular,)))
+    say(w, "plane Zoo am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    before = dump(w.conn)
+    assert say(w, command.format(number) + text) == (
+        "Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. Es hat sich nichts geändert. "
+        "Nur für dich geht es nicht."
+    )
+    assert dump(w.conn) == before
+    assert "schreib nur: jeden Montag Therapie" in say(w, "plane jeden Montag Therapie")  # null control
+
+
+def test_a_step_for_a_private_plan_that_is_regular_gets_no_command(w: World) -> None:
+    say(w, "plane privat Kur am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    assert say(w, f"dazu {number}: jeden Montag Therapie").endswith("Nur für dich geht es nicht.")
+
+
+# ---- a private step in a plan that moss itself has made private ----
+
+
+@pytest.mark.parametrize("wish", ["privat Ring holen", "Ring holen, nur für mich", "geheim: Ring holen"])
+def test_a_wish_for_a_step_holds_for_the_whole_guessed_plan(w: World, wish: str) -> None:
+    assert "gemeinsam " in say(w, "plane Geschenk für Jonas am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    reply = say(w, f"dazu {number}: {wish}")
+    [found] = memory.entries(w.conn, M1, "plan", "proposed")
+    assert found.private and "gemeinsam" not in reply and "Ring holen" in reply
+    before = dump(w.conn)
+    assert "sollte nur für dich sein" in say(w, f"gemeinsam {found.id}")
+    assert dump(w.conn) == before
+    with pytest.raises(memory.EntryError):
+        memory.share(w.conn, M1, found.id, NOW)
+    assert "gemeinsam" not in say(w, f"dazu {found.id}: Karte schreiben")  # and it stays so
+
+
+def test_null_control_without_the_wish_it_can_be_shared(w: World) -> None:
+    say(w, "plane Geschenk für Jonas am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    assert "gemeinsam" in say(w, f"dazu {number}: Ring holen")

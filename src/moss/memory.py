@@ -34,7 +34,7 @@ _ENTRY_MARKERS: Final = {
     "asked-*-{}": True,
     "shown-*-{}": False,
     "announced-*-{}": False,
-    "guessed-{}": True,  # moss itself has made this proposal private: its writer may share it
+    "guessed-{}": True,  # "1": moss itself has made this proposal private, its writer may share it. "0": not any more
     "extends-{}": False,  # the plan that this one extends: `_supersede` and `_inherit` move it by rules of its own
 }
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
@@ -557,7 +557,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         old = entry(conn, actor, entry_id)  # a private one is there only for its writer
         if old is None or not old.private or old.health or not is_open(old, now):
             raise EntryError from None
-        if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") is None:
+        if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") != "1":
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
         _supersede(conn, old.id, number)

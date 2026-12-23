@@ -21,11 +21,14 @@ from moss import auth, chat, chat_plans, checkups, memory, parse
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import NOT_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
+from moss.cli_text import LAPSED_TEXT, NOT_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
 from moss.memory import Plan, Step
 from moss.store import Asking, link_person, set_asking
 
-NOTE = "Was wollt ihr euch fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts. Sonst: notiz {}: …"
+NOTE = (
+    "Was wollt ihr euch zu „Geburtstag Mika“ fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts. "
+    "Sonst: notiz {}: …"
+)
 SAME = "Es hat sich nichts geändert."
 ALL = "Alle Vorhaben mit Nummer zeigt: zeig."
 RUNNING = "Laufende Vorhaben mit Nummer zeigt: zeig."
@@ -192,7 +195,7 @@ def test_t7_only_a_step_due_soon_is_done_at_once(w: World, days: int, direct: bo
 def test_t7_a_no_or_another_message_leaves_the_far_step_open(w: World, answer: str) -> None:
     number = active(w.conn, party(step("Kuchen backen", due_on=CAKE), step()))
     say(w, f"erledigt {ids(w, number)[0]}")
-    assert say(w, answer, delay=1).startswith(UNDONE_TEXTS["done"])
+    assert say(w, answer, delay=1).startswith(UNDONE_TEXTS["done"] if answer == "nein" else LAPSED_TEXT)
     say(w, "ja", delay=2)
     assert questions(w) == 0 and steps(w, number)[0].status == "open"
 
@@ -208,6 +211,46 @@ def test_t7_several_with_a_far_one_change_nothing_and_name_it(w: World) -> None:
     )
     assert dump(w.conn) == before
     assert say(w, f"erledigt {b}", delay=1) == "Erledigt: „Kuchen backen“."
+
+
+@pytest.mark.parametrize("far_first", [False, True])
+def test_t7_both_printed_commands_count_one_after_the_other(w: World, far_first: bool) -> None:
+    spaced(w)
+    a, b, c = ids(w, active(w.conn, party(step("A", due_on=TODAY), step("B", due_on=CAKE), step("C", due_on=CAKE))))
+    say(w, f"erledigt {a} {b}")
+    first, second = (b, a) if far_first else (a, b)
+    assert say(w, f"erledigt {first}", delay=1).startswith("Erledigt: ")
+    assert say(w, f"erledigt {second}", delay=2).startswith("Erledigt: ")
+    assert say(w, f"erledigt {c}", delay=3).endswith("Schon erledigt? Antworte ja oder nein.")  # never named
+
+
+def test_t8_a_command_instead_of_a_yes_does_not_say_that_nothing_changed(w: World) -> None:
+    a, b = ids(w, active(w.conn, party()))
+    say(w, f"streiche {a}")
+    assert say(w, f"verschiebe {b} auf 12.3.", delay=1) == (
+        "Die Frage von eben gilt nicht mehr.\nVerschoben auf Fr 12.03.: „Kuchen backen“ („Geburtstag Mika“)."
+    )
+
+
+def test_a_note_without_its_text_is_asked_for_with_the_title(w: World) -> None:
+    number = active(w.conn, party())
+    assert say(w, f"notiz {number}:") == (
+        f"Was soll ich mir zu „Geburtstag Mika“ merken? Schreib es dahinter: notiz {number}: …"
+    )
+
+
+def test_t12_only_words_that_work_are_offered(w: World) -> None:
+    family(w, anna="Kim", jonas="Kim")
+    spaced(w)
+    [own] = ids(w, active(w.conn, party(step("Kuchen backen")), private=True))
+    [shared] = ids(w, active(w.conn, party(step("Ort buchen"))))
+    assert say(w, f"Oma {own}") == "Dieser Schritt ist nur für dich. Schreib ich oder offen vor die Nummer."
+    assert say(w, f"Oma {shared}").endswith("Schreib ich, beide oder offen vor die Nummer.")
+    assert say(w, f"Kim {own}").endswith("Es geht mit: ich oder offen.")
+    assert say(w, f"Kim {shared} {own}").endswith("Es geht mit: ich oder offen.")
+    assert say(w, "das Kuchen und Ort", Reading("übergeben", None, None)).startswith(
+        "Was davon? Schreib ich oder offen und dahinter die Nummer."
+    )
 
 
 @pytest.mark.parametrize(
@@ -702,7 +745,7 @@ def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> 
         ("streiche", f"Welcher Schritt? Schreib streiche und dahinter seine Nummer. {ALL}"),
         ("verschiebe", f"Welcher Schritt? Schreib verschiebe und dahinter seine Nummer. {ALL}"),
         ("notiz", "Was soll ich mir merken? Schreib es dahinter: notiz …"),
-        ("notiz 14:", "Was soll ich mir merken? Schreib es dahinter: notiz 14: …"),
+        ("notiz 14:", f"Unter 14 finde ich kein Vorhaben für eine Notiz. {RUNNING}"),
         ("erledigt 37-39", chat_plans.UNSURE_TEXT),
         ("99 erledigt", f"Unter 99 finde ich keinen offenen Schritt. {ALL}"),
         ("ok 14", f"Unter dieser Nummer ist kein Vorschlag offen. {SAME}"),
@@ -768,7 +811,7 @@ def test_t14_the_same_question_without_a_yes(w: World) -> None:
 
 def test_t14_a_private_plan_asks_only_its_parent(w: World) -> None:
     number = active(w.conn, party(step(due_on=TODAY)), private=True)
-    assert "Was willst du dir fürs nächste Jahr merken?" in say(w, f"erledigt {ids(w, number)[0]}")
+    assert "Was willst du dir zu „Geburtstag Mika“ fürs nächste Jahr merken?" in say(w, f"erledigt {ids(w, number)[0]}")
 
 
 def test_t14_two_finished_plans_get_one_question_with_a_number(w: World) -> None:
@@ -781,6 +824,35 @@ def test_t14_two_finished_plans_get_one_question_with_a_number(w: World) -> None
     )
     assert say(w, "notiz Mehr Saft", delay=1).startswith("Zu welchem Vorhaben?")
     assert note(w, one) is note(w, two) is None
+
+
+def test_t14_a_note_without_a_number_never_takes_the_place_of_a_private_one(w: World) -> None:
+    spaced(w)
+    shared = active(w.conn, party(step(due_on=TODAY)))
+    private = active(w.conn, plan("Untersuchung", steps=(step(due_on=TODAY),)), private=True, health=True)
+    reply = say(w, f"erledigt {ids(w, shared)[0]} {ids(w, private)[0]}")
+    assert reply.endswith(NOTE.format(shared))  # the title is said: the plan named last is the private one
+    assert say(w, "notiz Befund erst in zwei Wochen", delay=1).startswith("Zu welchem Vorhaben?")
+    assert note(w, shared) is note(w, private) is None
+
+
+def test_t14_after_an_error_no_note_finds_a_plan(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last write fails: the parent got no reply, so the question for a note was never read."""
+    spaced(w)
+    entry = active(w.conn, party(step(due_on=TODAY)))
+    [number] = ids(w, entry)
+    real = chat_plans._question_after
+
+    def fails(*args: Any) -> None:
+        real(*args)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as m:
+        m.setattr(chat_plans, "_question_after", fails)
+        with pytest.raises(sqlite3.OperationalError):
+            say(w, f"erledigt {number}")
+    assert steps(w, entry)[0].status == "open"
+    assert say(w, "notiz Hallo", delay=1).startswith("Zu welchem Vorhaben?")
 
 
 @pytest.mark.parametrize("text", ["Danke", "Erinnere mich morgen um 15 Uhr an das Paket", "Mehr Kuchen"])
@@ -1165,6 +1237,21 @@ def test_g9_several_steps_without_a_day_or_a_person(w: World) -> None:
     )
 
 
+@pytest.mark.parametrize("name", ["Notiz", "Zeig", "Plan", "🎂"])
+def test_g9_a_parent_with_the_name_of_a_command(w: World, name: str) -> None:
+    """moss never writes "Notiz 31" for a parent: that is the command for a note."""
+    family(w, jonas=name)
+    spaced(w)
+    [number] = ids(w, active(w.conn, party(step("Kuchen backen"))))
+    for member, who in ((M1, "der andere"), (M2, "ich")):
+        reply = say(w, f"Den Kuchen macht {name}", Reading("übergeben", None, None), member=member)
+        if name == "🎂":  # nothing a message can name
+            assert reply.endswith(f"schreib ich, beide oder offen und dahinter {number}.")
+        else:
+            assert reply == f"Meinst du {number} „Kuchen backen“ („Geburtstag Mika“)? Dann schreib: {who} {number}."
+    assert say(w, f"{number} macht {name}") == UNKNOWN_TEXT
+
+
 def test_g9_a_sentence_that_only_begins_with_erledigt_goes_on(w: World) -> None:
     assert say(w, "erledigt sich von selbst") == UNKNOWN_TEXT
 
@@ -1184,7 +1271,8 @@ def test_the_state_and_a_refusal_never_show_their_content(w: World) -> None:
 
 
 MODULES = {name: Path(memory.__file__).with_name(f"{name}.py").read_text(encoding="utf-8")
-           for name in ("auth", "chat_facts", "confirm", "family", "memory", "receipt", "state", "store")}  # fmt: skip
+           for name in ("auth", "chat_facts", "confirm", "family", "memory", "receipt",
+                        "scheduler", "state", "store")}  # fmt: skip
 WRITES = re.compile(r"\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b")
 
 
@@ -1242,7 +1330,11 @@ def changers(source: str, start: str) -> set[str]:
     known, bare = functions(source), {w.split(".")[1]: w for w in WRITERS}
     said = set().union(*(texts(known[name]) for name in reached(source, start)))
     used = set().union(*(named(known[name]) for name in reached(source, start)))
-    return (used & WRITERS) | {bare[text] for text in said & set(bare)}  # getattr(memory, "...")
+    attributes = {
+        n.attr for name in reached(source, start) for n in ast.walk(known[name]) if isinstance(n, ast.Attribute)
+    }
+    # `getattr(memory, "...")`, and a module under another name; not a name that is put together from two strings
+    return (used & WRITERS) | {bare[text] for text in (said | attributes) & set(bare)}
 
 
 def test_only_the_first_way_in_changes_anything() -> None:
@@ -1274,6 +1366,9 @@ def test_the_writers_are_the_real_ones() -> None:
         "_show_proposal(conn, 1, 1, 0)",
         "_note(conn, 1, None, 0)",
         "getattr(confirm, 'ask')",
+        "m = memory; m.change_step(conn, 1, 1, 'done', 0)",
+        "moss.memory.change_step(conn, 1, 1, 'done', 0)",
+        "scheduler.add_reminder(conn, 1, 'x', None)",
         "_done",
     ],
 )
@@ -1296,19 +1391,26 @@ A_COMMAND = re.compile(
 
 
 def by_hand(source: str) -> list[str]:
-    """Where a message is put together past `quote` and `typed`."""
+    """Where a message is put together past `quote` and `typed`, in any of the usual ways to put strings together.
+
+    It does not follow a value through a variable (`t = step.text`, then `f"an {t}"`). For that the replies themselves
+    are read: `check_text` in `test_chat_plans_printed.py`.
+    """
     found = []
     for name, function in functions(source).items():
         for n in ast.walk(function):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value and name != "quote":
                 found.append(f"{name}: a quotation mark")
-            if not isinstance(n, ast.JoinedStr) or name == "typed":
+            sums = isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add | ast.Mod)
+            calls = isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("format", "join")
+            if not (isinstance(n, ast.JoinedStr) or sums or calls) or name == "typed":
                 continue
             inside = {
                 id(x)
                 for call in ast.walk(n)
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                and call.func.id in ("quote", "_quoted", "_cmd", "_dated", "_step_line", "_title", "_day", "_source")
+                and call.func.id in ("quote", "_quoted", "_words", "_cmd", "_dated", "_step_line", "_title", "_day",
+                                     "_source")
                 for x in ast.walk(call)
             }  # fmt: skip
             found += [
@@ -1316,20 +1418,40 @@ def by_hand(source: str) -> list[str]:
                 for x in ast.walk(n)
                 if isinstance(x, ast.Attribute) and x.attr in STORED and id(x) not in inside
             ]
+            if not isinstance(n, ast.JoinedStr):
+                found += [
+                    f"{name}: {m[0]}" for text in texts(n) for m in A_COMMAND.finditer(text) if m.end() == len(text)
+                ]
+                continue
             for part, after in zip(n.values, [*n.values[1:], None], strict=True):
                 if isinstance(part, ast.Constant) and isinstance(after, ast.FormattedValue):
                     found += [f"{name}: {m[0]}" for m in A_COMMAND.finditer(str(part.value))]
     return found
 
 
+# No messages: the texts of the two steps of a check-up are only compared, and two notes become one before it is stored.
+NO_MESSAGE = ["_question_after: occasion", "_question_after: occasion", "_note: text", "_note: note"]
+
+
 def test_no_message_is_put_together_by_hand() -> None:
-    assert by_hand(Path(chat_plans.__file__).read_text(encoding="utf-8")) == []
+    assert by_hand(Path(chat_plans.__file__).read_text(encoding="utf-8")) == NO_MESSAGE
 
 
 @pytest.mark.parametrize(
     "plant",
-    ['f"an {step.text}"', 'f"„{x}“"', 'f"Dann schreib: ja {number}"', 'f"zu {memory.label(e)}"', 'f"erledigt {n}"'],
+    [
+        '"an " + step.text',
+        '"an {}".format(step.text)',
+        '"an %s" % step.text',
+        '" ".join(["an", step.text])',
+        '"Schreib: ja " + str(number)',
+        'f"an {step.text}"',
+        'f"„{x}“"',
+        'f"Dann schreib: ja {number}"',
+        'f"zu {memory.label(e)}"',
+        'f"erledigt {n}"',
+    ],
 )
 def test_null_control_a_message_by_hand_is_found(plant: str) -> None:
     source = Path(chat_plans.__file__).read_text(encoding="utf-8")
-    assert by_hand(f"{source}\n\ndef _planted():\n    return {plant}\n") != []
+    assert by_hand(f"{source}\n\ndef _planted():\n    return {plant}\n") != NO_MESSAGE

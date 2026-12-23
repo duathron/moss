@@ -15,6 +15,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from string import ascii_lowercase
@@ -25,6 +26,7 @@ from moss.cli_text import ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, NOT_YET_TEXT, UNSEEN
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 from moss.store import asking, person_of
+from moss.thinking import NOT_PLANNED
 from moss.visible import MAX_TEXT, is_help
 
 log = logging.getLogger(__name__)
@@ -34,7 +36,6 @@ INTENTS: Final = ("vorhaben", "vorbereiten", "erledigt", "streichen", "übergebe
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _FAR: Final = 183  # days: from here on a day without its year could be taken for the one of another year
 _GUESS: Final = "etwa"  # moss proposed this day, nobody named it
-_TEXT_DAY: Final = "Im Text steht auch "  # so `thinking` (V5) begins its question about a day that is in no step
 
 
 def quote(text: str) -> str:
@@ -117,10 +118,10 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
     questions = lettered(plan)
-    days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(_TEXT_DAY)]
+    days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:
         lines += ["Das kann eine Frist sein, und ich habe keinen Schritt dafür:", *days]
-    optional = [f"{letter}) {quote(q)}" for letter, q in questions.items() if not q.startswith(_TEXT_DAY)]
+    optional = [f"{letter}) {quote(q)}" for letter, q in questions.items() if not q.startswith(NOT_PLANNED)]
     if optional:
         lines += ["Du musst nichts beantworten. Es hilft mir aber:", *optional]
     answers = f"Einplanen: {_cmd('ja', number)}. Nicht einplanen: {_cmd('nein', number)}."
@@ -402,7 +403,8 @@ def _start(text: str) -> str:
 def _command(text: str, parents: Iterable[str]) -> Command | AskBack | None:
     text = _start(text)
     names = (tuple(_words(_one_form(name))) for name in parents)
-    who = {**{name: " ".join(name) for name in names if name}, **_WHO}
+    # a parent with a first name like "Notiz": the command keeps its meaning
+    who = {**{name: " ".join(name) for name in names if name and name[0] not in OPENINGS}, **_WHO}
     first = _FIRST.match(text)
     if first is not None and key(first[1]) in _OPEN:
         got = _opened(_OPEN[key(first[1])], first[2], who)
@@ -1033,8 +1035,8 @@ SHOW_ALL: Final = "Alle Vorhaben mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Laufende Vorhaben mit Nummer zeigt: zeig."  # a note is also for a finished one
 NO_MATCH_TEXT: Final = "Dazu finde ich keinen offenen Schritt."
 ONLY_YOU_TWO: Final = "Übergeben kann ich nur an euch beide."
+ONLY_FOR_YOU: Final = "Dieser Schritt ist nur für dich."
 UNSURE_TEXT: Final = f"Das ist mir nicht eindeutig. {NOTHING_CHANGED} Schreib bitte nur das Wort und die Nummer."
-WHO_TEXT: Final = "ich, beide oder offen"
 # as part V7 writes the two steps of a check-up; a test compares them with a real proposal
 _APPOINTMENT: Final = "Termin für die {} machen"
 _VISIT: Final = "zur {} gehen"
@@ -1139,7 +1141,9 @@ def _checked(
                 asked = _which_day(target.number, day, now, said=bool(got.text))
                 raise _No(f"{quote(step.text)} ({quote(plan.title)}): {asked}")
         if got.word == "wer":
-            owner, parent = _assignee(got.who, member_id, parents)
+            by_name = got.who not in _WHO.values()
+            choices = _choices(conn, member_id, got.numbers, now, parents) if by_name else ""
+            owner, parent = _assignee(got.who, member_id, parents, choices)
             if entry.private and (owner == "both" or (parent is not None and parent.id != member_id)):
                 raise _No(
                     f"{quote(step.text)} gehört zu {quote(plan.title)}, und das ist nur für dich. {NOTHING_CHANGED} "
@@ -1232,11 +1236,12 @@ def _too_early(member_id: int, targets: Sequence[_Target], far: Sequence[_Target
         f"{quote(t.step.text)} ({quote(t.plan.title)}) ist erst am {_day(t.step.due_on, today)} dran." for t in far
     )
     command = _cmd("erledigt", *(t.number for t in far))
-    _note_named(member_id, now, [command])
-    lines = [f"{said} {NOTHING_CHANGED}"]
+    lines, named = [f"{said} {NOTHING_CHANGED}"], [command]
     rest = tuple(t.number for t in targets if t not in far)
     if rest:
-        lines.append(f"Nur das andere: {_cmd('erledigt', *rest)}")
+        named.append(_cmd("erledigt", *rest))
+        lines.append(f"Nur das andere: {named[1]}")
+    _note_named(member_id, now, named)
     return "\n".join([*lines, f"Doch schon erledigt: {command}"])
 
 
@@ -1288,7 +1293,22 @@ def _reschedule(conn: sqlite3.Connection, member_id: int, targets: list[_Target]
     return " ".join(said) + (f"\n{shown}" if shown else "")
 
 
-def _assignee(who: str, member_id: int, parents: Sequence[_Parent]) -> tuple[memory.Owner, _Parent | None]:
+def _choices(
+    conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int, parents: Sequence[_Parent]
+) -> str:
+    """The words that work for all of these steps, for the parent to choose from."""
+    fit = []
+    for who in ("ich", "beide", "offen"):
+        with suppress(_No):
+            _offered(conn, member_id, _cmd("wer", *numbers, who=who), now, parents)
+            fit.append(who)
+    return " oder ".join([", ".join(fit[:-1]), *fit[-1:]])
+
+
+def _assignee(
+    who: str, member_id: int, parents: Sequence[_Parent], choices: str = ""
+) -> tuple[memory.Owner, _Parent | None]:
+    """`choices`: what to say instead of a name that both parents have."""
     if who == "beide":
         return "both", None
     if who == "offen":
@@ -1301,7 +1321,7 @@ def _assignee(who: str, member_id: int, parents: Sequence[_Parent]) -> tuple[mem
         found = [p for p in parents if p.name is not None and " ".join(_words(p.name)) == who]
         found = [p for p in found if p.active] or found  # enrolled again with a new number
     if len(found) > 1:
-        raise _No(f"Da kann ich euch nicht unterscheiden. {NOTHING_CHANGED} Es geht mit: {WHO_TEXT}.")
+        raise _No(f"Da kann ich euch nicht unterscheiden. {NOTHING_CHANGED} Es geht mit: {choices}.")
     if not found:
         raise _No(f"Ein zweiter Elternteil ist bei mir gerade nicht dabei. {NOTHING_CHANGED}")
     if not found[0].active:
@@ -1390,14 +1410,16 @@ def _question_after(member_id: int, done: Sequence[_Target], finished: Sequence[
     others = [t for t in finished if not t.entry.health]
     if not others:
         return None
-    ask = "fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts. Sonst"
+    ask = "merken? Wenn nichts, schreib einfach nichts. Sonst"
     if len(others) > 1:
         ways = ", ".join(f"zu {quote(t.plan.title)}: {_cmd('notiz', t.entry.id, text=GAP)}" for t in others)
-        return f"Was wollt ihr euch {ask} {ways}"
+        return f"Was wollt ihr euch fürs nächste Jahr {ask} {ways}"
     [one] = others
-    _state(member_id).here = _Last(now, note_for=one.entry.id)
+    if len(finished) == 1:  # else a note without a number could be meant for the plan that is not asked about
+        kept = _state(member_id)
+        kept.here = replace(kept.here, at=now, note_for=one.entry.id)
     who = "willst du dir" if one.entry.private else "wollt ihr euch"
-    return f"Was {who} {ask}: {_cmd('notiz', one.entry.id, text=GAP)}"
+    return f"Was {who} zu {quote(one.plan.title)} fürs nächste Jahr {ask}: {_cmd('notiz', one.entry.id, text=GAP)}"
 
 
 def _is_health(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
@@ -1577,7 +1599,7 @@ def _by_words(
     hits = next((m for m in (find_steps(words, group) for group in groups) if m.steps), None)
     if hits is None:
         return NO_MATCH_TEXT
-    write, missing = _writer(intent, words, when, now, parents)
+    write, missing = _writer(intent, words, when, now, parents, member_id)
     commands, steps, refused = [], [], []
     for step in hits.steps:
         if step.number is None:
@@ -1595,14 +1617,16 @@ def _by_words(
     if not missing:
         _note_named(member_id, now, commands)
     more = [f"Es gibt noch mehr. {SHOW_ALL}"] if hits.more else []
+    numbers = [step.number for step in steps if step.number is not None]
+    choices = _choices(conn, member_id, numbers, now, parents) if missing == "who" else ""
     if len(commands) > 1:
-        how = {"day": " Schreib den Tag dahinter.", "who": f" Schreib {WHO_TEXT} und dahinter die Nummer."}
+        how = {"day": " Schreib den Tag dahinter.", "who": f" Schreib {choices} und dahinter die Nummer."}
         lines = [f"{offer}: {quote(step.text)}" for offer, step in zip(commands, steps, strict=True)]
         return "\n".join([f"Was davon?{how.get(missing, '')}", *lines, *more])
     [step], [offer] = steps, commands
     how = {
         "day": f"schreib den Tag dahinter: {offer}",
-        "who": f"schreib {WHO_TEXT} und dahinter {offer}.",
+        "who": f"schreib {choices} und dahinter {offer}.",
     }
     dot = f"schreib: {offer.rstrip('.')}."
     return " ".join(
@@ -1611,7 +1635,7 @@ def _by_words(
 
 
 def _writer(
-    intent: str, words: str, when: str, now: int, parents: Sequence[_Parent]
+    intent: str, words: str, when: str, now: int, parents: Sequence[_Parent], me: int
 ) -> tuple[Callable[[int], str], Literal["", "day", "who"]]:
     """How to write the command for a step, and what of it nobody has said."""
     if intent == "erledigt":
@@ -1625,12 +1649,26 @@ def _writer(
         to = _typed_day(day.day, now)
         return lambda n: _cmd("verschiebe", n, text=to), ""
     said = _words(words)
-    names = [p.name for p in parents if p.name is not None and {*_words(p.name)} <= {*said}]
+    names = [_typed_name(p, parents, me) for p in parents if p.name is not None and _is_said(p.name, said)]
     roles = [who for who, signs in (("beide", {"beide", "wir", "uns"}), ("ich", {"ich", "mir"})) if signs & {*said}]
     doers = names or roles
     if len(doers) != 1:
         return str, "who"
     return lambda n: _cmd("wer", n, who=doers[0]), ""
+
+
+def _is_said(name: str, said: Sequence[str]) -> bool:
+    words = {*_words(name)}
+    return bool(words) and words <= {*said}
+
+
+def _typed_name(parent: _Parent, parents: Sequence[_Parent], me: int) -> str:
+    """How moss writes this parent into a command. A first name that is a command itself ("Notiz") cannot be typed."""
+    name = parent.name or ""
+    got = command(_cmd("wer", 1, who=name), [p.name for p in parents if p.name is not None])
+    if got == Command("wer", (1,), who=" ".join(_words(name))):
+        return name
+    return "ich" if parent.id == me else "der andere"
 
 
 def _offered(conn: sqlite3.Connection, member_id: int, offer: str, now: int, parents: Sequence[_Parent]) -> str:
@@ -1673,7 +1711,8 @@ def _not_a_command(
     at = memory.find_step(conn, member_id, int(m[2]))
     if at is None or _why_closed(_Target(*at), now) is not None:
         return None
-    return f"{ONLY_YOU_TWO} Schreib {WHO_TEXT} vor die Nummer."
+    choices = _choices(conn, member_id, [int(m[2])], now, parents)
+    return f"{ONLY_FOR_YOU if at[0].private else ONLY_YOU_TWO} Schreib {choices} vor die Nummer."
 
 
 def _answers_v9(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
@@ -1691,7 +1730,8 @@ def _ask_back(conn: sqlite3.Connection, member_id: int, got: AskBack, now: int, 
     if got.missing == "number":
         return f"Welcher Schritt? Schreib {got.word} und dahinter seine Nummer. {SHOW_ALL}"
     if got.missing == "text":
-        return f"Was soll ich mir merken? Schreib es dahinter: {_cmd('notiz', *got.numbers, text=GAP)}"
+        about = "".join(f" zu {quote(memory.label(_for_note(conn, member_id, n, now).content))}" for n in got.numbers)
+        return f"Was soll ich mir{about} merken? Schreib es dahinter: {_cmd('notiz', *got.numbers, text=GAP)}"
     if not got.offers:
         return UNSURE_TEXT
     kept: list[tuple[str, str]] = []
@@ -1775,14 +1815,19 @@ def claim(
         if got.word == "zeig":
             return _show(conn, member_id, got.numbers[0], now) if got.numbers else _overview(conn, member_id, now)
         _state(member_id).renumbered.clear()
+        if typed(got) in named:  # of several commands in one answer each one counts, one after the other
+            _state(member_id).here = _Last(now, named=named - {typed(got)})
         with memory._transaction(conn):
             said = _changed(conn, member_id, got, now, named, parents)
         _newer.update(_state(member_id).renumbered)  # only now: a refused command has renumbered nothing
         return said
     except _No as no:
         return no.reply
-    except memory.EntryError:
-        return ENTRY_FAILED_TEXT
+    except BaseException as exc:  # nothing was stored, so nothing of the answer counts for the next message
+        _state(member_id).here = _Last()
+        if isinstance(exc, memory.EntryError):
+            return ENTRY_FAILED_TEXT
+        raise
 
 
 def handle(

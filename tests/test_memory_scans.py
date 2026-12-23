@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import pytest
+from test_llm_scans import CLAUDE_CALLERS
 
 import moss
 
@@ -60,6 +61,36 @@ def references(tree: ast.Module) -> list[tuple[str, str]]:
     return found
 
 
+def asks_claude(tree: ast.Module) -> set[ast.AST]:
+    """Every `claude.ask` that is the door: `from moss import claude`, and the name is nothing else in the file."""
+    bound = [node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)]
+    doors = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom | ast.Import):
+            for alias in node.names:
+                door = isinstance(node, ast.ImportFrom) and (node.module, node.level) == ("moss", 0)
+                if door and (alias.name, alias.asname) == ("claude", None):
+                    doors += 1
+                else:
+                    bound.append(alias.asname or alias.name)
+        if isinstance(node, ast.alias):
+            continue
+        # an argument, a function, a class, an exception, a capture of `match`, and `global`
+        bound += [getattr(node, field) for field in ("arg", "name", "rest") if isinstance(getattr(node, field, 0), str)]
+        bound += node.names if isinstance(node, ast.Global | ast.Nonlocal) else []
+    if not doors or "claude" in bound or "*" in bound:
+        return set()
+    return {
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr == "ask"
+        and isinstance(node.ctx, ast.Load)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "claude"
+    }
+
+
 def call_problems(files: dict[str, str]) -> list[str]:
     out = []
     for name, source in files.items():
@@ -67,13 +98,14 @@ def call_problems(files: dict[str, str]) -> list[str]:
         for ref, where in references(tree):
             if ref in HOMES and (name, where) not in HOMES[ref]:
                 out.append(f"{name}: {ref} in {where}")
+        door = asks_claude(tree) if "ask" in CLAUDE_CALLERS.get(name, ()) else set()
         for node in ast.walk(tree):
             asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
                 isinstance(node, ast.ImportFrom)
                 and any(a.name == "ask" for a in node.names)
                 and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
             )
-            if asks and name not in CHAT_MODULES:
+            if asks and node not in door and name not in CHAT_MODULES:
                 out.append(f"{name}: ask")
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
                 if any(isinstance(a, ast.Constant) and a.value in {*HOMES, "ask"} for a in node.args):
@@ -181,6 +213,59 @@ def test_t2_null_control_a_function_without_a_person_is_found(plant: str) -> Non
 def test_t2_a_function_with_a_person_is_fine() -> None:
     plant = "def all_plans(conn, *, viewer):\n    return ()\n"
     assert person_problems(real_sources()["memory.py"] + "\n\n" + plant) == []
+
+
+CALLER = "from moss import claude, confirm\n\n\ndef f(d, t):\n    return claude.ask(d, 'durchdenken', t, 0)\n"
+
+
+@pytest.fixture
+def thinking_may_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(CLAUDE_CALLERS, "thinking.py", frozenset({"ask"}))
+
+
+@pytest.mark.usefixtures("thinking_may_ask")
+def test_a_named_caller_may_ask_claude() -> None:
+    assert call_problems({"thinking.py": CALLER}) == []
+
+
+@pytest.mark.usefixtures("thinking_may_ask")
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "confirm.ask(c, 1, 'forget', 0, entry_id=1)\n",
+        "from moss.claude import ask\n",
+        "from moss.claude import ask as go\n",
+        "claude = confirm\n",
+        "from moss import confirm as claude\n",
+        "import moss.confirm as claude\n",
+        "from moss.other import *\n",
+        "from moss import claude as c\nc.ask(1)\n",
+        "import moss.claude\nmoss.claude.ask(1)\n",
+        "def g(claude):\n    claude.ask(1)\n",
+        "def claude():\n    pass\n",
+        "for claude in (confirm,):\n    claude.ask(1)\n",
+        "try:\n    pass\nexcept ValueError as claude:\n    pass\n",
+        "match confirm:\n    case claude:\n        pass\n",
+        "match confirm:\n    case {**claude}:\n        pass\n",
+        "def g():\n    global claude\n",
+        "claude.ask = confirm.put\n",
+        "getattr(claude, 'ask')(1)\n",
+        "getattr(confirm, 'ask')(1)\n",
+    ],
+)
+def test_null_control_every_other_ask_is_found(plant: str) -> None:
+    assert len(call_problems({"thinking.py": CALLER + "\n\n" + plant})) >= 1
+
+
+@pytest.mark.usefixtures("thinking_may_ask")
+def test_null_control_a_file_outside_the_list_may_not_ask_claude() -> None:
+    assert call_problems({"scheduler.py": CALLER}) == ["scheduler.py: ask"]
+    assert call_problems({"thinking.py": CALLER.replace("claude, ", "")}) == ["thinking.py: ask"]  # not imported
+
+
+def test_null_control_a_caller_named_for_something_else_may_not_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(CLAUDE_CALLERS, "thinking.py", frozenset({"MODEL"}))
+    assert call_problems({"thinking.py": CALLER}) == ["thinking.py: ask"]
 
 
 # ---- only `chat.respond` answers ----

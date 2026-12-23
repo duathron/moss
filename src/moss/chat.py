@@ -48,6 +48,7 @@ from moss.cli_text import (
     HEALTH_TEXT,
     HELP_TEXT,
     HOUR_OR_HOUSE_TEXT,
+    LAPSED_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
@@ -326,7 +327,9 @@ def respond(
         # "Der Vorschlag bleibt offen." is no answer to a message that was taken up, and a word is no proposal
         word = answered.outcome == "dropped" and answered.about == "word"
         if answered.lost != "activate" or not (claimed or word):
-            reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
+            # the command may have changed something: "Nichts geändert." above its reply would be wrong
+            said = LAPSED_TEXT if claimed and answered.lost in STEP_TEXTS else UNDONE_TEXTS[answered.lost]
+            reply = f"{said}\n{reply}"
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not is_help_text:

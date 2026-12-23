@@ -107,6 +107,7 @@ UNDONE_TEXTS = {
     "drop": "Nichts geändert.",
     "assign": "Nichts geändert.",
 }
+LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Erledigt: „{text}“. Danke."
 OPEN_NOTE = " Noch offen: {n}."

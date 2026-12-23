@@ -24,7 +24,7 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB\n"
+USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {claude}]\n"
 
 
 def env(**extra: str) -> dict[str, str]:
@@ -361,13 +361,14 @@ def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(entry.chat, "respond", lambda *a: (calls.append(a), "reply")[1])  # no `engine` is given
+    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: (calls.append((*a, engine)), "reply")[1])
     stdio(monkeypatch)
     assert entry.main() == 0
     msg = Inbound(Sender("cli", "local"), "ja")
     assert seen["respond"](Member(7351, "parent"), msg) == "reply"  # type: ignore[operator]
     assert len(calls) == 1
-    got_conn, member_id, got_msg, now = calls[0]
+    got_conn, member_id, got_msg, now, engine = calls[0]
+    assert engine is None  # no switch
     assert (got_conn, member_id, got_msg) == (conn, 7351, msg)
     assert isinstance(now, datetime)
     assert now.tzinfo is TZ
@@ -627,18 +628,27 @@ def test_b35c_in_quiet_hours_only_absence(tmp_path: Path) -> None:
         assert (second, nudges, third) == (b"", [], b"")
 
 
-# --- part V4a: moss runs by code alone until the switch for Claude (part V4c) ---
+# --- without the switch for Claude moss runs by code alone (with it: `test_access_start.py`) ---
 # This file imports nothing of the model stack (`moss.claude`, `moss.brain`, `llm_world`), so the N9 scan (row S9) does
 # not list it and `subprocess` stays allowed here (`S603`).
 
 
 @pytest.mark.parametrize(
-    "extra", [["--llm", "ollama"], ["--llm", "off"], ["--llm-url", "http://127.0.0.1:1"], ["--llm-release", "r.json"]]
+    ("extra", "message"),
+    [
+        (["--llm", "ollama"], "argument --llm: invalid choice: 'ollama' (choose from 'claude')"),
+        (["--llm", "off"], "argument --llm: invalid choice: 'off' (choose from 'claude')"),
+        (["--llm-url", "http://127.0.0.1:1"], "unrecognized arguments: --llm-url http://127.0.0.1:1"),
+        (["--llm-release", "r.json"], "unrecognized arguments: --llm-release r.json"),
+    ],
 )
-def test_the_old_model_switches_are_unknown_and_stop_before_the_store(extra: list[str]) -> None:
+def test_the_old_model_switches_are_unknown_and_stop_before_the_store(extra: list[str], message: str) -> None:
     p = run_moss(["--channel", "cli", "--db", "/nonexistent-dir/m.db", *extra])
-    message = f"moss: error: unrecognized arguments: {' '.join(extra)}\n"
-    assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + message.encode())  # not 3: no store
+    assert (p.returncode, p.stdout, p.stderr) == (
+        2,
+        b"",
+        USAGE + f"moss: error: {message}\n".encode(),
+    )  # not 3: no store
 
 
 def test_a_sentence_only_a_model_could_read_is_not_understood_and_stderr_stays_empty(tmp_path: Path) -> None:
@@ -667,3 +677,20 @@ def test_e6_scan_every_process_of_this_file_gets_its_stdin() -> None:
 def test_e6_scan_null_control() -> None:
     assert runs_without_stdin("import subprocess\nsubprocess.run(['x'])\nsubprocess.Popen(['x'])\n") == [2, 3]
     assert runs_without_stdin("subprocess.run(['x'], stdin=0)\nsubprocess.run(['x'], input=b'')\n") == []
+
+
+def test_the_thinking_script_runs_every_situation_without_a_call() -> None:
+    root = Path(__file__).parent.parent
+    run = subprocess.run(
+        [sys.executable, "-I", str(root / "scripts" / "thinking_cases.py"), "--stored"],
+        input=b"",
+        capture_output=True,
+        timeout=25,
+        env=env(),
+        check=False,
+    )
+    out = run.stdout.decode()
+    assert run.returncode in (0, 1) and run.stderr == b""  # 1: an answer is missing
+    heads = [line.split(",")[0] for line in out.splitlines() if ", Lauf " in line]
+    assert heads == ["W1", "W2", "W3", "W4", "W5", "P1", "P2", "P3", "P4", "P5", "P6"]
+    assert "Bisher ausgegeben: " in out

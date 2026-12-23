@@ -1,7 +1,8 @@
 """Part 1d-2, task 4: the wiring (rows C7, E1-E5, E9 in-process, E10-E15 of the plan).
 
-`chat.respond(..., engine=)` hands the sentence path to `brain.understand`; `__main__` builds no engine until part
-V4c. The door is a real one with a scripted transport. The real entry point runs in `test_smoke.py`.
+`chat.respond(..., engine=)` hands the sentence path to `brain.understand`; `__main__` builds an engine
+only behind its switch (`test_access_start.py`). The door is a real one with a scripted transport. The real entry point
+runs in `test_smoke.py`.
 """
 
 import io
@@ -501,7 +502,7 @@ def refuse_connect(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     return attempts
 
 
-def test_e5_the_entry_builds_no_engine_and_connects_nowhere(
+def test_e5_without_the_switch_the_entry_builds_no_engine_and_connects_nowhere(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     attempts = refuse_connect(monkeypatch)
@@ -515,7 +516,7 @@ def test_e5_the_entry_builds_no_engine_and_connects_nowhere(
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
     assert entry.main() == 0
     seen["respond"](Member(M1, "parent"), Inbound(CLI_LOCAL, "ja"))
-    assert calls == [{}]
+    assert calls == [{"engine": None}]
     assert attempts == []
     assert capsys.readouterr().err == ""
 

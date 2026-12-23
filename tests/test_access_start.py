@@ -5,6 +5,7 @@ under `.config/moss` that is opened and each try to reach the network, and repla
 This file imports nothing of the model stack, so `subprocess` is allowed here. Synthetic data only (Familie Muster).
 """
 
+import ast
 import json
 import os
 import py_compile
@@ -109,6 +110,11 @@ class World:
         path = self.config / name
         path.write_bytes(data.encode() if isinstance(data, str) else data)
         path.chmod(mode)
+
+    def with_due_reminder(self) -> None:
+        due = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat(timespec="seconds")
+        admin = ("-m", "moss.admin", "--db", self.db, "add-reminder", "--member", "1", "--at", due)
+        assert self.python(*admin, data="Zahnarzt Muster\n").returncode == 0
 
     def with_key(self) -> None:
         self.private("claude.env", f"MOSS_CLAUDE_KEY={KEY}\n")
@@ -217,13 +223,117 @@ def test_without_a_valid_release_claude_is_not_asked_and_reminders_go_out(world:
         path.mkdir()
     elif state == "pipe":
         os.mkfifo(path, 0o600)
-    due = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat(timespec="seconds")
-    admin = ("-m", "moss.admin", "--db", world.db, "add-reminder", "--member", "1", "--at", due)
-    assert world.python(*admin, data="Zahnarzt Muster\n").returncode == 0
+    world.with_due_reminder()
     done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
     assert not understands(done) and done.stdout.startswith("Erinnerung: Zahnarzt Muster\n")
     assert done.stderr == f"{NO_RELEASE}\n"  # one sentence, no path, no value, no reason
     assert not [line for line in world.seen() if not line.startswith("file ")]
+
+
+CLOSED = "import os, sys; os.close(int(sys.argv[1])); os.execv(sys.executable, [sys.executable, *sys.argv[2:]])"
+
+
+@pytest.mark.parametrize("extra", [(), ("--llm", "claude")])
+def test_with_stderr_closed_at_the_start_no_line_reaches_the_chat(world: World, extra: tuple[str, ...]) -> None:
+    world.with_due_reminder()
+    said = world.moss(*extra, data="Hilfe\n").stdout
+    world.with_due_reminder()
+    done = world.python("-c", CLOSED, "2", "-m", "moss", "--channel", "cli", "--db", world.db, *extra, data="Hilfe\n")
+    assert said.startswith("Erinnerung: Zahnarzt Muster\n") and "moss: " not in said
+    assert (done.returncode, done.stdout, done.stderr) == (0, said, "")
+
+
+def test_with_stderr_closed_a_start_error_does_not_reach_the_chat(world: World) -> None:
+    done = world.python("-c", CLOSED, "2", "-m", "moss", "--channel", "cli", "--db", "/nonexistent-dir/m.db")
+    assert (done.returncode, done.stdout, done.stderr) == (3, "", "")
+
+
+@pytest.mark.parametrize("stream", ["0", "1"])
+def test_without_a_chat_moss_does_not_start_and_no_reminder_is_lost(world: World, stream: str) -> None:
+    """A reminder written to /dev/null would count as sent."""
+    world.with_due_reminder()
+    done = world.python("-c", CLOSED, stream, "-m", "moss", "--channel", "cli", "--db", world.db)
+    assert done.returncode == 1 and done.stdout == ""
+    assert world.moss().stdout == "Erinnerung: Zahnarzt Muster\n"
+
+
+@pytest.mark.parametrize("home", ["~", "~unknown-muster", "", "relative", "/dev/null"])
+def test_an_odd_home_does_not_stop_the_reminders(world: World, home: str) -> None:
+    world.with_due_reminder()
+    done = world.moss("--llm", "claude", data=f"{SENTENCE}\n", HOME=home)
+    assert done.returncode == 0 and done.stdout.startswith("Erinnerung: Zahnarzt Muster\n")
+    assert not understands(done) and "Traceback" not in done.stderr
+    assert {line[:6] for line in done.stderr.splitlines()} == {"moss: "}
+
+
+# Raises at one statement of `access.py`, in a real start with everything in place.
+RAISE_AT = """
+import runpy, sys
+line = int(sys.argv.pop(1))
+sys.path.append(sys.argv.pop(1))
+def trace(frame, event, arg):
+    if not frame.f_code.co_filename.endswith("/moss/access.py") or frame.f_code.co_name == "<module>":
+        return None
+    if event == "line" and frame.f_lineno == line:
+        sys.settrace(None)
+        open(sys.path[-1] + "/raised", "w").close()
+        raise KeyError("geheim")
+    return trace
+sys.settrace(trace)
+sys.argv[0] = "moss"
+runpy.run_module("moss", run_name="__main__", alter_sys=True)
+"""
+
+
+def statements() -> list[int]:
+    """The first line of every statement of `access.py` that runs in a start, but for the two handlers."""
+    tree = ast.parse((SRC / "moss" / "access.py").read_text())
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    handlers = {id(n) for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) for n in ast.walk(h)}
+    docs = {id(f.body[0]) for f in functions}
+    return sorted(
+        node.lineno
+        for f in functions
+        for node in ast.walk(f)
+        if isinstance(node, ast.stmt) and not isinstance(node, ast.Try) and node is not f
+        if id(node) not in handlers | docs
+    )
+
+
+@pytest.mark.parametrize("index", range(len(statements())))
+def test_an_error_at_any_statement_of_the_access_stops_no_reminder(world: World, index: int) -> None:
+    line, args = str(statements()[index]), ("--channel", "cli", "--db", world.db, "--llm", "claude")
+    world.with_key()
+    raised = 0
+    for released in (False, True):  # not every line is reached in both
+        if released:
+            world.with_release()
+        world.with_due_reminder()
+        done = world.python("-c", RAISE_AT, line, str(world.root), *args, data=f"{SENTENCE}\n")
+        assert done.returncode == 0 and "Erinnerung: Zahnarzt Muster\n" in done.stdout
+        assert "geheim" not in done.stderr and "Traceback" not in done.stderr
+        if (world.root / "raised").exists():
+            (world.root / "raised").rename(world.root / f"raised-{released}")
+            raised += 1
+            assert not understands(done)
+            assert {NO_RELEASE, "moss: Claude lässt sich nicht einrichten. Alles andere läuft."} & set(
+                done.stderr.splitlines()
+            )
+    assert raised
+
+
+def test_an_error_in_the_first_hash_stops_no_reminder(world: World) -> None:
+    world.with_key()
+    world.with_release()
+    world.with_due_reminder()
+    (world.package / "wordlists" / ".DS_Store").write_bytes(b"x")  # stops the hash
+    done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
+    assert done.returncode == 0 and done.stdout.startswith("Erinnerung: Zahnarzt Muster\n")
+    assert not understands(done) and done.stderr == f"{NO_RELEASE}\n"
+
+
+def test_the_scan_of_the_statements_finds_them() -> None:
+    assert len(statements()) >= 14
 
 
 def test_a_closed_stderr_does_not_stop_moss(world: World) -> None:
@@ -277,6 +387,53 @@ def test_old_byte_code_does_not_run_behind_the_switch(world: World, name: str) -
     assert "old code" in null.stderr  # null control: Python itself does take the old code
     done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
     assert understands(done) and "old code" not in done.stderr
+
+
+def test_a_measured_file_that_arrives_after_the_old_one_was_loaded_gives_no_release(world: World) -> None:
+    """The start loads an unmeasured `parse.py`; the measured one is there before the release is checked."""
+    world.with_key()
+    world.with_release()
+    path = world.package / "parse.py"
+    measured = path.read_bytes()
+    path.write_bytes(measured + b"# not measured\n")
+    with (world.package / "scheduler.py").open("a") as handle:  # no file a release is bound to
+        handle.write(f"\nwith open({str(path)!r}, 'wb') as _edit:\n    _edit.write({measured!r})\n")
+    done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
+    assert path.read_bytes() == measured
+    assert not understands(done) and done.stderr == f"{NO_RELEASE}\n"
+    assert understands(world.moss("--llm", "claude", data=f"{SENTENCE}\n"))  # the next start reads it
+
+
+def test_a_file_that_changes_before_it_is_loaded_gives_no_release(world: World) -> None:
+    """The measured files are hashed, then `parse.py` changes, then it is loaded."""
+    world.with_key()
+    world.with_release()
+    path = world.package / "parse.py"
+    first = world.package / "access.py"  # no file a release is bound to
+    first.write_text(f"with open({str(path)!r}, 'ab') as _edit:\n    _edit.write(b'# later\\n')\n" + first.read_text())
+    done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
+    assert path.read_bytes().endswith(b"# later\n")
+    assert not understands(done) and done.stderr == f"{NO_RELEASE}\n"
+
+
+def test_every_file_of_the_release_is_loaded_before_the_second_hash(world: World) -> None:
+    code = (
+        "import sys, moss.__main__; from moss import release; "
+        "names = {n.removesuffix('.py').removesuffix('/__init__').replace('/', '.') "
+        "for n in release.bound_files() if n.endswith('.py')} - {'__init__'}; "
+        "print(len(names), sorted(n for n in names if 'moss.' + n not in sys.modules))"
+    )
+    count, missing = world.python("-c", code).stdout.split(" ", 1)
+    assert int(count) >= 8 and missing == "[]\n"
+
+
+@pytest.mark.parametrize("name", ["parse", "words", "privacy", "claude", "scheduler"])
+def test_one_module_loaded_with_the_cache_gives_no_release(world: World, name: str) -> None:
+    world.with_key()
+    world.with_release()
+    code = f"import moss.{name}, runpy, sys; sys.argv[0] = 'moss'; runpy.run_module('moss', run_name='__main__')"
+    done = world.python("-c", code, "--channel", "cli", "--db", world.db, "--llm", "claude", data=f"{SENTENCE}\n")
+    assert not understands(done) and done.stderr == f"{NO_RELEASE}\n"
 
 
 def test_the_second_start_is_released_like_the_first(world: World) -> None:

@@ -313,6 +313,8 @@ MAY_NAME = {
         "multiprocessing.connection.Connection": 1,  # only as the type of the pipe's end
         "multiprocessing.get_context": 1,
     },
+    # looks how every loaded module of moss was loaded
+    "access.py": {"sys.modules.items": 1},
     # loads its sibling `eval_filter.py` from its path
     "scripts/make_filter_set.py": {
         "importlib.util": 0,
@@ -697,6 +699,49 @@ def test_v2c_a_measuring_script_with_the_name_stays_green(monkeypatch: pytest.Mo
     files = shipped()
     files[rel] = (files[rel][0] + "\nfrom moss.claude import measuring_door\nmeasuring_door('k', print, x)\n", ())
     assert caller_problems(files) == reach_problems(files) == measuring_problems(files) == []
+
+
+# They name the run for the filter, and the scan of the callers keeps them away from the door.
+FILTER_ONLY = frozenset({"privacy.py", "scripts/filter_case.py"})
+
+
+def asks_to_understand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file that could ask the door for the run "verstehen": the door does not know the release, `brain` does.
+
+    The name of the run as a text, `brain.RUN`, or the list of all runs in `privacy.py`.
+    """
+    bad = []
+    for rel, (text, package) in files.items():
+        imported, used = reached(text, package)
+        texts = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant)}
+        names = {"moss.brain.RUN", "moss.privacy.RUNS", "moss.brain.*", "moss.privacy.*"} & (imported | set(used))
+        if rel not in {"brain.py", *FILTER_ONLY} and ("verstehen" in texts or names):
+            bad.append(rel)
+    return sorted(bad)
+
+
+def test_d15_only_the_brain_asks_for_the_run_that_needs_a_release() -> None:
+    assert asks_to_understand(shipped()) == []
+    assert not FILTER_ONLY & CLAUDE_CALLERS.keys()
+
+
+@pytest.mark.parametrize("rel", ["access.py", "chat.py", "chat_facts.py", "scripts/claude_call.py"])
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "ask(engine.door, 'verstehen', filtered, today)\n",
+        "RUN = 'verstehen'\n",
+        "from moss.brain import RUN\n",
+        "from moss import brain\nask(engine.door, brain.RUN, filtered, today)\n",
+        "from moss import brain as b\nx = getattr(b, 'RUN')\n",
+        "from moss.brain import *\n",
+        "from moss.privacy import RUNS\nask(engine.door, RUNS[0], filtered, today)\n",
+    ],
+)
+def test_d15_null_control_every_way_to_the_run_is_found(rel: str, plant: str) -> None:
+    files = shipped()
+    files[rel] = (files[rel][0] + "\n" + plant, files[rel][1])
+    assert asks_to_understand(files) == [rel]
 
 
 def users_of_measuring_scripts(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
@@ -1090,8 +1135,8 @@ def test_w16_null_control_an_exact_exception_covers_nothing_else(rel: str, name:
 
 def test_w16_every_exact_exception_is_needed_and_belongs_to_one_file() -> None:
     for rel, names in MAY_NAME.items():
-        source = (SCRIPTS.parent / rel).read_text()
-        imported, used = reached(source, ())
+        source = (SCRIPTS.parent if rel.startswith("scripts/") else SRC).joinpath(rel).read_text()
+        imported, used = reached(source, package_from(rel))
         assert {n: used[n] for n in names if n in imported | set(used)} == names
         assert reaches_around(source, "scripts/eval_core.py") != []
 

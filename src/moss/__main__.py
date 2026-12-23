@@ -9,10 +9,22 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-if __name__ == "__main__" and any(word.startswith("--llm") for word in sys.argv):
-    # Before the rest of moss is loaded: its code comes from the source files, never from an old cache file. The release
-    # is bound to the source, and without this line it does not count (`access`).
-    sys.pycache_prefix = os.devnull
+hashed: str | None = None  # the source files as they were before the rest of moss was loaded
+if __name__ == "__main__":
+    # If 0, 1 or 2 was closed at the start, the next file that is opened, or a line for stderr, would take its place.
+    while (_free := os.open(os.devnull, os.O_RDWR)) < 3:
+        pass
+    os.close(_free)
+    if sys.stderr is None:
+        sys.stderr = open(2, "w", closefd=False)
+    if any(word.startswith("--llm") for word in sys.argv):
+        # The code comes from the source files, never from an old cache file. The release is bound to the source, and
+        # without these lines it does not count (`access`).
+        sys.pycache_prefix = os.devnull
+        with contextlib.suppress(Exception):
+            from moss import release
+
+            hashed = release.src_sha256()
 
 from moss import access, chat, scheduler, words
 from moss.app import run
@@ -37,8 +49,8 @@ def wall_clock() -> datetime:
 
 
 def say(line: str) -> None:
-    """One line for whoever runs moss. A closed stderr must not cost a reminder."""
-    with contextlib.suppress(OSError, ValueError):
+    """One line for whoever runs moss. A broken stderr must not cost a reminder."""
+    with contextlib.suppress(Exception):
         print(line, file=sys.stderr, flush=True)
 
 
@@ -53,7 +65,7 @@ def main() -> int:
     sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
     sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     try:
-        engine = access.open_engine(say, wall_clock) if args.llm else None
+        engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
         cli = CliChannel()
         rc = run(
             cli,

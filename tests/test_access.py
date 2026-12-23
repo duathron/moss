@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,12 +10,16 @@ from release_world import valid_artifact
 
 from moss import access, brain, claude, release
 
+LIVE = release.src_sha256()
 
-def engine_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[brain.Engine | None, list[str]]:
+
+def engine_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, early: str | None = LIVE
+) -> tuple[brain.Engine | None, list[str]]:
     monkeypatch.setattr(claude, "_open_door", None)
     monkeypatch.setenv("HOME", str(tmp_path))
     said: list[str] = []
-    return access.open_engine(said.append, lambda: None), said  # type: ignore[arg-type, return-value]
+    return access.open_engine(said.append, lambda: None, early), said  # type: ignore[arg-type, return-value]
 
 
 def test_f46_the_access_is_there_for_thinking_without_a_release(
@@ -50,23 +55,39 @@ def test_a_door_that_cannot_be_opened_does_not_stop_moss(tmp_path: Path, monkeyp
     assert said == [access.NO_DOOR]
 
 
-def test_the_release_counts_only_for_code_that_was_loaded_without_the_cache(
+def modules(**over: Any) -> SimpleNamespace:
+    """`sys` with some modules of moss, all loaded without the cache; `None` in `over` is a module without a spec."""
+    cached = {"moss": "/moss/__pycache__/x.pyc", "moss.brain": "/dev/null/x.pyc", "moss.parse": "/dev/null/y.pyc"}
+    specs = {name: SimpleNamespace(cached=path) for name, path in cached.items()} | {"json": None} | over
+    return SimpleNamespace(modules={name: SimpleNamespace(__spec__=spec) for name, spec in specs.items()})
+
+
+def test_the_release_counts_only_for_modules_that_were_loaded_without_the_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / ".config" / "moss" / "claude-release.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(valid_artifact(prompt_hash=brain.request_hash())))
     path.chmod(0o600)
-    for module in (brain, release):
-        monkeypatch.setattr(module.__spec__, "cached", "/dev/null/moss/x.pyc")
+    monkeypatch.setattr(access, "sys", modules())
     engine, said = engine_of(tmp_path, monkeypatch)
     assert engine is not None and engine.released is True and said == ["moss: claude off until restart: key"]
-    for cached in (None, "/moss/__pycache__/x.pyc", "/dev/nullx/x.pyc"):
-        for module in (brain, release):
-            with monkeypatch.context() as patch:
-                patch.setattr(module.__spec__, "cached", cached)
-                engine, _ = engine_of(tmp_path, patch)
-                assert engine is not None and engine.released is False
+    old = [SimpleNamespace(cached=cached) for cached in (None, "/moss/__pycache__/x.pyc", "/dev/nullx/x.pyc")]
+    for spec in (None, *old):
+        monkeypatch.setattr(access, "sys", modules(**{"moss.parse": spec}))
+        engine, _ = engine_of(tmp_path, monkeypatch)
+        assert engine is not None and engine.released is False
+
+
+@pytest.mark.parametrize("early", [None, "", "e" * 64])
+def test_without_the_same_hash_from_before_the_loading_there_is_no_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, early: str | None
+) -> None:
+    monkeypatch.setattr(access, "sys", modules())
+    monkeypatch.setattr(release, "read_artifact", lambda path, private: b"")
+    monkeypatch.setattr(release, "check", lambda *a: release.Release("m", "p", "s", "synthetic", 142))
+    assert engine_of(tmp_path, monkeypatch)[0].released is True  # type: ignore[union-attr]
+    assert engine_of(tmp_path, monkeypatch, early)[0].released is False  # type: ignore[union-attr]
 
 
 def test_the_fixed_lines_carry_nothing_but_words() -> None:

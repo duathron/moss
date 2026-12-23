@@ -579,7 +579,9 @@ CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "thinking.py": frozenset({"OFF", "Answer", "Door", "Failed", "_Abort", "_strict_loads", "ask"}),
-    "scripts/thinking_cases.py": frozenset({"RUN_SETTINGS", "Answer", "Door", "Failed", "ask", "request_bytes"}),
+    "scripts/thinking_cases.py": frozenset(
+        {"RUN_SETTINGS", "Answer", "Door", "Failed", "ask", "measuring_door", "request_bytes"}
+    ),
     "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
 }
 # `from moss import claude`, so that the scan of the memory can tell `claude.ask` from `confirm.ask`. The module is

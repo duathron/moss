@@ -1362,6 +1362,19 @@ def test_f26_whatever_claude_returns_a_shared_deadline_stays(
     assert kept
 
 
+def test_f26_a_full_extension_is_never_too_long_for_the_store(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, plan())
+    (done, _) = content(conn, number).steps
+    assert done.id is not None
+    memory.change_step(conn, M1, done.id, "done", NOW)
+    first = extension(conn, fake, number, EATING)
+    many = tuple(Step(f"Sache {n} packen", date(2027, 2, 10), False, "open") for n in range(memory.MAX_STEPS))
+    assert memory.propose_change(conn, M1, first, replace(content(conn, first), steps=many), health=False, now=NOW)
+    fake.answers = [answer(step("Karten kaufen", "2027-02-12"), step("Blumen holen", "2027-02-11"), fragen=[])]
+    result = refine(conn, number, "Am 12.2. noch einmal.")
+    assert (result.cause, result.dropped_steps) == ("nothing", 2)  # the call is paid, so it must not end with "store"
+
+
 GONE = "Die Frist am 01.02.2027 steht nicht mehr im Plan: Karten kaufen. Ist das richtig?"
 
 

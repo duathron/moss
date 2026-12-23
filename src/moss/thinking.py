@@ -2134,8 +2134,8 @@ def _only_added(
             dropped += not same
         elif step.due_on in named and gift is None:
             gone += [old for old in there if old in ours and not same]
+            (instead if any(old in ours for old in there) else new).append((step, gift))
             ours = [old for old in ours if old not in there]
-            instead.append((step, gift))
         else:
             dropped += 1
     room = memory.MAX_STEPS - len(ours) - len(instead)

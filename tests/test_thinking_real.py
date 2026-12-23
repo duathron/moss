@@ -2,13 +2,16 @@
 
 import json
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from door_world import open_door
+from test_claude import Factory, make, message, ok
 from thinking_world import cases, plan_answer, step
 
-from moss import thinking
+from moss import claude, thinking
 from moss.claude import REASONS, Answer, Failed
 
 ASKED = thinking._ask_claude
@@ -31,7 +34,7 @@ class Paid:
 @pytest.fixture
 def file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cases, "ANSWERS", tmp_path / "answers.jsonl")
-    monkeypatch.setattr(cases, "Door", lambda key_file, log: object())
+    monkeypatch.setattr(cases, "measuring_door", lambda key_file, log, day: object())
     return tmp_path / "answers.jsonl"
 
 
@@ -56,7 +59,7 @@ def test_f31_without_the_switch_and_a_key_file_there_is_no_call(
         raise AssertionError
 
     ask = paid(monkeypatch, lambda: Answer(PLAN, 1, 1))
-    monkeypatch.setattr(cases, "Door", no_door)
+    monkeypatch.setattr(cases, "measuring_door", no_door)
     assert cases.main(arguments) == code
     assert ask.calls == 0 and not file.exists() and thinking._ask_claude is ASKED
 
@@ -73,6 +76,31 @@ def test_f31_the_same_command_goes_on_and_pays_nothing_twice(
     capsys.readouterr()
     assert cases.main(["--stored", "P1"]) == 0 and ask.calls == 2
     assert capsys.readouterr().out.startswith(first[: first.index("Bisher")])
+
+
+def test_f31_one_start_asks_for_one_day_and_the_next_goes_on(
+    file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opened: list[tuple[str, date]] = []
+    monkeypatch.setattr(cases, "measuring_door", lambda key_file, log, day: opened.append((key_file, day)) or object())
+    ask = paid(monkeypatch, lambda: Answer(PLAN, 1, 1))
+    assert cases.main(["--real", "key", "P1", "P2", "P6"]) == 1
+    assert opened == [("key", date(2026, 9, 14))] and ask.calls == 2  # P1 and P6 have the same day
+    assert "Ein Start fragt nur für einen Tag" in capsys.readouterr().out
+    assert cases.main(["--real", "key", "P1", "P6", "P2"]) == 0
+    assert opened[1:] == [("key", date(2026, 10, 5))] and ask.calls == 3
+    assert cases.main(["--real", "key", "P1", "P6", "P2"]) == 0 and len(opened) == 2  # nothing missing, no door
+
+
+def test_f31_the_real_door_takes_the_day_of_the_situation(
+    file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = make(Factory(ok(message([{"type": "text", "text": PLAN}]))))
+    door = open_door(monkeypatch, tmp_path, transport, today=lambda: date(2027, 5, 5), fixed=date(2026, 9, 14))
+    monkeypatch.setattr(cases, "measuring_door", lambda key_file, log, day: door)
+    monkeypatch.setattr(cases, "ask", claude.ask)
+    assert cases.main(["--real", "key", "P1"]) == 0 and "antwort" in lines(file)[-1]
+    assert cases.main(["--real", "key", "P2"]) == 1 and lines(file)[-1]["grund"] == "date"  # and not for another day
 
 
 def test_f31_the_cap_is_checked_before_the_call_and_holds_over_all_runs(
@@ -136,7 +164,7 @@ def test_f31_a_failure_is_paid_unless_the_door_did_not_send(
 ) -> None:
     ask = paid(monkeypatch, lambda: Failed(reason))
     free = reason in ("blocked", "date", "limit", "budget", "auth", "cert", "key")
-    assert cases.main(["--real", "key", "P1", "P2"]) == (1 if free else 0)
+    assert cases.main(["--real", "key", "P1", "P6"]) == (1 if free else 0)
     assert ask.calls == (1 if free else 2)
     assert (cases.Answers(file, None).spent == 0) is free
 

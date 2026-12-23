@@ -10,8 +10,8 @@ answer counts only for exactly the request it was given to; the others are repor
 
 `--real` asks Claude for the answers that are missing there, and only the owner starts it. Before each call it stops
 if this one could lift the sum of all calls in the file over `CAP`. The same command goes on where it stopped.
-For now every real run stops at its first call with the reason "date", sends nothing and costs nothing: the situations
-have fixed days, and the door sends only for today or yesterday. A way for measuring with invented data comes later.
+Each situation has a fixed day, and one start opens the door for one day only: at the first missing answer of another
+day it stops, and the next start goes on there. The limit of requests counts by the real day.
 
 Without an option, for each situation it shows the texts as they would leave, the ages, the birthday
 field, and what stays here: the texts the filter holds back and the words it hides because it does not know them.
@@ -36,7 +36,7 @@ from typing import Any, Final, Literal
 
 from moss import memory, scheduler, thinking
 from moss.auth import add_member
-from moss.claude import RUN_SETTINGS, Answer, Door, Failed, ask, request_bytes
+from moss.claude import RUN_SETTINGS, Answer, Door, Failed, ask, measuring_door, request_bytes
 from moss.memory import Fact, Plan, Step
 from moss.privacy import Filtered, Name, NotSent, Piece, outgoing
 from moss.store import open_store
@@ -195,14 +195,15 @@ class StopError(Exception):
 
 
 class Answers:
-    """Stands where `moss.thinking` asks Claude: an answer from the file, and with a door the missing ones for money.
+    """Stands where `moss.thinking` asks Claude: an answer from the file, with a key file the missing ones for money.
 
     Before a call the file gets a line with the most it can cost, after it one with what it did cost. So a run that
     dies in between has paid the most, and the cap holds over all runs.
     """
 
-    def __init__(self, path: Path, door: Door | None) -> None:
-        self.path, self.door = path, door
+    def __init__(self, path: Path, key_file: str | None) -> None:
+        self.path, self.key_file = path, key_file
+        self.door: tuple[Door, date] | None = None  # one for a process, open for one day
         self.case = ""
         self.stored: dict[str, dict[str, Any]] = {}
         self.costs: dict[int, float] = {}
@@ -222,22 +223,27 @@ class Answers:
     def spent(self) -> float:
         return sum(self.costs.values())
 
-    def __call__(self, door: object, run: str, sent: Filtered, today: date) -> Answer | Failed:
+    def __call__(self, _: object, run: str, sent: Filtered, today: date) -> Answer | Failed:
         body = request_bytes(run, sent, today)
         key = hashlib.sha256(body).hexdigest()
         self.used.add(key)
         if (line := self.stored.get(key)) is not None:
             return Answer(line["antwort"], line["hinein"], line["heraus"])
-        if self.door is None:
+        if self.key_file is None:
             self.missing += 1
             return Failed("answer")
         most = most_it_can_cost(run, body)
         if self.spent + most > CAP:
             raise StopError(f"der nächste Aufruf könnte die Summe über {CAP:.2f} USD heben")
+        if self.door is None:
+            self.door = measuring_door(self.key_file, print, today), today
+        door, open_for = self.door
+        if open_for != today:
+            raise StopError("Ein Start fragt nur für einen Tag, und die nächste Lage hat einen anderen")
         line = {"versuch": max(self.costs, default=0) + 1, "anfrage": key, "lage": self.case, "lauf": run, "usd": most}
         self._write(line)
         start = time.monotonic()
-        result = ask(self.door, run, sent, today)
+        result = ask(door, run, sent, today)
         line["sekunden"] = round(time.monotonic() - start, 1)
         if isinstance(result, Failed):
             billed = result.reason in MAYBE_BILLED
@@ -399,11 +405,11 @@ def with_answers(cases: list[Case], names: tuple[Name, ...], key_file: str | Non
         except BlockingIOError:  # two runs would each count the costs of one
             print("Es läuft schon ein echter Lauf. Warte, bis er fertig ist.", file=sys.stderr)
             return 1
-        return run_cases(cases, names, key_file)
+        return run_cases(sorted(cases, key=lambda case: str(case["heute"])), names, key_file)  # few starts
 
 
 def run_cases(cases: list[Case], names: tuple[Name, ...], key_file: str | None) -> int:
-    answers = Answers(ANSWERS, None if key_file is None else Door(key_file, print))
+    answers = Answers(ANSWERS, key_file)
     before, stopped = thinking._ask_claude, ""
     thinking._ask_claude = answers
     try:

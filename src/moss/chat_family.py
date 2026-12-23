@@ -23,7 +23,20 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any, Final
 
-from moss import brain, chat_facts, chat_known, chat_plans, cli_text, confirm, leakcheck, memory, privacy, state, store
+from moss import (
+    brain,
+    chat_facts,
+    chat_known,
+    chat_plans,
+    cli_text,
+    confirm,
+    family,
+    leakcheck,
+    memory,
+    privacy,
+    state,
+    store,
+)
 from moss.memory import Entry, EntryError, Fact, Rhythm, Stock, Word
 from moss.scheduler import TZ
 from moss.store import Asking, Topic, TopicState
@@ -528,8 +541,7 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
 
 
 def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
-    listed = [name for name in memory.names(conn) if name.kind == "practice"]
-    practices = [privacy.Name("praxis", name.name, name.nicknames, "", None) for name in listed]
+    practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
     return chat_facts.is_health_entry(content, typed, partial(privacy.is_health, names=practices))
 
 
@@ -778,8 +790,8 @@ def _after_answer(conn: sqlite3.Connection, member_id: int, answered: confirm.An
         sibling = _still_open(conn, member_id, link, now)
         # active too: the next one of the message (a higher number), if the other parent has confirmed it meanwhile
         old = None if link is None or link > number else memory.entry(conn, member_id, link)
-        if old is not None and _can_be_somebody_else(old, answered.text):
-            return _somebody_else(conn, member_id, old, answered.text, now)
+        if old is not None and answered.refused is not None and _can_be_somebody_else(old, answered.refused):
+            return _somebody_else(conn, member_id, old, answered.refused, now)
     if sibling is not None:
         return _confirm(conn, member_id, sibling, now, answers=True)
     if asking.mode == "round":

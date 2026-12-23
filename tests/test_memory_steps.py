@@ -281,6 +281,14 @@ def test_t21b_without_the_original_the_first_confirmed_extension_stands_for_it(w
     assert links(w) == {} and memory.marker(w.conn, "success-2027-02") == str(base)
 
 
+def test_an_extension_that_goes_too_is_no_heir(w: World) -> None:
+    base, early, late, last = (active(w.conn, plan(title)) for title in ("Fest", "Eins", "Zwei", "Drei"))
+    for number in (early, late, last):
+        memory.set_marker(w.conn, f"extends-{number}", str(base))
+    memory._delete(w.conn, [early, base])  # by now nothing asks any more who follows the first one
+    assert links(w) == {f"extends-{last}": str(late)}
+
+
 # T28
 
 
@@ -416,6 +424,7 @@ WRITES: dict[str, Write] = {
     "take_question": lambda c: memory.take_question(c, M1),
     "claim_notice": lambda c: memory.claim_notice(c, M1, "daily", 0, TODAY, counts=False, now=NOW),
     "set_marker": lambda c: memory.set_marker(c, "intro", "1"),
+    "share": lambda c: memory.share(c, M1, 6, NOW),
 }
 
 
@@ -427,6 +436,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     old = active(w.conn, shoes(26))
     memory.propose_change(w.conn, M1, old, shoes(28), health=False, now=NOW)
     add(w.conn, Word("Fackel", source_entry=fest))
+    memory.set_marker(w.conn, f"guessed-{add(w.conn, plan('Karte'), private=True)}", "1")
     put_row(w.conn, 1, NOW - 9)
     w.conn.execute("INSERT INTO nudge VALUES (1, ?)", (NOW,))
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))

@@ -99,6 +99,7 @@ REJECTED_TEXTS = {
     "fact": "Gut, „{text}“ merke ich mir nicht.",
     "word": "Gut, „{text}“ behandle ich als Namen.",
 }
+CHANGE_REJECTED_TEXT = "„{text}“ bleibt, wie es war."  # the no to a change of what is stored already
 STEP_TEXTS = {
     "done": "Erledigt: „{text}“.",
     "move": "Verschoben: „{text}“.",
@@ -123,6 +124,7 @@ UNDONE_TEXTS = {
     "drop": "Nichts geändert.",
     "assign": "Nichts geändert.",
 }
+LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Erledigt: „{text}“. Danke."
 OPEN_NOTE = " Noch offen: {n}."

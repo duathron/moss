@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import ScriptedClaude, make_engine
-from memory_world import DAY, add, dump, person, plan, step
+from memory_world import DAY, add, dump, person, plan, seen, step
 
 from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
@@ -337,7 +337,7 @@ def test_open_a_numbered_yes_to_a_word_does_not_hide_another_open_proposal(w: Wo
 
 
 def test_after_both_are_asked_and_at_most_one_adds(w: World, seams: Seams) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
     [plans, facts] = seams.calls
     assert (plans[0], facts[0]) == ("chat_plans.after", "chat_facts.after") and plans[1] == facts[1]
@@ -349,7 +349,7 @@ def test_after_both_are_asked_and_at_most_one_adds(w: World, seams: Seams) -> No
     assert say(w, f"nein {add(w.conn, plan('Fasching'))}").endswith("“ plane ich nicht ein.\nZusatz V9.")
     seams.called()
     seams.answers["chat_plans.after"] = "Zusatz V8."
-    assert say(w, f"ja {add(w.conn, plan('Ausflug'))}") == "Eingeplant: „Ausflug“.\nZusatz V8."
+    assert say(w, f"ja {seen(w.conn, add(w.conn, plan('Ausflug')))}") == "Eingeplant: „Ausflug“.\nZusatz V8."
     assert seams.called() == ["chat_plans.after"]
 
 
@@ -378,7 +378,7 @@ def test_after_comes_with_every_kind_of_answer_about_an_entry(w: World, seams: S
 def test_after_an_error_of_the_second_file_does_not_hide_the_stored_yes(
     w: World, seams: Seams, plans_too: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     seams.answers["chat_facts.after"] = RuntimeError(INSIDE)
     if plans_too:
         seams.answers["chat_plans.after"] = RuntimeError(INSIDE)
@@ -426,7 +426,7 @@ def test_after_the_yes_to_a_fact_both_are_asked_whatever_the_plans_say(w: World,
 def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(
     w: World, seams: Seams, caplog: pytest.LogCaptureFixture
 ) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     seams.answers["chat_plans.after"] = RuntimeError(INSIDE)
     seams.answers["chat_facts.after"] = "Zusatz V9."
     with caplog.at_level(logging.DEBUG):
@@ -439,7 +439,6 @@ def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(
 
 
 def unseen(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
-    """V8 builds the check later: until then no answer has this outcome."""
     answer = confirm.Answer("unseen", None, "activate", about="entry", entry_id=number)
     monkeypatch.setattr(confirm, "answer", lambda *_: answer)
 
@@ -578,7 +577,7 @@ def test_word_a_question_of_the_other_parent_does_not_count(w: World, seams: Sea
 def test_a_call_that_fails_leaves_no_question_and_no_transaction(
     w: World, seams: Seams, monkeypatch: pytest.MonkeyPatch, name: str, raw: bool
 ) -> None:
-    first, second = add(w.conn, plan()), add(w.conn, plan("Fasching"))
+    first, second = (seen(w.conn, add(w.conn, plan(title))) for title in ("Laternenfest", "Fasching"))
 
     def fails(*_: Any) -> Any:
         assert confirm.ask(w.conn, M1, "activate", NOW, entry_id=second)

@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -33,6 +33,7 @@ _ENTRY_MARKERS: Final = {
     "asked-*-{}": True,
     "shown-*-{}": False,
     "announced-*-{}": False,
+    "guessed-{}": True,  # "1": moss itself has made this proposal private, its writer may share it. "0": not any more
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
 }
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
@@ -203,11 +204,14 @@ class Question:
 
 @dataclass(frozen=True, repr=False)
 class Decision:
-    """What `activate` or `reject` did; `kind` and `label` only when it did something."""
+    """What `activate` or `reject` did; `kind` and `label` only when it did something. `stays`: the no was to a change
+    of an active entry, and `label` is the one of that entry; `refused` is the one of the change."""
 
     outcome: Literal["activated", "rejected", "not_open", "past", "failed"]
     kind: Kind | None = None
     label: str | None = None
+    stays: bool = False
+    refused: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, repr=False)
@@ -535,6 +539,24 @@ def propose_change(
         return number
 
 
+def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
+    """The same proposal once more, for both parents, instead of a private one; its new number.
+
+    Only while it is open, only by its writer, only if moss itself has made it private ("guessed-<number>"), and never
+    one about health.
+    """
+    with _transaction(conn):
+        old = entry(conn, actor, entry_id)  # a private one is there only for its writer
+        if old is None or not old.private or old.health or not is_open(old, now):
+            raise EntryError from None
+        if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") != "1":
+            raise EntryError from None
+        number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        _supersede(conn, old.id, number)
+        conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
+        return number
+
+
 def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
@@ -670,6 +692,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         found = entry(conn, member_id, entry_id)
         if found is None or not is_open(found, now):
             return Decision("not_open")
+        old = None if found.replaces is None else entry(conn, member_id, found.replaces)
         if found.kind in ("plan", "word"):
             conn.execute(
                 "UPDATE entry SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
@@ -677,6 +700,8 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
             )
         else:
             _delete(conn, [entry_id])
+        if old is not None and old.status == "active":
+            return Decision("rejected", found.kind, label(old.content), stays=True, refused=label(found.content))
         return Decision("rejected", found.kind, label(found.content))
 
 
@@ -845,9 +870,6 @@ def find_step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry
     return next((head, head.content, step) for step in head.content.steps if step.id == step_id)
 
 
-_step = find_step  # the old name, until `confirm.py` uses the new one
-
-
 def _step_can(
     conn: sqlite3.Connection,
     head: Entry,
@@ -894,6 +916,8 @@ def change_step(
             return StepResult("refused")
         if _is_past(due_on, now):
             return StepResult("past")
+        if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
+            conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
         if action == "move":  # a person named the day
             conn.execute("UPDATE step SET due_on = ?, due_fixed = 1 WHERE id = ?", (new_day, step_id))
         elif action == "assign":
@@ -1094,11 +1118,16 @@ def entries(conn: sqlite3.Connection, viewer: Viewer, kind: Kind, status: Status
 
 def names(conn: sqlite3.Connection) -> tuple[Name, ...]:
     """The list of names for the filter, proposed ones included: replacing too much only costs meaning."""
+    return tuple(_names(conn).values())
+
+
+def _names(conn: sqlite3.Connection) -> dict[int, Name]:
+    """The same list with the number of each entry."""
     rows = conn.execute(
-        "SELECT f.kind, f.name, f.nicknames, f.role, f.born_on FROM fact f JOIN entry e ON e.id = f.entry_id "
+        "SELECT e.id, f.kind, f.name, f.nicknames, f.role, f.born_on FROM fact f JOIN entry e ON e.id = f.entry_id "
         "WHERE e.status IN ('proposed', 'active') AND f.kind <> 'circumstance' ORDER BY e.id"
     )
-    return tuple(Name(kind, name, _to_lines(nicks), role, _to_day(born)) for kind, name, nicks, role, born in rows)
+    return {n: Name(kind, name, _to_lines(nicks), role, _to_day(born)) for n, kind, name, nicks, role, born in rows}
 
 
 def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:

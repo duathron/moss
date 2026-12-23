@@ -203,12 +203,11 @@ def test_the_first_name_is_enough_for_a_reminder_but_not_for_a_word(t: Talk) -> 
     assert [line.partition(" „")[0] for line in shown] == [str(mia), "Erinnerung 4"]
 
 
-def test_the_question_to_forget_ends_a_talk_about_a_plan(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    ended: list[int] = []
+def test_the_question_to_forget_ends_a_talk_about_a_plan(t: Talk) -> None:
     reminder(t, 4, "Mia abholen")
-    monkeypatch.setattr(chat_plans, "end_talk", ended.append)
+    chat_plans._talk_about(M1, NOW + t.now)
     t.say("Vergiss Erinnerung 4")
-    assert ended == [M1]
+    assert M1 not in chat_plans._states
 
 
 def test_an_open_change_is_shown_with_its_numbers(t: Talk) -> None:

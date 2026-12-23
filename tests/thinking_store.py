@@ -67,10 +67,13 @@ def family_store(tmp_path: Path) -> Iterator[sqlite3.Connection]:
     world.close()
 
 
-def link(monkeypatch: pytest.MonkeyPatch, *linked: str) -> None:
-    """As it will be with V9: Erika is the first member, Jonas the second."""
-    members = {name: number for name, number in (("Erika Muster", M1), ("Jonas Muster", M2)) if name in linked}
-    monkeypatch.setattr(thinking, "_member_of", lambda conn, person: members.get(person.name))
+def link(conn: sqlite3.Connection, *linked: str) -> None:
+    """Erika is the first member, Jonas the second: as if they had said so in the chat. Only these are linked."""
+    conn.execute("DELETE FROM person_member")
+    for name, member in (("Erika Muster", M1), ("Jonas Muster", M2)):
+        if name in linked:
+            [(number,)] = conn.execute("SELECT entry_id FROM fact WHERE name = ?", (name,)).fetchall()
+            conn.execute("INSERT INTO person_member (entry_id, member_id) VALUES (?, ?)", (number, member))
 
 
 def tag(sent: Filtered, name: str) -> str:

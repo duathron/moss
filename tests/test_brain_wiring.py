@@ -235,11 +235,17 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
     assert read == [w.conn]
 
 
-@pytest.mark.parametrize("intent", ["verschieben", "vorhaben"])
-def test_d6_another_intent_changes_nothing_and_says_that_it_is_not_there_yet(w: World, intent: str) -> None:
+@pytest.mark.parametrize(
+    ("intent", "said"),
+    [
+        ("vorhaben", cli_text.NOT_YET_TEXT),
+        ("verschieben", "Dazu finde ich keinen offenen Schritt."),
+    ],
+)
+def test_d6_another_intent_changes_nothing(w: World, intent: str, said: str) -> None:
     before = w.reminders()
     reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, "morgen um 15 Uhr", "den Kuchen"))))
-    assert reply == cli_text.NOT_YET_TEXT and w.pending() == [] and w.reminders() == before
+    assert reply == said and w.pending() == [] and w.reminders() == before
 
 
 # ---- E3, E4, E4b ----

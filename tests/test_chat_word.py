@@ -155,10 +155,9 @@ def test_f27_not_while_a_talk_of_v8_is_running(t: Talk, monkeypatch: pytest.Monk
         m.setattr(chat_plans, "in_talk", lambda member, now: member == M1)
         assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
     assert words(t) == []
-    ended = []
-    monkeypatch.setattr(chat_plans, "end_talk", ended.append)
+    chat_plans._talk_about(M1, NOW + t.now)
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
-    assert ended == [M1]
+    assert M1 not in chat_plans._states
 
 
 def test_f27_not_beside_a_reply_that_asks_for_a_name(t: Talk) -> None:

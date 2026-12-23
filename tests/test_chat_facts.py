@@ -19,9 +19,8 @@ import pytest
 from confirm_world import M1, NOW, World
 from memory_world import TODAY, add, set_status
 
-from moss import chat_facts, cli_text, confirm, memory, privacy
+from moss import chat_facts, chat_plans, cli_text, confirm, memory, privacy
 from moss.chat_facts import (
-    PLAN_OPENINGS,
     Detail,
     ForgetWish,
     Found,
@@ -1255,7 +1254,7 @@ def test_the_commands_of_the_plans_are_never_taken(text: str) -> None:
 
 
 def test_every_opening_of_the_plans_keeps_a_sentence_away() -> None:
-    for word in PLAN_OPENINGS:
+    for word in chat_plans.OPENINGS:
         assert not is_command(f"{word} 14: Papiermüll jeden Mittwoch"), word
         assert not is_command(f"{word} Papiermüll jeden Mittwoch"), word
     assert is_command("Papiermüll jeden Mittwoch")

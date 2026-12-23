@@ -31,6 +31,7 @@ from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    CHANGE_REJECTED_TEXT,
     CLAUDE_NOTICE,
     DAMAGED_TEXT,
     DISCARDED_TEXT,
@@ -47,6 +48,7 @@ from moss.cli_text import (
     HEALTH_TEXT,
     HELP_TEXT,
     HOUR_OR_HOUSE_TEXT,
+    LAPSED_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
@@ -141,6 +143,8 @@ def entry_text(answered: confirm.Answer) -> str:
     outcome, action = answered.outcome, answered.action
     if outcome == "activated" and answered.kind is not None:
         return ACTIVATED_TEXTS[answered.kind].format(text=answered.text)
+    if outcome == "rejected" and answered.stays:
+        return CHANGE_REJECTED_TEXT.format(text=answered.text)
     if outcome == "rejected" and answered.kind is not None:
         return REJECTED_TEXTS[answered.kind].format(text=answered.text)
     if outcome in ("step_changed", "step_finished") and action is not None:
@@ -247,9 +251,11 @@ def _understood_text(
     outcome, fresh = understood.outcome, int(understood.now.timestamp())
     if isinstance(outcome, brain.Offer):
         confirm.offer(conn, member_id, outcome.proposal, fresh)
+        chat_plans.end_talk(member_id)  # the last question of moss counts: an `ok` is not for a proposal any more
         core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
     elif isinstance(outcome, brain.Ask):
         core = question_text(outcome)
+        chat_plans.end_talk(member_id)
     elif isinstance(outcome, brain.Help):
         core = HELP_TEXT
     elif isinstance(outcome, brain.PauseHint):
@@ -259,7 +265,7 @@ def _understood_text(
             core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
     else:
         core = why_text(understood.reason, text)
-    words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask)
+    words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:
         if first or words is None or chat_plans.in_talk(member_id, fresh):
@@ -320,6 +326,7 @@ def respond(
     send_now: SendNow = None,
 ) -> list[Outbound]:
     now_ts = int(now.timestamp())
+    chat_plans.heard(member_id)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)
@@ -339,7 +346,9 @@ def respond(
         # "Der Vorschlag bleibt offen." is no answer to a message that was taken up, and a word is no proposal
         word = answered.outcome == "dropped" and answered.about == "word"
         if answered.lost != "activate" or not (claimed or word):
-            reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
+            # the command may have changed something: "Nichts geändert." above its reply would be wrong
+            said = LAPSED_TEXT if claimed and answered.lost in STEP_TEXTS else UNDONE_TEXTS[answered.lost]
+            reply = f"{said}\n{reply}"
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
     if first and not is_help_text:

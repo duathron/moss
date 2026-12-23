@@ -20,7 +20,7 @@ from datetime import date, datetime, time, timedelta
 from itertools import accumulate, pairwise
 from typing import Final, Literal
 
-from moss import chat_family, cli_text, confirm, parse, state
+from moss import chat_family, chat_plans, cli_text, confirm, parse, state
 from moss.brain import Engine, NoReminder, Wish, by_code
 from moss.memory import MAX_SECOND_NAMES, Fact, Rhythm, Stock
 from moss.privacy import _PARTICLES as _FILTER_PARTICLES
@@ -150,12 +150,8 @@ _LEADS: Final = _set(
     """ein eine einen der die das den unser unsere unseren mein meine meinen beide beiden noch auch dann und zwei drei
     vier fuenf sechs sieben acht 2 3 4 5 6 7 8"""
 )
-# The commands of V8 begin like this (section 2 of its plan, table of D1). They are never for this part. The words of
-# `_BEFORE_NUMBERS` are one only with numbers behind them ("ich 31 32", "Jonas 34"), a letter only with a colon.
-PLAN_OPENINGS: Final = _set(
-    """plane plan zeig zeige antwort fertig zurueck denk erledigt verschiebe streiche dazu vorbereiten notiz
-    folgetermin gemeinsam"""
-)
+# Commands of `chat_plans` that begin with no word of its `OPENINGS`: a word is one only with numbers behind it
+# ("ich 31 32", "Jonas 34"), a letter only with a colon.
 _BEFORE_NUMBERS: Final = re.compile(r"[^\W\d]+(?:\s+\d+)+|[a-o]\s*:.*", re.IGNORECASE | re.DOTALL)
 # Never part of a name, however it is written: with one of them the text is a sentence or a question.
 _NO_NAME: Final = _set(
@@ -1424,7 +1420,7 @@ def _sentence(text: str, today: date) -> Found | Hint | None:
 
 
 def _is_for_plans(text: str) -> bool:
-    return _key(text.split()[0]) in PLAN_OPENINGS or _BEFORE_NUMBERS.fullmatch(_trim(text)) is not None
+    return _key(text.split()[0]) in chat_plans.OPENINGS or _BEFORE_NUMBERS.fullmatch(_trim(text)) is not None
 
 
 def _one_sentence(text: str, today: date) -> Found | Hint | None:

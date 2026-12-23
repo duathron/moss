@@ -15,7 +15,7 @@ from zlib import crc32
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, World
 from llm_world import ScriptedClaude, make_engine
-from memory_world import DAY, active, add, dump, plan, set_status
+from memory_world import DAY, active, add, dump, plan, seen, set_status
 
 from moss import chat, chat_facts, chat_family, chat_plans, cli_text, family, memory, privacy, store
 from moss.brain import Reading
@@ -816,9 +816,7 @@ def test_f16_what_the_end_cut_off_comes_back_too(t: Talk, how: str) -> None:
 def test_a_second_child_with_a_longer_name(t: Talk) -> None:
     active(t.conn, child())
     assert "Bisher: „Mia“" in t.say("Unser Kind heißt Mia Sophie")
-    assert (
-        t.say("nein") == "Gut, „Mia Sophie“ merke ich mir nicht.\nOder ist das noch jemand? „Mia Sophie“, Kind." + RIGHT
-    )
+    assert t.say("nein") == "„Mia“ bleibt, wie es war.\nOder ist das noch jemand? „Mia Sophie“, Kind." + RIGHT
     assert t.say("ja") == "Gemerkt: „Mia Sophie“."
     assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
 
@@ -1211,10 +1209,9 @@ def test_f4_the_yes_to_a_rhythm_does_not_go_on(t: Talk) -> None:
     assert t.say("Filou").startswith("„Filou“ ist ein Tier von euch.")
 
 
-def test_f4_a_plan_goes_to_its_owner(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f4_a_command_about_a_plan_goes_to_its_owner(t: Talk) -> None:
     t.until("animals")
-    monkeypatch.setattr(chat_plans, "claim", lambda c, m, text, *_: "V8" if text.startswith("plane") else None)
-    assert t.say("plane Geburtstag Mia am 5. Januar") == "V8"
+    assert t.say("erledigt 14").startswith("Unter 14 finde ich keinen offenen Schritt.")
     assert t.say("Filou").endswith(RIGHT)
 
 
@@ -1675,22 +1672,20 @@ def test_f35_a_yes_after_the_end(t: Talk) -> None:
 
 def test_f35_a_yes_to_something_else_in_a_round(t: Talk) -> None:
     older = add(t.conn, Fact("animal", "Struppi"), now=NOW - DAY)
-    festival = add(t.conn, plan())
+    festival = seen(t.conn, add(t.conn, plan()))
     t.until("address")
-    assert t.say(f"ja {festival}") == "Eingeplant: „Laternenfest“."
+    assert t.say(f"ja {festival}").startswith("Eingeplant: „Laternenfest“.\nNoch hat niemand 1 und 2.")
     assert t.say(f"ja {older}") == "Gemerkt: „Struppi“."
 
 
 # ---- F36: one talk at a time -----------------------------------------------------------------------------------------
 
 
-def test_f36_every_question_ends_a_talk_about_a_plan(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    ended: list[int] = []
-    monkeypatch.setattr(chat_plans, "end_talk", ended.append)
+def test_f36_every_question_ends_a_talk_about_a_plan(t: Talk) -> None:
     for message in ("Hallo", "Anna Muster", "Nein, Anna Beispiel", "ja", "Jonas", "genau", "Filou ist unser Hund"):
-        ended.clear()
+        chat_plans._talk_about(M1, NOW + t.now)
         t.say(message)
-        assert ended and set(ended) == {M1}, message
+        assert M1 not in chat_plans._states, message
 
 
 def test_f36_stopping_does_not_count_as_asked(t: Talk) -> None:
@@ -1720,8 +1715,8 @@ def test_f36_each_file_can_be_imported_first(name: str, monkeypatch: pytest.Monk
         monkeypatch.delitem(sys.modules, loaded)
     fresh = importlib.import_module(f"moss.{name}")
     assert fresh is not {"chat": chat, "chat_facts": chat_facts}.get(name)
-    if name != "chat_plans":  # it does not need this part yet
-        assert sys.modules["moss.chat_facts"].chat_family is sys.modules["moss.chat_family"]
+    assert sys.modules["moss.chat_facts"].chat_family is sys.modules["moss.chat_family"]
+    assert sys.modules["moss.chat_facts"].chat_plans is sys.modules["moss.chat_plans"]
 
 
 # ---- F37: a question for the filter never ends in silence ------------------------------------------------------------

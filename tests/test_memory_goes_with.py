@@ -323,7 +323,7 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("person", "Jörg", "Joerg", True),
         ("person", "Joerg", "JÖRG", True),
         ("person", "Jörg", "Jorg", True),  # not for the filter, but for `leakcheck.fold`
-        ("person", "Mia Dijkstra", "Dĳkstras", True),  # one letter ĳ, as some keyboards type it
+        ("person", "Mika Koch", "Mika²", True),  # the filter reads "Mika2"
         ("person", "Mia Strauß", "Strauss", True),
         ("person", "Mia Strauss", "Strauß", True),
         ("animal", "Struppi", "Struppis", True),
@@ -338,8 +338,10 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("person", "Rosen", "Rose", False),
         ("person", "Rose", "Rosen", True),
         ("person", "Rose", "Rosine", False),
-        ("person", "Mia Schule", "Schule", True),  # for a person it is a surname
-        ("institution", "Kita Sonnenschein", "Kita", True),  # the same
+        ("person", "Mia Schule", "Schule", True),
+        ("person", "Mia Schule", "Schules", True),  # for a person it is a surname
+        ("institution", "Kita Sonnenschein", "Kitas", False),  # here it says what the place is
+        ("institution", "Kita Sonnenschein", "Kita", True),  # by `leakcheck.fold` too
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
 )
@@ -437,6 +439,16 @@ def test_f23_no_answer_opens_a_spelling_when_the_other_one_goes(
     forget(w, lena, who)
     assert ordinary_word not in sent(w, ordinary_word)
     assert left(w, [yes, no]) == []
+
+
+def test_f23_a_no_that_goes_because_it_came_from_the_child_opens_nothing(w: World) -> None:
+    lena = child(w)
+    yes = active(w.conn, Word("Quimbel"), private=True, by=M2)
+    set_status(w.conn, no := add(w.conn, Word("Quimbel", source_entry=lena)), "rejected")
+    assert "Quimbel" not in sent(w, "Quimbel")
+    forget(w, lena)
+    assert "Quimbel" not in sent(w, "Quimbel")
+    assert left(w, [no, yes]) == []
 
 
 @pytest.mark.parametrize("later", ["no", "new surname"])

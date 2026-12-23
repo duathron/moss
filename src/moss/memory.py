@@ -687,7 +687,7 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool
     - A shared U or J check-up of a child: all shared copies of the same check-up.
     - A child: all its shared check-ups and the words of its name. Any other name: only the words.
 
-    With `seen` only what this person may see, and nothing that depends on an entry they may not see.
+    With `seen` no word is in it that depends on an entry which this person may not see.
     """
     content, tops = found.content, [found.id]
     if forget_key(found) is not None and isinstance(content, Plan) and content.about is not None:
@@ -696,8 +696,6 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool
     if isinstance(content, Fact) and content.role == "child":
         tops += [n for person in people for n, _ in _shared_checkups(conn, person)]
     going = [n for top in tops for n in _goes_with(conn, top)]
-    if seen:
-        going = [n for n in going if entry(conn, member_id, n) is not None]
     return list(dict.fromkeys(going + _same_words(conn, member_id, people, going, seen)))
 
 

@@ -338,14 +338,15 @@ def test_an_ended_entry_is_no_person(w: World) -> None:
     assert person_of(w.conn, M1) is None
 
 
-def test_an_answered_street_is_marked_and_the_count_stays(w: World) -> None:
-    store.mark_answered(w.conn, "address", NOW)  # typed as a sentence, never asked
-    assert store.topic_states(w.conn) == (TopicState("address", None, None, "answered", 0, NOW, None),)
-    store.set_topic_state(w.conn, TopicState("address", None, None, "skipped", 2, NOW + 5, NOW + 6))
-    store.mark_answered(w.conn, "address", NOW + 9)
-    assert store.topic_states(w.conn) == (TopicState("address", None, None, "answered", 2, NOW + 5, NOW + 6),)
-    with pytest.raises(sqlite3.IntegrityError):
-        store.mark_answered(w.conn, "self", NOW)
+def test_the_mark_of_a_street_lives_and_dies_with_its_entry(w: World) -> None:
+    """A place does not say that it is the street, so the row about its number does."""
+    street = add(w.conn, Fact("place", "Lange Reihe"))
+    store.set_topic_state(w.conn, TopicState("address", street, None, "answered", 0, NOW, None))
+    says(w, street)
+    assert [s.about for s in store.topic_states(w.conn)] == [street]
+    assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=street)
+    assert confirm.answer(w.conn, M1, "ja", NOW).outcome == "forgotten"
+    assert store.topic_states(w.conn) == ()
 
 
 def test_f5_the_yes_leaves_the_other_open_name_of_this_parent_alone(w: World) -> None:

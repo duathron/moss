@@ -1128,11 +1128,11 @@ def test_zeig_a_finished_and_a_rejected_plan(w: World) -> None:
 
 def test_zeig_a_proposal_notes_that_this_parent_has_seen_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     stopped: list[int] = []
-    monkeypatch.setattr(chat_plans.chat_facts, "stop_asking", lambda _, member: stopped.append(member))
+    monkeypatch.setattr(chat_plans.chat_facts, "stop_asking", lambda _, member, now: stopped.append((member, now)))
     number = add(w.conn, party())
     assert say(w, f"zeig {number}", member=M2) == chat_plans.plan_text(w.conn, M2, number, NOW)
     assert memory.marks(w.conn, M2, "shown") == {number: "2027-01-15"} and memory.marks(w.conn, M1, "shown") == {}
-    assert stopped == [M2]
+    assert stopped == [(M2, NOW)]
 
 
 def test_zeig_what_is_no_plan(w: World) -> None:
@@ -1414,7 +1414,7 @@ def by_hand(source: str) -> list[str]:
     found = []
     for name, function in functions(source).items():
         for n in ast.walk(function):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value and name != "quote":
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value:
                 found.append(f"{name}: a quotation mark")
             sums = isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add | ast.Mod)
             calls = isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("format", "join")

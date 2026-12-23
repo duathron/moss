@@ -11,7 +11,7 @@ import pytest
 from memory_world import plan, step
 from plan_messages import FREE, ROWS
 
-from moss import chat_plans, memory
+from moss import chat_facts, chat_plans, memory
 from moss.chat_plans import AskBack, Bare, Command, DayAsk, Matches, Named, Part, Talk
 from moss.scheduler import TZ
 
@@ -40,13 +40,14 @@ ACTIVE = (
 TALK = Talk(letters=("a", "b", "c"), since=NOW - 60)
 
 
-def of_v9(text: str) -> bool:
-    """Stands for `chat_facts.is_command`, which is on another branch."""
-    return re.match(r"vergiss |struppi ist |nützlich", text.casefold()) is not None
-
-
 def read(text: str, talk: Talk | None = None, **changes: Any) -> Any:
-    options: dict[str, Any] = {"now": NOW, "parents": PARENTS, "active": ACTIVE, "is_other": of_v9, **changes}
+    options: dict[str, Any] = {
+        "now": NOW,
+        "parents": PARENTS,
+        "active": ACTIVE,
+        "is_other": chat_facts.is_command,
+        **changes,
+    }
     return chat_plans.reading(text, talk, **options)
 
 
@@ -141,13 +142,8 @@ def test_a_very_long_message_is_read_quickly(count: int) -> None:
 
 # ---- openings, for part V9 ---------------------------------------------------------------------------------------
 
-# `chat_facts.PLAN_OPENINGS` on the branch of V9 (1aaae9d): V9 is to use `OPENINGS` instead
-COPY_OF_V9 = """plane plan zeig zeige antwort fertig zurueck denk erledigt verschiebe streiche dazu vorbereiten notiz
-folgetermin gemeinsam"""
 
-
-def test_the_openings_hold_all_that_v9_leaves_to_this_part() -> None:
-    assert set(COPY_OF_V9.split()) <= chat_plans.OPENINGS
+def test_the_openings_are_in_the_form_of_their_key() -> None:
     assert {chat_plans.key(word) for word in chat_plans.OPENINGS} == chat_plans.OPENINGS
 
 

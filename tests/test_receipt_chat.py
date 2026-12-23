@@ -27,7 +27,10 @@ from moss.scheduler import TZ, tick
 
 SRC = Path(moss.__file__).parent
 DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
-FIRST = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+FIRST = (
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
+    "Mit Fragen lerne ich eure Familie kennen.\n"
+)
 RECEIPT = f"Erledigt: „{MUSTER}“. Danke."
 NOTHING = "Es wartet gerade nichts auf deine Antwort."
 FAILED = "Das konnte ich nicht verschieben. Die Erinnerung bleibt offen."

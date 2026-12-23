@@ -10,12 +10,17 @@ https://data.stadt-zuerich.ch/dataset/NAME/download/FILE:
 A candidate is a name that is in the unchanged word list in any case, alone or with an ending of plan D7. The output is
 a count per group; `--show` prints the names of one group for a review by hand, with other characters than letters,
 spaces, dots, apostrophes and hyphens as escapes. A file that is not such a table ends with one line and exit code 1.
+
+The rule for a name that is a word too: `compounds` counts how many longer words of the list are made with it. An
+everyday word makes many ("Keller", "Kellertür"), a rare one hardly any. Below `RARE` the name belongs in `removed.txt`
+unless a review by hand finds it everyday. The list itself is the measure, so no other source is needed.
 """
 
 import argparse
 import csv
 import sys
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence, Set
 from pathlib import Path
 from typing import Final
 
@@ -27,6 +32,8 @@ FORMS: Final = "blocked-with-allowed-forms"  # the name is blocked, "frank" or "
 OPEN: Final = "allowed"  # an ordinary word, capital or small
 ENDING: Final = "allowed-only-with-ending"  # the name is no word, but name and ending together are one ("Dann")
 GROUPS: Final = (BLOCKED, FORMS, OPEN, ENDING)
+RARE: Final = 3  # an allowed name in fewer compounds than this is rare
+LINKS: Final = ("", "s", "es", "n", "en", "e", "er")  # between the two parts of a compound
 COLUMNS: Final = ("Vorname", "Nachname")
 
 
@@ -53,6 +60,24 @@ def spellings(vocabulary: words.Vocabulary) -> dict[str, list[str]]:
     for word in vocabulary.known:
         found.setdefault(words._fold(word), []).append(word)
     return found
+
+
+def compounds(names: Set[str], by_fold: Mapping[str, object]) -> Counter[str]:
+    """How many words of the list consist of the (folded) name and another word of the list, in either order."""
+    count: Counter[str] = Counter()
+    parts = {word for word in by_fold if word.isalpha() and len(word) >= 3}
+    fronts: dict[str, list[str]] = {name + link: [] for name in names for link in LINKS}
+    for name in names:
+        for link in LINKS:
+            fronts[name + link].append(name)
+    for word in parts:
+        for cut in range(3, len(word) - 2):
+            front, back = word[:cut], word[cut:]
+            if front in fronts and back in parts:
+                count.update(fronts[front])
+            if back in names and any(front.endswith(link) and front.removesuffix(link) in parts for link in LINKS):
+                count[back] += 1
+    return count
 
 
 def group(name: str, by_fold: dict[str, list[str]]) -> str | None:

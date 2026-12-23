@@ -32,6 +32,10 @@ NEIGHBOUR_CONSTANTS = (
 TIME_CONSTANTS = (*NEIGHBOUR_CONSTANTS, "_NUMBER_OF", "_REL", "_DAY_PART", "_PART", "_TIME_PART")
 OTHER_CONSTANTS = (
     "Missing",
+    "TZ",
+    "SNOOZE_DEFAULT_SECONDS",
+    "SNOOZE_MIN_SECONDS",
+    "SNOOZE_MAX_SECONDS",
     "MAX_WHEN",
     "MAX_SNOOZE_REST",
     "MAX_SNOOZE_TEXT",
@@ -272,7 +276,7 @@ def substitutions(words: list[str], pool_word: str) -> Iterator[str]:
 
 
 def test_v3_the_parser_reads_no_word_the_plan_does_not_know() -> None:
-    started = time.monotonic()
+    started = time.thread_time()
     _, every = derived()
     pool = sorted(set(POOL) - every)
     phrases = phrase_words()
@@ -284,7 +288,7 @@ def test_v3_the_parser_reads_no_word_the_plan_does_not_know() -> None:
                 tried += 1
                 if reads(candidate, NOW_MORNING) is not None:
                     accepted.append(candidate)
-    elapsed = time.monotonic() - started
+    elapsed = time.thread_time() - started
     print(
         f"V3: {len(pool)} pool words, {len(phrases)} phrases, {tried} substitutions, "
         f"{len(accepted)} accepted, {elapsed:.1f} s"

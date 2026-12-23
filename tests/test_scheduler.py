@@ -500,7 +500,7 @@ def test_add_reminder_refuses_disabled_member(tmp_path: Path) -> None:
 
 def test_add_reminder_maps_integrity_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = mkdb(tmp_path)
-    monkeypatch.setattr(scheduler, "MAX_TEXT", 1000)  # the Python check lets it through, the CHECK refuses it
+    monkeypatch.setattr("moss.visible.MAX_TEXT", 1000)  # the Python check lets it through, the CHECK refuses it
     with pytest.raises(ReminderError) as info:
         add_reminder(c, 7351, "a" * 501, AT)
     assert str(info.value) == "reminder invalid"
@@ -510,7 +510,7 @@ def test_add_reminder_maps_integrity_error(tmp_path: Path, monkeypatch: pytest.M
 
 def test_add_reminder_text_limit_follows_constant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = mkdb(tmp_path)
-    monkeypatch.setattr(scheduler, "MAX_TEXT", 3)
+    monkeypatch.setattr("moss.visible.MAX_TEXT", 3)
     add_reminder(c, 7351, "abc", AT)
     with pytest.raises(ReminderError):
         add_reminder(c, 7351, "abcd", AT)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moss import app
+from moss import app, visible
 from moss.app import handle, is_help
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -14,6 +14,7 @@ from moss.cli_text import HELP_TEXT
 
 GOLDEN = Path(__file__).parent / "data" / "golden_help.json"
 APP_SOURCE = Path(app.__file__).read_text(encoding="utf-8")
+VISIBLE_SOURCE = Path(visible.__file__).read_text(encoding="utf-8")
 
 
 def golden() -> dict[str, object]:
@@ -51,7 +52,9 @@ def test_h1_handle_asks_is_help_and_has_no_second_comparison() -> None:
     handle_def = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "handle")
     calls = [n.func.id for n in ast.walk(handle_def) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
     assert "is_help" in calls
-    casefolds = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "casefold"]
+    assert not any(isinstance(n, ast.Attribute) and n.attr == "casefold" for n in ast.walk(tree))
+    home = ast.parse(VISIBLE_SOURCE)
+    casefolds = [n for n in ast.walk(home) if isinstance(n, ast.Attribute) and n.attr == "casefold"]
     assert len(casefolds) == 1
-    help_def = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "is_help")
+    help_def = next(n for n in home.body if isinstance(n, ast.FunctionDef) and n.name == "is_help")
     assert casefolds[0] in list(ast.walk(help_def))

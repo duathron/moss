@@ -16,10 +16,17 @@ VAR = "MOSS_FAKE_PORT"
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-    return port
+    """Below the range the system picks from for port 0 (from 32768 on Linux, 49152 on macOS): this module keeps the
+    port over many tests, and a test on another worker that binds port 0 must never get the same one."""
+    for step in range(10_000):
+        port = 20_000 + (os.getpid() + step) % 10_000  # workers have different pids
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("no free port")
 
 
 def _own_port() -> int:
@@ -136,12 +143,12 @@ BAD_VALUES = [
 @pytest.mark.parametrize("value", BAD_VALUES)
 def test_x8_a_bad_value_is_an_error_with_a_fixed_message(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(VAR, value)
-    threads = threading.active_count()
+    threads = set(threading.enumerate())
     with pytest.raises(FakePortError) as caught:
         RawServer("reply")
     assert str(caught.value) == FAKE_PORT_BAD
     assert value.strip() == "" or value not in str(caught.value)
-    assert threading.active_count() == threads
+    assert set(threading.enumerate()) - threads == set()  # a thread of an earlier test may end meanwhile
 
 
 @pytest.mark.parametrize("value", ["1024", "65535", "8079", "8081", "11433", "11435"])

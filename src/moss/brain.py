@@ -14,10 +14,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
-from moss.app import is_help
 from moss.llm import Failure, Llm, Reading, Reason
 from moss.parse import DAY_WORDS, Missing, Proposal, Unclear, parse, parse_when, proposal_of
-from moss.visible import is_mark, is_visible
+from moss.visible import is_help, is_mark, is_visible
 
 MODEL: Final = "qwen3.8:27b"
 LABELS: Final[Mapping[str, str]] = {

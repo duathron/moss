@@ -334,6 +334,87 @@ def test_a_private_regular_order_is_asked_before_claude(say: Chat, claude: Fake)
     assert say("plane privat jeden Montag Turnen").endswith("Nur für dich geht es nicht.") and claude.sent == []
 
 
+# ---- after the Skeptic: a time of several days, one word, a letter that waits ----
+
+SPAN = "plane Urlaub an der Ostsee vom 7.8. bis 21.8."
+
+
+@pytest.mark.parametrize("reason", ["off", "budget"])
+def test_a_time_of_several_days_is_kept_without_claude(say: Chat, monkeypatch: pytest.MonkeyPatch, reason: Any) -> None:
+    monkeypatch.setattr(thinking, "think", lambda *_, **__: thinking.Result(reason))
+    for text in (SPAN, "plane Zelten vom 7. bis 21.8.: Zelt holen bis 1.8.", "plane Zirkus 7.8. - 21. August"):
+        say(text)
+        found = content(say.conn, max(open_plans(say.conn)))
+        assert (found.target_on, found.end_on) == (date(2027, 8, 7), date(2027, 8, 21)), text
+        assert found.title in ("Urlaub an der Ostsee", "Zelten", "Zirkus")
+
+
+def test_the_command_moss_writes_for_several_days_has_the_last_one(say: Chat) -> None:
+    say.engine = None
+    reply = say("plane Urlaub vom 7.8. bis 21.8. Koffer packen")
+    way = "plane Urlaub am 07.08. bis 21.08.: Koffer packen"
+    assert way in reply
+    say(way)
+    [number] = open_plans(say.conn)
+    assert content(say.conn, number).end_on == date(2027, 8, 21)
+    assert "Welcher Tag?" in say("plane Elternabend")
+
+
+def test_the_end_of_a_time_is_no_missed_deadline(say: Chat, claude: Fake) -> None:
+    claude.answers += [answer(zieltag="2027-08-07", fragen=[])] * 2
+    reply = say(SPAN)
+    found = content(say.conn, open_plans(say.conn)[-1])
+    assert (found.target_on, found.end_on, found.questions) == (date(2027, 8, 7), date(2027, 8, 21), ())
+    assert "Frist" not in reply and "21.08." in reply
+    reply = say("plane Zelten vom 7.8. bis 21.8., Anmeldung bis 3.6.")  # null control: another day is still named
+    assert "03.06." in reply and "Frist" in reply
+
+
+def test_one_word_and_a_name_find_the_stored_birthday(say: Chat, claude: Fake) -> None:
+    claude.answers += [answer(fragen=[]), answer(fragen=[])]
+    say("plane Mikas Geburtstag")
+    say("plane Geburtstag Mika")
+    assert claude.sent[0].birthday is not None and claude.sent[1].birthday == claude.sent[0].birthday
+
+
+def test_a_letter_waits_until_it_is_planned(say: Chat, claude: Fake) -> None:
+    say(LETTER)
+    assert "später noch einmal mit: plane das" in say("plane das")  # Claude is away: no answer is prepared
+    say("Hilfe")
+    say("Danke dir")
+    claude.answers.append(answer(fragen=[]))
+    assert say("plane das").startswith("Vorschlag ") and "gehen wir ins Theater" in claude.text
+    say("Hilfe")
+    assert say("plane das").startswith("Welchen Text meinst du?")
+
+
+def test_a_new_long_text_takes_the_place_of_the_letter(say: Chat, claude: Fake) -> None:
+    say(LETTER)
+    say("plane das")
+    say("Liebe Eltern,\nam 5.3. ist Flohmarkt in der Turnhalle.")
+    say("Danke dir")
+    sent = len(claude.sent)
+    say("plane das")
+    assert "Theater" not in "".join(t for one in claude.sent[sent:] for t in one.texts)
+
+
+def test_moss_tells_what_to_do_with_a_forwarded_text(say: Chat, claude: Fake) -> None:
+    hint = "Soll ich aus dem Text einen Plan machen, dann schreib: plane das"
+    assert say(LETTER).endswith(f"\n{hint}")
+    claude.answers.append(answer(fragen=[]))
+    assert say("plane das").startswith("Vorschlag ")
+    assert hint not in say("Wie geht es dir?")
+    say.engine = None  # there is nobody who could read it
+    assert hint not in say(LETTER)
+
+
+def test_after_another_question_of_moss_nothing_is_an_answer_to_the_plan(say: Chat, claude: Fake) -> None:
+    started(say, claude)
+    assert say("im Garten").startswith("Notiert")
+    chat_plans.end_talk(M1)
+    assert not chat_plans.in_talk(M1, NOW) and "Notiert" not in say("mit acht Kindern")
+
+
 # ---- `plane das` ----
 
 

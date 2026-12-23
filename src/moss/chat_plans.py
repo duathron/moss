@@ -1047,7 +1047,8 @@ class _State:
     `asked`: what moss has asked last. About a proposal or its steps it stays for `TALK_SECONDS`, anything else
     (`other`) only for the very next message. `was`: the same before this message, `kept`: what of it stays.
     `renumbered`: as in `_newer`, but not stored yet. `shown`: the plan of the talk. `answers`: for each plan what waits
-    for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means."""
+    for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means.
+    `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes."""
 
     before: _Last = _Last()
     here: _Last = _Last()
@@ -1059,6 +1060,7 @@ class _State:
     answers: dict[int, list[thinking.Reply]] = field(default_factory=dict)
     text: str = ""
     earlier: str = ""
+    letter: str = ""
 
 
 _states: dict[int, _State] = {}
@@ -1133,6 +1135,8 @@ def heard(member_id: int, text: str) -> None:
     if command(state.text, ()) not in (Command("plane das"), Command("plane das", text="privat")):
         state.earlier = state.text  # after a failed `plane das` the next one still means the same text
     state.text = text
+    if _is_long(text):
+        state.letter = ""
     state.before, state.here = state.here, _Last()
     state.was = state.asked
     state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
@@ -1783,6 +1787,7 @@ class _Wish:
     private: bool
     steps: tuple[tuple[str, Day | None], ...]
     is_shared: bool  # the day of the last step was taken for all of them
+    end: date | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -2144,6 +2149,10 @@ def _wished(got: Command, now: int) -> _Wish:
     _not_regular(text, now, private)
     head, lines = _head_and_steps(text, now)
     head = _NO_DAY_YET.sub("", head)
+    spans = thinking.spans_in(head, _today(now))
+    span = spans[0] if len(spans) == 1 else None
+    if span is not None:  # "vom 7.8. bis 21.8.": the plan begins on the first day and has the last one too
+        head = f"{head[: span.at[0]]} am {span.first:%d.%m.%Y} {head[span.at[1] :]}"
     cut = _cut_day(head, now)
     if not cut.text or GAP in cut.text:
         raise _No(f"{WHAT_TO_PLAN}: {_cmd('plane', text=GAP)}")
@@ -2167,6 +2176,8 @@ def _wished(got: Command, now: int) -> _Wish:
             )
         raise _ask_day(cut.day, write, now)
     day, behind = _typed_day(cut.day.day, now, cut.text), cut.behind
+    if span is not None:
+        day += f" bis {_typed_day(span.last, now, cut.text)}"
     if (len(behind.split()) > 1 or behind[:1].isupper()) and (
         key(behind.split()[0]) not in _GOES_ON or _is_to_do(behind)
     ):
@@ -2183,7 +2194,12 @@ def _wished(got: Command, now: int) -> _Wish:
             f"Schreib es mit den Tagen: {write(day)}"
         )
     return _Wish(
-        title, cut.day, private, tuple((text, at) for text, at in kept if not isinstance(at, DayAsk)), is_shared
+        title,
+        cut.day,
+        private,
+        tuple((text, at) for text, at in kept if not isinstance(at, DayAsk)),
+        is_shared,
+        None if span is None else span.last,
     )
 
 
@@ -2284,7 +2300,7 @@ def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, 
         steps = [Step(title, target, True, "open")]
     elif not steps:
         steps = [Step(f"Vorbereiten: {title}", min(today + SOON, target), False, "open")]
-    plan = Plan(title, "occasion", title, target, None, True, "person", tuple(steps))
+    plan = Plan(title, "occasion", title, target, wish.end, True, "person", tuple(steps))
     late = [line for step in steps for line in _too_late(quote(step.text), step.due_on, plan, today)]
     clocks = [day for day in (wish.day, *(day for _, day in wish.steps)) if day is not None and day.clock]
     hints = [*late, *(_no_clock(clocks[0], now) if clocks else [])]
@@ -3058,6 +3074,11 @@ def _plan_alone(conn: sqlite3.Connection, member_id: int, got: Command, now: int
     return f"{said}\nMeine Ideen dazu später mit: {_cmd('denk', stored.id)}"
 
 
+def about_a_letter(text: str) -> str | None:
+    """The line below "Das habe ich nicht verstanden" for a text that was only forwarded."""
+    return f"Soll ich aus dem Text einen Plan machen, dann schreib: {_cmd('plane das')}" if _is_long(text) else None
+
+
 def _no_letter(cause: thinking.Cause, word: Literal["plane", "plane das"]) -> str:
     """Nothing came of a long text, and the code cannot read one."""
     own = _cmd("plane", text=f"{GAP} am {GAP}")
@@ -3075,8 +3096,9 @@ def _no_letter(cause: thinking.Cause, word: Literal["plane", "plane das"]) -> st
 
 
 def _earlier(conn: sqlite3.Connection, member_id: int, now: int) -> str:
-    """The message before this one, if `plane das` can mean it: no command, no answer, no word of another part."""
-    text = _one_form(_state(member_id).earlier)
+    """The letter that still waits, or the message before this one if `plane das` can mean it: no command, no answer, no
+    word of another part."""
+    text = _one_form(_state(member_id).letter or _state(member_id).earlier)
     names = [p.name for p in _parents(conn, member_id) if p.name is not None]
     is_other = (
         len(_words(text)) < 2
@@ -3105,14 +3127,21 @@ def _plan_letter(
 ) -> str:
     """`plane das`: the message before, as a text from outside. The code alone makes no plan of it."""
     text = _earlier(conn, member_id, now)
+    if _is_long(text):
+        _state(member_id).letter = text
     private = got.text != "" or (not _is_long(text) and _for_me(text)[1])
     result = _thought(conn, member_id, text, "text", None, private, now, engine, send_now)
     if isinstance(result, str):
         return result
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, private)
     if shown is None:
-        return _no_letter(result.cause or thinking.UNUSABLE, "plane das")
-    _state(member_id).text = _state(member_id).earlier = ""  # it is planned: the same command must not plan it twice
+        cause = result.cause or thinking.UNUSABLE
+        if cause not in _TRY_AGAIN:
+            _state(member_id).letter = ""
+        return _no_letter(cause, "plane das")
+    _state(member_id).text = _state(member_id).earlier = _state(member_id).letter = (
+        ""  # it is planned: the same command must not plan it twice
+    )
     return shown
 
 
@@ -3126,10 +3155,14 @@ def _plan_understood(
 ) -> str:
     """A sentence that Claude has understood as a plan. Its own words are taken, never what Claude made of them, and
     without a second answer of Claude nothing is stored."""
+    if _is_long(text):
+        _state(member_id).letter = text
     result = _ordered(conn, member_id, text, now, engine, send_now)
     if isinstance(result, str):
         return result
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(text)[1])
+    if shown is not None:
+        _state(member_id).letter = ""
     word: Literal["plane", "plane das"] = "plane das" if len(_words(text)) > 1 else "plane"  # as in `_earlier`
     return _no_letter(result.cause or thinking.UNUSABLE, word) if shown is None else shown
 

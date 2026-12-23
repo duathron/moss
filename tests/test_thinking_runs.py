@@ -526,7 +526,7 @@ def test_f26_claude_alone_moves_no_deadline(conn: sqlite3.Connection, fake: Fake
         ("2027-02-20", "Wir gehen zu dritt.", [first, target]),  # the target counts as given, but not for this step
         ("2027-02-08", "Wir gehen zu dritt.", [first, date(2027, 2, 8)]),
         ("2027-02-08", "Die Karten holen wir erst am 8.2.", [first, date(2027, 2, 8)]),  # by other words: both
-        ("2027-02-01", "Wir gehen zu dritt.", [first]),
+        ("2027-02-01", "Wir gehen zu dritt.", [first, first]),  # another task on the same day
     ):
         fake.answers = [one_for(day)]
         result = refine(conn, add(conn, plan()), said)
@@ -1140,6 +1140,8 @@ BOUND = (
     *((text, None, "04.") for text in ("Den Geburtstag von Mika feiern", "Mika hat bald Geburtstag!", "Mika wird 6")),
     *((text, None, "04.") for text in ("Kuchen backen. Mika hat Geburtstag", "Mikis Geburtstag. Am See, mit Kuchen")),
     *((text, None, "04.") for text in ("Bitte Mikas Geburtstag planen", "Mikas Geburtstag planen, bitte")),
+    *((text, None, "04.") for text in ("Geburtstag Mika", "geburtstag mika planen", "Bitte plane Geburtstag Mika")),
+    ("Geburtstag Oma Erna", None, "13."),
     ("Kuchen backen.\nMikas Geburtstag planen.\nEssen kochen", None, "04."),
     ("Mikas Geburtstag planen. Wir laden 8 Kinder ein.", None, "04."),
     ("Mamas Geburtstag planen", date(2027, 6, 20), "20."),
@@ -1163,7 +1165,7 @@ NOT_BOUND = (
     *("Mikas Geburtstag planen. Geburtstag von Paul auch", "Mikas Geburtstag bei Oma Erna", "Papa hat Geburtstag"),
     *("Mikas Geburtstagsfeier", "Mika feiert Geburtstag", "Mikas Geburtstag, Paul kommt", "Mamas Geburtstag"),
     *("Mika wird 7 und Oma Erna wird 72", "Mika wird 7, und das Kind von nebenan wird 8"),
-    *("Mika wird 2. beim Turnier", "Mika wird 3. Sieger", "Oma Erna wird 14. Februar abgeholt", "Geburtstag Oma Erna"),
+    *("Mika wird 2. beim Turnier", "Mika wird 3. Sieger", "Oma Erna wird 14. Februar abgeholt"),
     *("Zum Geburtstag Oma Erna am Bahnhof abholen", "Beim Geburtstag Mika im Blick behalten", "Mika wird 2. Und dann?"),
     *("Den Geburtstag von Mika im Zoo planen", "Mikis 6. Geburtstag mit acht Kindern", "Kauf 3. Mika hat Geburtstag"),
     *(
@@ -1409,6 +1411,17 @@ def test_f26_a_deadline_stays_beside_the_step_that_wants_its_place(conn: sqlite3
     assert [(s.text, s.due_on) for s in result.kept] == [("Karten kaufen", date(2027, 2, 1))]
     fake.answers = [answer(step("Gäste empfangen", "2027-02-12"), fragen=[])]  # nothing wants its place: nothing to say
     assert refine(conn, result.number or 0, "Ja.").kept == ()
+
+
+def test_f26_another_task_on_the_same_day_takes_no_place(conn: sqlite3.Connection, fake: Fake) -> None:
+    def sitter(sent: Filtered) -> dict[str, Any]:
+        first = numbers(sent, thinking.OLD_STEP)[0]
+        return answer(step("Babysitter fragen", "2027-02-01", ersetzt=first), fragen=[])
+
+    fake.answers = [sitter]
+    result = refine(conn, add(conn, plan()), "Wir brauchen eine Babysitterin.")
+    assert texts(conn, result.number) == ["Babysitter fragen", "Karten kaufen"]
+    assert [s.text for s in result.kept] == ["Karten kaufen"]  # so moss says that it is still there
 
 
 def test_f26_a_deadline_of_the_open_extension_stays_too(conn: sqlite3.Connection, fake: Fake) -> None:

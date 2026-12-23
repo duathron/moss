@@ -361,6 +361,39 @@ def days_in(text: str, today: date) -> frozenset[date]:
     return frozenset(day for day in found if day is not None)
 
 
+_SPAN_DAY: Final = (
+    rf"[0-9]{{1,2}}\.\s?(?:[0-9]{{1,2}}(?![0-9])(?:\.(?:\s?20[0-9]{{2}})?)?|(?:{_MONTH})\b(?:\s+20[0-9]{{2}})?)"
+)
+_SPAN: Final = re.compile(
+    rf"(?:\b(?:vom|von|am|ab)\s+)?(?<![0-9.,:])(?:(?P<first>{_SPAN_DAY})|(?P<day>[0-9]{{1,2}})\.)"
+    rf"\s*(?:bis(?:\s+zum)?\b|[-–—])\s*(?P<last>{_SPAN_DAY})(?![0-9])",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, repr=False)
+class Span:
+    """ "vom 7.8. bis 21.8." and where it stands in the text."""
+
+    first: date
+    last: date
+    at: tuple[int, int]
+
+
+def spans_in(text: str, today: date) -> tuple[Span, ...]:
+    """The times from one day to a later one that a text names with day and month."""
+    found = []
+    for m in _SPAN.finditer(text):
+        last = m["last"]
+        first = m["first"] or m["day"] + last[last.index(".") :]  # "vom 7. bis 21.8."
+        days = [days_in(f"am {one}", today) for one in (first, last)]
+        if all(len(one) == 1 for one in days):
+            (begin,), (end,) = days
+            if begin < end:
+                found.append(Span(begin, end, m.span()))
+    return tuple(found)
+
+
 def given_days(subject: Subject, today: date) -> frozenset[date]:
     """The days that are deadlines, because the calendar or a person names them. All others are a proposal of moss.
 
@@ -830,6 +863,9 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     if title is None or occasion is None or target is None:
         return None
     end = subject.last_day if subject.last_day is not None and subject.last_day > target else None
+    if end is None:  # "vom 7.8. bis 21.8.": the second day is no deadline that nobody has planned
+        spans = [span for text in (subject.order, subject.letter) for span in spans_in(text, today)]
+        end = max((span.last for span in spans if span.first == target), default=None)
     head = (title, occasion, day_text(target, end))
     why_now = _stored(back["warum_jetzt"]["text"], 500) or ""
     if _is_health(names, *head, why_now):
@@ -1172,7 +1208,7 @@ class Result:
     (old step, new day): nothing is stored for them, the parents can be asked whether to move them. Both also stand
     beside the cause "nothing".
 
-    `kept` has the deadlines that Claude wanted to replace by something else on another day. They stay in the plan, and
+    `kept` has the deadlines that Claude wanted to replace by something else. They stay in the plan, and
     the parents should hear of it.
     """
 
@@ -1791,10 +1827,10 @@ def _birthday_field(
 def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[Name]:
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
-    A whole sentence has to be "Mikas 6. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
-    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 6 (Jahre) (alt)", with one "bitte" in front or
-    behind. A number has to be the age on the next birthday. No other sentence may speak of a feast or have a word that
-    may be a name.
+    A whole sentence has to be "Mikas 6. Geburtstag", "Geburtstag Mika" or "(den) Geburtstag von Mika", alone or with a
+    word for planning in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 6 (Jahre) (alt)", with one "bitte" in
+    front or behind. A number has to be the age on the next birthday. No other sentence may speak of a feast or have a
+    word that may be a name.
     """
     called: dict[str, set[Name]] = {}
     for n in names:
@@ -1819,7 +1855,7 @@ def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[
 def _is_feast_of(name: str, persons: Collection[Name], sentence: str, today: date) -> bool:
     who = re.escape(name)
     feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: (?P<nth>[1-9][0-9]{{0,2}}) \.)? geburtstag"
-    feast += rf"|(?:den )?geburtstag von {who})"
+    feast += rf"|(?:den )?geburtstag von {who}|geburtstag {who})"
     form = rf"(?P<plan>{_PLANNING} )?{feast}(?(plan)|(?: {_PLANNING})?)|{who} hat (?:bald )?geburtstag"
     form += rf"|{who} wird (?P<age>[1-9][0-9]{{0,2}})(?: jahre?)?(?: alt)?"
     match = re.fullmatch(rf"(?P<bitte>bitte )?(?:{form})(?(bitte)|(?:(?: ,)? bitte)?)", sentence)
@@ -2305,12 +2341,18 @@ def _only_new(thought: Thought, replaced: Mapping[int, int], asked: Collection[s
     )
 
 
+def _same_thing(new: str, old: str) -> bool:
+    """ "Karten im Theater abholen" may stand for "Karten kaufen", "Babysitter fragen" may not."""
+    things = [{_fold(word) for word in re.findall(r"\w+", text) if word[0].isupper()} for text in (new, old)]
+    return bool(things[0] & things[1])
+
+
 def _with_old_steps(
     thought: Thought, old: Plan, replaced: Mapping[int, int], named: frozenset[date], today: date, is_private: bool
 ) -> tuple[Thought, tuple[Step, ...]]:
-    """The deadlines of the old proposal stay, unless a new step stands for them: on the same day, or with the same
-    words on a day the answers name. Claude alone moves no deadline, and replaces none by something else on another
-    day: such a one stays, and is returned too. In a shared plan both have to read the step that stands for it, so one
+    """The deadlines of the old proposal stay, unless a new step stands for them: about the same thing on the same day,
+    or with the same words on a day the answers name. Claude alone moves no deadline, and replaces none by something
+    else: such a one stays, and is returned too. In a shared plan both have to read the step that stands for it, so one
     with a mark never does.
 
     With more than 20 steps the last ones of Claude that are no deadline give way, but none that stands for an old one.
@@ -2333,7 +2375,7 @@ def _with_old_steps(
         for i in by_number(deadline):
             step = new[i][0]
             if (
-                step.due_on == deadline.due_on
+                (step.due_on == deadline.due_on and _same_thing(step.text, deadline.text))
                 or _key_text(step.text) == _key_text(deadline.text)
                 or not _is_deadline(deadline, today)
             ):

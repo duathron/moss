@@ -265,6 +265,9 @@ def _understood_text(
             core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
     else:
         core = why_text(understood.reason, text)
+        # not after "marker" and "empty": there the text cannot go to Claude
+        if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
+            core = "\n".join(filter(None, (core, chat_plans.about_a_letter(text))))
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:

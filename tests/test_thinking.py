@@ -126,12 +126,14 @@ def test_f12_a_subject_has_no_place_for_what_never_makes_a_deadline() -> None:
         "day",
         "last_day",
         "occasion",
+        "title",
         "order",
         "letter",
         "note",
         "answers",
         "fixed_days",
         "confirmed",
+        "open_days",
     ]
 
 
@@ -523,12 +525,21 @@ def test_f19_the_plan_can_be_sent_again() -> None:
 
 
 def time_problems(source: str) -> list[str]:
+    """`datetime` may only make a day of the clock out of `now`: `datetime.fromtimestamp(...)`, never read a text."""
     bad = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    fine = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "fromtimestamp"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "datetime" and id(node) not in fine:
+            bad.append("datetime")
         if isinstance(node, ast.Import):
             bad += [a.name for a in node.names if a.name.split(".")[0] in ("datetime", "time")]
         elif isinstance(node, ast.ImportFrom) and node.module in ("datetime", "time"):
-            bad += [a.name for a in node.names if a.name not in ("date", "timedelta")]
+            bad += [
+                a.name
+                for a in node.names
+                if a.name not in ("date", "timedelta") and (a.name, a.asname) != ("datetime", None)
+            ]
         elif isinstance(node, ast.Attribute) and node.attr in ("time", "datetime", "strptime", "combine", "_clock"):
             bad.append(node.attr)
     return bad
@@ -547,6 +558,8 @@ def test_f20_the_module_never_turns_text_into_a_time() -> None:
         "from datetime import datetime as d\n",
         "x = memory.time.fromisoformat('24:00')\n",
         "x = memory._clock\n",
+        "x = datetime.fromisoformat('2026-10-10T17:00')\n",
+        "x = datetime\n",
     ],
 )
 def test_f20_null_control_a_planted_conversion_is_found(plant: str) -> None:
@@ -1292,8 +1305,12 @@ def test_the_marks_stay_beside_the_steps_that_stay() -> None:
     assert thought.replaces == (4, 6, None) and len(thought.step_gifts) == len(thought.plan.steps) == 3
 
 
+INSIDE = (thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet)
+
+
 def test_no_value_shows_its_content() -> None:
     values = [good(), THEATER, known("Theater"), an_idea(), Event(TARGET, None, "Theater"), *on("Theater", 0)]
+    values += [thinking.Order("Theater", "person", TARGET, False), thinking.Result(why_now="Theater")]
     ours = {t for t in vars(thinking).values() if isinstance(t, type) and t.__module__ == "moss.thinking"}
-    assert {type(v) for v in values} | {thinking._Text, thinking._Reader, thinking.Back} == ours
+    assert {type(v) for v in values} | {*INSIDE, thinking.Back} == ours
     assert not any(word in repr(v) for v in values for word in ("Theater", "2026", "10, 10", "Schulstart"))

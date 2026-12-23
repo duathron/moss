@@ -88,7 +88,10 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
         pkg = package_of(path)
         assert len(pkg) in (1, 2), path
         real = path.read_text()
-        assert not touches(real, pkg, "claude"), path
+        caller = path.relative_to(SRC).as_posix() in CLAUDE_CALLERS
+        assert touches(real, pkg, "claude") == caller, path
+        if caller:  # a plant would show nothing there
+            continue
         for form in ABSOLUTE + (LEVEL1 if len(pkg) == 1 else LEVEL2):
             plants += 1
             assert touches(real + "\n" + form, pkg, "claude"), (path, form)
@@ -504,8 +507,12 @@ def imports_of(source: str) -> set[str]:
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
+    "thinking.py": frozenset({"OFF", "Answer", "Door", "Failed", "_Abort", "_strict_loads", "ask"}),
     "scripts/eval_llm.py": frozenset({"MODEL"}),  # the name only, for the artifact; it asks nobody yet (part V4c)
 }
+# `from moss import claude`, so that the scan of the memory can tell `claude.ask` from `confirm.ask`. The module is
+# never handed on or bound to another name, and what is read from it stands in the list above
+CLAUDE_AS_MODULE = {"thinking.py"}
 
 
 def script_files() -> list[Path]:
@@ -564,6 +571,8 @@ def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     for rel, (text, package) in files.items():
         allowed = {f"moss.claude.{name}" for name in CLAUDE_CALLERS.get(rel, frozenset())}
         taken = from_claude(text, package)
+        if rel in CLAUDE_AS_MODULE and not reached(text, package)[1]["moss.claude"]:
+            taken -= {"moss.claude"}
         named = all(".".join(name.split(".")[:3]) in allowed for name in taken)
         if names_as_text(text, "claude") or not named or (taken and changes_claude(text, package)):
             bad.append(rel)
@@ -743,6 +752,29 @@ def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> Non
     text, package = files[rel]
     files[rel] = (text + "\n" + plant, package)
     assert rel in callers("claude", files) and caller_problems(files) == [rel]
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "f(claude)\n",
+        "x = claude\n",
+        "x = [claude]\n",
+        "vars(claude)\n",
+        "getattr(claude, 'ask' + 'x')\n",
+        "claude.MAX_REQUESTS\n",
+        "claude._Transport\n",
+        "claude.PAUSE = 0\n",
+        "from moss import claude as c\nc.HOST\n",
+        "import moss\nmoss.claude.HOST\n",
+    ],
+)
+def test_t24_null_control_the_module_is_only_a_way_to_its_named_parts(plant: str) -> None:
+    files = shipped()
+    text, package = files["thinking.py"]
+    assert caller_problems(files) == []
+    files["thinking.py"] = (text + "\n" + plant, package)
+    assert caller_problems(files) == ["thinking.py"]
 
 
 # without an import that names it: `moss.claude` is there as soon as any file has imported it

@@ -21,8 +21,6 @@ from moss.privacy import Filtered, Name, NotSent, Piece, outgoing
 
 ROOT: Final = Path(__file__).parent.parent
 CASES: Final = ROOT / "evals" / "thinking_cases.json"
-NOBODY: Final = 0  # no member has this number
-MONTHS: Final = tuple("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split())
 STANDS: Final[dict[str, tuple[str, thinking.Standing]]] = {
     "geplant": (thinking.PLANNED, "planned"),
     "vorgeschlagen": (thinking.PROPOSED, "proposed"),
@@ -98,10 +96,8 @@ def texts_of(case: Case, names: tuple[Name, ...]) -> list[str]:
     texts += [f"{n.name}: {roles[n.rolle]}" for n in names if n.art in ("person", "tier")]
     if feet := case.get("fuesse"):
         measured = date.fromisoformat(feet["gemessen"])
-        texts.append(
-            f"Schuhe von {feet['wer']}: Größe {feet['groesse']}, Füße {feet['laenge_mm']} lang und "
-            f"{feet['breite_mm']} breit, gemessen im {MONTHS[measured.month - 1]} {measured.year}"
-        )
+        sizes = (feet["groesse"], feet["laenge_mm"], feet["breite_mm"])
+        texts.append(thinking.shoes_text(feet["wer"], *sizes, measured))
     texts += [text for line in case.get("umstaende", ()) for text in (thinking.CIRCUMSTANCE + ":", line)]
     known: dict[int, thinking.Known] = {}
     for number, plan in enumerate(case.get("vorhaben", ()), 1):
@@ -120,7 +116,7 @@ def texts_of(case: Case, names: tuple[Name, ...]) -> list[str]:
 
 
 def pieces_of(case: Case, names: tuple[Name, ...]) -> list[Piece]:
-    return [Piece(text=t, private=False, health=False, creator=NOBODY) for t in texts_of(case, names)]
+    return [Piece(text=t, private=False, health=False, creator=thinking.NOBODY) for t in texts_of(case, names)]
 
 
 def filtered(case: Case, names: tuple[Name, ...]) -> Filtered | NotSent:

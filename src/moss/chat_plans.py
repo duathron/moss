@@ -1005,9 +1005,6 @@ UNSURE_TEXT: Final = (
     f"Das ist mir nicht eindeutig. {NOTHING_CHANGED} Schreib bitte nur das Wort und die Nummer, zum Beispiel: "
     "erledigt 37."
 )
-FOLLOW_UP_TEXT: Final = (
-    "Gibt es einen Folgetermin, schreib zum Beispiel: folgetermin 12.5. Sonst einfach nichts schreiben."
-)
 # as part V7 writes the two steps of a check-up; a test compares them with a real proposal
 _APPOINTMENT: Final = "Termin für die {} machen"
 _VISIT: Final = "zur {} gehen"
@@ -1313,19 +1310,16 @@ def _undo(member_id: int, changed: Sequence[_Target], numbers: dict[int, int], p
 
 def _question_after(member_id: int, done: Sequence[_Target], finished: Sequence[_Target], now: int) -> str | None:
     """The one question below "Erledigt", never one for yes or no. `finished`: one step of each finished plan."""
-    checkups = [t for t in done if t.plan.kind == "checkup"]
-    if any(t.step.text == _VISIT.format(t.plan.occasion) for t in checkups):
-        return FOLLOW_UP_TEXT
-    for target in checkups:
-        if target.step.text == _APPOINTMENT.format(target.plan.occasion):
+    closed = {t.number for t in done}
+    for target in done:
+        if target.plan.kind == "checkup" and target.step.text == _APPOINTMENT.format(target.plan.occasion):
             visit = _VISIT.format(target.plan.occasion)
             for step in target.plan.steps:
-                if step.text == visit and step.status == "open":
+                if step.text == visit and step.status == "open" and step.id not in closed:
                     day = _typed_day(max(step.due_on, _today(now) + timedelta(days=1)), now)
                     return f"Wann ist er? Schreib zum Beispiel: verschiebe {step.id} auf {day}"
-    others = [t for t in finished if not any(s.text == _VISIT.format(t.plan.occasion) for s in t.plan.steps)]
-    if any(t.entry.health for t in others):
-        return FOLLOW_UP_TEXT
+    # nothing about health: the question for the next appointment comes with the command `folgetermin`
+    others = [t for t in finished if not t.entry.health]
     if not others:
         return None
     first = others[0].entry
@@ -1375,6 +1369,8 @@ def _note(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> s
     stored = memory.entry(conn, member_id, found.id)
     assert stored is not None and isinstance(stored.content, Plan)  # noqa: S101 - it was stored just now
     said = f"Gemerkt fürs nächste Mal: „{stored.content.note}“."
+    if not found.private:
+        said += " Das lest ihr beide."
     return said if before is None else f"{said} Ersetzt habe ich: „{before}“."
 
 

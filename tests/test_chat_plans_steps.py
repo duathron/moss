@@ -29,7 +29,6 @@ NOTE = (
     "Was wollt ihr euch fürs nächste Jahr merken? Zum Beispiel: notiz Ort früher buchen. "
     "Sonst einfach nichts schreiben."
 )
-FOLLOW = "Gibt es einen Folgetermin, schreib zum Beispiel: folgetermin 12.5. Sonst einfach nichts schreiben."
 SAME = "Es hat sich nichts geändert."
 ALL = "Alle Vorhaben mit Nummer zeigt: zeig."
 
@@ -728,7 +727,7 @@ def test_t14_the_number_may_be_missing_for_an_hour(w: World, minutes: int, store
     number = finish(w)
     reply = say(w, "notiz Ort schon im\nDezember buchen", delay=minutes * 60)
     if stored:
-        assert reply == "Gemerkt fürs nächste Mal: „Ort schon im Dezember buchen“."
+        assert reply == "Gemerkt fürs nächste Mal: „Ort schon im Dezember buchen“. Das lest ihr beide."
         assert note(w, number) == "Ort schon im Dezember buchen"
         return
     assert reply == f"Zu „Geburtstag Mika“? Dann schreib: notiz {number}: Ort schon im Dezember buchen"
@@ -762,9 +761,14 @@ def test_t14_the_second_note_shows_the_first(w: World) -> None:
     number = finish(w)
     say(w, "notiz Mehr Saft", delay=1)
     assert say(w, f"notiz {number}: Weniger „Saft“", delay=2) == (
-        f"Gemerkt fürs nächste Mal: „{note(w, number)}“. Ersetzt habe ich: „Mehr Saft“."
+        f"Gemerkt fürs nächste Mal: „{note(w, number)}“. Das lest ihr beide. Ersetzt habe ich: „Mehr Saft“."
     )
     assert (note(w, number) or "").startswith("Weniger ") and "„" not in (note(w, number) or "")
+
+
+def test_t14_a_note_on_a_private_plan_is_read_by_nobody_else(w: World) -> None:
+    finish(w, private=True)
+    assert say(w, "notiz Mehr Saft", delay=1) == "Gemerkt fürs nächste Mal: „Mehr Saft“."
 
 
 @pytest.mark.parametrize(("text", "health"), [("Impfung vorher machen", True), ("Mehr Saft", False)])
@@ -812,19 +816,19 @@ def test_t16_the_steps_are_the_ones_of_the_checkup_part(w: World) -> None:
 
 
 @pytest.mark.parametrize("first_done", [False, True])
-def test_t16_after_the_visit_moss_names_the_next_appointment(w: World, first_done: bool) -> None:
+def test_t16_after_the_visit_moss_names_no_command_that_does_not_work_yet(w: World, first_done: bool) -> None:
     number = checkup(w)
     a, b = ids(w, number)
     if first_done:
         say(w, f"erledigt {a}")
     later = (date(2027, 4, 9) - TODAY).days * DAY
-    assert say(w, f"erledigt {b}", delay=later) == f"Erledigt: „zur U7 gehen“. {FOLLOW}"
+    assert say(w, f"erledigt {b}", delay=later) == "Erledigt: „zur U7 gehen“."
 
 
 def test_t16_after_the_yes_to_the_visit_too(w: World) -> None:
     _, b = ids(w, checkup(w))
     assert "Schon erledigt?" in say(w, f"erledigt {b}")
-    assert say(w, "ja", delay=1) == f"Erledigt: „zur U7 gehen“.\n{FOLLOW}"
+    assert say(w, "ja", delay=1) == "Erledigt: „zur U7 gehen“."
 
 
 def test_t16_a_dropped_visit_asks_nothing(w: World) -> None:
@@ -846,18 +850,18 @@ def test_t16_after_making_the_appointment_moss_asks_for_its_day(w: World) -> Non
     assert steps(w, number)[1].due_on == date(2027, 4, 9)
 
 
-def test_t16_both_steps_at_once_get_one_question(w: World) -> None:
+def test_t16_both_steps_at_once_get_no_question(w: World) -> None:
     number = checkup(w)
     a, b = ids(w, number)
     w.conn.execute("UPDATE step SET due_on = ? WHERE id = ?", (TODAY.isoformat(), b))
-    assert say(w, f"erledigt {a} {b}") == f"Erledigt: „Termin für die U7 machen“, „zur U7 gehen“. {FOLLOW}"
+    assert say(w, f"erledigt {a} {b}") == "Erledigt: „Termin für die U7 machen“, „zur U7 gehen“."
 
 
 def test_t16_another_plan_about_health(w: World) -> None:
     number = active(w.conn, party(step(due_on=TODAY), step(due_on=TODAY)), health=True)
     a, b = ids(w, number)
     assert say(w, f"erledigt {a}") == "Erledigt: „Laterne basteln“."
-    assert say(w, f"erledigt {b}").endswith(f" Damit ist „Geburtstag Mika“ fertig. {FOLLOW}")
+    assert say(w, f"erledigt {b}") == "Erledigt: „Laterne basteln“. Damit ist „Geburtstag Mika“ fertig."
 
 
 @pytest.mark.parametrize("health", [False, True])

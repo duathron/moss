@@ -14,7 +14,7 @@ import pytest
 from confirm_world import M1, NOW, World
 from memory_world import TODAY, add, set_status
 
-from moss import chat_facts, cli_text, memory, privacy
+from moss import chat_facts, cli_text, confirm, memory, privacy
 from moss.chat_facts import (
     PLAN_OPENINGS,
     Detail,
@@ -683,10 +683,10 @@ SENTENCES: list[tuple[str, object]] = [
     ("Wir wohnen in Musterstadt", Fact("place", "Musterstadt")),
     ("Wir wohnen jetzt in 12345 Musterstadt", Fact("place", "Musterstadt")),
     ("In Musterstadt wohnen wir", Fact("place", "Musterstadt")),
-    ("Unsere Kita heißt Sonnenschein", Fact("institution", "Kita Sonnenschein")),
-    ("Unsere neue Kita heißt Sonnenschein", Fact("institution", "Kita Sonnenschein")),
-    ("Sonnenschein ist unsere Kita", Fact("institution", "Kita Sonnenschein")),
-    ("Kita Sonnenschein ist unsere Kita", Fact("institution", "Kita Sonnenschein")),
+    ("Unsere Kita heißt Sonnenschein", Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))),
+    ("Unsere neue Kita heißt Sonnenschein", Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))),
+    ("Sonnenschein ist unsere Kita", Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))),
+    ("Kita Sonnenschein ist unsere Kita", Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))),
     ("Unser Kinderarzt heißt Dr. Fuchs", Fact("practice", "Dr. Fuchs")),
     ("Dr. Fuchs ist unser neuer Kinderarzt", Fact("practice", "Dr. Fuchs")),
     ("Papiermüll jeden Mittwoch", PAPER),
@@ -984,8 +984,8 @@ PRIVATE_FORMS: list[tuple[str, list[object]]] = [
     ("Unser Hund heißt Filou", [FILOU]),
     ("Ich heiße Jonas", [Fact("person", "Jonas", role="parent")]),
     ("ich heisse jonas", [Fact("person", "Jonas", role="parent")]),
-    ("Mia geht in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein")]),
-    ("Mia und Ben gehen in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein")]),
+    ("Mia geht in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))]),
+    ("Mia und Ben gehen in die Kita Sonnenschein", [Fact("institution", "Kita Sonnenschein", ("Sonnenschein",))]),
     ("Ben geht jetzt auf die Grundschule am Park", [Fact("institution", "Grundschule am Park")]),
 ]
 
@@ -1301,7 +1301,7 @@ def samples(tree: Any, chars: str, more: int) -> list[str]:
             times = min(value[0] + more, int(value[1]))
             parts = [text * times for text in samples(value[2], chars, more)]
         elif name in ("ANY", "NOT_LITERAL", "CATEGORY", "IN"):
-            parts = [next((c for c in chars if fits(kind, value, c)), "")]
+            parts = [next(c for c in (*chars, *map(chr, range(0x21, 0x250))) if fits(kind, value, c))]
         else:  # AT and the looks ahead and behind take no characters
             continue
         texts = [a + b for a in texts[:3] for b in dict.fromkeys(parts)]
@@ -1321,6 +1321,8 @@ def repeats(tree: Any, before: str = "") -> Iterator[tuple[str, Any]]:
         elif kind == "BRANCH":
             for way in value[1]:
                 yield from repeats(way, before)
+        elif kind.startswith("ASSERT"):  # a look ahead or behind
+            yield from repeats(value[1], before)
         before += samples([item], " a1,.!-", 0)[0]
 
 
@@ -1333,6 +1335,13 @@ def hostile(pattern: str, size: int) -> set[str]:
                     for end in ("x", " x", "!?", "\n"):
                         texts.add((before + unit * size)[: size - len(end)] + end)
     return texts
+
+
+@pytest.mark.parametrize(
+    ("pattern", "char"), [("(?:[äöü]+)+b", "ä"), ("(?=(?:a+)+b)", "a"), ("x(?:[^ -~]+)+b", "\x7f")]
+)
+def test_the_hostile_texts_reach_every_kind_of_repeat(pattern: str, char: str) -> None:
+    assert any(char * 100 in text for text in hostile(pattern, 200))
 
 
 @pytest.mark.parametrize("line", patterns())
@@ -1368,41 +1377,73 @@ def test_the_message_that_stopped_moss() -> None:
         assert process_time() - begin < LIMIT
 
 
-# ---- the name as typed, for the filter ---------------------------------------------------------------------------
+# ---- a confirmed Kita is always hidden ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("reading", "typed"),
-    [
-        (sentence("Unsere Kita heißt Haus für Kinder", TODAY), "Haus für Kinder"),
-        (sentence("Unsere Kita heißt Haus der Kinder", TODAY), "Haus der Kinder"),
-        (answer("institutions", "Kita Haus für Kinder", TODAY), "Haus für Kinder"),
-    ],
-)
-def test_the_filter_hides_a_kita_also_without_the_noun_in_front(reading: object, typed: str) -> None:
-    """Through the real filter: what the parent believes to be hidden is hidden."""
-    (kita,) = got(reading)
-    assert isinstance(kita, Fact) and (kita.name, kita.nicknames) == (f"Kita {typed}", (typed,))
-
-    def sent(nicknames: tuple[str, ...]) -> str:
-        name = privacy.Name("einrichtung", kita.name, nicknames, "", None)
-        piece = privacy.Piece(text=f"Morgen Fest im {typed}", private=False, health=False, creator=M1)
-        out = privacy.outgoing(
-            "verstehen", [piece], names=[name], plain_words=(), asked_by=M1, today=TODAY, birthday=None
-        )
-        assert isinstance(out, privacy.Filtered), out
-        return out.texts[0]
-
-    assert typed not in sent(kita.nicknames) and sent(()) == f"Morgen Fest im {typed}"
+def leaves(w: World, text: str) -> str:
+    """What the real filter lets out, with the names that are in the memory now."""
+    kinds = {"institution": "einrichtung", "place": "ort"}
+    listed = [privacy.Name(kinds[n.kind], n.name, n.nicknames, "", None) for n in memory.names(w.conn)]
+    piece = privacy.Piece(text=text, private=False, health=False, creator=M1)
+    out = privacy.outgoing("verstehen", [piece], names=listed, plain_words=(), asked_by=M1, today=TODAY, birthday=None)
+    assert isinstance(out, privacy.Filtered), out
+    return out.texts[0]
 
 
-@pytest.mark.parametrize("text", ["Unsere Kita heißt Kirche", "Unsere Kita heißt Goethe Grundschule"])
-def test_one_ordinary_word_is_no_second_name(text: str) -> None:
-    (kita,) = got(sentence(text, TODAY))
-    assert isinstance(kita, Fact) and kita.nicknames == ()
+KITAS = [
+    ("Kita Haus für Kinder", "Kita Haus für Kinder", "Haus für Kinder"),
+    ("Unsere Kita heißt Haus für Kinder", "Kita Haus für Kinder", "Haus für Kinder"),
+    ("Städtische Kita Haus für Kinder", "Städtische Kita Haus für Kinder", "Haus für Kinder"),
+    ("Evangelische Kita Haus der Kinder", "Evangelische Kita Haus der Kinder", "Haus der Kinder"),
+    ("Unsere Kita heißt Kirche", "Kita Kirche", "Kirche"),
+    ("Kita Kirche", "Kita Kirche", "Kirche"),
+    ("Unsere Kita heißt Turnhalle", "Kita Turnhalle", "Turnhalle"),
+    ("Haus der Kinder Kita", "Haus der Kinder Kita", "Haus der Kinder"),
+    ("Sonnenschein Kita", "Sonnenschein Kita", "Sonnenschein"),
+    ("Kita Sonnenschein", "Kita Sonnenschein", "Sonnenschein"),
+    ("Mia geht in die Kita Sonnenschein", "Kita Sonnenschein", "Sonnenschein"),
+]
 
 
-def test_a_place_that_begins_with_a_small_word_is_no_second_name() -> None:
-    """ "am Park" would hide every park."""
-    (school,) = got(answer("institutions", "Grundschule am Park", TODAY))
-    assert isinstance(school, Fact) and school.nicknames == ()
+@pytest.fixture
+def w(tmp_path: Path) -> Iterator[World]:
+    world = World(tmp_path)
+    yield world
+    world.close()
+
+
+@pytest.mark.parametrize(("typed", "name", "second"), KITAS)
+def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, second: str) -> None:
+    """Typed, stored, yes, real filter; then changed, and at last forgotten."""
+    message = f"Morgen Fest im {second}"
+    (kita,) = got(answer("institutions", typed, TODAY))
+    assert kita == Fact("institution", name, (second,))
+    assert leaves(w, message) == message
+    number = add(w.conn, kita)
+    assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated"
+    assert second not in leaves(w, message) and second not in leaves(w, f"Morgen Fest im {name}")
+
+    (other,) = got(answer("institutions", "Städtische Kita Haus Regenbogen", TODAY))
+    assert isinstance(other, Fact)
+    changed = memory.propose_change(w.conn, M1, number, other, health=False, now=NOW)
+    assert second not in leaves(w, message) and "Regenbogen" not in leaves(w, "Fest im Haus Regenbogen")
+    assert confirm.answer(w.conn, M1, f"ja {changed}", NOW).outcome == "activated"
+    assert "Regenbogen" not in leaves(w, "Fest im Haus Regenbogen")
+
+    back = memory.propose_change(w.conn, M1, changed, kita, health=False, now=NOW)
+    assert confirm.answer(w.conn, M1, f"ja {back}", NOW).outcome == "activated"
+    assert second not in leaves(w, message)
+    assert memory.forget(w.conn, M1, entry_id=back)
+    assert memory.names(w.conn) == () and leaves(w, message) == message
+
+
+@pytest.mark.parametrize("text", ["Grundschule am Park", "Sonnenschein Musterstadt", "Grundschule 3"])
+def test_what_gives_no_second_name(text: str) -> None:
+    """A place behind the noun ("am Park"), no such noun at all, and a bare number, which would hide every 3."""
+    (school,) = got(answer("institutions", text, TODAY))
+    assert school == Fact("institution", text)
+
+
+@pytest.mark.parametrize("text", ["Schule", "Grundschule", "Unsere Schule heißt Grundschule"])
+def test_a_noun_alone_is_no_name(text: str) -> None:
+    assert isinstance(answer("institutions", text, TODAY), Hint)

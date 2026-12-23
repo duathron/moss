@@ -603,15 +603,18 @@ def _institution(raw: str, noun: str | None = None, explicit: bool = False) -> F
     nouns = [_is_institution(_key(w)) for w in name.split()]
     if all(nouns) or sum(nouns) > 1:  # "Mia Kita Sonnenschein, Ben Schule am Park"
         raise _Unfit
-    if noun is not None and not any(_is_institution(_key(w)) for w in name.split()):
-        name = f"{noun[0].upper()}{noun[1:].lower()} {name}"
+    if noun is not None and not any(nouns):
+        name, nouns = f"{noun[0].upper()}{noun[1:].lower()} {name}", [True, *nouns]
     if len(name) > MAX_NAME:
         raise _Unfit
-    # The filter must also know the name without "Kita" in front ("Haus für Kinder"). Not a single word ("Kirche",
-    # residual V9-R2), and not "am Park": that would hide every park.
-    first, _, rest = name.partition(" ")
-    alone = _is_institution(_key(first)) and " " in rest and rest[0].isupper()
-    return Fact("institution", name, (rest,) if alone else ())
+    # A confirmed name is always hidden, so the filter also gets what stands beside "Kita", even if it is one ordinary
+    # word ("Kirche"). The price: a real church becomes a placeholder too, and Claude understands that sentence less
+    # well (residual V9-R2). Not "am Park", which is a place and no name, and not a bare number.
+    # With nothing behind the noun the name stands in front of it ("Haus der Kinder Kita").
+    words, at = name.split(), nouns.index(True) if True in nouns else 0
+    rest = " ".join(words[at + 1 :] or words[:at]) if True in nouns else ""
+    is_name = any(c.isalpha() for c in rest) and not rest[0].islower()
+    return Fact("institution", name, (rest,) if is_name else ())
 
 
 def _institutions(text: str) -> tuple[Fact, ...]:

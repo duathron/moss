@@ -527,6 +527,27 @@ def test_along_shows_nothing_of_what_the_other_parent_has_in_private(w: World) -
     assert [memory.goes_along(w.conn, M1, n) for n in (*secret, no, 9999)] == [()] * 6
 
 
+def test_along_does_not_show_a_hidden_answer_by_an_own_one(w: World) -> None:
+    """The own "yes" goes because of the other parent's private "no": naming it would tell of the "no"."""
+    trip = active(w.conn, plan())
+    yes = active(w.conn, Word("Quimbel"), private=True)
+    own = active(w.conn, Word("Fackel", source_entry=trip))
+    assert along(w, trip) == [own]
+    set_status(w.conn, add(w.conn, Word("Quimbel", source_entry=trip), private=True, by=M2), "rejected")
+    assert along(w, trip) == [own]
+    forget(w, trip)
+    assert left(w, [yes, own]) == []
+
+
+def test_along_names_an_own_answer_of_the_same_form(w: World) -> None:
+    trip = active(w.conn, plan())
+    no = add(w.conn, Word("Quimbel", source_entry=trip))
+    yes = active(w.conn, Word("Quark"))
+    w.conn.execute("UPDATE word SET word = 'Quimbel', folded = 'quimbel' WHERE entry_id = ?", (yes,))
+    set_status(w.conn, no, "rejected")
+    assert along(w, trip) == [no, yes]
+
+
 def test_along_is_empty_for_what_goes_alone(w: World) -> None:
     lena = child(w)
     alone = [active(w.conn, rhythm()), active(w.conn, Word("Katze")), active(w.conn, plan("Fest", about=lena))]
@@ -578,9 +599,67 @@ def test_f23_the_words_of_other_things_stay(w: World) -> None:
     word = active(w.conn, Word("Katzenfutter"), private=True)
     for content in (stock(), rhythm("Katzenfutter"), plan("Katzenfutter")):
         forget(w, active(w.conn, content))
-    second = active(w.conn, Word("Katzenfutter"), private=True, by=M2)
-    forget(w, word)
-    assert left(w, [word, second]) == [second]
+    assert left(w, [word]) == [word]
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize("source", ["plan", "rhythm", "stock", "circumstance", "word", "reminder", "no to a fact"])
+def test_f23_a_no_that_goes_takes_every_yes_to_the_word_along(w: World, source: str, who: int) -> None:
+    """The "no" of one parent holds back the private "yes" of the other. Neither may be left alone."""
+    other = M2 if who == M1 else M1
+    contents = {
+        "plan": plan(),
+        "rhythm": rhythm(),
+        "stock": stock(),
+        "circumstance": Fact("circumstance", "Kein Fisch"),
+    }
+    yes = active(w.conn, Word("Quimbels"), private=True, by=other)
+    number = None
+    if source == "reminder":
+        put_row(w.conn, 1, None, text="Quimbel anrufen", member=who)
+        called = Word("Quimbels", source_reminder=1)
+    elif source == "word":
+        called = Word("Quimbels")
+    else:
+        number = add(w.conn, contents.get(source, person("Emil")), by=who)
+        called = Word("Quimbels", source_entry=number)
+    no = add(w.conn, called, private=True, by=who)
+    set_status(w.conn, no, "rejected")
+    assert "Quimbels" not in sent(w, "Quimbels")
+    if source == "reminder":
+        assert confirm.ask(w.conn, who, "forget", NOW, reminder_id=1)
+        assert confirm.answer(w.conn, who, "ja", NOW).outcome == "forgotten"
+    elif source == "no to a fact":
+        assert confirm.answer(w.conn, who, f"nein {number}", NOW).outcome == "rejected"
+    else:
+        forget(w, no if number is None else number, who)
+    assert left(w, [no, yes]) == []
+    assert "Quimbels" not in sent(w, "Quimbels")
+
+
+def test_f23_an_open_question_takes_no_answer_along_and_stays_itself(w: World) -> None:
+    """Nobody has said anything with it, so it holds nothing back."""
+    first = active(w.conn, plan())
+    yes = active(w.conn, Word("Quimbel"), private=True, by=M2)
+    asked = add(w.conn, Word("Quimbel", source_entry=first), private=True)
+    forget(w, first)
+    assert left(w, [yes, asked]) == [yes]
+    asked = add(w.conn, Word("Quimbel"), private=True)
+    forget(w, yes, M2)
+    assert left(w, [yes, asked]) == [asked]
+
+
+def test_f23_words_that_hang_on_each_other_go_in_any_order(w: World) -> None:
+    """The second answer came from a word that is reached only after it."""
+    first = active(w.conn, Word("Quimbel"))
+    middle = active(w.conn, Word("Fackel", source_entry=first))
+    last = active(w.conn, Word("Laterne", source_entry=middle))
+    same = active(w.conn, Word("Quark"))
+    w.conn.execute(
+        "UPDATE word SET word = 'Quimbel', folded = 'quimbel', source_entry = ? WHERE entry_id = ?", (last, same)
+    )
+    forget(w, first)
+    assert left(w, [first, middle, last, same]) == []
 
 
 # F38

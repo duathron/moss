@@ -543,19 +543,33 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     _delete(conn, old)
 
 
-def _goes_with(conn: sqlite3.Connection, entry_id: int) -> list[int]:
-    """The entry, its open replacements, and the words that came from any of them; each after what it hangs on."""
-    rows = conn.execute(
-        "WITH RECURSIVE gone (id) AS (SELECT ? UNION SELECT e.id FROM entry e JOIN gone ON e.replaces = gone.id "
-        "UNION SELECT w.entry_id FROM word w JOIN gone ON w.source_entry = gone.id) SELECT id FROM gone",
-        (entry_id,),
-    )
-    return [row[0] for row in rows]
+def _goes_with(conn: sqlite3.Connection, entry_id: int, viewer: int | None = None) -> list[int]:
+    """The entry and all that must not stay without it. With a viewer only over entries that this person may see.
+
+    - Its open replacements, and the words that came from any of them.
+    - With an answered word every other answer of the same folded form: a "no" holds back the "yes" of the other parent
+      (`plain_words`), and left alone the "yes" would let the word out to Claude.
+    """
+    found = [entry_id]
+    for number in found:  # grows on the way
+        rows = conn.execute(
+            "SELECT id FROM entry WHERE replaces = ?1 UNION SELECT entry_id FROM word WHERE source_entry = ?1 "
+            "UNION SELECT s.entry_id FROM word w JOIN entry e ON e.id = w.entry_id JOIN word s ON s.folded = w.folded "
+            "JOIN entry o ON o.id = s.entry_id "
+            "WHERE w.entry_id = ?1 AND e.status <> 'proposed' AND o.status <> 'proposed'",
+            (number,),
+        )
+        new = [row[0] for row in rows.fetchall() if row[0] not in found]
+        found += [n for n in new if viewer is None or entry(conn, viewer, n) is not None]
+    return found
 
 
 def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
     """The entry with its steps and questions, and all that goes with it, each with the markers of its number."""
-    for number in reversed(_goes_with(conn, entry_id)):
+    going = _goes_with(conn, entry_id)
+    for number in going:  # all these words go too, but no order of deleting fits every chain
+        conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
+    for number in going:
         for form in _ENTRY_MARKERS:
             conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
@@ -652,13 +666,12 @@ def _is_linked(word: str, names: list[privacy.Name]) -> bool:
         return True
 
 
-def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int], going: list[int], seen: bool) -> list[int]:
-    """The word entries that go with the name of these facts. A circumstance is a sentence and no name.
+def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int], seen: bool) -> list[int]:
+    """The word entries linked with the name of these facts. A circumstance is a sentence and no name.
 
     A word stored as ordinary would let the forgotten name out to Claude. So every answer linked with it goes, "yes" or
-    "no", also a private one of the other parent, and also if somebody else has the same name: moss asks again. With
-    each goes every other one of the same folded form, because a "no" holds back a "yes" (`plain_words`). A question
-    that is still open goes only if this person can see it.
+    "no", also a private one of the other parent, and also if somebody else has the same name: moss asks again. A
+    question that is still open goes only if this person can see it.
     """
     names = [
         # to find a name the filter only asks whether it is a person's; every other kind is the same to it
@@ -670,14 +683,13 @@ def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int], goi
     ]
     if not names:
         return []
-    rows = conn.execute("SELECT w.entry_id, w.word, w.folded, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
-    words = [
-        (number, word, folded)
-        for number, word, folded, status in rows.fetchall()
-        if (status != "proposed" and not seen) or entry(conn, member_id, number) is not None
+    rows = conn.execute("SELECT w.entry_id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
+    return [
+        number
+        for number, word, status in rows.fetchall()
+        if ((status != "proposed" and not seen) or entry(conn, member_id, number) is not None)
+        and _is_linked(word, names)
     ]
-    forms = {folded for number, word, folded in words if number in going or _is_linked(word, names)}
-    return [number for number, _, folded in words if folded in forms]
 
 
 def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool) -> list[int]:
@@ -686,8 +698,9 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool
 
     - A shared U or J check-up of a child: all shared copies of the same check-up.
     - A child: all its shared check-ups and the words of its name. Any other name: only the words.
+    - With each of them what `_goes_with` says.
 
-    With `seen` no word is in it that depends on an entry which this person may not see.
+    With `seen` only what this person may see, and nothing that depends on an entry which they may not see.
     """
     content, tops = found.content, [found.id]
     if forget_key(found) is not None and isinstance(content, Plan) and content.about is not None:
@@ -695,8 +708,8 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool
     people = _goes_with(conn, found.id)
     if isinstance(content, Fact) and content.role == "child":
         tops += [n for person in people for n, _ in _shared_checkups(conn, person)]
-    going = [n for top in tops for n in _goes_with(conn, top)]
-    return list(dict.fromkeys(going + _same_words(conn, member_id, people, going, seen)))
+    tops += _same_words(conn, member_id, people, seen)
+    return list(dict.fromkeys(n for top in tops for n in _goes_with(conn, top, member_id if seen else None)))
 
 
 def goes_along(conn: sqlite3.Connection, member_id: int, entry_id: int) -> tuple[Entry, ...]:
@@ -728,7 +741,7 @@ def forget(
                 return False
             if (key := forget_key(found)) is not None:
                 set_marker(conn, key, "1")
-            for number in reversed(_going(conn, member_id, found, seen=False)):
+            for number in _going(conn, member_id, found, seen=False):
                 _delete(conn, number)
         else:
             row = conn.execute(

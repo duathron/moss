@@ -796,7 +796,8 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         why_now = ""
     given = given_days(subject, today)
     reader = _Reader(names)
-    headline = reader.read(title, occasion)
+    # the occasion of Claude is judged also if the subject has its own
+    headline = reader.read(*dict.fromkeys((title, occasion, back["anlass"])))
     order = [reader.read(text) for text in (subject.order, *subject.answers, subject.occasion or "", subject.title)]
     letter = reader.read(subject.letter, letter=True)
     whose = _whose_day(reader, (headline, *order, letter))
@@ -1696,18 +1697,28 @@ def _store_words(
 
 _PLANNING: Final = "(?:planen?|feiern?|feiere|organisieren?|vorbereiten)"
 _FEAST: Final = re.compile(r"geburtstag|\bwird\b")  # another one in the text may be of somebody moss does not know
-# a full stop behind a number or a short word may not end the sentence ("2. Sieger", "u. Paul"), and "..." does not
-_END: Final = re.compile(r" (?:[!?]|(?<=[^\W\d_]{4} )\.)(?: (?![.!?])|$)| \.$")
+# a full stop behind a number or a short word may not end it ("2. Sieger", "u. Paul"), "?" and "..." do not
+_END: Final = re.compile(r" (?:!|(?<=[^\W\d_]{4} )\.)(?: (?![.!?])|$)| (?<![0-9] )\.$")
 
 
-def _birthday_field(texts: Sequence[str], day: date | None, names: Sequence[Name]) -> tuple[int, int] | None:
+_RELATED: Final = frozenset(
+    "mama mami mutti mutter papa papi vati vater bruder schwester geschwister cousin cousine sohn tochter kind enkel "
+    "enkelin neffe nichte schwager schwaegerin freund freundin nachbar nachbarin zwilling".split()
+)
+
+
+def _birthday_field(
+    texts: Sequence[str], day: date | None, names: Sequence[Name], today: date, beside: Sequence[str] = ()
+) -> tuple[int, int] | None:
     """Day and month of a birthday that is planned: the day of the plan, or else the stored one.
 
-    Only if the text says in one of a few forms whose birthday it is (`_whose_birthday`). Otherwise Claude does not get
-    the day and asks.
+    Only if `texts` say in one of a few forms whose birthday it is (`_whose_birthday`), and no other text of the run
+    (`beside`: the answers) speaks of another feast. The word "Geburtstag" alone fits everybody. Otherwise Claude does
+    not get the day and asks.
     """
-    owners = {who for text in texts if (who := _whose_birthday(text, names))}
-    if len(owners) != 1:
+    owners = {who for text in texts if (who := _whose_birthday(text, names, today))}
+    feasts = [text for text in (*texts, *beside) if _FEAST.search(_fold(text)) and _fold(text) != "geburtstag"]
+    if len(owners) != 1 or not all(_whose_birthday(text, names, today) in owners for text in feasts):
         return None
     who = owners.pop()
     if day is None:
@@ -1717,12 +1728,12 @@ def _birthday_field(texts: Sequence[str], day: date | None, names: Sequence[Name
     return None if day is None else (day.day, day.month)
 
 
-def _whose_birthday(text: str, names: Sequence[Name]) -> frozenset[Name]:
+def _whose_birthday(text: str, names: Sequence[Name], today: date) -> frozenset[Name]:
     """The one on the list whose birthday the text is about; "Mama" may be either parent; in doubt nobody.
 
     A whole sentence has to be "Mikas 7. Geburtstag" or "(den) Geburtstag von Mika", alone or with a word for planning
-    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)", with one "bitte" in front
-    or behind. With any other word in it, or with a second feast in the text, Claude does not get the day and asks.
+    in front or behind, "Mika hat (bald) Geburtstag" or "Mika wird 7 (Jahre) (alt)" with the right age, with one "bitte"
+    in front or behind. No other sentence may speak of a feast or have a word that may be a name.
     """
     called: dict[str, set[Name]] = {}
     for n in names:
@@ -1730,20 +1741,33 @@ def _whose_birthday(text: str, names: Sequence[Name]) -> frozenset[Name]:
             called.setdefault(" ".join(map(_fold, words)), set()).add(n)
     for word in ("mama", "mami", "mutti", "papa", "papi", "vati"):
         called.setdefault(word, {n for n in names if _has_parent([n])})
-    joined = " ".join(_fold(t) for t in _tokens(text) if t != "\n")  # the end of a line ends no sentence
-    found = [part for part in _END.split(joined) if _FEAST.search(part)]
+    parts = _END.split(" ".join(t for t in _tokens(text) if t != "\n"))  # the end of a line ends no sentence
+    found = [part for part in parts if _FEAST.search(_fold(part))]
     if len(found) != 1:
         return frozenset()
+    near = _KIN | _RELATED | {w for form in called for w in form.split()}
+    for part in parts:
+        words = [w for w in part.split() if w.isalpha()] if part != found[0] else []
+        if any({_fold(w), _fold(w).removesuffix("s")} & near or not is_known(w, w is words[0]) for w in words):
+            return frozenset()
     # "Jonas Geburtstag" may be that of Jona and that of Jonas
-    owners = {frozenset(who) for name, who in called.items() if _is_feast_of(re.escape(name), found[0])}
+    owners = {frozenset(who) for name, who in called.items() if _is_feast_of(name, who, _fold(found[0]), today)}
     return owners.pop() if len(owners) == 1 else frozenset()
 
 
-def _is_feast_of(who: str, sentence: str) -> bool:
+def _is_feast_of(name: str, persons: Collection[Name], sentence: str, today: date) -> bool:
+    who = re.escape(name)
     feast = rf"(?:{who}(?:s|(?<=[sxz])(?: ['’])?)(?: [0-9]+ \.)? geburtstag|(?:den )?geburtstag von {who})"
     form = rf"{_PLANNING} {feast}|{feast}(?: {_PLANNING})?|{who} hat (?:bald )?geburtstag"
-    form += rf"|{who} wird [0-9]+(?: jahre?)?(?: alt)?"
-    return re.fullmatch(rf"(bitte )?(?:{form})(?(1)|(?:(?: ,)? bitte)?)", sentence) is not None
+    form += rf"|{who} wird (?P<age>[0-9]+)(?: jahre?)?(?: alt)?"
+    match = re.fullmatch(rf"(?P<bitte>bitte )?(?:{form})(?(bitte)|(?:(?: ,)? bitte)?)", sentence)
+    return match is not None and (match["age"] is None or {int(match["age"])} == {_next_age(n, today) for n in persons})
+
+
+def _next_age(person: Name, today: date) -> int | None:
+    """How old somebody gets on the next birthday; today counts."""
+    born = person.geburtsdatum
+    return None if born is None else today.year - born.year + ((today.month, today.day) > (born.month, born.day))
 
 
 def _has_birthday(text: str, name: Name) -> bool:
@@ -1782,7 +1806,7 @@ def think(
         return Result("health")
     source = _last_note(_plans(conn, sheet.viewer, now), text, today)
     label = LETTER if letter else ORDER
-    birthday = _birthday_field([text], order.day, sheet.names)
+    birthday = _birthday_field([text], order.day, sheet.names, today)
     if order.day is None or birthday is not None:
         sheet.add(f"{SUBJECT}: {label}")
     else:
@@ -1871,7 +1895,7 @@ def refine(
     )
     if any(_is_health(sheet.names, *plan_texts(PROPOSED, one), *answers) for one in whole):
         return Result("health")
-    birthday = _birthday_field([plan.title, plan.occasion], plan.target_on, sheet.names)
+    birthday = _birthday_field([plan.title, plan.occasion], plan.target_on, sheet.names, today, beside=answers)
     sheet.add(sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on))
     for one in whole:
         label = OLD_STEP if running is None else ALREADY if one is running.proposed else CONFIRMED
@@ -1954,10 +1978,11 @@ def refine(
                     memory._supersede(conn, old.id, running.original.id)
             return counts
     else:
-        thought = _with_old_steps(thought, plan, replaced, named, today)
-        # a question about a day in no step is not carried: `read_plan` asks it again as long as it is open
-        still = [q for q in plan.questions if q not in settled and not q.startswith(NOT_PLANNED)]
-        thought = _with_old_questions(thought, still)
+        thought = _with_old_steps(thought, plan, replaced, named, today, entry.private)
+        marked = zip(thought.plan.steps, thought.step_gifts, strict=True)
+        days = {step.due_on for step, gift in marked if gift is None or entry.private}
+        days |= {thought.plan.target_on, thought.plan.end_on}
+        thought = _with_old_questions(thought, _still_open(plan.questions, settled, days, today))
         thought = replace(thought, plan=replace(thought.plan, note=plan.note))
     thought = replace(thought, plan=replace(thought.plan, about=plan.about))
 
@@ -2083,6 +2108,7 @@ def _only_added(
     runs = [step for plan in running.plans if plan is not extension for step in plan.steps]
     ours = [step for step in (extension.steps if extension else ()) if step.text != _OPEN_QUESTIONS]
     new: list[tuple[Step, Receivers]] = []
+    instead: list[tuple[Step, Receivers]] = []  # each stands for a step of the open extension, so it may not fall away
     moved: list[tuple[Step, date]] = []
     dropped = 0
     for i, (step, gift) in enumerate(zip(thought.plan.steps, thought.step_gifts, strict=True)):
@@ -2102,20 +2128,17 @@ def _only_added(
             dropped += not same
         elif step.due_on in named and gift is None:
             ours = [old for old in ours if old not in there]
-            new.append((step, gift))
+            instead.append((step, gift))
         else:
             dropped += 1
-    room = memory.MAX_STEPS - len(ours)
-    steps = sorted([*((replace(s, id=None), None) for s in ours), *new[:room]], key=lambda one: one[0].due_on)
+    room = memory.MAX_STEPS - len(ours) - len(instead)
+    steps = sorted([*((replace(s, id=None), None) for s in ours), *instead, *new[:room]], key=lambda one: one[0].due_on)
     dropped += len(new[room:])
 
-    planned = {base.target_on, base.end_on, *(step.due_on for step in runs), *(step.due_on for step, _ in steps)}
-    kept = [
-        q
-        for q in (extension.questions if extension else ())
-        if q not in settled
-        and (not q.startswith(NOT_PLANNED) or any(d >= today and d not in planned for d in days_in(q, today)))
-    ]
+    # a step with a mark is not for both, so it has the day only in a private plan
+    planned = {base.target_on, base.end_on, *(step.due_on for step in runs)}
+    planned |= {step.due_on for step, gift in steps if gift is None or running.original.private}
+    kept = _still_open(extension.questions if extension else (), settled, planned, today)
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     questions = [(q, gift) for q, gift in marked if _key_text(q) not in asked]
@@ -2137,6 +2160,18 @@ def _only_added(
         dropped_steps=thought.dropped_steps + dropped,
     )
     return _with_old_questions(added, kept), tuple(moved)
+
+
+def _still_open(
+    questions: Iterable[str], settled: Collection[str], days: Collection[date | None], today: date
+) -> list[str]:
+    """The old questions that stay. One about a day stays until a step for the same readers has it."""
+    return [
+        q
+        for q in questions
+        if q not in settled
+        and (not q.startswith(NOT_PLANNED) or any(d >= today and d not in days for d in days_in(q, today)))
+    ]
 
 
 def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
@@ -2185,26 +2220,29 @@ def _only_new(thought: Thought, replaced: Mapping[int, int], asked: Collection[s
 
 
 def _with_old_steps(
-    thought: Thought, old: Plan, replaced: Mapping[int, int], named: frozenset[date], today: date
+    thought: Thought, old: Plan, replaced: Mapping[int, int], named: frozenset[date], today: date, is_private: bool
 ) -> Thought:
     """The deadlines of the old proposal stay, unless a new step on the same day, or on one the answers name, stands for
-    them: Claude alone moves no deadline.
+    them: Claude alone moves no deadline. In a shared plan both have to read that step, so one with a mark never does.
 
-    With more than 20 steps the last ones of Claude that are no deadline give way.
+    With more than 20 steps the last ones of Claude that are no deadline give way, but none that stands for an old one.
     """
     new = [*zip(thought.plan.steps, thought.step_gifts, thought.replaces, strict=True)]
-    done = {
-        step.id
-        for i, number in replaced.items()
-        for step in old.steps
-        if step.id == number and thought.plan.steps[i].due_on in {step.due_on, *named}
-    }
-    done |= {o.id for o in old.steps if any((o.text, o.due_on) == (s.text, s.due_on) for s, _, _ in new)}
-    stay = [step for step in old.steps if step.due_fixed and step.id not in done]
+
+    def stands_for(deadline: Step) -> int | None:
+        for i, (step, gift, _) in enumerate(new):
+            is_same = (step.text, step.due_on) == (deadline.text, deadline.due_on)
+            by_number = replaced.get(i) == deadline.id and step.due_on in {deadline.due_on, *named}
+            if (gift is None or is_private) and (is_same or by_number):
+                return i
+        return None
+
+    instead = {step.id: stands_for(step) for step in old.steps if step.due_fixed}
+    stay = [step for step in old.steps if step.due_fixed and instead[step.id] is None]
     kept = [(replace(step, id=None), None, None) for step in stay if step.due_on >= today]
-    room = memory.MAX_STEPS - len(kept)
-    while len(new) > room:
-        new.pop(max((i for i, (s, _, _) in enumerate(new) if not s.due_fixed), default=len(new) - 1))
+    free = sorted((i for i in range(len(new)) if i not in instead.values()), key=lambda i: (new[i][0].due_fixed, -i))
+    gone = free[: max(0, len(new) + len(kept) - memory.MAX_STEPS)]
+    new = [one for i, one in enumerate(new) if i not in gone]
     steps = sorted([*new, *kept], key=lambda one: one[0].due_on)
     return replace(
         thought,
@@ -2466,11 +2504,11 @@ def think_pick(
         return Result("nothing")
     if isinstance(pick, Event):
         subject = Subject("outlook", pick.day, pick.last_day, pick.title)
-        birthday = _birthday_field([pick.title], pick.day, names)
+        birthday = _birthday_field([pick.title], pick.day, names, today)
         text = sheet.event(SUBJECT, pick)
     else:  # its day is one of Claude, so it is no deadline and never the day of a birthday
         subject = Subject("outlook", occasion=pick.occasion, title=pick.title)
-        birthday = _birthday_field([pick.title, pick.occasion], None, names)
+        birthday = _birthday_field([pick.title, pick.occasion], None, names, today)
         text = sheet.dated(SUBJECT, pick.title, pick.day)
     sheet.add(text)
     source = _last_note(_plans(conn, memory.SHARED, now), pick.title, today)

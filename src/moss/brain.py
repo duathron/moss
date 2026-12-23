@@ -75,9 +75,14 @@ _PLACEHOLDER: Final = re.compile(r"([A-Z]+)_[0-9]+\w*")
 
 Span = tuple[int, int]
 Route = Literal["code", "claude"]
-Family = Callable[[], tuple[Sequence[Name], Sequence[str]]]  # names and ordinary words, as they are now
+# Names and ordinary words, as they are now. Raises `Damaged` if somebody has to repair the memory.
+Family = Callable[[], tuple[Sequence[Name], Sequence[str]]]
 
 _SPACES: Final = re.compile(r"\s+")
+
+
+class Damaged(Exception):
+    """The names of the family cannot be read until somebody repairs the memory."""
 
 
 def _fold(text: str) -> str:
@@ -440,6 +445,7 @@ def reminder_of(reading: Reading, filtered: Filtered, now: datetime) -> Offer | 
     """An offer, or the question for the piece that is missing, not in the message or of no use."""
     when_span, text_span = ground_pair(_View(filtered.texts[0]), reading.when, reading.text)
     text = _shaped(_own_words(filtered, text_span), now)
+    text = text and _shaped(re.sub(r"\Aan\s+", "", text, flags=re.IGNORECASE), now)  # "an" belongs to "erinnere mich"
     at = _time(filtered, when_span, text_span, now)
     if at is None:
         return Ask("time", text)
@@ -547,7 +553,10 @@ def understand(text: str, now: datetime, engine: Engine | None, family: Family) 
     """
     code = by_code(text, now)
     if engine is None or route(code) == "code":
-        return Understanding(code, now, "code" if route(code) == "code" else "off")
+        reason = "code" if route(code) == "code" else "off"
+        if engine is not None:
+            engine.health.count(reason)
+        return Understanding(code, now, reason)
     try:
         got = _ask_claude(text, now, code, engine, family)
     except Exception:
@@ -565,7 +574,7 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
         return Understanding(code, now, "pause")
     try:
         names, plain_words = family()
-    except ValueError:  # what `family.for_filter` raises for damaged rows; asking again would not help
+    except Damaged:  # asking again would not help. Any other error of the list is "own": it may pass by itself
         return Understanding(code, now, "family")
     today = now.astimezone(TZ).date()
     piece = Piece(text=text, private=False, health=False, creator=0)  # nobody has called the message private yet

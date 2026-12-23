@@ -109,7 +109,7 @@ def test_e2_fixed_commands_make_no_read(w: World) -> None:
         sent += 1
     assert sent == 5 * len(FIXED) + 5
     assert script.reads == 0
-    assert {k: n for k, n in eng.health.counts.items() if n} == {"marker": 2}
+    assert {k: n for k, n in eng.health.counts.items() if n} == {"code": 2, "marker": 2}
 
 
 def test_e2_yes_and_no_with_an_open_offer_make_no_read(w: World) -> None:

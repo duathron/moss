@@ -108,7 +108,12 @@ def test_every_day_word_of_the_grammar_with_a_weekday_before_it_is_read_as_a_tim
 
 
 def test_a_word_with_a_day_in_it_and_words_that_only_look_like_one() -> None:
-    assert all(map(holds_time, ("Sonntagsessen", "Weihnachtsfeier", "Osterferien", "Silvesterfeier", "Julihitze", "Frühschicht")))
+    assert all(
+        map(
+            holds_time,
+            ("Sonntagsessen", "Weihnachtsfeier", "Osterferien", "Silvesterfeier", "Julihitze", "Frühschicht"),
+        )
+    )
     assert not any(map(holds_time, ("Kloster", "Poster", "Vertrag", "Antrag", "Wäsche", "Mail", "Erste-Hilfe-Kasten")))
 
 

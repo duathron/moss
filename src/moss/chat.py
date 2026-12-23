@@ -62,6 +62,7 @@ from moss.cli_text import (
     UNKNOWN_TEXT,
 )
 from moss.parse import Unclear, snooze
+from moss.privacy import Name
 from moss.scheduler import TZ
 from moss.visible import one_form
 
@@ -144,6 +145,14 @@ def question_text(asked: brain.Ask) -> str:
     return NO_TIME_TEXT if asked.text is None else NO_TIME_FOR_TEXT.format(text=asked.text)
 
 
+def _family(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[Name, ...], tuple[str, ...]]:
+    """The names for a message of this parent, in the terms of `brain`, which knows no memory."""
+    try:
+        return family.for_filter(conn, member_id)
+    except family.Damaged:
+        raise brain.Damaged from None
+
+
 def respond(
     conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
 ) -> list[Outbound]:
@@ -186,7 +195,7 @@ def respond(
         elif later is not None:
             core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
-            understood = brain.understand(text, now, engine, partial(family.for_filter, conn, member_id))
+            understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
             outcome = understood.outcome
             if isinstance(outcome, brain.Offer):
                 confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))
@@ -201,7 +210,8 @@ def respond(
                 core = why_text(understood.reason, text)
     # decided on the bare core, before any prefix; the help says itself who is speaking
     is_help_text = core == HELP_TEXT
-    notice = "" if engine is None else CLAUDE_NOTICE
+    # true only while a message can go out: with an access and a release for understanding
+    notice = CLAUDE_NOTICE if engine is not None and engine.released else ""
     reply = f"{core}\n{notice}" if is_help_text and notice else core
     if answered.lost is not None:
         reply = UNDONE_TEXTS[answered.lost] + "\n" + reply

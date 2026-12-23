@@ -7,7 +7,6 @@ sees the finished bytes. All data is synthetic (family Muster).
 import dataclasses
 import json
 import logging
-import sqlite3
 import unicodedata
 from datetime import date, datetime
 from typing import Any
@@ -15,7 +14,7 @@ from typing import Any
 import pytest
 from llm_world import FakeClock, FakeWall, ScriptedClaude, filtered, make_engine, no_family, weigh
 
-from moss import brain, claude, family, memory, privacy
+from moss import brain, claude, privacy
 from moss.brain import (
     INTENTS,
     MAX_INPUT_CHARS,
@@ -98,7 +97,7 @@ COMPLETE = [
 def test_f1_a_message_the_code_understands_is_not_sent(message: str, outcome: Any) -> None:
     run = Run(message)
     assert (run.outcome, run.reason, run.reads) == (outcome, "code", 0)
-    assert sum(run.world.health.counts.values()) == 0
+    assert {reason: n for reason, n in run.world.health.counts.items() if n} == {"code": 1}
 
 
 @pytest.mark.parametrize(("message", "outcome"), [(OPEN, NoReminder()), (ASKS, Ask("time"))])
@@ -247,7 +246,15 @@ def test_f5_an_interrupt_is_not_swallowed(where: str) -> None:
 
 
 def damaged() -> Any:
-    raise ValueError("family list unusable")
+    raise brain.Damaged
+
+
+def test_family_another_fault_of_the_list_sends_nothing_and_is_no_damage() -> None:
+    def locked() -> Any:
+        raise ValueError("family list unusable")
+
+    run = Run(OPEN, names=locked)
+    assert (run.outcome, run.reason, run.reads) == (NoReminder(), "own", 0)
 
 
 def test_family_a_damaged_list_sends_nothing_and_has_its_own_reason() -> None:
@@ -271,15 +278,6 @@ def test_family_it_is_read_once_per_message_never_pauses_and_is_said_once() -> N
     assert world.said == ["moss: claude family first"]
     # repaired: the very next message is understood
     assert understand(OPEN, NOW, world.engine, no_family).outcome == Offer(Proposal(SAT_15, "das Paket"))
-
-
-def test_family_the_real_list_with_a_damaged_row_ends_here(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(memory, "lists_intact", lambda conn: False)
-    conn = sqlite3.connect(":memory:")
-    try:
-        assert Run(OPEN, names=lambda: family.for_filter(conn, memory.SHARED)).reason == "family"
-    finally:
-        conn.close()
 
 
 def test_f35_the_list_is_read_anew_for_every_message() -> None:
@@ -632,6 +630,34 @@ def test_d5_these_intents_have_no_piece(intent: str) -> None:
 )
 def test_d5_verschieben_has_both_and_keeps_the_intent_without_them(when: Any, text: Any, wish: Any) -> None:
     assert Run(BAKING, Reading("verschieben", when, text)).outcome == Wish("verschieben", *wish)
+
+
+def test_d5_the_pieces_are_the_words_and_the_spelling_of_the_parent() -> None:
+    message = "Den  Kuchen für Mia machen wir erst am 4. Mai um 9 uhr"  # Mia's birthday: the date is hidden
+    run = Run(message, Reading("verschieben", "Am DATUM_1 um 9 Uhr", "den kuchen für KIND_1"))
+    assert "DATUM_1" in run.sent[0] and "KIND_1" in run.sent[0]
+    assert run.outcome == Wish("verschieben", "am 4. Mai um 9 uhr", "Den Kuchen für Mia")
+    # and as a reminder would store it: without the mark at the end
+    run = Run("Vergiss bitte den Kuchen für Mia.", Reading("vergessen", None, "den Kuchen für KIND_1."))
+    assert run.outcome == Wish("vergessen", None, "den Kuchen für Mia")
+
+
+@pytest.mark.parametrize(
+    ("piece", "text"),
+    [
+        ("an das Paket", "das Paket"),
+        ("das Paket an der Tür", "das Paket an der Tür"),
+        ("Anna", "Anna"),
+        ("an", None),
+    ],
+)
+def test_the_an_of_the_request_is_not_part_of_the_text(piece: str, text: str | None) -> None:
+    message = f"Kannst du mich morgen um 15 Uhr {piece} erinnern?"
+    placed = piece.replace("Anna", "ELTERNTEIL_1")
+    assert Run(message, reminder("morgen um 15 Uhr", placed)).outcome == (
+        Offer(Proposal(SAT_15, text)) if text else Ask("text")
+    )
+    assert Run(message, reminder(None, placed)).outcome == Ask("time", text)
 
 
 def test_d5_the_new_time_next_to_a_typing_mistake_is_taken_for_verschieben_and_asked_for_in_a_reminder() -> None:

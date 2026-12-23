@@ -10,7 +10,7 @@ HELP_TEXT = (
 FIRST_CONTACT_TEXT = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
 )
-# Behind the help and the first hello, only while moss has an access to Claude.
+# Behind the help and the first hello, only while a message can go to Claude: with an access and a release.
 CLAUDE_NOTICE = (
     "Was ich nicht selbst verstehe, liest Claude, ein Sprachmodell von Anthropic in den USA. "
     "Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. "
@@ -41,8 +41,9 @@ QUOTA_TEXT = (
     "zum Beispiel: Erinnere mich morgen um 15 Uhr an das Paket."
 )
 DAMAGED_TEXT = (
-    "Mein Gedächtnis ist beschädigt und muss repariert werden. Bis dahin schicke ich nichts an Claude. "
-    "Einfache Sätze verstehe ich trotzdem, zum Beispiel: Erinnere mich morgen um 15 Uhr an das Paket."
+    "Mein Gedächtnis ist beschädigt. Wer moss eingerichtet hat, muss es sich ansehen. Bis dahin schicke ich nichts an "
+    "Claude. Deine Erinnerungen kommen weiter, und einfache Sätze verstehe ich auch, "
+    "zum Beispiel: Erinnere mich morgen um 15 Uhr an das Paket."
 )
 
 ASK_TEXT = "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."

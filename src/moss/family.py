@@ -3,7 +3,6 @@
 Read it again for every message. A name a parent has just added must be replaced in the next one.
 """
 
-import contextlib
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -24,6 +23,10 @@ _ROLES: Final = {"child": "kind", "parent": "elternteil", "relative": "verwandte
 _GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
 
 
+class Damaged(ValueError):
+    """The rows themselves are wrong: somebody has to repair them. It says nothing about the family."""
+
+
 def for_filter(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
     """`names` and `plain_words` for `privacy.outgoing`, as they are now, for a text written by `viewer`.
 
@@ -32,23 +35,37 @@ def for_filter(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[p
     list of names for everybody, so that it is replaced everywhere. If one parent says name and the other says word, it
     is a name.
 
-    Whatever is wrong with the rows raises ValueError, and then nothing may be sent: a list without one name would let
-    that name out. The error says nothing about the family. It comes again with every message until the rows are right,
-    or, if the filter does not hide a called name, until the parent takes that answer back.
+    Whatever goes wrong raises ValueError, and then nothing may be sent: a list without one name would let that name
+    out. The error says nothing about the family. `Damaged` comes again with every message until the rows are right. Any
+    other one may pass by itself (a locked database), or, if the filter does not hide a called name, stays until the
+    parent takes that answer back.
     """
-    with contextlib.suppress(Exception):
+    damaged = False
+    try:
         return _read(conn, viewer)
+    except Damaged:
+        damaged = True
+    except Exception:  # noqa: S110 - raised below
+        pass
     # outside the handler: an exception raised in it would keep the first one, and with it a name, in `__context__`
-    raise ValueError("family list unusable")
+    raise (Damaged if damaged else ValueError)("family list unusable")
 
 
 def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
     if not memory.lists_intact(conn):
-        raise ValueError("damaged")
-    names = [_translated(name) for name in memory.names(conn)]
-    called, ordinary = memory.called_names(conn), memory.plain_words(conn, viewer)
-    if not all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary))):
-        raise ValueError("empty name or word")
+        raise Damaged
+    try:
+        names = [_translated(name) for name in memory.names(conn)]
+        called, ordinary = memory.called_names(conn), memory.plain_words(conn, viewer)
+        readable = all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary)))
+    except sqlite3.Error as error:
+        if not str(error).startswith("Could not decode"):  # the one error of the database that comes from a row
+            raise
+        readable = False
+    except Exception:  # a kind, role, date or label nobody can read
+        readable = False
+    if not readable:
+        raise Damaged
     names += _people(called, names)
     return tuple(names), _still_ordinary(ordinary, called, names)
 

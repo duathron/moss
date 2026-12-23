@@ -1,6 +1,7 @@
 """Part V4b, task B4: what a parent reads, by the one reason of `understand` (plan V4, D7, D8, D10; F16 to F47)."""
 
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Iterator
 from datetime import timedelta
@@ -8,14 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, NOW_DT, SENTENCE, World
+from confirm_world import M1, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import ScriptedClaude, make_engine
+from memory_world import active
 
-from moss import brain, chat, claude, cli_text, memory
+from moss import brain, chat, claude, cli_text, memory, scheduler
 from moss.brain import REASONS, Offer, Reading, by_code
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.claude import Failed
+from moss.memory import Fact
+from moss.privacy import NotSent
 from moss.visible import one_form, plain
 
 UNKNOWN = "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
@@ -36,8 +40,9 @@ QUOTA = (
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 DAMAGED = (
-    "Mein Gedächtnis ist beschädigt und muss repariert werden. Bis dahin schicke ich nichts an Claude. Einfache Sätze "
-    "verstehe ich trotzdem, zum Beispiel: Erinnere mich morgen um 15 Uhr an das Paket."
+    "Mein Gedächtnis ist beschädigt. Wer moss eingerichtet hat, muss es sich ansehen. Bis dahin schicke ich nichts an "
+    "Claude. Deine Erinnerungen kommen weiter, und einfache Sätze verstehe ich auch, zum Beispiel: "
+    "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 NOTICE = (
     "Was ich nicht selbst verstehe, liest Claude, ein Sprachmodell von Anthropic in den USA. Namen, die ich kenne, "
@@ -127,6 +132,50 @@ def test_family_a_damaged_memory_says_that_it_needs_repair(w: World, monkeypatch
     assert say(w, SENTENCE, delay=2).startswith("Erinnerung am ")
 
 
+def test_family_a_locked_database_is_not_called_a_damage(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    def locked(conn: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "names", locked)
+        assert say(w, OPEN) == DOWN
+    assert say(w, OPEN, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"), delay=1).startswith("Erinnerung am ")
+
+
+def test_family_reminders_still_come_while_the_memory_is_damaged(w: World) -> None:
+    number = active(w.conn, Fact("animal", "Luna"))
+    put_row(w.conn, 1, None)
+    w.conn.execute("DROP TRIGGER IF EXISTS fact_frozen")
+    w.conn.execute("PRAGMA foreign_keys = OFF")
+    w.conn.execute("DELETE FROM fact WHERE entry_id = ?", (number,))
+    assert not memory.lists_intact(w.conn)
+    assert say(w, OPEN) == DAMAGED
+    sent: list[Any] = []
+    scheduler.tick(w.conn, NOW + 1, "cli", CLI_LOCAL.id, sent.append)
+    assert [out.text.endswith("Zahnarzt Muster") for out in sent] == [True]
+
+
+def test_f16_a_fault_inside_the_filter(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(brain, "outgoing", lambda *a, **k: NotSent("error"))
+    script = ScriptedClaude()
+    engine = make_engine(script, wall_start=NOW_DT).engine
+    assert chat.respond(w.conn, M1, Inbound(CLI_LOCAL, OPEN), NOW_DT, engine=engine)[0].text == DOWN
+    assert engine.health.counts["error"] == 1 and script.reads == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "reply"),
+    [
+        *((r, UNKNOWN) for r in ("code", "asked", "off", "long", "empty", "marker")),
+        *((r, DOWN) for r in ("pause", "own", "private", "error")),
+        *(("health", HEALTH), ("family", DAMAGED)),
+        *OF_THE_DOOR.items(),
+    ],
+)
+def test_f16_every_cell_of_the_table(reason: str, reply: str) -> None:
+    assert chat.why_text(reason, OPEN) == reply
+
+
 # ---- D4, D10: the question with the parent's own words --------------------------------------------------------------
 
 
@@ -152,18 +201,20 @@ def test_d10_the_code_understands_the_example_with_any_text(text: str) -> None:
 # ---- F17: the notice ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("access", [False, True])
-def test_f17_the_notice_stands_in_the_help_and_the_first_hello_only_with_an_access(
-    tmp_path: Path, access: bool
+@pytest.mark.parametrize(("access", "released"), [(False, True), (True, False), (True, True)])
+def test_f17_the_notice_stands_in_the_help_and_the_first_hello_only_if_a_message_can_go_out(
+    tmp_path: Path, access: bool, released: bool
 ) -> None:
     world = World(tmp_path, greeted=False)
     unclear = Reading("unklar", None, None)
-    hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n{NOTICE}" if access else ""
+    given = {"access": access, "released": released}
+    goes_out = access and released
+    hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n{NOTICE}" if goes_out else ""
     try:
-        first = say(world, "xyz", unclear, access=access)
-        assert first == hello + (f"{NOTICE}\n" if access else "") + UNKNOWN
-        assert say(world, "Hilfe", access=access, delay=1) == cli_text.HELP_TEXT + tail
-        assert say(world, "xyz", unclear, access=access, delay=2) == UNKNOWN
+        first = say(world, "xyz", unclear, **given)
+        assert first == hello + (f"{NOTICE}\n" if goes_out else "") + UNKNOWN
+        assert say(world, "Hilfe", **given, delay=1) == cli_text.HELP_TEXT + tail
+        assert say(world, "xyz", unclear, **given, delay=2) == UNKNOWN
     finally:
         world.close()
 

@@ -277,7 +277,7 @@ def test_family_the_real_list_with_a_damaged_row_ends_here(monkeypatch: pytest.M
     monkeypatch.setattr(memory, "lists_intact", lambda conn: False)
     conn = sqlite3.connect(":memory:")
     try:
-        assert Run(OPEN, names=lambda: family.for_filter(conn)).reason == "family"
+        assert Run(OPEN, names=lambda: family.for_filter(conn, memory.SHARED)).reason == "family"
     finally:
         conn.close()
 

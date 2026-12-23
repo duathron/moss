@@ -1,7 +1,8 @@
 """Part V4a: from memory to the name list of the filter (rows F4, F35). All names are invented."""
 
+import inspect
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from itertools import permutations, product
 from pathlib import Path
@@ -11,7 +12,7 @@ from confirm_world import M1, M2, NOW, World
 from memory_world import active, add, person, plan, set_status
 
 from moss import family, memory, privacy
-from moss.memory import Fact, Word
+from moss.memory import SHARED, Fact, Viewer, Word
 from moss.privacy import Filtered, Name, NotSent, Piece, is_health, outgoing, restore
 
 
@@ -22,9 +23,9 @@ def w(tmp_path: Path) -> Iterator[World]:
     world.close()
 
 
-def sent(conn: sqlite3.Connection, text: str, run: str = "verstehen") -> Filtered:
+def sent(conn: sqlite3.Connection, text: str, run: str = "verstehen", viewer: Viewer = SHARED) -> Filtered:
     """What the real filter makes of one message with the list of this moment."""
-    names, plain_words = family.for_filter(conn)
+    names, plain_words = family.for_filter(conn, viewer)
     pieces = [Piece(text=text, private=False, health=False, creator=1)]
     today = date(2027, 1, 15)
     result = outgoing(run, pieces, names=names, plain_words=plain_words, asked_by=1, today=today, birthday=None)
@@ -63,13 +64,13 @@ def assert_empty(error: BaseException) -> None:
 )
 def test_f4_every_kind_and_role_reaches_the_filter(w: World, fact: Fact, name: Name, placeholder: str) -> None:
     active(w.conn, fact)
-    assert family.for_filter(w.conn) == ((name,), ())
+    assert family.for_filter(w.conn, SHARED) == ((name,), ())
     assert placeholders(w.conn, "Kuchen für Lena") == {placeholder: 1}
 
 
 def test_f4_a_practice_reaches_the_filter_as_one_so_its_name_is_health(w: World) -> None:
     active(w.conn, Fact("practice", "Lena"))
-    names, plain_words = family.for_filter(w.conn)
+    names, plain_words = family.for_filter(w.conn, SHARED)
     assert (names, plain_words) == ((Name("praxis", "Lena", (), "", None),), ())
     assert is_health("Kuchen für Lena", names)
     assert not is_health("Kuchen für Lena", ())
@@ -80,7 +81,7 @@ def test_f4_every_entry_is_in_the_list_also_a_proposed_one(w: World) -> None:
     add(w.conn, Fact("animal", "Mimi"))
     set_status(w.conn, add(w.conn, Fact("place", "Abgelehnt")), "rejected")
     active(w.conn, Fact("circumstance", "Betreuung springt selten jemand ein"))
-    names, _ = family.for_filter(w.conn)
+    names, _ = family.for_filter(w.conn, SHARED)
     assert [n.name for n in names] == ["Lena", "Mimi"]
 
 
@@ -94,7 +95,7 @@ def test_f4_an_unknown_kind_or_role_is_an_error_and_there_is_no_list(w: World, k
     w.conn.execute("UPDATE fact SET kind = ?, role = ? WHERE entry_id = ?", (kind, role, number))
     assert len(memory.names(w.conn)) == 2  # memory hands it on: the error is this function's
     with pytest.raises(ValueError) as info:
-        family.for_filter(w.conn)
+        family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
 
@@ -113,7 +114,7 @@ def test_f35_a_word_that_is_no_name_counts_at_once_and_so_does_taking_it_back(w:
     text = "Kuchen für Quimbel"
     assert placeholders(w.conn, text) == {"UNBEKANNT": 1}
     number = active(w.conn, Word("Quimbel"))
-    assert family.for_filter(w.conn) == ((), ("Quimbel",))
+    assert family.for_filter(w.conn, SHARED) == ((), ("Quimbel",))
     assert placeholders(w.conn, text) == {}
     assert memory.forget(w.conn, M2, entry_id=number)
     assert placeholders(w.conn, text) == {"UNBEKANNT": 1}
@@ -143,8 +144,8 @@ def test_f35_a_name_of_one_parent_is_never_an_ordinary_word_in_another_spelling(
     answers = [(M1, name, True), (M2, word, False)]
     for member_id, spelling, is_name in answers if name_first else reversed(answers):
         answer(w, member_id, spelling, is_name=is_name)
-    assert memory.plain_words(w.conn) == (word,)  # memory compares in another form: this function has to see it
-    names, plain_words = family.for_filter(w.conn)
+    assert memory.plain_words(w.conn, SHARED) == (word,)  # memory compares in another form: this function has to see it
+    names, plain_words = family.for_filter(w.conn, SHARED)
     assert ([n.name for n in names], plain_words) == ([name], ())
     assert [sent(w.conn, f"Kuchen für {x}").texts for x in (name, word)] == [("Kuchen für PERSON_1",)] * 2
 
@@ -154,7 +155,7 @@ def test_f35_a_stored_name_or_nickname_is_never_an_ordinary_word(w: World, fact:
     active(w.conn, fact)
     answer(w, M1, "Jörg", is_name=False)
     answer(w, M1, "Quimbel", is_name=False)
-    assert family.for_filter(w.conn)[1] == ("Quimbel",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Quimbel",)
     assert placeholders(w.conn, "Kuchen für Jörg") == {"KIND": 1}
 
 
@@ -163,7 +164,7 @@ def test_d9_a_word_confirmed_as_a_name_is_replaced_also_where_it_could_be_a_word
     text = f"{word} kommt morgen"
     assert sent(w.conn, text).texts == (text,)  # at the start of a sentence it is an ordinary word
     answer(w, M1, word, is_name=True)
-    (name,), plain_words = family.for_filter(w.conn)
+    (name,), plain_words = family.for_filter(w.conn, SHARED)
     assert (name.art, name.name, name.rolle, name.geburtsdatum, plain_words) == ("person", word, "andere", None, ())
     assert sent(w.conn, text).texts == ("PERSON_1 kommt morgen",)
     assert sent(w.conn, f"Morgen kommt {word}").texts == ("Morgen kommt PERSON_1",)
@@ -182,7 +183,7 @@ def test_d9_a_word_the_list_already_covers_does_not_blur_who_is_meant(w: World) 
     active(w.conn, person("Anna-Mia", nicknames=()))
     for word in ("Lena", "Leni", "Stark", "Anna-Mia"):
         answer(w, M1, word, is_name=True)
-    names, _ = family.for_filter(w.conn)
+    names, _ = family.for_filter(w.conn, SHARED)
     assert [n.name for n in names] == ["Lena Stark", "Anna-Mia"]
     assert placeholders(w.conn, "Kuchen für Lena") == {"KIND": 1}
 
@@ -222,7 +223,7 @@ def test_d9_without_a_confirmed_name_the_genitive_reading_stays(w: World) -> Non
 def test_d9_two_spellings_of_one_name_are_one_entry(w: World) -> None:
     answer(w, M1, "Goessmann", is_name=True)
     answer(w, M2, "Gößmann", is_name=True)
-    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Goessmann"]
+    assert [n.name for n in family.for_filter(w.conn, SHARED)[0]] == ["Goessmann"]
 
 
 # D-1: the filter knows a name also inside a word, so an ordinary word must not carry one anywhere
@@ -260,7 +261,7 @@ def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, wh
 
     for step in (the_name, the_words) if name_first else (the_words, the_name):
         step()
-    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Halmaturnier",)
     for word in words:
         text = sent(w.conn, f"Kuchen für {word}").texts[0]
         assert "quimbel" not in text.lower() and "mar" not in text.lower(), text
@@ -276,7 +277,7 @@ def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, wh
 def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str) -> None:
     active(w.conn, person(name, nicknames=()))
     answer(w, M1, word, is_name=False)
-    assert family.for_filter(w.conn)[1] == ()
+    assert family.for_filter(w.conn, SHARED)[1] == ()
 
 
 @pytest.mark.parametrize("called", [True, False])
@@ -301,7 +302,7 @@ def test_f1_a_small_form_counts_anywhere_in_a_word(w: World, name: str, word: st
         active(w.conn, person(name, nicknames=()))
     answer(w, M2, word, is_name=False)
     answer(w, M2, "Zorkelkuchen", is_name=False)
-    assert family.for_filter(w.conn)[1] == ("Zorkelkuchen",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Zorkelkuchen",)
     assert word not in sent(w.conn, f"Kuchen für {word}").texts[0]
 
 
@@ -322,7 +323,7 @@ def test_f1_everyday_words_with_such_an_ending_still_pass(w: World) -> None:
         active(w.conn, person(name, nicknames=()))
     for word in EVERYDAY:
         answer(w, M1, word, is_name=False)
-    assert family.for_filter(w.conn)[1] == tuple(EVERYDAY)
+    assert family.for_filter(w.conn, SHARED)[1] == tuple(EVERYDAY)
     text = " ".join(f"Morgen gibt es {word}!" for word in EVERYDAY)
     assert sent(w.conn, text).texts == (text,)
 
@@ -343,7 +344,7 @@ def test_f1_the_price_some_names_keep_an_everyday_word_from_being_ordinary(
     active(w.conn, person(name, nicknames=()))
     for word in EVERYDAY:
         answer(w, M1, word, is_name=False)
-    assert set(EVERYDAY) - set(family.for_filter(w.conn)[1]) == words
+    assert set(EVERYDAY) - set(family.for_filter(w.conn, SHARED)[1]) == words
 
 
 def test_the_filter_is_asked_once_and_without_the_ordinary_words(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -358,7 +359,7 @@ def test_the_filter_is_asked_once_and_without_the_ordinary_words(w: World, monke
         return outgoing(run, pieces, **how)  # type: ignore[arg-type]
 
     monkeypatch.setattr(privacy, "outgoing", spy)
-    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Halmaturnier",)
     assert asked == [((), ["Rose"])]
 
 
@@ -459,7 +460,7 @@ def test_e2_a_listed_street_counts_in_its_long_and_its_short_form(
     for step in (the_street, the_word) if name_first else (the_word, the_street):
         step()
     answer(w, member_id, "Strandquimbel", is_name=False)
-    assert family.for_filter(w.conn)[1] == ("Strandquimbel",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Strandquimbel",)
     assert "inden" not in sent(w.conn, f"Treffen beim {word}").texts[0]
 
 
@@ -473,7 +474,7 @@ def test_e2_two_words_that_are_one_listed_name_together_stay_hidden(w: World) ->
 def test_e1_a_called_name_of_two_letters_does_not_hide_every_word_with_the_first(w: World) -> None:
     answer(w, M1, "As", is_name=True)
     answer(w, M2, "Halmaturnier", is_name=False)
-    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    assert family.for_filter(w.conn, SHARED)[1] == ("Halmaturnier",)
     assert sent(w.conn, "Morgen kommt As").texts == ("Morgen kommt PERSON_1",)
 
 
@@ -481,10 +482,10 @@ def test_e1_a_called_name_the_filter_would_let_through_stops_everything(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answer(w, M1, "Stark", is_name=True)
-    assert len(family.for_filter(w.conn)[0]) == 1
+    assert len(family.for_filter(w.conn, SHARED)[0]) == 1
     monkeypatch.setattr(family, "_people", lambda called, listed: [])
     with pytest.raises(ValueError) as info:
-        family.for_filter(w.conn)
+        family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
 
@@ -492,22 +493,22 @@ def test_e1_a_fault_in_the_filter_gives_no_list(w: World, monkeypatch: pytest.Mo
     answer(w, M1, "Halmaturnier", is_name=False)
     monkeypatch.setattr(privacy, "_items", None)
     with pytest.raises(ValueError) as info:
-        family.for_filter(w.conn)
+        family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
 
 @pytest.mark.parametrize("word", ["🎉", "Fieber"])
 def test_a_word_the_filter_drops_or_stops_is_not_handed_on_and_no_fault(w: World, word: str) -> None:
     answer(w, M1, word, is_name=False)
-    assert family.for_filter(w.conn) == ((), ())
+    assert family.for_filter(w.conn, SHARED) == ((), ())
     answer(w, M1, "Halmaturnier", is_name=False)
-    assert family.for_filter(w.conn) == ((), ("Halmaturnier",))
+    assert family.for_filter(w.conn, SHARED) == ((), ("Halmaturnier",))
 
 
 @pytest.mark.parametrize("word", ["🎉", "?!", "18.05."])
 def test_a_called_name_without_a_word_in_it_is_no_fault(w: World, word: str) -> None:
     answer(w, M1, word, is_name=True)
-    assert len(family.for_filter(w.conn)[0]) == 1
+    assert len(family.for_filter(w.conn, SHARED)[0]) == 1
 
 
 def test_a_confirmed_word_the_filter_knows_only_at_the_start_of_a_sentence_is_handed_on(w: World) -> None:
@@ -520,7 +521,7 @@ def test_a_word_shared_by_two_entries_is_not_ordinary_either(w: World) -> None:
     active(w.conn, person("Rose", nicknames=()))
     active(w.conn, Fact("place", "Rose"))
     answer(w, M1, "Röschenparty", is_name=False)
-    assert family.for_filter(w.conn)[1] == ()
+    assert family.for_filter(w.conn, SHARED)[1] == ()
 
 
 def test_e3_known_the_way_back_writes_the_form_the_parent_was_asked_about(w: World) -> None:
@@ -535,7 +536,7 @@ def test_d1_a_called_short_form_of_a_street_counts(w: World) -> None:
     active(w.conn, Fact("place", "Quimbelstraße"))
     answer(w, M1, "Quimbelstr", is_name=True)
     answer(w, M1, "Quimbelstrfest", is_name=False)
-    names, plain_words = family.for_filter(w.conn)
+    names, plain_words = family.for_filter(w.conn, SHARED)
     assert ([n.name for n in names], plain_words) == (["Quimbelstraße", "Quimbelstr"], ())
 
 
@@ -543,7 +544,7 @@ def test_d1_a_called_short_form_of_a_street_counts(w: World) -> None:
 def test_d1_a_called_street_in_the_listed_spelling_is_no_second_entry(w: World, word: str) -> None:
     active(w.conn, Fact("place", "Quimbelstraße"))
     answer(w, M1, word, is_name=True)
-    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Quimbelstraße"]
+    assert [n.name for n in family.for_filter(w.conn, SHARED)[0]] == ["Quimbelstraße"]
     assert placeholders(w.conn, "Treffen in der Quimbelstraße") == {"ORT": 1}
 
 
@@ -557,7 +558,7 @@ def test_d1_ordinary_words_still_pass(w: World) -> None:
     words = ("Halmaturnier", "Omabesuchstag", "Hausparty", "Derbyfan", "Bastelkram", "Gosmar")
     for word in words:
         answer(w, M2, word, is_name=False)
-    assert family.for_filter(w.conn)[1] == words
+    assert family.for_filter(w.conn, SHARED)[1] == words
     assert sent(w.conn, "Das Halmaturnier ist morgen").texts == ("Das Halmaturnier ist morgen",)
 
 
@@ -583,7 +584,7 @@ def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
     w: World, word: str, base: str, genitive: str, private: bool
 ) -> None:
     answer(w, M1, word, is_name=True, private=private)
-    assert len(family.for_filter(w.conn)[0]) == 1
+    assert len(family.for_filter(w.conn, SHARED)[0]) == 1
     assert sent(w.conn, f"{base} kommt morgen").texts == ("PERSON_1 kommt morgen",)
     text = sent(w.conn, f"{genitive} Kuchen und {base}").texts[0]
     assert base not in text and placeholders(w.conn, f"{genitive} Kuchen und {base}") == {"PERSON": 1}
@@ -595,7 +596,7 @@ def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
 def test_d4_a_called_name_and_its_genitive_are_one_person(w: World, words: tuple[str, str]) -> None:
     for member_id, word in zip((M1, M2), words, strict=True):
         answer(w, member_id, word, is_name=True)
-    names, _ = family.for_filter(w.conn)
+    names, _ = family.for_filter(w.conn, SHARED)
     assert [n.name for n in names] == ["Quimbel"]
     assert placeholders(w.conn, "Quimbel und Quimbels Kuchen") == {"PERSON": 1}
 
@@ -604,19 +605,71 @@ def test_d4_a_called_name_and_its_genitive_are_one_person(w: World, words: tuple
 def test_d4_a_name_on_s_with_an_apostrophe_is_one_person(w: World, words: tuple[str, ...]) -> None:
     for word in words:
         answer(w, M1, word, is_name=True)
-    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Hans"]
+    assert [n.name for n in family.for_filter(w.conn, SHARED)[0]] == ["Hans"]
     assert placeholders(w.conn, "Hans und Hans' Kuchen und Hans's Ball") == {"PERSON": 1}
 
 
 def test_d3_a_private_answer_counts_for_both_parents(w: World) -> None:
     answer(w, M1, "Goessmann", is_name=True, private=True)
     answer(w, M2, "Gößmann", is_name=False)
-    assert ([n.name for n in family.for_filter(w.conn)[0]], family.for_filter(w.conn)[1]) == (["Goessmann"], ())
+    assert ([n.name for n in family.for_filter(w.conn, SHARED)[0]], family.for_filter(w.conn, SHARED)[1]) == (
+        ["Goessmann"],
+        (),
+    )
+
+
+# A private yes to an ordinary word is about the texts of that parent only
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize("creator", [M1, M2])
+def test_viewer_a_private_yes_opens_the_filter_for_its_creator_only(w: World, creator: int, private: bool) -> None:
+    answer(w, creator, "Quimbel", is_name=False, private=private)
+    for viewer in (M1, M2, SHARED):
+        clear = not private or viewer == creator
+        assert family.for_filter(w.conn, viewer) == ((), ("Quimbel",) if clear else ())
+        text = sent(w.conn, "Kuchen für Quimbel", viewer=viewer).texts[0]
+        assert text == ("Kuchen für Quimbel" if clear else "Kuchen für UNBEKANNT_1")
+
+
+# after a shared answer nobody is asked again: so the first of two different ones is private
+@pytest.mark.parametrize("second_private", [True, False])
+@pytest.mark.parametrize("name_first", [True, False])
+@pytest.mark.parametrize(("first", "second"), [(M1, M2), (M2, M1)])
+def test_viewer_a_called_name_counts_for_everybody(
+    w: World, first: int, second: int, name_first: bool, second_private: bool
+) -> None:
+    answer(w, first, "Quimbel", is_name=name_first, private=True)
+    answer(w, second, "Quimbel", is_name=not name_first, private=second_private)
+    for viewer in (M1, M2, SHARED):
+        names, plain_words = family.for_filter(w.conn, viewer)
+        assert ([n.name for n in names], plain_words) == (["Quimbel"], ())
+        assert sent(w.conn, "Kuchen für Quimbel", viewer=viewer).texts == ("Kuchen für PERSON_1",)
+
+
+def test_viewer_a_word_that_becomes_shared_counts_for_both_and_taking_that_back_leaves_the_private_one(
+    w: World,
+) -> None:
+    answer(w, M1, "Quimbel", is_name=False, private=True)
+    assert [family.for_filter(w.conn, v)[1] for v in (M1, M2, SHARED)] == [("Quimbel",), (), ()]
+    number = add(w.conn, Word("Quimbel"), by=M2)
+    assert family.for_filter(w.conn, M2)[1] == ()  # only asked so far
+    assert memory.activate(w.conn, M2, number, NOW).outcome == "activated"
+    for viewer in (M1, M2, SHARED):
+        assert sent(w.conn, "Kuchen für Quimbel", viewer=viewer).texts == ("Kuchen für Quimbel",)
+    assert memory.forget(w.conn, M2, entry_id=number)
+    assert [family.for_filter(w.conn, v)[1] for v in (M1, M2, SHARED)] == [("Quimbel",), (), ()]
+
+
+@pytest.mark.parametrize("function", [family.for_filter, memory.plain_words])
+def test_viewer_no_caller_can_forget_it(function: Callable[..., object]) -> None:
+    viewer = inspect.signature(function).parameters["viewer"]
+    assert viewer.default is inspect.Parameter.empty
 
 
 def test_d9_an_open_question_about_a_word_is_neither_a_name_nor_an_ordinary_word(w: World) -> None:
     add(w.conn, Word("Quimbel"))
-    assert family.for_filter(w.conn) == ((), ())
+    assert family.for_filter(w.conn, SHARED) == ((), ())
     assert placeholders(w.conn, "Kuchen für Quimbel") == {"UNBEKANNT": 1}
 
 
@@ -647,7 +700,7 @@ def test_damaged_rows_give_no_list_and_an_error_without_content(w: World, conten
     active(w.conn, person("Mimi"))
     number = add(w.conn, person("Lena") if content == "fact" else Word("Lena"))
     set_status(w.conn, number, "rejected" if content == "called" else "active")
-    family.for_filter(w.conn)
+    family.for_filter(w.conn, SHARED)
     for trigger in w.conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
         w.conn.execute(f"DROP TRIGGER {trigger[0]}")
     w.conn.execute("PRAGMA ignore_check_constraints = ON")
@@ -656,7 +709,7 @@ def test_damaged_rows_give_no_list_and_an_error_without_content(w: World, conten
     change = (DAMAGE | DAMAGE_OF_A_NAME)[damage].format(table=table, column=column)
     assert w.conn.execute(change, {"n": number}).rowcount == 1
     with pytest.raises(ValueError) as info:
-        family.for_filter(w.conn)
+        family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
 
@@ -664,7 +717,7 @@ def test_a_closed_database_is_the_same_error(tmp_path: Path) -> None:
     conn = sqlite3.connect(tmp_path / "x.db")
     conn.close()
     with pytest.raises(ValueError) as info:
-        family.for_filter(conn)
+        family.for_filter(conn, SHARED)
     assert_empty(info.value)
 
 
@@ -672,4 +725,4 @@ def test_a_circumstance_and_finished_or_rejected_plans_are_no_damage(w: World) -
     active(w.conn, Fact("circumstance", "Betreuung springt selten jemand ein"))
     set_status(w.conn, add(w.conn, plan()), "done")
     set_status(w.conn, add(w.conn, plan("Fasching")), "rejected")
-    assert family.for_filter(w.conn) == ((), ())
+    assert family.for_filter(w.conn, SHARED) == ((), ())

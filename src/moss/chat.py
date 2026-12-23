@@ -186,7 +186,7 @@ def respond(
         elif later is not None:
             core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
         else:
-            understood = brain.understand(text, now, engine, partial(family.for_filter, conn))
+            understood = brain.understand(text, now, engine, partial(family.for_filter, conn, member_id))
             outcome = understood.outcome
             if isinstance(outcome, brain.Offer):
                 confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))

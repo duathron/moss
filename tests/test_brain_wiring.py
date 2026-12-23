@@ -225,7 +225,7 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
 def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     read: list[object] = []
     real = family.for_filter
-    monkeypatch.setattr(family, "for_filter", lambda conn: (read.append(conn), real(conn))[1])
+    monkeypatch.setattr(family, "for_filter", lambda conn, viewer: (read.append(conn), real(conn, viewer))[1])
     eng = engine_for(ScriptedClaude(READ_UNCLEAR))
     for i, text in enumerate((SENTENCE, "nein", "Hilfe", "Pause")):
         say(w, text, eng, delay=i)

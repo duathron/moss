@@ -38,6 +38,8 @@ from moss.words import is_known
 Kind = Literal["occasion", "mail", "season"]
 Standing = Literal["planned", "proposed", "done", "rejected", "expired"]
 Receivers = tuple[Name, ...] | None  # the parents who get a present; None = no present between them; or `UNCLEAR`
+Reply = str | tuple[str, str]  # what a parent answered; with a pair the question comes first
+Announce = Callable[[], object] | None  # called right before the call leaves, and only if one does
 Why = Literal["claude", "title", "secret", "order", "letter"]  # what made a whole plan private, for the one who wrote
 
 UNCLEAR: Final = ()  # a present, and moss cannot say for which parent: never shown to both
@@ -1167,6 +1169,9 @@ class Result:
     `settled` old questions were answered. `moved` has steps that run already and that Claude names with another day, as
     (old step, new day): nothing is stored for them, the parents can be asked whether to move them. Both also stand
     beside the cause "nothing".
+
+    `kept` has the deadlines that Claude wanted to replace by something else on another day. They stay in the plan, and
+    the parents should hear of it.
     """
 
     cause: Cause | None = None
@@ -1182,6 +1187,7 @@ class Result:
     is_secret: bool = False  # something in this run is private, also if it was stored before or fell away
     settled: int = 0
     moved: tuple[tuple[Step, date], ...] = ()
+    kept: tuple[Step, ...] = ()
 
 
 def _today(now: int) -> date:
@@ -1341,13 +1347,17 @@ class _Sheet:
             distance = ""  # with today's date it would tell the birthday of the one who stands beside it
         return text.removesuffix(day) + distance if distance else text.removesuffix(day).rstrip(", ")
 
-    def send(self, door: claude.Door | None, birthday: tuple[int, int] | None = None) -> tuple[Filtered, Back] | Cause:
+    def send(
+        self, door: claude.Door | None, birthday: tuple[int, int] | None = None, announce: Announce = None
+    ) -> tuple[Filtered, Back] | Cause:
         """The one call of a run."""
         if door is None:
             return "off"
         sent = self._filtered(self.pieces, birthday)
         if isinstance(sent, NotSent):
             return "health" if sent.reason == "health" else "filter"
+        if announce is not None:
+            announce()
         answer = _ask_claude(door, self.run, sent, self.today)
         if isinstance(answer, claude.Failed):
             return _cause(answer.reason)
@@ -1841,6 +1851,7 @@ def think(
     *,
     asked_by: int,
     now: int,
+    announce: Announce = None,
 ) -> Result:
     """Think an order or a letter through and store the plan as a proposal. One call."""
     today = _today(now)
@@ -1868,7 +1879,7 @@ def think(
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
     _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None)
-    back = sheet.send(door, birthday)
+    back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
         return Result(back)
     thought = read_plan(back[1], subject, sheet.names, today)
@@ -1899,11 +1910,12 @@ def refine(
     conn: sqlite3.Connection,
     door: claude.Door | None,
     number: int,
-    answers: Sequence[str],
+    replies: Sequence[Reply],
     calendar: Sequence[CalendarEntry],
     *,
     asked_by: int,
     now: int,
+    announce: Announce = None,
 ) -> Result:
     """Think a plan through again, with the answers of a parent or without any. One call.
 
@@ -1913,6 +1925,8 @@ def refine(
     shared one stays and the new steps go into a private plan of the one who wrote.
     """
     today = _today(now)
+    pairs = [(None, reply) if isinstance(reply, str) else reply for reply in replies]
+    answers = tuple(answer for _, answer in pairs)  # only these are the words of a parent
     entry = _entry(conn, asked_by, number)
     if entry is None or not isinstance(entry.content, Plan):
         return Result("unknown")
@@ -1937,14 +1951,15 @@ def refine(
         plan.end_on if plan.target_fixed or running else None,
         plan.occasion,
         plan.title,
-        answers=tuple(answers),
+        answers=answers,
         fixed_days=tuple(day for one in whole for day in fixed_days(one)),
         confirmed=running is not None,
         open_days=tuple(
             d for one in whole for q in one.questions if q.startswith(NOT_PLANNED) for d in days_in(q, today)
         ),
     )
-    if any(_is_health(sheet.names, *plan_texts(PROPOSED, one), *answers) for one in whole):
+    answered = tuple(question for question, _ in pairs if question is not None)
+    if any(_is_health(sheet.names, *plan_texts(PROPOSED, one), *answered, *answers) for one in whole):
         return Result("health")
     birthday = _birthday_field([plan.title, plan.occasion], plan.target_on, sheet.names, today, beside=answers)
     sheet.add(sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on))
@@ -1953,9 +1968,13 @@ def refine(
         for step in one.steps:
             if step.status != "dropped":
                 sheet.add(sheet.dated(label, step.text, step.due_on), means=step.id)
-    for question in dict.fromkeys(q for one in whole for q in one.questions):
-        sheet.add(QUESTION + ":", question, means=_Asked(question))
-    for answer in answers:
+    asked = dict.fromkeys(q for one in whole for q in one.questions)
+    for question in asked:
+        if question not in answered:
+            sheet.add(QUESTION + ":", question, means=_Asked(question))
+    for about_it, answer in pairs:
+        if about_it is not None:  # right before its answer: the instruction reads both together
+            sheet.add(QUESTION + ":", about_it, means=_Asked(about_it) if about_it in asked else None)
         sheet.add(ANSWER + ":")
         sheet.add(answer, typed=True)
     source = _last_note(_plans(conn, sheet.viewer, now), plan.occasion, today)
@@ -1964,7 +1983,7 @@ def refine(
     sheet.add(known_sentence(subject))
     about = {e.id for e in running.entries} if running else {number}
     _add_family(sheet, conn, calendar, now, without=about, without_note=source.id if source and note else None)
-    back = sheet.send(door, birthday)
+    back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
         return Result(back)
     sent, raw = back
@@ -2008,6 +2027,7 @@ def refine(
         if not settled:
             return counts
     old: Entry | None = again
+    kept: tuple[Step, ...] = ()
     if thought.gift is not None and not entry.private:  # the shared plan stays, only what is new is about the present
         old = None
         thought = _only_new(thought, replaced, public)
@@ -2016,7 +2036,7 @@ def refine(
         thought = replace(thought, plan=replace(thought.plan, title=_gift_title(plan, [thought.gift])))
     elif running is not None:
         old = running.extension
-        thought, moved = _only_added(thought, plan, running, replaced, named, settled, today)
+        thought, moved, kept = _only_added(thought, plan, running, replaced, named, settled, today)
         counts = replace(counts, moved=moved, dropped_steps=thought.dropped_steps)
         before = running.proposed
         if (
@@ -2029,7 +2049,7 @@ def refine(
                     memory._supersede(conn, old.id, running.original.id)
             return counts
     else:
-        thought = _with_old_steps(thought, plan, replaced, named, today, entry.private)
+        thought, kept = _with_old_steps(thought, plan, replaced, named, today, entry.private)
         marked = zip(thought.plan.steps, thought.step_gifts, strict=True)
         days = {step.due_on for step, gift in marked if gift is None or entry.private}
         days |= {thought.plan.target_on, thought.plan.end_on}
@@ -2056,7 +2076,7 @@ def refine(
         extends=running.original.id if running and (thought.gift is None or entry.private) else None,
     )
     if result.cause in (None, "nothing"):
-        result = replace(result, settled=counts.settled, moved=counts.moved)
+        result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
     if result.cause is None and result.number is None and not entry.private and running is None:
         return replace(result, number=number)  # the shared proposal stayed as it was
     return result
@@ -2148,12 +2168,13 @@ def _only_added(
     named: frozenset[date],
     settled: Collection[str],
     today: date,
-) -> tuple[Thought, tuple[tuple[Step, date], ...]]:
+) -> tuple[Thought, tuple[tuple[Step, date], ...], tuple[Step, ...]]:
     """The extension anew: what it has, and behind that what neither the plan nor any extension has yet.
 
     A step is there already if it has the same text or if Claude says that it replaces one. If it runs and has another
-    day now, it is returned as moved. In the open extension it moves itself, if the answers name the day. Whatever else
-    is left out and does not say the same in the same words is counted.
+    day now, it is returned as moved. In the open extension it moves itself, if the answers name the day; a deadline
+    does so only with its own words, else it stays beside the new step and is returned as kept. Whatever else is left
+    out and does not say the same in the same words is counted.
     """
     extension = running.proposed
     runs = [step for plan in running.plans if plan is not extension for step in plan.steps]
@@ -2161,7 +2182,7 @@ def _only_added(
     new: list[tuple[Step, Receivers]] = []
     instead: list[tuple[Step, Receivers]] = []  # each stands for a step of the open extension, so it may not fall away
     moved: list[tuple[Step, date]] = []
-    gone: list[Step] = []
+    kept: list[Step] = []
     dropped = 0
     for i, (step, gift) in enumerate(zip(thought.plan.steps, thought.step_gifts, strict=True)):
         if step.text == _OPEN_QUESTIONS:
@@ -2179,7 +2200,9 @@ def _only_added(
                 moved.append((open_steps[0], step.due_on))
             dropped += not same
         elif step.due_on in named and gift is None:
-            gone += [old for old in there if old in ours and not same]
+            stay = [old for old in there if old in ours and not same and _is_deadline(old, today)]
+            kept += stay
+            there = [old for old in there if old not in stay]
             (instead if any(old in ours for old in there) else new).append((step, gift))
             ours = [old for old in ours if old not in there]
         else:
@@ -2191,7 +2214,7 @@ def _only_added(
     # a step with a mark is not for both, so it has the day only in a private plan
     planned = {base.target_on, base.end_on, *(step.due_on for step in runs)}
     planned |= {step.due_on for step, gift in steps if gift is None or running.original.private}
-    kept = _still_open(extension.questions if extension else (), settled, planned, today)
+    waiting = _still_open(extension.questions if extension else (), settled, planned, today)
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     questions = [(q, gift) for q, gift in marked if _key_text(q) not in asked]
@@ -2211,21 +2234,11 @@ def _only_added(
         replaces=(None,) * len(steps),
         dropped_steps=thought.dropped_steps + dropped,
     )
-    return _with_old_questions(_with_gone(added, gone, today), kept), tuple(moved)
+    return _with_old_questions(added, waiting), tuple(moved), tuple(dict.fromkeys(kept))
 
 
-def _with_gone(thought: Thought, gone: Iterable[Step], today: date) -> Thought:
-    """Ask about each deadline that a step with other words and another day has taken away: Claude may be wrong."""
-    asked = tuple(
-        f"Die Frist am {step.due_on:%d.%m.%Y} steht nicht mehr im Plan: {step.text}. Ist das richtig?"
-        for step in gone
-        if step.due_fixed and step.due_on >= today
-    )
-    return replace(
-        thought,
-        plan=replace(thought.plan, questions=(*asked, *thought.plan.questions)),
-        question_gifts=((None,) * len(asked) + thought.question_gifts),
-    )
+def _is_deadline(step: Step, today: date) -> bool:
+    return step.due_fixed and step.due_on >= today
 
 
 def _still_open(
@@ -2292,31 +2305,42 @@ def _only_new(thought: Thought, replaced: Mapping[int, int], asked: Collection[s
 
 def _with_old_steps(
     thought: Thought, old: Plan, replaced: Mapping[int, int], named: frozenset[date], today: date, is_private: bool
-) -> Thought:
-    """The deadlines of the old proposal stay, unless a new step on the same day, or on one the answers name, stands for
-    them: Claude alone moves no deadline. In a shared plan both have to read that step, so one with a mark never does.
+) -> tuple[Thought, tuple[Step, ...]]:
+    """The deadlines of the old proposal stay, unless a new step stands for them: on the same day, or with the same
+    words on a day the answers name. Claude alone moves no deadline, and replaces none by something else on another
+    day: such a one stays, and is returned too. In a shared plan both have to read the step that stands for it, so one
+    with a mark never does.
 
     With more than 20 steps the last ones of Claude that are no deadline give way, but none that stands for an old one.
     """
     new = [*zip(thought.plan.steps, thought.step_gifts, thought.replaces, strict=True)]
 
+    def by_number(deadline: Step) -> list[int]:
+        """The new steps that Claude puts in its place, on its day or on one a parent has named."""
+        days = {deadline.due_on, *named}
+        return [
+            i
+            for i, (step, gift, _) in enumerate(new)
+            if (gift is None or is_private) and replaced.get(i) == deadline.id and step.due_on in days
+        ]
+
     def stands_for(deadline: Step) -> int | None:
         for i, (step, gift, _) in enumerate(new):
-            is_same = (step.text, step.due_on) == (deadline.text, deadline.due_on)
-            by_number = replaced.get(i) == deadline.id and step.due_on in {deadline.due_on, *named}
-            if (gift is None or is_private) and (is_same or by_number):
+            if (gift is None or is_private) and (step.text, step.due_on) == (deadline.text, deadline.due_on):
+                return i
+        for i in by_number(deadline):
+            step = new[i][0]
+            if (
+                step.due_on == deadline.due_on
+                or _key_text(step.text) == _key_text(deadline.text)
+                or not _is_deadline(deadline, today)
+            ):
                 return i
         return None
 
     instead = {step.id: stands_for(step) for step in old.steps if step.due_fixed}
     stay = [step for step in old.steps if step.due_fixed and instead[step.id] is None]
-    stands = {step.id: new[i][0] for step in old.steps if (i := instead.get(step.id)) is not None}
-    lost = [
-        step
-        for step in old.steps
-        if (now := stands.get(step.id)) and now.due_on != step.due_on and _key_text(now.text) != _key_text(step.text)
-    ]
-    kept = [(replace(step, id=None), None, None) for step in stay if step.due_on >= today]
+    kept = [(replace(step, id=None), None, None) for step in stay if _is_deadline(step, today)]
     free = sorted((i for i in range(len(new)) if i not in instead.values()), key=lambda i: (new[i][0].due_fixed, -i))
     gone = free[: max(0, len(new) + len(kept) - memory.MAX_STEPS)]
     new = [one for i, one in enumerate(new) if i not in gone]
@@ -2328,7 +2352,7 @@ def _with_old_steps(
         replaces=tuple(number for _, _, number in steps),
         dropped_steps=thought.dropped_steps + len(thought.plan.steps) - len(new) + len(stay) - len(kept),
     )
-    return _with_gone(thought, lost, today)
+    return thought, tuple(step for step in stay if _is_deadline(step, today) and by_number(step))
 
 
 # ---- the week --------------------------------------------------------------------------------------------------------
@@ -2638,7 +2662,14 @@ class Prepared:
 
 @_if_damaged(lambda *_, **__: Prepared("memory"))
 def prepare(
-    conn: sqlite3.Connection, door: claude.Door | None, number: int, order: str, *, asked_by: int, now: int
+    conn: sqlite3.Connection,
+    door: claude.Door | None,
+    number: int,
+    order: str,
+    *,
+    asked_by: int,
+    now: int,
+    announce: Announce = None,
 ) -> Prepared:
     """Write what a parent has explicitly asked for, with the title, the day and the steps of a shared plan. One call.
 
@@ -2665,7 +2696,7 @@ def prepare(
         if step.status != "dropped":
             sheet.add(f"{STEP}: {step.text}, {'erledigt' if step.status == 'done' else 'offen'}")
     sheet.add(ORDER + ":", order)
-    back = sheet.send(door)
+    back = sheet.send(door, announce=announce)
     if isinstance(back, str):
         return Prepared(back)
     text = back[1]["text"]

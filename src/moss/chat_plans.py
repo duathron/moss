@@ -17,7 +17,6 @@ from string import ascii_lowercase
 from typing import Final, Literal
 
 from moss import confirm, memory, parse, state
-from moss.brain import NoReminder, by_code
 from moss.memory import Plan, Step
 from moss.scheduler import TZ
 from moss.visible import is_help
@@ -245,32 +244,43 @@ _WORD: Final = re.compile(r"\w+")
 _HELLO: Final = re.compile(r"(?:(?:bitte|hallo|hey|hi|moss)\b[\s,.!:]*)+", re.IGNORECASE)
 _COPIED: Final = " \t\n\r\u00a0\"'„“”‚‘»«(-–•*"  # stands in front of a command that was copied from a message
 _FIRST: Final = re.compile(r"([^\W\d_]+)(?!-)(.*)", re.DOTALL)
-_BEFORE_NUMBER: Final = r"(?:(?:den|die|das|schritte?|vorschlag|vorhaben|nummer|mal|bitte)\s+|nr\b\.?\s*)*#?\s?"
-_NUMBER: Final = r"(\d+)(?!\w|[.:/-]\d)"
+# They change no command: they may stand between its parts, everywhere. Not "gleich", "dann", "noch", "schon": they say
+# when, and "erledigt 37 gleich" is not done.
+_PARTICLES: Final = _set("mal doch bitte danke jetzt nun auch nochmal gern gerne einfach halt eben lieber")
+_FILL: Final = rf"(?:(?:{'|'.join(sorted(_PARTICLES))})\b[\s,]*)"
+_BEFORE_NUMBER: Final = rf"(?:{_FILL}|(?:den|die|das|schritte?|vorschlag|vorhaben|nummer)\s+|nr\b\.?\s*)*#?\s?"
+# The number of a step is a whole number: not "38,5", "2,50", "37.5", "3/4", "14:30", "37-39".
+_NUMBER: Final = r"(\d+)(?!\w|[.,:;/+&-]\d)"
 _ONE: Final = re.compile(_BEFORE_NUMBER + _NUMBER, re.IGNORECASE)
-_NEXT: Final = re.compile(r"(?:\s*[,;+&]\s*|\s+(?:und|u\.?)\s+|\s+)#?" + _NUMBER, re.IGNORECASE)
+_NEXT: Final = re.compile(rf"(?:,\s+|\s+(?:und|u\.?)\s+{_FILL}*|\s+)#?" + _NUMBER, re.IGNORECASE)
 _ANY_NUMBER: Final = re.compile(_BEFORE_NUMBER + r"\d", re.IGNORECASE)
 _WITH_COLON: Final = re.compile(_BEFORE_NUMBER + r"(\d+)\s*:(?!\d\d(?!\d))(.*)", re.IGNORECASE | re.DOTALL)
 _TOWARDS: Final = re.compile(r"\A(?:zu|zum|auf|an|für|fuer)\s+", re.IGNORECASE)
 _OR_ANOTHER: Final = re.compile(r"\s+(?:und|oder|u\.?)\s+#?\d", re.IGNORECASE)
-_JOINED: Final = re.compile(r"\d\s?[.,:/-]\s?\d")
+_JOINED: Final = re.compile(r"\d(?:\s?[.:/-]\s?|,)\d")
 
 _YES_SIGNS: Final = "👍✅✔"
 _NO_SIGNS: Final = "👎❌🚫"
 _POLITE: Final = _set("bitte danke")
 _JOIN: Final = _set("und oder u bis")
-_DENIAL: Final = _set("nicht nie kein keine keinen")
+_DENIAL: Final = _set("nicht nichts nix nie kein keine keinen keinem keiner")
+# Words without content: with nothing else behind it, `plane` means the message before.
+_NO_CONTENT: Final = _PARTICLES | _set(
+    """der die das den dem des ein eine einen einem einer eines es er sie ihn ihm ihr ihnen ich du wir mich mir dich
+    dir uns euch dies diese dieses diesen alles alle fuer nur so ja ok dann noch schon gleich erst also da hier"""
+)
 _MONTHS: Final = frozenset(map(key, parse._MONTH_NUMBER))
+_ENDS_A_DAY: Final = _MONTHS | frozenset(map(key, (*parse._WEEKDAYS, *parse._DAY_OFFSET)))
 # Behind a number they say what is counted: "ich 31 Minuten", "erledigt 3 Sachen"
 _COUNTED: Final = _MONTHS | _set(
     """uhr h minute minuten min stunde stunden std tag tage tagen woche wochen monat monate monaten jahr jahre jahren
     euro eur cent prozent mal x kilo kg g gramm liter l ml km m cm meter grad kind kinder personen leute erwachsene
     gaeste stueck sachen dinge packungen dosen flaschen seiten punkte von"""
 )
-_SHOW_FILL: Final = _set("mir uns mal bitte alle alles nochmal noch den die das vorschlag vorhaben plaene nr nummer an")
-_THINK_FILL: Final = _set("doch nochmal noch mal bitte ueber nach neu vorschlag vorhaben den das nr nummer")
-_THAT_FILL: Final = _set("bitte mal danke")
-_PRIVATE_FILL: Final = _set("privat geheim nur fuer mich")
+_SHOW_FILL: Final = _PARTICLES | _set("mir uns alle alles noch den die das vorschlag vorhaben plaene nr nummer an")
+_THINK_FILL: Final = _PARTICLES | _set("noch ueber nach neu vorschlag vorhaben den das nr nummer")
+_PRIVATE: Final = _set("privat geheim")
+_BESIDE_A_DAY: Final = _set("am um uhr bis zum")
 
 _WHO: Final[dict[tuple[str, ...], str]] = {
     ("ich",): "ich",
@@ -312,6 +322,7 @@ _ASKS: Final = re.compile(  # in the form of `key`, a question without its mark
     r"|(?:was|wo|wie) (?:ist|sind|war|waren|hat|haben|kommt|kostet|macht|machen|soll|sollen|muss|muessen|geht|heisst)\b"
     r"|(?:(?:was|wo|wie) )?\w+st du\b|wie gehts\b"
 )
+# also every message that `parse` reads as a reminder: they all begin so
 _REMINDS: Final = re.compile(
     r"(?:bitte )?erinner(?:e|t|ung)?\b|.*\berinnere? (?:mich|uns|sie|ihn)\b|.*\b(?:mich|uns) erinnern\b"
 )
@@ -350,6 +361,12 @@ def command(text: str, parents: Iterable[str]) -> Command | AskBack | None:
     Decided by the text alone, whatever is going on. `parents` are the first names of the two parents: "Jonas 34" is a
     command, "Gleis 7" is none.
     """
+    got = _command(text, parents)
+    # more than a few offers are no help, and a part of them would look like all
+    return AskBack("unsure") if isinstance(got, AskBack) and len(got.offers) > MAX_HITS else got
+
+
+def _command(text: str, parents: Iterable[str]) -> Command | AskBack | None:
     text = _one_form(text).lstrip(_COPIED)
     greeting = _HELLO.match(text)
     if greeting is not None and text[greeting.end() :]:
@@ -359,9 +376,11 @@ def command(text: str, parents: Iterable[str]) -> Command | AskBack | None:
     first = _FIRST.match(text)
     if first is not None and key(first[1]) in _OPEN:
         got = _opened(_OPEN[key(first[1])], first[2], who)
-        return _doubt(got) if first[2][:1].isdigit() else got  # "erledigt37"
-    if first is not None and key(first[1]) == "plan" and (_ends_with_a_day(first[2]) or _words(first[2]) == ["das"]):
-        return _doubt(Command("plane", text=first[2].strip(" :,")))
+        return _doubt(got) if first[2][:1].isdecimal() else got  # "erledigt37"
+    if first is not None and key(first[1]) == "plan" and _words(first[2]):
+        got = _plane(first[2].strip(" :,"))
+        if _ends_with_a_day(first[2]) or (isinstance(got, Command) and got.word == "plane das"):
+            return _doubt(got)
     return _said_who(text, who) or _slip(first, who) or _scrambled(text, who)
 
 
@@ -392,16 +411,21 @@ def _opened(word: CommandWord, raw: str, who: dict[tuple[str, ...], str]) -> Com
     return _numbered(word, "", rest, who)  # "erledigt" alone is none, it is for the reminder
 
 
-def _plane(rest: str) -> Command | AskBack:
+def _plane(rest: str) -> Command | AskBack | None:
     words = _words(rest)
-    if not words:
+    if not words and not _is_question(rest):
         return AskBack("text", "plane")
-    if words[0] == "das" and {*words[1:]} <= _THAT_FILL | _PRIVATE_FILL:  # the message before, maybe a private one
-        return Command("plane das", text=" ".join(w for w in words[1:] if w in _PRIVATE_FILL))
-    if words[:2] in (["das", "was"], ["das", "von"], ["das", "hier"]):
-        return AskBack("unsure", offers=("plane das",))
-    if len(words) < 4 and {*words} & (_DENIAL | {"nichts"}):
-        return AskBack("unsure")
+    if _is_question(rest) or {*words} & _DENIAL or "spaeter" in words or words[0] in ("ich", "wir"):
+        return None  # a question, a refusal, or a sentence: "plane ich später"
+    private = bool({*words} & _PRIVATE) or {"nur", "mich"} <= {*words}
+    before = Command("plane das", text="privat" if private else "")
+    content = {*words} - _NO_CONTENT - _PRIVATE
+    if not content:
+        return before
+    # a day alone is no wish ("plane das morgen"), and "das was ...", "das von ..." may be the message before
+    only_a_day = all(w.isdecimal() or w in _ENDS_A_DAY or w in _BESIDE_A_DAY for w in content)
+    if only_a_day or (words[0] == "das" and words[1] in ("was", "von", "hier")):
+        return _doubt(before)
     return Command("plane", text=rest)
 
 
@@ -440,10 +464,11 @@ def _tail(tail: str) -> Literal["clean", "counted", "joined", "text"]:
     if any(sign in tail for sign in _NO_SIGNS):
         return "joined"
     if (words and words[0] in _COUNTED) or "uhr" in words or tail.lstrip()[:1] in ("€", "%", "°"):
-        return "counted"
-    if _is_question(tail) or (words and (words[0] in _JOIN | _DENIAL or words[0].isdigit())):
+        return "counted"  # also "3 mal", before the particles are left out
+    words = [w for w in words if w not in _PARTICLES]
+    if _is_question(tail) or (words and (words[0] in _JOIN | _DENIAL or words[0].isdecimal())):
         return "joined"
-    return "clean" if {*words} <= _POLITE else "text"
+    return "text" if words else "clean"
 
 
 def _offers(word: CommandWord, who: str, numbers: Sequence[str]) -> tuple[str, ...]:
@@ -464,15 +489,18 @@ def _numbered(
         return AskBack("unsure") if _ANY_NUMBER.match(rest) and not everyday else None  # "37-39", "14.3."
     kind = _tail(tail)
     another = _is_another(tail, everybody)
-    if kind == "counted" or (kind == "text" and everyday and not another):
+    split = _JOINED.search(tail) is not None  # "ich 31 38,5"
+    if kind == "counted" or (everyday and (split or (kind == "text" and not another))):
         return None
     valid = _valid(numbers)
-    if kind == "clean" and valid is not None and (len(valid) == 1 or word in ("erledigt", "wer")):
+    sure = kind == "clean" and (not everyday or {*_words(tail)} <= _POLITE)  # "beide 5 jetzt" may be an age
+    if sure and valid is not None and (len(valid) == 1 or word in ("erledigt", "wer")):
         return Command(word, valid, who=who)
     words = _words(tail)
-    more = [w for w in words if w.isdigit()]
+    more = [w for w in words if w.isdecimal()]
     if (
         another
+        or split
         or _DENIAL & {*words}
         or any(sign in tail for sign in _NO_SIGNS)
         or (more and not {*words} - {*more} <= {"oder", "und", "u"})
@@ -486,7 +514,7 @@ def _numbered(
 def _is_another(tail: str, everybody: dict[tuple[str, ...], str]) -> bool:
     """Does another command begin behind the numbers?"""
     words = _words(tail)
-    if not any(w.isdigit() for w in words):
+    if not any(w.isdecimal() for w in words):
         return False
     return words[0] in _OPEN or any(tuple(words[: len(name)]) == name for name in everybody)
 
@@ -508,10 +536,10 @@ def _with_text(word: CommandWord, rest: str, colon_first: bool) -> Command | Ask
     words, kind = _words(tail), _tail(tail)
     if word == "dazu" and kind == "counted":
         return None  # "dazu 3 Stück Kuchen"
-    if words and ((words[0].isdigit() and ":" in tail) or _OR_ANOTHER.match(tail)):
+    if words and ((words[0].isdecimal() and ":" in tail) or _OR_ANOTHER.match(tail)):
         return AskBack("unsure")  # "14, 15: ...", "14 und 15 ..."
     got = _numbered_text(word, m[1], tail.strip(" \t\n\r,.;-–"))
-    sure = word in ("antwort", "vorbereiten") and kind != "counted" and not (words and words[0].isdigit())
+    sure = word in ("antwort", "vorbereiten") and kind != "counted" and not (words and words[0].isdecimal())
     return got if sure else _doubt(got)
 
 
@@ -525,13 +553,12 @@ def _numbered_text(word: CommandWord, number: str, text: str) -> Command | AskBa
 def _without_number(word: CommandWord, rest: str) -> Command | AskBack | None:
     if word == "notiz":
         return Command(word, text=rest) if _words(rest) else AskBack("text", word)
-    if word == "vorbereiten" or _MARK.match(rest) or (word == "antwort" and not _words(rest)):
+    if word == "vorbereiten" or _MARK.match(rest) or not _words(rest):
         return AskBack("number", word)
     return None  # "Antwort kam gestern", "Dazu gibt es Saft"
 
 
-_TO: Final = re.compile(r"[\s,:]*(?:(?:bitte|auf|zum|bis|den|dem|die)\b\s*)*", re.IGNORECASE)
-_THANKS: Final = re.compile(r"[\s,.!]+(?:bitte|danke)[\s.!]*\Z", re.IGNORECASE)
+_TO: Final = re.compile(rf"[\s,:]*(?:{_FILL}|(?:auf|zum|bis|den|dem|die)\b\s*)*", re.IGNORECASE)
 _AND_ANOTHER: Final = re.compile(r"\s*(?:[,;+&]|(?:und|oder|u\.?)\s)\s*#?\d+(?![\d.])", re.IGNORECASE)
 
 
@@ -545,7 +572,10 @@ def _move(rest: str) -> Command | AskBack | None:
     valid, tail = _valid([m[1]]), rest[m.end() :]
     if valid is None or _AND_ANOTHER.match(tail):
         return AskBack("unsure")
-    day = _THANKS.sub("", _TO.sub("", tail, count=1)).strip()
+    said = _TO.sub("", tail, count=1).split()
+    while said and key(said[-1]) in _PARTICLES:
+        said.pop()
+    day = " ".join(said)
     if day and {*_words(day)} <= _DENIAL:
         return AskBack("unsure")
     return Command("verschiebe", valid, day) if _words(day) else AskBack("day", "verschiebe", valid)
@@ -587,7 +617,8 @@ def _slip(first: re.Match[str] | None, who: dict[tuple[str, ...], str]) -> AskBa
 
 
 _ON_A_DAY: Final = re.compile(
-    _BEFORE_NUMBER + _NUMBER + r"\s+(?:(?:verschieben|verschiebe|schieben)\s+)?auf\s+(.+)", re.IGNORECASE
+    _BEFORE_NUMBER + _NUMBER + rf"\s+{_FILL}*(?:(?:verschieben|verschiebe|schieben)\s+)?{_FILL}*auf\s+(.+)",
+    re.IGNORECASE,
 )
 
 
@@ -597,10 +628,10 @@ def _scrambled(text: str, who: dict[tuple[str, ...], str]) -> AskBack | None:
     if m is not None and _ends_with_a_day(m[2]):
         return _doubt(_move(f"{m[1]} {m[2]}"))
     words = _words(re.sub(r"\A([^\W\d_]+)(?=\d)", r"\1 ", text))  # "ja14"
-    numbers = [w for w in words if w.isdigit()]
-    if not numbers or len(words) > 8 or _JOINED.search(text):
+    numbers = [w for w in words if w.isdecimal()]
+    if not numbers or _JOINED.search(text):
         return None
-    said = [w for w in words if not w.isdigit()]
+    said = [w for w in words if not w.isdecimal()]
     if not said and any(sign in text for sign in "✅✔"):
         return AskBack("unsure", offers=_offers("erledigt", "", numbers))
     if tuple(said) in _WHO:
@@ -647,7 +678,6 @@ _DAY_AND_DATE: Final = re.compile(
     r"(?:am )?(" + "|".join((*parse._WEEKDAYS, *_SHORT_DAYS)) + r")\.? (?:den |dem )?(\d.*)", re.IGNORECASE
 )
 _DATE_AT_END: Final = re.compile(r"(?<!\d)\d{1,2}\. ?\d{1,2}(?:\.(?:\d{4})?)?\W*\Z")
-_ENDS_A_DAY: Final = frozenset(map(key, (*parse._WEEKDAYS, *parse._DAY_OFFSET))) | _MONTHS
 
 
 def _ends_with_a_day(text: str) -> bool:
@@ -745,7 +775,7 @@ _COMMON: Final = frozenset(
 
 
 def _stems(text: str) -> list[str]:
-    return [_stem(w) for w in _words(text) if w not in _EMPTY_WORDS and len(w) > 1 and not w.isdigit()]
+    return [_stem(w) for w in _words(text) if w not in _EMPTY_WORDS and len(w) > 1 and not w.isdecimal()]
 
 
 def _alike(a: str, b: str) -> bool:
@@ -829,8 +859,7 @@ def _for_somebody_else(text: str, now: int, is_other: Callable[[str], bool]) -> 
         or {*words} <= _NOTHING
         or small in _GREETINGS
         or _REMINDS.match(small) is not None
-        or not isinstance(by_code(text, at), NoReminder)
-        or is_help(text)
+        or is_help(" ".join(w for w in words if w not in _POLITE))
         or state.command(text) is not None
         or parse.snooze(text, at) is not None
         or is_other(text)

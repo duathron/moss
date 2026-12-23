@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from datetime import date, datetime
+from time import process_time
 from typing import Any
 
 import pytest
@@ -127,10 +128,15 @@ def test_the_text_of_a_command_keeps_what_the_parent_wrote() -> None:
 
 @pytest.mark.parametrize("count", [4096, 20000])
 def test_a_very_long_message_is_read_quickly(count: int) -> None:
-    for piece in ("37 ", "a: ", "erledigt ", "ich 3, ", "1.", "\u0308", "👍", "- "):
+    entries = (entry(1, "Fest", *(step(f"Kuchen {i}", id=i) for i in range(1, 100))),)
+    start = process_time()
+    for piece in ("mal ", "37 ", "a: ", "erledigt ", "ich 3, ", "1.", "\u0308", "👍", "- "):
         text = (piece * count)[:count]
         for opening in ("", "erledigt ", "antwort 14: ", "a: ", "37 "):
             read(opening + text, TALK)
+            chat_plans.read_day(opening + text, NOW)
+        chat_plans.find_steps(text, entries)
+    assert process_time() - start < 15  # of the processor, so a busy machine does not count
 
 
 # ---- openings, for part V9 ---------------------------------------------------------------------------------------
@@ -233,6 +239,7 @@ def test_t4_a_day_is_read(text: str, wanted: str) -> None:
             "Freitag 8 Uhr oder 9 Uhr",
             "x" * 5000,
             "Samstag um 25 Uhr",
+            "Samstag früh abends",
             "morgen" + " " * 60 + "oder Samstag",
         ),
         *("Samstag 8:75 Uhr"),
@@ -346,6 +353,11 @@ def test_t10_a_compound_word_and_its_part_find_each_other() -> None:
     assert found("kuchen", plans) == [1, 2]
     assert found("geburtstagskuchen", plans) == [1, 2]
     assert found("Ohr", plans) == []
+
+
+def test_t10_a_short_word_keeps_its_ending() -> None:
+    plans = (entry(1, "Fest", step("Ei kochen", id=1), step("Eis kaufen", id=2)),)
+    assert found("das Eis", plans) == [2]
 
 
 def test_t10_a_checkup_is_not_another_one() -> None:

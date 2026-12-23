@@ -17,7 +17,7 @@ from moss.scheduler import Tick, tick
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
 ASK = f"Erinnerung am {WHEN}: „{TEXT}“\nRichtig? Antworte ja oder nein."
-SAVED = f"Gespeichert. Ich erinnere dich am {WHEN}."
+SAVED = f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
 DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
 FIRST = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
 RESUMED = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
@@ -190,7 +190,7 @@ def test_p7b_save_during_a_pause_notes_only_a_reminder_inside_it(
 ) -> None:
     say(w, "Pause")  # paused at NOW, ends NOW + 7200
     offer(w, NOW + due_offset, at=NOW + 10)
-    saved = f"Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um {when} Uhr."
+    saved = f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um {when} Uhr."
     assert say(w, "ja", delay=20) == (saved + "\n" + note("11:00") if noted else saved)
     assert w.reminders() == [(M1, TEXT, NOW + due_offset)]
 
@@ -203,7 +203,7 @@ def test_p7b_no_note_without_a_live_pause(w: World) -> None:
 def test_p7b_a_pause_started_in_the_future_gives_no_note(w: World) -> None:
     state.pause(w.conn, M1, NOW + 1)  # a clock step back: not live now
     offer(w, NOW + 3600, at=NOW)
-    assert say(w, "ja") == "Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr."
+    assert say(w, "ja") == f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr."
 
 
 def test_p7b_no_note_after_the_pause_ran_out(w: World) -> None:
@@ -221,7 +221,9 @@ def test_p7b_the_note_follows_another_members_pause_not(w: World) -> None:
 def test_p7b_the_note_time_is_the_end_of_the_pause_not_the_due_time(w: World) -> None:
     say(w, "Pause", delay=600)  # ends 11:10
     offer(w, NOW + 3600, at=NOW + 700)
-    assert say(w, "ja", delay=710) == "Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:10")
+    assert say(
+        w, "ja", delay=710
+    ) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:10")
 
 
 # P8
@@ -232,7 +234,9 @@ def test_p8_a_paused_member_can_still_propose_and_save_and_the_new_row_is_held(w
     assert say(w, "Erinnere mich heute um 10 Uhr an den Zahnarzt", delay=1) == (
         "Erinnerung am Fr, 15.01.2027 um 10:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
     )
-    assert say(w, "ja", delay=2) == ("Gespeichert. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:00"))
+    assert say(w, "ja", delay=2) == (
+        f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:00")
+    )
     assert w.reminders() == [(M1, TEXT, NOW + 3600)]
     sent: list[Outbound] = []
     assert tick(w.conn, NOW + 3600, "cli", None, sent.append) == Tick(0, 0)

@@ -94,7 +94,7 @@ def test_f4_an_unknown_kind_or_role_is_an_error_and_there_is_no_list(w: World, k
     w.conn.execute("PRAGMA ignore_check_constraints = ON")
     w.conn.execute("UPDATE fact SET kind = ?, role = ? WHERE entry_id = ?", (kind, role, number))
     assert len(memory.names(w.conn)) == 2  # memory hands it on: the error is this function's
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(family.Damaged) as info:
         family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
@@ -495,6 +495,7 @@ def test_e1_a_fault_in_the_filter_gives_no_list(w: World, monkeypatch: pytest.Mo
     with pytest.raises(ValueError) as info:
         family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
+    assert type(info.value) is ValueError
 
 
 @pytest.mark.parametrize("word", ["🎉", "Fieber"])
@@ -708,17 +709,30 @@ def test_damaged_rows_give_no_list_and_an_error_without_content(w: World, conten
     table, column = ("fact", "name") if content == "fact" else ("word", "word")
     change = (DAMAGE | DAMAGE_OF_A_NAME)[damage].format(table=table, column=column)
     assert w.conn.execute(change, {"n": number}).rowcount == 1
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(family.Damaged) as info:
         family.for_filter(w.conn, SHARED)
     assert_empty(info.value)
 
 
-def test_a_closed_database_is_the_same_error(tmp_path: Path) -> None:
+def test_a_closed_database_is_an_error_but_no_damage(tmp_path: Path) -> None:
     conn = sqlite3.connect(tmp_path / "x.db")
     conn.close()
     with pytest.raises(ValueError) as info:
         family.for_filter(conn, SHARED)
     assert_empty(info.value)
+    assert type(info.value) is ValueError
+
+
+@pytest.mark.parametrize("function", ["lists_intact", "names", "called_names", "plain_words"])
+def test_a_locked_database_is_an_error_but_no_damage(w: World, monkeypatch: pytest.MonkeyPatch, function: str) -> None:
+    def locked(*_: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(memory, function, locked)
+    with pytest.raises(ValueError) as info:
+        family.for_filter(w.conn, SHARED)
+    assert_empty(info.value)
+    assert type(info.value) is ValueError
 
 
 def test_a_circumstance_and_finished_or_rejected_plans_are_no_damage(w: World) -> None:

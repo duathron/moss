@@ -1,5 +1,6 @@
 """Suite-wide fixtures. The network guard (tests/netguard.py) is on for every test. A broken worker is a red run."""
 
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -17,6 +18,14 @@ def _network_guard() -> Iterator[None]:
     yield
     # A broken guard state is an ERROR of this test; check_state repairs it first, so the next test starts clean.
     netguard.check_state()
+
+
+@pytest.fixture(autouse=True)
+def _close_door() -> Iterator[None]:
+    """Put back what `llm_world.door_for` changed. Nothing of moss is imported here: the world is there or not."""
+    yield
+    if (world := sys.modules.get("llm_world")) is not None:
+        world.PATCH.undo()
 
 
 # ---- pytest-xdist: a worker that breaks makes the run red, also when all its tests were reported as passed ----------

@@ -391,7 +391,7 @@ def test_c20_smoke_ja_saves_through_the_real_entry(tmp_path: Path) -> None:
     assert (r.returncode, r.stderr) == (0, b"")
     assert "Erinnerung am " in out
     assert "Richtig? Antworte ja oder nein." in out
-    assert "Gespeichert. Ich erinnere dich am " in out
+    assert "Gespeichert: „den Zahnarzt“. Ich erinnere dich am " in out
     assert rows == [("den Zahnarzt",)]
 
 
@@ -429,7 +429,7 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
         c.close()
     first = run_moss(["--channel", "cli", "--db", str(p)], b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\nja\n")
     assert (first.returncode, first.stderr) == (0, b"")
-    assert "Gespeichert. Ich erinnere dich am " in first.stdout.decode()
+    assert "Gespeichert: „den Zahnarzt“. Ich erinnere dich am " in first.stdout.decode()
     demo = run_demo(str(p), 1)
     assert (demo.returncode, demo.stderr) == (0, b"")
     assert demo.stdout.decode().splitlines() == [

@@ -53,13 +53,9 @@ from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
 from moss.privacy import (
     _AFTER_COLON,
-    _DAY_WORDS,
-    _HOUSE_ALONE,
     _KINDS,
-    _NO_LANE,
-    _NUMBER_IN_FRONT,
+    _MONTH_NAME,
     _STREET_WORD,
-    _STREETS_OF,
     Filtered,
     Name,
     _starts_sentence,
@@ -516,8 +512,8 @@ class _Transport:
 
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
-# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence
-# and the patterns of a street.
+# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence,
+# the names of the months and the street words.
 # `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
@@ -536,10 +532,40 @@ _TIME: Final = re.compile(
     r"|(?<![0-9])(?<![0-9][.:/])[0-2]?[0-9]:[0-5][0-9](?![0-9])",
     re.IGNORECASE,
 )
-# "Lange Straße 7h", "Hauptstraße, Nr. 7 h": a house with a letter, no hour. The street words are those of the filter
-_HOUSE_H: Final = re.compile(
-    rf"{_STREET_WORD.pattern}[^\w#]{{0,5}}(?:(?i:hausnummer|hausnr|haus|nummer|nr)[^\w#]{{0,4}})?"
-    r"[0-9]{1,2}(?:\s?(?:-|–|bis|und|oder)\s?[0-9]{1,2})?\s?h(?!\w)"
+# An "h" behind a number is a house as often as an hour: "Am Anger 7h". It is an hour only if the text says so: with
+# minutes, behind "um" and the like, or behind a day. "§" stands for a placeholder of a date, "¤" for an unknown word.
+_REACH: Final = r"\s?(?:-|–|bis|und|oder)\s?"
+_WEEKDAY: Final = (
+    r"[^\W\d_]*(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s?"
+    r"(?:früh|morgen|vormittag|mittag|nachmittag|abend|nacht)?|(?-i:Mo|Di|Mi|Do|Fr|Sa|So)\.?"
+)
+_PART_OF_DAY: Final = (
+    r"heute|gestern|(?:über|ueber)?morgen|früh|frueh|(?:vor|nach)?mittags?|morgens|abends?|nachts?|heiligabend|silvester"
+    r"|wochenende|feiertag"
+)
+_A_DATE: Final = rf"§|[0-9]{{1,2}}\.\s?(?:[01]?[0-9]\.(?:(?:20)?[0-9]{{2}})?|{_MONTH_NAME}(?:\s20[0-9]{{2}})?)"
+_HOURS: Final = re.compile(
+    rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ]|(?P<day>{_A_DATE}|{_WEEKDAY}|{_PART_OF_DAY})[,:]?[ ]){_CLOCK}"
+    rf"|(?<!\w)(?:von|zwischen)\s{_CLOCK}(?=(?:\s?(?:uhr|h))?{_REACH}[0-9])"
+    rf"|(?<![0-9])(?<![0-9][^\w\s])(?P<clear>[0-2]?[0-9][.:][0-5][0-9]|[0-2]?[0-9](?=\s?uhr)))"
+    rf"(?:(?:\s?(?:uhr|h))?{_REACH}{_CLOCK})?\s?h(?!\w)",
+    re.IGNORECASE,
+)
+# "Hauptstraße 7 bis 9h", "Hauptstraße 7 bis 9.30h": neither the "bis" nor the minutes tell what the 7 is
+_BEFORE_BIS: Final = re.compile(r"[0-9]\W{0,3}(?:(?:uhr|h)\W{0,3})?\Z", re.IGNORECASE)
+_FIRST_PART: Final = re.compile(rf"[0-9]\W{{0,3}}(?:(?:uhr|h)\W{{0,3}})?{_REACH}\Z", re.IGNORECASE)
+_NO_DAY: Final = re.compile(  # "Straße des 17. Juni 7h", "Str. d. 17. Juni 7h", "Am Langen Morgen 7h"
+    r"(?<!\w)(?:(?<!in )der|des|dem|vom|von|zum|d\.|¤\.)\s\Z", re.IGNORECASE
+)
+_FIELD: Final = re.compile(  # a "Morgen" is a piece of land too
+    r"(?<!\w)(?:am|im|zum|beim|vom|(?:an|auf|in|zu|vor|hinter|bei)\s(?:der|dem|den))\s[^\W\d_]+\s\Z", re.IGNORECASE
+)
+_STREET_IN_FRONT: Final = re.compile(rf"{_STREET_WORD.pattern}\s\Z")
+# "Hauptstraße Haus Nr. 7": only words for a house between the street and its number. The filter has made
+# "No." and "Hausnr." an unknown word with a point.
+_HOUSE_WORD: Final = r"(?:(?i:hausnummer|haus|nummer|nr)(?!\w))"
+_HOUSE_NUMBER: Final = re.compile(
+    rf"{_STREET_WORD.pattern}[^\w#§¤]{{0,5}}(?:{_HOUSE_WORD}[^\w#§¤]{{0,4}})+(?:¤\.[^\w#§¤]{{0,3}})?[0-9]"
 )
 _MONTHS: Final = (  # as `_plain` writes them
     "jan(?:uar)?|jaen(?:ner)?",
@@ -712,18 +738,23 @@ def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
     return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
 
 
-def _houses(rest: str) -> set[int]:
-    """Where the letter of a house number stands: "Lange Straße 7h", "Straße der Jugend 7 h", "Nr. 7h, Lange Straße".
-
-    The filter takes such an "h" for an hour, so here its own patterns for addresses are asked once more.
-    """
-    text = rest.replace("#", "x")  # for them a placeholder is a word
-    found = [house.span() for house in _HOUSE_H.finditer(rest)]
-    found += [house.span() for pattern in (*_NUMBER_IN_FRONT, _HOUSE_ALONE) for house in pattern.finditer(text)]
-    for house in (house for pattern in _STREETS_OF for house in pattern.finditer(text)):
-        if _plain(house["last"]) not in _NO_LANE | _DAY_WORDS:  # "Hof der Schule um 15h", "Platz der Kinder Montag 15h"
-            found.append(house.span())
-    return {n for start, end in found for n in range(start, end) if text[n] == "h"}
+def _hours(text: str) -> set[int]:
+    """Where an "h" is an hour because the text says so."""
+    found: set[int] = set()
+    start = 0
+    while hour := _HOURS.search(text, start):
+        front, day, start = text[max(0, hour.start() - 80) : hour.start()], hour["day"], hour.end()
+        if day is not None:
+            street = re.match(r"§|[0-9]+\.\s?[^\W\d]", day) and _STREET_IN_FRONT.search(front)  # "Straße 17. Juni 7h"
+            if street or _NO_DAY.search(front) or (_plain(day) == "morgen" and _FIELD.search(front)):
+                start = hour.end("day")  # an hour with minutes may stand behind it
+                continue
+        elif (hour["clear"] and _FIRST_PART.search(front)) or (
+            _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front)
+        ):
+            continue
+        found |= {n for n in range(*hour.span()) if text[n] == "h"}
+    return found
 
 
 def _is_safe_text(
@@ -732,15 +763,15 @@ def _is_safe_text(
     """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
     if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
         return False
-    rest = _PLACEHOLDER.sub("#", text)
+    marked = _PLACEHOLDER.sub(lambda m: {"DATUM": "§", "UNBEKANNT": "¤"}.get(m.group().partition("_")[0], "#"), text)
+    rest = re.sub("[§¤]", "#", marked)
     if "_" in rest:
         return False
-    hours = {time.end() - 1 for time in _TIME.finditer(rest) if time.group().endswith("h")}  # "15.30 h", as the filter
-    hours -= _houses(rest)
+    hours = _hours(marked)
     before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
         word = found.group()
-        if found.start() in hours:
+        if word == "h" and found.start() in hours:
             before = _Token(found.start(), found.end(), "word", "hour")  # a sentence may start behind it
             continue
         starts = _may_start(rest, before, found.start(), word)
@@ -750,6 +781,8 @@ def _is_safe_text(
             continue
         if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
             return False
+    if _HOUSE_NUMBER.search(_TIME.sub("#", marked)):
+        return False
     timeless = _TIME.sub("#", rest)
     if births is not None and _tells_birth(_plain(timeless), births):
         return False

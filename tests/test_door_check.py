@@ -552,7 +552,7 @@ def test_the_look_back_for_a_date_is_short(monkeypatch: pytest.MonkeyPatch) -> N
 @pytest.mark.parametrize(
     "text",
     [
-        *("Turnen um 15.30 h", "ab 8 h. Kommt pünktlich", "8h: Kommt pünktlich", "15 bis 17 h, dann Kuchen"),
+        *("Turnen um 15.30 h", "ab 8 h. Kommt pünktlich", "um 8h: Kommt pünktlich", "von 15 bis 17 h, dann Kuchen"),
         *("Punkt 3: 15.30 h Turnen", "1.) 15.30 h Turnen\n2.) 16.30 h Kuchen", "von 15-17 h", "um 8:15 h!"),
     ],
 )
@@ -612,50 +612,141 @@ HOUSES = [
         "Nr. 7h in der Alten Gasse",
     ),
     *("7h Garten-Weg", "7 h, Prinz Heinrich Straße"),
+    # found by a gate; and streets without a street word
+    *(
+        "Hauptstraße Hausnr. 7h",
+        "Hauptstraße, Hausnr. 7 h",
+        "Hauptstraße No. 7h",
+        "Weg zur Mühle 7h",
+        "Straße am Wald 7h",
+    ),
+    *("Platz der Republik 7 bis 9h", "Platz der Republik 7h bis 9h", "von der Hauptstraße 7 bis 9h"),
+    *("Am Anger 7h", "Im Winkel 7 h", "An der Linde 7h", "Auf dem Sand 7h", "Zum Kreuz 7h", "am anger 7 h"),
+    *(
+        "Unter den Linden 7h",
+        "Lange Straße, im Haus 7h",
+        "Am Langen Morgen 7h",
+        "am langen morgen 7h",
+        "Zum Langen Morgen 7 h",
+    ),
+    *("Straße 17. Juni 7h", "Str. d. 17. Juni 7h", "Platz vom 17. Juni 7 h", "Weg der Nacht 7h"),
     *("Lange Straße 7 h", "Hauptstraße, Nr. 7 h", "hauptstraße 7 h", "Hauptstraße\n7 h", "Schulhof 7 h"),
 ]
 
 
 @pytest.mark.parametrize("text", HOUSES)
 def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
+    """The text may be sent only with the street hidden, and the filter does not hide it: so it is not sent at all."""
     assert not safe(text)
     value = send(text)
     assert isinstance(value, Filtered)
-    if re.search(
-        r"(?i)straße|gasse|weg|platz|allee|hof|markt|ring|reihe|zeile|hausnummer", value.texts[0]
-    ):  # else the filter has hidden the street: "UNBEKANNT_1. 7h"
-        assert not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
-    other = send(re.sub(r"(?:7-9|7|12) ?h", "15.30 h", text))
-    assert isinstance(other, Filtered)  # null control: a time there may leave
+    assert not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+    other = send(re.sub(r"7h bis 9h|(?:7-9|7 bis 9|7|12) ?h", "15.30 h", text))
+    assert isinstance(other, Filtered)  # null control: a time with minutes there may leave
     assert is_safe(request_bytes("verstehen", other, TODAY), run="verstehen")
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        *("Turnen 15.30 h", "Turnen 15 h", "Turnen 15h", "Montag 15h", "um 15h Lange Straße", "Hauptstraße 15.30h"),
         *(
-            "Hauptstraße 15.30 h",
-            "Hauptstraße um 15 h",
-            "Hauptstraße um 15h",
-            "Am Anger um 7h",
+            "Turnen 15.30 h",
+            "Hauptstraße 15.30h",
             "15.30 h Lange Straße",
-            "Hof der Schule um 15h",
-            "Platz der Republik ab 15 h",
-            "Platz der Republik Montag 15h",
             "Straße des 17. Juni 15.30 h",
-            "15h Spielplatz",
-            "Haus 15h",
-            "Hauptstraße Turnen 15h",
-            "Straßenfest 15h",
-            "Kuchen, 15-17h",
+            "15:30h Turnen",
         ),
+        *("Turnen 15.30 bis 17h", "Turnen 15.30-17 h", "Turnen 15 Uhr bis 17h", "Kuchen, 15.30-17.30h"),
+        *("um 15h Lange Straße", "Hauptstraße um 15h", "Am Anger um 7h", "Hof der Schule um 15 h", "Um 15h Turnen"),
+        *("Platz der Republik ab 15 h", "Turnen bis 17h", "Kommt gegen 15h", "offen seit 9 h", "ab 15h bis 17h"),
+        *("von 15 bis 17h", "von 15h bis 17h", "Turnen von 15-17 h", "zwischen 15 und 17h", "um 15 oder 16h"),
+        *(
+            "Montag 15h",
+            "montag 15 h",
+            "Turnen am Montag, 15h",
+            "Mo. 15h Turnen",
+            "Mo 15h",
+            "Montag 10-12h",
+            "Montags 15h",
+        ),
+        *(
+            "Flohmarkt 24.12. 15h",
+            "Platz der Republik Montag 15h",
+            "am Samstagabend 18h",
+            "Ostermontag 11h",
+            "Dienstag früh 8h",
+        ),
+        *("morgen 15 h", "Turnen morgen 15h", "Morgen 15h Turnen", "heute 15h", "übermorgen 15h", "in der Früh 7h"),
+        *(
+            "am Nachmittag 15 h",
+            "am Abend 19h",
+            "abends 19h",
+            "in der Nacht 3h",
+            "am Heiligabend 15h",
+            "am Wochenende 10h",
+        ),
+        *("am 24. Dezember 15h", "24. Dezember 15h", "am 24.12. 15 h", "am 24.12.2026 15h", "Turnen 24.12. 10-12h"),
     ],
 )
-def test_an_hour_that_stands_behind_no_street_may_leave(text: str) -> None:
+def test_an_h_is_an_hour_where_the_text_says_so(text: str) -> None:
     value = send(text)
     assert isinstance(value, Filtered) and value.texts == (text,)
     assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+
+
+def test_a_hidden_date_is_a_day_too() -> None:
+    value = send("Mika am 3.4. 15h Turnen")
+    assert isinstance(value, Filtered) and "DATUM_1 15h" in value.texts[0]
+    assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+    assert not safe("KIND_1 15h") and not safe("Straße des DATUM_1 7h") and not safe("Straße DATUM_1 7h")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("Turnen 15h", "Turnen 15 h", "Schulhof 15h", "Bahnhof 15 h", "Kita 15h", "15h Spielplatz", "Kuchen, 15-17h"),
+        *(
+            "Turnen 15 bis 17h",
+            "8h Turnen",
+            "von 15h",
+            "Turnen 15 bis 17.30h",
+            "zwischen 15h",
+            "Turnen und 17h",
+            "Turnen 15 und 17.30h",
+        ),
+        *(
+            "um 15h Turnen 16h",
+            "Montag Turnen 15h",
+            "Elternabend 19h",
+            "Turnen Montag\n15h",
+            "Turnen 3, bis 17h",
+            "am Montag 3 Kinder 15h",
+        ),
+    ],
+)
+def test_a_bare_h_without_a_sign_of_time_is_stopped(text: str) -> None:
+    assert not safe(text)
+    assert safe(re.sub(r"\s?h\b", " Uhr", text))  # null control: only the "h" is the reason
+
+
+@pytest.mark.parametrize("house", ["Haus Nr. {}", "Haus-Nr. {}", "Haus No. {}", "Haus, Nummer {}", "Haus Hausnr. {}"])
+@pytest.mark.parametrize("street", ["Hauptstraße", "Lange Straße", "alte gasse", "Berliner Ring,", "Alter Markt"])
+def test_a_street_and_a_word_for_a_house_and_a_number_are_an_address(street: str, house: str) -> None:
+    text = f"{street} {house.format(7)}"
+    assert not safe(text)
+    value = send(text)
+    assert isinstance(value, Filtered)
+    # either the filter hides it or the door stops it
+    hidden = "ADRESSE_1" in value.texts[0]
+    assert hidden or not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+
+
+def test_a_word_for_a_house_without_a_street_or_a_number_may_leave() -> None:
+    for text in (
+        *("Haus Nr. 7", "Lange Straße, Treffen im Haus", "Haus Nummer 3 basteln", "Lange Straße Haus um 15 Uhr"),
+        *("Spielplatz Haus 15 Uhr", "Lange Straße Haus Tee 7", "Schulhof: Haus aus Holz, 3 Kinder"),
+    ):
+        assert safe(text), text
 
 
 def test_ordinary_texts_with_the_words_of_a_street_pass_filter_and_check() -> None:

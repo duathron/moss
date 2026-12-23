@@ -179,13 +179,15 @@ _JUST_BEFORE: Final = frozenset(
         "vor nach gegen ab bis seit kurz etwa ca circa zirka ungefähr rund spätestens frühestens mo di mi do fr sa so"
     ).split()
 )
-# A day in digits or as an abbreviation. "So" begins sentences and "sa" is no day, so the spelling counts; behind "den"
-# and the like a number with a noun is no day ("den 3 kleinen Kindern", "der 3. Klasse"). A month counts by itself.
+# A day in digits or as an abbreviation. "So" begins sentences and "sa" is no day, so the spelling counts. A number
+# with a noun directly behind it is no day ("den 3 Kindern"); with a point that holds only for "der" and "dem" ("der 3.
+# Klasse"), because "den 20. Oma anrufen" names a day. A month counts by itself.
 _SHORT_DAY: Final = re.compile(
     r"\b(?:Mo|Di|Mi|Do|Fr|Sa|MO|DI|MI|DO|FR|SA)\b"
     r"|\b(?i:am|ab|bis|zum|vom)\W+(?:So|SO)\b"
     r"|\b(?i:am|zum|vom|bis)\W+\d+\b"
-    r"|\b(?i:ab|den|der|dem)\W+\d+\b(?!\.?\s+[A-ZÄÖÜ]|\s+[a-zäöüß]+en?\s+[A-ZÄÖÜ])"
+    r"|\b(?i:ab|den)\W+\d+\b(?!\s+[A-ZÄÖÜ])"
+    r"|\b(?i:der|dem)\W+\d+\b(?!\.?\s+[A-ZÄÖÜ])"
     r"|\b\d{1,2}\.\d{1,2}\."
 )
 

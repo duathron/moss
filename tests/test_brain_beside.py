@@ -80,6 +80,20 @@ def test_a_word_that_moves_the_clock_time_leads_to_the_question(word: str) -> No
             "den 20. einen Kuchen backen",
             "den 20. passt es Oma",
             "am 20. Kuchen backen",
+            "den 20. Danke",
+            "den 20.\nLiebe Grüße",
+            "den 20. LG Papa",
+            "den 20. Oma anrufen",
+            "den 20. Papa Bescheid geben",
+            "Den 20. Danke",
+            "ab 20. Danke",
+            "den 20 wegen Oma",
+            "den 20 einen Kuchen dazu",
+            "den 20 bitte Oma",
+            "der 20 wegen Oma",
+            "dem 20. wegen Oma",
+            "von den 3 kleinen Kindern",  # once too often, the price of the rows above
+            "mit den 2. Schuhen",
         ),
     ],
 )
@@ -95,7 +109,7 @@ def test_a_second_day_anywhere_leads_to_the_question(rest: str) -> None:
     [
         *("wir sind 4 Personen", "So ist es besser", "es sind noch 20", "am Regal liegen 3 Hemden"),
         *("mit den 3 Kindern", "der 2 Hunde wegen", "ab 5 Personen", "es war so", "So"),
-        *("mit der 3. Klasse", "aus dem 1. Stock", "von den 3 kleinen Kindern"),
+        *("mit der 3. Klasse", "aus dem 1. Stock", "von den 3 Kindern", "der 3. Klasse wegen"),
     ],
 )
 def test_a_number_or_a_word_that_is_no_day_stays_an_offer(rest: str) -> None:
@@ -111,8 +125,12 @@ def test_a_number_or_a_word_that_is_no_day_stays_an_offer(rest: str) -> None:
         ("bis SO", ["bis SO"]),
         *((f"{w} 5", [f"{w} 5"]) for w in ("am", "zum", "vom", "bis", "ab", "den", "der", "dem", "Am")),
         *((d, [d]) for d in ("20.1.", "20.01.", "1.2.")),
-        ("den 3. Oktober", []),  # the month counts by itself, see below
-        *((t, []) for t in ("der 3. Klasse", "den 2. Schuh", "den 3 kleinen Kindern", "der 4 neue Ball")),
+        ("der 3. Oktober", []),  # the month counts by itself, see above
+        *((t, []) for t in ("der 3. Klasse", "dem 1. Stock", "den 3 Kindern", "der 4 Bälle", "ab 5 Personen")),
+        *((t, [t[:5]]) for t in ("den 3. Oktober", "den 2. Schuh", "den 3 kleinen Kindern", "der 4 neue Ball")),
+        *((t, [t[:6]]) for t in ("den 20. Danke", "Den 20.\nDanke", "den 20 wegen Oma", "der 20 bitte Oma")),
+        ("ab 20. Danke", ["ab 20"]),
+        *((t, []) for t in ("der 20. Danke", "dem 20.\nDanke", "den 20 Danke")),  # what is left open
         *((t, [t[:6]]) for t in ("den 20. einen Kuchen", "den 20 passt Oma", "den 20 um 9", "den 20. (Kuchen)")),
         *((t, [t[:4]]) for t in ("am 3. Kuchen", "am 3 Kuchen")),
         ("vom 3 Personen", ["vom 3"]),  # these four always mean a day, as before
@@ -132,7 +150,8 @@ def test_short_days(text: str, days: list[str]) -> None:
         *((t, True) for t in ("das Paket am 20.", "den Brief vom 3.", "die Einladung zum 40.", "die Liste bis 5")),
         *((t, True) for t in ("Mo", "das Turnen Mi und Di", "das Turnen MO", "das Turnen am So", "den Zettel 20.1.")),
         *((t, False) for t in ("die 3 Hemden", "die 20 Becher", "die Liste für 4 Personen", "die Schuhe der 3 Kinder")),
-        *((t, False) for t in ("den Brief der 3. Klasse", "den 2. Schuh", "das Bild von den 3 kleinen Kindern")),
+        *((t, False) for t in ("den Brief der 3. Klasse", "das Bild von den 3 Kindern", "das Rad aus dem 1. Stock")),
+        *((t, True) for t in ("den 2. Schuh", "das Bild von den 3 kleinen Kindern", "den Brief, den 20. Oma")),
     ],
 )
 def test_a_day_in_digits_or_as_an_abbreviation_counts_inside_the_text_too(text: str, asks: bool) -> None:

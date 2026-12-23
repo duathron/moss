@@ -823,9 +823,6 @@ def find_step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry
     return next((head, head.content, step) for step in head.content.steps if step.id == step_id)
 
 
-_step = find_step  # the old name, until `confirm.py` uses the new one
-
-
 def _step_can(
     conn: sqlite3.Connection,
     head: Entry,

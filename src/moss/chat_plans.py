@@ -258,7 +258,7 @@ _BEFORE_NUMBER: Final = rf"(?:{_FILL}|(?:den|die|das|schritte?|vorschlag|vorhabe
 # The number of a step is a whole number: not "38,5", "2,50", "37.5", "3/4", "14:30", "37-39".
 _NUMBER: Final = r"(\d+)(?!\w|[.,:;/+&-]\d)"
 _ONE: Final = re.compile(_BEFORE_NUMBER + _NUMBER, re.IGNORECASE)
-_NEXT: Final = re.compile(rf"(?:,\s+|\s+(?:und|u\.?)\s+{_FILL}*|\s+)#?" + _NUMBER, re.IGNORECASE)
+_NEXT: Final = re.compile(r"(?:,\s+|\s+(?:und|u\.?)\s+|\s+)#?" + _NUMBER, re.IGNORECASE)
 _ANY_NUMBER: Final = re.compile(_BEFORE_NUMBER + r"\d", re.IGNORECASE)
 _WITH_COLON: Final = re.compile(_BEFORE_NUMBER + r"(\d+)\s*:(?!\d\d(?!\d))(.*)", re.IGNORECASE | re.DOTALL)
 _TOWARDS: Final = re.compile(r"\A(?:zu|zum|auf|an|für|fuer)\s+", re.IGNORECASE)
@@ -626,7 +626,7 @@ def _slip(first: re.Match[str] | None, who: dict[tuple[str, ...], str]) -> AskBa
 
 
 _ON_A_DAY: Final = re.compile(
-    _BEFORE_NUMBER + _NUMBER + rf"\s+{_FILL}*(?:(?:verschieben|verschiebe|schieben)\s+)?{_FILL}*auf\s+(.+)",
+    _BEFORE_NUMBER + _NUMBER + rf"\s+(?:{_FILL}|(?:verschieben|verschiebe|schieben)\s+)*auf\s+(.+)",
     re.IGNORECASE,
 )
 

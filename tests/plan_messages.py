@@ -490,7 +490,9 @@ ROWS: tuple[tuple[str, ...], ...] = (
     ("verschiebe doch mal die 37 auf morgen mal bitte", "verschiebe 37 auf morgen"),
     ("37 doch auf freitag", "?unsure verschiebe 37 auf freitag"),
     ("erledigt jetzt 37", "erledigt 37"),
-    ("erledigt 37 und auch 38", "erledigt 37 38"),
+    ("erledigt 37 und auch 38", "?unsure"),  # a word between two numbers: it may take the first one back
+    ("erledigt 37 und lieber 38", "?unsure"),
+    ("ich 31 und doch 32", "?unsure"),
     ("streiche doch die 37 jetzt", "streiche 37"),
     ("ich lieber 31", "ich 31"),
     ("zeig doch mal jetzt 14", "zeig 14"),

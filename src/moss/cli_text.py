@@ -332,6 +332,8 @@ STAYS_TEXT = "Stehen bleiben: {names}."
 # always the same, without a number: some of these answers can be private ones of the other parent
 WORDS_AGAIN_TEXT = "Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
 OPENED_TEXT = "Danach kann wieder an Claude gehen: {names}."
+# below a `ja 14` to a change: nobody has read the question there, and the old name is gone by now
+OLD_NAME_TEXT = "Der alte Name kann jetzt wieder an Claude gehen."
 YES_NO_TEXT = "Antworte ja oder nein."
 # No question: below it can stand one about a word, and a "ja" has to mean that one.
 MEANT_TEXT = "Wenn du {name} meinst, schreib: {command}"

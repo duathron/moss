@@ -17,7 +17,7 @@ questions. `chat.py` calls it through the functions of the same names at the end
 
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -27,6 +27,7 @@ from moss import brain, chat_facts, chat_known, chat_plans, cli_text, confirm, l
 from moss.memory import Entry, EntryError, Fact, Rhythm, Stock, Word
 from moss.scheduler import TZ
 from moss.store import Asking, Topic, TopicState
+from moss.words import is_known
 
 BASE: Final[tuple[Topic, ...]] = ("self", "partner", "children", "institutions", "animals", "address", "paper")
 FOR_FILTER: Final[tuple[Topic, ...]] = ("animals", "address", "institutions")  # a gap there can let a name out
@@ -40,6 +41,8 @@ _BETWEEN: Final = 10  # added to `misses` in a round: the proposal is about some
 # About an entry, the question for the own name has another meaning: this parent wrote the version that is open.
 # `Entry.created_by` stays the first author, other files go by it.
 _WROTE: Final = ("self", "answered")
+# In `asked_topic`, about a change of an entry: its yes takes a name out. Nobody can tell once the old entry is gone.
+_TAKES_OUT: Final = ("partner", "answered")
 _PERSONAL: Final[frozenset[Topic]] = frozenset({"birthday", "shoe", "food"})  # about one person or animal
 _NOUN_TOPICS: Final[dict[str, Topic]] = {
     "animal": "animals",
@@ -383,6 +386,16 @@ def _is_theirs(conn: sqlite3.Connection, entry: Entry, member_id: int) -> bool:
     return is_new and _author(conn, entry) not in (None, member_id)
 
 
+def _names_going(old: Content, new: Content | None = None) -> list[str]:
+    """The names and second names of `old`, or the word, that go with it. `new`: what stays or comes instead."""
+    if isinstance(old, Word):
+        return [old.word]
+    if not isinstance(old, Fact) or old.kind == "circumstance":
+        return []
+    stay = () if new is None else _names_going(new)
+    return [name for name in dict.fromkeys((old.name, *old.nicknames)) if name not in stay]
+
+
 def _alters_the_filter(conn: sqlite3.Connection, member_id: int, entry: Entry) -> bool:
     """Is this a change of something the filter hides: the kind, a name or the birthday? Not of a shoe size."""
     old = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
@@ -401,8 +414,8 @@ def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: 
     own = store.member_of(conn, entry.id) == member_id
     today = _today(now)
     text = chat_facts.describe(entry.content, health=entry.health, today=today, own=own)
-    old = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
-    was = was if old is None else old.content
+    changed = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
+    was = was if changed is None else changed.content
     if own and (me := store.person_of(conn, member_id)) not in (None, entry.id, entry.replaces):
         old = memory.entry(conn, member_id, me)  # the yes makes this parent somebody else
         was = was if old is None else old.content
@@ -411,7 +424,14 @@ def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: 
     if was is None or was == entry.content:
         return text
     text += cli_text.BEFORE_TEXT.format(text=chat_facts.describe_before(was, entry.content, today=today, own=own))
-    return f"{text} {cli_text.WORDS_AGAIN_TEXT}" if _alters_the_filter(conn, member_id, entry) else text
+    if changed is None or not _alters_the_filter(conn, member_id, entry):
+        return text
+    return " ".join([text, cli_text.WORDS_AGAIN_TEXT, *_opened_text(_names_going(changed.content, entry.content))])
+
+
+def _opened_text(names: list[str]) -> list[str]:
+    """A name that goes can go to Claude again. moss does not look whether something else still hides it."""
+    return [cli_text.OPENED_TEXT.format(names=", ".join(map(cli_text.quote, names)))] if names else []
 
 
 # ---- storing what was told ---------------------------------------------------------------------------------------
@@ -519,6 +539,10 @@ def _change(conn: sqlite3.Connection, member_id: int, old: Entry, content: Conte
             if (state.about, state.topic) == (number, "self"):
                 store.set_topic_state(conn, replace(state, closed=None))
         store.set_topic_state(conn, TopicState("self", number, member_id, "answered", 0, now, None))
+    base = old if old.replaces is None else memory.entry(conn, member_id, old.replaces)
+    if base is not None and base.status == "active":
+        how = _TAKES_OUT[1] if _names_going(base.content, content) else None
+        store.set_topic_state(conn, TopicState("partner", number, None, how, 0, now, None))
     return number
 
 
@@ -710,6 +734,19 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
     """As `chat_facts.after`."""
     if answered.outcome == "forgotten":
         return _after_forgetting(conn, member_id, now)
+    asking, number = _asking(conn, member_id, now), answered.entry_id
+    more = _after_answer(conn, member_id, answered, now)
+    if answered.outcome != "activated" or number is None:
+        return more
+    for row in store.topic_states(conn):
+        if (row.about, row.topic, row.closed) == (number, *_TAKES_OUT):
+            _tell(conn, member_id, chat_facts.Hint("", "animals"), now)  # the old name is open from now on
+            if asking is None or asking.proposal != number or not _is_recent(asking, now):
+                return cli_text.OLD_NAME_TEXT if more is None else f"{cli_text.OLD_NAME_TEXT}\n{more}"
+    return more
+
+
+def _after_answer(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     asking, number = _asking(conn, member_id, now), answered.entry_id
     if number is None or answered.action != "activate":
         return None
@@ -1000,14 +1037,14 @@ def handle(conn: sqlite3.Connection, member_id: int, now: int, wish: brain.Wish)
 
 
 def ask_word(
-    conn: sqlite3.Connection, member_id: int, words: Iterable[str], question_open: bool, now: int
+    conn: sqlite3.Connection, member_id: int, words: Sequence[str], question_open: bool, now: int, text: str
 ) -> str | None:
     """As `chat_facts.ask_word`. Without a word to ask about: the one return of a question that was left out."""
     asking = _asking(conn, member_id, now)
     is_quiet = asking is None or not _is_recent(asking, now)
     if question_open or not (is_quiet or _is_let_go(asking)):
         return None
-    word = _unasked(conn, member_id, words, now)
+    word = _unasked(conn, member_id, _with_hidden(conn, member_id, words, text), now)
     if word is not None:
         _put(conn, member_id, None, word.id, now)
         memory.set_marker(conn, f"asked-{member_id}-{word.id}", _today(now).isoformat())
@@ -1028,6 +1065,27 @@ def ask_word(
         _put(conn, member_id, Asking("single", topic, None, None, now, 0), None, now)
         return cli_text.RETURN_TEXTS[topic]
     return None
+
+
+def _with_hidden(conn: sqlite3.Connection, member_id: int, words: Sequence[str], text: str) -> list[str]:
+    """The unknown words, and those the filter knows only because the other parent has privately called them a name.
+
+    Without a question about them this parent could tell. The answer changes nothing: a name wins over a word.
+    """
+    seen = [e.content for status in _WORD_STATES[:2] for e in memory.entries(conn, member_id, "word", status)]
+    shown = {leakcheck.fold(memory.label(content)) for content in seen}
+    hidden = {leakcheck.fold(word) for word in memory.called_names(conn)} - shown
+    if not hidden:
+        return list(words)
+    listed = [s for name in memory.names(conn) for s in (name.name, *name.nicknames)]
+    known = {leakcheck.fold(part) for name in listed for part in name.split()}
+
+    def is_unknown(word: str) -> bool:
+        form = leakcheck.fold(word)
+        return any(h in form for h in hidden) and not any(k in form for k in known) and not is_known(word, False)
+
+    found = [word for word in re.findall(r"[^\W\d_]+", text) if word in words or is_unknown(word)]
+    return [*found, *(word for word in words if word not in found)]
 
 
 def _unasked(conn: sqlite3.Connection, member_id: int, words: Iterable[str], now: int) -> Entry | None:

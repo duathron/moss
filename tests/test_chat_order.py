@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import ScriptedClaude, make_engine
-from memory_world import DAY, add, dump, plan, step
+from memory_world import DAY, add, dump, person, plan, step
 
 from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
@@ -412,6 +412,17 @@ def test_after_forgetting_both_are_asked_whatever_the_plans_say(w: World, seams:
         assert seams.called().count("chat_facts.after") == 1
 
 
+def test_after_the_yes_to_a_fact_both_are_asked_whatever_the_plans_say(w: World, seams: Seams) -> None:
+    """A change can take a name out, and then the ten minutes of `chat_facts` begin (part V9)."""
+    seams.answers["chat_plans.after"] = "Zusatz V8."
+    for facts, reply in ((None, "Zusatz V8."), ("Zusatz V9.", "Zusatz V9.")):
+        seams.answers["chat_facts.after"] = facts
+        number = add(w.conn, person())
+        seams.calls.clear()
+        assert say(w, f"ja {number}", delay=1).endswith(f"\n{reply}")
+        assert seams.called().count("chat_facts.after") == 1
+
+
 def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(
     w: World, seams: Seams, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -490,7 +501,7 @@ def test_word_the_unknown_words_come_once_as_typed_and_whether_a_question_is_ope
     seams.answers["chat_plans.handle"] = NOT_YET_TEXT
     assert say(w, message, script).endswith("\nIst das ein Name?")
     [args] = [args for name, args in seams.calls if name == "chat_facts.ask_word"]
-    assert args == (w.conn, M1, words, question_open, NOW)
+    assert args == (w.conn, M1, words, question_open, NOW, message)
 
 
 @pytest.mark.parametrize("message", [SENTENCE, "Hilfe", "Wann ist die Impfung von Mia?", "erledigt", "ja", "👍"])

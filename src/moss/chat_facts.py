@@ -1886,9 +1886,9 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str |
 
 
 def ask_word(
-    conn: sqlite3.Connection, member_id: int, words: Sequence[str], question_open: bool, now: int
+    conn: sqlite3.Connection, member_id: int, words: Sequence[str], question_open: bool, now: int, text: str = ""
 ) -> str | None:
-    """A question below the reply about one of the words the filter did not know, as typed.
+    """A question below the reply about one of the words the filter did not know, as typed. `text`: the message.
 
     Called once for every message that got past the filter, also with no word. `question_open`: the reply
     itself asks something, or an offer or a question of this parent waits. Then ask nothing: a new question would take
@@ -1896,11 +1896,12 @@ def ask_word(
 
     The words are from a message of this parent, so they are private to this parent: never show or store them for both.
     """
-    return chat_family.ask_word(conn, member_id, words, question_open, now)
+    return chat_family.ask_word(conn, member_id, words, question_open, now, text)
 
 
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
-    """As `chat_plans.after`, and only if that one had nothing to say. After forgetting always, also of a reminder."""
+    """As `chat_plans.after`, and only if that one had nothing to say. After forgetting, also of a reminder,
+    and after the yes to a fact always."""
     return chat_family.after(conn, member_id, answered, now)
 
 

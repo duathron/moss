@@ -574,6 +574,49 @@ def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, b
         assert t.asked == 0
 
 
+@pytest.mark.parametrize(
+    ("goes", "stays"),
+    [
+        (Fact("institution", "Kita Sonnenschein"), "Sonne"),
+        (Fact("institution", "Kita Sternschnuppe"), "Stern"),
+        (Fact("institution", "Kita Bärenhöhle"), "Bär"),
+        (Fact("institution", "Kita Rosengarten"), "Rosen"),
+        (Fact("animal", "Sonnenblume"), "Sonne"),
+        (Fact("place", "Bergstraße"), "Berg"),
+        (Word("Sonnenschein"), "Sonne"),
+        (Fact("animal", "Sonne"), "Sonne"),
+        (child("Mia Sophie"), "Mia Sophie Muster"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else memory.label(x),
+)
+def test_f1_a_name_that_goes_is_always_said_whatever_stays(t: Talk, goes: Fact | Word, stays: str) -> None:
+    """moss does not look whether something else hides the name: it can go to Claude, and the ten minutes begin."""
+    active(t.conn, Fact("animal", stays))
+    number = add(t.conn, goes, private=isinstance(goes, Word))
+    set_status(t.conn, number, "rejected" if isinstance(goes, Word) else "active")
+    name = memory.label(goes)
+    assert t.say(f"Vergiss {number}").endswith(f"Danach kann wieder an Claude gehen: „{name}“." + YES_NO)
+    t.wait(500)
+    assert t.say("ja") == FORGOTTEN
+    t.wait(500)
+    t.say(name)
+    assert t.asked == 0
+
+
+def test_f1_every_second_name_is_said(t: Talk) -> None:
+    active(t.conn, child(nicknames=("Mimi", "Mausi")))
+    assert "Danach kann wieder an Claude gehen: „Mia“, „Mimi“, „Mausi“." in t.say("Vergiss Mia")
+
+
+def test_f1_the_order_is_what_goes_what_stays_the_words_claude(t: Talk) -> None:
+    mia = active(t.conn, child())
+    active(t.conn, checkup(mia), by=None, health=True)
+    active(t.conn, plan("Geburtstag Mia", about=mia))
+    asked = t.say("Vergiss Mia")
+    places = [asked.index(part) for part in ("Das lösche ich mit", "Stehen bleiben", WORDS.strip(), "Danach kann")]
+    assert places == sorted(places)
+
+
 def test_f1_the_ten_minutes_begin_again_with_the_yes(t: Talk) -> None:
     active(t.conn, Fact("animal", "Wolke"))
     t.say("Vergiss Wolke")

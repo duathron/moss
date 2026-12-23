@@ -4,8 +4,8 @@
   number of the other parent's private entry gets the same reply as one that does not exist.
 - Nothing is deleted here. A command ends in the short question of `confirm.ask`, which names what `memory.goes_along`
   says will go too, and what stays with the name in it. Only `confirm.answer` deletes, after the yes.
-- `_opened` says which names the filter would not find any more. It decides what the question says about Claude and
-  whether the ten minutes of `chat_family` begin, whatever kind of entry goes.
+- Whenever a name goes (`_names_going`), the question says that it can go to Claude again, and the ten minutes of
+  `chat_family` begin. moss does not look whether something else still hides it.
 - If Claude understood the wish, moss puts no question but names the command: a `ja` that was typed while Claude was
   thinking must not delete anything.
 """
@@ -16,11 +16,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Final, get_args
 
-from moss import chat_facts, chat_family, chat_plans, cli_text, confirm, memory, privacy, store
+from moss import chat_facts, chat_family, chat_plans, cli_text, confirm, memory, store
 from moss.cli_text import quote
 from moss.memory import Entry, Fact, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
-from moss.words import WordListError
 
 MOST_NAMES: Final = 5  # in one line of the overview
 MOST_LINES: Final = 15
@@ -312,45 +311,24 @@ def _which(conn: sqlite3.Connection, member_id: int, hits: list[Hit], now: int) 
     return _plain(cli_text.WHICH_TO_FORGET_TEXT.format(names=names, command=_command(hits[0])))
 
 
-def _names_in(entries: list[Entry]) -> list[privacy.Name]:
-    """The names the filter has from these entries, as `family.for_filter` puts them together."""
-    listed = [
-        memory.for_the_filter(memory.Name(c.kind, c.name, c.nicknames, c.role, c.born_on))
-        for e in entries
-        if isinstance(c := e.content, Fact) and c.kind != "circumstance" and e.status in ("proposed", "active")
-    ]
-    called = [e.content.word for e in entries if isinstance(e.content, Word) and e.status == "rejected"]
-    return [*listed, *privacy.called_people(called, listed)]
+def _names_going(conn: sqlite3.Connection, member_id: int, going: Sequence[Entry]) -> list[str]:
+    """Every name, second name and word called a name among these. Of a change only what it brings: the rest stays."""
+    names: dict[str, None] = {}
+    for e in going:
+        if isinstance(e.content, Word) and e.status != "rejected":
+            continue
+        old = None if e.replaces is None else memory.entry(conn, member_id, e.replaces)
+        names |= dict.fromkeys(chat_family._names_going(e.content, None if old is None else old.content))
+    return list(names)
 
 
-def _opened(conn: sqlite3.Connection, member_id: int, going: set[int]) -> list[str]:
-    """The names and pieces of names that the filter finds now and would not find without the entries that go.
-
-    Only by what this parent may see: if something of the other parent hides the name too, saying so would tell on it.
-    """
-    entries = _all(conn, member_id)
-    now, left = _names_in(entries), _names_in([e for e in entries if e.id not in going])
-    spelled: list[str] = []
-    for entry in entries:
-        content = entry.content
-        if entry.id in going and isinstance(content, Fact | Word):
-            spelled += [memory.label(content), *(content.nicknames if isinstance(content, Fact) else ())]
-
-    def is_opened(text: str) -> bool:
-        try:
-            return privacy.mentions(text, now) and not privacy.mentions(text, left)
-        except WordListError:  # nobody knows
-            return True
-
-    found: list[str] = []
-    for text in [*spelled, *(word for name in spelled for word in name.split())]:
-        if not any(_words(text) in _words(other) for other in found) and is_opened(text):
-            found.append(text)
-    return found
+def _is_hiding_less(conn: sqlite3.Connection, member_id: int, going: Sequence[Entry], names: list[str]) -> bool:
+    """Does the filter lose anything with these? A name, or a birthday that only a change has brought."""
+    return bool(names) or any(chat_family._alters_the_filter(conn, member_id, e) for e in going)
 
 
 def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) -> tuple[str, bool]:
-    """The question before an entry goes, and whether a name is open to Claude afterwards."""
+    """The question before an entry goes, and whether a name goes."""
     content, name = entry.content, quote(memory.label(entry.content)) + _whose(conn, member_id, entry)
     if entry.replaces is not None:
         lines = [cli_text.FORGET_CHANGE_TEXT.format(name=name)]
@@ -362,18 +340,18 @@ def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) 
     if memory.forget_key(entry) is not None:
         lines.append(cli_text.NEVER_AGAIN_TEXT)
     along = memory.goes_along(conn, member_id, entry.id)
-    is_name_going = _is_name_going(conn, member_id, [entry, *along])
-    lines += _named(conn, member_id, along, now, is_name_going)
+    names = _names_going(conn, member_id, [entry, *along])
+    is_less = _is_hiding_less(conn, member_id, [entry, *along], names)
+    lines += _named(conn, member_id, along, now, is_less)
     going = {entry.id, *(e.id for e in along)}
     if isinstance(content, Fact) and entry.replaces is None:
         everything: list[Hit] = [*_current(conn, member_id, now), *_reminders(conn, member_id, done=False)]
         about = _about([entry], everything)
         stays = [hit for hit in about if isinstance(hit, OwnReminder) or hit.id not in going]
         if stays:
-            names = _some([_short(conn, member_id, hit, now) for hit in stays])
-            lines.append(cli_text.STAYS_TEXT.format(names=names))
-    opened = _opened(conn, member_id, going)
-    return " ".join([*lines, *_said(opened, is_name_going)]), bool(opened)
+            shown = _some([_short(conn, member_id, hit, now) for hit in stays])
+            lines.append(cli_text.STAYS_TEXT.format(names=shown))
+    return " ".join([*lines, *_said(names, is_less)]), bool(names)
 
 
 def _reminder_question(conn: sqlite3.Connection, member_id: int, reminder: OwnReminder, now: int) -> tuple[str, bool]:
@@ -387,40 +365,27 @@ def _reminder_question(conn: sqlite3.Connection, member_id: int, reminder: OwnRe
     }
     lines = [cli_text.FORGET_REMINDER_TEXT.format(text=quote(reminder.text))]
     along = [going[n] for n in sorted(going)]
-    is_name_going = _is_name_going(conn, member_id, along)
-    lines += _named(conn, member_id, along, now, is_name_going)
-    opened = _opened(conn, member_id, set(going))
-    return " ".join([*lines, *_said(opened, is_name_going)]), bool(opened)
-
-
-def _is_name_going(conn: sqlite3.Connection, member_id: int, going: Sequence[Entry]) -> bool:
-    """Is a name of the filter among these, or a word called a name? Of changes see `_alters_the_filter`."""
-    return any(
-        e.status == "rejected"
-        if isinstance(e.content, Word)
-        else isinstance(e.content, Fact)
-        and e.content.kind != "circumstance"
-        and (e.replaces is None or chat_family._alters_the_filter(conn, member_id, e))
-        for e in going
-    )
+    names = _names_going(conn, member_id, along)
+    is_less = _is_hiding_less(conn, member_id, along, names)
+    lines += _named(conn, member_id, along, now, is_less)
+    return " ".join([*lines, *_said(names, is_less)]), bool(names)
 
 
 def _named(
-    conn: sqlite3.Connection, member_id: int, along: Sequence[Entry], now: int, is_name_going: bool
+    conn: sqlite3.Connection, member_id: int, along: Sequence[Entry], now: int, is_hiding_less: bool
 ) -> list[str]:
     """What goes along, all of it: nothing goes that was there and that the parent has not read.
 
-    Only the words confirmed as ordinary are not listed if a name goes: `WORDS_AGAIN_TEXT` stands for all of them.
+    Only the words confirmed as ordinary are not listed if the filter hides less: `WORDS_AGAIN_TEXT` stands for them.
     """
-    listed = [e for e in along if not (is_name_going and isinstance(e.content, Word) and e.status == "active")]
+    listed = [e for e in along if not (is_hiding_less and isinstance(e.content, Word) and e.status == "active")]
     names = ", ".join(_short(conn, member_id, e, now) for e in listed)
     return [cli_text.GOES_ALONG_TEXT.format(names=names)] if listed else []
 
 
-def _said(opened: list[str], is_name_going: bool) -> list[str]:
+def _said(names: list[str], is_hiding_less: bool) -> list[str]:
     """What it means for the filter, behind everything else."""
-    lines = [cli_text.WORDS_AGAIN_TEXT] if is_name_going else []
-    return [*lines, cli_text.OPENED_TEXT.format(names=", ".join(map(quote, opened)))] if opened else lines
+    return [*([cli_text.WORDS_AGAIN_TEXT] if is_hiding_less else []), *chat_family._opened_text(names)]
 
 
 def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.ForgetWish, now: int) -> chat_facts.Hint:

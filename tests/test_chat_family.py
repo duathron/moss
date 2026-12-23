@@ -839,14 +839,89 @@ def test_a_change_of_what_the_filter_hides_says_that_words_are_asked_again(t: Ta
         proposal = memory.propose_change(t.conn, M1, number, change, health=False, now=NOW)
         entry = memory.entry(t.conn, M1, proposal)
         assert entry is not None
-        assert chat_family._question_text(t.conn, M1, entry, NOW).endswith(cli_text.WORDS_AGAIN_TEXT) is is_said
+        assert (cli_text.WORDS_AGAIN_TEXT in chat_family._question_text(t.conn, M1, entry, NOW)) is is_said
+
+
+LONG = "Lass Mia bitte nicht mehr so lange aufs Sofa"
+
+
+@pytest.mark.parametrize("how", ["asked", "number", "number of the other parent"])
+def test_a_change_that_takes_a_name_out_says_so_and_the_ten_minutes_begin_with_the_yes(t: Talk, how: str) -> None:
+    active(t.conn, child())
+    asked = t.say("Unser Kind heißt Mia Sophie")
+    opened = cli_text.OPENED_TEXT.format(names="„Mia“")
+    assert asked.endswith(f" {cli_text.WORDS_AGAIN_TEXT} {opened}{RIGHT}")
+    member = M2 if how == "number of the other parent" else M1
+    if how == "asked":
+        t.wait(500)
+        assert t.say("ja") == "Gemerkt: „Mia Sophie“."
+    else:
+        t.wait(DAY)
+        [entry] = memory.entries(t.conn, M1, "fact", "proposed")
+        said = t.say(f"ja {entry.id}", member=member)
+        assert said == f"Gemerkt: „Mia Sophie“.\n{cli_text.OLD_NAME_TEXT}"
+    t.wait(500)
+    for text in ("Mia", LONG):
+        t.say(text, member=member)
+    assert t.asked == 0
+
+
+def test_a_change_that_takes_no_name_out_lets_long_messages_go_after_the_yes(t: Talk) -> None:
+    active(t.conn, child())
+    assert "Danach kann" not in t.say("Mia hat Schuhgröße 28")
+    t.say("ja")
+    t.say(LONG, UNCLEAR)
+    assert "Danach kann" not in t.say("Mia hat am 6.2.2022 Geburtstag")
+    t.say("ja")
+    t.say(LONG, UNCLEAR)
+
+
+def test_a_change_that_is_corrected_before_the_yes_still_takes_the_old_name_out(t: Talk) -> None:
+    active(t.conn, child())
+    t.say("Unser Kind heißt Mia Sophie")
+    assert cli_text.OPENED_TEXT.format(names="„Mia“") in t.say("Nein, Mia Lena")
+    t.say("ja")
+    t.say(LONG)
+    assert t.asked == 0
+
+
+def test_a_change_of_the_own_entry_names_what_it_takes_out_of_that_entry(t: Talk) -> None:
+    """The yes also makes this parent somebody else, and "Bisher" shows who that was."""
+    anna = active(t.conn, Fact("person", "Anna Muster", role="parent"))
+    jo = active(t.conn, Fact("person", "Jo", role="parent"))
+    t.conn.execute("INSERT INTO person_member (entry_id, member_id) VALUES (?, ?)", (anna, M1))
+    entry = memory.entry(t.conn, M1, jo)
+    assert entry is not None
+    number = chat_family._change(t.conn, M1, entry, Fact("person", "Jo Muster", role="parent"), "", NOW)
+    changed = memory.entry(t.conn, M1, number)
+    assert changed is not None
+    store.link_person(t.conn, M1, number)
+    text = chat_family._question_text(t.conn, M1, changed, NOW)
+    assert "Bisher: „Anna Muster“" in text and text.endswith("Claude gehen: „Jo“.")
+
+
+def test_a_change_that_is_corrected_back_takes_no_name_out(t: Talk) -> None:
+    active(t.conn, child())
+    number = active(t.conn, child("Lena"))
+    for content in (child("Lena Sophie"), child("Lena", shoe_size=28, measured_on=date(2027, 1, 15))):
+        entry = memory.entry(t.conn, M1, number)
+        assert entry is not None
+        number = chat_family._change(t.conn, M1, entry, content, "", NOW)
+    assert t.say(f"ja {number}") == "Gemerkt: „Lena“."
+    t.say(LONG, UNCLEAR)
+
+
+def test_a_name_that_was_taken_out_is_told_once(t: Talk) -> None:
+    active(t.conn, child())
+    t.all("Unser Kind heißt Mia Sophie", "ja", "Mia Sophie hat Schuhgröße 28", "ja")
+    t.say(LONG, UNCLEAR)
 
 
 def test_a_change_of_a_name_says_that_ordinary_words_are_asked_again(t: Talk) -> None:
     words = " Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
     active(t.conn, child())
     asked = t.say("Unser Kind heißt Mia Sophie")
-    assert asked.endswith(words + RIGHT)
+    assert words in asked
     assert words in t.say("blaue Autos fahren schnell")
     t.all("ja")
     assert words not in t.say("Mia Sophie hat Schuhgröße 28")
@@ -1065,6 +1140,8 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
             last_name[member], let_go[member] = t.now, False
         elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:
             let_go[member] = True
+            if "Danach kann wieder" in before[member]:
+                last_name[member], let_go[member] = t.now, False
         before[member] = out.text
     t.w.close()
 

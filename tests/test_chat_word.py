@@ -2,6 +2,7 @@
 with the real memory and filter."""
 
 import logging
+import re
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -9,12 +10,13 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW
-from memory_world import DAY, add, dump, set_status
-from test_chat_family import FREE, UNCLEAR, Q, Talk, skipped
+from memory_world import DAY, active, add, dump, set_status
+from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
+from test_chat_known import reminder
 
 from moss import chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
-from moss.memory import Word
+from moss.memory import Fact, Word
 
 PLAY = "Können wir am Samstag Halma bei Struppi spielen?"
 BOTH = "Können wir am Samstag Halma bei Struppi und Schnurbel spielen?"
@@ -243,6 +245,58 @@ def test_f27_the_words_of_the_other_parent_are_not_given_away(t: Talk) -> None:
     add(t.conn, Word("Struppi"), by=M2, private=True)
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))  # as if nobody had written it
     assert len(words(t)) == 1
+
+
+@pytest.mark.parametrize("text", ["Kommt Struppi mit?", "Struppis Napf und Schnurbel", "Schnurbel und Struppi", "Ina?"])
+def test_f27_a_private_name_of_the_other_parent_is_asked_about_as_any_word(tmp_path: Path, text: str) -> None:
+    """The filter knows the word and does not report it. Without the question M1 could tell what M2 has answered."""
+    told = []
+    for private in (False, True):
+        (tmp_path / str(private)).mkdir()
+        talk = Talk(tmp_path / str(private))
+        for word in ("Struppi", "Ina") if private else ():
+            set_status(talk.conn, add(talk.conn, Word(word), by=M2, private=True), "rejected", by=M2)
+        replies = [talk.say(text, UNCLEAR), talk.say("ja"), talk.say(text, UNCLEAR), talk.say("Was weißt du?")]
+        told.append([re.sub(r"\d+", "N", reply) for reply in replies])  # all entries share one row of numbers
+        if private:
+            assert "Struppi" not in talk.sent(PLAY)  # the name wins, whatever M1 answers
+        talk.w.close()
+    assert told[0] == told[1] and "kenne ich nicht" in told[0][0]
+
+
+def test_f27_a_word_this_parent_has_called_a_name_gets_no_question_in_another_form(t: Talk) -> None:
+    set_status(t.conn, add(t.conn, Word("Struppi"), private=True), "rejected")
+    assert t.say("Struppis Napf ist leer", UNCLEAR) == cli_text.UNKNOWN_TEXT
+
+
+@pytest.mark.parametrize("text", ["Die Marinade ist fertig", "Mia Struppi kommt", "Kommt Mia mit?"])
+def test_f27_a_private_name_of_the_other_parent_adds_no_question(tmp_path: Path, text: str) -> None:
+    """A known word around the name, and a name both parents know, get no question with it or without it."""
+    told = []
+    for private in (False, True):
+        (tmp_path / str(private)).mkdir()
+        talk = Talk(tmp_path / str(private))
+        active(talk.conn, child())
+        active(talk.conn, Fact("animal", "Struppi"))
+        for word in ("Struppi", "Marina", "Mia") if private else ():
+            set_status(talk.conn, add(talk.conn, Word(word), by=M2, private=True), "rejected", by=M2)
+        told.append(talk.say(text, UNCLEAR))
+        talk.w.close()
+    assert told == [cli_text.UNKNOWN_TEXT] * 2
+
+
+@pytest.mark.parametrize("text", ["erledigt", "Erledigt", "gemacht"])
+def test_f27_done_goes_to_the_reminder_and_not_to_the_word(t: Talk, text: str) -> None:
+    reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
+    assert "kenne ich nicht" in t.say(PLAY, UNCLEAR)
+    assert t.say(text).startswith("Erledigt")
+    assert [status for *_, status in words(t)] == ["proposed"]
+
+
+def test_f27_ok_belongs_to_the_last_thing_moss_asked(t: Talk) -> None:
+    reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
+    t.say(PLAY, UNCLEAR)
+    assert not t.say("ok", UNCLEAR).startswith("Erledigt")
 
 
 def test_f31_the_marker_holds_no_word_and_an_error_logs_none(

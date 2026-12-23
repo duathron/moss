@@ -216,14 +216,15 @@ def _answered_text(
         return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
     core = entry_text(answered)
     facts = partial(_safely, conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
-    if answered.outcome == "forgotten":  # of a reminder too, and whatever `chat_plans` says: names may be open now
+    by_facts = answered.outcome == "forgotten" or (answered.outcome == "activated" and answered.kind == "fact")
+    if by_facts:  # of a reminder too, and whatever `chat_plans` says: names may be open now
         more = facts()
         if more is not None or answered.about == "alarm":
             return core, more
     if answered.about == "alarm":
         return core, None
     more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
-    if more is None and answered.outcome != "forgotten":
+    if more is None and not by_facts:
         more = facts()
     return core, more
 
@@ -263,7 +264,7 @@ def _understood_text(
     def about_a_word() -> str | None:
         if first or words is None or chat_plans.in_talk(member_id, fresh):
             return None
-        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh)
+        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh, text)
 
     return core, _safely(conn, member_id, about_a_word, None)
 
@@ -297,7 +298,8 @@ def _new_text(
             claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
         if claimed is not None:
             return claimed, None, True
-    if command == "done" and not dropped:
+    about_a_word = dropped and answered.about == "word" and state.normalize(text) not in ("ok", "okay")
+    if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
         # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above

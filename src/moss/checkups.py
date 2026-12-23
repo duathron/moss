@@ -249,8 +249,7 @@ def _proposal(exam: Exam, found: Window, child: int, today: date) -> Plan:
 def propose_due(conn: sqlite3.Connection, *, forgotten: Collection[str], now: int) -> tuple[int, ...]:
     """Store a proposal for every check-up that needs one today and return the numbers. A second call adds nothing.
 
-    `forgotten` are the markers that are set (`memory.checkup_marks`). Child and occasion together say which check-up it
-    is.
+    `forgotten` are the markers that are set (`memory.checkup_marks`). Child and occasion together name a check-up.
     An open proposal whose days are no longer right, because the child was corrected, is closed.
     So call this after every yes to a fact about a child too, before the next message is handled: until then a yes to
     the old proposal stores the old days.

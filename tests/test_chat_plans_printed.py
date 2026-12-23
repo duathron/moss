@@ -151,6 +151,8 @@ def check(f: Family, command: str) -> None:
     after, why = f.kept(), (command, reply)
     if "…" in command:
         assert dump(f.conn) == whole, why
+        if number is not None:  # with the gap filled, the thing with this number changes
+            check(f, command.replace("…", "12.2." if command.startswith("verschiebe") else "Mehr Eis"))
         return
     word, named, rest = parts(command)
     if word in ("ja", "nein", "zeig", "notiz"):
@@ -220,9 +222,32 @@ def check_text(f: Family, text: str, reply: str) -> None:
     beside = [(m[2], m[1])] if m is not None else []
     beside += re.findall(r"^(\S+ [\d ]+(?:auf \S+)?): („.*“)$", reply, re.M)
     beside += [(command, title) for title, command in re.findall(r"zu („[^“]*“): (notiz \d+: …)", reply)]
+    # a question for a day or a note names the step or the plan somewhere before the command
+    beside += [(command, step) for step, command in re.findall(r"^(„[^“]*“) \(„.*(verschiebe \d+ auf …)", reply, re.M)]
+    beside += [
+        (command, f"„zur {name} gehen“")
+        for name, command in re.findall(
+            r"„Termin für die (\w+) machen“.* Wann ist er\? .*(verschiebe \d+ auf …)", reply
+        )
+    ]
+    beside += [(command, title) for title, command in re.findall(r"zu („[^“]*“) .*(notiz \d+: …)", reply)]
     for command, texts in beside:
         for one in printed(command):
             assert about(f, one) == re.findall("„(.+?)“", texts), reply
+    with_gap = {command for command in printed(reply) if "…" in command and re.search(r"\d", command)}
+    assert with_gap <= {one for command, _ in beside for one in printed(command)}, reply  # none without its name
+    m = re.search(r"[Ss]chreib (ich[\w, ]*? oder offen) (?:und dahinter|vor)", reply)
+    if m is not None:  # every word moss lets the parent choose from works for every step it can mean
+        behind = re.search(r"dahinter (\d+)\.", reply)
+        numbers = (
+            [behind[1]] if behind is not None else re.findall(r"^(\d+): „", reply, re.M) or re.findall(r"\d+", text)
+        )
+        assert numbers, reply
+        here = f.saved()
+        for who in re.split(", | oder ", m[1]):
+            for number in numbers:
+                check(f, f"{who} {number}")
+                f.back(here)
 
 
 def check_reply(f: Family, start: Any, text: str, *script: Any) -> int:

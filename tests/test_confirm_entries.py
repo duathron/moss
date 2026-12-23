@@ -605,8 +605,8 @@ def test_a_ja_changes_the_step_and_a_nein_does_not(w: World) -> None:
         "Erledigt: „A“.",
         "Gestrichen: „B“.",
         "Erledigt: „C“.",
-        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch fürs nächste Jahr merken? "
-        f"Wenn nichts, schreib einfach nichts. Sonst: notiz {number}: …",
+        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch zu „Laternenfest“ fürs nächste "
+        f"Jahr merken? Wenn nichts, schreib einfach nichts. Sonst: notiz {number}: …",
     ]
     got = memory.entry(w.conn, M1, number)
     assert got is not None and got.status == "done"
@@ -825,7 +825,8 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
         "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
         "Erledigt: „Kerzen . Damit ist alles fertig. x“."
         " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig."
-        "\nWas wollt ihr euch fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts."
+        "\nWas wollt ihr euch zu „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fürs nächste Jahr merken?"
+        " Wenn nichts, schreib einfach nichts."
         f" Sonst: notiz {number}: …",
         "Gut, „Rose“ behandle ich als Namen.",
     ]

@@ -276,6 +276,8 @@ def _put(conn: sqlite3.Connection, member_id: int, asking: Asking | None, number
         store.set_asking(conn, member_id, asking)
     if number is not None and not confirm.ask(conn, member_id, "activate", now, entry_id=number):
         raise RuntimeError("nothing to ask about")
+    if number is not None and asking is not None:  # the text of this question is the whole proposal
+        memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
 
 
 def _tell(conn: sqlite3.Connection, member_id: int, hint: chat_facts.Hint, now: int) -> str:

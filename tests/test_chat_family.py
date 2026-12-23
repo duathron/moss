@@ -911,6 +911,25 @@ def test_a_change_that_is_corrected_back_takes_no_name_out(t: Talk) -> None:
     t.say(LONG, UNCLEAR)
 
 
+@pytest.mark.parametrize("message", ["Filou ist unser Hund", "Papiermüll jeden Mittwoch"])
+def test_a_proposal_that_moss_shows_is_marked_as_shown_for_this_parent_only(t: Talk, message: str) -> None:
+    """By this marker the briefings (part V10) tell what is new for a parent. A new version is new again."""
+
+    def shown(member: int, number: int) -> str | None:
+        return memory.marker(t.conn, f"shown-{member}-{number}")
+
+    today = NOW_DT.date().isoformat()
+    t.say(message)
+    [first] = [e.id for kind in ("fact", "rhythm") for e in memory.entries(t.conn, M1, kind, "proposed")]
+    assert (shown(M1, first), shown(M2, first)) == (today, None)
+    assert t.say(message, member=M2).startswith("Vom anderen Elternteil: ")
+    assert shown(M2, first) == today
+    entry = memory.entry(t.conn, M1, first)
+    assert entry is not None
+    second = chat_family._change(t.conn, M1, entry, entry.content, "", NOW)
+    assert (shown(M1, second), shown(M2, second)) == (None, None)
+
+
 def test_an_entry_that_names_a_listed_practice_is_health(t: Talk) -> None:
     content, typed = Fact("circumstance", "Bei Quimbel dauert es lange"), "Merke dir: Bei Quimbel dauert es lange"
     assert not chat_family._is_health(t.conn, content, typed)

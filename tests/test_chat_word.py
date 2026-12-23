@@ -63,6 +63,7 @@ def test_f27_the_word_belongs_to_the_parent_who_wrote_it(t: Talk) -> None:
     assert entry is not None and (word, status, entry.private, entry.created_by) == ("Struppi", "proposed", True, M1)
     assert words(t, M2) == []
     assert memory.marks(t.conn, M1, "asked") == {number: "2027-01-15"}
+    assert memory.marks(t.conn, M1, "shown") == {}  # that is for proposals in the briefings
     assert memory.marks(t.conn, M2, "asked") == {}
 
 

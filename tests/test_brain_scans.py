@@ -417,6 +417,7 @@ SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: 
 # Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
 WITHOUT_HOLD: dict[tuple[str, str], str] = {
     ("chat_plans.py", "_think_again"): "the answers were held back before they were noted, and `denk` has no text",
+    ("__main__.py", "ahead"): "the outlook of the week reads the calendar and what is stored, never a message",
 }
 
 

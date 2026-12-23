@@ -508,7 +508,7 @@ def test_e5_without_the_switch_the_entry_builds_no_engine_and_connects_nowhere(
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
     assert entry.main() == 0
     seen["respond"](Member(M1, "parent"), Inbound(CLI_LOCAL, "ja"))
-    assert calls == [{"engine": None}]
+    assert [(call["engine"], sorted(call)) for call in calls] == [(None, ["engine", "send_now"])]
     assert attempts == []
     assert capsys.readouterr().err == ""
 

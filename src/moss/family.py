@@ -40,13 +40,12 @@ def for_filter(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[p
     other one may pass by itself (a locked database), or, if the filter does not hide a called name, stays until the
     parent takes that answer back.
     """
-    damaged = False
     try:
         return _read(conn, viewer)
     except Damaged:
         damaged = True
-    except Exception:  # noqa: S110 - raised below
-        pass
+    except Exception:
+        damaged = False
     # outside the handler: an exception raised in it would keep the first one, and with it a name, in `__context__`
     raise (Damaged if damaged else ValueError)("family list unusable")
 

@@ -355,11 +355,15 @@ Outcome = Offer | Ask | Help | PauseHint | Wish | NoReminder
 
 @dataclass(frozen=True)
 class Understanding:
-    """The outcome, the time it was worked out against, and the one reason (of `REASONS`)."""
+    """The outcome, the time it was worked out against, and the one reason (of `REASONS`).
+
+    `unknown`: the words the filter did not know, as typed, each once; None if the message did not get past the filter.
+    """
 
     outcome: Outcome
     now: datetime
     reason: str
+    unknown: tuple[str, ...] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.reason not in REASONS:
@@ -581,11 +585,12 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     filtered = outgoing(RUN, [piece], names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
+    unknown = tuple(word for _, word in filtered.unknown_words)
     result = ask(engine.door, RUN, filtered, today)
     reading = None if isinstance(result, Failed) else read_answer(result.text)
     reason = result.reason if isinstance(result, Failed) else "schema" if reading is None else "asked"
     engine.health.heard(reason)
     fresh = engine.wall()  # the wait may have been long: a time is worked out against the clock after it
     if reading is None:
-        return Understanding(code, fresh, reason)
-    return Understanding(outcome_of(code, reading, filtered, fresh), fresh, reason)
+        return Understanding(code, fresh, reason, unknown)
+    return Understanding(outcome_of(code, reading, filtered, fresh), fresh, reason, unknown)

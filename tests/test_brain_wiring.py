@@ -173,7 +173,7 @@ def test_e2b_with_an_offer_of_the_same_member_no_read_but_another_member_without
     say(w, SENTENCE, None)
     assert say(w, "ja", eng, delay=1, member=M2) == UNKNOWN_TEXT  # M2 has no offer: the model is asked
     assert script.reads == 1
-    assert say(w, "ja", eng, delay=2).startswith("Gespeichert.")  # M1's offer: no read
+    assert say(w, "ja", eng, delay=2).startswith("Gespeichert: ")  # M1's offer: no read
     assert script.reads == 1
 
 
@@ -235,10 +235,10 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
 
 
 @pytest.mark.parametrize("intent", ["vergessen", "verschieben", "vorhaben"])
-def test_d5_another_intent_changes_nothing_and_is_not_understood_yet(w: World, intent: str) -> None:
+def test_d6_another_intent_changes_nothing_and_says_that_it_is_not_there_yet(w: World, intent: str) -> None:
     before = w.reminders()
     reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, "morgen um 15 Uhr", "den Kuchen"))))
-    assert reply == UNKNOWN_TEXT and w.pending() == [] and w.reminders() == before
+    assert reply == cli_text.NOT_YET_TEXT and w.pending() == [] and w.reminders() == before
 
 
 # ---- E3, E4, E4b ----
@@ -393,7 +393,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
             "Erinnerung am"
         )
         saved = say(world, "ja", eng, delay=4)
-        assert saved.startswith("Gespeichert.")
+        assert saved.startswith("Gespeichert: ")
         assert "Du hast Pause bis" in saved
         assert say(world, QUESTION, eng, delay=5) == ASK
         assert say(world, QUESTION, eng, delay=6) == DROPPED_PREFIX + ASK
@@ -450,7 +450,7 @@ def test_e15_a_grounded_yes_in_the_message_is_only_an_offer(w: World) -> None:
     assert w.reminders() == []
     assert say(w, QUESTION, eng, delay=4) == ASK
     assert w.reminders() == []
-    assert say(w, "ja", eng, delay=5).startswith("Gespeichert.")
+    assert say(w, "ja", eng, delay=5).startswith("Gespeichert: ")
     assert w.reminders() == [(M1, "den Kuchen", int(datetime(2027, 1, 16, 15, 0, tzinfo=TZ).timestamp()))]
 
 

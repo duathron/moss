@@ -341,7 +341,7 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     "outgoing": {("brain.py", "_ask_claude"), ("family.py", "_still_ordinary")},  # the second one sends nothing
     "ask": {("brain.py", "_ask_claude")},
-    "understand": {("chat.py", "respond")},
+    "understand": {("chat.py", "_understood_text")},
 }
 
 
@@ -369,7 +369,7 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
     assert ("brain.py", "by_code") in sites["parse"]
     assert ("brain.py", "_time") in sites["parse_when"]
     assert sites["ask"] == {("brain.py", "_ask_claude")} and sites["outgoing"] == S3_HOMES["outgoing"]
-    assert ("chat.py", "respond") in sites["understand"]
+    assert ("chat.py", "_understood_text") in sites["understand"]
     assert sites["text_ok"] >= {("scheduler.py", "add_reminder"), ("memory.py", "_text")}
 
 

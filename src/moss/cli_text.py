@@ -24,6 +24,7 @@ NOT_PAUSED_TEXT = "Es läuft gerade keine Pause."
 PAUSE_HINT_TEXT = "Wenn du eine Pause möchtest, schreibe nur: Pause"
 
 UNKNOWN_TEXT = "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+NOT_YET_TEXT = "Das kann ich noch nicht."  # an intent whose part is not built yet
 HEALTH_TEXT = (
     "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Schreib mir bitte Tag, Uhrzeit und Text, "
     "zum Beispiel: Erinnere mich am Freitag um 14 Uhr an den Zahnarzt."
@@ -47,7 +48,7 @@ DAMAGED_TEXT = (
 )
 
 ASK_TEXT = "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
-SAVED_TEXT = "Gespeichert. Ich erinnere dich am {when}."
+SAVED_TEXT = "Gespeichert: „{text}“. Ich erinnere dich am {when}."
 DISCARDED_TEXT = "Verworfen. Es wurde nichts gespeichert."
 EXPIRED_TEXT = "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
 PAST_TEXT = "Der Zeitpunkt ist schon vorbei. Es wurde nichts gespeichert."
@@ -85,6 +86,7 @@ STEP_TEXTS = {
 PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
 FORGOTTEN_TEXT = "Vergessen. Der Eintrag ist gelöscht."
 NOT_OPEN_TEXT = "Unter dieser Nummer ist kein Vorschlag offen."
+UNSEEN_TEXT = "Den hast du noch nicht ganz gesehen."  # above the whole proposal
 ENTRY_PAST_TEXT = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
 STEP_PAST_TEXT = "Der Tag ist schon vorbei. Ich habe nichts verschoben."
 ENTRY_FAILED_TEXT = "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."

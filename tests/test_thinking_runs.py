@@ -1183,6 +1183,7 @@ NOT_BOUND = (
     ),
     *("Mikas Geburtstag planen. Nein, der Freundin!", "Mikas Geburtstag planen. Es wird voll"),
     *("Mikas 7. Geburtstag", "Mikas 40. Geburtstag planen", "Bitte plane Mikas 5. Geburtstag", "Jonas 40. Geburtstag"),
+    *("Plane Mikas Geburtstag feiern", "Feiern Geburtstag von Mika planen"),
     *("Mikas Geburtstag planen. Nein, vom Onkel", "Mikas Geburtstag planen. Kuchen in die Kita"),
     *("Mikas Geburtstag, bitte bitte", "Mikas bitte Geburtstag", "Bitte, Mikas Geburtstag", "Mikas Geburtstag,"),
 )
@@ -1272,6 +1273,12 @@ def test_f8_a_very_long_number_is_no_age(text: str) -> None:
 def test_f8_a_first_birthday_is_one_year() -> None:
     baby = replace(MIKA, geburtsdatum=date(2026, 3, 9))
     assert thinking._birthday_field(["Mika wird 1 Jahr alt"], None, [baby], TODAY) == (9, 3)
+
+
+def test_f8_somebody_can_become_a_hundred() -> None:
+    old = replace(MIKA, geburtsdatum=date(1927, 3, 9))
+    for text in ("Mika wird 100", "Mikas 100. Geburtstag"):
+        assert thinking._birthday_field([text], None, [old], TODAY) == (9, 3)
 
 
 def test_f8_all_texts_of_the_run_have_to_agree(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -1373,6 +1380,21 @@ def test_f26_a_full_extension_is_never_too_long_for_the_store(conn: sqlite3.Conn
     fake.answers = [answer(step("Karten kaufen", "2027-02-12"), step("Blumen holen", "2027-02-11"), fragen=[])]
     result = refine(conn, number, "Am 12.2. noch einmal.")
     assert (result.cause, result.dropped_steps) == ("nothing", 2)  # the call is paid, so it must not end with "store"
+
+
+def test_f26_a_done_step_is_not_asked_about(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, plan())
+    done = content(conn, number).steps[0]
+    assert done.id is not None and done.due_fixed
+    memory.change_step(conn, M1, done.id, "done", NOW)
+
+    def guests(sent: Filtered) -> dict[str, Any]:
+        (old,) = [n for n, text in enumerate(sent.texts, 1) if "Karten kaufen" in text]
+        return answer(step("Gäste empfangen", "2027-02-12", ersetzt=old), fragen=[])
+
+    fake.answers = [guests]
+    now = content(conn, refine(conn, number, "Am 12.2. kommen Gäste.").number)
+    assert [s.text for s in now.steps] == ["Gäste empfangen"] and now.questions == ()
 
 
 GONE = "Die Frist am 01.02.2027 steht nicht mehr im Plan: Karten kaufen. Ist das richtig?"

@@ -964,6 +964,95 @@ def test_v8_every_answer_to_a_question_has_its_kind_and_numbers(w: World, name: 
     assert about(w, word, delay=LATE if text.startswith("late") else 0) == (outcome, *expected)
 
 
+# action -> the target, the table and entry to break, and what is still known without the entry
+BROKEN: dict[str, tuple[dict[str, int], str, int, tuple[Any, ...]]] = {
+    "forget": ({"entry_id": OMA}, "fact", OMA, ("entry", OMA, None)),
+    "drop": ({"step_id": 2}, "plan", FEST, ("step", None, 2)),
+    "activate": ({"entry_id": 4}, "plan", 4, ("entry", 4, None)),
+}
+DAMAGE = {
+    "gone": "DELETE FROM {table} WHERE entry_id = {number}",
+    "no day": "UPDATE {table} SET {day} = 'gestern' WHERE entry_id = {number}",
+    "no text": "UPDATE {table} SET {text} = CAST(x'ff' AS TEXT) WHERE entry_id = {number}",
+}
+
+
+def asked_about_a_damaged_entry(w: World, action: str, how: str) -> None:
+    family(w)
+    assert add(w.conn, plan()) == 4
+    target, table, number, _ = BROKEN[action]
+    ask(w, action, **target)
+    day, text = ("born_on", "name") if table == "fact" else ("target_on", "title")
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute("PRAGMA foreign_keys = OFF")  # the steps stay behind
+    w.conn.execute(DAMAGE[how].format(table=table, number=number, day=day, text=text))
+    w.conn.execute("PRAGMA foreign_keys = ON")
+
+
+def reply(w: World, text: str) -> confirm.Answer:
+    """`late ja` comes too late, `disabled ja` from a member who is no longer active."""
+    if text.startswith("disabled"):
+        w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
+    return confirm.answer(w.conn, M1, text.split(" ")[-1], NOW + (LATE if text.startswith("late") else 0))
+
+
+OTHERS = {"Hallo": "dropped", "Pause": "dropped", "late ja": "entry_expired", "late nein": "entry_expired"}
+OTHERS |= {"late Hallo": "dropped", "disabled ja": "entry_failed", "disabled nein": "entry_failed"}
+FREE = [(a, t, o) for a in BROKEN for t, o in OTHERS.items()] + [("forget", "nein", "kept"), ("drop", "nein", "kept")]
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+def test_v8_a_damaged_entry_locks_nobody_out(w: World, how: str, action: str, text: str, outcome: str) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    assert reply(w, text).outcome == outcome
+    assert (questions(w), w.conn.in_transaction) == (0, False)
+    assert confirm.answer(w.conn, M1, "Hallo", NOW).outcome == "none"
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(
+    ("action", "text"), [("forget", "ja"), ("drop", "ja"), ("activate", "ja"), ("activate", "nein")]
+)
+def test_v8_only_the_act_itself_fails_on_a_damaged_entry(w: World, how: str, action: str, text: str) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    before = w.reader.execute("SELECT id, status FROM entry").fetchall()
+    with pytest.raises((TypeError, ValueError, sqlite3.OperationalError)):
+        reply(w, text)
+    assert w.reader.execute("SELECT id, status FROM entry").fetchall() == before
+    assert (questions(w), w.conn.in_transaction) == (1, False)
+    assert confirm.answer(w.conn, M1, "Hallo", NOW).outcome == "dropped"
+    assert questions(w) == 0
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+def test_v8_a_damaged_entry_leaves_what_the_question_knew(
+    w: World, how: str, action: str, text: str, outcome: str
+) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    got = reply(w, text)
+    assert (got.about, got.entry_id, got.step_id) == BROKEN[action][3]
+
+
+def test_v8_nothing_is_done_after_an_error_that_ended_the_transaction(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = active(w.conn, person())
+    ask(w, "forget", entry_id=number)
+    real = memory.entry
+
+    def full(conn: sqlite3.Connection, viewer: int, entry_id: int) -> memory.Entry | None:
+        monkeypatch.setattr(memory, "entry", real)  # only the first read fails
+        conn.execute("ROLLBACK")  # what SQLite does by itself after some errors
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(memory, "entry", full)
+    with pytest.raises(sqlite3.OperationalError):
+        confirm.answer(w.conn, M1, "ja", NOW)
+    assert (status(w, number), questions(w)) == ("active", 1)
+
+
 def test_v8_the_other_results_of_a_step(w: World) -> None:
     number = active(w.conn, plan(steps=(step("A"), step("B"))))
     ask(w, "move", step_id=1, due_on=TODAY)

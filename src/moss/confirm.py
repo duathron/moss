@@ -65,8 +65,9 @@ class Answer:
     """`action`: what the answered short question was about. `lost`: what this message left unanswered and therefore
     undone, a short question or (`save`) an offer that waited while `ja 14` came. Contents never show in `repr`.
 
-    `about` and the numbers say what was answered, let go or came too late; they are None only for `none`. A step has
-    the number of its plan too, an `alarm` has none. A number this person may not see looks like one that never existed:
+    `about` and the numbers say what was answered, let go or came too late; they are None only for `none`. If an offer
+    and a short question waited at once, they are about the offer. A step has the number of its plan too (None if that
+    plan is damaged), an `alarm` has none. A number this person may not see looks like one that never existed:
     an `entry` with the number that was typed. `==` leaves these three out, it compares what happened.
     """
 
@@ -83,14 +84,25 @@ class Answer:
 
 
 def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -> tuple[About, int | None, int | None]:
-    """What the question is about, with the numbers of entry and step."""
+    """What the question is about, with the numbers of entry and step.
+
+    This only describes the answer, so it never costs one: about a damaged entry it says what the question itself knows.
+    """
     if asked.reminder_id is not None:
         return "alarm", None, None
+    head: memory.Entry | None = None
+    try:
+        if asked.step_id is not None:
+            at = memory._step(conn, member_id, asked.step_id)
+            head = None if at is None else at[0]
+        elif asked.entry_id is not None:
+            head = memory.entry(conn, member_id, asked.entry_id)
+    except Exception:
+        if not conn.in_transaction:  # not a damaged entry: SQLite itself has undone everything
+            raise
     if asked.step_id is not None:
-        at = memory._step(conn, member_id, asked.step_id)
-        return "step", None if at is None else at[0].id, asked.step_id
-    found = None if asked.entry_id is None else memory.entry(conn, member_id, asked.entry_id)
-    return "word" if found is not None and found.kind == "word" else "entry", asked.entry_id, None
+        return "step", None if head is None else head.id, asked.step_id
+    return "word" if head is not None and head.kind == "word" else "entry", asked.entry_id, None
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:

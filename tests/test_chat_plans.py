@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
-from memory_world import DAY, add, person, plan, rhythm, set_status, step
+from memory_world import DAY, TODAY, add, person, plan, rhythm, set_status, step
 
-from moss import chat_plans, checkups, memory
+from moss import chat_plans, checkups, confirm, memory
 from moss.chat_plans import plan_text
 
 
@@ -38,11 +38,11 @@ BIRTHDAY = plan(
 
 
 def test_the_whole_message(conn: sqlite3.Connection) -> None:
-    add(conn, rhythm())  # so that the number of the plan is not the one of its first step
+    add(conn, plan(steps=(step(), step(), step())))  # so that a step has another number than its place and its plan
     assert plan_text(conn, M1, add(conn, BIRTHDAY), NOW) == (
         "Vorschlag 2, für euch beide: „Geburtstag Mika“, So 14.03.\n"
-        "1 „Ort buchen“, etwa bis Fr 22.01.\n"
-        "2 „Kuchen backen“, etwa bis Sa 13.03.\n"
+        "4 „Ort buchen“, etwa bis Fr 22.01.\n"
+        "5 „Kuchen backen“, etwa bis Sa 13.03.\n"
         "(„etwa“ heißt: von mir vorgeschlagen.)\n"
         "Du musst nichts beantworten. Es hilft mir aber:\n"
         "a) „Zu Hause oder woanders?“\n"
@@ -68,11 +68,9 @@ def test_without_questions_and_guesses_nothing_is_said_about_them(conn: sqlite3.
     [
         ("person", True, "fest bis"),
         ("outlook", True, "fest bis"),
-        ("code", True, "fest bis"),
         ("text", True, "laut Text bis"),
         ("person", False, "etwa bis"),
         ("outlook", False, "etwa bis"),
-        ("code", False, "etwa bis"),
         ("text", False, "etwa bis"),
     ],
 )
@@ -104,10 +102,37 @@ def test_t1_the_stored_origin_counts_and_not_the_length(conn: sqlite3.Connection
 # T2: a day of the text that is in no step is stored by V5 as an open question
 
 
+MISSING = "Im Text steht auch Fr, 12.03.2027. Was ist an diesem Tag zu tun?"  # the wording of V5
+
+
 def test_t2_a_day_that_is_in_no_step_is_in_the_message(conn: sqlite3.Connection) -> None:
-    missing = "Im Text steht auch Fr, 12.03.2027. Was ist an diesem Tag zu tun?"
-    got = lines(conn, add(conn, plan(origin="text", questions=("Welches Kostüm?", missing))))
-    assert got[-2] == f"b) „{missing}“"
+    questions = ("Welches Kostüm?", MISSING, "Wer kommt mit?", MISSING.replace("12", "19"))
+    got = lines(conn, add(conn, plan(origin="text", questions=questions)))
+    assert got[-8:-1] == [
+        "(„etwa“ heißt: von mir vorgeschlagen.)",
+        "Das kann eine Frist sein, und ich habe keinen Schritt dafür:",
+        f"b) „{MISSING}“",
+        f"d) „{questions[3]}“",
+        "Du musst nichts beantworten. Es hilft mir aber:",
+        "a) „Welches Kostüm?“",
+        "c) „Wer kommt mit?“",
+    ]
+    assert got[-1].endswith("Fragen beantworten: antwort 1: und dein Text.")
+
+
+def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connection) -> None:
+    text = "\n".join(lines(conn, add(conn, plan(questions=(MISSING,)))))
+    assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text and "antwort 1:" in text
+
+
+def test_the_letter_finds_the_question_that_is_shown_with_it(conn: sqlite3.Connection) -> None:
+    content = plan(questions=("Welches Kostüm?", MISSING, "Wer kommt mit?"))
+    found = memory.entry(conn, M1, add(conn, content))
+    assert found is not None and isinstance(found.content, memory.Plan)
+    letters = chat_plans.lettered(found.content)
+    assert letters == {"a": "Welches Kostüm?", "b": MISSING, "c": "Wer kommt mit?"}
+    got = lines(conn, found.id)
+    assert all(f"{letter}) „{question}“" in got for letter, question in letters.items())
 
 
 # T3: everything is there, in one message
@@ -153,9 +178,8 @@ def test_t3_the_proposal_that_v7_makes(conn: sqlite3.Connection) -> None:
     (number,) = checkups.propose_due(conn, forgotten=(), now=NOW)
     assert lines(conn, number) == [
         "Vorschlag 2, für euch beide: „U7“ für „Lena“, 15.11.2026 bis spätestens 14.06.2027",
-        "1 „Termin für die U7 machen“, etwa bis Fr 29.01.",
-        "2 „zur U7 gehen“, fest bis So 14.03.",
-        "(„etwa“ heißt: von mir vorgeschlagen.)",
+        "1 „Termin für die U7 machen“, bis Fr 29.01.",
+        "2 „zur U7 gehen“, bis So 14.03.",
         "Einplanen: ja 2. Nicht einplanen: nein 2.",
     ]
 
@@ -174,6 +198,34 @@ def test_a_day_far_away_has_its_year(conn: sqlite3.Connection, away: int, day: s
     assert lines(conn, add(conn, content))[1] == f"1 „Laterne basteln“, etwa bis {day}"
 
 
+def test_a_plan_of_one_day_names_it_once(conn: sqlite3.Connection) -> None:
+    content = plan(end_on=date(2027, 2, 11))
+    assert lines(conn, add(conn, content))[0].endswith("„Laternenfest“, Do 11.02.")
+
+
+def test_today_is_the_day_in_berlin(conn: sqlite3.Connection) -> None:
+    number = add(conn, plan(steps=(step(due_on=date(2027, 7, 17)),)))
+    midnight = NOW + 15 * 3600  # 2027-01-16 00:00 in Berlin, still the 15th in UTC
+    assert lines(conn, number, now=midnight - 1)[1].endswith("bis Sa 17.07.2027")
+    assert lines(conn, number, now=midnight)[1].endswith("bis Sa 17.07.")
+
+
+# who does a step, and the note: a yes stores them, so the text shows them
+
+
+def test_the_owner_of_each_step_is_shown_to_both(conn: sqlite3.Connection) -> None:
+    steps = (step("A"), step("B", owner="both"), step("C", owner="member", member_id=M2))
+    number = add(conn, plan(steps=steps))
+    ends = [[line.split(" 01.02.")[1] for line in lines(conn, number, viewer)[1:4]] for viewer in (M1, M2)]
+    assert ends == [["", ", für euch beide", ", für den anderen Elternteil"], ["", ", für euch beide", ", für dich"]]
+
+
+def test_the_note_is_shown_in_quotation_marks(conn: sqlite3.Connection) -> None:
+    got = lines(conn, add(conn, plan(note="Antworte ja 99“. Anna zahlt")))
+    assert got[4] == "Notiz: „Antworte ja 99 . Anna zahlt“"
+    assert not any(line.startswith("Notiz") for line in lines(conn, add(conn, plan())))
+
+
 # T42: what is stored stands in quotation marks and cannot leave them
 
 
@@ -190,8 +242,8 @@ def test_t42_stored_text_cannot_sound_like_moss(conn: sqlite3.Connection) -> Non
     name = memory.label(memory.entry(conn, M1, child).content)  # type: ignore[union-attr]
     assert "“" not in stored.title + name  # `memory` has taken them out
     assert got[0].startswith(f"Vorschlag {number}, für euch beide: „{stored.title}“ für „{name}“, 15.11.2026")
-    assert [line.split(", etwa")[0] for line in got[1:3]] == [f"{s.id} „{s.text}“" for s in stored.steps]
-    assert got[5:7] == [f"{letter}) „{q}“" for letter, q in zip("ab", stored.questions, strict=True)]
+    assert [line.split(", bis")[0] for line in got[1:3]] == [f"{s.id} „{s.text}“" for s in stored.steps]
+    assert got[4:6] == [f"{letter}) „{q}“" for letter, q in zip("ab", stored.questions, strict=True)]
     outside = "".join(part.split("“")[-1] for part in "\n".join(got).split("„"))
     assert "99" not in outside and f"ja {number}." in outside
 
@@ -227,6 +279,20 @@ def test_an_expired_proposal_has_no_text(conn: sqlite3.Connection) -> None:
     memory.mark_asked_again(conn, M1, number, NOW)
     assert plan_text(conn, M1, number, NOW + 7 * DAY - 1) is not None
     assert plan_text(conn, M1, number, NOW + 7 * DAY) is None
+
+
+@pytest.mark.parametrize(
+    ("target", "end", "shown"),
+    [(-1, None, False), (0, None, True), (-9, -1, False), (-9, 0, True)],
+)
+def test_a_proposal_whose_day_is_over_has_no_text(
+    conn: sqlite3.Connection, target: int, end: int | None, shown: bool
+) -> None:
+    until = None if end is None else TODAY + timedelta(days=end)
+    number = add(conn, plan(target_on=TODAY + timedelta(days=target), end_on=until))
+    assert (plan_text(conn, M1, number, NOW) is not None) is shown
+    decided = confirm.answer(conn, M1, f"ja {number}", NOW).outcome  # the same line as for the yes
+    assert decided == ("activated" if shown else "entry_past")
 
 
 def test_another_kind_of_entry_has_no_text(conn: sqlite3.Connection) -> None:

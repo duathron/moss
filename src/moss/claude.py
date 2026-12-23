@@ -51,7 +51,7 @@ from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
-from moss.privacy import _AFTER_COLON, _KINDS, Filtered, Name, _starts_sentence, _Token
+from moss.privacy import _AFTER_COLON, _KINDS, _STREET_WORD, Filtered, Name, _starts_sentence, _Token
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
 from moss.words import is_known, is_surname
 
@@ -522,6 +522,11 @@ _TIME: Final = re.compile(
     r"|(?<![0-9])(?<![0-9][.:/])[0-2]?[0-9]:[0-5][0-9](?![0-9])",
     re.IGNORECASE,
 )
+# "Lange Straße 7h", "Hauptstraße, Nr. 7h": a house with a letter, no hour. The street words are those of the filter
+_HOUSE_H: Final = re.compile(
+    rf"{_STREET_WORD.pattern}[^\w#]{{0,5}}(?:(?i:hausnummer|hausnr|nummer|nr)[^\w#]{{0,4}})?"
+    r"[0-9]{1,2}(?:\s?(?:-|–|bis|und|oder)\s?[0-9]{1,2})?h(?!\w)"
+)
 _MONTHS: Final = (  # as `_plain` writes them
     "jan(?:uar)?|jaen(?:ner)?",
     "feb(?:ruar)?",
@@ -703,6 +708,7 @@ def _is_safe_text(
     if "_" in rest:
         return False
     hours = {time.end() - 1 for time in _TIME.finditer(rest) if time.group().endswith("h")}  # "15.30 h", as the filter
+    hours -= {house.end() - 1 for house in _HOUSE_H.finditer(rest)}
     before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
         word = found.group()

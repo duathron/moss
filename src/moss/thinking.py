@@ -20,7 +20,7 @@ import sqlite3
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal
 
@@ -39,6 +39,7 @@ Why = Literal["claude", "title", "secret", "order", "letter"]  # what made a who
 
 UNCLEAR: Final = ()  # a present, and moss cannot say for which parent: never shown to both
 
+AHEAD: Final = timedelta(weeks=8)  # so far moss looks into the calendar
 MAX_IDEAS: Final = 3
 LITTLE_ORDER: Final = 15  # an order with fewer words says little
 HALF_YEAR: Final = timedelta(days=183)
@@ -826,6 +827,8 @@ def read_ideas(
 
 # ---- was it there before ---------------------------------------------------------------------------------------------
 
+_KIN: Final = frozenset(("oma", "opa", "omi", "opi", "tante", "onkel", "frau", "herr", "familie", "dr"))
+
 
 def is_repeat(new: Event | Idea | Subject, known: Mapping[int, Known]) -> bool:
     """Is there a plan for this already? What a parent orders never is a repeat.
@@ -851,15 +854,59 @@ def is_repeat(new: Event | Idea | Subject, known: Mapping[int, Known]) -> bool:
     )
 
 
+def _birthday_title(person: Name) -> str:
+    return entry_title(f"Geburtstag von {person.name}")
+
+
+def birthdays(names: Sequence[Name], today: date) -> list[Event]:
+    """The stored birthdays of the next eight weeks, one for each person. In a short year 29 February is the 28th."""
+    found = []
+    for n in names:
+        if n.art != "person" or (born := n.geburtsdatum) is None:
+            continue
+        for year in (today.year, today.year + 1):
+            try:
+                day = date(year, born.month, born.day)
+            except ValueError:
+                day = date(year, 2, 28)
+            if today <= day <= today + AHEAD:
+                found.append(Event(day, None, _birthday_title(n)))
+    return sorted(found, key=lambda e: e.day)
+
+
 def is_stored_birthday(entry: Event, names: Sequence[Name]) -> bool:
-    """Is this the birthday of somebody in the list, on the stored day? The code finds those without Claude."""
-    words = {_fold(w) for w in _tokens(entry.title)}
-    return any("geburtstag" in w for w in words) and any(
-        n.geburtsdatum is not None
-        and (n.geburtsdatum.day, n.geburtsdatum.month) == (entry.day.day, entry.day.month)
-        and any(_fold(w).removesuffix("s") in {x.removesuffix("s") for x in words} for w in _tokens(n.name))
-        for n in names
-    )
+    """Is this the birthday of somebody in the list, on the stored day? The code finds those without Claude.
+
+    A second name in the title that has no birthday there keeps the entry: "Geburtstag Mika und Paul" is Paul's too.
+    """
+    words = [_fold(w) for w in _tokens(entry.title) if w[0].isalpha()]
+    title = f" {' '.join(w.removesuffix('s') for w in words)} "
+    if "geburtstag" not in title:
+        return False
+    day = (entry.day.day, entry.day.month)
+    born = [n for n in names if n.geburtsdatum and (n.geburtsdatum.day, n.geburtsdatum.month) == day]
+    called = {" ".join(_fold(w).removesuffix("s") for w in form) for n in born for form in _called(n)}
+    called |= {w.removesuffix("s") for w in ("mama", "mami", "mutti", "papa", "papi", "vati") if _has_parent(born)}
+    left = title
+    for form in sorted(called, key=len, reverse=True):
+        left = left.replace(f" {form} ", "  ")
+    if left == title:
+        return False
+    rest = set(left.split()) - {_fold(w).removesuffix("s") for n in born for w in _tokens(n.name)}
+    listed = {_fold(w).removesuffix("s") for n in names for form in _called(n) for w in form} - _KIN
+    typed = {_fold(w).removesuffix("s"): w for w in _tokens(entry.title)}
+    return not any(w in listed or not is_known(typed[w], False) for w in rest)
+
+
+def _called(person: Name) -> list[list[str]]:
+    """How somebody is called, in words: "Mika Muster" is also Mika, "Oma Erna" is also Erna, but nobody is "Oma"."""
+    forms = [words for form in (person.name, *person.spitznamen) if (words := _tokens(form))]
+    alone = [w for w in _tokens(person.name) if w.isalpha() and _fold(w) not in _KIN | _NO_FIRST_NAME]
+    return [*forms, *([w] for w in alone[:1])]
+
+
+def _has_parent(names: Sequence[Name]) -> bool:
+    return any(n.rolle.casefold() == "elternteil" for n in names)
 
 
 def event_text(label: str, event: Event) -> str:
@@ -942,7 +989,6 @@ _NET: Final = ("net", "http")
 _BUDGET: Final = ("budget", "limit")
 
 NOBODY: Final = 0  # the filter wants a number as creator; no member has this one
-AHEAD: Final = timedelta(weeks=8)  # so far moss looks into the calendar
 
 
 @dataclass(frozen=True, repr=False)
@@ -953,6 +999,27 @@ class Order:
     origin: Literal["person", "text"]
     day: date | None  # the day of the plan, if the parent names it
     private: bool
+
+
+Reason = Literal[
+    "unjudged",  # Claude did not answer, or not with something that may be stored; it comes again next week
+    "no_room",
+    "health",
+    "whom",  # a present or a birthday of a parent, and moss does not know who prepares it
+]
+
+
+@dataclass(frozen=True, repr=False)
+class Leftover:
+    """Something of the calendar, or an idea, that got no plan.
+
+    `only_for` has the members who may read the title: None is both, and with an empty one nobody may, it only counts.
+    """
+
+    title: str
+    day: date
+    reason: Reason
+    only_for: tuple[int, ...] | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -973,6 +1040,7 @@ class Result:
     dropped_gifts: int = 0
     missing: tuple[date, ...] = ()
     why_private: Why | None = None
+    leftover: Leftover | None = None  # only of `think_pick`: what the briefing names instead of a plan
 
 
 def _today(now: int) -> date:
@@ -1039,7 +1107,7 @@ class _Sheet:
         self.viewer: Viewer = memory.SHARED if asked_by is None else asked_by
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
-        self.typed: set[int] = set()  # positions of what the parent wrote for this run
+        self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
 
     def _filtered(self, pieces: Sequence[Piece], birthday: tuple[int, int] | None = None) -> Filtered | NotSent:
         return privacy.outgoing(
@@ -1061,7 +1129,7 @@ class _Sheet:
                 self.typed.add(len(self.pieces))
             self.pieces.append(Piece(text=text, private=False, health=False, creator=NOBODY))
 
-    def add_known(self, *texts: str, entry: Entry | None = None, means: Any = None) -> bool:
+    def add_known(self, *texts: str, entry: Entry | None = None, means: Any = None, typed: bool = False) -> bool:
         """What belongs to one entry, or to an appointment, as a whole or not at all. `means` is for the first text."""
         private, health = (entry.private, entry.health) if entry else (False, False)
         creator = entry.created_by if entry and entry.created_by is not None else NOBODY
@@ -1071,6 +1139,8 @@ class _Sheet:
             return False
         if means is not None:
             self.meaning[len(self.pieces)] = means
+        if typed:
+            self.typed.add(len(self.pieces))
         self.pieces += group
         return True
 
@@ -1390,9 +1460,6 @@ def _store_words(
 # ---- thinking a plan through -----------------------------------------------------------------------------------------
 
 
-_KIN: Final = frozenset(("oma", "opa", "omi", "opi", "tante", "onkel", "frau", "herr", "familie", "dr"))
-
-
 def _birthday_field(text: str, day: date | None, names: Sequence[Name]) -> tuple[int, int] | None:
     """Day and month, only if a birthday is planned: the day of the plan, or the stored one of whose birthday it is."""
     if not _is_birthday(text):
@@ -1610,3 +1677,247 @@ def _with_old_steps(thought: Thought, old: Plan, replaced: Mapping[int, int], to
         replaces=tuple(number for _, _, number in steps),
         dropped_steps=thought.dropped_steps + len(thought.plan.steps) - len(new) + len(stay) - len(kept),
     )
+
+
+# ---- the week --------------------------------------------------------------------------------------------------------
+
+MAX_EVENTS: Final = 30  # in one call
+MAX_BLOCKS: Final = 3
+MAX_PICKS: Final = 3
+Pick = Event | Idea
+
+
+@dataclass(frozen=True, repr=False)
+class Block:
+    """What one call of `judge` goes through. Ideas count only from the first block."""
+
+    events: tuple[Event, ...]
+    with_ideas: bool
+    halved: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class Week:
+    """The next eight weeks: what Claude judges, the stored birthdays nobody has planned yet, and what falls out."""
+
+    blocks: tuple[Block, ...]
+    birthdays: tuple[Event, ...]
+    rest: tuple[Leftover, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class Judged:
+    """What one call said. With `halves` it ran into the time limit, and the caller judges these two blocks instead."""
+
+    cause: Cause | None = None
+    prepare: tuple[Event, ...] = ()
+    ideas: tuple[Idea, ...] = ()
+    rest: tuple[Leftover, ...] = ()
+    halves: tuple[Block, ...] = ()
+    added: int = 0  # entries without one clear verdict, taken as "vorbereiten"
+    ignored: int = 0  # numbers that are no entry
+    dropped_ideas: Mapping[str, int] = field(default_factory=dict)  # "unclear" is for nobody's eyes: maybe a present
+
+
+@dataclass(frozen=True, repr=False)
+class Choice:
+    picks: tuple[Pick, ...]
+    rest: tuple[Leftover, ...]
+
+
+def _leftover(conn: sqlite3.Connection, pick: Pick, reason: Reason, names: Sequence[Name]) -> Leftover:
+    """The one who gets a present must not even read its title: then only the one who gives it may."""
+    gift = gift_for([pick.title], names)
+    if isinstance(pick, Idea) and pick.gift is not None:
+        gift = pick.gift
+    return Leftover(pick.title, pick.day, reason, None if gift is None else _givers(conn, gift, names))
+
+
+def _every_plan(conn: sqlite3.Connection, now: int) -> dict[int, Known]:
+    """The plans of everybody under numbers no text has, only to see what is there already.
+
+    Private ones count too: else moss would propose the same present every Sunday. Nothing says that one was found.
+    """
+    members = [row[0] for row in conn.execute("SELECT id FROM member ORDER BY id")]
+    found = {entry.id: known for viewer in (memory.SHARED, *members) for entry, known in _plans(conn, viewer, now)}
+    return {-1000 - number: known for number, known in found.items()}
+
+
+def _is_planned(event: Event, known: Mapping[int, Known], names: Sequence[Name]) -> bool:
+    """A repeat, or the birthday of a person whom a plan for this day names in other words ("Omas Feier")."""
+    if is_repeat(event, known):
+        return True
+    whose = [n for n in names if event.title == _birthday_title(n)]
+    same_day = [k for k in known.values() if k.day <= event.day <= (k.last_day or k.day)]
+    return any(_has_birthday(text, n) for n in whose for k in same_day for text in (k.title, k.occasion))
+
+
+def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: int) -> Week:
+    """The next eight weeks in blocks for `judge`. Nothing is sent. What is planned already is left out."""
+    today = _today(now)
+    names: Sequence[Name]
+    try:
+        names = family.for_filter(conn)[0]
+    except ValueError:  # the list of names cannot be read: nothing may be sent, and nothing gets lost
+        coming = _coming(calendar, (), today)
+        return Week((), (), tuple(_leftover(conn, e, "unjudged", ()) for e in coming))
+    known = _every_plan(conn, now)
+    events, rest = [], []
+    for event in _coming(calendar, names, today):
+        if _is_planned(event, known, names):
+            continue
+        if _is_health(names, event_text(EVENT, event)):
+            rest.append(_leftover(conn, event, "health", names))
+        elif not _key(event.title):  # nothing but a sign the store refuses: no plan could have this title
+            rest.append(_leftover(conn, event, "unjudged", names))
+        else:
+            events.append(event)
+    room = MAX_EVENTS * MAX_BLOCKS
+    rest += [_leftover(conn, event, "unjudged", names) for event in events[room:]]
+    starts = range(0, len(events[:room]), MAX_EVENTS)
+    blocks = [Block(tuple(events[i : i + MAX_EVENTS]), with_ideas=i == 0) for i in starts]
+    born = tuple(e for e in birthdays(names, today) if not _is_planned(e, known, names))
+    return Week(tuple(blocks) or (Block((), with_ideas=True),), born, tuple(rest))
+
+
+def judge(
+    conn: sqlite3.Connection,
+    door: claude.Door | None,
+    block: Block,
+    calendar: Sequence[CalendarEntry],
+    now: int,
+) -> Judged:
+    """Ask Claude which entries need work, and for ideas. One call; after a timeout the block comes back in two."""
+    today = _today(now)
+    try:
+        sheet = _Sheet(conn, "wochenausblick", None, today)
+    except ValueError:
+        return Judged("filter", rest=tuple(_leftover(conn, e, "unjudged", ()) for e in block.events))
+    names = sheet.names
+    events = []
+    for event in block.events:  # an unknown word beside a present is not asked about: the question would tell
+        open_words = gift_for([event.title], names) is None
+        if sheet.add_known(sheet.event(EVENT, event), means=event, typed=open_words):
+            events.append(event)
+    away = [_leftover(conn, e, "unjudged", names) for e in block.events if e not in events]
+    _add_family(sheet, conn, (), now)
+    back = sheet.send(door)
+    if back == "timeout" and not block.halved and len(block.events) > 1:
+        middle = (len(block.events) + 1) // 2
+        first, second = block.events[:middle], block.events[middle:]
+        return Judged(back, halves=(Block(first, block.with_ideas, True), Block(second, False, True)))
+    if isinstance(back, str):
+        return Judged(back, rest=tuple(_leftover(conn, e, "unjudged", names) for e in block.events))
+    sent, answer = back
+    verdicts: dict[Event, set[str]] = {e: set() for e in events}
+    ignored = 0
+    for raw in answer["urteile"]:
+        meant = sheet.means(sent, raw["termin"])
+        if isinstance(meant, Event):
+            verdicts[meant].add(raw["urteil"])
+        else:
+            ignored += 1
+    prepare = tuple(e for e in events if verdicts[e] != {"nichts nötig"})
+    ideas: tuple[Idea, ...] = ()
+    dropped: Mapping[str, int] = {}
+    if block.with_ideas:
+        known = _every_plan(conn, now)
+        coming = [*merged(calendar, today), *birthdays(names, today)]
+        # what stands in the calendar is no idea, also if it is in another block
+        known |= {-1_000_000 - n: Known(e.title, "", e.day, e.last_day, "planned") for n, e in enumerate(coming)}
+        for number in range(1, len(sent.kept) + 1):
+            if isinstance(plan := sheet.means(sent, number), Known):
+                known[number] = plan
+        ideas, dropped = read_ideas(answer, known, coming, names, today)
+    for word in sheet.new_words(sent):
+        try:
+            memory.propose(conn, Word(word), created_by=None, private=False, health=False, now=now)
+        except memory.EntryError:
+            continue
+    added = sum(len(v) != 1 for v in verdicts.values())
+    return Judged(None, prepare, ideas, tuple(away), (), added, ignored, dropped)
+
+
+def choose(conn: sqlite3.Connection, week: Week, judged: Sequence[Judged]) -> Choice:
+    """The three things that are thought through this week, the next day first, and all others with their reason."""
+    try:
+        names: Sequence[Name] = family.for_filter(conn)[0]
+    except ValueError:
+        names = ()
+    rest = [*week.rest, *(left for one in judged for left in one.rest)]
+    found: list[Pick] = [*week.birthdays]
+    for one in judged:
+        found += [*one.prepare, *one.ideas]
+    picks: list[Pick] = []
+    for pick in sorted(found, key=lambda p: p.day):
+        if _needs_giver(conn, pick, names):
+            rest.append(_leftover(conn, pick, "whom", names))
+        elif len(picks) < MAX_PICKS:
+            picks.append(pick)
+        else:
+            rest.append(_leftover(conn, pick, "no_room", names))
+    return Choice(tuple(picks), tuple(rest))
+
+
+def _needs_giver(conn: sqlite3.Connection, pick: Pick, names: Sequence[Name]) -> bool:
+    """A present for a parent, or a parent's birthday, and moss does not know which member the other parent is."""
+    if isinstance(pick, Idea):
+        return pick.gift is not None and not _givers(conn, pick.gift, names)
+    whose = [n for n in _Reader(names).parents if _has_birthday(pick.title, n)]
+    return any(not _givers(conn, (n,), names) for n in whose)
+
+
+def think_pick(
+    conn: sqlite3.Connection,
+    door: claude.Door | None,
+    pick: Pick,
+    calendar: Sequence[CalendarEntry],
+    now: int,
+) -> Result:
+    """Think one pick through and store the plan as a proposal of moss. One call.
+
+    Without a plan the result has the `leftover` for the briefing. A plan that came in the meantime is not made twice.
+    """
+    today = _today(now)
+    try:
+        sheet = _Sheet(conn, "durchdenken", None, today)
+    except ValueError:
+        return Result("filter", leftover=_leftover(conn, pick, "unjudged", ()))
+    names = sheet.names
+
+    def without(cause: Cause, dropped_gifts: int = 0) -> Result:
+        reason: Reason = "health" if cause == "health" else "whom" if cause == "whom" else "unjudged"
+        return Result(cause, dropped_gifts=dropped_gifts, leftover=_leftover(conn, pick, reason, names))
+
+    known = _every_plan(conn, now)
+    if _is_planned(pick, known, names) if isinstance(pick, Event) else is_repeat(pick, known):
+        return Result("nothing")
+    if isinstance(pick, Event):
+        subject = Subject("outlook", pick.day, pick.last_day, pick.title)
+        birthday = _birthday_field(pick.title, pick.day, names)
+        text = sheet.event(SUBJECT, pick)
+    else:  # its day is one of Claude, so it is no deadline and never the day of a birthday
+        subject = Subject("outlook", occasion=pick.occasion, title=pick.title)
+        birthday = _birthday_field(f"{pick.title} {pick.occasion}", None, names)
+        text = sheet.dated(SUBJECT, pick.title, pick.day)
+    sheet.add(text)
+    source = _last_note(_plans(conn, memory.SHARED, now), pick.title, today)
+    note = _add_note(sheet, source)
+    subject = replace(subject, note=note)
+    sheet.add(known_sentence(subject))
+    event = pick if isinstance(pick, Event) else None
+    _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None, without_event=event)
+    back = sheet.send(door, birthday)
+    if isinstance(back, str):
+        return without(back)
+    thought = read_plan(back[1], subject, names, today)
+    if thought is None:
+        return without("answer")
+    if isinstance(pick, Idea):  # under its own title, so that next Sunday it is found again; a present stays one
+        thought = replace(thought, plan=replace(thought.plan, title=pick.title))
+        if pick.gift is not None:
+            thought = replace(thought, gift=pick.gift if thought.gift in (None, pick.gift) else UNCLEAR)
+    result = _store_plan(
+        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), words=(), now=now
+    )
+    return result if result.cause is None else without(result.cause, result.dropped_gifts)

@@ -1,94 +1,55 @@
-"""Part V5, task 3: `think` and `refine` with a real store and the real filter. Every answer of Claude is written by
-hand, none was recorded. "Sent" is the filtered request, the only thing the door ever gets."""
+"""Part V5, task 3: `think` and `refine` with a real store and the real filter."""
 
-import json
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, NOW, World
+from confirm_world import M1, M2, NOW
 from memory_world import active, add, dump, set_status
-from thinking_world import plan_answer, question, step
+from thinking_store import (
+    DOOR,
+    TARGET,
+    TODAY,
+    Fake,
+    answer,
+    content,
+    family_store,
+    link,
+    plan,
+    proposals,
+    put_in_place,
+    stored,
+    tag,
+)
+from thinking_world import question, step
 
 from moss import claude, memory, thinking
-from moss.memory import SHARED, Fact, Plan, Step, Word
+from moss.memory import SHARED, Fact, Step, Word
 from moss.privacy import Filtered
 from moss.thinking import CalendarEntry, Order, Result
-
-TODAY = date(2027, 1, 15)
-TARGET = date(2027, 2, 20)
-DOOR: Any = object()  # nobody looks into it: `Fake` stands where the door is asked
-Answer = dict[str, Any] | str | Callable[[Filtered], dict[str, Any]]
-
-
-class Fake:
-    """Stands for the one call. Each answer is used once; a word instead of an answer is the reason of a failure."""
-
-    def __init__(self) -> None:
-        self.answers: list[Answer] = []
-        self.sent: list[Filtered] = []
-
-    def __call__(self, door: object, run: str, filtered: Filtered, today: date) -> claude.Answer | claude.Failed:
-        assert door is DOOR and run == filtered.run and today == TODAY
-        self.sent.append(filtered)
-        answer = self.answers.pop(0)
-        if isinstance(answer, str):
-            return claude.Failed(answer)  # type: ignore[arg-type]
-        return claude.Answer(json.dumps(answer(filtered) if callable(answer) else answer), 1, 1)
-
-    @property
-    def text(self) -> str:
-        last = self.sent[-1]
-        return "\n".join([*last.texts, repr(last.ages), repr(last.birthday)])
-
-
-@pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
-    made = Fake()
-    monkeypatch.setattr(thinking, "_ask_claude", made)
-    return made
 
 
 @pytest.fixture
 def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
-    world = World(tmp_path)
-    for fact in (
-        Fact("person", "Mika Muster", ("Miki",), "child", date(2021, 11, 4), 178, 70, 29, date(2026, 10, 5)),
-        Fact("person", "Erika Muster", role="parent", born_on=date(1988, 6, 20)),
-        Fact("person", "Jonas Muster", ("Papa",), "parent"),
-        Fact("person", "Oma Erna", role="relative", born_on=date(1955, 2, 13)),
-        Fact("animal", "Luna"),
-        Fact("institution", "Kita Sonnenschein"),
-        Fact("circumstance", "Betreuung springt selten jemand ein."),
-    ):
-        active(world.conn, fact)
-    yield world.conn
-    world.close()
+    yield from family_store(tmp_path)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
+    return put_in_place(monkeypatch)
 
 
 @pytest.fixture
 def linked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """As it will be with V9: Erika is the first member, Jonas the second."""
-    members = {"Erika Muster": M1, "Jonas Muster": M2}
-    monkeypatch.setattr(thinking, "_member_of", lambda conn, person: members.get(person.name))
-
-
-def tag(sent: Filtered, name: str) -> str:
-    """The placeholder of this person in the request."""
-    return next(key for key, value in sent._back.items() if value == name)
+    link(monkeypatch, "Erika Muster", "Jonas Muster")
 
 
 def order(text: str = "Theater mit Mika", **more: Any) -> Order:
     return replace(Order(text, "person", TARGET, False), **more)
-
-
-def answer(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
-    base = {"titel": "Theater", "anlass": "Theater", "zieltag": "2027-02-20", "fragen": [question()]}
-    return plan_answer(**(base | {"schritte": list(steps) or [step(tag="2027-02-01")]} | more))
 
 
 def think(
@@ -99,31 +60,6 @@ def think(
 
 def refine(conn: sqlite3.Connection, number: int, *answers: str, by: int = M1, now: int = NOW) -> Result:
     return thinking.refine(conn, DOOR, number, answers, (), asked_by=by, now=now)
-
-
-def plan(title: str = "Theater", **more: Any) -> Plan:
-    steps = (
-        Step("Karten kaufen", date(2027, 2, 1), True, "open"),
-        Step("Programm lesen", date(2027, 2, 5), False, "open"),
-    )
-    return replace(Plan(title, "occasion", title, TARGET, None, True, "person", steps), **more)
-
-
-def stored(conn: sqlite3.Connection, number: int | None, viewer: Any = SHARED) -> memory.Entry:
-    assert number is not None
-    entry = memory.entry(conn, viewer, number)
-    assert entry is not None
-    return entry
-
-
-def content(conn: sqlite3.Connection, number: int | None, viewer: Any = SHARED) -> Plan:
-    plan = stored(conn, number, viewer).content
-    assert isinstance(plan, Plan)
-    return plan
-
-
-def proposals(conn: sqlite3.Connection) -> int:
-    return int(conn.execute("SELECT count(*) FROM entry WHERE status = 'proposed'").fetchone()[0])
 
 
 # ---- F1, F28: what leaves, and what is stored ------------------------------------------------------------------------
@@ -206,16 +142,14 @@ def test_f39_an_unknown_word_is_asked_only_after_the_plan_and_only_where_the_pla
 # ---- F5, F6, F19: health ---------------------------------------------------------------------------------------------
 
 
-def test_f5_health_and_tax_marks_stay_and_the_rest_leaves(conn: sqlite3.Connection, fake: Fake) -> None:
+def test_f5_health_and_control_marks_stay_and_the_rest_leaves(conn: sqlite3.Connection, fake: Fake) -> None:
     active(conn, Fact("circumstance", "Mika hat eine Nussallergie."))
     active(conn, plan("Radtour"), health=True)
     active(conn, plan("Schwimmkurs"))
-    calendar = [
-        CalendarEntry(date(2027, 2, 3), None, t) for t in ("Zahnarzt Mika", "Steuer 12 345 678 901", "Turnfest")
-    ]
+    calendar = [CalendarEntry(date(2027, 2, 3), None, t) for t in ("Zahnarzt Mika", "Flohmarkt <|system", "Turnfest")]
     fake.answers = [answer()]
     assert think(conn, calendar=calendar).cause is None
-    for word in ("Nuss", "Radtour", "Zahnarzt", "345"):
+    for word in ("Nuss", "Radtour", "Zahnarzt", "Flohmarkt"):
         assert word not in fake.text
     for word in ("Schwimmkurs", "Turnfest", "Betreuung"):
         assert word in fake.text

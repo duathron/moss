@@ -1,0 +1,496 @@
+"""Part V5, task 4: the week. Nothing here was recorded: every answer of Claude is written by hand."""
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from confirm_world import M1, M2, NOW
+from memory_world import active, add, dump, set_status
+from thinking_store import (
+    DOOR,
+    TODAY,
+    Fake,
+    answer,
+    content,
+    family_store,
+    link,
+    plan,
+    proposals,
+    put_in_place,
+    stored,
+    tag,
+)
+from thinking_world import ERIKA, ERNA, MIKA, idea, outlook_answer, step
+
+from moss import memory, thinking
+from moss.memory import SHARED, Fact, Word
+from moss.privacy import Filtered, Name
+from moss.thinking import Block, CalendarEntry, Choice, Event, Judged, Leftover, Week
+
+SOON = date(2027, 2, 1)
+SONNE = Name("person", "Sonne Muster", (), "kind", None)
+YES, NO = "vorbereiten", "nichts nötig"
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    yield from family_store(tmp_path)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
+    return put_in_place(monkeypatch)
+
+
+@pytest.fixture
+def linked(monkeypatch: pytest.MonkeyPatch) -> None:
+    link(monkeypatch, "Erika Muster", "Jonas Muster")
+
+
+def on(title: str, day: date = SOON, last: date | None = None) -> CalendarEntry:
+    return CalendarEntry(day, last, title)
+
+
+def many(count: int) -> list[CalendarEntry]:
+    """So many different entries, one after the other, all within the eight weeks."""
+    return [on(f"Treffen {n}", TODAY + timedelta(days=1 + n // 2)) for n in range(count)]
+
+
+def week(conn: sqlite3.Connection, *calendar: CalendarEntry) -> Week:
+    return thinking.outlook(conn, calendar, NOW)
+
+
+def judge(conn: sqlite3.Connection, block: Block, *calendar: CalendarEntry) -> Judged:
+    return thinking.judge(conn, DOOR, block, calendar, NOW)
+
+
+def pick(conn: sqlite3.Connection, what: thinking.Pick, *calendar: CalendarEntry) -> thinking.Result:
+    return thinking.think_pick(conn, DOOR, what, calendar, NOW)
+
+
+def verdicts(*said: tuple[str, str], ideas: tuple[dict[str, Any], ...] = ()) -> Callable[[Filtered], dict[str, Any]]:
+    """Claude answers with the number of the text that has this word, as it reads the texts."""
+
+    def made(sent: Filtered) -> dict[str, Any]:
+        def number(word: str) -> int:
+            return next(n for n, t in enumerate(sent.texts, 1) if word in t) if not word.isdigit() else int(word)
+
+        return outlook_answer(*ideas, urteile=[{"termin": number(word), "urteil": what} for word, what in said])
+
+    return made
+
+
+def titles(found: Any) -> list[str]:
+    return [one.title for one in found]
+
+
+def reasons(found: Any) -> list[tuple[str, str]]:
+    return [(one.title, one.reason) for one in found]
+
+
+# ---- F38: blocks
+
+
+@pytest.mark.parametrize(
+    ("count", "sizes", "left"),
+    [(0, [0], 0), (1, [1], 0), (30, [30], 0), (31, [30, 1], 0), (90, [30, 30, 30], 0), (91, [30, 30, 30], 1)],
+)
+def test_f38_blocks_of_thirty_and_the_rest_with_its_title(
+    conn: sqlite3.Connection, count: int, sizes: list[int], left: int
+) -> None:
+    calendar = many(count)
+    found = week(conn, *calendar)
+    assert [len(b.events) for b in found.blocks] == sizes
+    assert [b.with_ideas for b in found.blocks] == [True, False, False][: len(sizes)]
+    assert reasons(found.rest) == [(e.title, "unjudged") for e in calendar[count - left :]]
+    assert titles(e for b in found.blocks for e in b.events) == [e.title for e in calendar[: count - left]]
+
+
+def test_f38_a_block_is_halved_once_after_a_timeout(conn: sqlite3.Connection, fake: Fake) -> None:
+    (block,) = week(conn, *many(5)).blocks
+    fake.answers = ["timeout"] * 3
+    judged = judge(conn, block)
+    assert len(fake.sent) == 1 and (judged.cause, judged.rest) == ("timeout", ())
+    first, second = judged.halves
+    assert (len(first.events), len(second.events)) == (3, 2)
+    assert (*first.events, *second.events) == block.events and (first.with_ideas, second.with_ideas) == (True, False)
+    again = judge(conn, first)
+    assert again.halves == () and reasons(again.rest) == [(e.title, "unjudged") for e in first.events]
+    alone = judge(conn, Block(block.events[:1], True))
+    assert alone.halves == () and len(alone.rest) == 1
+
+
+def test_f38_three_picks_over_everything_the_next_day_first(conn: sqlite3.Connection, fake: Fake) -> None:
+    active(conn, plan("Radtour", target_on=SOON))
+    calendar = [on("Radtour"), on("Turnfest"), on("Flohmarkt", date(2027, 2, 25)), on("Elternabend", date(2027, 2, 5))]
+    found = week(conn, *calendar)
+    assert titles(found.birthdays) == ["Geburtstag von Oma Erna"]  # 13 February
+    (block,) = found.blocks
+    fake.answers = [
+        verdicts(("Turnfest", YES), ("Flohmarkt", YES), ("Elternabend", YES), ideas=(idea(zieltag="2027-02-20"),))
+    ]
+    judged = judge(conn, block, *calendar)
+    choice = thinking.choose(conn, found, [judged])
+    assert titles(choice.picks) == ["Turnfest", "Elternabend", "Geburtstag von Oma Erna"]
+    assert reasons(choice.rest) == [("Winterschuhe", "no_room"), ("Flohmarkt", "no_room")]
+
+
+# ---- F7: birthdays in the weekly run
+
+
+def test_f7_the_weekly_run_tells_no_birthday(conn: sqlite3.Connection, fake: Fake) -> None:
+    then = {"target_on": date(2026, 6, 20), "steps": (replace(plan().steps[0], due_on=date(2026, 6, 20)),)}
+    set_status(conn, add(conn, plan("Geburtstag von Erika", **then)), "done")
+    set_status(conn, add(conn, plan("Geburtstag Hilde", **then)), "rejected")
+    calendar = [
+        on("Geburtstag Oma Erna", date(2027, 2, 13)),
+        on("Geburtstag Oma Hilde", date(2027, 2, 17)),
+        on("Kindergeburtstag bei Paul", date(2027, 2, 18)),
+    ]
+    found = week(conn, *calendar)
+    (block,) = found.blocks
+    assert titles(block.events) == ["Geburtstag Oma Hilde", "Kindergeburtstag bei Paul"]
+    fake.answers = [verdicts(("Kinder", YES))]
+    judge(conn, block, *calendar)
+    lines = [t for t in fake.sent[-1].texts if "eburtstag" in t]
+    assert len(lines) == 4 and all(t.endswith(thinking.NO_DAY) for t in lines)
+    assert fake.sent[-1].birthday is None
+    for day in ("13.02", "17.02", "18.02", "20.06", "Februar", "Juni", "in 29", "in 33", "in 34"):
+        assert day not in fake.text
+
+
+def test_f7_only_the_run_of_the_birthday_itself_has_its_day(conn: sqlite3.Connection, fake: Fake) -> None:
+    (erna,) = week(conn).birthdays
+    party = Event(date(2027, 2, 18), None, "Kindergeburtstag bei Paul")
+    feast = Event(date(2027, 2, 18), None, "Turnfest")
+    fake.answers = [answer(step(tag="2027-02-01"))] * 3
+    for what, field in ((erna, "13."), (party, "18."), (feast, None)):
+        pick(conn, what)
+        assert (fake.sent[-1].birthday or "")[:3] == (field or "")
+        assert ("18.02.2027" in fake.sent[-1].texts[0]) is (field is None)
+
+
+# ---- F23: every entry has a verdict
+
+
+@pytest.mark.parametrize(
+    ("said", "want", "added", "ignored"),
+    [
+        ((("Turnfest", NO), ("Elternabend", NO), ("Flohmarkt", YES)), ["Flohmarkt"], 0, 0),
+        ((("Turnfest", NO), ("Flohmarkt", NO)), ["Elternabend"], 1, 0),
+        ((("Turnfest", NO), ("Turnfest", YES), ("Elternabend", NO), ("Flohmarkt", NO)), ["Turnfest"], 1, 0),
+        ((("Turnfest", NO), ("Turnfest", NO), ("Elternabend", NO), ("Flohmarkt", NO)), [], 0, 0),
+        ((("99", NO), ("0", NO), ("KIND_1", NO), ("Turnfest", NO)), ["Elternabend", "Flohmarkt"], 2, 3),
+        ((), ["Turnfest", "Elternabend", "Flohmarkt"], 3, 0),
+    ],
+)
+def test_f23_an_entry_without_one_clear_verdict_is_prepared(
+    conn: sqlite3.Connection,
+    fake: Fake,
+    said: tuple[tuple[str, str], ...],
+    want: list[str],
+    added: int,
+    ignored: int,
+) -> None:
+    (block,) = week(conn, on("Turnfest"), on("Elternabend", date(2027, 2, 2)), on("Flohmarkt", date(2027, 2, 3))).blocks
+    fake.answers = [verdicts(*said)]
+    judged = judge(conn, block)
+    assert (titles(judged.prepare), judged.added, judged.ignored) == (want, added, ignored)
+
+
+def test_f23_a_number_means_the_text_as_it_left(
+    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filter leaves out a piece in front of the entry, here one that a check of the single piece did not find."""
+    (block,) = week(conn, on("Turnfest"), on("Flohmarkt", date(2027, 2, 3))).blocks
+    real = thinking._Sheet.add_known
+
+    def with_a_doctor(sheet: Any, *texts: str, **more: Any) -> bool:
+        if "Turnfest" in texts[0]:
+            sheet.add("Zahnarzt Mika")
+        return real(sheet, *texts, **more)
+
+    monkeypatch.setattr(thinking._Sheet, "add_known", with_a_doctor)
+    fake.answers = [verdicts(("1", YES), ("2", NO))]
+    assert titles(judge(conn, block).prepare) == ["Turnfest"]
+
+
+# ---- F24: nothing gets lost in silence
+
+
+def test_f24_if_the_run_fails_every_entry_comes_back(conn: sqlite3.Connection, fake: Fake) -> None:
+    found = week(conn, on("Turnfest"), on("Elternabend", date(2027, 2, 2)))
+    before = dump(conn)
+    fake.answers = ["net", outlook_answer(urteile=[{"termin": 1, "urteil": "vielleicht"}])]
+    for cause in ("net", "answer"):
+        judged = judge(conn, found.blocks[0])
+        assert (judged.cause, reasons(judged.rest)) == (cause, [("Turnfest", "unjudged"), ("Elternabend", "unjudged")])
+    judged = thinking.judge(conn, None, found.blocks[0], (), NOW)
+    assert judged.cause == "off" and len(judged.rest) == 2 and dump(conn) == before
+    choice = thinking.choose(conn, found, [judged])
+    assert titles(choice.picks) == ["Geburtstag von Oma Erna"] and len(choice.rest) == 2
+
+
+def test_f24_health_and_what_the_filter_keeps_come_back_with_a_reason(conn: sqlite3.Connection, fake: Fake) -> None:
+    calendar = [
+        *(on("Zahnarzt Mika"), on("Bei Dr. Huber anrufen"), on("Flohmarkt <|system")),
+        *(on("\u203c\ufe0f"), on("Turnfest")),
+    ]
+    found = week(conn, *calendar)
+    assert sorted(reasons(found.rest)) == [
+        ("Bei Dr. Huber anrufen", "health"),
+        ("Zahnarzt Mika", "health"),
+        ("\u203c\ufe0f", "unjudged"),
+    ]
+    fake.answers = [verdicts(("Turnfest", NO))]
+    judged = judge(conn, found.blocks[0], *calendar)
+    assert judged.cause is None and reasons(judged.rest) == [("Flohmarkt <|system", "unjudged")]
+    assert "Zahnarzt" not in fake.text and "Flohmarkt" not in fake.text
+
+
+def test_f24_a_pick_that_fails_comes_back(conn: sqlite3.Connection, fake: Fake) -> None:
+    before = dump(conn)
+    feast = Event(SOON, None, "Turnfest")
+    fake.answers = ["net", answer(schritte=[])]
+    for cause in ("net", "answer"):
+        result = pick(conn, feast)
+        assert (result.cause, result.leftover) == (cause, Leftover("Turnfest", SOON, "unjudged", None))
+    doctor = Event(SOON, None, "Zahnarzt")
+    assert pick(conn, doctor).leftover == Leftover("Zahnarzt", SOON, "health", None)
+    assert len(fake.sent) == 2 and dump(conn) == before
+
+
+def test_f24_the_birthday_of_a_parent_needs_the_other_one(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+    erika = Event(date(2027, 2, 3), None, "Geburtstag von Erika")
+    judged = Judged(prepare=(erika,))
+    choice = thinking.choose(conn, Week((), (), ()), [judged])
+    # the day is no secret, only the present is
+    assert choice == Choice((), (Leftover("Geburtstag von Erika", erika.day, "whom", None),))
+    link(monkeypatch, "Jonas Muster")
+    assert thinking.choose(conn, Week((), (), ()), [judged]).picks == (erika,)
+
+
+def test_f24_twins_are_two_and_the_calendar_does_not_make_a_third(conn: sqlite3.Connection) -> None:
+    for name in ("Paul Muster", "Pia Muster"):
+        active(conn, Fact("person", name, role="child", born_on=date(2020, 2, 13)))
+    found = week(conn, on("Geburtstag Paul", date(2027, 2, 13)), on("Pias Geburtstag", date(2027, 2, 13)))
+    assert sorted(titles(found.birthdays)) == [
+        "Geburtstag von Oma Erna",
+        "Geburtstag von Paul Muster",
+        "Geburtstag von Pia Muster",
+    ]
+    assert found.blocks == (Block((), True),)
+
+
+@pytest.mark.parametrize(
+    ("title", "names", "stored"),
+    [
+        ("Geburtstag Mika", (MIKA,), True),
+        ("Mikas 5. Geburtstag", (MIKA,), True),
+        ("Miki hat Geburtstag", (MIKA,), True),
+        ("Geburtstag Mika Muster im Zoo", (MIKA,), True),
+        ("Geburtstag Oma Erna", (ERNA,), True),
+        ("Geburtstag Erna", (ERNA,), True),
+        ("Mamas Geburtstag", (ERIKA,), True),
+        ("Mamas Geburtstag", (MIKA,), False),
+        ("Geburtstag Paul Muster", (MIKA,), False),  # the same surname
+        ("Geburtstag Mika und Paul", (MIKA,), False),
+        ("Geburtstag Sonne Muster", (MIKA,), False),  # a name that is a word too
+        ("Geburtstag Mika und Sonne", (MIKA, SONNE), False),
+        ("Geburtstag Mika und Oma Erna", (MIKA, ERNA), False),  # Erna has hers on another day
+        ("Geburtstag Oma Hilde", (ERNA,), False),
+        ("Turnfest Mika", (MIKA,), False),
+    ],
+)
+def test_f24_which_entry_is_a_stored_birthday(title: str, names: tuple[Name, ...], stored: bool) -> None:
+    born = names[0].geburtsdatum
+    assert born is not None
+    assert thinking.is_stored_birthday(Event(born.replace(year=2027), None, title), names) is stored
+    assert not thinking.is_stored_birthday(Event(born.replace(year=2027) + timedelta(days=1), None, title), names)
+
+
+def test_f24_the_stored_birthdays_of_eight_weeks() -> None:
+    def born(month: int, day: int) -> Name:
+        return Name("person", "Paul", (), "kind", date(2020, month, day))
+
+    for month, day, today, want in (
+        (1, 15, TODAY, TODAY),
+        (1, 14, TODAY, None),
+        (3, 12, TODAY, date(2027, 3, 12)),  # 56 days
+        (3, 13, TODAY, None),
+        (1, 3, date(2026, 12, 20), date(2027, 1, 3)),
+        (2, 29, TODAY, date(2027, 2, 28)),
+    ):
+        assert [e.day for e in thinking.birthdays([born(month, day)], today)] == ([] if want is None else [want])
+    assert thinking.birthdays([Name("tier", "Luna", (), "", date(2020, 1, 20))], TODAY) == []
+
+
+# ---- F25: not every week the same
+
+
+def test_f25_what_was_proposed_does_not_come_again(conn: sqlite3.Connection, fake: Fake) -> None:
+    long = "Turnfest \U0001f389 " + "mit allen Kindern " * 7
+    assert len(long) > 120
+    calendar = [on(long), on("Elternabend"), on("Flohmarkt"), on("Radtour"), on("Zeltlager")]
+    events = {e.title: e for e in week(conn, *calendar).blocks[0].events}
+    made = {}
+    for title, event in events.items():
+        fake.answers = [answer(step(tag="2027-01-20"), titel="Ganz anders", anlass="Anders")]
+        made[title] = stored(conn, pick(conn, event, *calendar).number)
+        assert made[title].created_by is None and content(conn, made[title].id).origin == "outlook"
+        assert content(conn, made[title].id).target_fixed
+    assert memory.activate(conn, M1, made["Elternabend"].id, NOW).outcome == "activated"
+    assert memory.reject(conn, M2, made["Flohmarkt"].id, NOW).outcome == "rejected"
+    fake.answers = [answer(step(tag="2027-01-20"), titel="Noch einmal anders")]
+    assert thinking.refine(conn, DOOR, made["Radtour"].id, ("Ja.",), (), asked_by=M1, now=NOW).cause is None
+    assert week(conn, *calendar).blocks == (Block((), True),)
+    sent = len(fake.sent)
+    assert [pick(conn, e).cause for e in events.values()] == ["nothing"] * 5 and len(fake.sent) == sent
+
+
+@pytest.mark.usefixtures("linked")
+def test_f25_a_private_plan_of_moss_does_not_come_again(conn: sqlite3.Connection, fake: Fake) -> None:
+    evening = on("Überraschung für Jonas")
+    (event,) = week(conn, evening).blocks[0].events
+    fake.answers = [answer(step(tag="2027-01-20"))]
+    result = pick(conn, event)
+    ((member, number),) = result.private
+    assert member == M1 and result.number is None and memory.entry(conn, M2, number) is None
+    assert week(conn, evening).blocks[0].events == ()
+
+
+def test_f25_a_planned_birthday_does_not_come_again(conn: sqlite3.Connection) -> None:
+    add(conn, plan("Feier für Oma", occasion="Geburtstag Oma Erna", target_on=date(2027, 2, 13)))
+    assert week(conn).birthdays == ()
+
+
+# ---- ideas
+
+
+def test_an_idea_is_stored_under_its_own_title_and_its_day_is_no_deadline(conn: sqlite3.Connection, fake: Fake) -> None:
+    (block,) = week(conn).blocks
+    fake.answers = [
+        outlook_answer(idea(zieltag="2027-02-20")),
+        answer(step(tag="2027-02-01"), zieltag="2027-02-21", titel="Schuhe"),
+        outlook_answer(idea(zieltag="2027-02-25", anlass="Schuhe")),
+    ]
+    (found,) = judge(conn, block).ideas
+    result = pick(conn, found)
+    plan = content(conn, result.number)
+    assert (plan.title, plan.target_on, plan.target_fixed) == ("Winterschuhe", date(2027, 2, 21), False)
+    again = judge(conn, block)
+    assert again.ideas == () and dict(again.dropped_ideas) == {"repeat": 1}
+
+
+def test_ideas_count_only_from_the_first_block_and_never_repeat_the_calendar(
+    conn: sqlite3.Connection, fake: Fake
+) -> None:
+    calendar = [on("Turnfest", date(2027, 2, 20))]
+    ideas = outlook_answer(
+        idea("Turnfest", zieltag="2027-02-19"),
+        idea("Geburtstag von Oma Erna", zieltag="2027-02-10"),
+        idea(zieltag="2027-02-20"),
+    )
+    fake.answers = [ideas, ideas]
+    assert judge(conn, Block((), False), *calendar).ideas == ()
+    assert titles(judge(conn, Block((), True), *calendar).ideas) == ["Winterschuhe"]
+
+
+def test_an_idea_like_a_plan_is_known_by_the_number_of_its_text(conn: sqlite3.Connection, fake: Fake) -> None:
+    active(conn, plan("Radtour"))
+
+    def same(sent: Filtered) -> dict[str, Any]:
+        number = next(n for n, t in enumerate(sent.texts, 1) if "Radtour" in t)
+        return outlook_answer(idea("Ausflug", zieltag="2027-02-20", gleich_wie=number))
+
+    fake.answers = [same]
+    assert dict(judge(conn, Block((), True)).dropped_ideas) == {"repeat": 1}
+
+
+# ---- F22: presents in the week
+
+
+def test_f22_the_one_who_gets_a_present_never_reads_its_title(
+    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def readers() -> list[tuple[int, ...] | None]:
+        found = []
+        for title in ("Geschenk für Jonas", "Geschenke besorgen", "Geschenk für Mika"):
+            fake.answers = ["net"]
+            left = pick(conn, Event(SOON, None, title)).leftover
+            assert left is not None
+            found.append(left.only_for)
+        return found
+
+    assert readers() == [(), (), None]
+    link(monkeypatch, "Erika Muster")
+    assert readers() == [(M1,), (), None]
+
+
+def test_f22_a_present_as_an_idea_goes_to_the_giver_whatever_the_second_answer_says(
+    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def surprise(sent: Filtered) -> dict[str, Any]:
+        jonas = tag(sent, "Jonas Muster")
+        return outlook_answer(idea("Konzertabend", zieltag="2027-02-20", geschenk_fuer=jonas))
+
+    fake.answers = [surprise]
+    judged = judge(conn, Block((), True))
+    choice = thinking.choose(conn, Week((), (), ()), [judged])
+    assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", ()),))
+    link(monkeypatch, "Erika Muster", "Jonas Muster")
+    (found,) = thinking.choose(conn, Week((), (), ()), [judged]).picks
+    fake.answers = [answer(step(tag="2027-02-01"))]
+    result = pick(conn, found)
+    ((member, number),) = result.private
+    assert (result.number, member) == (None, M1) and memory.entry(conn, M2, number) is None
+    assert content(conn, number, M1).origin == "outlook"
+
+
+def test_f22_a_whole_present_of_the_calendar_without_a_giver_is_named(conn: sqlite3.Connection, fake: Fake) -> None:
+    before = dump(conn)
+    fake.answers = [answer(step(tag="2027-01-20"))]
+    result = pick(conn, Event(SOON, None, "Überraschung für Jonas"))
+    assert (result.cause, result.leftover) == ("whom", Leftover("Überraschung für Jonas", SOON, "whom", ()))
+    assert result.dropped_gifts > 0 and dump(conn) == before
+
+
+# ---- F3, F28, F39: what the weekly run reads and stores
+
+
+def test_f3_nothing_private_goes_into_the_week(conn: sqlite3.Connection, fake: Fake) -> None:
+    active(conn, plan("Tanzkurs"), private=True)
+    fake.answers = [outlook_answer(), answer(step(tag="2027-01-20"))]
+    judge(conn, Block((), True))
+    assert "Tanzkurs" not in fake.text and "Betreuung" in fake.text
+    pick(conn, Event(SOON, None, "Turnfest"))
+    assert "Tanzkurs" not in fake.text and "Betreuung" in fake.text
+
+
+def test_f39_unknown_words_of_the_calendar_are_asked_once_and_no_others(conn: sqlite3.Connection, fake: Fake) -> None:
+    active(conn, Fact("circumstance", "Donnerstags kommt Zwirbeline."))
+    calendar = [on("Besuch von Knuffke"), on("Überraschung mit Brömsel")]
+    (block,) = week(conn, *calendar).blocks
+    fake.answers = ["net", outlook_answer(), outlook_answer()]
+    judge(conn, block)
+    assert memory.entries(conn, SHARED, "word", "proposed") == ()
+    for _ in range(2):
+        judge(conn, block)
+        words = [e.content for e in memory.entries(conn, SHARED, "word", "proposed")]
+        assert words == [Word("Knuffke")]
+    assert proposals(conn) == 1
+
+
+def test_the_week_without_a_readable_list_of_names(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(conn: sqlite3.Connection) -> Any:
+        raise ValueError
+
+    monkeypatch.setattr(thinking.family, "for_filter", broken)
+    found = week(conn, on("Turnfest"))
+    assert found.blocks == () and reasons(found.rest) == [("Turnfest", "unjudged")]
+    event = Event(SOON, None, "Turnfest")
+    assert judge(conn, Block((event,), True)).cause == "filter" and pick(conn, event).cause == "filter"

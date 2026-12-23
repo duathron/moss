@@ -27,7 +27,9 @@ from moss.visible import is_visible, plain
 
 Kind = Literal["occasion", "mail", "season"]
 Standing = Literal["planned", "proposed", "done", "rejected", "expired"]
-Receivers = tuple[Name, ...] | None  # who gets a present: None = it is none, () = nobody can say who
+Receivers = tuple[Name, ...] | None  # the parents who get a present; None = no present between them; or `UNCLEAR`
+
+UNCLEAR: Final = ()  # a present, and moss cannot say for which parent: never shown to both
 
 MAX_IDEAS: Final = 3
 LITTLE_ORDER: Final = 15  # an order with fewer words says little
@@ -326,6 +328,7 @@ _EACH_OTHER: Final = ("füreinander", "einander", "gegenseitig")
 _THEIR_DAY: Final = ("hochzeitstag", "valentinstag")
 _ONE_OF_THEM: Final = ("muttertag", "vatertag")
 _BOTH: Final = ("eltern", "beide", "beiden")
+_FEASTS: Final = frozenset("geburtstag feier fest party weihnachten nikolaus ostern".split())  # name no person
 _A_PARENT: Final = frozenset("mama mami mutti mutter papa papi vati vater frau mann partner partnerin".split())
 _SOMEBODY_ELSE: Final = re.compile(
     r"kind(?:er|ern|es)?|geburtstagskind|baby|sohn|tochter|oma|opa|großeltern|tante|onkel|erzieher\w*|lehrer\w*|kita|"
@@ -371,7 +374,7 @@ def _who(words: Iterable[str], names: Sequence[Name]) -> _Who:
             continue
         if word in _BOTH:
             found |= set(range(len(parents)))
-            unclear |= not parents
+            unclear |= len(parents) < 2
         elif any(count[w] == 1 for w in bare & others) or _SOMEBODY_ELSE.fullmatch(word):
             other = True
         elif bare & _A_PARENT:
@@ -379,71 +382,98 @@ def _who(words: Iterable[str], names: Sequence[Name]) -> _Who:
     return _Who(frozenset(found), unclear, other)
 
 
-def _behind_for(words: Sequence[str], names: Sequence[Name]) -> list[str]:
-    """The words that name somebody right behind "für": "für die liebe Erika", "für Mika und Jonas"."""
+def _is_stranger(word: str, names: Sequence[Name]) -> bool:
+    """May this word, as typed, be the name of somebody who is not listed? In German every noun may."""
+    folded = word.casefold()
+    who = _who([folded], names)
+    listed = {w for n in names for whole in (n.name, *n.spitznamen) for w in _words(whole)}
+    known = who.parents or who.unclear or who.other or folded in listed or folded in _FEASTS or _GIFT.match(folded)
+    return word[:1].isupper() and not known
+
+
+def _behind_for(text: str, names: Sequence[Name]) -> tuple[list[str], bool]:
+    """The words behind "für" that name somebody ("für die liebe Erika", "für Mika und Jonas"), and whether each "für"
+    is settled by them: no stranger before, between or right behind them."""
+    spelled = _WORD.findall(clean(text))
+    words = [w.casefold() for w in spelled]
+    surnames = {w for n in names for w in _words(n.name)}
+    nobody = _who([], names)
     found: list[str] = []
+    settled = True
     for start in (i for i, word in enumerate(words) if word in _FOR):
         at = start + 1
         while True:
-            for i in range(at, min(at + 3, len(words))):
-                who = _who([words[i]], names)
-                if who.parents or who.unclear or who.other:
-                    break
-            else:
+            first = next((i for i in range(at, min(at + 3, len(words))) if _who([words[i]], names) != nobody), None)
+            if first is None:
+                settled = settled and words[start] != "für"  # "an Weihnachten" names nobody
                 break
-            found.append(words[i])
-            at = i + 1
-            while at < len(words) and _who([words[at]], names) != _who([], names):  # the second word of "Oma Erna"
+            settled = settled and not any(_is_stranger(w, names) for w in spelled[at:first])
+            at = first
+            while at < len(words) and (_who([words[at]], names) != nobody or words[at] in surnames):  # "Oma Erna"
                 found.append(words[at])
                 at += 1
-            surname = {w for n in names for w in _words(n.name)}
-            while at < len(words) and words[at] in surname:
-                at += 1
             if at >= len(words) or words[at] not in _AND:
+                settled = settled and not any(_is_stranger(w, names) for w in spelled[at : at + 1])
                 break
             at += 1
-    return found
+    return found, settled
 
 
-def _receivers(words: Sequence[str], names: Sequence[Name]) -> tuple[Receivers, bool]:
-    """(for whom, do the words settle it)."""
+def _receivers(text: str, names: Sequence[Name]) -> tuple[Receivers, bool]:
+    """(for whom, does this text settle it)."""
     parents = _parents(names)
-    named = _who(_behind_for(words, names), names)
+    both = parents if len(parents) > 1 else UNCLEAR
+    words = _words(text)
+    named = _who(_behind_for(text, names)[0], names)
     every = _who(words, names)
 
     def these(who: _Who) -> tuple[Name, ...]:
-        return () if who.unclear else tuple(p for i, p in enumerate(parents) if i in who.parents)
+        return UNCLEAR if who.unclear else tuple(p for i, p in enumerate(parents) if i in who.parents)
 
     if named.parents or named.unclear:
         return these(named), True
     if any(w in _EACH_OTHER for w in words):
-        return parents, True
+        return both, True
     if named.other:
         return None, True
     if any(w in _THEIR_DAY for w in words):
-        return parents, True
+        return both, True
     if any(w in _ONE_OF_THEM for w in words):
-        return (), True
+        return UNCLEAR, True
     if every.parents or every.unclear:
         return these(every), True
     return None, every.other
+
+
+def _names_a_stranger(text: str, names: Sequence[Name]) -> bool:
+    """May the receiver be somebody who is not listed? "Annas Geschenk für Mika" is settled by its "für"."""
+    found, settled = _behind_for(text, names)
+    if found or not settled:
+        return not settled
+    return any(_is_stranger(w, names) for w in _WORD.findall(clean(text)))
 
 
 def gift_for(text: str, claimed: str | None, names: Sequence[Name], *, about: str = "") -> Receivers:
     """Which parents get the present this text is about. In doubt it is one, so that no surprise is told.
 
     Either is enough: what Claude claims, or a word for a present together with a parent. `about` is the plan around
-    the text and counts only if the text itself names nobody. () means a present for a parent, but nobody can say who.
+    the text and counts only if the text itself names nobody. As long as fewer than two parents are listed, everybody
+    moss does not know may be the missing one: then only a receiver it knows makes it no present between them.
     """
     if claimed is not None and claimed.strip():
         who = _who(_words(claimed), names)
         if who.parents or not who.other:
-            return () if who.unclear else tuple(p for i, p in enumerate(_parents(names)) if i in who.parents)
-    words = _words(text)
-    if not any(_GIFT.match(w) for w in words):
+            return UNCLEAR if who.unclear else tuple(p for i, p in enumerate(_parents(names)) if i in who.parents)
+    if not any(_GIFT.match(w) for w in _words(text)):
         return None
-    result, settled = _receivers(words, names)
-    return result if settled else _receivers(_words(about), names)[0]
+    missing = len(_parents(names)) < 2
+    for part in (text, about):
+        if missing and _names_a_stranger(part, names):
+            return UNCLEAR
+        receivers, settled = _receivers(part, names)
+        if settled:
+            return receivers
+    return UNCLEAR if missing else None
 
 
 # ---- what may be stored ----------------------------------------------------------------------------------------------
@@ -563,9 +593,13 @@ def read_ideas(
         gift = gift_for(title, raw["geschenk_fuer"], names, about=occasion)
         if gift is None:
             gift = gift_for(why_now, None, names, about=f"{title} {occasion}")
+            if gift == UNCLEAR:  # the idea itself is no present, only its reason speaks of one
+                gift, why_now = None, ""
         idea = Idea(title, occasion, _KINDS[raw["art"]], raw["zieltag"], why_now, raw["gleich_wie"], gift)
         if is_repeat(idea, known):
             dropped["repeat"] += 1
+        elif gift == UNCLEAR:  # no parent asked for it, so there is nobody it may be shown to
+            dropped["unclear"] += 1
         elif len(kept) == MAX_IDEAS:
             dropped["many"] += 1
         else:

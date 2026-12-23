@@ -720,6 +720,74 @@ def test_f22_recognition(text: str, claimed: str | None, about: str, want: tuple
     assert thinking.gift_for(text, claimed, NAMES, about=about) == want
 
 
+BOTH, ONE, NONE = NAMES, tuple(n for n in NAMES if n is not ERIKA), tuple(n for n in NAMES if n.rolle != "elternteil")
+NO_GIFT, UNCLEAR = None, ()
+
+
+@pytest.mark.parametrize(
+    ("text", "about", "both", "one", "none"),
+    [
+        # a child: moss knows who gets it, so nothing is in doubt
+        ("Geschenk für Mika besorgen", "", NO_GIFT, NO_GIFT, NO_GIFT),
+        ("Geschenk für die Kinder besorgen", "", NO_GIFT, NO_GIFT, NO_GIFT),
+        ("Geschenk besorgen", "Geburtstag Mika", NO_GIFT, NO_GIFT, NO_GIFT),
+        ("Annas Geschenk für Mika einpacken", "", NO_GIFT, NO_GIFT, NO_GIFT),
+        # a name nobody has listed: with a parent missing it may be that parent
+        ("Geschenk für Anna", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Annas Geschenk verstecken", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Anna überraschen", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Geschenk besorgen", "Geburtstag Anna", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Geschenk für Mika und Anna besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Geschenk für Mika, Anna und Paul besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Annas Geschenk mit Mika basteln", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        # the one who is listed gives it, and must not be taken for the one who gets it
+        ("Jonas besorgt das Geschenk für Anna", "", (JONAS,), UNCLEAR, UNCLEAR),
+        ("Geschenk für Jonas besorgen", "", (JONAS,), (JONAS,), UNCLEAR),
+        ("Geschenk für Jonas und Anna besorgen", "", (JONAS,), UNCLEAR, UNCLEAR),
+        # a word for a parent; "Papa" is the nickname of Jonas
+        ("Geschenk für Mama besorgen", "", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Geschenk für Papa besorgen", "", (JONAS,), (JONAS,), UNCLEAR),
+        ("Klärt die Geschenke füreinander", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        ("Geschenke füreinander besorgen", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        ("Geschenk zum Hochzeitstag", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        ("Geschenk für beide Eltern", "", (ERIKA, JONAS), UNCLEAR, UNCLEAR),
+        # nobody named
+        ("Geschenk besorgen", "", NO_GIFT, UNCLEAR, UNCLEAR),
+        ("Geschenke besorgen", "Weihnachten", NO_GIFT, UNCLEAR, UNCLEAR),
+        # no word for a present
+        ("Karten für Anna kaufen", "", NO_GIFT, NO_GIFT, NO_GIFT),
+    ],
+)
+def test_f22_a_parent_who_is_not_listed(
+    text: str, about: str, both: tuple[Name, ...] | None, one: tuple[Name, ...] | None, none: tuple[Name, ...] | None
+) -> None:
+    assert [thinking.gift_for(text, None, names, about=about) for names in (BOTH, ONE, NONE)] == [both, one, none]
+
+
+def test_f22_what_claude_claims_when_a_parent_is_not_listed() -> None:
+    claims = {
+        who: thinking.gift_for("Etwas besorgen", who, ONE) for who in ("Jonas Muster", "beide", "Anna", "Mika Muster")
+    }
+    assert claims == {"Jonas Muster": (JONAS,), "beide": UNCLEAR, "Anna": UNCLEAR, "Mika Muster": NO_GIFT}
+
+
+def test_f22_an_idea_for_nobody_knows_whom_is_told_to_nobody() -> None:
+    back = thinking.bring_back(
+        send("Mika", run="wochenausblick"),
+        outlook_answer(
+            idea("Geschenk für Mama"), idea("Laterne", warum_jetzt="Geschenk für Mama fehlt."), idea("Schuhe")
+        ),
+        TODAY,
+    )
+    assert back is not None
+    kept, dropped = thinking.read_ideas(back, {}, NAMES, TODAY)
+    assert [(i.title, i.why_now, i.gift) for i in kept] == [
+        ("Laterne", "", None),
+        ("Schuhe", "Bald wird es kalt.", None),
+    ]
+    assert dropped == {"unclear": 1}
+
+
 def test_f22_a_plan_marks_the_whole_and_each_part() -> None:
     thought = good(
         titel="Weihnachten",

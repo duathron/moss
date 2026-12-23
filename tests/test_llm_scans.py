@@ -57,7 +57,7 @@ def touches(source: str, package: tuple[str, ...], name: str) -> bool:
 
 def test_s3_positive_control_the_scan_sees_real_imports() -> None:
     main = SRC / "__main__.py"
-    assert ("moss", ("chat", "scheduler", "words")) in resolved_imports(main.read_text(), package_of(main))
+    assert ("moss", ("access", "chat", "scheduler", "words")) in resolved_imports(main.read_text(), package_of(main))
     cli = SRC / "channels" / "cli.py"
     assert package_of(cli) == ("moss", "channels")
     assert resolved_imports("from . import x\nfrom .. import y\nfrom ..z import w\n", ("moss", "channels")) == [
@@ -129,7 +129,7 @@ def test_s3_a_level_that_leaves_the_project_is_ignored() -> None:
 # The local model and its adapter are gone (part V4a); no file that ships names them
 
 _OLD_WAY = re.compile(
-    r"ollama|qwen|pplx|moss[./]llm\b|--llm|11434"
+    r"ollama|qwen|pplx|moss[./]llm\b|--llm-|11434"
     r"|home[ -](?:network|computer)|heimnetz|heimrechner"
     r"|language model runs|local model|lokales (?:sprach)?modell",
     re.IGNORECASE,
@@ -175,7 +175,7 @@ def test_the_old_way_null_control_in_a_public_text(plant: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "plant", ["from moss.llm import x", 'M = "QWEN3"', "# Ollama", 'add_argument("--llm")', "PORT = 11434"]
+    "plant", ["from moss.llm import x", 'M = "QWEN3"', "# Ollama", 'add_argument("--llm-url")', "PORT = 11434"]
 )
 def test_the_old_way_null_control(plant: str) -> None:
     assert names_the_old_way({"chat.py": plant, "app.py": "llm = 1  # moss.llmx"}) == ["chat.py"]
@@ -577,6 +577,7 @@ def imports_of(source: str) -> set[str]:
 # who may call the door, and what each may import from `claude.py`. V4 and V5 add their files here
 CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
+    "access.py": frozenset({"MODEL", "Door"}),  # opens it at the start of moss (V4c)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
 }

@@ -31,7 +31,8 @@ def for_filter(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tupl
     name and the other says word, it is a name.
 
     Whatever is wrong with the rows raises ValueError, and then nothing may be sent: a list without one name would let
-    that name out. The error says nothing about the family.
+    that name out. The error says nothing about the family. It comes again with every message until the rows are right,
+    or, if the filter does not hide a called name, until the parent takes that answer back.
     """
     with contextlib.suppress(Exception):
         return _read(conn)
@@ -77,11 +78,16 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
     It knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone, and
     counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does not
     depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
+
+    A small form has other letters than the name, so every part that ends as one is asked about too: for
+    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
     """
     words = [privacy._normalize(word) for word in (*called, *ordinary)]
+    parts = [*enumerate(words)]
+    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
     result = privacy.outgoing(
         privacy.MANY_ENTRIES,  # the run in which one blocked word does not stop the others
-        [privacy.Piece(text=word, private=False, health=False, creator=0) for word in words],
+        [privacy.Piece(text=part, private=False, health=False, creator=0) for _, part in parts],
         names=names,
         plain_words=(),
         asked_by=None,
@@ -92,17 +98,24 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
         if result.reason == "error":
             raise ValueError("filter failed")
         return ()  # no word at all, or none with a letter that may leave
-    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == words[n]}
+    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == parts[n][1]}
     if any(n in same and words[n].isalpha() for n in range(len(called))):
         raise ValueError("a called name is not hidden")
-    passed = same | {n for n, word in result.unknown_words if word == words[n]}
+    passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
+    hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
     # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
     spellings = [re.sub(r"strasse\Z", "str", form) for form in privacy._Index(names).forms]
     return tuple(
         word
         for n, word in enumerate(ordinary, len(called))
-        if n in passed and not any(map(_letters(word).__contains__, spellings))
+        if n not in hidden and not any(map(_letters(word).__contains__, spellings))
     )
+
+
+def _small_forms(word: str) -> list[str]:
+    """Every part of a word that ends as a small form does."""
+    ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
+    return [word[start:end] for end in ends for start in range(end)]
 
 
 def _letters(word: str) -> str:

@@ -279,12 +279,92 @@ def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str
     assert family.for_filter(w.conn)[1] == ()
 
 
-def test_d1_known_a_small_form_behind_another_word_is_not_seen(w: World) -> None:
-    """Known: neither the filter nor the listed spelling finds Rose here. A parent has to call this word ordinary."""
-    active(w.conn, person("Rose", nicknames=()))
-    assert placeholders(w.conn, "Kuchen für Lieblingsröschen") == {"UNBEKANNT": 1}
-    answer(w, M1, "Lieblingsröschen", is_name=False)
-    assert family.for_filter(w.conn)[1] == ("Lieblingsröschen",)
+@pytest.mark.parametrize("called", [True, False])
+@pytest.mark.parametrize(
+    ("name", "word"),
+    [
+        ("Rose", "Lieblingsröschen"),
+        ("Rose", "Röschenfest"),
+        ("Rose", "Lieblingsröschenfest"),
+        ("Rose", "Röschensfest"),
+        ("Rose", "LIEBLINGSRÖSCHENFEST"),
+        ("Rose", "Kuchenröschenkuchen"),  # not only the first or the last ending
+        ("Rose", "Vorrösleintag"),
+        ("Lena", "Lenchentag"),
+        ("Karl", "Kärlchenfest"),
+    ],
+)
+def test_f1_a_small_form_counts_anywhere_in_a_word(w: World, name: str, word: str, called: bool) -> None:
+    if called:
+        answer(w, M1, name, is_name=True)
+    else:
+        active(w.conn, person(name, nicknames=()))
+    answer(w, M2, word, is_name=False)
+    answer(w, M2, "Zorkelkuchen", is_name=False)
+    assert family.for_filter(w.conn)[1] == ("Zorkelkuchen",)
+    assert word not in sent(w.conn, f"Kuchen für {word}").texts[0]
+
+
+EVERYDAY = """
+    Mädchen Kuchen Kaninchen Fräulein Märchen Hähnchen Eichhörnchen Brötchen Plätzchen Würstchen Päckchen Körbchen
+    Kätzchen Hündchen Vögelchen Bärchen Häschen Mäuschen Schäfchen Entchen Pferdchen Männchen Tierchen Blümchen Bäumchen
+    Sternchen Häuschen Bettchen Deckchen Jäckchen Mützchen Söckchen Höschen Täschchen Fläschchen Gläschen Tässchen
+    Büchlein Veilchen Gänseblümchen Schneeglöckchen Rotkäppchen Dornröschen Schneewittchen Bisschen Stückchen Grübchen
+    Vöglein Sträußchen Ständchen Pärchen Teilchen Knochen Drachen Wochenende Zeichen München Kirchen Allein Familie
+    Mädchenabend Kaninchenstall Märchenstunde Brötchentüte Plätzchendose Drachenfest Kirchenchor Kuchenbuffet
+    Seepferdchen Meerschweinchen Glühwürmchen Sandmännchen Strichmännchen Wochenplan Zeichenkurs
+""".split()
+
+
+def test_f1_everyday_words_with_such_an_ending_still_pass(w: World) -> None:
+    assert len(EVERYDAY) >= 50
+    for name in ("Lena", "Emma", "Marie", "Greta", "Paul", "Jonas", "Felix", "Karl"):
+        active(w.conn, person(name, nicknames=()))
+    for word in EVERYDAY:
+        answer(w, M1, word, is_name=False)
+    assert family.for_filter(w.conn)[1] == tuple(EVERYDAY)
+    text = " ".join(f"Morgen gibt es {word}!" for word in EVERYDAY)
+    assert sent(w.conn, text).texts == (text,)
+
+
+@pytest.mark.parametrize(
+    ("name", "words"),
+    [
+        ("Anna", {"Männchen", "Sandmännchen", "Strichmännchen"}),
+        ("Nina", {"Kaninchen", "Kaninchenstall"}),
+        ("Ada", {"Mädchen", "Mädchenabend"}),
+        ("Rose", {"Dornröschen"}),
+        ("Erna", {"Sternchen"}),
+    ],
+)
+def test_f1_the_price_some_names_keep_an_everyday_word_from_being_ordinary(
+    w: World, name: str, words: set[str]
+) -> None:
+    active(w.conn, person(name, nicknames=()))
+    for word in EVERYDAY:
+        answer(w, M1, word, is_name=False)
+    assert set(EVERYDAY) - set(family.for_filter(w.conn)[1]) == words
+
+
+def test_the_filter_is_asked_once_and_without_the_ordinary_words(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With them it would look at the ordinary words first, and only the second look would be left."""
+    answer(w, M1, "Rose", is_name=True)
+    for word in ("Röschenparty", "Halmaturnier"):
+        answer(w, M2, word, is_name=False)
+    asked: list[tuple[object, list[str]]] = []
+
+    def spy(run: str, pieces: list[Piece], **how: object) -> Filtered | NotSent:
+        asked.append((how["plain_words"], [n.name for n in how["names"]]))  # type: ignore[attr-defined]
+        return outgoing(run, pieces, **how)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(privacy, "outgoing", spy)
+    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    assert asked == [((), ["Rose"])]
+
+
+def test_a_confirmed_word_is_compared_as_the_filter_writes_it(w: World) -> None:
+    answer(w, M1, "Halma\u017fport", is_name=False)  # the old long s, which the filter writes as "s"
+    assert sent(w.conn, "Morgen ist Halma\u017fport").texts == ("Morgen ist Halmasport",)
 
 
 # E-1, E-2: the filter itself is asked, so its exceptions and its short forms count here too

@@ -366,4 +366,3 @@ def test_the_step_by_number_has_a_public_name(w: World) -> None:
     assert found is not None and (found[0].id, found[1].title, found[2].text) == (secret, "Geschenk", "Kerzen kaufen")
     assert memory.find_step(w.conn, M2, 2) is None
     assert memory.find_step(w.conn, M1, 3) is None
-    assert memory._step is memory.find_step  # until `confirm.py` (V8) uses the public name

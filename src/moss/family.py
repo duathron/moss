@@ -57,7 +57,7 @@ def _read(conn: sqlite3.Connection, viewer: memory.Viewer) -> tuple[tuple[privac
     if not memory.lists_intact(conn):
         raise Damaged
     try:
-        names = [_translated(name) for name in memory.names(conn)]
+        names = [translated(name) for name in memory.names(conn)]
         called, ordinary = memory.called_names(conn), memory.plain_words(conn, viewer)
         readable = all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary)))
     except sqlite3.Error as error:
@@ -154,6 +154,6 @@ def _letters(word: str) -> str:
     return "".join(filter(str.isalnum, privacy._fold(privacy._normalize(word))))
 
 
-def _translated(name: memory.Name) -> privacy.Name:
+def translated(name: memory.Name) -> privacy.Name:
     role = _ROLES[name.role or ""] if name.kind == "person" else ""
     return privacy.Name(_KINDS[name.kind], name.name, name.nicknames, role, name.born_on)

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
-from memory_world import DAY, TODAY, add, person, plan, rhythm, set_status, step
+from memory_world import DAY, TODAY, add, person, plan, rhythm, seen, set_status, step
 
 from moss import chat_plans, checkups, confirm, memory
 from moss.chat_plans import plan_text
@@ -47,7 +47,7 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
         "Du musst nichts beantworten. Es hilft mir aber:\n"
         "a) „Zu Hause oder woanders?“\n"
         "b) „Darf ein Kind etwas nicht essen?“\n"
-        "Einplanen: ja 2. Nicht einplanen: nein 2. Fragen beantworten: antwort 2: und dein Text."
+        "Einplanen: ja 2. Nicht einplanen: nein 2."
     )
 
 
@@ -55,7 +55,7 @@ def test_without_questions_and_guesses_nothing_is_said_about_them(conn: sqlite3.
     content = plan("Winterschuhe", steps=(step("Schuhe kaufen", due_fixed=True),))
     assert lines(conn, add(conn, content)) == [
         "Vorschlag 1, für euch beide: „Winterschuhe“, Do 11.02.",
-        "1 „Schuhe kaufen“, fest bis Mo 01.02.",
+        "1 „Schuhe kaufen“, bis Mo 01.02.",
         "Einplanen: ja 1. Nicht einplanen: nein 1.",
     ]
 
@@ -66,8 +66,8 @@ def test_without_questions_and_guesses_nothing_is_said_about_them(conn: sqlite3.
 @pytest.mark.parametrize(
     ("origin", "fixed", "word"),
     [
-        ("person", True, "fest bis"),
-        ("outlook", True, "fest bis"),
+        ("person", True, "“, bis"),
+        ("outlook", True, "“, bis"),
         ("text", True, "laut Text bis"),
         ("person", False, "etwa bis"),
         ("outlook", False, "etwa bis"),
@@ -79,7 +79,7 @@ def test_t1_each_step_says_where_its_day_comes_from(
 ) -> None:
     other = step("Zweiter", due_fixed=not fixed)  # each step has a mark of its own
     got = lines(conn, add(conn, plan(origin=origin, steps=(step("Erster", due_fixed=fixed), other))))
-    assert got[1] == f"1 „Erster“, {word} Mo 01.02."
+    assert got[1] == f"1 „Erster{word if word[0] == '“' else '“, ' + word} Mo 01.02."
     assert word not in got[2]
     assert "(„etwa“ heißt: von mir vorgeschlagen.)" in got
 
@@ -96,7 +96,7 @@ def test_t1_the_stored_origin_counts_and_not_the_length(conn: sqlite3.Connection
     long = plan("Kostüm bis 24.2.", steps=(step("Kostüm " + "x" * 190, due_fixed=True),))
     for content in (short, long):
         assert ", laut Text bis Mo 01.02." in lines(conn, add(conn, replace(content, origin="text")))[1]
-        assert ", fest bis Mo 01.02." in lines(conn, add(conn, content))[1]
+        assert ", bis Mo 01.02." in lines(conn, add(conn, content))[1]
 
 
 # T2: a day of the text that is in no step is stored by V5 as an open question
@@ -117,12 +117,21 @@ def test_t2_a_day_that_is_in_no_step_is_in_the_message(conn: sqlite3.Connection)
         "a) „Welches Kostüm?“",
         "c) „Wer kommt mit?“",
     ]
-    assert got[-1].endswith("Fragen beantworten: antwort 1: und dein Text.")
+    assert got[-1] == "Einplanen: ja 1. Nicht einplanen: nein 1."
 
 
 def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connection) -> None:
     text = "\n".join(lines(conn, add(conn, plan(questions=(MISSING,)))))
-    assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text and "antwort 1:" in text
+    assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text
+
+
+def test_the_command_for_answers_is_named_as_soon_as_it_works(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = add(conn, BIRTHDAY)
+    assert "antwort" in chat_plans._NOT_YET and "antwort" not in lines(conn, number)[-1]
+    monkeypatch.setattr(chat_plans, "_NOT_YET", frozenset())
+    assert lines(conn, number)[-1].endswith(" Fragen beantworten: antwort 1: …")
 
 
 def test_the_letter_finds_the_question_that_is_shown_with_it(conn: sqlite3.Connection) -> None:
@@ -289,6 +298,8 @@ def test_a_proposal_whose_day_is_over_has_no_text(
     until = None if end is None else TODAY + timedelta(days=end)
     number = add(conn, plan(target_on=TODAY + timedelta(days=target), end_on=until))
     assert (plan_text(conn, M1, number, NOW) is not None) is shown
+    if shown:
+        seen(conn, number)
     decided = confirm.answer(conn, M1, f"ja {number}", NOW).outcome  # the same line as for the yes
     assert decided == ("activated" if shown else "entry_past")
 

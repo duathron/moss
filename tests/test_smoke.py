@@ -20,7 +20,7 @@ from moss.__main__ import build_parser
 from moss.audit import record
 from moss.auth import Member, member_for
 from moss.channel import Inbound, Sender
-from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
@@ -440,11 +440,13 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
         "4 Fact Lena Muster",
         "5 Word Halskette",
     ]
-    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nnein 2\nja 1\n")
+    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nja\nja 1\nnein 2\nja 1\n")
     assert (second.returncode, second.stderr) == (0, b"")
-    assert second.stdout.decode() == (
-        UNKNOWN_TEXT
-        + "\nEingeplant: „Laternenfest“.\nGut, „Papiertonne“ merke ich mir nicht.\n"
+    before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
+    assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
+    _, _, after = rest.partition("Einplanen: ja 1. Nicht einplanen: nein 1.\n")
+    assert after == (
+        "Schreib bitte die Nummer dazu: ja 1.\nEingeplant: „Laternenfest“.\nGut, „Papiertonne“ merke ich mir nicht.\n"
         + "Unter dieser Nummer ist kein Vorschlag offen.\n"
     )
     c = sqlite3.connect(p)

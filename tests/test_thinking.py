@@ -1655,3 +1655,19 @@ def test_no_value_shows_its_content() -> None:
     ours = {t for t in vars(thinking).values() if isinstance(t, type) and t.__module__ == "moss.thinking"}
     assert {type(v) for v in values} | {*INSIDE, thinking.Back} == ours
     assert not any(word in repr(v) for v in values for word in ("Theater", "2026", "10, 10", "Schulstart"))
+
+
+@pytest.mark.parametrize(
+    ("text", "beside", "want"),
+    [
+        ("Baum kaufen", "Weihnachtsgeschenke", SHARED),  # tells nothing that the title does not
+        ("Kette für Jonas", "Weihnachtsgeschenke", (JONAS,)),
+        ("Kette für Rosine", "Weihnachtsgeschenke", UNCLEAR),  # an unknown word may be a parent
+        ("Kette für Jonas", "Geburtstag Mika", SHARED),
+        ("Geschenk für Jonas", "Geburtstag Mika", (JONAS,)),
+        ("Geschenk für Mika", "Geburtstag Mika", SHARED),
+        ("nichts verraten", "Fest mit Jonas", UNCLEAR),
+    ],
+)
+def test_f22_a_new_text_beside_a_shared_one(text: str, beside: str, want: tuple[Name, ...]) -> None:
+    assert thinking.gift_beside(text, [beside], NAMES) == want

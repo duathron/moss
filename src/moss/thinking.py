@@ -26,11 +26,12 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal
 
-from moss import claude, family, memory, privacy, scheduler
+from moss import auth, claude, family, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, wochenausblick
+from moss.store import person_of
 from moss.visible import is_visible, plain
 from moss.words import is_known
 
@@ -609,6 +610,43 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     return None if shared else _named(text, _NOT_CLEAR, reader.parents)
 
 
+def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name], others: Sequence[str] = ()) -> Receivers:
+    """`gift_for` for a text that comes to others which both parents may read already.
+
+    `beside` is read as one text with it: the title. `others` stand next to it, each on its own: the steps, the note.
+    Beside "Geschenk für Mika" the text "eins für Anna" is a present too, and moss cannot say more than that. None too
+    if the new text has no word for a present, names nobody who may be a parent and asks for no secret: then it tells
+    nothing that the others do not.
+    """
+    reader = _Reader(names)
+    new = reader.read(text, strict=True)
+    if not _is_about_a_present(new) and not new.parents():
+        return None
+    found = gift_for((*beside, text), names)
+    if found is not None:
+        return found
+    for other in (reader.read(one, strict=True) for one in others):
+        if any(_is_about_a_present(a) and _names_a_receiver(b) for a, b in ((new, other), (other, new))):
+            return UNCLEAR
+    return None
+
+
+def _is_about_a_present(text: _Text) -> bool:
+    return "G" in text.kinds or _SECRET.search(text.folded) is not None
+
+
+_TOO: Final = re.compile(r"\b(?:auch|ebenso|ebenfalls|eins|be?kommt|kriegt)\b|\beine[nrs]?(?= [!.?,])")
+
+
+def _names_a_receiver(text: _Text) -> bool:
+    """Can it go on with the present of another text: "eins für Anna", "Anna auch", "und Anna"? Not "Anna holt Saft"."""
+    if text.receivers():
+        return True
+    return "P" in text.kinds and (
+        _TOO.search(text.folded) is not None or re.fullmatch("[AP]+S", text.kinds) is not None
+    )
+
+
 def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str, day: Sequence[str] = ()) -> Receivers:
     """The same for a part of an answer of Claude: `claim` is its `geschenk_fuer`, with the name of the parent back.
 
@@ -1151,19 +1189,27 @@ def _today(now: int) -> date:
 
 
 def _member_of(conn: sqlite3.Connection, person: Name) -> int | None:
-    """Which member is this person? V9 stores that link; until then nobody is linked."""
+    """Which active parent is this person? None unless a parent has confirmed it, and for one of two equal names."""
+    names = memory._names(conn)
+    if sum(family.translated(name) == person for name in names.values()) != 1:
+        return None
+    for member, active in auth.parents(conn).items():
+        name = names.get(person_of(conn, member) or 0)
+        if active and name is not None and family.translated(name) == person:
+            return member
     return None
 
 
 def _givers(conn: sqlite3.Connection, receivers: Receivers, names: Sequence[Name]) -> tuple[int, ...]:
-    """The members who give these presents: for each parent who gets one, the other parent."""
+    """The members who give a present to these parents: whoever moss knows for certain not to get one.
+
+    So both parents have to be linked, not only the giver. Two entries can be one person (a change that waits for a yes,
+    a second entry): beside a receiver nobody is linked to, "the other parent" may be the receiver under an old name.
+    """
     members = {p: _member_of(conn, p) for p in _Reader(names).parents}
-    found = []
-    for receiver in receivers or ():
-        others = [member for person, member in members.items() if person != receiver]
-        if len(others) == 1 and others[0] is not None:
-            found.append(others[0])
-    return tuple(found)
+    if not receivers or not members.keys() >= set(receivers) or None in members.values():
+        return ()
+    return tuple(member for p, member in members.items() if p not in receivers and member is not None)
 
 
 # ---- the texts of a request ------------------------------------------------------------------------------------------
@@ -2149,10 +2195,9 @@ def _only_added(
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     questions = [(q, gift) for q, gift in marked if _key_text(q) not in asked]
-    title = base.title if base.title.startswith(_EXTENSION) else _EXTENSION + base.title
     plan = replace(
         base,
-        title=entry_title(title),
+        title=extension_title(base.title),
         origin=extension.origin if extension else thought.plan.origin,
         note=extension.note if extension else None,
         steps=tuple(step for step, _ in steps),
@@ -2212,6 +2257,11 @@ def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
 
 
 _EXTENSION: Final = "Ergänzung: "
+
+
+def extension_title(title: str) -> str:
+    """How a proposal is called that adds something to a running plan. One word in front is enough."""
+    return entry_title(title if title.startswith(_EXTENSION) else _EXTENSION + title)
 
 
 def _can_change(entry: Entry, today: date, now: int) -> bool:

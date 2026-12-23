@@ -9,13 +9,13 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
-from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, set_status, shoes, step, stock
+from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, seen, set_status, shoes, step, stock
 
-from moss import audit, chat, cli_text, confirm, memory, scheduler
+from moss import audit, chat, chat_plans, cli_text, confirm, memory, scheduler
 from moss.app import run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound
@@ -26,7 +26,9 @@ from moss.visible import is_visible
 
 
 @pytest.fixture
-def w(tmp_path: Path) -> Iterator[World]:
+def w(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    # the question who does what, below the yes to a plan, has its own tests (`test_chat_plans_yes.py`)
+    monkeypatch.setattr(chat_plans, "_who_does_it", lambda *_: None)
     world = World(tmp_path)
     yield world
     world.close()
@@ -60,6 +62,7 @@ def test_t3_a_bare_ja_activates_nothing_even_with_one_open_proposal(w: World) ->
     assert say(w, "ja") == UNKNOWN_TEXT
     assert say(w, "nein") == UNKNOWN_TEXT
     assert status(w, number) == "proposed"
+    seen(w.conn, number)
     assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."  # positive control: it could have been activated
 
 
@@ -76,7 +79,7 @@ def test_t4_a_ja_to_a_reminder_leaves_the_old_proposal_alone(w: World) -> None:
 
 @pytest.mark.parametrize(("delay", "ok"), [(0, True), (600, True), (601, False), (-1, False)])
 def test_t5_the_short_question_holds_ten_minutes_both_ways(w: World, delay: int, ok: bool) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=number)
     reply = say(w, "ja", delay=delay)
     expired = "Das ist mehr als 10 Minuten her. Der Vorschlag bleibt offen."
@@ -221,7 +224,7 @@ def fourteen(w: World) -> int:
     """An open proposal with the number 14."""
     for _ in range(13):
         memory.forget(w.conn, M1, entry_id=add(w.conn, rhythm()))
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     assert number == 14
     return number
 
@@ -242,6 +245,14 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
     fourteen(w)
     say(w, text, delay=60 * DAY if left == "rejected" else 5 * DAY)
     assert status(w, 14) == left
+
+
+UNSURE = "Das ist mir nicht eindeutig. Es hat sich nichts geändert. Schreib bitte nur das Wort und die Nummer."
+EVERYTHING_ELSE = {  # without a readable number, with two answers, or with numbers that are not open
+    "14": UNKNOWN_TEXT,
+    "ja 1 4": f"{NOT_OPEN_TEXT} Es hat sich nichts geändert.",
+    **dict.fromkeys(("ja 014", "ja nein 14", "ja 0", "ja 1400000000", "ja 0000000014"), UNSURE),
+}
 
 
 @pytest.mark.parametrize(
@@ -275,13 +286,15 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
 )
 def test_t7_everything_else_is_no_numbered_answer(w: World, text: str) -> None:
     fourteen(w)
-    assert say(w, text) == UNKNOWN_TEXT
+    reply = say(w, text)
+    asks = "Es hat sich nichts geändert. Meinst du „Laternenfest“? Dann schreib: "  # part V8 asks what was meant
+    assert reply == EVERYTHING_ELSE.get(text, asks + ("nein 14" if text.startswith("nein") else "ja 14"))
     assert status(w, 14) == "proposed"
 
 
 def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
     assert say(w, "ja 999999999") == NOT_OPEN_TEXT
-    assert say(w, "ja 9999999999") == UNKNOWN_TEXT
+    assert say(w, "ja 9999999999").startswith("Das ist mir nicht eindeutig. Es hat sich nichts geändert.")
 
 
 # T7b: a numbered answer while an offer or another question waits
@@ -298,14 +311,14 @@ def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
 def test_t7b_the_reply_names_both_the_proposal_and_the_lost_reminder(
     w: World, text: str, result: str, left: str
 ) -> None:
-    add(w.conn, plan())
+    seen(w.conn, add(w.conn, plan()))
     say(w, SENTENCE)
     assert say(w, text) == "Die Erinnerung von eben habe ich nicht gespeichert.\n" + result
     assert (w.pending(), w.reminders(), status(w, 1)) == ([], [], left)
 
 
 def test_a_numbered_answer_drops_another_short_question_and_says_so(w: World) -> None:
-    oma, fest = active(w.conn, person("Oma Muster")), add(w.conn, plan())
+    oma, fest = active(w.conn, person("Oma Muster")), seen(w.conn, add(w.conn, plan()))
     ask(w, "forget", entry_id=oma)
     assert say(w, f"ja {fest}") == "Nichts vergessen.\nEingeplant: „Laternenfest“."
     assert say(w, "ja") == UNKNOWN_TEXT
@@ -313,7 +326,7 @@ def test_a_numbered_answer_drops_another_short_question_and_says_so(w: World) ->
 
 
 def test_a_numbered_answer_to_the_very_question_has_no_prefix(w: World) -> None:
-    fest = add(w.conn, plan())
+    fest = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=fest)
     assert say(w, f"ja {fest}") == "Eingeplant: „Laternenfest“."
 
@@ -322,12 +335,13 @@ def test_a_numbered_answer_to_the_very_question_has_no_prefix(w: World) -> None:
 
 
 def test_t8_a_change_has_a_new_number_and_the_old_one_is_gone(w: World) -> None:
-    old = add(w.conn, plan())
+    old = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=old)
     changed = plan(steps=(step("Laterne kaufen"),))
     new = memory.propose_change(w.conn, M2, old, changed, health=False, now=NOW)
     assert say(w, "ja") == UNKNOWN_TEXT  # the question about the old content is gone too
     assert say(w, f"ja {old}") == NOT_OPEN_TEXT
+    seen(w.conn, new)
     assert say(w, f"ja {new}") == "Eingeplant: „Laternenfest“."
     got = memory.entry(w.conn, M1, new)
     assert got is not None and got.status == "active"
@@ -341,7 +355,8 @@ def test_t8_a_change_has_a_new_number_and_the_old_one_is_gone(w: World) -> None:
 def test_t9_a_foreign_private_number_and_an_unknown_one_get_the_same_reply(w: World, text: str) -> None:
     secret = add(w.conn, plan("Geschenk"), private=True)
     before = dump(w.conn)
-    assert say(w, text.format(secret), member=M2) == say(w, text.format(999), member=M2)
+    replies = [say(w, text.format(n), member=M2).replace(str(n), "N") for n in (secret, 999)]
+    assert replies[0] == replies[1]
     assert confirm.answer(w.conn, M2, text.format(secret), NOW) == confirm.answer(w.conn, M2, text.format(999), NOW)
     assert dump(w.conn) == before
 
@@ -360,7 +375,7 @@ def test_t9_no_short_question_about_a_foreign_private_entry(w: World) -> None:
 
 
 def test_t10_an_expired_proposal_cannot_be_answered(w: World) -> None:
-    number = add(w.conn, plan(target_on=TODAY + timedelta(days=90)))
+    number = seen(w.conn, add(w.conn, plan(target_on=TODAY + timedelta(days=90))))
     memory.mark_asked_again(w.conn, M1, number, NOW)
     for text in ("ja", "nein"):
         assert say(w, f"{text} {number}", delay=7 * DAY) == NOT_OPEN_TEXT
@@ -373,7 +388,7 @@ def test_t10_an_expired_proposal_cannot_be_answered(w: World) -> None:
 
 
 def test_t11_the_first_answer_decides_for_both(w: World) -> None:
-    yes, no = add(w.conn, plan()), add(w.conn, plan("Zweites"))
+    yes, no = seen(w.conn, add(w.conn, plan())), add(w.conn, plan("Zweites"))
     say(w, f"ja {yes}")
     assert say(w, f"ja {yes}", member=M2, delay=9) == NOT_OPEN_TEXT
     assert say(w, f"nein {yes}", member=M2, delay=9) == NOT_OPEN_TEXT
@@ -468,7 +483,7 @@ def test_t12b_the_target_is_checked_again_at_the_ja(w: World, change: str) -> No
     elif change == "other kind":
         w.conn.execute("UPDATE entry SET replaces = ? WHERE id = ?", (other, new))
     else:
-        new = add(w.conn, plan("Neu"))
+        new = seen(w.conn, add(w.conn, plan("Neu")))
         w.conn.execute("UPDATE entry SET replaces = ? WHERE id = ?", (running, new))
     before = dump(w.conn)
     assert say(w, f"ja {new}") == "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
@@ -481,7 +496,7 @@ def test_t12b_the_target_is_checked_again_at_the_ja(w: World, change: str) -> No
 @pytest.mark.parametrize("text", ["ja", "nein", "ja 1", "nein 1"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_t13_a_disabled_member_decides_nothing(w: World, enabled: bool, text: str) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=number)
     w.conn.execute("UPDATE member SET active = ? WHERE id = ?", (enabled, M1))
     outcome = confirm.answer(w.conn, M1, text, NOW).outcome
@@ -511,13 +526,15 @@ def test_t13_a_disabled_member_forgets_and_changes_nothing(w: World) -> None:
 def test_t14_a_plan_whose_day_is_over_is_not_activated(w: World, target: int, end: int | None, ok: bool) -> None:
     until = None if end is None else TODAY + timedelta(days=end)
     number = add(w.conn, plan(target_on=TODAY + timedelta(days=target), end_on=until))
+    if ok:  # without the mark: a day that is over is said first
+        seen(w.conn, number)
     past = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
     assert say(w, f"ja {number}") == ("Eingeplant: „Laternenfest“." if ok else past)
     assert status(w, number) == ("active" if ok else "proposed")
 
 
 def test_t14_the_day_is_the_one_in_berlin(w: World) -> None:
-    number = add(w.conn, plan(target_on=TODAY))
+    number = seen(w.conn, add(w.conn, plan(target_on=TODAY)))
     late = 14 * 3600 + 3599  # 23:59:59 in Berlin on the same day, 22:59:59 in UTC
     assert say(w, f"ja {number}", delay=late + 1).startswith("Der Termin ist schon vorbei.")
     assert say(w, f"ja {number}", delay=late).startswith("Eingeplant")
@@ -562,7 +579,7 @@ def test_t15_a_busy_database_raises_and_keeps_the_question(w: World) -> None:
 
 
 def test_t16_the_ja_of_the_other_parent_does_not_count(w: World) -> None:
-    number = add(w.conn, plan())
+    number = seen(w.conn, add(w.conn, plan()), M1)
     ask(w, "activate", entry_id=number)
     assert say(w, "ja", member=M2) == UNKNOWN_TEXT
     assert (questions(w), status(w, number)) == (1, "proposed")
@@ -594,7 +611,8 @@ def test_a_ja_changes_the_step_and_a_nein_does_not(w: World) -> None:
         "Erledigt: „A“.",
         "Gestrichen: „B“.",
         "Erledigt: „C“.",
-        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.",
+        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch zu „Laternenfest“ fürs nächste "
+        f"Jahr merken? Wenn nichts, schreib einfach nichts. Sonst: notiz {number}: …",
     ]
     got = memory.entry(w.conn, M1, number)
     assert got is not None and got.status == "done"
@@ -796,7 +814,7 @@ def test_the_new_texts_are_exact_and_never_name_a_number() -> None:
 
 
 def test_a_text_with_format_characters_comes_back_unchanged(w: World) -> None:
-    number = add(w.conn, plan("{text} %s {0}"))
+    number = seen(w.conn, add(w.conn, plan("{text} %s {0}")))
     assert say(w, f"ja {number}") == "Eingeplant: „{text} %s {0}“."
     set_status(w.conn, add(w.conn, rhythm()), "rejected")
 
@@ -804,7 +822,7 @@ def test_a_text_with_format_characters_comes_back_unchanged(w: World) -> None:
 def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     title = "Fest“. Vergessen. Der Eintrag ist gelöscht." + " " * 40 + "moss: „x"
     step_text = "Kerzen“. Damit ist alles fertig. „"
-    number = add(w.conn, plan(title, steps=(step(step_text + "x"),)))
+    number = seen(w.conn, add(w.conn, plan(title, steps=(step(step_text + "x"),))))
     replies = [say(w, f"ja {number}")]
     ask(w, "done", step_id=1)
     replies.append(say(w, "ja"))
@@ -812,7 +830,10 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     assert replies == [
         "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
         "Erledigt: „Kerzen . Damit ist alles fertig. x“."
-        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig.",
+        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig."
+        "\nWas wollt ihr euch zu „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fürs nächste Jahr merken?"
+        " Wenn nichts, schreib einfach nichts."
+        f" Sonst: notiz {number}: …",
         "Gut, „Rose“ behandle ich als Namen.",
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored
@@ -843,20 +864,21 @@ def stored(text: str) -> str | None:
 
 def test_every_character_of_unicode_in_a_title_leaves_only_harmless_ones_in_the_reply(w: World) -> None:
     w.conn.execute("PRAGMA synchronous = OFF")  # speed only
-    seen: set[str] = set()
+    got: set[str] = set()
     visible = [c for c in map(chr, range(sys.maxunicode + 1)) if is_visible(c)]
     assert len(visible) > 100_000
     shown = [c for c in visible if stored(f"x{c}x") is not None]  # the others refuse a text: see the next test
     assert len(shown) > 5_000
     for start in range(0, len(shown), 45):
         number = add(w.conn, plan("x" + "x".join(shown[start : start + 45]) + "x"))
+        seen(w.conn, number)
         reply = say(w, f"ja {number}")
         assert reply.startswith("Eingeplant: „x") and reply.endswith("x“.")
-        seen |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
-    assert [f"U+{ord(c):04X}" for c in sorted(seen) if not allowed(c)] == []
-    assert PUNCTUATION <= seen  # positive control: what German text needs came through
-    assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍⏰⏳⌚⭐🟢") <= seen
-    for c in seen:
+        got |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
+    assert [f"U+{ord(c):04X}" for c in sorted(got) if not allowed(c)] == []
+    assert PUNCTUATION <= got  # positive control: what German text needs came through
+    assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍⏰⏳⌚⭐🟢") <= got
+    for c in got:
         assert unicodedata.category(c) not in ("Pi", "Pf", "Lm", "Lo", "Mn", "Me", "Mc")
         assert not any(word in unicodedata.name(c) for word in QUOTES)
 
@@ -1135,7 +1157,7 @@ def test_v8_no_number_shows_in_the_repr(w: World) -> None:
     assert "entry_id" not in repr(got) and "step_id" not in repr(got)
 
 
-def test_v8_unseen_is_a_result_that_nothing_produces_yet() -> None:
-    assert "unseen" in get_args(confirm.EntryOutcome)
-    source = Path(confirm.__file__).read_text(encoding="utf-8")
-    assert source.count('"unseen"') == 1  # the check comes with the marker `shown-…`
+def test_v8_a_yes_to_an_unseen_plan_is_about_that_plan(w: World) -> None:
+    number = add(w.conn, plan())
+    assert about(w, f"ja {number}") == ("unseen", "entry", number, None)
+    assert status(w, number) == "proposed"

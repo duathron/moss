@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import date, time
 from typing import Any
 
-from confirm_world import M1, NOW
+from confirm_world import M1, M2, NOW
 
 from moss import memory
 from moss.memory import Content, Fact, Plan, Rhythm, Step, Stock, Word
@@ -59,6 +59,13 @@ def add(
 ) -> int:
     number = memory.propose(conn, content, created_by=by, private=private, health=health, now=now)
     assert number is not None
+    return number
+
+
+def seen(conn: sqlite3.Connection, number: int, *members: int) -> int:
+    """These parents (else both) have been shown this plan in full: only then their yes counts."""
+    for member in members or (M1, M2):
+        memory.set_marker(conn, f"shown-{member}-{number}", "2027-01-15")
     return number
 
 

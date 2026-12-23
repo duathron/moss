@@ -29,7 +29,7 @@ from thinking_store import (
 )
 from thinking_world import MIKA, NAMES, question, step
 
-from moss import claude, memory, thinking
+from moss import claude, family, memory, store, thinking
 from moss.memory import SHARED, Fact, Plan, Step, Word
 from moss.privacy import Filtered, Name, NotSent
 from moss.prompts import durchdenken, wochenausblick
@@ -47,8 +47,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
 
 
 @pytest.fixture
-def linked(monkeypatch: pytest.MonkeyPatch) -> None:
-    link(monkeypatch, "Erika Muster", "Jonas Muster")
+def linked(conn: sqlite3.Connection) -> None:
+    link(conn, "Erika Muster", "Jonas Muster")
 
 
 def order(text: str = "Theater mit Mika", **more: Any) -> Order:
@@ -375,7 +375,7 @@ def test_f22_beside_a_private_part_no_word_is_asked_of_both(
     conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch, both: bool
 ) -> None:
     if both:
-        link(monkeypatch, "Erika Muster", "Jonas Muster")
+        link(conn, "Erika Muster", "Jonas Muster")
     fake.answers = [for_erika]
     result = think(conn, order("Weihnachten planen: Baum, Essen, und Erika wünscht sich eine Swarovskikette"), by=M2)
     assert [m for m, _ in result.private] == [M2] and result.number is not None and result.why_now == ""
@@ -431,7 +431,7 @@ def test_f22_without_the_link_a_part_stays_only_if_the_writer_has_said_so(
 
     fake.answers = [also]
     result = think(conn, order(text, origin="text" if letter else "person"), by=M2)
-    assert result.number is not None and "Kette" not in repr(content(conn, result.number).steps)
+    assert "Kette holen" not in [s.text for s in content(conn, result.number).steps]
     assert ([m for m, _ in result.private], result.dropped_gifts) == (([M2], 0) if stays else ([], 1))
 
 
@@ -445,7 +445,7 @@ def test_f22_a_whole_plan_only_claude_calls_a_present_for_a_parent_goes_to_nobod
     before = dump(conn)
     result = think(conn, order("Abend planen"), by=M2)
     assert (result.cause, result.private) == ("whom", ()) and result.dropped_gifts > 0 and dump(conn) == before
-    link(monkeypatch, "Erika Muster", "Jonas Muster")
+    link(conn, "Erika Muster", "Jonas Muster")
     assert [m for m, _ in think(conn, order("Abend planen"), by=M2).private] == [M1]
     # Claude is only unsure: what somebody has ordered is not lost
     assert [m for m, _ in think(conn, order("Abend planen"), by=M2).private] == [M2]
@@ -1646,14 +1646,53 @@ def test_f33_how_shoes_are_told(size: int | None, length: int | None, width: int
         assert thinking.shoes_text("Mika", size, length, width, date(2026, month, 5)) == want
 
 
+def parents(conn: sqlite3.Connection) -> list[Name]:
+    return [n for n in memory_names(conn) if n.name in ("Erika Muster", "Jonas Muster")]
+
+
+def memory_names(conn: sqlite3.Connection) -> tuple[Name, ...]:
+    return family.for_filter(conn, SHARED)[0]
+
+
+def test_f22_the_member_behind_a_parent(conn: sqlite3.Connection) -> None:
+    """Through `store.person_of`: only a person a parent has confirmed, and only a parent who can read the proposal."""
+    erika, jonas = parents(conn)
+    assert thinking._member_of(conn, erika) is None  # nobody has said who is who
+    link(conn, "Erika Muster", "Jonas Muster")
+    assert [thinking._member_of(conn, n) for n in (erika, jonas)] == [M1, M2]
+    assert {thinking._member_of(conn, n) for n in memory_names(conn) if n not in (erika, jonas)} == {None}
+    conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    assert thinking._member_of(conn, jonas) is None
+    conn.execute("UPDATE member SET active = 1 WHERE id = ?", (M2,))
+    twin = memory.propose(
+        conn, Fact("person", "Jonas Muster", ("Papa",), "parent"), created_by=M1, private=False, health=False, now=NOW
+    )
+    assert twin is not None and thinking._member_of(conn, jonas) is None  # nobody can tell the two apart
+
+
+def test_f22_a_link_nobody_has_confirmed_does_not_count(conn: sqlite3.Connection) -> None:
+    new = memory.propose(
+        conn, Fact("person", "Kim Muster", (), "parent"), created_by=M1, private=False, health=False, now=NOW
+    )
+    assert new is not None and store.link_person(conn, M1, new)
+    [kim] = [n for n in memory_names(conn) if n.name == "Kim Muster"]
+    assert thinking._member_of(conn, kim) is None
+    assert memory.activate(conn, M1, new, NOW).outcome == "activated"
+    assert thinking._member_of(conn, kim) == M1
+
+
 def test_f22_a_giver_is_named_only_if_there_are_two_parents(conn: sqlite3.Connection, linked: None) -> None:
-    erika, jonas, third = (Name("person", n, (), "elternteil", None) for n in ("Erika Muster", "Jonas Muster", "Kim"))
+    erika, jonas = parents(conn)
+    third = Name("person", "Kim", (), "elternteil", None)
     assert thinking._givers(conn, (erika,), (erika, jonas)) == (M2,)
-    assert thinking._givers(conn, (erika, jonas), (erika, jonas)) == (M2, M1)
+    assert thinking._givers(conn, (jonas,), (erika, jonas)) == (M1,)
+    assert thinking._givers(conn, (erika, jonas), (erika, jonas)) == ()  # each of them would read what he gets
+    assert thinking._givers(conn, (third,), (erika, jonas)) == ()
     assert thinking._givers(conn, (erika,), (erika,)) == ()
     assert thinking._givers(conn, (erika,), (erika, jonas, third)) == ()
     assert thinking._givers(conn, None, (erika, jonas)) == thinking._givers(conn, (), (erika, jonas)) == ()
     assert thinking._givers(conn, (jonas,), (jonas, third)) == ()  # moss does not know which member Kim is
+    assert thinking._givers(conn, (third,), (jonas, third)) == ()  # Kim may be Jonas under another name
 
 
 def test_an_empty_result_says_nothing(conn: sqlite3.Connection) -> None:

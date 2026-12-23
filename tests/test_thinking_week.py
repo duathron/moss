@@ -346,10 +346,17 @@ def test_f24_what_nobody_judged_is_named_too(conn: sqlite3.Connection, fake: Fak
 
 
 def test_f24_a_pick_that_is_over_costs_no_call(conn: sqlite3.Connection, fake: Fake) -> None:
-    gone, running = TODAY - timedelta(days=1), Event(TODAY - timedelta(days=1), TODAY, "Turnfest")
-    assert pick(conn, Event(gone, None, "Turnfest")) == thinking.Result("over") and fake.sent == []
+    gone = TODAY - timedelta(days=1)
+    for last in (None, TODAY, SOON):  # a period that has begun too: the store takes no plan for it
+        assert pick(conn, Event(gone, last, "Turnfest")) == thinking.Result("over") and fake.sent == []
     fake.answers = ["net"]
-    assert pick(conn, running).cause == "net"
+    assert pick(conn, Event(TODAY, None, "Turnfest")).cause == "net"
+
+
+def test_f24_what_has_begun_is_not_judged(conn: sqlite3.Connection) -> None:
+    begun = CalendarEntry(TODAY - timedelta(1), SOON, "Ferien")
+    found = week(conn, begun, CalendarEntry(TODAY, SOON, "Turnfest"))
+    assert titles(e for b in found.blocks for e in b.events) == ["Turnfest"] and found.rest == ()
 
 
 # ---- F25: not every week the same
@@ -598,3 +605,130 @@ def test_with_a_damaged_memory_nothing_is_sent_and_the_cause_says_so(conn: sqlit
     assert thinking.refine(conn, DOOR, number, (), (), asked_by=M1, now=NOW) == thinking.Result("memory")
     assert pick(conn, event).cause == "memory" and reasons([pick(conn, event).leftover]) == [("Turnfest", "unjudged")]
     assert fake.sent == [] and dump(conn) == before
+
+
+def test_f33_the_event_itself_is_no_other_event(conn: sqlite3.Connection, fake: Fake) -> None:
+    fake.answers = [answer(zieltag="2027-02-01")]
+    pick(conn, Event(SOON, None, "Theater"), on("Theater"), on("Flohmarkt"))
+    others = [t for t in fake.sent[-1].texts if t.startswith(thinking.OTHER_EVENT)]
+    assert others == ["Anderer Termin: Flohmarkt, Montag, 01.02.2027"]
+
+
+# ---- rows of the mutation sweep
+
+
+def test_empty_values_say_nothing() -> None:
+    assert Judged() == Judged(None, (), (), (), (), 0, (), 0, {})
+
+
+def test_f38_two_entries_are_halved_too_and_no_half_again(conn: sqlite3.Connection, fake: Fake) -> None:
+    (block,) = week(conn, *many(2)).blocks
+    fake.answers = ["timeout"]
+    halves = judge(conn, block).halves
+    assert [(len(half.events), half.halved) for half in halves] == [(1, True), (1, True)]
+
+
+def test_f25_every_plan_and_every_entry_has_its_own_number(conn: sqlite3.Connection, fake: Fake) -> None:
+    for n in range(70):
+        add(conn, plan(f"Plan {n}"))
+    views = thinking._views(conn, NOW)
+    assert len(views[SHARED]) == 70 and max(views[SHARED]) < 0
+    calendar = many(70)
+    fake.answers = [outlook_answer(*(idea(e.title, zieltag=e.day.isoformat()) for e in (calendar[0], calendar[64])))]
+    judged = judge(conn, Block((), with_ideas=True), *calendar)
+    assert judged.ideas == () and judged.dropped_ideas == {"repeat": 2}
+
+
+def test_f25_a_plan_is_found_under_the_first_and_under_the_last_number(conn: sqlite3.Connection, fake: Fake) -> None:
+    set_status(conn, add(conn, plan("Oper")), "rejected")
+
+    def same(sent: Filtered) -> dict[str, Any]:
+        (number,) = [n for n, t in enumerate(sent.texts, 1) if "Oper" in t]
+        where.append((number, len(sent.texts)))
+        return outlook_answer(idea("Etwas anderes", zieltag="2027-02-20", gleich_wie=number))
+
+    where: list[tuple[int, int]] = []
+    fake.answers = [same, same]
+    assert judge(conn, Block((), with_ideas=True)).dropped_ideas == {"repeat": 1}
+    conn.execute("DELETE FROM entry WHERE kind = 'fact'")
+    assert judge(conn, Block((), with_ideas=True)).dropped_ideas == {"repeat": 1}
+    assert where[0][0] == where[0][1] > 1 and where[1] == (1, 1)
+
+
+def test_f25_a_birthday_is_planned_only_on_its_day_and_for_its_person() -> None:
+    names, day = (MIKA, ERNA), date(2027, 2, 13)
+    event = Event(day, None, "Geburtstag von Oma Erna")
+
+    def planned(title: str, first: date, last: date | None = None) -> bool:
+        return thinking._is_planned(event, {-1: thinking.Known(title, "Feier", first, last, "planned")}, names)
+
+    assert planned("Feier zu Oma Ernas Geburtstag", day)
+    assert planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1), day + timedelta(1))
+    assert not planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1))
+    assert not planned("Feier zu Mikas Geburtstag", day)
+    assert not planned("Feier", day)
+
+
+def test_f22_the_title_of_an_idea_counts_also_if_claude_calls_it_no_present(conn: sqlite3.Connection) -> None:
+    present = thinking.Idea("Geschenk für Erika", "Fest", "occasion", SOON, "", None, None)
+    names = (ERIKA, MIKA)
+    assert thinking._leftover(conn, present, "no_room", names) == Leftover("Geschenk für Erika", SOON, "no_room", ())
+    assert thinking._leftover(conn, replace(present, title="Tee"), "health", names).only_for is None
+
+
+@pytest.mark.usefixtures("linked")
+def test_f22_an_idea_can_turn_out_to_be_a_present(conn: sqlite3.Connection, fake: Fake) -> None:
+    fake.answers = [
+        lambda sent: answer(step("Kette holen", "2027-02-01"), fragen=[], geschenk_fuer=tag(sent, "Erika Muster"))
+    ]
+    what = thinking.Idea("Ausflug", "Ausflug", "occasion", date(2027, 2, 20), "", None, None)
+    result = pick(conn, what, on("Essen mit Erika"))
+    assert [member for member, _ in result.private] == [M2] and result.number is None
+
+
+def test_f27_a_pick_without_an_answer_says_only_that(conn: sqlite3.Connection, fake: Fake) -> None:
+    fake.answers = ["net"]
+    event = Event(SOON, None, "Theater")
+    assert pick(conn, event) == thinking.Result("net", leftover=Leftover("Theater", SOON, "unjudged", None))
+
+
+def test_f13_a_pick_has_the_note_of_last_year_once(conn: sqlite3.Connection, fake: Fake) -> None:
+    fake.answers = [answer(zieltag="2027-02-01")] * 3
+    pick(conn, Event(SOON, None, "Theater"))
+    assert thinking.LITTLE_KNOWN in fake.sent[-1].texts
+    set_status(conn, add(conn, plan("Oper", note="Früher anfangen.")), "done")
+    pick(conn, Event(SOON, None, "Oper"))
+    assert thinking.MORE_KNOWN in fake.sent[-1].texts and fake.sent[-1].texts.count("Früher anfangen.") == 1
+    set_status(conn, add(conn, plan("Zirkus", note="Danach zum Zahnarzt.")), "done")
+    pick(conn, Event(SOON, None, "Zirkus"))
+    assert thinking.LITTLE_KNOWN in fake.sent[-1].texts and not any(
+        "Erledigt: Zirkus" in t for t in fake.sent[-1].texts
+    )
+
+
+def test_f39_a_word_of_the_calendar_is_asked_of_both_and_is_no_health(conn: sqlite3.Connection, fake: Fake) -> None:
+    (block,) = week(conn, on("Treffen mit Knuffke")).blocks
+    fake.answers = [verdicts(("Treffen", YES))]
+    judge(conn, block)
+    (word,) = memory.entries(conn, SHARED, "word", "proposed")
+    assert not word.health and not word.private and word.created_by is None
+
+
+@pytest.mark.usefixtures("linked")
+def test_f22_an_idea_for_one_parent_that_claude_then_gives_the_other(conn: sqlite3.Connection, fake: Fake) -> None:
+    """Whom it is for is not clear any more, so nobody may be told."""
+    present = thinking.Idea("Ausflug", "Ausflug", "occasion", SOON, "", None, (ERIKA,))
+    for name, cause in (("Jonas Muster", "whom"), ("Erika Muster", None)):
+        fake.answers = [
+            lambda sent, name=name: answer(step("Karten holen", "2027-02-01"), fragen=[], geschenk_fuer=tag(sent, name))
+        ]
+        result = pick(conn, present, on("Essen mit Erika"), on("Essen mit Jonas"))
+        assert result.cause == cause and [m for m, _ in result.private] == ([M2] if cause is None else [])
+
+
+@pytest.mark.usefixtures("linked")
+def test_f22_a_present_stays_secret_if_claude_calls_it_none(conn: sqlite3.Connection, fake: Fake) -> None:
+    present = thinking.Idea("Ausflug", "Ausflug", "occasion", SOON, "", None, (ERIKA,))
+    fake.answers = [answer(step("Karten holen", "2027-02-01"), fragen=[])]
+    result = pick(conn, present)
+    assert result.is_secret and result.number is None and [m for m, _ in result.private] == [M2]

@@ -61,7 +61,7 @@ def test_f40_a_hidden_day_leaves_as_a_placeholder_and_stands_in_the_text(
 
 
 def test_f40_title_day_steps_and_order_leave_and_nothing_else(conn: sqlite3.Connection, fake: Fake) -> None:
-    steps = (step("Karten kaufen", status="open"), step("Programm lesen", status="open"))
+    steps = tuple(step(text, status="open") for text in ("Karten kaufen", "Programm lesen", "Taxi rufen"))
     number = active(
         conn, plan("Theater mit Mika", steps=steps, questions=("Wer geht mit?",), note="Karten waren teuer")
     )
@@ -72,6 +72,7 @@ def test_f40_title_day_steps_and_order_leave_and_nothing_else(conn: sqlite3.Conn
     assert fake.sent[-1].texts == (
         "Das Vorhaben: Theater mit KIND_1, Samstag, 20.02.2027",
         "Schritt: Karten kaufen, erledigt",
+        "Schritt: Taxi rufen, offen",
         "Auftrag der Eltern:",
         "Schreib die Einladung",
     )
@@ -83,7 +84,9 @@ def test_f40_title_day_steps_and_order_leave_and_nothing_else(conn: sqlite3.Conn
         (written("x" * 2000), None),
         (written("x" * 2001), "answer"),
         (written(""), "answer"),
+        (written("x"), None),
         (written("Kommt", "x" * 2000), None),
+        (written("Kommt", "x" * 1000, "y" * 999), None),
         (written("Kommt", "x" * 1000, "y" * 1000), "answer"),
         (written("Hallo KIND_7"), "answer"),
         (written("Hallo", "Adresse von KIND_7"), "answer"),
@@ -114,6 +117,13 @@ def test_f40_a_private_plan_a_check_up_and_health_send_nothing(conn: sqlite3.Con
     assert prepare(conn, rejected) == Prepared("over")
     assert prepare(conn, 99_999) == Prepared("unknown")
     assert fake.sent == []
+
+
+def test_f40_a_period_that_has_begun_is_not_over(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, plan())
+    conn.execute("UPDATE plan SET target_on = '2027-01-10', end_on = '2027-02-15' WHERE entry_id = ?", (number,))
+    fake.answers = [written()]
+    assert prepare(conn, number).cause is None
 
 
 def test_f27_a_text_that_fails_has_the_cause(conn: sqlite3.Connection, fake: Fake) -> None:

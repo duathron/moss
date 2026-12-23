@@ -21,6 +21,7 @@ from thinking_world import (
     JONAS,
     MIKA,
     NAMES,
+    PRACTICE,
     TODAY,
     idea,
     outlook_answer,
@@ -840,6 +841,17 @@ def test_f12_a_number_in_front_of_a_unit_is_no_day(unit: str) -> None:
     assert thinking.days_in("ab 1.5 Anmeldung", TODAY)
 
 
+def test_f35_only_a_day_to_come_is_missing() -> None:
+    order = replace(THEATER, order="Am 13.9.2026, 14.9.2026 und 15.9.2026 war oder ist etwas")
+    assert (TODAY.month, TODAY.day) == (9, 14) and good(order).missing == (TODAY + timedelta(1),)
+
+
+def test_f15_the_step_for_questions_stands_only_alone() -> None:
+    running = replace(THEATER, confirmed=True)
+    assert [s.text for s in good(running).plan.steps] == ["Karten kaufen"]
+    assert [s.text for s in good(running, schritte=[]).plan.steps] == ["Offene Fragen klären"]
+
+
 def test_f12_the_given_days_are_days() -> None:
     subject = Subject(origin="person", order="Anmeldung bis 1.10.", fixed_days=(NOV_6,))
     assert thinking.given_days(subject, TODAY) == {date(2026, 10, 1), NOV_6}
@@ -889,6 +901,233 @@ def test_f22_the_table(rule: str) -> None:
 )
 def test_f22_for_whom_a_present_is(text: str, claim: str, want: tuple[Name, ...]) -> None:
     assert thinking.claimed_gift([text], NAMES, claim) == want
+
+
+SECRETS = (
+    *("Das bleibt geheim, Erika", "Heimlich mit Erika treffen", "Erika bitte nichts verraten", "Wer verrät es Erika?"),
+    *("Psst, Erika", "Kein Wort zu Erika", "Erika darf es nicht wissen", "Erika soll nichts wissen"),
+    *("Erika soll nichts von dem ganzen Plan wissen", "Dass Erika nichts weiß", "Erika soll nichts erfahren"),
+    *("Damit Erika nichts erfährt", "Erika soll nichts bemerken", "Erika soll nichts merken"),
+    *("Erika soll nichts mitbekommen", "Erika soll nichts mitkriegen", "Erika hat nichts mitgekriegt"),
+    *("Erika nichts sagen", "Erika nichts gesagt", "Erika nichts weitersagen", "Erika nichts erzählen"),
+    *("Erika soll nichts sehen", "Dass ihr nichts seht, Erika", "Damit Erika nichts sieht", "Erika soll nichts ahnen"),
+    *("Erika weiß noch nichts", "Erika weiß bisher davon noch nichts", "Erika ahnt noch nichts"),
+    *("Erika sagen wir nichts", "Sag Erika bitte noch nichts", "Sag es Erika nicht"),
+    *("Erika bekommt davon nichts mit", "Erika kriegt nichts mit", "Erika bekommt bisher davon noch nichts mit"),
+    *("Erika bekommt es nicht mit", "Erika bekommt nichts davon mit"),
+)
+
+
+@pytest.mark.parametrize("text", SECRETS)
+def test_f22_each_word_for_a_secret_beside_a_parent(text: str) -> None:
+    assert thinking.gift_for([text], NAMES) == UNCLEAR
+    if not text.startswith(("Psst", "Dass ihr")):  # there an unknown word or "ihr" may be a parent too
+        assert thinking.gift_for([text.replace("Erika", "Mika")], NAMES) is SHARED
+
+
+@pytest.mark.parametrize("text", ["Erika kauft nichts", "Erika weiß den Weg", "Nichts vergessen, Erika", "Erika sagen"])
+def test_f22_words_that_are_near_a_secret(text: str) -> None:
+    assert thinking.gift_for([text], NAMES) is SHARED
+
+
+@pytest.mark.parametrize(
+    "word",
+    "Schenkel Schenkels Schenkeln Oberschenkel Unterschenkel ausschenken ausgeschenkt einschenken eingeschenkt".split(),
+)
+def test_f22_a_thigh_and_a_drink_are_no_present(word: str) -> None:
+    assert thinking.gift_for([f"Etwas {word}"], NAMES) is SHARED
+    assert thinking.gift_for([f"Etwas {word} und Geschenk"], NAMES) == UNCLEAR
+
+
+OWN_DAYS = (
+    *(f"Erikas {day}" for day in ("Geburtstag", "Namenstag", "Ehrentag", "Party", "Feier", "Fest", "Jubiläum")),
+    *("Wegen Erikas Festes", "Erika und ihre Feste", "Erika bei Festen", "Erikas Fests", "Erika geb. 20.6."),
+    *("Erika wird 40", "Ich werde 40, Erika", "Erika wurde 40", "Erikas 40. steht an", "Mika wird 7 mit Erika"),
+    *("Silberhochzeit", "Silberne Hochzeit", "Goldene Hochzeit", "Hochzeitsjubiläum", "Muttertag", "Vatertag"),
+    *("Geburtstag der Frau", "Geburtstag von der Frau", "Geburtstag des Mannes", "Geburtstag von dem Mann"),
+    *("Geburtstag vom Mann", "Hochzeitstag", "Jahrestag", "Kennenlerntag", "Valentinstag"),
+)
+OTHER_DAYS = (
+    *("Kindergeburtstag mit Erika", "Feiertag mit Erika", "Erikas Festplatte", "Erika kommt bis 10. Januar"),
+    *("Erikas 10.10. mit Mika", "Erika wird Trainerin", "Hochzeit von Mika", "Geburtstag", "Fest"),
+)
+
+
+@pytest.mark.parametrize(("day", "own"), [*((d, True) for d in OWN_DAYS), *((d, False) for d in OTHER_DAYS)])
+def test_f22_each_word_for_the_day_of_a_parent(day: str, own: bool) -> None:
+    want = UNCLEAR if own else SHARED
+    assert thinking.claimed_gift(["Geschenk besorgen"], NAMES, ELSE, day=[day]) == want
+
+
+@pytest.mark.parametrize("day", ["Muttertag", "Vatertag", "Hochzeitstag"])
+def test_f22_a_present_for_such_a_day_is_for_a_parent(day: str) -> None:
+    assert thinking.claimed_gift([f"Geschenk zum {day}"], NAMES, ELSE) == UNCLEAR
+
+
+@pytest.mark.parametrize("word", "dich mich dir mir Frau Herr Herrn Mann beide beiden mein unser ihre".split())
+def test_f22_a_word_that_may_be_a_parent_behind_the_receiver(word: str) -> None:
+    assert thinking.gift_for([f"Geschenk für Mika, {word} fragen"], NAMES) == UNCLEAR
+    assert thinking.gift_for([f"Geschenk für Mika, morgen {word}"], NAMES) == UNCLEAR
+    assert thinking.gift_for(["Geschenk für Mika, morgen fragen"], NAMES) is SHARED
+
+
+@pytest.mark.parametrize("word", ["Haus", "Kuchen"])
+def test_f8_a_word_that_is_a_listed_name(word: str) -> None:
+    assert not thinking._may_be_a_name(word, False, ()) and thinking._may_be_a_name(word, False, (word.casefold(),))
+
+
+@pytest.mark.parametrize("word", "Oma Opa Omi Opi Tante Onkel Frau Herr Familie Dr".split())
+def test_f8_a_word_for_kin_may_be_a_name(word: str) -> None:
+    assert thinking._may_be_a_name(word, False, ()) and not thinking._may_be_a_name("Kuchen", False, ())
+    person = Name("person", f"{word} Berta", (), "verwandte", None)  # so "Berta" is hers, but the word alone is not
+    assert [w for form in thinking._called(person) for w in form if len(form) == 1] == ["Berta"]
+    assert thinking._has_birthday(f"Geburtstag von {word} Berta", person)
+    assert not thinking._has_birthday(f"Geburtstag von {word} Hilde", person)
+
+
+BIRTHDAY = date(2026, 11, 4)  # of Mika, and here of three others
+SAME_DAY = (
+    Name("person", "Opa Hans Peters", ("Kleine Maus", "Zwockel", "Knuffel Zwockel"), "verwandte", BIRTHDAY),
+    Name("person", "Erika", (), "elternteil", BIRTHDAY),
+    Name("person", "Max", ("Keks",), "bekannt", None),
+)
+
+
+@pytest.mark.parametrize(
+    ("title", "is_his"),
+    [
+        *((f"Geburtstag {form}", True) for form in ("Mika", "Hans", "Hans Peters", "Kleine Maus", "Knuffel Zwockel")),
+        *((f"{form} hat Geburtstag", True) for form in ("Mama", "Mami", "Mutti", "Papa", "Papi", "Vati")),
+        ("Geburtstag Mika, abends feiern", True),
+        ("Geburtstag Mika, Oma backt", True),
+        ("Mikas 5. Geburtstag", True),
+        ("Geburtstag", False),
+        ("Mika feiert", False),
+        ("Geburtstag Oma Erna", False),  # on another day
+        ("Geburtstag Mika und Keks", False),  # an ordinary word, but here somebody is called so
+        ("Geburtstag Mika und Kühn", False),  # a name, though there is such a word in small letters
+        ("Geburtstag Mika und Paul", False),
+    ],
+)
+def test_f8_the_calendar_has_a_birthday_that_moss_has_stored(title: str, is_his: bool) -> None:
+    assert thinking.is_stored_birthday(Event(BIRTHDAY, None, title), (*NAMES, *SAME_DAY)) is is_his
+
+
+def test_f8_mama_is_a_parent_and_a_title_is_no_part_of_a_name() -> None:
+    assert not thinking.is_stored_birthday(Event(BIRTHDAY, None, "Mama hat Geburtstag"), NAMES)
+    assert thinking._called(PRACTICE) == [["Dr", ".", "Fuchs"], ["Fuchs"]]
+
+
+def test_no_value_can_be_changed() -> None:
+    values = [
+        v for v in vars(thinking).values() if hasattr(v, "__dataclass_params__") and v.__module__ == "moss.thinking"
+    ]
+    assert len(values) > 15 and all(v.__dataclass_params__.frozen and not v.__dataclass_params__.repr for v in values)
+
+
+@pytest.mark.parametrize(
+    ("day", "own"),
+    [
+        # the feast is Mika's if he stands right there, and then nobody else within two words, across any sign
+        ("Geburtstag vom Mika planen und Jonas fragen", False),
+        ("Geburtstag Mika, danach Jonas abholen", True),
+        ("Mikas Geburtstag heute planen, Jonas fragen", False),
+        ("Erika fragen wegen Mika: Geburtstag", True),
+        ("Jonas, Mika Geburtstag", True),
+        ("Jonas. Mika Geburtstag", True),
+        ("Geburtstag Mika. Jonas kommt", True),
+        ("Geburtstag Mika, Jonas kommt", True),
+        ("Jonas kommt, Mika wird 7", True),
+        ("Kuchen für den Geburtstag Mika backen und Jonas fragen", False),
+        ("Papageschenk zum Geburtstag", True),
+    ],
+)
+def test_f22_a_feast_is_that_of_somebody_else_only_if_no_parent_is_near(day: str, own: bool) -> None:
+    want = UNCLEAR if own else SHARED
+    assert thinking.claimed_gift(["Geschenk besorgen"], NAMES, ELSE, day=[day]) == want
+
+
+def test_f22_an_unknown_name_near_a_feast_may_be_the_missing_parent() -> None:
+    one = tuple(n for n in NAMES if n is not ERIKA)
+    for text, want in (
+        ("Geburtstag Mika. Anna kommt", UNCLEAR),
+        ("Geburtstag Mika, danach kommt dann wohl Anna", SHARED),
+    ):
+        assert thinking.claimed_gift(["Geschenk für Mika"], one, ELSE, day=[text]) == want
+
+
+@pytest.mark.parametrize(
+    ("title", "part", "tells"),
+    [
+        ("Konzertkarten", "Ein Konzert", True),
+        ("Ein Konzert", "Konzertkarten", True),
+        ("Ein Bett", "Unter das Bett legen", True),  # four letters are enough
+        ("Ein Tee", "Tee kochen", False),
+        ("Plan 2027", "Karten 2027", False),
+        ("Ein Wiedersehen", "Wieder anrufen", False),  # "wieder" tells nothing, so its beginning does not either
+        ("Hans besuchen", "Etwas mit Hans", False),  # a name on the list, also with an s of its own
+        ("Mikas Tee", "Mikas Kuchen", False),
+        ("Ein Fest", "Kuchen", False),
+    ],
+)
+def test_f22_which_words_of_a_title_tell_a_private_part(title: str, part: str, tells: bool) -> None:
+    names = (*NAMES, Name("person", "Opa Hans", (), "verwandte", None))
+    reader = thinking._Reader(names)
+    assert thinking._tells_it(reader.read(title), [reader.read(part)], set(), names) is tells
+
+
+def test_f22_a_plan_for_both_parents_names_nobody() -> None:
+    both = [step(f"Etwas für ELTERNTEIL_{n}", geschenk_fuer=f"ELTERNTEIL_{n}") for n in (1, 2)]
+    thought = thinking.read_plan(
+        thinking.bring_back(
+            send("Theater mit Jonas und Erika"), plan_answer(titel="Abend mit Erika", schritte=both), TODAY
+        )
+        or {},
+        replace(THEATER, order=""),
+        NAMES,
+        TODAY,
+    )
+    assert thought is not None and set(thought.step_gifts) == {(ERIKA,), (JONAS,)} and thought.gift == UNCLEAR
+    day = good(
+        Subject(origin="outlook", day=TARGET, occasion="Hochzeitstag"),
+        titel="Hochzeitstag mit Erika",
+        schritte=[step("Kette holen", geschenk_fuer="unklar")],
+    )
+    assert (day.gift, day.why_private) == (UNCLEAR, "title")
+
+
+def test_f22_the_title_of_the_presents() -> None:
+    def title(*receivers: Any) -> str:
+        return thinking._gift_title(good().plan, receivers)
+
+    assert title((JONAS,)) == "Geschenk für Jonas Muster"
+    assert title((JONAS,), (ERIKA, JONAS)) == "Geschenk für Jonas Muster und Erika Muster"
+    assert title((JONAS,), UNCLEAR) == title(UNCLEAR) == title() == "Geschenke: Theater"
+
+
+@pytest.mark.parametrize(
+    ("said", "title", "may"),
+    [
+        ("Theater mit Erika", "Abend mit Erika", True),
+        ("Theater mit Erika", "Abend mit Jonas", False),
+        ("Theater mit Erika", "Abend mit Erika und Jonas", False),
+        ("Theater mit Erika", "Abend mit Mama", True),  # the writer has named a parent
+        ("Theater", "Abend mit Mama", False),
+        ("Theater", "Theater", True),
+        ("Theater mit Mika", "Theater mit Mika", True),
+        ("Mama fragen", "Abend mit Mama", True),
+        ("Mama fragen", "Abend mit Erika", False),
+    ],
+)
+def test_f22_a_writer_reads_the_names_he_wrote(said: str, title: str, may: bool) -> None:
+    assert thinking._Said([said], NAMES).may_read(replace(good().plan, title=title, occasion="Fest")) is may
+
+
+def test_f22_a_name_both_parents_have_names_nobody() -> None:
+    both = [Name("person", n, ("Schnecke",), "elternteil", None) for n in ("Erika", "Jonas")]
+    said = thinking._Said(["Schnecke fragen"], both)
+    assert said.parents == [frozenset(both)] and said.named == frozenset()
+    assert thinking._Said(["Schnecke und Jonas"], both).named == {both[1]}
 
 
 def test_f22_a_first_name_that_a_parent_shares_names_nobody() -> None:
@@ -1001,6 +1240,7 @@ def test_f22_the_plan_says_why_it_is_private(said: dict[str, Any], why: str | No
         ({"order": "Abend mit Erika"}, "ELTERNTEIL_1", (JONAS,)),  # no present is named there
         ({"letter": "Überraschung für Erika planen"}, CLEAR, (ERIKA,)),
         ({"order": "Es wird eine Überraschung", "letter": "Etwas für Erika"}, CLEAR, UNCLEAR),
+        ({"order": "Erika soll nichts wissen"}, "ELTERNTEIL_1", UNCLEAR),  # a secret counts like a present
         ({"order": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
         ({"letter": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
         ({"order": "Geschenk für Mama"}, CLEAR, UNCLEAR),
@@ -1298,6 +1538,9 @@ def test_f22_a_title_that_shares_a_word_with_a_private_part_makes_all_private(
     assert thought.is_secret
     open_step = step("Konzertkarten kaufen")
     assert good(order, titel=titel, anlass=anlass, schritte=[open_step]).is_secret is False
+    # a word it shares only with a step both may read tells nothing
+    baum = good(order, titel="Weihnachten mit Baum", anlass=anlass, schritte=[step("Baum holen"), kauf])
+    assert (baum.gift is SHARED) is ("Konzert" not in anlass)
     # a word of the occasion in the calendar has been read by both already
     calendar = Subject(origin="outlook", day=TARGET, occasion=titel)
     assert good(calendar, titel=titel, schritte=[kauf]).gift is SHARED

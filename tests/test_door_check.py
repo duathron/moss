@@ -414,13 +414,16 @@ NAMES: list[tuple[Name, ...]] = [
 ]
 
 
-def test_nothing_that_a_whole_filter_builds_is_stopped() -> None:
+@pytest.mark.parametrize("part", range(4))  # 8000 texts, a quarter in each case for the time limit
+def test_nothing_that_a_whole_filter_builds_is_stopped(part: int) -> None:
     rng = random.Random(20261222)  # noqa: S311 - a fixed seed for a reproducible test, no secret
     sent, stopped, glued = 0, [], 0
     chain = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+){3}")  # two dates with no word between them
     for n in range(8000):
         names, run = NAMES[n % 4], ("verstehen", "durchdenken")[n % 8 > 3]
         text = "".join(rng.choice(MIX + MORE) + rng.choice(GLUE) for _ in range(rng.randrange(1, 10)))
+        if n // 2000 != part:
+            continue
         value = send(text, "Kuchen", names=names, run=run, plain=("Wutzel",), birthday=(3, 4) if n % 8 > 5 else None)
         if isinstance(value, Filtered):
             sent += 1
@@ -432,7 +435,7 @@ def test_nothing_that_a_whole_filter_builds_is_stopped() -> None:
                     glued += 1  # the filter does not see every birthday glued to other numbers, so stopping is right
                 else:
                     stopped.append((text, value.texts))
-    assert sent > 5000 and stopped[:5] == [] and glued < sent / 200
+    assert sent > 1250 and stopped[:5] == [] and glued < sent / 200
 
 
 def test_a_family_without_a_date_of_birth_is_checked_too() -> None:

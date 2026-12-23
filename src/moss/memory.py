@@ -25,7 +25,15 @@ SHARED: Final = "shared"  # the viewer of everything both parents read together:
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
 MAX_STEPS: Final = 20
 MAX_QUESTIONS: Final = 15
-_MARKER_KEY: Final = re.compile(r"intro|outlook|success-[0-9]{4}-[0-9]{2}")
+# Every marker there is. `{}` is the number of an entry, `*` any other number (a member, a check-up). True: the marker
+# goes on to the new number when the entry is replaced. False: it is about the content the old number had.
+_ENTRY_MARKERS: Final = {"checkup-{}-*": True, "asked-*-{}": True, "shown-*-{}": False, "announced-*-{}": False}
+_OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
+_NUMBER: Final = "[1-9][0-9]*"
+_MARKER_KEY: Final = re.compile(
+    "|".join(form.replace("*", _NUMBER).replace("{}", _NUMBER) for form in (*_ENTRY_MARKERS, *_OTHER_MARKERS))
+    + "|success-[0-9]{4}-[0-9]{2}"
+)
 _MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
 
 Viewer = int | Literal["shared"]
@@ -35,6 +43,7 @@ Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
 Action = Literal["activate", "forget"] | StepAction
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
+Mark = Literal["shown", "asked", "announced"]
 
 
 class EntryError(Exception):
@@ -892,6 +901,15 @@ def claim_notice(
         return cur.rowcount == 1
 
 
+def noted(conn: sqlite3.Connection, member_id: int, kind: NoticeKind, item: int, day: date) -> bool:
+    """Has `claim_notice` noted this message already?"""
+    row = conn.execute(
+        "SELECT 1 FROM notice WHERE member_id = ? AND kind = ? AND item = ? AND day = ?",
+        (member_id, kind, item, _day(day)),
+    ).fetchone()
+    return row is not None
+
+
 def counted(conn: sqlite3.Connection, member_id: int, day: date) -> int:
     row = conn.execute(
         "SELECT count(*) FROM notice WHERE member_id = ? AND day = ? AND counts = 1", (member_id, _day(day))
@@ -912,6 +930,19 @@ def set_marker(conn: sqlite3.Connection, key: str, value: str) -> None:
         "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         (_marker_key(key), value),
     )
+
+
+def marks(conn: sqlite3.Connection, member_id: int, kind: Mark) -> dict[int, str]:
+    """The values (days) of all markers `<kind>-<member>-<number>` of this member, by the number of the entry."""
+    if not _fits(kind, Mark):
+        raise EntryError from None
+    rows = conn.execute("SELECT key, value FROM app_meta WHERE key GLOB ?", (f"{kind}-{member_id}-*",))
+    return {int(key.rpartition("-")[2]): value for key, value in rows}
+
+
+def checkup_marks(conn: sqlite3.Connection) -> frozenset[str]:
+    """The markers of all forgotten check-ups: what `checkups.propose_due` takes as `forgotten`."""
+    return frozenset(row[0] for row in conn.execute("SELECT key FROM app_meta WHERE key GLOB 'checkup-*'"))
 
 
 def _marker_key(key: str) -> str:

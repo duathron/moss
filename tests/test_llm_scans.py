@@ -4,8 +4,9 @@ import ast
 import re
 import symtable
 from collections import Counter
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -322,29 +323,53 @@ MAY_NAME = {
 }
 
 
-def reached(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str]]:
+def reached(source: str, package: tuple[str, ...], plant: str = "") -> tuple[set[str], Counter[str]]:
     """(what is imported, what is used) as dotted names: `import os as o; run = o.system` uses `os.system`."""
-    return meanings(source, package)[:2]
+    return meanings(source, package, plant)[:2]
+
+
+class Nodes(NamedTuple):
+    """The nodes of a file that `meanings` and `reaches_around` look at."""
+
+    imports: list[ast.Import | ast.ImportFrom]
+    bindings: list[ast.Assign | ast.AnnAssign | ast.NamedExpr]
+    outer: list[ast.AST]  # what can have a dotted name and is not the front part of a longer one
+    builtins: set[str]
+
+
+@lru_cache(maxsize=4)  # a real file is read once for all its plants; more would only keep whole trees in memory
+def nodes_of(source: str) -> Nodes:
+    nodes = list(ast.walk(ast.parse(source)))
+    inner = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}
+    return Nodes(
+        [n for n in nodes if isinstance(n, ast.Import | ast.ImportFrom)],
+        [n for n in nodes if isinstance(n, ast.Assign | ast.AnnAssign | ast.NamedExpr)],
+        [n for n in nodes if isinstance(n, ast.Name | ast.NamedExpr | ast.Attribute | ast.Call) and id(n) not in inner],
+        {n.id for n in nodes if isinstance(n, ast.Name) and n.id in DYNAMIC_BUILTINS},
+    )
 
 
 @cache
-def meanings(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[str], dict[str, set[str]]]:
+def meanings(
+    source: str, package: tuple[str, ...], plant: str = ""
+) -> tuple[set[str], Counter[str], dict[str, set[str]]]:
     """What `reached` gives, and every name of the file with the dotted names it stands for.
 
     Scopes are not kept apart: a name stands for everything it is bound to anywhere in the file. `x.*` is `x` with a
-    name that is not known here (star import, `getattr` with a computed name, `vars`).
+    name that is not known here (star import, `getattr` with a computed name, `vars`). A `plant` counts as if it stood
+    at the end of the file.
     """
-    tree = ast.parse(source)
+    parts = [nodes_of(source), nodes_of(plant)]
     imported: set[str] = set()
     names: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
+    for node in (n for part in parts for n in part.imports):
         if isinstance(node, ast.Import):
             for a in node.names:
                 imported.add(a.name)
                 names.setdefault(a.asname or a.name.split(".")[0], set()).add(
                     a.name if a.asname else a.name.split(".")[0]
                 )
-        elif isinstance(node, ast.ImportFrom) and (module := absolute(node, package)) is not None:
+        elif (module := absolute(node, package)) is not None:
             for a in node.names:
                 imported.add(f"{module}.{a.name}")
                 names.setdefault(a.asname or a.name, set()).add(f"{module}.{a.name}")
@@ -367,15 +392,14 @@ def meanings(source: str, package: tuple[str, ...]) -> tuple[set[str], Counter[s
 
     size = -1
     while size != (size := sum(map(len, names.values()))):  # until no assignment adds a meaning to a name
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and (found := dotted(node.value)):
+        for node in (n for part in parts for n in part.bindings):
+            if found := dotted(node.value):
                 for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                     if isinstance(target, ast.Name) and not all(
                         is_longer(f, names.get(target.id, set())) for f in found
                     ):
                         names.setdefault(target.id, set()).update(found)
-    inner = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    used = Counter(name for n in ast.walk(tree) if id(n) not in inner for name in dotted(n))
+    used = Counter(name for part in parts for n in part.outer for name in dotted(n))
     return imported, used, names
 
 
@@ -384,6 +408,7 @@ def is_longer(name: str, known: set[str]) -> bool:
     return any(name == k or name.startswith(k + ".") for k in known)
 
 
+@cache
 def forbidden_in(name: str) -> set[str]:
     """What a dotted name reaches, also through another module: `moss.leakcheck.subprocess.run` is `subprocess`."""
     parts = name.split(".")
@@ -401,11 +426,11 @@ def package_from(rel: str) -> tuple[str, ...]:
     return () if rel.startswith("scripts/") else ("moss", *Path(rel).parent.parts)
 
 
-def reaches_around(source: str, rel: str) -> list[str]:
-    imported, used = reached(source, package_from(rel))
+def reaches_around(source: str, rel: str, plant: str = "") -> list[str]:
+    imported, used = reached(source, package_from(rel), plant)
     exact = MAY_NAME.get(rel, {})
     bad = {f for name in imported | set(used) if used[name] != exact.get(name, -1) for f in forbidden_in(name)}
-    bad |= {n.id for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Name) and n.id in DYNAMIC_BUILTINS}
+    bad |= nodes_of(source).builtins | nodes_of(plant).builtins
     return sorted(bad - MAY_USE.get(rel, set()))
 
 
@@ -502,8 +527,23 @@ def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     assert reaches_around(real, rel) == []
     may = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
     for name, plant in S1_PLANTS:
-        found = reaches_around(real + "\n" + plant, rel)
+        found = reaches_around(real, rel, plant)
         assert (name in found) is (name not in may), (plant, found)
+
+
+def test_s1_the_plants_are_all_there() -> None:
+    """Written out, so that a plant or a whole list that gets lost turns this red."""
+    assert (len(S1_PLANTS), len(set(S1_PLANTS))) == (105, 100)  # five are also spelled out
+
+
+@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "leakcheck.py"])
+def test_s1_a_plant_counts_as_if_it_stood_in_the_file(rel: str) -> None:
+    """The test of every plant reads each real file once; file and plant read as one text must give the same."""
+    real, package = (SRC / rel).read_text(), package_from(rel)
+    for _, plant in S1_PLANTS:
+        whole = real + "\n" + plant
+        assert reached(real, package, plant) == reached(whole, package), plant
+        assert reaches_around(real, rel, plant) == reaches_around(whole, rel), plant
 
 
 @pytest.mark.parametrize(

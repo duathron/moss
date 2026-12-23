@@ -50,9 +50,20 @@ from typing import Any, Final, Literal, NamedTuple, get_args
 from zoneinfo import ZoneInfo
 
 from moss.leakcheck import ConfigError, _read_env_file
-from moss.privacy import _KINDS, Filtered, Name
+from moss.privacy import (
+    _ABBREVIATIONS,
+    _AFTER_COLON,
+    _KINDS,
+    _MONTH_NAME,
+    _STREET_WORD,
+    _TITLES,
+    Filtered,
+    Name,
+    _starts_sentence,
+    _Token,
+)
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
-from moss.words import is_known
+from moss.words import is_known, is_surname
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -536,7 +547,9 @@ class _Transport:
 
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
-# same vocabulary, so it finds no gap in the word lists. `test_door_check.py` holds the two together.
+# same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence,
+# the abbreviations, the names of the months and the street words.
+# `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
 _PLACEHOLDER: Final = re.compile(rf"(?<!\w)(?:{'|'.join(_KINDS)})_[1-9][0-9]*(?!\w)")
@@ -553,6 +566,38 @@ _TIME: Final = re.compile(
     rf"(?<![0-9])(?<![0-9][^\w\s]){_CLOCK}(?:\s?(?:-|–|bis|und|oder)\s?{_CLOCK})?\s?(?:uhr|h)(?![^\W_])"
     r"|(?<![0-9])(?<![0-9][.:/])[0-2]?[0-9]:[0-5][0-9](?![0-9])",
     re.IGNORECASE,
+)
+# An "h" behind a number is a house as often as an hour: "Am Anger 7h". It is an hour only if the text says so: with
+# minutes, behind "um" and the like, or behind a day that opens a sentence. "§" stands for a placeholder of a date, "¤"
+# for an unknown word.
+_REACH: Final = r"\s?(?:-|–|bis|und|oder)\s?"
+_WEEKDAY: Final = (
+    r"[^\W\d_]*(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s?"
+    r"(?:früh|morgen|vormittag|mittag|nachmittag|abend|nacht)?|(?-i:Mo|Di|Mi|Do|Fr|Sa|So)\.?"
+)
+_PART_OF_DAY: Final = (
+    r"heute|gestern|(?:über|ueber)?morgen|früh|frueh|(?:vor|nach)?mittags?|morgens|abends?|nachts?|heiligabend|silvester"
+    r"|wochenende|feiertag"
+)
+_A_DATE: Final = rf"§|[0-9]{{1,2}}\.\s?(?:[01]?[0-9]\.(?:(?:20)?[0-9]{{2}})?|{_MONTH_NAME}(?:\s20[0-9]{{2}})?)"
+_DAYS: Final = rf"(?:{_WEEKDAY}|{_PART_OF_DAY})(?:,?[ ](?:{_WEEKDAY}|{_PART_OF_DAY})){{0,2}}"  # "heute Abend"
+_HOURS: Final = re.compile(
+    rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ](?:(?:ca\.?|circa|etwa|ungefähr)[ ])?"
+    rf"|(?P<day>{_A_DATE}|{_DAYS})[,:]?[ ]){_CLOCK}"
+    rf"|(?<!\w)(?:von|zwischen)\s{_CLOCK}(?=(?:\s?(?:uhr|h))?{_REACH}[0-9])"
+    rf"|(?<![0-9])(?<![0-9][^\w\s])(?P<clear>[0-2]?[0-9][.:][0-5][0-9]|[0-2]?[0-9](?=\s?uhr)))"
+    rf"(?:(?:\s?(?:uhr|h))?{_REACH}{_CLOCK})?\s?h(?!\w)",
+    re.IGNORECASE,
+)
+# "Hauptstraße 7 bis 9h", "Hauptstraße 7 bis 9.30h": neither the "bis" nor the minutes tell what the 7 is
+_BEFORE_BIS: Final = re.compile(r"[0-9]\W{0,3}(?:(?:uhr|h)\W{0,3})?\Z", re.IGNORECASE)
+_FIRST_PART: Final = re.compile(rf"[0-9]\W{{0,3}}(?:(?:uhr|h)\W{{0,3}})?{_REACH}\Z", re.IGNORECASE)
+_SENTENCE_END: Final = re.compile(r"(?:#|(?P<word>[^\W\d_]{3,}))\.\Z")
+# "Hauptstraße Haus Nr. 7": only words for a house between the street and its number. The filter has made
+# "No." and "Hausnr." an unknown word with a point.
+_HOUSE_WORD: Final = r"(?:(?i:hausnummer|haus|nummer|nr)(?!\w))"
+_HOUSE_NUMBER: Final = re.compile(
+    rf"{_STREET_WORD.pattern}[^\w#§¤]{{0,5}}(?:{_HOUSE_WORD}[^\w#§¤]{{0,4}})+(?:¤\.[^\w#§¤]{{0,3}})?[0-9]"
 )
 _MONTHS: Final = (  # as `_plain` writes them
     "jan(?:uar)?|jaen(?:ner)?",
@@ -654,6 +699,7 @@ def _tells_birth(text: str, births: _Births) -> bool:
 
 
 _NUMBER_RUN: Final = re.compile(r"[0-9]+(?:[^\w#]{1,8}[0-9]+)*")
+_DATE_BEFORE: Final = re.compile(r"[0-9]\.[0-9]{1,2}\.\Z")
 _FOUR_DIGITS: Final = re.compile(r"[0-9]{4}")  # alone only a coming year, which `_long_numbers` has taken out
 # parts of a listed name that say nothing about who or what it is; alone they may leave
 _NO_NAME: Final = frozenset(
@@ -709,24 +755,81 @@ def _name_forms(names: Sequence[Name]) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![^\W\d_])(?:{'|'.join(sorted(forms))})(?![^\W\d_])") if forms else None
 
 
+def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
+    """Does a sentence start at this word, so that it may have a capital? The rule is the filter's own.
+
+    A mistake in it must not open both layers: here a mark or a line break has to stand before the word as well.
+    """
+    end = before.end if before else 0
+    if before and not any(mark in text[end:start] for mark in ".!?:\n"):
+        return False
+    # the point of "24.12." belongs to the date, as in the filter
+    date_end = end + 1 if _DATE_BEFORE.search(text, max(0, end - 5), end + 1) else 0
+    if _starts_sentence(text, before, start, date_end):
+        return True
+    return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
+
+
+def _opens(front: str) -> bool:
+    """Does a new sentence start behind this text? A day there is one, elsewhere it may be a street: "Alter Sonntag 7h".
+
+    A line is new only behind a finished one, else "Straße des" could stand there.
+    """
+    before = front.rstrip()
+    gap = front[len(before) :]
+    if not before or gap.count("\n") > 1:
+        return True
+    end = _SENTENCE_END.search(before[-40:])
+    if end is not None and (word := end["word"]):
+        if _plain(word) in _ABBREVIATIONS | _TITLES or _STREET_WORD.fullmatch(word):  # "Lange Straße. 17. Juni 7h"
+            return False
+    return gap != "" and (end is not None or before[-1] in "!?" or (before[-1] == ":" and "\n" in gap))
+
+
+def _hours(text: str) -> set[int]:
+    """The places of the times of day at which an "h" is an hour, because the text says so."""
+    found: set[int] = set()
+    start = 0
+    while hour := _HOURS.search(text, start):
+        front, start = text[: hour.start()], hour.end()
+        if hour["day"] is not None:
+            if not _opens(front):
+                start = hour.end("day")  # an hour with minutes may stand behind it
+                continue
+        elif (hour["clear"] and _FIRST_PART.search(front[-40:])) or (
+            _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front[-40:])
+        ):
+            continue
+        found.update(range(*hour.span()))
+    return found
+
+
 def _is_safe_text(
     text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
 ) -> bool:
     """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
     if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
         return False
-    rest = _PLACEHOLDER.sub("#", text)
+    marked = _PLACEHOLDER.sub(lambda m: {"DATUM": "§", "UNBEKANNT": "¤"}.get(m.group().partition("_")[0], "#"), text)
+    rest = re.sub("[§¤]", "#", marked)
     if "_" in rest:
         return False
-    end = 0  # of the word, number or placeholder before
+    hours = _hours(marked)
+    before: _Token | None = None  # the word, number or placeholder before
     for found in _PIECE.finditer(rest):
-        word, gap = found.group(), rest[end : found.start()]
-        starts = end == 0 or any(mark in gap for mark in ".!?\n")
-        end = found.end()
+        word = found.group()
+        if word == "h" and found.start() in hours:
+            before = _Token(found.start(), found.end(), "word", "hour")  # a sentence may start behind it
+            continue
+        starts = _may_start(rest, before, found.start(), word)
+        kind = "number" if word.isdigit() else "word"
+        before = _Token(found.start(), found.end(), kind, "name" if word == "#" else _plain(word))
         if not word.isalpha() or is_known(word, starts) or _plain(word) in confirmed:
             continue
         if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
             return False
+    if _HOUSE_NUMBER.search(_TIME.sub("#", marked)):
+        return False
     timeless = _TIME.sub("#", rest)
     if births is not None and _tells_birth(_plain(timeless), births):
         return False

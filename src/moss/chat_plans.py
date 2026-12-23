@@ -969,12 +969,13 @@ class _Last:
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
-    `talk`: moss has shown a proposal, and has asked nothing else since. `renumbered`: as in `_newer`, but not stored
-    yet."""
+    `talk`: moss speaks about a proposal, and has asked nothing else since. `who`: about who does its steps.
+    `renumbered`: as in `_newer`, but not stored yet."""
 
     before: _Last = _Last()
     here: _Last = _Last()
     talk: Talk | None = None
+    who: bool = False
     renumbered: dict[int, int] = field(default_factory=dict)
 
 
@@ -984,6 +985,12 @@ _newer: dict[int, int] = {}  # the number of a changed proposal -> the one it ha
 
 def _state(member_id: int) -> _State:
     return _states.setdefault(member_id, _State())
+
+
+def _talk_about(member_id: int, now: int, *, who: bool = False) -> None:
+    """After this sentence an `ok` belongs to the proposal or its steps, not to a reminder that waits."""
+    state = _state(member_id)
+    state.talk, state.who = Talk((), now), who  # the letters come with the answers to them
 
 
 def heard(member_id: int) -> None:
@@ -1031,6 +1038,7 @@ def _parents(conn: sqlite3.Connection, viewer: int) -> tuple[_Parent, ...]:
 
 GAP: Final = "…"
 NOTHING_CHANGED: Final = "Es hat sich nichts geändert."
+WHO_WITH_NUMBER: Final = f"{NOTHING_CHANGED} Schreib ich, beide oder der andere und dahinter die Nummer."
 SHOW_ALL: Final = "Alle Vorhaben mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Laufende Vorhaben mit Nummer zeigt: zeig."  # a note is also for a finished one
 NO_MATCH_TEXT: Final = "Dazu finde ich keinen offenen Schritt."
@@ -1161,7 +1169,7 @@ def _show_proposal(conn: sqlite3.Connection, member_id: int, number: int, now: i
     if shown is not None:
         memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
         chat_facts.stop_asking(conn, member_id)
-        _state(member_id).talk = Talk((), now)  # the letters come with the answers to them
+        _talk_about(member_id, now)
     return shown
 
 
@@ -1543,6 +1551,7 @@ def _which_proposal(conn: sqlite3.Connection, member_id: int, bare: Bare, now: i
     seen = [e for e in found if e is not None and isinstance(e.content, Plan) and confirm.can_answer(e, e.content, now)]
     if not seen:
         return None
+    _talk_about(member_id, now)
     word: CommandWord = "ja" if bare.yes else "nein"
     which = "" if bare.yes else ", wenn du den ganzen Vorschlag meinst"
     if len(seen) == 1:
@@ -1552,11 +1561,12 @@ def _which_proposal(conn: sqlite3.Connection, member_id: int, bare: Bare, now: i
     return "\n".join([f"Schreib bitte die Nummer dazu{which}:", *lines, *more])
 
 
-def _who_does_it(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan) -> str | None:
+def _who_does_it(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan, now: int) -> str | None:
     """The question after the yes, when the numbers of the steps stay. None if only one parent can do them."""
     free = [str(step.id) for step in plan.steps if step.status == "open" and step.owner == "open"]
     if entry.private or not free or not any(p.active and p.id != member_id for p in _parents(conn, member_id)):
         return None
+    _talk_about(member_id, now, who=True)
     one = len(free) == 1
     named = free[0] if one else f"{', '.join(free[:-1])} und {free[-1]}"
     return (
@@ -1804,6 +1814,9 @@ def claim(
     got = command(text, names)
     if got is None:
         bare = _yes_or_no(_one_form(text), _state(member_id).talk, now)
+        if bare is not None and _state(member_id).who and _is_running(_state(member_id).talk, now):
+            _talk_about(member_id, now, who=True)
+            return WHO_WITH_NUMBER
         if bare is not None and (said := _which_proposal(conn, member_id, bare, now)) is not None:
             return said
         return _not_a_command(conn, member_id, text, now, parents)
@@ -1865,7 +1878,7 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
         planned = memory.entry(conn, member_id, answered.entry_id) if answered.outcome == "activated" else None
         if planned is None or not isinstance(planned.content, Plan):
             return None
-        return _who_does_it(conn, member_id, planned, planned.content)
+        return _who_does_it(conn, member_id, planned, planned.content, now)
     if answered.action != "done" or answered.outcome not in ("step_changed", "step_finished"):
         return None
     found = None if answered.entry_id is None else memory.entry(conn, member_id, answered.entry_id)

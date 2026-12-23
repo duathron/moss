@@ -767,9 +767,21 @@ def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
         "new_due, new_owner, new_member",
         (member_id,),
     ).fetchall()
-    if not rows:
-        return None
-    action, asked_at, entry_id, step_id, reminder_id, due_on, owner, assignee = rows[0]
+    return _to_question(rows[0]) if rows else None
+
+
+def waiting_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
+    """Read the member's question and leave it where it is."""
+    row = conn.execute(
+        "SELECT action, asked_at, entry_id, step_id, reminder_id, new_due, new_owner, new_member "
+        "FROM question WHERE member_id = ?",
+        (member_id,),
+    ).fetchone()
+    return None if row is None else _to_question(row)
+
+
+def _to_question(row: tuple[Any, ...]) -> Question:
+    action, asked_at, entry_id, step_id, reminder_id, due_on, owner, assignee = row
     return Question(action, asked_at, entry_id, step_id, reminder_id, _to_day(due_on), owner, assignee)
 
 
@@ -876,14 +888,14 @@ def names(conn: sqlite3.Connection) -> tuple[Name, ...]:
     return tuple(Name(kind, name, _to_lines(nicks), role, _to_day(born)) for kind, name, nicks, role, born in rows)
 
 
-def plain_words(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """The words confirmed as ordinary. One a parent has called a name is not among them, whoever else confirmed it."""
-    rows = conn.execute(
-        "SELECT w.word FROM word w JOIN entry e ON e.id = w.entry_id WHERE e.status = 'active' AND NOT EXISTS "
-        "(SELECT 1 FROM word x JOIN entry r ON r.id = x.entry_id WHERE x.folded = w.folded AND r.status = 'rejected') "
-        "ORDER BY e.id"
-    )
-    return tuple(row[0] for row in rows)
+def plain_words(conn: sqlite3.Connection, viewer: Viewer) -> tuple[str, ...]:
+    """The words confirmed as ordinary, for a text of this viewer: a private yes counts for its creator only.
+
+    One a parent has called a name is not among them, whoever else confirmed it, and in private too.
+    """
+    called = {leakcheck.fold(word) for word in called_names(conn)}
+    words = (label(found.content) for found in entries(conn, viewer, "word", "active"))
+    return tuple(word for word in words if leakcheck.fold(word) not in called)
 
 
 def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:

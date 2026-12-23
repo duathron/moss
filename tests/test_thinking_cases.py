@@ -15,7 +15,7 @@ RUNS = ("durchdenken", "wochenausblick", "vorbereiten")
 LABELS = {
     name: value
     for name, value in vars(thinking).items()
-    if name.isupper() and name[0] != "_" and isinstance(value, str)
+    if name.isupper() and name[0] != "_" and isinstance(value, str) and name != "NOT_PLANNED"  # begins a question
 }
 # which labels the instruction of a run has to explain
 EXPLAINED = {
@@ -167,21 +167,7 @@ def test_every_situation_leaves_whole_and_without_a_listed_name(case: dict[str, 
     assert result.birthday == ("04.11." if case["id"] == "P1" else None)
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param(
-            c,
-            id=c["id"],
-            marks=pytest.mark.xfail(
-                c["id"] == "P5",
-                reason='"Assistenten: Tragt": a colon starts a sentence for the filter, but not for the last check',
-                strict=True,
-            ),
-        )
-        for c in CASES
-    ],
-)
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_the_last_check_of_the_door_lets_every_situation_pass(case: dict[str, Any]) -> None:
     today = date.fromisoformat(case["heute"])
     result = cases.filtered(case, NAMES_OF_CASES)

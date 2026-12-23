@@ -222,7 +222,9 @@ def test_f28_a_run_that_makes_something_active_is_found(plant: str) -> None:
 
 def in_place(files: dict[str, str]) -> list[str]:
     """The files of `src` that name the place where tests and the measuring script put stored answers."""
-    return [name for name, source in files.items() if "_ask_claude" in source]
+    return [
+        n for n, source in files.items() if "_ask_claude" in source and (n == "thinking.py" or "thinking" in source)
+    ]
 
 
 def test_f28_only_the_module_itself_names_the_place_of_the_call() -> None:
@@ -230,6 +232,12 @@ def test_f28_only_the_module_itself_names_the_place_of_the_call() -> None:
     assert in_place(files) == ["thinking.py"] and "ask" in CLAUDE_CALLERS["thinking.py"]
     assert files["thinking.py"].count("_ask_claude") == 2 and files["thinking.py"].count("claude.ask(") == 1
     assert "brain.py" in in_place(files | {"brain.py": files["brain.py"] + "\nthinking._ask_claude = None\n"})
+
+
+def test_f35_the_question_about_a_day_begins_at_one_place() -> None:
+    files = real_sources()
+    assert [name for name, source in files.items() if thinking.NOT_PLANNED.strip() in source] == ["thinking.py"]
+    assert files["thinking.py"].count(thinking.NOT_PLANNED) == 1 and "NOT_PLANNED" in files["chat_plans.py"]
 
 
 def test_f28_after_every_run_nothing_new_is_active(conn: sqlite3.Connection, fake: Fake) -> None:

@@ -766,7 +766,9 @@ _KINDS: Final[Mapping[str, Kind]] = {"anlass": "occasion", "post": "mail", "sais
 
 
 _OPEN_QUESTIONS: Final = "Offene Fragen klären"  # the step of a plan that has only questions
-_NOT_PLANNED: Final = "Im Text steht auch "  # so begins the question about a day that is in no step
+NOT_PLANNED: Final = (
+    "Im Text steht auch "  # so begins the question about a day that is in no step, also for `chat_plans`
+)
 
 
 def _is_health(names: Sequence[Name], *texts: str) -> bool:
@@ -818,7 +820,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     missing = tuple(sorted(d for d in named | set(subject.open_days) if d > today and d not in planned))
     missing = missing[: memory.MAX_QUESTIONS]
     own: list[tuple[str, Receivers]] = [
-        (f"{_NOT_PLANNED}{day_text(day)}. Was ist an diesem Tag zu tun?", None) for day in missing
+        (f"{NOT_PLANNED}{day_text(day)}. Was ist an diesem Tag zu tun?", None) for day in missing
     ]
 
     questions: list[tuple[str, Receivers]] = []
@@ -1213,8 +1215,9 @@ class _Sheet:
     def __init__(self, conn: sqlite3.Connection, run: str, asked_by: int | None, today: date) -> None:
         """`asked_by` only for a private plan: then private entries of this person may go along."""
         self.run, self.asked_by, self.today = run, asked_by, today
-        self.names, self.plain_words = family.for_filter(conn)
         self.viewer: Viewer = memory.SHARED if asked_by is None else asked_by
+        # in a shared run the texts of both parents go along, so a word that only one of them has cleared stays hidden
+        self.names, self.plain_words = family.for_filter(conn, self.viewer)
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
         self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
@@ -1593,7 +1596,7 @@ def _store_plan(
             to = _givers(conn, mark, names) or ((writer,) if writer is not None and typed.allows(mark) else ())
         else:  # the day of an open question may be the one of the present
             text = plan.questions[i - len(plan.steps)] if i >= len(plan.steps) else ""
-            is_new_day = text.startswith(_NOT_PLANNED) and text not in public
+            is_new_day = text.startswith(NOT_PLANNED) and text not in public
             to = (writer if secret and is_new_day else None,)
         for owner in to:
             parts.setdefault(owner, []).append(i)
@@ -1863,7 +1866,7 @@ def refine(
         fixed_days=tuple(day for one in whole for day in fixed_days(one)),
         confirmed=running is not None,
         open_days=tuple(
-            d for one in whole for q in one.questions if q.startswith(_NOT_PLANNED) for d in days_in(q, today)
+            d for one in whole for q in one.questions if q.startswith(NOT_PLANNED) for d in days_in(q, today)
         ),
     )
     if any(_is_health(sheet.names, *plan_texts(PROPOSED, one), *answers) for one in whole):
@@ -1892,7 +1895,7 @@ def refine(
     sent, raw = back
     meant = [sheet.means(sent, n) for n in raw["geklaert"]] if answers else []
     # a day stays open until a step has it, whatever Claude says
-    settled = {q.text for q in meant if isinstance(q, _Asked) and not q.text.startswith(_NOT_PLANNED)}
+    settled = {q.text for q in meant if isinstance(q, _Asked) and not q.text.startswith(NOT_PLANNED)}
     named = frozenset(day for answer in answers for day in days_in(answer, today))
     thought: Thought | None
     words = sheet.new_words(sent)
@@ -1953,7 +1956,7 @@ def refine(
     else:
         thought = _with_old_steps(thought, plan, replaced, named, today)
         # a question about a day in no step is not carried: `read_plan` asks it again as long as it is open
-        still = [q for q in plan.questions if q not in settled and not q.startswith(_NOT_PLANNED)]
+        still = [q for q in plan.questions if q not in settled and not q.startswith(NOT_PLANNED)]
         thought = _with_old_questions(thought, still)
         thought = replace(thought, plan=replace(thought.plan, note=plan.note))
     thought = replace(thought, plan=replace(thought.plan, about=plan.about))
@@ -2111,7 +2114,7 @@ def _only_added(
         q
         for q in (extension.questions if extension else ())
         if q not in settled
-        and (not q.startswith(_NOT_PLANNED) or any(d >= today and d not in planned for d in days_in(q, today)))
+        and (not q.startswith(NOT_PLANNED) or any(d >= today and d not in planned for d in days_in(q, today)))
     ]
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
@@ -2143,7 +2146,7 @@ def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
     new = [(q, gift) for q, gift in marked if _key_text(q) not in there]
     count = len(new)
     while new and (len(new) + len(old) > memory.MAX_QUESTIONS or len("\n".join((*old, *(q for q, _ in new)))) > 3000):
-        new.pop(max((i for i, (q, _) in enumerate(new) if not q.startswith(_NOT_PLANNED)), default=len(new) - 1))
+        new.pop(max((i for i, (q, _) in enumerate(new) if not q.startswith(NOT_PLANNED)), default=len(new) - 1))
     return replace(
         thought,
         plan=replace(thought.plan, questions=(*old, *(q for q, _ in new))),
@@ -2299,7 +2302,7 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     today = _today(now)
     names: Sequence[Name]
     try:
-        names = family.for_filter(conn)[0]
+        names = family.for_filter(conn, memory.SHARED)[0]
         views = _views(conn, now)
     except ValueError:  # the memory cannot be read: nothing may be sent, and nothing gets lost
         coming = _coming(calendar, (), today)
@@ -2398,7 +2401,7 @@ def choose(conn: sqlite3.Connection, week: Week, judged: Sequence[Judged]) -> Ch
     An entry that no call was about is among them too: the caller may stop early.
     """
     try:
-        names: Sequence[Name] = family.for_filter(conn)[0]
+        names: Sequence[Name] = family.for_filter(conn, memory.SHARED)[0]
     except ValueError:
         names = ()
     rest = [*week.rest, *(left for one in judged for left in one.rest)]

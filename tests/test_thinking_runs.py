@@ -1772,6 +1772,17 @@ def test_f22_if_claude_says_nothing_only_the_writer_hears_of_days_and_words(
     assert asked_words(conn, M2) == {"Swarovskikette"} and asked_words(conn, M1) == set()
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_f1_a_word_only_one_parent_has_cleared_leaves_only_in_the_private_run_of_this_parent(
+    conn: sqlite3.Connection, fake: Fake, private: bool
+) -> None:
+    active(conn, Word("Quimbel"), private=private, by=M1)
+    for by, alone in ((M1, False), (M1, True), (M2, False), (M2, True)):
+        fake.answers = [answer()]
+        think(conn, order("Quimbel backen", private=alone), by=by)
+        assert ("Quimbel" in fake.text) is (not private or (by == M1 and alone))
+
+
 def test_f22_a_new_word_alone_makes_a_silent_answer_secret(conn: sqlite3.Connection, fake: Fake) -> None:
     fake.answers = [answer(schritte=[], fragen=[])]
     assert refine(conn, active(conn, plan()), "Eine Swarovskikette.", by=M2) == Result("nothing", is_secret=True)

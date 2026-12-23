@@ -34,7 +34,7 @@ PARTS = [f"words-{n}.txt" for n in range(1, 10)]
 OWN = ["cities.txt", "extra.txt", "removed.txt", "surnames.txt"]
 NAMES = sorted([*PARTS, *OWN, "cc0.txt", "gesundheit.txt"])  # the health list belongs to `moss.privacy`
 # Plan D7, written out a second time on purpose.
-OPEN_RARE = 46  # see test_a_surname_that_is_a_rare_word_is_removed
+OPEN_RARE = 63  # see test_a_surname_that_is_a_rare_word_is_removed
 ENDINGS = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")
 
 
@@ -93,10 +93,13 @@ def test_own_lists_are_clean_text(name: str) -> None:
 
 
 def clean(entries: list[str]) -> tuple[int, bool]:
-    """How many lines hold anything but words, and whether they are sorted. "^" may stand before a form, never before
-    the name itself: such a name would block nothing."""
+    """How many lines hold anything but words, and whether they are sorted. "^" or "+" may stand before a form, never
+    before the name itself: such a name would block nothing."""
     split = [line.split(" ") for line in entries]
-    odd = sum(not all(map(str.isalpha, [name, *(f.removeprefix("^") for f in forms)])) for name, *forms in split)
+    odd = sum(
+        not all(map(str.isalpha, [name, *(f.removeprefix("^").removeprefix("+") for f in forms)]))
+        for name, *forms in split
+    )
     keys = [words._fold(name) for name, *_ in split]
     return odd, sorted(keys) == keys
 
@@ -200,7 +203,7 @@ def gone(path: Path) -> None:
     path.rename(path.parent.parent / "elsewhere")
 
 
-@pytest.mark.parametrize("name", [*PARTS, *OWN])
+@pytest.mark.parametrize("name", [*PARTS, *OWN, "gesundheit.txt"])
 @pytest.mark.parametrize("damage", [flip, broken_utf8, gone])
 def test_a_changed_or_missing_list_refuses(copy: Path, name: str, damage: Callable[[Path], None]) -> None:
     damage(copy / name)
@@ -256,7 +259,7 @@ def test_two_threads_at_the_first_call_load_once(copy: Path, monkeypatch: pytest
         thread.start()
     for thread in threads:
         thread.join(20)
-    assert sorted(reads) == sorted([*PARTS, *OWN])
+    assert sorted(reads) == sorted([*PARTS, *OWN, "gesundheit.txt"])
     assert len(found) == 4 and len({id(vocabulary) for vocabulary in found}) == 1
 
 
@@ -347,7 +350,7 @@ def test_a_loose_accent_is_the_same_letter() -> None:
 
 def removed() -> dict[str, list[str]]:
     entries = [line.split(" ") for name in ("removed.txt", "cities.txt") for line in lines(name)]
-    return {name: [form.removeprefix("^") for form in kept] for name, *kept in entries}
+    return {name: [form.removeprefix("^").removeprefix("+") for form in kept] for name, *kept in entries}
 
 
 def spellings(name: str) -> set[str]:
@@ -443,9 +446,21 @@ def test_a_rare_word_that_is_a_name_is_unknown(word: str) -> None:
         assert [words.is_known(form, start) for start in (False, True)] == [False, False]
 
 
+def test_a_small_word_whose_noun_is_a_name_is_marked() -> None:
+    assert [word for word in ("jünger", "oberste", "barbieren") if not words.is_name_form(word)] == []
+    assert [word for word in ("Jünger", "jüngeren", "spitzer", "koch", "") if words.is_name_form(word)] == []
+    marked = [form[1:] for forms in words.load().removed.values() for form in forms if form.startswith("+")]
+    assert len(marked) == 25
+    for word in marked:
+        assert word.islower()
+        assert (words.is_known(word, False), words.is_known(word.capitalize(), False)) == (True, False)
+
+
 def test_everyday_words_that_look_like_a_name_stay_known() -> None:
     everyday = """Keller Berg Zimmer Garten Hammer Kiefer Pfeffer Schnecken Krücken Feldweg Ehemann Stiefvater Reha
-    Kamille Minze Euros Zehe Hefter Willkommen Bienen Lappen Kragen jünger spitzer fehlen klauen""".split()
+    Kamille Minze Euros Zehe Hefter Willkommen Bienen Lappen Kragen jünger spitzer fehlen klauen
+    Mangold Spitzer Bacon Kalbfleisch Rauchfleisch Schlachter Locher Loop Merino Glaser Zimmerer Harzer Schwarzwälder
+    Amaryllis Weiher Bauhaus Scout Sittich Mokka Kufen Eichhorn""".split()
     assert [word for word in everyday if not words.is_known(word, False)] == []
 
 

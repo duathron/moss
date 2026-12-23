@@ -29,10 +29,9 @@ from time_corpus import (
 )
 
 from moss import brain, parse
-from moss.brain import TIME_NEAR, _View, ground, ground_pair, span_short, special_token
+from moss.brain import TIME_NEAR, _View, ground, ground_pair, span_short
 from moss.parse import Proposal, Unclear, proposal_of
 from moss.scheduler import TZ
-from moss.visible import HIDDEN
 
 SPACES = re.compile(r"\s+")
 NOW = datetime(2027, 1, 15, 10, 0, tzinfo=TZ)
@@ -57,7 +56,7 @@ def g(message: str, candidate: str) -> tuple[int, int] | None:
     return ground(_View(message), candidate)
 
 
-# ---- G1 ----------------------------------------------------------------------------------------------------------
+# ---- G1 --------------------------------------------------------------------------------------------------------------
 
 LIGATURE = "ﬁ"
 G1 = [
@@ -105,7 +104,7 @@ def test_g1_the_span_is_in_message_indices_not_in_the_normal_form() -> None:
     assert g(message, "film") == (i, j)
 
 
-# ---- G2 ----------------------------------------------------------------------------------------------------------
+# ---- G2 --------------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -126,7 +125,7 @@ def test_g2_exactly_one_place(message: str, candidate: str, expected: tuple[int,
     assert g(message, candidate) == expected
 
 
-# ---- G3: every short message over the character classes against a brute-force oracle -----------------------------
+# ---- G3: every short message over the character classes against a brute-force oracle ---------------------------------
 
 CLASSES = ("a", "A", "ß", "s", "S", LIGATURE, "i", "̇", "̈", " ", " ", "\t")
 LONGEST = 5
@@ -217,7 +216,7 @@ def test_g3_the_longest_messages_by_first_class(first: str) -> None:
     assert hits > 0
 
 
-# ---- G4 ----------------------------------------------------------------------------------------------------------
+# ---- G4 --------------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -238,10 +237,13 @@ def test_g4_degenerate_inputs_find_nothing(message: str, candidate: str) -> None
     assert g(message, candidate) is None
 
 
-# ---- G5 ----------------------------------------------------------------------------------------------------------
+# ---- G5 --------------------------------------------------------------------------------------------------------------
 
 
-def pair(message: str, when: str, text: str) -> tuple[tuple[int, int], tuple[int, int]] | None:
+Pair = tuple[tuple[int, int] | None, tuple[int, int] | None]
+
+
+def pair(message: str, when: str | None, text: str | None) -> Pair:
     return ground_pair(_View(message), when, text)
 
 
@@ -250,52 +252,33 @@ def pair(message: str, when: str, text: str) -> tuple[tuple[int, int], tuple[int
     [
         ("morgen um 15 Uhr Zahnarzt", "morgen um 15 Uhr", "Zahnarzt", ((0, 16), (17, 25))),  # a gap
         ("(ab)(cd)", "(ab)", "(cd)", ((0, 4), (4, 8))),  # adjacent: nothing shared
-        ("abcd", "ab", "cd", None),  # adjacent inside one word: each piece cuts it
+        ("abcd", "ab", "cd", (None, None)),  # adjacent inside one word: each piece cuts it
         ("Zahnarzt morgen", "morgen", "Zahnarzt", ((9, 15), (0, 8))),  # text before when
-        ("abcdef", "abcd", "cdef", None),  # two characters shared
-        ("abcdef", "abc", "cde", None),  # one character shared
-        ("abcdef", "cde", "abc", None),  # one character shared, the other way round
-        ("abcdef", "bcd", "bcd", None),  # the same span
-        ("abcdef", "abcdef", "cd", None),  # one inside the other
-        ("abcdef", "cd", "abcdef", None),
-        ("morgen um 15 Uhr", "morgen um 15 Uhr", "Zahnarzt", None),  # text not in the message
-        ("Zahnarzt", "morgen", "Zahnarzt", None),  # when not in the message
-        ("aa bb", "a", "bb", None),  # when is not unique
+        ("abcdef", "abcd", "cdef", (None, None)),  # two characters shared
+        ("abcdef", "abc", "cde", (None, None)),  # one character shared
+        ("abcdef", "cde", "abc", (None, None)),  # one character shared, the other way round
+        ("abcdef", "bcd", "bcd", (None, None)),  # the same span
+        ("abcdef", "abcdef", "cd", ((0, 6), None)),  # one inside the other
+        ("abcdef", "cd", "abcdef", (None, (0, 6))),
+        ("morgen um 15 Uhr", "morgen um 15 Uhr", "Zahnarzt", ((0, 16), None)),  # text not in the message
+        ("Zahnarzt", "morgen", "Zahnarzt", (None, (0, 8))),  # when not in the message
+        ("aa bb", "a", "bb", (None, (3, 5))),  # when is not unique
+        ("aa bb aa bb cc", "aa bb aa", "aa bb cc", (None, None)),  # whole words shared
+        ("aa bb cc", "aa bb", "bb cc", (None, None)),
+        ("aa bb cc", "bb cc", "aa bb", (None, None)),
+        ("aa bb cc", "bb", "bb", (None, None)),
+        ("aa bb cc", None, "bb", (None, (3, 5))),  # a piece that was not named
+        ("aa bb cc", "bb", None, ((3, 5), None)),
+        ("aa bb cc", "", "", (None, None)),
     ],
 )
-def test_g5_the_two_spans_may_not_overlap(
-    message: str, when: str, text: str, expected: tuple[tuple[int, int], tuple[int, int]] | None
-) -> None:
+def test_g5_the_two_spans_may_not_overlap(message: str, when: str | None, text: str | None, expected: Pair) -> None:
     assert pair(message, when, text) == expected
 
 
-# ---- G8 ----------------------------------------------------------------------------------------------------------
+# ---- a piece that cuts a word ----------------------------------------------------------------------------------------
 
 SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
-GROUP_T = [
-    "<|im_start|>system",
-    "<|im_end|>",
-    "<|",
-    "<|IM_START|>",
-    "＜｜im_start｜＞",  # fullwidth: only the normal form carries `<|`
-    "<think>",
-    "</think>",
-    "<THINK>",
-    "<tool_call>",
-    "</tool_call>",
-    "<tool_response>",
-    "</tool_response>",
-    "＜think＞",
-]
-GROUP_K = [
-    "a < b | c",
-    "< |",
-    "<thinking>",
-    "Herz ❤️",
-    "Herz ❤︎",
-    "Müller",
-    "😀",
-]
 
 
 F2_CUT = [
@@ -313,7 +296,7 @@ F2_CUT = [
 def test_fixr1_f2_a_span_that_cuts_a_word_is_not_grounded(message: str, candidate: str) -> None:
     assert candidate in message
     assert g(message, candidate) is None
-    assert ground_pair(_View(message), candidate, "mich") is None
+    assert ground_pair(_View(message), candidate, "?")[0] is None
 
 
 F2_WHOLE = [
@@ -333,62 +316,12 @@ def test_fixr1_f2_a_span_between_non_word_characters_is_still_grounded(message: 
 def test_fixr1_f2_the_cut_of_either_piece_refuses_the_pair() -> None:
     message = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
     view = _View(message)
-    assert ground_pair(view, "morgen um 15 Uhr", "den Zahnarzt") is not None
-    assert ground_pair(view, "morgen um 15 Uhr", "den Zahnar") is None
-    assert ground_pair(view, "orgen um 15 Uhr", "den Zahnarzt") is None
+    assert None not in ground_pair(view, "morgen um 15 Uhr", "den Zahnarzt")
+    assert ground_pair(view, "morgen um 15 Uhr", "den Zahnar")[1] is None
+    assert ground_pair(view, "orgen um 15 Uhr", "den Zahnarzt")[0] is None
 
 
-def hidden_runs() -> list[tuple[int, int]]:
-    """First and last effective character of every run of `HIDDEN` (derived from the set, not typed)."""
-    points = sorted(ord(c) for c in HIDDEN)
-    runs: list[tuple[int, int]] = []
-    for cp in points:
-        if runs and cp == runs[-1][1] + 1:
-            runs[-1] = (runs[-1][0], cp)
-        else:
-            runs.append((cp, cp))
-    return runs
-
-
-def group_u() -> list[str]:
-    ends = sorted({cp for run in hidden_runs() for cp in run})
-    extra = [0xE0041, 0x200B, 0x202E, 0x00AD, 0x2060]
-    return [SENTENCE.replace("morgen", f"mor{chr(cp)}gen") for cp in ends + extra]
-
-
-def test_g8_group_sizes() -> None:
-    assert len(hidden_runs()) == 11
-    assert len(group_u()) == 16 + 5
-    print(f"G8 groups: T {len(GROUP_T)}, U {len(group_u())}, K {len(GROUP_K)}")
-
-
-@pytest.mark.parametrize("message", GROUP_T)
-def test_g8_group_t_marks(message: str) -> None:
-    assert special_token(_View(message)) is True
-
-
-@pytest.mark.parametrize("message", group_u(), ids=lambda m: f"U+{ord(m[len('Erinnere mich mor')]):04X}")
-def test_g8_group_u_invisible(message: str) -> None:
-    assert special_token(_View(message)) is True
-
-
-@pytest.mark.parametrize("message", GROUP_K)
-def test_g8_group_k_nothing(message: str) -> None:
-    assert special_token(_View(message)) is False
-
-
-def test_g8_every_marker_has_a_case() -> None:
-    assert brain.SPECIAL_MARKERS
-    for marker in brain.SPECIAL_MARKERS:
-        assert any(marker in case.casefold() or marker in norm(case) for case in GROUP_T), marker
-        assert special_token(_View(f"Erinnere mich {marker} morgen")) is True
-
-
-def test_g8_a_plain_sentence_is_no_special_token() -> None:
-    assert special_token(_View(SENTENCE)) is False
-
-
-# ---- G9 ----------------------------------------------------------------------------------------------------------
+# ---- G9 --------------------------------------------------------------------------------------------------------------
 
 AT = datetime(2027, 1, 16, 15, 0, tzinfo=TZ)
 
@@ -435,7 +368,7 @@ def test_g9_parse_is_byte_equal_to_the_base_on_the_golden_sentences() -> None:
         assert shape == want, message
 
 
-# ---- G11: every code point through the view and the search -------------------------------------------------------
+# ---- G11: every code point through the view and the search -----------------------------------------------------------
 
 CHUNK = 0x10000
 CHUNKS = [(lo, min(lo + CHUNK, 0x110000)) for lo in range(0, 0x110000, CHUNK)]
@@ -486,7 +419,7 @@ def test_g11_the_chunks_cover_every_code_point_once() -> None:
     assert covered == list(range(0x110000))
 
 
-# ---- G14: the span rule at its borders ---------------------------------------------------------------------------
+# ---- G14: the span rule at its borders -------------------------------------------------------------------------------
 
 
 def ss(message: str, literal: str) -> bool:
@@ -560,7 +493,7 @@ def test_g14_g_the_word_rule_and_every_separator(lo: int, hi: int) -> None:
     assert elapsed < LIMIT_SECONDS
 
 
-# ---- G16: the span rule against the real parser ------------------------------------------------------------------
+# ---- G16: the span rule against the real parser ----------------------------------------------------------------------
 
 
 def cases_of(position: str, now: datetime) -> tuple[Counter[str], list[str], list[str]]:
@@ -631,7 +564,7 @@ def test_g16_day_part_fillers_between_the_day_word_and_the_time() -> None:
 
 
 def test_g16_the_known_gap_is_pinned_as_a_residual() -> None:
-    """Restpunkt R-1d2-17, class G: a day word farther than `TIME_NEAR` words away is not seen."""
+    """`span_short` does not see a day word farther than `TIME_NEAR` words away; `day_elsewhere` does (R-1d2-17)."""
     message, literal = KNOWN_GAP
     assert ss(message, literal) is False
     assert ss(message.replace("gegen kurz vor Ende", "gegen Ende"), literal) is True
@@ -790,27 +723,8 @@ def test_g16_the_false_alarm_on_sentences_the_code_does_not_understand() -> None
     assert kinds["NONE"] > 0 and kinds["U_TIME"] > 0
 
 
-# ---- fix round r3: pins for the gaps the mutation sweep found ----------------------------------------------------
+# ---- fix round r3: pins for the gaps the mutation sweep found --------------------------------------------------------
 
 
 def test_fixr3_g3_the_text_right_before_the_time_without_a_gap_is_adjacent_not_overlapping() -> None:
     assert pair("(cd)(ab)", "(ab)", "(cd)") == ((4, 8), (0, 4))
-
-
-def _marks_ending_in_a_bracket() -> list[str]:
-    return [marker for marker in brain.SPECIAL_MARKERS if marker.endswith(">")]
-
-
-def test_fixr3_g2_the_markers_that_end_in_a_bracket_are_not_empty() -> None:
-    assert "<think>" in _marks_ending_in_a_bracket()
-    assert "<|" not in _marks_ending_in_a_bracket()
-
-
-@pytest.mark.parametrize("marker", _marks_ending_in_a_bracket())
-@pytest.mark.parametrize("form", ["lower", "upper"])
-def test_fixr3_g2_a_mark_followed_by_a_combining_mark_is_a_special_token(marker: str, form: str) -> None:
-    """The bracket and the combining slash join to `≯` in the normal form; only the raw message still holds the mark."""
-    shown = marker if form == "lower" else marker.upper()
-    message = shown + "̸ hallo"
-    assert "≯" in _View(message).norm  # `>` + U+0338 composed: the normal form no longer holds the mark
-    assert special_token(_View(message)) is True

@@ -1,79 +1,89 @@
-"""The language-model path (part 1d-2, tasks 2 and 3).
+"""Understanding one message (part V4b): the code first, then Claude, and the code checks what Claude says.
 
-The model only reads: it names a label and two pieces of the message. Everything here checks the model against the
-message itself: `ground` finds a candidate piece in the message, `span_short` says whether a time piece is too short
-to stand alone, `special_token` keeps control marks away from the model, `Health` and `route` are the circuit
-breaker. `understand` is the one entry point of the sentence path: it asks the model once, lets the code parser
-witness, and `combine` decides. Nothing in this module writes, logs, sleeps or opens a connection to a store.
+`understand` is the one entry point. `by_code` reads the message; `route` says whether that is enough. If not, the
+message goes through the filter (`privacy`) and the door (`claude`), and only that way. Claude names an intent and
+copies two pieces out of the filtered text. `read_answer` checks the form of the answer, `ground` finds the pieces in
+what was sent, and from the place found `privacy.as_typed` gives the parent's own words. The code works out the time
+from those; no word of Claude is ever shown, saved or handed on.
+
+Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
 
+import json
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal, Protocol, get_args
+from typing import Final, Literal
 
-from moss.parse import DAY_WORDS, Missing, Proposal, Unclear, parse, parse_when, proposal_of
+from moss.claude import REASONS as DOOR_REASONS
+from moss.claude import Door, Failed, ask
+from moss.parse import (
+    MAX_WHEN,
+    TZ,
+    Missing,
+    Proposal,
+    Unclear,
+    holds_time,
+    is_ordinal,
+    is_time_word,
+    names_day,
+    names_time,
+    parse,
+    parse_when,
+    proposal_of,
+    shifts_time,
+    short_days,
+)
+from moss.privacy import REASONS as FILTER_REASONS
+from moss.privacy import Filtered, Name, NotSent, Piece, as_typed, outgoing
 from moss.visible import is_help, is_mark, is_visible
 
-LABELS: Final[Mapping[str, str]] = {
-    "erinnerung": "The sender wants to be reminded of something, usually at a time.",
-    "hilfe": "The sender asks how this assistant works or what it can do.",
-    "pause": "The sender wants to receive no reminders for a while.",
-    "frage": "The sender asks a question that does not create a reminder.",
-    "unklar": "Anything else: small talk, or the message cannot be read.",
-}
-MAX_INPUT_CHARS: Final = 4096  # the longest message for a model; the channel keeps to it, nothing here checks it
-TOTAL_BUDGET: Final = 30.0  # one call per message; pinned equal to `claude.MAX_TOTAL` (test B1)
-MAX_MODEL_TEXT: Final = 275  # the model's text limit (test G15)
+RUN: Final = "verstehen"
+MAX_INPUT_CHARS: Final = 4096  # a longer message is not sent
+MAX_PIECE: Final = 275  # characters of the text Claude names
 BREAKER_FAILS: Final = 2
 BREAKER_OPEN_SECONDS: Final = 60
 TIME_NEAR: Final = 4
-SPECIAL_MARKERS: Final = (
-    "<|",
-    "<think>",
-    "</think>",
-    "<tool_call>",
-    "</tool_call>",
-    "<tool_response>",
-    "</tool_response>",
+
+# What Claude may want (the schema of the run says the same, a test compares them), and which pieces belong to it.
+NO_PIECES: Final = ("hilfe", "pause", "frage", "unklar", "vorhaben", "vorbereiten", "wissen eintragen")
+ONLY_TEXT: Final = ("erledigt", "streichen", "übergeben", "wissen zeigen", "vergessen")
+TIME_AND_TEXT: Final = ("erinnerung", "verschieben")
+INTENTS: Final = (*NO_PIECES, *ONLY_TEXT, *TIME_AND_TEXT)
+
+# Why the outcome is what it is: exactly one per message. "code": the code was enough, nobody was asked.
+REASONS: Final = (
+    *("code", "asked"),
+    "off",  # no access to Claude, or no valid release for understanding
+    "long",  # above `MAX_INPUT_CHARS`
+    "pause",  # after `BREAKER_FAILS` lost answers
+    "family",  # the family list is damaged: nothing is sent until its rows are right
+    "own",  # an exception in this path
+    *FILTER_REASONS,
+    *DOOR_REASONS,
 )
+LOST: Final = ("net", "timeout", "http", "size", "internal")  # no answer came: these alone lead to the pause
+_ANSWERED: Final = ("asked", "refusal", "answer", "schema", "length")  # one came, usable or not
+_FAULTS: Final = ("family", "own", "error")  # something is broken here: said once on the line, when it first happens
+
+# The placeholders of what is on the family's list. Any other one may hide a time ("morgn" is UNBEKANNT_1).
+NAME_KINDS: Final = frozenset(
+    ("KIND", "ELTERNTEIL", "VERWANDTE", "PERSON", "FAMILIE", "TIER", "ORT", "KITA", "SCHULE", "EINRICHTUNG")
+)
+_PLACEHOLDER: Final = re.compile(r"([A-Z]+)_[0-9]+\w*")
 
 Span = tuple[int, int]
-Route = Literal["llm", "code"]
-
-Reason = Literal["net", "timeout", "http", "size", "json", "schema", "internal"]
-REASONS: Final = get_args(Reason)
-
-
-@dataclass(frozen=True)
-class Failure:
-    """A failed call, as a value (never raised). Carries a reason and no text."""
-
-    reason: Reason
-
-    def __post_init__(self) -> None:
-        if self.reason not in REASONS:
-            raise ValueError("unknown failure reason")
-
-
-@dataclass(frozen=True)
-class Reading:
-    """What the model read from one message. Values are exactly as delivered (no normalisation)."""
-
-    intent: str
-    when: str
-    text: str
-
-
-class Llm(Protocol):
-    def read(self, text: str, deadline: float) -> Reading | Failure: ...
-
+Route = Literal["code", "claude"]
+# Names and ordinary words, as they are now. Raises `Damaged` if somebody has to repair the memory.
+Family = Callable[[], tuple[Sequence[Name], Sequence[str]]]
 
 _SPACES: Final = re.compile(r"\s+")
-_ASCII_DIGITS: Final = frozenset("0123456789")
-_COUNTED: Final = ("skipped", "special", "fallback")
+
+
+class Damaged(Exception):
+    """The names of the family cannot be read until somebody repairs the memory."""
 
 
 def _fold(text: str) -> str:
@@ -161,42 +171,31 @@ def ground(view: _View, candidate: str) -> Span | None:
 
     Overlapping places count. The span is a piece of the message (its own spelling), without white space at the
     ends. A candidate never splits a letter from the combining mark that makes one character with it. A span that
-    starts right after, or ends right before, a letter or a digit of the message cuts a word and is not grounded.
+    starts right after, or ends right before, a letter, a digit or a `_` of the message cuts a word or a placeholder
+    (`KIND` of `KIND_1`) and is not grounded.
     """
     span = view.find(candidate)
     if span is None:
         return None
     message = view.message
-    if span[0] > 0 and message[span[0] - 1].isalnum():
+    if span[0] > 0 and _joins(message[span[0] - 1]):
         return None
-    if span[1] < len(message) and message[span[1]].isalnum():
+    if span[1] < len(message) and _joins(message[span[1]]):
         return None
     return span
 
 
-def ground_pair(view: _View, when: str, text: str) -> tuple[Span, Span] | None:
-    """Both pieces, or None when one is not grounded or the two share a character (adjacent is fine)."""
-    when_span = ground(view, when)
-    text_span = ground(view, text)
-    if when_span is None or text_span is None:
-        return None
-    if when_span[0] < text_span[1] and text_span[0] < when_span[1]:
-        return None
+def _joins(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def ground_pair(view: _View, when: str | None, text: str | None) -> tuple[Span | None, Span | None]:
+    """The place of each piece, None for one that has none. Two that share a character: neither (adjacent is fine)."""
+    when_span = ground(view, when) if when else None
+    text_span = ground(view, text) if text else None
+    if when_span and text_span and when_span[0] < text_span[1] and text_span[0] < when_span[1]:
+        return None, None
     return when_span, text_span
-
-
-def special_token(view: _View) -> bool:
-    """True if the message carries a control mark of the model or a character nobody can see (never sent on).
-
-    Of all white space only the plain space U+0020 passes: a line break or an exotic space is not a character the
-    sender sees as a mark, but it can carry role text, so such a message is read by the code alone.
-    """
-    message = view.message
-    folded = message.casefold()
-    for marker in SPECIAL_MARKERS:
-        if marker in folded or marker in view.norm:
-            return True
-    return any(c != " " and (c.isspace() or not is_visible(c)) for c in message)
 
 
 def _is_word_char(c: str) -> bool:
@@ -204,11 +203,12 @@ def _is_word_char(c: str) -> bool:
 
 
 def _words(message: str) -> list[tuple[int, int]]:
-    """Runs of letters, digits and combining marks; every other character separates (no list of separators)."""
+    """Runs of letters, digits and combining marks; every other character separates (no list of separators),
+    but for the `_` of a placeholder, which is one word."""
     words: list[tuple[int, int]] = []
     start = -1
     for k, c in enumerate(message):
-        if _is_word_char(c):
+        if _is_word_char(c) or (c == "_" and start >= 0 and _in_placeholder(message, start, k)):
             if start < 0:
                 start = k
         elif start >= 0:
@@ -219,17 +219,27 @@ def _words(message: str) -> list[tuple[int, int]]:
     return words
 
 
-def _is_day_word(word: str) -> bool:
-    # the grammar reads a dotless or dotted capital I as an i (re.IGNORECASE): so must the neighbour check
-    folded = unicodedata.normalize("NFKC", word).casefold().replace("ı", "i").replace("i̇", "i")
-    return folded in DAY_WORDS or not _ASCII_DIGITS.isdisjoint(folded)
+def _in_placeholder(message: str, start: int, k: int) -> bool:
+    found = _PLACEHOLDER.match(message, start)
+    return found is not None and found.end(1) == k
 
 
-def span_short(message: str, i: int, j: int) -> bool:
-    """True if the time span `message[i:j]` is too short: a day word, a weekday or a number stands next to it.
+Typed = Callable[[int, int], str | None]  # the parent's words behind a place of the filtered text
+
+
+def span_short(message: str, i: int, j: int, typed: Typed = lambda i, j: None, text: Span | None = None) -> bool:
+    """True if the time span `message[i:j]` is too short: a word of time or a number stands next to it.
 
     Within `TIME_NEAR` words on each side (no wrap at the ends of the message). Words that touch the span belong to
     it, whole, and never count as neighbours (`ground` refuses a span that cuts a word, so no word is half inside).
+
+    A placeholder is one word. It may hide a time, so it counts, unless it stands for a name of the family; and then
+    too if the name is a time word itself ("Mai", "Sonntag"). `typed` gives the parent's words behind a place.
+
+    Outside the `text` of the reminder every word with a time in it counts ("Freitagabend", "nächste", "Ferien"), and so
+    does a noun right before the span that nobody has accounted for ("zur Kirmes um 9 Uhr"). Inside the text only whole
+    words of time do: "das Abendessen" is a thing. A wrong alarm costs one question. Without a text there is no offer,
+    so nothing more is asked of the words around.
     """
     words = _words(message)
     inside = [k for k, (start, end) in enumerate(words) if start < j and end > i]
@@ -239,63 +249,82 @@ def span_short(message: str, i: int, j: int) -> bool:
         left_end = sum(1 for _, end in words if end <= i)
         right_start = left_end
     near = words[max(0, left_end - TIME_NEAR) : left_end] + words[right_start : right_start + TIME_NEAR]
-    return any(_is_day_word(message[start:end]) for start, end in near)
+    if any(_may_be_time(message, word, typed, text) for word in near):
+        return True
+    if text is None or left_end == 0 or _within(words[left_end - 1], text):
+        return False
+    start, end = words[left_end - 1]
+    return shifts_time(message[start:end]) or _is_loose_noun(message, start, end)
 
 
-class Health:
-    """Counts what the model path did and keeps the circuit breaker's state. `clock` is a monotonic clock."""
+def day_elsewhere(message: str, i: int, j: int, typed: Typed, text: Span | None) -> bool:
+    """For a bare clock time: does a word of time stand anywhere else in the message, however far away?
 
-    def __init__(self, clock: Callable[[], float]) -> None:
-        self._clock = clock
-        self.fails = 0
-        self.last_fail = 0.0
-        self.counts: dict[str, int] = dict.fromkeys(("ok", *get_args(Reason), *_COUNTED), 0)
-
-    def record(self, outcome: Reading | Failure) -> Literal["open", "closed"] | None:
-        """Count one answer of the model path. Returns the change of the breaker: "open", "closed" or None."""
-        was_open = self.fails >= BREAKER_FAILS
-        if isinstance(outcome, Reading):
-            self.counts["ok"] += 1
-        else:
-            self.counts[outcome.reason] += 1
-        if isinstance(outcome, Failure) and outcome.reason not in ("json", "schema"):
-            self.fails += 1
-            self.last_fail = self._clock()
-            return "open" if self.fails >= BREAKER_FAILS else None
-        self.fails = 0
-        return "closed" if was_open else None
-
-    def note(self, key: str) -> bool:
-        """Count a case that never reached the model. True the first time for this key. Never moves the breaker."""
-        if key not in _COUNTED:
-            raise ValueError("unknown counter")
-        first = self.counts[key] == 0
-        self.counts[key] += 1
-        return first
-
-    def summary(self) -> str:
-        """One fixed line with counters only."""
-        return "moss: llm " + " ".join(f"{key}={value}" for key, value in self.counts.items())
+    A number alone does not count here ("wir sind 4 Personen"), nor does an unknown word in the text of the reminder.
+    A day in digits or as an abbreviation counts everywhere: "am 20.", "Sa".
+    """
+    if any(start >= j or end <= i for start, end in short_days(message)):
+        return True
+    for start, end in _words(message):
+        if (start < j and end > i) or message[start:end].isdigit():
+            continue
+        if _within((start, end), text) and _PLACEHOLDER.fullmatch(message[start:end]):
+            if _holds_time_word(typed(start, end) or ""):
+                return True
+        elif _may_be_time(message, (start, end), typed, text):
+            return True
+    return False
 
 
-def route(health: Health, now_mono: float) -> Route:
-    """ "code" while the breaker is open (two answers lost in a row, the last one less than a minute ago)."""
-    if health.fails >= BREAKER_FAILS and now_mono < health.last_fail + BREAKER_OPEN_SECONDS:
-        return "code"
-    return "llm"
+def _within(word: Span, text: Span | None) -> bool:
+    return text is not None and word[0] < text[1] and word[1] > text[0]
+
+
+def _is_loose_noun(message: str, start: int, end: int) -> bool:
+    """A word with a capital that does not begin a sentence, is no name of the family and not the request itself."""
+    word, before = message[start:end], message[:start].rstrip()
+    if not word.istitle() or _PLACEHOLDER.fullmatch(word) or word.startswith("Erinner"):
+        return False
+    return bool(before) and before[-1] not in ".!?:"
+
+
+def _may_be_time(message: str, word: Span, typed: Typed, text: Span | None) -> bool:
+    start, end = word
+    piece = message[start:end]
+    placeholder = _PLACEHOLDER.fullmatch(piece)
+    if placeholder is None:
+        if is_time_word(piece) or names_time(piece):
+            return True
+        if text is None:
+            return False
+        if _within(word, text):
+            return is_ordinal(piece) and message[:start].casefold().split()[-1:] in (["am"], ["zum"])
+        return holds_time(piece)
+    own = typed(start, end)
+    if placeholder[1] not in NAME_KINDS or own is None:
+        return True
+    return _holds_time_word(own)
+
+
+def _holds_time_word(own: str) -> bool:
+    return any(is_time_word(own[a:b]) or names_time(own[a:b]) for a, b in _words(own))
 
 
 # ---- what the sentence path returns -----------------------------------------------------------------------------
+# The parent's words are in no `repr`.
 
 
 @dataclass(frozen=True)
 class Offer:
-    proposal: Proposal
+    proposal: Proposal = field(repr=False)
 
 
 @dataclass(frozen=True)
 class Ask:
+    """A question for the missing piece. `text`: what the parent wants to be reminded of, if that was understood."""
+
     missing: Missing
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -309,53 +338,49 @@ class PauseHint:
 
 
 @dataclass(frozen=True)
+class Wish:
+    """Another intent, for the files that own it: one of `INTENTS` and the parent's words for its pieces, or None.
+
+    Nothing is worked out from `when` here. No wish changes anything by itself.
+    """
+
+    intent: str
+    when: str | None = field(repr=False)
+    text: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
 class NoReminder:
     pass
 
 
-Outcome = Offer | Ask | Help | PauseHint | NoReminder
+Outcome = Offer | Ask | Help | PauseHint | Wish | NoReminder
 
 
 @dataclass(frozen=True)
 class Understanding:
-    """The outcome and the time it was worked out against."""
+    """The outcome, the time it was worked out against, and the one reason (of `REASONS`).
+
+    `unknown`: the words the filter did not know, as typed, each once; None if the message did not get past the filter.
+    """
 
     outcome: Outcome
     now: datetime
+    reason: str
+    unknown: tuple[str, ...] | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.reason not in REASONS:
+            raise ValueError("unknown reason")
 
 
-# ---- what the model side says ------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class LlmFailed:
-    """No answer from the model (a failure, a timeout, the breaker)."""
-
-
-@dataclass(frozen=True)
-class LlmLabel:
-    """The model named a label other than `erinnerung`."""
-
-    label: str
-
-
-@dataclass(frozen=True)
-class LlmProposal:
-    """A reminder proposal built from two grounded pieces of the message."""
-
-    proposal: Proposal
-
-
-@dataclass(frozen=True)
-class Ungrounded:
-    """`erinnerung`, but no valid proposal (a piece not in the message, unreadable, unseen, too short, too long)."""
-
-
-LlmResult = LlmFailed | LlmLabel | LlmProposal | Ungrounded
+# ---- the code ----------------------------------------------------------------------------------------------------
 
 
 def by_code(text: str, now: datetime) -> Outcome:
-    """What the code parser makes of the message (the only caller of `parse`)."""
+    """What the code makes of the message (the only caller of `parse`)."""
+    if is_help(text):
+        return Help()
     parsed = parse(text, now)
     if isinstance(parsed, Proposal):
         return Offer(parsed)
@@ -364,152 +389,212 @@ def by_code(text: str, now: datetime) -> Outcome:
     return NoReminder()
 
 
-def from_reading(result: Reading | Failure, view: _View, now: datetime) -> LlmResult:
-    """The model's answer as a result the code can weigh (the only caller of `parse_when`).
+def route(code: Outcome) -> Route:
+    """The one decision whether a message leaves the house: only if the code found nothing, or not the time."""
+    return "claude" if code in (NoReminder(), Ask("time")) else "code"
 
-    The pieces shown and saved are pieces of the message (never the model's string); the time is worked out by the
-    code from the grounded piece.
+
+# ---- Claude ------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What Claude read from one message, in the words of the filtered text. A piece it did not name is None."""
+
+    intent: str
+    when: str | None = field(repr=False)
+    text: str | None = field(repr=False)
+
+
+def read_answer(answer: str) -> Reading | None:
+    """The answer in its closed form; None if it has another one: no object, other keys, unknown intent, wrong type.
+
+    A piece that is too long or carries an invisible character counts as not named: the intent stays, and the question
+    for the missing piece says more than "not understood". The door has read the JSON strictly before.
     """
-    if isinstance(result, Failure):
-        return LlmFailed()
-    if result.intent != "erinnerung":
-        return LlmLabel(result.intent)
-    if len(result.text) > MAX_MODEL_TEXT:
-        return Ungrounded()
-    pair = ground_pair(view, result.when, result.text)
-    if pair is None:
-        return Ungrounded()
-    (when_start, when_end), (text_start, text_end) = pair
-    message = view.message
-    if span_short(message, when_start, when_end):
-        return Ungrounded()
-    at = parse_when(message[when_start:when_end], now, default_clock=False)
-    if isinstance(at, Unclear):
-        return Ungrounded()
-    proposal = proposal_of(at, message[text_start:text_end])
-    if isinstance(proposal, Unclear):
-        return Ungrounded()
-    return LlmProposal(proposal)
+    try:
+        data = json.loads(answer)
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict) or set(data) != {"absicht", "zeit", "text"} or data["absicht"] not in INTENTS:
+        return None
+    when, text = data["zeit"], data["text"]
+    if not all(piece is None or isinstance(piece, str) for piece in (when, text)):
+        return None
+    return Reading(data["absicht"], _clean(when, MAX_WHEN), _clean(text, MAX_PIECE))
 
 
-def read_result(text: str, result: Reading | Failure, now: datetime) -> LlmResult:
-    """`from_reading` for a caller that holds the message, not its view (the eval of part 1e names each line's path)."""
-    return from_reading(result, _View(text), now)
+def _clean(piece: str | None, limit: int) -> str | None:
+    if piece is None or len(piece) > limit or not all(map(is_visible, piece)):
+        return None
+    return piece
 
 
-def pieces_grounded(text: str, when: str, piece: str) -> bool:
-    """True if the non-empty fields of a reply are grounded in the message the way `from_reading` grounds them.
+def outcome_of(code: Outcome, reading: Reading, filtered: Filtered, now: datetime) -> Outcome:
+    """Weigh Claude's answer. If the code already asks for the time, only a reminder may change that."""
+    if reading.intent == "erinnerung":
+        return reminder_of(reading, filtered, now)
+    if code == Ask("time") or reading.intent in ("frage", "unklar"):
+        return code
+    if reading.intent == "hilfe":
+        return Help()
+    if reading.intent == "pause":
+        return PauseHint()
+    # `span_short` is not asked for a new time: it would drop a right one, and no step moves on Claude's word
+    when, text = ground_pair(
+        _View(filtered.texts[0]),
+        reading.when if reading.intent in TIME_AND_TEXT else None,
+        reading.text if reading.intent not in NO_PIECES else None,
+    )
+    return Wish(reading.intent, _own_words(filtered, when), _shaped(_own_words(filtered, text), now))
 
-    Both fields set: `ground_pair` (each is one place of the message, and the two share no character). One field
-    set: `ground`. The time piece must not be `span_short` either. An empty field is not checked (its caller decides
-    whether the reply may leave it empty). For a caller that holds the message and the fields (the eval of part 1e
-    names which replies fit the contract of the model).
+
+def reminder_of(reading: Reading, filtered: Filtered, now: datetime) -> Offer | Ask:
+    """An offer, or the question for the piece that is missing, not in the message or of no use."""
+    when_span, text_span = ground_pair(_View(filtered.texts[0]), reading.when, reading.text)
+    text = _shaped(_own_words(filtered, text_span), now)
+    text = text and _shaped(re.sub(r"\Aan\s+", "", text, flags=re.IGNORECASE), now)  # "an" belongs to "erinnere mich"
+    at = _time(filtered, when_span, text_span, now)
+    if at is None:
+        return Ask("time", text)
+    return Ask("text") if text is None else Offer(Proposal(at, text))
+
+
+def _own_words(filtered: Filtered, span: Span | None) -> str | None:
+    """The parent's own words behind a place of the filtered text."""
+    return None if span is None else as_typed(filtered, 0, *span)
+
+
+def _shaped(text: str | None, now: datetime) -> str | None:
+    """The text as a reminder would store it, on one line; None if it could not."""
+    proposal = None if text is None else proposal_of(now, " ".join(text.split()))
+    return proposal.text if isinstance(proposal, Proposal) else None
+
+
+def _time(filtered: Filtered, span: Span | None, text: Span | None, now: datetime) -> datetime | None:
+    """The time in the parent's words, worked out by the code (the only caller of `parse_when`)."""
+    typed = _own_words(filtered, span)
+    if span is None or typed is None:
+        return None
+    message = filtered.texts[0]
+
+    def own(i: int, j: int) -> str | None:
+        return as_typed(filtered, 0, i, j)
+
+    if span_short(message, *span, own, text):
+        return None
+    if not names_day(typed) and day_elsewhere(message, *span, own, text):
+        return None
+    at = parse_when(typed, now, default_clock=False)
+    return None if isinstance(at, Unclear) else at
+
+
+class Health:
+    """Counts the reasons and keeps the pause after lost answers. `clock` is a monotonic clock.
+
+    `say` gets a line when the pause begins or ends and when a fault first happens: fixed words and numbers, no
+    content. It must never cost the answer, so an error in it is dropped.
     """
-    view = _View(text)
-    if when and piece:
-        pair = ground_pair(view, when, piece)
-        return pair is not None and not span_short(text, *pair[0])
-    if when:
-        span = ground(view, when)
-        return span is not None and not span_short(text, *span)
-    return not piece or ground(view, piece) is not None
 
+    def __init__(self, clock: Callable[[], float], say: Callable[[str], None]) -> None:
+        self._clock = clock
+        self._say = say
+        self.fails = 0
+        self.last_fail = 0.0
+        self.counts: dict[str, int] = dict.fromkeys(REASONS, 0)
 
-def llm_class(code: Outcome, result: LlmResult) -> str:
-    """The column of the matrix: F failure, N other label, G ungrounded, and for a proposal P (same time and text as
-    the code offer, or no code offer to compare), T (other time) or X (same time, other text)."""
-    if isinstance(result, LlmFailed):
-        return "F"
-    if isinstance(result, LlmLabel):
-        return "N"
-    if isinstance(result, Ungrounded):
-        return "G"
-    if isinstance(code, Offer):
-        if result.proposal.at != code.proposal.at:
-            return "T"
-        if _fold(result.proposal.text).strip() != _fold(code.proposal.text).strip():
-            return "X"
-    return "P"
+    def paused(self) -> bool:
+        """True after `BREAKER_FAILS` lost answers in a row, until the last one is `BREAKER_OPEN_SECONDS` old."""
+        return self.fails >= BREAKER_FAILS and self._clock() < self.last_fail + BREAKER_OPEN_SECONDS
 
+    def heard(self, reason: str) -> None:
+        """Move the pause by what came back from the door. A reason that says nothing about the line moves nothing."""
+        if reason in LOST:
+            self.fails += 1
+            self.last_fail = self._clock()
+            if self.fails >= BREAKER_FAILS:
+                self._tell(f"breaker open fails={self.fails}")
+        elif reason in _ANSWERED:
+            if self.fails >= BREAKER_FAILS:
+                self._tell("breaker closed")
+            self.fails = 0
 
-def combine(code: Outcome, result: LlmResult) -> Outcome:
-    """Weigh the code's result against the model's (rules R1 to R3 of the plan)."""
-    if isinstance(result, LlmLabel):
-        if not isinstance(code, NoReminder):
-            return code
-        if result.label == "hilfe":
-            return Help()
-        if result.label == "pause":
-            return PauseHint()
-        return NoReminder()
-    if isinstance(result, LlmProposal):
-        if isinstance(code, Ask) and code.missing == "text":
-            return code
-        if isinstance(code, Offer):
-            return Ask("time") if llm_class(code, result) == "T" else code
-        return Offer(result.proposal)
-    return code
+    def count(self, reason: str) -> None:
+        self.counts[reason] += 1
+        if reason in _FAULTS and self.counts[reason] == 1:
+            self._tell(f"{reason} first")
+
+    def summary(self) -> str:
+        """One fixed line with counters only."""
+        return "moss: claude " + " ".join(f"{key}={value}" for key, value in self.counts.items())
+
+    def _tell(self, words: str) -> None:
+        try:
+            self._say(f"moss: claude {words}")
+        except Exception:
+            return
 
 
 @dataclass(frozen=True)
 class Engine:
-    """What the model path needs: the model, its health, both clocks and the two callbacks."""
+    """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
-    llm: Llm
+    Without the release `understand` stays with the code. The door itself stays open to the other runs.
+    """
+
+    door: Door
+    released: bool
     health: Health
     wall: Callable[[], datetime]
-    mono: Callable[[], float]
-    on_breaker: Callable[[str, int], None]
-    on_first: Callable[[str], None]
 
     def __post_init__(self) -> None:
+        if type(self.released) is not bool:  # a `Refused` would count as true
+            raise TypeError("released must be a bool")
         if not isinstance(self.health, Health):
             raise TypeError("health must be a Health")
 
 
-def _notify(callback: Callable[..., None], *args: Any) -> bool:
-    """Run a callback; False if it raised (a callback must never break the answer)."""
+def understand(text: str, now: datetime, engine: Engine | None, family: Family) -> Understanding:
+    """The one entry point of the sentence path: one request at most, and the answer of the code if none helps.
+
+    `family` is read only when something is about to be sent, and for every message anew.
+    """
+    code = by_code(text, now)
+    if engine is None or route(code) == "code":
+        reason = "code" if route(code) == "code" else "off"
+        if engine is not None:
+            engine.health.count(reason)
+        return Understanding(code, now, reason)
     try:
-        callback(*args)
+        got = _ask_claude(text, now, code, engine, family)
     except Exception:
-        return False
-    return True
+        got = Understanding(code, now, "own")
+    engine.health.count(got.reason)
+    return got
 
 
-def _wall_or(engine: Engine, now: datetime) -> datetime:
-    """The wall clock of the engine, or `now` (the time `understand` got) if reading the clock fails."""
+def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family: Family) -> Understanding:
+    if not engine.released:
+        return Understanding(code, now, "off")
+    if len(text) > MAX_INPUT_CHARS:
+        return Understanding(code, now, "long")
+    if engine.health.paused():
+        return Understanding(code, now, "pause")
     try:
-        return engine.wall()
-    except Exception:
-        return now
-
-
-def understand(text: str, now: datetime, engine: Engine | None) -> Understanding:
-    """The one entry point of the sentence path: one model call at most, the code as witness and as fallback."""
-    if is_help(text):
-        return Understanding(Help(), now)
-    if engine is None:
-        return Understanding(by_code(text, now), now)
-    if route(engine.health, engine.mono()) == "code":
-        engine.health.note("skipped")
-        return Understanding(by_code(text, now), now)
-    try:
-        view = _View(text)
-        if special_token(view):
-            if engine.health.note("special"):
-                _notify(engine.on_first, "special")
-            return Understanding(by_code(text, now), now)
-        reading = engine.llm.read(text, engine.mono() + TOTAL_BUDGET)
-        event = engine.health.record(reading)
-        if event is not None and not _notify(engine.on_breaker, event, engine.health.fails):
-            fresh = engine.wall()
-            return Understanding(by_code(text, fresh), fresh)
-        fresh = engine.wall()
-        code = by_code(text, fresh)
-        return Understanding(combine(code, from_reading(reading, view, fresh)), fresh)
-    except Exception:
-        first = engine.health.note("fallback")
-        fresh = _wall_or(engine, now)
-        if first:
-            _notify(engine.on_first, "fallback")
-        return Understanding(by_code(text, fresh), fresh)
+        names, plain_words = family()
+    except Damaged:  # asking again would not help. Any other error of the list is "own": it may pass by itself
+        return Understanding(code, now, "family")
+    today = now.astimezone(TZ).date()
+    piece = Piece(text=text, private=False, health=False, creator=0)  # nobody has called the message private yet
+    filtered = outgoing(RUN, [piece], names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
+    if isinstance(filtered, NotSent):
+        return Understanding(code, now, filtered.reason)
+    unknown = tuple(word for _, word in filtered.unknown_words)
+    result = ask(engine.door, RUN, filtered, today)
+    reading = None if isinstance(result, Failed) else read_answer(result.text)
+    reason = result.reason if isinstance(result, Failed) else "schema" if reading is None else "asked"
+    engine.health.heard(reason)
+    fresh = engine.wall()  # the wait may have been long: a time is worked out against the clock after it
+    if reading is None:
+        return Understanding(code, fresh, reason, unknown)
+    return Understanding(outcome_of(code, reading, filtered, fresh), fresh, reason, unknown)

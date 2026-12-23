@@ -52,7 +52,7 @@ def test_c2_ja_saves(w: World) -> None:
     offered(w)
     assert w.pending() == [(M1, TEXT, DUE, NOW)]
     assert w.reminders() == []
-    assert confirm.answer(w.conn, M1, "ja", NOW + 60) == Answer("saved", DUE)
+    assert confirm.answer(w.conn, M1, "ja", NOW + 60) == Answer("saved", DUE, text=TEXT)
     assert w.reminders() == [(M1, TEXT, DUE)]
     assert w.pending() == []
     assert w.conn.in_transaction is False
@@ -72,7 +72,7 @@ def test_offer_replaces_the_pending_row_of_the_member(w: World) -> None:
 @pytest.mark.parametrize("pad", [("", ""), (" ", ""), ("", "  "), ("\t", "\n"), (" \r\n", " ")])
 def test_c3_every_yes_literal_saves(w: World, literal: str, pad: tuple[str, str]) -> None:
     offered(w)
-    assert confirm.answer(w.conn, M1, pad[0] + literal + pad[1], NOW + 1) == Answer("saved", DUE)
+    assert confirm.answer(w.conn, M1, pad[0] + literal + pad[1], NOW + 1) == Answer("saved", DUE, text=TEXT)
     assert len(w.reminders()) == 1
 
 

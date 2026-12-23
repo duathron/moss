@@ -915,6 +915,72 @@ def test_t29_the_connection_that_breaks_off_in_the_body_is_retried_over_a_real_s
     assert len(server.seen) == 2 and server.seen[0] == server.seen[1]
 
 
+OK_LINE = b"HTTP/1.1 200 OK\r\n"
+WIRE_BODY = json.dumps(message()).encode()
+LENGTH = b"Content-Length: %d\r\n" % len(WIRE_BODY)
+CHUNKED = b"Transfer-Encoding: chunked\r\n"
+CHUNK = b"%x\r\n" % len(WIRE_BODY) + WIRE_BODY + b"\r\n"
+WIRE: dict[str, tuple[bytes, str, int]] = {
+    # what the server sends before it closes: (the bytes, the reason or "ok", how many requests it gets)
+    "no byte": (b"", "net", 2),
+    "cut in the status line": (b"HTTP/1.1 2", "http", 1),
+    "cut after the status line": (OK_LINE, "answer", 1),
+    "cut in the name of a header": (OK_LINE + b"Content-Le", "answer", 1),
+    "cut after the headers": (OK_LINE + LENGTH, "net", 2),
+    "cut in the body": (OK_LINE + LENGTH + b"\r\n" + WIRE_BODY[:50], "net", 2),
+    "cut in the body, no length": (OK_LINE + b"\r\n" + WIRE_BODY[:50], "answer", 1),
+    "whole, no length": (OK_LINE + b"\r\n" + WIRE_BODY, "ok", 1),
+    "chunks": (OK_LINE + CHUNKED + b"\r\n" + CHUNK + b"0\r\n\r\n", "ok", 1),
+    "cut in a chunk": (OK_LINE + CHUNKED + b"\r\n" + CHUNK[:50], "net", 2),
+    "no last chunk": (OK_LINE + CHUNKED + b"\r\n" + CHUNK, "net", 2),
+    "a chunk size that is no number": (OK_LINE + CHUNKED + b"\r\nzz\r\n" + WIRE_BODY, "net", 2),
+    "an endless status line": (b"HTTP/1.1 200 " + b"a" * 70_000 + b"\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "an endless header": (OK_LINE + b"X: " + b"a" * 70_000 + b"\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "too many headers": (OK_LINE + b"X: a\r\n" * 150 + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "endless 100 Continue": (b"HTTP/1.1 100 C\r\n\r\n" * 2000, "http", 1),
+    "one 100 Continue": (b"HTTP/1.1 100 C\r\n\r\n" + OK_LINE + LENGTH + b"\r\n" + WIRE_BODY, "ok", 1),
+    "no HTTP": (b"garbage\r\n\r\n", "http", 1),
+    "another protocol": (b"HTTP/2 200\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "a status of four digits": (b"HTTP/1.1 2000 OK\r\n" + LENGTH + b"\r\n" + WIRE_BODY, "http", 1),
+    "two lengths": (OK_LINE + LENGTH + b"Content-Length: 5\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length that goes on in the next line": (OK_LINE + LENGTH + b" 7\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length with a sign": (OK_LINE + b"Content-Length: +5\r\n\r\n" + WIRE_BODY, "size", 1),
+    "a length that is too short": (OK_LINE + b"Content-Length: 20\r\n\r\n" + WIRE_BODY, "answer", 1),
+}
+
+
+@pytest.mark.parametrize("name", sorted(WIRE))
+def test_t25_a_malformed_or_cut_answer_over_a_real_socket(name: str) -> None:
+    """A malformed answer is not asked for again: the first request may be billed. A lost connection is, once."""
+    data, want, requests = WIRE[name]
+    server = Server([(data, 0)], [(data, 0)])
+    transport = claude._Transport(KEY, connection_factory=server.factory, sleep=lambda seconds: None)
+    result = transport.send(BODY, time.monotonic() + 10)
+    assert result == (GOOD if want == "ok" else Failed(want))  # type: ignore[arg-type]
+    assert len(server.seen) == transport.stats()["requests"] == requests
+
+
+@pytest.mark.parametrize("fault", [MemoryError(MARK), UnicodeError(MARK), RuntimeError(MARK)])
+def test_t25_an_unexpected_error_is_internal_and_is_not_retried(fault: Exception) -> None:
+    result, factory, _, _ = send(fault, ok())
+    assert result == Failed("internal") and len(factory.requests) == 1 and factory.conns[0].closed
+
+
+@pytest.mark.parametrize("fault", [OSError(MARK), http.client.HTTPException(MARK), ValueError(MARK)])
+def test_t25_an_error_while_closing_does_not_cost_the_answer(fault: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = []
+
+    def close(self: Conn) -> None:
+        closed.append(self)
+        raise fault
+
+    monkeypatch.setattr(Conn, "close", close)
+    result, factory, _, _ = send()
+    assert result == GOOD and closed == factory.conns and len(factory.requests) == 1
+    assert send(error(500), ok())[0] == GOOD  # nor the retry
+    assert send(error(400))[0] == Failed("http")  # nor the reason
+
+
 def test_t29_no_call_lasts_longer_than_the_fixed_maximum() -> None:
     class Never(Resp):
         def read1(self, size: int = -1) -> bytes:

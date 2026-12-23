@@ -511,17 +511,32 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
     conn.execute("UPDATE word SET source_entry = ? WHERE source_entry = ?", (new, old))
+    for form in (form for form, moves in _ENTRY_MARKERS.items() if moves):
+        place = form.split("-").index("{}")
+        for (key,) in conn.execute("SELECT key FROM app_meta WHERE key GLOB ?", (form.format(old),)).fetchall():
+            parts = key.split("-")
+            parts[place] = str(new)
+            # the new number may have a marker of its own: that one stays, and `_delete` takes the old one
+            conn.execute("UPDATE OR IGNORE app_meta SET key = ? WHERE key = ?", ("-".join(parts), key))
     _delete(conn, old)
 
 
-def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
-    """The entry with its steps, questions and open replacements, and the words that came from any of them."""
-    conn.execute(
-        "DELETE FROM entry WHERE id IN (SELECT entry_id FROM word WHERE source_entry = :id "
-        "OR source_entry IN (SELECT id FROM entry WHERE replaces = :id))",
-        {"id": entry_id},
+def _goes_with(conn: sqlite3.Connection, entry_id: int) -> list[int]:
+    """The entry, its open replacements, and the words that came from any of them; each after what it hangs on."""
+    rows = conn.execute(
+        "WITH RECURSIVE gone (id) AS (SELECT ? UNION SELECT e.id FROM entry e JOIN gone ON e.replaces = gone.id "
+        "UNION SELECT w.entry_id FROM word w JOIN gone ON w.source_entry = gone.id) SELECT id FROM gone",
+        (entry_id,),
     )
-    conn.execute("DELETE FROM entry WHERE id = ?", (entry_id,))
+    return [row[0] for row in rows]
+
+
+def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
+    """The entry with its steps and questions, and all that goes with it, each with the markers of its number."""
+    for number in reversed(_goes_with(conn, entry_id)):
+        for form in _ENTRY_MARKERS:
+            conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
+        conn.execute("DELETE FROM entry WHERE id = ?", (number,))
 
 
 def label(content: Content) -> str:

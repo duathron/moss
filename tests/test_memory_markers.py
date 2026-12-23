@@ -2,16 +2,18 @@
 
 import sqlite3
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World
-from memory_world import TODAY, dump
+from memory_world import TODAY, active, add, dump, person, plan, rhythm, shoes
+from test_memory_steps import Failing
 
-from moss import memory
-from moss.memory import EntryError
+from moss import checkups, confirm, memory
+from moss.memory import EntryError, Word
+from moss.scheduler import TZ
 
 
 @pytest.fixture
@@ -141,3 +143,120 @@ def test_m1_noted_says_whether_the_message_is_in_the_list(w: World) -> None:
     assert noted() is True
     assert [noted(member=M2), noted(kind="rhythm"), noted(item=5), noted(day=date(2027, 1, 16))] == [False] * 4
     assert dump(w.conn) == before  # it only looks
+
+
+# M2, M4
+
+
+def yes(w: World, target: int, content: Any, now: int = NOW) -> int:
+    """A parent changes something stored and says yes, through the real door."""
+    number = memory.propose_change(w.conn, M1, target, content, health=False, now=now)
+    assert confirm.answer(w.conn, M1, f"ja {number}", now).outcome == "activated"
+    return number
+
+
+def test_m2_a_marker_goes_on_with_the_number_it_is_about(w: World) -> None:
+    ids = [active(w.conn, person(name)) for name in ("Lena", "Emil", *"ABCDEFGHI")]
+    one, eleven = ids[0], ids[10]
+    assert (one, eleven) == (1, 11)
+    for key in ("checkup-1-9", "checkup-1-10", "checkup-11-9", "checkup-2-1", "asked-1-11", "asked-2-1", "asked-11-2"):
+        memory.set_marker(w.conn, key, "2027-01-10")
+    for key in ("shown-2-1", "announced-2-1", "shown-1-11", "daily-1", "success-2027-01"):
+        memory.set_marker(w.conn, key, "2027-01-11")
+    new = yes(w, one, shoes(27))
+    assert new == 12
+    assert markers(w.conn) == {
+        "checkup-12-9": "2027-01-10",
+        "checkup-12-10": "2027-01-10",
+        "checkup-11-9": "2027-01-10",
+        "checkup-2-1": "2027-01-10",
+        "asked-1-11": "2027-01-10",
+        "asked-2-12": "2027-01-10",
+        "asked-11-2": "2027-01-10",
+        "shown-1-11": "2027-01-11",
+        "daily-1": "2027-01-11",
+        "success-2027-01": "2027-01-11",
+    }
+
+
+def test_m2_an_edited_proposal_was_asked_but_nobody_has_seen_it(w: World) -> None:
+    old = add(w.conn, plan())
+    for key in (f"asked-{M1}-{old}", f"asked-{M2}-{old}", f"shown-{M1}-{old}", f"announced-{M1}-{old}"):
+        memory.set_marker(w.conn, key, "2027-01-10")
+    new = memory.propose_change(w.conn, M2, old, plan("Feier"), health=False, now=NOW)
+    assert markers(w.conn) == {f"asked-{M1}-{new}": "2027-01-10", f"asked-{M2}-{new}": "2027-01-10"}
+
+
+def test_m2_a_marker_of_the_new_number_wins(w: World) -> None:
+    old = active(w.conn, person())
+    new = memory.propose_change(w.conn, M1, old, shoes(27), health=False, now=NOW)
+    memory.set_marker(w.conn, f"asked-{M1}-{old}", "2026-05-03")
+    memory.set_marker(w.conn, f"asked-{M1}-{new}", "2027-01-10")
+    assert confirm.answer(w.conn, M1, f"ja {new}", NOW).outcome == "activated"
+    assert markers(w.conn) == {f"asked-{M1}-{new}": "2027-01-10"}
+
+
+def test_m2_a_proposal_that_only_waits_moves_nothing(w: World) -> None:
+    lena = active(w.conn, person())
+    memory.set_marker(w.conn, f"checkup-{lena}-9", "1")
+    new = memory.propose_change(w.conn, M1, lena, shoes(27), health=False, now=NOW)
+    assert markers(w.conn) == {f"checkup-{lena}-9": "1"}
+    assert confirm.answer(w.conn, M1, f"nein {new}", NOW).outcome == "rejected"
+    assert markers(w.conn) == {f"checkup-{lena}-9": "1"}
+
+
+@pytest.mark.parametrize("way", ["no", "forget", "with the target"])
+def test_m2_markers_go_away_with_their_number(w: World, way: str) -> None:
+    lena = active(w.conn, person())
+    change = memory.propose_change(w.conn, M1, lena, shoes(27), health=False, now=NOW)
+    word = add(w.conn, Word("Fackel", source_entry=change))
+    kept = add(w.conn, rhythm())
+    for number in (change, word, kept):
+        for kind in ("asked", "shown", "announced"):
+            memory.set_marker(w.conn, f"{kind}-{M2}-{number}", "2027-01-10")
+        memory.set_marker(w.conn, f"checkup-{number}-9", "1")
+    if way == "no":
+        assert memory.reject(w.conn, M1, change, NOW).outcome == "rejected"
+    else:
+        assert memory.forget(w.conn, M1, entry_id=change if way == "forget" else lena)
+    left = {f"{kind}-{M2}-{kept}" for kind in ("asked", "shown", "announced")}
+    assert set(markers(w.conn)) == left | {f"checkup-{kept}-9"}
+
+
+def test_m4_a_failure_halfway_leaves_every_marker_at_the_old_number(w: World) -> None:
+    lena = active(w.conn, person())
+    for key in (f"checkup-{lena}-9", f"checkup-{lena}-10", f"asked-{M1}-{lena}", f"shown-{M1}-{lena}"):
+        memory.set_marker(w.conn, key, "2027-01-10")
+    new = memory.propose_change(w.conn, M1, lena, shoes(27), health=False, now=NOW)
+    before = dump(w.conn)
+    halfway = 0
+    for n in range(1, 99):
+        failing: Any = Failing(w.conn, n)
+        w.conn.execute("BEGIN IMMEDIATE")  # as `confirm.answer` holds it
+        try:
+            memory.activate(failing, M1, new, NOW)
+        except sqlite3.OperationalError:
+            assert dump(w.conn) == before
+            halfway += 1
+        w.conn.execute("COMMIT")
+        if not failing.hit:
+            break
+    assert halfway >= 5  # the status, three markers and the entry
+    assert set(markers(w.conn)) == {f"checkup-{new}-9", f"checkup-{new}-10", f"asked-{M1}-{new}"}
+
+
+def at(day: date) -> int:
+    return int(datetime(day.year, day.month, day.day, 17, tzinfo=TZ).timestamp())
+
+
+BORN = date(2022, 9, 15)  # U9 from 15.08.2027 to 14.03.2028
+START = date(2027, 7, 4)
+
+
+def child(w: World, name: str = "Lena", **changes: Any) -> int:
+    return active(w.conn, person(name, nicknames=(), born_on=BORN, **changes))
+
+
+def due(w: World, day: date = START) -> tuple[int, ...]:
+    """What V10 does: the forgotten check-ups come from the store."""
+    return checkups.propose_due(w.conn, forgotten=memory.checkup_marks(w.conn), now=at(day))

@@ -254,7 +254,7 @@ def _strict_loads(data: bytes | str) -> object:
             raise ValueError("number out of range")
         return value
 
-    with contextlib.suppress(ValueError, RecursionError):
+    with contextlib.suppress(ValueError, RecursionError, TypeError):
         text = data.decode("utf-8") if isinstance(data, bytes) else data
         return json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_int=integer, parse_float=real)
     raise _Abort  # outside the handler: an exception raised in it would keep the whole text in `__context__`

@@ -877,12 +877,13 @@ def called_names(conn: sqlite3.Connection) -> tuple[str, ...]:
 def lists_intact(conn: sqlite3.Connection) -> bool:
     """False if a damaged row would drop out of the lists for the filter without an error.
 
-    That is an entry without its fact or word (or the other way round), an unknown status, and a circumstance with
-    the details of a name.
+    That is an entry without its fact or word (or the other way round), an unknown status, a fact or word that is
+    "done" (only a plan can be), and a circumstance with the details of a name.
     """
     row = conn.execute(
         "SELECT EXISTS (SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id LEFT JOIN word w "
         "ON w.entry_id = e.id WHERE e.status NOT IN ('proposed', 'active', 'done', 'rejected') "
+        "OR e.status = 'done' AND e.kind IN ('fact', 'word') "
         "OR (e.kind = 'fact') <> (f.entry_id IS NOT NULL) OR (e.kind = 'word') <> (w.entry_id IS NOT NULL)) "
         "OR EXISTS (SELECT 1 FROM fact WHERE entry_id NOT IN (SELECT id FROM entry) "
         "OR kind = 'circumstance' AND (role IS NOT NULL OR nicknames IS NOT NULL OR born_on IS NOT NULL)) "

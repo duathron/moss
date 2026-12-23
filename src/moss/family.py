@@ -4,6 +4,7 @@ Read it again for every message. A name a parent has just added must be replaced
 """
 
 import contextlib
+import re
 import sqlite3
 from typing import Final
 
@@ -42,20 +43,48 @@ def _read(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str
     called, ordinary = memory.called_names(conn), memory.plain_words(conn)
     if not all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary))):
         raise ValueError("empty name or word")
-    listed, added = privacy._Index(names), dict[str, privacy.Name]()
-    for word in called:
-        letters = "".join(map(privacy._fold, privacy._PART.findall(privacy._normalize(word))))
-        # a second entry for a listed name would blur who is meant: "KIND_1" would become "PERSON_1"
-        if listed.find_word(letters) is None:
-            added.setdefault(letters, privacy.Name("person", word, (), "andere", None))
-    names += added.values()
-    taken = {_form(s) for s in (*(s for n in names for s in (n.name, *n.spitznamen)), *called)}
-    return tuple(names), tuple(word for word in ordinary if _form(word) not in taken)
+    called = tuple(word for word in called if _letters(word))  # an emoji has no letters: it would stand in every word
+    names += _people(called, privacy._Index(names))
+    index = privacy._Index(names)
+    spellings = {*index.forms, *map(_letters, called)}
+    return tuple(names), tuple(word for word in ordinary if not _carries_name(_letters(word), spellings, index))
 
 
-def _form(word: str) -> str:
-    """The form in which the filter compares an ordinary word: "Gößmann" is "Goessmann"."""
-    return privacy._fold(privacy._normalize(word))
+def _letters(word: str) -> str:
+    """The form in which the filter compares names, without a genitive: "Gößmann's" is "goessmann"."""
+    return "".join(map(privacy._fold, privacy._PART.findall(_without_apostrophe(word))))
+
+
+def _without_apostrophe(word: str) -> str:
+    return privacy._POSSESSIVE.sub("", privacy._normalize(word))
+
+
+def _people(called: tuple[str, ...], listed: privacy._Index) -> list[privacy.Name]:
+    """One entry for each called name, with its forms: whoever confirmed "Starks" may write "Stark" tomorrow.
+
+    Nothing for a name that is listed already: a second entry would blur who is meant ("KIND_1" as "PERSON_1").
+    """
+    people: dict[str, privacy.Name] = {}
+    for word in sorted(called, key=lambda word: len(_letters(word))):
+        letters = _letters(word)
+        if listed.find_word(letters) is not None:
+            continue
+        base = letters.removesuffix("s") if len(letters) > 2 else letters
+        key = next((form for form in (base, *privacy._without_diminutive(letters)) if form in people), base)
+        # the filter finds the genitive and the small form of a name by itself
+        people.setdefault(key, privacy.Name("person", _without_apostrophe(word), (base,), "andere", None))
+    return list(people.values())
+
+
+def _carries_name(letters: str, spellings: set[str], index: privacy._Index) -> bool:
+    """True if a listed spelling stands anywhere in an ordinary word, also in its small form ("Röschenparty").
+
+    The filter knows a name inside a word, but it asks for the ordinary words first. In doubt the word stays hidden.
+    """
+    if any(spelling in letters for spelling in spellings):
+        return True
+    ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, letters)]
+    return any(index.find_word(letters[start:end]) for end in ends for start in range(end))
 
 
 def _translated(name: memory.Name) -> privacy.Name:

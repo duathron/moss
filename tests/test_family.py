@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from datetime import date
-from itertools import permutations
+from itertools import permutations, product
 from pathlib import Path
 
 import pytest
@@ -122,8 +122,8 @@ def test_f35_a_word_that_is_no_name_counts_at_once_and_so_does_taking_it_back(w:
 # Words the parents answered: "ja" is an ordinary word, "nein" is a name. In doubt it stays hidden.
 
 
-def answer(w: World, member_id: int, word: str, *, is_name: bool) -> None:
-    number = add(w.conn, Word(word), by=member_id)
+def answer(w: World, member_id: int, word: str, *, is_name: bool, private: bool = False) -> None:
+    number = add(w.conn, Word(word), by=member_id, private=private)
     decide = memory.reject if is_name else memory.activate
     assert decide(w.conn, member_id, number, NOW).outcome == ("rejected" if is_name else "activated")
 
@@ -163,7 +163,8 @@ def test_d9_a_word_confirmed_as_a_name_is_replaced_also_where_it_could_be_a_word
     text = f"{word} kommt morgen"
     assert sent(w.conn, text).texts == (text,)  # at the start of a sentence it is an ordinary word
     answer(w, M1, word, is_name=True)
-    assert family.for_filter(w.conn) == ((Name("person", word, (), "andere", None),), ())
+    (name,), plain_words = family.for_filter(w.conn)
+    assert (name.art, name.name, name.rolle, name.geburtsdatum, plain_words) == ("person", word, "andere", None, ())
     assert sent(w.conn, text).texts == ("PERSON_1 kommt morgen",)
     assert sent(w.conn, f"Morgen kommt {word}").texts == ("Morgen kommt PERSON_1",)
 
@@ -192,6 +193,136 @@ def test_d9_two_spellings_of_one_name_are_one_entry(w: World) -> None:
     assert [n.name for n in family.for_filter(w.conn)[0]] == ["Goessmann"]
 
 
+# D-1: the filter knows a name also inside a word, so an ordinary word must not carry one anywhere
+
+LISTS = {
+    "fact": lambda name: person(name, nicknames=()),
+    "nickname": lambda name: person("Mimi", nicknames=(name,)),
+    "part": lambda name: person(f"Mimi {name}", nicknames=()),
+    "called": None,
+}
+
+
+@pytest.mark.parametrize("name_first", [True, False])
+@pytest.mark.parametrize("where", LISTS)
+@pytest.mark.parametrize("name", ["Quimbel", "Gößmar", "Goessmar"])
+def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, where: str, name_first: bool) -> None:
+    spellings = {name, name.replace("Göß", "Goess"), name.replace("Goess", "Göß")}
+    words = [
+        word
+        for s in sorted(spellings)
+        for word in (s, f"{s}party", f"{s}tag", f"Lieblings{s.lower()}", f"Vor{s.lower()}party", f"{s}s", f"{s}chen")
+    ]
+
+    def the_name() -> None:
+        if (fact := LISTS[where]) is None:
+            answer(w, M1, name, is_name=True)
+        else:
+            active(w.conn, fact(name))
+
+    def the_words() -> None:
+        for word in words:
+            if where != "called" or word != name:  # memory asks about one spelling only once
+                answer(w, M2, word, is_name=False)
+        answer(w, M2, "Halmaturnier", is_name=False)
+
+    for step in (the_name, the_words) if name_first else (the_words, the_name):
+        step()
+    assert family.for_filter(w.conn)[1] == ("Halmaturnier",)
+    for word in words:
+        text = sent(w.conn, f"Kuchen für {word}").texts[0]
+        assert "quimbel" not in text.lower() and "mar" not in text.lower(), text
+
+
+@pytest.mark.parametrize(
+    ("name", "word"),
+    [
+        ("Ina", "Chinapfanne"),  # no shortest length: the price is a placeholder too many
+        ("Rose", "Röschenparty"),  # the small form has other letters
+        ("Rose", "Lieblingsröschen"),
+    ],
+)
+def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str) -> None:
+    active(w.conn, person(name, nicknames=()))
+    answer(w, M1, word, is_name=False)
+    assert family.for_filter(w.conn)[1] == ()
+
+
+def test_d1_a_called_name_the_list_covers_in_another_way_still_counts(w: World) -> None:
+    active(w.conn, Fact("place", "Quimbelstraße"))
+    answer(w, M1, "Quimbelstr", is_name=True)
+    answer(w, M1, "Quimbelstrfest", is_name=False)
+    names, plain_words = family.for_filter(w.conn)
+    assert ([n.name for n in names], plain_words) == (["Quimbelstraße"], ())
+
+
+def test_d1_ordinary_words_still_pass(w: World) -> None:
+    active(w.conn, person("Lena Stark"))
+    active(w.conn, person("Oma Erna", role="relative", nicknames=()))
+    active(w.conn, Fact("institution", "Haus der Quimbel"))
+    answer(w, M1, "Goessmar", is_name=True)
+    answer(w, M1, "🎉", is_name=True)
+    # "Oma", "Haus" and "der" are no names for the filter either
+    words = ("Halmaturnier", "Omabesuchstag", "Hausparty", "Derbyfan", "Bastelkram", "Gosmar")
+    for word in words:
+        answer(w, M2, word, is_name=False)
+    assert family.for_filter(w.conn)[1] == words
+    assert sent(w.conn, "Das Halmaturnier ist morgen").texts == ("Das Halmaturnier ist morgen",)
+
+
+# D-2, D-4: one person, whatever ending the word had when the parent was asked
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(
+    ("word", "base", "genitive"),
+    [
+        ("Starks", "Stark", "Starks"),
+        ("Stark", "Stark", "Starks"),
+        ("Kurz's", "Kurz", "Kurz'"),
+        ("Kurz'", "Kurz", "Kurz'"),
+        ("Hans", "Hans", "Hans'"),
+        ("Hans'", "Hans", "Hans'"),
+        ("Max", "Max", "Max'"),
+        ("Max's", "Max", "Max'"),
+        ("Hans's", "Hans", "Hans'"),
+    ],
+)
+def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
+    w: World, word: str, base: str, genitive: str, private: bool
+) -> None:
+    answer(w, M1, word, is_name=True, private=private)
+    assert len(family.for_filter(w.conn)[0]) == 1
+    assert sent(w.conn, f"{base} kommt morgen").texts == ("PERSON_1 kommt morgen",)
+    text = sent(w.conn, f"{genitive} Kuchen und {base}").texts[0]
+    assert base not in text and placeholders(w.conn, f"{genitive} Kuchen und {base}") == {"PERSON": 1}
+
+
+@pytest.mark.parametrize(
+    "words", [w for pair in product(["Quimbel"], ["Quimbels", "Quimbelchen", "Quimbel's"]) for w in permutations(pair)]
+)
+def test_d4_two_forms_of_a_called_name_are_one_person(w: World, words: tuple[str, str]) -> None:
+    for member_id, word in zip((M1, M2), words, strict=True):
+        answer(w, member_id, word, is_name=True)
+    names, _ = family.for_filter(w.conn)
+    assert [n.name for n in names] == ["Quimbel"]
+    assert placeholders(w.conn, "Quimbel und Quimbels Kuchen") == {"PERSON": 1}
+
+
+@pytest.mark.parametrize("words", list(permutations(["Hans", "Hans's", "Hans'"])))
+def test_d4_a_name_on_s_with_an_apostrophe_is_one_person(w: World, words: tuple[str, ...]) -> None:
+    for word in words:
+        answer(w, M1, word, is_name=True)
+    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Hans"]
+    assert placeholders(w.conn, "Hans und Hans' Kuchen und Hans's Ball") == {"PERSON": 1}
+
+
+def test_d3_a_private_answer_counts_for_both_parents(w: World) -> None:
+    answer(w, M1, "Goessmann", is_name=True, private=True)
+    answer(w, M2, "Gößmann", is_name=False)
+    assert ([n.name for n in family.for_filter(w.conn)[0]], family.for_filter(w.conn)[1]) == (["Goessmann"], ())
+
+
 def test_d9_an_open_question_about_a_word_is_neither_a_name_nor_an_ordinary_word(w: World) -> None:
     add(w.conn, Word("Quimbel"))
     assert family.for_filter(w.conn) == ((), ())
@@ -202,6 +333,7 @@ def test_d9_an_open_question_about_a_word_is_neither_a_name_nor_an_ordinary_word
 
 DAMAGE = {
     "status": "UPDATE entry SET status = 'lost' WHERE id = :n",
+    "done": "UPDATE entry SET status = 'done', finished_at = 1 WHERE id = :n",
     "entry gone": "DELETE FROM entry WHERE id = :n",
     "content gone": "DELETE FROM {table} WHERE entry_id = :n",
     "kind of the entry": "UPDATE entry SET kind = 'stock' WHERE id = :n",

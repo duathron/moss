@@ -496,6 +496,13 @@ def test_the_strict_reader_refuses_what_is_no_plain_json(raw: bytes) -> None:
     assert info.value.__context__ is None
 
 
+@pytest.mark.parametrize("wrong", [None, 5, ["{}"]])
+def test_the_strict_reader_has_one_error_also_for_a_wrong_type(wrong: Any) -> None:
+    with pytest.raises(claude._Abort) as info:
+        claude._strict_loads(wrong)
+    assert info.value.__context__ is None
+
+
 def test_the_strict_reader_takes_forty_digits_and_not_one_more() -> None:
     assert claude._strict_loads(b"[" + b"1" * 40 + b", -" + b"1" * 40 + b"]") == [int("1" * 40), -int("1" * 40)]
     with pytest.raises(claude._Abort):

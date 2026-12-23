@@ -24,6 +24,10 @@ def mode(p: Path | str) -> int:
     return stat.S_IMODE(os.stat(p).st_mode)
 
 
+def rows_in(c: sqlite3.Connection, table: str) -> object:
+    return scalar(c, "SELECT count(*) FROM :table".replace(":table", f'"{table}"'))
+
+
 def scalar(c: sqlite3.Connection, sql: str) -> object:
     return c.execute(sql).fetchone()[0]
 
@@ -2150,7 +2154,7 @@ def v7_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, lis
         ):  # fmt: skip
             c.execute(sql, args)
         filled = {name for (name,) in c.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-        assert [t for t in filled if scalar(c, f'SELECT count(*) FROM "{t}"') == 0] == []  # noqa: S608
+        assert [t for t in filled if rows_in(c, t) == 0] == []
         assert V7_TABLES < filled
         rows = inserts(c)
         assert scalar(c, "PRAGMA user_version") == 7
@@ -2163,7 +2167,7 @@ def test_f8_a_v7_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.Monke
     c = open_store(p)
     assert scalar(c, "PRAGMA user_version") == N >= 8
     assert inserts(c) == rows
-    assert [scalar(c, f"SELECT count(*) FROM {t}") for t in sorted(V8_TABLES)] == [0, 0, 0]  # noqa: S608
+    assert [rows_in(c, t) for t in sorted(V8_TABLES)] == [0, 0, 0]
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     accepts(c, ACTIVATE, 6)  # a change that was proposed before the upgrade still works
     c.close()

@@ -1105,6 +1105,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "1bb3f97664d0cf7fb312c294c087f46060e5db7f8df7d94321e729c490b14a07",
         "bfc3d651786c7c447ff754a3c474ad1b365c83ffdc6c6181b317f1687f5f60be",
         "c5056528b9b78fca468ebb50085e87085d79852d941a1d1e8bd21888aa58366b",
+        "8d640e7c6855775402f13ef1c1fe091dd849eb8af6abbce4e9c824d56de660cc",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -2067,7 +2068,7 @@ def inserts(c: sqlite3.Connection) -> list[str]:
 def test_u1_a_v6_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p, rows = v6_store(tmp_path, monkeypatch)
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 7
+    assert scalar(c, "PRAGMA user_version") == N
     assert inserts(c) == rows
     c.close()
 
@@ -2087,7 +2088,7 @@ def test_u3_a_failing_last_statement_leaves_version_6_and_it_starts_again(
         assert c.execute("SELECT name FROM sqlite_schema WHERE name = 'entry'").fetchall() == []
         c.close()
     c = open_store(p)
-    assert scalar(c, "PRAGMA user_version") == 7
+    assert scalar(c, "PRAGMA user_version") == N
     assert inserts(c) == rows
     c.close()
 
@@ -2117,4 +2118,85 @@ def test_u2_the_upgrade_changes_nothing_for_open_sent_and_answered_reminders(
     assert [o.text for o in sent] == ["Erinnerung: offen"]
     assert confirm.answer(c, 7351, "ja", now + 61).outcome == "saved"
     assert c.execute("SELECT text FROM reminder WHERE id > 3").fetchall() == [("Muster Frage",)]
+    c.close()
+
+
+# ---- part V9: migration 8 ----------------------------------------------------------------------------------------
+
+V8_TABLES = {"person_member", "asking", "asked_topic"}
+
+
+def v7_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    """A version 7 file with a row in every table, and its rows as a dump."""
+    p, _ = v6_store(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:7])
+        c = open_store(p)
+        for sql, args in (
+            ("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'other', 'parent')", ()),
+            *[(ENTRY, (kind, "proposed", 7351, 0, 0)) for kind in ("plan", "rhythm", "stock", "fact", "word", "fact")],
+            (ACTIVATE, (4,)),
+            ("UPDATE entry SET replaces = 4 WHERE id = 6", ()),
+            ("INSERT INTO plan (entry_id, title, kind, occasion, target_on, target_fixed, origin, about)"
+             " VALUES (1, 'Laternenfest', 'occasion', 'Laterne', '2027-11-11', 1, 'person', 4)", ()),
+            (STEP, OK_STEP),
+            ("INSERT INTO rhythm VALUES (2, 'Papiertonne', '2027-01-05', 1, 'week', 1, '19:00')", ()),
+            ("INSERT INTO stock VALUES (3, 'Katzenfutter', 1000, '2027-01-05', 150, 3, 7)", ()),
+            ("INSERT INTO fact (entry_id, kind, name, role) VALUES (4, 'person', 'Lena', 'child')", ()),
+            ("INSERT INTO fact (entry_id, kind, name, role) VALUES (6, 'person', 'Lena Muster', 'child')", ()),
+            ("INSERT INTO word VALUES (5, 'Halskette', 'halskette', 1, NULL)", ()),
+            (QUESTION, OK_QUESTION),
+            (NOTICE, OK_NOTICE),
+        ):  # fmt: skip
+            c.execute(sql, args)
+        filled = {name for (name,) in c.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+        assert [t for t in filled if scalar(c, f'SELECT count(*) FROM "{t}"') == 0] == []  # noqa: S608
+        assert V7_TABLES < filled
+        rows = inserts(c)
+        assert scalar(c, "PRAGMA user_version") == 7
+        c.close()
+    return p, rows
+
+
+def test_f8_a_v7_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p, rows = v7_store(tmp_path, monkeypatch)
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == N >= 8
+    assert inserts(c) == rows
+    assert [scalar(c, f"SELECT count(*) FROM {t}") for t in sorted(V8_TABLES)] == [0, 0, 0]  # noqa: S608
+    assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+    accepts(c, ACTIVATE, 6)  # a change that was proposed before the upgrade still works
+    c.close()
+
+
+def test_f8_a_failing_last_statement_leaves_version_7_and_it_starts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = v7_store(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", (*store.MIGRATIONS[:7], (*store.MIGRATIONS[7], "BOGUS STATEMENT")))
+        refused(p, "database error")
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:7])
+        c = open_store(p)
+        assert scalar(c, "PRAGMA user_version") == 7
+        assert inserts(c) == rows
+        names = {name for (name,) in c.execute("SELECT name FROM sqlite_schema")}
+        assert not names & {*V8_TABLES, "asked_topic_once", "entry_moves_references"}
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == N
+    assert inserts(c) == rows
+    c.close()
+
+
+def test_v8_the_new_tables_are_strict_and_have_no_defaults_and_no_date_functions(tmp_path: Path) -> None:
+    c = open_store(fresh(tmp_path))
+    strict = dict(c.execute("SELECT name, strict FROM pragma_table_list WHERE schema = 'main'").fetchall())
+    assert {name: strict.get(name) for name in V8_TABLES} == dict.fromkeys(V8_TABLES, 1)
+    for table in sorted(V8_TABLES):
+        rows = c.execute("SELECT name, dflt_value FROM pragma_table_info(?)", (table,)).fetchall()
+        assert rows and [r for r in rows if r[1] is not None] == []
+    for statement in store.MIGRATIONS[7]:
+        assert not [f for f in DATE_FUNCTIONS if re.search(rf"\b{f}\s*\(|\bcurrent_", statement, re.I)]
     c.close()

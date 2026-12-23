@@ -10,8 +10,10 @@ import logging
 import os
 import sqlite3
 import stat
+from collections.abc import Callable
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,12 @@ def _is_day(column: str) -> str:
         f" WHEN {year} % 4 = 0 AND ({year} % 100 <> 0 OR {year} % 400 = 0) THEN '29' ELSE '28' END"
     )
 
+
+# fixed words only: a name can never end up in the state of the questions (part V9)
+_TOPICS: Final = (
+    "'self', 'partner', 'children', 'institutions', 'animals', 'address', 'paper', "
+    "'birthday', 'shoe', 'food', 'relatives', 'circumstances'"
+)
 
 MIGRATIONS: Final[tuple[tuple[str, ...], ...]] = (
     (
@@ -225,6 +233,45 @@ BEGIN SELECT RAISE(ABORT, 'entry health stays'); END""",
   CHECK ((kind IN ('daily', 'weekly')) = (item = 0))
 ) STRICT""",
     ),
+    (  # what the parents tell about the family (part V9): who is which person, and the state of the questions
+        # the link hangs on the proposal and counts once that entry is active, see `person_of`
+        """CREATE TABLE person_member (
+  entry_id INTEGER PRIMARY KEY REFERENCES entry(id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES member(id)
+) STRICT""",
+        # `proposal` has no reference: after a no moss must still know which one it was
+        f"""CREATE TABLE asking (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  mode TEXT NOT NULL CHECK (mode IN ('round', 'single', 'stopped')),
+  topic TEXT NOT NULL CHECK (topic IN ({_TOPICS})),
+  about INTEGER REFERENCES entry(id) ON DELETE SET NULL,
+  proposal INTEGER CHECK (proposal IS NULL OR proposal >= 1),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  misses INTEGER NOT NULL CHECK (misses BETWEEN 0 AND 99)
+) STRICT""",
+        f"""CREATE TABLE asked_topic (
+  topic TEXT NOT NULL CHECK (topic IN ({_TOPICS})),
+  about INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  member_id INTEGER REFERENCES member(id),
+  closed TEXT CHECK (closed IS NULL OR closed IN ('skipped', 'none')),
+  asked INTEGER NOT NULL CHECK (asked BETWEEN 0 AND 99),
+  left_at INTEGER NOT NULL CHECK (left_at BETWEEN 0 AND 253402300799),
+  returned_at INTEGER CHECK (returned_at IS NULL OR returned_at BETWEEN 0 AND 253402300799),
+  CHECK ((topic = 'self') = (member_id IS NOT NULL))
+) STRICT""",
+        "CREATE UNIQUE INDEX asked_topic_once ON asked_topic (topic, ifnull(about, 0), ifnull(member_id, 0))",
+        # The yes to a change gives the entry a new number (`memory.activate`): what points to the old one moves along
+        # before that one is deleted, and the member's former person is let go.
+        """CREATE TRIGGER entry_moves_references AFTER UPDATE OF status ON entry WHEN NEW.status = 'active'
+BEGIN
+  UPDATE OR IGNORE person_member SET entry_id = NEW.id WHERE entry_id = OLD.replaces;
+  DELETE FROM person_member WHERE entry_id <> NEW.id
+    AND member_id = (SELECT member_id FROM person_member WHERE entry_id = NEW.id)
+    AND (SELECT status FROM entry WHERE id = person_member.entry_id) = 'active';
+  UPDATE asking SET about = NEW.id WHERE about = OLD.replaces;
+  UPDATE OR IGNORE asked_topic SET about = NEW.id WHERE about = OLD.replaces;
+END""",
+    ),
 )
 
 
@@ -417,3 +464,147 @@ def scrub(conn: sqlite3.Connection) -> bool:
         reason = type(exc).__name__
     log.warning("scrub incomplete, next start repeats it: %s", reason)
     return False
+
+
+# ---- who is which person, and the state of the questions (part V9) -----------------------------------------------
+
+type Topic = Literal[
+    "self",
+    "partner",
+    "children",
+    "institutions",
+    "animals",
+    "address",
+    "paper",
+    "birthday",
+    "shoe",
+    "food",
+    "relatives",
+    "circumstances",
+]
+
+
+@dataclass(frozen=True)
+class Asking:
+    """The last question of moss to one member. Numbers and fixed words only, so `repr` may show it.
+
+    `mode`: part of a round, a single question, or stopped (then only `asked_at` still counts). `about`: the person or
+    animal; None for a question about the family and for one whose entry is gone. `proposal`: what the answer became.
+    """
+
+    mode: Literal["round", "single", "stopped"]
+    topic: Topic
+    about: int | None
+    proposal: int | None
+    asked_at: int
+    misses: int
+
+
+@dataclass(frozen=True)
+class TopicState:
+    """How far a question is. `member_id` only for `self`, the one question that each parent gets."""
+
+    topic: Topic
+    about: int | None
+    member_id: int | None
+    closed: Literal["skipped", "none"] | None
+    asked: int
+    left_at: int
+    returned_at: int | None
+
+
+def person_of(conn: sqlite3.Connection, member_id: int) -> int | None:
+    """The number of the member's own person, only once a parent has said yes to it."""
+    row = conn.execute(
+        "SELECT p.entry_id FROM person_member p JOIN entry e ON e.id = p.entry_id "
+        "WHERE p.member_id = ? AND e.status = 'active'",
+        (member_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def member_of(conn: sqlite3.Connection, entry_id: int) -> int | None:
+    """Whose person the entry is, or would become with the yes."""
+    row = conn.execute(
+        "SELECT member_id FROM person_member WHERE entry_id IN (:id, (SELECT replaces FROM entry WHERE id = :id))",
+        {"id": entry_id},
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def link_person(conn: sqlite3.Connection, member_id: int, entry_id: int) -> bool:
+    """Tie a proposed parent to the member. False, and nothing tied, for anything else and for the other's person."""
+    conn.execute(
+        "INSERT INTO person_member (entry_id, member_id) SELECT e.id, :member FROM entry e "
+        "JOIN fact f ON f.entry_id = e.id WHERE e.id = :id AND e.status = 'proposed' AND f.role = 'parent' "
+        "AND NOT EXISTS (SELECT 1 FROM person_member WHERE entry_id IN (e.id, e.replaces) AND member_id <> :member) "
+        "ON CONFLICT (entry_id) DO NOTHING",
+        {"member": member_id, "id": entry_id},
+    )
+    row = conn.execute("SELECT member_id FROM person_member WHERE entry_id = ?", (entry_id,)).fetchone()
+    return row == (member_id,)
+
+
+def carry_over(conn: sqlite3.Connection, old: int, change: Callable[[], int]) -> int:
+    """Run `change` (a `memory.propose_change` of `old`) and return the new number. All of it or nothing.
+
+    Changing an open proposal deletes it at once, and with it every reference: they are read before and written again
+    for the new number. An active entry stays until the yes, and then the trigger of migration 8 does the same.
+    """
+    own = not conn.in_transaction
+    conn.execute("BEGIN IMMEDIATE" if own else "SAVEPOINT carry_over")
+    try:
+        links = conn.execute("SELECT member_id FROM person_member WHERE entry_id = ?", (old,)).fetchall()
+        about = conn.execute("SELECT member_id FROM asking WHERE about = ?", (old,)).fetchall()
+        states = [s for s in topic_states(conn) if s.about == old]
+        new = change()
+        if conn.execute("SELECT 1 FROM entry WHERE id = ?", (old,)).fetchone() is None:
+            conn.executemany(
+                "INSERT INTO person_member (entry_id, member_id) VALUES (?, ?)", [(new, m) for (m,) in links]
+            )
+            conn.executemany("UPDATE asking SET about = ? WHERE member_id = ?", [(new, m) for (m,) in about])
+            conn.execute("UPDATE asking SET proposal = ? WHERE proposal = ?", (new, old))
+            for state in states:
+                set_topic_state(conn, replace(state, about=new))
+        conn.execute("COMMIT" if own else "RELEASE carry_over")
+    except BaseException:
+        if conn.in_transaction:  # after some errors (a full disk) SQLite has already undone everything itself
+            conn.execute("ROLLBACK" if own else "ROLLBACK TO carry_over")
+            if not own:
+                conn.execute("RELEASE carry_over")
+        raise
+    return new
+
+
+def asking(conn: sqlite3.Connection, member_id: int) -> Asking | None:
+    row = conn.execute(
+        "SELECT mode, topic, about, proposal, asked_at, misses FROM asking WHERE member_id = ?", (member_id,)
+    ).fetchone()
+    return None if row is None else Asking(*row)
+
+
+def set_asking(conn: sqlite3.Connection, member_id: int, state: Asking) -> None:
+    conn.execute(
+        "INSERT INTO asking (member_id, mode, topic, about, proposal, asked_at, misses) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (member_id) DO UPDATE SET mode = excluded.mode, topic = excluded.topic, about = excluded.about, "
+        "proposal = excluded.proposal, asked_at = excluded.asked_at, misses = excluded.misses",
+        (member_id, *astuple(state)),
+    )
+
+
+def topic_states(conn: sqlite3.Connection) -> tuple[TopicState, ...]:
+    rows = conn.execute(
+        "SELECT topic, about, member_id, closed, asked, left_at, returned_at FROM asked_topic ORDER BY rowid"
+    )
+    return tuple(TopicState(*row) for row in rows)
+
+
+def set_topic_state(conn: sqlite3.Connection, state: TopicState) -> None:
+    """One row for each question: the same topic about the same entry, and `self` for each parent."""
+    conn.execute(
+        "INSERT INTO asked_topic (topic, about, member_id, closed, asked, left_at, returned_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (topic, ifnull(about, 0), ifnull(member_id, 0)) DO UPDATE SET "
+        "closed = excluded.closed, asked = excluded.asked, left_at = excluded.left_at, "
+        "returned_at = excluded.returned_at",
+        astuple(state),
+    )

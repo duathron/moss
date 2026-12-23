@@ -439,7 +439,14 @@ def propose(
     health = health or (isinstance(content, memory.Plan) and content.kind == "checkup")  # the memory insists on it
     number = memory.propose(w.conn, content, created_by=by, private=private, health=health, now=int(made.timestamp()))
     assert number is not None
+    said = content.origin in ("person", "text") if isinstance(content, memory.Plan) else not isinstance(content, Word)
+    if said and by is not None:  # the chat shows it to the one who said it, and notes that
+        memory.set_marker(w.conn, f"shown-{by}-{number}", made.date().isoformat())
     return number
+
+
+def chat_shown(w: World) -> dict[tuple[int, int], date]:
+    return {(m, n): date.fromisoformat(on) for m in (M1, M2) for n, on in memory.marks(w.conn, m, "shown").items()}
 
 
 def add(w: World, content: Content, *, yes: datetime = EARLY, yes_by: int = M1, **options: Any) -> int:
@@ -474,7 +481,7 @@ def weekly(
 ) -> tuple[Item, ...]:
     """`shown` and `asked` by number only: both parents on the same day."""
     seen, again = ({(m, n): on for n, on in (by or {}).items() for m in (M1, M2)} for by in (shown, asked))
-    return agenda.weekly(w.conn, member, d(day), shown=seen, asked=again)
+    return agenda.weekly(w.conn, member, d(day), shown=chat_shown(w) | seen, asked=again)
 
 
 def singles(w: World, member: int, day: str) -> tuple[Item, ...]:
@@ -682,6 +689,25 @@ def test_l4_the_other_parent_was_not_in_the_chat_and_sees_it_twice_too(world: Wo
     shown = {n: d("02-07") for n in numbers}
     assert brief(weekly(world, M2, "02-14", shown))[:2] == [("again", "Tonne"), ("again", "Fest")]
     assert brief(weekly(world, M2, "02-21", shown, {n: d("02-14") for n in numbers})) == [("new", "frisch")]
+
+
+def test_l4_only_the_marker_says_who_has_seen_it_not_the_creator(world: World) -> None:
+    """Both add a step to one open proposal. Its creator stays Anna, but the last version is by Jonas."""
+    number = propose(world, plan("Fest", target_on=d("05-01")), made=at("02-04 12:00"))
+    steps = (step("Kerzen"), step("Kuchen"))
+    changed = memory.propose_change(
+        world.conn,
+        M2,
+        number,
+        plan("Fest", target_on=d("05-01"), steps=steps),
+        health=False,
+        now=int(at("02-05 12:00").timestamp()),
+    )
+    memory.set_marker(world.conn, f"shown-{M2}-{changed}", "2027-02-05")
+    entry = memory.entry(world.conn, M1, changed)
+    assert entry is not None and entry.created_by == M1
+    assert brief(weekly(world, M1, "02-07")) == [("new", "Fest")]
+    assert brief(weekly(world, M2, "02-07")) == [("again", "Fest")]
 
 
 def test_l5_an_unknown_word_is_never_in_a_list(world: World) -> None:
@@ -1049,7 +1075,7 @@ def source_problems(source: str) -> list[str]:
             if node.module == "moss.store":
                 out += [a.name for a in node.names if a.name in ("open_store", "migrate", "scrub")]
             if node.module == "moss.scheduler":
-                out += [a.name for a in node.names if a.name != "TZ"]
+                out += [a.name for a in node.names if a.name not in ("TZ", "MORNING", "EVENING")]
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "memory":
             if node.attr not in MAY_USE and not node.attr[0].isupper():
                 out.append(node.attr)
@@ -1263,7 +1289,8 @@ class Sundays:
         self.full: Counter[tuple[int, int]] = Counter()
 
     def lists(self, day: date, members: tuple[int, ...] = (M1, M2)) -> dict[int, tuple[Item, ...]]:
-        return {m: agenda.weekly(self.w.conn, m, day, shown=self.shown, asked=self.asked) for m in members}
+        shown = chat_shown(self.w) | self.shown
+        return {m: agenda.weekly(self.w.conn, m, day, shown=shown, asked=self.asked) for m in members}
 
     def send(self, day: date, *, paused: int | None = None) -> dict[int, tuple[Item, ...]]:
         members = tuple(m for m in (M1, M2) if m != paused)

@@ -7,7 +7,8 @@
 - Known-open: one unreadable row in the store stops the lists with an error, for both parents, because the memory reads
   a row before it asks who may see it. Never a list with a hole. V10 must calculate per person, catch the error and tell
   the parents that the briefing failed. It logs only the type: the text of such an error can hold stored content.
-- For V10: After sending, it stores the day of each "new" item as `shown-<member>-<number>` and of each "again" item as
+- For V10: After sending, it stores the day of each "new" item as `shown-<member>-<number>` (so does the chat when it
+  shows a whole proposal: whoever has no such marker has not seen it) and of each "again" item as
   `asked-<member>-<number>`, and passes both back as `shown` and `asked`. After every weekly briefing it goes through
   all proposals with an `asked` day, also those in no list of today, and calls `memory.mark_asked_again` once every
   active parent who may see the proposal has one: only then do the seven days begin. A parent who is switched off is not
@@ -30,11 +31,9 @@ from typing import Final, Literal
 
 from moss import memory
 from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
-from moss.scheduler import TZ
+from moss.scheduler import EVENING, MORNING, TZ
 from moss.store import MIGRATIONS, StoreError, _check_dir, _check_header, _check_owner, _open_file
 
-MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
-EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
 OVERDUE_DAYS: Final = 3
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
@@ -383,8 +382,8 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
                 rank = (False, on, head.id)
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue
-        # the chat has shown it to the one who said it, not to the other parent
-        if (chat and head.created_by == member_id) or shown.get((member_id, head.id), day) < day:
+        # only the marker says who has seen it, never the creator: the other parent may have written the open version
+        if shown.get((member_id, head.id), day) < day:
             again.append(item)
         else:
             (told if chat else new).append((rank, item))

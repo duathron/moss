@@ -33,6 +33,8 @@ AWAITING_SECONDS: Final = (
 )
 QUIET_START: Final = time(23, 0)  # decision E5: nothing is sent unasked from QUIET_START (included) to QUIET_END
 QUIET_END: Final = time(6, 0)
+MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
+EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
 NUDGE_AFTER_SECONDS: Final = 1800
 NUDGE_GAP_SECONDS: Final = 1800
 NUDGE_MAX_PER_DAY: Final = 3

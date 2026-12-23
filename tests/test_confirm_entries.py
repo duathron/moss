@@ -1017,6 +1017,17 @@ def test_v8_an_answer_to_an_offer_is_about_a_reminder(w: World, text: str, delay
     assert about(w, "ja" if outcome == "failed" else text, delay=delay) == (outcome, "alarm", None, None)
 
 
+def test_v8_a_saved_answer_has_the_text_of_the_stored_row_and_the_others_have_none(w: World) -> None:
+    say(w, SENTENCE)
+    got = confirm.answer(w.conn, M1, "ja", NOW + 1)
+    ((_, text, due_at),) = w.reminders()
+    assert (got.outcome, got.text, got.due_at) == ("saved", text, due_at)
+    assert "Zahnarzt" in text and "Zahnarzt" not in repr(got)
+    for reply, delay in (("nein", 1), ("Hallo", 1), ("ja", LATE)):
+        say(w, SENTENCE)
+        assert confirm.answer(w.conn, M1, reply, NOW + delay).text is None
+
+
 def test_v8_an_offer_whose_time_is_over_is_about_a_reminder(w: World) -> None:
     say(w, SENTENCE)
     w.conn.execute("UPDATE pending SET due_at = ?", (NOW,))

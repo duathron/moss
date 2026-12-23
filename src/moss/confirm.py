@@ -157,7 +157,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                 else:
                     try:
                         scheduler.add_reminder(conn, member_id, pending_text, datetime.fromtimestamp(due_at, TZ))
-                        result = Answer("saved", due_at)
+                        result = Answer("saved", due_at, text=pending_text)  # stored exactly like this
                     except ReminderError, ValueError, OverflowError:
                         result = Answer("failed", None)
             elif reply in NO:

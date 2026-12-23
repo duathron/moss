@@ -20,7 +20,6 @@ from moss import leakcheck, privacy, scheduler
 from moss.store import SCRUB_DUE
 from moss.store import scrub as scrub
 from moss.visible import plain
-from moss.words import WordListError
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
@@ -688,11 +687,11 @@ def forget_key(e: Entry) -> str | None:
 def _shared_checkups(conn: sqlite3.Connection, child: int) -> list[tuple[int, str]]:
     """Number and occasion of every shared check-up of the child, whatever became of it."""
     rows = conn.execute(
-        "SELECT p.entry_id, p.occasion FROM plan p JOIN entry e ON e.id = p.entry_id "
+        "SELECT p.entry_id, CAST(p.occasion AS BLOB) FROM plan p JOIN entry e ON e.id = p.entry_id "
         "WHERE p.about = ? AND p.kind = 'checkup' AND e.private = 0",
         (child,),
     )
-    return rows.fetchall()
+    return [(number, _legible(occasion)) for number, occasion in rows]
 
 
 def _phrase(text: str) -> str:
@@ -712,35 +711,31 @@ def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int]) -> 
     names = [
         # to find a name the filter only asks whether it is a person's; every other kind is the same to it
         privacy.Name(
-            "person" if kind == "person" else "ort",
+            "person" if person else "ort",
             _legible(name),
             _to_lines(nicknames and _legible(nicknames)),
             "",
             None,
         )
-        for number, kind, name, nicknames in conn.execute(
-            "SELECT entry_id, kind, CAST(name AS BLOB), CAST(nicknames AS BLOB) FROM fact WHERE kind <> 'circumstance'"
+        for number, person, name, nicknames in conn.execute(
+            "SELECT entry_id, kind = 'person', CAST(name AS BLOB), CAST(nicknames AS BLOB) FROM fact "
+            "WHERE kind <> 'circumstance'"
         )
         if number in people
     ]
     if not names:
         return []
 
-    def is_linked(word: str) -> bool:
-        """Is the word a part of one of the names, or does the filter find one in it?"""
-        if any(_phrase(word) in _phrase(spelling) for name in names for spelling in (name.name, *name.spitznamen)):
-            return True
-        try:
-            return privacy.mentions(word, names)
-        except WordListError:  # nobody knows whether the rest behind the name is a word
-            return True
-
     rows = conn.execute(
         "SELECT w.entry_id, CAST(w.word AS BLOB) FROM word w JOIN entry e ON e.id = w.entry_id "
         "WHERE e.status <> 'proposed' OR e.private = 0 OR e.created_by = ?",
         (member_id,),
     )
-    return [number for number, word in rows.fetchall() if is_linked(_legible(word))]
+    words = {number: _legible(word) for number, word in rows.fetchall()}
+    # linked: the word is a part of one of the names, or the filter finds one in it
+    spellings = "\n".join(_phrase(spelling) for name in names for spelling in (name.name, *name.spitznamen))
+    found = privacy.mentions(words.values(), names)
+    return [n for (n, word), named in zip(words.items(), found, strict=True) if named or _phrase(word) in spellings]
 
 
 def _legible(stored: bytes) -> str:

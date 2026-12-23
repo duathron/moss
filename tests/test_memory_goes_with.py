@@ -1,6 +1,7 @@
 """Part W3-0: what goes with a forgotten check-up, child or name, and what stays (rows F21 to F23 and F38)."""
 
 import ast
+import contextlib
 import itertools
 import re
 import sqlite3
@@ -955,6 +956,12 @@ def test_f23_a_word_known_only_in_some_places_goes_too(w: World, name: str, yes:
         ("Rosemarie", ("Rose", "Maries"), "Rose Maries"),
         ("Rosemarie", ("Rose", "Mariechen"), "Rose Mariechen"),
         ("Gartenbert", ("Bert",), "Garten Bert"),
+        ("Bergmann", ("Chen",), "Bergmann Chen"),
+        ("Annalena", ("Annalen", "Achen"), "Annalen Achen"),
+        ("Gartena", ("Achen",), "Garten Achen"),
+        ("Björn", ("Bjö", "Rnchens"), "Bjö Rnchens"),
+        ("Weißbach", ("Weißb", "ächlein"), "Weißb-ächlein"),
+        ("Rosemarie", ("Rosemari", "Eens"), "Rosemari Eens"),
         ("Sonnenquimbel", ("Quimbel",), "Sonnen Quimbel"),
         ("Annalenamia", ("Anna", "Lena", "Mia"), "Anna Lena Mia"),
         ("Quimbelgartenstraße", ("Gartenstr", "Quimbel"), "Quimbel Gartenstr"),
@@ -974,6 +981,104 @@ def test_f23_the_pieces_of_a_name_go_with_it(
     assert in_the_clear(w, [typed]) == set()
 
 
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize("typed", ["Wolke Stark", "Wolke-Stark", "Wolke von Stark", "Wolke STARK"])
+@pytest.mark.parametrize("listed", ["Wolke", "Wolke Quimbel", "second name", "no"])
+def test_f23_a_surname_goes_with_the_name_it_stood_behind(w: World, listed: str, typed: str, who: int) -> None:
+    number = goes_away(w, "Wolke", listed) if listed in WAYS else active(w.conn, person(listed, nicknames=()))
+    assert number is not None
+    answers = [active(w.conn, Word(word), private=True, by=who) for word in ("Stark", "Zwirbeltopf")]
+    assert in_the_clear(w, [typed, "Stark"], viewer=who) == {"Stark"}
+    forget(w, number)
+    assert left(w, answers) == answers[1:]
+    assert in_the_clear(w, [typed]) == set()
+
+
+def test_f23_a_name_that_becomes_a_place_no_longer_hides_a_surname(w: World) -> None:
+    """The same letters stay listed, but only behind a person the filter looks for a surname."""
+    lena = active(w.conn, person("Lena", nicknames=()))
+    add(w.conn, Fact("institution", "Kita Lena"))
+    answer = active(w.conn, Word("Stark"), private=True, by=M2)
+    assert in_the_clear(w, ["Lena Stark"]) == set()
+    forget(w, lena)
+    assert left(w, [answer]) == [] and in_the_clear(w, ["Stark"]) == set()
+
+
+def test_f23_a_piece_of_a_name_that_stays_goes_too(w: World) -> None:
+    """Which words are read together depends on all names: without "Rosemarie", "Marie Luise" is one."""
+    rose = active(w.conn, person("Rosemarie", nicknames=()))
+    for name in ("Marieluise", "Luiseanna"):
+        active(w.conn, person(name, nicknames=()))
+    answer = active(w.conn, Word("Anna"), private=True, by=M2)
+    assert in_the_clear(w, ["Rose Marie Luise Anna"]) == set()
+    out = [family.for_filter(w.conn, M2)]
+    forget(w, rose)
+    out.append(family.for_filter(w.conn, M2))
+    assert [plain_words for _, plain_words in out] == [("Anna",), ()] and left(w, [answer]) == []
+
+
+ONE_WORD = ("Rosemarie", "Annalena", "Bergmann", "Björnhard", "Weißbach", "Gartenröse", "Emil", "Al", "Käthe", "Paul")
+
+
+def test_the_spellings_are_all_that_the_filter_takes_for_a_name() -> None:
+    """Looked for with the filter itself: the name without up to two of its last letters, one letter changed or added,
+    and every ending. Each hit must be a part of one that `privacy._spellings` names."""
+    ends = ["", *("".join(e) for n in (1, 2, 3, 4) for e in itertools.product("aens", repeat=n))]
+    ends += [a + b + c for a in ("", *"aeiouy") for b in ("chen", "lein") for c in ("", *"aens", "es", "en", "ens")]
+    for name in ONE_WORD:
+        index = privacy._Index([privacy.Name("person", name, (), "", None)])
+        (form,) = index.forms
+        known = "\n".join(privacy._spellings(form))
+        stems = {form[: len(form) - n] for n in range(3) if n < len(form)}
+        stems |= {s[:i] + c + s[i + k :] for s in stems for i in range(len(s) + 1) for c in "aeiou" for k in (0, 1)}
+        found = {stem + end for stem in stems for end in ends if index.find_word(stem + end) is not None}
+        assert len(found) > 10 and not [word for word in found if word not in known]
+        missing = set(privacy._spellings(form)) - {w for w in privacy._spellings(form) if index.find_word(w)}
+        assert not missing
+
+
+def typed_apart(name: str) -> Iterator[tuple[str, ...]]:
+    """Every way to type a name in two or three pieces of two letters or more: as listed, with an ending, small."""
+    last = max(name.rfind(v) for v in "aou")
+    changed = name[:last] + {"a": "ä", "o": "ö", "u": "ü"}[name[last]] + name[last + 1 :] if last >= 0 else name
+    stems = {name, name.rstrip("aeiou"), changed, changed.rstrip("aeiou"), name.replace("ß", "ss").replace("ö", "oe")}
+    words = {name + e for e in ("", "s", "es", "n", "en", "ens")}
+    words |= {stem + e for stem in stems for e in ("chen", "lein", "chens")}
+    for word in sorted(words):
+        for cuts in (c for n in (1, 2) for c in itertools.combinations(range(2, len(word) - 1), n)):
+            edges = (0, *cuts, len(word))
+            if all(b - a > 1 for a, b in itertools.pairwise(edges)):
+                yield tuple(word[a:b] for a, b in itertools.pairwise(edges))
+
+
+def hidden_pieces(texts: list[str], names: Any, plain_words: Any) -> list[bool]:
+    pieces = [privacy.Piece(text=f"Kuchen für {t} backen", private=False, health=False, creator=M1) for t in texts]
+    run: Any = {"asked_by": None, "today": date(2027, 1, 17), "birthday": None}
+    out = privacy.outgoing("wochenausblick", pieces, names=names, plain_words=plain_words, **run)
+    assert isinstance(out, privacy.Filtered) and len(out.texts) == len(texts)
+    return [t not in text for t, text in zip(texts, out.texts, strict=True)]
+
+
+@pytest.mark.parametrize("name", ONE_WORD)
+def test_f23_no_way_to_type_a_name_apart_opens(name: str) -> None:
+    """A fixed sample of all ways, each piece answered as ordinary. The filter says what is hidden, before and after."""
+    ways = sorted(set(typed_apart(name)), key=lambda way: sha256("|".join(way).encode()).digest())[:60]
+    listed = [privacy.Name("person", name, (), "kind", None)]
+    hidden = 0
+    for n, way in enumerate(ways):
+        way = tuple(piece.capitalize() for piece in way) if n % 3 else way
+        text = ("-" if n % 2 else " ").join(way)
+        judged = privacy.judge(listed, (), way)
+        counted = [word for word, verdict in zip(way, judged.verdicts, strict=True) if verdict == "counts"]
+        if hidden_pieces([text], listed, counted) == [False]:
+            continue
+        hidden += 1
+        going = privacy.opened((listed, ()), ((), ()), way)
+        kept = [word for word, goes in zip(way, going, strict=True) if not goes]
+        assert hidden_pieces([text], (), kept) == hidden_pieces([text], (), ()), text
+    assert hidden > 10
+
+
 def test_f23_a_change_that_keeps_the_name_takes_no_piece_along(w: World) -> None:
     number = active(w.conn, person("Rosemarie", nicknames=()))
     answers = [active(w.conn, Word(word), private=True, by=M2) for word in ("Rose", "Marie")]
@@ -981,6 +1086,35 @@ def test_f23_a_change_that_keeps_the_name_takes_no_piece_along(w: World) -> None
         number = memory.propose_change(w.conn, M1, number, new, health=False, now=NOW)
         assert memory.activate(w.conn, M1, number, NOW).outcome == "activated"
     assert left(w, answers) == answers
+
+
+@pytest.mark.parametrize(
+    "shape", [lambda n: "chenlein".rjust(32, "q") + n, lambda n: "q" * 57 + n, lambda n: n + "garten", lambda n: n * 33]
+)
+def test_the_work_for_many_hostile_words_is_bounded(monkeypatch: pytest.MonkeyPatch, shape: Any) -> None:
+    """Counted in letters for the filter, not with a clock. Beyond the limit nobody knows, so every "yes" goes."""
+    words_ = [shape("".join(t)) for t in itertools.islice(itertools.product("abcdefghijklmno", repeat=3), 2000)]
+    counts: list[int] = []
+    real = privacy.outgoing
+
+    def counting(run: str, pieces: Any, **rest: Any) -> Any:
+        counts.append(sum(len(piece.text) for piece in pieces))
+        return real(run, pieces, **rest)
+
+    monkeypatch.setattr(privacy, "outgoing", counting)
+    lists = [privacy.Name("person", "Quimbel", (), "kind", None)], ()
+    with contextlib.suppress(ValueError):
+        privacy.opened(lists, ((), ()), words_)
+    assert sum(counts) <= 45_000
+
+
+def test_f23_more_than_the_filter_may_look_at_takes_every_yes(w: World) -> None:
+    fact = active(w.conn, person("Quimbel", nicknames=()))
+    letters = itertools.islice(itertools.product("abcdefghij", repeat=3), 500)
+    answers = [active(w.conn, Word("X" + "".join(t) + "q" * 96), private=True, by=M2) for t in letters]
+    set_status(w.conn, no := add(w.conn, Word("Wolke"), private=True, by=M2), "rejected")
+    forget(w, fact)
+    assert left(w, [*answers, no]) == [no]
 
 
 def test_f23_a_piece_stays_while_another_name_holds_it(w: World) -> None:
@@ -1051,13 +1185,14 @@ def test_f23_a_damaged_row_does_not_stop_the_forgetting(w: World, kind: str, dam
 NO_TEXT = {  # bytes that are no UTF-8
     "name": "UPDATE fact SET name = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
     "nicknames": "UPDATE fact SET nicknames = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
+    "kind": "UPDATE fact SET kind = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
     "word": "UPDATE word SET word = CAST(x'51756dff' AS TEXT) WHERE entry_id = ?",
 }
 
 
 @pytest.mark.parametrize("by", [M1, M2])
 @pytest.mark.parametrize("way", ["forget", "nein", "no", "yes", "plan", "reminder"])
-@pytest.mark.parametrize("damaged", ["name", "nicknames", "yes", "no", "open"])
+@pytest.mark.parametrize("damaged", ["name", "nicknames", "kind", "yes", "no", "open"])
 def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: str, way: str, by: int) -> None:
     """Every "yes" goes with a name or a "no", as with any other damage. An unreadable "no" stays: it only protects.
     An open question decides nothing, so an unreadable one changes nothing."""
@@ -1077,6 +1212,7 @@ def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: s
     else:
         target = add(w.conn, Word("Fackel"))
         set_status(w.conn, target, "rejected" if way == "no" else "active")
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
     w.conn.execute(NO_TEXT.get(damaged, NO_TEXT["word"]), (other if damaged in NO_TEXT else broken,))
     along_too = [] if way in ("nein", "reminder") else along(w, target)
     if way == "nein":
@@ -1095,14 +1231,29 @@ def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: s
     assert along_too == ([yes[0]] if all_go and way != "nein" and not hidden else [])
 
 
-@pytest.mark.parametrize("column", ["name", "nicknames"])
+@pytest.mark.parametrize("column", ["name", "nicknames", "kind"])
 def test_f23_an_unreadable_open_change_does_not_stop_the_forgetting(w: World, column: str) -> None:
     fact = active(w.conn, person("Knurzel", nicknames=()))
     change = memory.propose_change(w.conn, M1, fact, person("Rosine", nicknames=()), health=False, now=NOW)
     answers = [active(w.conn, Word(word)) for word in ("Knurzels", "Halskette")]
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
     w.conn.execute(NO_TEXT[column], (change,))
     forget(w, fact)
     assert left(w, [fact, change, *answers]) == []
+
+
+@pytest.mark.parametrize("way", ["child", "check-up"])
+def test_f22_an_unreadable_check_up_does_not_stop_the_forgetting(w: World, way: str) -> None:
+    """It goes with the child. With another check-up it stays: nobody can say that it is the same one."""
+    lena = child(w)
+    exams = every_status(w, exam(lena))
+    broken = active(w.conn, exam(lena), health=True)
+    damage = "UPDATE plan SET occasion = CAST(x'5537ff' AS TEXT) WHERE entry_id = ?"
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute(damage, (broken,))
+    assert set(along(w, lena if way == "child" else exams[0])) == {*exams} - ({exams[0]} if way != "child" else set())
+    forget(w, lena if way == "child" else exams[0])
+    assert left(w, [lena, *exams, broken]) == ([] if way == "child" else [lena, broken])
 
 
 def test_f23_a_word_is_no_source(w: World) -> None:
@@ -1118,8 +1269,8 @@ def test_f23_a_word_is_no_source(w: World) -> None:
 def linked(word: Word, names: list[str]) -> bool:
     """A whole part of the name, or the filter finds the name in it."""
     parts = [f" {' '.join(re.findall(r'\\w+', leakcheck.fold(text)))} " for text in (word.word, *names)]
-    return any(parts[0] in name for name in parts[1:]) or privacy.mentions(
-        word.word, [privacy.Name("person", name, (), "", None) for name in names]
+    return any(parts[0] in name for name in parts[1:]) or any(
+        privacy.mentions([word.word], [privacy.Name("person", name, (), "", None) for name in names])
     )
 
 
@@ -1144,6 +1295,9 @@ PROBES = (
     "Rosen Garten",
     "LANG",
     "Rose Maries",
+    "Wolke Stark",
+    "Emil Lang",
+    "Rose von Stark",
 )
 WORDS += ("Lieblingsquimbel", "Quimbelball", "Superröschen", "Lieblingsröschenfest", "Halskette", "Balquark", "Al")
 
@@ -1216,9 +1370,9 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
                 assert memory.forget(w.conn, who, **target)
             for m, was in zip((M1, M2), clear, strict=True):
                 opened_now = in_the_clear(w, PROBES, m, places) - was - known
-                # several words in one: if one of them was hidden for itself, it is judged for itself
-                parts = {(place, p): re.split(r"[ -]", p) for place, p in opened_now}
-                assert not [x for x, ps in parts.items() if len(ps) == 1 or all((MIDDLE, p) in was for p in ps)]
+                # what opens needs no answer: none of its words has one that was in force and still is
+                in_force = set(counted[m]) & set(family.for_filter(w.conn, m)[1])
+                assert not [x for x in opened_now if x[1] in was or in_force & set(re.split(r"[ -]", x[1]))]
             gone = {n: e for n, e in before.items() if e is not None and not left(w, [n])}
             names = [e.content.name for e in gone.values() if isinstance(e.content, Fact)] if do == "forget" else []
             for n, e in gone.items():
@@ -1228,15 +1382,11 @@ def test_f23_nothing_opens_whatever_the_parents_answer_and_forget(w: World, seed
                     continue
                 assert e.status != "rejected"  # a "no" goes for no other reason
                 assert e.status == "active" and e.created_by is not None
-                # and a "yes" only if it was held back or is a piece of a name that went
-                lost = [f.content.name for f in gone.values() if isinstance(f.content, Fact)]
-                lost += [
-                    f.content.word for f in gone.values() if isinstance(f.content, Word) and f.status == "rejected"
-                ]
-                piece = any(
-                    e.content.word.lower().removesuffix("s") in re.sub(r"\W", "", name.lower()) for name in lost
-                )
-                assert piece or e.content.word not in counted[e.created_by]
+                # and a "yes" only if it was held back, is a piece of a name that was hidden, or a surname
+                hidden = [x.content.name for x in before.values() if x is not None and isinstance(x.content, Fact)]
+                hidden += [x.content.word for x in before.values() if isinstance(getattr(x, "content", None), Word)]
+                piece = any(e.content.word.lower() in re.sub(r"\W", "", f"{name}s".lower()) for name in hidden)
+                assert piece or words.is_surname(e.content.word) or e.content.word not in counted[e.created_by]
                 opened += 1
             lost_a_no += sum(e.status == "rejected" for e in gone.values())
     assert opened

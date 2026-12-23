@@ -287,6 +287,11 @@ def test_t28_ok_settles_again_ten_minutes_later(w: World, ask: Any) -> None:
     assert "Zahnarzt" in say(w, "ok", delay=601) and settled(w) is True
 
 
+def test_t28_a_late_yes_is_no_answer_to_who_does_it(w: World) -> None:
+    ask_who(w)
+    assert say(w, "ja", delay=601).startswith("Schreib bitte die Nummer dazu: ja ")  # „Fasching“ still waits
+
+
 def test_t28_a_proposal_shown_after_the_question_is_the_talk(w: World) -> None:
     ask_who(w)
     number = add(w.conn, plan("Ostern"))

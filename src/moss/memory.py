@@ -20,6 +20,7 @@ from moss import leakcheck, privacy, scheduler
 from moss.store import SCRUB_DUE
 from moss.store import scrub as scrub
 from moss.visible import plain
+from moss.words import WordListError
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
@@ -636,54 +637,88 @@ def _shared_checkups(conn: sqlite3.Connection, child: int) -> list[tuple[int, st
     return rows.fetchall()
 
 
-def _same_words(conn: sqlite3.Connection, member_id: int, entry_id: int) -> list[int]:
-    """The word entries with a part in which the filter finds this name (or an open change of it) and no other name.
-    A circumstance is a sentence and no name.
+def _phrase(text: str) -> str:
+    """The words of a text, folded, with a space around each: a name contains only whole parts of itself."""
+    return f" {' '.join(re.findall(r'\w+', leakcheck.fold(text)))} "
 
-    A word stored as ordinary would let the forgotten name out to Claude. So every answered one goes, also a private
-    one of the other parent. A question that is still open goes only if this person can see it.
+
+def _is_linked(word: str, names: list[privacy.Name]) -> bool:
+    """Is the word a part of one of these names, or does the filter find one in it?"""
+    if any(_phrase(word) in _phrase(spelling) for name in names for spelling in (name.name, *name.spitznamen)):
+        return True
+    try:
+        return privacy.mentions(word, names)
+    except WordListError:  # nobody knows whether the rest behind the name is a word; forgetting must work all the same
+        return True
+
+
+def _same_words(conn: sqlite3.Connection, member_id: int, people: list[int], going: list[int], seen: bool) -> list[int]:
+    """The word entries that go with the name of these facts. A circumstance is a sentence and no name.
+
+    A word stored as ordinary would let the forgotten name out to Claude. So every answer linked with it goes, "yes" or
+    "no", also a private one of the other parent, and also if somebody else has the same name: moss asks again. With
+    each goes every other one of the same folded form, because a "no" holds back a "yes" (`plain_words`). A question
+    that is still open goes only if this person can see it.
     """
-    going = _goes_with(conn, entry_id)
-    mine, others = [], []
-    for number, kind, name, nicknames in conn.execute(
-        "SELECT entry_id, kind, name, nicknames FROM fact WHERE kind <> 'circumstance'"
-    ):
+    names = [
         # to find a name the filter only asks whether it is a person's; every other kind is the same to it
-        listed = privacy.Name("person" if kind == "person" else "ort", name, _to_lines(nicknames), "", None)
-        (mine if number in going else others).append(listed)
-    rows = conn.execute("SELECT w.entry_id, w.word, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
-    return [
-        number
-        for number, word, status in rows.fetchall()
-        if (status != "proposed" or entry(conn, member_id, number) is not None)
-        and privacy.named_words(word, mine) - privacy.named_words(word, others)
+        privacy.Name("person" if kind == "person" else "ort", name, _to_lines(nicknames), "", None)
+        for number, kind, name, nicknames in conn.execute(
+            "SELECT entry_id, kind, name, nicknames FROM fact WHERE kind <> 'circumstance'"
+        )
+        if number in people
     ]
+    if not names:
+        return []
+    rows = conn.execute("SELECT w.entry_id, w.word, w.folded, e.status FROM word w JOIN entry e ON e.id = w.entry_id")
+    words = [
+        (number, word, folded)
+        for number, word, folded, status in rows.fetchall()
+        if (status != "proposed" and not seen) or entry(conn, member_id, number) is not None
+    ]
+    forms = {folded for number, word, folded in words if number in going or _is_linked(word, names)}
+    return [number for number, _, folded in words if folded in forms]
 
 
-def _forget_entry(conn: sqlite3.Connection, member_id: int, found: Entry) -> None:
-    """The entry with what would bring it back or still name it. The rest stays, above all what is private.
+def _going(conn: sqlite3.Connection, member_id: int, found: Entry, *, seen: bool) -> list[int]:
+    """The entry and all that goes when it is forgotten: what would bring it back or still name it. The rest stays,
+    above all what is private.
 
-    - A shared U or J check-up of a child: its marker is set, and all shared copies of the same check-up go.
+    - A shared U or J check-up of a child: all shared copies of the same check-up.
     - A child: all its shared check-ups and the words of its name. Any other name: only the words.
+
+    With `seen` only what this person may see, and nothing that depends on an entry they may not see.
     """
-    content, also = found.content, []
-    key = forget_key(found)
-    if key is not None and isinstance(content, Plan) and content.about is not None:
-        set_marker(conn, key, "1")
-        also = [n for n, occasion in _shared_checkups(conn, content.about) if occasion == content.occasion]
-    elif isinstance(content, Fact):
-        if content.role == "child":
-            also = [n for person in _goes_with(conn, found.id) for n, _ in _shared_checkups(conn, person)]
-        also += _same_words(conn, member_id, found.id)
-    for number in (*also, found.id):
-        _delete(conn, number)
+    content, tops = found.content, [found.id]
+    if forget_key(found) is not None and isinstance(content, Plan) and content.about is not None:
+        tops += [n for n, occasion in _shared_checkups(conn, content.about) if occasion == content.occasion]
+    people = _goes_with(conn, found.id)
+    if isinstance(content, Fact) and content.role == "child":
+        tops += [n for person in people for n, _ in _shared_checkups(conn, person)]
+    going = [n for top in tops for n in _goes_with(conn, top)]
+    if seen:
+        going = [n for n in going if entry(conn, member_id, n) is not None]
+    return list(dict.fromkeys(going + _same_words(conn, member_id, people, going, seen)))
+
+
+def goes_along(conn: sqlite3.Connection, member_id: int, entry_id: int) -> tuple[Entry, ...]:
+    """What `forget` would delete together with this entry, for the question before it. Changes nothing.
+
+    Only what this person may see. The answer is the same with and without private entries of the other parent, so it
+    does not say that some of them go too; it is empty for an entry that this person may not see.
+    """
+    found = entry(conn, member_id, entry_id)
+    if found is None:
+        return ()
+    numbers = sorted(set(_going(conn, member_id, found, seen=True)) - {entry_id})
+    return tuple(e for n in numbers if (e := entry(conn, member_id, n)) is not None)
 
 
 def forget(
     conn: sqlite3.Connection, member_id: int, *, entry_id: int | None = None, reminder_id: int | None = None
 ) -> bool:
-    """Delete an entry with what belongs to it (`_forget_entry`), or a reminder with every copy `später` made of it
-    (same member, same text).
+    """Delete an entry with what belongs to it (`_going`; a check-up leaves its marker), or a reminder with
+    every copy `später` made of it (same member, same text).
 
     The rows go here, the bytes in the file only with `scrub`, which cannot run inside a transaction: the mark that it
     is due is part of this one.
@@ -693,7 +728,10 @@ def forget(
             found = entry(conn, member_id, entry_id)
             if found is None:
                 return False
-            _forget_entry(conn, member_id, found)
+            if (key := forget_key(found)) is not None:
+                set_marker(conn, key, "1")
+            for number in reversed(_going(conn, member_id, found, seen=False)):
+                _delete(conn, number)
         else:
             row = conn.execute(
                 "SELECT text FROM reminder WHERE id = ? AND member_id = ?", (reminder_id, member_id)
@@ -701,11 +739,13 @@ def forget(
             if row is None:
                 return False
             who = (member_id, row[0])
-            conn.execute(
-                "DELETE FROM entry WHERE id IN (SELECT w.entry_id FROM word w JOIN reminder r "
-                "ON r.id = w.source_reminder WHERE r.member_id = ? AND r.text = ?)",
+            words = conn.execute(
+                "SELECT w.entry_id FROM word w JOIN reminder r ON r.id = w.source_reminder "
+                "WHERE r.member_id = ? AND r.text = ?",
                 who,
             )
+            for (number,) in words.fetchall():
+                _delete(conn, number)
             conn.execute(
                 "DELETE FROM receipt WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)",
                 who,

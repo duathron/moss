@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, NOW, World
+from confirm_world import M1, M2, NOW, World, put_row
 from memory_world import TODAY, active, add, dump, person, plan, rhythm, shoes, step
 from test_memory_steps import Failing
 
@@ -206,18 +206,23 @@ def test_m2_a_proposal_that_only_waits_moves_nothing(w: World) -> None:
     assert markers(w.conn) == {f"checkup-{lena}-9": "1"}
 
 
-@pytest.mark.parametrize("way", ["no", "forget", "with the target"])
+@pytest.mark.parametrize("way", ["no", "forget", "with the target", "with a reminder"])
 def test_m2_markers_go_away_with_their_number(w: World, way: str) -> None:
     lena = active(w.conn, person())
     change = memory.propose_change(w.conn, M1, lena, shoes(27), health=False, now=NOW)
-    word = add(w.conn, Word("Fackel", source_entry=change))
+    source = {"source_reminder": 1} if way == "with a reminder" else {"source_entry": change}
+    if way == "with a reminder":
+        put_row(w.conn, 1, None, text="Fackel kaufen")
+    word = add(w.conn, Word("Fackel", **source), private=way == "with a reminder")
     kept = add(w.conn, rhythm())
-    for number in (change, word, kept):
+    for number in (word, kept) if way == "with a reminder" else (change, word, kept):
         for kind in ("asked", "shown", "announced"):
             memory.set_marker(w.conn, f"{kind}-{M2}-{number}", "2027-01-10")
         memory.set_marker(w.conn, f"checkup-{number}-9", "1")
     if way == "no":
         assert memory.reject(w.conn, M1, change, NOW).outcome == "rejected"
+    elif way == "with a reminder":
+        assert memory.forget(w.conn, M1, reminder_id=1)
     else:
         assert memory.forget(w.conn, M1, entry_id=change if way == "forget" else lena)
     left = {f"{kind}-{M2}-{kept}" for kind in ("asked", "shown", "announced")}

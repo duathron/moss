@@ -14,7 +14,7 @@ from memory_world import active, add, dump, person, plan, rhythm, set_status, st
 from test_memory_forget import count, rows
 from test_memory_steps import Failing
 
-from moss import checkups, confirm, memory, privacy
+from moss import checkups, confirm, leakcheck, memory, privacy, words
 from moss.memory import SHARED, Fact, Plan, Word
 from moss.scheduler import TZ
 
@@ -244,13 +244,13 @@ def test_f22_a_check_up_of_a_proposed_change_goes_with_the_child(w: World) -> No
     assert left(w, [lena, change, number]) == []
 
 
-def test_f22_a_proposed_change_of_a_child_goes_alone(w: World) -> None:
+def test_f22_a_proposed_change_takes_the_answers_about_its_name_and_nothing_of_the_child(w: World) -> None:
     lena = child(w)
     exams = every_status(w, exam(lena))
     word = active(w.conn, Word("Lena"))
     change = memory.propose_change(w.conn, M1, lena, person(born_on=BORN), health=False, now=NOW)
     forget(w, change)
-    assert left(w, [lena, *exams, word, change]) == [lena, *exams, word]
+    assert left(w, [lena, *exams, word, change]) == [lena, *exams]
 
 
 def test_f22_the_check_ups_stay_when_the_person_is_no_child(w: World) -> None:
@@ -264,9 +264,17 @@ def test_f22_the_check_ups_stay_when_the_person_is_no_child(w: World) -> None:
 
 
 def ordinary(w: World) -> list[str]:
-    """Every word confirmed as ordinary, whoever did it: more than the list of one parent, so the harder case."""
-    found = {e.id: e.content for who in (M1, M2) for e in memory.entries(w.conn, who, "word", "active")}
-    return [content.word for content in found.values() if isinstance(content, Word)]
+    """Every word confirmed as ordinary, whoever did it: more than the list of one parent, so the harder case.
+
+    Without those that a parent has called a name, as in `memory.plain_words`.
+    """
+
+    def words(status: Any) -> list[str]:
+        found = {e.id: e.content for who in (M1, M2) for e in memory.entries(w.conn, who, "word", status)}
+        return [content.word for content in found.values() if isinstance(content, Word)]
+
+    called = {leakcheck.fold(word) for word in words("rejected")}
+    return [word for word in words("active") if leakcheck.fold(word) not in called]
 
 
 def hidden(w: World, text: str) -> bool:
@@ -314,7 +322,8 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("practice", "Praxis Dr. Weiß", "Weiss", True),
         ("person", "Jörg", "Joerg", True),
         ("person", "Joerg", "JÖRG", True),
-        ("person", "Jörg", "Jorg", False),
+        ("person", "Jörg", "Jorg", True),  # not for the filter, but for `leakcheck.fold`
+        ("person", "Mia Dijkstra", "Dĳkstras", True),  # one letter ĳ, as some keyboards type it
         ("person", "Mia Strauß", "Strauss", True),
         ("person", "Mia Strauss", "Strauß", True),
         ("animal", "Struppi", "Struppis", True),
@@ -330,7 +339,7 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
         ("person", "Rose", "Rosen", True),
         ("person", "Rose", "Rosine", False),
         ("person", "Mia Schule", "Schule", True),  # for a person it is a surname
-        ("institution", "Kita Sonnenschein", "Kita", False),  # says what it is, not which one
+        ("institution", "Kita Sonnenschein", "Kita", True),  # the same
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
 )
@@ -345,45 +354,173 @@ def test_f23_only_a_whole_part_of_the_name_goes(
 
 
 @pytest.mark.parametrize("status", ["proposed", "active"])
-@pytest.mark.parametrize("other", [("Anna Muster", ()), ("Anna", ("Muster",)), ("Muster-Winkel", ())])
-def test_f23_a_word_of_another_name_stays(w: World, other: tuple[str, tuple[str, ...]], status: str) -> None:
-    mika = active(w.conn, person("Mika Muster", nicknames=(), role="parent"))
-    set_status(w.conn, add(w.conn, person(other[0], nicknames=other[1])), status)
-    family, own = active(w.conn, Word("Muster")), active(w.conn, Word("Mika"))
-    active(w.conn, Fact("circumstance", "Mika und Muster"))  # a sentence is no name
-    forget(w, mika)
-    assert left(w, [family, own]) == [family]
-
-
 @pytest.mark.parametrize(
-    ("name", "other", "word"),
-    [("Jörg", "Joerg Muster", "Joerg"), ("Jona", "Jonas", "Jonas"), ("Anna-Lena", "Lena", "Lenas")],
-)
-def test_f23_a_word_of_another_name_stays_in_every_spelling(w: World, name: str, other: str, word: str) -> None:
-    first, _second = active(w.conn, person(name, nicknames=())), active(w.conn, person(other, nicknames=()))
-    answer = active(w.conn, Word(word))
-    forget(w, first)
-    assert left(w, [answer]) == [answer]
-
-
-@pytest.mark.parametrize(
-    ("name", "other", "word", "goes"),
+    ("name", "other", "nicknames", "word"),
     [
-        ("Mika Koch", "Lena Koch", "Mika Koch", True),  # names the child, whoever else is called Koch
-        ("Mika Koch", "Lena Koch", "Koch Mika", True),
-        ("Mika Koch", "Lena Koch", "Kochs", False),
-        ("Anna-Lena", "Lena", "Anna-Lena", True),
-        ("Anna-Lena", "Lena", "Annalena", True),
-        ("Marie", "Rosemarie", "Rose Marie", False),  # one name, typed as two words
-        ("Struppi", "Struppi Muster", "Struppigeburtstag", False),
-        ("Jona", "Jonas", "Jonasgeburtstag", False),
+        ("Mika Muster", "Anna Muster", (), "Muster"),
+        ("Mika Muster", "Anna", ("Muster",), "Muster"),
+        ("Mika Muster", "Muster-Winkel", (), "Muster"),
+        ("Jörg", "Joerg Muster", (), "Joerg"),
+        ("Jona", "Jonas", (), "Jonas"),
+        ("Anna-Lena", "Lena", (), "Lenas"),
+        ("Mika Koch", "Lena Koch", (), "Koch Mika"),
+        ("Marie", "Rosemarie", (), "Rose Marie"),
+        ("Jona", "Jonas", (), "Jonasgeburtstag"),
     ],
 )
-def test_f23_the_closer_name_decides(w: World, name: str, other: str, word: str, goes: bool) -> None:
-    first, _second = active(w.conn, person(name, nicknames=())), active(w.conn, person(other, nicknames=()))
+def test_f23_a_word_goes_also_if_another_name_has_it(
+    w: World, name: str, other: str, nicknames: tuple[str, ...], word: str, status: str
+) -> None:
+    first = active(w.conn, person(name, nicknames=()))
+    set_status(w.conn, second := add(w.conn, person(other, nicknames=nicknames)), status)
     answer = active(w.conn, Word(word))
     forget(w, first)
-    assert left(w, [answer]) == ([] if goes else [answer])
+    assert left(w, [answer, second]) == [second]
+
+
+def test_f23_a_sentence_is_no_name(w: World) -> None:
+    fact, word = active(w.conn, Fact("circumstance", "Mika und Muster")), active(w.conn, Word("Muster"))
+    forget(w, fact)
+    assert left(w, [word]) == [word]
+
+
+ARTS = {"person": "person", "animal": "tier", "place": "ort", "institution": "einrichtung", "practice": "praxis"}
+
+
+def sent(w: World, word: str) -> str:
+    """What Claude gets of a text with this word: the lists of the store go to the filter."""
+    out = privacy.outgoing(
+        "wochenausblick",
+        [privacy.Piece(text=f"Kuchen für {word} backen", private=False, health=False, creator=M1)],
+        names=[privacy.Name(ARTS[n.kind], n.name, n.nicknames, "", n.born_on) for n in memory.names(w.conn)],
+        plain_words=ordinary(w),
+        asked_by=None,
+        today=date(2027, 1, 17),
+        birthday=None,
+    )
+    assert isinstance(out, privacy.Filtered)
+    return out.texts[0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "other"),
+    [
+        ("place", "Friedrichshafen", "Friedrich"),
+        ("place", "Ludwigshafen", "Ludwig"),
+        ("animal", "Rosengarten", "Rose"),
+        ("animal", "Emilkatze", "Emil"),
+        ("institution", "Kita Annablume", "Anna"),
+    ],
+)
+def test_f23_another_name_in_the_word_does_not_keep_it(w: World, kind: Any, name: str, other: str) -> None:
+    fact, word = active(w.conn, Fact(kind, name)), name.split()[-1]
+    active(w.conn, person(other, nicknames=()))
+    active(w.conn, Word(word))
+    assert word not in sent(w, word)
+    forget(w, fact)
+    assert word not in sent(w, word)
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize(
+    ("name", "ordinary_word", "called"),
+    [("Jörg", "Jorg", "Jörg"), ("Käthe", "Kathe", "Käthe"), ("Jörg", "Jorgs", "Jörgs")],
+)
+def test_f23_no_answer_opens_a_spelling_when_the_other_one_goes(
+    w: World, name: str, ordinary_word: str, called: str, who: int
+) -> None:
+    """One parent has called the name a name, which held back the other parent's "ordinary" for a similar spelling."""
+    lena = child(w, name)
+    yes = active(w.conn, Word(ordinary_word), private=True)
+    set_status(w.conn, no := add(w.conn, Word(called), private=True, by=M2), "rejected")
+    assert ordinary_word not in sent(w, ordinary_word)
+    forget(w, lena, who)
+    assert ordinary_word not in sent(w, ordinary_word)
+    assert left(w, [yes, no]) == []
+
+
+@pytest.mark.parametrize("later", ["no", "new surname"])
+def test_f23_the_name_stays_hidden_when_its_second_entry_goes_too(w: World, later: str) -> None:
+    first = active(w.conn, person("Mika Struppmann", nicknames=()))
+    second = add(w.conn, person("Lena Struppmann", nicknames=()))
+    active(w.conn, Word("Struppmann"))
+    if later == "new surname":
+        set_status(w.conn, second, "active")
+    forget(w, first)
+    if later == "no":
+        assert confirm.answer(w.conn, M1, f"nein {second}", NOW).outcome == "rejected"
+    else:
+        new = memory.propose_change(w.conn, M1, second, person("Lena Muster"), health=False, now=NOW)
+        assert confirm.answer(w.conn, M1, f"ja {new}", NOW).outcome == "activated"
+    assert "Struppmann" not in sent(w, "Struppmann")
+
+
+def test_f23_a_damaged_word_list_does_not_stop_the_yes(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the list nobody knows whether "geburtstag" is a word: then it counts as one."""
+    lena = child(w)
+    going = [active(w.conn, Word("Lenageburtstag")), active(w.conn, Word("Lenaxyzquark"), private=True, by=M2)]
+    kept = active(w.conn, Word("Katzenfutter"))
+    monkeypatch.setitem(words._SHA256, "words-1.txt", "0")
+    words._load.cache_clear()
+    try:
+        with pytest.raises(words.WordListError):
+            words.load()
+        forget(w, lena)
+    finally:
+        words._load.cache_clear()
+    assert left(w, [lena, *going, kept]) == [kept]
+
+
+# what goes along, for the question of V9
+
+
+def along(w: World, number: int, who: int = M1) -> list[int]:
+    return [e.id for e in memory.goes_along(w.conn, who, number)]
+
+
+@pytest.mark.parametrize("who", [M1, M2])
+def test_along_names_exactly_what_the_person_loses(w: World, who: int) -> None:
+    lena = child(w)
+    exams = every_status(w, exam(lena))
+    change = memory.propose_change(w.conn, M1, lena, person("Lena Lotte", born_on=BORN), health=False, now=NOW)
+    entries = [*exams, change]
+    entries += [active(w.conn, Word(word)) for word in ("Lena", "Lotte", "Lenas", "Halskette")]
+    entries += [active(w.conn, Word("Lenachen"), private=True), active(w.conn, Word("Lenalein"), private=True, by=M2)]
+    entries += [active(w.conn, plan("Fest", about=lena)), active(w.conn, rhythm())]
+    for target in (exams[0], lena):
+        seen = [n for n in entries if memory.entry(w.conn, who, n) is not None]
+        before = dump(w.conn)
+        told = along(w, target, who)
+        assert dump(w.conn) == before
+        forget(w, target, who)
+        assert sorted(told) == [n for n in seen if n != target and not left(w, [n])] != []
+
+
+def test_along_shows_nothing_of_what_the_other_parent_has_in_private(w: World) -> None:
+    lena = child(w, "Jörg")
+    exams = every_status(w, exam(lena))
+    active(w.conn, Word("Jörg"), private=True)
+    active(w.conn, Word("Jorgs"), private=True)
+    asked = [lena, exams[0]]
+    before = [memory.goes_along(w.conn, M1, n) for n in asked]
+    secret = [
+        add(w.conn, exam(lena), private=True, health=True, by=M2),
+        add(w.conn, Word("Joerg"), private=True, by=M2),
+        active(w.conn, Word("Jörg"), private=True, by=M2),
+        active(w.conn, Word("Quark", source_entry=lena), private=True, by=M2),
+    ]
+    set_status(w.conn, no := add(w.conn, Word("Jörgs"), private=True, by=M2), "rejected")
+    assert [memory.goes_along(w.conn, M1, n) for n in asked] == before
+    # and not that there is an entry at all
+    assert [memory.goes_along(w.conn, M1, n) for n in (*secret, no, 9999)] == [()] * 6
+
+
+def test_along_is_empty_for_what_goes_alone(w: World) -> None:
+    lena = child(w)
+    alone = [active(w.conn, rhythm()), active(w.conn, Word("Katze")), active(w.conn, plan("Fest", about=lena))]
+    alone.append(add(w.conn, exam(lena), private=True, health=True))
+    add(w.conn, exam(lena), health=True)
+    assert [along(w, n) for n in alone] == [[]] * 4
 
 
 SPELLINGS = ("Jörg", "Joerg", "JÖRG", "Jörgs", "Joergs", "Jörg-Quimbel", "Quimbel", "Quimbels", "Gößmann", "Gössmann")

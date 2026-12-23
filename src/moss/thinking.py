@@ -371,7 +371,8 @@ _STOPS: Final = _set(". , ; : ! ? ( ) … – — -") | {"\n"}
 _ALL_PARENTS: Final = _set("eltern beide beiden")
 _EACH_OTHER: Final = _set("fuereinander einander gegenseitig")
 _THEIR_DAY: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentin")
-_DAY_OF_ONE: Final = re.compile(r"muttertag|vatertag|zweit$|zweisam")  # one of them gives, the other gets
+_DAY_OF_ONE: Final = re.compile(r"muttertag|vatertag")
+_FOR_TWO: Final = re.compile(r"zweit$|zweisam")  # one of them plans it for the other
 # may be a parent, whoever is listed
 _MAYBE: Final = _set(
     "mama mami mutti mutter muttern papa papi vati vater vatern frau mann ehefrau ehemann ehepartner ehepartnerin "
@@ -436,6 +437,7 @@ class _Mark:
     feast: bool = False
     stem: str = ""  # of a word for a present
     personal: bool = False  # "Papageschenk"
+    verb: bool = False  # "überraschen": whom, says the sentence and not the word
 
 
 class _People:
@@ -486,7 +488,8 @@ class _People:
                 personal = word.startswith(
                     tuple(_MAYBE | _ALL_PARENTS | {w for w, who in self.single.items() if max(who) >= 0})
                 )
-                return _Mark("gift", word, stem=found[1], personal=personal)
+                verb = token[0].islower() and word.startswith(("ueberrasch", "beschenk"))
+                return _Mark("gift", word, stem=found[1], personal=personal, verb=verb)
             if _WISH.match(word):
                 return _Mark("wish", word)
         if word.removesuffix("s") in _NEUTRAL:
@@ -535,6 +538,9 @@ class _People:
             if folded[i] in _KIN and tokens[i + 1][0].isupper() and after.kind in ("parent", "maybe", "stranger"):
                 if after.word not in _MAYBE:  # "Opa Jonas", and not "Kind, Mama"
                     return _Mark("other", after.word, genitive=after.genitive), 2
+            if folded[i] in ("familie", "freunde", "verwandten") and folded[i + 1] == "von" and i + 2 < len(tokens):
+                if self._one(tokens[i + 2]).kind == "parent":  # "die Familie von Jonas" is not Jonas
+                    return _Mark("other", folded[i]), 3
             if folded[i] in ("beide", "beiden") and after.kind == "other":  # "die beiden Kinder"
                 return _Mark("word", folded[i]), 1
         return self._one(tokens[i]), 1
@@ -551,6 +557,9 @@ class _Evidence:
         self.doubt = False  # somebody may be a receiver, and moss cannot say who
         self.together = False  # "füreinander", the day of the wedding
         self.day_of_one = False
+        self.for_two = False
+        self.noun = False  # with a parent missing: a noun in a text about a present may be that parent
+        self.noun_beside = False  # the same, in the words right around the present or a feast
         self.helper = False  # a parent takes part in something beside the present
         self.wish = False
         self.feast = False  # one text is the feast of somebody known, and of nobody else
@@ -597,11 +606,12 @@ class _Evidence:
         self._clauses(marks, joined, named)
         self._feasts(marks)
         if not self.people.complete and "gift" in kinds and not settled_for and "stranger" in kinds:
-            self.doubt = True  # any noun may be the parent who is not listed
+            self.noun = True
         for mark in marks:
             self.wish |= mark.kind == "wish"
             self.doubt |= mark.personal
             self.together |= mark.word in _EACH_OTHER or _THEIR_DAY.match(mark.word) is not None
+            self.for_two |= _FOR_TWO.search(mark.word) is not None
             self.day_of_one |= _DAY_OF_ONE.match(mark.word) is not None
 
     def _gets(self, mark: _Mark, named: set[int], gift: int | None) -> None:
@@ -692,6 +702,10 @@ class _Evidence:
                 continue
             clause = marks[start:end]
             with_gift = any(m.kind in ("gift", "wish") for m in clause)
+            stranger = any(m.kind == "stranger" for m in clause)
+            beside = with_gift or any(m.feast for m in clause)
+            self.noun_beside |= stranger and beside and not self.people.complete
+            self.doubt |= stranger and any(m.verb for m in clause)
             for i, mark in enumerate(clause):
                 if mark.kind == "gift":
                     self.gifts.append((mark.stem, start + i in named))
@@ -729,8 +743,15 @@ class _Evidence:
             if len(rest) == len(whose) + 1 and any(m.feast for m in rest) and (whose or children):
                 self.feast = True
 
+    def names_somebody(self) -> bool:
+        """Is there a present, and with it a parent or somebody unknown? If not, it speaks of presents in general."""
+        somebody = self.doubt or self.noun_beside or self.for_two or self.mentioned or self.receivers
+        return bool(somebody and (self.gifts or self.wish))
+
     def verdict(self) -> Receivers:
-        may_be_a_parent = bool(self.doubt or self.together or self.day_of_one or self.mentioned or self.receivers)
+        doubt = self.doubt or self.noun
+        pair = self.together or self.day_of_one or self.for_two
+        may_be_a_parent = bool(doubt or pair or self.mentioned or self.receivers)
         if not self.gifts and not (self.wish and may_be_a_parent):
             return None
         proven = {stem for stem, named in self.gifts if named}
@@ -738,7 +759,7 @@ class _Evidence:
         if settled and self.gifts and not may_be_a_parent:
             return None
         parents = tuple(self.people.parents)
-        if self.doubt or len(self.receivers) > 1:  # in two places somebody else is named
+        if doubt or len(self.receivers) > 1:  # in two places somebody else is named
             return UNCLEAR
         everybody = frozenset(range(len(parents)))
         if self.together and self.people.complete and self.receivers <= {everybody}:
@@ -749,22 +770,32 @@ class _Evidence:
         return UNCLEAR
 
 
-def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
+def gift_for(texts: Sequence[str], names: Sequence[Name], *, order: Sequence[str] = ()) -> Receivers:
     """Is there a present between the parents in what belongs together, and for whom?
 
-    `texts` is everything of one entry or step: title, occasion, reason, the step or question, the order of the parent,
-    and what Claude claims as `claimed_gift`. None: no word for a present, or it is proven to be for somebody who is no
-    parent, and no parent and no unknown name may be a receiver as well. The parents: they are named as the receivers.
-    `UNCLEAR`: everything else. Both of the last are kept from the parent who did not write it.
+    `texts` is what belongs to one part: the step or question with title and occasion, or for the whole plan only those
+    two; and what Claude claims as `claimed_gift`. None: no word for a present, or it is proven to be for somebody who
+    is no parent, and no parent and no unknown name may be a receiver as well. The parents: they are named as the
+    receivers. `UNCLEAR`: everything else. Both of the last are kept from the parent who did not write it.
+
+    `order` is what the parent wrote. If it names a parent or somebody unknown together with a present, everything of
+    this plan is about that present. If it speaks of presents in general ("Weihnachten planen, Geschenke besorgen"), the
+    plan stays shared, and only the parts with a word for a present are judged.
     """
     people = _People(names)
-    tokens = [_tokens(text) for text in texts]
-    for one in tokens:
+    own, ordered = [_tokens(text) for text in texts], [_tokens(text) for text in order]
+    for one in (*own, *ordered):
         people.tell_apart(one)
-    evidence = _Evidence(people)
-    for one in tokens:
-        evidence.read(people.marks(one))
-    return evidence.verdict()
+
+    def evidence(*some: list[str]) -> _Evidence:
+        found = _Evidence(people)
+        for one in some:
+            found.read(people.marks(one))
+        return found
+
+    if not evidence(*ordered).names_somebody() and evidence(*own).verdict() is None:
+        return None
+    return evidence(*own, *ordered).verdict()
 
 
 def claimed_gift(claimed: str | None) -> tuple[str, ...]:
@@ -830,14 +861,17 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     why_now = _stored(back["warum_jetzt"], 500) or ""
     if _is_health(names, *head, why_now):
         why_now = ""
-    around = (title, occasion, why_now, subject.order, *subject.answers)  # what says for whom a present is
+    order = (subject.order, *subject.answers)
+    whole = gift_for((title, occasion), names, order=order)
+    if whole is None and gift_for((why_now, title, occasion), names, order=order) is not None:
+        why_now = ""  # both parents read it
 
     steps: list[tuple[Step, Receivers, int | None]] = []
     for raw in back["schritte"]:
         text, day = raw["text"], raw["tag"]
         if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
             step = Step(memory._text(text, 200), day, is_given_date(day, subject, today), "open")
-            gift = gift_for((step.text, *claimed_gift(raw["geschenk_fuer"]), *around), names)
+            gift = gift_for((step.text, *claimed_gift(raw["geschenk_fuer"]), title, occasion), names, order=order)
             steps.append((step, gift, raw["ersetzt"]))
     steps = steps[: memory.MAX_STEPS]
     dropped_steps = len(back["schritte"]) - len(steps)
@@ -846,12 +880,12 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     for raw in back["fragen"]:
         text = _stored(raw["text"], 3000)
         if text is not None and not _is_health(names, *head, text):
-            questions.append((text, gift_for((text, *claimed_gift(raw["geschenk_fuer"]), *around), names)))
+            gift = gift_for((text, *claimed_gift(raw["geschenk_fuer"]), title, occasion), names, order=order)
+            questions.append((text, gift))
     questions = questions[: memory.MAX_QUESTIONS]
     while len("\n".join(text for text, _ in questions)) > 3000:
         questions.pop()
 
-    whole = gift_for(around, names)
     if subject.confirmed and questions and not steps:
         steps.append((Step(_OPEN_QUESTIONS, end or target, False, "open"), whole, None))
     plan = Plan(

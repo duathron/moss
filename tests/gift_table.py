@@ -1,8 +1,10 @@
-"""A generated table for `thinking.gift_for`: receiver x helper x occasion x title x both parents listed or not.
+"""A generated table for `thinking.gift_for`: receiver x helper x occasion x title x order x both
+parents listed or not.
 
 Every sentence is built from its parts, so the true receiver is known. Counted are both directions:
 unsafe = the present is for a parent, and the rule says "no present" or names only somebody else;
 safe side = the present is for somebody else, and the rule keeps it from both parents.
+Both are counted for a part (a step in its plan) and for the whole plan (title and occasion with the order).
 
     uv run python tests/gift_table.py
 """
@@ -37,6 +39,16 @@ GIFTS = (("Geschenk", "ein Geschenk"), ("Überraschung", "eine Überraschung"))
 TITLES = ("Weihnachten", "Vorbereitung", "Abend zu Hause", "Geburtstag von {owner}", "{owner_s} Geburtstag feiern")
 
 
+# what the parent wrote; only the last ones name who gets it
+ORDERS = {
+    "no order": "",
+    "general": "{about} planen, Geschenke besorgen",
+    "general, helper": "{about} planen: Überraschung und Geschenke besorgen und mit Oma Erna aufteilen",
+    "named": "{about} planen, Geschenk für {who} besorgen",
+    "named, second": "Für Mika ist alles da. Überraschung für {who} planen",
+}
+
+
 @dataclass(frozen=True)
 class Row:
     texts: tuple[str, ...]
@@ -44,6 +56,9 @@ class Row:
     listed: str
     way: str
     who: str
+    way_of_order: str = "no order"
+    order: str = ""
+    title: str = ""
 
 
 def rows() -> Iterator[Row]:
@@ -66,32 +81,49 @@ def rows() -> Iterator[Row]:
                             )
                             owner_s = f"{owner}" if str(owner).endswith("s") else f"{owner}s"
                             about = title.format(owner=owner, owner_s=owner_s)
-                            row = Row((text[:1].upper() + text[1:], about), receiver, listed, way, who)
-                            yield row
-                            yield replace(row, texts=("Vorbereiten", about, text))
+                            for name, order in ORDERS.items():
+                                texts = (text[:1].upper() + text[1:], about)
+                                typed = order.format(about=about, who=who)
+                                row = Row(texts, receiver, listed, way, who, name, typed, about)
+                                yield row
+                                if not order:
+                                    yield replace(row, texts=("Vorbereiten", about, text))
 
 
-def judge(row: Row) -> str:
-    got = thinking.gift_for(row.texts, LISTS[row.listed])
-    if row.receiver is None:
+def judge(row: Row, texts: tuple[str, ...], receiver: Name | None) -> str:
+    got = thinking.gift_for(texts, LISTS[row.listed], order=[row.order])
+    if receiver is None:
         return "right" if got is None else "safe side"
-    return "unsafe" if got is None or (got and row.receiver not in got) else "right"
+    return "unsafe" if got is None or (got and receiver not in got) else "right"
 
 
-def count() -> tuple[Counter[str], Counter[tuple[str, str, str]]]:
-    total: Counter[str] = Counter()
-    where: Counter[tuple[str, str, str]] = Counter()
+Where = tuple[str, str, str, str, str]
+
+
+def count() -> tuple[Counter[tuple[str, str]], Counter[Where]]:
+    total: Counter[tuple[str, str]] = Counter()
+    where: Counter[Where] = Counter()
+    seen: set[tuple[str, ...]] = set()
     for row in rows():
-        result = judge(row)
-        total[result] += 1
-        total["for a parent" if row.receiver else "for somebody else"] += 1
-        if result != "right":
-            where[result, row.listed, f"{row.way}: {row.who}"] += 1
+        levels = [("part", row.texts, row.receiver)]
+        if row.order:  # the whole plan is a present for a parent only if the order or the title says so
+            named = row.way_of_order.startswith("named") or "Geburtstag" in row.title
+            key = (row.title, row.order, row.listed)
+            if key not in seen:
+                levels.append(("plan", (row.title,), row.receiver if named else None))
+            seen.add(key)
+        for level, texts, receiver in levels:
+            result = judge(row, texts, receiver)
+            total[level, result] += 1
+            total[level, "for a parent" if receiver else "for somebody else"] += 1
+            if result != "right":
+                where[level, result, row.listed, row.way_of_order, f"{row.way}: {row.who}"] += 1
     return total, where
 
 
 if __name__ == "__main__":
     total, where = count()
-    print(dict(total))
+    for (level, what), number in sorted(total.items()):
+        print(level, what, number)
     for key, number in sorted(where.items()):
-        print(number, *key)
+        print(number, *key, sep=" | ")

@@ -780,6 +780,7 @@ def test_f36_next_sunday_the_series_is_still_locked() -> None:
 
 ONE, NONE = tuple(n for n in NAMES if n is not ERIKA), tuple(n for n in NAMES if n.rolle != "elternteil")
 SHARED, UNCLEAR = None, thinking.UNCLEAR
+SAFE_SIDE = (2460, 14)  # of the generated table: parts, whole plans
 
 
 @pytest.mark.parametrize(
@@ -976,9 +977,12 @@ def test_f22_a_name_in_another_spelling(name: str, typed: str) -> None:
 def test_f22_the_generated_table() -> None:
     """Receiver x helper x occasion x title x names listed; `python tests/gift_table.py` prints where."""
     total, where = gift_table.count()
-    assert total["unsafe"] == 0 and total["for a parent"] > 9000 and total["for somebody else"] > 6000
-    # kept from both although it is for somebody else: only while a parent is missing, who may be "Frau Sommerfeld"
-    assert {listed for _, listed, _ in where} == {"one"} and total["safe side"] <= 820
+    assert total["part", "unsafe"] == total["plan", "unsafe"] == 0
+    assert total["part", "for a parent"] > 9000 and total["part", "for somebody else"] > 6000
+    assert total["plan", "for a parent"] > 200 and total["plan", "for somebody else"] > 100
+    # kept from both without need: only while a parent is missing, who may be "Frau Sommerfeld"
+    assert {listed for _, _, listed, _, _ in where} == {"one"}
+    assert (total["part", "safe side"], total["plan", "safe side"]) == SAFE_SIDE
 
 
 def test_f22_the_work_grows_with_the_length_and_not_faster() -> None:
@@ -1026,18 +1030,85 @@ def test_f22_a_plan_marks_the_whole_and_each_part() -> None:
     assert thought.step_gifts == (None, (JONAS,), (ERIKA, JONAS)) and thought.question_gifts == (None, UNCLEAR)
 
 
-def test_f22_the_whole_plan_is_judged_by_all_that_belongs_to_it() -> None:
+PLAN = ("Weihnachten", "Weihnachten")
+P2 = "Weihnachten planen: Geschenke besorgen und die Feiertage mit Oma Erna und der Familie von Jonas aufteilen."
+
+
+@pytest.mark.parametrize(
+    ("order", "both", "one", "none"),
+    [
+        # only presents in general, or for somebody who is no parent: the plan stays shared
+        ("Weihnachten planen, Geschenke besorgen", SHARED, SHARED, SHARED),
+        (P2, SHARED, SHARED, SHARED),
+        ("Weihnachten mit Mika feiern und Geschenke besorgen", SHARED, SHARED, SHARED),
+        ("Weihnachten planen, Geschenke für die Kinder besorgen", SHARED, SHARED, SHARED),
+        ("Weihnachten planen", SHARED, SHARED, SHARED),
+        # a present together with a parent or somebody unknown
+        ("Überraschung für Erika planen, sie darf nichts wissen", (ERIKA,), UNCLEAR, UNCLEAR),
+        ("Geschenk für Anna zum 2.5.", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Geschenk für Jonas besorgen", (JONAS,), (JONAS,), UNCLEAR),
+        ("Weihnachten planen, Geschenke für Mika und Erika", (ERIKA,), UNCLEAR, UNCLEAR),
+        ("Erika hat Geburtstag. Ein Geschenk wäre gut.", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Geschenk für dich besorgen", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Anna mit einem Ausflug überraschen", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Einen Abend zu zweit als Überraschung planen", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Muttertag planen, Geschenke besorgen", SHARED, SHARED, SHARED),
+    ],
+)
+def test_f22_the_order_makes_the_whole_plan_private(
+    order: str, both: tuple[Name, ...] | None, one: tuple[Name, ...] | None, none: tuple[Name, ...] | None
+) -> None:
+    assert [thinking.gift_for(PLAN, names, order=[order]) for names in (NAMES, ONE, NONE)] == [both, one, none]
+
+
+@pytest.mark.parametrize(
+    ("part", "both", "one", "none"),
+    [
+        ("Baum kaufen", SHARED, SHARED, SHARED),
+        ("Mit Erika den Baum aussuchen", SHARED, SHARED, SHARED),
+        ("Geschenke für die Kinder besorgen", SHARED, SHARED, SHARED),
+        ("Geschenk für Oma Erna besorgen", SHARED, SHARED, SHARED),
+        ("Geschenke besorgen", UNCLEAR, UNCLEAR, UNCLEAR),
+        ("Geschenk für Jonas besorgen", (JONAS,), (JONAS,), UNCLEAR),
+        ("Geschenk für Erika besorgen", (ERIKA,), UNCLEAR, UNCLEAR),
+        ("Geschenk für Anna besorgen", UNCLEAR, UNCLEAR, UNCLEAR),
+    ],
+)
+def test_f22_in_a_shared_plan_each_part_is_judged_alone(
+    part: str, both: tuple[Name, ...] | None, one: tuple[Name, ...] | None, none: tuple[Name, ...] | None
+) -> None:
+    order = ["Weihnachten planen, Geschenke besorgen"]
+    assert [thinking.gift_for((part, *PLAN), names, order=order) for names in (NAMES, ONE, NONE)] == [both, one, none]
+
+
+def test_f22_christmas_is_a_shared_plan_with_private_parts() -> None:
+    parts = ("Baum kaufen", "Geschenke für die Kinder besorgen", "Geschenke besorgen", "Geschenk für ELTERNTEIL_1")
+    thought = good(
+        replace(THEATER, order=P2),
+        titel="Weihnachten",
+        anlass="Weihnachten",
+        schritte=[step(text) for text in parts],
+        fragen=[question("Wer kocht?"), question("Was schenkt ihr euch?")],
+        warum_jetzt="Geschenke sind oft früh weg.",
+    )
+    assert thought.gift is SHARED and thought.step_gifts == (SHARED, SHARED, UNCLEAR, (JONAS,))
+    assert thought.question_gifts == (SHARED, UNCLEAR)
+    assert thought.why_now == ""  # shown to both, and nobody can say whose present it speaks of
+
+
+def test_f22_the_whole_plan_is_private_by_title_occasion_order_or_answer() -> None:
     assert good(titel="Geschenk für ELTERNTEIL_1").gift == (JONAS,)
     assert good(titel="Abend zu zweit", anlass="Überraschung für ELTERNTEIL_1").gift == (JONAS,)
-    assert good(warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt noch.").gift == (JONAS,)
+    assert good(titel="Geschenke besorgen").gift == UNCLEAR
     order = replace(THEATER, order="Überraschung für Erika planen, sie darf nichts wissen")
     thought = good(order, titel="Überraschungsabend", anlass="Abend", schritte=[step("Tisch bestellen")])
     assert thought.gift == (ERIKA,) and thought.step_gifts == ((ERIKA,),)
-    answered = replace(THEATER, answers=("Das wird ein Geschenk für Jonas",))
-    assert good(answered).gift == (JONAS,)
+    assert good(replace(THEATER, answers=("Das wird ein Geschenk für Jonas",))).gift == (JONAS,)
     birthday = Subject(origin="person", day=TARGET, order="Geburtstag von Mika planen. Etwa 8 Kinder kommen.")
-    shared = good(birthday, titel="Geburtstag von KIND_1", anlass="Geburtstag", schritte=[step("Geschenk besorgen")])
-    assert shared.gift is None and shared.step_gifts == (None,)
+    shared = good(birthday, titel="Feier", anlass="Geburtstag", schritte=[step("Geschenk besorgen")])
+    assert shared.gift is SHARED and shared.step_gifts == (SHARED,)  # the order proves whose feast it is
+    secret = good(replace(THEATER, order="Geschenke besorgen"), warum_jetzt="Ein Geschenk für ELTERNTEIL_1 fehlt noch.")
+    assert secret.gift is SHARED and secret.why_now == ""
 
 
 def test_f22_an_idea_is_judged_whole_and_told_to_nobody_when_unclear() -> None:

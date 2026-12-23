@@ -1,10 +1,13 @@
-"""Plans in the chat (part V8). So far the one text that shows a proposal, and the pure rules that read a message.
+"""Plans in the chat (part V8): the one text that shows a proposal, the pure rules that read a message, and the places
+where `chat.py` calls this file.
 
 The rules know no database and change nothing. An exact command is a `Command`. A message that is almost one, or that
 has two readings, is an `AskBack`: never the first reading that fits.
 
-The text of a proposal is read as the person who gets it. What is stored stands in „…“, and `memory` keeps no quotation
-mark in a stored text, so a letter of the Kita can never go on in the voice of moss.
+Everything is read as the person who gets the text. What is stored stands in „…“, and `memory` keeps no quotation mark
+in a stored text, so a letter of the Kita can never go on in the voice of moss.
+
+Nothing here calls `confirm.answer`: `chat.py` has done so before, and after an error it brings an offer back.
 """
 
 import re
@@ -16,11 +19,14 @@ from datetime import date, datetime, time, timedelta
 from string import ascii_lowercase
 from typing import Final, Literal
 
-from moss import confirm, memory, parse, state
+from moss import brain, confirm, memory, parse, state
+from moss.cli_text import NOT_YET_TEXT, UNSEEN_TEXT
 from moss.memory import Plan, Step
 from moss.scheduler import TZ
 from moss.visible import is_help
 
+# What Claude may understand that this file answers. `chat.py` takes the owner of every intent from here.
+INTENTS: Final = ("vorhaben", "vorbereiten", "erledigt", "streichen", "übergeben", "verschieben")
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _FAR: Final = 183  # days: from here on a day without its year could be taken for the one of another year
 _GUESS: Final = "etwa"  # moss proposed this day, nobody named it
@@ -911,3 +917,62 @@ def reading(
         return AskBack("unsure", offers=("fertig",))
     hits = find_steps(text, [e for e in active if e.status == "active"])
     return hits if hits.steps else (Part(None, text),)
+
+
+# ---- where `chat.py` calls this file ----
+
+
+def claim(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """The answer to a whole message this file knows by itself, before anybody else reads it. None: not ours.
+
+    A `ja` or `nein` without a question comes here too, and `ok`. `engine`: the access to Claude, with or without the
+    release for understanding. `send_now` sends one message before the answer; without it that message is left out. It
+    is bound to the person who writes, for this message only: never keep it, and never use it for the other parent.
+
+    Nobody tells this function that an offered reminder was dropped just now: an `ok` can be meant for that one, so it
+    must never decide a proposal.
+    """
+    return None
+
+
+def handle(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+    wish: brain.Wish,
+) -> str:
+    """The answer to an intent of `INTENTS` that Claude understood. It never changes anything without a `ja`.
+
+    It may store a question with `confirm.ask`. If it raises, that question is gone again.
+    """
+    return NOT_YET_TEXT
+
+
+def show_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
+    """The whole proposal for a parent who said yes before having seen it. None if there is nothing left to show."""
+    shown = plan_text(conn, member_id, number, now)
+    return None if shown is None else f"{UNSEEN_TEXT}\n{shown}"
+
+
+def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
+    """A line below the reply to a yes or no about an entry or a step. What was answered is stored already."""
+    return None
+
+
+def in_talk(member_id: int, now: int) -> bool:
+    """Does this file take the next message as a free answer?"""
+    return False
+
+
+def end_talk(member_id: int) -> None:
+    """The next message is no free answer any more."""

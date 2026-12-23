@@ -12,8 +12,8 @@
   all proposals with an `asked` day, also those in no list of today, and calls `memory.mark_asked_again` once every
   active parent who may see the proposal has one: only then do the seven days begin. A parent who is switched off is not
   waited for, a paused one is, because a pause ends after two hours and that parent is still active.
-  First `memory.set_marker` must allow the `shown-` and `asked-` keys, which it refuses today. The pass over the
-  proposals with an `asked` day also runs when a briefing is empty or was not sent.
+  `memory.set_marker` and `memory.marks` write and read these keys. The pass over the proposals with an `asked` day also
+  runs when a briefing is empty or was not sent.
 """
 
 import argparse

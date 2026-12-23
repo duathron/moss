@@ -166,11 +166,9 @@ def test_t3_a_checkup_names_the_child_and_the_latest_day(conn: sqlite3.Connectio
 
 def test_t3_a_forgotten_child_is_said(conn: sqlite3.Connection) -> None:
     child = add(conn, person("Lena"))
-    number = add(conn, checkup(child), health=True)
+    number = add(conn, checkup(child), private=True, health=True)  # a shared one goes with the child
     memory.forget(conn, M1, entry_id=child)
-    assert lines(conn, number)[0] == (
-        "Vorschlag 2, für euch beide: „U7“ ohne Kind, 15.11.2026 bis spätestens 14.06.2027"
-    )
+    assert lines(conn, number)[0] == ("Vorschlag 2, nur für dich: „U7“ ohne Kind, 15.11.2026 bis spätestens 14.06.2027")
 
 
 def test_t3_the_proposal_that_v7_makes(conn: sqlite3.Connection) -> None:

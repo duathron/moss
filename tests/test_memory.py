@@ -632,10 +632,11 @@ def test_t27_plain_words_are_only_the_confirmed_ones(w: World) -> None:
     active(w.conn, Word("Halskette"), private=True)
     add(w.conn, Word("Offen"))
     set_status(w.conn, add(w.conn, Word("Name")), "rejected")
-    assert memory.plain_words(w.conn) == ("Laterne", "Halskette")
+    assert memory.plain_words(w.conn, M1) == ("Laterne", "Halskette")
+    assert memory.plain_words(w.conn, M2) == memory.plain_words(w.conn, memory.SHARED) == ("Laterne",)
 
 
 def test_t27_a_word_one_parent_calls_a_name_is_not_plain(w: World) -> None:
     active(w.conn, Word("Rose"), private=True)
     set_status(w.conn, add(w.conn, Word("rose"), private=True, by=M2), "rejected")
-    assert memory.plain_words(w.conn) == ()
+    assert [memory.plain_words(w.conn, viewer) for viewer in (M1, M2, memory.SHARED)] == [(), (), ()]

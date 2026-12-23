@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Final, NamedTuple, NoReturn
+from typing import Final, Literal, NamedTuple, NoReturn
 
 from moss import leakcheck
 from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
@@ -605,6 +605,17 @@ def _match_name(s: str, tokens: Sequence[_Token], i: int, index: _Index) -> _Mat
             bare = possessive is None and (letters in index.forms or letters.endswith(DIMINUTIVES))
             return _Match(form.entity, count, end, bare, form.family)
     return None
+
+
+def mentions(text: str, names: Sequence[Name]) -> bool:
+    """Does the filter find one of these names in the text, in any spelling it knows? "Joerg", "Jörgs" and
+    "Jörggeburtstag" for "Jörg". For `memory`, when a name is forgotten."""
+    text = _normalize(text)
+    index, tokens = _Index(names), _tokens(text, ())
+    return any(
+        _match_name(text, tokens, i, index) or _compound(text[token.start : token.end], index)
+        for i, token in enumerate(tokens)
+    )
 
 
 # ---- patterns ---------------------------------------------------------------------------------------------------
@@ -2137,6 +2148,100 @@ def outgoing(
         return _outgoing(run, pieces, names, plain_words, asked_by, today, birthday_text)
     except Exception:
         return NotSent("error")
+
+
+# ---- the answers about words ------------------------------------------------------------------------------------
+
+_GENITIVE_END: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
+# "counts": the yes is in force. "held": it is not, a name is in the word. "clear": it is not, and nobody needs it,
+# because the filter lets the word through without any answer ("Halskette" beside a listed "Al").
+Verdict = Literal["counts", "held", "clear"]
+
+
+class Judged(NamedTuple):
+    names: tuple[Name, ...]  # the listed ones and one for each called name
+    verdicts: tuple[Verdict, ...]  # one for each ordinary word, each independent of the other words
+    is_open: bool  # a called name is not hidden: then nothing may be sent
+
+
+def judge(listed: Sequence[Name], called: Sequence[str], ordinary: Sequence[str]) -> Judged:
+    """Which of the words confirmed as ordinary count beside the listed names and the words called a name.
+
+    The only place that decides it: `family` for what is sent, `memory` for what a deletion would open.
+
+    The filter knows a name inside a word, but it looks at the ordinary words first. So each word goes through it alone,
+    and counts only if it comes back as it is or as the unknown word the parent was asked about. The second look does
+    not depend on the first: a listed spelling anywhere in the word keeps it hidden ("Lieblingsquimbel").
+
+    A small form has other letters than the name, so every part that ends as one is asked about too: for
+    "Lieblingsröschenfest" all from "Lieblingsröschen" to "chen". The word counts only if all its parts do.
+
+    ValueError if the filter fails: then nobody knows.
+    """
+    names = (*listed, *called_people(called, listed))
+    words = [_normalize(word) for word in (*called, *ordinary)]
+    parts = [*enumerate(words)]
+    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
+    result = outgoing(
+        MANY_ENTRIES,  # the run in which one blocked word does not stop the others
+        [Piece(text=part, private=False, health=False, creator=0) for _, part in parts],
+        names=names,
+        plain_words=(),
+        asked_by=None,
+        today=date(2000, 1, 1),  # counts for ages and dates only
+        birthday=None,
+    )
+    if isinstance(result, NotSent):
+        if result.reason == "error":
+            raise ValueError("filter failed")
+        return Judged(names, ("held",) * len(ordinary), False)  # no word at all, or none with a letter that may leave
+    same = {n for n, text in zip(result.kept, result.texts, strict=True) if text == parts[n][1]}
+    passed = same | {n for n, word in result.unknown_words if word == parts[n][1]}
+    hidden = {number for n, (number, _) in enumerate(parts) if n not in passed}
+    # the filter reads "Lindenstr" as "Lindenstraße", so the short form counts for both
+    spellings = [re.sub(r"strasse\Z", "str", form) for form in _Index(names).forms]
+
+    def verdict(n: int) -> Verdict:
+        if n in hidden:
+            return "held"
+        if not any(map(_letters(words[n]).__contains__, spellings)):
+            return "counts"
+        return "clear" if n in same else "held"
+
+    is_open = any(n in same and words[n].isalpha() for n in range(len(called)))
+    return Judged(names, tuple(verdict(n) for n in range(len(called), len(words))), is_open)
+
+
+def called_people(called: Sequence[str], names: Sequence[Name]) -> list[Name]:
+    """One entry for each called name. Two are one person only if one is the other in the genitive.
+
+    Whoever confirmed "Starks" may write "Stark" tomorrow, so the word without its s belongs to the entry. Nothing for a
+    spelling that is listed already: a second entry would blur who is meant. Beside a listed "Jona" the called name
+    "Jonas" is somebody else, and "Jona" stays the listed one.
+    """
+    listed = _Index(names)
+    people: dict[str, Name] = {}
+    for word in sorted(
+        (_GENITIVE_END.sub("", _normalize(word)) for word in called), key=lambda word: len(_letters(word))
+    ):
+        letters = _letters(word)
+        base = letters.removesuffix("s") if len(letters) > 2 else letters  # "As" is not every word with an a in it
+        if letters in listed.forms or base in people:
+            continue
+        forms = (base,) if listed.find_word(base) is None else ()
+        people[letters] = Name("person", word, forms, "andere", None)
+    return list(people.values())
+
+
+def _small_forms(word: str) -> list[str]:
+    """Every part of a word that ends as a small form does."""
+    ends = [m.end() for ending in DIMINUTIVES for m in re.finditer(ending, word, re.IGNORECASE)]
+    return [word[start:end] for end in ends for start in range(end)]
+
+
+def _letters(word: str) -> str:
+    """The form in which the filter compares names: "Gößmann" is "goessmann"."""
+    return "".join(filter(str.isalnum, _fold(_normalize(word))))
 
 
 # ---- the way back -----------------------------------------------------------------------------------------------

@@ -203,7 +203,7 @@ def gone(path: Path) -> None:
     path.rename(path.parent.parent / "elsewhere")
 
 
-@pytest.mark.parametrize("name", [*PARTS, *OWN])
+@pytest.mark.parametrize("name", [*PARTS, *OWN, "gesundheit.txt"])
 @pytest.mark.parametrize("damage", [flip, broken_utf8, gone])
 def test_a_changed_or_missing_list_refuses(copy: Path, name: str, damage: Callable[[Path], None]) -> None:
     damage(copy / name)
@@ -259,7 +259,7 @@ def test_two_threads_at_the_first_call_load_once(copy: Path, monkeypatch: pytest
         thread.start()
     for thread in threads:
         thread.join(20)
-    assert sorted(reads) == sorted([*PARTS, *OWN])
+    assert sorted(reads) == sorted([*PARTS, *OWN, "gesundheit.txt"])
     assert len(found) == 4 and len({id(vocabulary) for vocabulary in found}) == 1
 
 

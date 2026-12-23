@@ -11,13 +11,15 @@ from moss import app, parse, scheduler, visible
 
 SRC = Path(moss.__file__).parent
 BRAIN = SRC / "brain.py"
-MODEL_LITERAL = "qwen3.8:27b"
+MODEL_LITERAL = "claude-sonnet-5-6"
 
 # What `brain.py` may import: module -> allowed names (None = any name).
 ALLOWED_MOSS = {
     "moss.parse": None,
-    "moss.llm": {"Llm", "Reading", "Failure", "Reason"},
     "moss.visible": {"is_help", "is_mark", "is_visible"},
+    # the filter and the door by their public entries only
+    "moss.privacy": {"REASONS", "Filtered", "Name", "NotSent", "Piece", "as_typed", "outgoing"},
+    "moss.claude": {"REASONS", "Door", "Failed", "ask"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
 FORBIDDEN_STDLIB = {"logging", "threading", "time", "sqlite3", "subprocess", "socket", "os", "sys", "io", "pathlib"}
@@ -79,9 +81,8 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
         if isinstance(n, ast.ImportFrom)
     }
     parse_names = {name for module, names in imported if module == "moss.parse" for name in names}
-    assert {"DAY_WORDS", "parse", "parse_when", "proposal_of"} <= parse_names
+    assert {"is_time_word", "parse", "parse_when", "proposal_of"} <= parse_names
     assert ("moss.visible", ("is_help", "is_mark", "is_visible")) in imported
-    assert any(m == "moss.llm" and set(names) <= ALLOWED_MOSS["moss.llm"] for m, names in imported)  # type: ignore[arg-type]
 
 
 PLANTS = [
@@ -101,11 +102,16 @@ PLANTS = [
     "from moss.admin import main\n",
     "from moss.receipt import settle\n",
     "from moss.scheduler import add_reminder\n",
-    "from moss.llm import SocketTransport\n",
-    "from moss.llm import OllamaLlm\n",
-    "from moss.llm import *\n",
-    "import moss.llm\n",
-    "from moss import llm\n",
+    "from moss.claude import _Transport\n",
+    "from moss.claude import request_bytes\n",
+    "from moss.privacy import _outgoing\n",
+    "from moss.privacy import restore\n",
+    "from moss import privacy\n",
+    "from moss.words import WORDS\n",
+    "from moss.release import check\n",
+    "from moss import claude\n",
+    "from moss.family import for_filter\n",
+    "from moss import memory\n",
     "from moss.chat import respond\n",
     "from moss.app import run\n",
     "from moss.app import is_help\n",
@@ -126,7 +132,6 @@ def test_s2_null_control_each_plant_is_found(plant: str) -> None:
 @pytest.mark.parametrize(
     "fine",
     [
-        "from moss.llm import Llm\n",
         "from moss.visible import is_help\n",
         "import re\n",
         "from moss.parse import parse\n",
@@ -136,9 +141,12 @@ def test_s2_null_control_allowed_forms_stay_green(fine: str) -> None:
     assert problems(fine) == []
 
 
-# ---- D11 (part V4a): what `brain.py` rests on, followed through every import, also those inside functions ----------
+# ---- D11 (part V4a): what `brain.py` rests on, followed through every import, also those inside functions ------------
 
-RESTS_ON = {"__init__.py", "brain.py", "llm.py", "parse.py", "state.py", "visible.py"}
+RESTS_ON = {"__init__.py", "brain.py", "parse.py", "state.py", "visible.py"}
+RESTS_ON |= {"privacy.py", "words.py", "leakcheck.py", "claude.py"}  # the filter and the door
+# the door imports every instruction; for the release only the one of this run will count (plan V4, D11)
+RESTS_ON |= {f"prompts/{p.name}" for p in (SRC / "prompts").glob("*.py")}
 
 
 def rests_on(files: dict[str, str], start: str = "brain.py") -> set[str]:
@@ -177,6 +185,7 @@ def test_d11_brain_rests_on_few_files_and_not_on_the_scheduler_or_the_store() ->
         ("parse.py", "def late():\n    from moss import scheduler\n", "scheduler.py"),
         ("state.py", "import moss.store\n", "store.py"),
         ("visible.py", "from moss.channels.cli import sanitize\n", "channels/__init__.py"),
+        ("brain.py", "from moss import family\n", "family.py"),
     ],
 )
 def test_d11_null_control_a_planted_import_is_followed(name: str, plant: str, added: str) -> None:
@@ -208,30 +217,30 @@ def test_d11_each_moved_name_is_defined_once() -> None:
     assert sorted(found) == sorted(text | {(n, "parse.py") for n in names - {"is_help", "text_ok"}})
 
 
-# ---- S6 ----------------------------------------------------------------------------------------------------------
+# ---- S6 --------------------------------------------------------------------------------------------------------------
 
 
 def files_with_the_model_literal(texts: dict[str, str]) -> list[str]:
     return sorted(name for name, text in texts.items() if MODEL_LITERAL in text)
 
 
-def test_s6_the_model_literal_stands_only_in_brain() -> None:
+def test_s6_the_model_literal_stands_only_in_the_door() -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
-    assert files_with_the_model_literal(texts) == ["brain.py"]
-    assert "llm.py" in texts and MODEL_LITERAL not in texts["llm.py"]
+    assert files_with_the_model_literal(texts) == ["claude.py"]
 
 
-@pytest.mark.parametrize("name", ["chat.py", "__main__.py", "app.py", "llm.py", "channels/cli.py"])
+@pytest.mark.parametrize("name", ["chat.py", "__main__.py", "app.py", "brain.py", "channels/cli.py"])
 def test_s6_null_control_a_plant_in_another_file_is_found(name: str) -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
     texts[name] += f'\nM = "{MODEL_LITERAL}"\n'
-    assert files_with_the_model_literal(texts) == sorted({"brain.py", name})
+    assert files_with_the_model_literal(texts) == sorted({"claude.py", name})
 
 
-# ---- S8: where the outcome cases are built -----------------------------------------------------------------------
+# ---- S8: where the outcome cases are built ---------------------------------------------------------------------------
 
-OUTCOMES = {"Offer", "Ask", "Help", "PauseHint", "NoReminder"}
-OUTCOME_HOMES = {("brain.py", "by_code"), ("brain.py", "combine"), ("brain.py", "understand")}
+OUTCOMES = {"Offer", "Ask", "Help", "PauseHint", "Wish", "NoReminder"}
+OUTCOME_HOMES = {("brain.py", "by_code"), ("brain.py", "outcome_of"), ("brain.py", "reminder_of")}
+OUTCOME_HOMES |= {("brain.py", "route")}  # it only compares with them
 
 
 def outcome_calls(files: dict[str, str]) -> set[tuple[str, str]]:
@@ -260,17 +269,18 @@ def real_sources() -> dict[str, str]:
     return {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
 
 
-def test_s8_outcome_cases_are_built_only_in_by_code_combine_and_understand() -> None:
+def test_s8_outcome_cases_are_built_only_by_the_code_and_where_an_answer_is_weighed() -> None:
     assert outcome_calls(real_sources()) <= OUTCOME_HOMES
 
 
-def test_s8_positive_control_the_scan_sees_the_real_calls_in_all_three() -> None:
+def test_s8_positive_control_the_scan_sees_the_real_calls_in_all_of_them() -> None:
     assert outcome_calls(real_sources()) == OUTCOME_HOMES
 
 
 @pytest.mark.parametrize(
     ("name", "plant"),
     [
+        ("chat.py", "def respond_x():\n    return Wish('vergessen', None, None)\n"),
         ("brain.py", "def from_reading_x():\n    return Offer(None)\n"),
         ("brain.py", "def span_short_x():\n    return NoReminder()\n"),
         ("chat.py", "def respond_x():\n    return Offer(None)\n"),
@@ -285,7 +295,7 @@ def test_s8_null_control_a_plant_outside_the_homes_is_found(name: str, plant: st
     assert not outcome_calls(files) <= OUTCOME_HOMES
 
 
-# ---- S3 (task 4): who calls the parser, the model and the sentence path ------------------------------------------
+# ---- S3 (task 4): who calls the parser, the model and the sentence path ----------------------------------------------
 
 
 def _func_of(tree: ast.Module, target: ast.AST) -> str:
@@ -309,7 +319,7 @@ def _receiver_names(node: ast.expr) -> set[str]:
 def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
     """For each watched call: the set of (file, enclosing function) where it is called."""
     found: dict[str, set[tuple[str, str]]] = {
-        k: set() for k in ("parse", "parse_when", "text_ok", "read", "understand")
+        k: set() for k in ("parse", "parse_when", "text_ok", "outgoing", "ask", "understand")
     }
     for name, source in files.items():
         tree = ast.parse(source)
@@ -318,20 +328,20 @@ def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
                 continue
             func = node.func
             callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-            if callee in ("parse", "parse_when", "text_ok", "understand"):
+            if callee == "ask" and isinstance(func, ast.Attribute) and "claude" not in _receiver_names(func.value):
+                continue  # `confirm.ask` is the question to the parent
+            if callee in found:
                 found[callee].add((name, _func_of(tree, node)))
-            elif callee == "read" and isinstance(func, ast.Attribute):
-                if _receiver_names(func.value) & {"llm", "engine"}:
-                    found["read"].add((name, _func_of(tree, node)))
     return found
 
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
-    "parse_when": {("brain.py", "from_reading"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
+    "parse_when": {("brain.py", "_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
-    "read": {("brain.py", "understand")},
-    "understand": {("chat.py", "respond")},
+    "outgoing": {("brain.py", "_ask_claude"), ("privacy.py", "judge")},  # the second one sends nothing
+    "ask": {("brain.py", "_ask_claude")},
+    "understand": {("chat.py", "_understood_text")},
 }
 
 
@@ -357,9 +367,9 @@ def test_s3_chat_has_no_parse_call() -> None:
 def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
     sites = call_sites(real_sources())
     assert ("brain.py", "by_code") in sites["parse"]
-    assert ("brain.py", "from_reading") in sites["parse_when"]
-    assert ("brain.py", "understand") in sites["read"]
-    assert ("chat.py", "respond") in sites["understand"]
+    assert ("brain.py", "_time") in sites["parse_when"]
+    assert sites["ask"] == {("brain.py", "_ask_claude")} and sites["outgoing"] == S3_HOMES["outgoing"]
+    assert ("chat.py", "_understood_text") in sites["understand"]
     assert sites["text_ok"] >= {("scheduler.py", "add_reminder"), ("memory.py", "_text")}
 
 
@@ -375,10 +385,11 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
         ("brain.py", "def combine_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("confirm.py", "def offer_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("memory.py", "def _text_x(m):\n    return text_ok(m)\n", "text_ok("),
-        ("brain.py", "def by_code_x(t):\n    return llm.read(t, 1.0)\n", "read("),
-        ("chat.py", "def respond_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),
-        ("app.py", "def run_x(t, engine):\n    return engine.llm.read(t, 1.0)\n", "read("),
-        ("confirm.py", "def offer_x(t, llm):\n    return llm.read(t, 1.0)\n", "read("),
+        ("brain.py", "def by_code_x(d, f):\n    return ask(d, 'verstehen', f, None)\n", "ask("),
+        ("chat.py", "def respond_x(d, f):\n    return claude.ask(d, 'verstehen', f, None)\n", "ask("),
+        ("app.py", "def run_x(d, f):\n    return moss.claude.ask(d, 'verstehen', f, None)\n", "ask("),
+        ("chat.py", "def respond_x(p):\n    return privacy.outgoing('verstehen', p)\n", "outgoing("),
+        ("brain.py", "def by_code_x(p):\n    return outgoing('verstehen', p)\n", "outgoing("),
         ("app.py", "def run_x(t, e):\n    return understand(t, None, e)\n", "understand("),
         ("brain.py", "def by_code_x(t, e):\n    return understand(t, None, e)\n", "understand("),
         ("chat.py", "def other(t, e):\n    return understand(t, None, e)\n", "understand("),
@@ -390,7 +401,7 @@ def test_s3_null_control_a_plant_is_found(name: str, plant: str, word: str) -> N
     assert any(problem.startswith(word) for problem in s3_problems(files))
 
 
-def test_s3_null_control_another_reader_stays_green() -> None:
+def test_s3_null_control_the_question_to_the_parent_stays_green() -> None:
     files = real_sources()
-    files["leakcheck.py"] += "\n\ndef _x(handle):\n    return handle.read(4)\n"
+    files["chat.py"] += "\n\ndef _x(conn):\n    return confirm.ask(conn, 1)\n"
     assert s3_problems(files) == []

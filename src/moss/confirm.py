@@ -11,6 +11,8 @@ A bare `ja` without a question never activates anything, even if only one propos
 
 import re
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
@@ -215,6 +217,68 @@ def ask(
     """
     question = memory.Question(action, now, entry_id, step_id, reminder_id, due_on, owner, assignee)
     return memory.put_question(conn, member_id, question)
+
+
+def _open(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[str, int, int] | None, memory.Question | None]:
+    """The offer and the short question of this member, only read: every message comes by here."""
+    row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
+    return row, memory.waiting_question(conn, member_id)
+
+
+def _replace(
+    conn: sqlite3.Connection, member_id: int, offered: tuple[str, int, int] | None, question: memory.Question | None
+) -> None:
+    """Exactly this waits for the member afterwards, with the times it had. All of it or an error."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        memory.take_question(conn, member_id)
+        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+        if offered is not None:
+            conn.execute(
+                "INSERT INTO pending (member_id, text, due_at, created_at) VALUES (?, ?, ?, ?)", (member_id, *offered)
+            )
+        if question is not None and not memory.put_question(conn, member_id, question):
+            raise RuntimeError("the question fits no more")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def waiting(conn: sqlite3.Connection, member_id: int) -> bool:
+    """Does an offer or a short question wait for the next message of this member? Changes nothing."""
+    return _open(conn, member_id) != (None, None)
+
+
+@contextmanager
+def undone_on_error(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
+    """If the block raises, what it asked is taken back: its text never got to the parent, so no yes may reach it.
+
+    An open transaction is rolled back, and the offer and the question of this member are again those from before, with
+    their old times. If one of them cannot come back, both are cleared: rather a lost question than a hidden one. What
+    the block has stored elsewhere stays, and its error goes on. Not inside a transaction of the caller, which would be
+    rolled back with it.
+
+    Conditions: only one thread writes for the chat (a question another one drops meanwhile would come back), and the
+    block never calls `answer` (an offer it has saved would come back). If the database cannot be written while this
+    cleans up, the question of the block stays until the next message or until it expires.
+    """
+    if conn.in_transaction:
+        raise RuntimeError("a transaction is open")
+    before = _open(conn, member_id)
+    try:
+        yield
+    except BaseException:
+        with suppress(Exception):  # the first error goes on
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            try:
+                if _open(conn, member_id) != before:
+                    _replace(conn, member_id, *before)
+            except Exception:
+                _replace(conn, member_id, None, None)
+        raise
 
 
 def drop_question(conn: sqlite3.Connection, member_id: int) -> None:

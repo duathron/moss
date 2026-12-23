@@ -486,6 +486,16 @@ class Live(unittest.TestCase):
             self.assertEqual([n for n in names if n.rsplit("/", 1)[-1] == bad], [], bad)
         history = dk("history", "--no-trunc", "moss:l5", check=True).stdout
         self.assertNotIn(CANARY, history)
+        # The transport to the Claude API trusts what it finds at OpenSSL's compiled paths. Without a CA list in the
+        # image every call would end in a certificate error; the null control hides the folder of the list.
+        self.assertGreater(self.trusted_authorities("moss:l5"), 100)
+        self.assertEqual(self.trusted_authorities("moss:l5", "--tmpfs", "/etc/ssl"), 0)
+
+    def trusted_authorities(self, image, *options):
+        """How many certificate authorities the context of the transport trusts inside the image."""
+        code = "from moss.claude import _tls_context as c; print(len(c().get_ca_certs()))"
+        argv = ("run", "--rm", "--network", "none", "--read-only", *options, image, "python", "-c", code)
+        return int(dk(*argv, check=True).stdout)
 
     # ------------------------------------------------------------------------------------------------ L6
 

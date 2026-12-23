@@ -1,35 +1,56 @@
-"""Chat path of a member's message (parts 1c-2 and 1c-3): answer a pending proposal, pause, or propose a new one.
+"""Chat path of a member's message: answer what is open, pause, hand it to its owner, or propose something new.
 
 Nothing here saves anything: only `confirm.answer` does, and only for an exact `ja` as the very next message or
 for a `ja 14` with the number of an open proposal.
 No log line carries a text, an address or an id.
 
-Order of the database calls (binding): everything that only shapes the reply runs BEFORE `confirm.answer`, so a
-failure there decides nothing and the offer stays pending. After `answer` has committed, the only database calls
-are the ones that ARE the requested action (`state.pause`, `state.resume`, `confirm.offer`, `receipt.settle`); a
-failure in one of those propagates (no reply, the app audits `handler_failed`) and can never hide a committed save.
+Order (binding): the yes or no; `Pause`, `Weiter` and `später ...`; `chat_plans.claim`; `ok` and `erledigt`;
+`chat_facts.claim`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if they
+were not asked.
+
+Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
+stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
+(`state.pause`, `state.resume`, `confirm.offer`, `receipt.settle`, `claim`, `handle`); a failure in one of those
+propagates (no reply, the app audits `handler_failed`) and can never hide a committed save. The one exception are the
+additions (`after`, `ask_word`, `show_unseen`): the reply is fixed before them, and `_safely` drops their errors.
+A call into `chat_plans` or `chat_facts` that raises leaves no question behind that nobody has read
+(`confirm.undone_on_error`).
 """
 
+import logging
+import re
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime
+from functools import partial
+from types import MappingProxyType
 from typing import Final
 
-from moss import app, brain, confirm, receipt, state
+from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    CLAUDE_NOTICE,
+    DAMAGED_TEXT,
     DISCARDED_TEXT,
+    DOWN_TEXT,
     DROPPED_PREFIX,
     ENTRY_EXPIRED_PREFIX,
     ENTRY_FAILED_TEXT,
     ENTRY_PAST_TEXT,
     EXPIRED_TEXT,
     FAILED_TEXT,
+    FIRST_CONTACT_TEXT,
     FORGOTTEN_TEXT,
+    HEALTH_LONG_TEXT,
+    HEALTH_TEXT,
+    HELP_TEXT,
+    HOUR_OR_HOUSE_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
     NO_TEXT_TEXT,
+    NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
@@ -40,6 +61,7 @@ from moss.cli_text import (
     PAUSE_NOTE,
     PAUSED_TEXT,
     PLAN_FINISHED_NOTE,
+    QUOTA_TEXT,
     RECEIPT_TEXT,
     REJECTED_TEXTS,
     RESUMED_TEXT,
@@ -48,13 +70,47 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     UNDONE_TEXTS,
-    first_contact_text,
-    help_text,
+    UNKNOWN_TEXT,
 )
 from moss.parse import Unclear, snooze
+from moss.privacy import Name
 from moss.scheduler import TZ
+from moss.visible import one_form
 
+log = logging.getLogger(__name__)
+
+# Sends a message before the answer; without it only that message is missing. It names no recipient: whoever calls
+# `respond` binds it for each message to the person who wrote that message.
+SendNow = Callable[[str], object] | None
+
+# The one owner of every intent `brain` hands on.
+OWNERS: Final = {intent: owner for owner in (chat_plans, chat_facts) for intent in owner.INTENTS}
+# The answers to an offered reminder that did not save it.
+ALARM_TEXTS: Final = {
+    "discarded": DISCARDED_TEXT,
+    "expired": EXPIRED_TEXT,
+    "past": PAST_TEXT,
+    "failed": FAILED_TEXT,
+}
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+# What a parent reads if nobody understood the message, by the one reason of `brain` (plan V4, D7). A question for the
+# missing piece always comes first. No default: a test compares the keys with the reasons.
+WHY_TEXTS: Final = MappingProxyType(
+    {
+        **dict.fromkeys(("code", "asked", "off", "long", "empty", "marker"), UNKNOWN_TEXT),
+        **dict.fromkeys(("refusal", "answer", "schema", "length"), UNKNOWN_TEXT),
+        "health": HEALTH_TEXT,
+        "family": DAMAGED_TEXT,
+        **dict.fromkeys(("limit", "budget"), QUOTA_TEXT),
+        **dict.fromkeys(("pause", "own", "private", "error"), DOWN_TEXT),
+        **dict.fromkeys(("net", "timeout", "http", "size", "internal", "blocked"), DOWN_TEXT),
+        **dict.fromkeys(("date", "auth", "cert", "key"), DOWN_TEXT),
+    }
+)
+
+# "19h" or "15 h", as the last check of the door may refuse it: a time or a house number. Not the end of "8:30h".
+_AN_H: Final = re.compile(r"(?<![\w.:,])[0-9]{1,2}\s?h(?!\w)")
 
 
 def when_text(at: datetime) -> str:
@@ -104,68 +160,169 @@ def entry_text(answered: confirm.Answer) -> str:
     return ENTRY_FAILED_TEXT
 
 
+def why_text(reason: str, text: str) -> str:
+    """The reply to a message nobody understood."""
+    if reason == "health" and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
+        return HEALTH_LONG_TEXT  # a letter: an example sentence would not help
+    if reason == "blocked" and (number := _AN_H.search(text)) is not None:
+        return HOUR_OR_HOUSE_TEXT.format(number=number[0])
+    return WHY_TEXTS[reason]
+
+
+def question_text(asked: brain.Ask) -> str:
+    """The question for the missing piece; for the time with the parent's own words, if they were understood."""
+    if asked.missing == "text":
+        return NO_TEXT_TEXT
+    return NO_TIME_TEXT if asked.text is None else NO_TIME_FOR_TEXT.format(text=asked.text)
+
+
+def _family(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[Name, ...], tuple[str, ...]]:
+    """The names for a message of this parent, in the terms of `brain`, which knows no memory."""
+    try:
+        return family.for_filter(conn, member_id)
+    except family.Damaged:
+        raise brain.Damaged from None
+
+
+def _safely(
+    conn: sqlite3.Connection, member_id: int, text: Callable[[], str | None], instead: str | None
+) -> str | None:
+    """What stands beside an answer that is stored already: an error there must not hide the answer.
+
+    Only the type of the error is logged, its text can hold what is stored.
+    """
+    try:
+        with confirm.undone_on_error(conn, member_id):
+            return text()
+    except Exception as exc:
+        log.warning("addition failed: %s", type(exc).__name__)
+        return instead
+
+
+def _answered_text(
+    conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, end: int | None, now: int
+) -> tuple[str, str | None]:
+    """The reply to a yes or no that met something, and one addition at most, for an entry or a step."""
+    if answered.outcome == "saved":
+        assert answered.due_at is not None  # noqa: S101 - `saved` always carries its due time
+        when = when_text(datetime.fromtimestamp(answered.due_at, TZ))
+        core = SAVED_TEXT.format(when=when, text=answered.text)
+        return core, PAUSE_NOTE.format(until=hhmm(end)) if end is not None and answered.due_at < end else None
+    if answered.outcome in ALARM_TEXTS:
+        return ALARM_TEXTS[answered.outcome], None
+    if answered.outcome == "unseen" and answered.entry_id is not None:
+        show = partial(chat_plans.show_unseen, conn, member_id, answered.entry_id, now)
+        return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
+    core = entry_text(answered)
+    if answered.about == "alarm":
+        return core, None
+    more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
+    if more is None:
+        more = _safely(conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
+    return core, more
+
+
+def _understood_text(
+    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, engine: brain.Engine | None, send_now: SendNow
+) -> tuple[str, str | None]:
+    """The reply of the sentence path, and a question about an unknown word."""
+    understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
+    outcome, fresh = understood.outcome, int(understood.now.timestamp())
+    if isinstance(outcome, brain.Offer):
+        confirm.offer(conn, member_id, outcome.proposal, fresh)
+        core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
+    elif isinstance(outcome, brain.Ask):
+        core = question_text(outcome)
+    elif isinstance(outcome, brain.Help):
+        core = HELP_TEXT
+    elif isinstance(outcome, brain.PauseHint):
+        core = PAUSE_HINT_TEXT
+    elif isinstance(outcome, brain.Wish):
+        with confirm.undone_on_error(conn, member_id):
+            core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
+    else:
+        core = why_text(understood.reason, text)
+    words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask)
+
+    def about_a_word() -> str | None:
+        if words is None or chat_plans.in_talk(member_id, fresh):
+            return None
+        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh)
+
+    return core, _safely(conn, member_id, about_a_word, None)
+
+
+def _new_text(
+    conn: sqlite3.Connection,
+    member_id: int,
+    typed: str,
+    answered: confirm.Answer,
+    now: datetime,
+    engine: brain.Engine | None,
+    send_now: SendNow,
+) -> tuple[str, str | None, bool]:
+    """The reply to a message that answered nothing, one addition at most, and whether `chat_plans.claim` took it."""
+    now_ts = int(now.timestamp())
+    text = one_form(typed)  # not before: a `ja` counts letter by letter
+    command, later = state.command(text), snooze(text, now)
+    dropped = answered.outcome == "dropped"
+    if command == "pause":
+        return PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts))), None, False
+    if command == "weiter":
+        return RESUMED_TEXT if state.resume(conn, member_id, now_ts) else NOT_PAUSED_TEXT, None, False
+    if later is not None and not (dropped and answered.lost is None):
+        # not after a dropped offer; a dropped short question holds nothing back
+        if isinstance(later, Unclear):
+            return SNOOZE_UNCLEAR_TEXT, None, False
+        return settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))), None, False
+    if later is None and (command is None or state.normalize(text) in ("ok", "okay")):
+        with confirm.undone_on_error(conn, member_id):
+            claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
+        if claimed is not None:
+            return claimed, None, True
+    if command == "done" and not dropped:
+        # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
+        return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
+    if later is None and command is None and typed.strip() not in confirm.YES | confirm.NO:
+        with confirm.undone_on_error(conn, member_id):
+            known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
+        if known is not None:
+            return known, None, False
+    return *_understood_text(conn, member_id, text, now, engine, send_now), False
+
+
 def respond(
-    conn: sqlite3.Connection, member_id: int, msg: Inbound, now: datetime, *, engine: brain.Engine | None = None
+    conn: sqlite3.Connection,
+    member_id: int,
+    msg: Inbound,
+    now: datetime,
+    *,
+    engine: brain.Engine | None = None,
+    send_now: SendNow = None,
 ) -> list[Outbound]:
-    llm = engine is not None  # the language model is on: its notice is part of the help and the greeting
     now_ts = int(now.timestamp())
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)
-    if answered.outcome == "saved":
-        assert answered.due_at is not None  # noqa: S101 - `saved` always carries its due time
-        core = SAVED_TEXT.format(when=when_text(datetime.fromtimestamp(answered.due_at, TZ)))
-        if end is not None and answered.due_at < end:
-            core += "\n" + PAUSE_NOTE.format(until=hhmm(end))
-    elif answered.outcome == "discarded":
-        core = DISCARDED_TEXT
-    elif answered.outcome == "expired":
-        core = EXPIRED_TEXT
-    elif answered.outcome == "past":
-        core = PAST_TEXT
-    elif answered.outcome == "failed":
-        core = FAILED_TEXT
-    elif answered.outcome not in ("none", "dropped"):
-        core = entry_text(answered)
+    claimed = False
+    if answered.outcome in ("none", "dropped"):
+        core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now)
     else:
-        command = state.command(msg.text)
-        later = None
-        if answered.outcome == "dropped":
-            # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
-            command = None if command == "done" else command
-        if command is None and (answered.outcome == "none" or answered.lost is not None):
-            later = snooze(msg.text, now)  # not after a dropped offer; a dropped short question holds nothing back
-        if command == "pause":
-            core = PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts)))
-        elif command == "weiter":
-            core = RESUMED_TEXT if state.resume(conn, member_id, now_ts) else NOT_PAUSED_TEXT
-        elif command == "done":
-            core = settled_text(receipt.settle(conn, member_id, "done", now_ts))
-        elif isinstance(later, Unclear):
-            core = SNOOZE_UNCLEAR_TEXT
-        elif later is not None:
-            core = settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp())))
-        else:
-            understood = brain.understand(msg.text, now, engine)
-            outcome = understood.outcome
-            if isinstance(outcome, brain.Offer):
-                confirm.offer(conn, member_id, outcome.proposal, int(understood.now.timestamp()))
-                core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
-            elif isinstance(outcome, brain.Ask):
-                core = NO_TIME_TEXT if outcome.missing == "time" else NO_TEXT_TEXT
-            elif isinstance(outcome, brain.Help):
-                core = help_text(llm)
-            elif isinstance(outcome, brain.PauseHint):
-                core = PAUSE_HINT_TEXT
-            else:
-                core = app.handle(msg)[0].text
-    # decided on the bare core, before any prefix; the help text of either variant carries the notice itself
-    has_notice = core == help_text(llm)
-    reply = core
+        core, more = _answered_text(conn, member_id, answered, end, now_ts)
+    # decided on the bare core, before any prefix; the help says itself who is speaking
+    is_help_text = core == HELP_TEXT
+    # with every access: thinking may send without the release for understanding
+    notice = CLAUDE_NOTICE if engine is not None else ""
+    reply = f"{core}\n{notice}" if is_help_text and notice else core
+    if more is not None:
+        reply += "\n" + more
     if answered.lost is not None:
-        reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
+        # "Der Vorschlag bleibt offen." is no answer to a message that was taken up, and a word is no proposal
+        word = answered.outcome == "dropped" and answered.about == "word"
+        if answered.lost != "activate" or not (claimed or word):
+            reply = UNDONE_TEXTS[answered.lost] + "\n" + reply
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply
-    if first and not has_notice:
-        reply = first_contact_text(llm) + reply
+    if first and not is_help_text:
+        reply = FIRST_CONTACT_TEXT + (f"{notice}\n" if notice else "") + reply
     return [Outbound(msg.sender, reply)]

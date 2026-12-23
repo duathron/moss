@@ -869,6 +869,8 @@ def change_step(
             return StepResult("refused")
         if _is_past(due_on, now):
             return StepResult("past")
+        if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
+            conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
         if action == "move":  # a person named the day
             conn.execute("UPDATE step SET due_on = ?, due_fixed = 1 WHERE id = ?", (new_day, step_id))
         elif action == "assign":

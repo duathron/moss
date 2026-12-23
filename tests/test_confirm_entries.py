@@ -244,6 +244,14 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
     assert status(w, 14) == left
 
 
+UNSURE = "Das ist mir nicht eindeutig. Es hat sich nichts geändert. Schreib bitte nur das Wort und die Nummer."
+EVERYTHING_ELSE = {  # without a readable number, with two answers, or with numbers that are not open
+    "14": UNKNOWN_TEXT,
+    "ja 1 4": f"{NOT_OPEN_TEXT} Es hat sich nichts geändert.",
+    **dict.fromkeys(("ja 014", "ja nein 14", "ja 0", "ja 1400000000", "ja 0000000014"), UNSURE),
+}
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -276,7 +284,8 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
 def test_t7_everything_else_is_no_numbered_answer(w: World, text: str) -> None:
     fourteen(w)
     reply = say(w, text)
-    assert reply == UNKNOWN_TEXT or "Es hat sich nichts geändert." in reply  # part V8 asks what was meant
+    asks = "Es hat sich nichts geändert. Meinst du „Laternenfest“? Dann schreib: "  # part V8 asks what was meant
+    assert reply == EVERYTHING_ELSE.get(text, asks + ("nein 14" if text.startswith("nein") else "ja 14"))
     assert status(w, 14) == "proposed"
 
 
@@ -597,7 +606,7 @@ def test_a_ja_changes_the_step_and_a_nein_does_not(w: World) -> None:
         "Gestrichen: „B“.",
         "Erledigt: „C“.",
         "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch fürs nächste Jahr merken? "
-        "Zum Beispiel: notiz Ort früher buchen. Sonst einfach nichts schreiben.",
+        f"Wenn nichts, schreib einfach nichts. Sonst: notiz {number}: …",
     ]
     got = memory.entry(w.conn, M1, number)
     assert got is not None and got.status == "done"
@@ -816,8 +825,8 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
         "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
         "Erledigt: „Kerzen . Damit ist alles fertig. x“."
         " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig."
-        "\nWas wollt ihr euch fürs nächste Jahr merken? Zum Beispiel: notiz Ort früher buchen."
-        " Sonst einfach nichts schreiben.",
+        "\nWas wollt ihr euch fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts."
+        f" Sonst: notiz {number}: …",
         "Gut, „Rose“ behandle ich als Namen.",
     ]
     got = memory.entry(w.conn, M1, number)  # what was shown is what is stored

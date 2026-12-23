@@ -679,7 +679,7 @@ MEASURING_PLANTS = [
 def test_v2c_null_control_every_other_way_to_a_fixed_day_is_found(
     rel: str, plant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(CLAUDE_CALLERS, rel, frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}))
+    monkeypatch.setitem(CLAUDE_CALLERS, rel, CLAUDE_CALLERS.get(rel, frozenset()) | {"Door", "ask"})
     files = shipped()
     if "later" in plant:
         files["confirm.py"] = ("\nfrom moss.claude import measuring_door\nlater = measuring_door\n", ("moss",))

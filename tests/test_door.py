@@ -35,17 +35,19 @@ HEUTE = {"Heute": "Dienstag, 22.12.2026"}
 class World:
     """A door whose connections go to `factory`, on a clock and a calendar of its own."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path, fixed: date | None = None) -> None:
         self.lines: list[str] = []
         self.factory = Factory()
         self.clock = Clock()
         self.day = TODAY
         self.transport = make(self.factory, self.clock)
-        self.door = open_door(monkeypatch, folder, self.transport, self.lines.append, lambda: self.day)
+        self.door = open_door(monkeypatch, folder, self.transport, self.lines.append, lambda: self.day, fixed)
+        self.fixed = fixed
 
     def ask(self, text: str = "Mika hat morgen Schwimmen", run: str = "verstehen", **more: Any) -> Any:
-        value = filtered(text, today=self.day, run="verstehen" if run == "probe" else run, **more)
-        return ask(self.door, run, value, self.day)  # type: ignore[arg-type]
+        today = self.fixed or self.day
+        value = filtered(text, today=today, run="verstehen" if run == "probe" else run, **more)
+        return ask(self.door, run, value, today)  # type: ignore[arg-type]
 
 
 @pytest.fixture
@@ -754,9 +756,9 @@ def test_n3_null_control_good_escapes_are_read(world: World) -> None:
 # ---- D15, L1 to L5, L8: what the log and every representation may show -----------------------------------------------
 
 LINE = re.compile(
-    r"claude (?:" + "|".join(claude.RUN_SETTINGS) + r") (?:ok|" + "|".join(claude.REASONS) + r") "
+    r"claude (?:measuring )?(?:" + "|".join(claude.RUN_SETTINGS) + r") (?:ok|" + "|".join(claude.REASONS) + r") "
     r"status=(?:-|\d{3}(?:,\d{3})?) ms=\d+ in=\d+ out=\d+(?: [A-Z]+=\d+)*"
-    r"|claude off until restart: (?:" + "|".join(claude.OFF) + ")"
+    r"|claude (?:measuring )?off until restart: (?:" + "|".join(claude.OFF) + ")"
 )
 
 
@@ -829,3 +831,119 @@ def test_l1_the_counters_are_copies(world: World) -> None:
 def test_the_door_reads_the_real_clock_and_calendar() -> None:
     assert claude._monotonic is time.monotonic
     assert claude._berlin_today() == datetime.now(ZoneInfo("Europe/Berlin")).date()
+
+
+# ---- V2c: the measuring door, opened with a fixed day for invented texts ---------------------------------------------
+
+FIXED = date(2030, 6, 5)  # so far from `TODAY` that no date rule of the one day fits the other
+
+
+@pytest.fixture
+def measuring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
+    return World(monkeypatch, tmp_path, FIXED)
+
+
+@pytest.mark.parametrize("day", [FIXED, date(2027, 1, 15), date(2026, 9, 14), date(2028, 2, 29), TODAY])
+@pytest.mark.parametrize("run", sorted(claude.RUN_SETTINGS))
+def test_v2c_the_bytes_are_those_of_the_normal_door_on_that_day(run: str, day: date, tmp_path: Path) -> None:
+    text = "Mika hat morgen um 15:30 Uhr Schwimmen, Laura kommt am 3.4. dazu"
+    sent = []
+    for real, fixed in ((day, None), (TODAY, day)):
+        with pytest.MonkeyPatch.context() as patch:
+            world = World(patch, tmp_path, fixed)
+            world.day = real
+            assert isinstance(world.ask(text, run), Answer)
+            sent += [r[2] for r in world.factory.requests]
+    value = filtered(text, today=day, run="verstehen" if run == "probe" else run)
+    built = request_bytes(run, value, day)  # type: ignore[arg-type]
+    assert sent == [built, built]
+
+
+def test_v2c_only_the_fixed_day_is_today(measuring: World) -> None:
+    others = [TODAY, TODAY - timedelta(days=1), FIXED - timedelta(days=1), FIXED + timedelta(days=1)]
+    for real in (TODAY, TODAY + timedelta(days=1), FIXED, FIXED + timedelta(days=1)):
+        measuring.day = real
+        for day in {*others, real} - {FIXED}:
+            assert ask(measuring.door, "verstehen", filtered("Mika"), day) == Failed("date")  # type: ignore[arg-type]
+    assert measuring.factory.conns == []
+    assert isinstance(measuring.ask(), Answer)
+
+
+def test_v2c_the_requests_are_counted_by_the_real_day(measuring: World) -> None:
+    assert [type(measuring.ask()) for _ in range(61)] == [Answer] * 60 + [Failed]
+    measuring.day = TODAY - timedelta(days=1)
+    assert measuring.ask() == Failed("limit")
+    measuring.day = TODAY + timedelta(days=1)
+    assert [type(measuring.ask()) for _ in range(61)] == [Answer] * 60 + [Failed]
+    assert measuring.ask() == Failed("limit") and len(measuring.factory.requests) == 120
+
+
+def test_v2c_the_last_check_judges_dates_from_the_fixed_day(measuring: World) -> None:
+    near = filtered("Kuchen am 12.5.2032", today=FIXED)
+    body = request_bytes("verstehen", near, FIXED)  # type: ignore[arg-type]
+    near_today = claude._is_safe_text("Kuchen am 12.5.2032", None, None, frozenset(), TODAY)
+    assert not near_today  # the year alone is too far from the real day
+    assert isinstance(ask(measuring.door, "verstehen", near, FIXED), Answer)  # type: ignore[arg-type]
+    past = filtered("Kuchen am 12.5.2027", today=TODAY)  # good on the real day, long past on the fixed one
+    assert ask(measuring.door, "verstehen", past, FIXED) == Failed("blocked")  # type: ignore[arg-type]
+    assert [r[2] for r in measuring.factory.requests] == [body]
+
+
+@pytest.mark.parametrize("name", sorted(BROKEN))
+def test_v2c_what_a_broken_filter_lets_through_stops_here_too(
+    name: str, measuring: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    part, instead, text = BROKEN[name]
+    plant(monkeypatch, part, instead)
+    assert measuring.ask(text, names=(*FAMILY, KITA)) == Failed("blocked")
+    assert measuring.factory.requests == []
+
+
+def test_v2c_every_line_says_that_it_is_a_measuring_door(measuring: World) -> None:
+    measuring.factory.replies = (ok(), error(401))
+    measuring.ask("Rose")
+    assert ask(measuring.door, "verstehen", filtered("Mika"), TODAY) == Failed("date")  # type: ignore[arg-type]
+    measuring.ask("Rose")
+    assert [re.sub(r"ms=\d+", "ms=N", line) for line in measuring.lines] == [
+        "claude measuring verstehen ok status=200 ms=N in=400 out=30 KIND=1",
+        "claude measuring verstehen date status=- ms=N in=0 out=0 KIND=1",
+        "claude measuring verstehen auth status=401 ms=N in=0 out=0 KIND=1",
+        "claude measuring off until restart: auth",
+    ]
+    assert all(LINE.fullmatch(line) for line in measuring.lines)
+
+
+def test_v2c_a_spend_limit_is_a_pause_here_too(measuring: World) -> None:
+    measuring.factory.replies = (LIMITS["402"], ok())
+    assert [measuring.ask(), measuring.ask()] == [Failed("budget")] * 2 and len(measuring.factory.requests) == 1
+
+
+@pytest.mark.parametrize("day", [None, "2027-01-15", datetime(2027, 1, 15, 8, 0), 20270115])
+def test_v2c_without_a_true_day_no_door_opens(day: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    new_process(monkeypatch)
+    lines: list[str] = []
+    with pytest.raises(TypeError, match="^a measuring door needs a date$"):
+        claude.measuring_door(str(tmp_path / "none"), lines.append, day)
+    assert claude._open_door is None and lines == []
+
+
+def test_v2c_the_measuring_door_is_the_one_door_of_its_process(measuring: World, tmp_path: Path) -> None:
+    path, other = str(tmp_path / "none"), FIXED + timedelta(days=1)
+    for again in (lambda: Door(path, print), lambda: claude.measuring_door(path, print, other)):
+        with pytest.raises(RuntimeError, match="^one door per process$"):
+            again()
+    assert isinstance(measuring.ask(), Answer)  # still open, still on its day
+
+
+def test_v2c_an_open_normal_door_gets_no_fixed_day(world: World, tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="^one door per process$"):
+        claude.measuring_door(str(tmp_path / "none"), print, FIXED)
+    assert ask(world.door, "verstehen", filtered("Mika"), FIXED) == Failed("date")  # type: ignore[arg-type]
+    assert isinstance(world.ask(), Answer) and "measuring" not in str(world.lines)
+
+
+def test_v2c_the_day_is_given_once_and_only_to_the_measuring_door(measuring: World) -> None:
+    assert list(inspect.signature(Door).parameters) == ["key_file", "log"]
+    assert list(inspect.signature(claude.measuring_door).parameters) == ["key_file", "log", "day"]
+    assert type(measuring.door) is Door and not hasattr(measuring.door, "__dict__")
+    assert [name for name in dir(measuring.door) if not name.startswith("__")] == ["stats"]

@@ -37,8 +37,10 @@ Jahreszeit, "post" bei Papieren und Formularen, sonst "anlass".
 - zieltag: der Tag, bis zu dem es erledigt sein sollte, ab heute, genau in der Form Jahr-Monat-Tag, zum Beispiel \
 2031-05-17.
 - warum_jetzt: ein Satz aus dem, was in den Texten steht. Behaupte nie eine Frist, die dort nicht steht.
-- geschenk_fuer: Ist die Idee ein Geschenk oder eine Überraschung für einen der beiden Elternteile, dann sein \
-Platzhalter, zum Beispiel ELTERNTEIL_1, oder "beide". Sonst null, auch bei Geschenken für Kinder und andere.
+- geschenk_fuer: wer ein Geschenk oder eine Überraschung bekommt, genau eines davon: der Platzhalter des Elternteils, \
+also ELTERNTEIL_1 oder ELTERNTEIL_2; "beide"; "jemand anderes" bei Kindern, Verwandten und anderen; "unklar", wenn \
+es ein Elternteil sein kann und du es nicht sicher weißt; "kein Geschenk". Es zählt, was die Person beim Lesen erraten \
+würde, auch wenn das Wort Geschenk nicht vorkommt.
 - gleich_wie: Geht es im Grunde um dasselbe wie in einem Text mit "Geplant", "Vorgeschlagen", "Erledigt" oder \
 "Abgelehnt", auch in anderen Worten, dann die Nummer dieses Textes. Sonst null. Lass solche Ideen am besten weg.
 
@@ -72,7 +74,10 @@ SCHEMA: Final = {
                     "art": {"type": "string", "enum": ["anlass", "post", "saison"]},
                     "zieltag": {"type": "string"},
                     "warum_jetzt": {"type": "string"},
-                    "geschenk_fuer": {"type": ["string", "null"]},
+                    "geschenk_fuer": {
+                        "type": "string",
+                        "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
+                    },
                     "gleich_wie": {"type": ["integer", "null"]},
                 },
                 "required": ["titel", "anlass", "art", "zieltag", "warum_jetzt", "geschenk_fuer", "gleich_wie"],

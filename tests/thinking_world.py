@@ -36,11 +36,11 @@ def send(*texts: str, run: str = "durchdenken", names: Sequence[Name] = NAMES, t
 
 
 def step(text: str = "Karten kaufen", tag: str = "2026-10-01", **more: Any) -> dict[str, Any]:
-    return {"text": text, "tag": tag, "ersetzt": None, "geschenk_fuer": None} | more
+    return {"text": text, "tag": tag, "ersetzt": None, "geschenk_fuer": "kein Geschenk"} | more
 
 
 def question(text: str = "Wer geht mit?", **more: Any) -> dict[str, Any]:
-    return {"text": text, "geschenk_fuer": None} | more
+    return {"text": text, "geschenk_fuer": "kein Geschenk"} | more
 
 
 def plan_answer(**more: Any) -> dict[str, Any]:
@@ -51,6 +51,7 @@ def plan_answer(**more: Any) -> dict[str, Any]:
         "art": "anlass",
         "zieltag": "2026-10-10",
         "warum_jetzt": "Die Karten sind oft früh weg.",
+        "geschenk_fuer": "kein Geschenk",
         "schritte": [step()],
         "fragen": [question()],
     } | more
@@ -63,7 +64,7 @@ def idea(titel: str = "Winterschuhe", **more: Any) -> dict[str, Any]:
         "art": "saison",
         "zieltag": "2026-10-10",
         "warum_jetzt": "Bald wird es kalt.",
-        "geschenk_fuer": None,
+        "geschenk_fuer": "kein Geschenk",
         "gleich_wie": None,
     } | more
 

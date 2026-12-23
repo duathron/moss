@@ -131,7 +131,20 @@ def test_no_schema_offers_a_check_up_a_time_or_an_underscore_in_a_fixed_word(run
     schema = claude.RUN_SETTINGS[run].schema
     assert not re.search(r"untersuchung|checkup|uhrzeit", schema, re.IGNORECASE)
     fixed = re.findall(r'"enum":\[(.*?)\]', schema)
-    assert all("_" not in words for words in fixed)  # `privacy.restore` would refuse the whole answer
+    # `privacy.restore` would refuse the whole answer; only the receiver of a present is brought back on its own
+    receivers = '"ELTERNTEIL_1","ELTERNTEIL_2","beide","jemand anderes","unklar","kein Geschenk"'
+    assert all("_" not in words for words in fixed if words != receivers)
+    assert fixed.count(receivers) == {"durchdenken": 3, "wochenausblick": 1}.get(run, 0)
+
+
+def test_the_instructions_explain_the_receiver_of_a_present() -> None:
+    think, outlook = (" ".join(claude.RUN_SETTINGS[run].system.split()) for run in ("durchdenken", "wochenausblick"))
+    for text in (think, outlook):
+        for word in ("ELTERNTEIL_1", "ELTERNTEIL_2", '"beide"', '"jemand anderes"', '"unklar"', '"kein Geschenk"'):
+            assert word in text
+    for example in ("Torte mit dem Namen abholen", "ablenken", "Geschenke einpacken", "in anderer Post"):
+        assert example in think
+    assert "einlaufen" not in think
 
 
 # ---- the situations ----------------------------------------------------------------------------------------------
@@ -234,3 +247,12 @@ def test_the_names_of_the_tests_are_in_the_form_of_the_filter() -> None:
     assert privacy.outgoing(
         "durchdenken", [], names=(MIKA, ERIKA, LUNA, KITA), plain_words=(), asked_by=None, today=TODAY, birthday=None
     ) == privacy.NotSent("empty")
+
+
+def test_the_wedding_has_a_list_of_themes_that_never_leaves() -> None:
+    """For the owner who judges a real answer: what a good plan for P6 thinks of, though nobody has mentioned it."""
+    case = next(c for c in CASES if c["id"] == "P6")
+    themes = case["erwartete_themen"]
+    assert len(themes) == len(set(themes)) >= 8
+    sent = " | ".join(cases.texts_of(case, NAMES_OF_CASES))
+    assert not any(theme in sent for theme in themes)

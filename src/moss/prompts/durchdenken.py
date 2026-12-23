@@ -39,7 +39,7 @@ mindestens vier dieser acht Bereiche: was zu besorgen ist, auch ein Geschenk; Kl
 wann ihr wo sein müsst; Anreise und Übernachtung; Betreuung von Kind und Tieren; wer hingeht; was dort zu klären ist, \
 zum Beispiel an einem Elternabend; was mit anderen Terminen zusammenhängt. Denk auch in den Schritten weiter: Was \
 gehört zu so einem Anlass, das die Eltern nicht erwähnt haben? Nimm es als eigenen Schritt auf und schreib es als \
-Vorschlag, zum Beispiel "Vorschlag: Schuhe rechtzeitig einlaufen".
+Vorschlag, zum Beispiel beim Zelten "Vorschlag: Taschenlampen prüfen".
 - Steht da "Dazu ist schon mehr bekannt.", dann frag nach allem, was in den Texten fehlt oder offen bleibt.
 
 Fragen
@@ -64,11 +64,21 @@ bleiben, neue dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher
 die Antworten dazukommen. Kommt kein Schritt dazu, dann bleibt schritte leer.
 
 Geschenke der Eltern füreinander
-- Geht es in einem Schritt oder einer Frage um ein Geschenk oder eine Überraschung für einen der beiden Elternteile, \
-dann steht in geschenk_fuer sein Platzhalter, zum Beispiel ELTERNTEIL_1, oder "beide". Sonst null, auch bei Geschenken \
-für Kinder und andere. Mische so ein Geschenk nie mit etwas anderem in einem Schritt.
-- Ist das ganze Vorhaben so ein Geschenk oder eine Überraschung, dann sag das im titel und für wen. Ist es das nicht, \
-dann nenne ein solches Geschenk weder im titel noch in anlass oder warum_jetzt.
+- geschenk_fuer steht einmal für das ganze Vorhaben und bei jedem Schritt und jeder Frage. Es sagt, wer ein Geschenk \
+oder eine Überraschung bekommt, damit die Familie es vor dieser Person verbergen kann. Es ist genau eines davon:
+  - der Platzhalter des Elternteils, also ELTERNTEIL_1 oder ELTERNTEIL_2,
+  - "beide", wenn es für beide Elternteile ist oder beide einander etwas schenken,
+  - "jemand anderes", wenn es nur um Kinder, Verwandte oder andere geht, auch bei allgemeinen Dingen wie "Geschenke \
+einpacken", aus denen kein Elternteil etwas über das eigene Geschenk erfährt,
+  - "unklar", wenn es ein Elternteil sein kann und du es nicht sicher weißt,
+  - "kein Geschenk", wenn es um kein Geschenk und keine Überraschung geht.
+- Es zählt, was eine Person beim Lesen erraten würde, nicht das Wort. Gehört "Torte mit dem Namen abholen", "Karten \
+abholen" oder "ablenken" zur Überraschung für einen Elternteil, dann steht dort dieser Elternteil. Das gilt auch, wenn \
+die Überraschung nur im Text der Kita oder in anderer Post steht.
+- Beim ganzen Vorhaben steht nur dann ein Elternteil, "beide" oder "unklar", wenn alles davon ein Geschenk oder eine \
+Überraschung ist. Dann sag das im titel und für wen. Sonst nenne ein solches Geschenk weder im titel noch in anlass \
+oder warum_jetzt.
+- Mische ein Geschenk für einen Elternteil nie mit etwas anderem in einem Schritt.
 
 Grenzen
 - Du planst nur. Schreib keine Einladungen, Geschenkideen, Einkaufslisten oder Nachrichten; das gibt es nur auf \
@@ -86,6 +96,10 @@ SCHEMA: Final = {
         "art": {"type": "string", "enum": ["anlass", "post", "saison"]},
         "zieltag": {"type": ["string", "null"]},
         "warum_jetzt": {"type": "string"},
+        "geschenk_fuer": {
+            "type": "string",
+            "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
+        },
         "schritte": {
             "type": "array",
             "items": {
@@ -94,7 +108,10 @@ SCHEMA: Final = {
                     "text": {"type": "string"},
                     "tag": {"type": "string"},
                     "ersetzt": {"type": ["integer", "null"]},
-                    "geschenk_fuer": {"type": ["string", "null"]},
+                    "geschenk_fuer": {
+                        "type": "string",
+                        "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
+                    },
                 },
                 "required": ["text", "tag", "ersetzt", "geschenk_fuer"],
                 "additionalProperties": False,
@@ -106,13 +123,16 @@ SCHEMA: Final = {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
-                    "geschenk_fuer": {"type": ["string", "null"]},
+                    "geschenk_fuer": {
+                        "type": "string",
+                        "enum": ["ELTERNTEIL_1", "ELTERNTEIL_2", "beide", "jemand anderes", "unklar", "kein Geschenk"],
+                    },
                 },
                 "required": ["text", "geschenk_fuer"],
                 "additionalProperties": False,
             },
         },
     },
-    "required": ["titel", "anlass", "art", "zieltag", "warum_jetzt", "schritte", "fragen"],
+    "required": ["titel", "anlass", "art", "zieltag", "warum_jetzt", "geschenk_fuer", "schritte", "fragen"],
     "additionalProperties": False,
 }

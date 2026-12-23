@@ -134,6 +134,18 @@
         {"tag": "2026-10-23", "bis": null, "titel": "Kita Sonnenschein geschlossen"},
         {"tag": "2026-10-22", "bis": "2026-10-23", "titel": "Jonas Dienstreise"},
         {"tag": "2026-10-25", "bis": null, "titel": "Besuch bei Oma Erna"}
+      ],
+      "erwartete_themen": [
+        "Geschenk für das Brautpaar",
+        "Schuhe von Mika passen nicht mehr",
+        "Festliche Kleidung für alle, sauber und passend",
+        "Zugfahrt buchen",
+        "Übernachtung am Ort der Feier",
+        "Wer von der Familie hingeht",
+        "Betreuung am Schließtag der Kita",
+        "Jonas ist bis zum Vortag auf Dienstreise",
+        "Besuch bei Oma Erna am Tag danach",
+        "Wer sich um Luna kümmert"
       ]
     }
   ]

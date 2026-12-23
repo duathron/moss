@@ -2177,7 +2177,7 @@ def _wished(got: Command, now: int) -> _Wish:
         raise _ask_day(cut.day, write, now)
     day, behind = _typed_day(cut.day.day, now, cut.text), cut.behind
     if span is not None:
-        day += f" bis {_typed_day(span.last, now, cut.text)}"
+        day = " bis ".join((day, _typed_day(span.last, now, cut.text)))
     if (len(behind.split()) > 1 or behind[:1].isupper()) and (
         key(behind.split()[0]) not in _GOES_ON or _is_to_do(behind)
     ):
@@ -3376,7 +3376,7 @@ def _think_again(
     for reply in replies:
         held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
         if held is not None:
-            return f"{held}\nWas du zu {quote(plan.title)} geantwortet hast, habe ich noch. Danach: {_cmd('fertig')}"
+            return f"{held}\nDeine Antworten zu {quote(plan.title)} bleiben notiert. Danach: {_cmd('fertig')}"
     result = _ran(
         lambda: thinking.refine(
             conn,

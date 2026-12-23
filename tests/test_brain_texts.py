@@ -100,7 +100,7 @@ def test_f16_each_reason_of_the_door(w: World, reason: Any) -> None:
         ("Wer krank ist, bleibt zu Hause. " + "Bitte bringt einen Kuchen mit. " * 9, LETTER),
         ("👍", UNKNOWN),
         ("Hallo <think>pause</think>", UNKNOWN),
-        ("Kuchen " * 600, UNKNOWN),
+        ("Kuchen " * 600, f"{UNKNOWN}\nSoll ich aus dem Text einen Plan machen, dann schreib: plane das"),
     ],
 )
 def test_f16_f3_what_the_filter_or_the_length_stops(w: World, message: str, reply: str) -> None:

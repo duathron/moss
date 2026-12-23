@@ -914,7 +914,7 @@ def test_an_answer_passes_the_hold_again_before_it_is_sent(
     before, sent = dump(say.conn), len(claude.sent)
     with monkeypatch.context() as m:
         m.setattr(chat_facts, "hold", lambda _c, _m, said, _n: "Wer ist das?" if said == "Wolke kommt auch" else None)
-        assert say("fertig") == ("Wer ist das?\nWas du zu „Theater“ geantwortet hast, habe ich noch. Danach: fertig")
+        assert say("fertig") == ("Wer ist das?\nDeine Antworten zu „Theater“ bleiben notiert. Danach: fertig")
         assert len(claude.sent) == sent and dump(say.conn) == before
     claude.answers.append(answer(fragen=[]))
     say("fertig")

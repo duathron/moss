@@ -1063,39 +1063,36 @@ _ANY_STREET: Final = re.compile(
     rf"(?i:straße|strasse|str|allee|gasse|{_ENDINGS})(?!\w)\.?"
 )
 # Known words that end like a street word and are no way, no square and no named place by themselves: one decision for
-# each such word of the vocabulary. A new word of this kind counts as a street until it is listed: that hides more.
+# each such word of the vocabulary. A word that may be the name of a street is not listed ("Planetenring"), a new word
+# counts as a street until it is listed: that hides more. The table never counts where a house is named ("Haus 7").
 # Verbs ("bring", "aufsteig") need no line: they are known in small letters only. "Läufer", "Käufer" end in "aeufer"
 _NO_WAY: Final = {
     "platz": """abenteuerspiel ablade ablagerungs abstiegs allgemein arbeits aufstiegs ballspiel behindertenpark
-    beobachtungs binde brand brut dauerarbeits disketten eck ehren einsatz fenster festplatten finanz
-    firmenpark frauenarbeits frauenpark freilager gemein halte hart hort hotelpark hubschrauberlande
-    hundedressur kampf kehr kindergarten kinderspiel kita kriegsschau krippen kult kundenpark lande lehr
-    lehrstellen lieblings listen logen mehr mischarbeits mist montage muellablade neben nebenkriegsschau
-    nebenschau nist notverbands park pausen personalpark podest praktikums privatpark prozentrang sattel
-    schau schlaf schrott schuttablade sende sitz speicher spiel spitzen stamm stand stapel start steck steh
-    stell stockerl taxistand tribuenen tummel umschlag umschlage verband wandererpark wanderpark
-    zwischenlande""",
+    beobachtungs binde brut dauerarbeits disketten fenster festplatten finanz firmenpark frauenarbeits
+    frauenpark gemein hart hort hotelpark hundedressur kehr kindergarten kinderspiel kita kriegsschau
+    krippen kundenpark lehr lehrstellen lieblings listen logen mehr mischarbeits mist montage muellablade
+    neben nebenkriegsschau nebenschau nist notverbands park pausen personalpark podest praktikums privatpark
+    prozentrang schau schlaf schuttablade sende sitz spiel spitzen stamm stand start steck steh stell
+    stockerl taxistand tribuenen verband wandererpark wanderpark""",
     "ufer": "anr aufr ausr einh paarh po r ra schna unpaarh zweih zwischenr",
-    "graben": "abfall aus orchester strassen tiefsee",
-    "markt": """absatz agrar aktien anleihe arbeits auslands auto bau benzin binnen bond box buch buecher christ
-    christkindl christkindles devisen effekten elektro energie euro eurobinnen export fach fahrzeug finanz
-    fliesen floh gebrauchtwagen geld gesamt getraenke gold grundstuecks halbleiter heim heirats heizoel
-    herbst immobilien industrie inland inlands jahr kaeufer kakao kapital kassa kautschuk kraftfahrzeug
-    kredit landwirtschafts lueftungs luftfracht massen metall mineraloel mittelalter monopol oel options
-    papier renten rohkakao rohstoff schwarz sklaven spezial spot super teil termin test troedel verbraucher
-    wachstums waren weihnachts welt weltwaren wertpapier wettbewerbs wochen wohnungs zins""",
+    "graben": "abfall aus orchester tiefsee",
+    "markt": """absatz agrar aktien anleihe arbeits auslands auto bau benzin binnen bond box christ christkindl
+    christkindles devisen effekten elektro energie euro eurobinnen export fach fahrzeug finanz fliesen floh
+    gebrauchtwagen geld gesamt getraenke grundstuecks halbleiter heim heirats heizoel immobilien industrie
+    inland inlands kaeufer kakao kapital kassa kautschuk kraftfahrzeug kredit landwirtschafts lueftungs
+    luftfracht massen mineraloel mittelalter monopol options renten rohkakao rohstoff sklaven spezial spot
+    super teil termin test verbraucher wachstums waren weihnachts welt weltwaren wertpapier wettbewerbs
+    wochen wohnungs zins""",
     "stieg": """ab an atomaus auf aus ausgabenan druckan durchschnittsan ein konjunkturan kostenan kursan leistungsan
     neuein nichtaus nichtein notaus preisan produktionsan temperaturan um verstaerkungsan""",
-    "weg": """ab amts anfahrts atem auf aus ausbreitungs berufs bildungs brems daten dienst fehl flucht
-    foerdererzylinder foerderungs geheim gespraechs heim her hin irr kabel klage kolben kommunikations
-    lebens leidens leit leitungs luft nachschub pedal privatklage rechts reise rueck schicksals schifffahrts
-    schreit sonder speise transit transport ueber um umfangs verkehrs versand vertriebs vorlage zahlungs""",
-    "ring": """agenten arm augen bein beiss bismarckhe box brathe brillant carsha cate clea delikatesshe diamant
-    dichtungs dithe dreh ehe ehren eingabest eisen enginee fach facto front fuenf gift gummi halb he hea
-    hege herd integritaets jahr jahres jobsha knochen lauf leib leim litte mento messing metall mu nasen
-    nearsho nuten ohr pickelhe planeten plastik reenginee rende rettungs sabotage salzhe saturn schijoe
-    schikjoe schlag schlepper schluessel schmitz sco servietten siegel silber sitz skijoe skikjoe sortier sp
-    spar spionage sponso spreng st stahl trau verlobungs zehen zelthe zur""",
+    "weg": """ab anfahrts atem auf aus ausbreitungs berufs bildungs brems daten dienst fehl flucht foerdererzylinder
+    foerderungs gespraechs heim her hin klage kommunikations luft nachschub pedal privatklage rechts rueck
+    schicksals sonder speise ueber um umfangs versand vertriebs vorlage zahlungs""",
+    "ring": """agenten arm augen bein beiss bismarckhe box brathe carsha cate clea delikatesshe dichtungs dithe dreh
+    ehe eingabest enginee fach facto fuenf gift gummi he hea herd integritaets jahr jahres jobsha knochen
+    lauf leib leim litte mento mu nasen nearsho nuten ohr pickelhe plastik reenginee rende rettungs sabotage
+    salzhe schijoe schikjoe schlag schlepper schluessel sco servietten siegel sitz skijoe skikjoe sortier sp
+    spar spionage sponso spreng st trau verlobungs zehen zelthe zur""",
     "wall": "blutsch feuer fire hungerkra jugendkra kra pay rassenkra redesch sch wortsch",
     "gasse": "ba mada made mone",
     "damm": "zahn",
@@ -1129,9 +1126,10 @@ _HOUSE_BEHIND: Final = re.compile(
 _HOUSE_IN_FRONT: Final = re.compile(  # "Die 7 in der Hauptstraße"
     rf"(?<![^\W\d_])(?P<word>[^\W\d_]{{1,30}})[^\w!?,;\n]{{1,4}}"
     rf"(?P<n>(?:{_A_NUMBER}\s?(?:und|oder|bis)\s)?(?:{_A_NUMBER}|{_NUMBER_NAME}))"
-    r"\s{1,3}(?i:(?:in|an|auf|von)\s(?:der|dem)|am|im|vom)\s{1,3}\Z"
+    r"(?:\s{1,3}(?i:ist|liegt|steht))?\s{1,3}(?i:(?:in|an|auf|von)\s(?:der|dem)|am|im|vom)\s{1,3}\Z"
 )
-_BEFORE_IT: Final = re.compile(rf"(?i:die|der|dem|das|{_HOUSE_WORD})")
+_THE_NUMBER: Final = re.compile(r"(?<!\w)(?i:die|der)\s{1,3}\Z")
+_BEFORE_IT: Final = re.compile(rf"(?i:die|der|dem|das|(?:unser|eur|euer|ihr|mein|dein|sein)(?:e[rnm]?)?|{_HOUSE_WORD})")
 _ORDINAL_BEHIND: Final = re.compile(r"\.\s(?:rechts|links|von|und|bis)(?!\w)")
 # a word right in front of a number that says what the number is: a time, a day, a count or the number of a thing
 _NO_HOUSE: Final = frozenset(
@@ -1214,20 +1212,21 @@ class _Claims:
 
     def take_houses(self) -> None:
         """A street and the house number behind it in the same sentence, with whatever stands between them."""
-        streets = [(m.start(), _street_end(m)) for m in _ANY_STREET.finditer(self.masked) if _is_a_way(m)]
-        streets += self._listed_places()
+        found = [m for m in _ANY_STREET.finditer(self.masked) if _may_be_a_way(m)]
+        streets = [(m.start(), _street_end(m), _is_a_way(m)) for m in found]
+        streets += [(start, end, True) for start, end in self._listed_places()]
         if not streets:
             return
         hidden = sorted(i.start for i in self.items if i.kind is not None)
         kept = sorted(i.start for i in self.items if i.kind is None)
         words = [m.start() for m in _BETWEEN.finditer(self.masked) if m["word"] and self._stands_between(m["word"])]
         done = 0
-        for start, end in sorted(streets):
+        for start, end, sure in sorted(streets):
             if start < done:
                 continue
             front = _HOUSE_IN_FRONT.search(self.masked, max(done, start - 60), start)
             if front and (_BEFORE_IT.fullmatch(front["word"]) or _PART_OF_A_HOUSE.search(front["word"])):
-                self._replace(front.start("n"), end)
+                self._replace(front.start("n"), end, number_first=True)
                 done = end
                 continue
             stop = _SENTENCE_END.search(self.masked, end, end + _HOUSE_REACH)
@@ -1237,7 +1236,10 @@ class _Claims:
                 # behind a hidden date or phone number a number is no longer the next thing said about the street
                 far = far or bisect_left(hidden, end) < bisect_left(hidden, number.start())
                 named = _A_HOUSE_WORD.search(self.masked, end, number.end()) is not None
-                if (far and not named) or not _is_house_number(number, end):
+                # "Planetenring, Eingang 7", "Markt, die 7": the house says that it is a street
+                doubt = not sure and not named and not _THE_NUMBER.search(self.masked, end, number.start())
+                doubt = doubt and number["name"] is None
+                if (far and not named) or doubt or not _is_house_number(number, end):
                     continue
                 dated = bisect_left(kept, end) < bisect_left(kept, number.start())
                 if dated and named and not _LONE.match(self.masked[start:end]):
@@ -1253,7 +1255,7 @@ class _Claims:
         """False for a name, listed or unknown: "Hauptstraße, gleich links bei Rose Kneller 7"."""
         return self.index.find_word(word) is None and (word.islower() or not _surname(word)) and _known(word, True)
 
-    def _replace(self, start: int, end: int) -> None:
+    def _replace(self, start: int, end: int, *, number_first: bool = False) -> None:
         """One address from here to there, whatever was taken inside."""
         if _LONE.match(self.masked, start) is not None:  # "Haupt Straße, die 7": the word in front is offered too
             word = _WORD_IN_FRONT.search(self.masked, max(0, start - 40), start)
@@ -1265,7 +1267,7 @@ class _Claims:
             ):
                 start = start if _fold(word["word"]) in _FUNCTION_WORDS else word.start("word")
         [item] = self._wide([self._item(start, end, "ADRESSE")])
-        if item.start > start:  # the whole front may begin later: "sieben in der Hauptstraße"
+        if number_first and item.start > start:  # the front may begin later: "sieben in der Hauptstraße"
             item = self._item(start, end, "ADRESSE")
         self.items = [i for i in self.items if i.end <= item.start or i.start >= item.end]
         self._claim([item])
@@ -1273,6 +1275,7 @@ class _Claims:
     def whole_names(self) -> None:
         """No stretch ends inside a listed name, whatever pattern took it: the rest of the name would leave.
 
+        Listed names that share a word ("Kita Sonne", "Sonne für Kinder") count as one where a stretch touches them.
         Two cases stay apart, because nothing of the name leaves: words that are listed for themselves ("Mika" in front
         of "Muster Straße 5"), and a time or date behind the words of a name that ends in a number ("Haus 3" in "Haus 3
         Uhr").
@@ -1286,10 +1289,16 @@ class _Claims:
             if match is None:
                 i += 1
                 continue
-            start, end, window = tokens[i].start, match.end, tokens[i : i + match.count]
-            i += match.count
-            low = bisect_right(items, start, key=lambda item: item.end)
-            high = bisect_left(items, end, lo=low, key=lambda item: item.start)
+            start, end, stop = tokens[i].start, match.end, i + match.count
+            last_stop = self._chain(tokens, i, stop)
+            if last_stop > stop:
+                chain_end = max(end, tokens[last_stop - 1].end)
+                low, high = _touching(items, start, chain_end)
+                if any(t.kind is not None for t in items[low:high]):
+                    end, stop = chain_end, last_stop
+            window = tokens[i:stop]
+            i = stop
+            low, high = _touching(items, start, end)
             touched = items[low:high]
             if not touched or (touched[0].start <= start and touched[0].end >= end):
                 continue
@@ -1303,11 +1312,22 @@ class _Claims:
             else:
                 last = touched[-1]
                 if last.start >= window[0].end and last.end >= end and (last.end > end or last.value.isdigit()):
-                    high -= 1
-                    end = max(t.end for t in window if t.end <= last.start)
+                    before = max(t.end for t in window if t.end <= last.start)
+                    if self.text[before : last.start].isspace():
+                        high -= 1
+                        end = before
+                    else:  # "Haus 14.12.": the point belongs to the date in the name, nothing is torn out of it
+                        end = last.end
                 item = _Item(start, end, match.entity.kind, match.entity.key, match.entity.shown)
             items[low:high] = [item]
         self.items = items
+
+    def _chain(self, tokens: Sequence[_Token], i: int, stop: int) -> int:
+        """The token behind the last of the listed names that begin inside the one before them, from `i` on."""
+        while (i := i + 1) < stop:
+            match = _match_name(self.text, tokens, i, self.index)
+            stop = max(stop, i + match.count) if match is not None else stop
+        return stop
 
     def _listed_places(self) -> list[tuple[int, int]]:
         if not self.index.places or not _DIGITS.search(self.masked):
@@ -1597,23 +1617,33 @@ def _address(match: re.Match[str], group: str | int = 0) -> list[_Item] | None:
     return [_Item(start, end, "ADRESSE", _fold(s[start:end]), s[start:end])]
 
 
+def _touching(items: Sequence[_Item], start: int, end: int) -> tuple[int, int]:
+    """The slice of the sorted items that share a character with this stretch."""
+    low = bisect_right(items, start, key=lambda item: item.end)
+    return low, bisect_left(items, end, lo=low, key=lambda item: item.start)
+
+
+def _may_be_a_way(match: re.Match[str]) -> bool:
+    """False for a word that is no street even with a house behind it: a playground, a verb ("bring")."""
+    last = re.split(r"[-\s]", match.group().rstrip("."))[-1]
+    verb = _known(last.lower(), False) and not _known(last.capitalize(), False)
+    verb = verb and not _STREET_ITSELF.search(_fold(last)) and not _LONE_WAY.fullmatch(_fold(last))
+    return not verb and _OPEN_PLACE.search(match.group()) is None
+
+
 def _is_a_way(match: re.Match[str]) -> bool:
     """True for a word that names a street, a way or a square, as far as the words around it tell.
 
     An unknown word that ends like a street word is one ("Kneller Weg", "Schillerplatz"). Of the known words the table
-    `_NO_WAY` takes out what is none ("Ehering", "Arbeitsplatz"), and a verb is none ("bring").
+    `_NO_WAY` takes out what is none ("Ehering", "Arbeitsplatz"). Asked only for what `_may_be_a_way`.
     """
-    if _OPEN_PLACE.search(match.group()):
-        return False
     word = match.group().rstrip(".")
     front, last = "", re.split(r"[-\s]", word)[-1]
     if last != word:
         front = word[: -len(last)].rstrip(" -\n")
     small = _fold(last)
     if _LONE_WAY.fullmatch(small) is None:
-        noun = last[0].upper() + last[1:].lower()
-        verb = _known(last.lower(), False) and not _known(noun, False) and not _STREET_ITSELF.search(small)
-        return small not in _NO_WAYS and not small.endswith("aeufer") and not verb
+        return small not in _NO_WAYS and not small.endswith("aeufer")
     s, start = match.string, match.start()
     if not front:
         found = _WORD_IN_FRONT.search(s, max(0, start - 40), start)

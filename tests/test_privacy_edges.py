@@ -1327,7 +1327,8 @@ Hauptstraße, gleich hinten links, Haus sieben|Hauptstraße, hinten rechts, Fami
 Hauptstraße, dort ganz hinten, Adresse 7|Hauptstraße, dort ganz hinten, Anschrift 7
 Hauptstraße, dort ganz hinten, Hausnummern 7|Hauptstraße, dort ganz hinten, Häuser 7
 Schillerplatz, Eingang 7|Platz der Republik, Haus 7|Karl-Marx-Platz, die 7|Platz der Republik, die 7
-Kneller Weg, die 7|Alter Markt, die 7"""
+Kneller Weg, die 7|Alter Markt, die 7
+Karl-Marx-Platz, links 7|Alter Markt, links 7|Platz der Republik, links 7"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1356,6 +1357,11 @@ def test_the_second_number_stays_without_its_street() -> None:
         ("Hausnummern 7 und 9 in der Hauptstraße", "Hausnummern ADRESSE_1"),
         ("Klingel 7 in der Hauptstraße", "Klingel ADRESSE_1"),
         ("Anbau 7 im Kirchweg", "Anbau ADRESSE_1"),
+        ("Die 7 ist in der Hauptstraße", "Die ADRESSE_1"),
+        ("Die Nummer 7 liegt an der Hauptstraße", "Die Nummer ADRESSE_1"),
+        ("Unsere 7 in der Hauptstraße", "Unsere ADRESSE_1"),
+        ("Neben eurer 7 in der Hauptstraße", "Neben eurer ADRESSE_1"),
+        ("Die 7 im Heimweg", "Die ADRESSE_1"),
         # null control: without the small word in front it may be a time or a count
         ("Treffen um 7 in der Hauptstraße", "Treffen um 7 in der Hauptstraße"),
         ("Treffen 7 in der Hauptstraße", "Treffen 7 in der Hauptstraße"),
@@ -1424,10 +1430,56 @@ def test_no_pattern_cuts_a_listed_name(joint: str) -> None:
     assert sent > (1000 if joint else 300)
 
 
+SHARED = [  # (one name, another that begins with its last word, both typed as one)
+    (("Einrichtung", "Kita Sonne"), ("Einrichtung", "Sonne für Kinder am Markt"), "Kita Sonne für Kinder am Markt"),
+    (("Ort", "Omas Garten"), ("Ort", "Garten der Tanten"), "Omas Garten der Tanten"),
+    (("Ort", "Haus 3"), ("Einrichtung", "3 Zwerge vom Berg"), "Haus 3 Zwerge vom Berg"),
+    (("Ort", "Insel am Ufer"), ("Ort", "Ufer der Enten"), "Insel am Ufer der Enten"),
+]
+CUTS_IN_FRONT = ["47051 ", "www.muster.de/", "https://muster.de/", "x@"]
+CUTS_BEHIND = ["-Straße 5", "@muster.de", ".de", "-Platz, Haus 7", ""]
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize(("one", "other", "typed"), SHARED)
+def test_two_listed_names_that_share_a_word_are_not_cut(
+    one: tuple[str, str], other: tuple[str, str], typed: str
+) -> None:
+    """Where a pattern cuts one of them, nothing of either is left, from whatever side the pattern comes."""
+    names = [Name(kind, name, (), "", None) for kind, name in (one, other)]
+    left = []
+    for front, behind in product(["", *CUTS_IN_FRONT], CUTS_BEHIND):
+        text = f"{front}{typed}{behind}"
+        if rest := (front or behind) and _rest_of_the_name(out(text, names=names), text, typed):
+            left.append((text, rest))
+    assert left == []
+
+
+NAMES_WITH_A_NUMBER = """Haus 14.12.|Haus 14.12|Haus 3|Verein 3. April|Verein 3.4.2019|Verein von 1904|Halle 24.12.
+Fest am 1. Mai|Zimmer 15.30|Haus 7/9|Gruppe 3-5|Hof 7a|Station 3 b"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("name", re.split(r"[|\n]", NAMES_WITH_A_NUMBER))
+def test_no_number_of_a_listed_name_is_torn(name: str) -> None:
+    """The numbers of the name are hidden, or all of them stay in a time or a date that goes on behind the name."""
+    left = []
+    for shape, joint in product(["", *re.split(r"[|\n]", SHAPES), "Uhr", "2027", "und 15.12."], [" ", ", ", "\n"]):
+        text = f"{name}{joint}{shape}"
+        result = send(text, names=(Name("Ort", name, (), "", None),))
+        if isinstance(result, Filtered):
+            shown = result.texts[0]
+            if re.match(r"[A-Z]+_[0-9]+[^\w\s]{0,2}[0-9]", shown):
+                left.append((text, shown))
+    assert left == []
+
+
 @pytest.mark.usefixtures("real_words")
 @pytest.mark.parametrize(
     ("kind", "listed", "text", "want"),
     [
+        ("Ort", "Haus 14.12.", "Haus 14.12., die 7", "ORT_1., die 7"),
+        ("Ort", "Haus 14.12.", "Haus 14.12.", "ORT_1."),
         ("Ort", "Hauptstraße 7", "Wir sind Haupt Straße, die 7", "Wir sind ADRESSE_1"),
         ("Ort", "Hauptstraße 7", "wir sind in der haupt straße, eingang 7", "wir sind in der ADRESSE_1"),
         ("Ort", "Bergstraße 12", "Berg Straße, die 12", "ADRESSE_1"),
@@ -1529,12 +1581,31 @@ def test_a_word_that_is_no_way_by_itself_is_no_street(text: str) -> None:
     assert out(text, names=()) == text
 
 
+DOUBTFUL_STREETS = """Heimweg|Umweg|Rückweg|Weihnachtsmarkt|Bahnsteig|Arbeitsplatz|Markt|Graben|Garten Weg|garten weg
+Schul Weg|Markt Platz|Stadt Ring|Heu Markt|Wiesen Weg|Hafen Damm|Käufer"""
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("street", re.split(r"[|\n]", DOUBTFUL_STREETS))
+@pytest.mark.parametrize("tail", ["das Haus Nr. 7", "Eingang 7", "dort ganz hinten Nummer 7", "die 7", "in der 7"])
+def test_a_named_house_makes_every_such_word_a_street(street: str, tail: str) -> None:
+    """ "Arbeitsplatz, dort 7" stays, see above; a house or "die 7" behind it says that it is a street."""
+    assert out(f"{street}, {tail}", names=()) == "ADRESSE_1"
+
+
+@pytest.mark.usefixtures("real_words")
+@pytest.mark.parametrize("text", ["bring es zu Haus 7", "Arbeitsplatz, die 7 Kinder"])
+def test_a_verb_or_a_counted_thing_stays_none_with_a_named_house(text: str) -> None:
+    assert not out(text, names=()).startswith("ADRESSE"), text
+
+
 @pytest.mark.usefixtures("real_words")
 @pytest.mark.parametrize(
     "street",
     """Feldweg Schulweg Kirchplatz Marktplatz Sportplatz Heumarkt Fischmarkt Stadtring Hafendamm Rheinufer Wallgraben
     Königswall Hasenpfad Bahnhofstraße Sackgasse Lindenallee Uferpromenade Krähenring Schillerplatz
-    Mühlensteig""".split(),
+    Mühlensteig Planetenring Saturnring Schmitzring Diamantring Brandplatz Ehrenplatz Kolbenweg Kabelweg Tummelplatz
+    Trödelmarkt Herbstmarkt""".split(),
 )
 def test_a_known_way_and_an_unknown_word_are_streets(street: str) -> None:
     """The null control of the table: what may be the name of a street stays one, known or not."""
@@ -1548,7 +1619,12 @@ def test_every_known_word_with_the_ending_of_a_street_is_decided() -> None:
     known = {privacy._fold(w) for w in words.load().known if w[0].isupper() and re.search(rf"(?:{ends})\Z", w)}
     none = {w for w in known if w in privacy._NO_WAYS or w.endswith("aeufer")}
     assert privacy._NO_WAYS <= known
-    assert (len(none), len(known - none)) == (470, 249)
+    assert (len(none), len(known - none)) == (412, 307)
+
+
+@pytest.mark.usefixtures("real_words")
+def test_a_noun_in_front_of_a_street_stays() -> None:
+    assert out("Turnhalle Hauptstraße, die 7", names=()) == "Turnhalle ADRESSE_1"
 
 
 @pytest.mark.usefixtures("real_words")

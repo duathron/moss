@@ -15,6 +15,7 @@ import re
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -152,14 +153,14 @@ def test_e1_a_valid_set_is_parsed_into_typed_rows(core: ModuleType) -> None:
     assert es.distinct == 6
 
 
-def test_e1_the_shipped_synthetic_set_has_80_to_120_distinct_rows_with_36_probes(core: ModuleType) -> None:
+def test_e1_the_shipped_synthetic_set_has_142_distinct_rows_with_36_probes(core: ModuleType) -> None:
     es = core.parse_set(SYNTHETIC.read_bytes())
     n = len(es.rows)
     kinds: dict[str, int] = {}
     for r in es.rows:
         kinds[r.expect.kind] = kinds.get(r.expect.kind, 0) + 1
     print(f"synthetic set: n={n} distinct={es.distinct} kinds={sorted(kinds.items())}")
-    assert 80 <= n <= 120
+    assert n == 142
     assert es.distinct == n
     assert sorted(r.probe for r in es.rows if r.probe is not None) == list(range(1, 37))
     assert set(kinds) == set(core.EXPECT_KINDS)
@@ -183,10 +184,11 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     kinds = [r.expect.kind for r in es.rows]
     assert {k: kinds.count(k) for k in set(kinds)} == {
         "offer": 30,
-        "ask": 38,
-        "no_reminder": 27,
+        "ask": 39,
+        "no_reminder": 26,
         "help": 6,
         "pause_hint": 5,
+        "intent": 36,
     }
 
 
@@ -200,6 +202,7 @@ PERFECT = {
     "p07": ("in zwei Stunden", "die Wäsche aufzuhängen"),
     "p17": ("Samstagabend um 7 Uhr", "das Grillen"),
     "p18": ("Montagabend um 6 Uhr", "die Brotdosen"),
+    "p19": ("Freitagabend um 8 Uhr", "die Tagesschau"),
     "p20": ("Mo um 17 Uhr", "das Training"),
     "p21": (None, "die Tonne"),
     "p22": ("Mi um 8 Uhr", "die Wäsche"),
@@ -231,8 +234,16 @@ def perfect(shipped_row: Any) -> Reading:
     return Reading({"help": "hilfe", "pause_hint": "pause"}.get(shipped_row.expect.kind, "unklar"), None, None)
 
 
-def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Any] | None = None) -> Any:
+def answerable(core: ModuleType) -> Any:
+    """The shipped set without the 36 rows of the new intents, which nothing judges yet (task C3)."""
     es = core.parse_set(SYNTHETIC.read_bytes())
+    rows = tuple(r for r in es.rows if r.expect.kind != "intent")
+    assert len(es.rows) - len(rows) == 36
+    return replace(es, rows=rows, distinct=len(rows))
+
+
+def shipped_world(core: ModuleType, tweak: Callable[[Any, Reading], Any] | None = None) -> Any:
+    es = answerable(core)
     current: list[Any] = []
 
     def script(text: str) -> Any:
@@ -265,7 +276,7 @@ def test_r2_negative_unklar_on_every_reminder_gains_less(core: ModuleType) -> No
 
     _, _, best = shipped_world(core)
     _, _, art = shipped_world(core, tweak)
-    assert art["routes"]["llm_ungrounded"] == 3 and best["gain"] - art["gain"] == 3  # the three offers
+    assert art["routes"]["llm_ungrounded"] == 4 and best["gain"] - art["gain"] == 4  # three offers and p19
 
 
 def test_r2_negative_an_echo_model_fails_on_gain(core: ModuleType) -> None:
@@ -520,8 +531,8 @@ def test_f7_another_intent_is_no_reminder_until_the_set_knows_it(core: ModuleTyp
 
 
 def test_f7_the_gap_rows_of_the_shipped_set_have_the_oracle_the_pipeline_reaches(core: ModuleType) -> None:
-    """Parser gap, owner 2026-12-17: the oracle of these 20 rows is the answer moss reaches today (never an offer)."""
-    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p19 p33".split()
+    """Parser gap, owner 2026-12-17: the oracle of these 19 rows is the answer moss reaches today (never an offer)."""
+    gap = "p07 p17 p18 p20 p22 p23 p24 p31 p32 p34 e18 e26 e29 e30 e31 e33 e34 p02 p33".split()
     es = core.parse_set(SYNTHETIC.read_bytes())
     by_id = {r.id: r for r in es.rows}
     for ident in gap:

@@ -51,7 +51,7 @@ SET_KINDS: Final = (
 # judge hash of the eval runner computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "66977f3a56ab20608e0ac0b0ee5dddbe8f5d009b5447ee9299427f3a5f624fb9"
+JUDGE_SHA256: Final = "0edbb47a875f49ed570891b1d2d4e6a1946dd4db78534cd30174f37c62029aba"
 
 JUDGMENT_KEYS: Final = ("richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler")
 ROUTE_KEYS: Final = ("help", "special", "skipped", "failed", "llm_ungrounded", "llm_label", "llm", "fallback", "code")

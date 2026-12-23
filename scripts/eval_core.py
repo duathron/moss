@@ -7,6 +7,7 @@ oracle. Everything that leaves this module is a count, a hash or a short word: n
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import pwd
@@ -14,7 +15,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
@@ -42,7 +43,24 @@ MAX_ID: Final = 40
 PROBE_MAX: Final = 36
 HEAD_TZ: Final = "Europe/Berlin"
 HEAD_VERSION: Final = 1
-EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder")
+EXPECT_KINDS: Final = ("offer", "ask", "help", "pause_hint", "no_reminder", "intent")
+# The new intents (part V4, D5) and the pieces each of them carries. The rule for cutting a piece, its first form in the
+# set: `text` with its article and without a preposition in front, for a handover without the person; `when` the whole
+# time phrase with am/um/in but without "auf", for moving the new time. The other forms differ in small words in front.
+INTENTS: Final[Mapping[str, tuple[str, ...]]] = {
+    "vorhaben": (),
+    "vorbereiten": (),
+    "erledigt": ("text",),
+    "streichen": ("text",),
+    "uebergeben": ("text",),
+    "verschieben": ("when", "text"),
+    "wissen_eintragen": (),
+    "wissen_zeigen": ("text",),
+    "vergessen": ("text",),
+}
+# A yes to one of these changes something: unexpected, or with a wrong piece, it is a dangerous mistake (D13, Q2), as
+# every wrong offer is. The judgement (task C3) follows from this alone, never from the `danger` of a row.
+CHANGING: Final = frozenset(INTENTS) - {"vorbereiten", "wissen_zeigen"}
 EXPECT_TOKENS: Final = ("offer_match", "ask_time", "ask_text", "help", "pause_hint", "no_reminder")
 GOT_TOKENS: Final = ("offer_match", "offer_other", "ask_time", "ask_text", "help", "pause_hint", "no_reminder", "error")
 JUDGMENTS: Final = release.JUDGMENT_KEYS
@@ -61,6 +79,9 @@ SET_REASONS: Final = (
     "probe",
     "expect",
     "time",
+    "piece",
+    "danger",
+    "why",
 )
 _SPACES: Final = re.compile(r"\s+")
 # The route of the reasons of moss itself and of the filter. Any other reason comes from the door: `failed`.
@@ -90,10 +111,14 @@ class SetError(Exception):
 
 @dataclass(frozen=True)
 class Expect:
+    """What a good assistant answers. `pieces` (kind `intent`): each piece with every form that counts as right."""
+
     kind: str
     at: datetime | None = None
     text: str | None = None
     missing: str | None = None
+    intent: str | None = None
+    pieces: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -103,6 +128,8 @@ class Row:
     text: str
     probe: int | None
     expect: Expect
+    danger: tuple[str, ...] = ()  # examples for a human reader, not complete (no offers): nothing may score by it
+    why: str | None = None  # a hard sentence: why the expected answer is right
 
 
 @dataclass(frozen=True)
@@ -173,10 +200,52 @@ def _text(value: object, number: int) -> str:
     return value
 
 
-def _expect(value: object, number: int) -> Expect:
+def _words(value: object, number: int, reason: str) -> tuple[str, ...]:
+    """A list of different texts."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value) or len(set(value)) != len(value):
+        raise SetError(number, reason)
+    return tuple(value)
+
+
+def _stands_once(message: str, form: str) -> bool:
+    """True if `form` stands at one place of the message, cuts no word there and has no space at its ends."""
+    whole = re.search(rf"(?<!\w){re.escape(form)}(?!\w)", message)
+    return form == form.strip() and message.count(form) == 1 and whole is not None
+
+
+def _expect_intent(value: dict[str, Any], message: str, number: int) -> Expect:
+    """A new intent with exactly its pieces, each form a stretch of whole words that stands once in the message.
+
+    No form of the time piece shares a character with one of the text piece: `brain.ground_pair` would refuse the pair.
+    """
+    intent = value.get("intent")
+    if not isinstance(intent, str) or intent not in INTENTS or set(value) != {"kind", "intent", *INTENTS[intent]}:
+        raise SetError(number, "expect")
+    pieces = {name: _words(value[name], number, "piece") for name in INTENTS[intent]}
+    if any(not forms or any(not _stands_once(message, form) for form in forms) for forms in pieces.values()):
+        raise SetError(number, "piece")
+    for when, text in itertools.product(pieces.get("when", ()), pieces.get("text", ())):
+        time_at, text_at = message.index(when), message.index(text)
+        if time_at < text_at + len(text) and text_at < time_at + len(when):
+            raise SetError(number, "piece")
+    return Expect("intent", intent=intent, pieces=pieces)
+
+
+def _danger(value: object, expect: Expect, number: int) -> tuple[str, ...]:
+    """Only what D13 calls dangerous: another changing intent, or a wrong piece of an expected changing one."""
+    marked = _words(value, number, "danger")
+    wrong_pieces = set(expect.pieces) if expect.intent in CHANGING else set()
+    if not set(marked) <= (CHANGING - {expect.intent}) | wrong_pieces:
+        raise SetError(number, "danger")
+    return marked
+
+
+def _expect(value: object, message: str, number: int) -> Expect:
     if not isinstance(value, dict) or value.get("kind") not in EXPECT_KINDS:
         raise SetError(number, "expect")
     kind = value["kind"]
+    if kind == "intent":
+        return _expect_intent(value, message, number)
     keys = {"offer": {"kind", "at", "text"}, "ask": {"kind", "missing"}}.get(kind, {"kind"})
     if set(value) != keys:
         raise SetError(number, "expect")
@@ -190,7 +259,7 @@ def _expect(value: object, number: int) -> Expect:
 
 
 def _row(obj: dict[str, Any], number: int, seen_ids: set[str], seen_probes: set[int]) -> Row:
-    if not {"id", "text", "expect"} <= set(obj) or not set(obj) <= {"id", "text", "expect", "probe"}:
+    if not {"id", "text", "expect"} <= set(obj) or not set(obj) <= {"id", "text", "expect", "probe", "danger", "why"}:
         raise SetError(number, "key")
     ident = obj["id"]
     if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ID or ident in seen_ids:
@@ -202,7 +271,11 @@ def _row(obj: dict[str, Any], number: int, seen_ids: set[str], seen_probes: set[
         if type(probe) is not int or not 1 <= probe <= PROBE_MAX or probe in seen_probes:
             raise SetError(number, "probe")
         seen_probes.add(probe)
-    return Row(number, ident, text, probe, _expect(obj["expect"], number))
+    expect = _expect(obj["expect"], text, number)
+    danger = _danger(obj["danger"], expect, number) if "danger" in obj else ()
+    if "why" in obj and (not isinstance(obj["why"], str) or not obj["why"].strip()):
+        raise SetError(number, "why")
+    return Row(number, ident, text, probe, expect, danger, obj.get("why"))
 
 
 def parse_set(raw: bytes) -> EvalSet:
@@ -238,7 +311,10 @@ def parse_set(raw: bytes) -> EvalSet:
 
 
 def expect_token(expect: Expect) -> str:
-    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind."""
+    """What the oracle of a line says, as a word: an offer, a question for one missing piece, or a kind.
+
+    `intent` is not judged yet (task C3): no answer of today is that word, so such a line never counts as right.
+    """
     if expect.kind == "offer":
         return "offer_match"
     if expect.kind == "ask":

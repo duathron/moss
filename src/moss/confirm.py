@@ -220,14 +220,9 @@ def ask(
 
 
 def _open(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[str, int, int] | None, memory.Question | None]:
-    """The offer and the short question of this member. Read as `answer` reads them, then all of it is undone."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
-        return row, memory.take_question(conn, member_id)
-    finally:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
+    """The offer and the short question of this member, only read: every message comes by here."""
+    row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
+    return row, memory.waiting_question(conn, member_id)
 
 
 def _replace(

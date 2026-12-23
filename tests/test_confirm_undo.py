@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,86 @@ def test_waiting_sees_an_offer_and_a_question_of_this_parent_only_and_keeps_them
     assert rows(w) == before and w.conn.in_transaction is False
     assert confirm.answer(w.conn, M2, "ja", NOW + 1).outcome == "activated"
     assert confirm.waiting(w.conn, M2) is False
+
+
+def statements(w: World, act: Any) -> list[str]:
+    seen: list[str] = []
+    w.conn.set_trace_callback(seen.append)
+    act()
+    w.conn.set_trace_callback(None)
+    return seen
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_waiting_and_a_block_without_an_error_only_read(w: World, asked: bool) -> None:
+    """They run for every message: no lock, and a database another process is writing to costs no reply."""
+    if asked:
+        ask(w, add(w.conn, plan()))
+        confirm.offer(w.conn, M1, proposal(), NOW)
+
+    def act() -> None:
+        assert confirm.waiting(w.conn, M1) is asked
+        with confirm.undone_on_error(w.conn, M1):
+            pass
+
+    w.conn.execute("PRAGMA busy_timeout = 0")
+    w.reader.execute("BEGIN IMMEDIATE")
+    seen = statements(w, act)
+    w.reader.execute("ROLLBACK")
+    assert len(seen) == 4 and all(sql.startswith("SELECT ") for sql in seen)
+
+
+def test_waiting_question_reads_every_field_as_take_question_does(w: World) -> None:
+    number = add(w.conn, plan())
+    memory.activate(w.conn, M1, number, NOW)
+    found = memory.entry(w.conn, M1, number)
+    assert found is not None
+    [first, *_] = found.content.steps  # type: ignore[union-attr]
+    later = first.due_on + timedelta(days=1)
+    for question in (
+        memory.Question("forget", NOW, entry_id=number),
+        memory.Question("move", NOW, step_id=first.id, due_on=later),
+        memory.Question("assign", NOW, step_id=first.id, owner="member", assignee=M2),
+    ):
+        assert memory.put_question(w.conn, M1, question)
+        assert memory.waiting_question(w.conn, M1) == question
+        assert memory.waiting_question(w.conn, M1) == question  # still there
+        assert memory.take_question(w.conn, M1) == question
+        assert memory.waiting_question(w.conn, M1) is None
+
+
+def test_waiting_question_and_take_question_agree_on_age_and_member(w: World) -> None:
+    """Neither judges the age, `answer` does: an expired question is read, and a yes to it is told so."""
+    number = add(w.conn, plan())
+    for at in (NOW, NOW - DAY):
+        ask(w, number, M2, at)
+        assert memory.waiting_question(w.conn, M1) is None and memory.take_question(w.conn, M1) is None
+        read = memory.waiting_question(w.conn, M2)
+        assert read is not None and read.asked_at == at
+        assert memory.take_question(w.conn, M2) == read
+    ask(w, number, at=NOW - DAY)
+    assert confirm.waiting(w.conn, M1) is True
+    assert confirm.answer(w.conn, M1, "ja", NOW).outcome == "entry_expired"
+
+
+def test_waiting_question_and_take_question_refuse_the_same_damaged_row(w: World) -> None:
+    ask(w, add(w.conn, plan()))
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute("UPDATE question SET new_due = 'kaputt'")
+    for read in (memory.waiting_question, memory.take_question):
+        with pytest.raises(ValueError, match="isoformat"):
+            read(w.conn, M1)
+
+
+def test_a_question_seen_waiting_and_taken_by_somebody_else_reaches_no_yes(w: World) -> None:
+    number = add(w.conn, plan())
+    before = dump(w.conn)
+    ask(w, number)
+    assert confirm.waiting(w.conn, M1) is True
+    assert memory.take_question(w.reader, M1) is not None
+    assert memory.take_question(w.conn, M1) is None  # only one gets it
+    assert confirm.answer(w.conn, M1, "ja", NOW + 1).outcome == "none"
+    assert dump(w.conn) == before
 
 
 # ---- undone_on_error -------------------------------------------------------------------------------------------------

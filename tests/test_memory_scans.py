@@ -19,9 +19,9 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "take_question": {
         ("confirm.py", "answer"),
         ("confirm.py", "drop_question"),
-        ("confirm.py", "_open"),
         ("confirm.py", "_replace"),
     },
+    "waiting_question": {("confirm.py", "_open")},
     "drop_question": {("scheduler.py", "_drop_question")},
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_facts.py"}  # may ask the short question; none does yet

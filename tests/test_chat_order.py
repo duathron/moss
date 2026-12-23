@@ -584,6 +584,27 @@ def test_a_call_that_fails_leaves_no_question_and_no_transaction(
     assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (second,)).fetchone() == ("proposed",)
 
 
+@pytest.mark.parametrize("text", ["xyz", "Erinnere mich an den Zahnarzt"])
+def test_a_locked_database_costs_no_reply_that_stores_nothing(
+    w: World, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Another process begins to write right after `answer`: whether something waits is only read."""
+    [free] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT)
+    real = confirm.answer
+
+    def then_locked(*args: Any) -> confirm.Answer:
+        answered = real(*args)
+        w.reader.execute("BEGIN IMMEDIATE")
+        return answered
+
+    monkeypatch.setattr(confirm, "answer", then_locked)
+    w.conn.execute("PRAGMA busy_timeout = 0")
+    [locked] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT)
+    assert w.reader.in_transaction is True
+    w.reader.execute("ROLLBACK")
+    assert locked == free and free.text
+
+
 def test_an_offer_stays_if_the_question_about_a_word_fails(w: World, seams: Seams) -> None:
     number = add(w.conn, plan())
 

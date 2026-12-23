@@ -632,7 +632,16 @@ HOUSES = [
         "am langen morgen 7h",
         "Zum Langen Morgen 7 h",
     ),
-    *("Straße 17. Juni 7h", "Str. d. 17. Juni 7h", "Platz vom 17. Juni 7 h", "Weg der Nacht 7h"),
+    *(
+        "Straße 17. Juni 7h",
+        "Str. d. 17. Juni 7h",
+        "Platz vom 17. Juni 7 h",
+        "Weg der Nacht 7h",
+        *("Wir wohnen Zehn Morgen 7h", "Wir wohnen Sieben Morgen 7h", "Wir wohnen Lange Morgen 7h"),
+        *("Adresse: Im Morgen 7h", "Adresse: In den Morgen 7h", "Adresse: Am alten langen Morgen 7h"),
+        *("Wir wohnen Alter Sonntag 7h", "Wir wohnen Straße am Abend 7h", "Langer Morgen 7h", "Hauptstraße, heute 7h"),
+        *("Am Anger ca. 7h", "Hauptstraße etwa 7h"),
+    ),
     *("Lange Straße 7 h", "Hauptstraße, Nr. 7 h", "hauptstraße 7 h", "Hauptstraße\n7 h", "Schulhof 7 h"),
 ]
 
@@ -660,48 +669,98 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
             "15:30h Turnen",
         ),
         *("Turnen 15.30 bis 17h", "Turnen 15.30-17 h", "Turnen 15 Uhr bis 17h", "Kuchen, 15.30-17.30h"),
+        *("am Freitag 15.30h", "Turnen morgen 15.30 h"),
         *("um 15h Lange Straße", "Hauptstraße um 15h", "Am Anger um 7h", "Hof der Schule um 15 h", "Um 15h Turnen"),
         *("Platz der Republik ab 15 h", "Turnen bis 17h", "Kommt gegen 15h", "offen seit 9 h", "ab 15h bis 17h"),
         *("von 15 bis 17h", "von 15h bis 17h", "Turnen von 15-17 h", "zwischen 15 und 17h", "um 15 oder 16h"),
+        *("am Freitag um 15h Turnen", "Turnen morgen ab 15h"),
         *(
-            "Montag 15h",
-            "montag 15 h",
-            "Turnen am Montag, 15h",
-            "Mo. 15h Turnen",
-            "Mo 15h",
-            "Montag 10-12h",
-            "Montags 15h",
+            "Wir sind um ca. 15h da",
+            "um ca 15 h",
+            "ab etwa 19h",
+            "gegen circa 18h",
+            "bis ungefähr 17h",
+            "Am Anger um ca. 7h",
         ),
+        # a day at the start of the text, of a sentence, or of a line behind a finished one
+        *("Montag 15h", "montag 15 h", "Freitag 15h Turnen", "Fr, 15h", "Mo. 15h Turnen", "Mo 15h", "Montag 10-12h"),
+        *("Montags 15h", "Samstagabend 18h", "Ostermontag 11h", "Morgen 15h Turnen", "heute 15h", "übermorgen 15h"),
         *(
-            "Flohmarkt 24.12. 15h",
-            "Platz der Republik Montag 15h",
-            "am Samstagabend 18h",
-            "Ostermontag 11h",
-            "Dienstag früh 8h",
+            "Abends 19h",
+            "Heiligabend 15h",
+            "24. Dezember 15h",
+            "24.12. 15 h",
+            "24.12.2026 15h",
+            "24.12. 10-12h Flohmarkt",
         ),
-        *("morgen 15 h", "Turnen morgen 15h", "Morgen 15h Turnen", "heute 15h", "übermorgen 15h", "in der Früh 7h"),
+        *("Wir feiern! Montag 15h", "Kommt Mama? Morgen 15h", "Wir backen Kuchen. Freitag 15h Turnen"),
         *(
-            "am Nachmittag 15 h",
-            "am Abend 19h",
-            "abends 19h",
-            "in der Nacht 3h",
-            "am Heiligabend 15h",
-            "am Wochenende 10h",
+            "Wir feiern!\nMontag 15h",
+            "Termine:\nMontag 15h Turnen",
+            "Turnen\n\nMontag 15h",
+            "Wir backen Kuchen.\nFr 15h",
         ),
-        *("am 24. Dezember 15h", "24. Dezember 15h", "am 24.12. 15 h", "am 24.12.2026 15h", "Turnen 24.12. 10-12h"),
     ],
 )
 def test_an_h_is_an_hour_where_the_text_says_so(text: str) -> None:
-    value = send(text)
+    value = send(text, names=(HOUSE,))
     assert isinstance(value, Filtered) and value.texts == (text,)
-    assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
+    assert is_safe(request_bytes("verstehen", value, TODAY), (HOUSE,), run="verstehen")
 
 
 def test_a_hidden_date_is_a_day_too() -> None:
-    value = send("Mika am 3.4. 15h Turnen")
-    assert isinstance(value, Filtered) and "DATUM_1 15h" in value.texts[0]
+    value = send("3.4. 15h Turnen. Kuchen!")
+    assert isinstance(value, Filtered) and value.texts[0].startswith("DATUM_1 15h")
     assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
-    assert not safe("KIND_1 15h") and not safe("Straße des DATUM_1 7h") and not safe("Straße DATUM_1 7h")
+    assert safe("Kuchen für KIND_1. Montag 15h")  # a name may end a sentence
+    for text in (
+        "KIND_1 15h",
+        "am DATUM_1 15h",
+        "Straße des DATUM_1 7h",
+        "Straße DATUM_1 7h",
+        "UNBEKANNT_1. Montag 7h",
+    ):
+        assert not safe(text), text
+
+
+DAYS = [
+    *("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonnabend", "Sonntag", "Sonntagabend"),
+    *("Morgen", "Vormittag", "Mittag", "Nachmittag", "Abend", "Heiligabend", "Silvester", "Wochenende", "Feiertag"),
+    *("heute", "gestern", "morgen", "übermorgen", "früh", "morgens", "mittags", "nachmittags", "abends", "nachts"),
+    *("Mo", "Mo.", "Di", "Fr", "So", "17. Juni", "17.6.", "17.6.2027"),
+]
+FRONTS = [
+    *("am {}", "Am {}", "im {}", "zum {}", "der {}", "in der {}", "des {}", "in den {}", "am alten langen {}"),
+    *("alter {}", "lange {}", "Wir wohnen Alter {}", "zehn {}", "Wir wohnen sieben {}", "Straße {}", "Straße am {}"),
+    *("Turnen {}", "Turnen am {}", "Kuchen, {}", "Adresse: {}", "Kuchen: am {}", "- {}", "1. {}", "Kuchen ({}"),
+    *(
+        "Str. {}",
+        "Kuchen usw. {}",
+        "Kuchen inkl. {}",
+        "Nr. {}",
+        "ca. {}",
+        "z. B. {}",
+        "Lange Straße. {}",
+        "Zimmer 3. {}",
+        "Montag {}",
+        "Kuchen... {}",
+    ),
+    # the end of a line that goes on
+    *("Straße des\n{}", "Wir wohnen zehn\n{}", "Am langen\n{}", "Straße\n{}", "Str.\n{}", "Straße,\n{}"),
+]
+
+
+@pytest.mark.parametrize("front", FRONTS)
+def test_a_day_in_the_middle_makes_no_hour(front: str) -> None:
+    for day in DAYS:
+        text = f"{front.format(day)} 7h"
+        assert not safe(text), text
+        value = send(text)
+        assert isinstance(value, Filtered)
+        assert not is_safe(request_bytes("verstehen", value, TODAY), run="verstehen"), text
+    value = send(f"{front.format('Montag')} 7.30 h")  # null control: only the bare "h" is the reason
+    assert isinstance(value, Filtered)
+    assert is_safe(request_bytes("verstehen", value, TODAY), run="verstehen")
 
 
 @pytest.mark.parametrize(
@@ -720,6 +779,13 @@ def test_a_hidden_date_is_a_day_too() -> None:
         *(
             "um 15h Turnen 16h",
             "Montag Turnen 15h",
+            "Turnen Freitag 15h",
+            "am Freitag 15h",
+            "Turnen morgen 15h",
+            "heute Abend 19h",
+            "Turnen ca. 15h",
+            "Turnen 7 bis ca. 9h",
+            "Montag ca. 15h",
             "Elternabend 19h",
             "Turnen Montag\n15h",
             "Turnen 3, bis 17h",

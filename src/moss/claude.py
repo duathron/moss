@@ -52,10 +52,12 @@ from zoneinfo import ZoneInfo
 from moss.leakcheck import ConfigError, _read_env_file
 from moss.llm import _Abort, _strict_loads
 from moss.privacy import (
+    _ABBREVIATIONS,
     _AFTER_COLON,
     _KINDS,
     _MONTH_NAME,
     _STREET_WORD,
+    _TITLES,
     Filtered,
     Name,
     _starts_sentence,
@@ -513,7 +515,7 @@ class _Transport:
 # ---- the last look at the finished bytes -----------------------------------------------------------------------------
 # Written apart from the filter, on purpose with its own lists: a mistake there must not be made again here. It asks the
 # same vocabulary, so it finds no gap in the word lists, and shares the rule for the start of a sentence,
-# the names of the months and the street words.
+# the abbreviations, the names of the months and the street words.
 # `test_door_check.py` holds the two together.
 
 _MARKS: Final = frozenset(" \n.,;:!?()-–—'\"„“”‚‘’/&+%€_")
@@ -533,7 +535,8 @@ _TIME: Final = re.compile(
     re.IGNORECASE,
 )
 # An "h" behind a number is a house as often as an hour: "Am Anger 7h". It is an hour only if the text says so: with
-# minutes, behind "um" and the like, or behind a day. "§" stands for a placeholder of a date, "¤" for an unknown word.
+# minutes, behind "um" and the like, or behind a day that opens a sentence. "§" stands for a placeholder of a date, "¤"
+# for an unknown word.
 _REACH: Final = r"\s?(?:-|–|bis|und|oder)\s?"
 _WEEKDAY: Final = (
     r"[^\W\d_]*(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s?"
@@ -545,7 +548,8 @@ _PART_OF_DAY: Final = (
 )
 _A_DATE: Final = rf"§|[0-9]{{1,2}}\.\s?(?:[01]?[0-9]\.(?:(?:20)?[0-9]{{2}})?|{_MONTH_NAME}(?:\s20[0-9]{{2}})?)"
 _HOURS: Final = re.compile(
-    rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ]|(?P<day>{_A_DATE}|{_WEEKDAY}|{_PART_OF_DAY})[,:]?[ ]){_CLOCK}"
+    rf"(?:(?<!\w)(?:(?P<word>um|ab|bis|gegen|seit)[ ](?:(?:ca\.?|circa|etwa|ungefähr)[ ])?"
+    rf"|(?P<day>{_A_DATE}|{_WEEKDAY}|{_PART_OF_DAY})[,:]?[ ]){_CLOCK}"
     rf"|(?<!\w)(?:von|zwischen)\s{_CLOCK}(?=(?:\s?(?:uhr|h))?{_REACH}[0-9])"
     rf"|(?<![0-9])(?<![0-9][^\w\s])(?P<clear>[0-2]?[0-9][.:][0-5][0-9]|[0-2]?[0-9](?=\s?uhr)))"
     rf"(?:(?:\s?(?:uhr|h))?{_REACH}{_CLOCK})?\s?h(?!\w)",
@@ -554,13 +558,7 @@ _HOURS: Final = re.compile(
 # "Hauptstraße 7 bis 9h", "Hauptstraße 7 bis 9.30h": neither the "bis" nor the minutes tell what the 7 is
 _BEFORE_BIS: Final = re.compile(r"[0-9]\W{0,3}(?:(?:uhr|h)\W{0,3})?\Z", re.IGNORECASE)
 _FIRST_PART: Final = re.compile(rf"[0-9]\W{{0,3}}(?:(?:uhr|h)\W{{0,3}})?{_REACH}\Z", re.IGNORECASE)
-_NO_DAY: Final = re.compile(  # "Straße des 17. Juni 7h", "Str. d. 17. Juni 7h", "Am Langen Morgen 7h"
-    r"(?<!\w)(?:(?<!in )der|des|dem|vom|von|zum|d\.|¤\.)\s\Z", re.IGNORECASE
-)
-_FIELD: Final = re.compile(  # a "Morgen" is a piece of land too
-    r"(?<!\w)(?:am|im|zum|beim|vom|(?:an|auf|in|zu|vor|hinter|bei)\s(?:der|dem|den))\s[^\W\d_]+\s\Z", re.IGNORECASE
-)
-_STREET_IN_FRONT: Final = re.compile(rf"{_STREET_WORD.pattern}\s\Z")
+_SENTENCE_END: Final = re.compile(r"(?:#|(?P<word>[^\W\d_]{3,}))\.\Z")
 # "Hauptstraße Haus Nr. 7": only words for a house between the street and its number. The filter has made
 # "No." and "Hausnr." an unknown word with a point.
 _HOUSE_WORD: Final = r"(?:(?i:hausnummer|haus|nummer|nr)(?!\w))"
@@ -738,19 +736,34 @@ def _may_start(text: str, before: _Token | None, start: int, word: str) -> bool:
     return _AFTER_COLON.fullmatch(text, max(end, date_end), start) is not None and not is_surname(word)
 
 
+def _opens(front: str) -> bool:
+    """Does a new sentence start behind this text? A day there is one, elsewhere it may be a street: "Alter Sonntag 7h".
+
+    A line is new only behind a finished one, else "Straße des" could stand there.
+    """
+    before = front.rstrip()
+    gap = front[len(before) :]
+    if not before or gap.count("\n") > 1:
+        return True
+    end = _SENTENCE_END.search(before[-40:])
+    if end is not None and (word := end["word"]):
+        if _plain(word) in _ABBREVIATIONS | _TITLES or _STREET_WORD.fullmatch(word):  # "Lange Straße. 17. Juni 7h"
+            return False
+    return gap != "" and (end is not None or before[-1] in "!?" or (before[-1] == ":" and "\n" in gap))
+
+
 def _hours(text: str) -> set[int]:
     """The places of the times of day at which an "h" is an hour, because the text says so."""
     found: set[int] = set()
     start = 0
     while hour := _HOURS.search(text, start):
-        front, day, start = text[max(0, hour.start() - 80) : hour.start()], hour["day"], hour.end()
-        if day is not None:
-            street = re.match(r"§|[0-9]+\.\s?[^\W\d]", day) and _STREET_IN_FRONT.search(front)  # "Straße 17. Juni 7h"
-            if street or _NO_DAY.search(front) or (_plain(day) == "morgen" and _FIELD.search(front)):
+        front, start = text[: hour.start()], hour.end()
+        if hour["day"] is not None:
+            if not _opens(front):
                 start = hour.end("day")  # an hour with minutes may stand behind it
                 continue
-        elif (hour["clear"] and _FIRST_PART.search(front)) or (
-            _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front)
+        elif (hour["clear"] and _FIRST_PART.search(front[-40:])) or (
+            _plain(hour["word"] or "") == "bis" and _BEFORE_BIS.search(front[-40:])
         ):
             continue
         found.update(range(*hour.span()))

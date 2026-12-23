@@ -37,6 +37,9 @@ _NO_NAMES: Final[frozenset[Topic]] = frozenset({"paper", "food", "circumstances"
 _LET_GO: Final = 99  # in `misses` of a stopped question: the last name got its yes
 _FEW_WORDS: Final = 3  # "und Wolke" is held back even then
 _BETWEEN: Final = 10  # added to `misses` in a round: the proposal is about something else than the question
+# About an entry, the question for the own name has another meaning: this parent wrote the version that is open.
+# `Entry.created_by` stays the first author, other files go by it.
+_WROTE: Final = ("self", "answered")
 _PERSONAL: Final[frozenset[Topic]] = frozenset({"birthday", "shoe", "food"})  # about one person or animal
 _NOUN_TOPICS: Final[dict[str, Topic]] = {
     "animal": "animals",
@@ -353,9 +356,16 @@ def _confirm(
     return _question_text(conn, member_id, entry, now, was) + cli_text.RIGHT_TEXT
 
 
-def _is_theirs(entry: Entry, member_id: int) -> bool:
-    """Has the other parent told it? Who proposed a change is not stored: there the author is that of the old entry."""
-    return entry.status == "proposed" and entry.replaces is None and entry.created_by not in (None, member_id)
+def _author(conn: sqlite3.Connection, entry: Entry) -> int | None:
+    """Who wrote the version that is open now: the one `_change` has noted, else who told it first."""
+    states = store.topic_states(conn)
+    return next((s.member_id for s in states if (s.about, s.topic, s.closed) == (entry.id, *_WROTE)), entry.created_by)
+
+
+def _is_theirs(conn: sqlite3.Connection, entry: Entry, member_id: int) -> bool:
+    """Are these the words of the other parent? Who proposed a change of an active entry is not stored."""
+    is_new = entry.status == "proposed" and entry.replaces is None
+    return is_new and _author(conn, entry) not in (None, member_id)
 
 
 def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int, was: Content | None = None) -> str:
@@ -368,7 +378,7 @@ def _question_text(conn: sqlite3.Connection, member_id: int, entry: Entry, now: 
     if own and (me := store.person_of(conn, member_id)) not in (None, entry.id, entry.replaces):
         old = memory.entry(conn, member_id, me)  # the yes makes this parent somebody else
         was = was if old is None else old.content
-    if _is_theirs(entry, member_id):
+    if _is_theirs(conn, entry, member_id):
         text = cli_text.FROM_OTHER_TEXT.format(text=text)
     if was is None or was == entry.content:
         return text
@@ -474,7 +484,13 @@ def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
 def _change(conn: sqlite3.Connection, member_id: int, old: Entry, content: Content, typed: str, now: int) -> int:
     health = _is_health(conn, content, typed)
     change = partial(memory.propose_change, conn, member_id, old.id, content, health=health, now=now)
-    return store.carry_over(conn, old.id, change)
+    number = store.carry_over(conn, old.id, change)
+    if old.status == "proposed" and old.replaces is None and content != old.content:  # now it is what this parent wrote
+        for state in store.topic_states(conn):
+            if (state.about, state.topic) == (number, "self"):
+                store.set_topic_state(conn, replace(state, closed=None))
+        store.set_topic_state(conn, TopicState("self", number, member_id, "answered", 0, now, None))
+    return number
 
 
 def _store(
@@ -602,13 +618,13 @@ def _for_animal(content: Any, name: str) -> Any:
 def _sibling(conn: sqlite3.Connection, member_id: int, before: Entry, now: int) -> Entry | None:
     """The next proposal from the same message: stored together, so with the next number and at the same time.
 
-    And by the same parent. Of a change only the author of the entry it replaces is stored, so that one cannot tell.
+    And by the same parent. Who proposed a change of an active entry is not stored, so there the time decides alone.
     """
     entry = _still_open(conn, member_id, before.id + 1, now)
     if entry is None or entry.created_at != before.created_at:
         return None
     is_change = entry.replaces is not None or before.replaces is not None
-    return entry if is_change or entry.created_by == before.created_by else None
+    return entry if is_change or _author(conn, entry) == _author(conn, before) else None
 
 
 def _after_a_no(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) -> int | None:
@@ -620,9 +636,14 @@ def _after_a_no(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int
     if sibling is not None:
         return sibling.id
     old = None if entry.replaces is None else memory.entry(conn, member_id, entry.replaces)
-    if old is None or not isinstance(old.content, Fact) or old.content.role in (None, "parent"):
-        return None
-    return old.id if _is_longer(_key(memory.label(entry.content)), _name_key(old.content)) else None
+    return old.id if old is not None and _can_be_somebody_else(old, memory.label(entry.content)) else None
+
+
+def _can_be_somebody_else(old: Entry, name: str) -> bool:
+    """Is `name` a longer form of the name of this person, who is no parent?"""
+    if old.status != "active" or not isinstance(old.content, Fact) or old.content.role in (None, "parent"):
+        return False
+    return _is_longer(_key(name), _name_key(old.content))
 
 
 def _somebody_else(conn: sqlite3.Connection, member_id: int, old: Entry, name: str, now: int) -> str:
@@ -665,8 +686,8 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
     if answered.outcome == "entry_expired":
         entry = _still_open(conn, member_id, number, now)
         return None if entry is None else _confirm(conn, member_id, entry, now, answers=is_asked)
-    if asking is None or not is_asked or answered.outcome not in ("activated", "rejected"):
-        return None
+    if asking is None or not is_asked or answered.outcome not in ("activated", "rejected", "not_open"):
+        return None  # not open: the other parent was faster, and moss goes on
     if not _is_recent(asking, now):
         return None
     question, is_between = _question(asking), asking.mode == "round" and asking.misses >= _BETWEEN
@@ -682,8 +703,9 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
         sibling = _sibling(conn, member_id, entry, now)
     else:
         sibling = _still_open(conn, member_id, link, now)
-        old = None if link is None or sibling is not None else memory.entry(conn, member_id, link)
-        if old is not None and old.status == "active":
+        # active too: the next one of the message (a higher number), if the other parent has confirmed it meanwhile
+        old = None if link is None or link > number else memory.entry(conn, member_id, link)
+        if old is not None and _can_be_somebody_else(old, answered.text):
             return _somebody_else(conn, member_id, old, answered.text, now)
     if sibling is not None:
         return _confirm(conn, member_id, sibling, now, answers=True)
@@ -733,6 +755,10 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
         return None
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():
         return None
+    if pending is None and asking.topic not in _PERSONAL and text in confirm.YES | confirm.NO:
+        following = _still_open(conn, member_id, asking.about, now)
+        if following is not None:  # the other parent was faster with the one before it
+            return _confirm(conn, member_id, following, now, answers=True)
     if pending is not None:
         return _not_yes_or_no(conn, member_id, pending, asking, text, now)
     if asking.mode == "single" and asking.proposal is not None:
@@ -817,7 +843,7 @@ def _not_yes_or_no(conn: sqlite3.Connection, member_id: int, entry: Entry, askin
     if text.strip() in confirm.YES | confirm.NO:  # to a question that was let go: put it again, it decides nothing
         return _confirm(conn, member_id, entry, now, answers=True)
     # what the other parent has told gets a yes or a no, but no other name: it would stand there as told by that one
-    theirs = _is_theirs(entry, member_id)
+    theirs = _is_theirs(conn, entry, member_id)
     name = None if theirs else _corrected(entry.content, text, _today(now))
     own = store.member_of(conn, entry.id) == member_id
     no_name = name is not None and chat_facts.is_everyday(name.name, person=name.kind == "person")

@@ -404,3 +404,112 @@ def test_s3_null_control_the_question_to_the_parent_stays_green() -> None:
     files = real_sources()
     files["chat.py"] += "\n\ndef _x(conn):\n    return confirm.ask(conn, 1)\n"
     assert s3_problems(files) == []
+
+
+# ---- the ten minutes after a name (V9): no way to Claude past `chat_facts.hold` ----------------------------------
+
+SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: whoever calls them has to ask first
+# (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
+WITHOUT_HOLD: dict[tuple[str, str], str] = {}
+
+
+def ways_to_claude(files: dict[str, str]) -> set[tuple[str, str]]:
+    """(module, function): every public function of the senders that takes the door or the engine."""
+    found = set()
+    for module in SENDERS:
+        for node in ast.parse(files.get(f"{module}.py", "")).body:
+            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+                kinds = [ast.unparse(a.annotation) for a in (*node.args.args, *node.args.kwonlyargs) if a.annotation]
+                if any(word in kind for kind in kinds for word in ("Door", "Engine")):
+                    found.add((module, node.name))
+    return found
+
+
+def _holds(first: ast.stmt, then: ast.stmt) -> bool:
+    """`held = chat_facts.hold(...)` and, directly after it, `if held is not None: return ...`."""
+    if not (isinstance(first, ast.Assign) and isinstance(first.value, ast.Call) and isinstance(then, ast.If)):
+        return False
+    is_set = f"{ast.unparse(first.targets[0])} is not None"
+    asks = ast.unparse(first.value.func) == "chat_facts.hold" and ast.unparse(then.test) == is_set
+    return asks and isinstance(then.body[-1], ast.Return)
+
+
+def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
+    """(file, function) of every use of a way to Claude without the hold before it, called or only passed on."""
+    ways, found = ways_to_claude(files), set()
+
+    def walk(node: ast.AST, name: str, where: str, held: bool) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            where, held = node.name, False
+        if isinstance(node, ast.Attribute) and (ast.unparse(node.value).rpartition(".")[2], node.attr) in ways:
+            if not held:
+                found.add((name, where))
+        elif isinstance(node, ast.ImportFrom):
+            module = (node.module or "").rpartition(".")[2]
+            hidden = any((module, a.name) in ways for a in node.names)  # by its bare name no scan would find it
+            renamed = any(a.asname and a.name in SENDERS for a in node.names)
+            if hidden or renamed:
+                found.add((name, "import"))
+        elif isinstance(node, ast.Import) and any(a.asname and a.name.endswith(SENDERS) for a in node.names):
+            found.add((name, "import"))
+        for _, value in ast.iter_fields(node):
+            items = value if isinstance(value, list) else [value]
+            now = held
+            for i, item in enumerate(items):
+                if i > 1 and isinstance(item, ast.stmt) and _holds(items[i - 2], items[i - 1]):
+                    now = True
+                if isinstance(item, ast.AST):
+                    walk(item, name, where, now)
+
+    for name, source in files.items():
+        if name.removesuffix(".py") not in SENDERS:
+            walk(ast.parse(source), name, "<module>", False)
+    return found
+
+
+def test_hold_stands_before_every_way_to_claude() -> None:
+    files = real_sources()
+    assert ("brain", "understand") in ways_to_claude(files) and ("claude", "ask") in ways_to_claude(files)
+    assert calls_past_the_hold(files) == set(WITHOUT_HOLD)
+
+
+HOLD = "held = chat_facts.hold(c, m, text, now)\n    if held is not None:\n        return held\n    "
+IN_A_BRANCH = HOLD.replace("\n", "\n    ")
+
+
+@pytest.mark.parametrize(
+    ("plant", "is_found"),
+    [
+        ("def f(c):\n    return brain.understand(c)\n", True),
+        ("def f(c):\n    return claude.ask(c)\n", True),
+        ("def f(c):\n    return moss.brain.understand(c)\n", True),
+        ("def f(c):\n    return partial(brain.understand, c)\n", True),
+        ("def f(c):\n    return thinking.plan(c)\n", True),
+        ("def f(c):\n    return thinking.words(c)\n", False),
+        ("def f(c):\n    return confirm.ask(c)\n", False),
+        ("from moss.brain import understand\n", True),
+        ("from moss import brain as b\n", True),
+        ("import moss.claude as b\n", True),
+        (f"def f(c):\n    {HOLD}return brain.understand(c)\n", False),
+        (f"def f(c):\n    {HOLD}if c:\n        return brain.understand(c)\n", False),
+        (f"def f(c):\n    {HOLD}def g():\n        return brain.understand(c)\n    return g\n", True),
+        (f"def f(c):\n    x = brain.understand(c)\n    {HOLD}return x\n", True),
+        ("def f(c):\n    chat_facts.hold(c)\n    pass\n    return brain.understand(c)\n", True),
+        (f"def f(c):\n    if c:\n        {IN_A_BRANCH}pass\n    return brain.understand(c)\n", True),
+    ],
+)
+def test_hold_null_control_a_way_past_it_is_found(plant: str, is_found: bool) -> None:
+    files = real_sources()
+    files["thinking.py"] = (
+        files.get("thinking.py", "") + "\ndef plan(door: claude.Door | None): ...\ndef words(text: str): ...\n"
+    )
+    before = calls_past_the_hold(files)
+    files["chat_plans.py"] += "\n" + plant
+    assert (calls_past_the_hold(files) != before) is is_found
+
+
+def test_hold_null_control_the_real_check_is_removed() -> None:
+    files = real_sources()
+    changed = files["chat.py"].replace("held = chat_facts.hold(", "held = chat_facts.claim(")
+    assert changed != files["chat.py"]
+    assert calls_past_the_hold(files | {"chat.py": changed}) == {*WITHOUT_HOLD, ("chat.py", "_understood_text")}

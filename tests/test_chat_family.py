@@ -609,6 +609,37 @@ def test_two_parents_the_row_of_one_message_survives_a_no(t: Talk) -> None:
     assert t.stored() == ["Struppi"]
 
 
+@pytest.mark.parametrize("first", ["Unser Hund heißt Mia Sophie", "Ben ist unser Kind", "Unser Hund heißt Bello"])
+@pytest.mark.parametrize("second", ["Unser Hund heißt Minka", "Unsere Kita heißt Sonnenschein", "Unser Kind heißt Mia"])
+def test_two_parents_the_other_one_confirms_the_next_name_first(t: Talk, first: str, second: str) -> None:
+    t.until("animals")
+    t.say(f"{first}. {second}")
+    [one, two] = memory.entries(t.conn, M1, "fact", "proposed")
+    assert t.say(f"ja {two.id}", member=M2).startswith("Gemerkt")
+    left = t.say("nein")
+    assert left.startswith(f"Gut, „{memory.label(one.content)}“ merke ich mir nicht.\n")
+    assert "noch jemand" not in left and any(ask in left for ask in ASKS)
+    assert t.stored() == []
+
+
+@pytest.mark.parametrize("answer", ["ja", "nein"])
+@pytest.mark.parametrize("theirs", ["ja", "nein"])
+def test_two_parents_the_other_one_answers_the_first_name(t: Talk, answer: str, theirs: str) -> None:
+    t.say("Unser Hund heißt Filou. Unser Hund heißt Minka.")
+    [one, _] = memory.entries(t.conn, M1, "fact", "proposed")
+    t.say(f"{theirs} {one.id}", member=M2)
+    assert t.say(answer).endswith("„Minka“ ist ein Tier von euch." + RIGHT)
+    assert t.stored() == ["Minka"]
+
+
+def test_two_parents_the_other_one_confirms_the_only_name_of_the_round(t: Talk) -> None:
+    t.until("animals")
+    t.say("Filou")
+    [entry] = memory.entries(t.conn, M1, "fact", "proposed")
+    t.say(f"ja {entry.id}", member=M2)
+    assert t.say("ja").endswith(Q["address"])
+
+
 def test_two_parents_in_the_same_second(t: Talk) -> None:
     t.say("Unser Hund heißt Bello")
     t.wait(-1)
@@ -640,6 +671,52 @@ def test_two_parents_a_yes_does_not_lead_to_what_the_other_one_told(t: Talk) -> 
     t.say("Unser Hund heißt Filou")
     t.say("Mia hat Schuhgröße 28", member=M2)  # a change: only the time tells that it is another message
     assert t.say("ja") == "Gemerkt: „Filou“."
+
+
+@pytest.mark.parametrize(
+    ("first", "adds", "name"),
+    [
+        ("Unser Kind heißt Ida", "Ida ist am 3.2.2020 geboren", "Ida"),
+        ("Unser Kind heißt Mia", "Unser Kind heißt Mia Beispiel", "Mia Beispiel"),
+    ],
+)
+@pytest.mark.parametrize(("one", "two"), [(M1, M2), (M2, M1)])
+def test_two_parents_who_wrote_the_version_that_is_open(
+    t: Talk, first: str, adds: str, name: str, one: int, two: int
+) -> None:
+    t.say(first, member=one)
+    told = t.say(adds, member=two)
+    assert told.startswith(f"„{name}“, Kind") and "Elternteil" not in told  # these are the words of `two`
+    assert t.say("Nein, Ina", member=two).startswith("„Ina“, Kind")  # `two` may correct it
+    assert t.say("Ina ist unser Kind", member=one).startswith("Vom anderen Elternteil: „Ina“, Kind")
+    assert "Stimmt der Name nicht" not in t.say("Nein, Eva", member=one)  # `one` may not
+    assert t.stored() == ["Ina"]
+
+
+@pytest.mark.parametrize("answer", ["ja", "nein"])
+@pytest.mark.parametrize("who", [M1, M2])
+def test_two_parents_each_answers_the_changed_proposal(t: Talk, answer: str, who: int) -> None:
+    t.say("Unser Kind heißt Ida")
+    t.say("Ida ist am 3.2.2020 geboren", member=M2)
+    if who == M1:
+        assert t.say("Ida ist unser Kind").startswith("Vom anderen Elternteil: „Ida“, Kind, geboren am 03.02.2020.")
+    t.say(answer, member=who)
+    assert t.stored("active") == (["Ida"] if answer == "ja" else []) and t.stored() == []
+
+
+def test_two_parents_the_first_one_writes_again(t: Talk) -> None:
+    t.say("Unser Kind heißt Ida")
+    t.say("Ida ist am 3.2.2020 geboren", member=M2)
+    assert "Elternteil" not in t.say("Ida hat Schuhgröße 28")
+    assert t.say("Ida ist unser Kind", member=M2).startswith("Vom anderen Elternteil: „Ida“")
+    [entry] = memory.entries(t.conn, M1, "fact", "proposed")
+    assert entry.created_by == M1
+
+
+def test_two_parents_who_only_says_the_same_again_has_not_written_it(t: Talk) -> None:
+    t.say("Unser Kind heißt Ida")
+    assert t.say("Unser Kind heißt Ida", member=M2).startswith("Vom anderen Elternteil: „Ida“")
+    assert "Vom anderen Elternteil: „Ida“" in t.say("Ida ist unser Kind. Unser Hund heißt Filou.", member=M2)
 
 
 def test_two_parents_no_other_name_for_what_the_other_one_told(t: Talk) -> None:
@@ -740,6 +817,14 @@ def test_a_second_child_with_a_longer_name(t: Talk) -> None:
     assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
 
 
+def test_a_parent_with_a_longer_name_is_nobody_else(t: Talk) -> None:
+    anna = active(t.conn, Fact("person", "Anna", role="parent"))
+    t.conn.execute("INSERT INTO person_member (entry_id, member_id) VALUES (?, ?)", (anna, M1))
+    assert t.say("Ich heiße Anna Muster").startswith("„Anna Muster“, das bist du.")
+    assert "noch jemand" not in t.say("nein")
+    assert t.stored() == []
+
+
 def test_a_second_child_is_offered_once(t: Talk) -> None:
     active(t.conn, child())
     t.all("Unser Kind heißt Mia Sophie", "nein")
@@ -802,20 +887,52 @@ EVENING += ["Unser Hund heißt {n}", "{n}", "{n}", "Unser Hund heißt {n}. Unser
 EVENING += ["Nein, {n}", "Papiermüll jeden Mittwoch", "Unser Hund heißt {n} aber manchmal {m}", "Ich heiße {n} Muster"]
 EVENING += ["Erinnere mich morgen um 16 Uhr an Milch", "Lange Reihe, Musterstadt", "mittwochs", "restart"]
 # whoever writes this has not refused the question and has not answered it wrongly
-NO_ANSWER = ("Hallo", "Fragen", "Schluss", "ja", "Erinnere", "Papiermüll", "Unser", "Ich heiße", "später")
+NO_ANSWER = (
+    "Hallo",
+    "Fragen",
+    "Schluss",
+    "ja",
+    "Erinnere",
+    "Papiermüll",
+    "Unser",
+    "Ich heiße",
+    "später",
+    "Vergiss",
+    "Was weißt",
+)
 DOGS = ["Bello", "Struppi", "Minka", "Zausel", "Mia", "Ben", "Rosa", "Filou"]
 ASKS = [text.partition("{name}")[0] or text for text in Q.values()]
 ASKS += [*cli_text.AGAIN_TEXTS.values(), *cli_text.ANSWER_HINTS.values(), *cli_text.RETURN_TEXTS.values()]
-ASKS += ["heißt …", "Ich heiße …", "schreib den richtigen dahinter"]
+ASKS += ["heißt …", "Ich heiße …", "schreib den richtigen dahinter", "“ vergessen?", "Danach kann der Name"]
 ASKS += [
     f"{end}{RIGHT}" for end in (" ist ein Tier von euch.", "Kind.", "das bist du.", "Elternteil.", "zu eurer Adresse.")
 ]
 
 
-def told(t: Talk) -> set[tuple[int | None, str]]:
-    """Who has told what that is still open. Not the changes: there the author is that of the older entry."""
+def proposed(t: Talk) -> list[Any]:
+    """What is open and new. Not the changes of an active entry: who proposed them is not stored."""
     found = [e for kind in ("fact", "rhythm") for e in memory.entries(t.conn, M1, kind, "proposed")]
-    return {(e.created_by, memory.label(e.content)) for e in found if e.replaces is None}
+    return [e.content for e in found if e.replaces is None]
+
+
+# Two parents at once: (who, text, seconds since the message before). {n} is another name each time.
+TOGETHER = [
+    [(M1, "Unser Hund heißt {n}", 5), (M2, "Unser Hund heißt {n}", 0), (M1, "nein", 1), (M2, "ja", 1)],
+    [(M2, "Unser Hund heißt {n}", 5), (M1, "Unser Hund heißt {n}. Unser Hund heißt {n}.", 0), (M2, "ja", 0)],
+    [
+        (M1, "Fragen", 5),
+        (M2, "Fragen", 1),
+        (M2, "blaue Autos fahren schnell", 1),
+        (M2, "blaue Autos fahren schnell", 1),
+    ],
+    [(M1, "Überspringen", 5), (M2, "Fragen", 1), (M2, "Überspringen", 1), (M1, "Fragen", 1), (M2, "{n}?!", 1)],
+    [
+        (M1, "{n} ist unser Kind", 5),
+        (M2, "SAME ist am 3.2.2020 geboren", 1),
+        (M2, "Nein, {n}", 1),
+        (M1, "SAME ist unser Kind", 1),
+    ],
+]
 
 
 @pytest.mark.parametrize("seed", range(60))
@@ -831,15 +948,30 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
     failed: dict[tuple[str, int | None, int | None], int] = {}
     counted: set[tuple[int, int]] = set()
     said: list[str] = []
-    for _ in range(45):
+    wrote: dict[Any, int] = {}  # content that is open: who wrote exactly this
+    script: list[tuple[int, str, int]] = []
+    same = ""
+    for _ in range(60):
+        if not script and pick(range(6)) == 0:
+            script = list(pick(TOGETHER))
+        seconds = pick([1, 1, 1, 1, 1, 5, 60, 400, 700, 2 * DAY, 15 * DAY, -30, -3000])
         member, text = pick([M1, M1, M2]), pick(EVENING)
-        text = text.format(n=pick(DOGS), m=pick(DOGS))
-        t.now += pick([1, 1, 1, 1, 1, 5, 60, 400, 700, 2 * DAY, 15 * DAY, -30, -3000])
+        if script:
+            member, text, seconds = script.pop(0)
+        text = text.replace("SAME", same)
+        while "{" in text:
+            same = pick(DOGS)
+            text = text.replace("{n}" if "{n}" in text else "{m}", same, 1)
+        t.now += seconds
         if text == "restart":
             t.conn.close()
             t.conn = t.w.conn = store.open_store(t.w.path)
             continue
-        was = told(t)
+        was = {(wrote[c], memory.label(c)) for c in proposed(t)}
+        asking = {who: store.asking(t.conn, who) for who in (M1, M2)}
+        a = asking[member]
+        shown = None if a is None or a.proposal is None else memory.entry(t.conn, member, a.proposal)
+        is_own = shown is not None and a is not None and a.mode == "single" and wrote.get(shown.content) == member
         closed = {(s.topic, s.about, s.member_id): s.closed for s in store.topic_states(t.conn)}
         for who in (M1, M2):  # what happened to the open questions, seen from outside
             a = store.asking(t.conn, who)
@@ -867,14 +999,30 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
         if claude.reads and member in last_name:
             assert let_go[member] and len(text.split()) > 3, story
         # nobody deletes or confirms what only the other one has told, without having read whose it is
-        for author, name in was - told(t):
-            if author != member:
-                assert re.search(f"Vom anderen Elternteil: .*„{name}“", before[member]), story
+        wrote = {c: wrote.get(c, member) for c in proposed(t)}
+        left = {(author, memory.label(c)) for c, author in wrote.items()}
+        for author, name in was - left:
+            if author != member and not text.startswith((name, "Ich heiße", "Unser", "Nein,")):
+                whose = f"Vom anderen Elternteil: .*„{name}“|„{name}“ vom anderen Elternteil"
+                assert re.search(whose, before[member]), story
+        # moss says of nobody's own words that the other one has told them, and says it of the others'
+        for author, name in left:
+            theirs = f"Vom anderen Elternteil: „{name}“|„{name}“ vom anderen Elternteil"
+            if [n for _, n in left].count(name) == 1:
+                assert not (author == member and re.search(theirs, out.text)), story
+                assert author == member or f"\n„{name}“, Kind" not in f"\n{out.text}" or "Bisher" in out.text, story
+        # after an answer outside a round only what the same message brought comes next
+        if is_own and text in ("ja", "nein") and out.text.startswith(("Gemerkt", "Gut")):
+            assert "Vom anderen" not in out.text, story
         # no question is left out that this family has not left unanswered twice
         for s in store.topic_states(t.conn):
             key = (s.topic, s.about, s.member_id)
             if s.closed == "skipped" and closed.get(key) is None:
                 assert text == "Überspringen" or failed.get(key, 0) >= 2, story
+                o = asking[M1 if member == M2 else M2]
+                about = None if o is None or o.topic not in ("birthday", "shoe", "food") else o.about
+                is_open = o is not None and o.mode == "round" and 0 <= NOW + t.now - o.asked_at <= 600
+                assert not (o and is_open and text != "Überspringen" and key == (o.topic, about, None)), story
         if any(ask in out.text for ask in ASKS):
             last_name[member], let_go[member] = t.now, False
         elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:

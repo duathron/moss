@@ -130,9 +130,14 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     return "\n".join([*lines, answers, *_guessed(conn, found)])
 
 
+def _is_guessed(conn: sqlite3.Connection, number: int) -> bool:
+    """Has moss itself made this proposal private, and nobody has asked for it since ("0")?"""
+    return memory.marker(conn, f"guessed-{number}") == "1"
+
+
 def _guessed(conn: sqlite3.Connection, found: memory.Entry) -> list[str]:
     """Why a proposal is private that nobody has asked to be, and the way out."""
-    if not found.private or memory.marker(conn, f"guessed-{found.id}") is None:
+    if not found.private or not _is_guessed(conn, found.id):
         return []
     why = "Nur für dich, weil es nach einem Geschenk klingt."
     if found.health:
@@ -1665,6 +1670,10 @@ BY_MYSELF: Final = "Ich kann gerade nicht nachdenken. So kann ich es mir schon m
 NO_SUCH_PROPOSAL: Final = "Dazu finde ich keinen Vorschlag."
 MAX_TITLE: Final = 100
 MAX_STEP: Final = 200
+# Longer is no title and no step, with a day or without. The time of the reading grows faster than the text, so this is
+# asked before any day is looked for.
+_MAX_HEAD: Final = 3 * MAX_TITLE
+_MAX_RAW_STEP: Final = 2 * MAX_STEP
 
 _PRIVATE_FIRST: Final = re.compile(r"\A(?:(?:nur f(?:ü|ue)r mich|privat|geheim)\b[\s,:]*)+", re.IGNORECASE)
 _COLON: Final = re.compile(r":(?!\d\d(?!\d))")  # not the one in "19:30"
@@ -1705,7 +1714,7 @@ class _Wish:
 
 @dataclass(frozen=True, repr=False)
 class _More:
-    """A step for a plan. `private`: the parent wants to keep it, and the plan is for both."""
+    """A step for a plan. `private`: the parent wants to keep it."""
 
     entry: memory.Entry
     plan: Plan
@@ -1875,10 +1884,15 @@ _REGULAR: Final = re.compile(
 )
 
 
-def _not_regular(text: str, now: int) -> None:
-    """Something regular is no plan: read as one it would happen once. Part V9 keeps it."""
+def _not_regular(text: str, now: int, private: bool) -> None:
+    """Something regular is no plan: read as one it would happen once. Part V9 keeps it, but always for both parents."""
     if _REGULAR.search(text) is None:
         return
+    if private:
+        raise _No(
+            f"Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. {NOTHING_CHANGED} "
+            "Nur für dich geht es nicht."
+        )
     said = " ".join(text.split())
     way = "schreib, was ansteht, und dahinter jeden und den Wochentag."
     found = chat_facts.sentence(said, _today(now))
@@ -1899,6 +1913,8 @@ def _head_and_steps(text: str, now: int) -> tuple[str, list[str]]:
     if first.strip() and all(map(_is_day_word, first.split())):  # "Schulanfang: 23.8., Schultüte basteln"
         head += f" {first}"
         more[:1] = [others] if comma else []
+    if len(head) > _MAX_HEAD:
+        raise _too_long_a_title()
     m = _BRACKETS.fullmatch(head)
     if m is not None and all(_is_day_word(word) or key(word) == "oder" for word in m[2].split()):
         head = f"{m[1]} {m[2]} {m[3]}"
@@ -1924,6 +1940,17 @@ def _head_and_steps(text: str, now: int) -> tuple[str, list[str]]:
     return head, more
 
 
+def _too_long_a_title() -> _No:
+    return _No(
+        "Das ist als Titel zu lang, und lange Texte kann ich noch nicht lesen. Schreib in ein paar Worten, was "
+        f"ansteht, und den Tag: {_cmd('plane', text=GAP)}"
+    )
+
+
+def _too_long_a_step(text: str) -> _No:
+    return _No(f"Ein Schritt ist zu lang: {len(text)} Zeichen, höchstens {MAX_STEP} gehen. {NOTHING_CHANGED}")
+
+
 def _is_to_do(text: str) -> bool:
     return re.search(r"\b[a-zäöü]+(?:en|ern|eln)\W*\Z", text) is not None
 
@@ -1940,12 +1967,12 @@ def _step_before(head: str, now: int) -> tuple[_Cut, _Own] | None:
     """In "Fest am 14.3. Einladungen bis 1.3." the second day is no other day of the plan."""
     words = head.split()
     for i in range(len(words) - 1, 0, -1):
+        if not _is_day_word(words[i - 1]) or _is_day_word(words[i]) or key(words[i]) in {"und", "oder"}:
+            continue
         first, second = _cut_day(" ".join(words[:i]), now), _cut_day(" ".join(words[i:]), now)
         if isinstance(first.day, Day) and isinstance(second.day, Day) and first.text and second.text:
-            begins = key(words[i])
-            if _is_day_word(words[i - 1]) and not _is_day_word(words[i]) and begins not in {"und", "oder"}:
-                if second.day.day <= first.day.day:
-                    return first, _Own(second.text, second.day, True)
+            if second.day.day <= first.day.day:
+                return first, _Own(second.text, second.day, True)
     return None
 
 
@@ -1967,6 +1994,8 @@ def _own_steps(lines: Iterable[str], now: int) -> list[_Own]:
         for part in re.split(r"[;\n]+", text):
             pieces = _pieces(part)
             for piece in pieces:
+                if len(piece) > _MAX_RAW_STEP:
+                    raise _too_long_a_step(piece)
                 halves = re.split(r"\s+und\s+", piece)  # "Einladungen bis 1.3. und Torte bis 10.3."
                 cuts = [_cut_step(half, now) for half in halves]
                 if len(cuts) == 1 or not all(cut.text and isinstance(cut.day, Day) for cut in cuts):
@@ -2039,17 +2068,14 @@ def _wished(got: Command, now: int) -> _Wish:
     """The plan in the words behind `plane`: the title with its day, and own steps behind a colon."""
     text, private = _for_me(got.text)
     text = text[m.end() :] if (m := _PLEASE.match(text)) else text
-    _not_regular(text, now)
+    _not_regular(text, now, private)
     head, lines = _head_and_steps(text, now)
     head = _NO_DAY_YET.sub("", head)
     cut = _cut_day(head, now)
     if not cut.text or GAP in cut.text:
         raise _No(f"{WHAT_TO_PLAN}: {_cmd('plane', text=GAP)}")
     if len(cut.text) > MAX_TITLE:
-        raise _No(
-            "Das ist als Titel zu lang, und lange Texte kann ich noch nicht lesen. Schreib in ein paar Worten, was "
-            f"ansteht, und den Tag: {_cmd('plane', text=GAP)}"
-        )
+        raise _too_long_a_title()
     own, is_shared = _with_days(_own_steps(lines, now))
     if len(own) > memory.MAX_STEPS:
         raise _No(f"Das sind {len(own)} Schritte, höchstens {memory.MAX_STEPS} gehen. {NOTHING_CHANGED}")
@@ -2099,7 +2125,7 @@ def _storable(text: str) -> str:
 def _step_text(text: str) -> str:
     text = _storable(text)
     if len(text) > MAX_STEP:
-        raise _No(f"Ein Schritt ist zu lang: {len(text)} Zeichen, höchstens {MAX_STEP} gehen. {NOTHING_CHANGED}")
+        raise _too_long_a_step(text)
     return text
 
 
@@ -2208,9 +2234,11 @@ def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
 
 def _addition(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _More:
     entry, plan = _plan_for(conn, member_id, got.numbers[0], now)
-    text, private = (got.text, False) if entry.private else _for_me(got.text)
+    text, private = _for_me(got.text)
+    _not_regular(text, now, private or entry.private)
+    if len(text) > _MAX_RAW_STEP:
+        raise _too_long_a_step(text)
     cut, today = _cut_step(text, now), _today(now)
-    _not_regular(text, now)
     if not cut.text:
         raise _No(f"Welcher Schritt soll dazu? Schreib ihn dahinter: {_cmd('dazu', entry.id, text=GAP)}")
     text = _step_text(cut.text)
@@ -2245,7 +2273,7 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
     gift = not entry.private and _gift(
         conn, member_id, lambda names: [thinking.gift_beside(step.text, [plan.title], names, others)]
     )
-    if gift or more.private:
+    if gift or (more.private and not entry.private):
         title = thinking.entry_title(step.text)
         own = replace(alone, title=title, occasion=title, kind="occasion", about=None)
         shown = _suggest(conn, member_id, own, now, private=more.private, health=entry.health, gift=bool(gift))
@@ -2261,6 +2289,8 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
         raise _No(f"{_dated([step], today)} steht schon in {quote(plan.title)}. {NOTHING_CHANGED}")
     if waits is not None:
         old, content = waits
+        if more.private and _is_guessed(conn, old.id):  # from now on it is private because the parent wants it so
+            memory.set_marker(conn, f"guessed-{old.id}", "0")
         if len(content.steps) >= memory.MAX_STEPS:
             raise _No(f"Mehr als {memory.MAX_STEPS} Schritte gehen nicht. {NOTHING_CHANGED}")
         _, shown = _new_version(conn, member_id, old, content, {}, now, (step,))
@@ -2336,7 +2366,7 @@ def _sharable(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         raise _No(f"{title} ist kein offener Vorschlag mehr. {NOTHING_CHANGED}")
     if found.health:
         raise _No(f"{title} hat mit Gesundheit zu tun und bleibt nur für dich. {NOTHING_CHANGED}")
-    if memory.marker(conn, f"guessed-{number}") is None:
+    if not _is_guessed(conn, number):
         raise _No(f"{title} sollte nur für dich sein. {NOTHING_CHANGED}")
     return found
 

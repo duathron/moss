@@ -150,6 +150,73 @@ def _day_words() -> frozenset[str]:
 DAY_WORDS: Final = _day_words()
 
 
+# Words of time the grammar does not read. `parse` never uses them: they only say that a sentence speaks of a time the
+# code has not worked out. All in the form of `_time_form`. The day words of the grammar are taken from above.
+_WEEKDAY: Final = "(?:" + "|".join(_WEEKDAYS) + ")"
+_SPAN_OF_DAYS: Final = "(?:woche|monat|quartal|jahr|ferien|urlaub)"
+_FEAST: Final = (
+    "(?:oster|pfingst|weihnacht|silvester|neujahr|nikolaus|advent|karneval|fasching|fastnacht|himmelfahrt|"
+    "fronleichnam|allerheiligen|halloween|heiligabend|dreikönig|reformation)"
+)
+_ENDING: Final = "(?:e|en|er|es|em|n|s)?"
+_TENS: Final = "(?:zwanzig|(?:drei|vier|fünf|fuenf|sech|sieb|acht|neun)(?:zig|ssig)|hundert)"
+_ORDINAL: Final = re.compile(
+    "(?:.*und)?(?:erst|zweit|dritt|viert|fünft|fuenft|sechst|siebt|siebent|acht|neunt|(?:.*zehn|elf|zwölf|zwoelf)t|"
+    ".*(?:zig|ssig)st)(?:e|en|er|es|em)"
+)
+_TIME_WHOLE: Final = re.compile(
+    f"{_WEEKDAY}s?(?:{'|'.join(_PARTS)}|morgen)?s?|heut|{_SPAN_OF_DAYS}{_ENDING}|wochenende{_ENDING}|"
+    f"{_FEAST}{_ENDING}|(?:.*und)?{_TENS}|(?:drei|vier|fünf|fuenf|sech|sieb|acht|neun)zehn"
+)
+_TIME_INSIDE: Final = re.compile(
+    f"{_WEEKDAY}|{'|'.join(dict.fromkeys(p for p in (*_PARTS, 'morgen', 'heut')))}|{_SPAN_OF_DAYS}|"
+    f"(?<!p)(?<!l){_FEAST}|{'|'.join(m for m in _MONTHS if len(m) > 3)}|{_TENS}|zehn|stunde|minute|sekunde|"
+    "täglich|wöchentlich|monatlich|jährlich|nächst|kommend|folgend|jede|tag(?:e|en|es|s)?$"
+)
+# What stands right before a clock time and changes it: "kurz vor 8 Uhr", "ab 8 Uhr", "mo 8 Uhr"
+_JUST_BEFORE: Final = frozenset(
+    (
+        "vor nach gegen ab bis seit kurz etwa ca circa zirka ungefähr rund spätestens frühestens mo di mi do fr sa so"
+    ).split()
+)
+
+
+def _time_form(word: str) -> str:
+    # the grammar reads a dotless or dotted capital I as an i (re.IGNORECASE)
+    return unicodedata.normalize("NFKC", word).casefold().replace("ı", "i").replace("i̇", "i")
+
+
+def is_time_word(word: str) -> bool:
+    """A word of the grammar's time language or a number: it is about a time wherever it stands."""
+    form = _time_form(word)
+    return form in DAY_WORDS or any(c in "0123456789" for c in form)
+
+
+def names_time(word: str) -> bool:
+    """A time the grammar does not read, as a whole word: "Freitagabend", "Wochenende", "Ostern", not "Abendessen"."""
+    return _TIME_WHOLE.fullmatch(_time_form(word)) is not None
+
+
+def is_ordinal(word: str) -> bool:
+    return _ORDINAL.fullmatch(_time_form(word)) is not None
+
+
+def holds_time(word: str) -> bool:
+    """A word that has a time in it, anywhere: compounds, "nächste", "Osterferien", "zwölften"."""
+    return _TIME_INSIDE.search(_time_form(word)) is not None or names_time(word) or is_ordinal(word)
+
+
+def shifts_time(word: str) -> bool:
+    return _time_form(word) in _JUST_BEFORE
+
+
+def names_day(text: str) -> bool:
+    """Does a time the grammar has read say its day itself, or count from now? Else it is a bare clock time."""
+    words = {_time_form(word) for word in _LETTERS.findall(text)}
+    units = {"minute", "minuten", "min", "stunde", "stunden", "std", "tag", "tagen"}
+    return not words.isdisjoint({*_DAY_OFFSET, *_WEEKDAYS, *_MONTH_NUMBER, *units}) or bool(re.search(r"\d\.", text))
+
+
 def _named(pattern: str, suffix: str) -> str:
     """Give every group of ``pattern`` a unique name so one regex can hold DAY and TIME twice."""
     return re.sub(r"\(\?P<(\w+)>", lambda m: f"(?P<{m.group(1)}{suffix}>", pattern)

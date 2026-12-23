@@ -176,17 +176,16 @@ def test_r4_witness_r_1f_5_a_spelled_number_or_unit_word_near_a_whole_time_leads
 
 
 @pytest.mark.parametrize(
-    ("sentence", "when", "clock"),
+    ("sentence", "when"),
     [
-        ("Erinnere mich in einer Woche um 8 Uhr an den Müll", "um 8 Uhr", "08:00"),
-        ("Erinnere mich um 8 Uhr dreißig an den Müll", "um 8 Uhr", "08:00"),
-        ("Erinnere mich kurz vor 8 Uhr an den Müll", "8 Uhr", "08:00"),
+        ("Erinnere mich in einer Woche um 8 Uhr an den Müll", "um 8 Uhr"),
+        ("Erinnere mich um 8 Uhr dreißig an den Müll", "um 8 Uhr"),
+        ("Erinnere mich kurz vor 8 Uhr an den Müll", "8 Uhr"),
     ],
 )
-def test_r4_witness_r_1d2_17_known_bad_a_cut_next_to_a_word_outside_the_time_language_is_an_offer(
-    sentence: str, when: str, clock: str
+def test_r_1d2_17_closed_a_cut_next_to_a_word_outside_the_time_language_leads_to_the_question(
+    sentence: str, when: str
 ) -> None:
-    """R-1d2-17, PERMANENT and pinned BAD: `Woche`, `dreißig`, `kurz vor` are no words of the grammar, so the cut is
-    not short and the wrong time is offered. Protected only by the Offer text with day and time and the parent's `ja`.
-    A fix flips this row and must update the residual."""
-    assert weigh(sentence, when, "den Müll", WITNESS_NOW) == Offer(Proposal(local("2026-12-18", clock), "den Müll"))
+    """R-1d2-17, closed in part V4b: `Woche`, `dreißig`, `kurz vor` are no words of the grammar, and moss offered 8:00
+    on the next day. Now they count, see `test_brain_beside.py`."""
+    assert weigh(sentence, when, "den Müll", WITNESS_NOW) == Ask("time", "den Müll")

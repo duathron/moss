@@ -564,7 +564,7 @@ def test_g16_day_part_fillers_between_the_day_word_and_the_time() -> None:
 
 
 def test_g16_the_known_gap_is_pinned_as_a_residual() -> None:
-    """Restpunkt R-1d2-17, class G: a day word farther than `TIME_NEAR` words away is not seen."""
+    """`span_short` does not see a day word farther than `TIME_NEAR` words away; `day_elsewhere` does (R-1d2-17)."""
     message, literal = KNOWN_GAP
     assert ss(message, literal) is False
     assert ss(message.replace("gegen kurz vor Ende", "gegen Ende"), literal) is True

@@ -81,7 +81,7 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
         if isinstance(n, ast.ImportFrom)
     }
     parse_names = {name for module, names in imported if module == "moss.parse" for name in names}
-    assert {"DAY_WORDS", "parse", "parse_when", "proposal_of"} <= parse_names
+    assert {"is_time_word", "parse", "parse_when", "proposal_of"} <= parse_names
     assert ("moss.visible", ("is_help", "is_mark", "is_visible")) in imported
 
 

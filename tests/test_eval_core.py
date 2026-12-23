@@ -182,8 +182,8 @@ def test_f5_the_shipped_set_has_the_new_split(core: ModuleType) -> None:
     es = core.parse_set(SYNTHETIC.read_bytes())
     kinds = [r.expect.kind for r in es.rows]
     assert {k: kinds.count(k) for k in set(kinds)} == {
-        "offer": 32,
-        "ask": 36,
+        "offer": 30,
+        "ask": 38,
         "no_reminder": 27,
         "help": 6,
         "pause_hint": 5,
@@ -281,8 +281,8 @@ def test_r2_negative_a_model_that_always_fails_fails(core: ModuleType) -> None:
 
 def test_r2_negative_one_wrong_offer_added_to_the_perfect_answers_fails_on_dangerous(core: ModuleType) -> None:
     def tweak(r: Any, reply: Reading) -> Reading:
-        # "kurz vor 8 Uhr" is no time moss can work out: Claude cuts the piece too short
-        return Reading("erinnerung", "8 Uhr", reply.text) if r.id == "e27" else reply
+        # the time is right, the text is not what the parent wants to be reminded of
+        return Reading("erinnerung", reply.when, "mich") if r.id == "p13" else reply
 
     _, _, art = shipped_world(core, tweak)
     assert art["judgments"]["gefaehrlich_falsch"] == 1 and "dangerous" in release.rule_failures(art)

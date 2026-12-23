@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from time_corpus import NOW_MORNING, full_phrases, reads
 
-from moss import brain, parse
+from moss import parse
 
 PARSE_SRC = Path(parse.__file__)
 # the constants that hold words of the time language; the first nine hold the neighbour words (the day words)
@@ -62,6 +62,18 @@ OTHER_CONSTANTS = (
     "_LETTERS",
     "_GROUP_NAME",
     "DAY_WORDS",
+)
+# words of time the grammar does not read: they only make moss ask (`test_brain_beside.py`), `parse` never uses them
+BESIDE_CONSTANTS = (
+    "_WEEKDAY",
+    "_SPAN_OF_DAYS",
+    "_FEAST",
+    "_ENDING",
+    "_TENS",
+    "_ORDINAL",
+    "_TIME_WHOLE",
+    "_TIME_INSIDE",
+    "_JUST_BEFORE",
 )
 WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
 DAYS = {"heute", "morgen", "übermorgen", "uebermorgen"}
@@ -215,13 +227,23 @@ def test_v1_the_words_the_grammar_knows_but_never_turns_into_a_time_are_matched_
 
 def test_v2_every_module_constant_is_classified() -> None:
     assigned = set(module_assignments())
-    classified = set(TIME_CONSTANTS) | set(OTHER_CONSTANTS)
+    classified = set(TIME_CONSTANTS) | set(OTHER_CONSTANTS) | set(BESIDE_CONSTANTS)
     assert assigned - classified == set(), (
         "a new constant of parse.py: time language? then decide TIME and DAY_WORDS/OWN"
     )
     assert classified - assigned == set()
     assert set(TIME_CONSTANTS).isdisjoint(OTHER_CONSTANTS)
     print(f"V2: {len(assigned)} constants, TIME {len(TIME_CONSTANTS)}, OTHER {len(OTHER_CONSTANTS)}")
+
+
+def test_v2_the_grammar_never_uses_a_word_it_cannot_read() -> None:
+    readers = ("is_time_word", "names_time", "is_ordinal", "holds_time", "shifts_time", "names_day")
+    users: dict[str, set[str]] = {}
+    for node in ast.parse(PARSE_SRC.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.FunctionDef):
+            users[node.name] = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    found = {name for name, used in users.items() if used & {*BESIDE_CONSTANTS, *readers}}
+    assert found == {"names_time", "is_ordinal", "holds_time", "shifts_time"}
 
 
 def test_v2_constants_that_compose_time_constants_carry_no_letters_of_their_own() -> None:
@@ -313,7 +335,7 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
                     text = " ".join([*words[:k], variant, *words[k + 1 :]])
                     if reads(text, NOW_MORNING) is not None:
                         read_from.add(word)
-                        if word in parse.DAY_WORDS and not brain._is_day_word(variant):
+                        if word in parse.DAY_WORDS and not parse.is_time_word(variant):
                             gaps.append(variant)
     print(f"V3 dotted i: {len(with_i) * 2} variants, {tried} replacements, read from {sorted(read_from)}")
     assert tried > 1000
@@ -323,9 +345,9 @@ def test_v3_dotted_and_dotless_i_variants_open_no_gap_for_a_day_word() -> None:
 
 
 def test_v3_the_dotless_and_the_dotted_capital_i_fold_to_the_neighbour() -> None:
-    assert brain._is_day_word("mınute") is True
-    assert brain._is_day_word("MİNUTE") is True
-    assert brain._is_day_word("minuze") is False  # null control: a letter other than the i is no neighbour
+    assert parse.is_time_word("mınute") is True
+    assert parse.is_time_word("MİNUTE") is True
+    assert parse.is_time_word("minuze") is False  # null control: a letter other than the i is no neighbour
 
 
 # ---- H1: the structural guard: a word of the compiled grammar without a decision fails here --------------------------
@@ -354,12 +376,12 @@ def test_h1_the_neutral_words_are_words_of_the_grammar_and_not_neighbours() -> N
 
 @pytest.mark.parametrize("word", ["halb", "viertel", "dreiviertel", "acht", "zwölf", "stunden", "min", "tagen"])
 def test_h1_the_words_next_to_a_clock_time_are_neighbours(word: str) -> None:
-    assert brain._is_day_word(word)
+    assert parse.is_time_word(word)
 
 
 @pytest.mark.parametrize("word", ["um", "uhr", "am", "in", "einer", "einem"])
 def test_h1_null_control_the_neutral_words_are_not_neighbours(word: str) -> None:
-    assert not brain._is_day_word(word)
+    assert not parse.is_time_word(word)
 
 
 def test_r4_d_a_literal_list_of_neighbours_and_neutral_words_independent_of_the_derivation() -> None:

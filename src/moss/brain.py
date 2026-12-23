@@ -19,7 +19,22 @@ from typing import Final, Literal
 
 from moss.claude import REASONS as DOOR_REASONS
 from moss.claude import Door, Failed, ask
-from moss.parse import DAY_WORDS, MAX_WHEN, TZ, Missing, Proposal, Unclear, parse, parse_when, proposal_of
+from moss.parse import (
+    MAX_WHEN,
+    TZ,
+    Missing,
+    Proposal,
+    Unclear,
+    holds_time,
+    is_ordinal,
+    is_time_word,
+    names_day,
+    names_time,
+    parse,
+    parse_when,
+    proposal_of,
+    shifts_time,
+)
 from moss.privacy import REASONS as FILTER_REASONS
 from moss.privacy import Filtered, Name, NotSent, Piece, as_typed, outgoing
 from moss.visible import is_help, is_mark, is_visible
@@ -63,7 +78,6 @@ Route = Literal["code", "claude"]
 Family = Callable[[], tuple[Sequence[Name], Sequence[str]]]  # names and ordinary words, as they are now
 
 _SPACES: Final = re.compile(r"\s+")
-_ASCII_DIGITS: Final = frozenset("0123456789")
 
 
 def _fold(text: str) -> str:
@@ -204,20 +218,22 @@ def _in_placeholder(message: str, start: int, k: int) -> bool:
     return found is not None and found.end(1) == k
 
 
-def _is_day_word(word: str) -> bool:
-    # the grammar reads a dotless or dotted capital I as an i (re.IGNORECASE): so must the neighbour check
-    folded = unicodedata.normalize("NFKC", word).casefold().replace("ı", "i").replace("i̇", "i")
-    return folded in DAY_WORDS or not _ASCII_DIGITS.isdisjoint(folded)
+Typed = Callable[[int, int], str | None]  # the parent's words behind a place of the filtered text
 
 
-def span_short(message: str, i: int, j: int, typed: Callable[[int, int], str | None] = lambda i, j: None) -> bool:
-    """True if the time span `message[i:j]` is too short: a day word, a weekday or a number stands next to it.
+def span_short(message: str, i: int, j: int, typed: Typed = lambda i, j: None, text: Span | None = None) -> bool:
+    """True if the time span `message[i:j]` is too short: a word of time or a number stands next to it.
 
     Within `TIME_NEAR` words on each side (no wrap at the ends of the message). Words that touch the span belong to
     it, whole, and never count as neighbours (`ground` refuses a span that cuts a word, so no word is half inside).
 
     A placeholder is one word. It may hide a time, so it counts, unless it stands for a name of the family; and then
     too if the name is a time word itself ("Mai", "Sonntag"). `typed` gives the parent's words behind a place.
+
+    Outside the `text` of the reminder every word with a time in it counts ("Freitagabend", "nächste", "Ferien"), and so
+    does a noun right before the span that nobody has accounted for ("zur Kirmes um 9 Uhr"). Inside the text only whole
+    words of time do: "das Abendessen" is a thing. A wrong alarm costs one question. Without a text there is no offer,
+    so nothing more is asked of the words around.
     """
     words = _words(message)
     inside = [k for k, (start, end) in enumerate(words) if start < j and end > i]
@@ -227,16 +243,62 @@ def span_short(message: str, i: int, j: int, typed: Callable[[int, int], str | N
         left_end = sum(1 for _, end in words if end <= i)
         right_start = left_end
     near = words[max(0, left_end - TIME_NEAR) : left_end] + words[right_start : right_start + TIME_NEAR]
-    return any(_may_be_time(message[start:end], typed(start, end)) for start, end in near)
-
-
-def _may_be_time(word: str, typed: str | None) -> bool:
-    placeholder = _PLACEHOLDER.fullmatch(word)
-    if placeholder is None:
-        return _is_day_word(word)
-    if placeholder[1] not in NAME_KINDS or typed is None:
+    if any(_may_be_time(message, word, typed, text) for word in near):
         return True
-    return any(_is_day_word(typed[start:end]) for start, end in _words(typed))
+    if text is None or left_end == 0 or _within(words[left_end - 1], text):
+        return False
+    start, end = words[left_end - 1]
+    return shifts_time(message[start:end]) or _is_loose_noun(message, start, end)
+
+
+def day_elsewhere(message: str, i: int, j: int, typed: Typed, text: Span | None) -> bool:
+    """For a bare clock time: does a word of time stand anywhere else in the message, however far away?
+
+    Numbers alone do not count here ("wir sind 4 Personen"), nor does an unknown word in the text of the reminder.
+    """
+    for start, end in _words(message):
+        if (start < j and end > i) or message[start:end].isdigit():
+            continue
+        if _within((start, end), text) and _PLACEHOLDER.fullmatch(message[start:end]):
+            if _holds_time_word(typed(start, end) or ""):
+                return True
+        elif _may_be_time(message, (start, end), typed, text):
+            return True
+    return False
+
+
+def _within(word: Span, text: Span | None) -> bool:
+    return text is not None and word[0] < text[1] and word[1] > text[0]
+
+
+def _is_loose_noun(message: str, start: int, end: int) -> bool:
+    """A word with a capital that does not begin a sentence, is no name of the family and not the request itself."""
+    word, before = message[start:end], message[:start].rstrip()
+    if not word.istitle() or _PLACEHOLDER.fullmatch(word) or word.startswith("Erinner"):
+        return False
+    return bool(before) and before[-1] not in ".!?:"
+
+
+def _may_be_time(message: str, word: Span, typed: Typed, text: Span | None) -> bool:
+    start, end = word
+    piece = message[start:end]
+    placeholder = _PLACEHOLDER.fullmatch(piece)
+    if placeholder is None:
+        if is_time_word(piece) or names_time(piece):
+            return True
+        if text is None:
+            return False
+        if _within(word, text):
+            return is_ordinal(piece) and message[:start].casefold().split()[-1:] in (["am"], ["zum"])
+        return holds_time(piece)
+    own = typed(start, end)
+    if placeholder[1] not in NAME_KINDS or own is None:
+        return True
+    return _holds_time_word(own)
+
+
+def _holds_time_word(own: str) -> bool:
+    return any(is_time_word(own[a:b]) or names_time(own[a:b]) for a, b in _words(own))
 
 
 # ---- what the sentence path returns -----------------------------------------------------------------------------
@@ -378,7 +440,7 @@ def reminder_of(reading: Reading, filtered: Filtered, now: datetime) -> Offer | 
     """An offer, or the question for the piece that is missing, not in the message or of no use."""
     when_span, text_span = ground_pair(_View(filtered.texts[0]), reading.when, reading.text)
     text = _shaped(_own_words(filtered, text_span), now)
-    at = _time(filtered, when_span, now)
+    at = _time(filtered, when_span, text_span, now)
     if at is None:
         return Ask("time", text)
     return Ask("text") if text is None else Offer(Proposal(at, text))
@@ -395,12 +457,19 @@ def _shaped(text: str | None, now: datetime) -> str | None:
     return proposal.text if isinstance(proposal, Proposal) else None
 
 
-def _time(filtered: Filtered, span: Span | None, now: datetime) -> datetime | None:
+def _time(filtered: Filtered, span: Span | None, text: Span | None, now: datetime) -> datetime | None:
     """The time in the parent's words, worked out by the code (the only caller of `parse_when`)."""
     typed = _own_words(filtered, span)
     if span is None or typed is None:
         return None
-    if span_short(filtered.texts[0], *span, lambda i, j: as_typed(filtered, 0, i, j)):
+    message = filtered.texts[0]
+
+    def own(i: int, j: int) -> str | None:
+        return as_typed(filtered, 0, i, j)
+
+    if span_short(message, *span, own, text):
+        return None
+    if not names_day(typed) and day_elsewhere(message, *span, own, text):
         return None
     at = parse_when(typed, now, default_clock=False)
     return None if isinstance(at, Unclear) else at

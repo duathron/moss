@@ -969,6 +969,19 @@ _NUMBER_IN_FRONT: Final = (
         rf"|{_JOINED}+{_LONE_STREET_WORD}|{_TITLED_STREET})"
     ),
 )
+# "Allee der Kosmonauten 5", "Platz der Republik 1": the street word stands in front of its name
+_STREET_OF: Final = rf"(?<!\w){_LONE_STREET_WORD}\s{{1,3}}(?i:der|des|von\s{{1,3}}(?:der|den|dem))\s{{1,3}}"
+_STREET_OF_WORDS: Final = re.compile(
+    rf"{_STREET_OF}(?:[^\W\d_]{{1,30}}[-\s]{{1,3}}){{0,2}}(?P<last>[^\W\d_]{{1,30}})"
+    rf"(?P<house>{_STREET_NUMBER}|{_NUMBER_WORD}{_NUMBER_NAME})"
+)
+# "Straße des 17. Juni 135": looked for before the dates, so the number may not be the start of a date or a phone number
+_STREET_OF_A_DAY: Final = re.compile(
+    rf"{_STREET_OF}(?:[0-9]{{1,2}}\.?|(?i:{_ORDINAL}e[nrsm]?))\s{{0,3}}(?i:{_MONTH_NAME})(?!\w)"
+    rf"(?P<last>)(?P<house>(?!{_NUMBER_WORD}0){_STREET_NUMBER})"
+    rf"(?![.:/–-]\s?[0-9]|\.\s?(?i:{_MONTH_NAME})|[^\w\n]{{1,3}}[0-9]{{1,2}}[^\w\n]{{1,3}}[0-9])"
+)
+_STREETS_OF: Final = (_STREET_OF_WORDS, _STREET_OF_A_DAY)
 # "Hauptstraße 12 April": a number without a point behind a street word is the house; "Hauptstraße 12. April" is a day
 _DATED_STREETS: Final = tuple(
     re.compile(rf"(?:{pattern.pattern})(?=\s?(?i:{_MONTH_NAME}))", pattern.flags) for pattern in _NUMBER_BEHIND[:5]
@@ -1000,6 +1013,8 @@ _LANE: Final = re.compile(
 )
 _NEXT_WORD: Final = re.compile(r"\s{0,4}([^\W\d_]*)")
 _NEXT_AMOUNT: Final = re.compile(rf"\s?(?:€|%|(?i:{_AMOUNT})(?!\w))")
+# "300 m", "5. Klasse", but "5g" is a house
+_UNIT_APART: Final = re.compile(rf"\s(?i:{_AN_AMOUNT})|\.[^\S\n]?(?i:{_one_of(_NUMBERED_NOUNS)})")
 _MARK: Final = re.compile(r"[.,;:]")  # parts a place from what is counted: "am Anger, 3 Kinder"
 # nobody counts with these: "an der Bleiche 22b Pakete", "am Anger Nr. 7 Kinder"
 _SURE_NUMBER: Final = re.compile(
@@ -1159,6 +1174,8 @@ def _front(s: str, start: int, end_of_all: int, floor: int, index: _Index) -> in
     # "12 Gartenstraße" and "Nr. 12, Gartenstraße" are whole
     if s[start].isdigit() or _SURE_NUMBER.match(s, start):
         streets = []
+    if streets and re.match(_STREET_OF, s[start:end_of_all]):
+        streets = streets[:1]  # "Platz der Siedlung 3" begins at "Platz"
     core = streets[-1].start() if streets else start
     lone = bool(streets) and _LONE.match(streets[-1].group()) is not None
     at = _joined_front(s, core, floor, _DASHED.match(s, max(floor, core - 1), end_of_all) is not None)
@@ -1306,6 +1323,17 @@ def _ends_a_name(word: str) -> bool:
     return word.islower() and _known(word, False) and not _is_noun(word) and not _surname(word)
 
 
+def _is_a_house(match: re.Match[str]) -> bool:
+    """False for "Platz der Kinder 3 Uhr", "Weg der Besserung 5 Tage", "Weg der Kinder 3 km", "Platz der Klasse 3"."""
+    last = match["last"]
+    if _counts(match) or _fold(last) in _NO_LANE | _DAY_WORDS or _ends_a_name(last):
+        return False
+    digits = _DIGITS.search(match.string, match.start("house"), match.end())
+    if digits is None:
+        return True
+    return _TIMES[0].match(match.string, digits.start()) is None and not _UNIT_APART.match(match.string, digits.end())
+
+
 def _street(match: re.Match[str]) -> list[_Item] | None:
     """A street word with a number is an address, whatever stands between them and whatever follows.
 
@@ -1317,6 +1345,8 @@ def _street(match: re.Match[str]) -> list[_Item] | None:
         return None
     if titled is not None and any(_ends_a_name(word) for word in re.findall(r"[^\W\d_]+", titled["names"])):
         return None  # "General hat jetzt Hof 3"
+    if match.re in _STREETS_OF and not _is_a_house(match):
+        return None
     if _OPEN_PLACE.search(match.group()) and (_counts(match) or re.search("[!?]", match.group())):
         return None
     return _address(match)
@@ -1700,7 +1730,9 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
 
     claims.take(_EMAIL, lambda m: None if m.group() == "@" else _whole("EMAIL")(m))
     claims.take(_LINK, lambda m: _whole("LINK")(m) if _is_link(m.group()) else None)
-    claims.take_widest(_DATED_STREETS, lambda m: None if _OPEN_PLACE.search(m.group()) else _street(m))
+    claims.take_widest(
+        (*_DATED_STREETS, _STREET_OF_A_DAY), lambda m: None if _OPEN_PLACE.search(m.group()) else _street(m)
+    )
     for pattern in _EXACT:
         claims.take_dates(pattern, lambda m: None if is_shared(m) and not _BLANKS.fullmatch(m.group()) else exact(m))
     for pattern in _COMPLETE:
@@ -1744,7 +1776,7 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     claims.take(_IBAN, _whole("KENNNUMMER"))
     claims.take(_PLATE, _whole("KENNZEICHEN"))
     claims.take(_SMALL_PLATE, small_plate)
-    for patterns in (_POSTCODE, _NUMBER_BEHIND, _NUMBER_IN_FRONT):
+    for patterns in (_POSTCODE, (*_NUMBER_BEHIND, _STREET_OF_WORDS), _NUMBER_IN_FRONT):
         claims.take_widest(patterns, _street)
     claims.take_widest(_PLACES, place)
     claims.take(_LANE, lane)

@@ -17,15 +17,24 @@ from confirm_world import M1, M2, World, put_row
 from memory_world import person, plan, rhythm, step
 from test_agenda import MINE, add, at, d, idea, propose, todo
 
-from moss import agenda, app, briefing, checkups, confirm, memory, notify, scheduler, state
+from moss import agenda, app, briefing, checkups, confirm, lookahead, memory, notify, scheduler, state, thinking
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
+from moss.lookahead import Thinking
 from moss.memory import Word
 from moss.notify import Round
 from moss.scheduler import briefing_due
 from moss.store import open_store
+from moss.thinking import Judged, Result
 
 NAMES = {"local": M1, "other": M2}
+# No access to Claude, as `thinking` answers without a door.
+OFF = Thinking(
+    outlook=thinking.outlook,
+    judge=lambda conn, block, calendar, now: Judged("off", events=block.events),
+    choose=thinking.choose,
+    think_pick=lambda conn, pick, calendar, now: Result("off"),
+)
 
 
 class Crash(BaseException):
@@ -40,6 +49,7 @@ class Live:
         self.now = 0
         self.sent: list[tuple[int, str, str]] = []
         self.ended: list[int] = []
+        self.thinking = OFF
         self.before: Callable[[int, str], None] = lambda member, text: None
         self.after: Callable[[int, str], None] = lambda member, text: None
         self.restart()
@@ -48,7 +58,7 @@ class Live:
         """A new process: only the store stays."""
         self.w.conn.close()
         self.w.conn = open_store(self.w.path, create=False)
-        self.round = Round(self.w.conn, "cli", None, self.send, self.ended.append)
+        self.round = Round(self.w.conn, "cli", None, self.send, self.ended.append, self.thinking)
 
     def send(self, msg: Outbound) -> None:
         member = NAMES[msg.recipient.id]
@@ -415,6 +425,8 @@ def test_g6_a_crash_costs_one_message_at_most(
         live.restart()
     live.through(f"{on} {clock}", f"{on} 21:00")
     got = [text for who, _, text in live.sent if who == M1]
+    after_restart, normal_gap = briefing.GAP_TEXTS["incomplete"], briefing.GAP_TEXTS["off"]
+    got = [text.replace(after_restart, normal_gap) for text in got]  # the outlook does not outlive the process
     broken = next(text for text in normal if is_it(kind, M1, text))
     want = {("before", 1): 1, ("before", 2): 0, ("after", 1): 2, ("after", 2): 2}[point, times]
     assert got.count(broken) == want
@@ -533,7 +545,7 @@ def test_g8_a_talk_that_cannot_be_ended_never_holds_a_reminder_back(live: Live) 
     def broken(member: int) -> None:
         raise OSError(MADE_UP)
 
-    live.round = Round(live.w.conn, "cli", None, live.send, broken)
+    live.round = Round(live.w.conn, "cli", None, live.send, broken, OFF)
     put_row(live.w.conn, 1, None, text="Paket")
     todo(live.w, "Kerzen", "02-02", owner="both")
     live.go("02-02 07:00")
@@ -966,10 +978,11 @@ def test_x6_no_error_brings_content_into_the_log(live: Live, caplog: pytest.LogC
     assert not [s for s in (MADE_UP, "local", "other", str(M1), str(M2)) if s in caplog.text]
 
 
-def test_o6_the_part_that_sends_knows_nothing_of_the_door_to_claude() -> None:
+@pytest.mark.parametrize("module", [notify, lookahead])
+def test_o6_the_parts_that_send_know_nothing_of_the_door_to_claude(module: Any) -> None:
     names = {
         name
-        for node in ast.walk(ast.parse(Path(notify.__file__).read_text(encoding="utf-8")))
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8")))
         for name in (
             [getattr(node, "id", None), getattr(node, "attr", None)]
             + [alias.name for alias in getattr(node, "names", []) if isinstance(alias, ast.alias)]

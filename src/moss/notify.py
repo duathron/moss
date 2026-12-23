@@ -11,21 +11,22 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Final, Literal, get_args
 
 from moss import agenda, briefing, checkups, confirm, memory, scheduler, state
 from moss.agenda import Item
 from moss.channel import Outbound, Sender
+from moss.lookahead import Lookahead, Thinking
 from moss.memory import Word
-from moss.scheduler import EVENING, TZ
+from moss.scheduler import BEFORE_WEEK, EVENING, LAST_CALL, TZ
+from moss.thinking import Leftover
 
 log = logging.getLogger(__name__)
 
 MAX_A_DAY: Final = 3  # messages of their own, for each parent; briefings and reminders do not count
 MAX_WORDS: Final = 5  # unknown words in one weekly briefing
 RETRY_SECONDS: Final = 120  # after an error of the channel
-CHECKUPS_FROM: Final = time(17, 0)  # on the day of a weekly briefing, so that new check-ups are in it
 _NOTHING: Final = "-"  # `sending` while no message is going out
 _KINDS: Final = ("daily", "weekly", "followup", "rhythm", "proposal", "failed")  # the place is the number in `sending`
 
@@ -64,6 +65,7 @@ class Round:
         only_address: str | None,
         send: Send,
         end_talk: Callable[[int], None],
+        thinking: Thinking,
     ) -> None:
         self._conn, self._channel, self._only = conn, channel, only_address
         self._send, self._end_talk = send, end_talk
@@ -72,11 +74,18 @@ class Round:
         self._people: frozenset[int] | None = None  # the entries about people at the last run of the check-ups
         self._checkups_on: date | None = None
         self._pass_due = True
+        self._thinking = thinking
+        self._lookahead: Lookahead | None = None
+        self._has_sent = False  # in this round
 
     # ---- one round -----------------------------------------------------------------------------------------------
 
     def run(self, now: int) -> None:
-        """Reminders first; only their errors reach the caller, which ends moss after three."""
+        """Reminders first; only their errors reach the caller, which ends moss after three.
+
+        At most one call to Claude, last and only if the round had nothing to send: it can take a minute.
+        """
+        self._has_sent = False
         scheduler.tick(self._conn, now, self._channel, self._only, self._send_reminder)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
@@ -96,6 +105,9 @@ class Round:
             with _caught("pass over the proposals"):
                 self._note_asked_by_all(now)
                 self._pass_due = False
+        if not self._has_sent:
+            with _caught("outlook"):
+                self._look_ahead(at)
 
     def before_message(self, now: int) -> None:
         """Before a message of a parent is answered: a yes must not meet a check-up of a birthday that has changed."""
@@ -116,6 +128,7 @@ class Round:
             ).fetchone()
             if row is not None:
                 self._end_talk(row[0])
+        self._has_sent = True
         self._send(msg)
 
     # ---- the one way out -----------------------------------------------------------------------------------------
@@ -140,6 +153,7 @@ class Round:
                 memory.set_marker(self._conn, "sending", f"{message}-{tried + 1}")
                 confirm.drop_question(self._conn, member)
                 self._end_talk(member)
+            self._has_sent = True
             try:
                 self._send(Outbound(Sender(*row), text))
             except BrokenPipeError:
@@ -198,9 +212,9 @@ class Round:
             words = self._words(member, int(at.timestamp()), asked)
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
-            # part V10, task 4 puts the outlook in here: `rest` and the reason why ideas are missing
+            rest, gap = self._outlook(today)
             text = briefing.weekly_text(
-                self._conn, member, items, today, appointments=dates, words=words, rest=(), gap="off"
+                self._conn, member, items, today, appointments=dates, words=words, rest=rest, gap=gap
             )
         except Exception as exc:
             self._say_failed(member, at, exc, over)
@@ -319,12 +333,7 @@ class Round:
             people = frozenset(
                 entry.id for member in active for entry in memory.entries(self._conn, member, "fact", "active")
             )
-            evening = datetime.combine(at.date(), EVENING, TZ)
-            before_week = (
-                at.time() >= CHECKUPS_FROM
-                and self._checkups_on != at.date()
-                and any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in active)
-            )
+            before_week = at.time() >= BEFORE_WEEK and self._checkups_on != at.date() and self._is_week_due(at)
             if people == self._people and not before_week:
                 return
             with memory._transaction(self._conn):  # two processes never propose the same one
@@ -333,6 +342,33 @@ class Round:
             self._people = people
             if before_week:
                 self._checkups_on = at.date()
+
+    def _is_week_due(self, at: datetime) -> bool:
+        """Does anybody get a weekly briefing this evening?"""
+        evening = datetime.combine(at.date(), EVENING, TZ)
+        active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1")]
+        return any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in active)
+
+    def _look_ahead(self, at: datetime) -> None:
+        """One step of the outlook. The day is noted before the first call: a restart never pays for it twice."""
+        today, now = at.date(), int(at.timestamp())
+        if scheduler.outlook_due(at, self._day_of("outlook")) and self._is_week_due(at):
+            with memory._transaction(self._conn):  # another process may have been faster
+                if not scheduler.outlook_due(at, self._day_of("outlook")):
+                    return
+                self._mark("outlook", today)
+            self._lookahead = Lookahead(self._thinking, today)
+            self._lookahead.begin(self._conn, now)
+        elif self._lookahead is not None and self._lookahead.day == today and not self._lookahead.is_over:
+            if at.time() <= LAST_CALL:
+                self._lookahead.step(self._conn, now)
+
+    def _outlook(self, today: date) -> tuple[tuple[Leftover, ...], briefing.Gap | None]:
+        """For the weekly briefing: titles without a plan and why. Without an outlook of this week, only that."""
+        if self._lookahead is not None and scheduler.is_of_this_week(self._lookahead.day, today):
+            with _caught("result of the outlook"):
+                return self._lookahead.result(self._conn)
+        return (), "incomplete"
 
     def _note_asked_by_all(self, now: int) -> None:
         """A proposal closes seven days after the last active parent who may see it was asked for the second time."""

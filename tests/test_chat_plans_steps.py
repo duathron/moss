@@ -29,6 +29,9 @@ NOTE = (
     "Was wollt ihr euch zu „Geburtstag Mika“ fürs nächste Jahr merken? Wenn nichts, schreib einfach nichts. "
     "Sonst: notiz {}: …"
 )
+VISIT = (
+    "Gibt es einen Folgetermin? Wenn nicht, schreib einfach nichts. Sonst den Tag dahinter, zu „{}“: folgetermin {}: …"
+)
 SAME = "Es hat sich nichts geändert."
 ALL = "Alle Vorhaben mit Nummer zeigt: zeig."
 RUNNING = "Laufende Vorhaben mit Nummer zeigt: zeig."
@@ -749,7 +752,7 @@ def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> 
         ("erledigt 37-39", chat_plans.UNSURE_TEXT),
         ("99 erledigt", f"Unter 99 finde ich keinen offenen Schritt. {ALL}"),
         ("ok 14", f"Unter dieser Nummer ist kein Vorschlag offen. {SAME}"),
-        ("plane Sommerfest am 3.7.", NOT_YET_TEXT),
+        ("plane das", NOT_YET_TEXT),
         ("fertig", NOT_YET_TEXT),
         ("14 gemeinsam", UNKNOWN_TEXT),
     ],
@@ -831,7 +834,7 @@ def test_t14_a_note_without_a_number_never_takes_the_place_of_a_private_one(w: W
     shared = active(w.conn, party(step(due_on=TODAY)))
     private = active(w.conn, plan("Untersuchung", steps=(step(due_on=TODAY),)), private=True, health=True)
     reply = say(w, f"erledigt {ids(w, shared)[0]} {ids(w, private)[0]}")
-    assert reply.endswith(NOTE.format(shared))  # the title is said: the plan named last is the private one
+    assert reply.endswith(VISIT.format("Untersuchung", private))  # one question, and health comes first
     assert say(w, "notiz Befund erst in zwei Wochen", delay=1).startswith("Zu welchem Vorhaben?")
     assert note(w, shared) is note(w, private) is None
 
@@ -969,9 +972,11 @@ def test_t14_without_a_readable_family_a_note_counts_as_health(w: World, monkeyp
 
     number = finish(w)
     monkeypatch.setattr(chat_plans.family, "for_filter", damaged)
-    say(w, "notiz Mehr Saft", delay=1)
+    reply = say(w, "notiz Mehr Saft", delay=1)
+    assert note(w, number) is None  # nobody can say either whether it is about a present
+    say(w, reply.partition("schreib: ")[2], delay=2)
     found = memory.entry(w.conn, M1, number)
-    assert found is not None and found.health is True
+    assert found is not None and found.health is True and note(w, number) == "Mehr Saft"
 
 
 def test_t14_a_note_needs_a_plan_that_runs_or_is_finished(w: World) -> None:
@@ -1000,19 +1005,20 @@ def test_t16_the_steps_are_the_ones_of_the_checkup_part(w: World) -> None:
 
 
 @pytest.mark.parametrize("first_done", [False, True])
-def test_t16_after_the_visit_moss_names_no_command_that_does_not_work_yet(w: World, first_done: bool) -> None:
+def test_t16_after_the_visit_moss_asks_for_the_next_appointment(w: World, first_done: bool) -> None:
     number = checkup(w)
     a, b = ids(w, number)
     if first_done:
         say(w, f"erledigt {a}")
     later = (date(2027, 4, 9) - TODAY).days * DAY
-    assert say(w, f"erledigt {b}", delay=later) == "Erledigt: „zur U7 gehen“."
+    assert say(w, f"erledigt {b}", delay=later) == f"Erledigt: „zur U7 gehen“. {VISIT.format('U7', number)}"
 
 
 def test_t16_after_the_yes_to_the_visit_too(w: World) -> None:
-    _, b = ids(w, checkup(w))
+    number = checkup(w)
+    _, b = ids(w, number)
     assert "Schon erledigt?" in say(w, f"erledigt {b}")
-    assert say(w, "ja", delay=1) == "Erledigt: „zur U7 gehen“."
+    assert say(w, "ja", delay=1) == f"Erledigt: „zur U7 gehen“.\n{VISIT.format('U7', number)}"
 
 
 def test_t16_a_dropped_visit_asks_nothing(w: World) -> None:
@@ -1034,18 +1040,21 @@ def test_t16_after_making_the_appointment_moss_asks_for_its_day(w: World) -> Non
     assert steps(w, number)[1].due_on == date(2027, 4, 9)
 
 
-def test_t16_both_steps_at_once_get_no_question(w: World) -> None:
+def test_t16_both_steps_at_once_get_one_question(w: World) -> None:
     number = checkup(w)
     a, b = ids(w, number)
     w.conn.execute("UPDATE step SET due_on = ? WHERE id = ?", (TODAY.isoformat(), b))
-    assert say(w, f"erledigt {a} {b}") == "Erledigt: „Termin für die U7 machen“, „zur U7 gehen“."
+    said = f"Erledigt: „Termin für die U7 machen“, „zur U7 gehen“. {VISIT.format('U7', number)}"
+    assert say(w, f"erledigt {a} {b}") == said
 
 
 def test_t16_another_plan_about_health(w: World) -> None:
     number = active(w.conn, party(step(due_on=TODAY), step(due_on=TODAY)), health=True)
     a, b = ids(w, number)
     assert say(w, f"erledigt {a}") == "Erledigt: „Laterne basteln“."
-    assert say(w, f"erledigt {b}") == "Erledigt: „Laterne basteln“. Damit ist „Geburtstag Mika“ fertig."
+    assert say(w, f"erledigt {b}") == (
+        f"Erledigt: „Laterne basteln“. Damit ist „Geburtstag Mika“ fertig. {VISIT.format('Geburtstag Mika', number)}"
+    )
 
 
 @pytest.mark.parametrize("health", [False, True])
@@ -1339,9 +1348,15 @@ def changers(source: str, start: str) -> set[str]:
 
 def test_only_the_first_way_in_changes_anything() -> None:
     source = Path(chat_plans.__file__).read_text(encoding="utf-8")
-    assert {"memory.change_step", "memory.set_note", "memory.propose_change", "memory.set_marker", "confirm.ask"} == {
-        c for c in changers(source, "claim") if not c.startswith("chat_facts.")
-    }  # the scan sees the real calls
+    assert {
+        "memory.change_step",
+        "memory.set_note",
+        "memory.propose_change",
+        "memory.set_marker",
+        "confirm.ask",
+        "memory.propose",
+        "memory.share",
+    } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls
     assert changers(source, "show_unseen") == {"memory.set_marker"}  # only that this person has seen it
     for start in ("handle", "after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
@@ -1430,7 +1445,18 @@ def by_hand(source: str) -> list[str]:
 
 
 # No messages: the texts of the two steps of a check-up are only compared, and two notes become one before it is stored.
-NO_MESSAGE = ["_question_after: occasion", "_question_after: occasion", "_note: text", "_note: note"]
+# What a parent has typed just now goes back into a command, and texts are put together to be judged or stored.
+NO_MESSAGE = [
+    *["_question_after: occasion"] * 3,
+    "_note: text",
+    "_note: note",
+    "_wished: text",
+    "_suggest: title",
+    "_suggest: text",
+    "_addition: text",
+    "_add: title",
+    "_plan_visit: title",
+]
 
 
 def test_no_message_is_put_together_by_hand() -> None:

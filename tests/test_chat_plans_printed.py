@@ -10,6 +10,7 @@ import copy
 import re
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ WHO = "ich|beide|offen|der andere|Anna|Jonas|anna|jonas"
 WORDS = "erledigt|streiche|verschiebe|zeig|ja|nein|notiz|antwort|folgetermin|plane|denk|dazu|vorbereiten|gemeinsam"
 # a number or the gap has to follow, so "Antworte ja oder nein" and "ich, beide oder offen" are no commands
 PRINTED = re.compile(
-    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort)(?: \d+:)? (?:…|(?<=: )[^\n]+))"
+    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu)(?: \d+:)? (?:…|(?<=: )[^\n]+)|(?:(?<=: )|(?<=\n))plane [^\n]+)"
     rf"|(?P<move>verschiebe \d+ auf (?:…|[\d.]*\d\b\.?))|(?P<plain>(?:{WORDS}|{WHO})(?: \d+)+))"
 )
 FAR = date(2027, 3, 12)
@@ -76,6 +77,11 @@ def w(tmp_path: Path) -> Iterator[World]:
     c.execute("UPDATE step SET status = 'done' WHERE entry_id = ?", (done,))
     set_status(c, done, "done")
     set_status(c, add(c, plan("Kinotag", steps=(step("Karten holen"),))), "rejected")
+    for member in (M1, M2):  # moss itself makes these private
+        text = f"plane Geschenk für {'Jonas' if member == M1 else 'Anna'} am 2.5."
+        chat.respond(c, member, Inbound(CLI_LOCAL, text), NOW_DT)
+    c.execute("DELETE FROM app_meta WHERE key LIKE 'shown-%'")
+    chat_plans._states.clear()
     yield world
     world.close()
     chat_plans._states.clear()
@@ -137,12 +143,56 @@ def parts(command: str) -> tuple[str, list[int], str]:
 
 
 def about(f: Family, command: str) -> list[str]:
-    """What the numbers of this command are, by its word: plans or steps."""
+    """What the numbers of this command are, by its word: plans or steps. A new plan has only its title."""
+    if command.startswith("plane "):
+        return [re.sub(r"^plane (?:privat )?|(?: am [\d.]+)?(?:: .*)?$", "", command)]
     word, named, _ = parts(command)
-    if word in ("ja", "nein", "zeig", "notiz"):
+    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam"):
         found = [memory.entry(f.conn, f.me, n) for n in named]
         return [memory.label(e.content) for e in found if e is not None]
     return [f.steps()[n][1] for n in named]
+
+
+FILL = {"verschiebe": "12.2.", "folgetermin": "12.2.", "notiz": "Mehr Eis"}
+
+
+def filled(command: str) -> str:
+    """The gap with a real value: a day behind "am", "bis" and "auf", else what the word asks for."""
+    word = command.split()[0]
+    if word in ("plane", "dazu") and not re.search(r"(?:am|bis) …", command):
+        return command.replace("…", "Mehr Eis am 12.2.")
+    return command.replace("…", FILL.get(word, "12.2."))
+
+
+def check_new(f: Family, command: str, plans: dict[int, tuple[memory.Entry, Plan]], before: Kept, why: Any) -> None:
+    """A command that makes something new: it is there, in the right plan, and all else is as before."""
+    word, number = command.split()[0], re.search(r"\d+", command)
+    now, had = f.plans(), {s.id for _, p in plans.values() for s in p.steps}
+    fresh = {n: at for n, at in now.items() if n not in plans}
+    assert len(fresh) == 1, why
+    [(entry, content)] = fresh.values()
+    assert entry.created_by == f.me or word == "dazu", why
+    after = f.kept()
+    if word == "plane":
+        head = re.sub(r"^plane (?:privat )?|(?: am [\d.]+)?(?:: .*)?$", "", command)
+        assert content.title == head and entry.private is (" privat " in command or "Geschenk" in head), why
+        assert {k: after[k] for k in before} == before, why
+        return
+    assert number is not None
+    old, was = plans[int(number[0])]
+    if word == "gemeinsam":
+        assert old.private and not entry.private and int(number[0]) not in now, why
+        assert replace(content, steps=()) == replace(was, steps=()) and after == before, why
+    elif word == "folgetermin":
+        assert content.title == f"Folgetermin: {was.title}" and entry.health and entry.private is old.private, why
+        assert {k: after[k] for k in before} == before, why
+    else:
+        text = re.sub(r"^dazu \d+: | (?:am|bis) [\d.]+$", "", command)
+        assert [s.text for s in content.steps if s.id not in had][-1] == text, why
+        gift = "Geschenk" in text and not old.private
+        assert content.title == (text if gift else f"Ergänzung: {was.title}" if old.status == "active" else was.title)
+        assert entry.private is (old.private or gift) and entry.health >= old.health, why
+        assert {k: after[k] for k in before} == before, why
 
 
 def check(f: Family, command: str) -> None:
@@ -160,7 +210,10 @@ def check(f: Family, command: str) -> None:
     if "…" in command:
         assert dump(f.conn) == whole, why
         if number is not None:  # with the gap filled, the thing with this number changes
-            check(f, command.replace("…", "12.2." if command.startswith("verschiebe") else "Mehr Eis"))
+            check(f, filled(command))
+        return
+    if command.split()[0] in ("plane", "dazu", "folgetermin", "gemeinsam"):
+        check_new(f, command, plans, before, why)
         return
     word, named, rest = parts(command)
     if word in ("ja", "nein", "zeig", "notiz"):
@@ -229,7 +282,12 @@ def check_text(f: Family, text: str, reply: str) -> None:
     m = re.search(r"Meinst du (?:\d+ )?((?:„[^“]*“(?:, )?)+).*? Dann schreib[^:]*: (.+)", reply)
     beside = [(m[2], m[1])] if m is not None else []
     beside += re.findall(r"^(\S+ [\d ]+(?:auf \S+)?): („.*“)$", reply, re.M)
-    beside += [(command, title) for title, command in re.findall(r"zu („[^“]*“): (notiz \d+: …)", reply)]
+    beside += [
+        (command, title) for title, command in re.findall(r"zu („[^“]*“): ((?:notiz|folgetermin) \d+: …)", reply)
+    ]
+    beside += [
+        (command, title) for title, command in re.findall(r"zu („[^“]*“)[ ?:].*((?:dazu|folgetermin) \d+: .*…)", reply)
+    ]
     # a question for a day or a note names the step or the plan somewhere before the command
     beside += [(command, step) for step, command in re.findall(r"^(„[^“]*“) \(„.*(verschiebe \d+ auf …)", reply, re.M)]
     beside += [
@@ -242,7 +300,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     for command, texts in beside:
         for one in printed(command):
             assert about(f, one) == re.findall("„(.+?)“", texts), reply
-    with_gap = {command for command in printed(reply) if "…" in command and re.search(r"\d", command)}
+    with_gap = {command for command in printed(reply) if re.search(r"^(?!plane).*\d.*…", command)}
     assert with_gap <= {one for command, _ in beside for one in printed(command)}, reply  # none without its name
     m = re.search(r"[Ss]chreib (ich[\w, ]*? oder offen) (?:und dahinter|vor)", reply)
     if m is not None:  # every word moss lets the parent choose from works for every step it can mean
@@ -277,6 +335,10 @@ ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.",
        "verschiebe {} auf gestern", "verschiebe {} auf 12.2. um 15 Uhr", "ich {}", "beide {}", "offen {}",
        "der andere {}", "Jonas {}", "zeig {}", "zeig{}", "notiz {}", "notiz {}: Mehr Eis", "notiz {} Mehr Eis",
        "{} erledigt", "{} streichen", "{} auf 12.2.", "{} auf Freitag", "ich mache {}", "Jonas macht {}",
+       "dazu {}: Saft kaufen bis 12.2.", "dazu {}: Saft kaufen", "dazu {} Saft kaufen", "dazu {}: Saft bis gestern",
+       "dazu {}: Geschenk für Jonas bis 12.2.", "dazu {}: Saft bis Freitag", "dazu {}:", "folgetermin {}: 12.2.",
+       "folgetermin {}: gestern", "folgetermin {}: Freitag", "folgetermin {}:", "gemeinsam {}",
+       "notiz {}: Geschenk für Jonas", "notiz {}: Gutschein war gut",
        "ok {}", "nee {}", "Oma {}", "ja {}", "nein {}", "Ja {}.")  # fmt: skip
 TWO = ("erledigt {} {}", "ich {} {}", "beide {} {}", "offen {} {}", "der andere {} {}", "streiche {} {}",
        "erledigt {} oder {}", "verschiebe {} und {} auf morgen", "ja {} {}", "zeig {} {}")  # fmt: skip
@@ -315,7 +377,9 @@ def test_a_whole_proposal_and_a_running_plan_at_once(w: World, who: str, me: int
 @pytest.mark.parametrize("text", ["zeig", "notiz", "notiz Mehr Eis", "streiche", "verschiebe", "streiche den Kuchen",
     "erledigt: Kuchen", "erledigt: Krapfen", "erledigt: Tisch", "streiche den Tisch", "streiche die Krapfen",
     "verschiebe die Krapfen auf 12.2.", "verschiebe den Kuchen auf Freitag", "verschiebe die Krapfen auf bald",
-    "streiche Schnurbelwutz", "streiche Papierkram"])  # fmt: skip
+    "streiche Schnurbelwutz", "streiche Papierkram", "plane", "plane Zoo", "plane Zoo am 12.2.", "plane Zoo am Freitag",
+    "plane Geschenk für Jonas am 12.2.", "plane privat Zoo", "plane Zoo am 12.2.: Karten bis 1.2., Brot",
+    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2."])  # fmt: skip
 def test_without_a_number(w: World, text: str, me: int) -> None:
     f = Family(w, me)
     if SECRET[me] in text:

@@ -610,6 +610,18 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     return None if shared else _named(text, _NOT_CLEAR, reader.parents)
 
 
+def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name]) -> Receivers:
+    """`gift_for` for a text that comes to others which both parents may read already.
+
+    None too if the new text has no word for a present, names nobody who may be a parent and asks for no secret: then it
+    tells nothing that the others do not.
+    """
+    new = _Reader(names).read(text, strict=True)
+    if "G" not in new.kinds and not new.parents() and not _SECRET.search(new.folded):
+        return None
+    return gift_for((*beside, text), names)
+
+
 def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str, day: Sequence[str] = ()) -> Receivers:
     """The same for a part of an answer of Claude: `claim` is its `geschenk_fuer`, with the name of the parent back.
 
@@ -2157,7 +2169,7 @@ def _only_added(
     asked = {_key_text(q) for plan in running.plans for q in plan.questions}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     questions = [(q, gift) for q, gift in marked if _key_text(q) not in asked]
-    title = base.title if base.title.startswith(_EXTENSION) else _EXTENSION + base.title
+    title = base.title if base.title.startswith(EXTENSION) else EXTENSION + base.title
     plan = replace(
         base,
         title=entry_title(title),
@@ -2219,7 +2231,7 @@ def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:
     )
 
 
-_EXTENSION: Final = "Ergänzung: "
+EXTENSION: Final = "Ergänzung: "
 
 
 def _can_change(entry: Entry, today: date, now: int) -> bool:

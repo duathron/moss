@@ -744,6 +744,93 @@ def test_d15_null_control_every_way_to_the_run_is_found(rel: str, plant: str) ->
     assert asks_to_understand(files) == [rel]
 
 
+def releases_by_hand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Every file of `src` but `access.py` that could make an `Engine` with a release of its own.
+
+    Outside of annotations nobody names the class `Engine`, and nobody uses `released` as a keyword, as a text or as the
+    target of an assignment. `type(engine)(...)` and `engine.__class__` lead to the class too. Reading `released` is
+    fine.
+    """
+    bad = []
+    for rel, (text, package) in files.items():
+        if rel == "access.py" or rel.startswith("scripts/"):
+            continue
+        tree = ast.parse(text)
+        names = meanings(text, package)[2]
+        notes = [n.annotation for n in ast.walk(tree) if isinstance(n, ast.arg | ast.AnnAssign) and n.annotation]
+        notes += [n.returns for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.returns]
+        in_notes = {id(n) for note in notes for n in ast.walk(note)}
+        own = {"Engine"} if rel == "brain.py" else set()
+
+        def is_engine(node: ast.AST, names: dict[str, set[str]] = names, own: set[str] = own) -> bool:
+            if isinstance(node, ast.Attribute):
+                return node.attr == "Engine"
+            found = names.get(node.id, set()) if isinstance(node, ast.Name) else set()
+            return any(f.startswith("moss.") and f.endswith((".Engine", ".*")) for f in found) or (
+                isinstance(node, ast.Name) and node.id in own
+            )
+
+        for n in ast.walk(tree):
+            if (
+                (id(n) not in in_notes and is_engine(n))
+                or (isinstance(n, ast.ImportFrom) and any(x.name == "*" for x in n.names))
+                or (isinstance(n, ast.keyword) and n.arg == "released")
+                or (isinstance(n, ast.Constant) and n.value in ("released", "Engine", "__class__"))
+                or (isinstance(n, ast.Attribute) and n.attr == "released" and not isinstance(n.ctx, ast.Load))
+                or (isinstance(n, ast.Attribute) and n.attr == "__class__")
+                or (isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and ast.unparse(n.func.func) == "type")
+            ):
+                bad.append(rel)
+                break
+    return sorted(bad)
+
+
+def test_d15_only_access_py_makes_an_engine_and_says_released() -> None:
+    assert releases_by_hand(shipped()) == []
+
+
+@pytest.mark.parametrize("rel", ["chat.py", "thinking.py", "brain.py", "__main__.py"])
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n",
+        "from moss.brain import Engine\nx = Engine(door=door, released=True, health=health, wall=wall)\n",
+        "from moss.brain import Engine as E\nx = E(door, True, health, wall)\n",
+        "from moss.brain import Engine\nmake = Engine\nx = make(door, True, health, wall)\n",
+        "from moss import brain\nx = brain.Engine(door, True, health, wall)\n",
+        "from moss import brain as b\nx = b.Engine(door, True, health, wall)\n",
+        "import moss.brain\nx = moss.brain.Engine(door, True, health, wall)\n",
+        "from moss.chat_facts import Engine as E\nx = E(door, True, health, wall)\n",
+        "from functools import partial\nfrom moss.brain import Engine\nx = partial(Engine, door, True)\n",
+        "from moss.brain import *\nx = Engine(door, True, health, wall)\n",
+        "import dataclasses\nx = dataclasses.replace(engine, released=True)\n",
+        "from dataclasses import replace as r\nx = r(engine, released=True)\n",
+        "from dataclasses import replace\nx = replace(engine, **{'released': True})\n",
+        "import copy\nx = copy.replace(engine, released=True)\n",
+        "x = engine.__replace__(released=True)\n",
+        "object.__setattr__(engine, 'released', True)\n",
+        "engine.released = True\n",
+        "x = type(engine)(door, True, health, wall)\n",
+        "x = engine.__class__(door, True, health, wall)\n",
+        "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n",
+    ],
+)
+def test_d15_null_control_every_engine_made_by_hand_is_found(rel: str, plant: str) -> None:
+    files = shipped()
+    text, package = files.get(rel, ("", ("moss",)))
+    files[rel] = (text + "\n" + plant, package)
+    assert releases_by_hand(files) == [rel]
+
+
+def test_d15_an_engine_may_be_handed_on_and_asked() -> None:
+    fine = (
+        "from moss.brain import Engine\n"
+        "def think(engine: Engine | None) -> Engine | None:\n"
+        "    return engine if engine is not None and engine.released else None\n"
+    )
+    assert releases_by_hand(shipped() | {"thinking.py": (fine, ("moss",))}) == []
+
+
 def users_of_measuring_scripts(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     """Every file that names a measuring script other than itself, wherever the word stands.
 

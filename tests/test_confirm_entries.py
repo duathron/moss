@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
@@ -922,3 +922,220 @@ def test_a_reminder_forgotten_between_claim_and_read_is_skipped(w: World, nudge:
     assert len(fired) == 1
     assert len(sent) == 1 and ("Zweite" if fired == ["1"] else "Erste") in sent[0].text
     assert result == (0 if nudge else 1, 0)
+
+
+# V8: every result says what it was about, with the numbers
+
+
+def about(w: World, text: str, delay: int = 0, member: int = M1) -> tuple[Any, ...]:
+    got = confirm.answer(w.conn, member, text, NOW + delay)
+    return got.outcome, got.about, got.entry_id, got.step_id
+
+
+LATE = 601
+FEST, OMA, ROSE = 1, 2, 3  # the numbers of `family`
+
+
+def family(w: World) -> None:
+    """A running plan whose steps have the numbers 1 and 2, a person, and a word that nobody has answered."""
+    assert [active(w.conn, plan()), active(w.conn, person("Oma Muster")), add(w.conn, Word("Rose"))] == [1, 2, 3]
+    put_row(w.conn, 7, None)
+
+
+TARGETS: dict[str, tuple[str, dict[str, Any], tuple[Any, ...], str, str]] = {
+    "word": ("activate", {"entry_id": ROSE}, ("word", ROSE, None), "activated", "rejected"),
+    "forget a person": ("forget", {"entry_id": OMA}, ("entry", OMA, None), "forgotten", "kept"),
+    "forget a word": ("forget", {"entry_id": ROSE}, ("word", ROSE, None), "forgotten", "kept"),
+    "forget a reminder": ("forget", {"reminder_id": 7}, ("alarm", None, None), "forgotten", "kept"),
+    "step": ("drop", {"step_id": 2}, ("step", FEST, 2), "step_changed", "kept"),
+}
+
+
+@pytest.mark.parametrize("name", list(TARGETS))
+@pytest.mark.parametrize("text", ["ja", "nein", "Hallo", "late ja", "late nein", "disabled"])
+def test_v8_every_answer_to_a_question_has_its_kind_and_numbers(w: World, name: str, text: str) -> None:
+    family(w)
+    action, target, expected, yes, no = TARGETS[name]
+    ask(w, action, **target)
+    if text == "disabled":
+        w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
+    outcome = {"ja": yes, "nein": no, "Hallo": "dropped", "disabled": "entry_failed"}.get(text, "entry_expired")
+    word = "ja" if text == "disabled" else text.removeprefix("late ")
+    assert about(w, word, delay=LATE if text.startswith("late") else 0) == (outcome, *expected)
+
+
+# action -> the target, the table and entry to break, and what is still known without the entry
+BROKEN: dict[str, tuple[dict[str, int], str, int, tuple[Any, ...]]] = {
+    "forget": ({"entry_id": OMA}, "fact", OMA, ("entry", OMA, None)),
+    "drop": ({"step_id": 2}, "plan", FEST, ("step", None, 2)),
+    "activate": ({"entry_id": 4}, "plan", 4, ("entry", 4, None)),
+}
+DAMAGE = {
+    "gone": "DELETE FROM {table} WHERE entry_id = {number}",
+    "no day": "UPDATE {table} SET {day} = 'gestern' WHERE entry_id = {number}",
+    "no text": "UPDATE {table} SET {text} = CAST(x'ff' AS TEXT) WHERE entry_id = {number}",
+}
+
+
+def asked_about_a_damaged_entry(w: World, action: str, how: str) -> None:
+    family(w)
+    assert add(w.conn, plan()) == 4
+    target, table, number, _ = BROKEN[action]
+    ask(w, action, **target)
+    day, text = ("born_on", "name") if table == "fact" else ("target_on", "title")
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute("PRAGMA foreign_keys = OFF")  # the steps stay behind
+    w.conn.execute(DAMAGE[how].format(table=table, number=number, day=day, text=text))
+    w.conn.execute("PRAGMA foreign_keys = ON")
+
+
+def reply(w: World, text: str) -> confirm.Answer:
+    """`late ja` comes too late, `disabled ja` from a member who is no longer active."""
+    if text.startswith("disabled"):
+        w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
+    return confirm.answer(w.conn, M1, text.split(" ")[-1], NOW + (LATE if text.startswith("late") else 0))
+
+
+OTHERS = {"Hallo": "dropped", "Pause": "dropped", "late ja": "entry_expired", "late nein": "entry_expired"}
+OTHERS |= {"late Hallo": "dropped", "disabled ja": "entry_failed", "disabled nein": "entry_failed"}
+FREE = [(a, t, o) for a in BROKEN for t, o in OTHERS.items()] + [("forget", "nein", "kept"), ("drop", "nein", "kept")]
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+def test_v8_a_damaged_entry_locks_nobody_out(w: World, how: str, action: str, text: str, outcome: str) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    assert reply(w, text).outcome == outcome
+    assert (questions(w), w.conn.in_transaction) == (0, False)
+    assert confirm.answer(w.conn, M1, "Hallo", NOW).outcome == "none"
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(
+    ("action", "text"), [("forget", "ja"), ("drop", "ja"), ("activate", "ja"), ("activate", "nein")]
+)
+def test_v8_only_the_act_itself_fails_on_a_damaged_entry(w: World, how: str, action: str, text: str) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    before = w.reader.execute("SELECT id, status FROM entry").fetchall()
+    with pytest.raises((TypeError, ValueError, sqlite3.OperationalError)):
+        reply(w, text)
+    assert w.reader.execute("SELECT id, status FROM entry").fetchall() == before
+    assert (questions(w), w.conn.in_transaction) == (1, False)
+    assert confirm.answer(w.conn, M1, "Hallo", NOW).outcome == "dropped"
+    assert questions(w) == 0
+
+
+@pytest.mark.parametrize("how", list(DAMAGE))
+@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+def test_v8_a_damaged_entry_leaves_what_the_question_knew(
+    w: World, how: str, action: str, text: str, outcome: str
+) -> None:
+    asked_about_a_damaged_entry(w, action, how)
+    got = reply(w, text)
+    assert (got.about, got.entry_id, got.step_id) == BROKEN[action][3]
+
+
+def test_v8_nothing_is_done_after_an_error_that_ended_the_transaction(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = active(w.conn, person())
+    ask(w, "forget", entry_id=number)
+    real = memory.entry
+
+    def full(conn: sqlite3.Connection, viewer: int, entry_id: int) -> memory.Entry | None:
+        monkeypatch.setattr(memory, "entry", real)  # only the first read fails
+        conn.execute("ROLLBACK")  # what SQLite does by itself after some errors
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(memory, "entry", full)
+    with pytest.raises(sqlite3.OperationalError):
+        confirm.answer(w.conn, M1, "ja", NOW)
+    assert (status(w, number), questions(w)) == ("active", 1)
+
+
+def test_v8_the_other_results_of_a_step(w: World) -> None:
+    number = active(w.conn, plan(steps=(step("A"), step("B"))))
+    ask(w, "move", step_id=1, due_on=TODAY)
+    assert about(w, "ja", delay=0) == ("step_changed", "step", number, 1)
+    ask(w, "move", step_id=1, due_on=TODAY)
+    w.conn.execute("UPDATE question SET new_due = '2027-01-14'")
+    assert about(w, "ja") == ("step_past", "step", number, 1)
+    ask(w, "done", step_id=1)
+    memory.change_step(w.conn, M2, 1, "done", NOW)
+    assert about(w, "ja") == ("entry_failed", "step", number, 1)
+    ask(w, "done", step_id=2)
+    assert about(w, "ja") == ("step_finished", "step", number, 2)
+
+
+def test_v8_a_numbered_answer_has_its_number_whatever_comes_out(w: World) -> None:
+    yes, no, past, word = (add(w.conn, c) for c in (plan(), plan(), plan(target_on=TODAY - timedelta(1)), Word("Rose")))
+    ask(w, "forget", entry_id=yes)  # the lost question does not take the place of the answered number
+    got = confirm.answer(w.conn, M1, f"ja {no}", NOW)
+    assert (got.lost, got.about, got.entry_id) == ("forget", "entry", no)
+    assert about(w, f"nein {yes}") == ("rejected", "entry", yes, None)
+    assert about(w, f"ja {yes}") == ("not_open", "entry", yes, None)
+    assert about(w, f"ja {past}") == ("entry_past", "entry", past, None)
+    assert about(w, f"nein {word}") == ("rejected", "word", word, None)
+    assert about(w, f"ja {word}") == ("not_open", "word", word, None)
+    assert about(w, "ja 999") == ("not_open", "entry", 999, None)
+
+
+@pytest.mark.parametrize("content", [plan("Geschenk"), Word("Halskette")])
+@pytest.mark.parametrize("word", ["ja", "nein"])
+def test_v8_a_foreign_private_number_gives_nothing_away_in_any_field(w: World, content: Any, word: str) -> None:
+    secret = add(w.conn, content, private=True)
+    replies = [dataclasses.asdict(confirm.answer(w.conn, M2, f"{word} {n}", NOW)) for n in (secret, 999)]
+    assert [r.pop("entry_id") for r in replies] == [secret, 999]  # only what the person has typed
+    assert replies[0] == replies[1]
+
+
+@pytest.mark.parametrize(
+    ("text", "delay", "outcome"),
+    [
+        ("ja", 1, "saved"),
+        ("nein", 1, "discarded"),
+        ("Hallo", 1, "dropped"),
+        ("ja", LATE, "expired"),
+        ("two questions", 1, "failed"),
+    ],
+)
+def test_v8_an_answer_to_an_offer_is_about_a_reminder(w: World, text: str, delay: int, outcome: str) -> None:
+    say(w, SENTENCE)
+    if text == "two questions":
+        ask(w, "activate", entry_id=add(w.conn, plan()))
+    assert about(w, "ja" if outcome == "failed" else text, delay=delay) == (outcome, "alarm", None, None)
+
+
+def test_v8_a_saved_answer_has_the_text_of_the_stored_row_and_the_others_have_none(w: World) -> None:
+    say(w, SENTENCE)
+    got = confirm.answer(w.conn, M1, "ja", NOW + 1)
+    ((_, text, due_at),) = w.reminders()
+    assert (got.outcome, got.text, got.due_at) == ("saved", text, due_at)
+    assert "Zahnarzt" in text and "Zahnarzt" not in repr(got)
+    for reply, delay in (("nein", 1), ("Hallo", 1), ("ja", LATE)):
+        say(w, SENTENCE)
+        assert confirm.answer(w.conn, M1, reply, NOW + delay).text is None
+
+
+def test_v8_an_offer_whose_time_is_over_is_about_a_reminder(w: World) -> None:
+    say(w, SENTENCE)
+    w.conn.execute("UPDATE pending SET due_at = ?", (NOW,))
+    assert about(w, "ja", delay=1) == ("past", "alarm", None, None)
+
+
+def test_v8_a_message_that_answers_nothing_is_about_nothing(w: World) -> None:
+    add(w.conn, plan())
+    assert about(w, "ja") == about(w, "Hallo") == ("none", None, None, None)
+
+
+def test_v8_no_number_shows_in_the_repr(w: World) -> None:
+    family(w)
+    ask(w, "drop", step_id=2)
+    got = confirm.answer(w.conn, M1, "ja", NOW)
+    assert "entry_id" not in repr(got) and "step_id" not in repr(got)
+
+
+def test_v8_unseen_is_a_result_that_nothing_produces_yet() -> None:
+    assert "unseen" in get_args(confirm.EntryOutcome)
+    source = Path(confirm.__file__).read_text(encoding="utf-8")
+    assert source.count('"unseen"') == 1  # the check comes with the marker `shown-…`

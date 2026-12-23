@@ -7,7 +7,10 @@ Status: early setup, no usable code yet.
 
 ## Principles
 
-- Runs locally. The language model runs on a machine in the home network; code is the fallback.
+- Runs locally. No language model is connected yet: moss understands messages with its own rules and opens no
+  connection for that.
+- Planned: Claude over the API for messages the rules do not understand, behind a filter that runs on the device and
+  replaces names before anything is sent.
 - The model never writes on its own: every change is confirmed in code before it is stored.
 - This repository holds code only. No real names, phone numbers, appointments or messages, ever.
   Tests and examples use synthetic data only.

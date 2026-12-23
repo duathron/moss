@@ -4,9 +4,6 @@ This file imports nothing of `moss.claude`, `moss.brain` or `llm_world`. The mod
 `test_release_gate.py` binds it to the model of the door. The prompt hash is any hash: nothing makes one yet.
 """
 
-import json
-import os
-from pathlib import Path
 from typing import Any
 
 from moss.release import JUDGE_SHA256, src_sha256
@@ -53,15 +50,3 @@ def valid_artifact(src: str | None = None, **over: Any) -> dict[str, Any]:
     }
     art.update(over)
     return art
-
-
-def write_artifact(folder: Path, raw: bytes | None = None, name: str = "release.json") -> Path:
-    """Write `raw` (default: the valid artifact) as a 0600 file in `folder`; the path."""
-    path = folder / name
-    data = json.dumps(valid_artifact()).encode("utf-8") if raw is None else raw
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    return path

@@ -3,15 +3,16 @@
 import sqlite3
 from collections.abc import Iterator
 from datetime import date
+from itertools import permutations
 from pathlib import Path
 
 import pytest
-from confirm_world import M2, NOW, World
-from memory_world import active, add, person, set_status
+from confirm_world import M1, M2, NOW, World
+from memory_world import active, add, person, plan, set_status
 
 from moss import family, memory
 from moss.memory import Fact, Word
-from moss.privacy import Filtered, Name, Piece, is_health, outgoing
+from moss.privacy import Filtered, Name, NotSent, Piece, is_health, outgoing
 
 
 @pytest.fixture
@@ -21,14 +22,24 @@ def w(tmp_path: Path) -> Iterator[World]:
     world.close()
 
 
-def placeholders(conn: sqlite3.Connection, text: str) -> dict[str, int]:
+def sent(conn: sqlite3.Connection, text: str) -> Filtered:
     """What the real filter makes of one message with the list of this moment."""
     names, plain_words = family.for_filter(conn)
     pieces = [Piece(text=text, private=False, health=False, creator=1)]
     today = date(2027, 1, 15)
-    sent = outgoing("verstehen", pieces, names=names, plain_words=plain_words, asked_by=1, today=today, birthday=None)
-    assert isinstance(sent, Filtered), sent
-    return sent.counts
+    result = outgoing("verstehen", pieces, names=names, plain_words=plain_words, asked_by=1, today=today, birthday=None)
+    assert not isinstance(result, NotSent), result
+    return result
+
+
+def placeholders(conn: sqlite3.Connection, text: str) -> dict[str, int]:
+    return sent(conn, text).counts
+
+
+def assert_empty(error: BaseException) -> None:
+    """The error says nothing about the family, also not in what a debugger or a log could find behind it."""
+    assert str(error) == "family list unusable"
+    assert error.__context__ is None and error.__cause__ is None
 
 
 # F4: every kind, every role, nicknames, date of birth, proposed entries
@@ -84,8 +95,7 @@ def test_f4_an_unknown_kind_or_role_is_an_error_and_there_is_no_list(w: World, k
     assert len(memory.names(w.conn)) == 2  # memory hands it on: the error is this function's
     with pytest.raises(ValueError) as info:
         family.for_filter(w.conn)
-    assert str(info.value) == "unknown kind or role"
-    assert info.value.__cause__ is None and info.value.__suppress_context__ is True
+    assert_empty(info.value)
 
 
 # F35: nothing is remembered between two messages
@@ -107,3 +117,136 @@ def test_f35_a_word_that_is_no_name_counts_at_once_and_so_does_taking_it_back(w:
     assert placeholders(w.conn, text) == {}
     assert memory.forget(w.conn, M2, entry_id=number)
     assert placeholders(w.conn, text) == {"UNBEKANNT": 1}
+
+
+# Words the parents answered: "ja" is an ordinary word, "nein" is a name. In doubt it stays hidden.
+
+
+def answer(w: World, member_id: int, word: str, *, is_name: bool) -> None:
+    number = add(w.conn, Word(word), by=member_id)
+    decide = memory.reject if is_name else memory.activate
+    assert decide(w.conn, member_id, number, NOW).outcome == ("rejected" if is_name else "activated")
+
+
+@pytest.mark.parametrize("name_first", [True, False])
+@pytest.mark.parametrize(
+    ("name", "word"),
+    [
+        (a, b)
+        for pair in [("Goessmann", "Gößmann"), ("Joerg", "Jörg"), ("Oezlem", "Özlem")]
+        for a, b in permutations(pair)
+    ],
+)
+def test_f35_a_name_of_one_parent_is_never_an_ordinary_word_in_another_spelling(
+    w: World, name: str, word: str, name_first: bool
+) -> None:
+    answers = [(M1, name, True), (M2, word, False)]
+    for member_id, spelling, is_name in answers if name_first else reversed(answers):
+        answer(w, member_id, spelling, is_name=is_name)
+    assert memory.plain_words(w.conn) == (word,)  # memory compares in another form: this function has to see it
+    names, plain_words = family.for_filter(w.conn)
+    assert ([n.name for n in names], plain_words) == ([name], ())
+    assert [sent(w.conn, f"Kuchen für {x}").texts for x in (name, word)] == [("Kuchen für PERSON_1",)] * 2
+
+
+@pytest.mark.parametrize("fact", [person("Joerg"), person("Mimi", nicknames=("Joerg",))])
+def test_f35_a_stored_name_or_nickname_is_never_an_ordinary_word(w: World, fact: Fact) -> None:
+    active(w.conn, fact)
+    answer(w, M1, "Jörg", is_name=False)
+    answer(w, M1, "Quimbel", is_name=False)
+    assert family.for_filter(w.conn)[1] == ("Quimbel",)
+    assert placeholders(w.conn, "Kuchen für Jörg") == {"KIND": 1}
+
+
+@pytest.mark.parametrize("word", ["Stark", "Lang", "Will", "Kurz"])
+def test_d9_a_word_confirmed_as_a_name_is_replaced_also_where_it_could_be_a_word(w: World, word: str) -> None:
+    text = f"{word} kommt morgen"
+    assert sent(w.conn, text).texts == (text,)  # at the start of a sentence it is an ordinary word
+    answer(w, M1, word, is_name=True)
+    assert family.for_filter(w.conn) == ((Name("person", word, (), "andere", None),), ())
+    assert sent(w.conn, text).texts == ("PERSON_1 kommt morgen",)
+    assert sent(w.conn, f"Morgen kommt {word}").texts == ("Morgen kommt PERSON_1",)
+
+
+def test_d9_the_price_an_ordinary_word_that_is_also_a_name_is_replaced_too(w: World) -> None:
+    for word in ("Lang", "Will"):
+        answer(w, M1, word, is_name=True)
+    assert sent(w.conn, "Lang schlafen").texts == ("PERSON_1 schlafen",)
+    assert sent(w.conn, "ich will lang schlafen").texts == ("ich PERSON_1 PERSON_2 schlafen",)
+    assert sent(w.conn, "eine lange Reise").texts == ("eine lange Reise",)
+
+
+def test_d9_a_word_the_list_already_covers_does_not_blur_who_is_meant(w: World) -> None:
+    active(w.conn, person("Lena Stark"))
+    active(w.conn, person("Anna-Mia", nicknames=()))
+    for word in ("Lena", "Leni", "Stark", "Lenas", "Anna-Mia"):
+        answer(w, M1, word, is_name=True)
+    names, _ = family.for_filter(w.conn)
+    assert [n.name for n in names] == ["Lena Stark", "Anna-Mia"]
+    assert placeholders(w.conn, "Kuchen für Lena") == {"KIND": 1}
+
+
+def test_d9_two_spellings_of_one_name_are_one_entry(w: World) -> None:
+    answer(w, M1, "Goessmann", is_name=True)
+    answer(w, M2, "Gößmann", is_name=True)
+    assert [n.name for n in family.for_filter(w.conn)[0]] == ["Goessmann"]
+
+
+def test_d9_an_open_question_about_a_word_is_neither_a_name_nor_an_ordinary_word(w: World) -> None:
+    add(w.conn, Word("Quimbel"))
+    assert family.for_filter(w.conn) == ((), ())
+    assert placeholders(w.conn, "Kuchen für Quimbel") == {"UNBEKANNT": 1}
+
+
+# Damaged rows: a shorter list would let a name out, so there is no list at all
+
+DAMAGE = {
+    "status": "UPDATE entry SET status = 'lost' WHERE id = :n",
+    "entry gone": "DELETE FROM entry WHERE id = :n",
+    "content gone": "DELETE FROM {table} WHERE entry_id = :n",
+    "kind of the entry": "UPDATE entry SET kind = 'stock' WHERE id = :n",
+    "no text": "UPDATE {table} SET {column} = '' WHERE entry_id = :n",
+    "marks only": "UPDATE {table} SET {column} = char(769) || char(8203) WHERE entry_id = :n",
+    "broken UTF-8": "UPDATE {table} SET {column} = CAST(x'526f7365ff' AS TEXT) WHERE entry_id = :n",
+}
+DAMAGE_OF_A_NAME = {
+    "a person as a circumstance": "UPDATE fact SET kind = 'circumstance' WHERE entry_id = :n",
+    "empty nickname": "UPDATE fact SET nicknames = 'Leni' || char(10) WHERE entry_id = :n",
+    "date of birth": "UPDATE fact SET born_on = 'Rose' WHERE entry_id = :n",
+}
+
+
+@pytest.mark.parametrize(
+    ("content", "damage"),
+    [(c, d) for c in ("fact", "word", "called") for d in DAMAGE] + [("fact", d) for d in DAMAGE_OF_A_NAME],
+)
+def test_damaged_rows_give_no_list_and_an_error_without_content(w: World, content: str, damage: str) -> None:
+    active(w.conn, person("Mimi"))
+    number = add(w.conn, person("Lena") if content == "fact" else Word("Lena"))
+    set_status(w.conn, number, "rejected" if content == "called" else "active")
+    family.for_filter(w.conn)
+    for trigger in w.conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+        w.conn.execute(f"DROP TRIGGER {trigger[0]}")
+    w.conn.execute("PRAGMA ignore_check_constraints = ON")
+    w.conn.execute("PRAGMA foreign_keys = OFF")
+    table, column = ("fact", "name") if content == "fact" else ("word", "word")
+    change = (DAMAGE | DAMAGE_OF_A_NAME)[damage].format(table=table, column=column)
+    assert w.conn.execute(change, {"n": number}).rowcount == 1
+    with pytest.raises(ValueError) as info:
+        family.for_filter(w.conn)
+    assert_empty(info.value)
+
+
+def test_a_closed_database_is_the_same_error(tmp_path: Path) -> None:
+    conn = sqlite3.connect(tmp_path / "x.db")
+    conn.close()
+    with pytest.raises(ValueError) as info:
+        family.for_filter(conn)
+    assert_empty(info.value)
+
+
+def test_a_circumstance_and_finished_or_rejected_plans_are_no_damage(w: World) -> None:
+    active(w.conn, Fact("circumstance", "Betreuung springt selten jemand ein"))
+    set_status(w.conn, add(w.conn, plan()), "done")
+    set_status(w.conn, add(w.conn, plan("Fasching")), "rejected")
+    assert family.for_filter(w.conn) == ((), ())

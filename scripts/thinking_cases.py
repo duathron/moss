@@ -10,6 +10,8 @@ answer counts only for exactly the request it was given to; the others are repor
 
 `--real` asks Claude for the answers that are missing there, and only the owner starts it. Before each call it stops
 if this one could lift the sum of all calls in the file over `CAP`. The same command goes on where it stopped.
+For now every real run stops at its first call with the reason "date", sends nothing and costs nothing: the situations
+have fixed days, and the door sends only for today or yesterday. A way for measuring with invented data comes later.
 
 Without an option, for each situation it shows the texts as they would leave, the ages, the birthday
 field, and what stays here: the texts the filter holds back and the words it hides because it does not know them.

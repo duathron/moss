@@ -1223,6 +1223,27 @@ def test_f22_on_such_a_day_a_named_receiver_stays_named() -> None:
     assert thought.step_gifts == ((JONAS,), UNCLEAR)
 
 
+@pytest.mark.parametrize("day", ["Geburtstag von Mika planen. Jonas hat Spätschicht.", "Mikas Geburtstag"])
+@pytest.mark.parametrize("where", ["order", "letter", "occasion", "titel", "anlass"])
+def test_f22_the_feast_of_a_child_keeps_its_presents_shared(where: str, day: str) -> None:
+    def marks(text: str) -> tuple[Any, ...]:
+        steps = [step("Geschenke einpacken", geschenk_fuer=ELSE), step("Tisch bestellen")]
+        answer = {"titel": "Nachmittag", "anlass": "Nachmittag", "schritte": steps}
+        said = {} if where in answer else {where: text}
+        back = thinking.bring_back(
+            send("Mika und Jonas"), plan_answer(**answer | ({} if said else {where: text})), TODAY
+        )
+        assert back is not None
+        thought = thinking.read_plan(back, replace(THEATER, **({"order": ""} | said)), NAMES, TODAY)
+        assert thought is not None
+        return thought.step_gifts
+
+    assert marks(day) == (SHARED, SHARED)
+    assert marks("Geburtstag von Jonas planen. Mika hat Turnen.") == (UNCLEAR, SHARED)
+    assert marks("Geburtstag von Mika und Jonas planen.") == (UNCLEAR, SHARED)
+    assert marks("Geburtstag am Samstag planen. Jonas hat Spätschicht.") == (UNCLEAR, SHARED)
+
+
 def test_f22_mama_may_be_the_one_of_the_day() -> None:
     steps = [step("Mama ablenken"), step("Kette abholen", geschenk_fuer="ELTERNTEIL_1")]
     thought = good(titel="Feier", anlass="Geburtstag von ELTERNTEIL_1", schritte=steps)

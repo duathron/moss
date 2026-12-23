@@ -18,6 +18,7 @@ invalid; after that a bad step, question or idea costs only itself and is counte
 import re
 import sqlite3
 import unicodedata
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -416,6 +417,10 @@ _WEDDING: Final = re.compile(
     r"\w+hochzeit|\b(?:silbern|golden)\w* hochzeit|hochzeitsjub"
 )  # unless it is that of others
 _DAY_OF_MOTHERS: Final = re.compile(r"muttertag|vatertag|geburtstag (?:von )?(?:der|des|dem|vom) (?:frau|mann)")
+# The marks around a word for a feast: "," any other sign, ";" the end of a sentence, "v" for "von", "d" a number. The
+# feast is that of somebody else only if such a name stands right there. Who is listed with it or follows it counts too
+_THEIRS_BEHIND: Final = re.compile(r"[vF]?N(?:,?A?,?[Fvwd]{0,2}[PNU])*")
+_THEIRS_BEFORE: Final = re.compile(r"(?:[PNU][Fvw]?[A,]+)*N(?:[wvd]|d;)?$")  # "Mikas 5. Geburtstag"
 _PARENTS_DAY: Final = re.compile(rf"{_DAY_OF_MOTHERS.pattern}|{_DAY_OF_BOTH.pattern}")  # without a name too
 _ANYBODY: Final = re.compile(rf"[dm]ich|[dm]ir|frau|herrn?|mann|beiden?|{_WHOSE}")  # "für dich": may be a parent
 
@@ -436,6 +441,14 @@ def _surname(name: str) -> str:
     return _fold(words[-1]) if words else ""
 
 
+def _near_mark(kind: str, word: str) -> str:
+    if kind in "Aw" and not any(map(str.isalnum, word)):
+        return ","
+    if word.isdigit():
+        return "d"
+    return ";" if kind == "S" else "v" if word in ("von", "vom") else kind
+
+
 class _Text:
     """One text as marks: P a parent, N somebody else on the list, G a word for a present, F "für", A "und" or a comma,
     S a full stop and the like, w any other word, U an unknown one while a parent is missing on the list.
@@ -443,10 +456,27 @@ class _Text:
     `who` has the parents a P may be, empty if the word does not say. A U may be a parent as well.
     """
 
-    def __init__(self, marks: Sequence[tuple[str, frozenset[Name]]], folded: str) -> None:
+    def __init__(self, marks: Sequence[tuple[str, frozenset[Name]]], folded: str, starts: Sequence[int]) -> None:
         self.kinds = "".join(kind for kind, _ in marks)
         self.who = [who for _, who in marks]
         self.folded = folded
+        self.starts = starts  # where each mark begins in `folded`
+
+    def is_feast_of_somebody_else(self) -> bool:
+        """Does every word for a feast belong to a listed non-parent, with no parent within two words of it?"""
+        words = map(self._word, self.starts, [*self.starts[1:], len(self.folded) + 1], strict=True)
+        around = "".join(map(_near_mark, self.kinds, words, strict=True))
+        for feast in _DAY_OF_ONE.finditer(self.folded):
+            first, last = (bisect_right(self.starts, at) - 1 for at in (feast.start(), feast.end() - 1))
+            before, inside, behind = around[:first], around[first : last + 1], around[last + 1 :]
+            theirs = [m[0] for m in (_THEIRS_BEFORE.search(before), _THEIRS_BEHIND.match(behind)) if m]
+            near = re.sub("[A,;]", "", before)[-2:] + inside + re.sub("[A,;]", "", behind)[:2] + "".join(theirs)
+            if set(near) & {"P", "U"} or not (theirs or "N" in inside):
+                return False
+        return True
+
+    def _word(self, start: int, end: int) -> str:
+        return self.folded[start:end].strip()
 
     def parents(self) -> list[frozenset[Name]]:
         return [who for kind, who in zip(self.kinds, self.who, strict=True) if kind in "PU"]
@@ -509,6 +539,7 @@ class _Reader:
             at += len(word) + 1
         joined = " ".join(folded)
         marks: list[tuple[str, frozenset[Name]]] = []
+        places: list[int] = []
         for m in self._mark.finditer(joined):
             kind, form, who = m.lastgroup, m["listed"], frozenset[Name]()
             if kind == "listed":
@@ -518,14 +549,16 @@ class _Reader:
             elif kind is None:
                 kind = "U" if self._may_be_a_parent(tokens, starts[m.start()], strict) else "w"
             marks.append((kind, who))
+            places.append(m.start())
             if kind == "G" and re.match(r"mam[ai]|pap[ai]|partner", m[0]):  # "Papageschenk"
                 marks.append(("P", who))
+                places.append(m.start())
         kinds = "".join(kind for kind, _ in marks).replace("E", "P")
         behind = {i for m in _RECEIVERS.finditer(kinds) for i in range(*m.span())}
         for i, (kind, who) in enumerate(marks):
             if kind == "E":
                 marks[i] = ("w" if letter and i not in behind else "P", who)
-        return _Text(marks, joined)
+        return _Text(marks, joined, places)
 
     def _may_be_a_parent(self, tokens: Sequence[str], i: int, strict: bool) -> bool:
         before = tokens[i - 1]  # in front of the first word that is the last "!"
@@ -591,14 +624,17 @@ def _judged(reader: _Reader, text: _Text, claim: str) -> Receivers:
 def _whose_day(reader: _Reader, texts: Iterable[_Text]) -> frozenset[Name] | None:
     """The parents whose own day one of these texts names; empty if moss cannot say whose, None if there is no such day.
 
-    A parent and a birthday or a feast in one text are enough, whoever celebrates: then only the giver may know.
+    A parent and a birthday or a feast in one text are enough: then only the giver may know. Only a feast that clearly
+    belongs to somebody else ("Geburtstag von Mika", "Mikas Geburtstag") is not the parent's.
     """
     found: set[frozenset[Name]] = set()
     for text in texts:
         who = text.parents()
         if _DAY_OF_BOTH.search(text.folded) or (_WEDDING.search(text.folded) and (who or "N" not in text.kinds)):
             found.add(frozenset(reader.parents))
-        elif _DAY_OF_MOTHERS.search(text.folded) or (who and _DAY_OF_ONE.search(text.folded)):
+        elif _DAY_OF_MOTHERS.search(text.folded) or (
+            who and _DAY_OF_ONE.search(text.folded) and not text.is_feast_of_somebody_else()
+        ):
             found.add(who[0] if len(set(who)) == 1 else frozenset())
     if not found:
         return None
@@ -791,12 +827,18 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
 
 
 def read_ideas(
-    back: Mapping[str, Any], known: Mapping[int, Known], calendar: Sequence[Event], names: Sequence[Name], today: date
+    back: Mapping[str, Any],
+    known: Mapping[int, Known],
+    calendar: Sequence[Event],
+    names: Sequence[Name],
+    today: date,
+    is_there: Callable[[Idea], bool] = lambda idea: False,
 ) -> tuple[tuple[Idea, ...], Mapping[str, int]]:
     """The ideas in an answer of "wochenausblick" that stay, and how many fell away for which reason.
 
-    `known` has the plans under the numbers of their texts. A repeat takes none of the three places, and neither does
-    the same idea a second time. A birthday in the `calendar` on the day of the idea counts like one in its title.
+    `known` has the shared plans under the numbers of their texts; `is_there` also looks at those of the giver. A repeat
+    takes none of the three places, and neither does the same idea a second time. A birthday in the `calendar` on the
+    day of the idea counts like one in its title.
     """
     kept: list[Idea] = []
     dropped: Counter[str] = Counter()
@@ -814,7 +856,7 @@ def read_ideas(
         idea = Idea(title, occasion, _KINDS[raw["art"]], day, why_now, raw["gleich_wie"], gift)
         # only the same title: two ideas for one occasion are two
         before = {-n: Known(k.title, k.occasion, k.day, None, "planned") for n, k in enumerate(kept, 1)}
-        if is_repeat(idea, {**known, **before}):
+        if is_repeat(idea, {**known, **before}) or is_there(idea):
             dropped["repeat"] += 1
         elif gift == UNCLEAR:  # no parent asked for it, so there is nobody it may be shown to
             dropped["unclear"] += 1
@@ -1374,13 +1416,15 @@ def _store_plan(
     texts: Sequence[str],
     words: Sequence[str],
     now: int,
+    has: Callable[[int, Plan], bool] = lambda giver, plan: False,
 ) -> Result:
     """Store what Claude proposes, all of it or nothing: the shared plan, the private parts, the unknown words.
 
     `writer` asked for it (None: nobody did). `private_to`: the whole plan is for this parent alone. Otherwise a plan
     that is a present as a whole goes to the one who gives it, and so do the present parts of a shared plan; the giver
     is the parent who does not get it, and as long as moss does not know who that is, the one who wrote. Without either
-    the parts fall away. `old` is an open proposal that this one replaces.
+    the parts fall away. `old` is an open proposal that this one replaces. What a giver `has` already is
+    not stored again, and nothing says so.
     """
     plan = thought.plan
     parts: dict[int | None, list[int]] = {}  # to whom -> the steps, then the questions
@@ -1416,6 +1460,8 @@ def _store_plan(
                     title = _gift_title(plan, (marks[i] for i in places))
                 origin = plan.origin if owner in (None, private_to, writer) else "outlook"
                 content = _as_plan(plan, part, title, origin)
+                if owner is not None and has(owner, content):
+                    continue
                 if old is not None and owner == private_to:
                     viewer = memory.SHARED if owner is None else owner
                     stored: int | None = memory.propose_change(conn, viewer, old.id, content, health=False, now=now)
@@ -1433,6 +1479,8 @@ def _store_plan(
             _store_words(conn, words, writer, number, dict(private), gift_for(texts, names) is not None, now)
     except memory.EntryError:
         return Result("store")
+    if number is None and not private:
+        return Result("nothing")
     return Result(
         None,
         number,
@@ -1747,14 +1795,13 @@ def _leftover(conn: sqlite3.Connection, pick: Pick, reason: Reason, names: Seque
     return Leftover(pick.title, pick.day, reason, None if gift is None else _givers(conn, gift, names))
 
 
-def _every_plan(conn: sqlite3.Connection, now: int) -> dict[int, Known]:
-    """The plans of everybody under numbers no text has, only to see what is there already.
-
-    Private ones count too: else moss would propose the same present every Sunday. Nothing says that one was found.
-    """
+def _views(conn: sqlite3.Connection, now: int) -> dict[Viewer, dict[int, Known]]:
+    """What both parents and what each member can read, the plans under numbers no text has."""
     members = [row[0] for row in conn.execute("SELECT id FROM member ORDER BY id")]
-    found = {entry.id: known for viewer in (memory.SHARED, *members) for entry, known in _plans(conn, viewer, now)}
-    return {-1000 - number: known for number, known in found.items()}
+    return {
+        viewer: {-1000 - entry.id: known for entry, known in _plans(conn, viewer, now)}
+        for viewer in (memory.SHARED, *members)
+    }
 
 
 def _is_planned(event: Event, known: Mapping[int, Known], names: Sequence[Name]) -> bool:
@@ -1766,6 +1813,18 @@ def _is_planned(event: Event, known: Mapping[int, Known], names: Sequence[Name])
     return any(_has_birthday(text, n) for n in whose for k in same_day for text in (k.title, k.occasion))
 
 
+def _is_there(
+    conn: sqlite3.Connection, pick: Pick, views: Mapping[Viewer, Mapping[int, Known]], names: Sequence[Name]
+) -> bool:
+    """Is it planned already, for those who would read the proposal? A private plan never silences a shared one."""
+    readers: Sequence[Viewer] = _leftover(conn, pick, "unjudged", names).only_for or (memory.SHARED,)
+    return all(_is_there_for(pick, views[reader], names) for reader in readers)
+
+
+def _is_there_for(pick: Pick, known: Mapping[int, Known], names: Sequence[Name]) -> bool:
+    return _is_planned(pick, known, names) if isinstance(pick, Event) else is_repeat(pick, known)
+
+
 def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: int) -> Week:
     """The next eight weeks in blocks for `judge`. Nothing is sent. What is planned already is left out."""
     today = _today(now)
@@ -1775,10 +1834,10 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     except ValueError:  # the list of names cannot be read: nothing may be sent, and nothing gets lost
         coming = _coming(calendar, (), today)
         return Week((), (), tuple(_leftover(conn, e, "unjudged", ()) for e in coming), "memory")
-    known = _every_plan(conn, now)
+    views = _views(conn, now)
     events, rest = [], []
     for event in _coming(calendar, names, today):
-        if _is_planned(event, known, names):
+        if _is_there(conn, event, views, names):
             continue
         if _is_health(names, event_text(EVENT, event)):
             rest.append(_leftover(conn, event, "health", names))
@@ -1790,7 +1849,7 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     rest += [_leftover(conn, event, "unjudged", names) for event in events[room:]]
     starts = range(0, len(events[:room]), MAX_EVENTS)
     blocks = [Block(tuple(events[i : i + MAX_EVENTS]), with_ideas=i == 0) for i in starts]
-    born = tuple(e for e in birthdays(names, today) if not _is_planned(e, known, names))
+    born = tuple(e for e in birthdays(names, today) if not _is_there(conn, e, views, names))
     return Week(tuple(blocks) or (Block((), with_ideas=True),), born, tuple(rest))
 
 
@@ -1835,14 +1894,17 @@ def judge(
     ideas: tuple[Idea, ...] = ()
     dropped: Mapping[str, int] = {}
     if block.with_ideas:
-        known = _every_plan(conn, now)
+        views = _views(conn, now)
+        known = views[memory.SHARED].copy()
         coming = [*merged(calendar, today), *birthdays(names, today)]
         # what stands in the calendar is no idea, also if it is in another block
         known |= {-1_000_000 - n: Known(e.title, "", e.day, e.last_day, "planned") for n, e in enumerate(coming)}
         for number in range(1, len(sent.kept) + 1):
             if isinstance(plan := sheet.means(sent, number), Known):
                 known[number] = plan
-        ideas, dropped = read_ideas(answer, known, coming, names, today)
+        ideas, dropped = read_ideas(
+            answer, known, coming, names, today, lambda idea: _is_there(conn, idea, views, names)
+        )
     for word in sheet.new_words(sent):
         try:
             memory.propose(conn, Word(word), created_by=None, private=False, health=False, now=now)
@@ -1903,8 +1965,8 @@ def think_pick(
         reason: Reason = "health" if cause == "health" else "whom" if cause == "whom" else "unjudged"
         return Result(cause, dropped_gifts=dropped_gifts, leftover=_leftover(conn, pick, reason, names))
 
-    known = _every_plan(conn, now)
-    if _is_planned(pick, known, names) if isinstance(pick, Event) else is_repeat(pick, known):
+    views = _views(conn, now)
+    if _is_there(conn, pick, views, names):
         return Result("nothing")
     if isinstance(pick, Event):
         subject = Subject("outlook", pick.day, pick.last_day, pick.title)
@@ -1931,10 +1993,15 @@ def think_pick(
         thought = replace(thought, plan=replace(thought.plan, title=pick.title))
         if pick.gift is not None:
             thought = replace(thought, gift=pick.gift if thought.gift in (None, pick.gift) else UNCLEAR)
+
+    def has(giver: int, content: Plan) -> bool:  # only now it is known what is private, and to whom
+        new = pick if thought.gift is not None else Event(content.target_on, content.end_on, content.title)
+        return _is_there_for(new, views[giver], names)
+
     result = _store_plan(
-        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), words=(), now=now
+        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), words=(), now=now, has=has
     )
-    return result if result.cause is None else without(result.cause, result.dropped_gifts)
+    return result if result.cause in (None, "nothing") else without(result.cause, result.dropped_gifts)
 
 
 # ---- writing one text ------------------------------------------------------------------------------------------------

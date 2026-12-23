@@ -542,9 +542,20 @@ SAID_DAYS = (
     *("Geburtstag der Frau", "Silberhochzeit", "Hochzeitsjubiläum", "Goldene Hochzeit", "Fest für Jonas"),
     *("Fest bei uns, Erika kocht", "Geburtstag vom Mann"),
     *("Feste mit Erika", "Jubiläum von Jonas", "Silberhochzeit von Erika und Jonas, Mika singt"),
-    # a parent and a feast in one text are enough, whoever celebrates
-    *("Mikas Geburtstag planen, Jonas backt", "Geburtstag Mika: Erika backt", "Erika plant den Geburtstag von Mika"),
-    *("Geburtstag von Mika planen. Jonas hat an dem Tag Dienst.", "Mikas 5. Geburtstag, Erika backt"),
+    # a parent within two words of the feast
+    *("Mikas Geburtstag planen, Jonas backt", "Geburtstag Mika: Erika backt", "Mikas 5. Geburtstag, Erika backt"),
+    *("Geburtstag. Erika backt und Mika singt", "Für Erika zum Geburtstag Mika fragen"),
+    # a parent listed with somebody else, or belonging to them
+    *("Geburtstag von Mika, Oma Erna und auch von Erika planen", "Geburtstag von Mikas Mama planen"),
+    *("Geburtstag von Mika und von Erika", "Erika, Oma Erna und Mika haben Geburtstag"),
+    # somebody else is near, but the feast is not said to be theirs
+    *("Erika feiert am Samstag Geburtstag mit Mika", "Erika hat am Samstag Geburtstag, Mika backt"),
+    *("Geschenke mit Mika besorgen. Geburtstag am Samstag, den feiert Erika", "Mika singt. Geburtstag am 5. hat Erika"),
+    *("Erika hat am Samstag Geburtstag. Mika backt.", "Erika hat am Samstag Geburtstag und Mika backt"),
+    *("Erika hat am Samstag Geburtstag mit Mika", "Termin mit Mika. Geburtstag am Samstag hat dann Erika"),
+    *("Erikas 40. Mika backt",),
+    # two feasts, one of them a parent's
+    *("Mikas Geburtstag planen. Am Samstag hat dann auch Erika Geburtstag.",),
     *("Mika hat Geburtstag, Jonas bringt Kuchen mit", "Feier planen, Erika hat Dienst"),
     *("Geburtstag von Erika planen", "Geburtstag Erika", "Weihnachten planen, Erika hat am 23. Geburtstag"),
     *(
@@ -557,6 +568,12 @@ SAID_DAYS = (
     *("Mit Mika feiern: Erika hat Geburtstag", "Zum Vatertag basteln wir", "Geburtstag planen für Erika"),
 )
 SAID_OTHER = (
+    # the feast of a listed non-parent, the parent further away
+    *("Geburtstag von Mika planen. Jonas hat Spätschicht.", "Erika plant den Geburtstag von Mika"),
+    *("Geburtstag von Mika planen. Jonas hat an dem Tag Dienst.", "Mikas Geburtstag am Samstag planen, Jonas backt"),
+    *("Mikas 5. Geburtstag am Samstag planen, Erika backt", "Geburtstag Mika am Samstag planen, Jonas hat Dienst"),
+    *("Oma Ernas 70. am Samstag planen, Jonas hat Dienst", "Mika hat Geburtstag. Den Kuchen bringt Jonas mit."),
+    *("Party für Mika planen, Erika hat Dienst", "Mika wird 5, den Kuchen holt Jonas"),
     *("Weihnachten planen, Erika hat Dienst", "Mikas Geburtstag planen", "Geburtstag für Oma Erna", "Geburtstag"),
     *("Kindergeburtstag bei Paul, Erika fährt", "Die Feiertage mit Erika planen", "Hochzeit Sommerfeld"),
     *(

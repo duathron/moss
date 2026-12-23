@@ -363,6 +363,70 @@ def test_f25_a_private_plan_of_moss_does_not_come_again(conn: sqlite3.Connection
     assert week(conn, evening).blocks[0].events == ()
 
 
+def test_f25_a_private_plan_does_not_silence_a_shared_proposal(conn: sqlite3.Connection, fake: Fake) -> None:
+    fest = on("Turnfest")
+    for member in (M1, M2):
+        active(conn, plan("Turnfest", target_on=SOON), private=True, by=member)
+        active(conn, plan("Winterschuhe", target_on=SOON), private=True, by=member)
+        active(conn, plan("Geburtstag von Oma Erna", target_on=date(2027, 2, 13)), private=True, by=member)
+    found = week(conn, fest)
+    (event,) = found.blocks[0].events
+    assert [e.title for e in found.birthdays] == ["Geburtstag von Oma Erna"]
+    fake.answers = [outlook_answer(idea("Winterschuhe", zieltag=SOON.isoformat())), answer(step(tag="2027-01-20"))]
+    assert [i.title for i in judge(conn, found.blocks[0]).ideas] == ["Winterschuhe"]
+    result = pick(conn, event)
+    assert result.private == () and stored(conn, result.number).private is False
+    assert week(conn, fest).blocks[0].events == ()  # now both can read one
+
+
+@pytest.mark.usefixtures("linked")
+def test_f25_a_private_proposal_is_compared_with_what_its_reader_can_read(conn: sqlite3.Connection, fake: Fake) -> None:
+    def surprise(sent: Filtered) -> dict[str, Any]:
+        gift = {"geschenk_fuer": tag(sent, "Jonas Muster"), "zieltag": SOON.isoformat()}
+        return outlook_answer(idea("Konzertabend", **gift), idea("Tanzabend", **gift))
+
+    evening = on("Überraschung für Jonas")
+    active(conn, plan("Überraschung für Jonas", target_on=SOON), private=True, by=M2)
+    active(conn, plan("Konzertabend", target_on=SOON), private=True, by=M2)
+    (event,) = week(conn, evening).blocks[0].events  # what Jonas has does not count: Erika would read it
+    active(conn, plan("Tanzabend", target_on=SOON), private=True, by=M1)
+    fake.answers = [surprise, answer(step(tag="2027-01-20"))]
+    judged = judge(conn, Block((), True))
+    assert [i.title for i in judged.ideas] == ["Konzertabend"] and judged.dropped_ideas == {"repeat": 1}
+    assert [member for member, _ in pick(conn, event).private] == [M1]
+    assert week(conn, evening).blocks[0].events == ()
+    assert pick(conn, event).cause == "nothing" and fake.answers == []
+
+
+@pytest.mark.usefixtures("linked")
+def test_f25_a_plan_that_turns_out_private_is_not_stored_twice_and_nothing_says_so(
+    conn: sqlite3.Connection, fake: Fake
+) -> None:
+    (event,) = week(conn, on("Abend zu zweit")).blocks[0].events
+
+    def whole(sent: Filtered) -> dict[str, Any]:
+        return answer(step(tag="2027-01-20"), titel="Abend", geschenk_fuer=tag(sent, "Jonas Muster"))
+
+    fake.answers = [whole, lambda sent: whole(sent) | {"titel": "Ein Abend"}]
+    assert len(pick(conn, event).private) == 1
+    before = dump(conn)
+    assert pick(conn, event) == thinking.Result("nothing") and dump(conn) == before
+
+
+@pytest.mark.usefixtures("linked")
+def test_f25_a_private_part_the_giver_has_already_is_left_out(conn: sqlite3.Connection, fake: Fake) -> None:
+    def part(sent: Filtered) -> dict[str, Any]:
+        kette = step("Kette abholen", tag="2027-01-20", geschenk_fuer=tag(sent, "Jonas Muster"))
+        return answer(step(tag="2027-01-20"), kette)
+
+    active(conn, plan("Geschenk für Jonas Muster", target_on=SOON), private=True, by=M1)
+    fake.answers = [part, part]
+    result = pick(conn, Event(SOON, None, "Turnfest"))
+    assert result.number is not None and (result.private, result.dropped_gifts) == ((), 0)
+    later = pick(conn, Event(SOON + timedelta(days=9), None, "Radtour"))
+    assert later.number is not None and [m for m, _ in later.private] == [M1]
+
+
 def test_f25_a_planned_birthday_does_not_come_again(conn: sqlite3.Connection) -> None:
     add(conn, plan("Feier für Oma", occasion="Geburtstag Oma Erna", target_on=date(2027, 2, 13)))
     assert week(conn).birthdays == ()

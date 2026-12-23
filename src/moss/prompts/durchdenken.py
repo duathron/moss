@@ -45,6 +45,7 @@ Vorschlag, zum Beispiel beim Zelten "Vorschlag: Taschenlampen prüfen".
 Fragen
 - Eine Frage fragt eine Sache und ist ohne den Rest verständlich, höchstens 180 Zeichen. Höchstens 15 Fragen. Frag \
 nichts, was die Texte schon beantworten.
+- Steht nirgends, an welchem Tag das Vorhaben ist, dann ist eine der Fragen die nach dem Tag.
 
 Tage
 - In tag und zieltag steht ein Tag genau in der Form Jahr-Monat-Tag, zum Beispiel 2031-05-17, oder genau ein \
@@ -62,8 +63,10 @@ zu den Fragen, die davor stehen. Lies beides zusammen und arbeite es ein. geklae
 Fragen, die eine Antwort wirklich beantwortet; sonst bleibt geklaert leer. Alle anderen bleiben von selbst stehen, \
 wiederhole sie nicht. Neue Fragen dürfen dazukommen. Steht keine Antwort da, dann denk gründlicher nach als beim \
 ersten Mal.
-- Stehen da Texte mit "Schon bestätigt", dann bleibt das alles, wie es ist. Nenne nur Schritte und Fragen, die durch \
-die Antworten dazukommen. Kommt kein Schritt dazu, dann bleibt schritte leer.
+- Stehen da Texte mit "Schon bestätigt" oder "Schon vorgeschlagen", dann bleibt das alles, wie es ist. Nenne nur \
+Schritte und Fragen, die durch die Antworten dazukommen. Kommt kein Schritt dazu, dann bleibt schritte leer. Nennt \
+eine Antwort für einen dieser Schritte einen anderen Tag, dann nenne ihn mit dem neuen Tag und mit seiner Nummer in \
+ersetzt. Sonst steht in ersetzt null.
 
 Geschenke der Eltern füreinander
 - geschenk_fuer steht einmal für das ganze Vorhaben, einmal bei warum_jetzt und bei jedem Schritt und jeder Frage. \

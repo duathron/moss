@@ -294,7 +294,8 @@ def test_f15_after_the_yes_questions_alone_are_enough() -> None:
     assert thought.plan.steps[0].owner == "open"
     longer = good(replace(later, last_day=TARGET + timedelta(2)), schritte=[], fragen=[question("Wer fährt?")])
     assert longer.plan.steps[0].due_on == TARGET + timedelta(2)
-    assert read(later, schritte=[], fragen=[]) is None and read(schritte=[]) is None
+    # nothing new at all is for `refine` to see, because an answer may still have settled a question
+    assert good(later, schritte=[], fragen=[]).plan.questions == () and read(schritte=[]) is None
 
 
 def test_f15_a_bad_step_is_dropped_and_counted_and_without_steps_there_is_no_plan() -> None:
@@ -1133,6 +1134,12 @@ def test_f22_the_receiver_is_the_one_of_the_day(day: str, claim: str, want: tupl
         assert good(**texts, geschenk_fuer=claim).gift == want
 
 
+def test_f8_f26_the_instruction_asks_for_the_day_and_for_the_number_of_a_moved_step() -> None:
+    text = " ".join(durchdenken.SYSTEM.split())
+    assert "Steht nirgends, an welchem Tag das Vorhaben ist, dann ist eine der Fragen die nach dem Tag." in text
+    assert "einen anderen Tag, dann nenne ihn mit dem neuen Tag und mit seiner Nummer in ersetzt." in text
+
+
 def test_f22_the_instruction_names_the_days_of_the_parents() -> None:
     text = " ".join(durchdenken.SYSTEM.split())
     assert '"Geschenke einpacken" zu Weihnachten oder zum Festtag eines Kindes' in text
@@ -1269,6 +1276,33 @@ def test_f22_a_parent_in_the_title_makes_a_plan_with_a_private_part_private(
     assert good(titel="Winter", anlass=titel, schritte=steps).gift == want
 
 
+@pytest.mark.parametrize(
+    ("titel", "anlass", "private"),
+    [
+        ("Weihnachten mit Konzertkarten", "Weihnachten", True),
+        ("Weihnachten", "Weihnachten mit Konzertkarten", True),
+        ("Weihnachten und Konzert", "Weihnachten", True),  # the beginning of a word is enough
+        ("Weihnachten", "Weihnachten", False),  # the word of the occasion itself tells nothing
+        ("Weihnachten mit Mika", "Weihnachten", False),
+        ("Weihnachten unter allen", "Weihnachten", False),
+        ("Weihnachten am Kamin", "Weihnachten", False),
+    ],
+)
+def test_f22_a_title_that_shares_a_word_with_a_private_part_makes_all_private(
+    titel: str, anlass: str, private: bool
+) -> None:
+    kauf = step("Konzertkarten unter Mikas Bett legen, zu Weihnachten", geschenk_fuer="ELTERNTEIL_1")
+    order = Subject(origin="person", order="Weihnachten planen")
+    thought = good(order, titel=titel, anlass=anlass, schritte=[step("Baum holen"), kauf])
+    assert (thought.gift, thought.why_private) == (((JONAS,), "title") if private else (SHARED, None))
+    assert thought.is_secret
+    open_step = step("Konzertkarten kaufen")
+    assert good(order, titel=titel, anlass=anlass, schritte=[open_step]).is_secret is False
+    # a word of the occasion in the calendar has been read by both already
+    calendar = Subject(origin="outlook", day=TARGET, occasion=titel)
+    assert good(calendar, titel=titel, schritte=[kauf]).gift is SHARED
+
+
 def test_f22_the_reason_is_not_shown_beside_a_private_part() -> None:
     assert good(titel="Fest", anlass="Fest", schritte=[step(geschenk_fuer="unklar")]).why_now == ""
     assert good(titel="Fest", anlass="Fest", fragen=[question(geschenk_fuer="unklar")]).why_now == ""
@@ -1369,6 +1403,7 @@ def test_the_marks_stay_beside_the_steps_that_stay() -> None:
 
 INSIDE = (
     *(thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
+    thinking._Running,
     thinking._DamagedError,
 )
 

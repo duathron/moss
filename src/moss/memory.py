@@ -25,7 +25,7 @@ SHARED: Final = "shared"  # the viewer of everything both parents read together:
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
 MAX_STEPS: Final = 20
 MAX_QUESTIONS: Final = 15
-_MARKER_KEY: Final = re.compile(r"intro|outlook|success-[0-9]{4}-[0-9]{2}")
+_MARKER_KEY: Final = re.compile(r"intro|outlook|success-[0-9]{4}-[0-9]{2}|extends-[1-9][0-9]*")
 _MARKER_VALUE: Final = re.compile(r"[0-9-]{1,32}")
 
 Viewer = int | Literal["shared"]
@@ -502,11 +502,31 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
     conn.execute("UPDATE word SET source_entry = ? WHERE source_entry = ?", (new, old))
+    # "extends-<number>" holds the number of the plan that this one extends
+    conn.execute("UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(new), str(old)))
+    conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
+    conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     _delete(conn, old)
 
 
 def _delete(conn: sqlite3.Connection, entry_id: int) -> None:
-    """The entry with its steps, questions and open replacements, and the words that came from any of them."""
+    """The entry with its steps, questions and open replacements, and the words that came from any of them.
+
+    If other plans extend this one, the one that was confirmed first takes its place.
+    """
+    heir = conn.execute(
+        "SELECT e.id FROM app_meta m JOIN entry e ON m.key = 'extends-' || e.id "
+        "WHERE m.value = ? AND e.status IN ('active', 'done') ORDER BY e.decided_at, e.id LIMIT 1",
+        (str(entry_id),),
+    ).fetchone()
+    if heir is None:
+        conn.execute("DELETE FROM app_meta WHERE key GLOB 'extends-*' AND value = ?", (str(entry_id),))
+    else:
+        conn.execute("DELETE FROM app_meta WHERE key = ?", (f"extends-{heir[0]}",))
+        conn.execute(
+            "UPDATE app_meta SET value = ? WHERE key GLOB 'extends-*' AND value = ?", (str(heir[0]), str(entry_id))
+        )
+    conn.execute("DELETE FROM app_meta WHERE key = ?", (f"extends-{entry_id}",))
     conn.execute(
         "DELETE FROM entry WHERE id IN (SELECT entry_id FROM word WHERE source_entry = :id "
         "OR source_entry IN (SELECT id FROM entry WHERE replaces = :id))",

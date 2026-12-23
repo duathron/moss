@@ -168,10 +168,11 @@ def test_f7_only_the_run_of_the_birthday_itself_has_its_day(conn: sqlite3.Connec
     party = Event(date(2027, 2, 18), None, "Kindergeburtstag bei Paul")
     feast = Event(date(2027, 2, 18), None, "Turnfest")
     fake.answers = [answer(step(tag="2027-02-01"))] * 3
-    for what, field in ((erna, "13."), (party, "18."), (feast, None)):
+    # moss does not know Paul, so his day is not sent and Claude has to ask
+    for what, field in ((erna, "13."), (party, None), (feast, None)):
         pick(conn, what)
         assert (fake.sent[-1].birthday or "")[:3] == (field or "")
-        assert ("18.02.2027" in fake.sent[-1].texts[0]) is (field is None)
+        assert ("18.02.2027" in fake.sent[-1].texts[0]) is (what is feast)
 
 
 # ---- F23: every entry has a verdict
@@ -443,7 +444,7 @@ def test_f25_a_plan_that_turns_out_private_is_not_stored_twice_and_nothing_says_
     fake.answers = [whole, lambda sent: whole(sent) | {"titel": "Ein Abend"}]
     assert len(pick(conn, event).private) == 1
     before = dump(conn)
-    assert pick(conn, event) == thinking.Result("nothing") and dump(conn) == before
+    assert pick(conn, event) == thinking.Result("nothing", is_secret=True) and dump(conn) == before
 
 
 @pytest.mark.usefixtures("linked")

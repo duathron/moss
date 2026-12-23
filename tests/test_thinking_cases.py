@@ -46,7 +46,7 @@ def leaves_unchanged(text: str, run: str) -> bool:
 
 
 def test_f2_the_labels_are_found() -> None:
-    assert len(LABELS) == 19 and LABELS["SUBJECT"] == "Das Vorhaben"
+    assert len(LABELS) == 20 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
 @pytest.mark.parametrize("run", RUNS)

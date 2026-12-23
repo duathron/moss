@@ -781,6 +781,8 @@ def stand_in_is_a_fault(has_stand_in: bool, on_github: bool, is_main: bool) -> b
 
 def on_branch(git: Path) -> str:
     """The branch of a checkout, or of a worktree, where `.git` is a file with the way to the real one."""
+    if not git.exists():  # a copy without the history
+        return ""
     if git.is_file():
         git = Path(git.read_text(encoding="utf-8").removeprefix("gitdir: ").strip())
     return (git / "HEAD").read_text(encoding="utf-8").strip().removeprefix("ref: refs/heads/")
@@ -791,6 +793,7 @@ def test_null_control_the_branch_is_read(tmp_path: Path) -> None:
     (tmp_path / "real" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (tmp_path / ".git").write_text(f"gitdir: {tmp_path / 'real'}\n", encoding="utf-8")
     assert on_branch(tmp_path / "real") == on_branch(tmp_path / ".git") == "main"
+    assert on_branch(tmp_path / "none") == ""
 
 
 def test_the_stand_in_for_the_hold_never_reaches_main() -> None:

@@ -43,11 +43,9 @@ def _read(conn: sqlite3.Connection) -> tuple[tuple[privacy.Name, ...], tuple[str
     called, ordinary = memory.called_names(conn), memory.plain_words(conn)
     if not all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary))):
         raise ValueError("empty name or word")
-    called = tuple(word for word in called if _letters(word))  # an emoji has no letters: it would stand in every word
     names += _people(called, privacy._Index(names))
     index = privacy._Index(names)
-    spellings = {*index.forms, *map(_letters, called)}
-    return tuple(names), tuple(word for word in ordinary if not _carries_name(_letters(word), spellings, index))
+    return tuple(names), tuple(word for word in ordinary if not _carries_name(_letters(word), index))
 
 
 def _letters(word: str) -> str:
@@ -62,26 +60,28 @@ def _without_apostrophe(word: str) -> str:
 def _people(called: tuple[str, ...], listed: privacy._Index) -> list[privacy.Name]:
     """One entry for each called name, with its forms: whoever confirmed "Starks" may write "Stark" tomorrow.
 
-    Nothing for a name that is listed already: a second entry would blur who is meant ("KIND_1" as "PERSON_1").
+    Nothing for a spelling that is listed already: a second entry would blur who is meant ("KIND_1" as "PERSON_1").
+    Beside a listed "Jona" the called name "Jonas" is somebody else, and "Jona" stays the listed one.
     """
     people: dict[str, privacy.Name] = {}
     for word in sorted(called, key=lambda word: len(_letters(word))):
         letters = _letters(word)
-        if listed.find_word(letters) is not None:
+        if letters in listed.forms:
             continue
         base = letters.removesuffix("s") if len(letters) > 2 else letters
         key = next((form for form in (base, *privacy._without_diminutive(letters)) if form in people), base)
         # the filter finds the genitive and the small form of a name by itself
-        people.setdefault(key, privacy.Name("person", _without_apostrophe(word), (base,), "andere", None))
+        forms = (base,) if listed.find_word(base) is None else ()
+        people.setdefault(key, privacy.Name("person", _without_apostrophe(word), forms, "andere", None))
     return list(people.values())
 
 
-def _carries_name(letters: str, spellings: set[str], index: privacy._Index) -> bool:
+def _carries_name(letters: str, index: privacy._Index) -> bool:
     """True if a listed spelling stands anywhere in an ordinary word, also in its small form ("Röschenparty").
 
     The filter knows a name inside a word, but it asks for the ordinary words first. In doubt the word stays hidden.
     """
-    if any(spelling in letters for spelling in spellings):
+    if any(spelling in letters for spelling in index.forms):
         return True
     ends = [m.end() for ending in privacy.DIMINUTIVES for m in re.finditer(ending, letters)]
     return any(index.find_word(letters[start:end]) for end in ends for start in range(end))

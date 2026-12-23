@@ -574,10 +574,11 @@ def stored_artifact(target: Path) -> dict[str, Any] | None:
         raise OutError from None
 
 
-def _new_file(path: Path, data: bytes) -> int:
+def _new_file(path: Path, data: bytes, keep: Path | None = None) -> int:
     """`data` as a whole new file (0600) and its descriptor, open to append; `OutError` if the name is taken.
 
-    All or nothing: a temp file in the same folder, `fsync`, then a link into place. Nothing is ever replaced.
+    All or nothing: a temp file in the same folder, `fsync`, then a link into place. Only with `keep` a file at `path`
+    is replaced, and `keep` becomes a second name of the old one first: at every moment `path` is the old or the new.
     """
     _own_private_dir(path.parent)
     temp = path.parent / f".{path.name}.tmp{os.getpid()}"
@@ -589,7 +590,11 @@ def _new_file(path: Path, data: bytes) -> int:
         try:
             _write_all(fd, data)
             os.fsync(fd)
-            os.link(temp, path)
+            if keep is None:
+                os.link(temp, path)
+            else:
+                os.link(path, keep)
+                os.replace(temp, path)
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(temp)
@@ -679,7 +684,8 @@ class Ledger:
     result is left by a run that died: Claude may have read the sentence, so it counts as aborted (`out`).
 
     Moved aside (`.stale-N`, never deleted): an empty file, or a file whose head is `{"bind": <text>}` of another bind
-    or whose lines after the head are damaged or torn. Refused with `OutError`, file untouched: anything else at the
+    or whose lines after the head are damaged. With only the last line torn, the whole lines go on in a new file and
+    the old one is kept under such a name. Refused with `OutError`, file untouched: anything else at the
     ledger's name, including a torn, partial or non-UTF-8 head, a link, a pipe, a folder or a file over the cap.
     """
 
@@ -709,11 +715,15 @@ class Ledger:
     def _move_aside(cls, path: Path) -> None:
         if not cls._is_ledger(path):
             raise OutError  # only a ledger is renamed: never a note that sits at the ledger's name
+        os.replace(path, cls._stale(path))
+
+    @staticmethod
+    def _stale(path: Path) -> Path:
+        """The first free name for an old ledger."""
         for number in range(1, 1000):
             stale = path.with_name(f"{path.name}.stale-{number}")
             if not os.path.lexists(stale):
-                os.replace(path, stale)
-                return
+                return stale
         raise OutError
 
     @staticmethod
@@ -725,6 +735,8 @@ class Ledger:
         try:
             data = release.read_artifact(path)  # no link, no pipe, at most MAX_ARTIFACT bytes
         except release.ArtifactError:
+            if os.path.lexists(path):
+                raise OutError from None  # it may be a good ledger that could not be read just now
             return None
         whole = data[: data.rfind(b"\n") + 1]  # a torn line behind it was never finished
         lines = whole.splitlines(keepends=True)
@@ -765,8 +777,8 @@ class Ledger:
         # Every entry is final, an aborted one too: asking it again would re-roll the measurement.
         done, out, whole, torn = found
         if torn:
-            cls._move_aside(path)  # the old file stays as evidence; the new one holds its whole lines only
-            fd = _new_file(path, whole)
+            # The old file stays as evidence; the new one holds its whole lines only.
+            fd = _new_file(path, whole, keep=cls._stale(path))
         else:
             try:
                 fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)

@@ -6,12 +6,14 @@ lock and the git calls are tested in `test_eval_git.py`.
 """
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import itertools
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -1456,6 +1458,100 @@ def test_p11_a_torn_ledger_is_written_anew_with_its_whole_lines_and_the_old_file
     opened.add(1, core.LineResult("no_reminder", "no_reminder", "code", 1))
     opened.close()
     assert sorted(core.Ledger.open(path, bind(core)).done) == [0, 1, 2]  # the chain of the lines goes on
+
+
+DISK_CALLS = ("open", "write", "fsync", "link", "replace", "unlink")
+TORN = b'{"sent"'
+
+
+def torn_ledger(core: ModuleType, folder: Path) -> tuple[Path, bytes]:
+    """A ledger with two results and a torn last line, and its whole lines."""
+    path = folder / "a.ledger"
+    ledger_with(core, path, [0, 1])
+    whole = path.read_bytes()
+    path.write_bytes(whole + TORN)
+    return path, whole
+
+
+def opened_by_the_next_process(core: ModuleType, path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getpid", lambda: 1)
+        ledger = core.Ledger.open(path, bind(core))
+        ledger.close()
+    return sorted(ledger.done)
+
+
+def test_a_kill_at_any_step_of_the_repair_of_a_torn_ledger_loses_no_entry(
+    core: ModuleType, private: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder is copied before and after every call that can change the disk; a new start goes on from each copy."""
+    path, whole = torn_ledger(core, private)
+    calls = {name: getattr(os, name) for name in DISK_CALLS}
+    copies: list[Path] = []
+    order: list[str] = []
+
+    def snapshot() -> None:
+        copies.append(tmp_path / f"copy-{len(copies)}")
+        with monkeypatch.context() as patch:
+            for name, call in calls.items():
+                patch.setattr(os, name, call)
+            shutil.copytree(private, copies[-1])
+
+    def watched(name: str, call: Any) -> Any:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            order.append(name)
+            snapshot()
+            result = call(*args, **kwargs)
+            snapshot()
+            return result
+
+        return run
+
+    with monkeypatch.context() as patch:
+        for name, call in calls.items():
+            patch.setattr(os, name, watched(name, call))
+        core.Ledger.open(path, bind(core)).close()
+    assert path.read_bytes() == whole and (private / "a.ledger.stale-1").read_bytes() == whole + TORN
+    steps = [name for name in order if name not in ("open", "unlink")]
+    assert steps == [
+        "write",
+        "fsync",
+        "link",
+        "replace",
+        "fsync",
+    ]  # the new file is on the disk before it takes the name
+    for copy in copies:
+        assert (copy / "a.ledger").read_bytes() in (whole, whole + TORN)
+        assert opened_by_the_next_process(core, copy / "a.ledger", monkeypatch) == [0, 1]
+
+
+@pytest.mark.parametrize("name", DISK_CALLS)
+def test_a_full_disk_at_any_step_of_the_repair_of_a_torn_ledger_loses_no_entry(
+    core: ModuleType, private: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Every call of this name fails once, the first, the second and so on."""
+    call = getattr(os, name)
+    for step in itertools.count():
+        folder = private / str(step)
+        folder.mkdir(mode=0o700)
+        path, whole = torn_ledger(core, folder)
+        seen = itertools.count()
+        failed = []
+
+        def full(*args: Any, at: int = step, seen: Any = seen, failed: Any = failed, **kwargs: Any) -> Any:
+            if next(seen) == at:
+                failed.append(at)
+                raise OSError(errno.ENOSPC, "no space")
+            return call(*args, **kwargs)
+
+        with monkeypatch.context() as patch, contextlib.suppress(core.OutError):
+            patch.setattr(os, name, full)
+            core.Ledger.open(path, bind(core)).close()
+        assert path.read_bytes() in (whole, whole + TORN)
+        assert opened_by_the_next_process(core, path, monkeypatch) == [0, 1]
+        if not failed:
+            break  # no call was left to fail
+    assert step >= 1
 
 
 HEAD = '{"bind": "x"}\n'  # a ledger head: only a file that starts so is renamed (R8-3)

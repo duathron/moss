@@ -2256,11 +2256,11 @@ def opened(before: Lists, after: Lists, ordinary: Sequence[str]) -> list[bool]:
 
     ValueError if the filter fails or there is too much to look at: then nobody knows.
     """
-    from moss.words import WordListError
+    from moss import words as vocabulary
 
     try:
         needed = [n for n, word in enumerate(ordinary) if _opens_something(word)]
-    except WordListError:
+    except vocabulary.WordListError:
         raise ValueError("filter failed") from None
     words, budget = [ordinary[n] for n in needed], _Budget()
     was = judge(*before, words, budget)

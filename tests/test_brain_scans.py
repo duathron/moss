@@ -342,9 +342,10 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse_when": {("brain.py", "_time"), ("parse.py", "parse")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary")},  # the second one sends nothing
-    "ask": {("brain.py", "_ask_claude")},
+    "ask": {("brain.py", "_ask_claude"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }
+S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
 
 
 def s3_problems(files: dict[str, str]) -> list[str]:
@@ -370,7 +371,7 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
     sites = call_sites(real_sources())
     assert ("brain.py", "by_code") in sites["parse"]
     assert ("brain.py", "_time") in sites["parse_when"]
-    assert sites["ask"] == {("brain.py", "_ask_claude")} and sites["outgoing"] == S3_HOMES["outgoing"]
+    assert sites["ask"] == S3_HOMES["ask"] and sites["outgoing"] == S3_HOMES["outgoing"]
     assert ("chat.py", "_understood_text") in sites["understand"]
     assert sites["text_ok"] >= {("scheduler.py", "add_reminder"), ("memory.py", "_text")}
 

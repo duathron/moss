@@ -581,8 +581,15 @@ CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "access.py": frozenset({"MODEL", "Door"}),  # opens it at the start of moss (V4c)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
+    "thinking.py": frozenset({"OFF", "Answer", "Door", "Failed", "_Abort", "_strict_loads", "ask"}),
+    "scripts/thinking_cases.py": frozenset(
+        {"RUN_SETTINGS", "Answer", "Door", "Failed", "ask", "measuring_door", "request_bytes"}
+    ),
     "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
 }
+# `from moss import claude`, so that the scan of the memory can tell `claude.ask` from `confirm.ask`. The module is
+# never handed on or bound to another name, and what is read from it stands in the list above
+CLAUDE_AS_MODULE = {"thinking.py"}
 # the only files that may open the door with a fixed day: they measure with invented texts (parts V4c and V5)
 MEASURING = frozenset({"scripts/eval_llm.py", "scripts/thinking_cases.py"})
 
@@ -643,6 +650,8 @@ def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     for rel, (text, package) in files.items():
         allowed = {f"moss.claude.{name}" for name in CLAUDE_CALLERS.get(rel, frozenset())}
         taken = from_claude(text, package)
+        if rel in CLAUDE_AS_MODULE and not reached(text, package)[1]["moss.claude"]:
+            taken -= {"moss.claude"}
         named = all(".".join(name.split(".")[:3]) in allowed for name in taken)
         if names_as_text(text, "claude") or not named or (taken and changes_claude(text, package)):
             bad.append(rel)
@@ -1061,6 +1070,29 @@ def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> Non
     text, package = files[rel]
     files[rel] = (text + "\n" + plant, package)
     assert rel in callers("claude", files) and caller_problems(files) == [rel]
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "f(claude)\n",
+        "x = claude\n",
+        "x = [claude]\n",
+        "vars(claude)\n",
+        "getattr(claude, 'ask' + 'x')\n",
+        "claude.MAX_REQUESTS\n",
+        "claude._Transport\n",
+        "claude.PAUSE = 0\n",
+        "from moss import claude as c\nc.HOST\n",
+        "import moss\nmoss.claude.HOST\n",
+    ],
+)
+def test_t24_null_control_the_module_is_only_a_way_to_its_named_parts(plant: str) -> None:
+    files = shipped()
+    text, package = files["thinking.py"]
+    assert caller_problems(files) == []
+    files["thinking.py"] = (text + "\n" + plant, package)
+    assert caller_problems(files) == ["thinking.py"]
 
 
 # without an import that names it: `moss.claude` is there as soon as any file has imported it

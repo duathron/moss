@@ -19,7 +19,7 @@ ALLOWED_MOSS = {
     "moss.visible": {"is_help", "is_mark", "is_visible"},
     # the filter and the door by their public entries only
     "moss.privacy": {"REASONS", "Filtered", "Name", "NotSent", "Piece", "as_typed", "outgoing"},
-    "moss.claude": {"REASONS", "Door", "Failed", "ask"},
+    "moss.claude": {"REASONS", "Door", "Failed", "ask", "request_bytes"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
 FORBIDDEN_STDLIB = {"logging", "threading", "time", "sqlite3", "subprocess", "socket", "os", "sys", "io", "pathlib"}
@@ -103,7 +103,7 @@ PLANTS = [
     "from moss.receipt import settle\n",
     "from moss.scheduler import add_reminder\n",
     "from moss.claude import _Transport\n",
-    "from moss.claude import request_bytes\n",
+    "from moss.claude import RUN_SETTINGS\n",
     "from moss.privacy import _outgoing\n",
     "from moss.privacy import restore\n",
     "from moss import privacy\n",
@@ -330,6 +330,8 @@ def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
             callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
             if callee == "ask" and isinstance(func, ast.Attribute) and "claude" not in _receiver_names(func.value):
                 continue  # `confirm.ask` is the question to the parent
+            if callee == "parse" and isinstance(func, ast.Attribute) and _receiver_names(func.value) == {"ast"}:
+                continue  # `release.py` reads source files, not messages
             if callee in found:
                 found[callee].add((name, _func_of(tree, node)))
     return found
@@ -339,7 +341,7 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
     "parse_when": {("brain.py", "_time"), ("parse.py", "parse")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
-    "outgoing": {("brain.py", "_ask_claude"), ("family.py", "_still_ordinary")},  # the second one sends nothing
+    "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary")},  # the second one sends nothing
     "ask": {("brain.py", "_ask_claude"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }

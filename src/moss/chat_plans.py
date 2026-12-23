@@ -1653,6 +1653,31 @@ def _read_together(conn: sqlite3.Connection, member_id: int, entry: memory.Entry
     return [text for p in plans for text in (*(step.text for step in p.steps), p.note) if text is not None]
 
 
+def _gift_in(
+    conn: sqlite3.Connection,
+    member_id: int,
+    entry: memory.Entry,
+    plan: Plan,
+    new: Sequence[tuple[str, str | None]],
+    waiting: Iterable[str] = (),
+) -> Literal["", "named", "unclear"]:
+    """Do new words for a plan that both parents read tell about a present for one of them? `new`: each text, and the
+    question it answers. `waiting`: what comes to the plan with them."""
+    beside = [plan.title, *([] if plan.note is None else [plan.note])]
+    others = [*_read_together(conn, member_id, entry, plan), *waiting]
+    return _gift(
+        conn,
+        member_id,
+        lambda names: [
+            thinking.gift_for([*beside, *(text for text, _ in new)], names),
+            *(
+                thinking.gift_beside(text, beside if question is None else [*beside, question], names, others)
+                for text, question in new
+            ),
+        ],
+    )
+
+
 def _refuse_gift(
     conn: sqlite3.Connection,
     member_id: int,
@@ -1667,16 +1692,7 @@ def _refuse_gift(
     refused = "diese Notiz könnt ihr beide lesen. Ich habe sie nicht gespeichert. Nur für dich geht"
     if _for_me(text)[1]:
         raise _No(f"Du willst es für dich behalten, aber {refused}: {_cmd('plane', text=f'privat {GAP}')}")
-    beside = [plan.title, *([] if plan.note is None else [plan.note])]
-    others = _read_together(conn, member_id, found, plan)
-    gift = _gift(
-        conn,
-        member_id,
-        lambda names: [
-            thinking.gift_for([*beside, text], names),
-            thinking.gift_beside(text, beside, names, others),
-        ],
-    )
+    gift = _gift_in(conn, member_id, found, plan, [(text, None)])
     if gift == "named":
         raise _No(f"Das klingt nach einem Geschenk, und {refused}: {_cmd('plane', text=f'privat {GAP}')}")
     again = _cmd("notiz", found.id, text=text)
@@ -2435,12 +2451,12 @@ def _share(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> s
     if number not in memory.marks(conn, member_id, "shown"):
         return f"{UNSEEN_TEXT}\n{_show_proposal(conn, member_id, number, now)}"
     new = memory.share(conn, member_id, found.id, now)
-    answers = _state(member_id).answers
-    if number in answers:
-        answers[new] = answers.pop(number)
+    # they were for a plan nobody else reads, and Claude would make steps of them for both
+    dropped = _answers(member_id).pop(number, None) is not None
     # not in `renumbered`: the other parent must not learn that the old number was one
     shown = _show_proposal(conn, member_id, new, now)
-    return f"Vorschlag {new} ersetzt {number}. Ihr könnt ihn jetzt beide lesen.\n{shown}"
+    gone = " Was du dazu geantwortet hast, war nur für dich: Ich habe es gestrichen." if dropped else ""
+    return f"Vorschlag {new} ersetzt {number}. Ihr könnt ihn jetzt beide lesen.{gone}\n{shown}"
 
 
 # ---- zeig --------------------------------------------------------------------------------------------------------
@@ -2848,8 +2864,12 @@ def _short(text: str) -> str:
     return text if len(text) <= _SHORT else f"{text[: _SHORT - 1].rstrip()}{GAP}"
 
 
+def _answer_of(reply: thinking.Reply) -> str:
+    return reply if isinstance(reply, str) else reply[1]
+
+
 def _short_reply(reply: thinking.Reply) -> str:
-    return _short(reply if isinstance(reply, str) else reply[1])
+    return _short(_answer_of(reply))
 
 
 def _announce(send_now: Callable[[str], object] | None) -> Callable[[], None]:
@@ -2882,6 +2902,7 @@ def _with_claude(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
+    named: frozenset[str],
 ) -> str:
     if got.word == "plane":
         return _plan(conn, member_id, got, now, engine, send_now)
@@ -2897,7 +2918,7 @@ def _with_claude(
         return _think_again(conn, member_id, number, (), now, engine, send_now)
     if got.word == "vorbereiten":
         return _write(conn, member_id, number, got.text, now, engine, send_now)
-    return _note_answer(conn, member_id, number, got.text, None, now)
+    return _note_answer(conn, member_id, number, got.text, None, now, named)
 
 
 def _open_plan(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
@@ -3225,16 +3246,22 @@ def _free_answer(
             way = _cmd("antwort", number, text=GAP)
             said = _by_words(conn, member_id, "erledigt", text, "", now, parents)
             return f"{said}\nIst es eine Antwort zu {quote(plan.title)}, schreib: {way}"
-        return _note_answer(conn, member_id, number, text, shown.questions, now)
+        return _note_answer(conn, member_id, number, text, shown.questions, now, frozenset())
     except _No as no:
         return no.reply
 
 
 def _note_answer(
-    conn: sqlite3.Connection, member_id: int, number: int, text: str, asked: Mapping[str, str] | None, now: int
+    conn: sqlite3.Connection,
+    member_id: int,
+    number: int,
+    text: str,
+    asked: Mapping[str, str] | None,
+    now: int,
+    named: frozenset[str],
 ) -> str:
     """Only noted, in memory: `fertig` sends it. `asked`: the questions the parent has read, by their letters; None: the
-    ones the plan has now."""
+    ones the plan has now. What comes of it stands in the plan, so a present is judged as in a note."""
     entry, plan = _plan_for_claude(conn, member_id, "antwort", number, now)
     held = chat_facts.hold(conn, member_id, text, now)  # now, because it is sent later
     if held is not None:
@@ -3248,13 +3275,29 @@ def _note_answer(
             f"Du willst es für dich behalten, aber {quote(plan.title)} könnt ihr beide lesen. "
             f"Ich habe es nicht notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
         )
+    answers = _answers(member_id)
+    before = answers.get(entry.id, [])
+    if not entry.private:
+        only = next(iter(questions.values())) if len(questions) == 1 else None
+        new = [(part.text, only if part.letter is None else questions[part.letter]) for part in parts]
+        gift = _gift_in(conn, member_id, entry, plan, new, map(_answer_of, before))
+        again = _cmd("antwort", entry.id, text=" ".join(text.split()))
+        if gift == "named":
+            raise _No(
+                f"Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide lesen. "
+                f"Ich habe es nicht notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
+            )
+        if gift == "unclear" and again not in named:
+            _note_named(member_id, now, [again])
+            raise _No(
+                f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "
+                f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}"
+            )
     kept: list[thinking.Reply] = [
         part.text if part.letter is None else (questions[part.letter], part.text)
         for part in parts
         if not _is_health(conn, member_id, part.text)
     ]
-    answers = _answers(member_id)
-    before = answers.get(entry.id, [])
     if len(before) + len(kept) > MAX_ANSWERS:
         raise _No(
             f"Mehr als {MAX_ANSWERS} Antworten auf einmal gehen nicht. Schreib erst {_cmd('fertig')}, dann diese."
@@ -3287,13 +3330,18 @@ def _think_again(
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
 ) -> str:
-    """`fertig` and `denk 14`. The answers have passed `chat_facts.hold` when they were noted. If it fails they stay."""
+    """`fertig` and `denk 14`. If it fails the answers stay. They passed the hold when they were noted, but since then
+    moss may have asked for a name, or one was forgotten."""
     try:
         entry, plan = _plan_for_claude(conn, member_id, "denk", number, now)
     except _No:
         if replies:  # they lead nowhere any more, and must not stand before those to another plan
             _answers(member_id).pop(number, None)
         raise
+    for reply in replies:
+        held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
+        if held is not None:
+            return f"{held}\nWas du zu {quote(plan.title)} geantwortet hast, habe ich noch. Danach: {_cmd('fertig')}"
     result = _ran(
         lambda: thinking.refine(
             conn,
@@ -3485,7 +3533,7 @@ def _claimed(
         if got.word == "zeig":
             return _show(conn, member_id, got.numbers[0], now) if got.numbers else _overview(conn, member_id, now)
         if got.word in _THINKING:
-            return _with_claude(conn, member_id, got, now, engine, send_now)
+            return _with_claude(conn, member_id, got, now, engine, send_now, named)
         held = chat_facts.hold(conn, member_id, got.text, now) if got.word in _KEEPS_WORDS else None
         if held is not None:
             return held

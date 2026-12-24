@@ -63,6 +63,32 @@ def move_member(conn: sqlite3.Connection, member_id: int, channel: str, address:
         raise AuthError("member unknown") from None
 
 
+def swap_members(conn: sqlite3.Connection, member_id: int, other_id: int) -> None:
+    """Two entries were registered the wrong way round, or the other one, disabled, holds what this one needs.
+
+    Both numbers stay, and with them all that belongs to them. Every active one is at Signal afterwards.
+    """
+    conn.execute("BEGIN IMMEDIATE")  # outside the try: a busy database raises before any transaction exists
+    try:
+        rows = conn.execute(
+            "SELECT id, channel, address, active FROM member WHERE id IN (?, ?)", (member_id, other_id)
+        ).fetchall()
+        found = {number: (channel, address, bool(active)) for number, channel, address, active in rows}
+        if len(found) != 2 or not found[member_id][2]:
+            raise AuthError("member unknown") from None
+        mine, other = found[member_id], found[other_id]
+        if other[0] != "signal" or (other[2] and mine[0] != "signal"):
+            raise AuthError("member not at signal") from None
+        move = "UPDATE member SET channel = ?, address = ? WHERE id = ?"
+        conn.execute(move, ("cli", f"swap {member_id} {other_id}", other_id))  # no two may have the same one
+        conn.execute(move, (*other[:2], member_id))
+        conn.execute(move, (*mine[:2], other_id))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def has_active(conn: sqlite3.Connection, channel: str) -> bool:
     return conn.execute("SELECT 1 FROM member WHERE channel = ? AND active = 1", (channel,)).fetchone() is not None
 

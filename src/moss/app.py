@@ -4,7 +4,7 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Final
 
 from moss.audit import Event
@@ -34,7 +34,7 @@ def run(
     audit: Callable[[Event, int | None], None],
     tick: Callable[[], object],
     interval: float,
-    respond: Callable[[Member, Inbound], list[Outbound]],
+    respond: Callable[[Member, Inbound], Iterable[Outbound]],
 ) -> int:
     """0 at end of input, 1 on a closed output pipe, 5 when the member audit has failed too often in a row,
     6 when the scheduler tick has failed too often in a row.

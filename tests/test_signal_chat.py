@@ -203,14 +203,14 @@ def test_15_no_outlook_is_begun_for_a_week_that_reaches_nobody_here(chat: Chat) 
 # ---- rows 16 and 17: late ----------------------------------------------------------------------------------------
 
 
-def test_16_a_late_answer_names_the_time_of_the_server(chat: Chat) -> None:
-    for sent, above in (("08:55", ""), ("08:54", "Zu deiner Nachricht von 08:54:\n")):
-        got = text(SENTENCE)
-        phone = int(at("01-14 07:00").timestamp() * 1000)  # its clock is wrong
-        got["envelope"]["timestamp"] = got["envelope"]["dataMessage"]["timestamp"] = phone
-        [answer] = chat.get("01-15 09:00", got, f"01-15 {sent}")
-        assert answer.startswith(above) and ("Zu deiner Nachricht" in answer) is bool(above)
-        assert "Erinnerung am Sa, 16.01.2027 um 15:00" in answer
+@pytest.mark.parametrize(("sent", "above"), [("08:55", ""), ("08:54", "Zu deiner Nachricht von 08:54:\n")])
+def test_16_a_late_answer_names_the_time_of_the_server(chat: Chat, sent: str, above: str) -> None:
+    got = text(SENTENCE)
+    phone = int(at("01-14 07:00").timestamp() * 1000)  # its clock is wrong
+    got["envelope"]["timestamp"] = got["envelope"]["dataMessage"]["timestamp"] = phone
+    [answer] = chat.get("01-15 09:00", got, f"01-15 {sent}")
+    assert answer.startswith(above) and ("Zu deiner Nachricht" in answer) is bool(above)
+    assert "Erinnerung am Sa, 16.01.2027 um 15:00" in answer
     assert SAVED in chat.say("01-15 09:01", "ja")
 
 
@@ -236,7 +236,8 @@ def test_17_a_message_of_another_day_is_only_reported(chat: Chat, sent: str, whe
     said = f"Deine Nachricht {when} kam erst jetzt an. Gilt sie noch, schick sie bitte neu."
     chat.say("01-15 00:00", SENTENCE)
     assert chat.say("01-15 00:01", "Erinnere mich morgen um 9 Uhr an die Laterne", sent=sent) == said
-    assert chat.say("01-15 00:01", "ja", sent=sent) == said
+    is_near = sent == "01-14 23:59"  # a bare yes of the last five minutes; it came before the question
+    assert chat.say("01-15 00:01", "ja", sent=sent) == (BEFORE_QUESTION_TEXT if is_near else said)
     assert chat.say("01-15 00:01", "Pause", sent=sent) == said
     assert chat.rows(SAVED_ROWS) == [] and len(chat.rows("SELECT * FROM pending")) == 1
     assert SAVED in chat.say("01-15 00:02", "ja")  # the question stayed open
@@ -287,11 +288,11 @@ def test_19_a_yes_after_the_question_saves(chat: Chat) -> None:
 
 
 @pytest.mark.parametrize("word", ["erledigt", "ok", "später 20 Minuten"])
-def test_18_a_receipt_from_before_the_newest_reminder_does_nothing(chat: Chat, word: str) -> None:
+def test_18_a_receipt_from_the_second_of_the_newest_reminder_does_nothing(chat: Chat, word: str) -> None:
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.reminder(M, "Kerzen", "01-15 09:10")
     chat.go("01-15 09:00", "01-15 09:10")
-    assert chat.say("01-15 09:11", word, sent="01-15 09:09") == BEFORE_ALARM_TEXT.format(text="„Kerzen“")
+    assert chat.say("01-15 09:11", word, sent="01-15 09:10") == BEFORE_ALARM_TEXT.format(text="„Kerzen“")
     assert chat.rows(RECEIPTS) == []
     assert chat.say("01-15 09:12", "erledigt").startswith("Erledigt: „Kerzen“.")
     assert chat.say("01-15 09:13", "erledigt").startswith("Erledigt: „Laterne“.")

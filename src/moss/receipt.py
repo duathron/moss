@@ -5,12 +5,15 @@ adds the copy that falls due later. All or nothing. Nothing here logs.
 """
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from moss import scheduler
 from moss.scheduler import AWAITING_SECONDS, TZ, UNRECEIPTED, ReminderError
+
+if TYPE_CHECKING:
+    from moss.late import Knew
 
 Kind = Literal["done", "later"]
 Outcome = Literal["done", "later", "none", "failed"]
@@ -22,24 +25,47 @@ _WAITING: Final = (
     f"WHERE r.member_id = :member AND r.outcome = 'sent' AND r.done_at >= :now - :awaiting AND {UNRECEIPTED} "
     "ORDER BY COALESCE((SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), r.done_at) DESC, r.id DESC"
 )
-_ASKED: Final = _WAITING.replace(
-    "SELECT r.id, r.text",
-    "SELECT r.id, r.text, r.done_at, (SELECT n.at FROM nudge n WHERE n.reminder_id = r.id)",
+# Every sent reminder of that time with all that moss and the member have said about it since, answered or not.
+_ASKED: Final = (
+    "SELECT r.id, r.text, r.done_at, (SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), "
+    "(SELECT x.at FROM receipt x WHERE x.reminder_id = r.id) FROM reminder r "
+    "WHERE r.member_id = :member AND r.outcome = 'sent' AND r.done_at >= :now - :awaiting"
 )
 
 
-def asked_since(conn: sqlite3.Connection, member_id: int, sent_at: int, now: int) -> str | None:
-    """The text of the reminder `settle` would take now, if it would have been another one, or none, at `sent_at`.
+@dataclass(frozen=True)
+class Meant:
+    """`reminder_id`: the one an answer means, None if that is not clear. `is_newest`: `settle` takes it by itself.
+    `newest`: the text of the one `settle` takes. `was_out`: its writer could know that one."""
 
-    Not for the nudge of the same reminder: who answers a reminder means it, also if its nudge has crossed the answer.
+    reminder_id: int | None
+    is_newest: bool
+    newest: str = field(repr=False)
+    was_out: bool
+
+
+def meant(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew) -> Meant | None:
+    """The reminder that was asked last when this answer was written. None: no reminder waits.
+
+    It is clear only if the last one that was surely out is also the last one that can have been out. One that got its
+    receipt in a text the writer did not know still counts: the answer means that one, and not the next older one.
     """
     rows = conn.execute(_ASKED, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS}).fetchall()
-    known = [
-        (nudged if nudged is not None and nudged < sent_at else sent, number)
-        for number, _, sent, nudged in rows
-        if sent < sent_at
+    waiting = {number: (nudged or sent, number, text) for number, text, sent, nudged, settled in rows if not settled}
+    if not waiting:
+        return None
+    asked = [
+        (at, number)
+        for number, _, sent, nudged, settled in rows
+        if settled is None or not knew.text(settled)
+        for at in (sent, nudged)
+        if at is not None
     ]
-    return rows[0][1] if rows and (not known or max(known)[1] != rows[0][0]) else None
+    surely = max((one for one in asked if knew.text(one[0])), default=(0, None))[1]
+    possibly = max((one for one in asked if one[0] <= knew.sent_at), default=(0, None))[1]
+    at, newest, text = max(waiting.values())
+    clear = surely if surely == possibly and surely in waiting else None
+    return Meant(clear, clear == newest, text, knew.text(at))
 
 
 @dataclass(frozen=True)
@@ -50,16 +76,20 @@ class Settled:
     due_at: int | None
 
 
-def settle(conn: sqlite3.Connection, member_id: int, kind: Kind, now: int, until: int | None = None) -> Settled:
+def settle(
+    conn: sqlite3.Connection, member_id: int, kind: Kind, now: int, until: int | None = None, only: int | None = None
+) -> Settled:
+    """`only`: this reminder, and not the one asked last."""
     conn.execute("BEGIN IMMEDIATE")  # outside the try: a busy database raises before any transaction exists
     try:
         waiting = conn.execute(_WAITING, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS}).fetchall()
-        if not waiting:
+        mine = [row for row in waiting if only is None or row[0] == only]
+        if not mine:
             result = Settled("none", None, 0, None)
         elif kind == "later" and (until is None or until <= now):
             result = Settled("failed", None, 0, None)
         else:
-            reminder_id, text = waiting[0]
+            reminder_id, text = mine[0]
             conn.execute("INSERT INTO receipt (reminder_id, kind, at) VALUES (?, ?, ?)", (reminder_id, kind, now))
             result = Settled(kind, text, len(waiting) - 1, until if kind == "later" else None)
             if kind == "later":

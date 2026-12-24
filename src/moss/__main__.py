@@ -5,7 +5,7 @@ import contextlib
 import os
 import sqlite3
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -41,7 +41,7 @@ from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
 from moss.store import StoreError, open_store
 
-Respond = Callable[[Member, Inbound], list[Outbound]]
+Respond = Callable[[Member, Inbound], Iterable[Outbound]]
 
 ON_SIGNAL = (
     "moss: In dieser Datenbank ist ein Elternteil bei Signal. Starte mit --channel signal, und nimm zum Ausprobieren "
@@ -102,24 +102,56 @@ def connect(
         chat_plans.end_talk(member_id)
         chat_facts.stop_asking(conn, member_id, now())
 
-    round_ = notify.Round(conn, name, only_address, channel.send, end_talk, ahead(engine))
+    spoken = late.Spoken(conn, now()) if name == SIGNAL else None
+    told: dict[int, int] = {}  # by whom a text of this round has reached: when it was out
 
-    def respond(member: Member, msg: Inbound) -> list[Outbound]:
+    def send(msg: Outbound) -> None:
+        try:
+            channel.send(msg)
+        finally:  # a send that has failed can have arrived
+            if (member := member_for(conn, msg.recipient)) is not None:
+                told[member.id] = now()
+
+    round_ = notify.Round(conn, name, only_address, channel.send if spoken is None else send, end_talk, ahead(engine))
+
+    def tick() -> None:
+        begun = now()
+        told.clear()
+        try:
+            round_.run(begun)
+        finally:
+            if spoken is not None:
+                for member_id, out in told.items():
+                    spoken.said(member_id, begun, out)
+
+    def respond(member: Member, msg: Inbound) -> Iterable[Outbound]:
+        if spoken is not None and msg.sent_at is not None:
+            return on_signal(spoken, member, msg, msg.sent_at)
         round_.before_message(now())
-        at = wall_clock()
-        if msg.sent_at is None:
-            send_now = notify.reply_now(channel.send, msg.sender)
-            return chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now)
-        above = late.above(msg.sent_at, at)
-        if isinstance(msg, Refused):
-            return [Outbound(msg.sender, above + msg.reply)]
-        if (instead := late.other_day(msg.sent_at, at)) is not None:
-            return [Outbound(msg.sender, instead)]
-        send_now = notify.reply_now(lambda first: channel.send(replace(first, text=above + first.text)), msg.sender)
-        replies = chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now)
-        return [replace(reply, text=above + reply.text) for reply in replies]
+        send_now = notify.reply_now(channel.send, msg.sender)
+        return chat.respond(conn, member.id, msg, wall_clock(), engine=engine, send_now=send_now)
 
-    return lambda: round_.run(now()), respond
+    def on_signal(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int) -> Iterator[Outbound]:
+        """The answers one by one, and after the last one is out, the time of that."""
+        begun = now()
+        try:
+            round_.before_message(begun)
+            at = wall_clock()
+            above = late.above(sent_at, at)
+            if isinstance(msg, Refused):
+                yield Outbound(msg.sender, above + msg.reply)
+                return
+            if (instead := late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))) is not None:
+                yield Outbound(msg.sender, instead)
+                return
+            send_now = notify.reply_now(lambda first: channel.send(replace(first, text=above + first.text)), msg.sender)
+            knew = spoken.knew(member.id, sent_at)
+            for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
+                yield replace(reply, text=above + reply.text)
+        finally:
+            spoken.said(member.id, begun, now())
+
+    return tick, respond
 
 
 def echo_back(member: Member, msg: Inbound) -> list[Outbound]:

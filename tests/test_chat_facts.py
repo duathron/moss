@@ -884,6 +884,7 @@ PLACES = {
     "ask_word",
     "after",
     "waiting",
+    "asked_at",
     "stop_asking",
 }  # what `chat.py` and `chat_plans.py` call
 

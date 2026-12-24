@@ -99,6 +99,45 @@ def test_13_a_move_that_cannot_be_changes_nothing(db: Path) -> None:
     assert addresses(db) == before
 
 
+OTHER_ID = SIGNAL_ID[:-1] + "b"
+
+
+def swap(db: Path, number: int, other: int) -> tuple[int, bytes, bytes]:
+    r = run_admin(["--db", str(db), "move-member", "--id", str(number), "--swap-with", str(other)])
+    return r.returncode, r.stdout, r.stderr
+
+
+def test_two_parents_swap_their_identifiers(db: Path) -> None:
+    add(db, f"{OTHER_ID}\n".encode(), channel="signal")
+    add(db, f"{SIGNAL_ID}\n".encode(), channel="signal")
+    assert swap(db, 1, 2) == (0, b"member 1 and 2 swapped\n", b"")
+    assert addresses(db) == [("signal", SIGNAL_ID), ("signal", OTHER_ID)]
+
+
+def test_a_parent_gets_back_the_identifier_that_a_disabled_entry_holds(db: Path) -> None:
+    add(db, b"local\n")
+    add(db, f"{SIGNAL_ID}\n".encode(), channel="signal")
+    run_admin(["--db", str(db), "disable-member", "--id", "2"])
+    assert move(db, 1, SIGNAL_ID) == (4, b"", b"moss-admin: member exists\n")
+    assert swap(db, 1, 2) == (0, b"member 1 and 2 swapped\n", b"")
+    assert addresses(db) == [("signal", SIGNAL_ID), ("cli", "local")]
+
+
+def test_a_swap_that_cannot_be_changes_nothing(db: Path) -> None:
+    add(db, b"local\n")
+    add(db, f"{SIGNAL_ID}\n".encode(), channel="signal")
+    add(db, f"{OTHER_ID}\n".encode(), channel="signal")
+    run_admin(["--db", str(db), "disable-member", "--id", "3"])
+    before = addresses(db)
+    # an unknown one, the same one twice, a disabled one first
+    for number, other in ((1, 7), (7, 1), (2, 2), (3, 2)):
+        assert swap(db, number, other) == (4, b"", b"moss-admin: member unknown\n")
+    # an active parent would end up at the terminal
+    for number, other in ((1, 2), (2, 1)):
+        assert swap(db, number, other) == (4, b"", b"moss-admin: member not at signal\n")
+    assert addresses(db) == before
+
+
 def test_address_is_never_read_from_argv(db: Path) -> None:
     r = run_admin(["--db", str(db), "add-member", "--channel", "cli", "--role", "parent", "local"], b"x\n")
     assert r.returncode == 2

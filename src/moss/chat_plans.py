@@ -1037,11 +1037,13 @@ class _Asked:
 
 @dataclass(frozen=True, repr=False)
 class _Shown:
-    """The plan that letters and free answers belong to. `questions` as they were shown. `since` as in `Talk`."""
+    """The plan that letters and free answers belong to. `questions` as they were shown. `since` as in `Talk`.
+    `begun`: when moss has put them, however often it has spoken about them since."""
 
     number: int
     questions: Mapping[str, str]
     since: int | None
+    begun: int
 
 
 @dataclass(repr=False)
@@ -1051,6 +1053,7 @@ class _State:
     (`other`) only for the very next message. `was`: the same before this message, `kept`: what of it stays.
     `renumbered`: as in `_newer`, but not stored yet. `shown`: the plan of the talk. `answers`: for each plan what waits
     for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means.
+    `unread`: the plan of the talk, if this message was written before its questions were out.
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes."""
 
     before: _Last = _Last()
@@ -1060,6 +1063,7 @@ class _State:
     asked: _Asked | None = None
     renumbered: dict[int, int] = field(default_factory=dict)
     shown: _Shown | None = None
+    unread: _Shown | None = None
     answers: dict[int, list[thinking.Reply]] = field(default_factory=dict)
     text: str = ""
     earlier: str = ""
@@ -1113,7 +1117,15 @@ def _current(number: int) -> int:
 
 def _talk(member_id: int) -> Talk | None:
     shown = _state(member_id).shown
-    return None if shown is None else Talk(tuple(shown.questions), shown.since)
+    return None if shown is None or shown is _state(member_id).unread else Talk(tuple(shown.questions), shown.since)
+
+
+def _shown_now(member_id: int, number: int, questions: Mapping[str, str], now: int, *, runs: bool) -> None:
+    """These questions are the ones of the talk. If they were it already, they stay as old as they are."""
+    old = _state(member_id).shown
+    goes_on = old is not None and old.since is not None and (old.number, old.questions) == (number, questions)
+    begun = old.begun if old is not None and goes_on else now
+    _state(member_id).shown = _Shown(number, questions, now if runs else None, begun)
 
 
 def _end_free_answers(member_id: int) -> None:
@@ -1132,17 +1144,35 @@ def _answers(member_id: int) -> dict[int, list[thinking.Reply]]:
     return found
 
 
-def heard(member_id: int, text: str) -> None:
-    """`chat.py` calls this first for every message: whatever the answer before the last one left is gone."""
+def heard(member_id: int, text: str, knew: Callable[[int], bool] | None = None) -> None:
+    """`chat.py` calls this first for every message: whatever the answer before the last one left is gone.
+
+    `knew`: could the writer know the text that moss has made at this time? What only a later text says means nothing
+    for this message. None: everything was read, as in the terminal."""
     state = _state(member_id)
     if command(state.text, ()) not in (Command("plane das"), Command("plane das", text="privat")):
         state.earlier = state.text  # after a failed `plane das` the next one still means the same text
     state.text = text
     if _is_long(text):
         state.letter = ""
-    state.before, state.here = state.here, _Last()
-    state.was = state.asked
+    state.before, state.here = state.here if knew is None or knew(state.here.at) else _Last(), _Last()
+    state.was = state.asked if state.asked is None or knew is None or knew(state.asked.since) else None
+    state.unread = state.shown if state.shown is not None and knew is not None and not knew(state.shown.begun) else None
     state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
+
+
+def takes_ok(member_id: int, now: int, knew: Callable[[int], bool]) -> bool:
+    """Does an `ok` belong to something this file has said, and not to a reminder? For a message not yet `heard`."""
+    asked = _state(member_id).asked
+    return asked is not None and 0 <= now - asked.since <= TALK_SECONDS and knew(asked.since)
+
+
+def speaks_of(conn: sqlite3.Connection, member_id: int, text: str) -> int | None:
+    """The plan of a `gemeinsam 14` or `antwort 14: ...`: both count only from who has read it."""
+    got = command(text, [p.name for p in _parents(conn, member_id) if p.name is not None])
+    if not isinstance(got, Command) or got.word not in ("gemeinsam", "antwort"):
+        return None
+    return got.numbers[0] if got.numbers else None
 
 
 def has_asked(member_id: int) -> bool:
@@ -1333,7 +1363,7 @@ def _show_proposal(conn: sqlite3.Connection, member_id: int, number: int, now: i
         can_answer = found is not None and not found.health and isinstance(found.content, Plan)
         questions = lettered(found.content) if can_answer else {}
         # without a question of moss nothing is an answer
-        _state(member_id).shown = _Shown(number, questions, now if questions else None)
+        _shown_now(member_id, number, questions, now, runs=bool(questions))
         if questions:
             shown = f"{shown}\n{ANSWER_FREELY}"
     return shown
@@ -3342,7 +3372,7 @@ def _note_answer(
             f"Mehr als {MAX_ANSWERS} Antworten auf einmal gehen nicht. Schreib erst {_cmd('fertig')}, dann diese."
         )
     _talk_about(member_id, now)
-    _state(member_id).shown = _Shown(entry.id, questions, now if entry.status == "proposed" else None)
+    _shown_now(member_id, entry.id, questions, now, runs=entry.status == "proposed")
     refused = "" if len(kept) == len(parts) else "Das klingt nach Gesundheit, das nehme ich nicht mit."
     if not kept:
         return f"{refused}{' Deine anderen Antworten bleiben.' if before else ''}"

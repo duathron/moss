@@ -281,6 +281,17 @@ Good is `member 1 moved`. Use exactly the identifier that worked in the echo: fr
 member 1 goes there, also what is private. If it was the wrong one, stop moss at once and run the block again with the
 right one. For the second parent run it with `--id 2`, or register them as in step 5 if they have no entry yet.
 
+If it says `member exists`, another entry has that identifier: the two parents were entered the wrong way round, or an
+entry you have disabled still holds it. Stop moss and let the two entries swap theirs (here 1 and 2; it asks for nothing):
+
+```sh
+uv run python -m moss.admin --db "$DB" move-member --id 1 --swap-with 2
+```
+
+Good is `member 1 and 2 swapped`. Each number keeps its plans and reminders. `member not at signal` means that an active
+parent would end up at the terminal: move that one first. `member unknown` means a wrong number, or that the first one is
+disabled.
+
 Start (for the quick trial first `DB=~/moss-echo/moss.db`):
 
 ```sh
@@ -294,9 +305,17 @@ What changes against the echo:
 
 - moss writes by itself: reminders, briefings, proposals. Each parent gets their own, in their own chat.
 - A message that reached Signal more than five minutes ago is answered with its time above. One from **another day** is
-  only reported, not carried out: send it again if it still holds.
-- A `ja` or `erledigt` that you sent before moss asked does nothing; moss asks you to answer again. This compares the
-  clock of Signal with the clock of this device, so that one must be right (set by the network).
+  only reported, not carried out: send it again if it still holds. Only a bare `ja`, `nein`, `erledigt` or `ok` of the
+  last five minutes counts across midnight.
+- What you sent before a text of moss had gone out is no answer to that text: no `ja`, no second try after a warning, no
+  answer for a plan you had not read yet.
+- While a question of moss waits, a message from before it is not carried out. moss names it and asks you to answer first
+  and then send it again. So of three wishes sent while moss was off, the second and the third have to be sent again.
+- `erledigt` and `später` count for the last reminder you could know when you wrote them, and moss names it. If that is
+  not clear, moss asks you to answer again.
+- All this compares the clock of Signal with the clock of this device, so that one must be right (set by the network).
+  After a restart moss is careful with messages from before it: at worst it asks you once more.
+- Replying to one certain message (swiping on it) makes no difference: moss reads only the text.
 - After "kam unlesbar an" wait five minutes before you write it again. Signal usually repeats the message by itself, and
   then you would have it twice.
 - The terminal no longer starts with this database. To try something there, take a database of its own (`README.md`).

@@ -1175,6 +1175,14 @@ def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     return chat_known.waiting(conn, member_id, now)
 
 
+def asked_at(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, ...]:
+    """As `chat_facts.asked_at`."""
+    asking = store.asking(conn, member_id)
+    if asking is None or asking.mode == "stopped" or not 0 <= now - asking.asked_at <= confirm.TTL_SECONDS:
+        return ()
+    return (asking.asked_at,)
+
+
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None) -> None:
     """As `chat_facts.stop_asking`."""
     if now is not None:

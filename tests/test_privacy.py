@@ -534,7 +534,9 @@ def test_t11_a_flag_of_the_wrong_type_is_an_error(bad: dict[str, object]) -> Non
 
 
 def test_w13_null_control_a_default_would_be_seen() -> None:
-    assert all(f.default is f.default_factory for f in Piece.__dataclass_fields__.values())
+    fields = Piece.__dataclass_fields__.values()
+    # without a word about it no word in a text is Claude's own
+    assert [(f.name, f.default) for f in fields if f.default is not f.default_factory] == [("own", ())]
 
 
 # ---- T12, T13: numbers and planted placeholders -----------------------------------------------------------------
@@ -722,7 +724,7 @@ def test_t21_the_value_cannot_be_built_copied_or_serialised() -> None:
     with pytest.raises(TypeError):
         Filtered()  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="^only the filter builds this value$"):
-        Filtered(object(), "verstehen", ("x",), (0,), None, (), (), {}, (), (), ())
+        Filtered(object(), "verstehen", ("x",), (0,), None, (), (), {}, (), (), (), ())
     for attempt in (copy.copy, copy.deepcopy, pickle.dumps, copy.replace):
         with pytest.raises(TypeError):
             attempt(value)

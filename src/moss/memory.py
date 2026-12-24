@@ -9,7 +9,7 @@
 
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -555,6 +555,7 @@ def propose_change(
         replaces = old.replaces if editing else old.id
         number = _insert(conn, content, old.created_by, old.private, old.health or health, now, replaces)
         if editing:
+            _keep_own(conn, actor, old.id, number)
             _supersede(conn, old.id, number)
         return number
 
@@ -572,6 +573,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        _keep_own(conn, actor, old.id, number)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
         return number
@@ -714,6 +716,8 @@ def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
 def _delete(conn: sqlite3.Connection, tops: Iterable[int], new: int | None = None) -> None:
     """The entries with their steps and questions, and all that goes with them, each with the markers of its number."""
     going = _goes_with(conn, tops, new=new)
+    if _loses_a_name(conn, going, None, new):  # like a "yes", such a mark would open what the name hid
+        conn.execute("DELETE FROM own_text")
     for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
@@ -1250,6 +1254,43 @@ def lists_intact(conn: sqlite3.Connection) -> bool:
         "OR EXISTS (SELECT 1 FROM word WHERE entry_id NOT IN (SELECT id FROM entry))"
     ).fetchone()
     return not row[0]
+
+
+def own_texts(conn: sqlite3.Connection, viewer: Viewer) -> dict[tuple[int, str], tuple[str, ...]]:
+    """(plan, text) -> the words in it that Claude wrote itself, as the filter folds them. Only plans of this viewer.
+
+    A text that does not stand here letter for letter was typed or changed by a parent, or moss cannot tell.
+    """
+    rows = conn.execute(
+        "SELECT o.entry_id, o.text, o.words FROM own_text o JOIN entry e ON e.id = o.entry_id "
+        "WHERE e.private = 0 OR e.created_by = ?",
+        (viewer,),
+    )
+    return {(number, text): tuple(words.split()) for number, text, words in rows}
+
+
+def mark_own(conn: sqlite3.Connection, viewer: Viewer, number: int, words: Mapping[str, Collection[str]]) -> None:
+    """Text -> the words in it that Claude wrote itself. It takes the place of all marks of this plan.
+
+    Only its title, steps and questions can have one: the note is always typed by a parent.
+    """
+    with _transaction(conn):
+        found = entry(conn, viewer, number)
+        plan = None if found is None else found.content
+        if not isinstance(plan, Plan):
+            raise EntryError from None
+        texts = {plan.title, *(step.text for step in plan.steps), *plan.questions}
+        conn.execute("DELETE FROM own_text WHERE entry_id = ?", (number,))
+        for text in sorted(texts):
+            if own := words.get(text):
+                conn.execute("INSERT INTO own_text VALUES (?, ?, ?)", (number, text, " ".join(sorted(own))))
+
+
+def _keep_own(conn: sqlite3.Connection, viewer: Viewer, old: int, new: int) -> None:
+    """A new version of a proposal keeps the marks of the texts that are the same in it."""
+    marks = {text: words for (number, text), words in own_texts(conn, viewer).items() if number == old}
+    if marks:
+        mark_own(conn, viewer, new, marks)
 
 
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:

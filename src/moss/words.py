@@ -150,3 +150,12 @@ def is_surname(word: str) -> bool:
     if word in vocabulary.no_surnames:
         return False
     return any(stem in vocabulary.surnames for stem in _stems(word))
+
+
+def is_listed(word: str) -> bool:
+    """True if a word stands on one of the lists of names, alone or with an ending: surnames, cities, removed words.
+
+    In any spelling, also one that is another word: `is_known` and `is_surname` know those exceptions, this does not."""
+    vocabulary = load()
+    word = unicodedata.normalize("NFC", word)
+    return any(stem in vocabulary.surnames or stem in vocabulary.removed for stem in _stems(word))

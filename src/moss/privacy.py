@@ -102,18 +102,24 @@ class Name:
 
 @dataclass(frozen=True, slots=True, repr=False, kw_only=True)
 class Piece:
-    """One piece of text of a request. The three flags have no default on purpose."""
+    """One piece of text of a request. The three flags have no default on purpose.
+
+    `own`: the words in it that Claude wrote itself (`memory.own_texts`), only for a text of Claude that nobody changed.
+    """
 
     text: str
     private: bool
     health: bool
     creator: int
+    own: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
             raise TypeError("piece needs a text")
         if type(self.private) is not bool or type(self.health) is not bool or type(self.creator) is not int:
             raise TypeError("piece needs private, health and creator")
+        if type(self.own) is not tuple or not all(isinstance(word, str) for word in self.own):
+            raise TypeError("own words must be a tuple of texts")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +140,19 @@ _Spot = tuple[int, int]  # where a visible character of the outgoing text comes 
 class Filtered:
     """Filtered text. Only `outgoing` builds it; it shows no content, and cannot be changed, copied or serialised."""
 
-    __slots__ = ("_ages", "_back", "_birthday", "_kept", "_names", "_plain", "_run", "_texts", "_typed", "_unknown")
+    __slots__ = (
+        "_ages",
+        "_back",
+        "_birthday",
+        "_kept",
+        "_names",
+        "_own",
+        "_plain",
+        "_run",
+        "_texts",
+        "_typed",
+        "_unknown",
+    )
 
     def __init__(
         self,
@@ -149,6 +167,7 @@ class Filtered:
         typed: tuple[tuple[str, tuple[_Spot, ...]], ...],
         names: tuple[Name, ...],
         plain_words: tuple[str, ...],
+        own: tuple[tuple[str, ...], ...],
     ) -> None:
         if seal is not _SEAL:
             raise TypeError("only the filter builds this value")
@@ -163,6 +182,7 @@ class Filtered:
             "_typed": typed,
             "_names": names,
             "_plain": plain_words,
+            "_own": own,
         }
         for slot, value in values.items():
             object.__setattr__(self, slot, value)
@@ -220,6 +240,11 @@ class Filtered:
     def plain_words(self) -> tuple[str, ...]:
         """The confirmed ordinary words this request was filtered with, as given. Never sent, never logged."""
         return self._plain  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def own(self) -> tuple[tuple[str, ...], ...]:
+        """For each text the words that leave only because Claude wrote them there itself. For the check of the door."""
+        return self._own  # type: ignore[attr-defined, no-any-return]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -280,9 +305,17 @@ def _name_form(word: str) -> bool:
     return words.is_name_form(word) is True
 
 
+def _on_a_list(word: str) -> bool:
+    """The one place that asks whether a word stands on a list of names at all (`words.is_listed`)."""
+    from moss import words
+
+    return words.is_listed(word) is True
+
+
 # ---- health -----------------------------------------------------------------------------------------------------
 
 _PART: Final = re.compile(r"[0-9]+|[^\W\d_]+")
+_LETTERS: Final = re.compile(r"[^\W\d_]+")
 _HYPHEN: Final = re.compile(r"(?<=[^\W\d_])[-–]\s{0,3}(?=[^\W\d_])")
 _DOCTOR: Final = frozenset({"dr", "doktor", "doc", "docs", "doktors"})
 
@@ -2417,6 +2450,16 @@ def _blocked(run: str, piece: Piece, names: Sequence[Name], asked_by: int | None
     return None
 
 
+def _own_items(piece: Piece, items: Sequence[_Item], index: _Index) -> frozenset[str]:
+    """The blocked words of this piece, folded, that Claude wrote there itself and that are no name anybody listed."""
+    return frozenset(
+        folded
+        for item in items
+        if item.kind == "UNBEKANNT" and item.value.isalpha() and (folded := _fold(item.value)) in piece.own
+        if not index.is_inside(item.value) and not _on_a_list(item.value)
+    )
+
+
 def _outgoing(
     run: str,
     pieces: Sequence[Piece],
@@ -2437,6 +2480,8 @@ def _outgoing(
     kept: list[int] = []
     typed: list[tuple[str, tuple[_Spot, ...]]] = []
     unknown: dict[tuple[int, str], None] = {}  # an ordered set
+    own: list[tuple[str, ...]] = []
+    read: list[tuple[int, str, list[_Item], frozenset[str]]] = []
     first_block: str | None = None
     for position, piece in enumerate(pieces):
         block = _blocked(run, piece, names, asked_by)
@@ -2447,6 +2492,15 @@ def _outgoing(
             continue
         s = _normalize(piece.text)
         items = _items(s, index, births, plain, today)
+        read.append((position, s, items, _own_items(piece, items, index)))
+    # A word that stays blocked in one text is blocked in all. The words beside one that goes back were judged as if it
+    # were blocked, so it opens no other.
+    blocked = {folded for _, _, items, free in read for i in items if i.kind and (folded := _fold(i.value)) not in free}
+    for position, s, items, free in read:
+        back = [n for n, i in enumerate(items) if i.kind == "UNBEKANNT" and _fold(i.value) in free - blocked]
+        own.append(tuple(dict.fromkeys(items[n].value for n in back)))
+        for n in back:
+            items[n] = items[n]._replace(kind=None)
         text, spots = _render(s, items, numbers)
         texts.append(text)
         if run == "verstehen":  # stored entries go back with the name of the list, so nothing is kept for them
@@ -2477,6 +2531,7 @@ def _outgoing(
         tuple(typed),
         names,
         plain_words,
+        tuple(own),
     )
 
 
@@ -2592,6 +2647,30 @@ def restore(filtered: Filtered, reply: Sequence[tuple[str, int]]) -> tuple[str, 
             return None
         done.append(full)
     return tuple(done)
+
+
+def hidden_words(filtered: Filtered) -> frozenset[str]:
+    """Every word, folded, that a placeholder of this request stands for."""
+    values: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    return frozenset(_fold(word) for value in values.values() for word in _LETTERS.findall(_normalize(value)))
+
+
+def own_words(filtered: Filtered, reply: str) -> frozenset[str]:
+    """The words of a text in the raw reply, before `restore`, that Claude wrote itself and the filter would block.
+
+    Not one that touches a placeholder ("KIND_1-Fest"), or that left only because a parent has confirmed it: that yes
+    may be a private one. The caller takes away `hidden_words` too, from the older marks as well.
+    """
+    found: dict[str, str] = {}
+    not_own = {_fold(_normalize(word)) for word in filtered.plain_words}
+    for chunk in _normalize(reply).split():
+        words = {_fold(word): word for word in _LETTERS.findall(chunk)}
+        if "_" in chunk:
+            not_own |= words.keys()
+        found |= words
+    return frozenset(
+        folded for folded, word in found.items() if folded not in not_own and not _allowed_word(word, False)
+    )
 
 
 def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:

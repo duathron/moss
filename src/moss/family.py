@@ -90,6 +90,11 @@ def can_be_ordinary(conn: sqlite3.Connection, member_id: int, words: Sequence[st
     return _still_ordinary(words, called, names)
 
 
+def nameless(words: Sequence[str], names: Sequence[privacy.Name]) -> frozenset[str]:
+    """Those of the words Claude wrote itself that have nobody from the list in them, by the rule for confirmed ones."""
+    return frozenset(_still_ordinary(words, (), names)) if words else frozenset()
+
+
 def hidden_names(conn: sqlite3.Connection) -> frozenset[object]:
     """All that the filter hides now. If one of them is gone later, a text kept since then may say too much."""
     return frozenset((*memory.names(conn), *memory.called_names(conn)))

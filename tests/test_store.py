@@ -694,7 +694,7 @@ def test_header_oversized_user_version_with_moss_id_reaches_owner_check(tmp_path
     p = fresh(tmp_path)
     open_store(p).close()
     c = sqlite3.connect(p, autocommit=True)
-    c.execute("PRAGMA user_version = 9")
+    c.execute(f"PRAGMA user_version = {N + 1}")
     c.close()
     refused(p, "database schema is newer than this moss")
 
@@ -983,7 +983,7 @@ def test_defensive_error_comes_before_ownership_refusal(tmp_path: Path, monkeypa
     p = fresh(tmp_path)
     open_store(p).close()
     c = sqlite3.connect(p, autocommit=True)
-    c.execute("PRAGMA user_version = 9")
+    c.execute(f"PRAGMA user_version = {N + 1}")
     c.close()
     real = sqlite3.connect
 
@@ -1110,6 +1110,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "bfc3d651786c7c447ff754a3c474ad1b365c83ffdc6c6181b317f1687f5f60be",
         "c5056528b9b78fca468ebb50085e87085d79852d941a1d1e8bd21888aa58366b",
         "0a4dc7e26d2df49564094101a06bcb7eff498e01e12a837b4a49fe5245f21491",
+        "7144f78a5df030becf39d73171a35cd481cf37384ffce7732de31c54910091b7",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -2203,4 +2204,53 @@ def test_v8_the_new_tables_are_strict_and_have_no_defaults_and_no_date_functions
         assert rows and [r for r in rows if r[1] is not None] == []
     for statement in store.MIGRATIONS[7]:
         assert not [f for f in DATE_FUNCTIONS if re.search(rf"\b{f}\s*\(|\bcurrent_", statement, re.I)]
+    c.close()
+
+
+# ---- part V11: migration 9 ---------------------------------------------------------------------------------------
+
+
+def test_v11_a_v8_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p, _ = v7_store(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:8])
+        c = open_store(p)
+        c.execute("INSERT INTO person_member VALUES (6, 7351)")
+        rows = inserts(c)
+        assert scalar(c, "PRAGMA user_version") == 8
+        c.close()
+    c = open_store(p)
+    assert scalar(c, "PRAGMA user_version") == N >= 9
+    assert inserts(c) == rows
+    assert [rows_in(c, t) for t in ("calendar", "appointment")] == [0, 0]
+    c.close()
+
+
+CALENDAR = "INSERT INTO calendar VALUES (?, ?, ?, ?, ?)"
+APPOINTMENT = "INSERT INTO appointment VALUES (?, ?, ?, ?, ?)"
+
+
+@pytest.mark.parametrize(
+    ("sql", "row"),
+    [
+        (CALENDAR, (2, "familie", None, None, None)),  # the same one twice
+        (CALENDAR, (2, "", None, None, None)),
+        (CALENDAR, (2, "anna", 99, None, None)),
+        (CALENDAR, (2, "anna", None, -1, None)),
+        (CALENDAR, (2, "anna", None, None, "sonst")),
+        (APPOINTMENT, (9, "2027-02-22", None, None, "Zoo")),
+        (APPOINTMENT, (1, "2027-02-30", None, None, "Zoo")),
+        (APPOINTMENT, (1, "2027-02-22", "2027-02-22", None, "Zoo")),
+        (APPOINTMENT, (1, "2027-02-22", "2027-02-30", None, "Zoo")),
+        (APPOINTMENT, (1, "2027-02-22", None, "24:00", "Zoo")),
+        (APPOINTMENT, (1, "2027-02-22", None, None, "")),
+        (APPOINTMENT, (1, "2027-02-22", None, None, "x" * 101)),
+    ],
+)
+def test_v11_the_tables_refuse(tmp_path: Path, sql: str, row: tuple[object, ...]) -> None:
+    c = open_store(fresh(tmp_path))
+    c.execute(CALENDAR, (1, "familie", None, None, None))
+    c.execute(APPOINTMENT, (1, "2027-02-22", "2027-02-23", "23:59", "x" * 100))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(sql, row)
     c.close()

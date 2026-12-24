@@ -146,6 +146,7 @@ class SignalChannel:
         self._trouble: str | None = None  # what was said last, so that it is said once
         self._unsure = False  # is Signal itself there? Asked after a failed send and after trouble with receiving
         self._gone = False  # it was not
+        self._answered: float | None = None  # when a `receive` last came back
         self.back = threading.Event()  # it is there again; whoever acts on it clears it
 
     def start(self) -> None:
@@ -192,6 +193,11 @@ class SignalChannel:
             self._unsure = True
             raise
 
+    def is_connected(self) -> bool:
+        """As far as moss knows: the last `receive` came back lately and without trouble. For any thread."""
+        is_well = not self._gone and self._trouble in (None, BAD_ANSWER) and self._answered is not None
+        return is_well and self._clock() - (self._answered or 0) <= RECEIVE_SECONDS + ANSWER_SECONDS
+
     def _look(self) -> None:
         """Is Signal itself there? A `receive` without a message does not prove it: the bridge also ends it after a
         minute in which it was still connecting (0.14.11, `LibSignalChatConnection.readRequest`). The list of the
@@ -234,7 +240,8 @@ class SignalChannel:
                     if self._trouble is not None:
                         self._trouble = None
                         self._say(BACK)
-                    if not result and self._clock() - asked < 1:
+                    self._answered = self._clock()
+                    if not result and self._answered - asked < 1:
                         self._sleep(1.0)
                     return result
                 code = _code(reply)

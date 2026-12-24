@@ -34,7 +34,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from moss import google, memory, store
+from moss import crash, google, memory, store
 from moss.cli_text import quote
 from moss.google import CalendarError
 from moss.scheduler import TZ
@@ -347,4 +347,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    crash.keep_quiet()
     sys.exit(main())

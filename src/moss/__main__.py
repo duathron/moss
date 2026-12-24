@@ -1,4 +1,4 @@
-"""Entry point: python -m moss --channel cli --db PATH [--llm claude]"""
+"""Entry point: python -m moss --channel cli --db PATH [--llm claude], or --channel signal --echo --db PATH"""
 
 import argparse
 import contextlib
@@ -34,18 +34,22 @@ from moss.auth import Member, member_for
 from moss.brain import Engine
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
+from moss.channels.signal import SOCKET, Refused, SignalChannel, SignalError, open_bridge
 from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
 from moss.store import StoreError, open_store
 
 Respond = Callable[[Member, Inbound], list[Outbound]]
 
+ONLY_ECHO = "moss: Über Signal gibt es bisher nur das Echo (--echo). Der Chat über Signal ist noch nicht gebaut."
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="moss")
-    parser.add_argument("--channel", choices=["cli"], required=True)
+    parser.add_argument("--channel", choices=["cli", "signal"], required=True)
     parser.add_argument("--db", required=True)
     parser.add_argument("--llm", choices=["claude"])
+    parser.add_argument("--echo", action="store_true")
     return parser
 
 
@@ -92,8 +96,48 @@ def connect(conn: sqlite3.Connection, cli: CliChannel, engine: Engine | None) ->
     return lambda: round_.run(now()), respond
 
 
+def echo_back(member: Member, msg: Inbound) -> list[Outbound]:
+    return [Outbound(msg.sender, msg.reply if isinstance(msg, Refused) else msg.text)]
+
+
+def echo(db: str) -> int:
+    """Signal, to try the way there and back: a registered parent gets their own text. No reminders, no Claude."""
+    try:
+        conn = open_store(Path(db), create=False)
+    except StoreError as exc:
+        say(f"moss: {exc}")
+        return 3
+    channel = SignalChannel(partial(open_bridge, Path(SOCKET).expanduser()), lambda line: say(f"moss: {line}"))
+    try:
+        channel.start()
+        say("moss: Das Echo läuft. Strg-C beendet es.")
+        return run(
+            channel,
+            member_for=partial(member_for, conn),
+            audit=partial(record, conn),
+            tick=lambda: None,
+            interval=TICK_SECONDS,
+            respond=echo_back,
+        )
+    except SignalError as exc:
+        say(f"moss: {exc}")
+        return 3
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        conn.close()
+
+
 def main() -> int:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.echo and (args.channel != "signal" or args.llm):
+        parser.error("--echo goes with --channel signal and without --llm")
+    if args.channel == "signal":
+        if args.echo:
+            return echo(args.db)
+        say(ONLY_ECHO)
+        return 2
     try:
         words.load()  # a damaged list refuses the start, not the first message; the error names only the file
         conn = open_store(Path(args.db), create=False)

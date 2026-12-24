@@ -26,7 +26,7 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {claude}]\n"
+USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo]\n"
 
 
 HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one
@@ -116,9 +116,9 @@ def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
         ([], b"moss: error: the following arguments are required: --channel, --db\n"),
         (
             ["--channel", "telegram"],
-            b"moss: error: argument --channel: invalid choice: 'telegram' (choose from 'cli')\n",
+            b"moss: error: argument --channel: invalid choice: 'telegram' (choose from 'cli', 'signal')\n",
         ),
-        (["--channel", "x"], b"moss: error: argument --channel: invalid choice: 'x' (choose from 'cli')\n"),
+        (["--channel", "x"], b"moss: error: argument --channel: invalid choice: 'x' (choose from 'cli', 'signal')\n"),
         (["--channel", "cli", "extra"], b"moss: error: the following arguments are required: --db\n"),
     ],
 )
@@ -130,7 +130,7 @@ def test_h10_bad_args(args: list[str], error: bytes) -> None:
 def test_h11_channel_choices_pinned() -> None:
     actions = [a for a in build_parser()._actions if a.dest == "channel"]
     assert len(actions) == 1
-    assert list(actions[0].choices) == ["cli"]
+    assert list(actions[0].choices) == ["cli", "signal"]
     assert actions[0].required is True
     assert isinstance(actions[0], argparse._StoreAction)
 

@@ -1,0 +1,277 @@
+"""Signal adapter: talks to `signal-cli daemon` ("the bridge", 0.14.11 or newer) over a Unix socket file.
+
+One connection per request: one line of JSON out, one line back. The bridge runs with `--receive-mode manual`, so a
+message stays with Signal until moss asks for it, and moss asks for one at a time.
+
+Only `sourceUuid` says who wrote. Name, number and text never do. No text, name, number or identifier goes into a log
+line or an error: every sentence here is fixed. Nothing goes to a group.
+"""
+
+import json
+import logging
+import os
+import re
+import socket
+import stat
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from moss.channel import MAX_TEXT, Inbound, Outbound, Sender
+
+log = logging.getLogger(__name__)
+
+CHANNEL: Final = "signal"
+SOCKET: Final = "~/.config/moss/signal/socket"
+MAX_PATH_BYTES: Final = 103  # macOS takes 103 bytes and a closing zero, Linux 107: the smaller one for both
+MIN_VERSION: Final = (0, 14, 11)
+MAX_LINE: Final = 1 << 20  # bytes of one answer
+RECEIVE_SECONDS: Final = 60  # how long the bridge waits for a message before it answers with none
+ANSWER_SECONDS: Final = 30
+SEND_SECONDS: Final = 120
+MAX_PAUSE: Final = 60.0
+BUSY_PAUSE: Final = 5.0
+BUSY_SECONDS: Final = 90.0  # longer than a request that a stopped moss has left behind in the bridge
+ALREADY_RECEIVING: Final = -1  # error codes of the bridge
+NO_ACCOUNT: Final = -32602
+LONG_TEXT: Final = "text/x-signal-plain"  # the rest of a long message, not a file of the sender
+
+# to the parent
+ONLY_TEXT: Final = "Ich kann nur Text lesen. Schreib es mir bitte in Worten."
+TOO_LONG: Final = "Das ist zu lang für mich. Teil es bitte in kleinere Nachrichten."
+EDITED: Final = "Änderungen sehe ich nicht. Schick den Text bitte neu."
+UNREADABLE: Final = "Deine Nachricht kam unlesbar an. Schick sie bitte noch einmal."
+
+# to whoever runs moss
+PATH_TOO_LONG: Final = f"Der Pfad der Socket-Datei ist länger als {MAX_PATH_BYTES} Byte. Nimm ein kürzeres HOME."
+NO_FOLDER: Final = "Der Ordner für die Signal-Brücke fehlt (docs/signal.md)."
+FOLDER_OPEN: Final = "Der Ordner für die Signal-Brücke muss dir gehören und für andere zu sein (chmod 700)."
+SOCKET_OPEN: Final = "Die Socket-Datei muss dir gehören und für andere zu sein. Starte die Brücke mit umask 077."
+NO_BRIDGE: Final = "Die Signal-Brücke ist nicht erreichbar. Läuft sie?"
+BAD_ANSWER: Final = "Die Signal-Brücke hat etwas geschickt, das moss nicht lesen kann."
+TOO_OLD: Final = "Die Signal-Brücke ist zu alt. moss braucht signal-cli 0.14.11 oder neuer."
+NEWER: Final = "Die Signal-Brücke ist neuer als die geprüfte Version 0.14.11. Ich mache weiter."
+WAITING: Final = "Die Signal-Brücke empfängt noch für einen früheren Start. Ich warte."
+TWICE: Final = "Läuft moss schon einmal? Oder fehlt der Brücke --receive-mode manual?"
+ACCOUNT_MISSING: Final = "Die Signal-Brücke hat nicht genau ein Konto geladen. Starte sie neu, wenn das Netz da ist."
+NO_RECEIVE: Final = "Die Signal-Brücke kann gerade nicht empfangen. Ich versuche es weiter."
+BACK: Final = "Die Signal-Brücke antwortet wieder."
+NEW_KEY: Final = "Eine Nachricht liegt fest: Der Absender hat eine neue Sicherheitsnummer (docs/signal.md)."
+NOT_SENT: Final = "Die Signal-Brücke hat nicht gesendet."
+NOT_ONE_PERSON: Final = "Signal: Der Empfänger ist keine einzelne Person."
+
+_IDENTIFIER: Final = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_UNTRUSTED: Final = "UntrustedIdentityException"
+_DUPLICATE: Final = "ProtocolDuplicateMessageException"  # the message was there before
+
+
+class SignalError(Exception):
+    """moss cannot run like this. str(exc) is one of the sentences above."""
+
+
+class BridgeError(Exception):
+    """One request failed, the next may work. str(exc) is one of the sentences above."""
+
+
+@dataclass(frozen=True)
+class Refused(Inbound):
+    """A message moss does not read. `text` is empty; `reply` is what the sender gets if they are registered."""
+
+    reply: str
+
+
+def is_identifier(value: str) -> bool:
+    """The fixed identifier of a Signal account, as the bridge writes it: no phone number, no user name, no group."""
+    return _IDENTIFIER.fullmatch(value) is not None
+
+
+def open_bridge(path: Path) -> socket.socket:
+    """A connection to the bridge, only if folder and socket file belong to this user and are closed to all others."""
+    if len(os.fsencode(path)) > MAX_PATH_BYTES:
+        raise SignalError(PATH_TOO_LONG)
+    try:
+        folder = path.parent.lstat()
+    except OSError:
+        raise SignalError(NO_FOLDER) from None
+    if not stat.S_ISDIR(folder.st_mode) or not _is_private(folder):
+        raise SignalError(FOLDER_OPEN)
+    try:
+        file = path.lstat()
+    except OSError:
+        raise BridgeError(NO_BRIDGE) from None
+    if not stat.S_ISSOCK(file.st_mode) or not _is_private(file):
+        raise SignalError(SOCKET_OPEN)
+    connection = socket.socket(socket.AF_UNIX)
+    try:
+        connection.settimeout(ANSWER_SECONDS)
+        connection.connect(str(path))
+    except OSError:
+        connection.close()
+        raise BridgeError(NO_BRIDGE) from None
+    return connection
+
+
+def _is_private(found: os.stat_result) -> bool:
+    return found.st_uid == os.getuid() and not found.st_mode & 0o077
+
+
+class SignalChannel:
+    def __init__(
+        self,
+        connect: Callable[[], socket.socket],
+        say: Callable[[str], None],
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._connect = connect
+        self._say = say
+        self._sleep = sleep
+        self._clock = clock
+        self._trouble: str | None = None  # what was said last, so that it is said once
+
+    def start(self) -> None:
+        """Is the bridge there, and new enough? Raises SignalError if not."""
+        try:
+            result = self._ask("version", {}, ANSWER_SECONDS).get("result")
+        except BridgeError as exc:
+            raise SignalError(str(exc)) from None
+        found = re.match(
+            r"([0-9]+)\.([0-9]+)\.([0-9]+)", str(result.get("version")) if isinstance(result, dict) else ""
+        )
+        version = tuple(int(part) for part in found.groups()) if found else (0,)
+        if version < MIN_VERSION:
+            raise SignalError(TOO_OLD)
+        if version > MIN_VERSION:
+            self._say(NEWER)
+
+    def receive(self) -> Iterator[Inbound]:
+        """Never ends by itself: a lost connection is opened again. SignalError when moss cannot go on."""
+        while True:
+            for item in self._fetch():
+                try:
+                    if _failure(item) == _UNTRUSTED:
+                        self._say(NEW_KEY)
+                        continue
+                    msg = read_item(item)
+                except Exception as exc:
+                    log.warning("dropped unknown message: %s", type(exc).__name__)
+                    continue
+                if msg is not None:
+                    yield msg
+
+    def send(self, msg: Outbound) -> None:
+        """To one person. BridgeError if the bridge does not say that it was sent; never an OSError."""
+        if msg.recipient.channel != CHANNEL or not is_identifier(msg.recipient.id):
+            raise BridgeError(NOT_ONE_PERSON)
+        reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
+        if "result" not in reply:
+            log.warning("send failed: code %s", _code(reply))
+            raise BridgeError(NOT_SENT)
+
+    def _fetch(self) -> list[Any]:
+        """The next message, or none after a minute. Waits here as long as the bridge has trouble.
+
+        More than one can come if the bridge had kept some: they are gone from it, so all of them are handled.
+        """
+        pause = 1.0
+        busy_since: float | None = None
+        while True:
+            asked = self._clock()
+            try:
+                # No time limit: without a network the bridge answers only when it is back. A request given up here
+                # would go on in the bridge and take the next message with it.
+                reply = self._ask("receive", {"timeout": RECEIVE_SECONDS, "maxMessages": 1}, None)
+            except BridgeError as exc:
+                trouble, code = str(exc), None
+            else:
+                result = reply.get("result")
+                if isinstance(result, list):
+                    if self._trouble is not None:
+                        self._trouble = None
+                        self._say(BACK)
+                    if not result and self._clock() - asked < 1:
+                        self._sleep(1.0)
+                    return result
+                code = _code(reply)
+                trouble = {ALREADY_RECEIVING: WAITING, NO_ACCOUNT: ACCOUNT_MISSING}.get(code or 0, NO_RECEIVE)
+            if trouble != self._trouble:
+                self._trouble = trouble
+                self._say(trouble)
+            if code == ALREADY_RECEIVING:
+                busy_since = asked if busy_since is None else busy_since
+                if asked - busy_since > BUSY_SECONDS:
+                    raise SignalError(TWICE)
+                self._sleep(BUSY_PAUSE)
+                continue
+            busy_since = None
+            self._sleep(pause)
+            pause = min(pause * 2, MAX_PAUSE)
+
+    def _ask(self, method: str, params: dict[str, Any], seconds: float | None) -> dict[str, Any]:
+        """One request on its own connection. Lines without a result or an error are not the answer."""
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("ascii") + b"\n"
+        connection = self._connect()
+        try:
+            connection.settimeout(seconds)
+            connection.sendall(line)
+            with connection.makefile("rb") as answers:
+                while True:
+                    raw = answers.readline(MAX_LINE + 1)
+                    if not raw:
+                        raise BridgeError(NO_BRIDGE)
+                    if len(raw) > MAX_LINE:
+                        raise BridgeError(BAD_ANSWER)
+                    reply = json.loads(raw)
+                    if not isinstance(reply, dict):
+                        raise BridgeError(BAD_ANSWER)
+                    if "result" in reply or "error" in reply:
+                        return reply
+        except OSError:
+            raise BridgeError(NO_BRIDGE) from None
+        except ValueError, RecursionError:
+            raise BridgeError(BAD_ANSWER) from None
+        finally:
+            connection.close()
+
+
+def _code(reply: dict[str, Any]) -> int | None:
+    error = reply.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, int) else None
+
+
+def _failure(item: dict[str, Any]) -> str | None:
+    """Why the bridge could not read this message, None if it could."""
+    failed = item.get("exception")
+    return None if failed is None else str(failed["type"])
+
+
+def read_item(item: dict[str, Any]) -> Inbound | None:
+    """What one received item means. None: nothing to answer (group, reaction, receipt, call, no sender)."""
+    envelope = item["envelope"]
+    who = envelope.get("sourceUuid")
+    if not isinstance(who, str) or not is_identifier(who):
+        return None
+    sender = Sender(CHANNEL, who)
+    failure = _failure(item)
+    if failure is not None:
+        return None if failure == _DUPLICATE else Refused(sender, "", UNREADABLE)
+    edit = envelope.get("editMessage")
+    data = envelope.get("dataMessage") if edit is None else edit["dataMessage"]
+    if data is None or data.get("groupInfo") is not None or data.get("reaction") is not None:
+        return None
+    if edit is not None:
+        return Refused(sender, "", EDITED)
+    attached = data.get("attachments") or []
+    long_texts = [a for a in attached if a.get("contentType") == LONG_TEXT]
+    others = ("viewOnce", "sticker", "contacts", "pollCreate", "payment")
+    if len(long_texts) < len(attached) or any(data.get(name) for name in others):
+        return Refused(sender, "", ONLY_TEXT)
+    text = data.get("message") or ""
+    size = len(text.encode("utf-8", "surrogatepass"))
+    # The bridge puts the whole long text into `message`. If it could not load it, only the beginning is there.
+    if len(text) > MAX_TEXT or any((a.get("size") or MAX_LINE) > size for a in long_texts):
+        return Refused(sender, "", TOO_LONG)
+    return Inbound(sender, text) if text.strip() else None

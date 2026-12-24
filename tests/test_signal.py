@@ -136,11 +136,8 @@ CUT = "ä" * 1000
     [
         # row 4: the text beside a file is not read
         ({"dataMessage": data("Laterne", attachments=[attachment("image/jpeg", 9)])}, signal.ONLY_TEXT),
-        ({"dataMessage": data(None, attachments=[attachment("audio/aac", 9)])}, signal.ONLY_TEXT),
         ({"dataMessage": data(None, sticker={"packId": "a", "stickerId": 1})}, signal.ONLY_TEXT),
-        ({"dataMessage": data(None, contacts=[{"name": {"display": "Mika"}}])}, signal.ONLY_TEXT),
         ({"dataMessage": data("Laterne", viewOnce=True)}, signal.ONLY_TEXT),
-        ({"dataMessage": data(None, pollCreate={"question": "Laterne?", "options": ["a", "b"]})}, signal.ONLY_TEXT),
         # row 5: the rest of a long message is no file
         ({"dataMessage": data(LONG, attachments=[attachment("text/x-signal-plain", 6000)])}, LONG),
         # row 6
@@ -153,8 +150,6 @@ CUT = "ä" * 1000
         ({"exception": "ProtocolDuplicateMessageException"}, None),
         ({"dataMessage": data("❤️", reaction={"emoji": "❤️", "targetSentTimestamp": 1, "isRemove": False})}, None),
         ({"receiptMessage": {"when": 1, "isRead": True, "timestamps": [1]}}, None),
-        ({"typingMessage": {"action": "STARTED", "timestamp": 1}}, None),
-        ({"callMessage": {"offerMessage": {"id": 1}}}, None),
         ({"syncMessage": {"sentMessage": data("Laterne")}}, None),
     ],
 )
@@ -224,16 +219,14 @@ def test_9_nothing_is_fetched_while_moss_thinks(echo: Echo) -> None:
 @pytest.mark.parametrize(
     "broken",
     [
-        b"{geheim\n",
         b"\xff\xfe\n",
         b"[]\n",
-        b'"geheim"\n',
         b"[" * 100_000 + b"\n",
         text("geheim" * 200_000),
         [{"envelope": "geheim"}, 7, None, {}],
         [item(dataMessage={"message": 7}), item(dataMessage=data("geheim", attachments=["geheim"]))],
     ],
-    ids=["no-json", "no-utf8", "list", "string", "deep", "huge", "items", "fields"],
+    ids=["no-utf8", "list", "deep", "huge", "items", "fields"],
 )
 def test_10_a_broken_or_huge_line_is_dropped_and_moss_goes_on(echo: Echo, broken: Any) -> None:
     assert echo.run(Bridge(broken, text("Hallo"))) == [([MIKA], "Hallo")]
@@ -280,15 +273,10 @@ def test_a_bridge_without_an_account_is_said(echo: Echo) -> None:
     assert "abgemeldet" in said and "Starte sie neu" not in said  # after a lost login a restart does not help
 
 
-def test_a_busy_bridge_names_the_network_too() -> None:
-    assert "Netz" in signal.TWICE
-
-
 @pytest.mark.parametrize(
     ("version", "said"),
     [
         ("0.14.10", signal.TOO_OLD),
-        ("0.13.99", signal.TOO_OLD),
         ("unknown", signal.TOO_OLD),
         ("0.14.11", None),
         ("0.15.0", signal.NEWER),

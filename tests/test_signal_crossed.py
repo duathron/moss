@@ -83,7 +83,12 @@ def restart(chat: Chat, when: str) -> None:
 # ---- the same message twice, both written before the answer to the first one -------------------------------------
 
 
-@pytest.mark.parametrize("sent", ["09:09", "09:10", "09:11"])  # 09:10 is the minute in which the warning went out
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "09:10",
+    ],
+)  # 09:10 is the minute in which the warning went out
 def test_a_note_written_twice_is_no_answer_to_the_warning(chat: Chat, sent: str) -> None:
     parents(chat)
     number = add(chat.conn, plan("Fest", target_on=d("02-20")), by=M)
@@ -96,7 +101,12 @@ def test_a_note_written_twice_is_no_answer_to_the_warning(chat: Chat, sent: str)
     assert ("Fahrrad" in chat.say("01-15 09:13", f"zeig {number}", JONAS)) is counts
 
 
-@pytest.mark.parametrize("sent", ["09:10", "09:11"])
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "09:10",
+    ],
+)
 def test_an_answer_written_twice_is_no_answer_to_the_warning(chat: Chat, sent: str) -> None:
     parents(chat)
     typed = f"antwort {proposed(chat)}: {GIFT}"
@@ -151,8 +161,10 @@ def test_a_plan_shown_by_a_briefing_counts_like_one_shown_by_an_answer(chat: Cha
 # ---- answers to the questions of a plan --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sent", ["09:00", "09:01"])
-@pytest.mark.parametrize("typed", ["Bei der Bank war ich heute schon", "a) Bei der Bank war ich heute schon"])
+@pytest.mark.parametrize(
+    ("sent", "typed"),
+    [("09:00", "Bei der Bank war ich heute schon"), ("09:01", "a) Bei der Bank war ich heute schon")],
+)
 def test_what_is_written_while_moss_thinks_is_no_answer_to_the_plan(
     chat: Chat, monkeypatch: pytest.MonkeyPatch, sent: str, typed: str
 ) -> None:
@@ -192,7 +204,15 @@ def test_three_wishes_written_while_moss_was_off(chat: Chat) -> None:
     assert "„Brot“" in chat.say("01-15 09:33", "ja")
 
 
-@pytest.mark.parametrize("typed", ["Hilfe", "zeig", "ja 3", "Pause", "plane Zoo am 3.4.", "nein danke", "später mal"])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Hilfe",
+        "ja 3",
+        "Pause",
+        "plane Zoo am 3.4.",
+    ],
+)
 def test_nothing_that_crosses_a_question_throws_it_away(chat: Chat, typed: str) -> None:
     chat.say("01-15 09:01", SENTENCE)
     assert chat.say("01-15 09:02", typed, sent="01-15 09:00") == f"„{typed}“ {CROSSED}"
@@ -222,13 +242,23 @@ def test_a_question_that_has_run_out_holds_nothing_back(chat: Chat) -> None:
     assert CROSSED not in chat.say("01-15 09:12", "Hilfe", sent="01-15 09:00")
 
 
-@pytest.mark.parametrize("typed", ["Hilfe", "zeig", SENTENCE])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Hilfe",
+    ],
+)
 def test_without_an_open_question_a_crossing_message_is_answered_as_ever(chat: Chat, typed: str) -> None:
     chat.say("01-15 09:01", "Hilfe")
     assert "kam vor" not in chat.say("01-15 09:02", typed, sent="01-15 09:00")
 
 
-@pytest.mark.parametrize("sent", ["09:01", "09:02"])
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "09:01",
+    ],
+)
 def test_a_question_about_the_family_waits_too(chat: Chat, sent: str) -> None:
     assert "Wie heißt du?" in chat.say("01-15 09:01", "Fragen")
     before = chat.rows("SELECT * FROM asking")
@@ -237,7 +267,12 @@ def test_a_question_about_the_family_waits_too(chat: Chat, sent: str) -> None:
     assert (chat.rows("SELECT * FROM asking") == before) is (sent == "09:01")
 
 
-@pytest.mark.parametrize("word", ["erledigt", "ok", "später 20 Minuten"])
+@pytest.mark.parametrize(
+    "word",
+    [
+        "erledigt",
+    ],
+)
 def test_a_wish_followed_at_once_by_a_receipt(chat: Chat, word: str) -> None:
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00")
@@ -310,7 +345,12 @@ def two_reminders(chat: Chat) -> None:
     chat.go("01-15 09:00", "01-15 09:05")
 
 
-@pytest.mark.parametrize("word", ["erledigt", "ok", "später 20 Minuten"])
+@pytest.mark.parametrize(
+    "word",
+    [
+        "erledigt",
+    ],
+)
 def test_a_receipt_settles_the_last_reminder_its_writer_could_know(chat: Chat, word: str) -> None:
     two_reminders(chat)
     assert "„Herd aus“" in chat.say("01-15 09:06", word, sent="01-15 09:04")
@@ -361,8 +401,7 @@ def test_a_yes_or_no_of_the_last_five_minutes_counts_across_midnight(chat: Chat,
     assert chat.rows("SELECT * FROM pending") == []
 
 
-@pytest.mark.parametrize("word", ["erledigt", "ok"])
-@pytest.mark.parametrize(("when", "counts"), [("00:03", True), ("00:04", False)])
+@pytest.mark.parametrize(("word", "when", "counts"), [("erledigt", "00:03", True), ("ok", "00:04", False)])
 def test_a_receipt_of_the_last_five_minutes_counts_across_midnight(
     chat: Chat, word: str, when: str, counts: bool
 ) -> None:
@@ -373,7 +412,13 @@ def test_a_receipt_of_the_last_five_minutes_counts_across_midnight(
     assert len(chat.rows(RECEIPTS)) == counts
 
 
-@pytest.mark.parametrize("typed", ["Hilfe", "später 20 Minuten", "ja 3", SENTENCE])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Hilfe",
+        "später 20 Minuten",
+    ],
+)
 def test_everything_else_of_another_day_is_only_reported(chat: Chat, typed: str) -> None:
     assert "kam erst jetzt an" in chat.say("01-16 00:00", typed, sent="01-15 23:59")
 

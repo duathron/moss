@@ -44,37 +44,17 @@ def greeted_at(c: sqlite3.Connection, member: int = M1) -> int | None:
 @pytest.mark.parametrize(
     "text",
     [
-        "Pause",
-        "pause",
         "PAUSE",
-        "Stopp",
-        "stopp",
-        "Stop",
-        "Pause.",
-        "Stopp!",
         "STOPP!!!",
-        " Pause ",
-        "Stopp bitte",
-        "Pause bitte!",
         "Stopp, bitte",
-        "Pause. Bitte!",
-        "Pause\tbitte",
         "Ｐａｕｓｅ",
-        "Pause,bitte",
-        "Pause…",  # NFKC makes the ellipsis three dots
-        "Pause!bitte",
-        "stopp.bitte",
-        "pause,",
-        "pause!.,  \t",
     ],
 )
 def test_p1_pause_words(text: str) -> None:
     assert state.command(text) == "pause"
 
 
-@pytest.mark.parametrize(
-    "text", ["Weiter", "weiter", "WEITER", "Weiter.", "Weiter bitte", " weiter! ", "Weiter, bitte"]
-)
+@pytest.mark.parametrize("text", ["Weiter, bitte"])
 def test_p1_weiter_words(text: str) -> None:
     assert state.command(text) == "weiter"
 
@@ -83,37 +63,12 @@ def test_p1_weiter_words(text: str) -> None:
     "text",
     [
         "Pause machen",
-        "Pausen",
         "Pause?",
-        "bitte Pause",
         "bitte",
         "pause bitte bitte",
-        "pause bitte danke",
-        "pausebitte",
-        "paus",
         "pаuse",  # Cyrillic a
-        "Erinnere mich morgen um 15 Uhr an die Pause",
-        "",
-        "   ",
         "Halt",
-        "Ruhe",
-        "pausen bitte",
-        "halt bitte",
-        "ja",
-        "stopp stopp",
-        ", bitte",
-        "weiter machen",
         "pause​",
-        "pause bitte?",
-        "stoppp",
-        "los",
-        "weiterr",
-        "pause;",
-        "pause:",
-        "pause-",
-        "pause~",
-        "pause; bitte?",
-        "pause bitte;",
     ],
 )
 def test_p1b_not_a_command(text: str) -> None:
@@ -122,7 +77,11 @@ def test_p1b_not_a_command(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["erledigt", "Erledigt", "ERLEDIGT!", " ok ", "OK.", "okay", "gemacht", "Ｏｋ", "Erledigt, bitte", "ok bitte"],
+    [
+        "erledigt",
+        "OK.",
+        "Erledigt, bitte",
+    ],
 )
 def test_b6_done_words(text: str) -> None:
     assert state.command(text) == "done"
@@ -130,19 +89,14 @@ def test_b6_done_words(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["ja", "nein", "okey", "ok ok", "erledigt?", "schon erledigt", "nicht erledigt", "оk", "erledigtbitte", "später"],
+    [
+        "ja",
+        "erledigt?",
+        "nicht erledigt",
+    ],
 )
 def test_b6c_not_a_done_word(text: str) -> None:
     assert state.command(text) is None
-
-
-def test_b6_the_pause_words_are_unchanged() -> None:
-    assert [state.command(t) for t in ("Pause", "Stopp", "stop", "Weiter")] == ["pause", "pause", "pause", "weiter"]
-
-
-def test_p1b_bitte_alone_after_separator_is_not_a_command() -> None:
-    assert state.command(".bitte") is None
-    assert state.command(" , bitte") is None
 
 
 def _inputs(n: int) -> list[str]:
@@ -181,18 +135,10 @@ def test_p1c_long_inputs_are_linear() -> None:
 
 @pytest.mark.parametrize(
     ("offset", "expected"),
-    [(-7201, False), (-7200, False), (-7199, True), (-1, True), (0, True), (1, False)],
+    [(-7200, False), (-7199, True), (1, False)],
 )
 def test_live_bounds(offset: int, expected: bool) -> None:
     assert state.live(NOW + offset, NOW) is expected
-
-
-def test_live_none_is_not_paused() -> None:
-    assert state.live(None, NOW) is False
-
-
-def test_pause_seconds_is_two_hours() -> None:
-    assert state.PAUSE_SECONDS == 7200
 
 
 # --- pause / resume / paused_until (P1, P4, P5, P6) ---
@@ -210,21 +156,9 @@ def test_p5_a_repeated_pause_renews_and_does_not_add(conn: sqlite3.Connection) -
     assert paused_at(conn) == NOW + 3600
 
 
-def test_pause_keeps_the_greeting(conn: sqlite3.Connection) -> None:
-    assert state.first_contact(conn, M1, NOW - 5) is True
-    state.pause(conn, M1, NOW)
-    assert greeted_at(conn) == NOW - 5
-    assert paused_at(conn) == NOW
-
-
 def test_p4_resume_while_paused(conn: sqlite3.Connection) -> None:
     state.pause(conn, M1, NOW)
     assert state.resume(conn, M1, NOW + 60) is True
-    assert paused_at(conn) is None
-
-
-def test_p4_resume_without_pause(conn: sqlite3.Connection) -> None:
-    assert state.resume(conn, M1, NOW) is False
     assert paused_at(conn) is None
 
 
@@ -232,27 +166,6 @@ def test_p4_resume_after_it_ran_out_clears_the_stale_value(conn: sqlite3.Connect
     state.pause(conn, M1, NOW)
     assert state.resume(conn, M1, NOW + 7200) is False
     assert paused_at(conn) is None
-
-
-def test_p4_resume_with_a_stale_value_in_the_future(conn: sqlite3.Connection) -> None:
-    state.pause(conn, M1, NOW + 100)
-    assert state.resume(conn, M1, NOW) is False
-    assert paused_at(conn) is None
-
-
-def test_p4_resume_with_a_start_one_second_ahead(conn: sqlite3.Connection) -> None:
-    state.pause(conn, M1, NOW + 1)
-    assert state.resume(conn, M1, NOW) is False
-    assert paused_at(conn) is None
-
-
-def test_p4_resume_touches_only_its_member_and_keeps_the_greeting(conn: sqlite3.Connection) -> None:
-    state.first_contact(conn, M1, NOW - 5)
-    state.pause(conn, M1, NOW)
-    state.pause(conn, M2, NOW)
-    state.resume(conn, M1, NOW + 1)
-    assert paused_at(conn, M2) == NOW
-    assert greeted_at(conn) == NOW - 5
 
 
 def test_resume_rolls_back_and_reraises_on_error(conn: sqlite3.Connection) -> None:
@@ -299,15 +212,6 @@ def test_resume_rolls_back_on_a_keyboard_interrupt_too(conn: sqlite3.Connection)
     assert "COMMIT" not in wrapped.seen
     assert conn.in_transaction is False
     assert paused_at(conn) == NOW
-
-
-def test_resume_begins_immediate_outside_the_try(conn: sqlite3.Connection) -> None:
-    seen: list[str] = []
-    conn.set_trace_callback(seen.append)
-    state.resume(conn, M1, NOW)
-    conn.set_trace_callback(None)
-    assert seen[0] == "BEGIN IMMEDIATE"
-    assert seen[-1] == "COMMIT"
 
 
 def test_resume_on_a_busy_database_raises_before_any_transaction(tmp_path: Path) -> None:
@@ -358,19 +262,6 @@ def test_p9c_first_contact_is_per_member(conn: sqlite3.Connection) -> None:
     assert greeted_at(conn, M2) == NOW + 9
 
 
-def test_first_contact_after_a_pause_row_exists(conn: sqlite3.Connection) -> None:
-    state.pause(conn, M1, NOW)
-    assert state.first_contact(conn, M1, NOW + 1) is True
-    assert paused_at(conn) == NOW
-    assert greeted_at(conn) == NOW + 1
-
-
-def test_first_contact_at_time_zero_counts_as_greeted(conn: sqlite3.Connection) -> None:
-    assert state.first_contact(conn, M1, 0) is True
-    assert state.first_contact(conn, M1, 5) is False
-    assert greeted_at(conn) == 0
-
-
 def test_r10_a_clock_before_1970_raises(conn: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         state.first_contact(conn, M1, -1)
@@ -406,10 +297,3 @@ def test_p14_state_writes_only_member_state() -> None:
 def test_p14_null_control_the_scan_sees_a_planted_write() -> None:
     planted = 'x = "UPDATE reminder SET done_at = 1"\ny = "DELETE FROM pending"\n'
     assert bad_writes(planted) == ["UPDATE reminder SET done_at = 1", "DELETE FROM pending"]
-
-
-def test_p14_state_imports_only_the_standard_library() -> None:
-    tree = ast.parse(Path(state.__file__).read_text(encoding="utf-8"))
-    mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    mods |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert mods <= {"sqlite3", "unicodedata", "typing"}

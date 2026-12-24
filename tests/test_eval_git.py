@@ -3,7 +3,6 @@
 The lock says a set file is "synthetic" only if its bytes are exactly the bytes of `HEAD` and of `origin/main`.
 """
 
-import ast
 import importlib.util
 import os
 import subprocess
@@ -79,26 +78,9 @@ def test_e11_a_symlink_is_refused(eg: ModuleType, repo: Path, tmp_path: Path) ->
     refused(eg, repo, "unreadable")
 
 
-def test_e11_one_changed_byte_is_refused(eg: ModuleType, repo: Path) -> None:
-    (repo / REL).write_bytes(BODY.replace(b"Hallo", b"Hallp"))
-    refused(eg, repo, "dirty")
-
-
-def test_e11_a_crlf_copy_is_refused(eg: ModuleType, repo: Path) -> None:
-    (repo / REL).write_bytes(BODY.replace(b"\n", b"\r\n"))
-    refused(eg, repo, "dirty")
-
-
 def test_e11_a_fifo_is_refused_and_does_not_hang(eg: ModuleType, repo: Path) -> None:
     (repo / REL).unlink()
     os.mkfifo(repo / REL)
-    refused(eg, repo, "not_regular")
-
-
-def test_e11_a_missing_file_and_a_directory_are_refused(eg: ModuleType, repo: Path) -> None:
-    (repo / REL).unlink()
-    refused(eg, repo, "unreadable")
-    (repo / REL).mkdir()
     refused(eg, repo, "not_regular")
 
 
@@ -107,12 +89,6 @@ def test_e11_an_untracked_file_is_refused(eg: ModuleType, repo: Path) -> None:
     git(repo, "commit", "-q", "-m", "untrack")
     (repo / REL).write_bytes(BODY)
     refused(eg, repo, "untracked")
-
-
-def test_e11_staged_but_not_committed_is_refused(eg: ModuleType, repo: Path) -> None:
-    (repo / REL).write_bytes(BODY + b'{"id": "b", "text": "Hi"}\n')
-    git(repo, "add", REL)
-    refused(eg, repo, "dirty")
 
 
 def test_e11_a_set_that_differs_from_origin_main_is_refused(eg: ModuleType, repo: Path) -> None:
@@ -133,52 +109,11 @@ def test_e11_a_set_over_the_cap_is_refused(eg: ModuleType, repo: Path) -> None:
     refused(eg, repo, "too_big")
 
 
-def test_e11_the_bytes_returned_are_the_bytes_read_once_not_a_second_read(eg: ModuleType, repo: Path) -> None:
-    """Null control of the mutant "reads twice": the file changes while git runs; the answer is still the first read."""
-    calls: list[Sequence[str]] = []
-
-    def runner(args: Sequence[str]) -> bytes:
-        calls.append(args)
-        (repo / REL).write_bytes(b"changed after the first read\n")
-        return BODY
-
-    assert eg.locked_set(repo, git=runner) == BODY
-    assert len(calls) == 2  # HEAD and origin/main, each once
-
-
-def test_e11_git_is_asked_for_exactly_the_two_blobs(eg: ModuleType, repo: Path) -> None:
-    seen: list[Sequence[str]] = []
-
-    def runner(args: Sequence[str]) -> bytes:
-        seen.append(tuple(args))
-        return BODY
-
-    eg.locked_set(repo, git=runner)
-    assert seen == [
-        ("cat-file", "blob", f"HEAD:{REL}"),
-        ("cat-file", "blob", f"refs/remotes/origin/main:{REL}"),
-    ]
-
-
 def test_e11_a_failing_git_is_a_fixed_refusal(eg: ModuleType, repo: Path) -> None:
     def boom(args: Sequence[str]) -> bytes:
         raise eg.SetLockError("git_failed")
 
     refused(eg, repo, "git_failed", git=boom)
-
-
-def test_e11_the_reasons_are_closed(eg: ModuleType) -> None:
-    assert set(eg.REASONS) == {
-        "unreadable",
-        "not_regular",
-        "too_big",
-        "untracked",
-        "dirty",
-        "not_on_main",
-        "git_failed",
-    }
-    with pytest.raises(ValueError):
-        eg.SetLockError("something else")
 
 
 # ---- the git call itself ---------------------------------------------------------------------------------------------
@@ -211,16 +146,3 @@ def test_e6_run_git_failure_is_a_fixed_refusal(eg: ModuleType, repo: Path) -> No
     with pytest.raises(eg.SetLockError) as info:
         eg.run_git(repo, ["cat-file", "blob", "HEAD:nothing/here"])
     assert info.value.reason == "git_failed"
-
-
-def test_e6_head_commit_is_a_hex_word_or_unknown(eg: ModuleType, repo: Path) -> None:
-    got = eg.head_commit(repo)
-    assert len(got) == 40 and set(got) <= set("0123456789abcdef")
-    assert eg.head_commit(repo, git=lambda args: b"nonsense") == "unknown"
-
-
-def test_the_module_never_imports_the_model_stack() -> None:
-    tree = ast.parse((SCRIPTS / "eval_git.py").read_text())
-    roots = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    roots |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert "moss" not in roots

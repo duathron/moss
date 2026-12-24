@@ -19,6 +19,9 @@ AUSGANG=/var/lib/moss-ausgang
 SCHLUESSEL=/etc/moss/sicherung.asc
 TRESOR=/var/lib/moss-tresor.img
 HOLEN=/run/moss-holen.$$
+UNFERTIG=/opt/moss/unfertig        # an update or its way back has begun (wechsel.sh)
+VORHER=/opt/moss/signal-cli.vorher # the bridge from before `monat`, until the new one has answered
+FRIST=900                          # seconds for a yes or no: a window that is gone must not hold up everything else
 # What `stand` may name: names that moss gives itself. The folder belongs to `moss`, so any other name can be a trap.
 LIEGT='^(moss\.db\.alt-[0-9]{8}T[0-9]{6}Z(-wal|-shm|-journal)?|moss\.db\.vor-[0-9a-f]{40}|zurueckgeholt\.db(\.part|-wal|-shm|-journal)?|signal-cli-alt-[0-9]{8}-[0-9]{6})$'
 
@@ -40,7 +43,10 @@ HILFE='sudo moss-dienst BEFEHL
   abholen-schluessel DATEI     Schlüssel des Mac ablegen, der die Sicherungen holt
   sichern                      jetzt sichern
   zurueckholen [DATEI]         eine Sicherung zurückholen, ohne Datei die neueste
-  tauschen                     die zurückgeholte Datenbank einsetzen'
+  tauschen                     die zurückgeholte Datenbank einsetzen
+  update                       eine neue Version von moss holen: erst ansehen, dann ja oder nein
+  zurueck                      zurück zur Version vor dem letzten Update
+  monat                        einmal im Monat: Signal-Brücke, Python und System erneuern'
 
 # ---- tools
 
@@ -69,7 +75,8 @@ ja() { # asks again until it is a yes or a no
     local antwort=""
     while :; do
         printf '%s ' "$1 (ja/nein)" >&2
-        read -r antwort || [[ -n $antwort ]] || halt "Keine Antwort, abgebrochen."
+        # Half an answer counts at the end of the input, but not when the time is over.
+        read -r -t "$FRIST" antwort || { (($? < 128)) && [[ -n $antwort ]]; } || halt "Keine Antwort, abgebrochen."
         case $antwort in
             [jJ] | [jJ][aA]) return 0 ;;
             [nN] | [nN][eE][iI][nN]) return 1 ;;
@@ -82,6 +89,13 @@ datei() { [[ -f ${1:-} && -r $1 && -s $1 ]] || halt "Diese Datei finde ich nicht
 
 offen() { mountpoint -q "$DATEN"; }
 nur_offen() { offen || halt "Der Datenbereich ist noch zu. Zuerst: sudo moss-dienst oeffnen"; }
+
+unfertig() { # An update was cut off. A sign of life that is newer says that all is well after all.
+    [[ -e $UNFERTIG ]] || return 1
+    [[ $DATEN/leben/moss -nt $UNFERTIG ]] || return 0
+    rm -f "$UNFERTIG"
+    return 1
+}
 
 # als DIENST [Angaben für systemd-run] -- PROGRAMM ...: one step in the place of a service. The wall comes from the name
 # `moss-befehl-…`, environment and folders from the file of the service.
@@ -100,6 +114,10 @@ moss() { # moss DIENST MODUL ...: a program of moss
     shift
     als "$dienst" -- "$PYTHON" -P -s -m "$@"
 }
+halber_tausch() { [[ ! -e $DB && -n $(compgen -G "$DB.alt-*") ]]; } # `tauschen` was cut off
+einsetzen() { # einsetzen DATEI: in the place of the database, also when an earlier try was cut off. moss stands still.
+    als sicherung -- /bin/sh "$HIER/einsetzen.sh" "$1" "$DB" "$PYTHON" -P -s -m moss.backup swap --new "$1" --db "$DB"
+}
 ablegen() { # ablegen DIENST ZIEL: what comes in goes into a file that only `moss` can read
     # shellcheck disable=SC2016  # the inner shell gets the path as $1
     als "$1" -- /bin/sh -c 'cat >"$1.neu" && mv -f "$1.neu" "$1"' sh "$2"
@@ -116,16 +134,25 @@ pausiere() { # stop a unit until this command ends, if it runs or tries to
     if [[ $1 == moss.target ]]; then anhalten; else systemctl stop "$1"; fi
 }
 aufraeumen() {
-    local rc=$? einheit
+    local rc=$? einheit halb=""
     [[ $ENDE == 0 ]] || return "$rc"
     ENDE=1
     trap '' INT TERM HUP
     stty echo 2>/dev/null || true
-    systemctl stop "moss-befehl-$$-*.service" 2>/dev/null || true
+    systemctl stop "moss-befehl-$$-*.service" "homebrew-$$-*.service" 2>/dev/null || true
     [[ ! -e $HOLEN ]] || rm -rf "$HOLEN"
+    if offen && unfertig; then halb=ja; fi
     for einheit in ${PAUSE[@]+"${PAUSE[@]}"}; do
+        # Not moss as a whole: it may be half of the old version and half of the new one.
+        [[ -z $halb || $einheit != moss.target ]] || continue
         systemctl start --no-block "$einheit" || true
     done
+    if [[ -n $halb ]]; then
+        sag "Das letzte Update ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst zurueck" >&2
+        return "$rc"
+    fi
+    [[ ! -L $VORHER ]] ||
+        sag "Der Monatslauf ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst monat" >&2
     return "$rc"
 }
 
@@ -147,6 +174,7 @@ oeffnen() {
 }
 start() {
     nur_offen
+    ! unfertig || exit 1 # `aufraeumen` says which command to type
     systemctl start --no-block moss.target
     if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then
         sag "moss startet. In einer Minute zeigt 'sudo moss-dienst stand', ob alles läuft."
@@ -308,6 +336,7 @@ eltern() {
     local wer
     case ${1:-} in
         dazu)
+            ! halber_tausch || halt "Ein Tausch der Datenbank ist abgebrochen. Zuerst: sudo moss-dienst tauschen"
             frag_geheim wer "Kennung (von 'kennung'):"
             printf '%s\n' "$wer" | moss chat moss.admin --db "$DB" add-member --channel signal --role parent
             ;;
@@ -486,10 +515,11 @@ Nur ein Test:   sudo rm $ZURUECK"
 tauschen() {
     local rest
     [[ -e $ZURUECK ]] || halt "Es ist nichts zurückgeholt. Zuerst: sudo moss-dienst zurueckholen"
-    if [[ ! -e $DB ]]; then # a new device: nothing to lay aside
-        for rest in "$DB"-wal "$DB"-shm "$DB"-journal "$DB".alt-*; do # beside a foreign `-wal` the new one would break
-            [[ ! -e $rest ]] || halt "Hier wurde schon einmal getauscht, und das ist abgebrochen. Beide Datenbanken sind noch da.
-Nichts starten, nichts löschen, nichts umbenennen. Bitte nachfragen (docs/pi.md, \"Every day\")."
+    # A new device has nothing to lay aside. With an old database beside it this is a swap that was cut off, see below.
+    if [[ ! -e $DB ]] && ! halber_tausch; then
+        for rest in "$DB"-wal "$DB"-shm "$DB"-journal; do # beside a foreign `-wal` the new one would break
+            [[ ! -e $rest ]] || halt "Die Datenbank fehlt, aber ein Teil von ihr liegt noch da: $rest
+Nichts starten, nichts löschen, nichts umbenennen. Bitte nachfragen."
         done
         als sicherung -- /bin/mv -n "$ZURUECK" "$DB"
         sag "Eingesetzt."
@@ -497,7 +527,7 @@ Nichts starten, nichts löschen, nichts umbenennen. Bitte nachfragen (docs/pi.md
     fi
     ja "Alles seit dieser Sicherung fehlt dann, Vergessenes ist wieder da. Einsetzen?" || halt "Nichts geändert."
     pausiere moss.target
-    moss sicherung moss.backup swap --new "$ZURUECK" --db "$DB"
+    einsetzen "$ZURUECK"
 }
 
 # ---- which one

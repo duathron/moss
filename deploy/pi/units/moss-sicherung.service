@@ -12,6 +12,8 @@ PrivateNetwork=yes
 MemoryMax=256M
 ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss.backup make \
     --db /var/lib/moss/daten/moss.db --to /var/lib/moss-ausgang --key /etc/moss/sicherung.asc
+# Copies from before an update (moss-dienst update) go after 7 days, but only once a backup has worked.
+ExecStartPost=/usr/bin/find /var/lib/moss/daten -maxdepth 1 -type f -name moss.db.vor-* -mtime +6 -delete
 KillSignal=SIGINT
 SuccessExitStatus=130
 TimeoutStopSec=9

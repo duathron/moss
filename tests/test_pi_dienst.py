@@ -70,7 +70,7 @@ def test_a_wrong_password_is_one_sentence_and_starts_nothing(pi):
 
 NEED_THE_AREA = (
     "start konto-uebernehmen konto-neu kennung eltern sicherheitsnummer claude-schluessel claude-freigabe google-datei"
-    " kalender sichern zurueckholen tauschen"
+    " kalender sichern zurueckholen tauschen update zurueck monat"
 ).split()
 
 
@@ -382,10 +382,10 @@ def test_a_slip_does_not_turn_the_bridge_off(pi):
 @pytest.mark.parametrize(
     ("answer", "status"),
     [
-        ({"result": []}, 0),
-        ({"result": [{"number": None, "aci": OWN}]}, 1),
-        ({"error": {"code": -1, "message": "geheim"}}, 1),
-        (None, 1),
+        ({"result": []}, (0, 1)),
+        ({"result": [{"number": None, "aci": OWN}]}, (1, 0)),
+        ({"error": {"code": -1, "message": "geheim"}}, (1, 1)),
+        (None, (1, 1)),
     ],
     ids=["no account", "an account", "an error", "hangs up"],
 )
@@ -401,20 +401,25 @@ def test_the_watch_acts_only_on_a_bridge_without_an_account(answer, status):
         listening.bind(str(path))
         path.chmod(0o600)
         listening.listen()
-        threading.Thread(target=lambda: Asked().serve(listening.accept()[0]), daemon=True).start()
-        assert ask_watch(path) == status
+
+        def serve():
+            for _ in range(2):
+                Asked().serve(listening.accept()[0])
+
+        threading.Thread(target=serve, daemon=True).start()
+        assert (ask_watch(path), ask_watch(path, "mit")) == status  # `monat` asks for the opposite
 
 
 def test_the_watch_does_nothing_without_a_bridge(tmp_path):
     assert ask_watch(tmp_path / "socket") == 1
 
 
-def ask_watch(path):
+def ask_watch(path, *words):
     source = (PI / "hat_konto.py").read_text(encoding="utf-8")
     fixed = "/var/lib/moss/chat/.config/moss/signal/socket"
     assert source.count(fixed) == 1
     env = {"PYTHONPATH": f"{ROOT}/src", "PATH": os.environ["PATH"]}
-    command = [sys.executable, "-P", "-s", "-c", source.replace(fixed, str(path))]
+    command = [sys.executable, "-P", "-s", "-c", source.replace(fixed, str(path)), *words]
     return subprocess.run(command, env=env, check=False, timeout=20).returncode
 
 
@@ -549,12 +554,11 @@ def test_what_a_broken_off_attempt_left_is_named(pi):
     assert not pi.calls("systemd-run")
 
 
-@pytest.mark.parametrize("rest", ["moss.db-wal", "moss.db.alt-20261224T000000Z"])
-def test_an_interrupted_swap_is_no_new_device(pi, rest):
-    """A new database beside the `-wal` of the old one breaks both."""
+def test_a_part_of_a_lost_database_is_no_new_device(pi):
+    """A new database beside the `-wal` of the old one breaks both. A swap that was cut off: test_pi_update.py."""
     folder = pi.data / "daten"
     (folder / "zurueckgeholt.db").write_text("new")
-    (folder / rest).write_text("old")
+    (folder / "moss.db-wal").write_text("old")
     done = pi.run("tauschen", typed="ja\n")
     assert done.returncode == 1
     assert "Nichts starten, nichts löschen" in done.stderr

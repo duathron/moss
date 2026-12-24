@@ -266,9 +266,15 @@ private to one parent.
 | a calendar less | `kalender zeigen`, `kalender vergessen N` |
 | moss says it cannot read the calendar | `kalender lesen`, then the table in `docs/calendar.md`, 6; a new login is `kalender anmelden` |
 | the database is broken, or you want an older day back | `zurueckholen`, compare the numbers, `tauschen`. Everything since that backup is missing |
+| a new version of moss, the one before it, the updates of the month | `update`, `zurueck`, `monat`: next section |
 | all commands | nothing behind it |
 
-If `tauschen` says that an earlier swap broke off: start, delete and rename nothing, and ask. Both databases are still there.
+If the power went or you pressed Ctrl-C during `tauschen`, both databases are still there. Delete and rename nothing. Open
+the area with `oeffnen` if it is shut, then `sudo moss-dienst tauschen` once more: it finishes the swap from wherever it
+stopped (`Der Tausch von vorhin ist jetzt fertig.`). It does by itself what `docs/backup.md`, step 4, does by hand; do not
+type that block on the Pi, its paths are those of the Mac. Says `tauschen` that nothing has been fetched
+(`Es ist nichts zurückgeholt`), the swap was already done: `sudo moss-dienst start`. If it says that the database is missing
+but a part of it still lies there: start nothing, and ask.
 
 **`stand` is good** when bridge and chat are `active`, no line says `FEHLER`, `NICHT`, `AUS` or `FÄLLIG`, and the watch has
 `nichts zu tun`.
@@ -290,12 +296,57 @@ and then on the Mac:
 sh "$HOME/Library/Application Support/moss/holen.sh"
 ```
 
-A new version of moss has no command yet either. If you must: `sudo moss-dienst stopp` first, then `git pull` in
-`/opt/moss/repo` and `einrichten.sh`.
-
 Security updates of the system come by themselves, but **some of them work only after a restart, and nobody restarts the Pi
 for you**. When `stand` says `Neustart: FÄLLIG`: `sudo reboot`, then `oeffnen`. `signal-cli` and Python come from Homebrew
-and get **no updates at all** until moss has a command for it.
+and get updates **only when you type `monat`**. Once a month; an old `signal-cli` stops working one day.
+
+## Neues einspielen: `update`, `zurueck`, `monat`
+
+moss erneuert sich nie von selbst. Diesen Abschnitt gibt es auf Deutsch, damit ihn auch der andere Elternteil abends
+allein schafft. Zuerst am Mac: `ssh NAME@moss.local`. Dann:
+
+| Du willst | Befehl | Dauer |
+|---|---|---|
+| eine neue Version von moss | `sudo moss-dienst update` | 5 bis 10 Minuten |
+| wieder die Version von davor | `sudo moss-dienst zurueck` | 5 Minuten |
+| einmal im Monat: Signal-Brücke, Python, System | `sudo moss-dienst monat` | 10 bis 30 Minuten |
+
+Lass das Fenster offen, bis `Fertig` dasteht. moss schweigt solange. Was ihr in der Zeit schreibt, wartet bei Signal.
+
+**`update`** zeigt dir, was neu ist, und fragt dann. Bei `nein` bleibt alles, wie es ist. Bei `ja` sichert moss zuerst,
+stellt um und wartet auf ein Lebenszeichen der neuen Version. Steht vor der Frage `ACHTUNG: Danach hilft Claude beim
+Verstehen erst wieder mit einer neuen Freigabe`: Ohne sie läuft moss weiter, versteht aber weniger. Du kannst `nein` sagen
+und das Update später machen, oder die Datei danach mit `claude-freigabe` ablegen. Steht da `Zu dieser Version gehört noch
+ein Schritt`: Warte auf `Fertig`, dann tippe die genannte Zeile ab.
+
+**`zurueck`** bringt die Version vor dem letzten Update wieder. Meist bleibt jeder Eintrag. Hat das Update die Datenbank
+umgebaut, geht es nur mit der Kopie von davor: moss nennt dir Tag und Uhrzeit und fragt. **Alles seit diesem Tag fehlt
+dann.** Die Datenbank von jetzt bleibt daneben liegen (`stand` nennt sie). Die Kopie gibt es 7 Tage lang.
+
+**`monat`** fragt zuerst, ob es anfangen soll. Es prüft am Ende, ob die neue Signal-Brücke mit eurem Konto antwortet. Tut
+sie es nicht, läuft wieder die alte.
+Danach fragt es nach einem Neustart: `ja`, und dann wie nach einem Stromausfall `oeffnen`.
+
+Ist etwas abgebrochen (Strom weg, Fenster zu, Strg-C), ist nichts verloren. Anmelden, `sudo moss-dienst oeffnen`, und tun,
+was dasteht:
+
+| Es steht da | Was tun |
+|---|---|
+| `Das letzte Update ist nicht fertig geworden` | `sudo moss-dienst zurueck`. Danach läuft die alte Version, und du kannst `update` noch einmal versuchen |
+| `Der Monatslauf ist nicht fertig geworden` | `sudo moss-dienst monat` |
+| `Ein Tausch der Datenbank ist abgebrochen` | `sudo moss-dienst tauschen` |
+| `Die alte Version ist wieder eingesetzt, hat sich aber noch nicht gemeldet` | Ist das Internet weg? Dann warten. Sonst nach 10 Minuten `stand`; steht dort `arbeitet NICHT`, nachfragen |
+| `Die Signal-Brücke antwortet nicht mit eurem Konto` | Ist das Internet weg? Warten, bis es wieder da ist, und `monat` noch einmal. Erst wenn das nicht hilft: `konto-neu` |
+| `Das neue Python startet nicht` | `monat` noch einmal. Bleibt es so: nachfragen |
+| `Die Sicherung ist geschrieben, aber mit ihr stimmt etwas nicht` | Ein Eintrag lässt sich nicht lesen. Ist das Update dafür gedacht, ihn zu reparieren: `ja`. Sonst `nein` und nachfragen |
+| `Ist die Karte voll?` | `stand` nennt unter `liegt noch da`, was weg darf. Dann noch einmal |
+| `Die neue Version hat sich nicht gemeldet` | Ist das Internet weg? Dann warten, bis es wieder da ist, und `stand`. Sonst `zurueck` |
+| `Die Version auf GitHub baut nicht auf der auf, die hier läuft` | Nichts tun und nachfragen. moss läuft weiter |
+| `In einem anderen Fenster läuft gerade` | Dort warten, bis `Fertig` dasteht. Gibt es das Fenster nicht mehr: 15 Minuten warten, oder `sudo reboot` und dann `oeffnen` |
+| nur `moss startet.` | Nichts. Alles ist gut |
+
+Before there is any data (the steps above are not done yet) a new version comes without these commands:
+`sudo git -C /opt/moss/repo pull`, then `sudo sh /opt/moss/repo/deploy/pi/einrichten.sh`.
 
 ## A new device, or a dead one
 
@@ -347,7 +398,9 @@ and get **no updates at all** until moss has a command for it.
 |---|---|
 | `/var/lib/moss-tresor.img` | the encrypted area; open it is `/var/lib/moss` |
 | `/var/lib/moss-ausgang` | the encrypted backups |
-| `/opt/moss/aktuell` | the program |
+| `/opt/moss/aktuell` | the program; older versions lie beside it, `/opt/moss/vor-…` names the one before |
+| `/var/lib/moss/daten/moss.db.vor-…` | the database from before an update, for 7 days |
+| `/etc/moss/monat` | its date is the last `monat` that came to its end |
 | `/etc/moss/sicherung.asc` | the public key, not secret |
 | `journalctl -u 'moss-*'` | the log, without any text of the family |
 

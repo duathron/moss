@@ -3,6 +3,7 @@ programs of the system. What needs the real systemd and cryptsetup is in `tests/
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,19 +12,45 @@ ROOT = Path(__file__).resolve().parent.parent
 PI = ROOT / "deploy" / "pi"
 BREW_PYTHON = "/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14"
 OUR_PATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+MAIN = "https://github.com/duathron/moss.git"
+GIT = "git -c user.name=Muster -c user.email=muster@example.invalid -c core.hooksPath=/dev/null".split()
 
 # One program for all stand-ins: it notes its call and plays the part its name says.
 STAND_IN = r"""#!PYTHON -I
-import json, os, pathlib, shutil, subprocess, sys, tempfile
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
 world = pathlib.Path("WORLD")
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 with open(world / "calls.jsonl", "a") as log:
     log.write(json.dumps([name, *args]) + "\n")
 is_there = lambda what: (world / what).exists()
+if is_there("cut"):  # the power goes before the call with this word or number: from then on nothing works any more
+    spot = (world / "cut").read_text()
+    if spot.isdigit() and spot != "0":
+        (world / "cut").write_text(str(int(spot) - 1))
+    elif spot == "gone" or spot == "0" or spot in " ".join([name, *args]):
+        (world / "cut").write_text("gone")
+        sys.exit(1)
+moss = world / "opt/moss/aktuell"
+
+
+def start_moss():
+    # What a start of moss leaves: the database in the schema of this version, and a sign of life, if it runs.
+    if is_there("runs"):  # systemd starts nothing twice, and the one that runs goes on giving signs
+        time.sleep(1.01)
+        (world / "var/lib/moss/leben/moss").write_text("1800000000")
+        return
+    env = {"PYTHONPATH": str(moss / "src"), "PATH": "/usr/bin:/bin"}
+    code = "import pathlib, sys; from moss import store; store.open_store(pathlib.Path(sys.argv[1]), create=False)"
+    done = subprocess.run([sys.executable, "-c", code, world / "var/lib/moss/daten/moss.db"], env=env)
+    (world / "runs").write_text(os.readlink(moss))
+    if done.returncode == 0 and not (moss / "broken").exists():
+        time.sleep(1.01)  # the bash of the Mac compares times in whole seconds
+        (world / "var/lib/moss/leben/moss").write_text("1800000000")
+
 
 if name == "id":
     if args[0] == "-u":
-        print(0)
+        print(0 if args[1:] in ([], ["root"]) else 1000)
     sys.exit(0 if args[0] == "-u" or is_there("user") else 1)
 elif name == "useradd":
     (world / "user").touch()
@@ -70,9 +97,36 @@ elif name == "journalctl":
 elif name == "systemctl" and args[0] == "show":
     what = args[args.index("-p") + 1]
     told = json.loads((world / "units.json").read_text()) if is_there("units.json") else {}
-    print(told.get(args[-1], {}).get(what) or {"ActiveState": "active", "Result": "success"}.get(what, ""))
+    state = "inactive" if moss.is_symlink() and not is_there("runs") else "active"
+    print(told.get(args[-1], {}).get(what) or {"ActiveState": state, "Result": "success"}.get(what, ""))
+elif name == "systemctl" and args[0] == "daemon-reload" and is_there("second-window"):  # starts what ran before
+    os.rename(world / "ran", world / "runs")
+elif name == "systemctl" and moss.is_symlink() and "moss.target" in args:
+    if args[0] == "start":
+        start_moss()
+    elif is_there("runs"):
+        os.rename(world / "runs", world / "ran")
+elif name == "mv" and args[0] == "-T":  # the Mac has no such option
+    os.replace(args[1], args[2])
+elif name == "mv":
+    sys.exit(subprocess.call(["/bin/mv", *args]))
+elif name == "stat":
+    print("anna")
+elif name == "flock":
+    sys.exit(1 if is_there("locked") else 0)
+elif name == "apt-get":
+    sys.exit(1 if is_there("no-net") else 0)
 elif name == "systemd-run":
     at = args.index("--")
+    if any(one.endswith("/hat_konto.py") for one in args):  # the path of the socket would be too long here
+        bridge = (world / "opt/moss/signal-cli").read_text()
+        if "rebuilds" in bridge:  # the data of the account: an older bridge never reads them again
+            (world / "rebuilt").touch()
+        elif is_there("rebuilt"):
+            sys.exit(1)
+        sys.exit(0 if "answers" in bridge and not is_there("no-signal") else 1)
+    if args[-2:] == ["-c", ""] and is_there("no-python"):
+        sys.exit(1)
     given = [args[i + 1] for i, one in enumerate(args[:at]) if one == "-p"]
     wall = (world / "opt/moss/aktuell/deploy/pi/units/moss-.service.d/wand.conf").read_text().splitlines()
     env = dict(line.split("=", 1)[1].split("=", 1) for line in [*wall, *given] if line.startswith("Environment="))
@@ -86,7 +140,7 @@ elif name == "systemd-run":
 """
 NAMES = (
     "id useradd mountpoint mount cryptsetup mkfs.ext4 fallocate install runuser timedatectl systemctl systemd-run"
-    " apt-get journalctl free"
+    " apt-get journalctl free mv sync stat flock dpkg"
 ).split()
 
 
@@ -102,13 +156,14 @@ class Pi:
             (folder / name).mkdir(parents=True)
         for name in ("usr/local/sbin", "boot/firmware", "sys/fs/cgroup", "etc/moss"):
             (folder / name).mkdir(parents=True)
-        stand_in = STAND_IN.replace("PYTHON", sys.executable).replace("WORLD", str(folder))
+        stand_in = STAND_IN.replace("#!PYTHON", f"#!{sys.executable}").replace("WORLD", str(folder))
         for name in NAMES:
             self._program(folder / "bin" / name, stand_in)
         self._program(
             folder / "opt/moss/signal-cli", f'#!/bin/sh\nexec {sys.executable} {ROOT}/tests/pi_bridge.py "$@"\n'
         )
         self.deploy = folder / "opt/moss/aktuell/deploy/pi"
+        self.src = f"{ROOT}/src"
         for path in PI.rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts:
                 target = self.deploy / path.relative_to(PI)
@@ -122,7 +177,8 @@ class Pi:
     def moved(self, text: str) -> str:
         """The same script with every fixed path below this folder."""
         text = text.replace(OUR_PATH, f"PATH={self.folder}/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/bin")
-        text = text.replace(BREW_PYTHON, sys.executable).replace("/opt/moss/aktuell/src", f"{ROOT}/src")
+        text = text.replace(BREW_PYTHON, sys.executable).replace("/opt/moss/aktuell/src", self.src)
+        text = text.replace(MAIN, f"{self.folder}/upstream").replace("\nGEDULD=300 ", "\nGEDULD=3 ")
         text = text.replace("/dev/mapper/", f"{self.folder}/dev/")
         moved = ("/var/lib/", "/opt/moss", "/etc/", "/run/", "/boot/", "/sys/", "/proc/", "/usr/local/")
         for path in (*moved, "/home/linuxbrew"):
@@ -156,6 +212,47 @@ class Pi:
         (self.folder / "proc/cmdline").write_text("quiet\n")
         self.cmdline.write_text("console=tty1 root=PARTUUID=1-2 quiet\n")
         self.controllers.write_text("cpuset cpu io memory pids\n")
+
+    def with_versions(self) -> str:
+        """As after a set-up from the clone: programs in folders of their own, one of them runs. Returns its commit.
+
+        `upstream` stands for GitHub. In it lie the scripts with their paths moved, and the real source of moss.
+        """
+        up = self.folder / "upstream"
+        self.src = "/opt/moss/aktuell/src"  # moved like every other path
+        for path in PI.rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                target = up / "deploy/pi" / path.relative_to(PI)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self._program(target, self.moved(path.read_text(encoding="utf-8")))
+        shutil.copytree(ROOT / "src", up / "src", ignore=shutil.ignore_patterns("__pycache__"))
+        subprocess.run(["git", "init", "-q", "-b", "main", up], check=True, timeout=20)
+        first = self.publish("erste Version")
+        (self.folder / "opt/moss/aktuell").rename(self.folder / "script")
+        repo = self.folder / "opt/moss/repo"
+        subprocess.run(["git", "clone", "-q", up, repo], check=True, timeout=20)
+        shutil.copytree(repo, self.folder / "opt/moss" / first, ignore=shutil.ignore_patterns(".git"))
+        (self.folder / "opt/moss/aktuell").symlink_to(self.folder / "opt/moss" / first)
+        shutil.copytree(up / "deploy/pi/units", self.folder / "etc/systemd/system", dirs_exist_ok=True)
+        return first
+
+    def publish(self, title: str, files: dict[str, tuple[str, str]] | None = None) -> str:
+        """A new version on `main`. `files`: name: (old text, new text); without an old text the new one comes last."""
+        up = self.folder / "upstream"
+        for name, (old, new) in (files or {}).items():
+            path = up / name
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            assert not old or text.count(old) == 1, (name, old)
+            path.write_text(text.replace(old, new) if old else text + new, encoding="utf-8")
+        for command in (["add", "-A"], ["commit", "-q", "--allow-empty", "-m", title]):
+            subprocess.run([*GIT, "-C", up, *command], check=True, timeout=20)
+        head = subprocess.run([*GIT, "-C", up, "rev-parse", "HEAD"], check=True, timeout=20, capture_output=True)
+        return head.stdout.decode().strip()
+
+    def running(self) -> str | None:
+        """The commit of the moss that runs."""
+        path = self.folder / "runs"
+        return path.read_text().rsplit("/", 1)[-1] if path.exists() else None
 
     def run(self, *args: str, typed: str = "") -> subprocess.CompletedProcess[str]:
         return self._run([str(self.deploy / "moss-dienst"), *args], typed)

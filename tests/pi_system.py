@@ -25,6 +25,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 REPO = Path("/opt/moss/repo")
+UPSTREAM = Path("/opt/moss-upstream")
 PI = Path("/opt/moss/aktuell/deploy/pi")
 DATA = Path("/var/lib/moss")
 IMAGE = Path("/var/lib/moss-tresor.img")
@@ -35,6 +36,7 @@ SYSTEMD = Path("/etc/systemd/system")
 MIKA = "0a1b2c3d-0000-4000-8000-00000000000a"
 JONAS = "0a1b2c3d-0000-4000-8000-00000000000b"
 STRANGER = "0a1b2c3d-0000-4000-8000-0000000000ff"
+LATE = "0a1b2c3d-0000-4000-8000-0000000000ee"
 PASSWORD = "tresor-kunstwort"
 ACCOUNT = "0a1b2c3d000040008000000000000001"
 RECOVERY = "K" * 64
@@ -42,7 +44,7 @@ CLAUDE = "sk-ant-kunstwort-0123456789"
 DIGITS = "1234567890" * 6
 SECRETS = {PASSWORD, ACCOUNT, RECOVERY, CLAUDE, "code-kunstwort", "google-kunstwort"}
 
-ROWS_END = 640  # seconds; the job has 15 minutes, and the list at the end must still come
+ROWS_END = 900  # seconds; the job has 20 minutes, and the list at the end must still come
 
 failed: list[str] = []
 skipped: list[str] = []
@@ -372,7 +374,7 @@ def commands(keys: Path) -> None:
 
 
 # An empty `BindPaths=` takes the lines with `BindReadOnlyPaths` along: without this one no program is there any more.
-BREW = "BindReadOnlyPaths=/home/linuxbrew/.linuxbrew\n"
+BREW_PLACE = "BindReadOnlyPaths=/home/linuxbrew/.linuxbrew\n"
 
 
 def backup(keys: Path) -> str:
@@ -389,7 +391,7 @@ def backup(keys: Path) -> str:
     SECRETS.add(private.splitlines()[5])
     moss_good("sicherung-schluessel", "sicherung-schluessel", str(keys / "public.asc"))
     # The null control first: a backup leaves the side files of SQLite there, and with them the next one could read.
-    read_only = f"[Service]\nBindPaths=\n{BREW}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
+    read_only = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
     with changed("moss-sicherung.service", read_only):
         done = run("systemctl", "start", "moss-sicherung")
         said = journal("moss-sicherung")
@@ -543,7 +545,7 @@ def socket_folder() -> None:
     place = DATA / "chat/.config/moss/signal"
     place.rename(place.with_name("was"))
     place.symlink_to(DATA / "kalender/.config/moss")
-    old = f"[Service]\nBindPaths=\n{BREW}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
+    old = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
     try:
         run("systemctl", "restart", "moss-bruecke")
         check("the bridge runs all the same", wait(lambda: ask("version"), 20), journal("moss-bruecke"))
@@ -603,25 +605,35 @@ def crash() -> None:
     run("systemctl", "start", "moss-chat")
 
 
-def account_watch() -> None:
-    fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/10\nAccuracySec=1s\n"
+def lose_account() -> None:
+    """A bridge that started while the network was away: it has no account for good."""
     (SIGNAL_DATA / "no-net").touch()
-    run("systemctl", "stop", "moss-wache.timer")
     run("systemctl", "restart", "moss-bruecke")
     wait(lambda: ask("version"), 20)
     (SIGNAL_DATA / "no-net").unlink()
+
+
+def account_watch() -> None:
+    fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/10\nAccuracySec=1s\n"
+    run("systemctl", "stop", "moss-wache.timer")
+    # One look by hand after the other: with the timer the next one could already have changed what `stand` says.
+    lose_account()
+    run("systemctl", "start", "moss-wache")
+    check(
+        "`stand` says that the watch has acted", "hat die Brücke neu gestartet" in overview("wache"), overview("wache")
+    )
+    wait(lambda: ask("listAccounts"), 20)
+    run("systemctl", "start", "moss-wache")
+    check("`stand` is calm about a healthy bridge", "nichts zu tun" in overview("wache"), overview("wache"))
+    lose_account()
     time.sleep(12)
     check("null: without the watch the account stays away", ask("listAccounts") == [])
     with changed("moss-wache.timer", fast):
         run("systemctl", "start", "moss-wache.timer")
         check("with it the account is back", wait(lambda: ask("listAccounts"), 40), journal("moss-wache"))
-        has_acted = wait(lambda: "hat die Brücke neu gestartet" in overview("wache"), 5)
-        check("`stand` says that the watch has acted", has_acted, overview("wache"))
         pid = show("moss-bruecke", "MainPID")
         time.sleep(22)
         check("a bridge with an account is left alone", show("moss-bruecke", "MainPID") == pid)
-        is_calm = wait(lambda: "nichts zu tun" in overview("wache"), 5)  # not in the moment of a look
-        check("`stand` is calm about a healthy bridge", is_calm, overview("wache"))
         with changed("moss-wache.service", "[Service]\nExecCondition=\nExecCondition=/usr/bin/true\n"):
             check("null: a watch that always acts", wait(lambda: show("moss-bruecke", "MainPID") != pid, 30))
         run("systemctl", "stop", "moss-wache.timer")
@@ -792,6 +804,204 @@ def sign_of_life() -> None:
     check("`stand` shows it", bool(re.search("letztes Zeichen: +vor [0-3] Minuten", moss("stand").stdout)))
 
 
+# Versions of moss on a `main` beside it: no network, and short waits, so that a sign of life takes seconds. A change is
+# (path, old text, new text); an empty old text adds at the end.
+QUICK = (
+    ("src/moss/alive.py", "SETTLED_SECONDS: Final = 120", "SETTLED_SECONDS: Final = 3"),
+    ("src/moss/scheduler.py", "TICK_SECONDS: Final = 30", "TICK_SECONDS: Final = 2"),
+    ("src/moss/channels/signal.py", "RECEIVE_SECONDS: Final = 60", "RECEIVE_SECONDS: Final = 3"),
+    ("deploy/pi/wechsel.sh", "GEDULD=300", "GEDULD=30"),
+)
+LATER = ("src/moss/store.py", "\n)\n\n\nHARDENING", '\n    ("CREATE TABLE later (x TEXT) STRICT",),\n)\n\n\nHARDENING')
+RELEASE = DATA / "chat/.config/moss/claude-release.json"
+MARKER = Path("/opt/moss/unfertig")
+
+
+def publish(title: str, *changes: tuple[str, str, str]) -> str:
+    """One more commit on that `main`. Returns it."""
+    if not UPSTREAM.exists():
+        shutil.copytree(REPO, UPSTREAM, symlinks=True)
+        out("git", "-C", UPSTREAM, "checkout", "-q", "-f", "-B", "main")
+        run("git", "config", "--system", f"url.{UPSTREAM}.insteadOf", "https://github.com/duathron/moss.git")
+    for name, old, new in changes:
+        path = UPSTREAM / name
+        text = path.read_text()
+        assert not old or text.count(old) == 1, (name, old)
+        path.write_text(text.replace(old, new) if old else text + new)
+    git = ("git", "-C", UPSTREAM, "-c", "user.name=x", "-c", "user.email=x@example.org")
+    done = run(*git, "commit", "-q", "--allow-empty", "-a", "-m", title)
+    assert done.returncode == 0, done.stderr
+    return out("git", "-C", UPSTREAM, "rev-parse", "HEAD")
+
+
+def version() -> str:
+    return os.path.basename(os.readlink("/opt/moss/aktuell"))
+
+
+def as_moss(code: str, *args: str | Path) -> str:
+    """Python as the user `moss`, so that no file beside the database belongs to root."""
+    done = run("runuser", "-u", "moss", "--", sys.executable, "-I", "-c", f"import sqlite3, sys\n{code}", *args)
+    return done.stdout.strip() or done.stderr
+
+
+def first_parent(db: Path) -> str:
+    """The identifier of entry 1."""
+    code = "print(sqlite3.connect(sys.argv[1]).execute('SELECT address FROM member WHERE id = 1').fetchone()[0])"
+    return as_moss(code, db)
+
+
+def update_asks_first() -> None:
+    new = publish("Kürzer warten", *QUICK, ("src/moss/parse.py", "", "\n# another rule\n"))
+    old, pid = version(), show("moss-chat", "MainPID")
+    command = ["/usr/local/sbin/moss-dienst", "update"]
+    shown = Path(tempfile.mkdtemp(prefix="pi-")) / "shown"
+    with shown.open("w") as screen:
+        first = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=screen, text=True)
+    wait(lambda: "Kürzer warten" in shown.read_text(), 20)
+    for word in ("update", "zurueck", "monat"):
+        done = moss(word, typed="nein\n")
+        is_refused = done.returncode == 1 and "In einem anderen Fenster" in done.stderr
+        check(f"{word} beside an open update is refused", is_refused, done)
+    mode = Path("/run/moss-dienst.lock").stat().st_mode & 0o777
+    check("moss itself cannot take the lock", mode == 0o600, oct(mode))
+    first.communicate("nein\n", timeout=60)
+    said = shown.read_text()
+    is_said = "Danach hilft Claude beim Verstehen erst wieder" in said and "Kürzer warten" in said
+    check("the update shows what is new and what no longer counts", first.returncode == 1 and is_said, (said, new))
+    done = moss("monat", typed="nein\n")
+    check("null: with that window gone nothing is refused", "Nichts geändert, moss läuft weiter" in done.stderr, done)
+    is_same = (version(), show("moss-chat", "MainPID")) == (old, pid)
+    check("and a no leaves moss running as it was", is_same)
+    at = time.monotonic()
+    moss_good("update", "update", typed="ja\n", says="Fertig")
+    say(f"the update took {time.monotonic() - at:.0f} s")
+    check("the new version runs", version() == new and wait(is_up, 20) and not MARKER.exists(), journal("moss-chat"))
+    copy = DATA / f"daten/moss.db.vor-{new}"
+    info = copy.stat()
+    is_private = (info.st_mode & 0o777, info.st_uid) == (0o600, pwd.getpwnam("moss").pw_uid)
+    check("the copy is private and belongs to moss", is_private, info)
+
+
+def update_after_a_kill_and_back() -> None:
+    """The last entry before a hard end is in the copy, and an entry after the update stays on the way back."""
+    sys.path.insert(0, str(HERE / "src"))
+    from release_world import valid_artifact
+
+    from moss.release import src_sha256
+
+    brought = DATA / "kalender/release.json"
+    brought.write_text(json.dumps(valid_artifact(src_sha256(Path("/opt/moss", version(), "src/moss")))))
+    moss_good("a release for this version", "claude-freigabe", str(brought))
+    old, new = version(), publish("Nur ein Text", ("README.md", "", "\nneu\n"))
+    db = DATA / "daten/moss.db"
+    check("moss runs, so an entry stays in the `-wal`", wait(is_up, 40))
+    code = "UPDATE member SET address = ? WHERE id = 1"
+    as_moss("c = sqlite3.connect(sys.argv[1]); c.execute(*sys.argv[2:3], sys.argv[3:]); c.commit()", db, code, STRANGER)
+    alone = DATA / "kalender/alone.db"  # what a copy of the one file would have
+    shutil.copy(db, alone)
+    shutil.chown(alone, "moss", "moss")
+    run("systemctl", "kill", "--signal=KILL", "moss-chat")
+    said = moss_good("update, same words", "update", typed="ja\n", says="Fertig")
+    check("null: a release that still counts is no warning", "ACHTUNG" not in said, said)
+    copy = DATA / f"daten/moss.db.vor-{new}"
+    check("the last entry is in the copy", first_parent(copy) == STRANGER, first_parent(copy))
+    check("null: in the file without its `-wal` it is not", first_parent(alone) != STRANGER, first_parent(alone))
+    moss_good("an entry after the update", "eltern", "umziehen", "1", typed=f"{LATE}\n", says="moved")
+    moss_good("zurueck", "zurueck", typed="ja\n", says="Fertig")
+    check("the old version runs", version() == old and wait(is_up, 20), journal("moss-chat"))
+    check("the entry after the update is still there", first_parent(db) == LATE, first_parent(db))
+    check("null: with the copy it would be gone", first_parent(copy) == STRANGER)
+
+
+def new_schema_and_back() -> None:
+    RELEASE.unlink(missing_ok=True)
+    old, new = version(), publish("Andere Datenbank", LATER)
+    db = DATA / "daten/moss.db"
+    before = first_parent(db)
+    moss_good("update, new schema", "update", typed="ja\n", says="Fertig")
+    moss_good("an entry after it", "eltern", "umziehen", "1", typed=f"{STRANGER}\n", says="moved")
+    wait(is_up, 40)
+    pid = show("moss-chat", "MainPID")
+    done = moss("zurueck", typed="nein\n")
+    day = time.strftime("%d.%m.%Y")
+    is_said = done.returncode == 1 and f"Sie ist vom {day}" in done.stdout and "ALLES SEITDEM FEHLT DANN" in done.stdout
+    check("the way back names the day of the copy", is_said, done)
+    is_same = version() == new and show("moss-chat", "MainPID") == pid and first_parent(db) == STRANGER
+    check("and a no changes nothing", is_same)
+    moss_good("zurueck, new schema", "zurueck", typed="ja\n", says="Fertig")
+    is_back = version() == old and first_parent(db) == before
+    check("version and database of before", is_back and wait(is_up, 20), journal("moss-chat"))
+    aside = max((DATA / "daten").glob("moss.db.alt-*Z"))
+    check("the present database lies there", first_parent(aside) == STRANGER, aside)
+
+
+def broken_version() -> None:
+    old = version()
+    new = publish("Kaputt", ("src/moss/alive.py", "", '\nraise SystemExit("broken")\n'))
+    done = moss("update", typed="ja\n")
+    is_said = done.stderr.rstrip().endswith("Tippe: sudo moss-dienst zurueck")
+    check("a version that does not live names the way back", done.returncode == 1 and is_said, done)
+    done = moss("start")
+    is_refused = done.returncode == 1 and "moss-dienst zurueck" in done.stderr
+    check("until then `start` refuses", version() == new and MARKER.exists() and is_refused, done)
+    moss_good("zurueck from a broken version", "zurueck", typed="ja\n", says="Fertig")
+    check("the old version lives again", version() == old and not MARKER.exists() and wait(is_up, 20))
+
+
+BREW = """#!/bin/sh
+{ id -un; echo "$*"; sudo -n true 2>/dev/null && echo "became root"; } >>/opt/moss-brew/log
+here=/home/linuxbrew/.linuxbrew
+if [ "$1" = upgrade ]; then
+    mkdir -p $here/Cellar/signal-cli/VERSION/bin
+    cp /opt/moss-brew/VERSION $here/Cellar/signal-cli/VERSION/bin/signal-cli
+    ln -sfn ../Cellar/signal-cli/VERSION/bin/signal-cli $here/bin/signal-cli
+fi
+"""
+
+
+def once_a_month() -> None:
+    """Homebrew, apt and dpkg are stand-ins; what is real is who runs them, and a bridge that answers or does not."""
+    brew = Path("/home/linuxbrew/.linuxbrew/bin/brew")
+    owner = brew.parent.parent.owner()
+    log = Path("/opt/moss-brew/log")
+    log.parent.mkdir()
+    for path in (log.parent, brew.parent, brew.parent.parent / "Cellar/signal-cli"):
+        shutil.chown(path, owner)  # on the runner another user may have installed it
+    for name in ("apt-get", "dpkg"):  # before the real ones in the PATH of `moss-dienst`
+        Path("/usr/sbin", name).write_text("#!/bin/sh\nexit 0\n")
+        Path("/usr/sbin", name).chmod(0o755)
+    bridge = Path("/opt/moss/signal-cli")
+    first = os.readlink(bridge)
+    brew.rename(brew.with_name("brew-real"))
+    for number, text in (("98", "#!/bin/sh\nexit 1\n"), ("99", Path("/opt/moss/attrappe").read_text())):
+        program = log.with_name(number)
+        program.write_text(text)
+        program.chmod(0o755)
+        brew.unlink(missing_ok=True)
+        brew.write_text(BREW.replace("VERSION", number))
+        brew.chmod(0o755)
+        log.unlink(missing_ok=True)
+        done = moss("monat", typed="ja\nnein\n")
+        said = log.read_text().splitlines()
+        if number == "98":
+            is_back = done.returncode == 1 and "läuft wieder die alte" in done.stderr and os.readlink(bridge) == first
+            check("a new bridge that does not answer makes room for the old one", is_back, (done, said))
+            check("and the old one runs", wait(is_up, 40), journal("moss-bruecke", "moss-chat"))
+            check("nothing is cleaned up before the check", not any("cleanup" in line for line in said), said)
+            check("the month does not count", not Path("/etc/moss/monat").exists())
+    is_new = done.returncode == 0 and "/Cellar/signal-cli/99/" in os.readlink(bridge)
+    check("a new bridge that answers stays", is_new and wait(is_up, 20), (done, journal("moss-bruecke")))
+    check("then the old one is cleaned up", "cleanup signal-cli python@3.14" in said, said)
+    check("and the month counts", Path("/etc/moss/monat").exists())
+    check("Homebrew runs as its owner", owner != "root" and owner in said and "root" not in said, said)
+    check("and cannot become root", "became root" not in said, said)
+    if run("runuser", "-u", owner, "--", "sudo", "-n", "true").returncode != 0:
+        say(f"null not possible: {owner} has no way to sudo here at all")
+        return
+    run("runuser", "-u", owner, "--", brew, "null")
+    check("null: started without the wall it can", "became root" in log.read_text(), log.read_text())
+
+
 def secrets(watch: Watch) -> None:
     check("no secret in a command or an environment", not watch.seen, watch.seen)
     log = run("journalctl", "-o", "cat").stdout
@@ -836,6 +1046,8 @@ def services() -> None:
     attempt(stop)
     attempt(power_cut)
     attempt(sign_of_life, is_possible=comes_up())
+    for row in (update_asks_first, update_after_a_kill_and_back, new_schema_and_back, broken_version, once_a_month):
+        attempt(row, is_possible=comes_up())
     attempt(secrets, watch)
 
 

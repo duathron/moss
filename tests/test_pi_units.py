@@ -1,11 +1,12 @@
 """The service files of the Pi against the table of the plan (part V14). Whether systemd does what they say shows only
 `tests/pi_system.py`."""
 
+import ast
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
-from pi_world import BREW_PYTHON, PI
+from pi_world import BREW_PYTHON, PI, ROOT
 
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wand.conf"
@@ -55,7 +56,14 @@ TABLE = {
         ["HOME=/tmp"],
         [f"{DATA}/daten", "/var/lib/moss-ausgang"],
         "256M",
-        {"Type": ["oneshot"], "KillSignal": ["SIGINT"], "PrivateNetwork": ["yes"]},
+        {
+            "Type": ["oneshot"],
+            "KillSignal": ["SIGINT"],
+            "PrivateNetwork": ["yes"],
+            "ExecStartPost": [
+                f"/usr/bin/find {DATA}/daten -maxdepth 1 -type f -name moss.db.vor-* -mtime +6 -delete",
+            ],
+        },
     ),
     "wache": (
         "+/usr/bin/systemctl try-restart moss-bruecke.service",
@@ -120,6 +128,21 @@ def test_the_wall_has_every_line_of_the_plan():
         "SystemCallArchitectures": ["native"],
         **{name: ["yes"] for name in yes},
     }
+
+
+@pytest.mark.parametrize("path", sorted(ROOT.glob("tests/*pi_*.py")), ids=lambda path: path.name)
+def test_no_name_stands_twice(path):
+    """The second one wins, also for what stands above it. A merge can bring such a pair without a conflict."""
+    names = []
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        match node:
+            case ast.FunctionDef(name=name) | ast.ClassDef(name=name):
+                names.append(name)
+            case ast.Assign(targets=targets):
+                names += [one.id for target in targets for one in ast.walk(target) if isinstance(one, ast.Name)]
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                names.append(name)
+    assert [name for name in sorted(set(names)) if names.count(name) > 1] == []
 
 
 def test_nobody_leaves_the_wall():

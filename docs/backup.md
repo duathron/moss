@@ -101,6 +101,8 @@ you are done.
 
 ## 4. Swap it in
 
+On the Pi with `moss-dienst` none of this by hand: `docs/pi.md`, "Every day". `tauschen` also finishes a broken swap.
+
 Stop moss first, and start it only when the command is done:
 
 ```sh

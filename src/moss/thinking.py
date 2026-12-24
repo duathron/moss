@@ -1410,13 +1410,29 @@ class _Sheet:
         self.pieces += group
         return True
 
-    def dated(self, label: str, title: str, day: date, last: date | None = None, *, beside: str = "") -> str:
+    def dated(
+        self,
+        label: str,
+        title: str,
+        day: date,
+        last: date | None = None,
+        *,
+        beside: str = "",
+        hidden: tuple[privacy.Hidden, ...] = (),
+    ) -> str:
         """`titled`, but a day that the filter would hide is told as a distance: Christmas may be a birthday too.
 
         `beside` is what stands in the next text and may name the one whose birthday it is. A day that was hidden when
-        the plan was made gets a placeholder later, by the notes of the plan.
+        the plan was made (`hidden`) is told as a distance too.
         """
-        return self._with_day(titled(label, title, day, last), f"{title} {beside}", day, last, day_text(day, last))
+        text = titled(label, title, day, last)
+        return self._with_day(text, f"{title} {beside}", day, last, day_text(day, last), hidden)
+
+    def hidden_day(self, text: str, day: date) -> tuple[privacy.Hidden, ...]:
+        """The note for this day if the text shows that it is a birthday: "Karla wird am 3.6. sieben"."""
+        sent = self._filtered([Piece(text=text, private=False, health=False, creator=NOBODY)])
+        notes = () if isinstance(sent, NotSent) else privacy.hidden_in(sent, (text,), ())
+        return tuple(note for note in notes if privacy.hides_day([note], day))
 
     def with_hidden_day(
         self,
@@ -1442,10 +1458,18 @@ class _Sheet:
             return self._with_day(text, event.title, event.day, event.last_day, day_text(event.day, event.last_day))
         return self._with_day(text, event.title, event.day, None, f"am {day_text(event.day)}")
 
-    def _with_day(self, text: str, title: str, first: date, last: date | None, day: str) -> str:
+    def _with_day(
+        self,
+        text: str,
+        title: str,
+        first: date,
+        last: date | None,
+        day: str,
+        hidden: tuple[privacy.Hidden, ...] = (),
+    ) -> str:
         if not text.endswith(day):  # a birthday: its day is not told, and no distance either
             return text
-        sent = self._filtered([Piece(text=text, private=False, health=False, creator=NOBODY)])
+        sent = self._filtered([Piece(text=text, private=False, health=False, creator=NOBODY, hidden=hidden)])
         if isinstance(sent, NotSent) or sent.texts[0].endswith(day):
             return text
         distance = _distance(first, last, self.today)
@@ -1836,12 +1860,15 @@ def _store_plan(
     )
 
 
-def _mark_plans(conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, Back], result: Result) -> None:
+def _mark_plans(
+    conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, Back], result: Result, order: str = ""
+) -> None:
     """Keep beside the stored plans which words of their texts Claude wrote itself, so that they may go back to it, and
     what this request has hidden, so that it never does.
 
     An old mark stays only for a text that this answer does not have, and never for a word this request has blocked. If
     a name has been forgotten or changed since the call, no word may go back: nobody can say what it hid.
+    `order`: what the parents wrote. What was hidden in it stays hidden, also if Claude left it out of the plan.
     """
     known = sheet.hidden <= family.hidden_names(conn)
     plans: list[tuple[Viewer, int]] = [*result.private]
@@ -1853,7 +1880,7 @@ def _mark_plans(conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, B
         }
         words |= back[1].own
         free = {t: privacy.without_hidden(back[0], own) for t, own in words.items()} if known else {}
-        memory.mark_plan(conn, viewer, number, free, back[0])
+        memory.mark_plan(conn, viewer, number, free, back[0], order)
 
 
 def _store_words(
@@ -2040,7 +2067,7 @@ def think(
     if order.day is None or birthday is not None:
         sheet.add(f"{SUBJECT}: {label}")
     else:
-        sheet.add(sheet.dated(SUBJECT, label, order.day, beside=text))
+        sheet.add(sheet.dated(SUBJECT, label, order.day, beside=text, hidden=sheet.hidden_day(text, order.day)))
     sheet.add(label + ":")
     sheet.add(text, typed=True)
     note = _add_note(sheet, source)
@@ -2070,7 +2097,7 @@ def think(
             words=sheet.new_words(back[0]),
             now=now,
         )
-        _mark_plans(conn, sheet, back, result)
+        _mark_plans(conn, sheet, back, result, "" if letter else text)
         _after_judging(conn, asked_by, result, before, answered, order.private)
     return result
 
@@ -2152,10 +2179,9 @@ def refine(
         return Result("health")
     birthday = _birthday_field([plan.title, plan.occasion], plan.target_on, sheet.names, today, beside=answers)
     numbers = tuple(e.id for e in running.entries) if running else (number,)  # as in `whole`
-    title = sheet.written(numbers[0], plan.title, sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on))
-    # the day of the plan itself goes, as in its first request: without it nothing can be planned
-    days = [day for day in (plan.target_on, plan.end_on) if day is not None]
-    sheet.add(replace(title, hidden=tuple(h for h in title.hidden if not any(privacy.hides_day([h], d) for d in days))))
+    hidden = sheet.once_hidden.get(numbers[0], ())
+    shown_title = sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on, hidden=hidden)
+    sheet.add(sheet.written(numbers[0], plan.title, shown_title))
     for of, one in zip(numbers, whole, strict=True):
         label = OLD_STEP if running is None else ALREADY if one is running.proposed else CONFIRMED
         for step in one.steps:

@@ -51,7 +51,12 @@ ACCEPTED |= set(
     nikolaeuse nikolaeusen schokonikolaeuse schokonikolaeusen
     schokoladennikolaeuse schokoladennikolaeusen merkur
     graffitis schlafanzug schlafanzuege verschieben verschiebung schultuete schultueten schnitzeljagd beratungstermin
-    beratungstermine""".split()  # the last two lines also for what is close to them (part filter-3)
+    beratungstermine beschimpfung rueckenteil rueckenteile""".split()  # also for what is close to them (part filter-3)
+)
+# toys, food and craft: all of the word is known and harmless
+ACCEPTED |= set(
+    """arztkoffer arztkoffers arztkostuem arztkostueme tierarztkoffer blutorange blutorangen blutwurst blutbuche
+    kunstblut gipsabdruck gipsabdruecke spuelmaschinentabletten geschirrspueltabletten""".split()
 )
 
 
@@ -357,6 +362,8 @@ def test_a_long_run_of_any_kind_takes_linear_time(unit: str) -> None:
 
 def test_many_different_unknown_words_take_linear_time(monkeypatch: pytest.MonkeyPatch) -> None:
     install_words(monkeypatch, lambda word, start: False)
+    # the letters p to y, as with a to j some of the words are close to a health word; fewer words, as each unknown one
+    # is compared with the health list now
     words = ["".join(chr(112 + int(d)) for d in str(n)) for n in range(10_000, 18_000)]
     start = time.perf_counter()
     result = send(" ".join(words))

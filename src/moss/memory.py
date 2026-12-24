@@ -1302,12 +1302,14 @@ def mark_plan(
     number: int,
     words: Mapping[str, Collection[str]],
     sent: privacy.Filtered | None = None,
+    order: str = "",
 ) -> None:
     """The one place that keeps both notes about a plan of Claude: which words of it may go back, and which never.
 
     `words`: text -> the words in it that Claude wrote itself. It takes the place of all such marks of this plan. Only
     its title, steps and questions can have one: the note is always typed by a parent. `sent`: the request the plan was
-    made from. What was hidden there and stands in the plan is added to what was hidden in it before.
+    made from. What was hidden there and stands in the plan, or in the `order` of the parents, is added to what was
+    hidden in it before.
     """
     with _transaction(conn):
         found = entry(conn, viewer, number)
@@ -1316,7 +1318,7 @@ def mark_plan(
             raise EntryError from None
         conn.execute("DELETE FROM own_text WHERE entry_id = ?", (number,))
         if sent is not None:
-            _hide(conn, number, privacy.hidden_in(sent, _texts(plan), _days(plan)))
+            _hide(conn, number, privacy.hidden_in(sent, _texts(plan), _days(plan), order))
         for text in _markable(plan):
             if own := words.get(text):
                 conn.execute("INSERT INTO own_text VALUES (?, ?, ?)", (number, text, " ".join(sorted(own))))

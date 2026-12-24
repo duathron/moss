@@ -10,7 +10,7 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
@@ -386,38 +386,61 @@ class _Pairs(NamedTuple):
     """The second health file: which groups of which lines a word belongs to, and how many groups each line has."""
 
     whole: Mapping[str, frozenset[tuple[int, int]]]
-    starts: tuple[tuple[str, tuple[int, int]], ...]
     sizes: tuple[int, ...]
+    harmless: tuple[tuple[frozenset[str], tuple[str, ...], frozenset[str]], ...]  # health words, beside, not beside
 
 
 @lru_cache(maxsize=1)
 def _health_pairs() -> _Pairs:
     """The file as the search needs it. A line with one group, or none at all, is an error: nothing is sent."""
+    from moss import words
+
+    harmless: list[tuple[frozenset[str], tuple[str, ...], frozenset[str]]] = []
     shared: dict[str, list[str]] = {}
     whole: dict[str, set[tuple[int, int]]] = {}
-    starts: list[tuple[str, tuple[int, int]]] = []
     sizes: list[int] = []
-    for line in PAIRS_FILE.read_text(encoding="utf-8").splitlines():
+    for line in words._lines(PAIRS_FILE.name):  # with its hash, like every list
         name, is_shared, members = line.partition(" = ")
         if is_shared:
             shared[name] = members.split()
+        elif line.startswith("!"):
+            first, second, *third = line[1:].split(" + ")
+            beside = tuple(_fold(e[1:] if e[0] == "*" else f" {e}") for e in second.split())
+            unless = frozenset(_fold(e) for group in third for e in group.split())
+            harmless.append((frozenset(map(_fold, first.split())), beside, unless))
         elif line and not line.startswith("#"):
             groups = [[w for e in group.split() for w in shared.get(e, [e])] for group in line.split(" + ")]
             if len(groups) < 2 or not all(groups):
                 raise ValueError("health list unusable")
             for number, group in enumerate(groups):
                 for word in group:
-                    place = (len(sizes), number)
-                    if word.endswith("*"):
-                        starts.append((_fold(word[:-1]), place))
-                    else:
-                        whole.setdefault(_fold(word), set()).add(place)
+                    whole.setdefault(_fold(word), set()).add((len(sizes), number))
             sizes.append(len(groups))
     if not sizes:
         raise ValueError("health list unusable")
-    return _Pairs({word: frozenset(places) for word, places in whole.items()}, tuple(starts), tuple(sizes))
+    return _Pairs({word: frozenset(places) for word, places in whole.items()}, tuple(sizes), tuple(harmless))
 
 
+_CLAUSE: Final = re.compile(r"[,;:.!?()\n]|(?<!\w)(?:und|oder)(?!\w)")
+
+
+def _without_harmless(folded: str) -> str:
+    """The text with "#" for a health word that is none beside its neighbours: "Rezept" beside "Kuchen"."""
+    out, last = [], 0
+    for end in (*_CLAUSE.finditer(folded), None):
+        clause = folded[last : end.start() if end else len(folded)]
+        here = set(_PART.findall(clause))
+        gone: set[str] = set()
+        for health, beside, unless in _health_pairs().harmless:
+            if health & here and not unless & here and any(f" {word}".endswith(beside) for word in here):
+                gone |= health & here
+        out.append(_PART.sub(lambda m, gone=gone: "#" if m.group() in gone else m.group(), clause) if gone else clause)
+        out.append(end.group() if end else "")
+        last = end.end() if end else last
+    return "".join(out)
+
+
+_SENTENCE: Final = re.compile(r"[;:!?\n]|(?<![0-9])\.")
 _TOGETHER: Final = 9  # so many words in a row belong together
 
 
@@ -426,7 +449,7 @@ def _means_health_together(words: Sequence[str]) -> bool:
     pairs = _health_pairs()
     last: dict[tuple[int, int], int] = {}  # where a word of this group stood last
     for at, word in enumerate(words):
-        places = {*pairs.whole.get(word, ()), *(place for start, place in pairs.starts if word.startswith(start))}
+        places = pairs.whole.get(word, frozenset())
         last |= dict.fromkeys(places, at)
         for line in {line for line, _ in places}:
             if all(at - last.get((line, n), -_TOGETHER) < _TOGETHER for n in range(pairs.sizes[line])):
@@ -466,7 +489,7 @@ _SHORTEST_TARGET: Final = 5  # letters, by sound: a shorter health word has too 
 _ANYWHERE: Final = 8  # a shorter one counts only where the word starts: "Krippe" and "Klasse" are everywhere
 _REST: Final = 4  # and only with a short rest behind it: "Schnuffifest" is not "Schnief"
 _LONG_TARGET: Final = 10  # from here on two wrong letters are forgiven, else one
-_SHORTEST_TORN: Final = 7
+_SHORTEST_TORN: Final = 5
 _LONGEST_WORD: Final = 40  # letters: longer is no word, and the work for it would grow with the square
 _CUT: Final = re.compile(r"(?<=[^\W\d_])[-–]\s*\n\s*(?=[^\W\d_])")  # a word that the end of a line cuts
 
@@ -583,19 +606,41 @@ def _is_torn(first: str, second: str) -> bool:
     return False
 
 
-def _is_nearly_health(words: Sequence[str], names: Sequence[Name]) -> bool:
+_BLANKS_BETWEEN: Final = re.compile(r"[^\S\n]+")
+_SPELT_OUT: Final = re.compile(r"(?<![^\W_])[^\W\d_](?:[ .]{1,2}[^\W\d_]){3,}(?![^\W_])")  # "b l u t"
+
+
+def _torn_words(text: str) -> Iterator[tuple[str, str]]:
+    """Two or three words in a row with only blanks between them, as two parts of one. One of them nobody knows."""
+    row: list[str] = []  # the last two words
+    end = -1
+    for found in _PART.finditer(text):
+        word = found.group()
+        if not (word.isalpha() and _BLANKS_BETWEEN.fullmatch(text, end, found.start())):
+            row = []
+        end = found.end()
+        row = [*row[-2:], word] if word.isalpha() else []
+        for parts in (row[at:] for at in range(len(row) - 1)):
+            if sum(map(len, parts)) <= _LONGEST_WORD and not all(_allowed_word(w, True) for w in parts):
+                yield _fold(parts[0]), "".join(map(_fold, parts[1:]))
+
+
+_NAMED: Final = re.compile(r"(?<!\w)(?:[Ff]rau|[Hh]errn?|[Ff]amilie|[Nn]achbar(?:in)?)\s[A-ZÄÖÜ][^\W\d_]+")
+
+
+def _is_nearly_health(text: str, names: Sequence[Name]) -> bool:
     """A health word with a mistake in it, or torn into two or three words. A name, listed or not, is no mistake."""
     from moss import words as vocabulary
 
-    small = [_fold(word) for word in words]
-    pairs = [
-        *zip(small, small[1:], strict=False),
-        *((a, b + c) for a, b, c in zip(small, small[1:], small[2:], strict=False)),
-    ]
-    if any(a.isalpha() and b.isalpha() and len(a + b) <= _LONGEST_WORD and _is_torn(a, b) for a, b in pairs):
-        return True
     try:
-        near = [word for word in words if word.isalpha() and len(word) > 3 and _is_misspelt(word)]
+        if any(_is_torn(first, second) for first, second in _torn_words(text)):
+            return True
+        # "Frau Krampitz" is a name, and hidden as one
+        near = [
+            word
+            for word in _PART.findall(_NAMED.sub(" ", text))
+            if word.isalpha() and len(word) > 3 and _is_misspelt(word)
+        ]
         index = _Index(names if near else ())
         return any(index.find_word(w) is None and not _on_a_list(w) for w in near)
     except vocabulary.WordListError:
@@ -609,17 +654,18 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
     ordinary word changes anything here.
     """
     text = _normalize(text)
-    folded = _fold(text)
+    text = _SPELT_OUT.sub(lambda m: re.sub(r"[ .]", "", m.group()), text)
+    folded = _without_harmless(_fold(text))
     normal, health = _health_list()
     # each word as typed, then once more with the words joined that a hyphen or the end of a line cuts
     words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
     seen = f" {' '.join('#' if w in normal else w for w in words)} "
     if any(word in seen for word in health) or _doctor_visit(frozenset(words)):
         return True
-    if any(_means_health_together(_with_pronouns(line, names)) for line in text.split("\n")):
+    if any(_means_health_together(_with_pronouns(clause, names)) for clause in _SENTENCE.split(text)):
         return True
-    typed, joined = _PART.findall(text), _CUT.sub("", text)
-    if _is_nearly_health(typed if joined == text else [*typed, "#", *_PART.findall(joined)], names):
+    joined = _CUT.sub("", text)
+    if _is_nearly_health(text if joined == text else f"{text}\n{joined}", names):
         return True
     practices = _Index([n for n in names if n.art.casefold() == "praxis"])
     if not practices.forms:
@@ -1180,12 +1226,18 @@ _DAY_BEFORE_A_TIME: Final = tuple(
 _DATE_PART: Final = re.compile(rf"(?P<n>[0-9]+)|(?P<mon>{_MONTH_NAME})|(?P<o>{_ORDINAL})e", re.IGNORECASE)
 # words that name a birth itself; "Geburtstag" is weaker, because a party has guests and times
 _BIRTH: Final = (
-    r"gebor|geburt(?!stag)|(?<!\w)geb(?!\w)|gebdat|(?<!\w)(?:born|jahrgang|jg)(?!\w)|zur\swelt|\*(?=[\s'’(]{0,3}[0-9])"
+    r"gebor|geburt(?!stag)|(?<!\w)geb(?!\w)|gebdat|(?<!\w)(?:born|jahrgang|jg|(?<=ist\s)baujahr)(?!\w)"
+    r"|zur\swelt|\*(?=[\s'’(]{0,3}[0-9])"
 )
 _BIRTH_ITSELF: Final = re.compile(_BIRTH, re.IGNORECASE)
-_BIRTH_WORD: Final = re.compile(_BIRTH + r"|geburtstag|birthday|(?<!\w)b-?day(?!\w)", re.IGNORECASE)
+_BIRTH_WORD: Final = re.compile(
+    _BIRTH
+    + r"|geburtstag|ehrentag|birthday|(?<!\w)b-?day(?!\w)|kerzen\sauf\s(?:dem|der|den|ihrem|seinem|ihrer|seiner)\s"
+    r"[^\W\d_]*(?:kuchen|torte)",
+    re.IGNORECASE,
+)
 _BIRTH_NUMBER: Final = re.compile(
-    r"(?:gebor[a-zäöü]{0,4}|geb|geburts(?:jahr|datum)|born|jahrgang|jg|\*)\W{0,4}"
+    r"(?:gebor[a-zäöü]{0,4}|geb|geburts(?:jahr|datum)|born|jahrgang|jg|baujahr|\*)\W{0,4}"
     r"(?:(?:am|im|in|on|jahre?)\W{1,3}){0,2}(?P<n>[0-9]{1,4})(?![0-9]|:[0-9]|\s?(?:uhr|h)(?!\w))",
     re.IGNORECASE,
 )
@@ -2068,14 +2120,18 @@ def _is_plain_run(run: str, near_birth: bool, today: date) -> bool:
 
 # "Lina wird am 2.5. sieben": a birthday without the word. Only what cannot be a passive ("wird am 2.5. geliefert"): an
 # age stands there, or nothing at all behind the day.
+_WEEKDAY: Final = (
+    r"(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag|mo|di|mi|do|fr|sa|so)(?!\w)\.?"
+)
 _SOME_DAY: Final = (
-    rf"(?>(?:am|den)\s(?:[0-9]{{1,2}}\s?\.\s?(?:[0-9]{{1,2}}(?:\.(?:\s?[0-9]{{4}}|[0-9]{{2}}(?![0-9]))?)?|{_MONTH_NAME}\.?)"
+    rf"(?>(?:(?:am|den)\s|(?:am\s)?(?:nächsten\s|kommenden\s)?{_WEEKDAY},?\s(?:(?:am|den|dem)\s)?)(?:[0-9]{{1,2}}\s?\.\s?(?:[0-9]{{1,2}}(?:\.(?:\s?[0-9]{{4}}|[0-9]{{2}}(?![0-9]))?)?|{_MONTH_NAME}\.?)"
     rf"|{_ORDINAL}en\s(?:{_MONTH_NAME}|{_ORDINAL}en)|[0-9]{{1,2}}\s{_MONTH_NAME})(?:\s(?:19|20)[0-9]{{2}})?)"
 )
 _SOME_AGE: Final = (
     rf"(?:[0-9]{{1,3}}|eins?|{_NUMBER_NAME})(?!\w)(?!\s?(?:uhr|h|€|%|euro|cent|km|cm|mm|m|kg|liter|stunden?|minuten?|mal|"
     r"meter|personen|leute|kinder|gäste|stück|prozent|grad)(?!\w))"
 )
+_BARE_DAY: Final = r"[0-9]{1,2}\.\s?[0-9]{1,2}\.?(?:\s?[0-9]{2,4})?"
 _CLAUSE_END: Final = r"(?=\s*(?:\Z|[\n,;:!?)–-]|\.(?![0-9])|(?:und|dann|deshalb|also)(?!\w)))"
 _TURNS: Final = r"(?<!\w)(?:wird|werden|wurden?|würde)(?!\w)"
 _FILLED: Final = r"(?:\s[^\W\d_]+){0,4}?\s"
@@ -2083,7 +2139,8 @@ _TURNS_OLDER: Final = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         rf"{_TURNS}{_FILLED}(?P<day>{_SOME_DAY})(?:\s(?:schon|endlich|auch|bereits|stolze|ganze))*(?:\s{_SOME_AGE}|{_CLAUSE_END})",
-        rf"{_TURNS}{_FILLED}{_SOME_AGE}(?:\sjahre?(?:\salt)?)?\s(?P<day>{_SOME_DAY})",
+        rf"{_TURNS}{_FILLED}{_SOME_AGE}(?:\sjahre?(?:\salt)?)?(?:,?\s(?P<day>{_SOME_DAY})|\s?\((?P<alone>{_SOME_DAY}|{_BARE_DAY})\))",
+        rf"(?P<day>{_SOME_DAY})\s(?:ist|sind)\s(?!um\s|gegen\s|ab\s|bis\s|zu\s|nur\s)[^\W\d_]+\s{_SOME_AGE}(?:\sjahre?(?:\salt)?)?{_CLAUSE_END}",
         rf"(?P<day>{_SOME_DAY})\s(?:{_SOME_AGE}(?:\sjahre?(?:\salt)?)?\s{_TURNS}|{_TURNS}{_FILLED}{_SOME_AGE})",
     )
 )
@@ -2098,7 +2155,7 @@ def _patterns(
     """
     claims = _Claims(s, index)
     any_spot = [m.start() for m in _BIRTH_WORD.finditer(s)]
-    any_spot = sorted([*any_spot, *(m.start("day") for shape in _TURNS_OLDER for m in shape.finditer(s))])
+    any_spot = sorted([*any_spot, *(m.start(m.lastgroup or 0) for shape in _TURNS_OLDER for m in shape.finditer(s))])
     birth_spot = [m.start() for m in _BIRTH_ITSELF.finditer(s)]
 
     def near(match: re.Match[str], spots: Sequence[int] = any_spot) -> bool:
@@ -2522,14 +2579,55 @@ def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
     After a title every noun counts. After a first name or an unknown word a known word counts only if it is also a
     common surname: "Mia Sommer", but "Mika Schwimmkurs" and "Mika Freitag" stay. Typed small it must be a noun
     ("Mika koch kommt", not "Mika lang schlafen") or stand between small words (`small`).
+    Behind a bare title a small common surname counts too: "mit frau kurz", but not "die frau kommt" ("the title").
     """
-    if before == "title":
-        return _AFTER_TITLE.fullmatch(gap) is not None and (word[0].isupper() or _is_noun(word))
+    if before in ("title", "the title"):
+        named = word[0].isupper() or _is_noun(word) or (before == "title" and _surname(word))
+        return _AFTER_TITLE.fullmatch(gap) is not None and named
     if _AFTER_NAME.fullmatch(gap) is None or _fold(word) in _WEEKDAYS:
         return False
     if not _surname(word):  # as typed: "mika morgen" is the day, "Mika Morgen" is a name
         return False
     return word[0].isupper() or small or _is_noun(word)
+
+
+_THE: Final = frozenset(
+    """der die das den dem des ein eine einen einem einer eines mein meine meinen meinem meiner dein deine deinen deinem
+    deiner sein seine seinen seinem seiner ihr ihre ihren ihrem ihrer unser unsere unseren unserem unserer euer eure
+    euren eurem eurer diese dieser diesen diesem jede jeder jeden jedem""".split()
+)
+_NEIGHBOURS: Final = frozenset({"nachbar", "nachbarn", "nachbarin"})
+# "Kita Purzelbaum", "Grundschule am Eichenhain": what stands behind such a word is its name only if it is a usual one.
+# "Kita Sommerfest" and "Schule am Montag" are everyday notes.
+_PLACE_WITH_A_NAME: Final = re.compile(
+    r"kitas?|kindergarten|kindertagesstaette|krippe|hort|kinderhaus|[a-z]*schule|gymnasium|[a-z]*verein|tsv|sv|tus|vfl|vfb|fc|sc|tv"
+)
+_ITS_WAY: Final = frozenset("am an auf im in zum zur unter der den dem".split())
+_ITS_NAME: Final = re.compile(
+    r"purzelbaum|regenbogen|sonnenschein|sonnenblumen?|pusteblumen?|loewenzahn|kunterbunt|sternschnuppen?|sternentaler"
+    r"|schmetterlinge?|marienkaefer|wirbelwind|rappelkiste|farbenklecks|seepferdchen|gaensebluemchen|arche|noah|strolche"
+    r"|wichtel|zwerge|spatzen|froesche|baeren|igel|eulen|hummeln?|kleeblatt|villa|eintracht|germania|borussia|fortuna|concordia"
+    r"|[a-z]+(?:nest|land|hoehle|insel|stern|kiste|wichtel|zwerge|strolche|spatzen)"
+)
+_ITS_LANDSCAPE: Final = re.compile(
+    r"(?!(?:spiel|park|sport|markt)platz)(?:[a-z]*(?:hain|berg|hof|park|wald|see|bach|feld|weg|platz|anger|huegel|hang|tal|teich|ufer|tor|markt|muehle|wiese"
+    r"|wiesen|heide|aue|eck|ring|grund|linde|linden|buche|eiche|kastanie|bruecke|burg|schloss|turm|graben|winkel|busch|moor))"
+)
+
+
+def _is_place_name(s: str, tokens: Sequence[_Token], i: int) -> bool:
+    """True for a known word that is the name of the kita, school or club in front of it."""
+    at = i - 1
+    while at >= 0 and i - at < 4 and tokens[at].folded in _ITS_WAY:
+        at -= 1
+    if at < 0 or _PLACE_WITH_A_NAME.fullmatch(tokens[at].folded) is None:
+        return False
+    gaps = [s[a.end : b.start] for a, b in zip(tokens[at:i], tokens[at + 1 : i + 1], strict=True)]
+    if any(re.fullmatch(r"[ \"'„“”»«‚‘-]{1,3}", gap) is None for gap in gaps):
+        return False
+    quoted = gaps[-1].strip(" -") != ""
+    shape = _ITS_NAME if at == i - 1 else _ITS_LANDSCAPE
+    return quoted or shape.fullmatch(tokens[i].folded) is not None
 
 
 _SHORTEST_REST: Final = 5
@@ -2598,7 +2696,7 @@ def _items(
         match = _match_name(s, tokens, i, index)
         if match is not None:
             # behind a name or a title the surname means the word, not the one listed person who has it
-            shape = _AFTER_TITLE if before == "title" else _AFTER_NAME
+            shape = _AFTER_TITLE if "title" in before else _AFTER_NAME
             follows = before and shape.fullmatch(s, before_end, token.start)
             entity = match.family if match.family and follows else match.entity
             items.append(_Item(token.start, match.end, entity.kind, entity.key, entity.shown))
@@ -2630,11 +2728,15 @@ def _items(
         small = previous is not None and s[previous.start].islower() and word.islower()
         small = small and (i == len(tokens) or not s[tokens[i].start].isupper())
         # "Mika zum Ball" stays, "Mia vom Berg" does not; behind a title every noun is a name ("Frau zum Ball")
-        way = before != "title" and previous is not None and previous.folded in _NOBLE_TO
+        way = "title" not in before and previous is not None and previous.folded in _NOBLE_TO
         way = way and token.folded not in _LAND and _allowed_word(word, False)
         if before and not title and not way and _is_name_context(before, gap, word, small):
             items.append(unknown)
             before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
+            continue
+        if _is_place_name(s, tokens, i - 1):
+            items.append(unknown)
+            before = ""
             continue
         at = bisect_left(ends, token.start + 1)
         claim_end = ends[at - 1] if at else 0
@@ -2656,7 +2758,9 @@ def _items(
             initial = len(word) == 1 and word.isupper() and not (previous and previous.folded == "z")
             before = "title" if initial else "unknown"
         if title:
-            before = "title"
+            before = "the title" if previous is not None and previous.folded in _THE else "title"
+        elif token.folded in _NEIGHBOURS and (previous is None or previous.folded not in _THE):
+            before = "name"  # "Nachbar Kohl", but "Nachbarin Blumen geben" stays
         before_end = token.end
     return sorted(items)
 
@@ -2815,11 +2919,16 @@ def still_hidden(notes: Iterable[Hidden], texts: Iterable[str], days: Iterable[d
     return tuple(sorted({note for note in notes if stands(*note)}))
 
 
-def hidden_in(filtered: Filtered, texts: Iterable[str], days: Iterable[date]) -> tuple[Hidden, ...]:
-    """What the placeholders of this request stood for, as far as it stands in these texts made from the answer."""
+def hidden_in(filtered: Filtered, texts: Iterable[str], days: Iterable[date], order: str = "") -> tuple[Hidden, ...]:
+    """What the placeholders of this request stood for, as far as it stands in these texts made from the answer.
+
+    Of the `order` of the parents the unknown words are kept too: the answer may have left "Vogel" out, and a parent
+    brings it up again. Not a listed name: that is found without a note, and must be gone once it is forgotten.
+    """
     values: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
     notes = [note for placeholder, value in values.items() for note in _note(placeholder.rpartition("_")[0], value)]
-    return still_hidden(notes, texts, days)
+    unknown = [n for p, value in values.items() if p.startswith("UNBEKANNT") for n in _note("UNBEKANNT", value)]
+    return tuple(sorted({*still_hidden(notes, texts, days), *still_hidden(unknown, [order], ())}))
 
 
 def hides_day(hidden: Iterable[Hidden], day: date) -> bool:
@@ -2881,7 +2990,13 @@ def _outgoing(
         here, days = index, births
         if once:
             here, days = _Index((*names, *once)), [*births, *(n.geburtsdatum for n in once if n.geburtsdatum)]
-        literals = [(kind, value) for kind, value in piece.hidden if not value.isalpha() and _day_month(value) != value]
+        # a whole name of the list is found as that name, not as a second person
+        literals = [
+            (kind, value)
+            for kind, value in piece.hidden
+            if not value.isalpha() and _day_month(value) != value
+            if index.find("".join(map(_fold, _PART.findall(value)))) is None
+        ]
         items = _items(s, here, days, plain, today, literals)
         listed = {entity.key for form in index.forms.values() for entity in (form.entity, form.family) if entity}
         for n, i in enumerate(items if once else ()):

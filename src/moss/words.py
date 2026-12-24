@@ -35,8 +35,8 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "gesundheit-paare.txt": "8760d34fcdf0fe346a6f0a0ee588c4d52d42cdf73924ba4551341357f20813b2",  # and this one
-    "gesundheit.txt": "699b2edf9d437a65d750eb0745e22d1195dfe3dbe8b4cc5bbc326874c474e67e",  # read by `moss.privacy`
+    "gesundheit-paare.txt": "f265cac468df6ae8a03e4fc122c8b4e8d9f5fc780621a5e1fe82b64c69b25284",  # and this one
+    "gesundheit.txt": "b740e6ec5097cff2ac413ce4808aac1e449744a21a3e8dd5dec8a51dd07317ad",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",

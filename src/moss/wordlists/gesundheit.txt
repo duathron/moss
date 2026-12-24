@@ -63,7 +63,23 @@
 !merkur
 
 # normal words that are close to a health word: one with a mistake in it is still normal (part filter-3)
+!rückenteil
+!rückenteile
 !graffitis
+!arztkoffer
+!arztkoffers
+!arztkostüm
+!arztkostüme
+!tierarztkoffer
+!blutorange
+!blutorangen
+!blutwurst
+!blutbuche
+!kunstblut
+!gipsabdruck
+!gipsabdrücke
+!spülmaschinentabletten
+!geschirrspültabletten
 !schlafanzug
 !schlafanzüge
 !verschieben
@@ -1028,15 +1044,11 @@ geniest
 würgt
 würgen
 gewürgt
-grübelt
-grübeln
-käsig
 kreidebleich
 leichenblass
 aschfahl
 schwillt
 anschwellen
-nässt
 heilt
 verheilt
 verheilen
@@ -1044,41 +1056,27 @@ narbe
 narben
 vernarbt
 hühnerauge*
-schluckauf
-schlucken
-schluckt
 schwummerig
 ziept
 ziepen
-schnauft
-schnaufen
 lahmt
 torkelt
 taumelt
 wimmert
-irrt
-beschwerden
 zahnartz*
 zahnarz*
-bauchgrummel*
-zähnchen
 *kinderstation*
 *geburtsstation*
 *überwachungsstation*
 leidet
 chronisch*
-akut
 *phobie*
 *psych*
 *itis
-kühlring*
-*doc
 eitern
 ansteckendes
 ansteckender
-übergeben muss
 umgeknickt
-umgebogen
 verstaucht
 
 # more of the same subjects, second round (part filter-3)
@@ -1089,71 +1087,38 @@ fröstelt
 mulmig
 schwummrig
 schummrig
-benommen
-glasige
-*triefend*
-zwickt
-zwicken
 *krampf*
 autsch
 blaues auge
-unfall
 verunglückt
-atmen
-atmet
-atmung
-atem
-sauerstoff
 essgestört*
 fressattack*
 blähbauch
 *verdauung*
-abführ*
-örtchen
-sabbert
-dabehalten
-pfleger
 umstandshose*
 umstandsmode
 umstandskleid*
-ausgebrannt
-erschöpft
 erschöpfung*
-überfordert
 depri
-wutanfall
-wutanfäll*
-wutausbr*
-mobbing
 gemobbt
 besoffen
 betrunken
 volltrunken
-an der nadel
-spielautomat*
 dement
 demente
 dementen
-wirr
 orientierungslos
 gebrechlich
 essen auf rädern
 bettlägrig*
-auffällig
-iq
 hochbegab*
 sprühstoß*
 sprühstöß*
 kompresse*
-*desinfiz*
-*desinfekt*
-teststreifen
-hausmittel
 wadenwickel
 nahrungsergänzung*
 magnesium
 eisenmangel
-pen
 frau doktor
 herr doktor
 *doktor
@@ -1161,7 +1126,6 @@ herr doktor
 # feeling and falling ill, pain, breathing (part filter-3)
 schlapp
 unwohl
-angeschlagen
 heiser*
 *hustel*
 *röchel*
@@ -1173,7 +1137,6 @@ japst
 *blässe*
 angesteckt
 ansteckung*
-bettruhe
 *bettlägerig*
 *auskurier*
 *genesung*
@@ -1182,10 +1145,7 @@ aua
 *verspannt*
 *verspannung*
 unterleib*
-lunge
-lungen
 *kreislaufschw*
-kreislauf
 *herzrasen*
 *herzstolper*
 *herzprobl*
@@ -1195,7 +1155,6 @@ kreislauf
 *zuckerwert*
 *schweißausbr*
 *schwächeanfall*
-zusammengeklappt
 zusammengesackt
 weggetreten
 flach gelegen
@@ -1209,9 +1168,6 @@ gejuckt
 *haarausfall*
 *hautprobl*
 *appetitlos*
-kalorie
-kalorien
-ausgespuckt
 erbricht
 montezumas rache
 flotter otto
@@ -1222,8 +1178,6 @@ stuhlgang
 *schlafmangel*
 *einschlafhilf*
 *schlafwandl*
-beißring
-beißringe
 zahnen
 *backenzahn*
 *backenzähn*
@@ -1247,18 +1201,11 @@ gebissen
 *intensivstation*
 stationär*
 ambulant*
-entlassen
-entlassung
-entlassungs*
-eingeliefert
-eingewiesen
 visite
 *krankentransp*
-blaulicht
 kassenkosten
 kassenpatient*
 kassenleistung*
-zuzahlung*
 unters messer
 *patient*
 wirkstoff*
@@ -1270,8 +1217,6 @@ vom dr
 *babybauch*
 mutterschutz
 mutterpass
-kinderkriegen
-kinder kriegen
 *sternenkind*
 totgeb*
 *frühgeb*
@@ -1280,6 +1225,11 @@ ssw
 guter hoffnung
 in anderen umständen
 abstillen
+ein baby bekommen
+bekommt ein baby
+bekommen ein baby
+kriegt ein baby
+kriegen ein baby
 
 # mental health, addiction (part filter-3)
 *angstzust*
@@ -1299,7 +1249,6 @@ umzubringen
 psyche
 psycho
 burn out
-*beratungsstelle*
 eheberatung
 paarberatung
 *familienberat*
@@ -1312,15 +1261,12 @@ kiffen
 kifft
 gekifft
 bekifft
-drogen*
-clean
 *suchthilfe*
 *suchtgrupp*
 *suchtprobl*
 *suchtklinik*
 *alkoholsucht*
 *tablettensucht*
-*handysucht*
 *spielsücht*
 im sterben
 
@@ -1334,9 +1280,6 @@ gedächtnisstör*
 *kurzzeitpfleg*
 *verhinderungspfleg*
 *altenpfleg*
-*altenheim*
-*seniorenheim*
-*seniorenresid*
 betreutes wohnen
 *pflegeplatz*
 *pflegekraft*
@@ -1355,12 +1298,10 @@ hyperaktiv*
 konzentrationsstör*
 lispel*
 lispelt
-undeutlich
 mundmotor*
 *rechtschreibschw*
 *leseschwäch*
 *rechenschwäch*
-schulbegleit*
 nachteilsausgleich
 wirbelsäule*
 testung
@@ -1385,3 +1326,62 @@ testung
 *blutabnahme*
 *verschreibung*
 *sonnenallergie*
+*impfung*
+*ergotherapie*
+*physiotherapie*
+*sprachtherapie*
+*psychotherapie*
+*ohrenschmerz*
+*rückenschmerz*
+*knieschmerz*
+*gelenkschmerz*
+*arzttermin*
+*arztbesuch*
+*arztpraxis*
+
+# short words as they are misspelt, too short to compare, and words torn into two known ones (part filter-3)
+asma
+asmaspray
+zeke
+zeken
+zekenbiss
+zegge
+zeggen
+fiba
+fieba
+leuse
+leusen
+kopfleuse
+fiber
+fibe
+fieper
+hussten
+hussta
+husste
+kränk
+korona
+gebärmütter
+hüstel
+rettungswägen
+schwelung
+verspännt
+grippfe
+gribbe
+gripe
+übergebn
+fiebr
+hustn
+schwanga
+penizillin
+erbrächen
+nasen spray
+ultra schall
+wind pocken
+mittel ohr
+schlaf störung
+vor sorge termin
+hör test
+seh test
+hör gerät
+algerie
+alergie

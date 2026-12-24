@@ -49,7 +49,7 @@ systemctl enable systemd-time-wait-sync.service
 cat >/etc/apt/apt.conf.d/52moss <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
-Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename},label=Debian-Security"; };
+Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"; };
 Unattended-Upgrade::Origins-Pattern { "origin=Raspberry Pi Foundation,codename=${distro_codename}"; };
 Unattended-Upgrade::Automatic-Reboot "false";
 EOF
@@ -99,6 +99,7 @@ if [ ! -d "/opt/moss/$commit" ]; then
     neu=$(mktemp -d /opt/moss/neu.XXXXXX)
     git -C "$REPO" --work-tree="$neu" checkout -q "$commit" -- .
     chmod 0755 "$neu"
+    sync # else a power cut could leave empty files under the final name
     mv "$neu" "/opt/moss/$commit"
 fi
 ln -sfn "/opt/moss/$commit" "$PROGRAMM"
@@ -117,6 +118,7 @@ elif [ -n "$(ls -A "$DATEN")" ]; then
     halt "In $DATEN liegt schon etwas, aber der Datenbereich ist nicht offen. Ich ändere nichts."
 elif [ -e "$TRESOR" ]; then
     sag "Es gibt ihn schon. Er bleibt, wie er ist, und wird nur geöffnet. Sein Passwort:"
+    [ ! -e /dev/mapper/moss-neu ] || cryptsetup close moss-neu # a first run that broke off just before the end
     [ -e /dev/mapper/moss ] || cryptsetup open "$TRESOR" moss
     mount -o nodev,nosuid /dev/mapper/moss "$DATEN"
 else
@@ -136,7 +138,7 @@ fi
 
 # root makes only the folders whose parent belongs to root. What lies deeper is made as moss: a link planted there
 # would otherwise lead root to a foreign file.
-for ordner in daten bruecke chat kalender leben; do
+for ordner in daten bruecke chat signal kalender leben; do
     install -d -o moss -g moss -m 0700 "$DATEN/$ordner"
 done
 install -d -o moss -g moss -m 0700 "$AUSGANG"

@@ -36,6 +36,7 @@ urteil() { # urteil NAME IST SOLL
 # shellcheck disable=SC2016
 BLICK='cd / || exit 1
 for p; do [ ! -r "/var/lib/moss/$p" ] || printf "%s " "$p"; done
+[ ! -r /var/lib/moss-ausgang ] || printf "ausgang "
 echo "|"
 for f in /proc/[0-9]*/comm; do read -r c <"$f" 2>/dev/null && case $c in systemd*|signal-cli*|python*) printf "%s " "$c";; esac; done
 echo "|"
@@ -53,7 +54,7 @@ pruefe() { # pruefe NAME DIENST PROZESSE KOMMANDO ...
     for p in ${da[@]+"${da[@]}"}; do
         [[ " $(darf "$dienst") " != *" $p "* ]] || soll+="$p "
     done
-    [[ $dienst != sicherung ]] || schreibt="$AUSGANG "
+    [[ $dienst != sicherung ]] || { schreibt="$AUSGANG " soll+="ausgang "; }
     bild=$("$@" /bin/sh -c "$BLICK" sh ${da[@]+"${da[@]}"} </dev/null) || bild="kein Blick hinein"
     urteil "$name" "$bild" "$soll|"$'\n'"$prozesse|"$'\n'"$schreibt|"$'\n'"linuxbrew"
 }
@@ -63,6 +64,13 @@ for dienst in bruecke chat kalender sicherung wache; do
 done
 # shellcheck disable=SC2016
 urteil "sicherung hat kein Netz" "$(als sicherung -- /bin/sh -c 'grep -c : /proc/net/dev' </dev/null)" 1
+
+# A step that takes 300 MB: over the limit of the watch it must end, with a higher limit it must not.
+frisst() { als wache -p MemorySwapMax=0 "$@" -- "$PYTHON" -c 'b"x" * (300 << 20)' </dev/null >/dev/null 2>&1; }
+if frisst; then ende="läuft weiter"; else ende="wird beendet"; fi
+urteil "wer über seiner Speichergrenze liegt" "$ende" "wird beendet"
+if frisst -p MemoryMax=600M; then ende="läuft weiter"; else ende="wird beendet"; fi
+urteil "wer unter seiner Speichergrenze liegt" "$ende" "läuft weiter"
 
 # the running services themselves, not only a step in their place
 for dienst in bruecke chat; do

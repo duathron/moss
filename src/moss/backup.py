@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, get_args
 
-from moss import memory, store
+from moss import crash, memory, store
 from moss.scheduler import TZ
 
 GPG_PLACES: Final = ("/opt/homebrew/bin/gpg", "/usr/bin/gpg")  # Homebrew on the Mac, Debian on the Pi
@@ -347,4 +347,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    crash.keep_quiet()
+    crash.hear_a_stop()
     sys.exit(main())

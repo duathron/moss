@@ -492,7 +492,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             conn.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # a stop can come right after the COMMIT
+            conn.execute("ROLLBACK")
         raise
     return len(MIGRATIONS)
 

@@ -32,6 +32,9 @@ MAX_LINE: Final = 1 << 20  # bytes of one answer
 RECEIVE_SECONDS: Final = 60  # how long the bridge waits for a message before it answers with none
 ANSWER_SECONDS: Final = 30
 SEND_SECONDS: Final = 120
+LOOK_SECONDS: Final = 600  # after this long without a message Signal itself is asked
+MUTE_SECONDS: Final = 3600
+RETRY_SECONDS: Final = 4200  # longer than the longest pause between two tries of `notify`
 MAX_PAUSE: Final = 60.0
 BUSY_PAUSE: Final = 5.0
 BUSY_SECONDS: Final = 90.0  # longer than a request left behind by a stopped moss, if there is a network
@@ -146,6 +149,9 @@ class SignalChannel:
         self._trouble: str | None = None  # what was said last, so that it is said once
         self._unsure = False  # is Signal itself there? Asked after a failed send and after trouble with receiving
         self._gone = False  # it was not
+        self._answered: float | None = None  # when a `receive` last came back
+        self._looked = clock()
+        self._refused: dict[str, tuple[float, float]] = {}  # to whom nothing gets out: the first and the last failure
         self.back = threading.Event()  # it is there again; whoever acts on it clears it
 
     def start(self) -> None:
@@ -190,13 +196,33 @@ class SignalChannel:
                 raise Unsent(NOT_SENT) if _code(reply) in SURELY_NOT else BridgeError(NOT_SENT)
         except BridgeError:
             self._unsure = True
+            now = self._clock()
+            first, last = self._refused.get(msg.recipient.id, (now, now))
+            self._refused[msg.recipient.id] = (first if now - last <= RETRY_SECONDS else now, now)
             raise
+        self._refused.clear()
+
+    def is_connected(self) -> bool:
+        """As far as moss knows: the last `receive` came back lately and without trouble, and messages get out. For the
+        thread that sends."""
+        is_well = not self._gone and self._trouble in (None, BAD_ANSWER) and self._answered is not None
+        return (
+            is_well
+            and not self._is_mute()
+            and self._clock() - (self._answered or 0) <= RECEIVE_SECONDS + ANSWER_SECONDS
+        )
+
+    def _is_mute(self) -> bool:
+        """For an hour nothing has reached anybody, although there was something for two. One alone can have a new phone
+        or a message that is stuck."""
+        now = self._clock()
+        return sum(now - a >= MUTE_SECONDS and now - b <= RETRY_SECONDS for a, b in self._refused.values()) > 1
 
     def _look(self) -> None:
         """Is Signal itself there? A `receive` without a message does not prove it: the bridge also ends it after a
         minute in which it was still connecting (0.14.11, `LibSignalChatConnection.readRequest`). The list of the
         devices of this account comes from the server each time."""
-        self._unsure = False
+        self._unsure, self._looked = False, self._clock()
         try:
             is_there = "result" in self._ask("listDevices", {}, ANSWER_SECONDS)
         except BridgeError:
@@ -229,12 +255,13 @@ class SignalChannel:
                     hung = self._clock() - asked > RECEIVE_SECONDS + ANSWER_SECONDS
                     if hung or self._trouble not in (None, BAD_ANSWER):  # that one can come from a stranger
                         self._unsure = self._gone = True
-                    if self._unsure:
+                    if self._unsure or (not result and self._clock() - self._looked > LOOK_SECONDS):
                         self._look()
                     if self._trouble is not None:
                         self._trouble = None
                         self._say(BACK)
-                    if not result and self._clock() - asked < 1:
+                    self._answered = self._clock()
+                    if not result and self._answered - asked < 1:
                         self._sleep(1.0)
                     return result
                 code = _code(reply)

@@ -301,6 +301,14 @@ uv run python -m moss --channel signal --db "$DB"
 It says `moss: Der Chat über Signal läuft. Strg-C beendet ihn.` With `--llm claude` behind it moss also uses Claude, under
 the same conditions as in the terminal. `--echo` still works at any time.
 
+**For a moss that nobody watches:** with `--alive FILE` moss writes the time (seconds since 1970) into this file after
+each round, about every 30 seconds. It does so only while Signal is connected and the database can be written, and not in
+the first two minutes. A small job outside can look at the file and tell you when it gets old. Allow 20 minutes: with
+Claude a round can take longer than usual. The folder must exist and moss must be allowed to write there.
+
+`SIGTERM`, the stop of the system, ends moss like Ctrl-C, with exit code 0. After an unexpected error moss says only its
+kind and the place in the program (`moss: Unerwarteter Fehler: ...`), never a text of yours.
+
 What changes against the echo:
 
 - moss writes by itself: reminders, briefings, proposals. Each parent gets their own, in their own chat.

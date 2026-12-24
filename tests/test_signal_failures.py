@@ -7,6 +7,7 @@ arrives but moss does not hear of it.
 
 from dataclasses import replace
 from datetime import timedelta
+from itertools import chain, repeat
 from pathlib import Path
 from typing import Any
 
@@ -358,7 +359,7 @@ def test_only_a_connection_that_was_gone_ends_a_wait(chat: Chat, monkeypatch: py
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00", "01-15 09:02")
     if how == "hung":
-        times = iter((0.0, 95.0, 95.0))
+        times = chain((0.0,), repeat(95.0))
         monkeypatch.setattr(chat.channel, "_clock", lambda: next(times))
     if how == "bridge":
         chat.bridge.script = [None, [], []]

@@ -1,4 +1,6 @@
-"""Entry point: python -m moss --channel cli|signal --db PATH [--llm claude], or --channel signal --echo --db PATH"""
+"""Entry point: python -m moss --channel cli|signal --db PATH [--llm claude], or --channel signal --echo --db PATH
+
+With `--channel signal --alive FILE` the file says that moss works (`moss.alive`)."""
 
 import argparse
 import contextlib
@@ -28,8 +30,14 @@ if __name__ == "__main__":
             from moss import release
 
             hashed = release.src_sha256()
+    from moss import crash
+
+    crash.keep_quiet()
+    crash.end_on_sigterm()
+    crash.hear_a_stop()
 
 from moss import access, chat, chat_facts, chat_plans, late, notify, thinking, words
+from moss.alive import after, is_taken
 from moss.app import run
 from moss.audit import record
 from moss.auth import Member, has_active, member_for
@@ -58,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True)
     parser.add_argument("--llm", choices=["claude"])
     parser.add_argument("--echo", action="store_true")
+    parser.add_argument("--alive", type=Path, metavar="FILE")
     return parser
 
 
@@ -217,6 +226,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.echo and (args.channel != "signal" or args.llm):
         parser.error("--echo goes with --channel signal and without --llm")
+    if args.alive is not None and (args.channel != "signal" or args.echo):
+        parser.error("--alive goes with --channel signal and without --echo")
+    if args.alive is not None and is_taken(args.alive, Path(args.db)):
+        parser.error("--alive names a file that moss must not replace")
     try:
         if not args.echo:
             words.load()  # a damaged list refuses the start, not the first message; the error names only the file
@@ -246,6 +259,8 @@ def start(args: argparse.Namespace) -> int:
         name, only = (SIGNAL, None) if on_signal else (CLI_LOCAL.channel, CLI_LOCAL.id)
         tick, respond = connect(conn, channel, engine, name, only)
         if on_signal:
+            if args.alive is not None:
+                tick = after(tick, conn, bridge.is_connected, args.alive, wall_clock)
             say(RUNNING)
         rc = run(
             channel,

@@ -56,7 +56,11 @@
         "displayName": "Frau Beispiel",
         "responseStatus": "accepted"
        }
-      ]
+      ],
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -71,7 +75,11 @@
        "dateTime": "2027-02-23T09:30:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -84,7 +92,11 @@
       "end": {
        "date": "2027-02-27"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -99,7 +111,11 @@
        "dateTime": "2027-01-28T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -114,7 +130,11 @@
        "dateTime": "2027-02-04T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -129,7 +149,11 @@
        "dateTime": "2027-02-11T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -144,7 +168,11 @@
        "dateTime": "2027-02-18T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -159,7 +187,11 @@
        "dateTime": "2027-02-25T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -174,7 +206,11 @@
        "dateTime": "2027-03-04T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -189,7 +225,11 @@
        "dateTime": "2027-03-11T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -204,7 +244,11 @@
        "dateTime": "2027-03-18T17:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -220,7 +264,11 @@
        "timeZone": "Europe/Berlin"
       },
       "eventType": "default",
-      "visibility": "private"
+      "visibility": "private",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -238,7 +286,36 @@
       "end": {
        "date": "2027-03-21"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Familie Muster",
+       "self": true
+      }
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster018",
+      "status": "confirmed",
+      "summary": "Webinar Geldanlage",
+      "start": {
+       "dateTime": "2027-02-22T19:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-22T20:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Beispiel Finanzen"
+      },
+      "attendees": [
+       {
+        "displayName": "Familie Muster",
+        "self": true,
+        "responseStatus": "accepted"
+       }
+      ]
      }
     ]
    }
@@ -263,7 +340,11 @@
        "dateTime": "2027-02-22T19:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Anna",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -278,7 +359,11 @@
        "dateTime": "2027-03-13T23:30:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Anna",
+       "self": true
+      }
      }
     ]
    }
@@ -303,7 +388,11 @@
        "dateTime": "2027-02-22T11:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "default"
+      "eventType": "default",
+      "organizer": {
+       "displayName": "Arbeit",
+       "self": true
+      }
      },
      {
       "kind": "calendar#event",
@@ -318,7 +407,11 @@
        "dateTime": "2027-02-23T12:00:00+01:00",
        "timeZone": "Europe/Berlin"
       },
-      "eventType": "focusTime"
+      "eventType": "focusTime",
+      "organizer": {
+       "displayName": "Arbeit",
+       "self": true
+      }
      }
     ]
    }

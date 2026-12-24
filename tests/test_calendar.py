@@ -28,10 +28,11 @@ MADE_UP = "Quastenflosser"
 FORGOTTEN = f"Kalender 2: vergessen, mit allen Terminen\n{calendar.STAYS_TEXT}\n"
 SUNDAY = datetime(2027, 2, 21, 17, 0, tzinfo=TZ)
 Event = dict[str, Any]
+OWN = {"status": "confirmed", "organizer": {"self": True}}  # written in this calendar
 
 
 def timed(title: str, begin: str, end: str, **more: Any) -> Event:
-    return {"summary": title, "start": {"dateTime": begin}, "end": {"dateTime": end}, "status": "confirmed"} | more
+    return {"summary": title, "start": {"dateTime": begin}, "end": {"dateTime": end}} | OWN | more
 
 
 def on(title: str, day: str, clock: str = "15:30", **more: Any) -> Event:
@@ -40,7 +41,7 @@ def on(title: str, day: str, clock: str = "15:30", **more: Any) -> Event:
 
 def whole(title: str, first: str, after: str, **more: Any) -> Event:
     """All day. `after` is the day after the last one, as Google names it."""
-    return {"summary": title, "start": {"date": first}, "end": {"date": after}, "status": "confirmed"} | more
+    return {"summary": title, "start": {"date": first}, "end": {"date": after}} | OWN | more
 
 
 def never(*args: object) -> Any:
@@ -56,6 +57,7 @@ class Family:
         self.file = tmp_path / "answer.json"
         self.events: dict[str, list[Event]] = {}
         self.now = SUNDAY
+        self.is_read_often = True  # as the service does it: at each briefing the last run was good
         self._patch, self._capsys = monkeypatch, capsys
         monkeypatch.setattr(calendar, "wall_clock", lambda: self.now)
 
@@ -100,8 +102,11 @@ class Family:
             sent[msg.recipient.id] += msg.text
 
         thinks = Thinking(thinking.outlook, never, thinking.choose, never, is_on=False)
+        at = int(datetime.fromisoformat(when).replace(tzinfo=TZ).timestamp())
+        if self.is_read_often:
+            self.conn.execute("UPDATE calendar SET read_at = ? WHERE read_at IS NOT NULL", (at,))
         round_ = notify.Round(self.conn, "cli", None, send, lambda member: None, thinks)
-        round_.run(int(datetime.fromisoformat(when).replace(tzinfo=TZ).timestamp()))
+        round_.run(at)
         return {M1: sent["local"], M2: sent["other"]}
 
     def rows(self) -> list[tuple[str, str | None, str | None, str]]:
@@ -358,13 +363,27 @@ def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Call
 
 def test_13_private_and_the_kinds_that_are_no_appointment(family: Family) -> None:
     outside = [{"visibility": "private"}, {"visibility": "confidential"}, {"status": "cancelled"}]
-    outside += [{"eventType": kind} for kind in ("focusTime", "outOfOffice", "workingLocation", "somethingNew")]
-    inside = [{}, {"visibility": "public"}, {"eventType": "birthday"}, {"eventType": "fromGmail"}]
+    outside += [
+        {"eventType": kind} for kind in ("focusTime", "outOfOffice", "workingLocation", "fromGmail", "somethingNew")
+    ]
+    inside = [{}, {"visibility": "public"}]
     events = [on(f"{MADE_UP} {n}", "2027-02-22", **more) for n, more in enumerate(outside)]
     events += [on(f"Termin {n}", "2027-02-22", **more) for n, more in enumerate(inside)]
     family.have(familie=(None, [*events, {"id": "x", "status": "cancelled"}]))
-    assert family.titles() == [f"Termin {n}" for n in range(4)]
+    assert family.titles() == [f"Termin {n}" for n in range(2)]
     assert not family.in_file(MADE_UP)
+
+
+# as Google's page on the kinds of events describes it: private, free, all day, every year
+BIRTHDAY = {"eventType": "birthday", "visibility": "private", "transparency": "transparent"}
+
+
+def test_13_birthdays_of_google_stay_out_and_one_written_by_hand_is_in(family: Family) -> None:
+    fest = [whole(MADE_UP, "2027-02-22", "2027-02-23", **BIRTHDAY)]
+    fest.append(whole(MADE_UP, "2027-02-22", "2027-02-23", eventType="birthday"))
+    family.have(familie=(None, [*fest, whole("Oma Geburtstag", "2027-02-22", "2027-02-23")]))
+    assert family.titles() == ["Oma Geburtstag"]
+    assert "„Oma Geburtstag“" in family.briefing("2027-02-22 06:45")[M1]
 
 
 def test_14_description_place_and_guests_are_not_stored(family: Family) -> None:
@@ -372,6 +391,41 @@ def test_14_description_place_and_guests_are_not_stored(family: Family) -> None:
     guests = [{"displayName": f"{MADE_UP} drei"}]
     family.have(familie=(None, [on("Elterngespräch", "2027-02-22", attendees=guests, **more)]))
     assert family.in_file("Elterngespräch") and not family.in_file(MADE_UP)
+
+
+INVITED = {"organizer": {"email": "x@example.org"}}
+
+
+@pytest.mark.parametrize(
+    ("more", "is_in"),
+    [
+        ({}, True),
+        ({"attendees": [{"responseStatus": "declined"}]}, True),  # a guest cannot come, the family can
+        ({"attendees": [{"self": True, "responseStatus": "accepted"}], "attendeesOmitted": True}, True),
+        ({"attendees": [{"self": True, "responseStatus": "declined"}]}, False),
+        (INVITED | {"attendees": [{"self": True, "responseStatus": "needsAction"}]}, False),
+        (INVITED | {"attendees": [{"self": True, "responseStatus": "accepted"}]}, False),  # the sender can write that
+        (INVITED | {"creator": {"self": True}}, False),
+        ({"organizer": {"self": "true"}}, False),
+        ({"organizer": None}, False),
+        ({"attendees": "x"}, False),
+        ({"guestsCanModify": False}, True),
+        ({"guestsCanModify": True}, False),  # a guest could write the title
+        ({"guestsCanModify": "true"}, False),
+    ],
+)
+def test_an_invitation_from_outside_and_what_was_declined_stay_out(family: Family, more: Event, is_in: bool) -> None:
+    family.have(familie=(None, [on(MADE_UP, "2027-02-22", **more), on("Waldtag", "2027-02-22")]))
+    assert family.titles() == ([MADE_UP, "Waldtag"] if is_in else ["Waldtag"])
+    assert family.in_file(MADE_UP) is is_in and not family.in_file("example.org")
+    assert (MADE_UP in family.briefing("2027-02-22 06:45")[M1]) is is_in
+    left_out = "" if is_in else ", Einladungen weggelassen: 1"
+    assert family.run("--read") == (0, f"Kalender 1: {2 if is_in else 1} Termine{left_out}\n")
+
+
+def test_an_invitation_that_cannot_be_read_stops_nothing(family: Family) -> None:
+    family.have(familie=(None, [{"summary": 5, "start": "x"} | INVITED, on("Waldtag", "2027-02-22")]))
+    assert family.titles() == ["Waldtag"]
 
 
 def test_15_what_was_deleted_goes_with_the_next_run(family: Family) -> None:
@@ -459,7 +513,7 @@ GOOD = on("Zoo", "2027-02-25")
         [{"items": [GOOD], "nextPageToken": "2"}],  # the second page never came
         [{"items": [GOOD]}, {"error": {"code": 500}}],
         [{"items": [GOOD, "x"]}],
-        [{"items": [GOOD, {"summary": MADE_UP, "status": "confirmed"}]}],
+        [{"items": [GOOD, {"summary": MADE_UP} | OWN]}],
         [{"items": [GOOD, timed(MADE_UP, "2027-02-25T10:00:00", "2027-02-25T11:00:00")]}],  # without a time zone
         [{"items": [GOOD, timed(MADE_UP, "9999-12-31T23:59:00-10:00", "9999-12-31T23:59:00-10:00")]}],
         [{"items": [GOOD, GOOD | {"summary": 5}]}],
@@ -474,7 +528,10 @@ def test_17_a_broken_answer_leaves_what_was_there(family: Family, pages: object)
     answer = family.answer()
     answer["events"]["familie"] = pages
     family.write(answer)
-    assert family.run("--read") == (4, "Kalender 1: nicht lesbar, der alte Stand bleibt\nKalender 2: 1 Termine\n")
+    code, out = family.run("--read")
+    first, second = out.splitlines()
+    assert (code, second) == (4, "Kalender 2: 1 Termine")
+    assert first.startswith("Kalender 1: nicht lesbar, der alte Stand bleibt. Die Antwort des Kalenders ist un")
     assert family.titles() == ["Kino", "Waldtag"]  # the other calendar is not held up
     assert [one.problem for one in store.calendars(family.conn)] == ["unreadable", None]
     answer["events"]["familie"] = [{"items": [GOOD], "nextPageToken": "2"}, {"items": [on("Ausflug", "2027-02-26")]}]

@@ -1,8 +1,11 @@
 """Read the calendars of the family (part V11): a short run of its own beside the chat. It never writes
 to a calendar.
 
-    python -m moss.calendar --db DB --file FILE --show | --allow N --for both|MEMBER | --read
+    python -m moss.calendar --db DB --login [--port N]
+    python -m moss.calendar --db DB [--file FILE] --show | --allow N --for both|MEMBER | --read
     python -m moss.calendar --db DB --forget N
+
+The calendars come from Google (`google.py`), or with `--file` from a file in the same form.
 
 Always with `-m`: started as a file it would stand in front of Python's own `calendar`.
 
@@ -10,8 +13,11 @@ Always with `-m`: started as a file it would stand in front of Python's own `cal
   exist.
 - Of an event moss keeps the title, the days and the time. Description, place and guests are never looked at. What is
   marked as private, and focus time, absence and place of work, is left out.
+- An event must have been written in this calendar. An invitation from outside stays out, also an accepted one: who
+  invites can set the answer himself. So does what this calendar has declined, and what guests may change. That is
+  decided here and kept nowhere.
 - A run replaces everything of a calendar at once, and only if the whole answer could be read.
-- The output of `--read` has numbers only: the name of a calendar is often an e-mail address.
+- The output of `--read` has numbers and fixed sentences only: the name of a calendar is often an e-mail address.
 
 `Source` is where the answers come from, in the form of Google. Everything behind it is the same for every source.
 """
@@ -28,8 +34,9 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from moss import memory, store
+from moss import google, memory, store
 from moss.cli_text import quote
+from moss.google import CalendarError
 from moss.scheduler import TZ
 from moss.store import AppointmentRow, StoreError, open_store
 from moss.thinking import AHEAD, HALF_YEAR, entry_title
@@ -37,6 +44,7 @@ from moss.thinking import AHEAD, HALF_YEAR, entry_title
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
 NO_TITLE: Final = "Termin ohne Titel"
+KEY_PLACE: Final = "~/.config/moss/google-token.json"
 NIGHT_ENDS: Final = time(6)  # what ends later than this on the next day is a second day
 STAYS_TEXT: Final = (
     "Vorschläge und Fragen, die aus diesen Terminen schon entstanden sind, bleiben. "
@@ -44,11 +52,9 @@ STAYS_TEXT: Final = (
 )
 # Lists of what is let in: a kind that Google invents tomorrow stays out.
 _OPEN: Final = ("default", "public")
-_KINDS: Final = ("default", "birthday", "fromGmail")
-
-
-class CalendarError(Exception):
-    """str(exc) is always one of the fixed sentences in this module: never a name, an address or a title."""
+# No birthdays of Google, and not what Gmail makes out of a mail: anybody can send one, and Google does not say whose
+# event that is.
+_KINDS: Final = google.KINDS
 
 
 class Source(NamedTuple):
@@ -86,6 +92,14 @@ def from_file(path: Path) -> Source:
     )
 
 
+def from_google() -> Source:
+    key = functools.cache(google.access)  # one for the whole run, asked for with the first call
+    return Source(
+        calendars=lambda: google.calendars(key()),
+        events=lambda source_id, first, last: google.events(key(), source_id, first, last),
+    )
+
+
 # ---- what an answer says -----------------------------------------------------------------------------------------
 
 
@@ -111,10 +125,24 @@ def _moment(value: str) -> datetime:
     return found.astimezone(TZ)
 
 
+def _is_from_outside(item: dict[str, Any]) -> bool:
+    """An invitation of somebody else, one this calendar has declined, or one whose guests may write the title.
+
+    `self` means the calendar, not the account that reads it: what a parent writes in the shared calendar has it.
+    """
+    organizer, guests = item.get("organizer"), item.get("attendees", [])
+    if not isinstance(organizer, dict) or organizer.get("self") is not True:
+        return True
+    # A missing one counts as no, Google's default. Whether a partial answer leaves a default out is not documented.
+    if item.get("guestsCanModify", False) is not False:
+        return True
+    if not isinstance(guests, list) or not all(isinstance(guest, dict) for guest in guests):
+        return True
+    return any(guest.get("self") is True and guest.get("responseStatus") == "declined" for guest in guests)
+
+
 def _row(item: dict[str, Any]) -> AppointmentRow | None:
     """One event as moss stores it, or None if it stays outside."""
-    if item.get("status") == "cancelled":
-        return None
     if item.get("visibility", "default") not in _OPEN or item.get("eventType", "default") not in _KINDS:
         return None
     try:
@@ -134,9 +162,13 @@ def _row(item: dict[str, Any]) -> AppointmentRow | None:
     return day.isoformat(), last.isoformat() if last > day else None, at, title
 
 
-def _rows(pages: Iterable[object], first: date, last: date) -> list[AppointmentRow]:
-    rows = [row for item in _items(pages) if (row := _row(item)) is not None]
-    return [row for row in rows if row[0] <= last.isoformat() and (row[1] or row[0]) >= first.isoformat()]
+def _rows(pages: Iterable[object], first: date, last: date) -> tuple[list[AppointmentRow], int]:
+    """What is stored, and how many invitations are not."""
+    items = [item for item in _items(pages) if item.get("status") != "cancelled"]
+    own = [item for item in items if not _is_from_outside(item)]
+    rows = [row for item in own if (row := _row(item)) is not None]
+    wanted = [row for row in rows if row[0] <= last.isoformat() and (row[1] or row[0]) >= first.isoformat()]
+    return wanted, len(items) - len(own)
 
 
 # ---- the commands ------------------------------------------------------------------------------------------------
@@ -210,14 +242,16 @@ def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
             print(f"Kalender {one.id}: das Mitglied ist nicht aktiv, wird nicht gelesen")
             continue
         try:
-            rows = _rows(source.events(one.source_id, first, last), first, last)
-        except CalendarError:
-            store.set_calendar_problem(conn, one, "unreadable")
-            print(f"Kalender {one.id}: nicht lesbar, der alte Stand bleibt")
+            rows, outside = _rows(source.events(one.source_id, first, last), first, last)
+        except CalendarError as exc:
+            # without a network nobody knows whether a refused login is good again
+            store.set_calendar_problem(conn, one, exc.problem or one.problem or "unreadable")
+            print(f"Kalender {one.id}: nicht lesbar, der alte Stand bleibt. {exc}")
             is_good = False
             continue
         store.replace_appointments(conn, one, rows, int(now.timestamp()))
-        print(f"Kalender {one.id}: {len(set(rows))} Termine")
+        left_out = f", Einladungen weggelassen: {outside}" if outside else ""
+        print(f"Kalender {one.id}: {len(set(rows))} Termine{left_out}")
     return is_good
 
 
@@ -225,6 +259,27 @@ def _number(value: str) -> int:
     """Of a calendar or a member, as far as the database can count."""
     if not re.fullmatch("[0-9]{1,19}", value) or not 1 <= int(value) < 2**63:
         raise argparse.ArgumentTypeError("das ist keine Nummer")
+    return int(value)
+
+
+def login(port: int) -> None:
+    def tell(address: str) -> None:
+        print("Öffne diese Adresse im Browser, wähle das moss-Konto und erlaube nur das Lesen der Kalender.")
+        print(f"Ich warte zehn Minuten, Strg-C bricht ab.\n\n{address}\n", flush=True)
+
+    days = google.login(port, tell)
+    print("Angemeldet, nur zum Lesen.")
+    if days is not None:
+        print(f"Google beendet diese Anmeldung nach {days} Tagen. Siehe docs/calendar.md.")
+    print(
+        "Prüfe mit --show: Stehen dort deine eigenen Kalender, war es das falsche Konto. Dann bei Google den Zugriff "
+        f"entfernen (myaccount.google.com/connections), {KEY_PLACE} löschen und neu anmelden."
+    )
+
+
+def _port(value: str) -> int:
+    if not re.fullmatch("[0-9]{4,5}", value) or not 1024 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("ein Port liegt zwischen 1024 und 65535")
     return int(value)
 
 
@@ -241,7 +296,9 @@ def build_parser() -> argparse.ArgumentParser:
     what.add_argument("--allow", type=_number, metavar="N")
     what.add_argument("--forget", dest="gone", type=_number, metavar="N")
     what.add_argument("--read", action="store_true")
+    what.add_argument("--login", action="store_true")
     parser.add_argument("--for", dest="reader", type=_reader, metavar="both|MEMBER")
+    parser.add_argument("--port", type=_port, metavar="N")
     return parser
 
 
@@ -250,8 +307,10 @@ def main() -> int:
     args = parser.parse_args()
     if (args.allow is None) != (args.reader is None):
         parser.error("--allow and --for belong together")
-    if args.gone is None and args.file is None:
-        parser.error("--file is needed")
+    if args.port is not None and not args.login:
+        parser.error("--port belongs to --login")
+    if args.file is not None and args.login:
+        parser.error("--file and --login do not belong together")
     try:
         conn = open_store(Path(args.db), create=False)
     except StoreError as exc:
@@ -264,7 +323,10 @@ def main() -> int:
             print(f"Kalender {args.gone}: vergessen, mit allen Terminen")
             print(STAYS_TEXT)
             return 0
-        source = from_file(args.file)
+        if args.login:
+            login(args.port or 0)
+            return 0
+        source = from_google() if args.file is None else from_file(args.file)
         if args.read:
             return 0 if read(conn, source, wall_clock()) else 4
         if args.show:
@@ -274,6 +336,9 @@ def main() -> int:
     except CalendarError as exc:
         print(f"moss-calendar: {exc}", file=sys.stderr)
         return 4
+    except KeyboardInterrupt:
+        print("moss-calendar: abgebrochen", file=sys.stderr)
+        return 130
     except sqlite3.Error as exc:  # its text may hold a value
         print(f"moss-calendar: {type(exc).__name__}", file=sys.stderr)
         return 3

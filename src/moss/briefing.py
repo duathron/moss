@@ -23,6 +23,7 @@ from moss.thinking import Leftover
 
 MAX_TITLES: Final = 5  # in a line that names only titles
 HEALTH_DAYS: Final = 14  # how far ahead the week names an appointment about health
+UNREAD_SECONDS: Final = 24 * 3600  # that long a calendar may stay unread before the parents are told
 _EVENING_FROM: Final = time(17, 0)  # from here on a rhythm is "heute Abend"
 _GAP: Final = "…"  # in a command, for the words of the parent: nothing that could be sent as it is
 
@@ -68,6 +69,27 @@ def appointments(conn: sqlite3.Connection, member_id: int, first: date, last: da
 def shared_appointments(conn: sqlite3.Connection, first: date, last: date) -> tuple[Appointment, ...]:
     """The same, but only what both parents know of: see `store.shared_appointments`."""
     return tuple(map(_appointment, store.shared_appointments(conn, first.isoformat(), last.isoformat())))
+
+
+def calendar_text(conn: sqlite3.Connection, member_id: int, now: datetime) -> str:
+    """One sentence while a calendar this person may see cannot be read, else "". Without it silence would look like a
+    day without appointments. A refused login is told at once, everything else after a day."""
+    seen = [one for one in store.calendars(conn) if one.member_id in (None, member_id)]
+    late = [
+        one
+        for one in seen
+        if one.problem == "login" or one.read_at is None or now.timestamp() - one.read_at > UNREAD_SECONDS
+    ]
+    if not late:
+        return ""
+    read = [one.read_at for one in late if one.read_at is not None]
+    since = (
+        f"seit {day_words(datetime.fromtimestamp(min(read), TZ).date(), now.date())} nicht" if read else "noch nicht"
+    )
+    text = f"Den Kalender konnte ich {since} lesen, Termine können fehlen. Schau bitte selbst hinein."
+    if any(one.problem == "login" for one in late):
+        text += " Google verlangt eine neue Anmeldung am moss-Gerät."
+    return text
 
 
 # ---- words -------------------------------------------------------------------------------------------------------
@@ -170,8 +192,11 @@ def daily_text(
     today: date,
     *,
     appointments: Sequence[Appointment] = (),
+    unread: str = "",
 ) -> str:
-    """The morning. The caller sends nothing if there is no item and no appointment."""
+    """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread`."""
+    if unread and not items and not appointments:
+        return f"Guten Morgen. {unread}"
     lines = [f"Guten Morgen. Heute, {day_words(today, today)}:"]
     for item in items:
         if item.block == "overdue":
@@ -187,6 +212,8 @@ def daily_text(
             lines.append(f"Verpasst: {quote(item.text)}, war am {day_words(item.on or today, today)}")
         elif item.block == "stock":
             lines.append(f"Vorrat: {_stock(item, today)}.")
+    if unread:
+        lines.append(unread)
     example = _own_first(items, member_id)
     if example is not None:
         lines.append(f"Antworte zum Beispiel: erledigt {example}.")
@@ -309,6 +336,7 @@ def weekly_text(
     words: Sequence[tuple[int, str]] = (),
     rest: Sequence[Leftover] = (),
     gap: Gap | None = None,
+    unread: str = "",
 ) -> str:
     """The week from tomorrow to Sunday. `words`: number and word, for the question whether they are ordinary ones."""
     first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
@@ -347,11 +375,11 @@ def weekly_text(
     blocks += left
     if words:
         blocks.append(f"{asks}\n" + ", ".join(f"{number} {quote(word)}" for number, word in words))
-    if not blocks:
+    if not blocks and not unread:
         head += ": Es steht nichts an."
     said = _commands(conn, member_id, items, words)
     answers = f"Antworte immer mit der Nummer, zum Beispiel: {', '.join(said)}\n" if said else ""
-    return "\n\n".join(part for part in (head, *blocks, why, answers + USEFUL_TEXT) if part)
+    return "\n\n".join(part for part in (head, unread, *blocks, why, answers + USEFUL_TEXT) if part)
 
 
 # ---- one whole proposal ------------------------------------------------------------------------------------------

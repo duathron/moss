@@ -2,8 +2,9 @@
 
 **Read, not tried.** Nobody has run these steps yet. The `signal-cli` commands come from its source and man page, release
 0.14.11; Homebrew on the Pi comes from its formula and its web page. moss itself was tested only against a small
-counterpart, never against Signal. Not tried by us: everything in steps 1 to 5 and "Move to the other device".
-Steps 6 and 7 were tried only with that counterpart.
+counterpart on a Mac, never against Signal and never on a Pi. So every step below is read only, "Move to the other
+device" too. Tried with stand-ins, without Signal: the blocks with hidden input in steps 3 and 5, the filter in step 4,
+the start of moss in step 6, and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and restored connection (9).
 
 What you get: you write to moss from your phone and your own text comes back. No reminders, no Claude. The real chat
 over Signal comes later; `--channel signal` without `--echo` refuses to start.

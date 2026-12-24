@@ -236,8 +236,8 @@ def _answered_text(
         return core, None
     go_on = partial(chat_plans.go_on, conn, member_id, answered, now, engine, send_now)
     more = _safely(conn, member_id, go_on, None)  # a plan that waited for this answer about a word
-    if more is not None:
-        return core, more
+    if more is not None:  # "not open" above it would be wrong: the other parent has answered first
+        return (more, None) if answered.outcome == "not_open" else (core, more)
     more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
     if more is None and not by_facts:
         more = facts()

@@ -1903,20 +1903,18 @@ def ask_word(
     return chat_family.ask_word(conn, member_id, words, question_open, now, text)
 
 
-def unasked(conn: sqlite3.Connection, member_id: int, title: str, private: bool, now: int) -> tuple[str, ...]:
+def unasked(conn: sqlite3.Connection, member_id: int, title: str, now: int) -> tuple[str, ...]:
     """The words of a title to ask about before it goes to Claude, as typed.
 
-    Never one this parent has answered or was asked about before. `private`: only this parent may see the plan, and so
-    the question. Changes nothing.
+    Never one this parent has answered or was asked about before, but again one that an order still waits for.
+    Changes nothing.
     """
-    return chat_family.unasked(conn, member_id, title, private, now)
+    return chat_family.unasked(conn, member_id, title, now)
 
 
-def ask_first(
-    conn: sqlite3.Connection, member_id: int, words: Sequence[str], private: bool, source: int | None, now: int
-) -> tuple[int, ...]:
-    """Store the questions about these words of `unasked`, and give their numbers. `source`: the plan they stand in."""
-    return chat_family.ask_first(conn, member_id, words, private, source, now)
+def ask_first(conn: sqlite3.Connection, member_id: int, words: Sequence[str], now: int) -> tuple[int, ...]:
+    """Store the questions about these words of `unasked`, for this parent alone, and give their numbers."""
+    return chat_family.ask_first(conn, member_id, words, now)
 
 
 def open_words(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int) -> tuple[str, ...]:

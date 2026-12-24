@@ -1157,36 +1157,33 @@ def _same_word(conn: sqlite3.Connection, member_id: int, word: str) -> list[Entr
     ]
 
 
-def unasked(conn: sqlite3.Connection, member_id: int, title: str, private: bool, now: int) -> tuple[str, ...]:
+_LONGEST_WORD: Final = 100  # as `memory` stores it
+
+
+def unasked(conn: sqlite3.Connection, member_id: int, title: str, now: int) -> tuple[str, ...]:
     """As `chat_facts.unasked`."""
-    viewer: memory.Viewer = member_id if private else memory.SHARED
     try:
-        words = family.askable(conn, member_id, viewer, title)
+        words = family.askable(conn, member_id, title)
     except ValueError:  # the list is not usable: then nothing goes to Claude either
         return ()
     asked = memory.marks(conn, member_id, "asked")
     found: dict[str, str] = {}
     for word in words:
-        if len(word) == 1 or chat_facts.is_everyday(word, person=False):
+        if not 1 < len(word) <= _LONGEST_WORD or chat_facts.is_everyday(word, person=False):
             continue
         same = _same_word(conn, member_id, word)
-        if all(memory.is_open(entry, now) and entry.id not in asked for entry in same):
+        if all(memory.is_open(e, now) and (e.id not in asked or memory.is_waiting(conn, e.id)) for e in same):
             found.setdefault(leakcheck.fold(word), word)
     return tuple(found.values())
 
 
-def ask_first(
-    conn: sqlite3.Connection, member_id: int, words: Sequence[str], private: bool, source: int | None, now: int
-) -> tuple[int, ...]:
+def ask_first(conn: sqlite3.Connection, member_id: int, words: Sequence[str], now: int) -> tuple[int, ...]:
     """As `chat_facts.ask_first`."""
     numbers = []
     for word in words:
-        # a private yes would not count for a plan of both
-        same = (entry.id for entry in _same_word(conn, member_id, word) if private or not entry.private)
-        number = next(same, None)
+        number = next((entry.id for entry in _same_word(conn, member_id, word)), None)
         if number is None:
-            content = Word(word, source)
-            number = memory.propose(conn, content, created_by=member_id, private=private, health=False, now=now)
+            number = memory.propose(conn, Word(word), created_by=member_id, private=True, health=False, now=now)
         if number is None:
             raise EntryError
         memory.set_marker(conn, f"asked-{member_id}-{number}", _today(now).isoformat())

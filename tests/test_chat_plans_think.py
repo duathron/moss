@@ -851,7 +851,8 @@ def test_t38_an_error_gives_a_text_and_logs_only_its_type(
             assert say(text).startswith("Ich kann gerade nicht nachdenken.")
         assert dump(say.conn) == before
         assert "Frumselfest" in say("plane Frumselfest am 20.2.")  # the question before
-        assert say("plane Frumselfest am 20.2.").startswith("Ich kann gerade nicht nachdenken.")
+        [word] = [e.id for e in memory.entries(say.conn, M1, "word", "proposed")]
+        assert "Ich kann gerade nicht nachdenken." in say(f"ja {word}")
     assert "Frumsel" not in caplog.text and "RuntimeError" in caplog.text and "im Garten" not in caplog.text
 
 

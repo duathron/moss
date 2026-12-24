@@ -33,7 +33,7 @@ SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TAB
 SQL_HOMES = {"store.py", "memory.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}
 # No person: lists for the filter, facts about moss itself, and the cleaning of the file.
-WITHOUT_PERSON = {"names", "called_names", "lists_intact", "marker", "set_marker", "checkup_marks"}
+WITHOUT_PERSON = {"names", "called_names", "lists_intact", "marker", "is_waiting", "set_marker", "checkup_marks"}
 
 
 def real_sources() -> dict[str, str]:

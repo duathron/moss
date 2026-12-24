@@ -55,7 +55,8 @@ For a second try take a new folder, for example `D=~/moss-probe-2`, and begin at
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.
 - Before a new plan (`plane ...`) goes to Claude, moss asks about words in its title that the filter does not know: an
   ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
-  Until then nothing of it is sent.
+  Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged
+  whether it is about a present; if it is, both stay with whoever wrote it.
 - The model never writes on its own: every change is confirmed in code before it is stored.
 - This repository holds code only. No real names, phone numbers, appointments or messages, ever.
   Tests and examples use synthetic data only.

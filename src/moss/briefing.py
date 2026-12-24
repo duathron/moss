@@ -47,11 +47,27 @@ class Appointment:
     day: date
     title: str
     at: time | None = None
+    last_day: date | None = None  # only if it is another one
+
+
+def _appointment(row: store.AppointmentRow) -> Appointment:
+    day, last_day, at, title = row
+    return Appointment(
+        date.fromisoformat(day),
+        title,
+        None if at is None else time.fromisoformat(at),
+        None if last_day is None else date.fromisoformat(last_day),
+    )
 
 
 def appointments(conn: sqlite3.Connection, member_id: int, first: date, last: date) -> tuple[Appointment, ...]:
-    """What the calendar has for this person in these days. Empty until part V11 fills exactly this function."""
-    return ()
+    """What the calendars have for this person in these days, also what began before them and still runs."""
+    return tuple(map(_appointment, store.appointments(conn, member_id, first.isoformat(), last.isoformat())))
+
+
+def shared_appointments(conn: sqlite3.Connection, first: date, last: date) -> tuple[Appointment, ...]:
+    """The same, but only what both parents know of: see `store.shared_appointments`."""
+    return tuple(map(_appointment, store.shared_appointments(conn, first.isoformat(), last.isoformat())))
 
 
 # ---- words -------------------------------------------------------------------------------------------------------
@@ -130,8 +146,17 @@ def _rhythm_line(conn: sqlite3.Connection, member_id: int, item: Item, today: da
     return f"{when}: {quote(item.text)}"
 
 
-def _clock(found: Appointment) -> str:
-    return ("" if found.at is None else f"{found.at:%H:%M} ") + quote(found.title)
+def _clock(found: Appointment, today: date) -> str:
+    until = "" if found.last_day is None else f", bis {day_words(found.last_day, today)}"
+    return ("" if found.at is None else f"{found.at:%H:%M} ") + quote(found.title) + until
+
+
+def _of_the_morning(found: Appointment, today: date) -> str:
+    """One that began on a morning without a briefing says since when it runs."""
+    if found.day == today:
+        return _clock(found, today)
+    until = day_words(found.last_day or today, today)
+    return f"{quote(found.title)}, seit {day_words(found.day, today)}, bis {until}"
 
 
 def _by_time(found: Appointment) -> tuple[date, time]:
@@ -154,7 +179,7 @@ def daily_text(
             lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_who(conn, member_id, item)}")
         elif item.block == "today":
             lines.append(f"Fällig: {_step(conn, member_id, item)}, {_who(conn, member_id, item)}")
-    lines += [f"Termin: {_clock(found)}" for found in sorted(appointments, key=_by_time)]
+    lines += [f"Termin: {_of_the_morning(found, today)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
             lines.append(_rhythm_line(conn, member_id, item, today))
@@ -221,7 +246,7 @@ def _week_lines(
             lines.append((item.on or today, time.min, text))
         elif item.block == "week":
             lines.append((item.on or today, time.min, quote(item.text)))
-    lines += [(*_by_time(entry), _clock(entry)) for entry in found]
+    lines += [(*_by_time(entry), _clock(entry, today)) for entry in found]
     return [f"{day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
 
 

@@ -1,0 +1,175 @@
+# Words that are harmless alone and together mean health (part filter-3). General knowledge only, never taken from
+# family data. A line counts if one word of each group between the "+" stands among nine words of one clause, in any
+# order: a full stop, a colon and the end of a line end it. "@name = ..." is a group that other lines use. No line may
+# have one group only. Case, ä/ae and ß/ss make no difference.
+# A line with "!" in front is the other way round: beside a word of its second group ("*suppe" is the end of one) the
+# health words of its first group are harmless, up to the next comma, "und" or "oder", and not beside a word of a third.
+# Before you add a line: would a parent write this about an ordinary day? Then it does not belong here. Grandparents who
+# look after the children, a closed kita, craft, clothes and pets are ordinary days.
+
+@wer = ich mir dir ihm ihr ihnen uns er sie oma omi opa opi mama mami papa papi kind kleiner kleinen baby tante onkel uroma uropa
+@alte = oma omi opa opi uroma uropa schwiegermutter schwiegervater
+@verwandt = oma omi opa opi uroma uropa schwiegermutter schwiegervater mama papa tante onkel
+@koerper = kopf schädel stirn auge augen ohr ohren nase lippe zunge hals nacken schulter schultern arm arme ellenbogen ellbogen handgelenk hand hände finger daumen bauch rücken hüfte bein beine knie wade waden schienbein knöchel fuß füße zeh zehen wange kiefer kinn zahn zähne gelenk gelenke rippe rippen
+
+# harmless together
+!rezept rezepte rezepten + kochen backen kocht backt gekocht gebacken raussuchen heraussuchen kochbuch kuchen torte plätzchen kekse brot suppe salat soße nudeln pizza lasagne auflauf eintopf gulasch marmelade waffeln pfannkuchen muffins braten *suppe *kuchen *torte *plätzchen *auflauf *salat *brot + holen holt abholen bestellen einlösen verlängern abgeben nachbestellen
+!rezepte + suchen woche ausprobieren
+!tablette tabletten + spülmaschine geschirrspüler kaffeemaschine pool + nehmen nimmt nehme genommen
+!blut blutig blutiger wunden wunde narben narbe + halloween kostüm schminke schminken fasching karneval zombie falsches falschem falschen
+!krankenwagen + playmobil lego spielzeug
+!gips + basteln abdruck
+!pflaster + verlegen einfahrt terrasse
+!kontrolle + heizung werkstatt fahrkarten schornsteinfeger
+!verbandskasten + auto tüv
+
+# feeling and falling ill
+gehts gings + @wer + schlecht mies elend dreckig miserabel
+gehts ging + @wer + nicht + gut
+mir ihm ihr + ist wird war + schlecht übel
+brütet brüte ausbrütet ausgebrütet + was etwas irgendwas
+liege lieg liegt lag + flach + @wer
+glüht glühe + @wer
+glasige + augen
+blass blasser bleich + @wer
+hats + erwischt kreuz
+kratzt kratzen kratzig rau + hals rachen
+nase + läuft verstopft trieft
+schwarz + vor + augen
+übergeben + sich mich
+magen bauch + rebelliert grummelt rumort krampft
+licht + verträgt vertragen + kein + @wer
+
+38 39 40 41 + komma + hat hatte
+
+# pain, falls and injuries
+@koerper + pocht pochen kribbelt kribbeln taub verdreht gedehnt genäht zittert zittern verletzt geprellt verrenkt angestoßen aufgeschürft aufgeschlagen eingeklemmt zugeschwollen geschwollen
+kopf schädel + brummt dröhnt hämmert platzt
+rücken knie schulter hüfte nacken ellenbogen handgelenk + zickt probleme blockiert verrissen untersuchen
+bewegen + @koerper + nicht kaum
+klagt + über + @koerper
+kühlen kühlt + beule stich knöchel knie
+haut + schält rissige trockene
+geschnitten + sich mich mir + finger hand daumen
+gefallen gekracht geplumpst geknallt runtergefallen + treppe klettergerüst leiter schaukel wickeltisch pferd hochbett rad + ist bin vom von runter + @wer
+umgeknickt + @wer @koerper
+sich mich + verbrannt gestoßen verrenkt verschluckt
+schonen + sich mich
+
+knie handgelenk knöchel ellenbogen + dick + ist nach
+kopf + gegen + geknallt gestoßen gehauen
+
+# skin, senses
+ohr + läuft
+hört + ohr + nichts nicht
+fasst greift zieht + dauernd ständig + ohr ohren
+hört höre + schlecht schlechter schwer + @wer
+kopf köpfe haare haaren + absuchen jucken krabbelt viecher tierchen
+haare + fallen + aus
+knoten knubbel + brust hals entdeckt getastet
+lider augen auge + gerötet verklebt
+
+# breathing, heart
+bekommt bekomme kriegt kriege krieg bekommen holt + keine kaum schlecht schwer schlechter + luft + @wer
+pfeift rasselt + brust
+herz + probleme schwach stolpert rast
+
+# eating, digestion
+verweigert + flasche brei milch nahrung essen
+runter + kriegt kriege bekommt + nichts nix keinen
+gebrochen + nacht nachts + @wer
+stuhl + flüssig flüssiger dünn
+klo toilette pipi + rennt brennt blut
+verträgt + kein keine nicht + milch nüsse weizen ei eier
+
+# sleep
+schläft schlafe geschlafen + seit + kaum nicht
+liege liegt lieg + wach
+schlaf + finde findet komme komm + nicht keinen kaum
+wacht + schreiend weinend
+zahn zähne + schreit weint quengelt
+macht + ins + bett + wieder nachts
+
+# hospital
+auf + station + liegt lag verlegt besuchszeit + @wer
+intensiv + liegt lag
+nachthemd + station
+darf + heim + wieder endlich + @verwandt
+eingriff + @wer
+werte + schlecht schlechter besser + wieder
+mandeln + raus rausgenommen
+
+# pregnancy and loss
+test + positiv negativ
+striche streifen + test + zwei
+erwarte erwarten erwartet + baby nachwuchs zwillinge
+erwartet erwarten + was + kleines
+zweites drittes viertes erstes + kind + erwarten unterwegs + wir
+bin + woche + 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 zehnten elften zwölften zwanzigsten dreißigsten + ich + in
+monat + im + ist bin + dritten vierten fünften sechsten siebten achten neunten + mama ich sie
+seit + geburt + @wer
+bauch + wächst runder
+
+# mental health
+kann + nicht + mehr + wein + nur + noch
+weine weint weinen + nur ständig dauernd grundlos täglich
+jemand jemanden jemandem + zum + reden sprechen
+bett + nicht kaum + aus + seit wochen
+panik + gehabt bekommt kriegt attacken wieder wegen
+angst + starke ständig rausgehen rauszugehen
+ritzt ritzen geritzt + sich
+niemanden + sehen + mag will möchte
+zieht + zurück + sich
+redet spricht + niemandem niemand + mehr mit
+
+# addiction
+trinkt säuft getrunken + heimlich zuviel alkohol
+trinkt säuft + zu + viel + @verwandt
+aufhören aufgehört + rauchen trinken
+angefangen + wieder + rauchen trinken
+trocken + seit + monaten jahren + @verwandt
+verspielt + automaten rente
+rente + automaten
+anonymen + gruppe
+
+# dementia and care
+vergisst + @alte + ständig dauernd alles herd namen
+verläuft verlaufen + sich + @alte
+verwechselt + uns mich + @alte
+herd + vergisst lässt + an
+gewaschen wäscht waschen + angezogen anzieht anziehen + @verwandt
+treppe treppen + schafft kommt + nicht kaum + @alte
+erkennt kennt + uns mich niemanden + nicht kaum + @alte
+findet + nicht + nach + hause + @alte
+fragt + dasselbe + @alte
+gedächtnis + prüfen schlecht test lässt untersuchen
+ausweis + 50 60 70 80 90 100 + prozent + hat habe
+
+# therapy and support for children
+förderung + spricht sprache
+knie rücken schulter herz ohren augen gehör gedächtnis + prüfen checken anschauen kontrollieren untersuchen + lassen
+zappelt zappelig + nur ständig dauernd
+still stillsitzen + nie nicht kaum + sitzt sitzen kann
+
+# medicine without its name
+tropfen + täglich dreimal zweimal viermal einnehmen ohren augen nase abgesetzt
+saft sirup spray pulver kapsel kapseln mittel creme + dreimal zweimal viermal einnehmen hübe hub
+halbe eine zwei + morgens + abends + einnehmen nehmen nimmt nehme
+sprühen sprüh + zweimal dreimal nase hals
+spritzt spritze + sich mich mir + essen täglich morgens abends
+puff + nehmen nimmt
+
+# single words that are ordinary alone
+entlassen entlassung + @verwandt
+heimplatz tagespflege + @alte
+lunge lungen + abhören
+zucker + darf + kein keine keinen + @alte
+überfällig + test
+nachwuchs + kriegen bekommen erwarten + wir
+nacken + steif
+spüre spürt + nicht + hand arm bein fuß finger
+geschnitten + arm + sich
+frau + aus + polen + @alte
+schlafanzug + straße + @alte
+windeln + wieder + nachts
+pflege + heim dienst

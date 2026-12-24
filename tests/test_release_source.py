@@ -67,7 +67,7 @@ def plus(line: str) -> Callable[[bytes], bytes]:
 
 def test_the_set_of_today() -> None:
     assert set(release.bound_files()) == MODULES | WORD_LISTS
-    assert len(WORD_LISTS) == 15
+    assert len(WORD_LISTS) == 16
 
 
 @pytest.mark.parametrize("name", sorted(MODULES | WORD_LISTS))

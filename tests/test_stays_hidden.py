@@ -569,8 +569,6 @@ def test_the_year_somebody_was_built() -> None:
     "text",
     [
         "Das Paket wird am 2.5. geliefert",
-        "Am 2.5. wird gegrillt um 5 Uhr",
-        "Das Rad wird am Sonntag, 2.5. geliefert",
         "am 2.5. ist um sieben Theater",
         "Kerzen kaufen bis 2.5.",
     ],

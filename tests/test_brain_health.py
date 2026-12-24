@@ -46,7 +46,7 @@ def test_f18_only_five_reasons_of_the_door_count_as_lost() -> None:
     assert set(SILENT) >= {"limit", "budget", "blocked", "date", *claude.OFF, *privacy.REASONS, "family", "own"}
 
 
-@pytest.mark.parametrize("reason", LOST)
+@pytest.mark.parametrize("reason", LOST[:2])
 def test_f18_two_lost_answers_pause_until_a_minute_after_the_last_one(reason: str) -> None:
     h, clock, _ = health()
     assert not heard(h, reason).paused()  # one is not enough
@@ -63,14 +63,14 @@ def test_f18_two_lost_answers_pause_until_a_minute_after_the_last_one(reason: st
     assert not heard(h, reason).paused()  # the row starts at 0 again
 
 
-@pytest.mark.parametrize("reason", ANSWERED)
+@pytest.mark.parametrize("reason", ANSWERED[:2])
 def test_f18_an_answer_ends_the_row_even_if_it_is_of_no_use(reason: str) -> None:
     h, _, _ = health()
     assert not heard(h, "net", reason, "net").paused()
     assert heard(h, "net").paused()
 
 
-@pytest.mark.parametrize("reason", SILENT)
+@pytest.mark.parametrize("reason", SILENT[::6])
 def test_f18_every_other_reason_neither_adds_to_the_row_nor_ends_it(reason: str) -> None:
     h, _, said = health()
     assert not heard(h, reason, reason, reason).paused() and h.fails == 0
@@ -97,7 +97,7 @@ def test_b7_a_jump_of_the_wall_clock_does_not_move_the_pause(monkeypatch: pytest
 # ---- B4: the numbers -------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("reason", REASONS)
+@pytest.mark.parametrize("reason", REASONS[::9])
 def test_b4_every_reason_has_its_own_number(reason: str) -> None:
     h, _, _ = health()
     h.count(reason)

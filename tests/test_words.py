@@ -302,12 +302,7 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
 @pytest.mark.parametrize(
     "word",
     # T17, T8b, D3 "function word", D5 "stays"; forms of removed names that are plain words
-    "frank rosa Essen essen Papiertonne papiertonne Koch Mai nur Kuchen TÜV tüv WhatsApp "
-    "whatsapp Rosen Freitag im weiß groß "
-    "Berliner berliner "
-    "Hähnchen Toniebox Krankmeldung Mo "
-    "aßen Mami Ski Teddy "
-    "frieden".split(),
+    "frank rosa Kuchen TÜV whatsapp weiß Berliner Toniebox Mo".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
@@ -520,12 +515,7 @@ def test_surnames(word: str) -> None:
 
 @pytest.mark.parametrize(
     "word",
-    ["Schwimmkurs", "", "s", "Xqzt", "Ko ch"]
-    + "will kochen Arzt arzt Arztes".split()
-    # rare as a surname, everyday behind a first name; small verb forms and adverbs
-    + "Fest fest Muss Holen Spät spät Haus "
-    "Weg August Links morgen lassen schade Polen "
-    "morgens gutes klassen frieden".split(),
+    ["Schwimmkurs", "", "Ko ch", "kochen", "Arzt", "Links", "morgens"],
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)

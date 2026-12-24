@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from moss import privacy
+from moss import privacy, words
 from moss.privacy import Filtered, Name, NotSent, Piece
 
 TODAY = date(2026, 12, 22)
@@ -68,6 +68,7 @@ def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: 
     module.is_listed = lambda word: False  # type: ignore[attr-defined]
     module.is_verb = lambda word: is_verb(word, known)  # type: ignore[attr-defined]
     module.everyday_endings = lambda written: {}  # type: ignore[attr-defined]
+    module._lines = words._lines  # type: ignore[attr-defined]  # the health lists are read once per process, also here
     monkeypatch.setitem(sys.modules, "moss.words", module)
     monkeypatch.setattr("moss.words", module, raising=False)
 

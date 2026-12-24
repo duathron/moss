@@ -112,7 +112,8 @@ def ask(conn: sqlite3.Connection, fake: Fake, text: str, claim: str, whole: bool
     return thinking.think(conn, DOOR, Order(text, "person", TARGET, False), calendar, asked_by=by, now=NOW)
 
 
-@pytest.mark.parametrize(("couple", "waiting"), STATES)
+@pytest.mark.parametrize("waiting", WAITING)
+@pytest.mark.parametrize("couple", COUPLES)
 def test_the_receiver_never_reads_it_and_somebody_is_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, couple: str, waiting: str
 ) -> None:

@@ -102,7 +102,8 @@ if [ ! -d "/opt/moss/$commit" ]; then
     mv "$neu" "/opt/moss/$commit"
 fi
 ln -sfn "/opt/moss/$commit" "$PROGRAMM"
-ln -sfn "$(readlink -f "$BREW/bin/signal-cli")" /opt/moss/signal-cli
+# Later only `moss-dienst monat` changes the bridge: it keeps the old one until the new one has answered.
+[ -x /opt/moss/signal-cli ] || ln -sfn "$(readlink -f "$BREW/bin/signal-cli")" /opt/moss/signal-cli
 ln -sfn "$PROGRAMM/deploy/pi/moss-dienst" /usr/local/sbin/moss-dienst
 cp -R "$PROGRAMM/deploy/pi/units/." /etc/systemd/system/
 systemctl daemon-reload

@@ -19,6 +19,8 @@ AUSGANG=/var/lib/moss-ausgang
 SCHLUESSEL=/etc/moss/sicherung.asc
 TRESOR=/var/lib/moss-tresor.img
 HOLEN=/run/moss-holen
+UNFERTIG=/opt/moss/unfertig           # an update or its way back has begun (wechsel.sh)
+VORHER=/opt/moss/signal-cli.vorher    # the bridge from before `monat`, until the new one has answered
 
 HILFE='sudo moss-dienst BEFEHL
 
@@ -37,7 +39,10 @@ HILFE='sudo moss-dienst BEFEHL
   sicherung-schluessel DATEI   öffentlichen Schlüssel für die Sicherung ablegen
   sichern                      jetzt sichern
   zurueckholen [DATEI]         eine Sicherung zurückholen, ohne Datei die neueste
-  tauschen                     die zurückgeholte Datenbank einsetzen'
+  tauschen                     die zurückgeholte Datenbank einsetzen
+  update                       eine neue Version von moss holen: erst ansehen, dann ja oder nein
+  zurueck                      zurück zur Version vor dem letzten Update
+  monat                        einmal im Monat: Signal-Brücke, Python und System erneuern'
 
 # ---- tools
 
@@ -73,6 +78,13 @@ datei() { [[ -f ${1:-} && -r $1 && -s $1 ]] || halt "Diese Datei finde ich nicht
 offen() { mountpoint -q "$DATEN"; }
 nur_offen() { offen || halt "Der Datenbereich ist noch zu. Zuerst: sudo moss-dienst oeffnen"; }
 
+unfertig() { # An update was cut off. A sign of life that is newer says that all is well after all.
+    [[ -e $UNFERTIG ]] || return 1
+    [[ $DATEN/leben/moss -nt $UNFERTIG ]] || return 0
+    rm -f "$UNFERTIG"
+    return 1
+}
+
 # als DIENST [Angaben für systemd-run] -- PROGRAMM ...: one step in the place of a service. The wall comes from the name
 # `moss-befehl-…`, environment and folders from the file of the service.
 als() {
@@ -89,6 +101,9 @@ moss() { # moss DIENST MODUL ...: a program of moss
     local dienst=$1
     shift
     als "$dienst" -- "$PYTHON" -P -s -m "$@"
+}
+einsetzen() { # einsetzen DATEI: in the place of the database, also when an earlier try was cut off. moss stands still.
+    als sicherung -- /bin/sh "$HIER/einsetzen.sh" "$1" "$DB" "$PYTHON" -P -s -m moss.backup swap --new "$1" --db "$DB"
 }
 ablegen() { # ablegen DIENST ZIEL: what comes in goes into a file that only `moss` can read
     # shellcheck disable=SC2016  # the inner shell gets the path as $1
@@ -111,11 +126,17 @@ aufraeumen() {
     ENDE=1
     trap '' INT TERM HUP
     stty echo 2>/dev/null || true
-    systemctl stop "moss-befehl-$$-*.service" 2>/dev/null || true
+    systemctl stop "moss-befehl-$$-*.service" "homebrew-$$-*.service" 2>/dev/null || true
     [[ ! -e $HOLEN ]] || rm -rf "$HOLEN"
+    if offen && unfertig; then # moss is not started again: it may be half of the old version and half of the new one
+        sag "Das letzte Update ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst zurueck" >&2
+        return "$rc"
+    fi
     for einheit in ${PAUSE[@]+"${PAUSE[@]}"}; do
         systemctl start --no-block "$einheit" || true
     done
+    [[ ! -L $VORHER ]] ||
+        sag "Der Monatslauf ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst monat" >&2
     return "$rc"
 }
 
@@ -137,6 +158,7 @@ oeffnen() {
 }
 start() {
     nur_offen
+    ! unfertig || exit 1 # `aufraeumen` says which command to type
     systemctl start --no-block moss.target
     if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then
         sag "moss startet. In einer Minute zeigt 'sudo moss-dienst stand', ob alles läuft."
@@ -426,14 +448,14 @@ Nur ein Test:   sudo rm $ZURUECK"
 }
 tauschen() {
     [[ -e $ZURUECK ]] || halt "Es ist nichts zurückgeholt. Zuerst: sudo moss-dienst zurueckholen"
-    if [[ ! -e $DB ]]; then # a new device: nothing to lay aside
+    if [[ ! -e $DB && -z $(compgen -G "$DB.alt-*") ]]; then # a new device: nothing to lay aside
         als sicherung -- /bin/mv -n "$ZURUECK" "$DB"
         sag "Eingesetzt."
         return
     fi
     ja "Alles seit dieser Sicherung fehlt dann, Vergessenes ist wieder da. Einsetzen?" || halt "Nichts geändert."
     pausiere moss.target
-    moss sicherung moss.backup swap --new "$ZURUECK" --db "$DB"
+    einsetzen "$ZURUECK"
 }
 
 # ---- which one

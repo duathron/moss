@@ -67,7 +67,7 @@ def test_a_wrong_password_is_one_sentence_and_starts_nothing(pi):
 
 NEED_THE_AREA = (
     "start konto-uebernehmen konto-neu kennung eltern sicherheitsnummer claude-schluessel claude-freigabe google-datei"
-    " kalender sichern zurueckholen tauschen"
+    " kalender sichern zurueckholen tauschen update zurueck monat"
 ).split()
 
 
@@ -244,10 +244,10 @@ def test_without_a_new_phone_nothing_is_accepted(pi):
 @pytest.mark.parametrize(
     ("answer", "status"),
     [
-        ({"result": []}, 0),
-        ({"result": [{"number": None, "aci": OWN}]}, 1),
-        ({"error": {"code": -1, "message": "geheim"}}, 1),
-        (None, 1),
+        ({"result": []}, (0, 1)),
+        ({"result": [{"number": None, "aci": OWN}]}, (1, 0)),
+        ({"error": {"code": -1, "message": "geheim"}}, (1, 1)),
+        (None, (1, 1)),
     ],
     ids=["no account", "an account", "an error", "hangs up"],
 )
@@ -263,20 +263,25 @@ def test_the_watch_acts_only_on_a_bridge_without_an_account(answer, status):
         listening.bind(str(path))
         path.chmod(0o600)
         listening.listen()
-        threading.Thread(target=lambda: Asked().serve(listening.accept()[0]), daemon=True).start()
-        assert ask_watch(path) == status
+
+        def serve():
+            for _ in range(2):
+                Asked().serve(listening.accept()[0])
+
+        threading.Thread(target=serve, daemon=True).start()
+        assert (ask_watch(path), ask_watch(path, "mit")) == status  # `monat` asks for the opposite
 
 
 def test_the_watch_does_nothing_without_a_bridge(tmp_path):
     assert ask_watch(tmp_path / "socket") == 1
 
 
-def ask_watch(path):
+def ask_watch(path, *words):
     source = (PI / "hat_konto.py").read_text(encoding="utf-8")
     fixed = "/var/lib/moss/chat/.config/moss/signal/socket"
     assert source.count(fixed) == 1
     env = {"PYTHONPATH": f"{ROOT}/src", "PATH": os.environ["PATH"]}
-    command = [sys.executable, "-P", "-s", "-c", source.replace(fixed, str(path))]
+    command = [sys.executable, "-P", "-s", "-c", source.replace(fixed, str(path)), *words]
     return subprocess.run(command, env=env, check=False, timeout=20).returncode
 
 
@@ -408,7 +413,6 @@ def test_the_private_key_is_refused_as_the_public_one(pi):
 
 def test_a_later_part_adds_a_command_and_a_line_of_the_overview(pi):
     folder = pi.deploy / "befehle"
-    folder.mkdir()
     (folder / "adressen.sh").write_text('sag "drei Adressen"\n')
     (folder / "stand-zeichen.sh").write_text('sag "Zeichen: gut"\n')
     assert good(pi.run("adressen")) == "drei Adressen\n"

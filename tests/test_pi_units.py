@@ -53,7 +53,14 @@ TABLE = {
         ["HOME=/tmp"],
         [f"{DATA}/daten", "/var/lib/moss-ausgang"],
         "256M",
-        {"Type": ["oneshot"], "KillSignal": ["SIGINT"], "PrivateNetwork": ["yes"]},
+        {
+            "Type": ["oneshot"],
+            "KillSignal": ["SIGINT"],
+            "PrivateNetwork": ["yes"],
+            "ExecStartPost": [
+                f"/usr/bin/find {DATA}/daten -maxdepth 1 -type f -name moss.db.vor-* -mtime +6 -delete",
+            ],
+        },
     ),
     "wache": (
         "+/usr/bin/systemctl try-restart moss-bruecke.service",

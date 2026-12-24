@@ -87,7 +87,7 @@ def test_nothing_runs_while_the_area_is_shut(pi, command):
 def test_every_command_of_the_help_exists(pi):
     text = good(pi.run())
     names = set(re.findall(r"^  ([a-z-]+)", text, re.MULTILINE)) | {"stopp", "stand", "konto-neu"}
-    assert names == {*NEED_THE_AREA, "stopp", "stand", "oeffnen", "sicherung-schluessel"}
+    assert names == {*NEED_THE_AREA, "stopp", "stand", "oeffnen", "sicherung-schluessel", "abholen-schluessel"}
     done = pi.run("quatsch")
     assert (done.returncode, done.stderr) == (1, text)
 

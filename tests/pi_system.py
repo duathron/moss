@@ -496,6 +496,19 @@ def fetch() -> None:
     check("lines that sshd refuses: the old ones stay", done.returncode == 1 and is_kept, done.stdout + done.stderr)
     check("and sshd still answers", run(*mac).returncode == 0, journal("ssh"))
 
+    script = PI / "einrichten.d/20-abholen.sh"
+    shut = home / "shut"  # as the owner's home folder can be: `moss` may not enter it
+    shut.mkdir(mode=0o700)
+    shutil.chown(shut, "nobody")
+    done = run("sh", "-c", 'cd "$1" && sh "$2"', "x", shut, script)
+    check("the set-up step runs from a folder that is shut", done.returncode == 0, done.stdout + done.stderr)
+    text = script.read_text()
+    assert text.count("\ncd / #") == 1
+    script.write_text(text.replace("\ncd / #", "\n#"))
+    done = run("sh", "-c", 'cd "$1" && sh "$2"', "x", shut, script)
+    script.write_text(text)
+    check("null: without `cd /` it stops half way", done.returncode != 0, done.stdout + done.stderr)
+
 
 def start() -> None:
     moss_good("start", "start", says="moss startet")

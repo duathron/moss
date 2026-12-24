@@ -6,7 +6,8 @@ umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-HIER=$(dirname "$0")/..
+HIER=$(cd "$(dirname "$0")/.." && pwd)
+cd / # `find` as `moss` goes back at its end to where it began, and `moss` may not enter the owner's folder
 AUSGANG=/var/lib/moss-ausgang
 SSHD=/usr/sbin/sshd
 CONF=/etc/ssh/sshd_config.d/00-moss-abholen.conf # first: for sshd the first line that fits wins
@@ -36,18 +37,22 @@ passt() {
 
 mkdir -p /run/sshd # sshd wants it even for a check, and it is there only while sshd runs
 vorher=$(fuer root) || halt "ssh hat schon jetzt fehlerhafte Einstellungen. Ich ändere dort nichts. Bitte nachfragen."
-neu=nein
-cmp -s "$HIER/sshd-moss.conf" "$CONF" || neu=ja
-if [ $neu = ja ]; then
+if ! cmp -s "$HIER/sshd-moss.conf" "$CONF"; then
     [ ! -e "$CONF" ] || cp -p "$CONF" "$CONF.alt"
     install -m 0644 "$HIER/sshd-moss.conf" "$CONF.neu"
     mv -f "$CONF.neu" "$CONF"
 fi
-if ! passt || { [ $neu = ja ] && ! systemctl try-reload-or-restart ssh.service; }; then
-    if [ $neu = ja ]; then
-        if [ -e "$CONF.alt" ]; then mv -f "$CONF.alt" "$CONF"; else rm -f "$CONF"; fi
-        systemctl try-reload-or-restart ssh.service || true
-    fi
-    halt "ssh nimmt die Zeilen für das Abholen nicht an. Es gilt weiter, was vorher galt. Bitte nachfragen."
+# The reload every time: a run that broke off just before it would else never be finished. It cuts nobody off.
+if ! passt || ! systemctl try-reload-or-restart ssh.service; then
+    if [ -e "$CONF.alt" ]; then mv -f "$CONF.alt" "$CONF"; else rm -f "$CONF"; fi
+    systemctl try-reload-or-restart ssh.service || true
+    halt "ssh nimmt die Zeilen für das Abholen nicht an. Für alle anderen gilt weiter, was vorher galt. Bitte nachfragen."
 fi
 rm -f "$CONF.alt"
+case $(fuer moss-abholen | grep -iE '^allow(users|groups) ' || true) in
+'' | *moss-abholen*) ;;
+*)
+    printf '%s\n' "Achtung: ssh lässt hier nur ausgewählte Benutzer herein (AllowUsers oder AllowGroups). Damit der Mac die" \
+        "Sicherungen holen kann, muss dort auch moss-abholen stehen."
+    ;;
+esac

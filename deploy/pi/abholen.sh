@@ -25,5 +25,8 @@ for name in moss-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0
     # One made by hand (`sichern`) can be read only after the next night: it must not stop the others.
     if [ -f "$name" ] && [ ! -L "$name" ] && [ -r "$name" ]; then set -- "$@" "$name"; fi
 done
+# The names are in the order of their days. The Mac takes no more than 100, and there can be more: `moss.backup` deletes
+# nothing while it cannot read an entry, or while one backup is dated in the future.
+while [ $# -gt 30 ]; do shift; done
 [ $# != 0 ] || exit 3 # the Mac knows this number: no backup yet
 exec tar -c --format=ustar -f - "$@"

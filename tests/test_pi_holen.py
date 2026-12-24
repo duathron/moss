@@ -19,14 +19,14 @@ from pi_world import PI, ROOT
 MAC = ROOT / "deploy/mac"
 TOOLS = (
     "awk cat chmod cmp cp cut date dd dirname find grep head id ls mkdir mktemp mv rm sed sh sort ssh-keygen tar touch"
-    " tr wc perl sleep"
+    " tr wc perl"
 ).split()
 SSH = r"""#!/bin/sh
 printf '%s\n' "$*" >>WORLD/ssh-calls
 [ ! -e WORLD/ssh-says ] || { cat WORLD/ssh-says >&2; exit 255; }
 for last; do :; done
 case $last in moss-abholen@*) last="" ;; esac
-[ ! -e WORLD/slow ] || exec sleep 15
+[ ! -e WORLD/slow ] || exec /bin/sleep 15
 if [ -z "$last" ] && [ -e WORLD/packet ]; then cat WORLD/packet && touch WORLD/all-taken; exit 0; fi
 SSH_ORIGINAL_COMMAND=$last exec /bin/sh WORLD/abholen.sh
 """
@@ -56,6 +56,11 @@ class Mac:
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.program("ssh", SSH.replace("WORLD", str(folder)))
         self.program("sync", "#!/bin/sh\n")
+        # Nobody waits here. A Mac that has just woken up has its network after the wait.
+        self.program(
+            "sleep",
+            f'#!/bin/sh\necho "$1" >>{folder}/waits\n[ ! -e {folder}/wakes ] || mv {folder}/ssh-says {folder}/said\n',
+        )
         self.program(
             "launchctl",
             f'#!/bin/sh\necho "$*" >>{folder}/launchctl-calls\n[ "$1" != print ] || [ -e {folder}/loaded ]\n'
@@ -241,13 +246,39 @@ def test_a_good_backup_is_never_written_over(mac):
     assert not mac.told.exists()
 
 
+def test_a_damaged_older_backup_is_named_and_nothing_goes(mac):
+    names = mac.on_the_pi(HOUR, DAY, 2 * DAY)
+    old = [name(age * DAY) for age in (20, 21, 22)]
+    mac.target.mkdir()
+    for one in (*names[1:], *old):
+        (mac.target / one).write_bytes(b"x")
+    (mac.target / names[2]).write_bytes((mac.outbox / names[2]).read_bytes())
+    done = mac.fetch()
+    refused(done, "anderer Größe", names[1])
+    assert names[2] not in done.stdout
+    assert "Alles da" not in done.stdout
+    assert mac.in_icloud() == sorted(names + old)
+    assert (mac.target / names[1]).read_bytes() == b"x"
+    assert mac.told.exists()  # the fresh one is whole
+    (mac.target / names[1]).rename(mac.folder / "aside")
+    assert "Alles da" in mac.fetch().stdout
+    assert (mac.target / names[1]).read_bytes() == (mac.outbox / names[1]).read_bytes()
+
+
+def test_a_day_in_the_future_beside_a_fresh_one_is_named(mac):
+    names = mac.on_the_pi(HOUR, -3 * DAY)
+    refused(mac.fetch(), "Die frische ist da", names[1])
+    assert mac.in_icloud() == names[:1]
+    assert mac.told.exists()
+
+
 def test_a_false_day_in_the_future_is_not_taken_and_pushes_nothing_out(mac):
     mac.target.mkdir()
     old = [name(age * DAY) for age in (20, 21, 22)]
     for one in old:
         (mac.target / one).write_bytes(b"good")
     mac.on_the_pi(-2 * DAY, -3 * DAY, -4 * DAY)
-    refused(mac.fetch(), "älter als 26 Stunden")
+    refused(mac.fetch(), "keine frische Sicherung", "Tag in der Zukunft")
     assert mac.in_icloud() == sorted(old)
 
 
@@ -351,7 +382,39 @@ def test_no_way_to_the_pi_is_one_sentence_and_harms_nothing(mac, ssh_says, sente
     done = mac.fetch()
     refused(done, sentence)
     assert "evil" not in done.stdout
+    assert (mac.folder / "waits").exists() == (sentence == "Der Pi antwortet nicht")  # a known reason does not go away
     assert mac.in_icloud() == sorted(old)
+
+
+def test_a_mac_that_has_just_woken_up_tries_once_more(mac):
+    names = mac.on_the_pi(HOUR)
+    (mac.folder / "ssh-says").write_text("ssh: connect to host moss.local port 22: No route to host\n")
+    (mac.folder / "wakes").touch()
+    assert "Alles da" in mac.fetch().stdout
+    assert (mac.folder / "waits").read_text() == "60\n"
+    assert mac.in_icloud() == names
+
+
+def test_the_time_limit_holds_for_both_tries_together(mac):
+    now = int(time.time())
+    (mac.folder / "ssh-says").write_text("ssh: connect to host moss.local port 22: Operation timed out\n")
+    mac.bin.joinpath("date").rename(mac.folder / "real-date")
+    late = f"[ -e {mac.folder}/waits ] && echo {now + 100} || echo {now}"
+    mac.program("date", f'#!/bin/sh\n[ "$1" != +%s ] || {{ {late}; }}\n')
+    mac.bin.joinpath("perl").rename(mac.folder / "real-perl")
+    mac.program("perl", f'#!/bin/sh\necho "$3" >>{mac.folder}/limits\nexec {mac.folder}/real-perl "$@"\n')
+    mac.fetch()
+    assert (mac.folder / "limits").read_text() == "1800\n1700\n"
+
+
+def test_a_full_disk_of_the_mac_is_not_blamed_on_the_pi(mac):
+    mac.on_the_pi(HOUR)
+    real = mac.folder / "real-head"
+    mac.bin.joinpath("head").rename(real)
+    full = "echo head: No space left on device >&2; exit 1"
+    mac.program("head", f'#!/bin/sh\ncase $2 in 2000000000 | 1000000) {full} ;; esac\nexec {real} "$@"\n')
+    refused(mac.fetch(), "Die Platte dieses Mac ist voll")
+    assert mac.in_icloud() == []
 
 
 def test_a_pi_that_sends_without_end_is_left_after_a_time(mac):
@@ -383,6 +446,15 @@ def test_the_pi_gives_only_its_backups(mac):
     done = subprocess.run(["/bin/sh", mac.folder / "abholen.sh"], capture_output=True, env={}, check=True, timeout=20)
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
         assert tar.getnames() == names
+
+
+def test_the_pi_gives_the_newest_thirty(mac):
+    """More than 100 nights without a deletion on the Pi: the Mac would take none of them."""
+    names = mac.on_the_pi(*(HOUR + age * DAY for age in range(101)))
+    assert "Alles da" in mac.fetch().stdout
+    done = subprocess.run(["/bin/sh", mac.folder / "abholen.sh"], capture_output=True, env={}, check=True, timeout=20)
+    with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
+        assert tar.getnames() == sorted(names)[-30:]
 
 
 @pytest.mark.parametrize("wish", ["sh", "angekommen; id", "angekommen ", " ", "/usr/lib/openssh/sftp-server", "$(id)"])

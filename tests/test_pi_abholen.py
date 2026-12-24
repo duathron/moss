@@ -20,6 +20,7 @@ if "-T" in sys.argv:
     ours = (world / "included").exists() and user == "moss-abholen"
     found = re.search("AuthorizedKeysFile (.*)", text) if ours else None
     print("passwordauthentication no")
+    print("\n".join(re.findall("AllowUsers .*", text)).lower())
     print("port 2222" if "Port 2222" in text else "port 22")
     print("authorizedkeysfile", found[1] if found else ".ssh/authorized_keys")
 """
@@ -33,6 +34,8 @@ def pi(tmp_path):
     (tmp_path / "included").touch()
     pi._program(tmp_path / "bin/sshd", SSHD.replace("PYTHON", sys.executable).replace("WORLD", str(tmp_path)))
     pi._program(tmp_path / "bin/chgrp", "#!/bin/sh\n")
+    # `moss` may enter only what everybody may; GNU find ends with an error when it cannot go back
+    pi._program(tmp_path / "bin/runuser", '#!/bin/sh\n[ "$(pwd)" = / ] || exit 1\nshift 3\nexec "$@"\n')
     script = pi.deploy / "einrichten.d/20-abholen.sh"
     script.write_text(script.read_text().replace("/usr/sbin/sshd", f"{tmp_path}/bin/sshd"))
     pi.conf = tmp_path / "etc/ssh/sshd_config.d/00-moss-abholen.conf"
@@ -57,14 +60,24 @@ def test_the_step_and_a_second_run_changes_nothing(pi):
     assert "Match User moss-abholen" in pi.conf.read_text()
     assert pi.outbox.stat().st_mode & 0o7777 == 0o2750
     assert backup.stat().st_mode & 0o777 == 0o640
-    assert len(reloads(pi)) == 1
     [user] = pi.calls("useradd")
     assert user[-1] == "moss-abholen"
     first = pi.conf.stat()
     assert step(pi).returncode == 0
     assert pi.conf.stat().st_mtime_ns == first.st_mtime_ns
-    assert len(reloads(pi)) == 1
+    assert len(reloads(pi)) == 2  # also when nothing is new: the first run may have broken off before it
     assert [path.name for path in pi.conf.parent.iterdir()] == [pi.conf.name]
+
+
+@pytest.mark.parametrize(
+    ("line", "is_told"),
+    [("", False), ("AllowUsers mika\n", True), ("AllowUsers mika\nAllowUsers moss-abholen\n", False)],
+)
+def test_an_ssh_for_chosen_users_only_is_named(pi, line, is_told):
+    pi.conf.with_name("50-owner.conf").write_text(line)
+    done = step(pi)
+    assert done.returncode == 0, done.stderr
+    assert ("muss dort auch moss-abholen stehen" in done.stdout) == is_told
 
 
 def test_the_check_comes_before_the_reload(pi):
@@ -83,7 +96,7 @@ def test_lines_that_sshd_refuses_are_taken_back(pi, old):
     (pi.deploy / "sshd-moss.conf").write_text("Broken yes\n")
     done = step(pi)
     assert done.returncode == 1
-    assert "Es gilt weiter, was vorher galt" in done.stderr
+    assert "Für alle anderen gilt weiter, was vorher galt" in done.stderr
     assert (pi.conf.read_text() if old else pi.conf.exists()) == (old or False)
 
 

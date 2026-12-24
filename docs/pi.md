@@ -314,15 +314,17 @@ allein schafft. Zuerst am Mac: `ssh NAME@moss.local`. Dann:
 Lass das Fenster offen, bis `Fertig` dasteht. moss schweigt solange. Was ihr in der Zeit schreibt, wartet bei Signal.
 
 **`update`** zeigt dir, was neu ist, und fragt dann. Bei `nein` bleibt alles, wie es ist. Bei `ja` sichert moss zuerst,
-stellt um und wartet auf ein Lebenszeichen der neuen Version. Kommt vorher `ACHTUNG: Die Claude-Freigabe passt nicht`:
-Ohne neue Freigabe läuft moss weiter, versteht aber weniger. Du kannst `nein` sagen und das Update später machen. Kommt
-am Ende `Zu dieser Version gehört noch ein Schritt`: die Zeile, die danach kommt, abtippen.
+stellt um und wartet auf ein Lebenszeichen der neuen Version. Steht vor der Frage `ACHTUNG: Danach hilft Claude beim
+Verstehen erst wieder mit einer neuen Freigabe`: Ohne sie läuft moss weiter, versteht aber weniger. Du kannst `nein` sagen
+und das Update später machen, oder die Datei danach mit `claude-freigabe` ablegen. Steht da `Zu dieser Version gehört noch
+ein Schritt`: Warte auf `Fertig`, dann tippe die genannte Zeile ab.
 
 **`zurueck`** bringt die Version vor dem letzten Update wieder. Meist bleibt jeder Eintrag. Hat das Update die Datenbank
 umgebaut, geht es nur mit der Kopie von davor: moss nennt dir Tag und Uhrzeit und fragt. **Alles seit diesem Tag fehlt
 dann.** Die Datenbank von jetzt bleibt daneben liegen (`stand` nennt sie). Die Kopie gibt es 7 Tage lang.
 
-**`monat`** prüft am Ende, ob die neue Signal-Brücke mit eurem Konto antwortet. Tut sie es nicht, läuft wieder die alte.
+**`monat`** fragt zuerst, ob es anfangen soll. Es prüft am Ende, ob die neue Signal-Brücke mit eurem Konto antwortet. Tut
+sie es nicht, läuft wieder die alte.
 Danach fragt es nach einem Neustart: `ja`, und dann wie nach einem Stromausfall `oeffnen`.
 
 Ist etwas abgebrochen (Strom weg, Fenster zu, Strg-C), ist nichts verloren. Anmelden, `sudo moss-dienst oeffnen`, und tun,
@@ -332,9 +334,15 @@ was dasteht:
 |---|---|
 | `Das letzte Update ist nicht fertig geworden` | `sudo moss-dienst zurueck`. Danach läuft die alte Version, und du kannst `update` noch einmal versuchen |
 | `Der Monatslauf ist nicht fertig geworden` | `sudo moss-dienst monat` |
+| `Ein Tausch der Datenbank ist abgebrochen` | `sudo moss-dienst tauschen` |
+| `Die alte Version ist wieder eingesetzt, hat sich aber noch nicht gemeldet` | Ist das Internet weg? Dann warten. Sonst nach 10 Minuten `stand`; steht dort `arbeitet NICHT`, nachfragen |
+| `Die Signal-Brücke antwortet nicht mit eurem Konto` | Ist das Internet weg? Warten, bis es wieder da ist, und `monat` noch einmal. Erst wenn das nicht hilft: `konto-neu` |
+| `Das neue Python startet nicht` | `monat` noch einmal. Bleibt es so: nachfragen |
+| `Die Sicherung ist geschrieben, aber mit ihr stimmt etwas nicht` | Ein Eintrag lässt sich nicht lesen. Ist das Update dafür gedacht, ihn zu reparieren: `ja`. Sonst `nein` und nachfragen |
+| `Ist die Karte voll?` | `stand` nennt unter `liegt noch da`, was weg darf. Dann noch einmal |
 | `Die neue Version hat sich nicht gemeldet` | Ist das Internet weg? Dann warten, bis es wieder da ist, und `stand`. Sonst `zurueck` |
 | `Die Version auf GitHub baut nicht auf der auf, die hier läuft` | Nichts tun und nachfragen. moss läuft weiter |
-| `In einem anderen Fenster läuft gerade` | Dort warten, bis `Fertig` dasteht |
+| `In einem anderen Fenster läuft gerade` | Dort warten, bis `Fertig` dasteht. Gibt es das Fenster nicht mehr: 15 Minuten warten, oder `sudo reboot` und dann `oeffnen` |
 | nur `moss startet.` | Nichts. Alles ist gut |
 
 Before there is any data (the steps above are not done yet) a new version comes without these commands:

@@ -13,7 +13,7 @@ allein
 
 wer=$(stat -c %U "$BREW")
 [[ $(id -u "$wer") != 0 ]] || halt "Homebrew gehört root, so darf ich es nicht starten. Nichts geändert."
-brew() { # As its owner, who can change every file of it: without the terminal of root, without a way to sudo.
+brew() { # As its owner, who can change every file of it: without the keyboard of root, without a way to sudo.
     systemd-run --quiet --collect --wait --pipe --service-type=exec --unit="homebrew-$$-$RANDOM" \
         -p "User=$wer" -p "WorkingDirectory=$BREW" -p NoNewPrivileges=yes -p Environment=HOMEBREW_NO_INSTALL_CLEANUP=1 \
         -p Environment=HOMEBREW_NO_AUTO_UPDATE=1 -p Environment=NONINTERACTIVE=1 -- "$BREW/bin/brew" "$@" </dev/null
@@ -31,10 +31,12 @@ mit_konto() { # Does the bridge answer, and has it the account? It gets three mi
     return 1
 }
 
-sag "Das dauert 10 bis 30 Minuten, und moss schweigt die meiste Zeit. Lass das Fenster offen."
+sag "Ich erneuere das System, die Signal-Brücke und Python. Das dauert 10 bis 30 Minuten, und moss schweigt die meiste Zeit.
+Lass das Fenster offen."
+ja "Jetzt anfangen?" || halt "Nichts geändert, moss läuft weiter."
 { apt update && brew update; } ||
     halt "Das Nachsehen hat nicht geklappt. Nichts geändert, moss läuft weiter. Ist das Internet da? Dann noch einmal."
-sichern || halt "Die Sicherung hat nicht geklappt, darum kein Monatslauf. moss läuft weiter."
+gesichert || halt "Die Sicherung hat nicht geklappt, darum kein Monatslauf. moss läuft weiter."
 stillstand
 if [[ ! -L $VORHER ]]; then
     { verweise "$VORHER" "$(readlink "$SIGNAL_CLI")" && sync; } || halt "Ist die Karte voll? Nichts geändert, moss startet wieder."
@@ -56,6 +58,9 @@ fi
 verweise "$SIGNAL_CLI" "$neu"
 sync
 systemctl start --no-block moss.target
+als wache -- "$PYTHON" -c '' </dev/null ||
+    halt "Das neue Python startet nicht, darum läuft moss nicht. An Signal liegt es nicht. Verloren ist nichts.
+Bleibt es nach einem zweiten Versuch so: bitte nachfragen."
 sag "Ich prüfe, ob die Signal-Brücke mit eurem Konto antwortet. Das dauert bis zu drei Minuten."
 if ! mit_konto; then
     if [[ $neu != "$alt" ]]; then
@@ -66,8 +71,14 @@ if ! mit_konto; then
             rm -f "$VORHER"
             halt "Die neue Signal-Brücke antwortet nicht, darum läuft wieder die alte. Probier es in ein paar Tagen noch einmal."
         fi
+        # So it is not the new one alone. It may have rebuilt the data of the account already, and then the old one can
+        # never read them again. $VORHER stays: the next run judges the new one once more.
+        verweise "$SIGNAL_CLI" "$neu"
+        sync
+        systemctl restart moss-bruecke.service
+    else
+        rm -f "$VORHER"
     fi
-    rm -f "$VORHER"
     halt "Die Signal-Brücke antwortet nicht mit eurem Konto. Ist das Internet weg, holt moss sich das Konto von selbst,
 höchstens 15 Minuten nachdem es wieder da ist. Danach noch einmal: sudo moss-dienst monat
 Ist das Internet da und es bleibt so: sudo moss-dienst konto-neu"
@@ -78,5 +89,5 @@ rm -f "$VORHER"
 sudo moss-dienst monat"
 brew cleanup signal-cli python@3.14 || sag "Die alten Fassungen ließen sich nicht löschen. Das macht nichts."
 touch /etc/moss/monat
-sag "Fertig. moss läuft, alles ist erneuert."
+sag "Fertig. moss läuft mit allem, was es Neues gab."
 if ja "Den Pi jetzt neu starten? Empfohlen. Danach anmelden und: sudo moss-dienst oeffnen"; then systemctl reboot; fi

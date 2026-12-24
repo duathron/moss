@@ -16,9 +16,12 @@ fi
     halt "Die alte Version liegt nicht mehr da. Nichts geändert, bitte nachfragen."
 
 kopie=$DB.vor-$neu
-lesbar() { # `passt` or `neuer`, judged by the code of the old version
-    als sicherung -- /usr/bin/env "PYTHONPATH=/opt/moss/$alt/src" "$PYTHON" -P -s "$HIER/kopie.py" passt "$DB" </dev/null
+lesbar() { # `passt` or `neuer`, judged by the old version alone: its helper fits its own code, a newer one may not
+    als sicherung -- /usr/bin/env "PYTHONPATH=/opt/moss/$alt/src" \
+        "$PYTHON" -P -s "/opt/moss/$alt/deploy/pi/kopie.py" passt "$DB" </dev/null
 }
+# The yes was for a copy that is gone, and it is not in its place either: ask anew.
+if [[ $tausch == ja && ! -e $kopie && $(lesbar) == neuer ]]; then tausch=nein; fi
 if [[ $tausch != ja ]]; then # else the yes has been given, and the power went after it
     case $(lesbar || true) in
         passt)
@@ -26,7 +29,9 @@ if [[ $tausch != ja ]]; then # else the yes has been given, and the power went a
             ;;
         neuer)
             if [[ ! -e $kopie ]]; then
-                rm -f "$UNFERTIG" # the new version has rebuilt the database, so it was all there
+                # The new version has rebuilt the database, so it was all there. A way back may have begun to replace it.
+                [[ $(laufend) == "$neu" ]] || programm "$neu" "$alt" || exit 1
+                rm -f "$UNFERTIG"
                 halt "Das Update hat die Datenbank umgebaut, und die Kopie von davor gibt es nicht mehr (moss löscht sie nach 7 Tagen).
 Nichts geändert, es bleibt bei der neuen Version. Steht moss, dann: sudo moss-dienst start
 Ist die Datenbank kaputt, hilft eine Sicherung: sudo moss-dienst zurueckholen"
@@ -51,9 +56,13 @@ programm "$alt" "$neu" || exit 1 # `aufraeumen` says which command to type
 # shellcheck disable=SC2016  # the inner shell gets the values as $1 and $2
 als chat -- /bin/sh -c 'test ! -e "$1.vor-$2" || { cp -p "$1.vor-$2" "$1.neu" && mv -f "$1.neu" "$1"; }' \
     sh "$FREIGABE" "$neu" || exit 1
-if [[ $tausch == ja ]]; then einsetzen "$kopie" || exit 1; fi
+if [[ $tausch == ja ]]; then
+    einsetzen "$kopie" || exit 1
+    [[ $(lesbar) == passt ]] || halt "Die Datenbank passt noch nicht zur alten Version."
+fi
 sync
 rm -f "$UNFERTIG"
+anhalten # another window could have started the new version again
 starte_und_warte || halt "Die alte Version ist wieder eingesetzt, hat sich aber noch nicht gemeldet. Ist das Internet da?
 Nachsehen: sudo moss-dienst stand"
 sag "Fertig. Es läuft wieder die Version vom $(tag_von "$alt")."

@@ -21,6 +21,7 @@ TRESOR=/var/lib/moss-tresor.img
 HOLEN=/run/moss-holen.$$
 UNFERTIG=/opt/moss/unfertig        # an update or its way back has begun (wechsel.sh)
 VORHER=/opt/moss/signal-cli.vorher # the bridge from before `monat`, until the new one has answered
+FRIST=900                          # seconds for a yes or no: a window that is gone must not hold up everything else
 # What `stand` may name: names that moss gives itself. The folder belongs to `moss`, so any other name can be a trap.
 LIEGT='^(moss\.db\.alt-[0-9]{8}T[0-9]{6}Z(-wal|-shm|-journal)?|moss\.db\.vor-[0-9a-f]{40}|zurueckgeholt\.db(\.part|-wal|-shm|-journal)?|signal-cli-alt-[0-9]{8}-[0-9]{6})$'
 
@@ -74,7 +75,8 @@ ja() { # asks again until it is a yes or a no
     local antwort=""
     while :; do
         printf '%s ' "$1 (ja/nein)" >&2
-        read -r antwort || [[ -n $antwort ]] || halt "Keine Antwort, abgebrochen."
+        # Half an answer counts at the end of the input, but not when the time is over.
+        read -r -t "$FRIST" antwort || { (($? < 128)) && [[ -n $antwort ]]; } || halt "Keine Antwort, abgebrochen."
         case $antwort in
             [jJ] | [jJ][aA]) return 0 ;;
             [nN] | [nN][eE][iI][nN]) return 1 ;;
@@ -112,6 +114,7 @@ moss() { # moss DIENST MODUL ...: a program of moss
     shift
     als "$dienst" -- "$PYTHON" -P -s -m "$@"
 }
+halber_tausch() { [[ ! -e $DB && -n $(compgen -G "$DB.alt-*") ]]; } # `tauschen` was cut off
 einsetzen() { # einsetzen DATEI: in the place of the database, also when an earlier try was cut off. moss stands still.
     als sicherung -- /bin/sh "$HIER/einsetzen.sh" "$1" "$DB" "$PYTHON" -P -s -m moss.backup swap --new "$1" --db "$DB"
 }
@@ -131,20 +134,23 @@ pausiere() { # stop a unit until this command ends, if it runs or tries to
     if [[ $1 == moss.target ]]; then anhalten; else systemctl stop "$1"; fi
 }
 aufraeumen() {
-    local rc=$? einheit
+    local rc=$? einheit halb=""
     [[ $ENDE == 0 ]] || return "$rc"
     ENDE=1
     trap '' INT TERM HUP
     stty echo 2>/dev/null || true
     systemctl stop "moss-befehl-$$-*.service" "homebrew-$$-*.service" 2>/dev/null || true
     [[ ! -e $HOLEN ]] || rm -rf "$HOLEN"
-    if offen && unfertig; then # moss is not started again: it may be half of the old version and half of the new one
+    if offen && unfertig; then halb=ja; fi
+    for einheit in ${PAUSE[@]+"${PAUSE[@]}"}; do
+        # Not moss as a whole: it may be half of the old version and half of the new one.
+        [[ -z $halb || $einheit != moss.target ]] || continue
+        systemctl start --no-block "$einheit" || true
+    done
+    if [[ -n $halb ]]; then
         sag "Das letzte Update ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst zurueck" >&2
         return "$rc"
     fi
-    for einheit in ${PAUSE[@]+"${PAUSE[@]}"}; do
-        systemctl start --no-block "$einheit" || true
-    done
     [[ ! -L $VORHER ]] ||
         sag "Der Monatslauf ist nicht fertig geworden. Verloren ist nichts. Tippe: sudo moss-dienst monat" >&2
     return "$rc"
@@ -330,6 +336,7 @@ eltern() {
     local wer
     case ${1:-} in
         dazu)
+            ! halber_tausch || halt "Ein Tausch der Datenbank ist abgebrochen. Zuerst: sudo moss-dienst tauschen"
             frag_geheim wer "Kennung (von 'kennung'):"
             printf '%s\n' "$wer" | moss chat moss.admin --db "$DB" add-member --channel signal --role parent
             ;;
@@ -509,7 +516,7 @@ tauschen() {
     local rest
     [[ -e $ZURUECK ]] || halt "Es ist nichts zurückgeholt. Zuerst: sudo moss-dienst zurueckholen"
     # A new device has nothing to lay aside. With an old database beside it this is a swap that was cut off, see below.
-    if [[ ! -e $DB && -z $(compgen -G "$DB.alt-*") ]]; then
+    if [[ ! -e $DB ]] && ! halber_tausch; then
         for rest in "$DB"-wal "$DB"-shm "$DB"-journal; do # beside a foreign `-wal` the new one would break
             [[ ! -e $rest ]] || halt "Die Datenbank fehlt, aber ein Teil von ihr liegt noch da: $rest
 Nichts starten, nichts löschen, nichts umbenennen. Bitte nachfragen."

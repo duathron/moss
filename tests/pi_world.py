@@ -35,6 +35,10 @@ moss = world / "opt/moss/aktuell"
 
 def start_moss():
     # What a start of moss leaves: the database in the schema of this version, and a sign of life, if it runs.
+    if is_there("runs"):  # systemd starts nothing twice, and the one that runs goes on giving signs
+        time.sleep(1.01)
+        (world / "var/lib/moss/leben/moss").write_text("1800000000")
+        return
     env = {"PYTHONPATH": str(moss / "src"), "PATH": "/usr/bin:/bin"}
     code = "import pathlib, sys; from moss import store; store.open_store(pathlib.Path(sys.argv[1]), create=False)"
     done = subprocess.run([sys.executable, "-c", code, world / "var/lib/moss/daten/moss.db"], env=env)
@@ -95,6 +99,8 @@ elif name == "systemctl" and args[0] == "show":
     told = json.loads((world / "units.json").read_text()) if is_there("units.json") else {}
     state = "inactive" if moss.is_symlink() and not is_there("runs") else "active"
     print(told.get(args[-1], {}).get(what) or {"ActiveState": state, "Result": "success"}.get(what, ""))
+elif name == "systemctl" and args[0] == "daemon-reload" and is_there("second-window"):  # starts what ran before
+    os.rename(world / "ran", world / "runs")
 elif name == "systemctl" and moss.is_symlink() and "moss.target" in args:
     if args[0] == "start":
         start_moss()
@@ -113,7 +119,14 @@ elif name == "apt-get":
 elif name == "systemd-run":
     at = args.index("--")
     if any(one.endswith("/hat_konto.py") for one in args):  # the path of the socket would be too long here
-        sys.exit(0 if "answers" in (world / "opt/moss/signal-cli").read_text() else 1)
+        bridge = (world / "opt/moss/signal-cli").read_text()
+        if "rebuilds" in bridge:  # the data of the account: an older bridge never reads them again
+            (world / "rebuilt").touch()
+        elif is_there("rebuilt"):
+            sys.exit(1)
+        sys.exit(0 if "answers" in bridge and not is_there("no-signal") else 1)
+    if args[-2:] == ["-c", ""] and is_there("no-python"):
+        sys.exit(1)
     given = [args[i + 1] for i, one in enumerate(args[:at]) if one == "-p"]
     wall = (world / "opt/moss/aktuell/deploy/pi/units/moss-.service.d/wand.conf").read_text().splitlines()
     env = dict(line.split("=", 1)[1].split("=", 1) for line in [*wall, *given] if line.startswith("Environment="))

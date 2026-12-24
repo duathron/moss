@@ -8,6 +8,7 @@ nur_offen
 . "$HIER/wechsel.sh"
 allein
 alt=$(laufend)
+! halber_tausch || halt "Ein Tausch der Datenbank ist abgebrochen. Zuerst: sudo moss-dienst tauschen"
 [[ -e $DB ]] || halt "moss hat noch keine Daten, da geht es einfacher:
 sudo git -C $REPO pull
 sudo sh $REPO/deploy/pi/einrichten.sh"
@@ -28,11 +29,12 @@ sag ""
 sag "Neu seit dem $(tag_von "$alt"):"
 # A title could carry signs that hide other lines on the screen.
 git -C "$REPO" log --first-parent --format='  %cd  %s' --date=format:%d.%m.%Y "$alt..$neu" |
-    LC_ALL=C tr -d '\000-\010\013-\037\177'
+    perl -CS -pe 's/[^\P{C}\n]//g'
 git -C "$REPO" diff --shortstat "$alt" "$neu"
 sag "Jede Zeile davon (q beendet): sudo git -C $REPO diff ${alt:0:12} ${neu:0:12}"
 sag ""
 
+rm -rf /opt/moss/neu.?????? # of tries that broke off
 if [[ ! -d /opt/moss/$neu ]]; then
     ordner=$(mktemp -d /opt/moss/neu.XXXXXX) || halt "Kein Platz auf der Karte. Nichts geändert, moss läuft weiter."
     # The folder gets its name only when every file of it is on the card.
@@ -41,36 +43,21 @@ if [[ ! -d /opt/moss/$neu ]]; then
         halt "Die neue Version ließ sich nicht ablegen. Ist die Karte voll? Nichts geändert, moss läuft weiter."
 fi
 
-passt() { # judged by the code that runs now
-    als chat -- "$PYTHON" -P -s "$HIER/freigabe_passt.py" "/opt/moss/$neu/src/moss" "$1" || sag "passt nicht"
-}
-freigabe=""
-case $(passt "$FREIGABE" </dev/null) in
-    passt) sag "Die Claude-Freigabe passt auch zur neuen Version." ;;
-    fehlt) sag "Es liegt keine Claude-Freigabe da. Claude hilft auch weiter nicht beim Verstehen." ;;
-    *)
-        sag "ACHTUNG: Die Claude-Freigabe passt nicht zur neuen Version. Ohne eine neue hilft Claude danach nicht mehr beim
-Verstehen; alles andere läuft. Eine neue entsteht am Mac und kommt mit scp hierher."
-        frag freigabe "Name der neuen Datei (keine: einfach Enter):"
-        if [[ -n $freigabe ]]; then
-            datei "$freigabe"
-            if [[ $(passt - <"$freigabe") != passt ]]; then
-                sag "Auch diese passt nicht zur neuen Version. Ich nehme sie nicht."
-                freigabe=""
-            fi
-        fi
-        if [[ -n $freigabe ]]; then
-            sag "Diese passt."
-        else
-            ja "Ohne Claude beim Verstehen weitermachen?" || halt "Nichts geändert, moss läuft weiter."
-        fi
-        ;;
-esac
+# Has a file changed that the release is bound to, or the rules for it? The old code reads the new files, it runs none.
+if [[ -e $FREIGABE ]] && ! als chat -- "$PYTHON" -P -s -c '
+import sys
+from pathlib import Path
+from moss import release
+old, new = ((release.src_sha256(one), (one / "release.py").read_bytes()) for one in map(Path, sys.argv[1:]))
+sys.exit(old != new)' "/opt/moss/$alt/src/moss" "/opt/moss/$neu/src/moss" </dev/null 2>/dev/null; then
+    sag "ACHTUNG: Danach hilft Claude beim Verstehen erst wieder mit einer neuen Freigabe. Sie entsteht am Mac. Ablegen, wenn
+das Update fertig ist: sudo moss-dienst claude-freigabe DATEI. Alles andere läuft auch ohne sie."
+fi
 ja "Jetzt umstellen? moss schweigt dabei ein paar Minuten." || halt "Nichts geändert, moss läuft weiter."
 
 # ---- after the yes. Until `merke` a failure leaves the old version as it was, and `aufraeumen` starts it again.
 
-sichern || halt "Die Sicherung hat nicht geklappt, darum kein Update. moss läuft weiter mit der alten Version."
+gesichert || halt "Die Sicherung hat nicht geklappt, darum kein Update. moss läuft weiter mit der alten Version."
 stillstand
 als sicherung -- "$PYTHON" -P -s "$HIER/kopie.py" machen "$DB" "$DB.vor-$neu" ||
     halt "Die Kopie der Datenbank hat nicht geklappt, darum kein Update. Die alte Version startet wieder."
@@ -80,10 +67,10 @@ als sicherung -- "$PYTHON" -P -s "$HIER/kopie.py" machen "$DB" "$DB.vor-$neu" ||
     halt "Das Update ließ sich nicht vorbereiten. Ist die Karte voll? Die alte Version startet wieder."
 
 programm "$neu" "$alt" || exit 1 # `aufraeumen` says which command to type
-if [[ -n $freigabe ]]; then ablegen chat "$FREIGABE" <"$freigabe" || exit 1; fi
+git -C "$REPO" diff --quiet "$alt" "$neu" -- deploy/pi/einrichten.sh deploy/pi/einrichten.d ||
+    sag "Zu dieser Version gehört noch ein Schritt. Sobald moss wieder läuft: sudo sh $REPO/deploy/pi/einrichten.sh"
+anhalten && touch "$UNFERTIG" # another window could have started the old version again, and that gives signs too
 starte_und_warte || halt "Die neue Version hat sich nicht gemeldet. Ist das Internet weg, kommt das Zeichen erst, wenn es
 wieder da ist. Nachsehen: sudo moss-dienst stand"
 rm -f "$UNFERTIG"
 sag "Fertig. moss läuft mit der Version vom $(tag_von "$neu"). Stimmt etwas nicht: sudo moss-dienst zurueck"
-git -C "$REPO" diff --quiet "$alt" "$neu" -- deploy/pi/einrichten.sh deploy/pi/einrichten.d ||
-    sag "Zu dieser Version gehört noch ein Schritt: sudo sh $REPO/deploy/pi/einrichten.sh"

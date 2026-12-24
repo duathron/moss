@@ -374,7 +374,7 @@ def commands(keys: Path) -> None:
 
 
 # An empty `BindPaths=` takes the lines with `BindReadOnlyPaths` along: without this one no program is there any more.
-BREW = "BindReadOnlyPaths=/home/linuxbrew/.linuxbrew\n"
+BREW_PLACE = "BindReadOnlyPaths=/home/linuxbrew/.linuxbrew\n"
 
 
 def backup(keys: Path) -> str:
@@ -391,7 +391,7 @@ def backup(keys: Path) -> str:
     SECRETS.add(private.splitlines()[5])
     moss_good("sicherung-schluessel", "sicherung-schluessel", str(keys / "public.asc"))
     # The null control first: a backup leaves the side files of SQLite there, and with them the next one could read.
-    read_only = f"[Service]\nBindPaths=\n{BREW}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
+    read_only = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
     with changed("moss-sicherung.service", read_only):
         done = run("systemctl", "start", "moss-sicherung")
         said = journal("moss-sicherung")
@@ -545,7 +545,7 @@ def socket_folder() -> None:
     place = DATA / "chat/.config/moss/signal"
     place.rename(place.with_name("was"))
     place.symlink_to(DATA / "kalender/.config/moss")
-    old = f"[Service]\nBindPaths=\n{BREW}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
+    old = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
     try:
         run("systemctl", "restart", "moss-bruecke")
         check("the bridge runs all the same", wait(lambda: ask("version"), 20), journal("moss-bruecke"))
@@ -605,25 +605,35 @@ def crash() -> None:
     run("systemctl", "start", "moss-chat")
 
 
-def account_watch() -> None:
-    fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/10\nAccuracySec=1s\n"
+def lose_account() -> None:
+    """A bridge that started while the network was away: it has no account for good."""
     (SIGNAL_DATA / "no-net").touch()
-    run("systemctl", "stop", "moss-wache.timer")
     run("systemctl", "restart", "moss-bruecke")
     wait(lambda: ask("version"), 20)
     (SIGNAL_DATA / "no-net").unlink()
+
+
+def account_watch() -> None:
+    fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/10\nAccuracySec=1s\n"
+    run("systemctl", "stop", "moss-wache.timer")
+    # One look by hand after the other: with the timer the next one could already have changed what `stand` says.
+    lose_account()
+    run("systemctl", "start", "moss-wache")
+    check(
+        "`stand` says that the watch has acted", "hat die Brücke neu gestartet" in overview("wache"), overview("wache")
+    )
+    wait(lambda: ask("listAccounts"), 20)
+    run("systemctl", "start", "moss-wache")
+    check("`stand` is calm about a healthy bridge", "nichts zu tun" in overview("wache"), overview("wache"))
+    lose_account()
     time.sleep(12)
     check("null: without the watch the account stays away", ask("listAccounts") == [])
     with changed("moss-wache.timer", fast):
         run("systemctl", "start", "moss-wache.timer")
         check("with it the account is back", wait(lambda: ask("listAccounts"), 40), journal("moss-wache"))
-        has_acted = wait(lambda: "hat die Brücke neu gestartet" in overview("wache"), 5)
-        check("`stand` says that the watch has acted", has_acted, overview("wache"))
         pid = show("moss-bruecke", "MainPID")
         time.sleep(22)
         check("a bridge with an account is left alone", show("moss-bruecke", "MainPID") == pid)
-        is_calm = wait(lambda: "nichts zu tun" in overview("wache"), 5)  # not in the moment of a look
-        check("`stand` is calm about a healthy bridge", is_calm, overview("wache"))
         with changed("moss-wache.service", "[Service]\nExecCondition=\nExecCondition=/usr/bin/true\n"):
             check("null: a watch that always acts", wait(lambda: show("moss-bruecke", "MainPID") != pid, 30))
         run("systemctl", "stop", "moss-wache.timer")
@@ -843,13 +853,27 @@ def first_parent(db: Path) -> str:
 def update_asks_first() -> None:
     new = publish("Kürzer warten", *QUICK, ("src/moss/parse.py", "", "\n# another rule\n"))
     old, pid = version(), show("moss-chat", "MainPID")
-    done = moss("update", typed="\nnein\n")
-    is_said = "ACHTUNG: Die Claude-Freigabe passt nicht" in done.stdout and "Kürzer warten" in done.stdout
-    check("the update shows what is new and what no longer fits", done.returncode == 1 and is_said, (done, new))
+    command = ["/usr/local/sbin/moss-dienst", "update"]
+    shown = Path(tempfile.mkdtemp(prefix="pi-")) / "shown"
+    with shown.open("w") as screen:
+        first = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=screen, text=True)
+    wait(lambda: "Kürzer warten" in shown.read_text(), 20)
+    for word in ("update", "zurueck", "monat"):
+        done = moss(word, typed="nein\n")
+        is_refused = done.returncode == 1 and "In einem anderen Fenster" in done.stderr
+        check(f"{word} beside an open update is refused", is_refused, done)
+    mode = Path("/run/moss-dienst.lock").stat().st_mode & 0o777
+    check("moss itself cannot take the lock", mode == 0o600, oct(mode))
+    first.communicate("nein\n", timeout=60)
+    said = shown.read_text()
+    is_said = "Danach hilft Claude beim Verstehen erst wieder" in said and "Kürzer warten" in said
+    check("the update shows what is new and what no longer counts", first.returncode == 1 and is_said, (said, new))
+    done = moss("monat", typed="nein\n")
+    check("null: with that window gone nothing is refused", "Nichts geändert, moss läuft weiter" in done.stderr, done)
     is_same = (version(), show("moss-chat", "MainPID")) == (old, pid)
     check("and a no leaves moss running as it was", is_same)
     at = time.monotonic()
-    moss_good("update", "update", typed="\nja\nja\n", says="Fertig")
+    moss_good("update", "update", typed="ja\n", says="Fertig")
     say(f"the update took {time.monotonic() - at:.0f} s")
     check("the new version runs", version() == new and wait(is_up, 20) and not MARKER.exists(), journal("moss-chat"))
     copy = DATA / f"daten/moss.db.vor-{new}"
@@ -877,8 +901,8 @@ def update_after_a_kill_and_back() -> None:
     shutil.copy(db, alone)
     shutil.chown(alone, "moss", "moss")
     run("systemctl", "kill", "--signal=KILL", "moss-chat")
-    # The null of the hint: where nothing has changed there is none.
-    moss_good("update, same words", "update", typed="ja\n", says="passt auch zur neuen Version")
+    said = moss_good("update, same words", "update", typed="ja\n", says="Fertig")
+    check("null: a release that still counts is no warning", "ACHTUNG" not in said, said)
     copy = DATA / f"daten/moss.db.vor-{new}"
     check("the last entry is in the copy", first_parent(copy) == STRANGER, first_parent(copy))
     check("null: in the file without its `-wal` it is not", first_parent(alone) != STRANGER, first_parent(alone))
@@ -957,7 +981,7 @@ def once_a_month() -> None:
         brew.write_text(BREW.replace("VERSION", number))
         brew.chmod(0o755)
         log.unlink(missing_ok=True)
-        done = moss("monat", typed="nein\n")
+        done = moss("monat", typed="ja\nnein\n")
         said = log.read_text().splitlines()
         if number == "98":
             is_back = done.returncode == 1 and "läuft wieder die alte" in done.stderr and os.readlink(bridge) == first

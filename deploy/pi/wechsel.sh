@@ -10,11 +10,13 @@ REPO=/opt/moss/repo
 # shellcheck disable=SC2034  # for the commands
 FREIGABE=$DATEN/chat/.config/moss/claude-release.json
 GEDULD=300 # seconds for the sign of life; moss gives it after two to three minutes
-umask 022  # `moss` must be able to read the program
 
 allein() { # a second one at the same time would copy a database that the first one has already rebuilt
     exec 9>/run/moss-dienst.lock
     flock -n 9 || halt "In einem anderen Fenster läuft gerade ein Update oder Monatslauf. Nichts geändert."
+    umask 022 # from here on: `moss` must be able to read the program, but not to take the lock
+    # What a power cut in the middle of git leaves would stop every later git.
+    find "$REPO/.git" -name '*.lock' -type f -delete || true
 }
 laufend() { # the commit that runs
     local ziel
@@ -24,6 +26,13 @@ laufend() { # the commit that runs
 }
 tag_von() { git -C "$REPO" show -s --format=%cd --date=format:%d.%m.%Y "$1"; }
 
+gesichert() { # a backup, or a yes to one that moss cannot read as a whole: else one bad entry would forbid its own repair
+    local davor
+    davor=$(neueste)
+    ! sichern || return 0
+    [[ $(neueste) != "$davor" ]] || return 1
+    ja "Die Sicherung ist geschrieben, aber mit ihr stimmt etwas nicht, siehe die Zeile darüber. Trotzdem weitermachen?"
+}
 stillstand() { # `pausiere` notes that moss ran, `anhalten` also ends what runs without the target
     sag "moss hält an. Das kann bis zu 100 Sekunden dauern."
     pausiere moss.target
@@ -41,8 +50,10 @@ programm() { # programm TO FROM: the link, the files of the services and the clo
         (cd "$von" && find . -type f) | while read -r name; do # what only the other version has would go on working
             [[ -e $nach/$name ]] || rm -f "/etc/systemd/system/$name" || exit 1
         done &&
-        cp -R "$nach/." /etc/systemd/system/ && systemctl daemon-reload &&
-        git -C "$REPO" checkout -qf --detach "$1" && sync
+        cp -R "$nach/." /etc/systemd/system/ && systemctl daemon-reload || return 1
+    git -C "$REPO" checkout -qf --detach "$1" || # moss does not run from there
+        sag "Der Ordner $REPO ließ sich nicht umstellen. moss läuft trotzdem. Vor dem nächsten einrichten.sh bitte nachfragen." >&2
+    sync
 }
 starte_und_warte() { # true once moss has given a new sign of life. Only that counts, not that the service runs.
     local ende=$((SECONDS + GEDULD))

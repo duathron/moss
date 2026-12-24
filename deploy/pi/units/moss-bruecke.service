@@ -17,4 +17,5 @@ ExecStart=/opt/moss/signal-cli --scrub-log daemon --socket /var/lib/moss/chat/.c
     --receive-mode manual --no-receive-stdout --ignore-attachments --ignore-stories --ignore-avatars --ignore-stickers
 Restart=always
 RestartSec=30
-TimeoutStopSec=90
+# Together with the chat (9) it must stay under 100, with some air.
+TimeoutStopSec=88

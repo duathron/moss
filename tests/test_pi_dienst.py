@@ -87,7 +87,7 @@ def test_nothing_runs_while_the_area_is_shut(pi, command):
 def test_every_command_of_the_help_exists(pi):
     text = good(pi.run())
     names = set(re.findall(r"^  ([a-z-]+)", text, re.MULTILINE)) | {"stopp", "stand", "konto-neu"}
-    assert names == {*NEED_THE_AREA, "stopp", "stand", "oeffnen", "sicherung-schluessel"}
+    assert names == {*NEED_THE_AREA, "stopp", "stand", "oeffnen", "sicherung-schluessel", "abholen-schluessel"}
     done = pi.run("quatsch")
     assert (done.returncode, done.stderr) == (1, text)
 
@@ -582,7 +582,7 @@ def test_the_private_key_is_refused_as_the_public_one(pi):
 
 def test_a_later_part_adds_a_command_and_a_line_of_the_overview(pi):
     folder = pi.deploy / "befehle"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     (folder / "adressen.sh").write_text('sag "drei Adressen"\n')
     (folder / "stand-zeichen.sh").write_text('sag "Zeichen: gut"\n')
     assert good(pi.run("adressen")) == "drei Adressen\n"

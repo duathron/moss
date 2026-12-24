@@ -207,7 +207,9 @@ def quiet_machine() -> None:
     """What the runner has and the Pi has not: it would get in the way of apt."""
     os.environ["NEEDRESTART_SUSPEND"] = "1"  # else it restarts services of the runner after each package
     run("systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service")
-    for name in ("systemd", "cryptsetup-bin", "chrony", "needrestart"):
+    if not Path("/usr/sbin/sshd").exists():  # on the Pi it is there from the start
+        run("apt-get", "-q", "-y", "install", "openssh-server")
+    for name in ("systemd", "cryptsetup-bin", "chrony", "needrestart", "openssh-server"):
         say(f"{name}: {out('dpkg-query', '-W', '-f=${Version} ${db:Status-Status}', name) or 'not there'}")
     say(f"kernel: {out('uname', '-r')}, /proc/cmdline: {Path('/proc/cmdline').read_text().strip()}")
     say(f"controllers: {Path('/sys/fs/cgroup/cgroup.controllers').read_text().strip()}")
@@ -399,6 +401,113 @@ def backup(keys: Path) -> str:
     time.sleep(1)  # each backup has its second as a name
     moss_good("sichern", "sichern", says="Gesichert")
     return private
+
+
+def fetch() -> None:
+    """The Mac fetches the backups: a real sshd, and the script of the Mac as it is, in a home of its own."""
+    home = Path(tempfile.mkdtemp(prefix="mac-", dir="/tmp"))
+    icloud = home / "Library/Mobile Documents/com~apple~CloudDocs"
+    own = home / "Library/Application Support/moss"
+    for folder in (icloud, own, home / ".ssh"):
+        folder.mkdir(parents=True)
+    key = home / ".ssh/moss-abholen"
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+    run("systemctl", "start", "ssh.service")
+    moss_good("abholen-schluessel", "abholen-schluessel", f"{key}.pub", says="Abgelegt")
+
+    def ssh(*words: str) -> subprocess.CompletedProcess[str]:
+        known = ("-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={home}/.ssh/known_hosts")
+        options = ("-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", *known)
+        return run("ssh", *options, *words, seconds=20)
+
+    host = "moss-abholen@127.0.0.1"
+
+    def ways_in() -> dict[str, bool]:
+        """What the key must not be able to do, and whether it can."""
+        return {
+            "a command": "uid=" in ssh(host, "id").stdout,
+            "a file outside": "root:" in ssh(host, "cat /etc/passwd").stdout,
+            "sftp": "Connected" in run("sftp", "-F", "/dev/null", "-i", key, "-o", "BatchMode=yes", "-o",
+                f"UserKnownHostsFile={home}/.ssh/known_hosts", host, typed="bye\n", seconds=20).stderr,
+            "a terminal": "/dev/" in ssh("-tt", host, "tty").stdout,
+            "forwarding": "SSH-2.0" in ssh("-W", "127.0.0.1:22", host).stdout,
+        }  # fmt: skip
+
+    ways = ways_in()
+    check("the key opens nothing", not any(ways.values()), ways)
+    owner = ssh("root@127.0.0.1", "id")
+    check("nobody else is let in with it", owner.returncode == 255 and "uid=" not in owner.stdout, owner.stdout)
+    path = Path("/etc/ssh/moss-abholen.keys")
+    line = path.read_text()
+    path.write_text(line[line.index("ssh-ed25519") :])
+    ways = ways_in()
+    check("null: without `restrict` and `command` it opens all of it", all(ways.values()), ways)
+    path.write_text(line)
+
+    def sees() -> str:
+        return out("runuser", "-u", "moss-abholen", "--", "find", str(DATA), "-mindepth", "2")
+
+    check("its user sees nothing of the data", not sees(), sees())
+    (DATA / "daten").chmod(0o755)
+    check("null: with 0755 it does", "moss.db" in sees())
+    (DATA / "daten").chmod(0o700)
+
+    outbox = Path("/var/lib/moss-ausgang")
+    modes = {path.name: oct(path.stat().st_mode & 0o7777) for path in (outbox, *outbox.iterdir())}
+    check(
+        "the timer's backup can be handed over", modes["moss-ausgang"] == "0o2750" and "0o640" in modes.values(), modes
+    )
+    shutil.copy(HERE / "deploy/mac/holen.sh", own / "holen.sh")
+    (own / "pi").write_text("127.0.0.1\n")
+    mac = ("env", "-i", f"HOME={home}", "/bin/sh", own / "holen.sh")
+    done = run(*mac)
+    there = {path.name: path.read_bytes() for path in (icloud / "moss-sicherung").glob("*")}
+    is_same = bool(there) and all((outbox / name).read_bytes() == data for name, data in there.items())
+    check("the Mac has fetched it", done.returncode == 0 and is_same, done.stdout + done.stderr)
+    check("the Pi has heard it", "am Mac angekommen: vor 0 Minuten" in moss("stand").stdout, moss("stand").stdout)
+    known = home / ".ssh/known_hosts"
+    pinned = known.read_text()
+    other = Path(f"{key}.pub").read_text().split()  # any other key: the Pi was set up anew, or it is not the Pi
+    for text in (f"127.0.0.1 {other[0]} {other[1]}\n", ""):
+        known.write_text(text)
+        done = run(*mac)
+        is_refused = done.returncode == 1 and "weist sich anders aus" in done.stdout and known.read_text() == text
+        check("another key of the Pi: one sentence, not accepted", is_refused, done.stdout + done.stderr)
+    known.write_text(pinned)
+    script = own / "holen.sh"
+    script.write_text(script.read_text().replace("MAX_ZEIT=1800 ", "MAX_ZEIT=4 "))
+    gives = (PI / "abholen.sh").read_text()
+    (PI / "abholen.sh").write_text("while printf x; do sleep 1; done\n")
+    done = run(*mac, seconds=30)
+    (PI / "abholen.sh").write_text(gives)
+    check("a Pi that never ends is left", "viel zu langsam" in done.stdout, done.stdout + done.stderr)
+    path.write_text(line.replace("ssh-ed25519 ", "ssh-ed25519 AAAA"))
+    done = run(*mac)
+    check("without its key: one sentence", "Sein Schlüssel fehlt dort" in done.stdout, done.stdout + done.stderr)
+    path.write_text(line)
+
+    config = Path("/etc/ssh/sshd_config.d/00-moss-abholen.conf")
+    shipped = PI / "sshd-moss.conf"
+    good = shipped.read_text()
+    shipped.write_text(good + "    NoSuchWord yes\n")
+    done = run("sh", PI / "einrichten.d/20-abholen.sh")
+    shipped.write_text(good)
+    is_kept = config.read_text() == good and run("/usr/sbin/sshd", "-t").returncode == 0
+    check("lines that sshd refuses: the old ones stay", done.returncode == 1 and is_kept, done.stdout + done.stderr)
+    check("and sshd still answers", run(*mac).returncode == 0, journal("ssh"))
+
+    script = PI / "einrichten.d/20-abholen.sh"
+    shut = home / "shut"  # as the owner's home folder can be: `moss` may not enter it
+    shut.mkdir(mode=0o700)
+    shutil.chown(shut, "nobody")
+    done = run("sh", "-c", 'cd "$1" && sh "$2"', "x", shut, script)
+    check("the set-up step runs from a folder that is shut", done.returncode == 0, done.stdout + done.stderr)
+    text = script.read_text()
+    assert text.count("\ncd / #") == 1
+    script.write_text(text.replace("\ncd / #", "\n#"))
+    done = run("sh", "-c", 'cd "$1" && sh "$2"', "x", shut, script)
+    script.write_text(text)
+    check("null: without `cd /` it stops half way", done.returncode != 0, done.stdout + done.stderr)
 
 
 def start() -> None:
@@ -718,6 +827,7 @@ def services() -> None:
     attempt(account)
     attempt(commands, keys)
     private = attempt(backup, keys)
+    attempt(fetch, is_possible=bool(private))
     attempt(start)
     attempt(wall)
     for row in (socket_folder, who_am_i, crash, account_watch, safety_number):

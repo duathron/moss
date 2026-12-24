@@ -37,6 +37,7 @@ HILFE='sudo moss-dienst BEFEHL
   google-datei DATEI           google-client.json ablegen
   kalender anmelden | zeigen | lesen | erlauben N both|M | vergessen N
   sicherung-schluessel DATEI   öffentlichen Schlüssel für die Sicherung ablegen
+  abholen-schluessel DATEI     Schlüssel des Mac ablegen, der die Sicherungen holt
   sichern                      jetzt sichern
   zurueckholen [DATEI]         eine Sicherung zurückholen, ohne Datei die neueste
   tauschen                     die zurückgeholte Datenbank einsetzen'

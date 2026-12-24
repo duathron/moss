@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Every hour, 17 minutes past. If the Mac slept, once when it wakes up. Put in place by einrichten.sh. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>de.moss.holen</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>exec /bin/sh "$HOME/Library/Application Support/moss/holen.sh" &gt;&gt;"$HOME/Library/Logs/moss-holen.log" 2&gt;&amp;1</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Minute</key>
+        <integer>17</integer>
+    </dict>
+</dict>
+</plist>

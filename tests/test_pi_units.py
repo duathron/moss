@@ -9,6 +9,7 @@ from pi_world import BREW_PYTHON, PI
 
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wand.conf"
+FETCH = UNITS / "moss-sicherung.service.d/abholen.conf"
 DATA = "/var/lib/moss"
 DB = f"{DATA}/daten/moss.db"
 SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
@@ -123,11 +124,16 @@ def test_the_wall_has_every_line_of_the_plan():
 
 def test_nobody_leaves_the_wall():
     """One command does: the `+systemctl` of the watch. systemd gives it no wall and no PID space of its own."""
-    assert set(UNITS.rglob("*.conf")) == {WALL}
+    assert set(UNITS.rglob("*.conf")) == {WALL, FETCH}  # what FETCH says is in the next test
     lines = [line for path in UNITS.glob("*.service") for line in path.read_text(encoding="utf-8").splitlines()]
     assert [line for line in lines if line.startswith("Exec") and "=+" in line] == [
         "ExecStart=+/usr/bin/systemctl try-restart moss-bruecke.service"
     ]
+
+
+def test_the_backups_and_only_they_are_opened_for_the_one_that_hands_them_to_the_mac():
+    # `ExecStopPost` runs also after a backup that ended with an error
+    assert read(FETCH) == {"ExecStopPost": ["/bin/sh -c 'chmod 0640 /var/lib/moss-ausgang/moss-*.db.gpg'"]}
 
 
 def test_the_target_starts_all_and_never_by_itself():

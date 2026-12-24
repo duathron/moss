@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,9 +29,14 @@ from moss.store import MIGRATIONS
 USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {claude}]\n"
 
 
+HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one
+
+
 def env(**extra: str) -> dict[str, str]:
+    """For every process of the tests that starts moss."""
     base = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     base["PYTHONIOENCODING"] = "utf-8"
+    base["HOME"] = HOME.name
     base["COLUMNS"] = "200"  # argparse wraps its usage line at the terminal width: pin it
     base.update(extra)
     return base
@@ -50,6 +56,14 @@ def run_moss(args: list[str], data: bytes = b"", at: str = NOON, **extra: str) -
         env=env(**extra),
         check=False,
     )
+
+
+def test_every_start_gets_an_empty_home_of_its_own() -> None:
+    given = env()["HOME"]
+    assert given != os.environ.get("HOME") and list(Path(given).iterdir()) == []
+    code = "from moss import access; from pathlib import Path; print(Path(access.FOLDER).expanduser())"
+    seen = subprocess.run([sys.executable, "-c", code], input=b"", capture_output=True, timeout=30, env=env())
+    assert seen.stdout.decode() == f"{given}/.config/moss\n"
 
 
 def test_moss_starts_as_a_module_without_the_help_of_a_test(tmp_path: Path) -> None:

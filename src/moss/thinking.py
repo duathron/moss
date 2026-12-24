@@ -1822,7 +1822,6 @@ def _mark_own(conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, Bac
     a name has been forgotten or changed since the call, there is no mark at all: nobody can say what it hid.
     """
     known = sheet.hidden <= family.hidden_names(conn)
-    given = privacy.hidden_words(back[0])
     plans: list[tuple[Viewer, int]] = [*result.private]
     if result.number is not None:
         plans.append((memory.SHARED, result.number))
@@ -1831,7 +1830,9 @@ def _mark_own(conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, Bac
             text: own for (n, text), own in memory.own_texts(conn, viewer).items() if n == number
         }
         words |= back[1].own
-        memory.mark_own(conn, viewer, number, {t: set(own) - given for t, own in words.items()} if known else {})
+        memory.mark_own(
+            conn, viewer, number, {t: privacy.without_hidden(back[0], own) for t, own in words.items()} if known else {}
+        )
 
 
 def _store_words(

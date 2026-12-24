@@ -133,6 +133,21 @@ def test_a_running_plan_and_its_extension(conn: sqlite3.Connection, asked: Fake)
     assert "Schon bestätigt: Bastelmaterial besorgen" in text and "Schon vorgeschlagen: Turntrainerin fragen" in text
 
 
+def test_the_question_beside_its_answer(conn: sqlite3.Connection, asked: Fake) -> None:
+    number = think(conn, asked)
+    asked.answers.append("net")
+    thinking.refine(conn, DOOR, number, [(ASKS, "das goldene")], (), asked_by=M1, now=NOW)
+    assert f"{ASKS}\n" in asked.text and "das goldene" in asked.text
+
+
+def test_a_question_of_an_extension(conn: sqlite3.Connection, asked: Fake) -> None:
+    number = think(conn, asked, answer(step(TEXT), fragen=[]))
+    set_status(conn, number, "active")
+    asked.answers.append(answer(step("Turntrainerin fragen", tag="2027-02-10"), fragen=[question(ASKS)]))
+    thinking.refine(conn, DOOR, number, ["Mehr Ideen bitte"], (), asked_by=M1, now=NOW)
+    assert ASKS in again(conn, asked, number)
+
+
 def test_a_second_run_keeps_the_marks_of_what_claude_does_not_repeat(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked, answer(step(TEXT, tag="2027-02-20"), fragen=[]))  # the day of the order: a deadline
     asked.answers.append(answer(step("Turntrainerin fragen", tag="2027-02-10"), fragen=[]))
@@ -165,6 +180,21 @@ def test_a_plan_of_a_parent_with_the_word_has_no_mark(conn: sqlite3.Connection, 
     assert "Bastelmaterial" not in again(conn, asked, number)
 
 
+def test_a_step_a_parent_adds_beside_the_one_of_claude(conn: sqlite3.Connection, asked: Fake) -> None:
+    """The mark is for that one text, not for its plan."""
+    say, number = Chat(conn), think(conn, asked)
+    say(f"dazu {number}: Bastelmaterial vom Nachbarn holen bis 3.2.")
+    [new] = [e.id for e in memory.entries(conn, M1, "plan", "proposed")]
+    text = again(conn, asked, new)
+    assert "UNBEKANNT_1 vom Nachbarn holen" in text and "Bastelmaterial" not in text
+
+
+def test_the_same_text_typed_in_another_plan(conn: sqlite3.Connection, asked: Fake) -> None:
+    think(conn, asked)
+    other = add(conn, plan("Zoo", steps=(Step(TEXT, date(2027, 2, 1), True, "open"),)))
+    assert "Bastelmaterial" not in again(conn, asked, other)
+
+
 def test_a_step_changed_by_a_parent_loses_its_mark(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked, answer(step(TEXT), step("Turntrainerin fragen"), **BOTH))
     old = content(conn, number)
@@ -183,6 +213,13 @@ def test_a_text_that_was_away_has_no_mark_when_it_is_typed_again(conn: sqlite3.C
     back = replace(away, steps=(Step(TEXT, TARGET, True, "open"),))
     number = memory.propose_change(conn, M1, number, back, health=False, now=NOW)
     assert "Bastelmaterial" not in again(conn, asked, number)
+
+
+def test_a_text_of_claude_that_is_no_text_of_the_plan_has_none(conn: sqlite3.Connection, asked: Fake) -> None:
+    """Else a parent who types the very same later would find a mark there."""
+    past = step("Glitzerpapier kaufen", tag="2026-12-01")
+    think(conn, asked, answer(step(TEXT), past, anlass="Theaterfest", fragen=[]))
+    assert marks(conn) == [(TEXT, "bastelmaterial")]
 
 
 def test_another_day_or_person_in_the_chat_keeps_the_mark(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -219,6 +256,23 @@ def test_a_word_that_was_blocked_in_the_request(conn: sqlite3.Connection, asked:
     assert [s.text for s in content(conn, number).steps] == ["Bastelmaterial holen", "Bastelmaterial sortieren"]
     assert marks(conn) == []
     assert "Bastelmaterial" not in again(conn, asked, number)
+
+
+@pytest.mark.parametrize(
+    ("typed", "written"),
+    [("Quimbelhausens", "Quimbelhausen"), ("Quimbelhausen", "Quimbelhausens"), ("Quimbelhausens", "Quimbelhausenes")],
+)
+def test_the_word_with_another_ending_of_a_name(
+    conn: sqlite3.Connection, asked: Fake, typed: str, written: str
+) -> None:
+    reply = answer(step(f"{written} anrufen"), step(TEXT), fragen=[])
+    number = think(conn, asked, reply, f"Theater am 20.2. mit {typed} Freundin")
+    assert marks(conn) == [(TEXT, "bastelmaterial")]
+    memory.forget(conn, M1, entry_id=number)  # beside it, its unmarked step would block the word
+    number = think(conn, asked, reply)
+    assert written in again(conn, asked, number)  # nobody has typed it here
+    text = again(conn, asked, number, f"{typed} Freundin kommt mit")
+    assert "Quimbelhausen" not in text and "Bastelmaterial" in text
 
 
 def test_an_entry_of_the_calendar_with_the_text_of_claude(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -304,9 +358,18 @@ def test_a_forgotten_name_takes_every_mark_along(conn: sqlite3.Connection, asked
     assert marks(conn) == [] and in_clear(again(conn, asked, number)) == set()
 
 
-@pytest.mark.parametrize(("change", "stays"), [({"name": "Romy"}, False), ({"shoe_size": 31}, True)])
+@pytest.mark.parametrize(
+    ("change", "stays"),
+    [
+        ({"name": "Romy Zwirbel"}, False),
+        ({"name": "Quimbel Muster"}, False),
+        ({"nicknames": ("Quim",)}, False),
+        ({"shoe_size": 31}, True),
+        ({"born_on": date(2020, 3, 4)}, True),
+    ],
+)
 def test_a_changed_name_does_so_too(conn: sqlite3.Connection, asked: Fake, change: Any, stays: bool) -> None:
-    old = Fact("person", "Quimbel", role="child", shoe_size=30, measured_on=TODAY)
+    old = Fact("person", "Quimbel Zwirbel", role="child", shoe_size=30, measured_on=TODAY)
     name = active(conn, old)
     think(conn, asked)
     new = memory.propose_change(conn, M1, name, replace(old, **change), health=False, now=NOW)
@@ -354,6 +417,17 @@ def test_a_forgotten_plan_leaves_no_copy_of_its_texts(conn: sqlite3.Connection, 
     assert any("own_text" in line and TEXT in line for line in dump(conn))
     memory.forget(conn, M1, entry_id=number)
     assert not any(TEXT in line for line in dump(conn))
+
+
+def test_a_damaged_mark_is_a_cause_and_no_error(conn: sqlite3.Connection, asked: Fake) -> None:
+    number = think(conn, asked)
+    conn.execute("UPDATE own_text SET words = CAST(x'ff' AS TEXT)")
+    calls = len(asked.sent)
+    result = thinking.refine(conn, DOOR, number, (), (), asked_by=M1, now=NOW)
+    assert result.cause == "memory" and len(asked.sent) == calls
+    # a change by a parent does not read the mark
+    new = memory.propose_change(conn, M1, number, content(conn, number), health=False, now=NOW)
+    assert content(conn, new).title == "Theaterfest"
 
 
 # ---- the filter and the door ----

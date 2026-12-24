@@ -312,6 +312,13 @@ def _on_a_list(word: str) -> bool:
     return words.is_listed(word) is True
 
 
+def _word_stems(text: str) -> frozenset[str]:
+    """The one place that asks what is left of the words of a text without the endings of names (`words.name_stems`)."""
+    from moss import words
+
+    return frozenset(stem for word in _LETTERS.findall(text) for stem in words.name_stems(word) if stem)
+
+
 # ---- health -----------------------------------------------------------------------------------------------------
 
 _PART: Final = re.compile(r"[0-9]+|[^\W\d_]+")
@@ -2493,11 +2500,13 @@ def _outgoing(
         s = _normalize(piece.text)
         items = _items(s, index, births, plain, today)
         read.append((position, s, items, _own_items(piece, items, index)))
-    # A word that stays blocked in one text is blocked in all. The words beside one that goes back were judged as if it
-    # were blocked, so it opens no other.
-    blocked = {folded for _, _, items, free in read for i in items if i.kind and (folded := _fold(i.value)) not in free}
+    # A word that stays blocked in one text is blocked in all, with any ending of a name. The words beside one that goes
+    # back were judged as if it were blocked, so it opens no other.
+    stay = [i.value for _, _, items, free in read for i in items if i.kind and _fold(i.value) not in free]
+    blocked = _word_stems(" ".join(stay)) if any(free for *_, free in read) else frozenset()
     for position, s, items, free in read:
-        back = [n for n, i in enumerate(items) if i.kind == "UNBEKANNT" and _fold(i.value) in free - blocked]
+        own_here = [n for n, i in enumerate(items) if i.kind == "UNBEKANNT" and _fold(i.value) in free]
+        back = [n for n in own_here if blocked.isdisjoint(_word_stems(items[n].value))]
         own.append(tuple(dict.fromkeys(items[n].value for n in back)))
         for n in back:
             items[n] = items[n]._replace(kind=None)
@@ -2649,17 +2658,18 @@ def restore(filtered: Filtered, reply: Sequence[tuple[str, int]]) -> tuple[str, 
     return tuple(done)
 
 
-def hidden_words(filtered: Filtered) -> frozenset[str]:
-    """Every word, folded, that a placeholder of this request stands for."""
+def without_hidden(filtered: Filtered, words: Iterable[str]) -> frozenset[str]:
+    """Those of the words that no placeholder of this request stands for, with any ending of a name."""
     values: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
-    return frozenset(_fold(word) for value in values.values() for word in _LETTERS.findall(_normalize(value)))
+    hidden = _word_stems(_normalize(" ".join(values.values())))
+    return frozenset(word for word in words if hidden.isdisjoint(_word_stems(word)))
 
 
 def own_words(filtered: Filtered, reply: str) -> frozenset[str]:
     """The words of a text in the raw reply, before `restore`, that Claude wrote itself and the filter would block.
 
     Not one that touches a placeholder ("KIND_1-Fest"), or that left only because a parent has confirmed it: that yes
-    may be a private one. The caller takes away `hidden_words` too, from the older marks as well.
+    may be a private one. `without_hidden` takes away more, from the older marks as well.
     """
     found: dict[str, str] = {}
     not_own = {_fold(_normalize(word)) for word in filtered.plain_words}

@@ -6,6 +6,7 @@ All names and sentences are synthetic (family Muster).
 
 from collections.abc import Iterator
 from datetime import datetime
+from functools import cache
 from itertools import product
 
 from moss.parse import Unclear, parse_when
@@ -43,6 +44,7 @@ FILL_DAYS = ("heute", "morgen", "übermorgen", "Freitag", "am Samstag")
 FILL_CLOCKS = ("um 7 Uhr", "um 15 Uhr", "um 8", "um 6 Uhr")
 
 
+@cache  # the same part of a phrase comes back in every sentence around it
 def reads(text: str, now: datetime) -> datetime | None:
     got = parse_when(text, now)
     return None if isinstance(got, Unclear) else got

@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from datetime import date
+from functools import cache
 from itertools import product
 from typing import NamedTuple
 
@@ -444,6 +445,7 @@ def _joints() -> Iterator[Cell]:
         yield Cell("joint", f"plan|{front!r}|{end!r}|{form}", front + form + end, f"{front} {end}", form, "stays")
 
 
+@cache  # nobody changes the list
 def cells() -> list[Cell]:
     streets = [*_streets(), *_joined_streets(), *_streets_apart(), *_fronts(), *_small_words(), *_streets_of()]
     return list(dict.fromkeys([*streets, *_names(), *_dates(), *_birth_months(), *_joints()]))
@@ -469,6 +471,7 @@ PINNED = {
 }
 
 
+@cache
 def sample() -> list[Cell]:
     every = cells()
     return list(dict.fromkeys(every[::STEP] + [cell for cell in every if cell.text in PINNED]))
@@ -566,17 +569,21 @@ def _sent(text: str) -> str:
     return result.texts[0] if isinstance(result, privacy.Filtered) else result.reason
 
 
+@cache
+def _as_written() -> dict[str, str]:
+    """Every 97th text of the tables of addresses with what the shipped order lets out: the same for every order."""
+    tables = (*_streets(), *_joined_streets(), *_streets_apart(), *_fronts(), *_small_words(), *_streets_of())
+    texts = [cell.text for cell in tables][::97]
+    texts += ["Wir sind in der August Bebel-Straße 5", "Stein Koch-Allee 7", "12, am alten Markt 3, Hausnummer 4"]
+    return {text: _sent(text) for text in texts}
+
+
 GROUPS_OF_PATTERNS = ("_DATED_STREETS", "_NUMBER_BEHIND", "_NUMBER_IN_FRONT", "_PLACES")
 
 
 @pytest.mark.parametrize("order", ["reversed", 1, 2, 3])
 def test_the_order_of_the_address_patterns_means_nothing(order: str | int, monkeypatch: pytest.MonkeyPatch) -> None:
-    texts = [
-        cell.text
-        for cell in (*_streets(), *_joined_streets(), *_streets_apart(), *_fronts(), *_small_words(), *_streets_of())
-    ][::97]
-    texts += ["Wir sind in der August Bebel-Straße 5", "Stein Koch-Allee 7", "12, am alten Markt 3, Hausnummer 4"]
-    as_written = [_sent(text) for text in texts]
+    as_written = _as_written()  # before the order changes
     for name in GROUPS_OF_PATTERNS:
         patterns = list(getattr(privacy, name))
         assert len(patterns) > 1
@@ -585,8 +592,8 @@ def test_the_order_of_the_address_patterns_means_nothing(order: str | int, monke
         else:
             patterns.sort(key=lambda p: hashlib.sha256(f"{order}{p.pattern}".encode()).digest())  # a fixed shuffle
         monkeypatch.setattr(privacy, name, tuple(patterns))
-    other = [(text, a, b) for text, a in zip(texts, as_written, strict=True) if a != (b := _sent(text))]
-    assert len(texts) > 500
+    other = [(text, a, b) for text, a in as_written.items() if a != (b := _sent(text))]
+    assert len(as_written) > 500
     assert other == []
 
 

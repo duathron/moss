@@ -343,14 +343,14 @@ RUNS += [
 
 @pytest.mark.parametrize("unit", RUNS)
 def test_a_long_run_of_any_kind_takes_linear_time(unit: str) -> None:
-    text = "a" + (unit * 40_000)[:40_000] + "a"
-    start = time.perf_counter()
+    text = "a" + (unit * 15_000)[:15_000] + "a"
+    start = time.process_time()
     result = send(text)
     assert isinstance(result, Filtered) or result.reason in ("health", "empty")
     small = send("Mika")
     assert isinstance(small, Filtered)
     privacy.restore(small, [(text, 100_000)])
-    assert time.perf_counter() - start < 8
+    assert time.process_time() - start < 1.5
 
 
 def test_many_different_unknown_words_take_linear_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1846,9 +1846,9 @@ def test_several_days_next_to_a_birth_are_hidden() -> None:
     + ["3.4.2019 4 ", "3.4.19-4", "11.10.16-4 ", "/4", "Weg 7/4 "],
 )
 def test_several_days_take_linear_time(unit: str) -> None:
-    started = time.perf_counter()
-    out(unit * (16_000 // len(unit)), names=(MIKA,))
-    assert time.perf_counter() - started < 3
+    started = time.process_time()
+    out(unit * (7_500 // len(unit)), names=(MIKA,))
+    assert time.process_time() - started < 0.8
 
 
 @pytest.mark.usefixtures("real_words")

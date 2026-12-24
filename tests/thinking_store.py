@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from confirm_world import M1, M2, World
 from memory_world import active
 from thinking_world import plan_answer, question, step
 
-from moss import claude, memory, thinking
+from moss import claude, memory, privacy, thinking
 from moss.memory import SHARED, Fact, Plan, Step
 from moss.privacy import Filtered
 
@@ -45,8 +46,22 @@ class Fake:
         return "\n".join([*last.texts, repr(last.ages), repr(last.birthday)])
 
 
+def filtered_once() -> Callable[..., Filtered | privacy.NotSent]:
+    """The shipped filter, asked once for the same arguments. All of them count, and its answer cannot be changed."""
+    once = lru_cache(maxsize=4096)(privacy.outgoing)
+
+    def outgoing(run: str, pieces: Any, *, names: Any, plain_words: Any, **more: Any) -> Filtered | privacy.NotSent:
+        return once(run, tuple(pieces), names=tuple(names), plain_words=tuple(plain_words), **more)
+
+    return outgoing
+
+
 def put_in_place(monkeypatch: pytest.MonkeyPatch) -> Fake:
     made = Fake()
+    # this family sends the same few texts again and again: each is filtered once per test
+    monkeypatch.setattr(privacy, "outgoing", filtered_once())
+    is_health = lru_cache(maxsize=4096)(privacy.is_health)
+    monkeypatch.setattr(privacy, "is_health", lambda text, names: is_health(text, tuple(names)))
     monkeypatch.setattr(thinking, "_ask_claude", made)
     return made
 

@@ -311,6 +311,8 @@ def test_resume_on_a_busy_database_raises_before_any_transaction(tmp_path: Path)
     d.mkdir(mode=0o700)
     c = open_store(d / "m.db")
     c.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
+    assert c.execute("PRAGMA busy_timeout").fetchone() == (5000,)
+    c.execute("PRAGMA busy_timeout = 50")  # nobody has to wait five seconds for the refusal here
     other = sqlite3.connect(d / "m.db", autocommit=True, timeout=0.05)
     other.execute("BEGIN IMMEDIATE")
     with pytest.raises(sqlite3.OperationalError):

@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -139,14 +140,15 @@ def git(repo, *args):
 
 
 def make_repo(tmp_path):
-    repo = tmp_path / "r"
-    repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
-    (repo / "README.md").write_text("a")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "base")
-    git(repo, "checkout", "-q", "-b", "side")
-    return repo
+    made = tmp_path.parent / "made-for-tier"  # one per run and worker, copied for each test
+    if not made.exists():
+        made.mkdir()
+        git(made, "init", "-q", "-b", "main")
+        (made / "README.md").write_text("a")
+        git(made, "add", "-A")
+        git(made, "commit", "-q", "-m", "base")
+        git(made, "checkout", "-q", "-b", "side")
+    return shutil.copytree(made, tmp_path / "r")
 
 
 def test_main_git_path_high(tmp_path, monkeypatch, capsys, _git_env):

@@ -664,11 +664,11 @@ def test_t15_empty_and_all_unknown() -> None:
     ["a", "1", "1a", "a.", "a-", "@", "_", "1.", "Mika ", "Laura kommt am 3.4.2019 ", "Mi-", "\n", " ", "<", "ä"],
 )
 def test_t15_long_text_takes_linear_time(unit: str) -> None:
-    text = (unit * 100_000)[:100_000]
-    start = time.perf_counter()
+    text = (unit * 35_000)[:35_000]
+    start = time.process_time()
     result = send(text)
     assert isinstance(result, Filtered) or result.reason in ("empty", "health")
-    assert time.perf_counter() - start < 12
+    assert time.process_time() - start < 2
 
 
 # ---- T27: a fault inside the filter -----------------------------------------------------------------------------

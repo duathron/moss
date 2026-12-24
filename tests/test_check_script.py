@@ -93,13 +93,31 @@ def assert_failed_at(copy: Path, step: str, workers: int = 2) -> None:
     assert last_line(out) == f"check.sh: FAILED at {step}", out
 
 
+EMPTY_PINS = """import pytest
+
+
+@pytest.mark.parametrize("i", range({count}))
+def test_i(i: int) -> None:
+    pass
+"""
+
+
 @pytest.fixture
 def copy(tmp_path: Path) -> Path:
-    return make_copy(tmp_path / "copy")
+    """A copy whose two pin modules have as many tests as check.sh asks for, but empty ones. The outer run does the
+    real pins, and so does the clean copy; here they would only run again beside every plant."""
+    copy = make_copy(tmp_path / "copy")
+    pins = re.findall(r'"tests\.(test_\w+)":\s*(\d+)', (copy / "scripts/check.sh").read_text())
+    assert len(pins) == 2 and all(int(count) > 80 for _, count in pins)
+    for module, count in pins:
+        (copy / f"tests/{module}.py").write_text(EMPTY_PINS.format(count=count))
+    return copy
 
 
-def test_check_green_on_clean_copy(copy: Path) -> None:
-    rc, out = run_check(copy)
+def test_check_green_on_clean_copy(tmp_path: Path) -> None:
+    rc, out = run_check(copy := make_copy(tmp_path / "copy"))
+    pins = pin_modules(copy)
+    assert len(pins) == 2 and all((copy / pin).read_bytes() == (REPO_ROOT / pin).read_bytes() for pin in pins)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out
 
@@ -318,6 +336,12 @@ def test_check_red_when_a_worker_fails_after_its_last_report(copy: Path, plant: 
 
 def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
     (copy / "tests/test_planted.py").write_text(PLANT_THREAD)
+    # the shipped waits are 5 s for the thread and 10 s for the worker; half a second and one second here
+    conftest = copy / "tests/conftest.py"
+    text = conftest.read_text()
+    assert text.count("\nTHREAD_GRACE = 5.0") == 1
+    conftest.write_text(text.replace("\nTHREAD_GRACE = 5.0", "\nTHREAD_GRACE = 0.5"))
+    plant_conftest(copy, "from xdist.workermanage import NodeManager  # noqa: E402\n\nNodeManager.EXIT_TIMEOUT = 1\n")
     rc, out = run_check(copy)
     assert rc != 0, out
     assert last_line(out) == "check.sh: FAILED at pytest", out

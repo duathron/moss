@@ -31,6 +31,7 @@ class World:
         d.mkdir(mode=0o700, exist_ok=True)
         self.path = d / "m.db"
         self.conn = open_store(self.path)
+        self.conn.execute("PRAGMA synchronous = OFF")  # speed only; `test_store.py` looks after the durability
         self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7351, 'cli', 'local', 'parent')")
         self.conn.execute("INSERT INTO member (id, channel, address, role) VALUES (7352, 'cli', 'other', 'parent')")
         if greeted:

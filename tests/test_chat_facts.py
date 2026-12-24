@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import date, time, timedelta
-from functools import partial
+from functools import cache, partial
 from itertools import pairwise
 from pathlib import Path
 from time import process_time
@@ -1346,6 +1346,7 @@ def written(node: ast.expr) -> str:
     return str(getattr(chat_facts, node.value.id).pattern)
 
 
+@cache  # nobody changes it
 def patterns() -> dict[str, str]:
     """Every pattern in the module, by its name or, inside a function, by its place."""
     found = {name: p.pattern for name, p in vars(chat_facts).items() if isinstance(p, re.Pattern)}
@@ -1460,14 +1461,21 @@ def test_no_call_takes_long_on_a_hostile_text(line: str) -> None:
     for size in (chat_facts.MAX_SENTENCE, 4096):
         texts = sorted(hostile(patterns()[line], size))
         for text in texts[:: max(1, len(texts) // 60)]:
-            for call in (
-                is_command,
-                lambda t: sentence(t, TODAY),
-                *(partial(answer_to, topic, today=TODAY) for topic in TOPICS),
-            ):
-                begin = process_time()
-                call(text)
-                assert process_time() - begin < LIMIT, (line, text[:80])
+            assert slowest_call(text) < LIMIT, (line, text[:80])
+
+
+@cache  # many patterns lead to the same text
+def slowest_call(text: str) -> float:
+    slowest = 0.0
+    for call in (
+        is_command,
+        lambda t: sentence(t, TODAY),
+        *(partial(answer_to, topic, today=TODAY) for topic in TOPICS),
+    ):
+        begin = process_time()
+        call(text)
+        slowest = max(slowest, process_time() - begin)
+    return slowest
 
 
 def test_the_message_that_stopped_moss() -> None:

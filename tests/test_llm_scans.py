@@ -34,6 +34,7 @@ def absolute(node: ast.ImportFrom, package: tuple[str, ...]) -> str | None:
     return f"{base}.{node.module}" if node.module else base
 
 
+@cache  # one plant changes one file, the others need not be read again
 def resolved_imports(source: str, package: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
     """(absolute module, imported names) per import statement."""
     found: list[tuple[str, tuple[str, ...]]] = []
@@ -99,6 +100,7 @@ def test_s3_null_control_every_form_in_every_file_is_found() -> None:
     assert plants >= 100
 
 
+@cache
 def names_as_text(source: str, name: str) -> bool:
     """A string constant that names the module (`import_module("moss.claude")`, `resolve_name("moss.claude:ask")`)."""
     return any(
@@ -612,7 +614,12 @@ def callers(name: str, files: dict[str, tuple[str, tuple[str, ...]]]) -> list[st
 
 
 def shipped() -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Every python file of `src` and `scripts` but `claude.py` itself: path -> (text, package)."""
+    """Every python file of `src` and `scripts` but `claude.py` itself: path -> (text, package). Always a new dict."""
+    return dict(_shipped())
+
+
+@cache
+def _shipped() -> dict[str, tuple[str, tuple[str, ...]]]:
     files = {p.relative_to(SRC).as_posix(): (p.read_text(), package_of(p)) for p in SRC.rglob("*.py") if p != CLAUDE}
     return files | {script_rel(p): (p.read_text(), ()) for p in script_files()}
 
@@ -648,16 +655,22 @@ def changes_claude(text: str, package: tuple[str, ...]) -> bool:
 
 def caller_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     """Every file that reaches `claude.py` without being named, takes more of it than its names, or changes it."""
-    bad = []
-    for rel, (text, package) in files.items():
-        allowed = {f"moss.claude.{name}" for name in CLAUDE_CALLERS.get(rel, frozenset())}
-        taken = from_claude(text, package)
-        if rel in CLAUDE_AS_MODULE and not reached(text, package)[1]["moss.claude"]:
-            taken -= {"moss.claude"}
-        named = all(".".join(name.split(".")[:3]) in allowed for name in taken)
-        if names_as_text(text, "claude") or not named or (taken and changes_claude(text, package)):
-            bad.append(rel)
-    return sorted(bad)
+    return sorted(
+        rel
+        for rel, (text, package) in files.items()
+        if misuses_claude(text, package, CLAUDE_CALLERS.get(rel, frozenset()), rel in CLAUDE_AS_MODULE)
+    )
+
+
+# The scans of one file are kept: a plant changes one file, and the others need not be read again for it.
+@cache
+def misuses_claude(text: str, package: tuple[str, ...], may: frozenset[str], as_module: bool) -> bool:
+    allowed = {f"moss.claude.{name}" for name in may}
+    taken = from_claude(text, package)
+    if as_module and not reached(text, package)[1]["moss.claude"]:
+        taken -= {"moss.claude"}
+    named = all(".".join(name.split(".")[:3]) in allowed for name in taken)
+    return names_as_text(text, "claude") or not named or (bool(taken) and changes_claude(text, package))
 
 
 def measuring_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
@@ -721,14 +734,17 @@ def asks_to_understand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[st
 
     The name of the run as a text, `brain.RUN`, or the list of all runs in `privacy.py`.
     """
-    bad = []
-    for rel, (text, package) in files.items():
-        imported, used = reached(text, package)
-        texts = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant)}
-        names = {"moss.brain.RUN", "moss.privacy.RUNS", "moss.brain.*", "moss.privacy.*"} & (imported | set(used))
-        if rel not in {"brain.py", *FILTER_ONLY} and ("verstehen" in texts or names):
-            bad.append(rel)
-    return sorted(bad)
+    return sorted(
+        rel for rel, (text, package) in files.items() if rel not in {"brain.py", *FILTER_ONLY} and asks(text, package)
+    )
+
+
+@cache
+def asks(text: str, package: tuple[str, ...]) -> bool:
+    imported, used = reached(text, package)
+    texts = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant)}
+    names = {"moss.brain.RUN", "moss.privacy.RUNS", "moss.brain.*", "moss.privacy.*"} & (imported | set(used))
+    return "verstehen" in texts or bool(names)
 
 
 def test_d15_only_the_brain_asks_for_the_run_that_needs_a_release() -> None:
@@ -762,38 +778,39 @@ def releases_by_hand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]
     target of an assignment. `type(engine)(...)` and `engine.__class__` lead to the class too. Reading `released` is
     fine.
     """
-    bad = []
-    for rel, (text, package) in files.items():
-        if rel == "access.py" or rel.startswith("scripts/"):
-            continue
-        tree = ast.parse(text)
-        names = meanings(text, package)[2]
-        notes = [n.annotation for n in ast.walk(tree) if isinstance(n, ast.arg | ast.AnnAssign) and n.annotation]
-        notes += [n.returns for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.returns]
-        in_notes = {id(n) for note in notes for n in ast.walk(note)}
-        own = {"Engine"} if rel == "brain.py" else set()
+    return sorted(
+        rel
+        for rel, (text, package) in files.items()
+        if rel != "access.py" and not rel.startswith("scripts/") and makes_engine(text, package, rel == "brain.py")
+    )
 
-        def is_engine(node: ast.AST, names: dict[str, set[str]] = names, own: set[str] = own) -> bool:
-            if isinstance(node, ast.Attribute):
-                return node.attr == "Engine"
-            found = names.get(node.id, set()) if isinstance(node, ast.Name) else set()
-            return any(f.startswith("moss.") and f.endswith((".Engine", ".*")) for f in found) or (
-                isinstance(node, ast.Name) and node.id in own
-            )
 
-        for n in ast.walk(tree):
-            if (
-                (id(n) not in in_notes and is_engine(n))
-                or (isinstance(n, ast.ImportFrom) and any(x.name == "*" for x in n.names))
-                or (isinstance(n, ast.keyword) and n.arg == "released")
-                or (isinstance(n, ast.Constant) and n.value in ("released", "Engine", "__class__"))
-                or (isinstance(n, ast.Attribute) and n.attr == "released" and not isinstance(n.ctx, ast.Load))
-                or (isinstance(n, ast.Attribute) and n.attr == "__class__")
-                or (isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and ast.unparse(n.func.func) == "type")
-            ):
-                bad.append(rel)
-                break
-    return sorted(bad)
+@cache
+def makes_engine(text: str, package: tuple[str, ...], is_home: bool) -> bool:
+    nodes = list(ast.walk(ast.parse(text)))
+    names = meanings(text, package)[2]
+    notes = [n.annotation for n in nodes if isinstance(n, ast.arg | ast.AnnAssign) and n.annotation]
+    notes += [n.returns for n in nodes if isinstance(n, ast.FunctionDef) and n.returns]
+    in_notes = {id(n) for note in notes for n in ast.walk(note)}
+
+    def is_engine(node: ast.AST) -> bool:
+        if isinstance(node, ast.Attribute):
+            return node.attr == "Engine"
+        found = names.get(node.id, set()) if isinstance(node, ast.Name) else set()
+        return any(f.startswith("moss.") and f.endswith((".Engine", ".*")) for f in found) or (
+            isinstance(node, ast.Name) and node.id == "Engine" and is_home
+        )
+
+    return any(
+        (id(n) not in in_notes and is_engine(n))
+        or (isinstance(n, ast.ImportFrom) and any(x.name == "*" for x in n.names))
+        or (isinstance(n, ast.keyword) and n.arg == "released")
+        or (isinstance(n, ast.Constant) and n.value in ("released", "Engine", "__class__"))
+        or (isinstance(n, ast.Attribute) and n.attr == "released" and not isinstance(n.ctx, ast.Load))
+        or (isinstance(n, ast.Attribute) and n.attr == "__class__")
+        or (isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and ast.unparse(n.func.func) == "type")
+        for n in nodes
+    )
 
 
 def test_d15_only_access_py_makes_an_engine_and_says_released() -> None:
@@ -1221,7 +1238,7 @@ def test_w16_no_script_opens_a_connection_of_its_own() -> None:
 )
 def test_w16_null_control_a_script_with_its_own_call_is_found(plant: str) -> None:
     for path in script_files():
-        assert reaches_around(path.read_text() + "\n" + plant, script_rel(path)) != [], path.name
+        assert reaches_around(path.read_text(), script_rel(path), plant) != [], path.name
     assert reaches_around("import subprocess\n", "scripts/eval_core.py") == ["subprocess"]
     assert reaches_around("import subprocess\n", "scripts/tier.py") == []
 

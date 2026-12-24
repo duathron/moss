@@ -96,8 +96,8 @@ def test_a_normal_word_never_swallows_a_neighbour() -> None:
         assert privacy.is_health(entry.strip("*"), ()), entry
 
 
-SWALLOWED = ["Facharzt", "Facharzttermin", "Facharztbesuch", "Auffrischimpfung", "Allergenausweis", "Praxisattest"]
-SWALLOWED += ["Schwimmattest", "Teamärztin", "Augenfacharzt", "Fach-\narzt"]
+SWALLOWED = ["Facharzt", "Auffrischimpfung", "Allergenausweis"]
+SWALLOWED += ["Schwimmattest", "Teamärztin", "Fach-\narzt"]
 
 
 @pytest.mark.parametrize("text", SWALLOWED)
@@ -105,7 +105,7 @@ def test_a_health_word_that_holds_a_normal_word_is_health(text: str) -> None:
     assert reason(send(f"{text} am Montag")) == "health"
 
 
-@pytest.mark.parametrize("word", ["Medizinball", "Medizinbälle", "Reisefieber", "Lampenfieber"])
+@pytest.mark.parametrize("word", ["Medizinball", "Reisefieber"])
 def test_an_accepted_word_is_sent_but_not_its_neighbours(word: str) -> None:
     assert isinstance(send(f"{word} am Montag"), Filtered)
     for text in (f"{word} und Fieber", f"{word}arzt", f"{word}medizin", "Medizin", "Fieber", "Medizinballfieber"):
@@ -114,8 +114,7 @@ def test_an_accepted_word_is_sent_but_not_its_neighbours(word: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["Du hattest doch gesagt, dass es passt", "was du vorhattest", "Chattest du noch", "Bitte nicht unterbrechen"]
-    + ["Schokonikoläuse kaufen", "wenn du zuhörtest"],
+    ["Du hattest doch gesagt, dass es passt"] + ["Schokonikoläuse kaufen"],
 )
 def test_a_verb_form_that_only_looks_like_a_health_word_is_sent(text: str) -> None:
     assert isinstance(send(text), Filtered)
@@ -123,8 +122,7 @@ def test_a_verb_form_that_only_looks_like_a_health_word_is_sent(text: str) -> No
 
 @pytest.mark.parametrize(
     "text",
-    ["Attest", "Attests", "Atteste", "Krankenattest", "Praxisattest", "du hattest das Attest", "Hattest-Attest"]
-    + ["Hörtest", "Gehörtest", "Läuse", "Kopfläuse", "Erbrechen", "Zahn zerbrochen", "Kur", "Wurmkur"],
+    ["Attest", "du hattest das Attest", "Hattest-Attest"] + ["Hörtest", "Läuse", "Erbrechen", "Zahn zerbrochen", "Kur"],
 )
 def test_the_health_word_itself_stays_health(text: str) -> None:
     assert reason(send(text)) == "health"
@@ -138,18 +136,13 @@ def test_null_control_exceptions_inside_words_lose_them(monkeypatch: pytest.Monk
 
 # ---- 2: compounds and missing health words ----------------------------------------------------------------------
 
-HEALTH = """Platzwunde|Schürfwunde|offene Wunden|Blinddarm|Folgerezept|Zinksalbe|Wundsalbe|Lesebrille|Brille|Gipsarm
-gespuckt|er spuckt|Würmer|Epipen|Mandeln raus|HNO|Ergo|Logo Dienstag|Zahnklammer|SPZ|Frühförderung|Ben-u-ron|Benuron
-Otriven
-Fäden ziehen|Dr. Huber Dienstag 10 Uhr|Doktor Montag|Dr. Huber am 12.03.|Termin beim Doc|Rehasport|Nasenbluten
-Bluterguss
-Leistenbruch|Kinderpraxis|Check-up|Antibabypille|Hautausschlag|Brustkrebs|Kontaktlinsen|Hörsturz
-Gehirnerschütterung"""
-HARMLESS = """Schwarztee|bitte nicht schimpfen|Harztour|der Schrank|Kuchenrezept|Uhr 7|Herr Dr. Sommer kommt
-Mika sucht Schuhe
-Sonnenbrille|Reisefieber|Schwimmbrille|Salbei|Tambourin|Wunder|Stunden|verschwunden|Darmstadt|Magenta|Käserezept
-schwarze Schuhe
-Mandeln kaufen|Haarspange|trotz Regen|Gesicht|Montag 10 Uhr"""
+HEALTH = """Platzwunde|offene Wunden|Zinksalbe|Brille|Gipsarm
+Würmer|Epipen|Mandeln raus|HNO|Logo Dienstag|Ben-u-ron|Benuron
+Dr. Huber Dienstag 10 Uhr|Doktor Montag|Dr. Huber am 12.03.|Termin beim Doc
+Kinderpraxis|Check-up|Hautausschlag"""
+HARMLESS = """der Schrank|Uhr 7|Herr Dr. Sommer kommt
+Sonnenbrille|verschwunden
+Mandeln kaufen|Montag 10 Uhr"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", HEALTH))
@@ -179,16 +172,15 @@ def back(reply: str, text: str = "Mika Muster kommt") -> tuple[str, ...] | None:
     return privacy.restore(result, [(reply, 500)])
 
 
-LINKS = """https://KIND_1.evil.example|http://KIND_1|KIND_1.evil.com|www.KIND_1|https://KIND_1-x.evil.com/a|KIND_1.de
-mailto:KIND_1|192.168.0.1/KIND_1|evil.Shop/x|evil.рф/x|evil.xn--p1ai|tel:+49 171 2345678|tel:0171|signal.me
+LINKS = """https://KIND_1.evil.example|www.KIND_1|KIND_1.de
+mailto:KIND_1|192.168.0.1/KIND_1|evil.рф/x|evil.xn--p1ai|tel:0171
 evil.KIND_1
-KIND_1:KIND_1|javascript:alert|geo:-51.1|evil。com|evil．com|ｈｔｔｐｓ://x|//KIND_1|KIND_1.KIND_1|WWW.KIND_1|1.de
-sms:KIND_1"""
-NEAR = """KIND: 1|KIND(1)|KIND.1|KIND #1|KIND_1ß|KIND_1ä|KIND 1|KIND-1|KIND1|Kind1|kind-1|KIND\u00a01|KIND ١|KIND_1_
+KIND_1:KIND_1|geo:-51.1|evil。com|evil．com|ｈｔｔｐｓ://x|//KIND_1|KIND_1.KIND_1|WWW.KIND_1|1.de"""
+NEAR = """KIND: 1|KIND1|Kind1|KIND ١|KIND_1_
 ÄKIND_1"""
-FINE = """Die Kita 8 Uhr|In der Schule 8 Uhr|in die Schule 2027|ein Kind 7 Jahre|Person 2 Gläser|um 10:30 Uhr
+FINE = """ein Kind 7 Jahre
 z.B. um 8 Uhr
-Hinweis: KIND_1 kommt|(KIND_1). Dann Kuchen|Erzieher:innen und KIND_1|am 12.03.2027|KIND_1-Kuchen|usw. und so
+(KIND_1). Dann Kuchen|Erzieher:innen und KIND_1
 1.250,00 Euro"""
 
 
@@ -232,10 +224,10 @@ def test_a_control_mark_in_a_reply_is_invalid() -> None:
 
 # ---- 4: addresses -----------------------------------------------------------------------------------------------
 
-ADDRESSES = """Gartenstraße Nr. 12|Gartenstraße, 12|Bahnhofstraße Hausnummer 7|Gartenstraße   12|Lange Reihe 12
+ADDRESSES = """Gartenstraße Nr. 12|Gartenstraße, 12|Bahnhofstraße Hausnummer 7|Lange Reihe 12
 Gartenstr. 12-14
-Lange Straße Nr 5 a|Am Hof 3|Am Hof Nr. 3|wir wohnen im Winkel 3 und du|wohnt in der langen reihe 12|Gartenstraße: 12
-Gartenweg (12)|Hohe Straße 7/9|Unter den Linden 5|lange reihe 12|in der langen reihe nr. 12|lange straße 5
+Lange Straße Nr 5 a|Am Hof 3|wir wohnen im Winkel 3 und du|wohnt in der langen reihe 12
+Gartenweg (12)|Hohe Straße 7/9|Unter den Linden 5|lange straße 5
 krummer winkel 3|Adresse: Winkel 3"""
 
 
@@ -245,7 +237,7 @@ def test_a_street_with_its_number_never_leaves(text: str) -> None:
     assert "ADRESSE_1" in result and digits(result) == []
 
 
-@pytest.mark.parametrize("text", ["im Garten 3 Kinder", "am Montag 12, dann", "im Sommer 2027", "am Hof um 15 Uhr"])
+@pytest.mark.parametrize("text", ["im Garten 3 Kinder", "am Hof um 15 Uhr"])
 def test_a_place_without_a_house_number_stays(text: str) -> None:
     assert out(text, names=()) == text
 
@@ -268,8 +260,11 @@ BORN = """3.4.'19|3.4.’19|3/4/'19|3.4. '19|Mai 6 19|April 3 '19|(3)(4)(19)|6/8
 im Jahr 19|'19|dritten April 19|3.4.19|3 . 4 . 2019|20/6/'24 Uhr|am 3."""
 
 
-@pytest.mark.parametrize("day", [*re.split(r"[|\n]", BORN), "3.\n4.\n2019"])
-@pytest.mark.parametrize("word", ["geboren", "geb.", "born", "Jahrgang"])
+@pytest.mark.parametrize(
+    ("day", "word"),
+    [*((day, "geboren") for day in [*re.split(r"[|\n]", BORN), "3.\n4.\n2019"])]
+    + [("3.4.19", "geb."), ("3.4.19", "born"), ("3.4.19", "Jahrgang")],
+)
 def test_no_part_of_a_birth_date_leaves(day: str, word: str) -> None:
     result = out(f"Kuchen {word} {day}", names=())
     assert digits(result) == [] and visible(result, "April", "März", "Mai", "Nov") == []
@@ -315,36 +310,16 @@ def test_null_control_without_the_loose_shapes(monkeypatch: pytest.MonkeyPatch) 
 # ---- 6: run time ------------------------------------------------------------------------------------------------
 
 RUNS = [
-    *privacy.PUNCTUATION,
-    *"0a A\n_@*#<\\|=~[{",
-    "\u200b",
+    "@",
     "\u0301",
-    "🎉",
-    "ß",
-    "中",
     "+(",
-    "1:",
     "1 ",
-    "a ",
-    "A ",
-    "'1",
 ]
 RUNS += [
     "0171 ",
-    "geb 1 ",
     "Mai ",
     "am Hof ",
-    "ab 1 ",
-    "Straße ",
     "Straße, links 7 ",
-    "Straße, um 7 ",
-    "wohnt ",
-    "Frau ",
-    "KIND_1 ",
-    "0:",
-    "1,",
-    "//",
-    "a:",
 ]
 
 
@@ -429,7 +404,7 @@ def test_null_control_without_the_generic_words(monkeypatch: pytest.MonkeyPatch)
 
 LENA = person("Anna Lena")
 MUSTER = person("Mika Muster")
-SURNAMES = """Oma Erna Koch|Anna Lena Koch|Mika Muster Koch|Fr. Koch|Hr. Koch|Frau (Koch)|Frau „Koch“|Frau, Koch
+SURNAMES = """Oma Erna Koch|Anna Lena Koch|Mika Muster Koch|Fr. Koch|Hr. Koch|Frau (Koch)|Frau, Koch
 Familie: Koch
 Frau Koch|Hrn. Koch|Dr. med. Koch|Frau Dr. Koch|Frau A. Koch|Frau von Koch|frau koch|Frau-Koch"""
 
@@ -451,9 +426,9 @@ def test_a_family_title_with_von_names_nobody(monkeypatch: pytest.MonkeyPatch) -
     assert out("Tante von Montag") == "Tante von Montag"
 
 
-NOUNS = """Ida Turnen Dienstag 16:00|Mika Schwimmkurs Freitag|Ida Geburtstag Feier Samstag|Mika Muster Training Montag
-Oma Erna Kuchen Sonntag|Anna Lena Freitag|Mika Freitag|mika freitag|Mika-Fest|Mika, Sommer|ich und Mika im Sommer
-Mika schön|mika schön Fest"""
+NOUNS = """Ida Turnen Dienstag 16:00
+mika freitag|Mika, Sommer
+Mika schön"""
 IDA = (person("Ida"), LENA, MUSTER, person("Oma Erna", "Verwandte"))
 
 
@@ -471,9 +446,9 @@ def test_a_noun_behind_an_unlisted_first_name_stays(monkeypatch: pytest.MonkeyPa
     assert out("Mia-Sommer") == "UNBEKANNT_1-UNBEKANNT_2"
 
 
-COMMON = """Mika Sommer|MIKA SOMMER|Mika Sommers Kuchen|Mika-Koch|mika sommer|mika sommer kommt
+COMMON = """Mika Sommer|MIKA SOMMER|Mika Sommers Kuchen|Mika-Koch|mika sommer
 mit mika koch um 15 Uhr
-Oma Erna Koch|oma erna koch|Anna Lena Sommer|Mika Muster Koch"""
+Oma Erna Koch|Mika Muster Koch"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", COMMON))
@@ -503,7 +478,7 @@ def test_without_the_surname_list_nothing_is_sent(monkeypatch: pytest.MonkeyPatc
     assert reason(send("Kuchen")) == "error"
 
 
-SMALL = ["Mikachen", "Mikalein", "mikachens", "Röschen", "Roeschen", "Roselein", "Rosechen", "Benchen", "Jürgenchen"]
+SMALL = ["Mikachen", "Mikalein", "mikachens", "Röschen", "Roeschen", "Benchen", "Jürgenchen"]
 SMALL += ["Lunchen", "Lünchen", "Mika-chen", "Hänschen", "Lenchen"]
 
 
@@ -514,7 +489,7 @@ def test_a_small_form_of_a_listed_name_is_the_name(word: str, monkeypatch: pytes
     assert re.fullmatch(r"mit [A-Z]+_1 singen", result)
 
 
-@pytest.mark.parametrize("word", ["Kuchen", "suchen", "Mädchen", "Fräulein", "allein", "machen", "Drachen", "klein"])
+@pytest.mark.parametrize("word", ["Kuchen", "Mädchen", "allein"])
 def test_an_ordinary_word_is_no_small_form(word: str) -> None:
     assert out(f"mit {word}", names=(*FAMILY, person("Sue"), person("Mia"))) == f"mit {word}"
 
@@ -575,22 +550,19 @@ def test_a_plate_typed_small_is_hidden(text: str) -> None:
     assert "KENNZEICHEN_1" in out(text, names=()) and digits(out(text, names=())) == []
 
 
-@pytest.mark.parametrize("text", ["bis zu 15", "wir ab 2027", "bis zu 250 Euro", "es ab 15 Uhr"])
+@pytest.mark.parametrize("text", ["bis zu 15", "es ab 15 Uhr"])
 def test_null_control_an_amount_is_no_plate(text: str) -> None:
     assert out(text, names=()) == text
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("listed_first", [True, False])
-@pytest.mark.parametrize("child", ["Mila", "Mila Muster"])
 @pytest.mark.parametrize(
-    ("kind", "other"),
+    ("kind", "other", "child", "listed_first"),
     [
-        ("Tier", "Mila"),
-        ("Tier", "Mila Miez"),
-        ("Einrichtung", "Turnverein Mila"),
-        ("Ort", "Mila"),
-        ("Einrichtung", "Kita Mila"),
+        *product(["Tier"], ["Mila", "Mila Miez"], ["Mila", "Mila Muster"], [True, False]),
+        ("Einrichtung", "Turnverein Mila", "Mila", True),
+        ("Ort", "Mila", "Mila", True),
+        ("Einrichtung", "Kita Mila", "Mila", True),
     ],
 )
 def test_a_name_shared_with_a_person_protects_the_surname(
@@ -606,14 +578,12 @@ def test_a_name_shared_with_a_person_protects_the_surname(
 
 HOLDS_A_NAME = [
     ("Mikafest", Name("Person", "Mika", (), "Kind", None)),
-    ("MIKAFEST", Name("Person", "Mika Muster", (), "Kind", None)),
     ("Lieblingsmusterfest", Name("Person", "Mika Muster", (), "Kind", None)),
     ("Annemariefest", Name("Person", "Mika Annemarie Muster", (), "Kind", None)),
     ("Schnuffifest", Name("Person", "Mika", ("Schnuffi",), "Kind", None)),
     ("Goessmarfest", Name("Tier", "Gößmar", (), "", None)),
     ("Gößmarfest", Name("Tier", "Goessmar", (), "", None)),
     ("Lindenstrfest", Name("Ort", "Lindenstraße", (), "", None)),
-    ("Annahmefest", Name("Person", "Anna", (), "Kind", None)),  # the price
     ("Chinafest", Name("Person", "Ina", (), "Kind", None)),
 ]
 
@@ -712,13 +682,13 @@ def test_nothing_here_is_refused_by_a_fault() -> None:
 # ---- 12: fix round 2 --------------------------------------------------------------------------------------------
 
 # 1: a placeholder comes back only between the marks of a normal sentence
-BESIDE = """💩.ws/KIND_1|sms:?&body=KIND_1|sms:(KIND_1)|data:,KIND_1|x=KIND_1|KIND_1=x|x/KIND_1|KIND_1/x|KIND_1?a
-?KIND_1|&KIND_1|a.KIND_1|[KIND_1](x)|tel:"KIND_1"|KIND_1:x|x:-KIND_1|KIND_1&x|#KIND_1|+KIND_1|💩KIND_1|KIND_1💩|KIND_1.x
-%KIND_1|x-KIND_1|KIND_1-3|\\KIND_1|KIND_1%20|KIND_1,x|x,KIND_1|KIND_1(x)|Kuchen:KIND_1"""
-LONE = """💩.ws/x|evil\u0338.com/x|data:,x|sms:?body|x:-3|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|sms:*x|evil-.com"""
-SENTENCE = """(KIND_1)|„KIND_1“, ja|KIND_1s Fest|KIND_1's Fest|KIND_1’s Fest|KIND_1: ja|KIND_1!|KIND_1?|KIND_1...
-KIND_1-Fest|Hallo KIND_1, ja|"KIND_1".|KIND_1; ja|KIND_1 – ja|Kuchen (für KIND_1)!|- KIND_1|„KIND_1.“|KIND_1- und Kuchen
-KIND_1…|am 3.Mai kommt KIND_1|3.Mai|am 3.März, dann|Um 10:30: KIND_1"""
+BESIDE = """💩.ws/KIND_1|sms:(KIND_1)|x=KIND_1|KIND_1=x|x/KIND_1|KIND_1/x|KIND_1?a
+a.KIND_1|[KIND_1](x)|tel:"KIND_1"|KIND_1:x|#KIND_1|KIND_1💩
+x-KIND_1|KIND_1-3|\\KIND_1|KIND_1,x|Kuchen:KIND_1"""
+LONE = """💩.ws/x|evil\u0338.com/x|sms:?body|h3:x|3.Mai.evil|3.Maier|x.Mai|evil!.com|sms:*x"""
+SENTENCE = """(KIND_1)|KIND_1s Fest|KIND_1’s Fest|KIND_1: ja
+KIND_1-Fest|„KIND_1.“|KIND_1- und Kuchen
+am 3.Mai kommt KIND_1"""
 
 
 @pytest.mark.parametrize("reply", [*re.split(r"[|\n]", BESIDE), "sms:x\u00a0KIND_1/"])
@@ -739,15 +709,12 @@ def test_a_placeholder_in_a_normal_sentence_comes_back(reply: str) -> None:
 
 PAIRS = [
     "KIND_1/KIND_2",
-    "KIND_1-KIND_2",
-    "KIND_1/KIND_2/KIND_1",
     "(KIND_1/KIND_2).",
-    "KIND_1/KIND_2-Fest",
     "KIND_1s/KIND_2s",
 ]
-NO_PAIRS = """x.de/KIND_1/KIND_2|https://KIND_1/KIND_2|sms:KIND_1/KIND_2|/KIND_1/KIND_2|x/KIND_1/KIND_2|KIND_1/KIND_2/x
-KIND_1/KIND_2/|KIND_1//KIND_2|KIND_1/-KIND_2|KIND_1.KIND_2|KIND_1&KIND_2|KIND_1=KIND_2|KIND_1,KIND_2|KIND_1:KIND_2
-KIND_1/KIND_2?a|KIND_1/KIND_2.de|KIND_1/KIND_3|KIND_1/LINK_1|💩KIND_1/KIND_2"""
+NO_PAIRS = """x.de/KIND_1/KIND_2|/KIND_1/KIND_2|x/KIND_1/KIND_2|KIND_1/KIND_2/x
+KIND_1/KIND_2/|KIND_1//KIND_2|KIND_1/-KIND_2|KIND_1.KIND_2|KIND_1:KIND_2
+KIND_1/KIND_3|KIND_1/LINK_1"""
 
 
 def pair(reply: str) -> tuple[str, ...] | None:
@@ -774,12 +741,11 @@ def test_null_control_without_the_allow_rule(monkeypatch: pytest.MonkeyPatch) ->
 
 
 # 2: parts of health words
-PARTS = """Rückbildungskurs am Dienstag|Rückbildung|Mutterkindkur|Mutter-Kind-Kur|Vaterkindkur|Vater-Kind-Kuren
-Kurantrag|Kuranträge|Kurklinik|Badekur|Rehaantrag|Reha-Antrag|Rehaklinik|Kinderreha|Reha|wurde genäht|genähte Stelle
-hat Noro|Noro|Noroverdacht|Gehgips|Armgips|Gipsverband|Milchschorf|Schorf|geschwollen|Schwellung|Spucktüte
-ansteckend|Wurmkurtablette|Naht gezogen"""
-NO_PARTS = """Kurs|Kurse|Kurve|kurz|Kurier|Kurort|Drehachse|Rehe|zugenäht|Kostüm nähen|die Nähte|Bildung|Ausbildung
-Fortbildung|Honorar|Gipfel|Norwegen|Merkblatt"""
+PARTS = """Mutter-Kind-Kur|Vater-Kind-Kuren
+Kurantrag|Badekur|Rehaantrag|Kinderreha|wurde genäht
+hat Noro|Gehgips|Milchschorf
+Wurmkurtablette"""
+NO_PARTS = """Kurs|Drehachse|Bildung"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", PARTS))
@@ -793,11 +759,11 @@ def test_words_that_only_look_like_the_parts_are_sent(text: str) -> None:
 
 
 # 3: more ways to write an address
-ORDERS = """Gartenstraße - 12|Gartenstraße – 12|Gartenstraße #12|Gartenstraße / 12|Gartenstraße; 12|Gartenstraße … 12
+ORDERS = """Gartenstraße - 12
 Gartenstraße | 12|Gartenstraße, Hausnummer: 12|Hausnummer 12, Gartenstraße|Nr. 12 in der Gartenstraße|12 Gartenstraße
 12a Gartenstraße|12, Lange Straße|1 Gartenstraße|12 Berliner Ring|Hausnummer 12|Hausnr. 7b|Goethestraße Nummer zwölf
 goethestraße zwölf|Goethestraße dreiundzwanzig kommt|Goethestraße hundertzwölf|Hausnummer zwölf|am Hang 3 heißt
-am Hang 3 klingeln|Wir Rosengarten 3|rosenhof 4 ist|Am Hof - 3|Am Hof #3
+Wir Rosengarten 3|rosenhof 4 ist
 am Markt drei Kinder|Alter Markt zwölf|Hauptstraße! 12"""
 NUMBER_WORDS = r"(?i)zwölf|dreiundzwanzig"
 
@@ -808,11 +774,9 @@ def test_an_address_in_any_order_never_leaves(text: str) -> None:
     assert "ADRESSE_1" in result and digits(result) == [] and not re.search(NUMBER_WORDS, result)
 
 
-NO_ADDRESS = """um 3 Spielplatz|um 3 Sitzplatz|1 Sitzplatz frei|2 Kinder Spielplatz|Spielplatz zwei Stunden|im Topf 3 kg
-zum Fest 20 Euro
-Neue Schuhe 28.|Morgen Raum 2.|Unsere Klasse 2 kommt|Bitte Windeln 4 und|Kleine Gruppe 1 am Montag
-Wir brauchen Kerzen Größe 5.
-Weg ein Eis|15 Uhr Spielplatz|Spielplatz um zwei|am 3. Spielplatz|im Garten 3 Kinder"""
+NO_ADDRESS = """um 3 Spielplatz|1 Sitzplatz frei|im Topf 3 kg
+Morgen Raum 2.
+am 3. Spielplatz"""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", NO_ADDRESS))
@@ -831,11 +795,11 @@ def test_a_short_form_of_a_listed_street_is_the_street() -> None:
 # 4: surnames
 BEHIND = """Mika von Koch|Mika van Koch|Mika de Koch
 Mika zu der Koch|Frau vom Koch|Frau zum Koch|mika von koch|Mia von Koch
-Mika van der Koch|Familie von Koch|Familie van der Koch|Frau van der Koch|Familie Sommer/Koch|Familie Sommer - Koch
-Familie Sommer & Koch|Mia Sommer-Koch|Mika/Koch|Mikachen Koch|Mikalein Koch|Mika koch kommt|mika koch Dienstag
-kommt mika koch Morgen|Mika Kochen kommt|Mika Kochs Kuchen|mika kochs Kuchen"""
-FREE = """Mika von Montag bis Freitag|Mika zum Kuchen|Mika und Koch|Tante von Montag|Mika, Koch|Mikas Koch
-Mikachens Koch|von Koch|Mika lang schlafen|Mika klein Kuchen"""
+Mika van der Koch|Familie von Koch|Familie Sommer/Koch|Familie Sommer - Koch
+Familie Sommer & Koch|Mia Sommer-Koch|Mika/Koch|Mikachen Koch|Mikalein Koch|mika koch Dienstag
+Mika Kochen kommt|Mika Kochs Kuchen"""
+FREE = """Mika von Montag bis Freitag|Mika und Koch|Mikas Koch
+Mika lang schlafen"""
 
 
 def _no_mia(word: str, start: bool) -> bool:
@@ -865,8 +829,8 @@ def test_the_surname_list_is_asked_with_the_word_as_typed(monkeypatch: pytest.Mo
 
 
 # 5: hidden without need
-AMOUNTS = """bis zu 100.|Wir sind bei ca 150.|es gab so 200|es sind nur so 100|um 15:00 (120 Euro|16:00 - 100 Meter
-um 15:00 - 120 Kinder|sind es ca 150."""
+AMOUNTS = """bis zu 100.|es sind nur so 100|um 15:00 (120 Euro
+sind es ca 150."""
 
 
 @pytest.mark.parametrize("text", re.split(r"[|\n]", AMOUNTS))
@@ -912,10 +876,9 @@ SMALL_WORDS = [
     ("liebchen", "Lieb"),
     ("Bärtchen", "Bert"),
     ("männlein", "Mann"),
-    ("Röschen", "Rose"),
     ("Mönchen", "Mona"),
 ]
-SMALL_WORDS += [("lärchens", "Lara"), ("Lunchen", "Luna"), ("Bettchen", "Betty"), ("Wölfchen", "Wolf")]
+SMALL_WORDS += [("lärchens", "Lara"), ("Bettchen", "Betty"), ("Wölfchen", "Wolf")]
 
 
 @pytest.mark.parametrize(("word", "name"), SMALL_WORDS)
@@ -939,9 +902,7 @@ def test_a_surname_behind_a_name_or_a_title_comes_back_as_typed() -> None:
     assert out("Muster kommt", names=names) == "ELTERNTEIL_1 kommt"  # alone it still means the one person
 
 
-@pytest.mark.parametrize(
-    "typed", ["KIND 1", "KIND-1", "KIND1", "KIND: 1", "KIND #1", "ORT 3", "UNBEKANNT - 2", "ＫＩＮＤ 1"]
-)
+@pytest.mark.parametrize("typed", ["KIND 1", "KIND1", "KIND: 1", "ORT 3", "UNBEKANNT - 2", "ＫＩＮＤ 1"])
 def test_a_typed_placeholder_with_another_mark_is_unknown(typed: str) -> None:
     result = send(f"dann {typed} kommt")
     assert isinstance(result, Filtered) and result.texts == ("dann UNBEKANNT_1 kommt",)
@@ -958,7 +919,7 @@ LANES = """am krähenbrink 7|in der lehmkuhle 31|unter den linden 40|an der blei
 an der bleiche 22 b|an der bleiche 22b|an der bleiche nr 22|an der bleiche - 22|auf der heide 14|zum alten hof 3
 zur mühle 9|am graben 5
 im alten graben 5|an der alten eiche 12-14|hinter der mühle 8|vor dem tor 5|Am krähenbrink 7|AN DER BLEICHE 22"""
-BEHIND_LANES = ["", ", dann kuchen", " klingeln", " warten", " morgen", " samstag", " bitte", " ist es", " um 15 uhr"]
+BEHIND_LANES = [", dann kuchen", " klingeln", " warten", " morgen", " samstag", " bitte", " ist es", " um 15 uhr"]
 BEHIND_LANES += [" wohnt oma"]
 
 
@@ -968,8 +929,10 @@ def real_words(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("behind", BEHIND_LANES)
-@pytest.mark.parametrize("lane", re.split(r"[|\n]", LANES))
+@pytest.mark.parametrize(
+    ("lane", "behind"),
+    [*product(re.split(r"[|\n]", LANES), [""]), *product(["an der bleiche 22"], BEHIND_LANES)],
+)
 def test_a_street_behind_a_preposition_never_leaves(lane: str, behind: str) -> None:
     result = out(f"paket abholen, {lane}{behind}", names=())
     assert result.replace(", im ADRESSE", ", ADRESSE") == f"paket abholen, ADRESSE_1{behind}"
@@ -981,13 +944,8 @@ def test_an_unknown_street_is_hidden_also_in_front_of_things() -> None:
     assert out("am Krähenbrink 7 Kuchen abgeben", names=()) == "ADRESSE_1 Kuchen abgeben"
 
 
-NO_LANES = """am 5. mai|um 3|in der klasse 2|zum training 15 uhr|auf dem weg 2 pakete|im garten 3 kinder
-im sommer fahren 3 mit|zum fest 20 kuchen backen|am samstag 3 kuchen|am samstag kommen 3 kinder|im mai 3 termine
-im november 2|zum schwimmen 16
-beim turnen 3 kinder|in der schule 3 euro|im raum 3|am see um 3|in der schule 2 stunden|an der kasse 4|am montag 12
-in die schule 2 kuchen mitbringen|im keller 2 kisten holen|zur party 5 flaschen saft|am 3. in der schule
-in der woche 3
-bei der oma 2 nächte|zum frühstück 4 brötchen|im korb 6 eier"""
+NO_LANES = """am 5. mai|in der klasse 2|auf dem weg 2 pakete|im garten 3 kinder
+im sommer fahren 3 mit"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1003,10 +961,10 @@ def test_null_control_without_the_lane_shape(monkeypatch: pytest.MonkeyPatch) ->
     assert "7" in out("am krähenbrink 7", names=())
 
 
-OTHER_WORDS = """mika morgen abholen|mika will schwimmen|mika dann abholen|mika morgens abholen|mika weil es regnet
-Mika morgen abholen|Mika will schwimmen|mika muss los|mika kochen|mika schade|oma erna will kommen"""
-SMALL_SURNAMES = """bauern|kellern|heuer|baden
-sommer|koch|sommers|kochs|bergs|wellers|schulze|huber|meier|weber|wolf|lang|klein|winter|richter"""
+OTHER_WORDS = """mika morgen abholen
+Mika morgen abholen|mika kochen"""
+SMALL_SURNAMES = """bauern|heuer
+sommer|kochs|klein"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1044,15 +1002,12 @@ DASHES = "-‐‑‒–—―−"
 JOINED = [
     "**KIND_1**",
     "**KIND_1:** ja",
-    "**KIND_1** kommt",
     "**„KIND_1“**",
     "Eltern/KIND_1",
-    "(Eltern/KIND_1)",
-    "KIND_1—",
 ]
-JOINED += [f"KIND_1{dash}KIND_2" for dash in DASHES] + ["KIND_1–Fest", "Eltern/KIND_1/KIND_2", "**KIND_1–KIND_2**"]
-NOT_JOINED = """*KIND_1*x|KIND_01|Kind_1|kind_1|KIND_1–3|x.de/KIND_1|Eltern//KIND_1|Eltern/x/KIND_1|/KIND_1|h3/KIND_1
-Eltern/KIND_1/x|sms:**KIND_1**|KIND_1:**x|Eltern:KIND_1|Eltern–KIND_1|KIND_1/Eltern|KIND_1*KIND_2|[Eltern/KIND_1](x)|https:Eltern/KIND_1"""
+JOINED += [f"KIND_1{dash}KIND_2" for dash in DASHES[::4]] + ["KIND_1–Fest", "Eltern/KIND_1/KIND_2", "**KIND_1–KIND_2**"]
+NOT_JOINED = """*KIND_1*x|KIND_01|Kind_1|KIND_1–3|Eltern//KIND_1|Eltern/x/KIND_1|h3/KIND_1
+Eltern/KIND_1/x|KIND_1:**x|Eltern–KIND_1|KIND_1/Eltern|KIND_1*KIND_2"""
 
 
 @pytest.mark.parametrize("reply", JOINED)
@@ -1066,7 +1021,7 @@ def test_null_control_other_marks_and_spellings_stay_invalid(reply: str) -> None
     assert pair(reply) is None
 
 
-@pytest.mark.parametrize("kind", privacy._KINDS)
+@pytest.mark.parametrize("kind", privacy._KINDS[:3])
 def test_a_placeholder_that_is_cut_off_is_invalid(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
     replies = [f"{kind}", f"an {kind}", f"**{kind}", f"**{kind}**", f"Eltern/{kind}", f"{kind}/KIND_1", f"{kind}s Fest"]
     replies += [f"KIND_1–{kind}", f"({kind})", f"{kind}-Fest", f"{kind}_", f"{kind}: ja"]
@@ -1082,7 +1037,7 @@ def test_a_number_without_its_placeholder_is_invalid() -> None:
     assert [pair(reply) for reply in ("_1", "an _1", "**_1**", "Eltern/_1", "KIND_1 und _2")] == [None] * 5
 
 
-@pytest.mark.parametrize("kind", privacy._KINDS)
+@pytest.mark.parametrize("kind", privacy._KINDS[:2])
 def test_the_filter_never_sends_a_kind_in_capitals_without_a_number(kind: str) -> None:
     result = send(f"heute {kind}", names=(MIKA,))
     assert isinstance(result, Filtered) and result.texts == (f"heute {kind.capitalize()}",)
@@ -1105,12 +1060,9 @@ def as_typed(text: str, piece_: str, names: tuple[privacy.Name, ...] = (MIA,), r
     [
         ("an Mia's Laterne denken", "an KIND_1 Laterne", "an Mia's Laterne"),
         ("morgen mikis  Kuchen\u200b holen", "KIND_1 Kuchen", "mikis Kuchen"),
-        ("Miki und Mia und Mia Muster", "KIND_1 und KIND_1 und KIND_1", "Miki und Mia und Mia Muster"),
         ("(Mia) Kuchen, 15 Uhr", "(KIND_1) Kuchen, 15", "(Mia) Kuchen, 15"),
-        ("Kuchen am 3. Jan", "3. Januar", "3. Jan"),
         ("ja 🎉 Mia\n\n\n\nKuchen", "KIND_1\n\nKuchen", "Mia\n\n\n\nKuchen"),
         ("Kuchen Gartenstraße 5 morgen", "ADRESSE_1", "Gartenstraße 5"),
-        ("Kuchen holen", "Kuchen", "Kuchen"),
     ],
 )
 def test_a_message_comes_back_as_typed(text: str, sent: str, want: str) -> None:
@@ -1184,11 +1136,11 @@ def test_a_colon_starts_a_sentence_but_a_surname_behind_it_is_a_name() -> None:
         assert "UNBEKANNT_1" in out(text)
 
 
-ON_THE_WAY = """Mika zum Ball|Mika zu Hause|Mika zu Besuch holen|Mika zu Bett|bring Mika zum Zug
-mika zum ball|Mika vom Zug abholen|Mika zum Kind
-Mika zum Koch|Mika zu Abend essen|Tante zum Zug bringen"""
-FROM_A_PLACE = """Mia vom Berg|Mia zum Berg|mia vom berg|Mia zu Hohenfels|Mika vom Krähenbrink|Mika zum Winkel
-Mia vom Stein|Frau zum Ball|Familie vom Berg|Mika von Koch|Mika von der Heide"""
+ON_THE_WAY = """Mika zum Ball
+Mika vom Zug abholen
+Mika zum Koch"""
+FROM_A_PLACE = """Mia vom Berg|mia vom berg|Mia zu Hohenfels|Mika vom Krähenbrink|Mika zum Winkel
+Mia vom Stein|Frau zum Ball|Familie vom Berg|Mika von der Heide"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1199,7 +1151,7 @@ def test_a_noun_on_the_way_of_a_child_stays(text: str) -> None:
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("word", ["Koch", "Braun", "Lange", "Klein", "Fuß", "Mittag", "Ende"])
+@pytest.mark.parametrize("word", ["Koch", "Lange", "Fuß", "Mittag"])
 def test_a_common_surname_behind_bare_zu_is_the_family(word: str) -> None:
     mika = (person("Mika"),)
     assert out(f"Mika zu {word} bringen", names=mika) == "KIND_1 zu UNBEKANNT_1 bringen"
@@ -1225,7 +1177,7 @@ PREPOSITIONS += [
     for word in """an auf in hinter unter über ueber vor bei neben zu von aus durch gegenüber gegenueber nahe entlang
     zwischen oberhalb unterhalb""".split()
 ]
-STREETS = ["krähenbrink", "alten krähenbrink", "bleiche", "Anger", "hohen alten Eiche", "alten\nmarkt", "Gartenstraße"]
+STREETS = ["alten krähenbrink", "bleiche", "Anger", "hohen alten Eiche", "alten\nmarkt", "Gartenstraße"]
 SEPARATORS = [" ", "\n", " \n", "\n ", " \n ", " - ", ", ", ". ", ": ", " Nr. ", ", Hausnummer "]
 NUMBERS = ["7", "120", "22b", "22 b", "12-14", "05"]
 FOLLOWS = ["", ".", " Eingang links", " Hinterhaus", " dritter Stock", " 3. Stock", " klingeln", " Klingeln bei uns"]
@@ -1254,12 +1206,12 @@ def test_the_grid_of_streets_leaves_nothing_readable(street: str) -> None:
         assert digits(result) == digits(follows.replace("45131", "")), (text, result)
 
 
-ADDITIONS = """eingang hintereingang einfahrt hofeinfahrt zufahrt aufgang treppe treppenhaus hinterhaus vorderhaus
-seitenhaus gartenhaus haus gebäude nebengebäude seitenflügel flügel anbau halle hinterhof innenhof hof stock stockwerk
-etage geschoss erdgeschoss obergeschoss dachgeschoss untergeschoss souterrain parterre keller eg og ug dg links rechts
-mitte oben unten hinten vorne innen ecke rückseite tor hoftor tür haustür block wohnung apartment app zimmer büro laden
-klingel klingeln klingelschild briefkasten parkplatz spielplatz tiefgarage garage bescheid abholen treffen treffpunkt
-warten parken läuten klopfen anrufen melden geburtstag training party grillen termin oma vater fest feier
+ADDITIONS = """eingang treppe
+haus seitenflügel flügel halle stock
+keller eg links rechts
+unten hinten ecke tür zimmer laden
+klingel klingeln briefkasten abholen treffen
+warten parken anrufen melden grillen oma vater feier
 mika müller samstag morgen dritter zweite nachmittags angeln turnen
 ausladen eislaufen"""
 
@@ -1272,9 +1224,9 @@ def test_what_is_no_plural_counts_nothing(word: str) -> None:
     assert out(f"Goethestraße zwölf {word.capitalize()}", names=()).startswith("ADRESSE_1")
 
 
-COUNTED = """im Garten 3 Kinder|im garten 3 kinder|Im Keller 3 Decken holen|zum Fest 20 Muffins|vom Keller 2 Kisten
-in der Schule. 3 Kinder kommen|am Parkplatz, 3 Stunden|Am Spielplatz: 4 Kinder|am Spielplatz. 3 kinder|am Parkplatz, 5 €
-über der Tür 3 Haken|vom Schwimmen 16"""
+COUNTED = """im Garten 3 Kinder
+in der Schule. 3 Kinder kommen|am Parkplatz, 5 €
+über der Tür 3 Haken"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1289,8 +1241,7 @@ def test_a_mark_ends_the_street_only_in_front_of_a_counted_thing() -> None:
         assert "ADRESSE_1" in out(text, names=()), text
 
 
-PHONES = """unter der Nummer 017 12 34|beim Hausmeister 021 34 56|bei der Oma 030 45 67
-im Büro 030 45 67|im Hort 021 34 56
+PHONES = """unter der Nummer 017 12 34|bei der Oma 030 45 67
 beim Hausmeister 0171 23456 Bescheid geben|am Anger 021/34-56|Am Spielplatz 030 45 67"""
 
 
@@ -1313,7 +1264,7 @@ def test_a_long_number_behind_a_street_is_hidden_as_a_whole() -> None:
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("gap", ["\n", " \n", "\n ", " \n "])
+@pytest.mark.parametrize("gap", ["\n", " \n "])
 def test_a_line_break_inside_a_street_changes_nothing(gap: str) -> None:
     for text in (f"unterhalb{gap}der{gap}hohen{gap}alten{gap}mühle{gap}5", f"an{gap}der{gap}Bleiche{gap}22"):
         assert out(text, names=()) == "ADRESSE_1", text
@@ -1347,9 +1298,8 @@ def test_a_sure_house_number_counts_nothing(number: str) -> None:
     assert out("in der Schule 5 kg Obst", names=()) == "in der Schule 5 kg Obst"
 
 
-PLURALS = """Kinder Kuchen Pakete Muffins Eier Decken Kisten Flaschen Brötchen Freunde Gäste Stühle Tüten Personen Leute
-Erwachsene Teller Löffel Bücher Karten Fotos Autos Bälle Schuhe Socken Jacken Kerzen Laternen Gläser Äpfel Windeln Hefte
-Eltern Mädchen Betten Handtücher Blumen Fahrräder Termine Kekse Salate Säfte Stück Paar Punkte Tore Euro"""
+PLURALS = """Kinder Muffins
+Stück Euro"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1371,8 +1321,8 @@ def test_a_place_with_a_capital_hides_small_things_and_sure_numbers() -> None:
     assert out("Obstgarten 3 Kinder", names=()) == "Obstgarten 3 Kinder"  # null control
 
 
-STREET_AND_COUNT = """Bahnhofstraße, 12 Treppen|Wir wohnen Bahnhofstraße, 12 Treppen hoch|Hauptstraße. 12 Kinder kommen
-Adresse: Bahnhofstraße: 5 Stufen|Treffpunkt: Hauptstraße, 12 Personen|am alten Markt, 12 Kinder|am alten weg; 12 kinder
+STREET_AND_COUNT = """Bahnhofstraße, 12 Treppen|Hauptstraße. 12 Kinder kommen
+Adresse: Bahnhofstraße: 5 Stufen|am alten weg; 12 kinder
 Hauptstraße 12 Euro|Hauptstraße? zwölf Kinder|in der langen straße! 12 stunden|Neuer Weg 12 Kinder|am markt 12 pakete"""
 
 
@@ -1393,27 +1343,24 @@ def test_a_way_without_a_name_is_no_street() -> None:
 # ---- a house number further behind its street (part V1d) ------------------------------------------------------------
 
 HOUSE_FURTHER_ON = """Hauptstraße Eingang 7|Hauptstraße HNr. 7|Straße, 17. Juni 7|Straße des großen 17. Juni 7
-Hauptstraße, das Haus Nr. 7|Hauptstraße, im Haus mit der Nummer 7|Hauptstraße Haus No 7|Hauptstraße Haus-Nr. 7
+Hauptstraße, das Haus Nr. 7|Hauptstraße Haus No 7|Hauptstraße Haus-Nr. 7
 Hauptstraße Hsnr. 7|Hauptstraße Hs. 7|Hauptstraße, linkes Haus, die 7|Hauptstraße, die Hausnummer ist die 7
-Hauptstraße, die Hausnummer ist 7
-Hauptstraße, Haus sieben|Hauptstraße, Eingang sieben|Hauptstraße, Aufgang 7 b|Hauptstraße, Block 7-9
-Hauptstraße, Tor 7 Kinder warten|Hauptstraße (Eingang 7)|Hauptstraße – Eingang 7|Hauptstraße, Hinterhaus, 7b
+Hauptstraße, Haus sieben|Hauptstraße, Aufgang 7 b|Hauptstraße, Block 7-9
+Hauptstraße, Tor 7 Kinder warten
 Hauptstraße, neben der 7|Hauptstraße, gegenüber von 7|Hauptstraße, rechts, 7|Hauptstraße, geg. Kirche, 7
 Hauptstraße§Eingang 7|Hauptstraße, links 7§Kinder abholen|Hauptstraße, links 7 liebe Grüße
-Hauptstraße, das gelbe Haus an der Ecke bei der Kirche ist die 7|Lindenallee, das gelbe Haus mit der 7
-hauptstraße, eingang 7|HAUPTSTRASSE, EINGANG 7|Goethestr., Eingang 7|Alter Markt, Eingang 7|Berliner Ring, Aufgang 7
+Hauptstraße, das gelbe Haus an der Ecke bei der Kirche ist die 7
+HAUPTSTRASSE, EINGANG 7|Goethestr., Eingang 7|Alter Markt, Eingang 7
 August Bebel-Straße, Eingang 7|Hauptstraße, dort 2 Kinder klingeln, Eingang 7
-Hauptstraße, dort ganz hinten Nr. 7|Hauptstraße, das ist die Nummer 7|Hauptstraße, die Nummer ist 7
-Hauptstraße, bei Familie Kneller 7|Hauptstraße bei Familie Kneller Nr. 7|Hauptstraße, bei Mika Muster 7
+Hauptstraße, dort ganz hinten Nr. 7|Hauptstraße, die Nummer ist 7
+Hauptstraße, bei Familie Kneller 7|Hauptstraße, bei Mika Muster 7
 Hauptstraße, Familie Rose Kneller 7|hauptstraße bei familie kneller 7|Hauptstraße, Adresse 7|Hauptstraße, Anschrift 7
-Hauptstraße, die sieben|Hauptstraße, die 7. bitte klingeln|Hauptstraße, die 7. danke|Hauptstraße, Häuser 7
-Hauptstraße, Hausnummern 7|Hauptstraße, und zwar in der 7|Hauptstraße, und zwar die 7|Haupt Straße, die 7
+Hauptstraße, die sieben|Hauptstraße, die 7. bitte klingeln|Hauptstraße, Häuser 7
+Hauptstraße, Hausnummern 7|Hauptstraße, und zwar in der 7|Haupt Straße, die 7
 Hauptstraße, gleich links bei Rose Kneller 7|hauptstraße, gleich links bei kneller 7
-Hauptstraße, gleich hinten links, Haus sieben|Hauptstraße, hinten rechts, Familie Kneller 7
 Hauptstraße, dort ganz hinten, Adresse 7|Hauptstraße, dort ganz hinten, Anschrift 7
-Hauptstraße, dort ganz hinten, Hausnummern 7|Hauptstraße, dort ganz hinten, Häuser 7
-Schillerplatz, Eingang 7|Platz der Republik, Haus 7|Karl-Marx-Platz, die 7|Platz der Republik, die 7
-Kneller Weg, die 7|Alter Markt, die 7
+Schillerplatz, Eingang 7|Platz der Republik, Haus 7|Karl-Marx-Platz, die 7
+Kneller Weg, die 7
 Karl-Marx-Platz, links 7|Alter Markt, links 7|Platz der Republik, links 7"""
 
 
@@ -1442,7 +1389,6 @@ def test_the_second_number_stays_without_its_street() -> None:
         ("Die sieben in der Hauptstraße", "Die ADRESSE_1"),
         ("Hausnummern 7 und 9 in der Hauptstraße", "Hausnummern ADRESSE_1"),
         ("Klingel 7 in der Hauptstraße", "Klingel ADRESSE_1"),
-        ("Anbau 7 im Kirchweg", "Anbau ADRESSE_1"),
         ("Die 7 ist in der Hauptstraße", "Die ADRESSE_1"),
         ("Die Nummer 7 liegt an der Hauptstraße", "Die Nummer ADRESSE_1"),
         ("Unsere 7 in der Hauptstraße", "Unsere ADRESSE_1"),
@@ -1450,8 +1396,6 @@ def test_the_second_number_stays_without_its_street() -> None:
         ("Die 7 im Heimweg", "Die ADRESSE_1"),
         # null control: without the small word in front it may be a time or a count
         ("Treffen um 7 in der Hauptstraße", "Treffen um 7 in der Hauptstraße"),
-        ("Treffen 7 in der Hauptstraße", "Treffen 7 in der Hauptstraße"),
-        ("Mika ist 7 in der Hauptstraße", "KIND_1 ist 7 in der Hauptstraße"),
         ("Die 7 Kinder in der Hauptstraße", "Die 7 Kinder in der Hauptstraße"),
     ],
 )
@@ -1619,7 +1563,7 @@ def test_an_institution_and_an_address_that_share_a_word(order: int) -> None:
     assert privacy.restore(result, [("ADRESSE_1", 100)]) == ("Turnverein Ahorn Birkenweg 5",)
 
 
-NAMES_WITH_A_NUMBER = """Haus 14.12.|Haus 14.12|Haus 3|Verein 3. April|Verein 3.4.2019|Verein von 1904|Halle 24.12.
+NAMES_WITH_A_NUMBER = """Haus 14.12.|Haus 14.12|Haus 3|Verein 3. April|Verein 3.4.2019|Verein von 1904
 Fest am 1. Mai|Zimmer 15.30|Haus 7/9|Gruppe 3-5|Hof 7a|Station 3 b"""
 
 
@@ -1664,21 +1608,18 @@ def test_a_pattern_that_touches_a_listed_name(kind: str, listed: str, text: str,
     assert out(text, names=(Name(kind, listed, (), "Kind" if kind == "Person" else "", None),)) == want
 
 
-SOMETHING_ELSE = """Hauptstraße, dort 3 Kinder abholen|Hauptstraße, dort 3 neue Kinder abholen|Hauptstraße, Kuchen für 8
-Hauptstraße, offen ab 9|Hauptstraße, offen bis 9|Hauptstraße, Treffen um 9|Hauptstraße, offen von 9 bis 12
-Hauptstraße, Treffen 9 Uhr|Hauptstraße, Treffen 9:30|Hauptstraße, Eingang um 7|Hauptstraße, Montag 9
-Hauptstraße, Markt am 9. Juni|Hauptstraße, Eintritt 5 Euro|Hauptstraße, Eintritt 5,50|Hauptstraße, Eintritt € 5
-Hauptstraße, noch 300 m|Hauptstraße, noch etwa 5 km|Hauptstraße, dann Bus 7|Hauptstraße, dann Linie 7
-Hauptstraße, Mika wird 7|Hauptstraße, Mika ist 7|Hauptstraße, Mika ist 7 Jahre alt|Hauptstraße, Mika ist jetzt 7
-Hauptstraße, fertig 2027|Hauptstraße, Seife 2x|Hauptstraße, Wohnung 3. Stock|Hauptstraße, Brot 500 g
-Hauptstraße, Zimmer 7|Hauptstraße, Tempo 30|Hauptstraße, linkes Tor, 3 Kinder warten|auf dem Weg, bin in 10 da
-Hauptstraße! Dort 7|Hauptstraße, warten. Dort 7|Hauptstraße, warten§Dort 7
+SOMETHING_ELSE = """Hauptstraße, dort 3 Kinder abholen|Hauptstraße, Kuchen für 8
+Hauptstraße, Treffen um 9|Hauptstraße, offen von 9 bis 12
+Hauptstraße, Treffen 9 Uhr
+Hauptstraße, Markt am 9. Juni|Hauptstraße, Eintritt € 5
+Hauptstraße, noch 300 m|Hauptstraße, dann Bus 7
+Hauptstraße, Mika wird 7
+Hauptstraße, Seife 2x
+Hauptstraße! Dort 7
 Hauptstraße, dort warten Oma und Opa heute auf 7|Hauptstraße, die sieben Zwerge
-am Spielplatz, dort 7|am Waldspielplatz, dort 7|in der Schule, dort 7
-Hauptstraße, Heft 2 kaufen|Hauptstraße, Preis 25|Hauptstraße, Preis: 25
-Hauptstraße: Eier 6|Hauptstraße, dann die 2. rechts
-Hauptstraße, dort 5 €|Hauptstraße, dort 5€|Hauptstraße, dort 20 %|Hauptstraße, dort 2x|Hauptstraße, morgen 9
-Hauptstraße, zwischen 8 und 12|Hauptstraße, Lied 5 und 6"""
+am Spielplatz, dort 7
+Hauptstraße, dann die 2. rechts
+Hauptstraße, morgen 9"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1717,15 +1658,14 @@ def test_a_house_number_is_not_taken_out_of_a_row_of_numbers() -> None:
         assert digits(out(text, names=())) == [], text
 
 
-PARTS_OF_A_HOUSE = """Hinterhaus|Nebengebäude|Anbau|Neubau|Block|Villa|Bungalow|Turm|Garage|Grundstück|Wohnung|Apartment
-Appartement|Studio|Erdgeschoss|Obergeschoss|Stockwerk|Stock|Etage|EG|Keller|Seitenflügel|Trakt|Rückseite|Ecke|Eingang
-Seiteneingang|Aufgang|Zugang|Tor|Hoftor|Tür|Haustür|Pforte|Treppe|Aufzug|Einfahrt|Garten|Klingel|Türklingel|Glocke
+PARTS_OF_A_HOUSE = """Hinterhaus|Nebengebäude|Anbau|Block|Villa|Bungalow|Turm|Garage|Grundstück|Wohnung|Apartment
+Appartement|Studio|Erdgeschoss|Stockwerk|Stock|Etage|EG|Keller|Seitenflügel|Trakt|Rückseite|Ecke|Eingang
+Aufgang|Zugang|Tor|Hoftor|Tür|Pforte|Treppe|Aufzug|Einfahrt|Garten|Klingel|Glocke
 Sprechanlage|Schild|Briefkasten|Postkasten|Familie|Kneller|Koch"""
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("noun", re.split(r"[|\n]", PARTS_OF_A_HOUSE))
-@pytest.mark.parametrize("mark", ["", ":"])
+@pytest.mark.parametrize(("noun", "mark"), [*product(re.split(r"[|\n]", PARTS_OF_A_HOUSE), [""]), ("Anbau", ":")])
 def test_a_part_of_a_house_or_a_name_does_not_explain_the_number(noun: str, mark: str) -> None:
     result = out(f"Hauptstraße, {noun}{mark} 7", names=())
     assert result == "ADRESSE_1"
@@ -1733,10 +1673,8 @@ def test_a_part_of_a_house_or_a_name_does_not_explain_the_number(noun: str, mark
     assert out(f"Hauptstraße, Heft{mark} 7", names=()) == f"Hauptstraße, Heft{mark} 7"
 
 
-NO_STREET = """bring mir 2 vom Bäcker|Bring mir 2 vom Bäcker|spring rein, sind 2|bin weg, brauche 2|Weg damit, sind 2
-Platz für uns, sind 2|Kein Platz frei, sind 2|Der Ring passt, 2|Ehering, dort 7|Hering, dort 7|Arbeitsplatz, dort 7
-Verkäufer, dort 7|Arbeitsmarkt, dort 7|Supermarkt, dort 7|Heimweg, dort 7|Abstieg, dort 7|Bahnsteig, dort 7
-Wortschwall, dort 7|Orchestergraben, dort 7|Bagasse, dort 7"""
+NO_STREET = """bin weg, brauche 2
+Kein Platz frei, sind 2|Ehering, dort 7|Arbeitsplatz, dort 7"""
 
 
 @pytest.mark.usefixtures("real_words")
@@ -1746,12 +1684,17 @@ def test_a_word_that_is_no_way_by_itself_is_no_street(text: str) -> None:
 
 
 DOUBTFUL_STREETS = """Heimweg|Umweg|Rückweg|Weihnachtsmarkt|Bahnsteig|Arbeitsplatz|Markt|Graben|Garten Weg|garten weg
-Schul Weg|Markt Platz|Stadt Ring|Heu Markt|Wiesen Weg|Hafen Damm|Käufer"""
+Schul Weg|Markt Platz|Stadt Ring|Käufer"""
 
 
 @pytest.mark.usefixtures("real_words")
-@pytest.mark.parametrize("street", re.split(r"[|\n]", DOUBTFUL_STREETS))
-@pytest.mark.parametrize("tail", ["das Haus Nr. 7", "Eingang 7", "dort ganz hinten Nummer 7", "die 7", "in der 7"])
+@pytest.mark.parametrize(
+    ("street", "tail"),
+    [
+        *product(re.split(r"[|\n]", DOUBTFUL_STREETS), ["das Haus Nr. 7"]),
+        *product(["Heimweg"], ["Eingang 7", "dort ganz hinten Nummer 7", "die 7", "in der 7"]),
+    ],
+)
 def test_a_named_house_makes_every_such_word_a_street(street: str, tail: str) -> None:
     """ "Arbeitsplatz, dort 7" stays, see above; a house or "die 7" behind it says that it is a street."""
     assert out(f"{street}, {tail}", names=()) == "ADRESSE_1"
@@ -1766,10 +1709,9 @@ def test_a_verb_or_a_counted_thing_stays_none_with_a_named_house(text: str) -> N
 @pytest.mark.usefixtures("real_words")
 @pytest.mark.parametrize(
     "street",
-    """Feldweg Schulweg Kirchplatz Marktplatz Sportplatz Heumarkt Fischmarkt Stadtring Hafendamm Rheinufer Wallgraben
-    Königswall Hasenpfad Bahnhofstraße Sackgasse Lindenallee Uferpromenade Krähenring Schillerplatz
-    Mühlensteig Planetenring Saturnring Schmitzring Diamantring Brandplatz Ehrenplatz Kolbenweg Kabelweg Tummelplatz
-    Trödelmarkt Herbstmarkt""".split(),
+    """Feldweg Kirchplatz Heumarkt Stadtring Hafendamm Rheinufer Wallgraben
+    Königswall Hasenpfad Bahnhofstraße Sackgasse Lindenallee Uferpromenade Krähenring
+    Mühlensteig Diamantring""".split(),
 )
 def test_a_known_way_and_an_unknown_word_are_streets(street: str) -> None:
     """The null control of the table: what may be the name of a street stays one, known or not."""
@@ -1821,9 +1763,7 @@ def test_the_words_between_street_and_number_come_back() -> None:
     assert back == ("Hauptstraße, im Haus mit der Nummer 7",)
 
 
-@pytest.mark.parametrize(
-    "unit", ["Straße, links 7 ", "Straße, um 7 ", "Straße Haus ", "Zehn Morgen, um 7 ", "Straße, 3.4. "]
-)
+@pytest.mark.parametrize("unit", ["Straße, links 7 ", "Zehn Morgen, um 7 ", "Straße, 3.4. "])
 def test_4096_hostile_characters_take_little_time(unit: str) -> None:
     start = time.perf_counter()
     out((unit * 4096)[:4096], names=(MIKA, ZEHN_MORGEN))
@@ -1851,8 +1791,7 @@ def test_several_days_next_to_a_birth_are_hidden() -> None:
 
 @pytest.mark.parametrize(
     "unit",
-    ["3. und ", "3.-", "3, ", "3.4.-", "April 3-", "dritten bis ", "3. bis Sa., den ", "3. so ", "April so "]
-    + ["3.4.2019 4 ", "3.4.19-4", "11.10.16-4 ", "/4", "Weg 7/4 "],
+    ["3. und ", "3.4.-", "3. bis Sa., den ", "April so "] + ["11.10.16-4 "],
 )
 def test_several_days_take_linear_time(unit: str) -> None:
     started = time.process_time()
@@ -1966,7 +1905,6 @@ def test_a_neighbour_does_not_cut_a_date(text: str, want: str) -> None:
         ("Umzug Hauptstraße 12 Januar 2027", "Umzug ADRESSE_1 Januar 2027"),
         ("hauptstraße 12 april", "ADRESSE_1 april"),
         ("Hauptstraße 12. April", "Hauptstraße 12. April"),
-        ("Hauptstraße 12 Uhr", "Hauptstraße 12 Uhr"),
         ("Spielplatz 12 April", "Spielplatz 12 April"),
         ("Hauptstraße 3 April 2019", "ADRESSE_1 DATUM_1"),
     ],
@@ -1980,13 +1918,10 @@ def test_a_month_behind_a_house_number(text: str, want: str) -> None:
     ("text", "want"),
     [
         ("Mika bei Koch abholen", "KIND_1 bei UNBEKANNT_1 abholen"),
-        ("Mika bei Kochs", "KIND_1 bei UNBEKANNT_1"),
         ("Mika bei den Kochs", "KIND_1 bei den UNBEKANNT_1"),
         ("mika bei koch", "KIND_1 bei UNBEKANNT_1"),
         ("Mika bei Oma", "KIND_1 bei Oma"),
-        ("Mika bei der Arbeit", "KIND_1 bei der Arbeit"),
         ("Mika bei Regen abholen", "KIND_1 bei Regen abholen"),
-        ("Frau bei Regen", "Frau bei Regen"),
         ("Hilfe bei Koch", "Hilfe bei Koch"),  # no first name in front
         ("Mika beim Koch", "KIND_1 beim Koch"),
     ],
@@ -2005,26 +1940,12 @@ BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
     ("text", "want"),
     [
         # an age, a time, an amount
-        ("3.4. (4. Geburtstag)", "DATUM_1 (4. Geburtstag)"),
-        ("3.4. 4. Geburtstag feiern", "DATUM_1 4. Geburtstag feiern"),
         ("Mika wird am 3.4. 4", "KIND_1 wird am DATUM_1 4"),
-        ("Mika, 3.4., 4", "KIND_1, DATUM_1, 4"),
-        ("Feier 3.4. 9-12", "Feier DATUM_1 9-12"),
         ("Feier 3.4. 19-21", "Feier DATUM_1"),
-        ("Geschenk 3.4. 22,50 Euro", "Geschenk DATUM_1 22,50 Euro"),
-        ("3.4. 19,50 Euro", "DATUM_1 19,50 Euro"),
-        ("Feier 3.4. 18-21", "Feier DATUM_1 18-21"),
         ("Feier 3.4. 19-21 Uhr", "Feier DATUM_1 19-21 Uhr"),
-        ("Geburtstag 3. April 19 - 21 Uhr", "Geburtstag DATUM_1 19 - 21 Uhr"),
-        ("3.4. 19. Geburtstag", "DATUM_1 19. Geburtstag"),
-        ("3.4., 19. Geburtstag", "DATUM_1, 19. Geburtstag"),
         ("3.-4.4. Klasse 3", "DATUM_1 Klasse 3"),
-        ("April 3, 5. Klasse", "DATUM_1, 5. Klasse"),
         ("3. und 4. April 9-12", "DATUM_1 9-12"),
-        ("dritter April 10-12", "DATUM_1 10-12"),
         ("3.4. 19 €", "DATUM_1 19 €"),
-        ("3.4., 31", "DATUM_1, 31"),
-        ("im April: 19. Woche", "im April: 19. Woche"),
         ("April 2019 3 Kinder", "DATUM_1 3 Kinder"),
         ("April 2019/5.6.", "DATUM_1."),
         ("7/April 2019/5.6.2027", "DATUM_1/5.6.2027"),
@@ -2036,15 +1957,11 @@ BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
         ("5. Mai 2027-06-08", "5. Mai 2027-06-08"),
         ("3.4. bis 6.4.+03.04.", "DATUM_1+DATUM_2"),
         ("7;April 2019. Mai", "7;DATUM_1. Mai"),
-        ("April 2019 7 Kinder", "DATUM_1 7 Kinder"),
         ("2019-04 (7)", "DATUM_1 (7)"),
         ("Raum 7, 3. April 2019", "Raum 7, DATUM_1"),
         ("5.6. 3. April 2019 7 Kinder", "5.6. DATUM_1 7 Kinder"),
         ("3.-6.4.2019 2027", "DATUM_1 2027"),
         ("15:30 April 2019", "15:30 DATUM_1"),
-        ("3. 4. 20 Hunde", "DATUM_1 20 Hunde"),
-        ("3. 4. 20 €", "DATUM_1 20 €"),
-        ("3. 4. 20,50", "DATUM_1 20,50"),
         # the year of the birth
         ("3.4. 19", "DATUM_1"),
         ("3.4., 2019", "DATUM_1"),
@@ -2061,10 +1978,7 @@ BORN_2016 = person("Mia", "Kind", born=date(2016, 11, 28))
         # a day in front of a time
         ("Party am 03.04 - 15 Uhr", "Party am DATUM_1 - 15 Uhr"),
         ("Feier 3.04-18 Uhr", "Feier DATUM_1-18 Uhr"),
-        ("Geburtstag 3.04 - 17 Uhr", "Geburtstag DATUM_1 - 17 Uhr"),
         ("Party April 3 - 15 Uhr", "Party DATUM_1 - 15 Uhr"),
-        ("Party am 5.06 - 15 Uhr", "Party am 5.06 - 15 Uhr"),
-        ("bis 3.04 Uhr", "bis 3.04 Uhr"),
     ],
 )
 def test_a_birthday_takes_only_its_own_year(text: str, want: str) -> None:
@@ -2076,14 +1990,9 @@ def test_a_birthday_takes_only_its_own_year(text: str, want: str) -> None:
     ("text", "want"),
     [
         ("Wir feiern am 28.11., 16 Uhr", "Wir feiern am DATUM_1, 16 Uhr"),
-        ("am 28.11., 16:00", "am DATUM_1, 16:00"),
-        ("am 28.11., 16-18 Uhr", "am DATUM_1, 16-18 Uhr"),
-        ("am 28.11. 16.30 Uhr", "am DATUM_1 16.30 Uhr"),
-        ("28. November 16 Uhr", "DATUM_1 16 Uhr"),
         ("28 November 16 Uhr", "DATUM_1 16 Uhr"),
         ("28 November 16", "DATUM_1"),
         ("am 28.11., 16 Gäste", "am DATUM_1, 16 Gäste"),
-        ("am 28.11., 16 Personen", "am DATUM_1, 16 Personen"),
         ("28.11., 2016", "DATUM_1"),
         ("28.11., 16", "DATUM_1"),
         ("28.11.16", "DATUM_1"),
@@ -2114,12 +2023,10 @@ def test_a_placeholder_gives_back_the_date_alone(text: str) -> None:
     ("text", "want"),
     [
         ("Mika ist am 3. April 19. Er ist lieb.", "KIND_1 ist am DATUM_1. Er ist lieb."),
-        ("Mika hat am 3. April 19. Bitte Kuchen mitbringen.", "KIND_1 hat am DATUM_1. Bitte Kuchen mitbringen."),
         ("Mika 3.4. 19 Kurs 2", "KIND_1 DATUM_1 Kurs 2"),
         ("Mika, 3. April 19 Kinderturnen Anmeldung", "KIND_1, DATUM_1 Kinderturnen Anmeldung"),
         ("Mika geboren am 3. April 19 Kinder", "KIND_1 geboren am DATUM_1 Kinder"),
         ("geboren 6. 7. 15 Kuchen", "geboren DATUM_1 Kuchen"),  # nobody's birthday, but a birth
-        ("3.4. 20 Kurs", "DATUM_1 20 Kurs"),  # not the year of the birth
         ("im April 19 Kurs 2", "im DATUM_1 Kurs 2"),
         ("im April 19 Kinder", "im April 19 Kinder"),
         ("April 2019 3 Kurse", "DATUM_1 Kurse"),

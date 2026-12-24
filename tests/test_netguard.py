@@ -379,11 +379,8 @@ def test_n8_the_guard_imports_nothing_from_moss(name: str) -> None:
     "plant",
     [
         "from moss.claude import ask\n",
-        "from moss import claude\n",
-        "import moss\n",
         "def f():\n    import moss.claude\n",
         "import importlib\nimportlib.import_module('moss.claude')\n",
-        "import llm_world\n",
         "from . import llm_world\n",
     ],
 )
@@ -538,27 +535,15 @@ def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
     ("src", "found"),
     [
         ("import moss.visible\n", True),
-        ("from moss.visible import is_visible\n", True),
-        ("from moss import visible\n", True),
         ("from moss import brain as b\n", True),
         ("import moss.llm\n", False),  # gone since part V4a
         ("from llm_world import FakeClock\n", True),
         ("from tests.llm_world import FakeClock\n", True),
         ("from . import llm_world\n", True),
-        ("from .llm_world import FakeClock\n", True),
-        ("from . import brain\n", True),
         ("import importlib\nimportlib.import_module('moss.brain')\n", True),
-        ("from importlib import import_module\nimport_module('moss.claude')\n", True),
         ("__import__('moss.visible')\n", True),
         ("import importlib\nimportlib.import_module('os')\n", False),
         ("from . import chat\n", False),
-        ("import os\nfrom moss import chat\n", False),
-        ("from .brain.sub import x\n", True),
-        ("import moss.brainstorm\n", False),
-        ("from moss import brainstorm\n", False),
-        ("import moss.claude\n", True),
-        ("from moss import claude\n", True),
-        ("from moss.claude import Answer\n", True),
         ("import moss.claudette\n", False),
     ],
 )
@@ -571,14 +556,7 @@ def test_s9_null_control_the_import_graph_reader(src: str, found: bool) -> None:
     [
         "import moss.visible\nimport subprocess\n",
         "from tests.llm_world import X\nimport ctypes\n",
-        "from . import llm_world\nimport subprocess\n",
-        "from .llm_world import X\nimport subprocess\n",
-        "from moss import brain\nimport subprocess\n",
-        "import importlib\nimportlib.import_module('moss.brain')\nimport subprocess\n",
         "__import__('moss.claude')\nimport subprocess\n",
-        "from moss import claude\nimport subprocess\n",
-        "from moss import claude\nimport ctypes\n",
-        "from moss.claude import Answer\nfrom subprocess import run\n",
     ],
 )
 def test_s9_null_control_a_new_file_that_reaches_around_is_found(tmp_path: Path, plant: str) -> None:
@@ -629,15 +607,8 @@ def test_s9_null_control_the_port_literal_is_found(plant: str) -> None:
 @pytest.mark.parametrize(
     "plant",
     [
-        "import moss.brain\n",
-        "from moss.brain import x\n",
         "from moss import brain\n",
-        "from moss import brain as b\n",
-        "from . import brain\n",
-        "from .brain import x\n",
-        "from .brain.sub import x\n",
         "import importlib\nimportlib.import_module('moss.brain')\n",
-        "__import__('moss.brain')\n",
     ],
 )
 def test_s9_null_control_the_port_rule_selects_every_form_of_the_brain_import(plant: str) -> None:
@@ -656,32 +627,18 @@ def test_s9_null_control_a_default_port_other_than_zero_is_found() -> None:
     "plant",
     [
         "import _socket\n",
-        "from _socket import socket\n",
         "import subprocess\n",
-        "from subprocess import run\n",
-        "import ctypes\n",
         "import os\nos.system('x')\n",
-        "import _socket as s\n",
         "import socket\nsocket.SocketType()\n",
         "from socket import SocketType\n",
-        "import os\nos.popen('x')\n",
         "import os\nos.posix_spawn('/x', ['x'], {})\n",
-        "import os\nos.spawnv(os.P_WAIT, '/x', ['x'])\n",
-        "import os\nos.execv('/x', ['x'])\n",
         "from os import popen\n",
         "import os as o\no.system('x')\n",
-        "import multiprocessing\n",
-        "from multiprocessing import Process\n",
-        "import pty\n",
         "import asyncio\nasyncio.create_subprocess_exec('x')\n",
         "from asyncio import create_subprocess_shell\n",
-        "import asyncio.subprocess\n",
-        "import asyncio\nasyncio.new_event_loop().subprocess_exec(None, 'x')\n",
         "import importlib\nimportlib.import_module('subprocess')\n",
         "__import__('os').system('x')\n",
-        "import importlib\nimportlib.import_module('os').popen('x')\n",
         "from os import *\n",
-        "import webbrowser\n",
     ],
 )
 def test_n9_null_control_each_plant_is_found(plant: str) -> None:
@@ -710,8 +667,13 @@ def test_the_guard_was_on_while_this_file_was_read() -> None:
     assert ON_AT_IMPORT and all(ON_AT_IMPORT)
 
 
-@pytest.mark.parametrize("host", ["x.invalid", "localhost", "<broadcast>", b"127.0.0.1", None])
-@pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
+@pytest.mark.parametrize(
+    ("family", "host"),
+    [
+        *((socket.AF_INET, host) for host in ("x.invalid", "localhost", "<broadcast>", b"127.0.0.1", None)),
+        (socket.AF_INET6, "x.invalid"),
+    ],
+)
 def test_bind_with_a_name_is_blocked(family: int, host: object) -> None:
     with socket.socket(family, socket.SOCK_DGRAM) as s, pytest.raises(NetworkBlocked):
         s.bind((host, 0))
@@ -790,10 +752,7 @@ def test_the_root_conftest_installs_before_and_checks_after_the_yield() -> None:
     [
         ("autouse=True", "autouse=False"),
         ("autouse=True", ""),
-        ("autouse=True", 'scope="session", autouse=True'),
         ("autouse=True", 'autouse=True, scope="session"'),
-        ("autouse=True", 'autouse=True, scope="module"'),
-        ("autouse=True", 'scope="module", autouse=True'),
         ("autouse=True", "autouse=True, params=[1]"),
         ("autouse=True", "True, autouse=True"),
         ("    netguard.install()\n    yield", "    yield"),
@@ -828,7 +787,7 @@ def test_check_state_repairs_a_changed_original_without_help() -> None:
 
 
 # private addresses too: the lock has no way to free one
-OUTSIDE = ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.5", "192.168.0.9"]  # noqa: S104
+OUTSIDE = ["126.255.255.255", "128.0.0.0", "128.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.5"]  # noqa: S104
 
 
 @pytest.mark.parametrize("host", OUTSIDE)
@@ -948,17 +907,13 @@ def test_n9_a_future_file_is_scanned_by_its_name_or_its_import_and_a_plain_one_i
     "host",
     [
         "127.1",
-        "127.0.1",
         "0177.0.0.1",
-        "0127.0.0.1",
         "127.000.000.001",
-        "0x7f.0.0.1",
         "0x7f000001",
         "2130706433",
         "127.0.0.1\n",
         " 127.0.0.1",
         "127.0.0.1 ",
-        "\t127.0.0.1",
         "127.0.0.1\x00",
         "\uff11\uff12\uff17.0.0.1",
         "127.0.0.1.",

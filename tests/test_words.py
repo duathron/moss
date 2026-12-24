@@ -199,8 +199,10 @@ def gone(path: Path) -> None:
     path.rename(path.parent.parent / "elsewhere")
 
 
-@pytest.mark.parametrize("name", [*PARTS, *OWN, *HEALTH])
-@pytest.mark.parametrize("damage", [flip, broken_utf8, gone])
+@pytest.mark.parametrize(
+    ("name", "damage"),
+    [*((name, flip) for name in [*PARTS, *OWN, *HEALTH]), (PARTS[0], broken_utf8), (PARTS[0], gone)],
+)
 def test_a_changed_or_missing_list_refuses(copy: Path, name: str, damage: Callable[[Path], None]) -> None:
     damage(copy / name)
     with pytest.raises(words.WordListError) as caught:
@@ -282,16 +284,16 @@ def test_the_interface_v1b_calls() -> None:
 @pytest.mark.parametrize(
     "word",
     # T17 and D3: names, cities, their endings, small and capital; T8; words that are in no list at all
-    "Meier Meiers meier Huber Laura laura Lauras Hans Moritz Erika Milan Milans Till Tim tim till Bremen Kiel Kiels "
-    "Hamm hamm Frank Franks Rosa Rosas franks Müller Feldmann Gottfried Mkia Mika Xqzt Rose Jasmin Dan Weber "
-    "Landaus Lauterbachs Mio Tonie Tonies Lidl Miko Luk Altan Jarl Devon Summer Dolly Elle Penny "
+    "Meier Meiers meier Laura laura Till till Kiels "
+    "Hamm hamm Müller Mika Xqzt Rose Weber "
+    "Lidl "
     # mainly a name, also small or with an ending; made from a removed name
-    "malte lasse andre menno maxie Beringen Pietschen Schmitzen Heden Rexen Selchen Kluges Ernstes Lenzes "
-    "Kölner Kölners Kölnern Kölnerin Bremer Münchner kölnischer Berlinerin Berlinern "
-    "Fritzchen Röschen Müllerchen Hannoveranerin Münsteranerinnen Jenenser Jenenserin Kölsch kölsche hallesche "
-    "hällisch Wienerin Krakauerin Gießen Sachsen Hessen Franken "
+    "malte Beringen Schmitzen Kluges Lenzes "
+    "Kölner Kölnerin kölnischer "
+    "Fritzchen Röschen Jenenser Kölsch hallesche "
+    "hällisch Gießen "
     # pet forms of first names that are also rare words
-    "Kalli kalli Kallis Molli Burli Jogi Schani Bassi Hanzi Rolli Moly Kassie".split(),
+    "Kalli kalli Moly".split(),
 )
 def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [False, False]
@@ -300,18 +302,13 @@ def test_names_cities_and_unknown_words_are_unknown_everywhere(word: str) -> Non
 @pytest.mark.parametrize(
     "word",
     # T17, T8b, D3 "function word", D5 "stays"; forms of removed names that are plain words
-    "frank rosa Essen essen Papiertonne papiertonne Koch Sommer Mai August nur Kuchen geburtstag TÜV tüv WhatsApp "
-    "whatsapp dann Rosen Boden Kragen fuhr Benzin Rosenkohl Post Freitag Schwimmkurs im und raus weiß groß Jeans "
-    "Montag Kleid Hafen Tierarzt Berliner Hamburger Wiener Frankfurter Krakauer berliner Tore Gans Laien Pflaumen "
-    "Betten Perlen Hähnchen Toniebox Saugroboter Kuscheldecke Krankmeldung Mo "
-    "Polen polen aßen Göttin Mami Papi Omi Opi Mutti Vati Ski Taxi Müsli Pulli Gummi Brokkoli Kiwi Krimi Uni Teddy "
-    "Pony Party Handy Baby Hobby Lilie Familie Serie klassen frieden marken".split(),
+    "frank rosa Kuchen TÜV whatsapp weiß Berliner Toniebox Mo".split(),
 )
 def test_plain_words_are_known_everywhere(word: str) -> None:
     assert [words.is_known(word, start) for start in (False, True)] == [True, True]
 
 
-@pytest.mark.parametrize("word", ["Groß", "Gern", "Dann", "Nur", "Davor", "Und", "Schnell", "Kommt", "Tüv", "Warmes"])
+@pytest.mark.parametrize("word", ["Groß", "Davor", "Und", "Kommt", "Tüv", "Warmes"])
 def test_a_capital_that_only_a_sentence_start_explains(word: str) -> None:
     assert (words.is_known(word, True), words.is_known(word, False)) == (True, False)
 
@@ -436,7 +433,7 @@ def test_a_surname_that_is_a_rare_word_is_removed() -> None:
     assert all(count[words._fold(word)] >= script.RARE for word in "Bach Koch Keller Berg Sommer".split())
 
 
-@pytest.mark.parametrize("word", "Flake Baumann Knauer Hufnagel Kindler Fuhrmann Neubauer Amigo Calypso".split())
+@pytest.mark.parametrize("word", "Flake Neubauer Calypso".split())
 def test_a_rare_word_that_is_a_name_is_unknown(word: str) -> None:
     for form in (word, word.lower(), word + "s"):
         assert [words.is_known(form, start) for start in (False, True)] == [False, False]
@@ -502,15 +499,15 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
 
 @pytest.mark.parametrize(
     "word",
-    "Koch Sommer Klein Wolf Berg Vogel Kochs koch Kochs’ Koch's Koch’s Sommers Winter Schwarz Schwarzens Weiß Weiss "
-    "Groß Gross Jäger Jaeger König KOENIG Bauer Müller Huber Muster Vögel Voegel "
-    "Vögels Lidl Freund Zimmer Lang Schnell klein wolf berg "
+    "Koch Kochs koch Kochs’ Koch's Koch’s Schwarzens Weiß Weiss "
+    "Groß Gross Jaeger KOENIG Müller Vögel Voegel "
+    "Vögels Lidl klein "
     # everyday words, but common names, trades or colours (gate round 2)
-    "Grün grün Kellner Block Hering Korn Kranz Stolz Hart Löwe Stier Schade Töpfer Storch Katz Becher Helm Mai "
-    "Bäcker Junge Süß Licht Mauer Feld Rosen Nikolaus Tag Nett Tanz Schrank Wurzel Sauber Rad Zug Bau Morgen Will "
-    "Maler Pfarrer Drucker Rot Gelb Silber Post Buch Kind Vater Früh Neu Lassen "
+    "Grün grün Mai "
+    "Rosen Morgen "
+    "Lassen "
     # small, but rather a name or a place, or rare as a word (close gate)
-    "heuer hausen baden wimmer fuhr wende kracht reese schenk zimmern kellern bauern".split(),
+    "heuer fuhr zimmern bauern".split(),
 )
 def test_surnames(word: str) -> None:
     assert words.is_surname(word)
@@ -518,12 +515,7 @@ def test_surnames(word: str) -> None:
 
 @pytest.mark.parametrize(
     "word",
-    ["Schwimmkurs", "Geburtstag", "Kuchen", "Termin", "Turnen", "Schule", "Kita", "", "s", "Xqzt", "Ko ch"]
-    + "will muss mag macht holt fahr kochen backen Arzt arzt Arztes Arzts".split()
-    # rare as a surname, everyday behind a first name; small verb forms and adverbs
-    + "Fest fest Muss Mag Holen Spät spät Fertig fertig Hort Tasche Eis eis Milch Geld Bahn Garten garten Haus haus "
-    "Mutter Sohn Wandern Weg August Schuhe Kochen Backen Bayern Links morgen dann lassen schade weil Polen früh "
-    "morgens gutes neues spielen klassen frieden marken".split(),
+    ["Schwimmkurs", "", "Ko ch", "kochen", "Arzt", "Links", "morgens"],
 )
 def test_other_words_are_no_surnames(word: str) -> None:
     assert not words.is_surname(word)

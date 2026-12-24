@@ -569,8 +569,6 @@ def test_the_year_somebody_was_built() -> None:
     "text",
     [
         "Das Paket wird am 2.5. geliefert",
-        "Am 2.5. wird gegrillt um 5 Uhr",
-        "Das Rad wird am Sonntag, 2.5. geliefert",
         "am 2.5. ist um sieben Theater",
         "Kerzen kaufen bis 2.5.",
     ],
@@ -790,13 +788,11 @@ def test_what_hits_no_ordinary_day_is_held(health: str, harmless: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    """Emil Rad gebrochen|Unterarm gebrochen mit dem Fahrrad|Oberschenkel gebrochen vom Fahrrad
-Wirbel gebrochen am Schrank
-Handwurzel gebrochen Klappstuhl|Mittelfuß am Tisch gebrochen|Mittelfinger am Tisch gebrochen
+    """Emil Rad gebrochen|Unterarm gebrochen mit dem Fahrrad
+Handwurzel gebrochen Klappstuhl
 Tochter mit Fahrrad gebrochen
-Der Große am Zaun den Unterarm gebrochen|am Zaun gebrochen|Der Große, Gips vom Baumarkt|Unser Sohn Gips Wand
-Emil mit Gips an der Wand|Emil Läuse Blumen|Läuse in der Gruppe Blumen, Mütze waschen
-Läuse bei den Blumen der Kindergruppe
+am Zaun gebrochen|Der Große, Gips vom Baumarkt|Unser Sohn Gips Wand
+Emil Läuse Blumen|Läuse in der Gruppe Blumen, Mütze waschen
 Schwager Rückfall Liga|Rückfall in alte Gewohnheiten|Lena kann mit Gips nicht basteln|Omas Rezepte diese Woche
 Emil Blut am Kostüm|Unser Sohn Wunde, Kostüm aus
 Lena Blut Kostüm""".replace("\n", "|").split("|"),

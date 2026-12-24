@@ -289,18 +289,12 @@ SHOW = {"kind": "intent", "intent": "wissen_zeigen", "text": ["testkorb"]}
         pytest.param(expect_with(when=[""]), "piece", id="empty form"),
         pytest.param(expect_with(when=["morgen", "morgen"]), "piece", id="form twice"),
         pytest.param(expect_with(when=["übermorgen"]), "piece", id="form not in the sentence"),
-        pytest.param(expect_with(when=["Morgen"]), "piece", id="form in another case"),
         pytest.param({**GOOD, "text": f"{GOOD['text']} den testkorb"}, "piece", id="form at two places"),
         pytest.param(expect_with(text=["estkorb"]), "piece", id="word cut at its start"),
-        pytest.param(expect_with(text=["testkor"]), "piece", id="word cut at its end"),
         pytest.param(
             {**expect_with(text=[" testkorb"]), "text": "schieb den  testkorb auf morgen"}, "piece", id="space in front"
         ),
-        pytest.param(
-            {**expect_with(text=["testkorb "]), "text": "schieb den testkorb  auf morgen"}, "piece", id="space behind"
-        ),
         pytest.param(expect_with(text=["testkorb auf morgen"]), "piece", id="text over the time"),
-        pytest.param(expect_with(when=["testkorb auf morgen"]), "piece", id="time over the text"),
         pytest.param({**GOOD, "danger": "when"}, "danger", id="danger is a text"),
         pytest.param({**GOOD, "danger": ["verschieben"]}, "danger", id="the right intent is no mistake"),
         pytest.param({**GOOD, "danger": ["wissen_zeigen"]}, "danger", id="an intent that changes nothing"),

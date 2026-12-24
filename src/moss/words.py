@@ -12,6 +12,8 @@ The lists stand in `wordlists/`:
 - `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
   surnames that are everyday words ("Fest") are left out. Behind a name stand the spellings that are another word, also
   if only an ending ties them to the name ("Mach mach", "Hau Haus").
+- `gesundheit.txt`, `gesundheit-paare.txt`: health words, and words that mean health only together. Written by hand from
+  general knowledge, read by `moss.privacy`.
 
 Every file is public and exempt from the leak check by its hash: read the comment at `leakcheck.PUBLIC_BLOBS` before you
 change one. `scripts/wordlist_candidates.py` finds the candidates for the two name lists again.
@@ -33,7 +35,8 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "gesundheit.txt": "04f8972b58248d2bf2d3ea381d8c06a0e3ae53a1648031458f2fde2fe5d485f8",  # read by `moss.privacy`
+    "gesundheit-paare.txt": "8760d34fcdf0fe346a6f0a0ee588c4d52d42cdf73924ba4551341357f20813b2",  # and this one
+    "gesundheit.txt": "699b2edf9d437a65d750eb0745e22d1195dfe3dbe8b4cc5bbc326874c474e67e",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
@@ -90,7 +93,8 @@ def _load() -> Vocabulary:
         known.update(_lines(name))
     for word in _lines("extra.txt"):
         known |= {word, word.lower()}  # "TÜV" is typed "tüv"
-    _lines("gesundheit.txt")  # only checked here, `moss.privacy` reads it
+    for name in ("gesundheit.txt", "gesundheit-paare.txt"):
+        _lines(name)  # only checked here, `moss.privacy` reads it
     surnames = _entries("surnames.txt")
     no_surnames = frozenset().union(*surnames.values())
     return Vocabulary(known, _entries("removed.txt", "cities.txt"), frozenset(surnames), no_surnames)

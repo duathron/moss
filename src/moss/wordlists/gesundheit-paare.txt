@@ -1,0 +1,287 @@
+# Words that are harmless alone and together mean health (part filter-3). General knowledge only, never taken from
+# family data. A line counts if one word of each group between the "+" stands among nine words in a row, in any order.
+# "word*" is the start of a longer word. "@name = ..." is a group that other lines use. No line may have one group only.
+# Case, ä/ae and ß/ss make no difference.
+
+@wer = mir dir ihm ihr ihnen uns euch er sie oma omi opa opi mama mami papa papi kind kleine kleiner kleinen baby tante onkel uroma uropa
+@alte = oma omi opa opi uroma uropa schwiegermutter schwiegervater mutter vater
+@verwandt = oma omi opa opi uroma uropa schwiegermutter schwiegervater mutter vater mama papa tante onkel
+@koerper = kopf schädel stirn auge augen ohr ohren nase lippe lippen zunge hals nacken schulter schultern arm arme ellenbogen ellbogen handgelenk hand hände finger daumen bauch brust rücken hüfte po bein beine knie wade waden schienbein knöchel fuß füße zeh zehen haut backe wange wangen kiefer kinn zahn zähne nagel nägel gelenk gelenke herz rippe rippen
+@mal = täglich dreimal zweimal viermal einmal stunden einnehmen einnahme nehmen morgens abends hübe hub
+@oft = immer ständig dauernd nur viel oft jede jeden seit grundlos
+
+@glied = schulter schultern ellenbogen ellbogen handgelenk daumen bauch brust rücken hüfte bein beine knie wade waden schienbein knöchel zeh zehen kiefer kinn stirn auge ohr magen gelenk gelenke rippe rippen
+@mein = mein meine meinen meinem meiner dein deine deinen deinem deiner sein seine seinen seinem seiner ihre ihren ihrem ihrer unser unsere
+
+# a person and a part of the body
+@glied + @wer @mein mich
+
+@jemand = ich er sie ihn mir ihm ihr oma omi opa opi mama papa kind kleine kleiner baby tante onkel
+@bewegung = bücken heben gehen laufen stehen sitzen liegen schlafen einschlafen essen schlucken kauen sprechen sehen hören aufstehen anziehen greifen strecken drehen auftreten
+
+# what somebody cannot do any more
+@jemand + kann konnte können + nicht kaum schlecht + @bewegung
+@jemand + nicht nimmer kaum + mehr + isst schläft lacht spricht raus hoch läuft aufsteht trinkt frisst steht
+
+# feeling and falling ill
+hunger appetit + kein keinen wenig + hat habe
+nicht + gut + drauf + @jemand
+komm komme kommt + nicht kaum + hoch
+wird werde + immer + dünner dicker schwächer schlechter blasser schlimmer blinder
+zuhause hause daheim + bleibt bleiben + kita schule lehrerin krippe erzieherin
+müde + nur immer + noch wieder @jemand
+mag + nichts + mehr
+@wer + geht gehts ging gings + schlecht mies elend dreckig miserabel
+@wer + geht gehts ging gings + nicht gar + gut
+ist wird war + schlecht übel + morgens dauernd ständig wieder @wer
+fühle fühlt fühl gefühlt + schlecht mies elend schwach nicht krank komisch leer schlapp
+brütet brüte ausbrütet ausgebrütet + was etwas irgendwas
+liegt liege lag liegen + flach
+glüht glühen glühend heiß + stirn kleine kleiner kind baby backen wangen quengelig quengelt
+temperatur + erhöht leichte leicht hat
+38 39 41 + komma
+38 39 40 41 + grad temperatur + hat hatte
+geht ging + was etwas + rum herum
+müde blass bleich + ständig dauernd daheim zuhause liegen
+macht machen + schlapp
+kratzt kratzen kratzig rau dick dicker schlucken zu + hals rachen
+nase + läuft verstopft dicht trieft
+stimme + weg weggeblieben
+nicht + fit
+gesund + werde werd werden wird nicht wieder
+sieht sehe siehst + aus + schlecht krank blass elend + @wer
+sieht sehe siehst + nicht + gut + aus + @wer
+übel flau elend + @wer
+neben + spur
+schwarz + augen + wird wurde
+übergeben + sich
+magen bauch + rebelliert grummelt rumort zwickt krampft
+anstecken + nicht @wer
+ausgeknockt erwischt + @wer mich
+
+# pain, falls and injuries
+@koerper + dick dicke dicker dickes pocht pochen pochert sticht brennt taub taube kribbelt kribbeln steif verklebt knackt lahm eingeklemmt geklemmt aufgeschlagen aufgeschürft angestoßen gestoßen geknallt verbrannt verdreht gedehnt genäht zittert zittern verletzt blutig platzt brummt dröhnt hämmert
+rücken kreuz knie schulter hüfte nacken fuß ellenbogen handgelenk + hin macht machen streikt zickt probleme schlapp blockiert verrissen kaputt bringt massage untersucht
+@koerper + bewegen + nicht kaum kann
+bauch rücken unterleib nacken + ziehen zieht + dauernd ständig wieder seit
+klagt + über + @koerper
+spüre spürt spür + nicht nichts kaum
+sich + was etwas + getan angetan
+stiche + kommen ziehen gezogen genäht
+kühlen kühlt einreiben eincremen + @glied beule stich
+schält + haut füße hände
+fleckig rot rote knallrot + gesicht hals dekolleté + ganz überall plötzlich nach
+splitter schnitt geschnitten + finger fuß hand sich
+verband + neuer neuen wechseln gewechselt anlegen
+sturz gefallen runtergefallen ausgerutscht gestolpert geflogen gekracht geplumpst geknallt + @koerper treppe klettergerüst leiter schaukel wickeltisch pferd hochbett bett sofa stuhl mauer beobachten @verwandt
+gestochen stich + wespe biene mücke dick geschwollen zugeschwollen allergisch
+sich + verbrannt verdreht geschnitten gestoßen gestochen
+kinn stirn wunde platzwunde + geklebt genäht
+heben + nichts nicht + kann darf soll
+soll muss + schonen geschont
+stelle stellen fleck flecken + rot rote trocken trockene + größer haut bein arm hals rücken überall körper
+
+# skin and hair
+rote roter kleine + punkte pusteln bläschen flecken pickelchen + @koerper überall körper hat gesicht
+bläschen + haut überall mund körper hat
+trockene rissige raue + haut hände stellen
+reibt reiben kratzt kratzen + augen auge ohr ohren sich haut + @oft rot blutig nachts nacht
+zieht greift fasst + ohr ohren
+ohr ohren + läuft drückt pfeift piept hört hören nichts sausen watte
+hört hören + schlecht schwer
+verschwimmt verschwommen unscharf + sieht augen tafel sehen brille
+köpfe kopf haare haaren + absuchen viecher tierchen kamm shampoo jucken krabbelt
+60 + grad + kopf köpfe haare kratzt
+nagel nägel + gelb gelbe bröckeln bröckelt eingewachsen
+haare + fallen + aus
+knubbel knoten + hals brust haut arm bein weg
+lider auge augen + gerötet geschwollen verklebt eitrig
+
+# breathing, heart
+eingriff + nach vor darf
+bleiben dableiben behalten + klinik beobachtung
+chemie + schlägt runde runden
+luft + schlecht keine kaum schwer wenig schlechter + bekommt bekomme kriegt kriege kriegen bekommen holt atmet
+atmet atmen atem + schwer schlecht schnell kaum probleme pfeift rasselt
+pfeift pfeifen rasselt + brust lunge
+herz pumpe + probleme schwach stolpert rast schonen schlecht macht langzeit*
+
+# eating, digestion
+isst esse gegessen trinkt + kaum nichts nix + mehr noch seit tagen wochen
+essen trinken + kaum nichts nix + mag will möchte
+verweigert verweigern + essen brei flasche nahrung trinken milch
+runter + kriegt bekommt bringt kriege bekomme + nichts nix kaum keinen
+nimmt nehme nehmen + ab + immer weiter mehr zu viel
+abgenommen + kilo viel stark schon
+wiegt wiege + nur noch + kilo
+kilo + drauf runter zugenommen
+frisst + nicht nichts kaum
+isst + heimlich
+isst + kommt + hoch raus wieder
+schläft + nur + noch
+bricht brechen gebrochen + essen alles es + wieder raus aus
+spuckt gespuckt + alles flasche nacht nachts
+stuhl + flüssig flüssiger dünn weich hart
+klo toilette pipi + rennt renn rennen minuten dauernd ständig brennt blut muss nachts schmerzt
+klo toilette + allein alleine + nicht kaum mehr
+probe + abgeben + klo urin becher
+schüssel kloschüssel + über + nacht hing hängt
+verträgt + kein keine keinen nicht milch nüsse weizen ei eier
+nüsse erdnüsse milch ei eier erdbeeren fisch weizen + reagiert lippen schwillt juckt
+
+# sleep
+schlafe schläft schlafen geschlafen + kaum schlecht nicht nie + seit mehr durch wochen monaten nachts
+liege liegt liegen + wach
+schlaf + komm komme kommt finde findet finden + nicht kaum
+wach + war waren + nacht nächte
+wacht wach + grübelt weint nachts drei vier fünf + auf
+wacht + schreiend ständig jede dauernd weinend
+zahn zähne + kommt kommen bricht + schreit weint sabbert gerade quengelt erste nächste erster durch
+zahn zähne + kontrolle nachsehen nachschauen loch locker abgebrochen wurzel
+
+# hospital
+station + liegt liegen lag verlegt besuchszeit aufnahme @alte pfleger
+intensiv + liegt liegen verlegt besuchen
+tropf + am hängt liegt
+nachthemd schlafanzug + zimmer station + mitbringen besuchen einpacken bringen
+darf dürfen + heim hause + wieder endlich + @jemand
+liegt + noch + bis + @jemand
+wird + verlegt + @verwandt
+zimmer + seit liegt + @alte
+kommt darf + raus + @alte
+aufenthalt + tasche nächte entlassen station
+op eingriff messer + kommt termin montag steht
+werte + besser schlecht schlechter doc papa opa oma mama besprechen nochmal erhöht
+probleme + leber niere nieren galle herz blase
+
+# pregnancy and loss
+bin + überfällig
+test + positiv negativ + ist war
+test + überfällig
+erwarte erwarten erwartet + baby nachwuchs zwillinge kind
+zweites drittes viertes erstes nächstes + kind baby + bekommen bekommt kriegen kriegt erwarten kommt unterwegs
+baby nachwuchs zwillinge geschwisterchen + unterwegs verloren
+woche monat + verloren + dritten vierten fünften sechsten siebten achten neunten zehnten elften zwölften
+kind + verloren + haben hat wir sie
+monat + ist bin im + dritten vierten fünften sechsten siebten achten neunten + sie ich
+wird wirds + mädchen junge bub + es ein
+werden + eltern
+nachwuchs + wir bekommen kriegen bekommt erwarten kommt
+woche + bin ist + zehnten elften zwölften dreizehnten vierzehnten fünfzehnten sechzehnten zwanzigsten dreißigsten vierzigsten + ich sie in
+seit + geburt
+geklappt + nicht + monat wieder kind baby schwanger
+bald ab + dritt viert fünft + zu sind
+kind baby + behalten
+bauch + wächst
+streifen + blau positiv + test war
+klappt + nicht + kind baby kinder nachwuchs
+meine ihre + tage + hab habe hat bekommen gekriegt gerade
+errechneter errechnete errechneten + termin
+
+# mental health
+kann schaffe schaff schafft packe pack + nicht nimmer + mehr + reden hilfe jemand jemanden profi weinen alles leben kraft
+bin ist + am + ende + brauche reden hilfe nerven kann mehr
+profi fachmann therapeut fach + reden sprechen hilfe gespräch
+jemand jemanden + reden sprechen + brauche brauch braucht ende
+weint weine weinen + viel ständig dauernd grundlos oft täglich
+bett + komme kommt komm + nicht kaum + morgens mehr hoch
+panik + gehabt bekommt bekomme kriegt kriege wieder hat attacken
+ängste + hat habe starke viele
+leben + nicht nimmer + mehr + will möchte mag
+ritzt ritzen geritzt + sich arm arme
+tod + geht + nicht schlecht
+traurig heult heulen + @oft
+niemanden keinen + sehen + mag will möchte
+da + sein + nicht + mehr + will wollen möchte
+nerven + blank ende
+angst + seit raus rausgehen rauszugehen schlafen nacht nachts allein starke ständig
+zieht + zurück + sich + nur mehr immer
+lacht lachen + nie kaum
+auszeit + brauche brauch braucht dringend
+heule heulen heult + wegen
+trau traut + mich sich + nicht + mehr raus
+redet spricht + keinem niemandem niemand + mehr mit
+
+# addiction
+trinkt säuft getrunken + heimlich zuviel alkohol
+trinkt säuft getrunken + wieder + gruppe seit viel er sie @verwandt
+angefangen aufhören aufgehört anfangen + trinken rauchen zocken
+trocken trockene trockenen + gruppe + treffen für seit
+trocken + monaten jahren monate jahre + seit ist
+alkohol + problem probleme trinkt gruppe aufhören
+flasche flaschen + versteckt verstecke geleert
+trinkt + zu + viel
+verspielt + alles geld automaten
+weg + von + flasche alkohol tabletten zeug
+zeug + nimmt nehmen genommen
+zockt gezockt zocken + nacht nächte stundenlang hilfe sucht
+spielt zockt gezockt gespielt + geld + online nacht verspielt schulden wieder beratung
+
+# dementia and care
+vergisst vergessen + @alte + ständig immer dauernd mehr alles namen herd
+@alte + nicht + mehr + kann weiß erkennt findet schafft will hört sieht versteht isst geht
+betreuerin betreuung haushaltshilfe polin polnische windeln füttern + @alte
+verläuft verlaufen + sich + @alte
+verwechselt + @alte
+herd + lässt vergisst + an @alte
+platz + heim + @verwandt
+waschen duschen baden anziehen + jemand hilfe hilft braucht + @alte
+treppe treppen + @verwandt + nicht kaum
+@alte + nachts + straße draußen schlafanzug rum herum
+kennt + @alte + nicht mehr
+hilfsmittel + beantragen kasse
+kasse + beantragen genehmigt übernimmt zahlt
+erkennt + uns mich niemanden keinen + nicht kaum mehr nimmer
+hat hatte + nicht + mehr + lange + @verwandt
+findet + hause heim + nicht nimmer kaum
+läuft gelaufen + weg + @alte
+fragt + dasselbe gleiche selbe
+gedächtnis + prüfen schlecht test nachlassen lässt untersuchen
+verwirrt durcheinander + @alte
+tagespflege pflege + @alte
+wäscht waschen duschen + anzieht anziehen hilft + @verwandt
+allein alleine + klarkommt zurecht zurechtkommt klar + nicht kaum + @verwandt
+heim + @alte + platz anmelden suchen zieht
+
+# therapy and support for children
+förderung + spricht sprechen sprache redet undeutlich kaum kind kita
+spricht redet + undeutlich kaum stockend
+abklären abgeklärt durchchecken + lassen
+@koerper gedächtnis sie ihn + prüfen checken nachschauen anschauen draufschauen kontrollieren abklären + lassen
+konzentration konzentrieren + nicht schwer kaum test testen testung wegen
+zappelt zappelig hibbelig + nur ständig dauernd nicht still
+stillsitzen + nicht kaum kann
+mund + auf + macht redet + nicht + kita schule
+buchstaben zahlen + verdreht vertauscht dreht
+buchstaben + hilfe unterricht
+begleitung begleiter + klasse schule unterricht
+unterricht + mit + kommt + nicht kaum
+noch + nicht + spricht redet krabbelt
+noch + nicht + kann + lesen laufen sprechen rechnen reden sitzen
+spricht sagt + keine kaum + wörter worte sätze wort
+helferin helfer + schule klasse unterricht stunden
+windeln + wieder @alte
+test + amt konzentration
+haltung + krumm schief turnen
+
+# medicine without its name
+tropfen + löffel täglich dreimal zweimal viermal einnehmen ohr ohren auge augen nase
+saft sirup spray löffel pulver kügelchen kapsel kapseln mittel creme gel + täglich dreimal zweimal viermal einnehmen einnahme stunden hübe hub einreiben tage
+kügelchen + weiße weißen nehmen + vergessen essen täglich
+spray + sport nase luft + vergessen vor nachts
+vor nach + essen schlafen + je halbe einnehmen eingenommen
+frühstück abendessen mittagessen + eine einen zwei halbe je + abends mittags täglich
+mittel + hilft wirkt + nicht
+gläser gerät + anpassen
+sprühen sprüh + zweimal dreimal täglich nase hals
+sensor nadel nadeln + arm bauch pen oberarm
+eine einen je + alle + stunden + nehmen geben
+roten weißen blauen kleinen gelben + stunden täglich + alle nur dreimal
+nimmt nehme nimmst + kleinen blauen weißen roten gelben + nicht mehr morgens abends
+roten weißen blauen gelben + leer + neue nachkaufen besorgen holen
+packung + leer + doc dr doktor holen
+zucker + hat hatte + wieder darf
+zucker + messen spritzen entgleist hoch niedrig
+messen + spritzen muss
+gewogen wiegen + abnehmen zunehmen
+sport schwimmen training + aus nicht absagen abgesagt + @koerper

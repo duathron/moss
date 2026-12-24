@@ -299,6 +299,14 @@ END""",
   PRIMARY KEY (entry_id, text)
 ) STRICT""",
     ),
+    (  # what the filter hid in the request a plan was made from, as far as it stands in the plan (part filter-3)
+        """CREATE TABLE hidden_value (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 20),
+  value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 3000),
+  PRIMARY KEY (entry_id, kind, value)
+) STRICT""",
+    ),
 )
 
 

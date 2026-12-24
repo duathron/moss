@@ -558,7 +558,7 @@ def propose_change(
         replaces = old.replaces if editing else old.id
         number = _insert(conn, content, old.created_by, old.private, old.health or health, now, replaces)
         if editing:
-            _keep_own(conn, old.id, number, content)
+            _keep_marks(conn, old.id, number, content)
             _supersede(conn, old.id, number)
         return number
 
@@ -576,7 +576,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
-        _keep_own(conn, old.id, number, old.content)
+        _keep_marks(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
         return number
@@ -1278,10 +1278,34 @@ def own_texts(conn: sqlite3.Connection, viewer: Viewer) -> dict[tuple[int, str],
     return {(number, text.decode()): tuple(words.decode().split()) for number, text, words in rows}
 
 
-def mark_own(conn: sqlite3.Connection, viewer: Viewer, number: int, words: Mapping[str, Collection[str]]) -> None:
-    """Text -> the words in it that Claude wrote itself. It takes the place of all marks of this plan.
+def hidden_values(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[privacy.Hidden, ...]]:
+    """Plan -> what the filter hid when it was made. In all its texts, also changed ones, this stays hidden.
 
-    Only its title, steps and questions can have one: the note is always typed by a parent.
+    Only plans of this viewer. A plan nobody made with Claude, or that has nothing of the kind in it, is not here.
+    """
+    rows = conn.execute(
+        "SELECT h.entry_id, CAST(h.kind AS BLOB), CAST(h.value AS BLOB) FROM hidden_value h "
+        "JOIN entry e ON e.id = h.entry_id WHERE e.private = 0 OR e.created_by = ? ORDER BY 1, 2, 3",
+        (viewer,),
+    )
+    found: dict[int, tuple[privacy.Hidden, ...]] = {}
+    for number, kind, value in rows:  # read as bytes, as in `own_texts`
+        found[number] = (*found.get(number, ()), (kind.decode(), value.decode()))
+    return found
+
+
+def mark_plan(
+    conn: sqlite3.Connection,
+    viewer: Viewer,
+    number: int,
+    words: Mapping[str, Collection[str]],
+    sent: privacy.Filtered | None = None,
+) -> None:
+    """The one place that keeps both notes about a plan of Claude: which words of it may go back, and which never.
+
+    `words`: text -> the words in it that Claude wrote itself. It takes the place of all such marks of this plan. Only
+    its title, steps and questions can have one: the note is always typed by a parent. `sent`: the request the plan was
+    made from. What was hidden there and stands in the plan is added to what was hidden in it before.
     """
     with _transaction(conn):
         found = entry(conn, viewer, number)
@@ -1289,6 +1313,8 @@ def mark_own(conn: sqlite3.Connection, viewer: Viewer, number: int, words: Mappi
         if not isinstance(plan, Plan):
             raise EntryError from None
         conn.execute("DELETE FROM own_text WHERE entry_id = ?", (number,))
+        if sent is not None:
+            _hide(conn, number, privacy.hidden_in(sent, _texts(plan), _days(plan)))
         for text in _markable(plan):
             if own := words.get(text):
                 conn.execute("INSERT INTO own_text VALUES (?, ?, ?)", (number, text, " ".join(sorted(own))))
@@ -1300,8 +1326,25 @@ def _markable(content: Content) -> list[str]:
     return sorted({content.title, *(step.text for step in content.steps), *content.questions})
 
 
-def _keep_own(conn: sqlite3.Connection, old: int, new: int, content: Content) -> None:
-    """A new version of a proposal keeps the marks of the texts that are the same in it."""
+def _texts(plan: Plan) -> list[str]:
+    return [*_markable(plan), plan.occasion, plan.note or ""]
+
+
+def _days(plan: Plan) -> list[date]:
+    return [day for day in (plan.target_on, plan.end_on, *(step.due_on for step in plan.steps)) if day is not None]
+
+
+def _hide(conn: sqlite3.Connection, number: int, values: Iterable[privacy.Hidden]) -> None:
+    for kind, value in values:
+        conn.execute("INSERT OR IGNORE INTO hidden_value VALUES (?, ?, ?)", (number, kind, value))
+
+
+def _keep_marks(conn: sqlite3.Connection, old: int, new: int, content: Content) -> None:
+    """A new version of a proposal keeps the marks of the texts that are the same in it, and hides what was hidden in
+    the old one if it is still there, whoever has changed the text."""
+    if isinstance(content, Plan):
+        before = conn.execute("SELECT kind, value FROM hidden_value WHERE entry_id = ?", (old,)).fetchall()
+        _hide(conn, new, privacy.still_hidden(before, _texts(content), _days(content)))
     for text in _markable(content):
         conn.execute(
             "INSERT INTO own_text SELECT ?, text, words FROM own_text WHERE entry_id = ? AND text = ?", (new, old, text)

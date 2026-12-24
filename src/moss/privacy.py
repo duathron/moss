@@ -25,6 +25,7 @@ RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten")
 MANY_ENTRIES: Final = "wochenausblick"  # the one run that drops a blocked entry and sends the rest
 REASONS: Final = ("health", "private", "marker", "empty", "error")
 HEALTH_FILE = Path(__file__).parent / "wordlists" / "gesundheit.txt"
+PAIRS_FILE = HEALTH_FILE.with_name("gesundheit-paare.txt")  # words that mean health only together
 PUNCTUATION: str = ".,;:!?()-–—'\"„“”‚‘’/&+%€"
 ENDINGS: tuple[str, ...] = ("s", "es", "n", "en", "ens")
 DIMINUTIVES: tuple[str, ...] = ("chen", "lein")
@@ -100,11 +101,16 @@ class Name:
             raise ValueError("name entry invalid")
 
 
+Hidden = tuple[str, str]  # (kind of the placeholder, what it stood for), as `_note` writes it
+
+
 @dataclass(frozen=True, slots=True, repr=False, kw_only=True)
 class Piece:
     """One piece of text of a request. The three flags have no default on purpose.
 
     `own`: the words in it that Claude wrote itself (`memory.own_texts`), only for a text of Claude that nobody changed.
+    `hidden`: what the filter hid when this text, or the plan it belongs to, was made (`memory.hidden_values`). It stays
+    hidden, and wins over `own`.
     """
 
     text: str
@@ -112,6 +118,7 @@ class Piece:
     health: bool
     creator: int
     own: tuple[str, ...] = ()
+    hidden: tuple[Hidden, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
@@ -120,6 +127,10 @@ class Piece:
             raise TypeError("piece needs private, health and creator")
         if type(self.own) is not tuple or not all(isinstance(word, str) for word in self.own):
             raise TypeError("own words must be a tuple of texts")
+        if type(self.hidden) is not tuple or not all(
+            type(one) is tuple and len(one) == 2 and all(isinstance(part, str) for part in one) for one in self.hidden
+        ):
+            raise TypeError("hidden values must be a tuple of (kind, value)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +155,7 @@ class Filtered:
         "_ages",
         "_back",
         "_birthday",
+        "_hidden",
         "_kept",
         "_names",
         "_own",
@@ -168,6 +180,7 @@ class Filtered:
         names: tuple[Name, ...],
         plain_words: tuple[str, ...],
         own: tuple[tuple[str, ...], ...],
+        hidden: tuple[tuple[Name, ...], ...],
     ) -> None:
         if seal is not _SEAL:
             raise TypeError("only the filter builds this value")
@@ -183,6 +196,7 @@ class Filtered:
             "_names": names,
             "_plain": plain_words,
             "_own": own,
+            "_hidden": hidden,
         }
         for slot, value in values.items():
             object.__setattr__(self, slot, value)
@@ -245,6 +259,11 @@ class Filtered:
     def own(self) -> tuple[tuple[str, ...], ...]:
         """For each text the words that leave only because Claude wrote them there itself. For the check of the door."""
         return self._own  # type: ignore[attr-defined, no-any-return]
+
+    @property
+    def hidden(self) -> tuple[tuple[Name, ...], ...]:
+        """For each text what else is a name in it, because it was hidden when the text was made. For the door too."""
+        return self._hidden  # type: ignore[attr-defined, no-any-return]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -361,8 +380,232 @@ def _doctor_visit(words: Collection[str]) -> bool:
     return any(w.isdigit() or w in _DAY_WORDS for w in words)
 
 
+class _Pairs(NamedTuple):
+    """The second health file: which groups of which lines a word belongs to, and how many groups each line has."""
+
+    whole: Mapping[str, frozenset[tuple[int, int]]]
+    starts: tuple[tuple[str, tuple[int, int]], ...]
+    sizes: tuple[int, ...]
+
+
+@lru_cache(maxsize=1)
+def _health_pairs() -> _Pairs:
+    """The file as the search needs it. A line with one group, or none at all, is an error: nothing is sent."""
+    shared: dict[str, list[str]] = {}
+    whole: dict[str, set[tuple[int, int]]] = {}
+    starts: list[tuple[str, tuple[int, int]]] = []
+    sizes: list[int] = []
+    for line in PAIRS_FILE.read_text(encoding="utf-8").splitlines():
+        name, is_shared, members = line.partition(" = ")
+        if is_shared:
+            shared[name] = members.split()
+        elif line and not line.startswith("#"):
+            groups = [[w for e in group.split() for w in shared.get(e, [e])] for group in line.split(" + ")]
+            if len(groups) < 2 or not all(groups):
+                raise ValueError("health list unusable")
+            for number, group in enumerate(groups):
+                for word in group:
+                    place = (len(sizes), number)
+                    if word.endswith("*"):
+                        starts.append((_fold(word[:-1]), place))
+                    else:
+                        whole.setdefault(_fold(word), set()).add(place)
+            sizes.append(len(groups))
+    if not sizes:
+        raise ValueError("health list unusable")
+    return _Pairs({word: frozenset(places) for word, places in whole.items()}, tuple(starts), tuple(sizes))
+
+
+_TOGETHER: Final = 9  # so many words in a row belong together
+
+
+def _means_health_together(words: Sequence[str]) -> bool:
+    """Has one line of the second file a word of each group here, close to each other? "Zucker" alone is for a cake."""
+    pairs = _health_pairs()
+    last: dict[tuple[int, int], int] = {}  # where a word of this group stood last
+    for at, word in enumerate(words):
+        places = {*pairs.whole.get(word, ()), *(place for start, place in pairs.starts if word.startswith(start))}
+        last |= dict.fromkeys(places, at)
+        for line in {line for line, _ in places}:
+            if all(at - last.get((line, n), -_TOGETHER) < _TOGETHER for n in range(pairs.sizes[line])):
+                return True
+    return False
+
+
+def _with_pronouns(line: str, names: Sequence[Name]) -> list[str]:
+    """The folded words of a line, with "ihm" for each name: a listed one, or a word nobody knows ("Leons Knie")."""
+    persons = [n for n in names if n.art.casefold() == "person"]
+    called = {_fold(part) for n in persons for written in (n.name, *n.spitznamen) for part in written.split()}
+    own = _health_pairs().whole  # "oma" says more than a pronoun
+
+    def shown(word: str) -> str:
+        folded = _fold(word)
+        unknown = word.isalpha() and len(word) > 2 and not _allowed_word(word, True)
+        return "ihm" if folded not in own and (folded in called or unknown) else folded
+
+    return [shown(word) for word in _PART.findall(line)]
+
+
+# How a health word is misspelt most often: by its sound. What sounds the same is written the same here.
+_SOUNDS: Final = tuple(
+    (re.compile(pattern), sound)
+    for pattern, sound in (
+        ("ph|v", "f"),
+        ("th|dt", "t"),
+        ("t[zs]", "z"),
+        ("ck|c(?!h)", "k"),
+        ("ie|y", "i"),
+        ("([aou])e", r"\1"),
+        (r"(?<=[aeiou])h(?![aeiou])", ""),
+        (r"(.)\1+", r"\1"),
+    )
+)
+_SHORTEST_TARGET: Final = 5  # letters, by sound: a shorter health word has too many neighbours
+_ANYWHERE: Final = 8  # a shorter one counts only where the word starts: "Krippe" and "Klasse" are everywhere
+_REST: Final = 4  # and only with a short rest behind it: "Schnuffifest" is not "Schnief"
+_LONG_TARGET: Final = 10  # from here on two wrong letters are forgiven, else one
+_SHORTEST_TORN: Final = 7
+_LONGEST_WORD: Final = 40  # letters: longer is no word, and the work for it would grow with the square
+_CUT: Final = re.compile(r"(?<=[^\W\d_])[-–]\s*\n\s*(?=[^\W\d_])")  # a word that the end of a line cuts
+
+
+@lru_cache(maxsize=4096)
+def _sound(folded: str) -> str:
+    for pattern, sound in _SOUNDS:
+        folded = pattern.sub(sound, folded)
+    return folded
+
+
+class _Target(NamedTuple):
+    sound: str
+    at_start: bool  # only at the start of a word
+    at_end: bool  # only at its end
+    most: int  # so many mistakes are forgiven
+    unharmed: tuple[str, ...]  # one of these parts must be there, a quick no for nearly all words; () if it is short
+
+
+@lru_cache(maxsize=1)
+def _targets() -> tuple[_Target, ...]:
+    """The health words that are long enough for a mistake."""
+    entries = {(_sound(e.strip()), e[0] == " ", e[-1] == " ") for e in _health_list()[1] if " " not in e.strip()}
+    found = []
+    for sound, at_start, at_end in sorted(e for e in entries if len(e[0]) >= _SHORTEST_TARGET and e[0].isalpha()):
+        most = _mistakes(sound)
+        size = len(sound) // (most + 1)
+        parts = tuple(sound[n * size : (n + 1) * size] for n in range(most + 1))
+        # a swap may harm both halves of a short one
+        found.append(_Target(sound, at_start, at_end, most, parts if len(sound) >= 2 * _SHORTEST_TARGET else ()))
+    return tuple(found)
+
+
+@lru_cache(maxsize=64)
+def _targets_for(first: str) -> tuple[tuple[_Target, ...], tuple[_Target, ...], tuple[str, ...]]:
+    """What a word with this first letter is compared with: health words for all of it, for a word torn into two, and
+    the normal words of the health file that are long enough to be misspelt themselves."""
+    words = [t for t in _targets() if t.sound[0] == first or not (t.at_start or len(t.sound) < _ANYWHERE)]
+    torn = [t for t in _targets() if t.sound[0] == first and len(t.sound) >= _SHORTEST_TORN]
+    normal = {_sound(word) for word in _health_list()[0] if len(word) >= _ANYWHERE and word[0] == first}
+    return tuple(words), tuple(torn), tuple(sorted(normal))
+
+
+def _mistakes(target: str) -> int:
+    return 2 if len(target) >= _LONG_TARGET else 1 if len(target) > _SHORTEST_TARGET else 0
+
+
+def _is_near(a: str, b: str, most: int) -> bool:
+    """At most so many letters wrong, missing, too many or swapped with the next one, and the first letter is right."""
+    if a[:1] != b[:1] or abs(len(a) - len(b)) > most:
+        return False
+    before: list[int] = []
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        older, before, row = before, row, [i]
+        for j, y in enumerate(b, 1):
+            cost = min(before[j] + 1, row[-1] + 1, before[j - 1] + (x != y))
+            if i > 1 and j > 1 and x == b[j - 2] and a[i - 2] == y:
+                cost = min(cost, older[j - 2] + 1)
+            row.append(cost)
+        if min(row) > most:
+            return False
+    return row[-1] <= most
+
+
+@lru_cache(maxsize=4096)
+def _is_misspelt(word: str) -> bool:
+    """Is this word, as typed, unknown and close to a health word? "fibersaft", "Zahnartzttermin".
+
+    A word made of two known ones, or of a name and one ("Krippenplatz", "Schillerplatz"), is none by mistake, unless
+    all of it is close.
+    """
+    if len(word) > _LONGEST_WORD or _allowed_word(word, True):
+        return False
+    sound = _sound(_fold(word))
+    targets, _, harmless = _targets_for(sound[0])
+    if any(_is_near(normal, sound, 1) for normal in harmless):
+        return False  # "schlafanzgu"
+    is_made = any(
+        _known(rest, True) and (_known(word[:cut], True) or _on_a_list(word[:cut]))
+        for cut in range(3, len(word) - 2)
+        for rest in {word[cut:], word[cut + 1 :] if word[cut] in "sn" and len(word) - cut > 4 else word[cut:]}
+    )
+    for target, at_start, at_end, most, unharmed in targets:
+        if target[0] not in sound or (unharmed and not any(part in sound for part in unharmed)):
+            continue
+        if is_made and len(sound) > len(target) + 2:
+            continue
+        is_short = len(target) < _ANYWHERE
+        if is_short and len(sound) > len(target) + _REST:
+            continue
+        only_start = at_start or is_short
+        for start in range(1 if only_start else max(1, len(sound) - len(target) + most + 1)):
+            if sound[start] != target[0]:
+                continue
+            ends = [len(sound)] if at_end else range(start + len(target) - most, start + len(target) + most + 1)
+            if any(end <= len(sound) and _is_near(target, sound[start:end], most) for end in ends):
+                return True
+    return False
+
+
+@lru_cache(maxsize=4096)
+def _is_torn(first: str, second: str) -> bool:
+    """Do these two words, put together, begin like a health word that neither of them holds? "huste saft"."""
+    joined = _sound(first + second)
+    front = len(_sound(first))
+    for target, *_ in _targets_for(joined[0])[1]:
+        if len(target) <= front:
+            continue
+        if joined.startswith(target):
+            return True
+        if len(target) > _SHORTEST_TORN + 1 and abs(len(joined) - len(target)) < 2 and _is_near(target, joined, 1):
+            return True
+    return False
+
+
+def _is_nearly_health(words: Sequence[str], names: Sequence[Name]) -> bool:
+    """A health word with a mistake in it, or torn into two or three words. A name, listed or not, is no mistake."""
+    from moss import words as vocabulary
+
+    small = [_fold(word) for word in words]
+    pairs = [
+        *zip(small, small[1:], strict=False),
+        *((a, b + c) for a, b, c in zip(small, small[1:], small[2:], strict=False)),
+    ]
+    if any(a.isalpha() and b.isalpha() and len(a + b) <= _LONGEST_WORD and _is_torn(a, b) for a, b in pairs):
+        return True
+    try:
+        near = [word for word in words if word.isalpha() and len(word) > 3 and _is_misspelt(word)]
+        index = _Index(names if near else ())
+        return any(index.find_word(w) is None and not _on_a_list(w) for w in near)
+    except vocabulary.WordListError:
+        return True
+
+
 def is_health(text: str, names: Sequence[Name]) -> bool:
-    """True if the text has a health word, a doctor with a time or a listed practice. In doubt it is health."""
+    """True if the text has a health word, a doctor with a time or a listed practice. In doubt it is health.
+
+    A health word may be misspelt or torn apart, and some words mean health only together. No yes of a parent to an
+    ordinary word changes anything here.
+    """
     text = _normalize(text)
     folded = _fold(text)
     normal, health = _health_list()
@@ -370,6 +613,11 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
     words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
     seen = f" {' '.join('#' if w in normal else w for w in words)} "
     if any(word in seen for word in health) or _doctor_visit(frozenset(words)):
+        return True
+    if any(_means_health_together(_with_pronouns(line, names)) for line in text.split("\n")):
+        return True
+    typed, joined = _PART.findall(text), _CUT.sub("", text)
+    if _is_nearly_health(typed if joined == text else [*typed, "#", *_PART.findall(joined)], names):
         return True
     practices = _Index([n for n in names if n.art.casefold() == "praxis"])
     if not practices.forms:
@@ -1816,10 +2064,39 @@ def _is_plain_run(run: str, near_birth: bool, today: date) -> bool:
     return len(groups) < 3 or any(c not in " ./-0123456789" for c in run)
 
 
-def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> list[_Item]:
-    """Everything with a fixed shape: mail, link, time, date, account, plate, address and number."""
+# "Lina wird am 2.5. sieben": a birthday without the word. Only what cannot be a passive ("wird am 2.5. geliefert"): an
+# age stands there, or nothing at all behind the day.
+_SOME_DAY: Final = (
+    rf"(?>(?:am|den)\s(?:[0-9]{{1,2}}\s?\.\s?(?:[0-9]{{1,2}}(?:\.(?:\s?[0-9]{{4}}|[0-9]{{2}}(?![0-9]))?)?|{_MONTH_NAME}\.?)"
+    rf"|{_ORDINAL}en\s(?:{_MONTH_NAME}|{_ORDINAL}en)|[0-9]{{1,2}}\s{_MONTH_NAME})(?:\s(?:19|20)[0-9]{{2}})?)"
+)
+_SOME_AGE: Final = (
+    rf"(?:[0-9]{{1,3}}|eins?|{_NUMBER_NAME})(?!\w)(?!\s?(?:uhr|h|€|%|euro|cent|km|cm|mm|m|kg|liter|stunden?|minuten?|mal|"
+    r"meter|personen|leute|kinder|gäste|stück|prozent|grad)(?!\w))"
+)
+_CLAUSE_END: Final = r"(?=\s*(?:\Z|[\n,;:!?)–-]|\.(?![0-9])|(?:und|dann|deshalb|also)(?!\w)))"
+_TURNS: Final = r"(?<!\w)(?:wird|werden|wurden?|würde)(?!\w)"
+_FILLED: Final = r"(?:\s[^\W\d_]+){0,4}?\s"
+_TURNS_OLDER: Final = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"{_TURNS}{_FILLED}(?P<day>{_SOME_DAY})(?:\s(?:schon|endlich|auch|bereits|stolze|ganze))*(?:\s{_SOME_AGE}|{_CLAUSE_END})",
+        rf"{_TURNS}{_FILLED}{_SOME_AGE}(?:\sjahre?(?:\salt)?)?\s(?P<day>{_SOME_DAY})",
+        rf"(?P<day>{_SOME_DAY})\s(?:{_SOME_AGE}(?:\sjahre?(?:\salt)?)?\s{_TURNS}|{_TURNS}{_FILLED}{_SOME_AGE})",
+    )
+)
+
+
+def _patterns(
+    s: str, index: _Index, births: Sequence[date], today: date, literals: Sequence[Hidden] = ()
+) -> list[_Item]:
+    """Everything with a fixed shape: mail, link, time, date, account, plate, address and number.
+
+    `literals`: what was hidden before in this very form, like "Zur Mühle 7" from "wohnt Zur Mühle 7".
+    """
     claims = _Claims(s, index)
     any_spot = [m.start() for m in _BIRTH_WORD.finditer(s)]
+    any_spot = sorted([*any_spot, *(m.start("day") for shape in _TURNS_OLDER for m in shape.finditer(s))])
     birth_spot = [m.start() for m in _BIRTH_ITSELF.finditer(s)]
 
     def near(match: re.Match[str], spots: Sequence[int] = any_spot) -> bool:
@@ -2137,6 +2414,9 @@ def _patterns(s: str, index: _Index, births: Sequence[date], today: date) -> lis
     def group(name: str, kind: str) -> _Make:
         return lambda m: [_Item(m.start(name), m.end(name), kind, _fold(m[name]), m[name])]
 
+    for kind, value in literals:
+        shape = r"\s{0,3}".join(map(re.escape, value.split()))
+        claims.take(re.compile(rf"(?<![^\W_]){shape}(?![^\W_])", re.IGNORECASE), _whole(kind))
     claims.take(_EMAIL, lambda m: None if m.group() == "@" else _whole("EMAIL")(m))
     claims.take(_LINK, lambda m: _whole("LINK")(m) if _is_link(m.group()) else None)
     claims.take_widest(
@@ -2295,9 +2575,16 @@ def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
     return None
 
 
-def _items(s: str, index: _Index, births: Sequence[date], plain: Collection[str], today: date) -> list[_Item]:
+def _items(
+    s: str,
+    index: _Index,
+    births: Sequence[date],
+    plain: Collection[str],
+    today: date,
+    literals: Sequence[Hidden] = (),
+) -> list[_Item]:
     """Every stretch of the text that leaves, in order: patterns, listed names, name context, vocabulary, the rest."""
-    claims = _patterns(s, index, births, today)
+    claims = _patterns(s, index, births, today, literals)
     ends = [c.end for c in claims]
     tokens = _tokens(s, claims)
     items = list(claims)
@@ -2467,6 +2754,95 @@ def _own_items(piece: Piece, items: Sequence[_Item], index: _Index) -> frozenset
     )
 
 
+# ---- what was hidden before -------------------------------------------------------------------------------------
+
+_SHORTEST_HIDDEN: Final = 3  # letters: a shorter word with an ending is another one ("Al", "als")
+_WITHOUT_WORDS: Final = frozenset({"DATUM", "TELEFON", "EMAIL", "LINK", "KENNZEICHEN", "KENNNUMMER"})
+_NO_NAME: Final = _PARTICLES | _TITLES | _KIN
+
+
+def _day_month(value: str) -> str | None:
+    """ "3.4." for one hidden date in any form, or None: a month, a year, a number or more than one day."""
+    parts = [(m.lastgroup, m.group()) for m in _DATE_PART.finditer(value)]
+    numbers = [int(p) for kind, p in parts if kind == "n" and len(p) < 3]
+    numbers += [_ORDINALS[_fold(p)[:-1]] for kind, p in parts if kind == "o"]
+    months = [_MONTH_NUMBER[p.casefold().rstrip(".")] for kind, p in parts if kind == "mon"]
+    if re.search(r"(?:bis|und|oder)(?!\w)", value, re.IGNORECASE) or len(months) > 1:
+        return None
+    if parts and parts[0][0] == "n" and len(parts[0][1]) == 4:  # "2027-04-03"
+        numbers.reverse()
+    numbers[1:1] = months
+    if len(numbers) < 2 or not _is_day(numbers[0], numbers[1]):
+        return None
+    return f"{numbers[0]}.{numbers[1]}."
+
+
+def _note(kind: str, value: str) -> list[Hidden]:
+    """What to remember of one placeholder: the day of a date, each word of a name or a street, else the value."""
+    if kind == "DATUM" and (day := _day_month(value)) is not None:
+        return [(kind, day)]
+    value = " ".join(_normalize(value).split())
+    words = [] if kind in _WITHOUT_WORDS else _LETTERS.findall(value)
+    found = [
+        ("UNBEKANNT", word)
+        for word in words
+        if len(word) >= _SHORTEST_HIDDEN and _fold(word) not in _NO_NAME and not _is_generic(_fold(word))
+        if len(words) == 1 or not _is_adjective(word)
+    ]
+    return found if value.isalpha() or sum(map(str.isalnum, value)) < 2 else [*found, (kind, value)]
+
+
+def still_hidden(notes: Iterable[Hidden], texts: Iterable[str], days: Iterable[date]) -> tuple[Hidden, ...]:
+    """Those of the notes that still stand in these texts of a plan, in any form, or on one of its days.
+
+    So a note never holds more than the plan does.
+    """
+    text = _normalize("\n".join(texts))
+    stems, lower = _word_stems(text), " ".join(text.casefold().split())
+    here = {f"{day.day}.{day.month}." for day in days}
+
+    def stands(kind: str, value: str) -> bool:
+        if kind == "DATUM" and _day_month(value) == value:
+            day, month = map(int, value.split(".")[:2])
+            found = _patterns(text, _Index(()), [date(2000, month, day)], date(2000, 1, 1))
+            return value in here or any(i.kind == "DATUM" and _day_month(i.value) == value for i in found)
+        if value.isalpha():
+            return any(stem in stems for stem in _word_stems(value) if len(stem) >= _SHORTEST_HIDDEN)
+        return value.casefold() in lower
+
+    return tuple(sorted({note for note in notes if stands(*note)}))
+
+
+def hidden_in(filtered: Filtered, texts: Iterable[str], days: Iterable[date]) -> tuple[Hidden, ...]:
+    """What the placeholders of this request stood for, as far as it stands in these texts made from the answer."""
+    values: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    notes = [note for placeholder, value in values.items() for note in _note(placeholder.rpartition("_")[0], value)]
+    return still_hidden(notes, texts, days)
+
+
+def hides_day(hidden: Iterable[Hidden], day: date) -> bool:
+    return ("DATUM", f"{day.day}.{day.month}.") in hidden
+
+
+def _once_hidden(hidden: Iterable[Hidden], index: _Index, plain: Collection[str]) -> tuple[Name, ...]:
+    """The words and days among the notes as names of their own, for the filter and for the door.
+
+    Not a word that belongs to the list anyway, nor one that a parent has called an ordinary word since.
+    """
+    names: list[Name] = []
+    seen: set[str] = set()
+    for kind, value in hidden:
+        if kind == "DATUM" and _day_month(value) == value:
+            day, month = map(int, value.split(".")[:2])
+            names.append(Name("person", "", (), "andere", date(2000, month, day)))
+        elif value.isalpha() and index.find_word(value) is None:
+            stems = {stem for stem in _word_stems(value) if len(stem) >= _SHORTEST_HIDDEN}
+            if stems.isdisjoint(plain) and not stems <= seen:
+                names.append(Name("person", value, tuple(sorted(stems - seen - {_fold(value)})), "andere", None))
+                seen |= stems
+    return tuple(names)
+
+
 def _outgoing(
     run: str,
     pieces: Sequence[Piece],
@@ -2488,6 +2864,7 @@ def _outgoing(
     typed: list[tuple[str, tuple[_Spot, ...]]] = []
     unknown: dict[tuple[int, str], None] = {}  # an ordered set
     own: list[tuple[str, ...]] = []
+    hidden: list[tuple[Name, ...]] = []
     read: list[tuple[int, str, list[_Item], frozenset[str]]] = []
     first_block: str | None = None
     for position, piece in enumerate(pieces):
@@ -2498,8 +2875,19 @@ def _outgoing(
             first_block = first_block or block
             continue
         s = _normalize(piece.text)
-        items = _items(s, index, births, plain, today)
-        read.append((position, s, items, _own_items(piece, items, index)))
+        once = _once_hidden(piece.hidden, index, plain)
+        here, days = index, births
+        if once:
+            here, days = _Index((*names, *once)), [*births, *(n.geburtsdatum for n in once if n.geburtsdatum)]
+        literals = [(kind, value) for kind, value in piece.hidden if not value.isalpha() and _day_month(value) != value]
+        items = _items(s, here, days, plain, today, literals)
+        listed = {entity.key for form in index.forms.values() for entity in (form.entity, form.family) if entity}
+        for n, i in enumerate(items if once else ()):
+            if i.key and i.kind in _OF_PERSONS and i.key not in listed:  # nobody of the list: an unknown word again
+                typed_so = s[i.start : i.end]
+                items[n] = i._replace(kind="UNBEKANNT", key=typed_so.lower(), value=typed_so)
+        hidden.append(once)
+        read.append((position, s, items, _own_items(piece, items, here)))
     # A word that stays blocked in one text is blocked in all, with any ending of a name. The words beside one that goes
     # back were judged as if it were blocked, so it opens no other.
     stay = [i.value for _, _, items, free in read for i in items if i.kind and _fold(i.value) not in free]
@@ -2541,6 +2929,7 @@ def _outgoing(
         names,
         plain_words,
         tuple(own),
+        tuple(hidden),
     )
 
 

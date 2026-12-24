@@ -245,7 +245,7 @@ def _understood_text(
 ) -> tuple[str, str | None]:
     """The reply of the sentence path, and a question about an unknown word, but not below the first hello."""
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
-    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()))
+    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()), is_message=True)
     if held is not None:
         return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
@@ -266,6 +266,9 @@ def _understood_text(
             core = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
     else:
         core = why_text(understood.reason, text)
+        # not after "marker" and "empty": there the text cannot go to Claude
+        if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
+            core = "\n".join(filter(None, (core, chat_plans.about_a_letter(text))))
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:
@@ -327,7 +330,7 @@ def respond(
     send_now: SendNow = None,
 ) -> list[Outbound]:
     now_ts = int(now.timestamp())
-    chat_plans.heard(member_id)
+    chat_plans.heard(member_id, msg.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)

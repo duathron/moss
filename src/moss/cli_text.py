@@ -14,6 +14,10 @@ def quote(text: str) -> str:
 
 HELP_TEXT = (
     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+    "Vorausdenken: plane Sommerfest am 5. Juli\n"
+    "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder\n"
+    "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\n"
+    "Schreiben: vorbereiten 14: Einladung\n"
     "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
     "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
     "Merken: Papiermüll jeden Mittwoch\n"
@@ -210,8 +214,8 @@ FACT_TEXTS = {
 }
 RHYTHM_TEXT = "{text}, {cadence}, zuerst am {first}. {report}"
 REPORT_WEEK_TEXT = "Ich melde mich am {day} um {clock} Uhr."
-REPORT_DAYS_TEXT = "Ich melde mich {days} Tage vorher um {clock} Uhr."
-REPORT_BRIEFING_TEXT = "Es steht {days} Tage vorher im Briefing."
+REPORT_DAYS_TEXT = "Ich melde mich {days} vorher um {clock} Uhr."
+REPORT_BRIEFING_TEXT = "Es steht {days} vorher im Briefing."
 STOCK_TEXT = (
     "{label}: {counted} {amount}, {per_day} am Tag. Ich melde mich, bevor es knapp wird, "
     "gerechnet mit {lead} Tagen Lieferzeit und {buffer} Tagen Reserve."
@@ -293,6 +297,31 @@ ALL_ASKED_TEXT = "Das waren die wichtigsten Fragen."
 MORE_TEXT = " Ich hätte noch {n}{about}. Schreib Fragen, wann immer du magst."
 NO_MORE_TEXT = "Ich habe gerade keine Fragen mehr."
 STILL_POSSIBLE_TEXT = " Was du ausgelassen hast, kannst du mir jederzeit schreiben, zum Beispiel: {sentence}"
+# behind a command for a plan
+NOT_KEPT_TEXT = (
+    "Das habe ich nicht ausgeführt und nichts davon gespeichert. Eben ging es um einen Namen, und hier könnte einer "
+    "stehen, den ich noch nicht kenne. Ab {time} Uhr geht es, versuch es dann noch einmal."
+)
+NOT_KEPT_WAITING_TEXT = (
+    "Das habe ich nicht ausgeführt und nichts davon gespeichert. Es könnte ein Name darin stehen, den ich noch nicht "
+    "kenne. "
+    "Ich warte noch auf {what}. Ab {time} Uhr geht es auch ohne Antwort, versuch es dann noch einmal."
+)
+WAITS_FOR_YES_TEXT = "dein Ja oder Nein zu {name} ({numbers})"
+WAITS_FOR_TEXTS = {
+    "self": "deinen Namen",
+    "partner": "den Namen des anderen Elternteils",
+    "children": "die Namen eurer Kinder",
+    "institutions": "den Namen von Kita oder Schule",
+    "animals": "die Namen eurer Haustiere",
+    "address": "eure Adresse",
+    "paper": "den Tag für das Altpapier",
+    "birthday": "einen Geburtstag",
+    "shoe": "eine Schuhgröße",
+    "food": "eine Angabe zum Futter",
+    "relatives": "die Namen eurer Verwandten",
+    "circumstances": "einen Satz über euren Alltag",
+}
 STOPPED_TEXT = (
     "Meinst du meine Frage von eben? Dann schreib einen ganzen Satz, zum Beispiel: {sentence}\n"
     "Gleich nach so einer Frage schicke ich nichts Kurzes an Claude, es könnte ein Name darin stehen. "
@@ -320,6 +349,7 @@ HOW_TO_TELL_TEXT = (
 
 # What moss knows, and forgetting it (`chat_known`). Stored text comes in through `quote`.
 NOTHING_KNOWN_TEXT = "Dazu weiß ich nichts."  # also for what only the other parent may see
+DONE_PLAN_TEXT = "Schon fertig, ansehen: zeig {number}"
 NOTHING_YET_TEXT = "Noch nichts. Schreib Fragen, dann lerne ich euch kennen."
 MORE_ABOUT_TEXT = "Alles mit Nummern: Was weißt du über {about}? Löschen: Vergiss … (Name oder Nummer)"
 CONFIRM_TEXT = "ja {number} oder nein {number}"

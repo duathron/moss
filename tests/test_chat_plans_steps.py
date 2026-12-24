@@ -17,11 +17,11 @@ from confirm_world import M1, M2, NOW, NOW_DT, World
 from llm_world import ScriptedClaude, make_engine
 from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, set_status, step
 
-from moss import auth, chat, chat_plans, checkups, memory, parse
+from moss import auth, chat, chat_plans, checkups, memory, parse, thinking
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import LAPSED_TEXT, NOT_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
+from moss.cli_text import LAPSED_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
 from moss.memory import Plan, Step
 from moss.store import Asking, link_person, set_asking
 
@@ -134,7 +134,7 @@ def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     assert shown is not None and shown.count("für dich") == 2
     assert reply == (
         "Du machst: „Ort buchen“ (Mo 01.02.), „Kuchen backen“ (Mo 01.02.).\n"
-        f"Vorschlag {new} ersetzt {old}.\n{shown}\nRückgängig: offen {c} {d}"
+        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY}\nRückgängig: offen {c} {d}"
     )
     found = memory.entry(w.conn, M1, new)
     assert found is not None and isinstance(found.content, Plan)
@@ -757,8 +757,12 @@ def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> 
         ("erledigt 37-39", chat_plans.UNSURE_TEXT),
         ("99 erledigt", f"Unter 99 finde ich keinen offenen Schritt. {ALL}"),
         ("ok 14", f"Unter dieser Nummer ist kein Vorschlag offen. {SAME}"),
-        ("plane das", NOT_YET_TEXT),
-        ("fertig", NOT_YET_TEXT),
+        (
+            "plane das",
+            "Welchen Text meinst du? Schick ihn mir noch einmal und gleich danach: plane das\n"
+            "Oder schreib es selbst: plane …",
+        ),
+        ("fertig", f"Du hast noch nichts geantwortet. Einen Schritt hakst du ab mit erledigt und seiner Nummer. {ALL}"),
         ("14 gemeinsam", UNKNOWN_TEXT),
     ],
 )
@@ -1132,7 +1136,7 @@ def test_zeig_a_finished_and_a_rejected_plan(w: World) -> None:
 
 
 def test_zeig_a_proposal_notes_that_this_parent_has_seen_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    stopped: list[int] = []
+    stopped: list[tuple[int, int]] = []
     monkeypatch.setattr(chat_plans.chat_facts, "stop_asking", lambda _, member, now: stopped.append((member, now)))
     number = add(w.conn, party())
     assert say(w, f"zeig {number}", member=M2) == chat_plans.plan_text(w.conn, M2, number, NOW)
@@ -1362,8 +1366,20 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "memory.propose",
         "memory.share",
     } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls
-    assert changers(source, "show_unseen") == {"memory.set_marker"}  # only that this person has seen it
-    for start in ("handle", "after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
+    # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
+    for start in ("show_unseen", "handle"):
+        assert changers(source, start) == {"memory.set_marker"}
+    called = {
+        n for name in reached(source, "handle") for n in named(functions(source)[name]) if n.startswith("thinking.")
+    }
+    assert called & {f"thinking.{name}" for name in functions(Path(thinking.__file__).read_text(encoding="utf-8"))} == {
+        "thinking.think",
+        "thinking.prepare",
+        "thinking.days_in",
+        "thinking.day_text",
+        "thinking.spans_in",
+    }
+    for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
     imported = {a.name for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ImportFrom) for a in n.names}
     assert not imported & {w.split(".")[1] for w in WRITERS}

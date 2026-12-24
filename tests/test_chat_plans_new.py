@@ -135,7 +135,7 @@ def test_t24_the_day_is_taken_out_of_the_title(w: World, text: str, title: str, 
     [
         ("", "Welcher Tag?"),
         *((said, "Diesen Tag kann ich nicht nehmen") for said in (
-            "am 30.2.", "am 3.1.2027", "nächsten Mittwoch", "vom 3.7. bis 10.7.", "im Mai", "am …",
+            "am 30.2.", "am 3.1.2027", "nächsten Mittwoch", "vom 3.7. bis 1.7.2027", "im Mai", "am …",
             "am Samstag, 4.7.")),
     ],
 )  # fmt: skip

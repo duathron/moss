@@ -26,6 +26,10 @@ def test_reply_goes_to_sender() -> None:
 def test_help_text_exact() -> None:
     assert HELP_TEXT == (
         "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
+        "Vorausdenken: plane Sommerfest am 5. Juli\n"
+        "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder\n"
+        "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\n"
+        "Schreiben: vorbereiten 14: Einladung\n"
         "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
         "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
         "Merken: Papiermüll jeden Mittwoch\n"

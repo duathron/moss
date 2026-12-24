@@ -23,6 +23,7 @@ Steps = tuple[tuple[str, str | None], ...]
 NONE: Steps = ()
 # message, title, day, steps with their days; `None` as the day: the message does not say it
 READ: list[tuple[str, str, str, Steps]] = [
+    ("plane Skiurlaub vom 6.2. bis 13.2.", "Skiurlaub", "2027-02-06", NONE),
     ("plane Laternenumzug am 11.11.", "Laternenumzug", "2027-11-11", NONE),
     ("Plane bitte Zahnfee-Party am 9.2.", "Zahnfee-Party", "2027-02-09", NONE),
     ("plane Kegelabend am 9 februar", "Kegelabend", "2027-02-09", NONE),
@@ -80,7 +81,6 @@ ASKED: list[tuple[str, str, Steps]] = [
     ("plane Einschulung am 2/8", "Einschulung", NONE),
     ("plane Skiurlaub nächste Woche", "Skiurlaub", NONE),
     ("plane Skiurlaub am Wochenende", "Skiurlaub", NONE),
-    ("plane Skiurlaub vom 6.2. bis 13.2.", "Skiurlaub", NONE),
     ("plane Skiurlaub nächstes Jahr: Hütte suchen", "Skiurlaub", (("Hütte suchen", None),)),
     ("plane Skiurlaub: Ski leihen bis 1.2., Hütte suchen", "Skiurlaub", (("Ski leihen", "2027-02-01"),
      ("Hütte suchen", None))),
@@ -203,6 +203,8 @@ MORE: list[tuple[str, str, str, Steps]] = [
     ("plane Besuch 5.4. 15h", "Besuch", "2027-04-05", NONE),
     ("plane Besuch 2027-04-05", "Besuch", "2027-04-05", NONE),
     ("plane Besuch in drei Tagen", "Besuch", "2027-01-18", NONE),
+    ("plane Besuch vom 5.4. bis 9.4.", "Besuch", "2027-04-05", NONE),  # a time of several days begins on the first
+    ("plane Besuch 11.-13.6.", "Besuch", "2027-06-11", NONE),
     ("plane Besuch bis spätestens 5.4.", "Besuch", "2027-04-05", NONE),
     ("plane Besuch am Sonntagnachmittag", "Besuch", "2027-01-17", NONE),
     # a year that is not the one of the day: only with the year at the day itself it is clear
@@ -218,7 +220,7 @@ MORE: list[tuple[str, str, str, Steps]] = [
 ]  # fmt: skip
 MORE_ASKED: list[tuple[str, str, Steps]] = [
     *((f"plane Besuch {day}", "Besuch", NONE) for day in (
-        "am 11. oder 12.6.", "11.-13.6.", "am 6.6. (oder 13.6.)", "vom 5.4. bis 9.4.", "am 5.4. / 6.4.",
+        "am 11. oder 12.6.", "am 6.6. (oder 13.6.)", "am 5.4. / 6.4.",
         "vor dem 5.4.", "nach dem 5.4.", "ca. 5.4.", "frühestens am 5.4.", "evtl. am 5.4.",
         "am zweiten Samstag im Juni", "am sechsten Juni",
         "in ca. 6 Wochen", "in 6-8 Wochen", "in 1 Monat", "04/2027", "nicht am 5.4., sondern am 6.4.")),

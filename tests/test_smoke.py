@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from moss.__main__ import build_parser
 from moss.audit import record
 from moss.auth import Member, member_for
 from moss.channel import Inbound, Sender
+from moss.chat_plans import ANSWER_FREELY
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
@@ -27,23 +29,47 @@ from moss.store import MIGRATIONS
 USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {claude}]\n"
 
 
+HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one
+
+
 def env(**extra: str) -> dict[str, str]:
+    """For every process of the tests that starts moss."""
     base = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     base["PYTHONIOENCODING"] = "utf-8"
+    base["HOME"] = HOME.name
     base["COLUMNS"] = "200"  # argparse wraps its usage line at the terminal width: pin it
     base.update(extra)
     return base
 
 
-def run_moss(args: list[str], data: bytes = b"", **extra: str) -> subprocess.CompletedProcess[bytes]:
+RUN_AT = str(Path(__file__).parent / "run_at.py")
+NOON = "2027-02-03 12:00"  # a Wednesday: no briefing of the week, no quiet hours
+NOON_TS = int(datetime.fromisoformat(NOON).replace(tzinfo=TZ).timestamp())
+
+
+def run_moss(args: list[str], data: bytes = b"", at: str = NOON, **extra: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [sys.executable, "-m", "moss", *args],
+        [sys.executable, RUN_AT, at, *args],
         input=data,
         capture_output=True,
         timeout=30,
         env=env(**extra),
         check=False,
     )
+
+
+def test_every_start_gets_an_empty_home_of_its_own() -> None:
+    given = env()["HOME"]
+    assert given != os.environ.get("HOME") and list(Path(given).iterdir()) == []
+    code = "from moss import access; from pathlib import Path; print(Path(access.FOLDER).expanduser())"
+    seen = subprocess.run([sys.executable, "-c", code], input=b"", capture_output=True, timeout=30, env=env())
+    assert seen.stdout.decode() == f"{given}/.config/moss\n"
+
+
+def test_moss_starts_as_a_module_without_the_help_of_a_test(tmp_path: Path) -> None:
+    command = [sys.executable, "-m", "moss", "--channel", "cli", "--db", str(db_path(tmp_path))]
+    p = subprocess.run(command, input=b"", capture_output=True, timeout=30, env=env(), check=False)
+    assert (p.returncode, p.stdout, p.stderr) == (3, b"", b"moss: database missing\n")
 
 
 def run_admin(args: list[str], data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
@@ -131,7 +157,7 @@ def test_h15_ascii_stdout_replaced(tmp_path: Path) -> None:
 
 def test_h14_broken_pipe(tmp_path: Path) -> None:
     p = subprocess.Popen(
-        [sys.executable, "-m", "moss", "--channel", "cli", "--db", enrolled(tmp_path)],
+        [sys.executable, RUN_AT, NOON, "--channel", "cli", "--db", enrolled(tmp_path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -287,7 +313,7 @@ def test_unexpected_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> N
         entry.main()
 
 
-def test_run_gets_a_tick_bound_to_the_cli_channel_and_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_gets_the_round_bound_to_the_cli_channel_and_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
     chans: list[object] = []
     conn = FakeConn([])
@@ -295,16 +321,15 @@ def test_run_gets_a_tick_bound_to_the_cli_channel_and_the_clock(monkeypatch: pyt
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(entry, "run", lambda ch, **k: (chans.append(ch), seen.update(k), 0)[2])
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(entry.scheduler, "tick", lambda *a: calls.append(a) or "result")
-    monkeypatch.setattr(entry.time, "time", lambda: 1_800_000_000.9)
+    monkeypatch.setattr(entry.notify.scheduler, "tick", lambda *a: calls.append(a) or 1 / 0)
+    monkeypatch.setattr(entry, "wall_clock", lambda: datetime.fromtimestamp(1_800_000_000.9, TZ))
     stdio(monkeypatch)
     assert entry.main() == 0
     assert seen["interval"] == 30
-    assert seen["tick"]() == "result"  # type: ignore[operator]
-    assert len(calls) == 1
-    got_conn, now, channel, only, send = calls[0]
+    with pytest.raises(ZeroDivisionError):  # an error of the reminders reaches the loop, which counts it
+        seen["tick"]()  # type: ignore[operator]
+    [(got_conn, now, channel, only, _)] = calls
     assert (got_conn, now, channel, only) == (conn, 1_800_000_000, "cli", "local")
-    assert send == chans[0].send  # type: ignore[attr-defined]
     assert type(now) is int
 
 
@@ -322,7 +347,7 @@ def add_reminder_cli(path: str, at: str) -> None:
 
 
 def iso(offset_seconds: int) -> str:
-    return datetime.fromtimestamp(int(time.time()) + offset_seconds, UTC).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(NOON_TS + offset_seconds, UTC).isoformat(timespec="seconds")
 
 
 def test_e22_smoke_late_reminder_is_sent_at_start_then_the_message_is_answered(tmp_path: Path) -> None:
@@ -364,18 +389,23 @@ def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(entry.chat, "respond", lambda *a, engine: (calls.append((*a, engine)), "reply")[1])
+    monkeypatch.setattr(
+        entry.chat, "respond", lambda *a, engine, send_now: (calls.append((*a, engine, send_now)), "reply")[1]
+    )
     stdio(monkeypatch)
     assert entry.main() == 0
     msg = Inbound(Sender("cli", "local"), "ja")
     assert seen["respond"](Member(7351, "parent"), msg) == "reply"  # type: ignore[operator]
     assert len(calls) == 1
-    got_conn, member_id, got_msg, now, engine = calls[0]
+    got_conn, member_id, got_msg, now, engine, send_now = calls[0]
     assert engine is None  # no switch
     assert (got_conn, member_id, got_msg) == (conn, 7351, msg)
     assert isinstance(now, datetime)
     assert now.tzinfo is TZ
     assert abs(now.timestamp() - time.time()) < 5
+    send_now("Moment.")  # type: ignore[operator]
+    sys.stdout.flush()
+    assert sys.stdout.buffer.getvalue() == b"Moment.\n"  # type: ignore[attr-defined]
 
 
 def ask_and_answer(tmp_path: Path, answer: bytes) -> tuple[subprocess.CompletedProcess[bytes], list[tuple[str]]]:
@@ -431,7 +461,9 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
         c.execute("INSERT INTO member (channel, address, role) VALUES ('cli', 'local', 'parent')")
         assert c.execute("PRAGMA user_version").fetchone() == (6,)
         c.close()
-    first = run_moss(["--channel", "cli", "--db", str(p)], b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\nja\n")
+    today = f"{datetime.now(TZ):%Y-%m-%d} 12:00"  # the demo writes its days from today on
+    start = ["--channel", "cli", "--db", str(p)]
+    first = run_moss(start, b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\nja\n", at=today)
     assert (first.returncode, first.stderr) == (0, b"")
     assert "Gespeichert: „den Zahnarzt“. Ich erinnere dich am " in first.stdout.decode()
     demo = run_demo(str(p), 1)
@@ -443,11 +475,13 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
         "6 Fact Lena Muster",
         "7 Word Halskette",
     ]
-    second = run_moss(["--channel", "cli", "--db", str(p)], b"ja\nja 1\nja\nja 1\nnein 4\nja 1\n")
+    second = run_moss(start, b"ja\nja 1\nja\nja 1\nnein 4\nja 1\n", at=today)
     assert (second.returncode, second.stderr) == (0, b"")
     before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
     assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
-    _, _, after = rest.partition("Einplanen: ja 1. Nicht einplanen: nein 1.\n")
+    _, _, after = rest.partition(
+        f"Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …\n{ANSWER_FREELY}\n"
+    )
     assert after == (
         "Schreib bitte die Nummer dazu: ja 1.\nEingeplant: „Laternenfest“.\nGut, „Papiertonne“ merke ich mir nicht.\n"
         + "Unter dieser Nummer ist kein Vorschlag offen.\n"
@@ -539,14 +573,13 @@ def minutes_off(hh: str, mm: str, ts: float) -> int:
 
 def test_p13_pause_holds_the_reminder_in_the_next_run(tmp_path: Path) -> None:
     p = enrolled(tmp_path)
-    t0 = time.time()
     r = run_moss(["--channel", "cli", "--db", p], b"Pause\n")
     assert (r.returncode, r.stderr) == (0, b"")
     out = r.stdout.decode()
     assert out.startswith(FIRST_CONTACT)
     m = PAUSED_RE.fullmatch(out.removeprefix(FIRST_CONTACT))
     assert m is not None
-    assert minutes_off(m.group(1), m.group(2), t0 + 7200) <= 1
+    assert minutes_off(m.group(1), m.group(2), NOON_TS + 7200) <= 1
     add_reminder_cli(p, iso(-60))
     r = run_moss(["--channel", "cli", "--db", p], b"")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
@@ -610,16 +643,14 @@ def test_b35a_null_control_without_a_reminder_nothing_is_settled(tmp_path: Path)
 def test_b35b_later_with_a_duration_adds_a_copy_that_is_not_due_yet(tmp_path: Path) -> None:
     p = enrolled(tmp_path)
     add_reminder_cli(p, iso(-60))
-    before = int(time.time())
     r = run_moss(["--channel", "cli", "--db", p], "später 2 h\n".encode())
-    after = int(time.time())
     assert (r.returncode, r.stderr) == (0, b"")
     out = r.stdout.decode()
     assert out.startswith(SENT_NOW.decode() + FIRST_CONTACT + "Gut, ich erinnere dich am ")
     assert out.endswith(f" noch einmal an „{MUSTER}“.\n")
     due = rows(p, "SELECT due_at FROM reminder WHERE id = 2")[0][0]
     assert isinstance(due, int)
-    assert before // 60 * 60 + 7200 - 60 <= due <= after // 60 * 60 + 7200 + 60  # minute start plus two hours
+    assert NOON_TS + 7200 <= due <= NOON_TS + 7200 + 60  # minute start plus two hours
     assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "later")]
     again = run_moss(["--channel", "cli", "--db", p], b"")
     assert (again.returncode, again.stdout, again.stderr) == (0, b"", b"")
@@ -634,54 +665,25 @@ def test_b35b_null_control_without_later_there_is_no_copy(tmp_path: Path) -> Non
     assert rows(p, "SELECT count(*) FROM receipt") == [(0,)]
 
 
-def berlin_quiet() -> bool:
-    """An independent oracle: the Berlin hour from the clock, the limits 23 and 6 as literals."""
-    hour = datetime.now(TZ).hour
-    return hour >= 23 or hour < 6
-
-
-def nudge_scenario(tmp_path: Path, attempt: int) -> tuple[bool | None, bytes, list[tuple[object, ...]], bytes]:
-    """Send at start, set the send time back 1900 s, start again: (quiet or None, second stdout, nudges, third)."""
-    base = tmp_path / f"try{attempt}"
-    base.mkdir()
-    p = enrolled(base)
-    add_reminder_cli(p, iso(-60))
-    assert run_moss(["--channel", "cli", "--db", p], b"").stdout == SENT_NOW
-    c = sqlite3.connect(p)
-    c.execute("UPDATE reminder SET done_at = done_at - 1900 WHERE id = 1")
-    c.commit()
-    c.close()
-    quiet_before = berlin_quiet()
-    second = run_moss(["--channel", "cli", "--db", p], b"")
-    quiet_after = berlin_quiet()
-    third = run_moss(["--channel", "cli", "--db", p], b"")
-    assert second.returncode == 0
-    assert second.stderr == b""
-    quiet = quiet_before if quiet_before == quiet_after else None
-    return quiet, second.stdout, rows(p, "SELECT reminder_id FROM nudge"), third.stdout
-
-
-def settled_scenario(tmp_path: Path) -> tuple[bool, bytes, list[tuple[object, ...]], bytes]:
-    for attempt in range(3):
-        quiet, out, nudges, third = nudge_scenario(tmp_path, attempt)
-        if quiet is not None:  # the clock did not cross the edge of the quiet hours during the run
-            return quiet, out, nudges, third
-    raise AssertionError("the clock crossed the quiet edge in three runs in a row")
+def nudged_at(tmp_path: Path, clock: str) -> tuple[bytes, list[tuple[object, ...]], bytes]:
+    """The reminder went out at 22:50, moss starts again at this time, twice: (stdout, nudges, second stdout)."""
+    p = enrolled(tmp_path)
+    due = datetime(2027, 2, 2, 22, 49, tzinfo=TZ).isoformat()
+    add_reminder_cli(p, due)
+    assert run_moss(["--channel", "cli", "--db", p], b"", at="2027-02-02 22:50").stdout == SENT_NOW
+    second = run_moss(["--channel", "cli", "--db", p], b"", at=clock)
+    third = run_moss(["--channel", "cli", "--db", p], b"", at=clock)
+    assert (second.returncode, second.stderr) == (0, b"")
+    return second.stdout, rows(p, "SELECT reminder_id FROM nudge"), third.stdout
 
 
 def test_b35c_the_nudge_comes_once_outside_the_quiet_hours(tmp_path: Path) -> None:
-    quiet, second, nudges, third = settled_scenario(tmp_path)
-    if not quiet:
-        assert second == f"Noch offen: {MUSTER}\nAntworte erledigt oder später.\n".encode()
-        assert nudges == [(1,)]
-        assert third == b""  # never a second one
+    text = f"Noch offen: {MUSTER}\nAntworte erledigt oder später.\n".encode()
+    assert nudged_at(tmp_path, "2027-02-03 06:01") == (text, [(1,)], b"")  # never a second one
 
 
-def test_b35c_in_quiet_hours_only_absence(tmp_path: Path) -> None:
-    """Absence only: in the quiet hours nothing is sent and no nudge row exists. It is no proof of the nudge."""
-    quiet, second, nudges, third = settled_scenario(tmp_path)
-    if quiet:
-        assert (second, nudges, third) == (b"", [], b"")
+def test_b35c_in_quiet_hours_nothing(tmp_path: Path) -> None:
+    assert nudged_at(tmp_path, "2027-02-02 23:30") == (b"", [], b"")
 
 
 # --- without the switch for Claude moss runs by code alone (with it: `test_access_start.py`) ---

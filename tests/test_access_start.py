@@ -144,6 +144,10 @@ def world(tmp_path: Path) -> World:
         "-m", "moss.admin", "--db", w.db, "add-member", "--channel", "cli", "--role", "parent", data="local\n"
     )
     assert (done.returncode, done.stdout) == (0, "member 1\n")
+    # The starts here are the real ones, by the clock on the wall: this parent has had the briefing of the week.
+    mark = "import sys; from datetime import date; from moss import memory, store; from pathlib import Path; "
+    mark += "memory.set_marker(store.open_store(Path(sys.argv[1]), create=False), 'weekly-1', str(date.today()))"
+    assert w.python("-c", mark, w.db).returncode == 0
     (tmp_path / "site" / "sitecustomize.py").write_text(RECORDER.format(log=str(tmp_path / "log")))
     return w
 

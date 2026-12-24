@@ -235,17 +235,10 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
     assert read == [w.conn]
 
 
-@pytest.mark.parametrize(
-    ("intent", "said"),
-    [
-        ("vorhaben", cli_text.NOT_YET_TEXT),
-        ("verschieben", "Dazu finde ich keinen offenen Schritt."),
-    ],
-)
-def test_d6_another_intent_changes_nothing(w: World, intent: str, said: str) -> None:
+def test_d6_another_intent_changes_nothing(w: World) -> None:
     before = w.reminders()
-    reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, "morgen um 15 Uhr", "den Kuchen"))))
-    assert reply == said and w.pending() == [] and w.reminders() == before
+    reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading("verschieben", "morgen um 15 Uhr", "den Kuchen"))))
+    assert reply == "Dazu finde ich keinen offenen Schritt." and w.pending() == [] and w.reminders() == before
 
 
 # ---- E3, E4, E4b ----
@@ -515,7 +508,7 @@ def test_e5_without_the_switch_the_entry_builds_no_engine_and_connects_nowhere(
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
     assert entry.main() == 0
     seen["respond"](Member(M1, "parent"), Inbound(CLI_LOCAL, "ja"))
-    assert calls == [{"engine": None}]
+    assert [(call["engine"], sorted(call)) for call in calls] == [(None, ["engine", "send_now"])]
     assert attempts == []
     assert capsys.readouterr().err == ""
 

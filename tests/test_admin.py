@@ -8,6 +8,7 @@ import types
 from pathlib import Path
 
 import pytest
+from test_smoke import env
 
 from moss import admin
 from moss.auth import AuthError, Member
@@ -19,6 +20,7 @@ def run_admin(args: list[str], data: bytes = b"") -> subprocess.CompletedProcess
         input=data,
         capture_output=True,
         timeout=30,
+        env=env(),
         check=False,
     )
 

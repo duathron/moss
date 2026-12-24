@@ -352,11 +352,13 @@ def _holds_back(asking: Asking | None, now: int, text: str = "") -> bool:
     return asking.mode != "single" or asking.topic not in _NO_NAMES
 
 
-def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
-    """As `chat_facts.hold`. What the code reads by itself does not leave the device."""
+def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_message: bool) -> str | None:
+    """As `chat_facts.hold`. A message that the code reads by itself does not leave the device; a stored text can."""
     asking = _asking(conn, member_id, now)
     if asking is None or not _holds_back(asking, now, text):
         return None
+    if not is_message:
+        return _not_kept(conn, member_id, asking, now)
     code = brain.by_code(text, datetime.fromtimestamp(now, TZ))
     if brain.route(code) == "code":
         return None
@@ -364,6 +366,27 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str |
         return cli_text.NO_TIME_TEXT
     text = cli_text.STOPPED_TEXT.format(sentence=cli_text.EXAMPLE_SENTENCES[asking.topic])
     return _tell(conn, member_id, chat_facts.Hint(text, asking.topic), now)  # it asks for the name once more
+
+
+def _not_kept(conn: sqlite3.Connection, member_id: int, asking: Asking, now: int) -> str:
+    """Why a text for a plan was not stored, and when it works: trying again does not move that time.
+
+    Only what is still open is named.
+    """
+    entry = _still_open(conn, member_id, asking.proposal, now)
+    if asking.mode == "stopped" or (asking.mode == "single" and asking.proposal is not None and entry is None):
+        return cli_text.NOT_KEPT_TEXT.format(time=_free_at(asking.asked_at))
+    what = cli_text.WAITS_FOR_TEXTS[asking.topic]
+    if entry is not None:
+        numbers = cli_text.CONFIRM_TEXT.format(number=entry.id)
+        what = cli_text.WAITS_FOR_YES_TEXT.format(name=cli_text.quote(memory.label(entry.content)), numbers=numbers)
+    return cli_text.NOT_KEPT_WAITING_TEXT.format(what=what, time=_free_at(asking.asked_at))
+
+
+def _free_at(asked_at: int) -> str:
+    """The first full minute after the ten minutes."""
+    after = asked_at + confirm.TTL_SECONDS + 60
+    return f"{datetime.fromtimestamp(after - after % 60, TZ):%H:%M}"
 
 
 def _confirm(
@@ -1059,7 +1082,8 @@ def ask_word(
     is_quiet = asking is None or not _is_recent(asking, now)
     if question_open or not (is_quiet or _is_let_go(asking)):
         return None
-    word = _unasked(conn, member_id, _with_hidden(conn, member_id, words, text), now)
+    candidates = family.can_be_ordinary(conn, member_id, _with_hidden(conn, member_id, words, text))
+    word = _unasked(conn, member_id, candidates, now)
     if word is not None:
         _put(conn, member_id, None, word.id, now)
         memory.set_marker(conn, f"asked-{member_id}-{word.id}", _today(now).isoformat())
@@ -1144,6 +1168,11 @@ def _after_word(conn: sqlite3.Connection, member_id: int, answered: confirm.Answ
     if not isinstance(chat_facts.sentence(sentence, _today(now)), chat_facts.Found):
         return None
     return _tell(conn, member_id, chat_facts.Hint(cli_text.WHO_IS_IT_TEXT.format(sentence=sentence), "animals"), now)
+
+
+def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """As `chat_facts.waiting`."""
+    return chat_known.waiting(conn, member_id, now)
 
 
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None) -> None:

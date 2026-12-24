@@ -3,8 +3,9 @@
 import argparse
 import contextlib
 import os
+import sqlite3
 import sys
-import time
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -26,13 +27,18 @@ if __name__ == "__main__":
 
             hashed = release.src_sha256()
 
-from moss import access, chat, scheduler, words
+from moss import access, chat, chat_facts, chat_plans, notify, thinking, words
 from moss.app import run
 from moss.audit import record
-from moss.auth import member_for
+from moss.auth import Member, member_for
+from moss.brain import Engine
+from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
-from moss.scheduler import TZ
+from moss.lookahead import Thinking
+from moss.scheduler import TICK_SECONDS, TZ
 from moss.store import StoreError, open_store
+
+Respond = Callable[[Member, Inbound], list[Outbound]]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def wall_clock() -> datetime:
-    """The one source of `now` for `respond`."""
+    """The one clock of moss: whatever the entry point starts gets its time from here."""
     return datetime.now(TZ)
 
 
@@ -52,6 +58,38 @@ def say(line: str) -> None:
     """One line for whoever runs moss. A broken stderr must not cost a reminder."""
     with contextlib.suppress(Exception):
         print(line, file=sys.stderr, flush=True)
+
+
+def ahead(engine: Engine | None) -> Thinking:
+    """The outlook of the week, with the same access to Claude as the chat, or none. It needs no release."""
+    door = None if engine is None else engine.door
+    return Thinking(
+        outlook=thinking.outlook,
+        judge=lambda conn, block, calendar, now: thinking.judge(conn, door, block, calendar, now),
+        choose=thinking.choose,
+        think_pick=lambda conn, pick, calendar, now: thinking.think_pick(conn, door, pick, calendar, now),
+        is_on=door is not None,
+    )
+
+
+def connect(conn: sqlite3.Connection, cli: CliChannel, engine: Engine | None) -> tuple[Callable[[], None], Respond]:
+    """What moss does every 30 seconds, and what it does with a message."""
+
+    def now() -> int:
+        return int(wall_clock().timestamp())
+
+    def end_talk(member_id: int) -> None:
+        chat_plans.end_talk(member_id)
+        chat_facts.stop_asking(conn, member_id, now())
+
+    round_ = notify.Round(conn, "cli", CLI_LOCAL.id, cli.send, end_talk, ahead(engine))
+
+    def respond(member: Member, msg: Inbound) -> list[Outbound]:
+        round_.before_message(now())
+        send_now = notify.reply_now(cli.send, msg.sender)
+        return chat.respond(conn, member.id, msg, wall_clock(), engine=engine, send_now=send_now)
+
+    return lambda: round_.run(now()), respond
 
 
 def main() -> int:
@@ -67,13 +105,14 @@ def main() -> int:
     try:
         engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
         cli = CliChannel()
+        tick, respond = connect(conn, cli, engine)
         rc = run(
             cli,
             member_for=partial(member_for, conn),
             audit=partial(record, conn),
-            tick=lambda: scheduler.tick(conn, int(time.time()), "cli", CLI_LOCAL.id, cli.send),
-            interval=scheduler.TICK_SECONDS,
-            respond=lambda member, msg: chat.respond(conn, member.id, msg, wall_clock(), engine=engine),
+            tick=tick,
+            interval=TICK_SECONDS,
+            respond=respond,
         )
     finally:
         conn.close()

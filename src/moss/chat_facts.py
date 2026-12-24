@@ -1822,13 +1822,14 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
     cadence = _cadence_text(rhythm)
     if rhythm.unit == "month" and rhythm.every == 1 and rhythm.first_on.day > 28:
         cadence += " (in kürzeren Monaten am letzten Tag)"
+    days = "1 Tag" if rhythm.lead_days == 1 else f"{rhythm.lead_days} Tage"
     if rhythm.at is None:
-        report = cli_text.REPORT_BRIEFING_TEXT.format(days=rhythm.lead_days)
+        report = cli_text.REPORT_BRIEFING_TEXT.format(days=days)
     elif 0 < rhythm.lead_days < 7:
         day = parse._WEEKDAYS[(rhythm.first_on.weekday() - rhythm.lead_days) % 7].capitalize()
         report = cli_text.REPORT_WEEK_TEXT.format(day=day, clock=f"{rhythm.at:%H:%M}")
     else:
-        report = cli_text.REPORT_DAYS_TEXT.format(days=rhythm.lead_days, clock=f"{rhythm.at:%H:%M}")
+        report = cli_text.REPORT_DAYS_TEXT.format(days=days, clock=f"{rhythm.at:%H:%M}")
     return cli_text.RHYTHM_TEXT.format(
         text=cli_text.quote(rhythm.text), cadence=cadence, first=f"{rhythm.first_on:%d.%m.%Y}", report=report
     )
@@ -1873,12 +1874,19 @@ def handle(
     return chat_family.handle(conn, member_id, now, wish)
 
 
-def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_message: bool = False) -> str | None:
     """The reply to a text that must not go to Claude now: it may hold a name the filter does not know. None: it may go.
 
     Called directly before every text of a parent that is on its way to Claude, whatever was decided before.
+    `is_message`: it is the whole message and nothing keeps it, so a reminder that the code reads by itself may pass.
+    Every other text can be sent later, whatever the code reads in it.
     """
-    return chat_family.hold(conn, member_id, text, now)
+    return chat_family.hold(conn, member_id, text, now, is_message=is_message)
+
+
+def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """What waits for a yes or no of this parent, with the commands. None: nothing."""
+    return chat_family.waiting(conn, member_id, now)
 
 
 def ask_word(

@@ -55,6 +55,7 @@ _YEARS_AHEAD: Final = 5
 
 _ARTS: Final = ("person", "tier", "ort", "einrichtung", "praxis")
 _ROLE_KIND: Final = {"kind": "KIND", "elternteil": "ELTERNTEIL", "verwandte": "VERWANDTE"}
+_OF_PERSONS: Final = frozenset({*_ROLE_KIND.values(), "PERSON", "FAMILIE"})
 _KINDS: Final = (
     *_ROLE_KIND.values(),
     "PERSON",
@@ -443,9 +444,12 @@ class _Index:
                     if person or not _is_generic(small):
                         parts.setdefault(small, {})[entity.key] = (entity, part == spelling[-1], part)
         for small, owners in parts.items():
-            if small in self.forms:
-                continue
             found = [entity for entity, _, _ in owners.values()]
+            whole = self.forms.get(small)
+            if whole is not None:
+                if not whole.entity.person and any(e.person for e in found):  # the cat "Mila" and "Mila Muster"
+                    self.forms[small] = whole._replace(entity=_shared(whole.entity.shown, [whole.entity, *found], None))
+                continue
             family = all(e.person and last for e, last, _ in owners.values())
             shared = _shared(next(iter(owners.values()))[2], found, "FAMILIE" if family else None)
             if len(found) == 1:
@@ -490,6 +494,13 @@ class _Index:
             return form
         return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
 
+    def is_inside(self, word: str) -> bool:
+        """Does a listed spelling stand anywhere in this word? However short it is: "Mikafest", but also "Chinafest"
+        beside an Ina. Then no yes of a parent makes it an ordinary word."""
+        letters = "".join(filter(str.isalnum, _fold(_normalize(word))))
+        # "Lindenstr" is read as "Lindenstraße", so the short form counts for both
+        return any(re.sub(r"strasse\Z", "str", form) in letters for form in self.forms)
+
 
 def _without_diminutive(letters: str) -> list[str]:
     """What a folded word with "chen" or "lein" may come from: "roeschen" from "roes", "ros", "rose" and so on.
@@ -521,11 +532,15 @@ def _core(spelling: Sequence[str]) -> list[str]:
 
 
 def _shared(written: str, owners: Sequence[_Entity], kind: str | None) -> _Entity:
-    """One entity for a word that several entries share: nobody can say who is meant."""
+    """One entity for a word that several entries share: nobody can say who is meant.
+
+    It counts as a person as soon as one of them is one: behind "Mila", a child and a cat, "Fuchs" is a surname.
+    """
     if kind is None:
         kinds = {e.kind for e in owners}
-        kind = kinds.pop() if len(kinds) == 1 else "PERSON" if all(e.person for e in owners) else "UNBEKANNT"
-    return _Entity(f"shared {_fold(written)}", kind, written, None, all(e.person for e in owners))
+        kind = "PERSON" if kinds <= _OF_PERSONS else "UNBEKANNT"
+        kind = kinds.pop() if len(kinds) == 1 else kind
+    return _Entity(f"shared {_fold(written)}", kind, written, None, any(e.person for e in owners))
 
 
 # ---- tokens and names in a text ---------------------------------------------------------------------------------
@@ -2415,7 +2430,8 @@ def _outgoing(
     names, plain_words = tuple(names), tuple(plain_words)
     index = _Index(names)
     births = [n.geburtsdatum for n in names if n.geburtsdatum is not None]
-    plain = frozenset(_fold(_normalize(w)) for w in plain_words)
+    # `family` has taken these words out already; a caller that forgets it must not send a name
+    plain = frozenset(_fold(_normalize(w)) for w in plain_words if not index.is_inside(w))
     numbers = _Numbers()
     texts: list[str] = []
     kept: list[int] = []

@@ -9,7 +9,7 @@
 
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -555,6 +555,7 @@ def propose_change(
         replaces = old.replaces if editing else old.id
         number = _insert(conn, content, old.created_by, old.private, old.health or health, now, replaces)
         if editing:
+            _keep_own(conn, old.id, number, content)
             _supersede(conn, old.id, number)
         return number
 
@@ -572,6 +573,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        _keep_own(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
         return number
@@ -676,13 +678,16 @@ def _goes_with(
     return going
 
 
-def _loses_a_name(conn: sqlite3.Connection, going: list[int], viewer: int | None, new: int | None) -> bool:
+def _loses_a_name(
+    conn: sqlite3.Connection, going: list[int], viewer: int | None, new: int | None, *, birthday: bool = True
+) -> bool:
     """Is a name for the filter among them: a fact that is no circumstance, or a word called a name?
 
     A fact loses nothing if the entry that replaces it, or the one it was to replace, is the same in all the filter
     hides by (kind, name, second names, birth date): a new shoe size, or the "nein" to one. The role only chooses the
     placeholder. (If that other entry goes too, it is looked at itself.) With a viewer only what this person may see
-    counts. The database compares, so bytes that are no text stop nothing.
+    counts. Without `birthday` a new birth date is no loss. The database compares, so bytes that are no text stop
+    nothing.
     """
     lost = (
         "SELECT 1 FROM entry e LEFT JOIN fact f ON f.entry_id = e.id WHERE e.id = :id "
@@ -690,9 +695,10 @@ def _loses_a_name(conn: sqlite3.Connection, going: list[int], viewer: int | None
         "AND (e.kind = 'word' AND e.status = 'rejected' OR f.kind <> 'circumstance' AND NOT EXISTS ("
         "SELECT 1 FROM fact s WHERE s.entry_id IN (:new, e.replaces) "
         "AND s.kind = f.kind AND s.name = f.name AND s.nicknames IS f.nicknames "
-        "AND s.born_on IS f.born_on))"
+        "AND (s.born_on IS f.born_on OR NOT :birthday)))"
     )
-    return any(conn.execute(lost, {"id": n, "viewer": viewer, "new": new}).fetchone() for n in going)
+    given = {"viewer": viewer, "new": new, "birthday": birthday}
+    return any(conn.execute(lost, {"id": n} | given).fetchone() for n in going)
 
 
 def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
@@ -714,6 +720,9 @@ def _chain(conn: sqlite3.Connection, tops: Iterable[int]) -> list[int]:
 def _delete(conn: sqlite3.Connection, tops: Iterable[int], new: int | None = None) -> None:
     """The entries with their steps and questions, and all that goes with them, each with the markers of its number."""
     going = _goes_with(conn, tops, new=new)
+    # like a "yes", such a mark would open what the name hid; a birth date hides no word
+    if _loses_a_name(conn, going, None, new, birthday=False):
+        conn.execute("DELETE FROM own_text")
     for number in going:  # no order of deleting fits every chain, and a word that came from a word stays
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
@@ -1250,6 +1259,50 @@ def lists_intact(conn: sqlite3.Connection) -> bool:
         "OR EXISTS (SELECT 1 FROM word WHERE entry_id NOT IN (SELECT id FROM entry))"
     ).fetchone()
     return not row[0]
+
+
+def own_texts(conn: sqlite3.Connection, viewer: Viewer) -> dict[tuple[int, str], tuple[str, ...]]:
+    """(plan, text) -> the words in it that Claude wrote itself, as the filter folds them. Only plans of this viewer.
+
+    A text that does not stand here letter for letter was typed or changed by a parent, or moss cannot tell.
+    """
+    rows = conn.execute(
+        "SELECT o.entry_id, CAST(o.text AS BLOB), CAST(o.words AS BLOB) FROM own_text o "
+        "JOIN entry e ON e.id = o.entry_id WHERE e.private = 0 OR e.created_by = ?",
+        (viewer,),
+    )
+    # read as bytes, so that a damaged row is a ValueError like any other
+    return {(number, text.decode()): tuple(words.decode().split()) for number, text, words in rows}
+
+
+def mark_own(conn: sqlite3.Connection, viewer: Viewer, number: int, words: Mapping[str, Collection[str]]) -> None:
+    """Text -> the words in it that Claude wrote itself. It takes the place of all marks of this plan.
+
+    Only its title, steps and questions can have one: the note is always typed by a parent.
+    """
+    with _transaction(conn):
+        found = entry(conn, viewer, number)
+        plan = None if found is None else found.content
+        if not isinstance(plan, Plan):
+            raise EntryError from None
+        conn.execute("DELETE FROM own_text WHERE entry_id = ?", (number,))
+        for text in _markable(plan):
+            if own := words.get(text):
+                conn.execute("INSERT INTO own_text VALUES (?, ?, ?)", (number, text, " ".join(sorted(own))))
+
+
+def _markable(content: Content) -> list[str]:
+    if not isinstance(content, Plan):
+        return []
+    return sorted({content.title, *(step.text for step in content.steps), *content.questions})
+
+
+def _keep_own(conn: sqlite3.Connection, old: int, new: int, content: Content) -> None:
+    """A new version of a proposal keeps the marks of the texts that are the same in it."""
+    for text in _markable(content):
+        conn.execute(
+            "INSERT INTO own_text SELECT ?, text, words FROM own_text WHERE entry_id = ? AND text = ?", (new, old, text)
+        )
 
 
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:

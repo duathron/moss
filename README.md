@@ -96,6 +96,8 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
   ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
   Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged
   whether it is about a present; if it is, both stay with whoever wrote it.
+- A word that Claude itself wrote in a step, a question or a title may go back to Claude in that same text. It stays
+  blocked in everything a parent types, in a text a parent has changed, and if it is a listed name.
 - The model never writes on its own: every change is confirmed in code before it is stored.
 - This repository holds code only. No real names, phone numbers, appointments or messages, ever.
   Tests and examples use synthetic data only.

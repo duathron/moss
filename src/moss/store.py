@@ -290,6 +290,14 @@ END""",
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100)
 ) STRICT""",
     ),
+    (  # the words Claude wrote itself in a text of a plan, with a space between them. They count for exactly this text
+        """CREATE TABLE own_text (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 3000),
+  words TEXT NOT NULL CHECK (length(words) >= 1),
+  PRIMARY KEY (entry_id, text)
+) STRICT""",
+    ),
 )
 
 

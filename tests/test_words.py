@@ -377,7 +377,7 @@ def test_null_control_without_the_endings_forms_get_through(monkeypatch: pytest.
 
 def test_a_kept_form_belongs_to_its_name_and_is_known() -> None:
     entries = removed()
-    foreign = sum(words._fold(name) not in words._stems(form) for name, forms in entries.items() for form in forms)
+    foreign = sum(words._fold(name) not in words.name_stems(form) for name, forms in entries.items() for form in forms)
     useless = sum(not words.is_known(form, True) for forms in entries.values() for form in forms)
     same = sum(name in forms for name, forms in entries.items())
     assert (foreign, useless, same) == (0, 0, 0), "removed.txt or cities.txt"
@@ -549,7 +549,7 @@ def test_every_surname_on_the_list_is_a_word_of_the_vocabulary() -> None:
 def test_a_spelling_behind_a_surname_is_its_own_word() -> None:
     entries = [line.split(" ") for line in lines("surnames.txt")]
     odd = sum(
-        words._fold(name) not in words._stems(form)
+        words._fold(name) not in words.name_stems(form)
         or not words.is_known(form, True)
         or (form != form.lower() and words._fold(form) == words._fold(name))  # a capital is the surname itself
         for name, *forms in entries

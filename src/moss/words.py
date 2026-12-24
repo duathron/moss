@@ -107,7 +107,7 @@ def _fold(text: str) -> str:
     return leakcheck.fold(unicodedata.normalize("NFC", text).translate(_UMLAUTS))
 
 
-def _stems(word: str) -> Iterator[str]:
+def name_stems(word: str) -> Iterator[str]:
     """The folded word and what is left of it without each ending a name may have."""
     folded = _fold(word)
     yield folded
@@ -121,7 +121,7 @@ def is_known(word: str, sentence_start: bool) -> bool:
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
     allowed = {word, "+" + word, "^" + word} if sentence_start else {word, "+" + word}
-    if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in _stems(word)):
+    if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in name_stems(word)):
         return False
     if word in vocabulary.known:
         return True
@@ -138,7 +138,7 @@ def is_name_form(word: str) -> bool:
     """True for a small word with the mark "+" in `removed.txt`: its noun is a rare word and counts as a name."""
     removed = load().removed
     word = unicodedata.normalize("NFC", word)
-    return any("+" + word in removed.get(stem, ()) for stem in _stems(word))
+    return any("+" + word in removed.get(stem, ()) for stem in name_stems(word))
 
 
 def is_surname(word: str) -> bool:
@@ -149,4 +149,13 @@ def is_surname(word: str) -> bool:
     word = unicodedata.normalize("NFC", word)
     if word in vocabulary.no_surnames:
         return False
-    return any(stem in vocabulary.surnames for stem in _stems(word))
+    return any(stem in vocabulary.surnames for stem in name_stems(word))
+
+
+def is_listed(word: str) -> bool:
+    """True if a word stands on one of the lists of names, alone or with an ending: surnames, cities, removed words.
+
+    In any spelling, also one that is another word: `is_known` and `is_surname` know those exceptions, this does not."""
+    vocabulary = load()
+    word = unicodedata.normalize("NFC", word)
+    return any(stem in vocabulary.surnames or stem in vocabulary.removed for stem in name_stems(word))

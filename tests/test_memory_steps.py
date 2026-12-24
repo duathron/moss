@@ -427,6 +427,7 @@ WRITES: dict[str, Write] = {
     "set_marker": lambda c: memory.set_marker(c, "intro", "1"),
     "share": lambda c: memory.share(c, M1, 9, NOW),
     "let_wait": lambda c: memory.let_wait(c, M1, 9, [12], alone=False),
+    "mark_own": lambda c: memory.mark_own(c, M1, 1, {"Laterne basteln": ["laterne"]}),
     "judged": lambda c: memory.judged(c, M1, 9, 3, [12], shared=True),
 }
 

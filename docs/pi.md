@@ -234,7 +234,7 @@ What moss had to say comes within a few minutes; messages of the family wait at 
 | `Das Passwort stimmt nicht` | Copy it from the password manager. You can try as often as you like |
 | `Die Uhr ist noch nicht aus dem Netz gestellt` | Nothing. moss starts as soon as the internet is there |
 | `ließ sich nicht öffnen`, `ließ sich nicht einhängen` | `sudo reboot` and once more. If it stays, "A new device" below |
-| `beschädigt oder lässt sich nicht prüfen` | "The data area is damaged" below |
+| `ist beschädigt (Code …)`, `ließ sich nicht prüfen (Code …)` | "The data area stays shut" below |
 | the Mac does not find `moss.local` | Is the light of the Pi on? Else the address from the router |
 
 This does not work from outside your home, and not from a phone.
@@ -350,28 +350,37 @@ was dasteht:
 Before there is any data (the steps above are not done yet) a new version comes without these commands:
 `sudo git -C /opt/moss/repo pull`, then `sudo sh /opt/moss/repo/deploy/pi/einrichten.sh`.
 
-## The data area is damaged
+## The data area stays shut
 
-`oeffnen` looks at the file system before it uses it, and repairs what is safe to repair. It stops where a repair could
-lose something. Then the area stays shut and moss stays off. Never repair it by hand with `fsck -y`: that can throw data
-away.
+`oeffnen` checks the file system first and repairs what is safe to repair. Otherwise it stops and names a code. Never use
+`fsck -y`: it can throw data away.
 
-1. `sudo reboot`, then `sudo moss-dienst oeffnen` once more. If the sentence comes again, go on.
-2. Lay the damaged area aside and make a new one. It asks for a new password: put it into the password manager, and keep
-   the old one until all works.
+1. Close every other window, `sudo reboot`, then `sudo moss-dienst oeffnen` in one window. No such sentence: all is well.
+2. The same sentence again? Look at the code:
+
+   | Code | What to do |
+   |---|---|
+   | 4 to 7 | The area is damaged. Go on with 3 |
+   | 8 to 15 | Now most likely the beginning of the area is damaged. Go on with 3 |
+   | any other | It is the check that does not run, not the area. **Stop and ask**, lay nothing aside |
+
+   For whoever helps: `sudo journalctl -t moss-fsck`.
+3. Lay the area aside and make a new one, with a new password. Keep the old password too.
 
    ```sh
    sudo mv -n /var/lib/moss-tresor.img /var/lib/moss-tresor.img.kaputt
    sudo sh /opt/moss/repo/deploy/pi/einrichten.sh
    ```
 
-   If it says `fehlt der Platz`, or the card has made trouble before: do not make room, take a new card and follow
-   "A new device" below.
-3. Do steps 3 and 4 of "A new device": the newest backup comes from the Mac, then the accounts again. Everything since
-   that backup is missing. **Do not start moss before that:** an empty moss makes empty backups.
-4. When all has worked for some days, remove the old one: `sudo rm /var/lib/moss-tresor.img.kaputt`.
+   At its end the script sends you to step 4 of the set-up. **Not this time: go on here, and do not start moss yet.**
+   If it says `fehlt der Platz`: make no room, take a new card and follow "A new device".
+4. `sudo moss-dienst zurueckholen` takes the newest backup on this Pi. Only if there is none or it fails, take the one from
+   the Mac ("A new device", step 3). Then `sudo moss-dienst tauschen`. What came after that backup is missing.
+5. Step 4 of "A new device": the accounts, then start.
+6. Is an entry missing? It may still be readable in the old area: ask **before** you delete that. When nothing has been
+   missing for some days: `sudo rm /var/lib/moss-tresor.img.kaputt`.
 
-A card that breaks a file system once often does it again. Think of an SSD.
+A card that breaks once often does it again. Think of an SSD.
 
 ## A new device, or a dead one
 

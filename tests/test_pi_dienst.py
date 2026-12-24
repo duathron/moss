@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 from pi_bridge import GOOD_KEY
-from pi_terminal import PASTES, THROWN_AWAY, paste
-from pi_world import DAMAGED, PI, ROOT, Pi
+from pi_terminal import KEY, PASTES, THROWN_AWAY, paste
+from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
 
 from moss import access
@@ -86,18 +86,29 @@ def test_the_file_system_is_checked_before_it_is_mounted(pi, status):
     assert mount[0] == "mount"
 
 
-@pytest.mark.parametrize("status", [2, 4, 8, 12, 127])
-def test_a_damaged_area_stays_shut(pi, status):
+@pytest.mark.parametrize("status", [2, 4, 7, 8, 12, 32, 127])
+def test_an_area_that_is_damaged_or_cannot_be_checked_stays_shut(pi, status):
     shut_with(pi, status)
     for _ in range(2):  # it asks for the password again: nothing of the first try is left open
         done = pi.run("oeffnen", typed="laterne-7\n")
-        assert (done.returncode, done.stderr) == (1, DAMAGED)
+        assert (done.returncode, done.stderr) == (1, (DAMAGED if 4 <= status <= 7 else UNCHECKED).format(status))
         assert done.stdout == "Ich sehe den Datenbereich durch. Das kann eine Minute dauern.\n"
         assert not (pi.folder / "dev/moss").exists()
     assert not pi.calls("mount")
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
     assert len(pi.calls("fsck.ext4")) == 2
-    assert "\n## The data area is damaged\n" in (ROOT / "docs/pi.md").read_text(encoding="utf-8")
+    assert "\n## The data area stays shut\n" in (ROOT / "docs/pi.md").read_text(encoding="utf-8")
+    logged = (pi.folder / "logged").read_text()
+    assert logged == f"-t moss-fsck\nmoss: UNEXPECTED INCONSISTENCY\nCode {status}\n"
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_files_that_lost_their_name_are_told(pi, found):
+    shut_with(pi, 1)
+    (pi.data / "lost+found").mkdir()
+    if found:
+        (pi.data / "lost+found/#12").touch()
+    assert ("Dateien ohne Namen gefunden (lost+found)" in good(pi.run("oeffnen", typed="laterne-7\n"))) == found
 
 
 NEED_THE_AREA = (
@@ -623,6 +634,46 @@ def test_null_without_the_throwing_away_it_does(pi, how):
     script.write_text(source.replace(THROWN_AWAY, ""))
     before, pieces = PASTES[how]
     assert "kunstwort" in pasted(pi, before, pieces)[1]
+
+
+@pytest.mark.parametrize("stop", ["one is there already", "the area is shut"])
+def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi, stop):
+    if stop == "the area is shut":
+        (pi.folder / "mounted").rename(pi.folder / "was-mounted")
+    else:
+        (pi.outbox / "moss-20261224T023000Z.db.gpg").touch()
+        (pi.data / "daten/zurueckgeholt.db").touch()
+    home = pi.folder / "home"
+    home.mkdir()
+    # What comes before the command has begun can still be seen on the screen. It must not become a command.
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst zurueckholen", [KEY], asks="")
+    assert ("Zuerst: sudo moss-dienst oeffnen" if "shut" in stop else "Es liegt noch eine") in screen
+    assert "zurueckholen" in history
+    assert "kunstwort" not in history
+
+
+@pytest.mark.parametrize(
+    ("command", "asks"), [("claude-schluessel", "Schlüssel für Claude:"), ("konto-uebernehmen", "Account ID:")]
+)
+def test_a_note_with_a_heading_above_the_secret_stays_out_of_the_shell(pi, command, asks):
+    home = pi.folder / "home"
+    home.mkdir()
+    note = "Aus dem Passwortmanager\n\nsk-ant-kunstwort-0123456789\nsk-ant-kunstwort-9876543210\n"
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst {command}", [note], asks)
+    assert command in history
+    assert "kunstwort" not in screen + history
+
+
+def test_a_real_key_pasted_at_a_terminal_brings_the_backup_back(pi, key):
+    public, private = key
+    good(pi.run("eltern", "dazu", typed=f"{MIKA}\n"))
+    good(pi.run("sicherung-schluessel", str(public)))
+    good(pi.run("sichern"))
+    home = pi.folder / "home"
+    home.mkdir()
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst zurueckholen", [private])
+    assert "1 Mitglieder" in screen
+    assert private.splitlines()[5] not in screen + history
 
 
 def pasted(pi, before, pieces):

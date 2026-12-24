@@ -70,7 +70,7 @@ def test_after_a_restart_the_area_is_opened_and_not_made_anew(pi):
     assert not list(pi.data.iterdir())  # nothing is written into the empty folder
     (pi.folder / "fsck").write_text("4")
     done = pi.set_up(PASSWORD)
-    assert (done.returncode, done.stderr) == (1, DAMAGED)
+    assert (done.returncode, done.stderr) == (1, DAMAGED.format(4))
     assert not (pi.folder / "dev/moss").exists()
     assert not list(pi.data.iterdir())
     (pi.folder / "fsck").write_text("1")  # repaired

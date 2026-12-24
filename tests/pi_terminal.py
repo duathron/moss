@@ -24,8 +24,10 @@ PASTES = {  # what stands before the command, and what comes when it asks
     "Ctrl-C": ("", [KEY[:HALF], 0.3, CTRL_C, 0.3, *REST]),
     "Ctrl-C twice": ("", [KEY[:HALF], 0.3, CTRL_C, 0.3, REST[0], CTRL_C, 0.4, REST[2]]),
     "Ctrl-Z": ("", [KEY[:HALF], 0.3, "\x1a", 0.3, *REST]),
+    "Ctrl-Backslash": ("", [KEY[:HALF], 0.3, "\x1c", 0.3, *REST]),
     "the end of the time": ("TMOUT=1 ", [KEY[:HALF], 1.5, *REST]),
     "pasted twice": ("", [KEY, KEY]),
+    # Good without the throwing away too: it shows that the command ends.
     "a lost window": ("", [KEY[:HALF], 0.3, REST[0], GONE]),
 }
 THROWN_AWAY = "        verwirf\n"  # the line of `moss-dienst` that the null controls take out
@@ -72,13 +74,14 @@ class Shell:
             self.look(0)
 
 
-def paste(home: Path, command: str, pieces: Iterable[str | float]) -> tuple[str, str]:
-    """Types the command, and when it asks for the key the pieces, with pauses. Returns the screen and the history."""
+def paste(home: Path, command: str, pieces: Iterable[str | float], asks: str = ASKED) -> tuple[str, str]:
+    """Types the command, and when it asks the pieces, with pauses. Returns the screen and the history.
+    With an empty `asks` the pieces come at once."""
     shell = Shell(home)
     try:
         shell.wait(PROMPT)
         shell.type(f"{command}\n")
-        shell.wait(ASKED)
+        shell.wait(asks)
         for piece in pieces:
             if piece == GONE:
                 os.close(shell.end)
@@ -91,10 +94,14 @@ def paste(home: Path, command: str, pieces: Iterable[str | float]) -> tuple[str,
                     shell.look(rest)
         if shell.end != -1:
             shell.wait(PROMPT, 2)
-            shell.type("exit\n")
             end = time.monotonic() + 20
+            again = 0.0
             while shell.look(0.2):
                 assert time.monotonic() < end, shell.screen
+                if time.monotonic() > again:  # a shell that is still busy with leaked lines can lose this one
+                    again = time.monotonic() + 2
+                    with contextlib.suppress(OSError):  # it has ended meanwhile
+                        shell.type("exit\n")
         end = time.monotonic() + 20
         while os.waitpid(shell.pid, os.WNOHANG) == (0, 0):
             assert time.monotonic() < end, "the shell does not end"

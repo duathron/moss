@@ -67,6 +67,7 @@ frag() { # frag VARIABLE TEXT
 }
 frag_geheim() { # nothing of it is shown
     local _zeile=""
+    einfuegen
     printf '%s ' "$2" >&2
     read -rs _zeile || true
     printf '\n' >&2
@@ -86,7 +87,7 @@ ja() { # asks again until it is a yes or a no
     done
 }
 einfuegen() { # from here on, and until this command has ended, nothing that is pasted reaches the shell behind it
-    [[ -t 0 ]] || return 0
+    [[ -t 0 && -z $TASTEN ]] || return 0
     TASTEN=$(stty -g)
     stty -echo quit undef susp undef # Ctrl-Z would hand the rest of the paste to that shell
 }
@@ -509,7 +510,6 @@ sudo rm $ZURUECK$zeile"
         install -m 0644 "$1" "$HOLEN/$name"
         quelle=$HOLEN/$name
     fi
-    einfuegen
     sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein, danach Enter. Du siehst nichts davon."
     while IFS= read -r zeile; do
         schluessel+=$zeile$'\n'
@@ -558,6 +558,9 @@ haupt() {
     [[ $(id -u) == 0 ]] || halt "Bitte mit sudo: sudo moss-dienst $befehl"
     trap aufraeumen EXIT
     trap 'exit 130' INT TERM HUP
+    case $befehl in # before anything can stop them: who knows the command pastes at once
+        zurueckholen | claude-schluessel | konto-uebernehmen) einfuegen ;;
+    esac
     case $befehl in
         oeffnen | start | stopp | stand) "$befehl" ;;
         sicherung-schluessel) sicherung_schluessel "$@" ;;

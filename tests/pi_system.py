@@ -863,8 +863,12 @@ def damaged_area() -> None:
         check("null: without `-f` the check misses it", looked.returncode == 0, (zapped, looked))
         by_hand("cryptsetup", "close", "moss")
         done = moss("oeffnen", typed=f"{PASSWORD}\n")
-        is_said = done.returncode == 1 and "beschädigt" in done.stderr and len(done.stderr.splitlines()) == 1
+        is_said = (
+            done.returncode == 1 and "ist beschädigt (Code 4)" in done.stderr and len(done.stderr.splitlines()) == 1
+        )
         check("a damaged area is refused with one sentence", is_said, done)
+        log = ("journalctl", "-q", "-o", "cat", "-t", "moss-fsck")
+        check("what `fsck` said is in the log", wait(lambda: "UNEXPECTED INCONSISTENCY" in out(*log), 5), out(*log))
         is_shut = not device.exists() and not os.path.ismount(DATA) and not any(DATA.iterdir())
         check("and it is shut again, nothing runs", is_shut and show("moss.target", "ActiveState") != "active")
         by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
@@ -880,12 +884,43 @@ def damaged_area() -> None:
         whole.replace(IMAGE)
 
 
+LAST = "the last one"
+
+
+def opened(image: Path, clock: str | None) -> str:
+    """What a copy of this image holds: after the check with this clock, or with "none" after the mount alone."""
+    copy, device = image.with_name("probe.img"), Path("/dev/mapper/moss-probe")
+    place = Path(tempfile.mkdtemp(prefix="probe-"))
+    by_hand("cp", "--sparse=always", image, copy)
+    by_hand("cryptsetup", "open", "--tries", "1", copy, device.name)
+    said = "no check"
+    try:
+        if clock != "none":
+            looked = run("env", *([f"E2FSCK_TIME={clock}"] if clock else []), "fsck.ext4", "-f", "-p", device)
+            said = f"fsck {looked.returncode}: {looked.stdout} {looked.stderr}"
+        mounted = run("mount", "-o", "nodev,nosuid", device, place)
+        path = place / "daten/last"
+        return f"{said}\nmount {mounted.returncode} {mounted.stderr}\n{seen(path)}"
+    finally:
+        run("umount", place)
+        run("cryptsetup", "close", device.name)
+
+
+def seen(path: Path) -> str:
+    return f"{path.name}: {path.read_text()!r}" if path.exists() else f"{path.name}: not there"
+
+
 def power_cut() -> None:
     """What a restart leaves: nothing runs, the area is shut."""
-    last = DATA / "daten/last"
-    with last.open("w") as file:  # the image as it is at this moment is what a real power cut leaves
-        file.write("the last one")
+    last, unflushed = DATA / "daten/last", DATA / "daten/unflushed"
+    with unflushed.open("w") as file:  # its text is still in Python when `fsync` runs: nobody promises to keep it
+        file.write(LAST)
         os.fsync(file.fileno())
+    with last.open("w") as file:  # the image as it is at this moment is what a real power cut leaves
+        file.write(LAST)
+        file.flush()
+        os.fsync(file.fileno())
+        check("the text is with the kernel at the `fsync`", last.stat().st_size == len(LAST))
     cut = IMAGE.with_name("cut.img")
     copied = run("cp", "--sparse=always", IMAGE, cut)
     check("the image as after a power cut", copied.returncode == 0, copied.stderr)
@@ -913,16 +948,24 @@ def power_cut() -> None:
         show("moss.target", "ActiveState") != "active" and not any(DATA.iterdir()),
     )
     damaged_area()
-    cut.replace(IMAGE)
+    by_hand("cp", "--sparse=always", cut, IMAGE)
     by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
     features = out("dumpe2fs", "-h", "/dev/mapper/moss")
     check("the file system was not shut in an orderly way", "needs_recovery" in features, features)
     by_hand("cryptsetup", "close", "moss")
-    os.environ["E2FSCK_TIME"] = str(int(time.time()) - 30 * 86400)  # after a power cut the clock can be behind
+    behind = str(int(time.time()) - 30 * 86400)  # after a power cut the clock can be behind
+    os.environ["E2FSCK_TIME"] = behind
     moss_good("oeffnen", "oeffnen", typed=f"{PASSWORD}\n", says="moss startet")
     del os.environ["E2FSCK_TIME"]
-    check("what was written last is there", last.exists() and last.read_text() == "the last one")
-    last.unlink(missing_ok=True)
+    say(f"not promised: {seen(unflushed)}")
+    is_there = last.exists() and last.read_text() == LAST
+    detail = seen(last)
+    if not is_there:  # who has lost it: the copy (then all three), the check, or only the wrong clock?
+        for name, clock in (("the mount alone", "none"), ("the right clock", None), ("the clock behind", behind)):
+            detail += f"\n--- {name}: {opened(cut, clock)}"
+    check("what was written last is there", is_there, detail)
+    for path in (last, unflushed, cut):
+        path.unlink(missing_ok=True)
     check("everything is back", wait(is_up, 60), journal("moss-bruecke", "moss-chat"))
 
 

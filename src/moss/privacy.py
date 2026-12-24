@@ -333,14 +333,16 @@ def _parts(text: str) -> str:
 
 @lru_cache(maxsize=1)
 def _health_list() -> tuple[frozenset[str], tuple[str, ...]]:
-    """(normal words, health words) of the health file. A list without entries is an error: nothing is sent.
+    """(normal words, health words) of the health file. Any other list than the reviewed one is an error: nothing goes.
 
     A health word carries its place in a word as spaces: " blut " is the whole word, "salbe " the end of one, " gips"
     the start and "arzt" any place.
     """
+    from moss import words
+
     normal: set[str] = set()
     health: list[str] = []
-    for line in HEALTH_FILE.read_text(encoding="utf-8").splitlines():
+    for line in words._lines(HEALTH_FILE.name):  # with its hash, like every list
         entry = line.strip()
         if not entry or entry.startswith("#"):
             continue

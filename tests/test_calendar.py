@@ -270,6 +270,16 @@ def test_6_the_own_calendar_never_goes_to_claude(family: Family, ask: Callable[[
     assert "Klassentreffen" in ask()
 
 
+def test_6_an_appointment_without_a_title_stays_with_the_parents(family: Family, ask: Callable[[], str]) -> None:
+    """Behind it can be a private one whose mark Google has not sent."""
+    bare = [on("", "2027-01-18"), whole("\u200b", "2027-01-30", "2027-02-01")]
+    family.have(familie=(None, [*bare, on("Laternenfest", "2027-02-03")]))
+    text = ask()
+    assert "Laternenfest" in text and "ohne Titel" not in text
+    for when in ("2027-01-17 18:00", "2027-01-18 06:45"):
+        assert "15:30 „Termin ohne Titel“" in family.briefing(when)[M1]
+
+
 def test_6_the_own_calendar_of_a_parent_who_left_shares_nothing(family: Family) -> None:
     same = [on("Konzert", "2027-02-23")]
     family.have(anna=(M1, same), jonas=(M2, same))

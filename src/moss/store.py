@@ -312,6 +312,8 @@ HARDENING: Final = (  # (pragma, value to set, value read back)
 
 
 SCRUB_DUE: Final = "scrub_due"  # `app_meta` key: something was forgotten and its bytes may still be in the file
+NO_TITLE: Final = "Termin ohne Titel"  # the title of an appointment that has none
+LAST_REMINDER: Final = "reminder-last"  # `app_meta` key: the highest number there was when one was last forgotten
 
 
 class StoreError(Exception):
@@ -485,6 +487,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         conn.execute("ROLLBACK")
         raise
     return len(MIGRATIONS)
+
+
+def last_reminder(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (LAST_REMINDER,)).fetchone()
+    return 0 if row is None else int(row[0])
 
 
 def scrub(conn: sqlite3.Connection) -> bool:

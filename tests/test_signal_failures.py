@@ -20,7 +20,7 @@ from test_signal_crossed import GIFT, parents, proposed, restart, status
 from test_signal_crossed import fresh as fresh  # a fixture
 from test_smoke import enrolled
 
-from moss import auth, backup, memory, notify
+from moss import auth, backup, memory, notify, scheduler
 from moss.channel import NotSent
 from moss.channels.signal import BridgeError
 from moss.cli_text import FIRST_CONTACT_TEXT, QUOTED_GONE_TEXT, QUOTED_SEVERAL_TEXT
@@ -132,6 +132,155 @@ def test_20_waiting_keeps_the_open_question(chat: Chat, home: Path) -> None:
     chat.bridge.away = None
     chat.go("01-15 09:05")  # not tried now
     assert not any("Kerzen" in said for said in chat.to(MIKA))
+
+
+# ---- one message that can never be sent --------------------------------------------------------------------------
+
+STUCK = (
+    "Eine Nachricht an dich von {} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
+    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+)
+DUE = ("09:01", "09:03", "09:04", "09:20", "09:21", "10:05", "11:40", "13:30")
+
+
+def test_one_message_that_never_goes_out_holds_up_no_other(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = tries(chat, monkeypatch)
+    chat.bridge.stuck = "Kaputt"
+    chat.reminder(M, "Kaputt", "01-15 09:00")
+    for when in DUE:
+        chat.reminder(M, f"Laterne {when}", f"01-15 {when}")
+    came: dict[str, str] = {}
+    chat.clock = at("01-15 09:00")
+    while chat.clock <= at("01-15 14:00"):
+        chat.tick()
+        for said in chat.to(MIKA):
+            came.setdefault(said, f"{chat.clock:%H:%M}")
+        chat.clock += timedelta(minutes=1)
+    # only after its second failure may another one try; from then on each comes in its minute
+    assert [came[f"Erinnerung: Laterne {when}"] for when in DUE] == ["09:03", *DUE[1:]]
+    assert chat.to(MIKA).count(STUCK.format("09:00")) == 1 and came[STUCK.format("09:00")] < "09:30"
+    assert len(chat.to(MIKA)) == len(DUE) + 1 + 3  # and the nudges, three a day
+    assert len(seen) - len(chat.to(MIKA)) < 10  # it is tried on, but not all the time
+    chat.bridge.stuck = None
+    minutes(chat, "01-15 14:01", "01-15 15:01")
+    assert "Erinnerung (verspätet, fällig 15.01. 09:00): Kaputt" in chat.to(MIKA)
+
+
+@pytest.mark.parametrize("code", [-32603, -1])
+@pytest.mark.parametrize("other", ["09:03", "15:00"])  # while it is still tried, and long after
+def test_a_stuck_message_that_may_have_arrived_is_told_once_after_its_tries(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, code: int, other: str
+) -> None:
+    seen = tries(chat, monkeypatch)
+    chat.bridge.stuck, chat.bridge.stuck_code = "Kaputt", code
+    chat.reminder(M, "Kaputt", "01-15 09:00")
+    chat.reminder(M, "Laterne", f"01-15 {other}")
+    minutes(chat, "01-15 09:00", "01-15 10:50")
+    assert STUCK.format("09:00") not in chat.to(MIKA)  # four tries: it can still come
+    minutes(chat, "01-15 10:51", "01-16 12:00")
+    assert chat.to(MIKA).count(STUCK.format("09:00")) == 1
+    assert len([1 for _, word in seen if word.startswith("Erinnerung")]) == 6 + 1
+    assert chat.rows("SELECT text FROM reminder WHERE done_at IS NULL") == [("Kaputt",)]
+
+
+def test_a_message_that_fails_now_certainly_and_now_unclearly_is_told_too(chat: Chat) -> None:
+    chat.bridge.stuck, chat.bridge.stuck_code = "Kaputt", -1
+    chat.reminder(M, "Kaputt", "01-15 09:00")
+    chat.reminder(M, "Laterne", "01-15 09:03")
+    minutes(chat, "01-15 09:00", "01-15 09:01")
+    chat.bridge.stuck_code = -32602
+    minutes(chat, "01-15 09:02", "01-15 13:00")
+    assert chat.to(MIKA).count(STUCK.format("09:00")) == 1
+
+
+def test_the_nudge_is_not_spent_on_an_outage(chat: Chat) -> None:
+    """It has only one try: it goes neither before its time nor in place of what has failed."""
+    chat.reminder(M, "Laterne", "01-15 09:00")
+    nudge = at("01-15 09:00") + timedelta(seconds=scheduler.NUDGE_AFTER_SECONDS)
+    chat.go("01-15 09:00")
+    chat.reminder(M, "Kerzen", f"{nudge - timedelta(minutes=3):%m-%d %H:%M}")
+    chat.bridge.unreachable = MIKA
+    minutes(chat, f"{nudge - timedelta(minutes=3):%m-%d %H:%M}", f"{nudge + timedelta(minutes=20):%m-%d %H:%M}")
+    chat.bridge.unreachable = None
+    minutes(chat, f"{nudge + timedelta(minutes=21):%m-%d %H:%M}", f"{nudge + timedelta(minutes=80):%m-%d %H:%M}")
+    assert any(said.startswith("Noch offen") and "Laterne" in said for said in chat.to(MIKA))
+
+
+def test_when_the_parent_writes_the_stuck_one_is_tried_at_once(chat: Chat) -> None:
+    chat.bridge.stuck = "Kaputt"
+    chat.reminder(M, "Kaputt", "01-15 09:00")
+    chat.reminder(M, "Laterne", "01-15 09:03")
+    minutes(chat, "01-15 09:00", "01-15 09:30")  # its next try would be after ten
+    chat.bridge.stuck = None
+    chat.say("01-15 09:31", "Hilfe")
+    chat.go("01-15 09:31")
+    assert "Erinnerung (verspätet, fällig 15.01. 09:00): Kaputt" in chat.to(MIKA)
+
+
+def test_one_success_in_an_outage_does_not_bring_a_try_for_each_message(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = tries(chat, monkeypatch)
+    chat.bridge.stuck = "Kerzen"  # all of these have failed once when something gets through
+    for number in range(6):
+        chat.reminder(M, f"Kerzen {number}", "01-15 09:00")
+    minutes(chat, "01-15 09:00", "01-15 14:30")
+    chat.reminder(M, "Laterne", "01-15 14:31")
+    minutes(chat, "01-15 14:31", "01-15 15:15")
+    assert "Laterne" in chat.to(MIKA)[0]
+    after = [when for when, _ in seen if when > "15:03"]
+    assert after == ["15:04", "15:04", "15:06"]  # one alone, and from the second on all of them wait
+
+
+def test_a_briefing_that_never_goes_out_holds_up_no_reminder(chat: Chat) -> None:
+    chat.bridge.stuck = "Guten Morgen"
+    memory.set_marker(chat.conn, "daily-2", "2027-01-15")
+    chat.conn.execute("INSERT INTO calendar (id, source_id, read_at) VALUES (1, 'x', 0)")  # so there is one
+    for when in ("06:50", "07:30", "08:20"):
+        chat.reminder(M, f"Laterne {when}", f"01-15 {when}")
+    minutes(chat, "01-15 06:45", "01-15 08:20")
+    got = [said for said in chat.to(MIKA) if not said.startswith("Noch offen")]
+    assert got == [
+        *(f"Erinnerung: Laterne {when}" for when in ("06:50",)),
+        STUCK.format("06:45"),
+        *(f"Erinnerung: Laterne {when}" for when in ("07:30", "08:20")),
+    ]
+
+
+def test_an_outage_brings_no_try_for_each_waiting_message(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = tries(chat, monkeypatch)
+    chat.bridge.unreachable = MIKA
+    for minute in range(20):
+        chat.reminder(M, f"Laterne {minute}", f"01-15 09:{minute:02}")
+    minutes(chat, "01-15 09:00", "01-15 12:30")
+    assert len(seen) <= 6  # 2, 10 and then every 60 minutes, as for one message
+    assert not any("andere schon" in said for said in chat.to(MIKA))
+
+
+def test_after_an_outage_that_nobody_saw_end_the_stuck_one_does_not_stand_in_front(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat.bridge.unreachable = MIKA
+    for about in ("Kaputt 1", "Kaputt 2", "Laterne", "Kerzen"):
+        chat.reminder(M, about, "01-15 09:00")
+    minutes(chat, "01-15 09:00", "01-15 12:30")
+    chat.bridge.unreachable, chat.bridge.stuck = None, "Kaputt"
+    minutes(chat, "01-15 12:31", "01-15 13:40")
+    late = "Erinnerung (verspätet, fällig 15.01. 09:00): "
+    assert {f"{late}Laterne", f"{late}Kerzen"} <= set(chat.to(MIKA))
+
+
+def test_a_new_reminder_does_not_inherit_the_tries_of_a_forgotten_one(chat: Chat) -> None:
+    chat.bridge.unclear = MIKA
+    chat.reminder(M, "Kerzen", "01-15 09:00")
+    minutes(chat, "01-15 09:00", "01-15 11:20")  # five tries: now it waits for a sign
+    chat.bridge.unclear = None
+    [(old,)] = chat.rows("SELECT id FROM reminder")
+    assert memory.forget(chat.conn, M, reminder_id=old)
+    before = len(chat.to(MIKA))
+    chat.reminder(M, "Laterne", "01-15 12:20")
+    chat.go("01-15 12:20")
+    assert chat.to(MIKA)[before:] == ["Erinnerung: Laterne"]
 
 
 # ---- row 21: it may have arrived ---------------------------------------------------------------------------------
@@ -753,7 +902,7 @@ def test_a_day_on_which_the_bridge_goes_and_comes_back(chat: Chat, home: Path) -
         got = chat.to(who)
         for when in due:  # each reminder once, and to the right one
             [said] = [m for m in got if m.startswith("Erinnerung") and m.endswith(f"{name} {when}")]
-            assert ("verspätet" in said) is (when in ("07:00", "09:30", "19:00"))  # 19:00: in the last hour of waiting
+            assert ("verspätet" in said) is (when in ("07:00", "09:30"))
         assert len([m for m in got if m.startswith("Eure Woche")]) == 1
         assert len([m for m in got if m == AGAIN.format("09:28")]) == (who == MIKA)
         assert not any(("Jonas" if name == "Mika" else "Mika") in m for m in got)

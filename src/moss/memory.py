@@ -17,7 +17,7 @@ from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
 from moss import leakcheck, privacy, scheduler
-from moss.store import SCRUB_DUE
+from moss.store import LAST_REMINDER, SCRUB_DUE, last_reminder
 from moss.store import scrub as scrub
 from moss.visible import plain
 
@@ -42,7 +42,7 @@ WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
 _OTHER_MARKERS: Final = (
     *("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*"),
-    *("visits-*", "told-*-*", "last-*", "owed-*"),
+    *("visits-*", "told-*-*", "last-*", "owed-*", LAST_REMINDER),
 )
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -949,6 +949,8 @@ def forget(
             conn.execute(
                 "DELETE FROM nudge WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)", who
             )
+            [(highest,)] = conn.execute("SELECT max(id) FROM reminder").fetchall()
+            set_marker(conn, LAST_REMINDER, str(max(highest, last_reminder(conn))))
             conn.execute("DELETE FROM reminder WHERE member_id = ? AND text = ?", who)
         # a new value every time: `scrub` removes only the mark it has read (random: a counter would start again)
         conn.execute(

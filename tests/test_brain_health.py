@@ -2,6 +2,7 @@
 
 import io
 import re
+import sqlite3
 import sys
 import time
 
@@ -165,6 +166,9 @@ def test_b8_a_bad_byte_on_stdin_arrives_as_text_not_as_a_surrogate(monkeypatch: 
         return 0
 
     class Conn:
+        def execute(self, *_: object) -> sqlite3.Cursor:
+            return sqlite3.connect(":memory:").execute("SELECT 1 WHERE 0")  # nobody is at Signal
+
         def close(self) -> None:
             return None
 

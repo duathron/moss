@@ -259,7 +259,7 @@ def test_a_word_with_a_name_in_it_gets_no_question_and_no_yes(t: Talk, word: str
     assert t.sent("Wir planen das Halmafest") == "Wir planen das Halmafest"
 
 
-def test_a_name_added_later_takes_the_yes_back_and_the_answer_stays(t: Talk) -> None:
+def test_a_name_added_later_beats_the_yes_and_forgetting_it_takes_the_yes_along(t: Talk) -> None:
     text = "Wir planen das Struppifest"
     t.say(text, UNCLEAR)
     t.say("ja")
@@ -267,8 +267,11 @@ def test_a_name_added_later_takes_the_yes_back_and_the_answer_stays(t: Talk) -> 
     number = active(t.conn, Fact("animal", "Struppi"))
     assert "Struppifest" not in t.sent(text)
     assert [status for *_, status in words(t)] == ["active"]
-    t.conn.execute("DELETE FROM fact WHERE entry_id = ?", (number,))
-    t.conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+    assert memory.forget(t.conn, M1, entry_id=number)
+    assert words(t) == [] and "Struppifest" not in t.sent(text)
+    t.wait(DAY)
+    assert t.say(text, UNCLEAR).endswith(ASKED.format("Struppifest"))  # nothing is in the way of a new yes
+    t.say("ja")
     assert t.sent(text) == text
 
 

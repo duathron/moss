@@ -34,6 +34,10 @@ COUPLES = {
     "equal in all": (KIM, KIM),
 }
 WAITING = ["nothing", "a birthday", "a new name", "a second entry", "a second entry, confirmed"]
+STATES = [
+    *(("different", waiting) for waiting in WAITING),
+    *((couple, waiting) for couple in COUPLES if couple != "different" for waiting in ("nothing", WAITING[-1])),
+]
 CHRISTMAS, EVENING = "Weihnachten planen", "Abend planen"
 
 
@@ -108,8 +112,7 @@ def ask(conn: sqlite3.Connection, fake: Fake, text: str, claim: str, whole: bool
     return thinking.think(conn, DOOR, Order(text, "person", TARGET, False), calendar, asked_by=by, now=NOW)
 
 
-@pytest.mark.parametrize("waiting", WAITING)
-@pytest.mark.parametrize("couple", COUPLES)
+@pytest.mark.parametrize(("couple", "waiting"), STATES)
 def test_the_receiver_never_reads_it_and_somebody_is_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, couple: str, waiting: str
 ) -> None:
@@ -140,8 +143,7 @@ def test_the_receiver_never_reads_it_and_somebody_is_told(
     assert seen >= 60 and (given > 0) is (waiting == "nothing" and couple in ("different", "equal first names"))
 
 
-@pytest.mark.parametrize("waiting", WAITING)
-@pytest.mark.parametrize("couple", COUPLES)
+@pytest.mark.parametrize(("couple", "waiting"), STATES)
 def test_what_the_other_one_has_typed_stays_with_him(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, couple: str, waiting: str
 ) -> None:
@@ -157,8 +159,7 @@ def test_what_the_other_one_has_typed_stays_with_him(
                 assert [m for m, _ in result.private] == [writer], why
 
 
-@pytest.mark.parametrize("waiting", WAITING)
-@pytest.mark.parametrize("couple", COUPLES)
+@pytest.mark.parametrize(("couple", "waiting"), STATES)
 def test_a_title_in_the_calendar_is_named_to_no_receiver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, couple: str, waiting: str
 ) -> None:

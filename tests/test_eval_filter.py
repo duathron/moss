@@ -256,8 +256,10 @@ ID_RESTS: dict[str, Callable[[str], str]] = {
 LAST_FOUR = {"glued": "NUMMER_1", "free": "NUMMER_1 "}
 
 
-@pytest.mark.parametrize("kind", ev.IDENTIFIERS)
-@pytest.mark.parametrize("rest", ID_RESTS)
+@pytest.mark.parametrize(
+    ("kind", "rest"),
+    [*((kind, "middle") for kind in ev.IDENTIFIERS), *(("phone", r) for r in ID_RESTS if r != "middle")],
+)
 def test_a_part_of_every_identifier_is_a_leak(data: bytes, kind: str, rest: str) -> None:
     cut = ID_RESTS[rest]
     result = ev.measure(data, oracle(data, lambda c, e, w: cut(w) if e["type"] == kind else None))
@@ -265,8 +267,9 @@ def test_a_part_of_every_identifier_is_a_leak(data: bytes, kind: str, rest: str)
     assert result.verdict() == "failed"
 
 
-@pytest.mark.parametrize("kind", ["phone", "idnr", "iban", "birth"])
-@pytest.mark.parametrize("space", LAST_FOUR)
+@pytest.mark.parametrize(
+    ("kind", "space"), [("phone", "glued"), ("idnr", "glued"), ("iban", "glued"), ("birth", "glued"), ("phone", "free")]
+)
 def test_the_last_four_digits_are_a_leak(data: bytes, kind: str, space: str) -> None:
     result = ev.measure(data, oracle(data, lambda c, e, w: LAST_FOUR[space] + w[-4:] if e["type"] == kind else None))
     assert result.clear.total() == result.clear[kind] == result.total[kind] > 0

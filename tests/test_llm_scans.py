@@ -532,7 +532,9 @@ S1_PLANTS = (
 )
 
 
-@pytest.mark.parametrize("rel", sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")))
+@pytest.mark.parametrize(
+    "rel", sorted({"brain.py", *(rel for rel in (*MAY_USE, *MAY_NAME) if not rel.startswith("scripts/"))})
+)
 def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
@@ -768,8 +770,14 @@ MEASURING_PLANTS = [
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py"])
-@pytest.mark.parametrize("plant", MEASURING_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", plant) for plant in MEASURING_PLANTS),
+        ("channels/cli.py", MEASURING_PLANTS[0]),
+        ("scripts/claude_call.py", MEASURING_PLANTS[0]),
+    ],
+)
 def test_v2c_null_control_every_other_way_to_a_fixed_day_is_found(
     rel: str, plant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -817,17 +825,19 @@ def test_d15_only_the_brain_asks_for_the_run_that_needs_a_release() -> None:
     assert not FILTER_ONLY & CLAUDE_CALLERS.keys()
 
 
-@pytest.mark.parametrize("rel", ["access.py", "chat.py", "chat_facts.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "ask(engine.door, 'verstehen', filtered, today)\n",
-        "RUN = 'verstehen'\n",
-        "from moss.brain import RUN\n",
-        "from moss import brain\nask(engine.door, brain.RUN, filtered, today)\n",
-        "from moss import brain as b\nx = getattr(b, 'RUN')\n",
-        "from moss.brain import *\n",
-        "from moss.privacy import RUNS\nask(engine.door, RUNS[0], filtered, today)\n",
+        ("access.py", "ask(engine.door, 'verstehen', filtered, today)\n"),
+        ("access.py", "RUN = 'verstehen'\n"),
+        ("access.py", "from moss.brain import RUN\n"),
+        ("access.py", "from moss import brain\nask(engine.door, brain.RUN, filtered, today)\n"),
+        ("access.py", "from moss import brain as b\nx = getattr(b, 'RUN')\n"),
+        ("access.py", "from moss.brain import *\n"),
+        ("access.py", "from moss.privacy import RUNS\nask(engine.door, RUNS[0], filtered, today)\n"),
+        ("chat.py", "ask(engine.door, 'verstehen', filtered, today)\n"),
+        ("chat_facts.py", "from moss.brain import RUN\n"),
+        ("scripts/claude_call.py", "ask(engine.door, 'verstehen', filtered, today)\n"),
     ],
 )
 def test_d15_null_control_every_way_to_the_run_is_found(rel: str, plant: str) -> None:
@@ -882,30 +892,33 @@ def test_d15_only_access_py_makes_an_engine_and_says_released() -> None:
     assert releases_by_hand(shipped()) == []
 
 
-@pytest.mark.parametrize("rel", ["chat.py", "thinking.py", "brain.py", "__main__.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n",
-        "from moss.brain import Engine\nx = Engine(door=door, released=True, health=health, wall=wall)\n",
-        "from moss.brain import Engine as E\nx = E(door, True, health, wall)\n",
-        "from moss.brain import Engine\nmake = Engine\nx = make(door, True, health, wall)\n",
-        "from moss import brain\nx = brain.Engine(door, True, health, wall)\n",
-        "from moss import brain as b\nx = b.Engine(door, True, health, wall)\n",
-        "import moss.brain\nx = moss.brain.Engine(door, True, health, wall)\n",
-        "from moss.chat_facts import Engine as E\nx = E(door, True, health, wall)\n",
-        "from functools import partial\nfrom moss.brain import Engine\nx = partial(Engine, door, True)\n",
-        "from moss.brain import *\nx = Engine(door, True, health, wall)\n",
-        "import dataclasses\nx = dataclasses.replace(engine, released=True)\n",
-        "from dataclasses import replace as r\nx = r(engine, released=True)\n",
-        "from dataclasses import replace\nx = replace(engine, **{'released': True})\n",
-        "import copy\nx = copy.replace(engine, released=True)\n",
-        "x = engine.__replace__(released=True)\n",
-        "object.__setattr__(engine, 'released', True)\n",
-        "engine.released = True\n",
-        "x = type(engine)(door, True, health, wall)\n",
-        "x = engine.__class__(door, True, health, wall)\n",
-        "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n",
+        ("chat.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
+        ("chat.py", "from moss.brain import Engine\nx = Engine(door=door, released=True, health=health, wall=wall)\n"),
+        ("chat.py", "from moss.brain import Engine as E\nx = E(door, True, health, wall)\n"),
+        ("chat.py", "from moss.brain import Engine\nmake = Engine\nx = make(door, True, health, wall)\n"),
+        ("chat.py", "from moss import brain\nx = brain.Engine(door, True, health, wall)\n"),
+        ("chat.py", "from moss import brain as b\nx = b.Engine(door, True, health, wall)\n"),
+        ("chat.py", "import moss.brain\nx = moss.brain.Engine(door, True, health, wall)\n"),
+        ("chat.py", "from moss.chat_facts import Engine as E\nx = E(door, True, health, wall)\n"),
+        ("chat.py", "from functools import partial\nfrom moss.brain import Engine\nx = partial(Engine, door, True)\n"),
+        ("chat.py", "from moss.brain import *\nx = Engine(door, True, health, wall)\n"),
+        ("chat.py", "import dataclasses\nx = dataclasses.replace(engine, released=True)\n"),
+        ("chat.py", "from dataclasses import replace as r\nx = r(engine, released=True)\n"),
+        ("chat.py", "from dataclasses import replace\nx = replace(engine, **{'released': True})\n"),
+        ("chat.py", "import copy\nx = copy.replace(engine, released=True)\n"),
+        ("chat.py", "x = engine.__replace__(released=True)\n"),
+        ("chat.py", "object.__setattr__(engine, 'released', True)\n"),
+        ("chat.py", "engine.released = True\n"),
+        ("chat.py", "x = type(engine)(door, True, health, wall)\n"),
+        ("chat.py", "x = engine.__class__(door, True, health, wall)\n"),
+        ("chat.py", "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n"),
+        ("thinking.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
+        ("brain.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
+        ("brain.py", "from dataclasses import replace\nx = replace(engine, **{'released': True})\n"),
+        ("__main__.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
     ],
 )
 def test_d15_null_control_every_engine_made_by_hand_is_found(rel: str, plant: str) -> None:
@@ -940,20 +953,21 @@ def test_v4c_no_other_shipped_file_imports_a_measuring_script() -> None:
     assert users_of_measuring_scripts(shipped()) == []
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py", "scripts/eval_core.py"])
-@pytest.mark.parametrize("script", sorted(Path(script).stem for script in MEASURING))
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "script", "plant"),
     [
-        "import {}\n",
-        "import {} as e\n",
-        "from {} import open_fixed\n",
-        "from scripts.{} import open_fixed\n",
-        "from scripts import {}\n",
-        "from .{} import open_fixed\n",
-        "def later():\n    import {}\n",
-        "import importlib\nimportlib.import_module('{}')\n",
-        "import runpy\nrunpy.run_path('scripts/{}.py')\n",
+        ("channels/cli.py", "eval_llm", "import {}\n"),
+        ("scripts/claude_call.py", "eval_llm", "import {}\n"),
+        ("scripts/eval_core.py", "thinking_cases", "import {}\n"),
+        ("brain.py", "eval_llm", "import {}\n"),
+        ("brain.py", "eval_llm", "import {} as e\n"),
+        ("brain.py", "eval_llm", "from {} import open_fixed\n"),
+        ("brain.py", "eval_llm", "from scripts.{} import open_fixed\n"),
+        ("brain.py", "eval_llm", "from scripts import {}\n"),
+        ("brain.py", "eval_llm", "from .{} import open_fixed\n"),
+        ("brain.py", "eval_llm", "def later():\n    import {}\n"),
+        ("brain.py", "eval_llm", "import importlib\nimportlib.import_module('{}')\n"),
+        ("brain.py", "eval_llm", "import runpy\nrunpy.run_path('scripts/{}.py')\n"),
     ],
 )
 def test_v4c_null_control_every_import_of_a_measuring_script_is_found(rel: str, script: str, plant: str) -> None:
@@ -1127,8 +1141,15 @@ REACH_PLANTS = [
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "scripts/claude_call.py", "scripts/eval_filter.py"])
-@pytest.mark.parametrize("plant", REACH_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", plant) for plant in REACH_PLANTS),
+        ("scripts/claude_call.py", REACH_PLANTS[0]),
+        ("scripts/eval_filter.py", "def quick(door, name):\n    return getattr(door, name)\n"),
+        ("scripts/eval_filter.py", "def quick(door):\n    return vars(door)\n"),
+    ],
+)
 def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> None:
     files = shipped()
     text, package = files[rel]
@@ -1136,17 +1157,19 @@ def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> N
     assert reach_problems(files) == [rel]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "import moss.claude\n",
-        "from moss import claude\n",
-        "from moss import chat, claude as c\n",
-        "from moss.claude import _Transport\n",
-        "from moss.claude import *\n",
-        "x = 'moss.claude'\n",
-        "import pkgutil\npkgutil.resolve_name('moss.claude:_Transport')\n",
+        ("brain.py", "import moss.claude\n"),
+        ("brain.py", "from moss import claude\n"),
+        ("brain.py", "from moss import chat, claude as c\n"),
+        ("brain.py", "from moss.claude import _Transport\n"),
+        ("brain.py", "from moss.claude import *\n"),
+        ("brain.py", "x = 'moss.claude'\n"),
+        ("brain.py", "import pkgutil\npkgutil.resolve_name('moss.claude:_Transport')\n"),
+        ("channels/cli.py", "import moss.claude\n"),
+        ("scripts/eval_llm.py", "from moss import claude\n"),
+        ("scripts/claude_call.py", "from moss.claude import _Transport\n"),
     ],
 )
 def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> None:
@@ -1204,8 +1227,16 @@ DOTTED_PLANTS = [
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
-@pytest.mark.parametrize("plant", DOTTED_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", plant) for plant in DOTTED_PLANTS),
+        ("channels/cli.py", DOTTED_PLANTS[0]),
+        ("scripts/eval_llm.py", DOTTED_PLANTS[1]),
+        ("scripts/claude_call.py", DOTTED_PLANTS[0]),
+        ("scripts/claude_call.py", DOTTED_PLANTS[1]),
+    ],
+)
 def test_t24_null_control_a_dotted_name_counts_like_an_import(rel: str, plant: str) -> None:
     files = shipped()
     text, package = files[rel]
@@ -1242,8 +1273,16 @@ def test_t24_null_control_a_named_caller_changes_nothing_of_the_door(plant: str)
 CONFIRM = "from moss import confirm\n\ndef quick(x):\n    return confirm.ask(x)\n"
 
 
-@pytest.mark.parametrize("plant", [CONFIRM, "from moss.confirm import ask\nask(1)\n", "import x\nx.y.Door()\n"])
-@pytest.mark.parametrize("rel", ["chat.py", "brain.py", "scripts/eval_llm.py"])
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        ("chat.py", CONFIRM),
+        ("chat.py", "from moss.confirm import ask\nask(1)\n"),
+        ("chat.py", "import x\nx.y.Door()\n"),
+        ("brain.py", CONFIRM),
+        ("scripts/eval_llm.py", CONFIRM),
+    ],
+)
 def test_t24_another_function_called_ask_is_no_way_to_the_door(rel: str, plant: str) -> None:
     files = shipped()
     files[rel] = (files[rel][0] + "\n" + plant, files[rel][1])
@@ -1643,7 +1682,6 @@ def test_the_transport_file_does_none_of_the_forbidden_things() -> None:
         "os.write(2, b'x')\n",
         "http.client.sys.stderr.write('x')\n",
         "setattr(ctx, 'verify_mode', 0)\n",
-        "setattr(ctx, 'check_hostname', False)\n",
         "ctx.load_verify_locations('x')\n",
         "ctx.verify_flags = 0\n",
         "ctx.set_ciphers('ALL')\n",

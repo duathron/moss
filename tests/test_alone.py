@@ -15,24 +15,26 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from signal_world import MIKA, Bridge, text
+from signal_world import JONAS, MIKA, Bridge, text
 from test_agenda import at
 from test_signal import home as home  # a fixture
 from test_signal import listen
-from test_signal_chat import SENTENCE, Chat, M
+from test_signal_chat import SENTENCE, Chat, J, M
 from test_signal_chat import chat as chat  # a fixture
+from test_signal_failures import minutes, poll
 from test_smoke import enrolled, run_admin, start_code
 from test_week_replay import SCRIPT
 
 from moss import __main__ as entry
-from moss import alive, notify
+from moss import alive, auth, confirm, notify, receipt, state, store
 from moss.app import run
 from moss.auth import member_for
-from moss.channel import Inbound, Sender
+from moss.channel import Inbound, Outbound, Sender
 from moss.channels.signal import BridgeError, SignalChannel
 
 WORD = "Quastenflosser"
@@ -93,6 +95,48 @@ def test_a_crash_says_only_its_kind_and_the_place(
     assert ended == code
     assert WORD not in said
     assert re.fullmatch(r"moss: Unerwarteter Fehler: KeyError \(<string>:[0-9]+ boom(?: < [^\n]+)?\)\n", said)
+
+
+LOG = """
+import logging
+class Full:
+    writes = 0
+    def write(self, line):
+        Full.writes += 1
+        if Full.writes == 1:
+            raise OSError(28, "No space left on device")
+        return sys.__stderr__.write(line)
+    def flush(self): pass
+def log_line(*a, **k):
+    try:
+        boom()
+    except KeyError:
+        sys.stderr = Full()
+        logging.getLogger("moss").warning("x")
+    return 0
+import moss.app
+moss.app.run = log_line
+"""
+CTRL_C = """
+import builtins
+real = print
+def stopped(*a, **k):
+    builtins.print = real
+    raise KeyboardInterrupt
+def then_ctrl_c(*a, **k):
+    builtins.print = stopped
+    boom()
+import moss.app
+moss.app.run = then_ctrl_c
+"""
+
+
+@pytest.mark.parametrize(("patch", "code"), [(LOG, 0), (CTRL_C, 1)])
+def test_what_goes_wrong_while_an_error_is_written_prints_no_text_either(tmp_path: Path, patch: str, code: int) -> None:
+    """The disk is full for one line of the log; Ctrl-C comes while the line of the crash is written."""
+    ended, said = child(patch, "moss", "--channel", "cli", "--db", enrolled(tmp_path))
+    assert ended == code
+    assert WORD not in said
 
 
 def test_nothing_of_the_family_is_in_the_log_of_an_ordinary_week(
@@ -220,6 +264,16 @@ def test_no_sign_if_the_database_cannot_be_written(life: Life) -> None:
     assert life.writes()
 
 
+def test_a_write_that_fails_half_way_leaves_nothing_open(life: Life) -> None:
+    """Else every later write waits for it."""
+    is_version = {sqlite3.SQLITE_PRAGMA}
+    life.chat.conn.set_authorizer(lambda what, *_: sqlite3.SQLITE_DENY if what in is_version else sqlite3.SQLITE_OK)
+    assert not life.writes()
+    assert not life.chat.conn.in_transaction
+    life.chat.conn.set_authorizer(None)
+    assert life.writes()
+
+
 def test_a_round_without_work_still_writes_to_the_disk(life: Life) -> None:
     """Else a full disk is noticed only with the next message."""
     name = life.chat.rows("PRAGMA database_list")[0][2]
@@ -283,18 +337,123 @@ def test_connected_means_that_signal_has_answered_lately() -> None:
     assert not channel.is_connected()
 
 
-@pytest.mark.parametrize("given", [True, False])
-def test_the_option_turns_it_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: bool) -> None:
+def test_signal_is_asked_now_and_then_also_if_nothing_is_sent() -> None:
+    """An empty `receive` proves nothing: the bridge also ends it while it is still connecting."""
+    now = [0.0]
+    bridge = Bridge(*[[]] * 40, [text("Hilfe")])
+    channel = SignalChannel(bridge.connect, lambda line: None, sleep=bridge.sleep, clock=lambda: now[0])
+    bridge.has_net = False
+    seen = []
+    for minute in range(1, 21):
+        now[0] = minute * 60
+        channel._fetch()
+        seen.append(channel.is_connected())
+    assert seen == [True] * 10 + [False] * 10
+    bridge.has_net = True
+    channel._fetch()
+    assert channel.is_connected() and channel.back.is_set()
+
+
+# What moss may say when nothing gets out, or only something. The minute of the last sign before the first gap.
+@pytest.mark.parametrize(
+    ("how", "due", "last"),
+    [
+        ("nobody", (M, J), 59),  # nothing has reached anybody for an hour
+        ("one new phone", (M, J), None),  # the other one gets theirs
+        ("one new phone", (M,), None),  # one message that is stuck, and nothing else to send
+        ("nobody", (), None),  # a day without anything to send
+    ],
+)
+def test_no_sign_if_for_an_hour_nothing_has_reached_anybody(
+    life: Life, monkeypatch: pytest.MonkeyPatch, how: str, due: tuple[int, ...], last: int | None
+) -> None:
+    chat, start = life.chat, life.chat.clock
+    monkeypatch.setattr(chat.channel, "_clock", lambda: (chat.clock - start).total_seconds())
+    limit = {"code": -5, "message": "Failed to send message due to rate limiting", "data": None}
+    chat.bridge.refuse = limit if how == "nobody" else None
+    chat.bridge.unreachable = MIKA if how != "nobody" else None
+    for member in due:
+        chat.reminder(member, "Laterne", "01-15 09:00")
+    signs = []
+    for minute in range(300):
+        chat.clock = start + timedelta(minutes=minute)
+        poll(chat)
+        life.is_connected = chat.channel.is_connected()
+        signs.append(life.writes())
+    assert (signs.index(False) - 1 if False in signs else None) == last
+    if last is not None:
+        assert not any(signs[last + 1 :])  # as long as it lasts
+        chat.bridge.refuse = None
+        minutes(chat, "01-15 14:00", "01-15 15:10")
+        poll(chat)
+        assert chat.channel.is_connected() and chat.to(MIKA) and chat.to(JONAS)
+
+
+def test_a_new_failure_after_a_quiet_time_begins_a_new_hour() -> None:
+    now = [0.0]
+    bridge = Bridge()
+    bridge.refuse = {"code": -5, "message": "x", "data": None}
+    channel = SignalChannel(bridge.connect, lambda line: None, sleep=bridge.sleep, clock=lambda: now[0])
+    seen = []
+    for now[0] in (0, 1800, 100_000, 101_800, 103_600):
+        for who in (MIKA, JONAS):
+            with pytest.raises(BridgeError):
+                channel.send(Outbound(Sender("signal", who), "x"))
+        seen.append(channel._is_mute())
+    assert seen == [False, False, False, False, True]
+    now[0] += 5000  # given up, and nothing more to send
+    assert not channel._is_mute()
+    now[0] -= 5000
+    assert channel._is_mute()
+    bridge.refuse = None
+    channel.send(Outbound(Sender("signal", JONAS), "x"))  # one has got something
+    assert not channel._is_mute()
+
+
+@pytest.mark.parametrize(
+    "name", ["m.db", "m.db-wal", "m.db-shm", "m.db.lock", "M.DB-WAL", "m.db.alt-1", "notes", "folder"]
+)
+def test_the_file_may_not_be_the_database_or_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    path = Path(enrolled(tmp_path))
+    (path.parent / "notes").write_text("Milch\n")
+    (path.parent / "folder").mkdir()
+    before = path.read_bytes()
+    file = path.parent / ".." / path.parent.name / name
+    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "signal", "--db", str(path), "--alive", str(file)])
+    with pytest.raises(SystemExit) as info:
+        entry.main()
+    assert info.value.code == 2 and "--alive" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_the_file_beside_it_is_looked_at_too(tmp_path: Path) -> None:
+    """moss writes FILE.new first."""
+    db = tmp_path / "x.new"
+    assert alive.is_taken(tmp_path / "x", db)
+    assert not alive.is_taken(tmp_path / "y", db)
+    (tmp_path / "y").write_text("1800000000\n")  # its own, of the last start
+    (tmp_path / "y.new").write_text("180")  # a stop in the middle
+    assert not alive.is_taken(tmp_path / "y", db)
+    (tmp_path / "y.new").write_text("Milch\n")
+    assert alive.is_taken(tmp_path / "y", db)
+
+
+@pytest.mark.parametrize(("given", "is_connected"), [(True, True), (True, False), (False, True)])
+def test_the_option_turns_it_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: bool, is_connected: bool
+) -> None:
     path, file = enrolled(tmp_path), tmp_path / "alive"
     assert run_admin(["--db", path, "move-member", "--id", "1"], f"{MIKA}\n".encode()).returncode == 0
     monkeypatch.setattr(sys, "argv", ["moss", "--channel", "signal", "--db", path, *(["--alive", str(file)] * given)])
     monkeypatch.setattr(entry, "open_bridge", lambda _: Bridge().connect())
     monkeypatch.setattr(entry, "wall_clock", lambda: at("01-15 09:00"))
-    monkeypatch.setattr(SignalChannel, "is_connected", lambda self: True)
+    monkeypatch.setattr(SignalChannel, "is_connected", lambda self: is_connected)
     monkeypatch.setattr(alive, "SETTLED_SECONDS", 0)
     monkeypatch.setattr(entry, "run", lambda channel, *, tick, **_: tick() or 0)
     assert entry.main() == 0
-    assert file.exists() is given
+    assert file.exists() is (given and is_connected)
 
 
 def test_the_option_belongs_to_signal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,12 +540,44 @@ def test_a_stop_is_a_normal_end(home: Path, tmp_path: Path, sign: signals.Signal
                 end.set()
                 if moss.poll() is None:
                     moss.kill()
+    assert not Path(f"{path}-wal").exists()  # the database was closed, as at every normal end
     conn = sqlite3.connect(path)
     owed = conn.execute("SELECT count(*) FROM app_meta WHERE key = 'owed-1'").fetchone()[0]
     claimed = conn.execute("SELECT claimed_at IS NOT NULL, done_at FROM reminder").fetchall()
     conn.close()
     assert owed == (busy == "claude thinks")  # the parent hears after the start that the answer is missing
     assert claimed == ([(1, None)] if busy == "send hangs" else [])  # it comes after the start
+
+
+class Commits:
+    """A connection on which the stop comes right after a COMMIT, as when SQLite was still writing it."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.conn, name)
+
+    def execute(self, sql: str, *more: Any) -> Any:
+        done = self.conn.execute(sql, *more)
+        if sql == "COMMIT":
+            raise SystemExit(0)
+        return done
+
+
+@pytest.mark.parametrize("which", ["confirm", "receipt", "state", "store", "auth"])
+def test_a_stop_while_something_is_stored_is_not_lost(chat: Chat, which: str) -> None:
+    conn: Any = Commits(chat.conn)
+    now = int(at("01-15 09:00").timestamp())
+    calls: dict[str, Callable[[], object]] = {
+        "confirm": lambda: confirm.answer(conn, M, "ja", now),
+        "receipt": lambda: receipt.settle(conn, M, "done", now),
+        "state": lambda: state.resume(conn, M, now),
+        "store": lambda: store.migrate(conn),
+        "auth": lambda: auth.swap_members(conn, M, J),
+    }
+    with pytest.raises(SystemExit):
+        calls[which]()
 
 
 def test_a_stop_in_the_terminal_is_a_normal_end_too(tmp_path: Path) -> None:
@@ -399,3 +590,38 @@ def test_a_stop_in_the_terminal_is_a_normal_end_too(tmp_path: Path) -> None:
         moss.send_signal(signals.SIGTERM)
         assert moss.wait(5) == 0
         assert moss.stderr.read() == b""
+
+
+INHERITED = {
+    "blocked": "import signal\nsignal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})\n",
+    "ignored": "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n",
+}
+WAITS = (
+    'import runpy, sys, time\ndef waits(*a, **k):\n    print("da", file=sys.stderr, flush=True)\n    time.sleep(60)\n'
+)
+
+
+@pytest.mark.parametrize("how", ["blocked", "ignored"])
+@pytest.mark.parametrize(
+    ("patch", "module", "args"),
+    [
+        ("import moss.app\nmoss.app.run = waits\n", "moss", ("--channel", "cli")),
+        ("import moss.store\nmoss.store.open_store = waits\n", "moss.calendar", ("--show",)),
+        ("import moss.store\nmoss.store._check_dir = waits\n", "moss.backup", ("swap", "--new", "x")),
+    ],
+)
+def test_a_stop_is_heard_whatever_the_starting_program_did_with_it(
+    tmp_path: Path, how: str, patch: str, module: str, args: tuple[str, ...]
+) -> None:
+    """A process inherits which signals are blocked and which are ignored."""
+    code = INHERITED[how] + WAITS + patch + RUN.format(module=module)
+    with start_code(code, *args, "--db", enrolled(tmp_path)) as started:
+        assert started.stderr is not None
+        try:
+            assert started.stderr.readline() == b"da\n"
+            started.send_signal(signals.SIGINT)
+            assert started.wait(5) == -signals.SIGINT  # so the system sees that Ctrl-C has ended it
+            assert started.stderr.read() == b""
+        finally:
+            if started.poll() is None:
+                started.kill()

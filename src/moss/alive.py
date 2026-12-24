@@ -6,6 +6,7 @@ catches for one step does not count, or one message that is stuck or one damaged
 
 import logging
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -16,6 +17,17 @@ from typing import Final
 log = logging.getLogger(__name__)
 
 SETTLED_SECONDS: Final = 120  # a moss that crashes again and again gives no sign
+
+
+def is_taken(path: Path, db: Path) -> bool:
+    """Would the sign replace the database, a file beside it that belongs to it, or anything that is no such sign?"""
+    for one in (path, path.with_name(f"{path.name}.new")):
+        is_beside = one.parent.resolve() == db.parent.resolve()
+        if is_beside and one.name.casefold().startswith(db.name.casefold()):
+            return True
+        if one.exists() and not (one.is_file() and re.fullmatch(b"[0-9]*\\n?", one.read_bytes())):
+            return True
+    return False
 
 
 def after(

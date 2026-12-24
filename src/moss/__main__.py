@@ -5,6 +5,7 @@ import contextlib
 import os
 import sqlite3
 import sys
+import threading
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
@@ -103,6 +104,7 @@ def connect(
         chat_facts.stop_asking(conn, member_id, now())
 
     spoken = late.Spoken(conn, now()) if name == SIGNAL else None
+    back: threading.Event = getattr(channel, "back", threading.Event())  # only a channel with a network has it
     told: dict[int, int] = {}  # by whom a text of this round has reached: when it was out
 
     def send(msg: Outbound) -> None:
@@ -115,6 +117,9 @@ def connect(
     round_ = notify.Round(conn, name, only_address, channel.send if spoken is None else send, end_talk, ahead(engine))
 
     def tick() -> None:
+        if back.is_set():
+            back.clear()
+            round_.back()
         begun = now()
         told.clear()
         try:
@@ -134,19 +139,23 @@ def connect(
 
     def on_signal(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int, stamp: int) -> None:
         """Sends the answers itself: here an answer that does not get out is noted. After a crash the store knows it."""
+        round_.heard(member.id)
+        round_.tell_lost(member.id, now(), is_unasked=False)
         begun = now()
         if not spoken.begin(member.id, stamp, sent_at, begun):
             return
-        round_.heard(member.id)
+        knew = spoken.knew(member.id, sent_at, round_.unclear(member.id, begun))
         try:
-            for reply in answers(spoken, member, msg, sent_at):
+            for reply in answers(knew, member, msg, sent_at):
                 round_.send_answer(member.id, reply, now())
         except Exception:
-            spoken.lost(member.id, begun, now())
+            may_repeat = isinstance(msg, Refused) or chat.may_repeat(msg.text, wall_clock())
+            spoken.lost(member.id, begun, now(), may_repeat=may_repeat)
             raise
+        round_.named(member.id, knew.named, begun)
         spoken.answered(member.id, begun, now())
 
-    def answers(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int) -> Iterator[Outbound]:
+    def answers(knew: late.Knew, member: Member, msg: Inbound, sent_at: int) -> Iterator[Outbound]:
         round_.before_message(now())
         at = wall_clock()
         above = late.above(sent_at, at)
@@ -160,7 +169,7 @@ def connect(
         def send_first(first: Outbound) -> None:
             round_.send_answer(member.id, replace(first, text=above + first.text), now())
 
-        send_now, knew = notify.reply_now(send_first, msg.sender), spoken.knew(member.id, sent_at)
+        send_now = notify.reply_now(send_first, msg.sender)
         for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
             yield replace(reply, text=above + reply.text)
 

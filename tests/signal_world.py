@@ -22,6 +22,9 @@ NUMBER = "+490000000000"  # invented
 BUSY = {"code": -1, "message": "Receive command cannot be used if messages are already being received.", "data": None}
 
 
+NO_NET = {"code": -3, "message": "Failed: geheim", "data": None}
+
+
 class Done(Exception):
     """The script of the bridge is at its end."""
 
@@ -73,6 +76,7 @@ class Bridge:
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
         self.unreachable: str | None = None  # nothing can be sent to this person
         self.unclear: str | None = None  # what is sent to this person arrives, but the bridge hangs up without a word
+        self.has_net = True  # without: nothing is sent, and Signal itself cannot be asked
         self.away: Path | None = None  # the bridge does not run: here its socket file would be
         self.leaves: Path | None = None  # it goes `away` like this after the next message
         self.at_the_end: Callable[[], object] = lambda: None
@@ -95,7 +99,7 @@ class Bridge:
             assert (request["jsonrpc"], request["id"]) == ("2.0", 1)
             if client is not None:
                 self.limits.add((request["method"], client.gettimeout()))
-            answer = getattr(self, f"_{request['method']}")(request["params"])
+            answer = getattr(self, f"_{request['method'].lower()}")(request["params"])
             if answer is not None:
                 with contextlib.suppress(OSError):  # moss hangs up on a line that is too long
                     connection.sendall(answer)
@@ -108,10 +112,15 @@ class Bridge:
     def _version(self, params: dict[str, Any]) -> bytes:
         return self._line(result={"version": self.version})
 
+    def _listdevices(self, params: dict[str, Any]) -> bytes:
+        return self._line(result=[{"id": 1}]) if self.has_net else self._line(error=NO_NET)
+
     def _send(self, params: dict[str, Any]) -> bytes | None:
         assert set(params) == {"recipient", "message"}
         if params["recipient"] == [self.unreachable]:
             return self._line(error={"code": -3, "message": f"Failed to send to {self.unreachable}", "data": None})
+        if not self.has_net:
+            return self._line(error=NO_NET)
         if self.refuse is not None:
             return self._line(error=self.refuse)
         self.sent.append((params["recipient"], params["message"]))

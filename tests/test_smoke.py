@@ -342,7 +342,7 @@ def test_run_gets_the_round_bound_to_the_cli_channel_and_the_clock(
     stdio(monkeypatch)
     assert entry.main() == 0
     assert seen["interval"] == 30
-    [(got_conn, now, channel, only, _)] = calls
+    [(got_conn, now, channel, only, _, _)] = calls
     assert (got_conn, now, channel, only) == (conn, 1_800_000_000, "cli", "local")
     assert type(now) is int
 

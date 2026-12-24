@@ -83,6 +83,16 @@ CROSSED_TEXT = "{text} kam vor meiner letzten Nachricht. Lies sie bitte erst, da
 STILL_ASKED_TEXT = "Meine Frage ist noch offen."
 BEFORE_ANSWER_TEXT = "Das kam vor meiner letzten Antwort. Offen ist noch {text}: Meinst du die, antworte noch einmal."
 ALREADY_LATER_TEXT = "„{text}“ habe ich schon auf später verschoben."
+ALREADY_LATER_AT_TEXT = "„{text}“ habe ich schon verschoben. Ich erinnere dich am {when} noch einmal."
+# to `erledigt` and `später`, if moss does not know whether this reminder has arrived
+UNCLEAR_ALARM_TEXT = (
+    "Ich weiß nicht, ob meine Erinnerung {text} schon bei dir war. Meinst du die, antworte noch einmal. "
+    "Meinst du eine andere, antworte direkt auf sie."
+)
+QUOTED_SEVERAL_TEXT = (
+    "Diese Erinnerung habe ich mehrmals geschickt, und ich weiß nicht, welche du meinst. "
+    "Schreib es ohne Zitat, dann gilt es für die letzte."
+)
 QUOTED_GONE_TEXT = "Die Erinnerung, auf die du antwortest, wartet nicht mehr. Es hat sich nichts geändert."
 DISCARDED_TEXT = "Verworfen. Es wurde nichts gespeichert."
 EXPIRED_TEXT = "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."

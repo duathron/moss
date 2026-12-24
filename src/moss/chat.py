@@ -30,6 +30,7 @@ from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
+    ALREADY_LATER_AT_TEXT,
     ALREADY_LATER_TEXT,
     ASK_TEXT,
     BEFORE_ALARM_TEXT,
@@ -71,6 +72,7 @@ from moss.cli_text import (
     PLAN_FINISHED_NOTE,
     QUOTA_TEXT,
     QUOTED_GONE_TEXT,
+    QUOTED_SEVERAL_TEXT,
     RECEIPT_TEXT,
     REJECTED_TEXTS,
     RESUMED_TEXT,
@@ -80,6 +82,7 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     STILL_ASKED_TEXT,
+    UNCLEAR_ALARM_TEXT,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
     WELCOME_TEXT,
@@ -354,6 +357,19 @@ def _named(text: str) -> str:
     return quote(line if len(line) <= NAMED else f"{line[:NAMED]}…")
 
 
+def _known_text(known: receipt.Known) -> str:
+    if known.kind == "done":
+        return RECEIPT_TEXT.format(text=known.text)
+    if known.until is None:
+        return ALREADY_LATER_TEXT.format(text=known.text)
+    return ALREADY_LATER_AT_TEXT.format(text=known.text, when=when_text(datetime.fromtimestamp(known.until, TZ)))
+
+
+def may_repeat(text: str, now: datetime) -> bool:
+    """Not a yes, a no or a receipt: sent again, it could meet a newer question or alarm."""
+    return not is_bare_answer(text) and confirm.yes_to(text) is None and snooze(one_form(text), now) is None
+
+
 def _crossed_text(
     conn: sqlite3.Connection, member_id: int, typed: str, now: datetime, knew: Knew, quote_of: str | None
 ) -> str | None:
@@ -377,13 +393,18 @@ def _crossed_text(
         return f"{settled}\n{STILL_ASKED_TEXT}" if asked else settled
 
     if (done or until is not None) and quote_of is not None:
-        replied = receipt.quoted(conn, member_id, now_ts, quote_of)
+        replied = receipt.quoted(conn, member_id, now_ts, quote_of, knew)
+        if isinstance(replied, receipt.Known):
+            return _known_text(replied)
         if replied is not None:
-            return QUOTED_GONE_TEXT if replied == "gone" else settle(replied)
+            return {"gone": QUOTED_GONE_TEXT, "several": QUOTED_SEVERAL_TEXT}.get(str(replied)) or settle(int(replied))
     if (done or isinstance(later, datetime)) and not (is_ok and chat_plans.takes_ok(member_id, now_ts, knew.text)):
         if (known := receipt.repeated(conn, member_id, now_ts, knew)) is not None:
-            return (RECEIPT_TEXT if known[0] == "done" else ALREADY_LATER_TEXT).format(text=known[1])
+            return _known_text(known)
         found = receipt.meant(conn, member_id, now_ts, knew)
+        if found is not None and found.unclear_id is not None:
+            knew.named.add(found.unclear_id)
+            return UNCLEAR_ALARM_TEXT.format(text=quote(found.newest))
         if found is not None and found.reminder_id is None:
             return (BEFORE_ANSWER_TEXT if found.was_out else BEFORE_ALARM_TEXT).format(text=quote(found.newest))
         if found is not None and (is_unread or not found.is_newest):

@@ -13,6 +13,7 @@ import os
 import re
 import socket
 import stat
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -143,6 +144,9 @@ class SignalChannel:
         self._sleep = sleep
         self._clock = clock
         self._trouble: str | None = None  # what was said last, so that it is said once
+        self._unsure = False  # is Signal itself there? Asked after a failed send and after trouble with receiving
+        self._gone = False  # it was not
+        self.back = threading.Event()  # it is there again; whoever acts on it clears it
 
     def start(self) -> None:
         """Is the bridge there, and new enough? Raises SignalError if not."""
@@ -179,10 +183,29 @@ class SignalChannel:
         too if it certainly was not."""
         if msg.recipient.channel != CHANNEL or not is_identifier(msg.recipient.id):
             raise Unsent(NOT_ONE_PERSON)
-        reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
-        if "result" not in reply:
-            log.warning("send failed: code %s", _code(reply))
-            raise Unsent(NOT_SENT) if _code(reply) in SURELY_NOT else BridgeError(NOT_SENT)
+        try:
+            reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
+            if "result" not in reply:
+                log.warning("send failed: code %s", _code(reply))
+                raise Unsent(NOT_SENT) if _code(reply) in SURELY_NOT else BridgeError(NOT_SENT)
+        except BridgeError:
+            self._unsure = True
+            raise
+
+    def _look(self) -> None:
+        """Is Signal itself there? A `receive` without a message does not prove it: the bridge also ends it after a
+        minute in which it was still connecting (0.14.11, `LibSignalChatConnection.readRequest`). The list of the
+        devices of this account comes from the server each time."""
+        self._unsure = False
+        try:
+            is_there = "result" in self._ask("listDevices", {}, ANSWER_SECONDS)
+        except BridgeError:
+            is_there = False
+        if not is_there:
+            self._unsure = self._gone = True
+        elif self._gone:
+            self._gone = False
+            self.back.set()
 
     def _fetch(self) -> list[Any]:
         """The next message, or none after a minute. Waits here as long as the bridge has trouble.
@@ -202,6 +225,12 @@ class SignalChannel:
             else:
                 result = reply.get("result")
                 if isinstance(result, list):
+                    # without a network the bridge tries again by itself and answers late
+                    hung = self._clock() - asked > RECEIVE_SECONDS + ANSWER_SECONDS
+                    if hung or self._trouble not in (None, BAD_ANSWER):  # that one can come from a stranger
+                        self._unsure = self._gone = True
+                    if self._unsure:
+                        self._look()
                     if self._trouble is not None:
                         self._trouble = None
                         self._say(BACK)
@@ -291,5 +320,7 @@ def read_item(item: dict[str, Any]) -> Inbound | None:
     # The bridge puts the whole long text into `message`. If it could not load it, only the beginning is there.
     if len(text) > MAX_TEXT or any((a.get("size") or MAX_LINE) > size for a in long_texts):
         return Refused(sender, "", TOO_LONG, sent_at=sent_at, stamp=stamp)
-    quoted = (data.get("quote") or {}).get("text")
+    quote = data.get("quote")
+    said = quote.get("text") if isinstance(quote, dict) else None
+    quoted = said if isinstance(said, str) else None
     return Inbound(sender, text, sent_at=sent_at, stamp=stamp, quoted=quoted) if text.strip() else None

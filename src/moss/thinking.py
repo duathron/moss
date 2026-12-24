@@ -863,9 +863,14 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     if title is None or occasion is None or target is None:
         return None
     end = subject.last_day if subject.last_day is not None and subject.last_day > target else None
-    if end is None:  # "vom 7.8. bis 21.8.": the second day is no deadline that nobody has planned
-        spans = [span for text in (subject.order, subject.letter) for span in spans_in(text, today)]
-        end = max((span.last for span in spans if span.first == target), default=None)
+    asks_for_end = end in subject.open_days  # asked about before, although it was the end
+    if end is None:  # "vom 7.8. bis 21.8.", typed by a parent: the second day is no deadline that nobody has planned
+        typed, written = (
+            max((span.last for span in spans_in(text, today) if span.first == target), default=None)
+            for text in (subject.order, subject.letter)
+        )
+        end = max((day for day in (typed, written) if day is not None), default=None)
+        asks_for_end = end != typed  # in a letter it can be one: "Anmeldung vom 1.3. bis 12.3."
     head = (title, occasion, day_text(target, end))
     why_now = _stored(back["warum_jetzt"]["text"], 500) or ""
     if _is_health(names, *head, why_now):
@@ -893,7 +898,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     dropped_steps = len(back["schritte"]) - len(steps)
 
     named = {d for text in (subject.order, subject.letter, *subject.answers) for d in days_in(text, today)}
-    planned = {target, end, *subject.fixed_days, *(step.due_on for step, _, _ in steps)}
+    planned = {target, None if asks_for_end else end, *subject.fixed_days, *(step.due_on for step, _, _ in steps)}
     missing = tuple(sorted(d for d in named | set(subject.open_days) if d > today and d not in planned))
     missing = missing[: memory.MAX_QUESTIONS]
     own: list[tuple[str, Receivers]] = [

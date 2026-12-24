@@ -370,6 +370,19 @@ def test_the_end_of_a_time_is_no_missed_deadline(say: Chat, claude: Fake) -> Non
     assert "03.06." in reply and "Frist" in reply
 
 
+def test_the_end_of_a_time_in_a_letter_is_asked_about(say: Chat, claude: Fake) -> None:
+    """The last day of a registration is a deadline. What a parent has typed as a time is none, see above."""
+    say("die Anmeldung zur Ferienbetreuung ist vom 1.3. bis 12.3. offen")
+    claude.answers += [answer(zieltag="2027-03-01", fragen=[])] * 2
+    reply = say("plane das")
+    [number] = open_plans(say.conn)
+    found = content(say.conn, number)
+    assert (found.target_on, found.end_on) == (date(2027, 3, 1), date(2027, 3, 12))
+    assert "Frist" in reply and [q for q in found.questions if "12.03.2027" in q] == list(found.questions) != []
+    say(f"denk {number}")  # the plan has that day as its end now, and still nobody has said what to do on it
+    assert content(say.conn, open_plans(say.conn)[-1]).questions == found.questions
+
+
 def test_one_word_and_a_name_find_the_stored_birthday(say: Chat, claude: Fake) -> None:
     claude.answers += [answer(fragen=[]), answer(fragen=[])]
     say("plane Mikas Geburtstag")

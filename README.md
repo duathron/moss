@@ -3,8 +3,8 @@
 A local family assistant for a Raspberry Pi 5 (4 GB). It lowers the everyday mental load of a family:
 reminders that ask for an acknowledgement, a morning briefing, and appointments over a messenger channel.
 
-Status: it runs in a terminal, with invented data only. It reads calendars from a file, not from Google yet. No
-messenger yet.
+Status: it runs in a terminal, with invented data only. It reads calendars from a file or from Google; the way to
+Google has been tested with made-up answers only, see `docs/calendar.md`. No messenger yet.
 
 ## Try it
 
@@ -66,7 +66,8 @@ uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --fi
 uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --read
 ```
 
-The Sunday evening and the Monday morning, each ended with Ctrl-D. Nothing from the calendar "Arbeit" is there:
+The Sunday evening and the Monday morning, each ended with Ctrl-D. Nothing from the calendar "Arbeit" is there, and not
+the "Webinar" somebody from outside has invited the family to:
 
 ```sh
 uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"

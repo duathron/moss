@@ -7,7 +7,8 @@
 - Known-open: one unreadable row in the store stops the lists with an error, for both parents, because the memory reads
   a row before it asks who may see it. Never a list with a hole. V10 must calculate per person, catch the error and tell
   the parents that the briefing failed. It logs only the type: the text of such an error can hold stored content.
-- For V10: After sending, it stores the day of each "new" item as `shown-<member>-<number>` and of each "again" item as
+- For V10: After sending, it stores the day of each "new" item as `shown-<member>-<number>` (so does the chat when it
+  shows a whole proposal: whoever has no such marker has not seen it) and of each "again" item as
   `asked-<member>-<number>`, and passes both back as `shown` and `asked`. After every weekly briefing it goes through
   all proposals with an `asked` day, also those in no list of today, and calls `memory.mark_asked_again` once every
   active parent who may see the proposal has one: only then do the seven days begin. A parent who is switched off is not
@@ -30,11 +31,9 @@ from typing import Final, Literal
 
 from moss import memory
 from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
-from moss.scheduler import TZ
+from moss.scheduler import EVENING, MORNING, TZ
 from moss.store import MIGRATIONS, StoreError, _check_dir, _check_header, _check_owner, _open_file
 
-MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
-EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
 OVERDUE_DAYS: Final = 3
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
@@ -61,7 +60,7 @@ def _first_morning(yes: datetime) -> int:
     return yes.toordinal() + (yes.time() >= MORNING)
 
 
-def _week_end(today: date) -> int:
+def week_end(today: date) -> int:
     """The Sunday after today."""
     return today.toordinal() + 7 - today.isoweekday() % 7
 
@@ -96,7 +95,7 @@ def placement(
         weekly = "overdue"
     elif due == now:
         weekly = "today" if sunday else None
-    elif due <= _week_end(today):
+    elif due <= week_end(today):
         weekly = "week"
     return Placement(age == 0 or (age > 0 and responsible and (age <= OVERDUE_DAYS or untold)), followup, weekly)
 
@@ -336,7 +335,7 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
     days count: when the other parent was asked can depend on what is private to them.
     """
     open_now, week, unowned = [], [], []
-    now, end = day.toordinal(), _week_end(day)
+    now, end = day.toordinal(), week_end(day)
     for place, item in _steps(conn, member_id, day, None):
         if place.weekly == "week":
             week.append(replace(item, block="week"))
@@ -363,7 +362,9 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     told: list[tuple[tuple[bool, date, int], Item]] = []  # by the other parent, in the chat
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
-        if not memory.is_open(head, now) or asked.get((member_id, head.id), day) < day:
+        # a new version takes the marker of the second question along: that counts only for who has read this version
+        seen = shown.get((member_id, head.id))
+        if not memory.is_open(head, now) or (seen is not None and asked.get((member_id, head.id), day) < day):
             continue
         item = Item("again", head.kind, head.id, memory.label(head.content), day, head.health)
         rank, chat = (True, day, head.id), True
@@ -379,12 +380,12 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             on = max(plan.target_on, day)
             if not chat:
                 rank = (not urgent, latest if urgent else on, head.id)
-            elif on.toordinal() <= _week_end(day):  # all else from the chat takes its turn by number
+            elif on.toordinal() <= week_end(day):  # all else from the chat takes its turn by number
                 rank = (False, on, head.id)
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue
-        # the chat has shown it to the one who said it, not to the other parent
-        if (chat and head.created_by == member_id) or shown.get((member_id, head.id), day) < day:
+        # only the marker says who has seen it, never the creator: the other parent may have written the open version
+        if seen is not None and seen < day:
             again.append(item)
         else:
             (told if chat else new).append((rank, item))

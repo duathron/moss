@@ -490,6 +490,7 @@ class Asking:
 
     `mode`: part of a round, a single question, or stopped (then only `asked_at` still counts). `about`: the person or
     animal; None for a question about the family and for one whose entry is gone. `proposal`: what the answer became.
+    While moss waits for the yes to it and the question is about the family, `about` is the entry that comes after a no.
     """
 
     mode: Literal["round", "single", "stopped"]
@@ -583,6 +584,14 @@ def asking(conn: sqlite3.Connection, member_id: int) -> Asking | None:
     return None if row is None else Asking(*row)
 
 
+def asking_others(conn: sqlite3.Connection, member_id: int) -> tuple[Asking, ...]:
+    """The last question to everybody else."""
+    rows = conn.execute(
+        "SELECT mode, topic, about, proposal, asked_at, misses FROM asking WHERE member_id <> ?", (member_id,)
+    )
+    return tuple(Asking(*row) for row in rows)
+
+
 def set_asking(conn: sqlite3.Connection, member_id: int, state: Asking) -> None:
     conn.execute(
         "INSERT INTO asking (member_id, mode, topic, about, proposal, asked_at, misses) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -597,18 +606,6 @@ def topic_states(conn: sqlite3.Connection) -> tuple[TopicState, ...]:
         "SELECT topic, about, member_id, closed, asked, left_at, returned_at FROM asked_topic ORDER BY rowid"
     )
     return tuple(TopicState(*row) for row in rows)
-
-
-def mark_answered(conn: sqlite3.Connection, topic: Topic, now: int) -> None:
-    """The family has answered this question about itself, in the round or with a sentence of its own.
-
-    For what no entry can tell: a stored place does not say whether it is the street. Not for `self`.
-    """
-    conn.execute(
-        "INSERT INTO asked_topic (topic, closed, asked, left_at) VALUES (?, 'answered', 0, ?) "
-        "ON CONFLICT (topic, ifnull(about, 0), ifnull(member_id, 0)) DO UPDATE SET closed = 'answered'",
-        (topic, now),
-    )
 
 
 def set_topic_state(conn: sqlite3.Connection, state: TopicState) -> None:

@@ -17,11 +17,11 @@ from confirm_world import M1, M2, NOW, NOW_DT, World
 from llm_world import ScriptedClaude, make_engine
 from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, set_status, step
 
-from moss import auth, chat, chat_plans, checkups, memory, parse
+from moss import auth, chat, chat_plans, checkups, memory, parse, thinking
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import LAPSED_TEXT, NOT_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
+from moss.cli_text import LAPSED_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
 from moss.memory import Plan, Step
 from moss.store import Asking, link_person, set_asking
 
@@ -73,12 +73,16 @@ def ids(w: World, number: int, viewer: int = M1) -> list[int]:
     return [s.id or 0 for s in steps(w, number, viewer)]
 
 
+def latest(w: World) -> int:
+    return int(w.reader.execute("SELECT max(id) FROM entry").fetchone()[0])
+
+
 def questions(w: World) -> int:
     return int(w.reader.execute("SELECT count(*) FROM question").fetchone()[0])
 
 
 def spaced(w: World) -> None:
-    """So that no step has the number of its plan or its place."""
+    """So that no step has the number of its place."""
     add(w.conn, plan("Ausflug", steps=tuple(step() for _ in range(5))))
 
 
@@ -123,14 +127,14 @@ def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     a, b = ids(w, old)
     before = open_proposals(w)
     reply = say(w, f"ich {a} {b}")
-    new = old + 1
+    new = latest(w)
     assert open_proposals(w) == [*before[:-1], new]
     c, d = ids(w, new)
     shown = chat_plans.plan_text(w.conn, M1, new, NOW)
     assert shown is not None and shown.count("für dich") == 2
     assert reply == (
         "Du machst: „Ort buchen“ (Mo 01.02.), „Kuchen backen“ (Mo 01.02.).\n"
-        f"Vorschlag {new} ersetzt {old}.\n{shown}\nRückgängig: offen {c} {d}"
+        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY}\nRückgängig: offen {c} {d}"
     )
     found = memory.entry(w.conn, M1, new)
     assert found is not None and isinstance(found.content, Plan)
@@ -148,12 +152,13 @@ def test_t6_an_active_plan_and_a_proposal_in_one_command(w: World) -> None:
     one, two = active(w.conn, party()), add(w.conn, plan("Fasching", steps=(step("Kostüm nähen"),)))
     [a, _], [c] = ids(w, one), ids(w, two)
     reply = say(w, f"beide {a} {c}")
-    [d] = ids(w, two + 1)
+    new = latest(w)
+    [d] = ids(w, new)
     assert reply.startswith(
-        f"Für euch beide: „Ort buchen“ (Mo 01.02.), „Kostüm nähen“ (Mo 01.02.).\nVorschlag {two + 1} ersetzt {two}.\n"
+        f"Für euch beide: „Ort buchen“ (Mo 01.02.), „Kostüm nähen“ (Mo 01.02.).\nVorschlag {new} ersetzt {two}.\n"
     )
     assert reply.endswith(f"\nRückgängig: offen {a} {d}")
-    assert [s.owner for s in (*steps(w, one), *steps(w, two + 1))] == ["both", "open", "both"]
+    assert [s.owner for s in (*steps(w, one), *steps(w, new))] == ["both", "open", "both"]
 
 
 @pytest.mark.parametrize("command", ["ich", "erledigt"])
@@ -322,9 +327,9 @@ def test_t8_a_step_of_a_proposal_goes_at_once(w: World) -> None:
     a, _ = ids(w, old)
     reply = say(w, f"streiche {a}")
     assert reply.startswith(
-        f"Gestrichen: „Ort buchen“.\nVorschlag {old + 1} ersetzt {old}.\nVorschlag {old + 1}, für euch beide:"
+        f"Gestrichen: „Ort buchen“.\nVorschlag {latest(w)} ersetzt {old}.\nVorschlag {latest(w)}, für euch beide:"
     )
-    assert [s.text for s in steps(w, old + 1)] == ["Kuchen backen"]
+    assert [s.text for s in steps(w, latest(w))] == ["Kuchen backen"]
     assert questions(w) == 0
 
 
@@ -418,15 +423,15 @@ def test_t11_a_proposal_is_moved_in_a_new_version(w: World) -> None:
     old = add(w.conn, party(step("Kuchen backen"), step()))
     a, _ = ids(w, old)
     reply = say(w, f"verschiebe {a} auf 12.3.")
-    assert f"Vorschlag {old + 1} ersetzt {old}." in reply and "„Kuchen backen“, bis Fr 12.03." in reply
-    assert steps(w, old + 1)[0].due_on == CAKE
+    assert f"Vorschlag {latest(w)} ersetzt {old}." in reply and "„Kuchen backen“, bis Fr 12.03." in reply
+    assert steps(w, latest(w))[0].due_on == CAKE
 
 
 def test_t11_a_checkup_changed_as_a_proposal_keeps_its_latest_day(w: World) -> None:
     number = checkup(w, store=add)
     a, _ = ids(w, number)
     say(w, f"verschiebe {a} auf 1.3.")
-    found = memory.entry(w.conn, M1, number + 1)
+    found = memory.entry(w.conn, M1, latest(w))
     assert found is not None and isinstance(found.content, Plan) and found.health
     assert (found.content.kind, found.content.end_on, found.content.origin) == ("checkup", date(2027, 7, 9), "person")
 
@@ -622,7 +627,7 @@ def test_t12_a_step_of_a_parent_who_is_gone_becomes_open_and_moss_says_so(w: Wor
     auth.disable_member(w.conn, M2)
     reply = say(w, f"verschiebe {b} auf 12.3.")
     assert "Jetzt offen, weil der Elternteil dafür nicht mehr dabei ist: „Ort buchen“." in reply
-    assert [s.owner for s in steps(w, old + 1)] == ["open", "open"]
+    assert [s.owner for s in steps(w, latest(w))] == ["open", "open"]
 
 
 def test_t12_nothing_is_offered_that_cannot_bring_back_who_did_it(w: World) -> None:
@@ -683,9 +688,9 @@ def test_t13_a_private_step_of_the_other_parent_is_like_no_step(w: World, comman
     active(w.conn, party())
     [a] = ids(w, secret, M2)
     before = dump(w.conn)
-    # the plan has the number of its step here, so `zeig` and `notiz` ask for the private plan
-    assert secret == a == 1
-    assert say(w, command.format(a)).replace("1", "N") == say(w, command.format(999)).replace("999", "N")
+    unknown = say(w, command.format(999)).replace("999", "N")
+    for number in (secret, a):  # `zeig` and `notiz` ask for a plan, the others for a step
+        assert re.sub(rf"\b{number}\b", "N", say(w, command.format(number))) == unknown
     assert dump(w.conn) == before
 
 
@@ -752,8 +757,12 @@ def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> 
         ("erledigt 37-39", chat_plans.UNSURE_TEXT),
         ("99 erledigt", f"Unter 99 finde ich keinen offenen Schritt. {ALL}"),
         ("ok 14", f"Unter dieser Nummer ist kein Vorschlag offen. {SAME}"),
-        ("plane das", NOT_YET_TEXT),
-        ("fertig", NOT_YET_TEXT),
+        (
+            "plane das",
+            "Welchen Text meinst du? Schick ihn mir noch einmal und gleich danach: plane das\n"
+            "Oder schreib es selbst: plane …",
+        ),
+        ("fertig", f"Du hast noch nichts geantwortet. Einen Schritt hakst du ab mit erledigt und seiner Nummer. {ALL}"),
         ("14 gemeinsam", UNKNOWN_TEXT),
     ],
 )
@@ -1084,7 +1093,7 @@ def test_zeig_sorts_by_day_and_leaves_out_what_is_closed_or_not_for_this_parent(
     set_status(w.conn, add(w.conn, plan("Fertig")), "done")
     add(w.conn, plan("Vorbei", target_on=TODAY - timedelta(days=1)))
     assert say(w, "zeig") == (
-        "Geplant:\n2 „Fasching“, Fr 26.02., nur für dich\n1 „Geburtstag Mika“, So 14.03.\nEinzelheiten: zeig 2."
+        "Geplant:\n4 „Fasching“, Fr 26.02., nur für dich\n1 „Geburtstag Mika“, So 14.03.\nEinzelheiten: zeig 4."
     )
 
 
@@ -1127,12 +1136,12 @@ def test_zeig_a_finished_and_a_rejected_plan(w: World) -> None:
 
 
 def test_zeig_a_proposal_notes_that_this_parent_has_seen_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    stopped: list[int] = []
-    monkeypatch.setattr(chat_plans.chat_facts, "stop_asking", lambda _, member: stopped.append(member))
+    stopped: list[tuple[int, int]] = []
+    monkeypatch.setattr(chat_plans.chat_facts, "stop_asking", lambda _, member, now: stopped.append((member, now)))
     number = add(w.conn, party())
     assert say(w, f"zeig {number}", member=M2) == chat_plans.plan_text(w.conn, M2, number, NOW)
     assert memory.marks(w.conn, M2, "shown") == {number: "2027-01-15"} and memory.marks(w.conn, M1, "shown") == {}
-    assert stopped == [M2]
+    assert stopped == [(M2, NOW)]
 
 
 def test_zeig_what_is_no_plan(w: World) -> None:
@@ -1357,8 +1366,20 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "memory.propose",
         "memory.share",
     } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls
-    assert changers(source, "show_unseen") == {"memory.set_marker"}  # only that this person has seen it
-    for start in ("handle", "after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
+    # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
+    for start in ("show_unseen", "handle"):
+        assert changers(source, start) == {"memory.set_marker"}
+    called = {
+        n for name in reached(source, "handle") for n in named(functions(source)[name]) if n.startswith("thinking.")
+    }
+    assert called & {f"thinking.{name}" for name in functions(Path(thinking.__file__).read_text(encoding="utf-8"))} == {
+        "thinking.think",
+        "thinking.prepare",
+        "thinking.days_in",
+        "thinking.day_text",
+        "thinking.spans_in",
+    }
+    for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
     imported = {a.name for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ImportFrom) for a in n.names}
     assert not imported & {w.split(".")[1] for w in WRITERS}
@@ -1414,7 +1435,7 @@ def by_hand(source: str) -> list[str]:
     found = []
     for name, function in functions(source).items():
         for n in ast.walk(function):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value and name != "quote":
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "„" in n.value:
                 found.append(f"{name}: a quotation mark")
             sums = isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add | ast.Mod)
             calls = isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("format", "join")

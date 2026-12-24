@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -205,12 +205,13 @@ class Question:
 @dataclass(frozen=True, repr=False)
 class Decision:
     """What `activate` or `reject` did; `kind` and `label` only when it did something. `stays`: the no was to a change
-    of an active entry, and `label` is the one of that entry."""
+    of an active entry, and `label` is the one of that entry; `refused` is the one of the change."""
 
     outcome: Literal["activated", "rejected", "not_open", "past", "failed"]
     kind: Kind | None = None
     label: str | None = None
     stays: bool = False
+    refused: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, repr=False)
@@ -334,6 +335,14 @@ def _may_own(conn: sqlite3.Connection, owner: Owner, member_id: int | None, priv
     return is_active_member(conn, member_id)
 
 
+def _next_number(conn: sqlite3.Connection) -> int:
+    """Steps and entries share one row of numbers: both stand in one message, and `ja 3` must not decide about something
+    else than the 3 that is printed. One above the highest ever given, also if that one is deleted. Call it inside the
+    transaction of the INSERT."""
+    row = conn.execute("SELECT coalesce(max(seq), 0) + 1 FROM sqlite_sequence WHERE name IN ('entry', 'step')")
+    return int(row.fetchone()[0])
+
+
 def _insert(
     conn: sqlite3.Connection,
     content: Content,
@@ -345,9 +354,9 @@ def _insert(
 ) -> int:
     kind = _KINDS.get(type(content))
     cur = conn.execute(
-        "INSERT INTO entry (kind, status, created_by, private, health, created_at, replaces) "
-        "VALUES (?, 'proposed', ?, ?, ?, ?, ?)",
-        (kind, created_by, private, health, now, replaces),
+        "INSERT INTO entry (id, kind, status, created_by, private, health, created_at, replaces) "
+        "VALUES (?, ?, 'proposed', ?, ?, ?, ?, ?)",
+        (_next_number(conn), kind, created_by, private, health, now, replaces),
     )
     number = cur.lastrowid
     if number is None:  # an INSERT that succeeded always has a rowid
@@ -452,9 +461,17 @@ def _insert_plan(
         if step.status != "open" or not _may_own(conn, step.owner, step.member_id, private, created_by):
             raise EntryError from None
         conn.execute(
-            "INSERT INTO step (entry_id, text, due_on, due_fixed, owner, member_id, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'open')",
-            (number, _text(step.text, 200), _day(step.due_on), step.due_fixed, step.owner, step.member_id),
+            "INSERT INTO step (id, entry_id, text, due_on, due_fixed, owner, member_id, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
+            (
+                _next_number(conn),
+                number,
+                _text(step.text, 200),
+                _day(step.due_on),
+                step.due_fixed,
+                step.owner,
+                step.member_id,
+            ),
         )
 
 
@@ -700,7 +717,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         else:
             _delete(conn, [entry_id])
         if old is not None and old.status == "active":
-            return Decision("rejected", found.kind, label(old.content), stays=True)
+            return Decision("rejected", found.kind, label(old.content), stays=True, refused=label(found.content))
         return Decision("rejected", found.kind, label(found.content))
 
 

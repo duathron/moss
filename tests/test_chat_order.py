@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import ScriptedClaude, make_engine
-from memory_world import DAY, add, dump, plan, seen, step
+from memory_world import DAY, add, dump, person, plan, seen, step
 
 from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.claude import Failed
-from moss.cli_text import DROPPED_PREFIX, NOT_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
+from moss.cli_text import DROPPED_PREFIX, NOT_YET_TEXT, NOTHING_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
 from moss.memory import Word
 
 UNCLEAR = Reading("unklar", None, None)
@@ -146,9 +146,11 @@ def test_f13_f30_the_owner_gets_the_whole_message_and_the_pieces_as_typed(w: Wor
 def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, text: str) -> None:
     number = add(w.conn, plan())
     assert number == 1
-    before = [line for line in dump(w.conn) if 'INTO "pending"' not in line and "INTO pending" not in line]
+    # "asking" only says that moss has asked for a name just now
+    tables = ('INTO "pending"', "INTO pending", 'INTO "asking"')
+    before = [line for line in dump(w.conn) if not any(table in line for table in tables)]
     say(w, f"Mach bitte am Freitag um 16 Uhr {text} fertig", Reading(intent, "am Freitag um 16 Uhr", text))
-    after = [line for line in dump(w.conn) if 'INTO "pending"' not in line and "INTO pending" not in line]
+    after = [line for line in dump(w.conn) if not any(table in line for table in tables)]
     assert after == before
     assert (len(w.pending()) == 1) == (intent == "erinnerung" and text != "ja 1")  # a number near the time: a question
 
@@ -164,8 +166,8 @@ def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, tex
         ("Hilfe", [PLANS, FACTS]),
         ("Vergiss das Laternenfest", [PLANS, FACTS]),
         ("erledigt 37", [PLANS, FACTS]),
-        ("ja", [PLANS]),
-        ("Nein!", [PLANS]),
+        ("ja", [PLANS, FACTS]),  # moss may have asked for a name: then it does not go to Claude (plan V9, D4)
+        ("Nein!", [PLANS, FACTS]),
         ("ok", [PLANS]),
         ("Okay.", [PLANS]),
         *((word, []) for word in ("erledigt", "gemacht", "Pause", "stopp", "Weiter", "später", "später 2 Stunden")),
@@ -224,7 +226,9 @@ def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) 
 
 
 @pytest.mark.parametrize(
-    ("message", "asked"), [("ok", [PLANS]), ("erledigt", []), ("später", []), ("Weiter", []), (OPEN, [PLANS, FACTS])]
+    ("message", "asked"),
+    # `ok` and `erledigt` can be the reply to "Ist das richtig?" about a name (plan V9, F33)
+    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", []), ("Weiter", []), (OPEN, [PLANS, FACTS])],
 )
 def test_f36_after_a_dropped_offer_nothing_is_settled(w: World, seams: Seams, message: str, asked: list[str]) -> None:
     put_row(w.conn, 1, NOW - 10)
@@ -301,14 +305,12 @@ def asked_about(w: World, content: Any) -> int:
 def test_open_the_line_stands_if_nobody_takes_the_message(w: World, seams: Seams) -> None:
     asked_about(w, plan())
     assert say(w, "Wie geht es dir?", UNCLEAR, delay=1) == f"{STAYS_OPEN}\n{UNKNOWN_TEXT}"
-    asked_about(w, plan("Fasching"))
-    seams.answers[FACTS] = "Übernommen."
-    assert say(w, "Wie geht es dir?", delay=1) == f"{STAYS_OPEN}\nÜbernommen."
 
 
-def test_open_the_line_goes_if_the_plans_take_the_message(w: World, seams: Seams) -> None:
+@pytest.mark.parametrize("owner", [PLANS, FACTS])
+def test_open_the_line_goes_if_somebody_takes_the_message(w: World, seams: Seams, owner: str) -> None:
     asked_about(w, plan())
-    seams.answers[PLANS] = "Übernommen."
+    seams.answers[owner] = "Übernommen."
     assert say(w, "nur bis Freitag", delay=1) == "Übernommen."
 
 
@@ -386,15 +388,39 @@ def test_after_an_error_of_the_second_file_does_not_hide_the_stored_yes(
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
 
-def test_after_is_not_for_a_reminder(w: World, seams: Seams) -> None:
-    seams.answers["chat_plans.after"] = seams.answers["chat_facts.after"] = "Zusatz."
+def test_after_is_not_for_a_reminder_unless_it_is_forgotten(w: World, seams: Seams) -> None:
+    """With a reminder goes a word that was called a name, so `chat_facts` has to hear of it (part V9)."""
+    seams.answers["chat_plans.after"] = "Zusatz."
     put_row(w.conn, 1, None)
     confirm.ask(w.conn, M1, "forget", NOW, reminder_id=1)
     assert say(w, "ja", delay=1) == cli_text.FORGOTTEN_TEXT
+    assert "chat_facts.after" in seams.called() and "chat_plans.after" not in seams.called()
+    seams.answers["chat_facts.after"] = "Zusatz."
     say(w, SENTENCE, delay=2)
     assert "Zusatz" not in say(w, "ja", delay=3)
     say(w, SENTENCE, delay=4)
     assert "Zusatz" not in say(w, "nein", delay=5)
+
+
+def test_after_forgetting_both_are_asked_whatever_the_plans_say(w: World, seams: Seams) -> None:
+    seams.answers["chat_plans.after"] = "Zusatz V8."
+    for facts, reply in ((None, "Zusatz V8."), ("Zusatz V9.", "Zusatz V9.")):
+        seams.answers["chat_facts.after"] = facts
+        confirm.ask(w.conn, M1, "forget", NOW, entry_id=add(w.conn, plan()))
+        seams.calls.clear()
+        assert say(w, "ja", delay=1) == f"{cli_text.FORGOTTEN_TEXT}\n{reply}"
+        assert seams.called().count("chat_facts.after") == 1
+
+
+def test_after_the_yes_to_a_fact_both_are_asked_whatever_the_plans_say(w: World, seams: Seams) -> None:
+    """A change can take a name out, and then the ten minutes of `chat_facts` begin (part V9)."""
+    seams.answers["chat_plans.after"] = "Zusatz V8."
+    for facts, reply in ((None, "Zusatz V8."), ("Zusatz V9.", "Zusatz V9.")):
+        seams.answers["chat_facts.after"] = facts
+        number = add(w.conn, person())
+        seams.calls.clear()
+        assert say(w, f"ja {number}", delay=1).endswith(f"\n{reply}")
+        assert seams.called().count("chat_facts.after") == 1
 
 
 def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(
@@ -474,7 +500,7 @@ def test_word_the_unknown_words_come_once_as_typed_and_whether_a_question_is_ope
     seams.answers["chat_plans.handle"] = NOT_YET_TEXT
     assert say(w, message, script).endswith("\nIst das ein Name?")
     [args] = [args for name, args in seams.calls if name == "chat_facts.ask_word"]
-    assert args == (w.conn, M1, words, question_open, NOW)
+    assert args == (w.conn, M1, words, question_open, NOW, message)
 
 
 @pytest.mark.parametrize("message", [SENTENCE, "Hilfe", "Wann ist die Impfung von Mia?", "erledigt", "ja", "👍"])
@@ -623,9 +649,10 @@ def test_empty_nobody_claims_adds_or_asks_and_every_place_exists(w: World) -> No
     before = dump(w.conn)
     for owner in (chat_plans, chat_facts):
         assert owner.claim(w.conn, M2, "plan", NOW, None, None) is None
-        assert owner.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("vorhaben", None, None)) == NOT_YET_TEXT
         assert owner.after(w.conn, M2, confirm.Answer("activated", None), NOW) is None
+    nothing = chat_facts.handle(w.conn, M2, "x", NOW, None, None, brain.Wish("wissen zeigen", None, None))
+    assert nothing == NOTHING_YET_TEXT
     assert chat_plans.in_talk(M2, NOW) is False
     assert chat_plans.end_talk(M2) is chat_facts.stop_asking(w.conn, M2) is None
-    assert chat_facts.ask_word(w.conn, M2, ("Quimbel",), False, NOW) is None
+    assert chat_facts.ask_word(w.conn, M2, (), False, NOW) is None
     assert dump(w.conn) == before

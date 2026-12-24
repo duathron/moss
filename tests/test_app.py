@@ -26,10 +26,16 @@ def test_reply_goes_to_sender() -> None:
 def test_help_text_exact() -> None:
     assert HELP_TEXT == (
         "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
-        "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
-        "Erledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\n"
-        "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
-        "Hilfe: diese Übersicht."
+        "Vorausdenken: plane Sommerfest am 5. Juli\n"
+        "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder\n"
+        "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\n"
+        "Schreiben: vorbereiten 14: Einladung\n"
+        "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
+        "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
+        "Merken: Papiermüll jeden Mittwoch\n"
+        "Wissen: Was weißt du?, Vergiss …, Fragen\n"
+        "Ruhe: Pause (2 Stunden), Weiter beendet sie\n"
+        "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     )
 
 

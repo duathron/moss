@@ -16,13 +16,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from release_world import valid_artifact
 
+from moss import memory, store
 from moss.release import src_sha256
 
 SRC = Path(__file__).parent.parent / "src"
@@ -160,6 +161,10 @@ def world(tmp_path: Path, first_world: Path) -> World:
     for part in ("src", "home", "store", "site"):
         shutil.copytree(first_world / part, tmp_path / part)
     w = World(tmp_path, tmp_path / "src" / "moss")
+    # The starts here are the real ones, by the clock on the wall: this parent has had the briefing of the week.
+    conn = store.open_store(Path(w.db), create=False)
+    memory.set_marker(conn, "weekly-1", str(date.today()))
+    conn.close()
     (tmp_path / "site" / "sitecustomize.py").write_text(RECORDER.format(log=str(tmp_path / "log")))
     return w
 

@@ -71,10 +71,11 @@ class Answer:
     `about` and the numbers say what was answered, let go or came too late; they are None only for `none`. If an offer
     and a short question waited at once, they are about the offer; with `ja 14` always about entry 14. A step has the
     number of its plan too (None if that plan is damaged), an `alarm` has none. A number this person may not see looks
-    like one that never existed: an `entry` with the number that was typed. `==` leaves these three out, it compares
-    what happened.
+    like one that never existed: an `entry` with the number that was typed. `ja 3` with the number of an open step
+    decides nothing: `not_open`, about this step. `==` leaves these three out, it compares what happened.
 
-    `stays`: the no was to a change, and the entry `text` is still there as it was.
+    `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
+    of it.
     """
 
     outcome: Outcome | EntryOutcome
@@ -85,6 +86,7 @@ class Answer:
     text: str | None = field(default=None, repr=False)
     title: str | None = field(default=None, repr=False)
     stays: bool = False
+    refused: str | None = field(default=None, compare=False, repr=False)
     about: About | None = field(default=None, compare=False)
     entry_id: int | None = field(default=None, compare=False, repr=False)
     step_id: int | None = field(default=None, compare=False, repr=False)
@@ -104,6 +106,10 @@ def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -
             head = None if at is None else at[0]
         elif asked.entry_id is not None:
             head = memory.entry(conn, member_id, asked.entry_id)
+            if head is None and asked.action == "activate":  # `ja 3`, and 3 is a step
+                at = memory.find_step(conn, member_id, asked.entry_id)
+                if at is not None and (at[0].status, at[2].status) == ("active", "open"):
+                    return "step", at[0].id, asked.entry_id
     except Exception:
         if not conn.in_transaction:  # not a damaged entry: SQLite itself has undone everything
             raise
@@ -167,7 +173,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     decision = memory.reject(conn, member_id, asked.entry_id, now)
                 result = Answer(_DECIDED[decision.outcome], None, asked.action, kind=decision.kind, text=decision.label)
                 if decision.stays:
-                    result = replace(result, stays=True)
+                    result = replace(result, stays=True, refused=decision.refused)
             elif no:
                 result = Answer("kept", None, asked.action)
             elif asked.action == "forget":

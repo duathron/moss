@@ -525,8 +525,8 @@ def test_f26_claude_alone_moves_no_deadline(conn: sqlite3.Connection, fake: Fake
     for day, said, days in (
         ("2027-02-20", "Wir gehen zu dritt.", [first, target]),  # the target counts as given, but not for this step
         ("2027-02-08", "Wir gehen zu dritt.", [first, date(2027, 2, 8)]),
-        ("2027-02-08", "Die Karten holen wir erst am 8.2.", [date(2027, 2, 8)]),
-        ("2027-02-01", "Wir gehen zu dritt.", [first]),
+        ("2027-02-08", "Die Karten holen wir erst am 8.2.", [first, date(2027, 2, 8)]),  # by other words: both
+        ("2027-02-01", "Wir gehen zu dritt.", [first, first]),  # another task on the same day
     ):
         fake.answers = [one_for(day)]
         result = refine(conn, add(conn, plan()), said)
@@ -1140,6 +1140,8 @@ BOUND = (
     *((text, None, "04.") for text in ("Den Geburtstag von Mika feiern", "Mika hat bald Geburtstag!", "Mika wird 6")),
     *((text, None, "04.") for text in ("Kuchen backen. Mika hat Geburtstag", "Mikis Geburtstag. Am See, mit Kuchen")),
     *((text, None, "04.") for text in ("Bitte Mikas Geburtstag planen", "Mikas Geburtstag planen, bitte")),
+    *((text, None, "04.") for text in ("Geburtstag Mika", "geburtstag mika planen", "Bitte plane Geburtstag Mika")),
+    ("Geburtstag Oma Erna", None, "13."),
     ("Kuchen backen.\nMikas Geburtstag planen.\nEssen kochen", None, "04."),
     ("Mikas Geburtstag planen. Wir laden 8 Kinder ein.", None, "04."),
     ("Mamas Geburtstag planen", date(2027, 6, 20), "20."),
@@ -1163,7 +1165,7 @@ NOT_BOUND = (
     *("Mikas Geburtstag planen. Geburtstag von Paul auch", "Mikas Geburtstag bei Oma Erna", "Papa hat Geburtstag"),
     *("Mikas Geburtstagsfeier", "Mika feiert Geburtstag", "Mikas Geburtstag, Paul kommt", "Mamas Geburtstag"),
     *("Mika wird 7 und Oma Erna wird 72", "Mika wird 7, und das Kind von nebenan wird 8"),
-    *("Mika wird 2. beim Turnier", "Mika wird 3. Sieger", "Oma Erna wird 14. Februar abgeholt", "Geburtstag Oma Erna"),
+    *("Mika wird 2. beim Turnier", "Mika wird 3. Sieger", "Oma Erna wird 14. Februar abgeholt"),
     *("Zum Geburtstag Oma Erna am Bahnhof abholen", "Beim Geburtstag Mika im Blick behalten", "Mika wird 2. Und dann?"),
     *("Den Geburtstag von Mika im Zoo planen", "Mikis 6. Geburtstag mit acht Kindern", "Kauf 3. Mika hat Geburtstag"),
     *(
@@ -1361,11 +1363,10 @@ def test_f26_whatever_claude_returns_a_shared_deadline_stays(
             for one in both:
                 stays = (one.text, one.due_on) in now
                 kept += stays
-                assert stays or (text in [t for t, _ in now] and one.text == number)
-                gone = f"Die Frist am {one.due_on:%d.%m.%Y} steht nicht mehr im Plan: {one.text}. Ist das richtig?"
-                assert (gone in shared_questions(conn)) is (
-                    not stays and text != one.text and day != one.due_on.isoformat()
-                )
+                # only the same words on a day the parent named, or other words on its own day, stand for it
+                stands = text == one.text or (one.text == number and day == one.due_on.isoformat())
+                assert stays or (stands and text in [t for t, _ in now])
+                assert "Frist" not in "".join(shared_questions(conn))
     assert kept
 
 
@@ -1397,59 +1398,132 @@ def test_f26_a_done_step_is_not_asked_about(conn: sqlite3.Connection, fake: Fake
     assert [s.text for s in now.steps] == ["Gäste empfangen"] and now.questions == ()
 
 
-GONE = "Die Frist am 01.02.2027 steht nicht mehr im Plan: Karten kaufen. Ist das richtig?"
+def test_f26_a_deadline_stays_beside_the_step_that_wants_its_place(conn: sqlite3.Connection, fake: Fake) -> None:
+    """V5's wish: it goes only when a parent removes it, and moss tells that it is still there."""
 
-
-def test_f26_a_deadline_that_another_step_takes_away_is_named(conn: sqlite3.Connection, fake: Fake) -> None:
     def guests(sent: Filtered) -> dict[str, Any]:
-        many = [question(f"Was macht Gast {n}?") for n in range(memory.MAX_QUESTIONS)]
-        wrong = step("Gäste empfangen", "2027-02-12", ersetzt=numbers(sent, thinking.OLD_STEP)[0])
-        return answer(wrong, fragen=many)
+        return answer(step("Gäste empfangen", "2027-02-12", ersetzt=numbers(sent, "Bisheriger Schritt")[0]), fragen=[])
 
     fake.answers = [guests]
     result = refine(conn, add(conn, plan(questions=("Wer fährt?",))), "Am 12.2. kommen Gäste.")
     now = content(conn, result.number)
-    assert now.questions[:3] == ("Wer fährt?", GONE, "Was macht Gast 0?")  # those of Claude give way
-    assert len(now.questions) == memory.MAX_QUESTIONS and result.dropped_questions == 2
-
-    def closed(sent: Filtered) -> dict[str, Any]:
-        (label,) = [n for n, text in enumerate(sent.texts, 1) if text == GONE]
-        return answer(step("Gäste empfangen", "2027-02-12"), fragen=[], geklaert=[label])
-
-    fake.answers = [closed]
-    assert result.number is not None
-    assert GONE not in content(conn, refine(conn, result.number, "Ja, das stimmt.").number).questions
+    assert texts(conn, result.number) == ["Karten kaufen", "Gäste empfangen"] and now.questions == ("Wer fährt?",)
+    assert [(s.text, s.due_on) for s in result.kept] == [("Karten kaufen", date(2027, 2, 1))]
+    fake.answers = [answer(step("Gäste empfangen", "2027-02-12"), fragen=[])]  # nothing wants its place: nothing to say
+    assert refine(conn, result.number or 0, "Ja.").kept == ()
 
 
-def test_f26_what_is_over_or_has_only_moved_is_not_named(conn: sqlite3.Connection, fake: Fake) -> None:
+def test_f26_another_task_on_the_same_day_takes_no_place(conn: sqlite3.Connection, fake: Fake) -> None:
+    def sitter(sent: Filtered) -> dict[str, Any]:
+        first = numbers(sent, thinking.OLD_STEP)[0]
+        return answer(step("Babysitter fragen", "2027-02-01", ersetzt=first), fragen=[])
+
+    fake.answers = [sitter]
+    result = refine(conn, add(conn, plan()), "Wir brauchen eine Babysitterin.")
+    assert texts(conn, result.number) == ["Babysitter fragen", "Karten kaufen"]
+    assert [s.text for s in result.kept] == ["Karten kaufen"]  # so moss says that it is still there
+
+
+def test_f26_a_deadline_of_the_open_extension_stays_too(conn: sqlite3.Connection, fake: Fake) -> None:
+    first = extension(conn, fake, active(conn, plan()), step(FEE, "2027-02-08"))
+    for day, fixed, kept in ((date(2027, 2, 8), True, 1), (TODAY, True, 1), (date(2027, 2, 8), False, 0)):
+        edited = replace(content(conn, first), steps=(Step(FEE, day, fixed, "open"),))
+        first = memory.propose_change(conn, M1, first, edited, health=False, now=NOW) or 0
+
+        def guests(sent: Filtered) -> dict[str, Any]:
+            return answer(step("Gäste empfangen", "2027-02-12", ersetzt=numbers(sent, "Schon vorg")[0]), fragen=[])
+
+        fake.answers = [guests]
+        result = refine(conn, first, "Am 12.2. kommen Gäste.")
+        assert [s.text for s in result.kept] == [FEE] * kept
+        assert texts(conn, result.number) == [FEE] * kept + ["Gäste empfangen"]
+        first = result.number or 0
+
+
+def test_f26_what_is_over_or_has_only_moved_is_not_kept(conn: sqlite3.Connection, fake: Fake) -> None:
     def moved(sent: Filtered) -> dict[str, Any]:
         first, second = numbers(sent, thinking.OLD_STEP)
-        kept = step("karten  kaufen", "2027-02-12", ersetzt=first)
-        return answer(kept, step("Gäste rufen", "2027-02-12", ersetzt=second), fragen=[])
+        same = step("karten  kaufen", "2027-02-12", ersetzt=first)
+        return answer(same, step("Gäste rufen", "2027-02-12", ersetzt=second), fragen=[])
 
     fake.answers = [moved]
     result = refine(conn, add(conn, plan()), "Am 12.2. kommen Gäste.")
-    assert content(conn, result.number).questions == ()  # the second was no deadline
+    assert result.kept == () and texts(conn, result.number) == ["karten kaufen", "Gäste rufen"]
     first = extension(conn, fake, active(conn, plan()), step(FEE, "2027-02-08"))
     edited = replace(content(conn, first), steps=(Step(FEE, date(2027, 2, 8), True, "open"),))
     changed = memory.propose_change(conn, M1, first, edited, health=False, now=NOW)
     assert changed is not None
     fake.answers = [answer(step(FEE, "2027-02-12"), fragen=[])]
-    now = content(conn, refine(conn, changed, "Am 12.2. zahlen wir an.").number)
-    assert [(s.text, s.due_on) for s in now.steps] == [(FEE, date(2027, 2, 12))] and now.questions == ()
-    thought = thinking._unchanged(plan(questions=("Wer fährt?",)), (), (), False)
-    for day, fixed, asked in ((TODAY - timedelta(days=1), True, 0), (TODAY, True, 1), (TODAY, False, 0)):
-        found = thinking._with_gone(thought, [Step(FEE, day, fixed, "open")], TODAY)
-        assert len(found.plan.questions) == len(found.question_gifts) == len(thought.plan.questions) + asked
+    result = refine(conn, changed, "Am 12.2. zahlen wir an.")
+    now = content(conn, result.number)
+    assert [(s.text, s.due_on) for s in now.steps] == [(FEE, date(2027, 2, 12))] and result.kept == ()
+    for day, fixed, is_one in ((TODAY - timedelta(days=1), True, False), (TODAY, True, True), (TODAY, False, False)):
+        assert thinking._is_deadline(Step(FEE, day, fixed, "open"), TODAY) is is_one
 
 
-def test_f26_the_day_of_a_birthday_leaves_with_no_question(conn: sqlite3.Connection, fake: Fake) -> None:
-    gone = "Die Frist am 04.11.2027 steht nicht mehr im Plan: Kuchen für Mika backen. Ist das richtig?"
-    number = add(conn, plan("Feier", target_on=date(2027, 11, 6), questions=(gone,)))
-    fake.answers = [answer(zieltag="2027-11-06")]
-    refine(conn, number, "Ja.")
-    (left,) = [text for text in fake.sent[-1].texts if "steht nicht mehr im Plan" in text]
-    assert "04.11" not in left and "2027" not in left
+def test_f26_a_deadline_that_is_over_may_be_replaced(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = add(conn, plan(steps=(Step("Blumen holen", date(2027, 2, 3), False, "open"),)))
+    conn.execute(
+        "INSERT INTO step (entry_id, text, due_on, due_fixed, owner, status) VALUES (?, 'Alt', ?, 1, 'open', 'open')",
+        (number, "2027-01-14"),
+    )
+
+    def anew(sent: Filtered) -> dict[str, Any]:
+        (old,) = numbers(sent, f"{thinking.OLD_STEP}: Alt")
+        return answer(step("Neu", "2027-02-12", ersetzt=old), fragen=[])
+
+    fake.answers = [anew]
+    result = refine(conn, number, "Am 12.2. geht es.")
+    assert (texts(conn, result.number), result.kept, result.dropped_steps) == (["Neu"], (), 0)
+
+
+def test_f26_the_question_leaves_right_before_its_answer(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = add(conn, plan(questions=("Wer fährt?", "Wo parken wir?")))
+    fake.answers = [lambda sent: answer(fragen=[], geklaert=[sent.texts.index("Wer fährt?") + 1])]
+    replies = (("Wer fährt?", "Beide."), "Es kommt Frumsel.", ("War das alt?", "Nein."))
+    result = thinking.refine(conn, DOOR, number, replies, (), asked_by=M1, now=NOW)
+    sent = fake.sent[-1]
+    first = sent.texts.index("Bisherige Frage:")
+    assert sent.texts[first : first + 12] == (
+        *("Bisherige Frage:", "Wo parken wir?"),
+        *("Bisherige Frage:", "Wer fährt?", "Antwort der Eltern:", "Beide."),
+        *("Antwort der Eltern:", "Es kommt UNBEKANNT_1."),
+        *("Bisherige Frage:", "War das alt?", "Antwort der Eltern:", "Nein."),
+    )
+    assert content(conn, result.number).questions == ("Wo parken wir?",) and result.settled == 1
+
+
+def test_f26_a_day_or_a_word_in_a_question_is_not_said_by_the_parent(conn: sqlite3.Connection, fake: Fake) -> None:
+    asked = "Kommt Frumsel am 10.02.2027?"
+    number = add(conn, plan(questions=(asked,)))
+    fake.answers = [answer(schritte=[], fragen=[])]
+    result = thinking.refine(conn, DOOR, number, ((asked, "Weiß ich nicht."),), (), asked_by=M1, now=NOW)
+    assert result == Result("nothing") and not memory.entries(conn, M1, "word", "proposed")
+    fake.answers = []
+    sick = (("Hat jemand Fieber?", "Nein."),)
+    assert thinking.refine(conn, DOOR, number, sick, (), asked_by=M1, now=NOW) == Result("health")
+
+
+def test_the_waiting_message_comes_only_right_before_a_call(conn: sqlite3.Connection, fake: Fake) -> None:
+    said: list[str] = []
+
+    def announce() -> None:
+        assert not conn.in_transaction
+        said.append(f"{len(fake.sent)}")
+
+    number = add(conn, plan())
+    fake.answers = ["net", "net", "net"]
+    for door in (None, DOOR):
+        thinking.think(conn, door, order(), (), asked_by=M1, now=NOW, announce=announce)
+        thinking.refine(conn, door, number, (), (), asked_by=M1, now=NOW, announce=announce)
+        thinking.prepare(conn, door, number, "Liste", asked_by=M1, now=NOW, announce=announce)
+        assert said == ([] if door is None else ["0", "1", "2"])
+    for text in ("Zahnarzt mit Mika", "Theater, dann zum Arzt"):
+        thinking.think(conn, DOOR, order(text), (), asked_by=M1, now=NOW, announce=announce)
+        thinking.refine(conn, DOOR, number, (text,), (), asked_by=M1, now=NOW, announce=announce)
+        thinking.prepare(conn, DOOR, number, text, asked_by=M1, now=NOW, announce=announce)
+    thinking.refine(conn, DOOR, 999, (), (), asked_by=M1, now=NOW, announce=announce)
+    assert len(said) == 3
 
 
 def test_f26_a_question_about_a_day_stays_until_a_step_for_both_has_it(conn: sqlite3.Connection, fake: Fake) -> None:

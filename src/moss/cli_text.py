@@ -1,14 +1,35 @@
-"""Fixed German texts of the terminal channel (synthetic, no tabs)."""
+"""Fixed German texts of the terminal channel (synthetic, no tabs).
+
+A command in a text can be typed as it stands and does what the text says. A name is never made up for an example, a
+parent could send it as it is: "…" stands there, and with it nothing is stored.
+"""
+
+_NO_MARKS = dict.fromkeys(map(ord, '„“”"'))
+
+
+def quote(text: str) -> str:
+    """The one way for a stored text into a message, so that it never speaks as moss."""
+    return f"„{text.translate(_NO_MARKS)}“"
+
 
 HELP_TEXT = (
     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
-    "Erinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\n"
-    "Erledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\n"
-    "Pause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\n"
-    "Hilfe: diese Übersicht."
+    "Vorausdenken: plane Sommerfest am 5. Juli\n"
+    "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder\n"
+    "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\n"
+    "Schreiben: vorbereiten 14: Einladung\n"
+    "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
+    "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
+    "Merken: Papiermüll jeden Mittwoch\n"
+    "Wissen: Was weißt du?, Vergiss …, Fragen\n"
+    "Ruhe: Pause (2 Stunden), Weiter beendet sie\n"
+    "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
 )
+# Above the reply to the very first message. After a hello `HELLO_TEXT` goes on with the rules and the first question.
+WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
 FIRST_CONTACT_TEXT = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
+    "Mit Fragen lerne ich eure Familie kennen.\n"
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
@@ -92,6 +113,7 @@ STEP_TEXTS = {
 PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
 FORGOTTEN_TEXT = "Vergessen. Der Eintrag ist gelöscht."
 NOT_OPEN_TEXT = "Unter dieser Nummer ist kein Vorschlag offen."
+STEP_NUMBER_TEXT = "{n} ist ein Schritt, kein Vorschlag. Ist er gemacht, schreib: erledigt {n}."
 UNSEEN_TEXT = "Den hast du noch nicht ganz gesehen."  # above the whole proposal
 ENTRY_PAST_TEXT = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
 STEP_PAST_TEXT = "Der Tag ist schon vorbei. Ich habe nichts verschoben."
@@ -123,49 +145,46 @@ LATER_FAILED_TEXT = "Das konnte ich nicht verschieben. Die Erinnerung bleibt off
 _SKIP = ". Oder: Überspringen"
 BIRTHDAY_HINT = (
     "Ich brauche Tag, Monat und Jahr mit vier Ziffern, und der Tag darf nicht in der Zukunft liegen. "
-    "Schreib zum Beispiel: Mia 04.05.2021"
+    "Schreib zum Beispiel: … 04.05.2021"
 )
 ANSWER_HINTS = {
-    "self": "Das kann ich nicht als Namen lesen. Schreib zum Beispiel: Anna Muster" + _SKIP,
-    "partner": "Das kann ich nicht als Namen lesen. Schreib zum Beispiel: Jonas Muster, oder: keiner" + _SKIP,
-    "children": "Das kann ich nicht als Kinder lesen. Schreib zum Beispiel: Mia 04.05.2021, Ben 12.08.2023" + _SKIP,
-    "institutions": "Das kann ich nicht als Kita oder Schule lesen. "
-    "Schreib zum Beispiel: Kita Sonnenschein, oder: keine" + _SKIP,
+    "self": "Das kann ich nicht als Namen lesen. Schreib nur den Vornamen und den Nachnamen" + _SKIP,
+    "partner": "Das kann ich nicht als Namen lesen. Schreib nur den Vornamen und den Nachnamen, oder: keiner" + _SKIP,
+    "children": "Das kann ich nicht als Kinder lesen. Schreib den Namen und den Geburtstag, mehrere mit Komma: "
+    "… 04.05.2021" + _SKIP,
+    "institutions": "Das kann ich nicht als Kita oder Schule lesen. Schreib nur den Namen, oder: keine" + _SKIP,
     "animals": "Das kann ich nicht als Namen eines Tieres lesen. "
-    "Schreib zum Beispiel: Filou und Minka, oder: keine" + _SKIP,
-    "address": "Das kann ich nicht als Straße und Ort lesen. Schreib zum Beispiel: Lange Reihe, Musterstadt" + _SKIP,
+    "Schreib nur den Namen, mehrere mit Komma, oder: keine" + _SKIP,
+    "address": "Das kann ich nicht als Straße und Ort lesen. Schreib beides, mit einem Komma dazwischen" + _SKIP,
     "paper": "Das kann ich nicht als Tag lesen. "
     "Schreib zum Beispiel: mittwochs, oder: alle 2 Wochen mittwochs, oder: keiner" + _SKIP,
     "birthday": BIRTHDAY_HINT + _SKIP,
     "shoe": "Das kann ich nicht als Schuhgröße lesen. Schreib zum Beispiel: 27, oder: Fuß 168 mm" + _SKIP,
-    "food": "Das kann ich nicht als Vorrat lesen. Schreib zum Beispiel: Katzenfutter: 40 Dosen, 2 am Tag" + _SKIP,
-    "relatives": "Ich brauche den Namen und den Tag mit Jahr. Schreib zum Beispiel: Oma Erna 13.02.1955" + _SKIP,
-    "circumstances": "Schreib es mir bitte in einem Satz, zum Beispiel: Bei uns springt selten jemand ein" + _SKIP,
+    "food": "Das kann ich nicht als Vorrat lesen. Schreib zum Beispiel: 40 Dosen, 2 am Tag" + _SKIP,
+    "relatives": "Ich brauche den Namen und den Tag mit Jahr. Schreib zum Beispiel: Oma … 13.02.1955" + _SKIP,
+    "circumstances": "Schreib es mir bitte in einem ganzen Satz" + _SKIP,
 }
 SENTENCE_HINTS = {
-    "animal": "Das Tier habe ich nicht verstanden. Schreib zum Beispiel: Filou ist unser Hund",
+    "animal": "Das Tier habe ich nicht verstanden. Schreib zum Beispiel: Unser Tier heißt …",
     "person": "Die Person habe ich nicht verstanden. "
-    "Schreib zum Beispiel: Unser Kind heißt Ben · Erna ist unsere Oma, geboren am 13.02.1955",
-    "shoe": "Die Schuhgröße habe ich nicht verstanden. Schreib zum Beispiel: Mia hat Schuhgröße 28",
-    "place": "Die Adresse habe ich nicht verstanden. "
-    "Schreib zum Beispiel: Unsere Straße heißt Lange Reihe · Wir wohnen in Musterstadt",
-    "institution": "Den Namen habe ich nicht verstanden. Schreib zum Beispiel: Unsere Kita heißt Sonnenschein",
-    "practice": "Den Namen habe ich nicht verstanden. Schreib zum Beispiel: Unser Kinderarzt heißt Dr. Fuchs",
+    "Schreib zum Beispiel: Unser Kind heißt … · Unsere Oma heißt …, geboren am 13.02.1955",
+    "shoe": "Die Schuhgröße habe ich nicht verstanden. Schreib zum Beispiel: … hat Schuhgröße 28",
+    "place": "Die Adresse habe ich nicht verstanden. Schreib zum Beispiel: Unsere Straße heißt … · Wir wohnen in …",
+    "institution": "Den Namen habe ich nicht verstanden. Schreib zum Beispiel: Unsere Kita heißt …",
+    "practice": "Den Namen habe ich nicht verstanden. Schreib zum Beispiel: Unser Kinderarzt heißt …",
     "rhythm": "Den Takt habe ich nicht verstanden. Ich kann jede Woche, alle paar Wochen und alle paar Monate. "
     "Schreib zum Beispiel: Papiermüll jeden Mittwoch · Papiermüll alle 2 Wochen mittwochs",
     "stock": "Den Vorrat habe ich nicht verstanden. Schreib zum Beispiel: Katzenfutter: 40 Dosen, 2 am Tag",
-    "note": "Was soll ich mir merken? Schreib einen Satz bis 200 Zeichen, "
-    "zum Beispiel: Merke dir: Bei uns springt selten jemand ein",
+    "note": "Was soll ich mir merken? Schreib einen Satz bis 200 Zeichen dahinter: Merke dir: …",
     "any": "Das wollte ich mir merken, habe es aber nicht verstanden. Schreib bitte eins nach dem anderen, "
-    "zum Beispiel: Filou ist unser Hund · Unser Kind heißt Ben · Unsere Kita heißt Sonnenschein",
+    "zum Beispiel: Unser Tier heißt … · Unser Kind heißt … · Unsere Kita heißt …",
 }
 LETTERS_HINT = (
     "In dem Namen stecken Buchstaben aus einem anderen Alphabet, die nur so aussehen wie unsere. "
     "Tippe ihn bitte selbst noch einmal ein."
 )
 EVERYDAY_HINT = (
-    "„{word}“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. "
-    "Stimmt der Name wirklich, schreib: {sentence}"
+    "{word} ist auch ein Alltagswort, darum nehme ich es nicht als Namen. Stimmt der Name wirklich, schreib: {sentence}"
 )
 NAME_SENTENCES = {
     "self": "Ich heiße {word}",
@@ -179,26 +198,183 @@ FIRST_DAY_HINT = "Ab wann? Schreib es bitte in einem Satz, zum Beispiel: {text} 
 QUIET_HINT = "Von 23 bis 6 Uhr melde ich mich nie. Nenn mir bitte eine andere Zeit, zum Beispiel: {text}"
 DAILY_USE_HINT = "Wie viel davon braucht ihr am Tag? Schreib es bitte in einem Satz, zum Beispiel: {text}, 2 am Tag"
 FORGET_HINT = (
-    "Was soll ich vergessen? Schreib zum Beispiel: Vergiss Filou. "
-    "Oder nimm die Nummer aus „Was weißt du über Filou?“, zum Beispiel: Vergiss 14"
+    "Was soll ich vergessen? Schreib den Namen oder die Nummer dahinter: Vergiss …\n"
+    "Alles, was ich weiß, zeigt: Was weißt du?"
 )
 
 ROLE_TEXTS = {"child": "Kind", "relative": "Verwandtschaft", "other": "andere Person"}
 OWN_PERSON_TEXT = "das bist du"
 OTHER_PARENT_TEXT = "der andere Elternteil"
 FACT_TEXTS = {
-    "animal": "„{name}“ ist ein Tier von euch.",
-    "place": "„{name}“ gehört zu eurer Adresse.",
-    "institution": "Eure Einrichtung: „{name}“.",
-    "practice": "Eure Praxis: „{name}“.",
-    "circumstance": "Ich merke mir: „{name}“. Das hilft mir beim Planen.",
+    "animal": "{name} ist ein Tier von euch.",
+    "place": "{name} gehört zu eurer Adresse.",
+    "institution": "Eure Einrichtung: {name}.",
+    "practice": "Eure Praxis: {name}.",
+    "circumstance": "Ich merke mir: {name}. Das hilft mir beim Planen.",
 }
 RHYTHM_TEXT = "{text}, {cadence}, zuerst am {first}. {report}"
 REPORT_WEEK_TEXT = "Ich melde mich am {day} um {clock} Uhr."
-REPORT_DAYS_TEXT = "Ich melde mich {days} Tage vorher um {clock} Uhr."
-REPORT_BRIEFING_TEXT = "Es steht {days} Tage vorher im Briefing."
+REPORT_DAYS_TEXT = "Ich melde mich {days} vorher um {clock} Uhr."
+REPORT_BRIEFING_TEXT = "Es steht {days} vorher im Briefing."
 STOCK_TEXT = (
     "{label}: {counted} {amount}, {per_day} am Tag. Ich melde mich, bevor es knapp wird, "
     "gerechnet mit {lead} Tagen Lieferzeit und {buffer} Tagen Reserve."
 )
 NEVER_SENT_NOTE = " Das geht nie an Claude."
+
+# The questions about the family (part V9). None of them can be answered with ja or nein.
+QUESTION_TEXTS = {
+    "self": "Wie heißt du? Am besten mit Nachnamen.",
+    "partner": "Wie heißt der andere Elternteil? Gibt es keinen, schreib: keiner.",
+    "children": "Wie heißen eure Kinder, und wann sind sie geboren? Schreib es so, mehrere mit Komma: … 04.05.2021",
+    "institutions": "Wie heißt eure Kita oder Schule? Habt ihr keine, schreib: keine.",
+    "animals": "Wie heißen eure Haustiere? Ich ersetze ihre Namen, bevor etwas an Claude geht. "
+    "Habt ihr keine, schreib: keine.",
+    "address": "In welcher Straße und welchem Ort wohnt ihr? Beides bleibt auf diesem Gerät. Ich brauche es nur, um es "
+    "zu ersetzen, bevor etwas an Claude geht. Schreib beides, mit einem Komma dazwischen.",
+    "paper": "An welchem Tag wird bei euch der Papiermüll geholt? "
+    "Zum Beispiel: mittwochs, oder: alle 2 Wochen mittwochs",
+    "birthday": "Wann ist {name} geboren? Zum Beispiel: 04.05.2021",
+    "shoe": "Welche Schuhgröße hat {name} gerade? Dann denke ich rechtzeitig an Winter- und Sommerschuhe. "
+    "Zum Beispiel: 27, oder: Fuß 168 mm",
+    "food": "Welches Futter bekommt {name}, und wie viel habt ihr noch? Zum Beispiel: 40 Dosen, 2 am Tag",
+    "relatives": "Wer hat noch Geburtstag, an den ich denken soll? Zum Beispiel: Oma … 13.02.1955. "
+    "Sonst schreib: keiner.",
+    "circumstances": "Wer springt ein, wenn ein Kind krank ist? Schreib es in einem ganzen Satz.",
+}
+AGAIN_TEXTS = {"animals": "Wie heißt euer Tier dann? Habt ihr keins, schreib: keine."}  # after a nein
+# One whole sentence for each question: it counts at any time, also when moss does not ask.
+EXAMPLE_SENTENCES = {
+    "self": "Ich heiße …",
+    "partner": "Mein Partner heißt …",
+    "children": "Unser Kind heißt …",
+    "institutions": "Unsere Kita heißt …",
+    "animals": "Unser Tier heißt …",
+    "address": "Unsere Straße heißt …",
+    "paper": "Papiermüll jeden Mittwoch",
+    "birthday": "Unser Kind heißt …, geboren am 05.01.2022",
+    "shoe": "… hat Schuhgröße 28",
+    "food": "Katzenfutter: 40 Dosen, 2 am Tag",
+    "relatives": "Unsere Oma heißt …, geboren am 13.02.1955",
+    "circumstances": "Merke dir: …",
+}
+# What a gap means, said when the question is left out (residual V9-R1).
+GAP_TEXTS = {
+    "animals": "Heißt ein Tier wie ein normales Wort, kann der Name an Claude gehen.",
+    "address": "Eine Straße mit Hausnummer erkenne ich auch so. Ohne Hausnummer kann der Name an Claude gehen.",
+    "institutions": "Besteht der Name eurer Kita oder Schule aus normalen Wörtern, kann er an Claude gehen.",
+}
+_ONCE = " Sonst schreib: Überspringen. Ich frage nicht noch einmal."
+RETURN_TEXTS = {
+    "animals": "Übrigens: Eure Haustiere kenne ich noch nicht und kann ihre Namen darum nicht immer ersetzen. "
+    "Wie heißen sie? Habt ihr keine, schreib: keine." + _ONCE,
+    "address": "Übrigens: Eure Straße kenne ich noch nicht und kann sie darum nicht immer ersetzen. "
+    "Wie heißen Straße und Ort? Schreib beides, mit einem Komma dazwischen." + _ONCE,
+    "institutions": "Übrigens: Eure Kita oder Schule kenne ich noch nicht und kann den Namen darum nicht immer "
+    "ersetzen. Wie heißt sie? Habt ihr keine, schreib: keine." + _ONCE,
+}
+HELLO_TEXT = "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet."
+SKIPPED_TEXT = "Gut."
+LEFT_OUT_TEXTS = {
+    "self": "Die Frage nach deinem Namen lasse ich aus.",
+    "partner": "Die Frage nach dem anderen Elternteil lasse ich aus.",
+    "children": "Die Frage nach euren Kindern lasse ich aus.",
+    "institutions": "Die Frage nach Kita und Schule lasse ich aus.",
+    "animals": "Die Frage nach euren Haustieren lasse ich aus.",
+    "address": "Die Frage nach eurer Straße lasse ich aus.",
+    "paper": "Die Frage nach dem Papiermüll lasse ich aus.",
+    "birthday": "Die Frage nach dem Geburtstag von {name} lasse ich aus.",
+    "shoe": "Die Frage nach der Schuhgröße von {name} lasse ich aus.",
+    "food": "Die Frage nach dem Futter für {name} lasse ich aus.",
+    "relatives": "Die Frage nach weiteren Geburtstagen lasse ich aus.",
+    "circumstances": "Die Frage, wer bei Krankheit einspringt, lasse ich aus.",
+}
+STAYS_PROPOSED_TEXT = "{name} bleibt als Vorschlag offen. Später bestätigen: ja {number}"
+ENDED_TEXT = "Gut, Schluss für jetzt. Schreib Fragen, wann immer du weitermachen magst."
+NO_QUESTION_TEXT = "Gerade ist keine Frage offen. Schreib Fragen, dann mache ich weiter."
+ALL_KNOWN_TEXT = "Das Wichtigste weiß ich jetzt."
+ALL_ASKED_TEXT = "Das waren die wichtigsten Fragen."
+MORE_TEXT = " Ich hätte noch {n}{about}. Schreib Fragen, wann immer du magst."
+NO_MORE_TEXT = "Ich habe gerade keine Fragen mehr."
+STILL_POSSIBLE_TEXT = " Was du ausgelassen hast, kannst du mir jederzeit schreiben, zum Beispiel: {sentence}"
+# behind a command for a plan
+NOT_KEPT_TEXT = (
+    "Das habe ich nicht ausgeführt und nichts davon gespeichert. Eben ging es um einen Namen, und hier könnte einer "
+    "stehen, den ich noch nicht kenne. Ab {time} Uhr geht es, versuch es dann noch einmal."
+)
+NOT_KEPT_WAITING_TEXT = (
+    "Das habe ich nicht ausgeführt und nichts davon gespeichert. Es könnte ein Name darin stehen, den ich noch nicht "
+    "kenne. "
+    "Ich warte noch auf {what}. Ab {time} Uhr geht es auch ohne Antwort, versuch es dann noch einmal."
+)
+WAITS_FOR_YES_TEXT = "dein Ja oder Nein zu {name} ({numbers})"
+WAITS_FOR_TEXTS = {
+    "self": "deinen Namen",
+    "partner": "den Namen des anderen Elternteils",
+    "children": "die Namen eurer Kinder",
+    "institutions": "den Namen von Kita oder Schule",
+    "animals": "die Namen eurer Haustiere",
+    "address": "eure Adresse",
+    "paper": "den Tag für das Altpapier",
+    "birthday": "einen Geburtstag",
+    "shoe": "eine Schuhgröße",
+    "food": "eine Angabe zum Futter",
+    "relatives": "die Namen eurer Verwandten",
+    "circumstances": "einen Satz über euren Alltag",
+}
+STOPPED_TEXT = (
+    "Meinst du meine Frage von eben? Dann schreib einen ganzen Satz, zum Beispiel: {sentence}\n"
+    "Gleich nach so einer Frage schicke ich nichts Kurzes an Claude, es könnte ein Name darin stehen. "
+    "Meinst du etwas anderes, schreib es mir in zehn Minuten noch einmal."
+)
+RIGHT_TEXT = "\nRichtig? Antworte ja oder nein."
+YES_OR_NO_TEXT = "Antworte bitte mit ja oder nein: {text} Richtig?"
+OTHER_NAME_TEXT = " Stimmt der Name nicht, schreib den richtigen dahinter: Nein, …"
+EVERYDAY_CORRECTION_TEXT = (
+    " {word} ist auch ein Alltagswort. Ist es wirklich der Name, antworte erst nein und schreib danach: {sentence}"
+)
+FROM_OTHER_TEXT = "Vom anderen Elternteil: {text}"
+SOMEBODY_ELSE_TEXT = "Oder ist das noch jemand? "
+BEFORE_TEXT = " Bisher: {text}"
+STOCK_BEFORE_TEXT = "{amount} vom {day}, {per_day} am Tag."
+KNOWN_TEXT = "Das weiß ich schon: {text}"
+SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
+OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"
+NOBODY_TEXT = "{name} kenne ich noch nicht. Schreib mir zuerst, wer das ist, zum Beispiel: Unser Kind heißt {typed}"
+TAKEN_TEXT = "{name} ist schon der andere Elternteil. Schreib bitte deinen eigenen Namen, zum Beispiel: {sentence}"
+HOW_TO_TELL_TEXT = (
+    "Das kann ich mir so noch nicht merken. Schreib es bitte in einem dieser Sätze, zum Beispiel:\n"
+    "Unser Tier heißt …\nUnser Kind heißt …\nPapiermüll jeden Mittwoch"
+)
+
+# What moss knows, and forgetting it (`chat_known`). Stored text comes in through `quote`.
+NOTHING_KNOWN_TEXT = "Dazu weiß ich nichts."  # also for what only the other parent may see
+DONE_PLAN_TEXT = "Schon fertig, ansehen: zeig {number}"
+NOTHING_YET_TEXT = "Noch nichts. Schreib Fragen, dann lerne ich euch kennen."
+MORE_ABOUT_TEXT = "Alles mit Nummern: Was weißt du über {about}? Löschen: Vergiss … (Name oder Nummer)"
+CONFIRM_TEXT = "ja {number} oder nein {number}"
+CONFIRM_WORD_TEXT = "normales Wort: ja {number}, Name: nein {number}"
+WHICH_TO_FORGET_TEXT = "Das passt auf mehrere: {names}. Schreib die Nummer dazu, zum Beispiel: {command}"
+FORGET_TEXT = "Soll ich {name} vergessen?"
+FORGET_CHANGE_TEXT = "Soll ich die Änderung an {name} vergessen? Was vorher galt, bleibt."
+FORGET_WORD_TEXT = "Soll ich vergessen, was du mir zu dem Wort {name} gesagt hast?"
+FORGET_REMINDER_TEXT = "Soll ich deine Erinnerung {text} vergessen?"
+NEVER_AGAIN_TEXT = "Ich schlage sie dann nicht mehr vor."
+GOES_ALONG_TEXT = "Das lösche ich mit: {names}."
+STAYS_TEXT = "Stehen bleiben: {names}."
+# always the same, without a number: some of these answers can be private ones of the other parent
+WORDS_AGAIN_TEXT = "Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
+OPENED_TEXT = "Danach kann wieder an Claude gehen: {names}."
+# below a `ja 14` to a change: nobody has read the question there, and the old name is gone by now
+OLD_NAME_TEXT = "Der alte Name kann jetzt wieder an Claude gehen."
+YES_NO_TEXT = "Antworte ja oder nein."
+# No question: below it can stand one about a word, and a "ja" has to mean that one.
+MEANT_TEXT = "Wenn du {name} meinst, schreib: {command}"
+
+# A word the filter does not know, and the answer to the last line of the weekly briefing.
+WORD_QUESTION_TEXT = (
+    "Eine Frage noch: {word} kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
+)
+WHO_IS_IT_TEXT = "Wenn du magst, sag mir, wer das ist, zum Beispiel: {sentence}"
+USEFUL_THANKS_TEXT = "Danke, das merke ich mir."
+NO_BRIEFING_YET_TEXT = "Danke. Ich habe dir noch kein Wochenbriefing geschickt, darum merke ich mir nichts."

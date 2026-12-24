@@ -32,7 +32,7 @@ WHO = "ich|beide|offen|der andere|Anna|Jonas|anna|jonas"
 WORDS = "erledigt|streiche|verschiebe|zeig|ja|nein|notiz|antwort|folgetermin|plane|denk|dazu|vorbereiten|gemeinsam"
 # a number or the gap has to follow, so "Antworte ja oder nein" and "ich, beide oder offen" are no commands
 PRINTED = re.compile(
-    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu)(?: \d+:)? (?:…|(?<=: )[^\n]+)"
+    rf"(?<![\w„])(?:(?P<text>(?:notiz|antwort|folgetermin|dazu|vorbereiten)(?: \d+:)? (?:…|(?<=: )[^\n]+)"
     r"|(?:(?<=: )|(?<=\n))plane [^\n]+)"
     rf"|(?P<move>verschiebe \d+ auf (?:…|[\d.]*\d\b\.?))|(?P<plain>(?:{WORDS}|{WHO})(?: \d+)+))"
 )
@@ -52,7 +52,7 @@ def w(tmp_path: Path) -> Iterator[World]:
     chat_plans._states.clear()
     world = World(tmp_path)
     c = world.conn
-    add(c, person("Leni"))  # an open question that is no plan; and no plan has the number of its own step
+    add(c, person("Leni"))  # an open question that is no plan
     for member, name in ((M1, "Anna Muster"), (M2, "Jonas")):
         number = add(c, person(name, nicknames=(), role="parent", born_on=None))
         assert link_person(c, member, number)
@@ -139,6 +139,13 @@ class Family:
         return {s.id: (p.title, s.text) for _, p in self.plans().values() for s in p.steps if s.id is not None}
 
 
+def in_full(f: Family, number: int) -> str:
+    """The proposal as the chat shows it."""
+    entry, text = memory.entry(f.conn, f.me, number), chat_plans.plan_text(f.conn, f.me, number, NOW)
+    assert entry is not None and isinstance(entry.content, Plan) and text is not None
+    return f"{text}\n{chat_plans.ANSWER_FREELY}" if entry.content.questions else text
+
+
 def parts(command: str) -> tuple[str, list[int], str]:
     m = re.fullmatch(rf"({WORDS}|{WHO})((?: \d+)*)(?::? ?(?:auf )?(.*))?", command)
     assert m is not None, command
@@ -150,13 +157,19 @@ def about(f: Family, command: str) -> list[str]:
     if command.startswith("plane "):
         return [re.sub(r"^plane (?:privat )?|(?: am [\d.]+)?(?:: .*)?$", "", command)]
     word, named, _ = parts(command)
-    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam"):
+    if word in ("ja", "nein", "zeig", "notiz", "dazu", "folgetermin", "gemeinsam", "antwort", "denk", "vorbereiten"):
         found = [memory.entry(f.conn, f.me, n) for n in named]
         return [memory.label(e.content) for e in found if e is not None]
     return [f.steps()[n][1] for n in named]
 
 
-FILL = {"verschiebe": "12.2.", "folgetermin": "12.2.", "notiz": "Mehr Eis"}
+FILL = {
+    "verschiebe": "12.2.",
+    "folgetermin": "12.2.",
+    "notiz": "Mehr Eis",
+    "antwort": "Mehr Eis",
+    "vorbereiten": "Einladung",
+}
 
 
 def filled(command: str) -> str:
@@ -206,7 +219,7 @@ def check(f: Family, command: str) -> None:
     if command.startswith("ja ") and was is not None and isinstance(was.content, Plan):
         if was.id not in memory.marks(f.conn, f.me, "shown"):  # it is shown first, and the same command counts then
             reply = f.say(command, delay=1)
-            assert reply == f"{UNSEEN_TEXT}\n{chat_plans.plan_text(f.conn, f.me, was.id, NOW)}", (command, reply)
+            assert reply == f"{UNSEEN_TEXT}\n{in_full(f, was.id)}", (command, reply)
             assert f.kept() == before and command in printed(reply), (command, reply)
     reply = f.say(command, delay=2)
     after, why = f.kept(), (command, reply)
@@ -215,10 +228,19 @@ def check(f: Family, command: str) -> None:
         if number is not None:  # with the gap filled, the thing with this number changes
             check(f, filled(command))
         return
+    if command == "plane das":  # no text stands before it here
+        assert dump(f.conn) == whole and reply.startswith("Welchen Text meinst du?"), why
+        return
     if command.split()[0] in ("plane", "dazu", "folgetermin", "gemeinsam"):
         check_new(f, command, plans, before, why)
         return
     word, named, rest = parts(command)
+    if word in ("antwort", "denk", "vorbereiten"):  # noted in memory only, or there is no access to Claude here
+        [n] = named
+        title = plans[n][1].title
+        said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
+        assert reply.startswith(said) and dump(f.conn) == whole, why
+        return
     if word in ("ja", "nein", "zeig", "notiz"):
         [n] = named
         found = memory.entry(f.conn, f.me, n)
@@ -303,6 +325,15 @@ def check_text(f: Family, text: str, reply: str) -> None:
     for command, texts in beside:
         for one in printed(command):
             assert about(f, one) == re.findall("„(.+?)“", texts), reply
+    beside += [
+        (command, title)
+        for title, command in re.findall(r"(„[^“]*“) hat mit Gesundheit zu tun.*(dazu \d+: …)", reply)
+        + re.findall(r"zu („[^“]*“)(?: schreiben)?\?.* ((?:antwort|vorbereiten) \d+: …)", reply)
+    ]
+    beside += [  # below the proposal itself
+        (command, title)
+        for title, command in re.findall(r"Vorschlag \d+, [\w ]+: („[^“]*“)[^„]*?(?:\n.*)*?(antwort \d+: …)", reply)
+    ]
     with_gap = {command for command in printed(reply) if re.search(r"^(?!plane).*\d.*…", command)}
     assert with_gap <= {one for command, _ in beside for one in printed(command)}, reply  # none without its name
     m = re.search(r"[Ss]chreib (ich[\w, ]*? oder offen) (?:und dahinter|vor)", reply)
@@ -359,6 +390,7 @@ ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.",
        "dazu {}: Geschenk für Jonas bis 12.2.", "dazu {}: Saft bis Freitag", "dazu {}:", "folgetermin {}: 12.2.",
        "folgetermin {}: gestern", "folgetermin {}: Freitag", "folgetermin {}:", "gemeinsam {}",
        "notiz {}: Geschenk für Jonas", "notiz {}: Gutschein war gut",
+       "antwort {}: Kuchen", "antwort {}", "denk {}", "vorbereiten {}: Einladung", "vorbereiten {}", "fertig {}",
        "ok {}", "nee {}", "Oma {}", "ja {}", "nein {}", "Ja {}.")  # fmt: skip
 TWO = ("erledigt {} {}", "ich {} {}", "beide {} {}", "offen {} {}", "der andere {} {}", "streiche {} {}",
        "erledigt {} oder {}", "verschiebe {} und {} auf morgen", "ja {} {}", "zeig {} {}")  # fmt: skip
@@ -378,7 +410,7 @@ def test_with_one_number(w: World, form: str, me: int) -> None:
 @pytest.mark.parametrize("form", TWO)
 def test_with_two_numbers(w: World, form: str, me: int) -> None:
     f = Family(w, me)
-    start, known = f.saved(), sorted(f.steps())
+    start, known = f.saved(), sorted(f.plans() if form.startswith(("ja", "zeig")) else f.steps())
     named = sum(check_reply(f, start, form.format(a, b)) for a in known for b in known if a < b)
     assert named > 0 or form.startswith("verschiebe")
 
@@ -399,7 +431,8 @@ def test_a_whole_proposal_and_a_running_plan_at_once(w: World, who: str, me: int
     "verschiebe die Krapfen auf 12.2.", "verschiebe den Kuchen auf Freitag", "verschiebe die Krapfen auf bald",
     "streiche Schnurbelwutz", "streiche Papierkram", "plane", "plane Zoo", "plane Zoo am 12.2.", "plane Zoo am Freitag",
     "plane Geschenk für Jonas am 12.2.", "plane privat Zoo", "plane Zoo am 12.2.: Karten bis 1.2., Brot",
-    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2."])  # fmt: skip
+    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2.",
+    "plane das", "antwort", "denk", "vorbereiten", "fertig", "zurück"])  # fmt: skip
 def test_without_a_number(w: World, text: str, me: int) -> None:
     f = Family(w, me)
     if SECRET[me] in text:

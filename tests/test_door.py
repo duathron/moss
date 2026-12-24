@@ -286,7 +286,11 @@ def test_t18_a_listed_name_does_not_leave_even_if_it_is_confirmed(
     assert isinstance(world.ask("die Rose blüht mit Mika", plain=("Rose", "Mika")), Answer)
     assert visible(world.factory.requests[0][2].decode(), "Rose", "Mika") == []
     world.factory.requests.clear()
-    monkeypatch.setattr(privacy, "_match_name", nothing_listed)  # now the confirmation wins in the filter
+    monkeypatch.setattr(privacy, "_match_name", nothing_listed)
+    assert isinstance(world.ask("die Rose blüht mit Mika", plain=("Rose", "Mika")), Answer)
+    assert visible(world.factory.requests[0][2].decode(), "Rose", "Mika") == []  # the filter does not count the yes
+    world.factory.requests.clear()
+    monkeypatch.setattr(privacy._Index, "is_inside", lambda *_: False)  # now the confirmation wins in the filter
     for name in ("Rose", "Mika"):
         assert world.ask(f"mit {name}", plain=(name,)) == Failed("blocked")
     assert world.factory.requests == []

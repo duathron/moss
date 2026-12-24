@@ -1,7 +1,9 @@
 """Part V9, task 2: reading the answers and sentences about the family (rows F2, F10 to F14, F17, F24, F28, F34)."""
 
 import ast
+import dataclasses
 import inspect
+import itertools
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -10,22 +12,21 @@ from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from time import process_time
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 from zlib import crc32
 
 import pytest
 from confirm_world import M1, NOW, World
 from memory_world import TODAY, add, set_status
 
-from moss import chat_facts, cli_text, confirm, memory, privacy
+from moss import chat_facts, chat_plans, cli_text, confirm, memory, privacy
 from moss.chat_facts import (
-    PLAN_OPENINGS,
     Detail,
     ForgetWish,
     Found,
     Hint,
     Knows,
-    answer,
+    answer_to,
     command,
     describe,
     forget_wish,
@@ -92,14 +93,14 @@ def stock(text: str) -> Stock:
     ],
 )
 def test_f2_street_and_town_are_two_entries_without_numbers(text: str) -> None:
-    assert got(answer("address", text, TODAY)) == [Fact("place", "Lange Reihe"), Fact("place", "Musterstadt")]
+    assert got(answer_to("address", text, TODAY)) == [Fact("place", "Lange Reihe"), Fact("place", "Musterstadt")]
     if text.startswith("Wir wohnen L"):
         assert isinstance(sentence(text, TODAY), Found)
 
 
 def test_f2_names_of_streets_that_are_not_simple() -> None:
-    assert names(answer("address", "Straße des 17. Juni 135, 12345 Musterstadt", TODAY))[0] == "Straße des 17. Juni"
-    assert names(answer("address", "Im Winkel 3, Musterstadt an der Lahn", TODAY)) == [
+    assert names(answer_to("address", "Straße des 17. Juni 135, 12345 Musterstadt", TODAY))[0] == "Straße des 17. Juni"
+    assert names(answer_to("address", "Im Winkel 3, Musterstadt an der Lahn", TODAY)) == [
         "Im Winkel",
         "Musterstadt an der Lahn",
     ]
@@ -120,7 +121,7 @@ def test_f2_names_of_streets_that_are_not_simple() -> None:
     ],
 )
 def test_f2_half_an_address_gets_the_example(text: str) -> None:
-    assert hint(answer("address", text, TODAY)) == cli_text.ANSWER_HINTS["address"]
+    assert hint(answer_to("address", text, TODAY)) == cli_text.ANSWER_HINTS["address"]
 
 
 # ---- F10: birthdays ----------------------------------------------------------------------------------------------
@@ -131,24 +132,24 @@ GOOD_BIRTHDAYS = ["5. Januar 2022", "5.1.2022", "05.01.2022", "5. 1. 2022", "5. 
 
 @pytest.mark.parametrize("day", BAD_BIRTHDAYS)
 def test_f10_a_birthday_that_cannot_be_stored_gets_the_example(day: str) -> None:
-    assert hint(answer("children", f"Mia {day}", TODAY)) == cli_text.ANSWER_HINTS["birthday"]
-    assert hint(answer("birthday", day, TODAY)) == cli_text.ANSWER_HINTS["birthday"]
+    assert hint(answer_to("children", f"Mia {day}", TODAY)) == cli_text.ANSWER_HINTS["birthday"]
+    assert hint(answer_to("birthday", day, TODAY)) == cli_text.ANSWER_HINTS["birthday"]
     assert hint(sentence(f"Erna ist unsere Oma, geboren am {day}", TODAY)) == cli_text.BIRTHDAY_HINT
 
 
 @pytest.mark.parametrize("day", GOOD_BIRTHDAYS)
 def test_f10_a_birthday(day: str) -> None:
     born = date(2022, 1, 5)
-    assert got(answer("children", f"Mia {day}", TODAY)) == [Fact("person", "Mia", role="child", born_on=born)]
-    assert got(answer("birthday", day, TODAY)) == [Detail(born_on=born)]
+    assert got(answer_to("children", f"Mia {day}", TODAY)) == [Fact("person", "Mia", role="child", born_on=born)]
+    assert got(answer_to("birthday", day, TODAY)) == [Detail(born_on=born)]
     assert got(sentence(f"Mia ist unser Kind, geboren am {day}", TODAY)) == [
         Fact("person", "Mia", role="child", born_on=born)
     ]
 
 
 def test_f10_today_is_a_birthday_and_tomorrow_is_not() -> None:
-    assert got(answer("birthday", f"{TODAY:%d.%m.%Y}", TODAY)) == [Detail(born_on=TODAY)]
-    assert isinstance(answer("birthday", f"{TODAY + timedelta(1):%d.%m.%Y}", TODAY), Hint)
+    assert got(answer_to("birthday", f"{TODAY:%d.%m.%Y}", TODAY)) == [Detail(born_on=TODAY)]
+    assert isinstance(answer_to("birthday", f"{TODAY + timedelta(1):%d.%m.%Y}", TODAY), Hint)
 
 
 # ---- F11: several names ------------------------------------------------------------------------------------------
@@ -176,7 +177,7 @@ def test_f10_today_is_a_birthday_and_tomorrow_is_not() -> None:
     ],
 )
 def test_f11_every_name_is_an_entry_of_its_own(text: str) -> None:
-    assert got(answer("animals", text, TODAY)) == [Fact("animal", "Filou"), Fact("animal", "Minka")]
+    assert got(answer_to("animals", text, TODAY)) == [Fact("animal", "Filou"), Fact("animal", "Minka")]
 
 
 @pytest.mark.parametrize(
@@ -192,75 +193,77 @@ def test_f11_every_name_is_an_entry_of_its_own(text: str) -> None:
     ],
 )
 def test_f11_every_child_keeps_its_own_birthday(text: str) -> None:
-    assert got(answer("children", text, TODAY)) == [
+    assert got(answer_to("children", text, TODAY)) == [
         Fact("person", "Mia", role="child", born_on=date(2022, 1, 5)),
         Fact("person", "Ben", role="child", born_on=date(2024, 8, 12)),
     ]
 
 
 def test_f11_a_child_without_a_birthday_and_a_day_without_a_child() -> None:
-    assert got(answer("children", "Mia und Ben 12.8.2024", TODAY)) == [
+    assert got(answer_to("children", "Mia und Ben 12.8.2024", TODAY)) == [
         Fact("person", "Mia", role="child"),
         Fact("person", "Ben", role="child", born_on=date(2024, 8, 12)),
     ]
-    assert isinstance(answer("children", "5.1.2022", TODAY), Hint)
-    assert isinstance(answer("children", "Mia und unsere Katze Minka", TODAY), Hint)
-    assert isinstance(answer("children", "Mia 5.1.2022 6.1.2022", TODAY), Hint)
+    assert isinstance(answer_to("children", "5.1.2022", TODAY), Hint)
+    assert isinstance(answer_to("children", "Mia und unsere Katze Minka", TODAY), Hint)
+    assert isinstance(answer_to("children", "Mia 5.1.2022 6.1.2022", TODAY), Hint)
 
 
 def test_f11_one_name_that_does_not_fit_saves_none() -> None:
-    assert isinstance(answer("animals", "Filou und noch einer", TODAY), Hint)
-    assert "Genau" in hint(answer("animals", "Filou, Genau", TODAY))
+    assert isinstance(answer_to("animals", "Filou und noch einer", TODAY), Hint)
+    assert "Genau" in hint(answer_to("animals", "Filou, Genau", TODAY))
 
 
 def test_f11_the_two_parents_are_one_name_each() -> None:
     for topic in ("self", "partner"):
-        assert got(answer(topic, "Anna Muster", TODAY)) == [Fact("person", "Anna Muster", role="parent")]
-        assert isinstance(answer(topic, "Anna und Jonas", TODAY), Hint)
-    assert names(answer("self", "Ich heiße Anna von der Muster", TODAY)) == ["Anna von der Muster"]
-    assert names(answer("self", "anna muster", TODAY)) == ["Anna Muster"]
-    assert names(answer("partner", "mein Mann heißt Jonas", TODAY)) == ["Jonas"]
+        assert got(answer_to(topic, "Anna Muster", TODAY)) == [Fact("person", "Anna Muster", role="parent")]
+        assert isinstance(answer_to(topic, "Anna und Jonas", TODAY), Hint)
+    assert names(answer_to("self", "Ich heiße Anna von der Muster", TODAY)) == ["Anna von der Muster"]
+    assert names(answer_to("self", "anna muster", TODAY)) == ["Anna Muster"]
+    assert names(answer_to("partner", "mein Mann heißt Jonas", TODAY)) == ["Jonas"]
 
 
 def test_f11_kita_and_school() -> None:
     for text in ("Kita Sonnenschein, Grundschule Musterstadt", "Kita Sonnenschein und die Grundschule Musterstadt"):
-        assert names(answer("institutions", text, TODAY)) == ["Kita Sonnenschein", "Grundschule Musterstadt"]
-    assert names(answer("institutions", "Kita Sonne, Mond und Sterne", TODAY)) == ["Kita Sonne, Mond und Sterne"]
-    assert names(answer("institutions", "Sonnenschein", TODAY)) == ["Sonnenschein"]
-    assert isinstance(answer("institutions", "Kita", TODAY), Hint)
-    assert isinstance(answer("institutions", "Mia: Kita Sonnenschein", TODAY), Hint)
-    assert isinstance(answer("institutions", "Mia geht noch in keine Kita", TODAY), Hint)
+        assert names(answer_to("institutions", text, TODAY)) == ["Kita Sonnenschein", "Grundschule Musterstadt"]
+    assert names(answer_to("institutions", "Kita Sonne, Mond und Sterne", TODAY)) == ["Kita Sonne, Mond und Sterne"]
+    assert names(answer_to("institutions", "Sonnenschein", TODAY)) == ["Sonnenschein"]
+    assert isinstance(answer_to("institutions", "Kita", TODAY), Hint)
+    assert isinstance(answer_to("institutions", "Mia: Kita Sonnenschein", TODAY), Hint)
+    assert isinstance(answer_to("institutions", "Mia geht noch in keine Kita", TODAY), Hint)
 
 
 @pytest.mark.parametrize(
     "text", ["keine", "Keine.", "keins", "keiner", "Nein, keine", "keine Haustiere", "Wir haben keine", "noch keine"]
 )
 def test_none_is_an_answer_of_its_own(text: str) -> None:
-    assert answer("animals", text, TODAY) == "none"
-    assert isinstance(answer("self", text, TODAY), Hint)
-    assert isinstance(answer("address", text, TODAY), Hint)
+    assert answer_to("animals", text, TODAY) == "none"
+    assert isinstance(answer_to("self", text, TODAY), Hint)
+    assert isinstance(answer_to("address", text, TODAY), Hint)
 
 
 @pytest.mark.parametrize("topic", TOPICS)
 @pytest.mark.parametrize("text", ["ja", "nein", "Nein.", "", " \n ", "?", "👍", "Was meinst du?", "ach egal"])
 def test_no_answer_can_be_given_with_yes_or_no(topic: Topic, text: str) -> None:
-    assert isinstance(answer(topic, text, TODAY), Hint)
+    assert isinstance(answer_to(topic, text, TODAY), Hint)
 
 
 def test_the_other_answers() -> None:
-    assert got(answer("shoe", "27", TODAY)) == [Detail(shoe_size=27, measured_on=TODAY)]
-    assert got(answer("shoe", "Größe 27", TODAY)) == [Detail(shoe_size=27, measured_on=TODAY)]
+    assert got(answer_to("shoe", "27", TODAY)) == [Detail(shoe_size=27, measured_on=TODAY)]
+    assert got(answer_to("shoe", "Größe 27", TODAY)) == [Detail(shoe_size=27, measured_on=TODAY)]
     for text in ("Fuß 168 mm", "168 mm", "16,8 cm"):
-        assert got(answer("shoe", text, TODAY)) == [Detail(foot_length_mm=168, measured_on=TODAY)]
+        assert got(answer_to("shoe", text, TODAY)) == [Detail(foot_length_mm=168, measured_on=TODAY)]
     for text in ("27,5", "9", "61", "Fuß 40 mm", "Fuß 401 mm", "groß"):
-        assert isinstance(answer("shoe", text, TODAY), Hint)
-    assert got(answer("food", "40 Dosen, 2 am Tag", TODAY)) == [Stock("Futter (Dosen)", 4000, TODAY, 200, 3, 3)]
-    assert isinstance(answer("food", "40 Dosen", TODAY), Hint)
+        assert isinstance(answer_to("shoe", text, TODAY), Hint)
+    assert got(answer_to("food", "40 Dosen, 2 am Tag", TODAY)) == [Stock("Futter (Dosen)", 4000, TODAY, 200, 3, 3)]
+    assert isinstance(answer_to("food", "40 Dosen", TODAY), Hint)
     erna = Fact("person", "Erna", ("Oma Erna",), "relative", date(1955, 2, 13))
-    for text in ("Oma Erna 13.2.1955", "Erna, Oma, 13.02.1955", "Erna ist unsere Oma, geboren am 13.2.1955"):
-        assert got(answer("relatives", text, TODAY)) == [erna]
-    assert isinstance(answer("relatives", "Oma Erna", TODAY), Hint)
-    assert got(answer("circumstances", "Oma Erna springt ein", TODAY)) == [Fact("circumstance", "Oma Erna springt ein")]
+    for text in ("Oma Erna 13.2.1955", "„Erna“, Oma, 13.02.1955", "Erna ist unsere Oma, geboren am 13.2.1955"):
+        assert got(answer_to("relatives", text, TODAY)) == [erna]
+    assert isinstance(answer_to("relatives", "Oma Erna", TODAY), Hint)
+    assert got(answer_to("circumstances", "Oma Erna springt ein", TODAY)) == [
+        Fact("circumstance", "Oma Erna springt ein")
+    ]
 
 
 # ---- F12: the rhythm ---------------------------------------------------------------------------------------------
@@ -277,10 +280,10 @@ def test_f12_every_weekday(number: int) -> None:
     for text in (f"Papiermüll jeden {day}", f"Papiermüll {day.lower()}s", f"Jeden {day} Papiermüll"):
         assert got(sentence(text, FRIDAY)) == [want]
     for text in (day, f"{day.lower()}s", f"am {day}", f"immer {day.lower()}s", f"jeden {day}", f"jede Woche {day}"):
-        assert got(answer("paper", text, FRIDAY)) == [want]
+        assert got(answer_to("paper", text, FRIDAY)) == [want]
     shown = describe(want, health=False, today=FRIDAY)
     assert shown == (
-        f"Papiermüll, jeden {day}, zuerst am {first:%d.%m.%Y}. Ich melde mich am {WEEKDAYS[number - 1]} um 19:00 Uhr."
+        f"„Papiermüll“, jeden {day}, zuerst am {first:%d.%m.%Y}. Ich melde mich am {WEEKDAYS[number - 1]} um 19:00 Uhr."
     )
 
 
@@ -290,43 +293,43 @@ def test_f12_every_weekday(number: int) -> None:
         (
             "Papiermüll alle 2 Wochen mittwochs",
             Rhythm("Papiermüll", date(2027, 1, 20), 2, "week", 1, time(19, 0)),
-            "Papiermüll, alle 2 Wochen mittwochs, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
+            "„Papiermüll“, alle 2 Wochen mittwochs, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
         ),
         (
             "Papiermüll jeden zweiten Mittwoch ab 27.1.",
             Rhythm("Papiermüll", date(2027, 1, 27), 2, "week", 1, time(19, 0)),
-            "Papiermüll, alle 2 Wochen mittwochs, zuerst am 27.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
+            "„Papiermüll“, alle 2 Wochen mittwochs, zuerst am 27.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
         ),
         (
             "Papiermüll alle 14 Tage ab 27.01.2027, Meldung um 18:30",
             Rhythm("Papiermüll", date(2027, 1, 27), 2, "week", 1, time(18, 30)),
-            "Papiermüll, alle 2 Wochen mittwochs, zuerst am 27.01.2027. Ich melde mich am Dienstag um 18:30 Uhr.",
+            "„Papiermüll“, alle 2 Wochen mittwochs, zuerst am 27.01.2027. Ich melde mich am Dienstag um 18:30 Uhr.",
         ),
         (
             "Zahnarzt alle 6 Monate ab 01.03.2027",
             Rhythm("Zahnarzt", date(2027, 3, 1), 6, "month", 14, None),
-            "Zahnarzt, alle 6 Monate, zuerst am 01.03.2027. Es steht 14 Tage vorher im Briefing.",
+            "„Zahnarzt“, alle 6 Monate, zuerst am 01.03.2027. Es steht 14 Tage vorher im Briefing.",
         ),
         (
             "Miete jeden Monat am 31.",
             Rhythm("Miete", date(2027, 1, 31), 1, "month", 14, None),
-            "Miete, jeden Monat am 31. (in kürzeren Monaten am letzten Tag), zuerst am 31.01.2027. "
+            "„Miete“, jeden Monat am 31. (in kürzeren Monaten am letzten Tag), zuerst am 31.01.2027. "
             "Es steht 14 Tage vorher im Briefing.",
         ),
         (
             "Taschengeld am 1. jeden Monats, Meldung um 8 Uhr",
             Rhythm("Taschengeld", date(2027, 2, 1), 1, "month", 14, time(8, 0)),
-            "Taschengeld, jeden Monat am 1., zuerst am 01.02.2027. Ich melde mich 14 Tage vorher um 08:00 Uhr.",
+            "„Taschengeld“, jeden Monat am 1., zuerst am 01.02.2027. Ich melde mich 14 Tage vorher um 08:00 Uhr.",
         ),
         (
             "Der Papiermüll wird jeden Mittwoch abgeholt",
             Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, time(19, 0)),
-            "Papiermüll, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
+            "„Papiermüll“, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
         ),
         (
             "Schwimmen jeden Mittwoch um 16 Uhr",
             Rhythm("Schwimmen um 16 Uhr", date(2027, 1, 20), 1, "week", 1, time(19, 0)),
-            "Schwimmen um 16 Uhr, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
+            "„Schwimmen um 16 Uhr“, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.",
         ),
     ],
 )
@@ -339,6 +342,20 @@ def test_f12_the_question_says_exactly_what_is_stored(tmp_path: Path, text: str,
     assert describe(stored.content, health=False, today=TODAY) == shown
 
 
+@pytest.mark.parametrize(
+    ("lead", "clock", "report"),
+    [
+        (1, None, "Es steht 1 Tag vorher im Briefing."),
+        (2, None, "Es steht 2 Tage vorher im Briefing."),
+        (1, time(19), "Ich melde mich am Dienstag um 19:00 Uhr."),
+        (7, time(19), "Ich melde mich 7 Tage vorher um 19:00 Uhr."),
+    ],
+)
+def test_f12_one_day_is_no_plural(lead: int, clock: time | None, report: str) -> None:
+    shown = describe(Rhythm("Papiertonne", date(2027, 1, 20), 1, "week", lead, clock), health=False, today=TODAY)
+    assert shown.endswith(f"zuerst am 20.01.2027. {report}")
+
+
 def test_f12_a_month_that_has_no_31st() -> None:
     assert rhythm("Miete jeden Monat am 31.", date(2027, 2, 1)).first_on == date(2027, 3, 31)
     assert rhythm("Miete jeden Monat am 15.").first_on == date(2027, 2, 15)  # never today
@@ -347,7 +364,7 @@ def test_f12_a_month_that_has_no_31st() -> None:
 def test_f12_what_moss_must_not_assume_is_asked_for_with_what_it_understood() -> None:
     assert "Papiermüll alle 2 Wochen mittwochs" in hint(sentence("Papiermüll alle 2 Wochen", TODAY))
     assert "Filter wechseln alle 6 Monate ab 01.02.2027" in hint(sentence("Filter wechseln alle 6 Monate", TODAY))
-    assert hint(answer("paper", "alle 2 Wochen", TODAY)) == cli_text.ANSWER_HINTS["paper"]
+    assert hint(answer_to("paper", "alle 2 Wochen", TODAY)) == cli_text.ANSWER_HINTS["paper"]
 
 
 @pytest.mark.parametrize(
@@ -469,7 +486,7 @@ def test_f14_a_replacement_keeps_the_flag(tmp_path: Path) -> None:
     ],
 )
 def test_f17_what_is_shown_is_what_is_stored(tmp_path: Path, typed: str, name: str | None) -> None:
-    readings = [answer("animals", typed, TODAY), sentence(f"Unser Tier heißt {typed}", TODAY)]
+    readings = [answer_to("animals", typed, TODAY), sentence(f"Unser Tier heißt {typed}", TODAY)]
     w = World(tmp_path)
     for read in readings:
         if name is None:
@@ -532,7 +549,7 @@ def test_f17_nothing_a_parent_can_type_makes_it_fall_over() -> None:
                     sentence(text, day)
                 is_command(text)
                 for topic in TOPICS:
-                    answer(topic, text, TODAY)
+                    answer_to(topic, text, TODAY)
 
 
 # ---- the stock ---------------------------------------------------------------------------------------------------
@@ -583,13 +600,13 @@ def test_what_the_questions_say() -> None:
 
     food = "Katzenfutter: 40 Dosen, 2 am Tag"
     rest = "Ich melde mich, bevor es knapp wird, gerechnet mit 3 Tagen Lieferzeit und 3 Tagen Reserve."
-    assert shown(food) == f"Katzenfutter (Dosen): heute 40, 2 am Tag. {rest}"
-    assert shown(food, TODAY + timedelta(3)) == f"Katzenfutter (Dosen): am 15.01.2027 noch 40, 2 am Tag. {rest}"
-    assert shown("Futter: 2,5 kg, 0,15 kg am Tag").startswith("Futter (kg): heute 2,5, 0,15 am Tag.")
-    assert shown("Erna ist unsere Oma, geboren am 13.2.1955") == "Erna, Oma, geboren am 13.02.1955."
-    assert shown("Mia ist unser Kind") == "Mia, Kind."
-    assert shown("Unsere Kita heißt Sonnenschein") == "Eure Kita heißt „Sonnenschein“."
-    assert shown("Unser Kindergarten heißt Sonnenschein") == "Euer Kindergarten heißt „Sonnenschein“."
+    assert shown(food) == f"„Katzenfutter (Dosen)“: heute 40, 2 am Tag. {rest}"
+    assert shown(food, TODAY + timedelta(3)) == f"„Katzenfutter (Dosen)“: am 15.01.2027 noch 40, 2 am Tag. {rest}"
+    assert shown("Futter: 2,5 kg, 0,15 kg am Tag").startswith("„Futter (kg)“: heute 2,5, 0,15 am Tag.")
+    assert shown("Erna ist unsere Oma, geboren am 13.2.1955") == "„Erna“, Oma, geboren am 13.02.1955."
+    assert shown("Mia ist unser Kind") == "„Mia“, Kind."
+    assert shown("Unsere Kita heißt Sonnenschein") == "Eure Einrichtung: „Kita Sonnenschein“."
+    assert shown("Unser Kindergarten heißt Sonnenschein") == "Eure Einrichtung: „Kindergarten Sonnenschein“."
     assert shown("Unsere Schule heißt Goethe Grundschule") == "Eure Einrichtung: „Goethe Grundschule“."
     assert shown("Unser Kinderarzt heißt Dr. Fuchs") == "Eure Praxis: „Dr. Fuchs“."
     assert shown("Wir wohnen in Musterstadt") == "„Musterstadt“ gehört zu eurer Adresse."
@@ -597,9 +614,9 @@ def test_what_the_questions_say() -> None:
         "Ich merke mir: „Bei uns springt selten jemand ein“. Das hilft mir beim Planen."
     )
     mia = Fact("person", "Mia", role="child", shoe_size=27, measured_on=TODAY)
-    assert describe(mia, health=False, today=TODAY) == "Mia, Kind, Schuhgröße 27 (gemessen am 15.01.2027)."
+    assert describe(mia, health=False, today=TODAY) == "„Mia“, Kind, Schuhgröße 27 (gemessen am 15.01.2027)."
     mia = Fact("person", "Mia", role="child", foot_length_mm=168, measured_on=TODAY)
-    assert describe(mia, health=False, today=TODAY) == "Mia, Kind, Fuß 168 mm (gemessen am 15.01.2027)."
+    assert describe(mia, health=False, today=TODAY) == "„Mia“, Kind, Fuß 168 mm (gemessen am 15.01.2027)."
 
 
 # ---- F24: a wish to forget ---------------------------------------------------------------------------------------
@@ -860,19 +877,67 @@ def test_is_command_does_not_depend_on_the_day() -> None:
             assert (sentence(text, day) is not None) is is_command(text) is True, text
 
 
+PLACES = {
+    "claim",
+    "handle",
+    "hold",
+    "ask_word",
+    "after",
+    "waiting",
+    "stop_asking",
+}  # what `chat.py` and `chat_plans.py` call
+
+
 def test_the_reading_functions_get_no_way_to_chat_store_or_net() -> None:
     tree = ast.parse(inspect.getsource(chat_facts))
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
-    assert not imported & {"sqlite3", "chat", "confirm", "claude", "privacy", "words", "store", "memory", "checkups"}
+    assert not imported & {"chat", "claude", "privacy", "words", "store", "memory", "checkups"}
+    # a database and `chat_family` only at the places, and there only to hand over
+    assert way_to_the_database(tree) == []
+    for plant in (
+        "def f(c):\n    chat_family.claim(c, 1, '', 0)\n",
+        "def f(c: sqlite3.Connection):\n    return 1\n",
+        "def f(c):\n    return confirm.ask(c)\n",
+        "def claim(c):\n    chat_family.claim(c)\n    return None\n",
+        "x = chat_family.claim\n",
+    ):
+        assert way_to_the_database(ast.parse(inspect.getsource(chat_facts) + "\n\n" + plant)), plant
+    # and nothing but names of words, types and one limit from the files that hold them
     from_filter = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "moss.privacy"]
     assert [a.name for n in from_filter for a in n.names] == ["_PARTICLES"]  # a set of words, no function
     from_words = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "moss.words"]
-    assert {a.name for n in from_words for a in n.names} == {"is_known", "WordListError"}  # is it an ordinary word?
+    assert {a.name for n in from_words for a in n.names} == {
+        "is_known",  # is it an ordinary word?
+        "is_surname",
+        "load",  # is it one that is written small?
+        "WordListError",
+    }
     from_store = [
         n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module in ("moss.store", "moss.memory")
     ]
     types_and_a_limit = {"Topic", "Fact", "Rhythm", "Stock", "MAX_SECOND_NAMES"}
     assert {a.name for n in from_store for a in n.names} == types_and_a_limit
+
+
+def way_to_the_database(tree: ast.Module) -> list[str]:
+    """Where the file uses the database or `chat_family`, except a place that is one call and nothing else."""
+    out = []
+    for node in tree.body:
+        used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & {"sqlite3", "confirm", "chat_family"}
+        if not used:
+            continue
+        if not isinstance(node, ast.FunctionDef) or node.name not in PLACES:
+            out.append(ast.unparse(node)[:40])
+            continue
+        call = [n for n in node.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+        in_body = {n.id for s in call for n in ast.walk(s) if isinstance(n, ast.Name)}
+        if (
+            len(call) != 1
+            or in_body & {"sqlite3", "confirm"}
+            or not isinstance(getattr(call[0], "value", None), ast.Call)
+        ):
+            out.append(node.name)
+    return out
 
 
 # ---- F34: everyday words -----------------------------------------------------------------------------------------
@@ -906,36 +971,67 @@ EVERYDAY += [
 @pytest.mark.parametrize("topic", NAME_TOPICS)
 @pytest.mark.parametrize("text", EVERYDAY)
 def test_f34_an_everyday_word_is_no_name(topic: Topic, text: str) -> None:
-    said = hint(answer(topic, text, TODAY))
+    said = hint(answer_to(topic, text, TODAY))
     if topic != "address":  # there a single word gets the example of a whole address
         assert f"„{text}“" in said and "Alltagswort" in said
 
 
 @pytest.mark.parametrize("topic", [t for t in NAME_TOPICS if t != "address"])
 def test_f34_the_sentence_that_moss_names_works(topic: Topic) -> None:
-    offered = hint(answer(topic, "Morgen", TODAY)).split("schreib: ")[1]
-    read = sentence(offered, TODAY) or answer(topic, offered, TODAY)
+    offered = hint(answer_to(topic, "Morgen", TODAY)).split("schreib: ")[1]
+    read = sentence(offered, TODAY) or answer_to(topic, offered, TODAY)
     assert names(read) == ["Kita Morgen" if topic == "institutions" else "Morgen"]
 
 
 def test_f34_names_that_only_look_like_everyday_words() -> None:
     for name in ("Sonne", "Will", "Jan", "Rose", "Mai Muster", "Flocke", "Tiger"):
-        assert names(answer("animals", name, TODAY)) == [name]
+        assert names(answer_to("animals", name, TODAY)) == [name]
 
 
 # ---- every example is understood ---------------------------------------------------------------------------------
 
 
-def test_every_example_of_moss_is_understood_by_moss() -> None:
-    for topic in TOPICS:
-        for example in re.findall(r"zum Beispiel: (.+?)(?:\. Oder: Überspringen|$)", cli_text.ANSWER_HINTS[topic]):
-            for one in example.split(", oder: "):
-                read = sentence(one, TODAY) or answer(topic, one, TODAY)
-                assert read == "none" if one.startswith("kein") else isinstance(read, Found), one
-    texts = [cli_text.BIRTHDAY_HINT, *cli_text.SENTENCE_HINTS.values()]
-    for text in texts:
-        for example in text.split("zum Beispiel: ")[1].split(" · "):
-            assert isinstance(sentence(example, TODAY), Found) or isinstance(answer("children", example, TODAY), Found)
+def examples_of(text: str) -> list[str]:
+    """What stands behind "zum Beispiel:" and the like, one by one."""
+    found = re.findall(
+        r"(?:[zZ]um Beispiel|mit Komma|dahinter): (.+?)(?:\. (?:Oder|Sonst|Habt)|\.?$)", text, re.MULTILINE
+    )
+    return [one for part in found for one in re.split(r" · |, oder: ", part)]
+
+
+def is_read(topic: Topic | None, text: str) -> bool:
+    read = sentence(text, TODAY)
+    if topic is not None and not isinstance(read, Found):
+        return answer_to(topic, text, TODAY) == "none" or isinstance(answer_to(topic, text, TODAY), Found)
+    return isinstance(read, Found)
+
+
+HINTS: list[tuple[Topic | None, str]] = [
+    *((topic, texts[topic]) for topic in TOPICS for texts in (cli_text.ANSWER_HINTS, cli_text.QUESTION_TEXTS)),
+    *((None, text) for text in cli_text.SENTENCE_HINTS.values()),
+    ("children", cli_text.BIRTHDAY_HINT),
+    *((None, f"zum Beispiel: {text}") for text in cli_text.EXAMPLE_SENTENCES.values()),
+    *((None, f"zum Beispiel: {text}") for text in cli_text.HOW_TO_TELL_TEXT.splitlines()[1:]),
+]
+
+
+@pytest.mark.parametrize(("topic", "text"), HINTS)
+def test_an_example_works_as_it_stands_or_stores_nothing(topic: Topic | None, text: str) -> None:
+    """Rule of the V8 gates: a name is never made up. "…" stands for it, and only with a name in its place it counts."""
+    for example in examples_of(text):
+        if "…" in example and topic != "birthday":  # there only the date is read, and moss has asked for that one
+            assert not is_read(topic, example), example
+        assert is_read(topic, example.replace("…", "Quimbel")), example
+
+
+def test_the_examples_are_found() -> None:
+    assert sum(len(examples_of(text)) for _, text in HINTS) >= 48
+
+
+def test_no_text_makes_up_a_name() -> None:
+    texts = [value for name, value in vars(cli_text).items() if name.isupper()]
+    said = " ".join(str(value) for value in texts)
+    assert not re.search(r"\b(?:Anna|Jonas|Mia|Ben|Erna|Filou|Minka|Struppi|Sonnenschein|Muster\w*|Fuchs)\b", said)
 
 
 def test_no_content_shows_in_repr() -> None:
@@ -1065,23 +1161,23 @@ def test_f28_everyday_sentences_go_on_to_understanding(text: str) -> None:
 
 def test_the_own_person_and_the_street_are_marked() -> None:
     me = Fact("person", "Jonas", role="parent")
-    for read in (sentence("Ich heiße Jonas", TODAY), answer("self", "Jonas", TODAY)):
+    for read in (sentence("Ich heiße Jonas", TODAY), answer_to("self", "Jonas", TODAY)):
         assert isinstance(read, Found) and (read.own, read.street) == (me, None)
     for text in ("Wir wohnen in der Langen Reihe 12 in Musterstadt", "Unsere Straße heißt Lange Reihe"):
         read = sentence(text, TODAY)
         assert isinstance(read, Found) and (read.own, read.street) == (None, STREET)
-    read = answer("address", "Lange Reihe 12, Musterstadt", TODAY)
+    read = answer_to("address", "Lange Reihe 12, Musterstadt", TODAY)
     assert isinstance(read, Found) and read.street == STREET
     read = sentence("Ich heiße Jonas. Unsere Straße heißt Lange Reihe", TODAY)
     assert isinstance(read, Found) and (read.own, read.street) == (me, STREET)
-    for read in (sentence("Wir wohnen in Musterstadt", TODAY), answer("partner", "Jonas", TODAY)):
+    for read in (sentence("Wir wohnen in Musterstadt", TODAY), answer_to("partner", "Jonas", TODAY)):
         assert isinstance(read, Found) and (read.own, read.street) == (None, None)
 
 
 def test_the_time_of_day_that_a_rhythm_cannot_hold_is_shown() -> None:
     (turnen,) = got(sentence("Turnen jeden Dienstag 16 Uhr", TODAY))
     assert describe(turnen, health=False, today=TODAY) == (
-        "Turnen 16 Uhr, jeden Dienstag, zuerst am 19.01.2027. Ich melde mich am Montag um 19:00 Uhr."
+        "„Turnen 16 Uhr“, jeden Dienstag, zuerst am 19.01.2027. Ich melde mich am Montag um 19:00 Uhr."
     )
 
 
@@ -1101,8 +1197,8 @@ def test_grandma_coming_is_no_rhythm_but_a_note() -> None:
 @pytest.mark.parametrize(
     ("own", "shown"),
     [
-        (True, "Jonas Muster, das bist du."),
-        (False, "Jonas Muster, der andere Elternteil."),
+        (True, "„Jonas Muster“, das bist du."),
+        (False, "„Jonas Muster“, der andere Elternteil."),
     ],
 )
 def test_the_question_says_who_is_meant(own: bool, shown: str) -> None:
@@ -1114,7 +1210,7 @@ def test_the_question_says_who_is_meant(own: bool, shown: str) -> None:
 
 
 def test_only_a_parent_is_you_or_the_other_one() -> None:
-    assert describe(Fact("person", "Mia", role="child"), health=False, today=TODAY, own=True) == "Mia, Kind."
+    assert describe(Fact("person", "Mia", role="child"), health=False, today=TODAY, own=True) == "„Mia“, Kind."
 
 
 @pytest.mark.parametrize(
@@ -1129,7 +1225,7 @@ def test_only_a_parent_is_you_or_the_other_one() -> None:
     ],
 )
 def test_a_name_of_somebody_else_never_becomes_the_own_one(text: str) -> None:
-    assert isinstance(answer("self", text, TODAY), Hint)
+    assert isinstance(answer_to("self", text, TODAY), Hint)
 
 
 NO_ANSWERS = """ne nee neee noe nö nope no nix jaa mhm hä lol idk kp Schatz Test Wozu Geheim Privat Danke später
@@ -1140,19 +1236,19 @@ NO_ANSWERS = """ne nee neee noe nö nope no nix jaa mhm hä lol idk kp Schatz Te
 @pytest.mark.parametrize("text", [*NO_ANSWERS, "weiß nicht", "mach ich später", "Danke dir", "keine Ahnung", "was?"])
 def test_what_is_no_answer_is_none_for_every_question(topic: Topic, text: str) -> None:
     """One list for every question, not one for each."""
-    assert isinstance(answer(topic, text, TODAY), Hint), topic
+    assert isinstance(answer_to(topic, text, TODAY), Hint), topic
 
 
 def test_a_name_of_two_alphabets_is_asked_again() -> None:
     mixed = "Sonn\N{CYRILLIC SMALL LETTER IE}"
     for read in (
-        answer("animals", mixed, TODAY),
-        answer("institutions", f"Kita {mixed}", TODAY),
-        answer("relatives", f"Oma {mixed} 13.2.1955", TODAY),
+        answer_to("animals", mixed, TODAY),
+        answer_to("institutions", f"Kita {mixed}", TODAY),
+        answer_to("relatives", f"Oma {mixed} 13.2.1955", TODAY),
         sentence(f"Unser Hund heißt {mixed}", TODAY),
         sentence(f"Unsere Kita ist {mixed}", TODAY),
     ):
-        assert read == Hint(cli_text.LETTERS_HINT)
+        assert isinstance(read, Hint) and read.text == cli_text.LETTERS_HINT
 
 
 def test_without_the_word_list_nothing_is_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1180,7 +1276,7 @@ def test_the_commands_of_the_plans_are_never_taken(text: str) -> None:
 
 
 def test_every_opening_of_the_plans_keeps_a_sentence_away() -> None:
-    for word in PLAN_OPENINGS:
+    for word in chat_plans.OPENINGS:
         assert not is_command(f"{word} 14: Papiermüll jeden Mittwoch"), word
         assert not is_command(f"{word} Papiermüll jeden Mittwoch"), word
     assert is_command("Papiermüll jeden Mittwoch")
@@ -1209,22 +1305,22 @@ def test_a_stock_that_does_not_fit_is_not_stored(text: str) -> None:
 def test_the_limits_of_the_forms() -> None:
     assert isinstance(sentence("Zahnarzt alle 99 Wochen ab 1.3.2027", TODAY), Found)
     assert not isinstance(sentence("Zahnarzt alle 100 Wochen ab 1.3.2027", TODAY), Found)
-    assert isinstance(answer("children", "Mia 5.1.2022, Mia 12.8.2024", TODAY), Hint)
-    assert isinstance(answer("relatives", "Oma Erna 13.2.1955 und noch viele", TODAY), Hint)
+    assert isinstance(answer_to("children", "Mia 5.1.2022, Mia 12.8.2024", TODAY), Hint)
+    assert isinstance(answer_to("relatives", "Oma Erna 13.2.1955 und noch viele", TODAY), Hint)
     assert sentence("Wir wohnen bei Musterstadt", TODAY) is None and sentence("wir wohnen bei oma", TODAY) is None
     about = "Was weißt du über Mia" + " Mia" * 44  # 197 characters
     assert knows(about) is not None and knows(about + " Mia") is None
     assert forget_wish("Vergiss " + "Mia " * 47) is not None and forget_wish("Vergiss " + "Mia " * 49) is None
     eight = "Kita Eins Zwo Dru Vir Fum Sex Sib"
-    assert isinstance(answer("institutions", eight, TODAY), Found)
-    assert isinstance(answer("institutions", f"{eight} Och", TODAY), Hint)
+    assert isinstance(answer_to("institutions", eight, TODAY), Found)
+    assert isinstance(answer_to("institutions", f"{eight} Och", TODAY), Hint)
     for word in ("vielleicht", "gleich", "Vielleicht", "Gleich"):
-        assert isinstance(answer("animals", word, TODAY), Hint)
+        assert isinstance(answer_to("animals", word, TODAY), Hint)
 
 
 def test_a_very_long_answer_is_not_read_at_all() -> None:
-    assert isinstance(answer("animals", "Filou und Minka" + " und Momo" * 40, TODAY), Hint)
-    assert isinstance(answer("circumstances", "Meistens hilft Oma Erna. " * 20, TODAY), Hint)
+    assert isinstance(answer_to("animals", "Filou und Minka" + " und Momo" * 40, TODAY), Hint)
+    assert isinstance(answer_to("circumstances", "Meistens hilft Oma Erna. " * 20, TODAY), Hint)
 
 
 # ---- running time ------------------------------------------------------------------------------------------------
@@ -1367,7 +1463,7 @@ def test_no_call_takes_long_on_a_hostile_text(line: str) -> None:
             for call in (
                 is_command,
                 lambda t: sentence(t, TODAY),
-                *(partial(answer, topic, today=TODAY) for topic in TOPICS),
+                *(partial(answer_to, topic, today=TODAY) for topic in TOPICS),
             ):
                 begin = process_time()
                 call(text)
@@ -1435,7 +1531,7 @@ def w(tmp_path: Path) -> Iterator[World]:
 @pytest.mark.parametrize(("typed", "name", "pieces"), KITAS)
 def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, pieces: list[str]) -> None:
     """Typed, stored, yes, real filter; then changed, and at last forgotten."""
-    (kita,) = got(answer("institutions", typed, TODAY))
+    (kita,) = got(answer_to("institutions", typed, TODAY))
     assert isinstance(kita, Fact) and kita.name == name
     messages = [f"Morgen Fest im {piece}" for piece in pieces]
     assert [leaves(w, m) for m in messages] == messages
@@ -1445,7 +1541,7 @@ def test_a_confirmed_kita_never_leaves(w: World, typed: str, name: str, pieces: 
 
     number = add(w.conn, kita)
     assert confirm.answer(w.conn, M1, f"ja {number}", NOW).outcome == "activated" and hidden()
-    (other,) = got(answer("institutions", "Kita Regenbogen", TODAY))
+    (other,) = got(answer_to("institutions", "Kita Regenbogen", TODAY))
     assert isinstance(other, Fact)
     changed = memory.propose_change(w.conn, M1, number, other, health=False, now=NOW)
     assert hidden() and "Regenbogen" not in leaves(w, "Fest im Regenbogen")
@@ -1554,7 +1650,7 @@ def test_no_piece_of_a_confirmed_name_leaves(w: World, names: Iterator[str], at_
     """A property, not a list of cases: whatever the name looks like, no piece with two words that say something."""
     read = tried = 0
     for name in dict.fromkeys(names):
-        reading = answer("institutions", name, TODAY)
+        reading = answer_to("institutions", name, TODAY)
         if isinstance(reading, Hint) or len(got(reading)) > 1:
             continue  # refused, or "und" separates two of them
         (kita,) = got(reading)
@@ -1629,8 +1725,8 @@ def test_every_sentence_gives_the_second_names(text: str, want: list[Fact]) -> N
 
 
 def test_the_answers_give_the_second_names_too() -> None:
-    assert got(answer("animals", DOG.name, TODAY)) == [DOG]
-    assert got(answer("address", "Haus Kirche Straße 5, 12345 Bad Haus Neustadt", TODAY)) == [ROAD, CITY]
+    assert got(answer_to("animals", DOG.name, TODAY)) == [DOG]
+    assert got(answer_to("address", "Haus Kirche Straße 5, 12345 Bad Haus Neustadt", TODAY)) == [ROAD, CITY]
 
 
 def test_only_persons_and_circumstances_are_built_without_second_names() -> None:
@@ -1653,7 +1749,7 @@ def test_only_persons_and_circumstances_are_built_without_second_names() -> None
     ],
 )
 def test_the_second_names(name: str, second: tuple[str, ...]) -> None:
-    assert got(answer("institutions", name, TODAY)) == [Fact("institution", name, second)]
+    assert got(answer_to("institutions", name, TODAY)) == [Fact("institution", name, second)]
 
 
 def test_the_limit_of_the_second_names_is_the_one_of_the_memory(w: World) -> None:
@@ -1666,7 +1762,7 @@ def test_the_limit_of_the_second_names_is_the_one_of_the_memory(w: World) -> Non
 def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
     """No name fails because of its second names: the pairs come first, then the longer pieces while there is room."""
     assert len(LONGEST) == chat_facts.MAX_NAME
-    (kita,) = got(answer("institutions", LONGEST, TODAY))
+    (kita,) = got(answer_to("institutions", LONGEST, TODAY))
     assert isinstance(kita, Fact)
     words = LONGEST.removeprefix("Kita ").split("-")
     pairs = [f"{a}-{b}" for a, b in pairwise(words)]
@@ -1681,11 +1777,85 @@ def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
 
 
 def test_the_parent_reads_only_the_name_as_typed() -> None:
-    (kita,) = got(answer("institutions", "Kita Haus für Kinder in Neustadt", TODAY))
+    (kita,) = got(answer_to("institutions", "Kita Haus für Kinder in Neustadt", TODAY))
     assert isinstance(kita, Fact) and kita.nicknames
-    assert describe(kita, health=False, today=TODAY) == "Eure Kita heißt „Haus für Kinder in Neustadt“."
+    assert describe(kita, health=False, today=TODAY) == "Eure Einrichtung: „Kita Haus für Kinder in Neustadt“."
 
 
 @pytest.mark.parametrize("text", ["Schule", "Grundschule", "Unsere Schule heißt Grundschule"])
 def test_a_noun_alone_is_no_name(text: str) -> None:
-    assert isinstance(answer("institutions", text, TODAY), Hint)
+    assert isinstance(answer_to("institutions", text, TODAY), Hint)
+
+
+# ---- a question shows everything that its yes stores ----------------------------------------------------------------
+
+_DAYS = (date(2020, 4, 3), date(2021, 6, 5))
+_FACT_VALUES: dict[str, tuple[object, ...]] = {
+    "kind": ("animal", "place", "institution", "practice", "person"),
+    "name": ("Filou", "Minka"),
+    "nicknames": ((), ("Miez",), ("Oma Filou",), ("Miez", "Mauz"), ("Oma Filou", "Miez")),
+    "born_on": (None, *_DAYS),
+    "foot_length_mm": (None, 168, 170),
+    "foot_width_mm": (None, 64, 66),
+    "shoe_size": (None, 27, 28),
+    "measured_on": (None, *_DAYS),
+}
+_RHYTHM_VALUES: dict[str, tuple[object, ...]] = {
+    "text": ("Papiermüll", "Biomüll"),
+    "first_on": tuple(TODAY + timedelta(n) for n in (1, 2, 8, 31, 62)),
+    "every": (1, 2, 12),
+    "unit": ("week", "month"),
+    "lead_days": (0, 1, 6, 7, 8, 14),
+    "at": (None, time(18), time(18, 30)),
+}
+_STOCK_VALUES: dict[str, tuple[object, ...]] = {
+    "label": ("Futter", "Windeln"),
+    "amount": (4000, 4001, 4010),
+    "counted_on": (TODAY, *_DAYS),
+    "per_day": (200, 205),
+    "lead_days": (2, 3),
+    "buffer_days": (2, 3),
+}
+
+
+def _all_of(cls: type, values: dict[str, tuple[object, ...]]) -> list[Fact | Rhythm | Stock]:
+    assert set(values) | {"role"} >= {f.name for f in dataclasses.fields(cls)}, "a field nobody shows"
+    return [cls(**dict(zip(values, row, strict=True))) for row in itertools.product(*values.values())]
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_m5_no_two_entries_have_the_same_question(own: bool) -> None:
+    facts = [f for f in _all_of(Fact, _FACT_VALUES) if isinstance(f, Fact)]
+    roles: tuple[Literal["child", "parent", "relative", "other"], ...] = ("child", "parent", "relative", "other")
+    facts = [dataclasses.replace(f, role=role) for f in facts for role in (roles if f.kind == "person" else (None,))]
+    facts += [Fact("circumstance", name) for name in ("Filou", "Minka")]
+    entries = [*facts, *_all_of(Rhythm, _RHYTHM_VALUES), *_all_of(Stock, _STOCK_VALUES)]
+    shown = {describe(e, health=False, today=TODAY, own=own) for e in entries}
+    assert len(shown) == len(entries) > 10_000
+
+
+def test_every_hint_knows_what_it_asks_for() -> None:
+    """`chat_family` takes from the topic whether the next message may be a name."""
+    no_names = {"paper", "food", "circumstances"}
+    hints: list[object] = [chat_facts._sentence_hint(kind) for kind in cli_text.SENTENCE_HINTS]
+    hints += [answer_to(topic, "x" * 201, TODAY) for topic in TOPICS]
+    hints.append(chat_facts.how_to_tell())
+    for shown in hints:
+        assert isinstance(shown, Hint)
+        asks = re.search(r"heißt …|Namen|… hat|Oma …|: … 0|Straße", shown.text) is not None
+        assert asks is (shown.topic not in no_names) or shown.topic in ("shoe", "birthday"), shown.text
+
+
+def test_m5_only_the_parts_of_the_name_are_not_shown() -> None:
+    """They follow from the name. Every other second name stands in the question."""
+    (kita,) = got(answer_to("institutions", "Kita Sonnenschein", TODAY))
+    assert isinstance(kita, Fact) and kita.nicknames == ("Sonnenschein",)
+    plain = "Eure Einrichtung: „Kita Sonnenschein“."
+    assert describe(kita, health=False, today=TODAY) == plain
+    more = replace(kita, nicknames=("Sonnenschein", "Sonne"))
+    assert describe(more, health=False, today=TODAY) == f"{plain[:-1]}, auch „Sonnenschein“ und „Sonne“."
+
+
+def test_m5_the_note_about_health_is_shown_wherever_it_is_not_plain() -> None:
+    for content in (Fact("animal", "Filou"), Fact("person", "Mia", role="child"), Fact("place", "Lange Reihe")):
+        assert describe(content, health=True, today=TODAY).endswith(cli_text.NEVER_SENT_NOTE)

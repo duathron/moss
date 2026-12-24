@@ -19,7 +19,7 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       UV_PYTHON: "3.14"
       # one process, fixed order: a failure that depends on the order of the tests can hide between parallel workers

@@ -9,7 +9,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Final, Literal, NamedTuple
 
 from moss import state
@@ -33,6 +33,10 @@ AWAITING_SECONDS: Final = (
 )
 QUIET_START: Final = time(23, 0)  # decision E5: nothing is sent unasked from QUIET_START (included) to QUIET_END
 QUIET_END: Final = time(6, 0)
+MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
+EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
+BEFORE_WEEK: Final = time(17, 0)  # on the day of a weekly briefing: new check-ups, and the outlook begins
+LAST_CALL: Final = time(17, 55)  # no call to Claude begins later, so the briefing is never late
 NUDGE_AFTER_SECONDS: Final = 1800
 NUDGE_GAP_SECONDS: Final = 1800
 NUDGE_MAX_PER_DAY: Final = 3
@@ -131,6 +135,32 @@ def in_quiet_hours(at: int) -> bool:
     """Decision E5: is the Berlin wall clock at `at` (Unix seconds) inside the quiet window?"""
     wall = datetime.fromtimestamp(at, TZ).time()
     return wall >= QUIET_START or wall < QUIET_END
+
+
+def briefing_due(kind: Literal["daily", "weekly"], at: datetime, last: date | None) -> bool:
+    """Is a briefing due at this Berlin time? `last` is the day of the last one, from its marker.
+
+    A missed day is not caught up. A missed Sunday is, on Monday to Wednesday evening. A day after today comes from a
+    clock that ran ahead and must not hold anything back.
+    """
+    today, evening = at.date(), at.time() >= EVENING
+    if kind == "daily":
+        return MORNING <= at.time() and not evening and last != today
+    if not evening:
+        return False
+    if today.isoweekday() == 7:
+        return last != today
+    return today.isoweekday() <= 3 and last is not None and last < today - timedelta(days=today.isoweekday())
+
+
+def is_of_this_week(day: date | None, today: date) -> bool:
+    """Is it the last Sunday or later? Today counts, a day after it (a clock that ran ahead) does not."""
+    return day is not None and today - timedelta(days=today.isoweekday() % 7) <= day <= today
+
+
+def outlook_due(at: datetime, last: date | None) -> bool:
+    """May the outlook begin, on a day with a weekly briefing? `last` is the day the last one began."""
+    return BEFORE_WEEK <= at.time() <= LAST_CALL and not is_of_this_week(last, at.date())
 
 
 def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:

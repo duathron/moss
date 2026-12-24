@@ -192,7 +192,7 @@
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nmoss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nmoss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen\nRuhe: Pause (2 Stunden), Weiter beendet sie\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ]
   ],
@@ -419,19 +419,19 @@
    [
     [
      true,
-     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen\nRuhe: Pause (2 Stunden), Weiter beendet sie\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ],
    [
     [
      true,
-     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen\nRuhe: Pause (2 Stunden), Weiter beendet sie\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ],
    [
     [
      true,
-     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen\nRuhe: Pause (2 Stunden), Weiter beendet sie\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ]
   ],
@@ -588,19 +588,19 @@
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet.\nWie heißt du? Am besten mit Nachnamen."
     ]
    ],
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "„Danke“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. Stimmt der Name wirklich, schreib: Ich heiße Danke"
     ]
    ],
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das kann ich nicht als Namen lesen. Schreib nur den Vornamen und den Nachnamen. Oder: Überspringen"
     ]
    ]
   ],
@@ -726,7 +726,7 @@
    [
     [
      true,
-     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nErinnerung: Erinnere mich morgen um 15 Uhr an den Zahnarzt. Ich frage nach, du antwortest ja oder nein.\nErledigt: Erinnerung abhaken. Später: nach 30 Minuten noch einmal, oder zum Beispiel: später 2 h.\nPause oder Stopp: 2 Stunden keine Erinnerungen. Weiter: Pause beenden.\nHilfe: diese Übersicht."
+     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen\nRuhe: Pause (2 Stunden), Weiter beendet sie\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ]
   ],
@@ -742,7 +742,7 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. Mit Fragen lerne ich eure Familie kennen.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
     ]
    ]
   ],
@@ -758,7 +758,7 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nErinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. Mit Fragen lerne ich eure Familie kennen.\nErinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
     ]
    ],
    [
@@ -786,7 +786,7 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Ich speichere nichts ohne deine Bestätigung.\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. Mit Fragen lerne ich eure Familie kennen.\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
     ]
    ],
    [

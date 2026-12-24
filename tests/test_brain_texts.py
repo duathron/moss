@@ -100,7 +100,7 @@ def test_f16_each_reason_of_the_door(w: World, reason: Any) -> None:
         ("Wer krank ist, bleibt zu Hause. " + "Bitte bringt einen Kuchen mit. " * 9, LETTER),
         ("👍", UNKNOWN),
         ("Hallo <think>pause</think>", UNKNOWN),
-        ("Kuchen " * 600, UNKNOWN),
+        ("Kuchen " * 600, f"{UNKNOWN}\nSoll ich aus dem Text einen Plan machen, dann schreib: plane das"),
     ],
 )
 def test_f16_f3_what_the_filter_or_the_length_stops(w: World, message: str, reply: str) -> None:
@@ -252,10 +252,10 @@ def test_f17_the_notice_stands_in_the_help_and_the_first_hello_with_every_access
     goes_out = access  # thinking may send without the release for understanding
     hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n{NOTICE}" if goes_out else ""
     try:
-        first = say(world, "xyz", unclear, **given)
+        first = say(world, "Das geht so", unclear, **given)
         assert first == hello + (f"{NOTICE}\n" if goes_out else "") + UNKNOWN
         assert say(world, "Hilfe", **given, delay=1) == cli_text.HELP_TEXT + tail
-        assert say(world, "xyz", unclear, **given, delay=2) == UNKNOWN
+        assert say(world, "Das geht so", unclear, **given, delay=2) == UNKNOWN
     finally:
         world.close()
 

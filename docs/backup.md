@@ -2,40 +2,58 @@
 
 `moss.backup` writes the running database into one encrypted file. The device holds only the public key and can only
 lock. Opening a backup takes the private key, which lies in your password manager and nowhere else: without it every
-backup is worthless. Both the Mac and the Pi need GnuPG (`brew install gnupg`, `sudo apt install gnupg`).
+backup is worthless.
 
 Not in a backup: the key of the API, other files of `~/.config/moss`, logs. All commands run in the folder of the
-repo. The three names used below; the example is the invented family of the README:
+repo. The names used below; the example is the invented family of the README. Type this block in every new window:
 
 ```sh
 D=~/moss-probe
 B=~/moss-backup
 K=~/moss-backup-public.asc
-mkdir -p -m 700 "$B"
+mkdir -p -m 700 "$D" "$B"
+```
+
+**For steps 1 and 3 open a terminal window of its own**, never one in which an AI agent runs: it would see the private
+key. Both need GnuPG. If this prints no version, install it first (`brew install gnupg`, `sudo apt install gnupg`):
+
+```sh
+gpg --version
 ```
 
 ## 1. Make the key pair, once
 
-On the computer with your password manager, not on the Pi. The last command shows the private key, about 15 lines:
+On the Mac with your password manager, not on the Pi. The private key goes to the clipboard and is never shown:
 
 ```sh
-export GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)"
-gpg --batch --passphrase '' --quick-generate-key moss-backup default default never
-gpg --armor --export moss-backup > "$K"
-chmod 600 "$K"
-gpg --armor --export-secret-keys moss-backup
+GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME &&
+gpg --batch --passphrase '' --quick-generate-key moss-backup default default never &&
+gpg --armor --export moss-backup > "$K" && chmod 600 "$K" &&
+gpg --armor --export-secret-keys moss-backup | pbcopy
 ```
 
-Save all of it, with the lines `BEGIN` and `END`, as a note in the password manager. Then remove it from the computer:
+Paste it as a note into the password manager: about 15 lines, with the lines `BEGIN` and `END`. Then do **Remove the
+key** below. Copy the file `$K` to the device that runs moss. It is not secret, but nobody else may change it. Do
+steps 2 and 3 once before moss gets real data: only that shows that the note is right.
+
+### Remove the key
+
+After step 1 and after every restore. Leave out the first line on the Pi:
 
 ```sh
-gpgconf --kill all
-rm -r "$GNUPGHOME"
+pbcopy < /dev/null
+```
+
+```sh
+case "$GNUPGHOME" in */moss-key.*) gpgconf --kill all && rm -r "$GNUPGHOME" ;; esac
 unset GNUPGHOME
+gpg -K moss-backup
+ls -A /tmp /dev/shm | grep moss-key
 ```
 
-Copy the file `$K` to the device that runs moss. It is not secret, but nobody else may change it. Then do steps 2 and 3
-once before moss gets real data: only that shows that the note in the password manager is right.
+The last two must find nothing: `No secret key` (`Kein geheimer Schlüssel`), and no line with `moss-key`. That
+`/dev/shm` does not exist on the Mac is fine. If `gpg -K` shows a key, it went into your normal
+keyring: `gpg --delete-secret-keys moss-backup`. If a folder is shown, delete it with `rm -r`. Then close the window.
 
 ## 2. Back up
 
@@ -45,29 +63,41 @@ moss may go on running:
 uv run python -m moss.backup make --db "$D/moss.db" --to "$B" --key "$K"
 ```
 
-After each good backup, backups older than 14 days are deleted, but never the last three. So something you had moss
-forget is in no new backup, but stays in the older ones for 14 days, or longer when no new ones are made.
+It says how many members, entries and reminders are in the backup. After a good one, backups older than 14 days are
+deleted, but never the last three. So something you had moss forget is in no new backup, but stays in the older ones
+for 14 days, or longer when no new ones are made. Nothing is deleted when moss cannot read all entries, or when a file
+in the folder is dated in the future; set the clock right or move that file away.
 
 ## 3. Get a backup back
 
-This writes a new file and never over an old one. After `gpg --import` paste the note, then press Return and Ctrl-D.
-On the Pi write `/dev/shm` instead of `/tmp`: that is memory, not the card.
+This writes a new file and never over an old one. First the private key. **On the Mac** copy the note, then:
 
 ```sh
-export GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)"
-gpg --import
+GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME && pbpaste | gpg --import
 ```
+
+**On the Pi** paste the note only after `Paste now` appears in a line of its own, then press Return and Ctrl-D. You see
+nothing of it. `/dev/shm` is memory, not the card. If that line does not come, do not paste:
+
+```sh
+GNUPGHOME="$(mktemp -d /dev/shm/moss-key.XXXXXX)" && export GNUPGHOME && stty -echo &&
+echo 'Paste now' && cat > "$GNUPGHOME/note" && gpg --import "$GNUPGHOME/note"; stty echo
+```
+
+Then, on both, the newest backup (for another one write its name instead of the `$(…)`):
 
 ```sh
 uv run python -m moss.backup restore --from "$(ls "$B"/moss-*.db.gpg | tail -n 1)" --to "$D/restored.db"
-gpgconf --kill all
-rm -r "$GNUPGHOME"
-unset GNUPGHOME
 ```
 
-It takes the newest backup and says how many members, entries and reminders are in it. The new file is not encrypted.
-If this was only a test, delete it: `rm "$D/restored.db"`. If there is no database at all, as on a new device, restore
-right to `"$D/moss.db"`; then you are done.
+Now **Remove the key** (step 1), also when it failed. **Compare the day and the numbers it printed with what you
+expect.** A backup is not signed: whoever can write to the folder and has the public key could put a false one there.
+If the day is missing or wrong, or the numbers do not fit, do not go on.
+
+The new file is not encrypted. If this was only a test, delete it: `rm "$D/restored.db"`. If the command was killed, a
+part of the database may lie there as `restored.db.part`, not encrypted, and the next try says that the target exists:
+`rm "$D/restored.db.part"`. If there is no database at all, as on a new device, restore right to `"$D/moss.db"`; then
+you are done.
 
 ## 4. Swap it in
 
@@ -78,5 +108,32 @@ uv run python -m moss.backup swap --new "$D/restored.db" --db "$D/moss.db"
 ```
 
 It refuses while moss has the database open, but it cannot yet keep moss from starting at that very moment. The old
-database stays beside the new one as `moss.db.alt-…`, not encrypted; delete it when you no longer need it. Everything
-since the backup is missing, what you had moss forget since then is back, and a reminder may come a second time.
+database stays beside the new one as `moss.db.alt-…`, not encrypted. When you no longer need it, delete it with the
+files that belong to it: `rm "$D"/moss.db.alt-*`. Everything since the backup is missing, what you had moss forget
+since then is back, and a reminder may come a second time.
+
+### If the swap was interrupted
+
+After a power cut in that moment moss says `database missing` or `database file unusable`, or `restored.db` is still
+there beside a new `moss.db.alt-…`. Nothing is lost. Do not start moss, do not rename or delete anything by hand:
+
+- `moss.db.alt-…` is the old database, `restored.db` the new one. Early on, one file can have two names.
+- `moss.db-wal` belongs to the **old** database and can hold its newest entries. It must lie beside it under the same
+  name: `moss.db.alt-…-wal`. Beside the new database it would do harm.
+
+This finishes the swap from every such state and does nothing when there was none:
+
+```sh
+OLD="$(ls -d "$D"/moss.db.alt-*Z | tail -n 1)"
+if test "$D/moss.db" -ef "$D/restored.db"; then
+  rm "$D/restored.db"
+elif test -e "$OLD" && test -e "$D/restored.db" && { test ! -e "$D/moss.db" || test "$D/moss.db" -ef "$OLD"; }; then
+  for s in "" -wal -shm -journal; do
+    test ! -e "$D/moss.db$s" || test -e "$OLD$s" || ln "$D/moss.db$s" "$OLD$s"
+    test ! "$D/moss.db$s" -ef "$OLD$s" || rm "$D/moss.db$s"
+  done
+  ln "$D/restored.db" "$D/moss.db" && rm "$D/restored.db"
+fi
+```
+
+If you want the old database back, now or after any swap, swap once more: `--new "$OLD"` instead of the restored file.

@@ -26,6 +26,7 @@ GPG_PLACES: Final = ("/opt/homebrew/bin/gpg", "/usr/bin/gpg")  # Homebrew on the
 GPG_SECONDS: Final = 300
 KEEP: Final = timedelta(days=14)
 KEEP_LAST: Final = 3
+MAX_IMAGE: Final = 200_000_000  # bytes. A family needs a few million; a hostile file could fill the memory of the Pi
 STAMP: Final = "%Y%m%dT%H%M%SZ"
 OWN: Final = re.compile(r"moss-([0-9]{8}T[0-9]{6}Z)\.db\.gpg(\.part)?")  # `.part`: left by a run that was killed
 SIDECARS: Final = ("-wal", "-shm", "-journal")
@@ -84,13 +85,13 @@ def _opened(image: bytes) -> Iterator[sqlite3.Connection]:
         yield conn
 
 
-def numbers_in(image: bytes) -> str:
-    """How much is in it, read as moss reads it: so this moss can also use what comes back."""
+def numbers_in(image: bytes) -> str | None:
+    """How much is in it, read as moss reads it. None when moss cannot read all of it. Refuses a damaged database."""
     with _opened(image) as conn:
-        store.migrate(conn)  # only this copy in memory; the file gets it when moss opens it
-        members = [number for (number,) in conn.execute("SELECT id FROM member")]
-        (reminders,) = conn.execute("SELECT count(*) FROM reminder").fetchone()
         try:
+            store.migrate(conn)  # only this copy in memory; the file gets it when moss opens it
+            members = [number for (number,) in conn.execute("SELECT id FROM member")]
+            (reminders,) = conn.execute("SELECT count(*) FROM reminder").fetchone()
             entries = {
                 e.id
                 for viewer in (memory.SHARED, *members)  # a private one is seen only by its own parent
@@ -98,8 +99,8 @@ def numbers_in(image: bytes) -> str:
                 for status in get_args(memory.Status)
                 for e in memory.entries(conn, viewer, kind, status)
             }
-        except TypeError, ValueError:  # the head of an entry without its content, or a content that is none
-            raise store.StoreError("database damaged") from None
+        except Exception:  # whatever it is, a backup with one bad entry is better than none
+            return None
     return f"{len(members)} Mitglieder, {len(entries)} Einträge, {reminders} Erinnerungen"
 
 
@@ -146,12 +147,14 @@ def seal(image: bytes, key: Path) -> bytes:
 
 
 def unseal(sealed: bytes) -> bytes:
-    status, image, words = _gpg(["--decrypt"], sealed)
+    # `error`: a file that wants a passphrase is none of ours, so nobody is asked for one
+    args = ["--pinentry-mode", "error", "--max-output", str(MAX_IMAGE), "--decrypt"]
+    status, image, words = _gpg(args, sealed)
     if status == 0 and "DECRYPTION_OKAY" in words:
         return image
     if "NO_SECKEY" in words:
         raise BackupError("Der private Schlüssel zu dieser Sicherung fehlt.")
-    raise BackupError("Die Sicherung ist beschädigt oder verändert.")
+    raise BackupError("Die Sicherung ist beschädigt, verändert oder zu groß.")
 
 
 # ---- files -------------------------------------------------------------------------------------------------------
@@ -199,11 +202,16 @@ def _made_at(name: str) -> datetime | None:
         return None
 
 
-def clear(folder: Path, now: datetime) -> int:
-    """Delete own files older than 14 days, but never the last three backups. How many it deleted."""
+def clear(folder: Path, now: datetime) -> int | None:
+    """Delete own files older than 14 days, but never the last three backups. How many it deleted.
+
+    None, and nothing deleted, when one is dated after now: the clock is wrong or was, so no age counts.
+    """
     with os.scandir(folder) as found:
         names = [entry.name for entry in found if entry.is_file(follow_symlinks=False)]
     own = sorted(((at, name) for name in names if (at := _made_at(name)) is not None), reverse=True)
+    if own and own[0][0] > now:
+        return None
     last = [name for _, name in own if not name.endswith(".part")][:KEEP_LAST]
     old = [name for at, name in own if at < now - KEEP and name not in last]
     for name in old:
@@ -219,25 +227,33 @@ def make(db: Path, folder: Path, key: Path, now: datetime) -> str:
     if not folder.is_dir():
         raise BackupError("Den Ordner für die Sicherungen gibt es nicht.")
     image = image_of(db)
-    with _opened(image):  # what gets the name is whole
-        pass
+    numbers = numbers_in(image)
     path = folder / f"moss-{now.astimezone(UTC).strftime(STAMP)}.db.gpg"
     _write_new(path, seal(image, key), os.rename)  # no hard link: a stick may not know them
+    done = f"Gesichert: {path.name}"
+    if numbers is None:
+        raise BackupError(f"{done}, aber moss kann nicht alles darin lesen, darum bleiben alle alten liegen.")
+    if len(image) > MAX_IMAGE:
+        raise BackupError(f"{done}, aber sie ist größer, als `restore` annimmt, darum bleiben alle alten liegen.")
     try:
         cleared = clear(folder, now)
     except OSError:
-        raise BackupError(f"Gesichert: {path.name}. Alte Sicherungen ließen sich nicht löschen.") from None
-    return f"Gesichert: {path.name}. Alte gelöscht: {cleared}."
+        raise BackupError(f"{done}. {numbers}. Alte Sicherungen ließen sich nicht löschen.") from None
+    if cleared is None:
+        return f"{done}. {numbers}. Nichts gelöscht: Eine Datei trägt einen Tag in der Zukunft. Stimmt die Uhr?"
+    return f"{done}. {numbers}. Alte gelöscht: {cleared}."
 
 
-def restore(source: Path, target: Path) -> str:
+def restore(source: Path, target: Path, now: datetime) -> str:
     store._check_dir(target.parent)
     if any(os.path.lexists(f"{target}{suffix}") for suffix in ("", ".part", *SIDECARS)):
         raise BackupError("Das Ziel gibt es schon. Ich überschreibe nichts, bitte einen neuen Namen nehmen.")
-    image = unseal(source.read_bytes())
-    numbers = numbers_in(image)
-    _write_new(target, image, _move)
     at = _made_at(source.name)
+    if at is not None and at > now + timedelta(days=1):
+        raise BackupError("Die Sicherung trägt einen Tag in der Zukunft. Die Uhr war falsch, oder sie ist nicht echt.")
+    image = unseal(source.read_bytes())
+    numbers = numbers_in(image) or "Achtung: moss kann nicht alles darin lesen"
+    _write_new(target, image, _move)
     day = "" if at is None else f"Sicherung vom {at.astimezone(TZ):%d.%m.%Y}. "
     return f"Zurückgeholt: {target.name}. {day}{numbers}."
 
@@ -316,7 +332,7 @@ def main() -> int:
         if args.command == "make":
             line = make(args.db, args.to, args.key, now)
         elif args.command == "restore":
-            line = restore(args.source, args.to)
+            line = restore(args.source, args.to, now)
         else:
             line = swap(args.new, args.db, now)
     except BackupError as exc:

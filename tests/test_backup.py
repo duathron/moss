@@ -7,6 +7,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,7 +30,7 @@ class Keys(NamedTuple):
     home: Path  # GNUPGHOME with the private key
     public: Path
     private: Path
-    empty: Path  # a GNUPGHOME without any key
+    empty: Path  # a GNUPGHOME without any key; its question for a passphrase only leaves the file `asked`
 
 
 @pytest.fixture(scope="session")
@@ -51,6 +52,10 @@ def keys() -> Iterator[Keys]:
             k.private.write_bytes(gpg("--armor", "--export-secret-keys", "moss-probe"))
             for file in (k.public, k.private):
                 file.chmod(0o600)
+            ask = folder / "pinentry"
+            ask.write_text(f"#!/bin/sh\ntouch '{folder}/asked'\nexit 1\n")
+            ask.chmod(0o700)
+            (k.empty / "gpg-agent.conf").write_text(f"pinentry-program {ask}\n")
             yield k
         finally:
             for home in (k.home, k.empty):
@@ -110,7 +115,7 @@ def test_there_and_back_through_the_real_entry(w: World, keys: Keys) -> None:
     rc, line, err = run("make", "--db", w.path, "--to", out(w), "--key", keys.public)
     assert (rc, err) == (0, "")
     (sealed,) = out(w).iterdir()
-    assert line == (f"Gesichert: {sealed.name}. Alte gelöscht: 0.\n")
+    assert line == (f"Gesichert: {sealed.name}. 2 Mitglieder, 2 Einträge, 1 Erinnerungen. Alte gelöscht: 0.\n")
     assert sealed.stat().st_mode & 0o777 == 0o600
     new = w.path.with_name("neu.db")
     rc, line, err = run("restore", "--from", sealed, "--to", new, gnupghome=keys.home)
@@ -299,6 +304,60 @@ def test_b5_gpg_is_missing(w: World, tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert listing(out(w)) == before
 
 
+@needs_gpg
+def test_b5_an_entry_that_moss_cannot_read(w: World, keys: Keys) -> None:
+    """The backup is kept and can be brought back, but it never takes the place of an older one."""
+    before = with_old(w)
+    w.conn.execute("PRAGMA foreign_keys = OFF")
+    w.conn.execute("DELETE FROM plan WHERE entry_id = 1")  # the head of an entry without its content
+    rc, line, err = run("make", "--db", w.path, "--to", out(w), "--key", keys.public)
+    (name,) = listing(out(w)).keys() - before.keys()
+    assert (rc, line) == (3, "")
+    assert err == (
+        f"moss-backup: Gesichert: {name}, aber moss kann nicht alles darin lesen, darum bleiben alle alten liegen.\n"
+    )
+    assert before.items() <= listing(out(w)).items()
+    new = w.path.with_name("neu.db")
+    rc, line, err = run("restore", "--from", out(w) / name, "--to", new, gnupghome=keys.home)
+    assert (rc, err) == (0, "")
+    assert line.endswith(". Achtung: moss kann nicht alles darin lesen.\n")
+    conn = sqlite3.connect(new)
+    assert conn.execute("SELECT count(*) FROM plan").fetchone() == (1,)  # the other one is there
+    conn.close()
+
+
+def test_b5_the_copy_is_looked_at_once_more(w: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = with_old(w)
+    image = bytearray(backup.image_of(w.path))
+    image[4096 * 3 : 4096 * 3 + 200] = b"\xff" * 200
+    monkeypatch.setattr(backup, "image_of", lambda _: bytes(image))
+    with pytest.raises((StoreError, sqlite3.Error)):
+        backup.make(w.path, out(w), some_public_key(tmp_path), NOW)
+    assert listing(out(w)) == before
+
+
+@needs_gpg
+def test_b5_a_second_one_in_the_same_second(w: World, keys: Keys) -> None:
+    backup.make(w.path, out(w), keys.public, NOW)
+    before = listing(out(w))
+    with pytest.raises(FileExistsError):
+        backup.make(w.path, out(w), keys.public, NOW)
+    assert listing(out(w)) == before
+
+
+def test_b1_the_copy_is_made_in_one_transaction(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    class Watched(sqlite3.Connection):
+        def backup(self, *args: object, **options: object) -> None:
+            seen.append(self.in_transaction)
+            super().backup(*args, **options)
+
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, factory=Watched))
+    backup.image_of(w.path)
+    assert seen == [True]
+
+
 # ---- the key
 
 
@@ -360,6 +419,33 @@ def test_b6_a_good_backup_clears(w: World, keys: Keys) -> None:
     assert sorted(listing(out(w))) == [*OLD[-2:], NAME]
 
 
+FUTURE = "moss-20990101T000000Z.db.gpg"
+
+
+@needs_gpg
+def test_b6_with_a_file_from_the_future_nothing_is_cleared(w: World, keys: Keys) -> None:
+    (out(w) / FUTURE).write_bytes(b"neu")
+    before = with_old(w)
+    rc, line, err = run("make", "--db", w.path, "--to", out(w), "--key", keys.public)
+    assert (rc, err) == (0, "")
+    assert line.endswith(". Nichts gelöscht: Eine Datei trägt einen Tag in der Zukunft. Stimmt die Uhr?\n")
+    assert before.items() <= listing(out(w)).items() and len(listing(out(w))) == len(before) + 1
+
+
+@needs_gpg
+def test_b8_a_backup_from_the_future_is_refused(w: World, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    backup.make(w.path, out(w), keys.public, NOW)
+    (out(w) / FUTURE).write_bytes((out(w) / NAME).read_bytes())
+    new = w.path.with_name("neu.db")
+    rc, line, err = run("restore", "--from", out(w) / FUTURE, "--to", new, gnupghome=keys.home)
+    assert (rc, line) == (3, "") and "trägt einen Tag in der Zukunft" in err
+    assert not new.exists()
+    monkeypatch.setenv("GNUPGHOME", str(keys.home))
+    with pytest.raises(BackupError, match="in der Zukunft"):
+        backup.restore(out(w) / NAME, new, NOW - timedelta(hours=25))
+    assert backup.restore(out(w) / NAME, new, NOW - timedelta(hours=23)).startswith("Zurückgeholt")
+
+
 # ---- B7: nothing is ever written over
 
 
@@ -369,7 +455,7 @@ def test_b7_restore_refuses_a_name_in_use(w: World, taken: str, monkeypatch: pyt
     (w.path.parent / taken).write_bytes(b"da")
     before = listing(w.path.parent)
     with pytest.raises(BackupError, match="überschreibe nichts"):
-        backup.restore(w.path, w.path.with_name("neu.db"))
+        backup.restore(w.path, w.path.with_name("neu.db"), NOW)
     assert listing(w.path.parent).keys() == before.keys()
     assert (w.path.parent / taken).read_bytes() == b"da"
 
@@ -432,7 +518,55 @@ def test_b7_swap_refuses_a_new_file_that_is_no_database(w: World) -> None:
     assert listing(w.path.parent) == before
 
 
-# ---- B8: three ways a backup is no good
+def test_b7_swap_refuses_a_new_file_that_is_in_use(w: World) -> None:
+    new = restored(w)
+    w.close()
+    other = open_store(new, create=False)
+    before = {p.name for p in w.path.parent.iterdir()}
+    rc, line, err = run("swap", "--new", new, "--db", w.path)
+    assert (rc, line) == (3, "")
+    assert err == "moss-backup: Die neue Datei ist noch in Benutzung. Nichts geändert.\n"
+    assert {p.name for p in w.path.parent.iterdir()} == before
+    other.close()
+
+
+# ---- B8: ways a backup is no good
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["printf half; printf '[GNUPG:] DECRYPTION_OKAY\\n' >&2; exit 2", "printf half"],  # one sign of the two each
+)
+def test_b8_gpg_must_say_twice_that_all_is_well(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    fake_gpg(tmp_path, monkeypatch, script)
+    with pytest.raises(BackupError, match="beschädigt"):
+        backup.unseal(b"x")
+
+
+@needs_gpg
+def test_b8_more_than_the_limit_is_not_unpacked(w: World, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GNUPGHOME", str(keys.home))
+    monkeypatch.setattr(backup, "MAX_IMAGE", 1_000_000)
+    assert len(backup.unseal(backup.seal(b"x" * 1_000_000, keys.public))) == 1_000_000
+    with pytest.raises(BackupError, match="zu groß"):
+        backup.unseal(backup.seal(b"x" * 1_000_001, keys.public))
+    # `make` must not let such a one take the place of those that still come back
+    before = with_old(w)
+    monkeypatch.setattr(backup, "MAX_IMAGE", 1000)
+    with pytest.raises(BackupError, match="größer, als `restore` annimmt"):
+        backup.make(w.path, out(w), keys.public, NOW)
+    assert listing(out(w)).keys() - before.keys() == {NAME} and before.items() <= listing(out(w)).items()
+
+
+@needs_gpg
+def test_b8_a_file_with_a_passphrase_asks_nobody(w: World, keys: Keys) -> None:
+    command = [str(GPG), "--homedir", str(keys.home), "--batch", "--pinentry-mode", "loopback", "--passphrase", "x"]
+    done = subprocess.run([*command, "--symmetric"], input=b"x", capture_output=True, timeout=25, check=True)
+    (out(w) / OLD[0]).write_bytes(done.stdout)
+    new = w.path.with_name("neu.db")
+    rc, _, err = run("restore", "--from", out(w) / OLD[0], "--to", new, gnupghome=keys.empty)
+    assert (rc, new.exists()) == (3, False) and "beschädigt" in err
+    assert not (keys.empty.parent / "asked").exists()
 
 
 @needs_gpg
@@ -443,7 +577,7 @@ def test_b8_wrong_key_changed_file_foreign_database(w: World, keys: Keys) -> Non
     foreign.execute("CREATE TABLE t (x)")
     changed = bytearray(good)
     changed[len(good) // 2] ^= 1
-    broken = "Die Sicherung ist beschädigt oder verändert."
+    broken = "Die Sicherung ist beschädigt, verändert oder zu groß."
     cases = [
         (good, keys.empty, "Der private Schlüssel zu dieser Sicherung fehlt."),
         (bytes(changed), keys.home, broken),
@@ -456,7 +590,7 @@ def test_b8_wrong_key_changed_file_foreign_database(w: World, keys: Keys) -> Non
     foreign.close()
     before = listing(w.path.parent).keys()
     for data, home, sentence in cases:
-        (out(w) / NAME).write_bytes(data)
-        rc, line, err = run("restore", "--from", out(w) / NAME, "--to", w.path.with_name("neu.db"), gnupghome=home)
+        (out(w) / OLD[0]).write_bytes(data)
+        rc, line, err = run("restore", "--from", out(w) / OLD[0], "--to", w.path.with_name("neu.db"), gnupghome=home)
         assert (rc, line) == (3, "") and err.endswith(f"{sentence}\n"), (sentence, err)
         assert listing(w.path.parent).keys() == before

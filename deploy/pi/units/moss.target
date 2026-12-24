@@ -1,0 +1,7 @@
+# Everything of moss. Not started at boot: the data area is encrypted, `moss-dienst oeffnen` opens it and starts this.
+[Unit]
+Description=moss
+AssertPathIsMountPoint=/var/lib/moss
+Wants=time-sync.target
+Wants=moss-bruecke.service moss-chat.service
+Wants=moss-kalender.timer moss-sicherung.timer moss-wache.timer

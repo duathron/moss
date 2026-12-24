@@ -116,6 +116,10 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
   Tests and examples use synthetic data only.
 - Changes reach `main` only through a pull request with green CI.
 
+## On a Raspberry Pi
+
+`docs/pi.md` sets moss up on a Raspberry Pi 5: services, encrypted data, nightly backup, the daily commands.
+
 ## Container check
 
 CI runs the container check in its own job `container`, with `main`'s copy of the check against the pull request.

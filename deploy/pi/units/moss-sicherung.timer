@@ -1,0 +1,7 @@
+[Unit]
+Description=moss: Sicherung
+PartOf=moss.target
+
+[Timer]
+OnCalendar=03:30
+Persistent=yes

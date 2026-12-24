@@ -1,0 +1,21 @@
+# signal-cli, options as in docs/signal.md, step 6. It follows XDG_DATA_HOME, not HOME: there lies the Recovery Key.
+[Unit]
+Description=moss: Signal-Bruecke
+After=time-sync.target
+
+[Service]
+Environment=HOME=/var/lib/moss/bruecke
+Environment=XDG_DATA_HOME=/var/lib/moss/bruecke
+BindPaths=/var/lib/moss/bruecke
+# The folder of the socket lies at the top, where only root can put a link in its place.
+BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
+InaccessiblePaths=/var/lib/moss-ausgang
+MemoryMax=1G
+# A socket file left behind by a crash would keep the bridge from starting.
+ExecStartPre=/usr/bin/rm -f /var/lib/moss/chat/.config/moss/signal/socket
+ExecStart=/opt/moss/signal-cli --scrub-log daemon --socket /var/lib/moss/chat/.config/moss/signal/socket \
+    --receive-mode manual --no-receive-stdout --ignore-attachments --ignore-stories --ignore-avatars --ignore-stickers
+Restart=always
+RestartSec=30
+# Together with the chat (9) it must stay under 100, with some air.
+TimeoutStopSec=88

@@ -206,11 +206,12 @@ class Round:
             # what takes several days is told once: on its first morning, or on the next one that has a briefing
             since = today if last is None else min(last + timedelta(days=1), today)
             dates = [a for a in briefing.appointments(self._conn, member, today, today) if a.day >= since]
-            text = briefing.daily_text(self._conn, member, items, today, appointments=dates)
+            unread = briefing.calendar_text(self._conn, member, at)
+            text = briefing.daily_text(self._conn, member, items, today, appointments=dates, unread=unread)
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)
             return
-        if items or dates:
+        if items or dates or unread:
             self.deliver(member, "daily", 0, text, at, lambda sent: self._mark(key, today))
         else:
             self._mark(key, today)
@@ -234,8 +235,9 @@ class Round:
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
             rest, gap = self._outlook(today, int(at.timestamp()))
+            unread = briefing.calendar_text(self._conn, member, at)
             text = briefing.weekly_text(
-                self._conn, member, items, today, appointments=dates, words=words, rest=rest, gap=gap
+                self._conn, member, items, today, appointments=dates, words=words, rest=rest, gap=gap, unread=unread
             )
         except Exception as exc:
             self._say_failed(member, at, exc, over)

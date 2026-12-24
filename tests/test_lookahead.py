@@ -83,6 +83,9 @@ def live(world: World) -> Live:
     return Live(world)
 
 
+JUST_READ = int(datetime(2100, 1, 1, tzinfo=TZ).timestamp())  # at any time of these tests: nothing to complain about
+
+
 @pytest.fixture
 def dates(live: Live) -> Callable[..., None]:
     """What the calendar has: (title, day) in one for both, or in the own one of this parent."""
@@ -92,6 +95,7 @@ def dates(live: Live) -> Callable[..., None]:
         store.allow_calendar(conn, number, f"calendar-{number}", only)
         rows = [(number, d(day).isoformat(), title) for title, day in entries]
         conn.executemany("INSERT INTO appointment (calendar_id, day, title) VALUES (?, ?, ?)", rows)
+        conn.execute("UPDATE calendar SET read_at = ?", (JUST_READ,))
 
     return put
 
@@ -437,7 +441,7 @@ def test_s1_what_is_not_shared_any_more_goes_nowhere(
     live: Live, dates: Callable[..., None], change: Callable[[Live], None], before: str
 ) -> None:
     dates(*FOUR[1:], ("Kinderarzt", "02-12"))
-    live.w.conn.execute("INSERT INTO calendar (id, source_id) VALUES (2, 'calendar-2')")
+    live.w.conn.execute("INSERT INTO calendar (id, source_id, read_at) VALUES (2, 'calendar-2', ?)", (JUST_READ,))
     live.w.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (2, '2027-03-01', 'Straßenfest')")
     claude = Claude(live, None, "answer")  # the first plan fails, so its title waits for the briefing
     last = at(f"{SUNDAY} {before}")

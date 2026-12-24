@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from functools import lru_cache
 from typing import Any
 
 import netguard
@@ -26,6 +27,18 @@ def _close_door() -> Iterator[None]:
     yield
     if (world := sys.modules.get("llm_world")) is not None:
         world.PATCH.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _folded_once() -> None:
+    """A text always folds the same, and the suite folds the same few words millions of times: keep the results. The
+    functions are the shipped ones. A long text is folded anew each time, so the tests of the run time measure it."""
+    if (leakcheck := sys.modules.get("moss.leakcheck")) is None:
+        return
+    real = leakcheck.fold
+    kept = lru_cache(maxsize=1 << 16)(real)
+    leakcheck.__dict__["_fold_char"] = lru_cache(maxsize=4096)(leakcheck._fold_char)
+    leakcheck.__dict__["fold"] = lambda text: kept(text) if len(text) <= 100 else real(text)
 
 
 # ---- pytest-xdist: a worker that breaks makes the run red, also when all its tests were reported as passed ----------

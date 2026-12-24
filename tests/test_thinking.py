@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator, Sequence
 from dataclasses import fields, replace
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from thinking_world import (
     step,
 )
 
-from moss import memory, thinking
+from moss import memory, privacy, thinking
 from moss.memory import Plan, Step
 from moss.privacy import Name
 from moss.prompts import durchdenken, wochenausblick
@@ -864,8 +865,10 @@ ELSE, CLEAR = "jemand anderes", "kein Geschenk"
 
 
 @pytest.mark.parametrize("rule", sorted({c.rule for c in gift_table.cases()}))
-def test_f22_the_table(rule: str) -> None:
+def test_f22_the_table(rule: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Sentence x Claude's answer x parents listed, written by hand; `python tests/gift_table.py` prints the counts."""
+    is_health = lru_cache(maxsize=1 << 14)(privacy.is_health)  # the rows ask it for the same few texts
+    monkeypatch.setattr(privacy, "is_health", lambda text, names: is_health(text, tuple(names)))
     rows = [c for c in gift_table.cases() if c.rule == rule]
     assert [(c.listed, c.claim, c.text) for c in rows if gift_table.got(c) != c.want] == []
     assert {c.want for c in rows} == ({"P"} if rule.startswith("3") else {"P", "S"})  # both ways are in it

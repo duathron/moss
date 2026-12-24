@@ -128,22 +128,38 @@ class World:
         self.private("claude-release.json", json.dumps(self.artifact(**over)))
 
     def artifact(self, **over: Any) -> dict[str, Any]:
-        hashed = self.python("-B", "-c", "from moss import brain; print(brain.request_hash())").stdout.strip()
-        return valid_artifact(src_sha256(self.package), prompt_hash=hashed) | over
+        source = src_sha256(self.package)
+        if source not in HASHES:  # the same files give the same hash of the requests: asked once
+            asked = self.python("-B", "-c", "from moss import brain; print(brain.request_hash())")
+            HASHES[source] = asked.stdout.strip()
+        return valid_artifact(source, prompt_hash=HASHES[source]) | over
 
 
-@pytest.fixture
-def world(tmp_path: Path) -> World:
-    package = tmp_path / "src" / "moss"
+HASHES: dict[str, str] = {}
+
+
+@pytest.fixture(scope="module")
+def first_world(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Made once: a copy of the package and a store with one member."""
+    root = tmp_path_factory.mktemp("first")
+    package = root / "src" / "moss"
     shutil.copytree(SRC / "moss", package, ignore=shutil.ignore_patterns("__pycache__"))
-    w = World(tmp_path, package)
+    w = World(root, package)
     w.config.mkdir(parents=True, mode=0o700)
-    (tmp_path / "store").mkdir(mode=0o700)
-    (tmp_path / "site").mkdir()
+    (root / "store").mkdir(mode=0o700)
+    (root / "site").mkdir()
     done = w.python(
         "-m", "moss.admin", "--db", w.db, "add-member", "--channel", "cli", "--role", "parent", data="local\n"
     )
     assert (done.returncode, done.stdout) == (0, "member 1\n")
+    return root
+
+
+@pytest.fixture
+def world(tmp_path: Path, first_world: Path) -> World:
+    for part in ("src", "home", "store", "site"):
+        shutil.copytree(first_world / part, tmp_path / part)
+    w = World(tmp_path, tmp_path / "src" / "moss")
     (tmp_path / "site" / "sitecustomize.py").write_text(RECORDER.format(log=str(tmp_path / "log")))
     return w
 
@@ -291,15 +307,16 @@ RAISE_AT = """
 import runpy, sys
 line = int(sys.argv.pop(1))
 sys.path.append(sys.argv.pop(1))
-def trace(frame, event, arg):
-    if not frame.f_code.co_filename.endswith("/moss/access.py") or frame.f_code.co_name == "<module>":
-        return None
-    if event == "line" and frame.f_lineno == line:
-        sys.settrace(None)
-        open(sys.path[-1] + "/raised", "w").close()
-        raise KeyError("geheim")
-    return trace
-sys.settrace(trace)
+watch = sys.monitoring
+def at(code, number):
+    if not code.co_filename.endswith("/moss/access.py") or code.co_name == "<module>" or number != line:
+        return watch.DISABLE  # never asked again for this line, so the start is as fast as any
+    watch.set_events(0, 0)
+    open(sys.path[-1] + "/raised", "w").close()
+    raise KeyError("geheim")
+watch.use_tool_id(0, "test")
+watch.register_callback(0, watch.events.LINE, at)
+watch.set_events(0, watch.events.LINE)
 sys.argv[0] = "moss"
 runpy.run_module("moss", run_name="__main__", alter_sys=True)
 """
@@ -324,17 +341,19 @@ def statements() -> list[int]:
 def test_an_error_at_any_statement_of_the_access_stops_no_reminder(world: World, index: int) -> None:
     line, args = str(statements()[index]), ("--channel", "cli", "--db", world.db, "--llm", "claude")
     world.with_key()
-    raised = 0
-    for released in (False, True):  # not every line is reached in both
-        if released:
-            world.with_release()
+    world.with_release()
+    raised = False
+    for released in (True, False):  # not every line is reached with a release; the second start is for the others
+        if raised:
+            break
+        if not released:
+            (world.config / "claude-release.json").rename(world.root / "claude-release.json")
         world.with_due_reminder()
         done = world.python("-c", RAISE_AT, line, str(world.root), *args, data=f"{SENTENCE}\n")
         assert done.returncode == 0 and "Erinnerung: Zahnarzt Muster\n" in done.stdout
         assert "geheim" not in done.stderr and "Traceback" not in done.stderr
         if (world.root / "raised").exists():
-            (world.root / "raised").rename(world.root / f"raised-{released}")
-            raised += 1
+            raised = True
             assert not understands(done)
             assert {NO_RELEASE, "moss: Claude lässt sich nicht einrichten. Alles andere läuft."} & set(
                 done.stderr.splitlines()

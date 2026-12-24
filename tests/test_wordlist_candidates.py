@@ -1,21 +1,29 @@
 """Part V1a, D3: the script that finds the names in the word list again. Invented rows only."""
 
 import importlib.util
+from functools import cache
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from moss import words
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "wordlist_candidates.py"
 FIRST = "Jahrgang,Vorname,SexLang,AnzBestWir\n"
 LAST = "StichtagDatJahr,Nachname,KreisSort,KreisLang,QuarSort,QuarLang,AnzBestWir\n"
 
 
+@cache
 def load() -> ModuleType:
+    """The script, with the folded spellings of the whole list made once for all tests here."""
     spec = importlib.util.spec_from_file_location("wordlist_candidates", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    vocabulary, real = words.load(), module.spellings
+    kept = real(vocabulary)
+    module.__dict__["spellings"] = lambda asked: kept if asked is vocabulary else real(asked)
     return module
 
 

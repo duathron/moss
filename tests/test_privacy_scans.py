@@ -1,6 +1,7 @@
 """Part V1b: source scans around `privacy.py` (T18: no other vocabulary; T21: one builder of the filtered value)."""
 
 import ast
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,12 @@ SCRIPTS = Path(__file__).parent.parent / "scripts"
 def sources() -> dict[str, str]:
     files = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
     return files | {f"scripts/{p.name}": p.read_text(encoding="utf-8") for p in SCRIPTS.glob("*.py")}
+
+
+@cache
+def parsed(source: str) -> ast.Module:
+    """A plant changes one file; the others are parsed once. Nobody changes a tree."""
+    return ast.parse(source)
 
 
 def _defined(node: ast.AST) -> set[str]:
@@ -38,7 +45,7 @@ HOMES = dict.fromkeys(SEAMS.values(), "words.py") | dict.fromkeys(SEAMS, "privac
 def vocabulary_problems(files: dict[str, str]) -> list[str]:
     bad: list[str] = []
     for name, source in files.items():
-        for node in ast.walk(ast.parse(source)):
+        for node in ast.walk(parsed(source)):
             for word in _defined(node) & HOMES.keys():
                 if HOMES[word] != name or not isinstance(node, ast.FunctionDef):
                     bad.append(f"{name}: {word} is replaced")
@@ -46,7 +53,7 @@ def vocabulary_problems(files: dict[str, str]) -> list[str]:
                 bad.append(f"{name}: a vocabulary is passed")
             if isinstance(node, ast.Constant) and node.value in (*HOMES, "moss.words"):
                 bad.append(f"{name}: the vocabulary by its name as text")
-    tree = ast.parse(files["privacy.py"])
+    tree = parsed(files["privacy.py"])
     for seam, question in SEAMS.items():
         seams = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == seam]
         asks = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == question]
@@ -99,7 +106,7 @@ def test_t18_the_real_home_is_allowed() -> None:
 def seal_problems(files: dict[str, str]) -> list[str]:
     bad: list[str] = []
     for name, source in files.items():
-        tree = ast.parse(source)
+        tree = parsed(source)
         builders = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _called(n.func) == "Filtered"]
         if name == "privacy.py":
             if len(builders) != 1:
@@ -165,7 +172,7 @@ FORBIDDEN_CALLS = {"print", "open", "today", "now", "write_text", "write_bytes"}
 
 def purity_problems(source: str) -> list[str]:
     bad: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(parsed(source)):
         if isinstance(node, ast.Import):
             bad += [a.name for a in node.names if a.name not in ALLOWED_IMPORTS]
         elif isinstance(node, ast.ImportFrom):

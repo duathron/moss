@@ -37,12 +37,16 @@ def base_env(home: Path) -> dict[str, str]:
 
 
 class Repo:
-    def __init__(self, root: Path, object_format: str = "sha1") -> None:
+    def __init__(self, root: Path, object_format: str = "sha1", like: Path | None = None) -> None:
+        """A new repository, or a copy of the one that another `Repo` has made at `like`."""
         self.root = root / "repo"
         self.home = root / "home"
-        self.root.mkdir()
         self.home.mkdir()
         self.env = base_env(self.home)
+        if like is not None:
+            shutil.copytree(like / "repo", self.root)
+            return
+        self.root.mkdir()
         self.git("init", "-q", "-b", "main", f"--object-format={object_format}")
 
     def git(self, *args: str, data: bytes | None = None, env: dict[str, str] | None = None) -> str:

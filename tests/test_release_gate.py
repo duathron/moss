@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from release_world import MODEL, PROMPT_HASH, valid_artifact
 from test_release import REFUSALS
 
@@ -50,7 +51,11 @@ def test_f3_the_valid_artifact_of_the_world_is_released_by_the_check() -> None:
 # --- F2: every refusal has its own reason -----------------------------------------------------------------------------
 
 
-def test_f2_the_refusals_are_refused_for_their_own_reason_not_for_a_placeholder_hash() -> None:
+def test_f2_the_refusals_are_refused_for_their_own_reason_not_for_a_placeholder_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = release.src_sha256()  # of the same files for every row
+    monkeypatch.setattr(release, "src_sha256", lambda: source)
     reasons = {name: reason_of(live(raw)) for name, raw in REFUSALS.items()}
     assert reasons["wrong model"] == "model"
     assert reasons["wrong prompt hash"] == "prompt"

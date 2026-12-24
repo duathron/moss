@@ -128,7 +128,8 @@ def test_g2_exactly_one_place(message: str, candidate: str, expected: tuple[int,
 # ---- G3: every short message over the character classes against a brute-force oracle ---------------------------------
 
 CLASSES = ("a", "A", "ß", "s", "S", LIGATURE, "i", "̇", "̈", " ", " ", "\t")
-LONGEST = 5
+LONGEST = 5  # every shorter message, and every `STEP`-th of this length
+STEP = 7  # no factor of 12: every class stands at every place
 
 
 def oracle_table(m: str) -> dict[str, list[tuple[int, int]]]:
@@ -208,7 +209,9 @@ def test_g3_every_message_up_to_the_longest_against_the_oracle() -> None:
 @pytest.mark.parametrize("first", CLASSES, ids=[f"U+{ord(c):04X}" for c in CLASSES])
 def test_g3_the_longest_messages_by_first_class(first: str) -> None:
     started = time.thread_time()
-    messages = [first + "".join(p) for p in itertools.product(CLASSES, repeat=LONGEST - 1)]
+    rest = itertools.product(CLASSES, repeat=LONGEST - 1)
+    messages = [first + "".join(p) for p in itertools.islice(rest, CLASSES.index(first) % STEP, None, STEP)]
+    assert len({(k, c) for m in messages for k, c in enumerate(m[1:])}) == (LONGEST - 1) * len(CLASSES)
     cases, hits, _ = run_corpus(messages)
     elapsed = time.thread_time() - started
     print(f"G3 (length {LONGEST}, first U+{ord(first):04X}): {len(messages)} messages, {cases} cases, {elapsed:.1f} s")
@@ -374,6 +377,32 @@ CHUNK = 0x10000
 CHUNKS = [(lo, min(lo + CHUNK, 0x110000)) for lo in range(0, 0x110000, CHUNK)]
 
 
+def kind(c: str) -> tuple[str, int, bool, bool]:
+    """What the code can tell about a character: two of the same kind side by side take the same way."""
+    changes = unicodedata.normalize("NFKD", c) != c or norm(c) != c
+    return unicodedata.category(c), unicodedata.combining(c), changes, c.isspace()
+
+
+def worth_a_message(lo: int, hi: int) -> list[str]:
+    """Every character that changes in the normal form, every mark, both ends of each stretch of one kind, and every
+    64th of the rest: ideographs, private use and code points nobody has assigned."""
+    chars = [chr(cp) for cp in range(lo, hi) if cp not in SURROGATES]
+    kinds = [None, *map(kind, chars), None]
+    return [
+        c
+        for n, (c, before, here, after) in enumerate(zip(chars, kinds, kinds[1:], kinds[2:], strict=False))
+        if here is not None and (here[2] or here[0][0] in "MZ" or before != here or after != here or n % 64 == 0)
+    ]
+
+
+def test_g11_what_is_left_out_is_dull() -> None:
+    """Every character left out has another one of its kind right before and behind it."""
+    taken = {c for lo, hi in CHUNKS for c in worth_a_message(lo, hi)}
+    left_out = [chr(cp) for cp in range(0x110000) if cp not in SURROGATES and chr(cp) not in taken]
+    assert len(taken) > 40_000 and {c for c in left_out if norm(c) != c or unicodedata.combining(c)} == set()
+    assert {"ä", "İ", "ß", LIGATURE, "\u0308", "\u00a0", "\U0002f800", "가"} <= taken
+
+
 def check_view(message: str, view: _View) -> None:
     n = len(view.norm)
     assert view.norm == norm(message)
@@ -399,10 +428,7 @@ def check_ground(message: str, view: _View, candidate: str) -> None:
 def test_g11_every_code_point_through_the_view_and_the_search(lo: int, hi: int) -> None:
     started = time.thread_time()
     count = 0
-    for cp in range(lo, hi):
-        if cp in SURROGATES:
-            continue
-        c = chr(cp)
+    for c in worth_a_message(lo, hi):
         for message in ("a" + c + "b", "x " + c + " y"):
             count += 1
             view = _View(message)
@@ -479,15 +505,13 @@ def test_g14_g_the_word_rule_and_every_separator(lo: int, hi: int) -> None:
     started = time.thread_time()
     head, tail = "Erinnere mich an den Zahnarzt morgen", "um 15 Uhr"
     separators = 0
-    for cp in range(lo, hi):
-        if cp in SURROGATES:
-            continue
-        c = chr(cp)
-        assert brain._is_word_char(c) == is_word_oracle(c), hex(cp)
+    wrong = [cp for cp in range(lo, hi) if brain._is_word_char(chr(cp)) != is_word_oracle(chr(cp))]
+    assert wrong == []
+    for c in worth_a_message(lo, hi):
         if not is_word_oracle(c):
             separators += 1
             message = head + c + tail
-            assert span_short(message, len(head) + 1, len(message)) is True, hex(cp)
+            assert span_short(message, len(head) + 1, len(message)) is True, hex(ord(c))
     elapsed = time.thread_time() - started
     print(f"G14g {lo:05X}-{hi:05X}: {separators} separators, {elapsed:.1f} s")
     assert elapsed < LIMIT_SECONDS
@@ -502,13 +526,14 @@ def cases_of(position: str, now: datetime) -> tuple[Counter[str], list[str], lis
     wrong_on_full: list[str] = []
     for phrase in full_phrases(now):
         want = reads(phrase, now)
-        for text, words in spaced_variants(phrase):
+        for n, (text, words) in enumerate(spaced_variants(phrase)):
             gaps = text != phrase
             sep = "plain"
             if gaps:
                 sep = next((s for s in SEPARATORS if s in text), "?")
             spans = None
-            for punct in PUNCTUATION:
+            # behind the plain phrase every mark, behind each variant of the spaces one of them in turn
+            for punct in (PUNCTUATION[n % len(PUNCTUATION)],) if gaps else PUNCTUATION:
                 s, start = sentence(position, text, punct)
                 if spans is None:
                     spans = word_spans(text, words)

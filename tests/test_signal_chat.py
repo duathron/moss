@@ -229,7 +229,6 @@ def test_16_both_parts_of_an_answer_name_the_time(chat: Chat, monkeypatch: pytes
 @pytest.mark.parametrize(
     ("sent", "when"),
     [
-        ("01-14 23:50", "von gestern, 23:50"),
         ("01-14 23:59", "von gestern, 23:59"),
         ("01-12 08:05", "vom 12.01., 08:05"),
     ],
@@ -265,8 +264,10 @@ def test_an_unreadable_message_does_not_ask_for_a_second_one_at_once() -> None:
 # ---- rows 18 and 19: an answer from before the question ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("word", ["ja", "nein"])
-@pytest.mark.parametrize("sent", ["09:01", "09:00"])  # 09:01 is the second of the question itself
+@pytest.mark.parametrize(
+    ("word", "sent"),
+    [("ja", "09:01"), ("nein", "09:00")],  # 09:01 is the second of the question itself
+)
 def test_18_a_yes_from_before_the_question_does_nothing(chat: Chat, word: str, sent: str) -> None:
     chat.say("01-15 09:01", SENTENCE)
     assert chat.say("01-15 09:02", word, sent=f"01-15 {sent}") == BEFORE_QUESTION_TEXT

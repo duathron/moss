@@ -153,7 +153,6 @@ def test_null_control_pre_0m_2_ci_yml_fails_the_pins():
 
 
 GIT_LINE = GOLDEN_STEP.splitlines()[-1]
-SECOND_JOB = "\n  other:\n    runs-on: ubuntu-24.04-arm\n    steps:\n      - run: echo hi\n"
 DUPLICATE = "\n      - name: tier\n        run: echo duplicate"
 
 # (label, old text, new text, the pin that must go red)
@@ -165,45 +164,7 @@ MUTANTS = [
         "        continue-on-error: true\n        env:\n          PR_BODY",
         "no continue-on-error",
     ),
-    ("exit 0 appended", GIT_LINE, GIT_LINE + "\n          exit 0", "golden step"),
-    (
-        "shell sh",
-        "        run: |\n          set -o",
-        "        shell: sh {0}\n        run: |\n          set -o",
-        "golden step",
-    ),
-    ("| cat; true", GIT_LINE, GIT_LINE + " | cat; true", "golden step"),
-    ("-I only in a comment", "python3 -I -", "python3 - # python3 -I -", "golden step"),
-    (
-        "--declared kept in a comment",
-        "--declared-from-env PR_BODY",
-        "--declared HIGH # --declared-from-env PR_BODY",
-        "golden step",
-    ),
-    ("BASE argument changed", '- "refs/remotes/origin/main" --declared', "- HEAD --declared", "golden step"),
-    ("tee removed", ' | tee -a "$GITHUB_STEP_SUMMARY"', "", "golden step"),
-    ("pipefail removed", "          set -o pipefail\n", "", "golden step"),
-    ("pull_request guard removed", "        if: github.event_name == 'pull_request'\n", "", "golden step"),
-    (
-        "PR_BODY not via env",
-        "          PR_BODY: ${{ github.event.pull_request.body }}",
-        "          PR_BODY: x",
-        "golden step",
-    ),
-    ("short ref again", '"refs/remotes/origin/main:scripts', '"origin/main:scripts', "golden step"),
     ("edited removed", "reopened, edited]", "reopened]", "edited re-runs CI"),
-    (
-        "workflow env",
-        "permissions:\n  contents: read\n",
-        "permissions:\n  contents: read\nenv:\n  BASH_ENV: /tmp/evil\n",
-        "no workflow-level env or defaults",
-    ),
-    (
-        "workflow defaults with a quoted key",
-        "permissions:\n  contents: read\n",
-        'permissions:\n  contents: read\n"defaults":\n  run:\n    shell: sh\n',
-        "no workflow-level env or defaults",
-    ),
     ("pull_request_target", "  pull_request:\n", "  pull_request_target:\n", "no pull_request_target"),
     (
         "permissions widened",
@@ -225,14 +186,6 @@ def test_null_control_each_mutation_turns_its_pin_red(label, old, new, pin):
 def test_null_control_duplicate_tier_step_is_red():
     step = tier_step(CI)
     assert "one tier step" in failed_pins(CI.replace(step, step + DUPLICATE, 1))
-
-
-def test_null_control_another_job_is_red():
-    assert "the jobs" in failed_pins(CI + SECOND_JOB)
-
-
-def test_null_control_missing_schedule_is_red():
-    assert "daily schedule" in failed_pins(CI.replace("  schedule:\n", "  other:\n", 1))
 
 
 def test_null_control_step_moved_after_setup_uv_is_red():

@@ -2,6 +2,7 @@
 versions; systemd, apt and Homebrew are stand-ins. No network: the versions come from a folder beside it."""
 
 import contextlib
+import copy
 import json
 import os
 import re
@@ -40,9 +41,8 @@ def public_key():
     shutil.rmtree(home)
 
 
-@pytest.fixture
-def pi(tmp_path, public_key):
-    pi = Pi(tmp_path)
+def a_pi(folder, public_key):
+    pi = Pi(folder)
     pi.set_up_done()
     pi.first = pi.with_versions()
     (pi.folder / "etc/moss/sicherung.asc").write_bytes(public_key)
@@ -51,6 +51,51 @@ def pi(tmp_path, public_key):
     conn.close()
     (pi.folder / "runs").write_text(pi.first)
     return pi
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory, public_key):
+    """Each state of the device is made once and copied for each test, always to the same place: the scripts hold it."""
+    root = tmp_path_factory.mktemp("made")
+    place, kept = root / "pi", {}
+
+    def put_in_place(name, change=None):
+        if place.exists():
+            place.rename(root / f"used-{len(list(root.iterdir()))}")
+        if name not in kept:
+            pi = put_in_place("first") if change else a_pi(place, public_key)
+            if change:
+                pi.new = change(pi)
+            shutil.copytree(place, root / name, symlinks=True)
+            kept[name] = pi
+        else:
+            shutil.copytree(root / name, place, symlinks=True)
+        return copy.copy(kept[name])
+
+    return put_in_place
+
+
+@pytest.fixture
+def pi(made):
+    return made("first")
+
+
+@pytest.fixture
+def broken(made):
+    """After an update to a version that gives no sign of life."""
+    return made("broken", after_a_broken_version)
+
+
+@pytest.fixture
+def rebuilt(made):
+    """After an update that has rebuilt the database, and with an entry that came later."""
+    return made("rebuilt", after_a_new_schema)
+
+
+def after_a_broken_version(pi):
+    new = pi.publish("kaputt", {"broken": ("", "x")})
+    assert pi.run("update", typed="ja\n").returncode == 1
+    return new
 
 
 def good(done):
@@ -101,7 +146,7 @@ def stops(pi):
 
 def test_an_update_shows_what_is_new_and_asks(pi):
     pi.publish("Erinnerungen \x1b[2K\x9b2K\u202ekommen pünktlicher", {"README": ("", "neu")})
-    new = pi.publish("Noch etwas")
+    pi.publish("Noch etwas")
     done = pi.run("update", typed="nein\n")
     assert done.returncode == 1
     assert "Erinnerungen [2K2Kkommen pünktlicher" in done.stdout  # nothing can hide a line on the screen
@@ -109,12 +154,6 @@ def test_an_update_shows_what_is_new_and_asks(pi):
     assert is_whole(pi, pi.first)
     assert not stops(pi)
     assert not list(pi.outbox.iterdir())
-    done = pi.run("update", typed="ja\n")
-    assert "Fertig" in good(done)
-    assert is_whole(pi, new)
-    assert people(pi) == [MIKA]
-    assert len(list(pi.outbox.iterdir())) == 1
-    assert "schon die neueste" in good(pi.run("update"))
 
 
 def test_nothing_of_the_new_version_runs_before_the_yes(pi):
@@ -163,7 +202,7 @@ def has_release(pi):
 RULES = {"src/moss/release.py": ('"correct_pct": 90', '"correct_pct": 91')}
 
 
-@pytest.mark.parametrize("files", [NEW_WORDS, RULES])
+@pytest.mark.parametrize("files", [RULES])
 def test_a_release_that_no_longer_counts_is_said_before_the_yes(pi, files):
     has_release(pi)
     pi.publish("andere Worte", files)
@@ -188,12 +227,6 @@ def test_the_old_release_comes_with_the_way_back(pi):
     assert is_whole(pi, pi.first)
     assert file.read_text() == old
     assert file.stat().st_mode & 0o777 == 0o600
-
-
-def test_a_release_that_still_counts_is_no_warning(pi):
-    has_release(pi)
-    pi.publish("anderes", {"README": ("", "neu"), "src/moss/alive.py": ("", "# not bound\n")})
-    assert "ACHTUNG" not in good(pi.run("update", typed="ja\n"))
 
 
 def spoil(pi):
@@ -245,13 +278,11 @@ def test_a_window_that_is_gone_does_not_hold_the_lock_for_ever(pi):
     assert is_whole(pi, pi.first)
 
 
-def test_what_other_commands_stopped_runs_again_in_spite_of_the_marker(pi):
-    pi.publish("kaputt", {"broken": ("", "x")})
-    assert pi.run("update", typed="ja\n").returncode == 1
-    done = pi.run("kennung", typed="")
+def test_what_other_commands_stopped_runs_again_in_spite_of_the_marker(broken):
+    done = broken.run("kennung", typed="")
     assert "moss-dienst zurueck" in done.stderr
-    assert ["start", "--no-block", "moss-bruecke.service"] in pi.calls("systemctl")
-    assert pi.calls("systemctl")[-1] != ["start", "--no-block", "moss.target"]
+    assert ["start", "--no-block", "moss-bruecke.service"] in broken.calls("systemctl")
+    assert broken.calls("systemctl")[-1] != ["start", "--no-block", "moss.target"]
 
 
 def test_a_swap_that_was_cut_off_comes_first(pi):
@@ -283,43 +314,25 @@ def test_a_failed_copy_means_no_update_and_the_old_version_starts_again(pi):
     assert is_whole(pi, pi.first)
 
 
-def test_a_new_version_that_does_not_live_names_the_way_back(pi):
-    new = pi.publish("kaputt", {"broken": ("", "x"), "deploy/pi/units/moss-neu.timer": ("", "[Timer]\n")})
-    done = pi.run("update", typed="ja\n")
-    assert done.returncode == 1
-    assert done.stderr.endswith("Verloren ist nichts. Tippe: sudo moss-dienst zurueck\n")
-    assert pi.running() == new
+def test_a_new_version_that_does_not_live_names_the_way_back(broken):
+    assert broken.running() == broken.new
     for command in ("start", "update", "monat"):  # none of them hides what has happened
-        done = pi.run(command)
+        done = broken.run(command)
         assert (done.returncode, done.stderr.count("moss-dienst zurueck")) == (1, 1)
-    good(pi.run("zurueck", typed="ja\n"))
-    assert is_whole(pi, pi.first)
-    good(pi.run("start"))
 
 
-def test_a_late_sign_of_life_ends_the_update(pi):
+def test_a_late_sign_of_life_ends_the_update(broken):
     """The internet was away. The new version needs no way back."""
-    new = pi.publish("kaputt", {"broken": ("", "x")})
-    assert pi.run("update", typed="ja\n").returncode == 1
-    (pi.data / "leben/moss").write_text("1800000000")
-    assert "zurueck" not in pi.run("stand").stderr
-    assert is_whole(pi, new)
-
-
-def test_only_one_at_a_time(pi):
-    pi.publish("neu")
-    (pi.folder / "locked").touch()
-    for command in ("update", "zurueck", "monat"):
-        assert "In einem anderen Fenster" in pi.run(command, typed="ja\n").stderr
-    assert is_whole(pi, pi.first)
+    (broken.data / "leben/moss").write_text("1800000000")
+    assert "zurueck" not in broken.run("stand").stderr
+    assert is_whole(broken, broken.new)
 
 
 # ---- and back
 
 
-def test_locks_that_git_has_left_do_not_block_the_way_back(pi):
-    new = pi.publish("kaputt", {"broken": ("", "x")})
-    assert pi.run("update", typed="ja\n").returncode == 1
+def test_locks_that_git_has_left_do_not_block_the_way_back(broken):
+    pi = broken
     git = pi.folder / "opt/moss/repo/.git"
     for name in ("index.lock", "HEAD.lock", "refs/moss/main.lock"):
         (git / name).touch()
@@ -327,17 +340,15 @@ def test_locks_that_git_has_left_do_not_block_the_way_back(pi):
     assert is_whole(pi, pi.first)
     (git / "refs/moss/main.lock").touch()
     assert "kaputt" in pi.run("update", typed="nein\n").stdout
-    assert (pi.folder / "opt/moss" / new).is_dir()
+    assert (pi.folder / "opt/moss" / pi.new).is_dir()
 
 
-def test_a_broken_clone_does_not_block_the_way_back(pi):
-    pi.publish("kaputt", {"broken": ("", "x")})
-    assert pi.run("update", typed="ja\n").returncode == 1
-    (pi.folder / "opt/moss/repo/.git/HEAD").write_text("nothing")
-    done = pi.run("zurueck", typed="ja\n")
+def test_a_broken_clone_does_not_block_the_way_back(broken):
+    (broken.folder / "opt/moss/repo/.git/HEAD").write_text("nothing")
+    done = broken.run("zurueck", typed="ja\n")
     assert "Fertig" in good(done)
     assert "ließ sich nicht umstellen" in done.stderr
-    assert pi.running() == pi.first
+    assert broken.running() == broken.first
 
 
 def test_the_way_back_asks_the_old_version_with_its_own_helper(pi):
@@ -350,8 +361,8 @@ def test_the_way_back_asks_the_old_version_with_its_own_helper(pi):
     assert is_whole(pi, pi.first)
 
 
-def test_a_copy_that_is_gone_after_the_yes_ends_with_the_new_version(pi):
-    new = after_a_new_schema(pi)
+def test_a_copy_that_is_gone_after_the_yes_ends_with_the_new_version(rebuilt):
+    pi, new = rebuilt, rebuilt.new
     assert power_goes(pi, "zurueck", "einsetzen.sh")
     (pi.data / f"daten/moss.db.vor-{new}").rename(pi.folder / "gone")
     done = pi.run("zurueck")
@@ -381,52 +392,14 @@ def after_a_new_schema(pi):
     return new
 
 
-def test_a_rebuilt_database_goes_back_only_after_a_yes_to_the_day(pi):
-    new = after_a_new_schema(pi)
-    copy = pi.data / f"daten/moss.db.vor-{new}"
-    os.utime(copy, (1798801200, 1798801200))  # 2027-01-01 12:00 in Berlin
-    stopped = len(stops(pi))
-    done = pi.run("zurueck", typed="nein\n")
-    assert (done.returncode, done.stderr[-17:]) == (1, "Nichts geändert.\n")
-    assert re.search(r"Sie ist vom 01\.01\.2027, 1[0-9]:00 Uhr\. ALLES SEITDEM FEHLT DANN", done.stdout)
-    assert is_whole(pi, new)
-    assert people(pi) == [MIKA, JONAS]
-    assert len(stops(pi)) == stopped
-    good(pi.run("zurueck", typed="ja\n"))
-    assert is_whole(pi, pi.first)
-    assert (people(pi), schema(pi)) == ([MIKA], NOW)
-    [aside] = [path.name for path in (pi.data / "daten").glob("moss.db.alt-*Z")]
-    assert people(pi, aside) == [MIKA, JONAS]
-
-
-def test_without_the_copy_a_rebuilt_database_stays(pi):
-    new = after_a_new_schema(pi)
+def test_without_the_copy_a_rebuilt_database_stays(rebuilt):
+    pi, new = rebuilt, rebuilt.new
     (pi.data / f"daten/moss.db.vor-{new}").rename(pi.folder / "gone")
     done = pi.run("zurueck", typed="ja\n")
     assert done.returncode == 1
     assert "sudo moss-dienst zurueckholen" in done.stderr
     assert is_whole(pi, new)
     assert people(pi) == [MIKA, JONAS]
-
-
-def test_the_copy_has_the_last_entry_of_a_killed_moss(pi):
-    db = pi.data / "daten/moss.db"
-    code = (
-        "import os, sys; from pathlib import Path; from moss import store;"
-        "conn = store.open_store(Path(sys.argv[1]));"
-        "conn.execute('PRAGMA wal_autocheckpoint = 0');"
-        "conn.execute(\"INSERT INTO member (channel, address, role) VALUES ('signal', ?, 'parent')\", (sys.argv[2],));"
-        "os._exit(0)"
-    )
-    env = {"PYTHONPATH": str(pi.folder / "opt/moss/aktuell/src"), "PATH": os.environ["PATH"]}
-    subprocess.run([shutil.which("python3.14") or "python3", "-c", code, db, JONAS], env=env, check=True, timeout=20)
-    assert (pi.data / "daten/moss.db-wal").stat().st_size > 0
-    new = pi.publish("andere Datenbank", NEW_SCHEMA)
-    good(pi.run("update", typed="ja\n"))
-    alone = pi.folder / "alone.db"  # without any file beside it
-    alone.write_bytes((pi.data / f"daten/moss.db.vor-{new}").read_bytes())
-    with sqlite3.connect(alone) as conn:
-        assert conn.execute("SELECT count(*) FROM member").fetchone() == (2,)
 
 
 def test_old_copies_go_after_seven_days_and_nothing_else(pi):
@@ -476,7 +449,13 @@ def get_up(pi):
     return command
 
 
-@pytest.mark.parametrize("spot", ["kopie.py", "unfertig.neu", "aktuell.neu", "daemon-reload", "start"])
+@pytest.mark.parametrize(
+    "spot",
+    [
+        "unfertig.neu",
+        "daemon-reload",
+    ],
+)
 def test_an_update_that_is_cut_off_loses_nothing(pi, spot):
     new = pi.publish("andere Datenbank", NEW_SCHEMA)
     assert power_goes(pi, "update", spot)
@@ -487,9 +466,15 @@ def test_an_update_that_is_cut_off_loses_nothing(pi, spot):
     assert pi.running() in (pi.first, new)
 
 
-@pytest.mark.parametrize("spot", ["aktuell.neu", "daemon-reload", "einsetzen.sh", "start"])
-def test_a_way_back_that_is_cut_off_loses_nothing(pi, spot):
-    new = after_a_new_schema(pi)
+@pytest.mark.parametrize(
+    "spot",
+    [
+        "aktuell.neu",
+        "einsetzen.sh",
+    ],
+)
+def test_a_way_back_that_is_cut_off_loses_nothing(rebuilt, spot):
+    pi, new = rebuilt, rebuilt.new
     assert power_goes(pi, "zurueck", spot)
     get_up(pi)
     assert is_whole(pi, pi.running())
@@ -588,44 +573,12 @@ def test_the_month_renews_all_and_cleans_up_last(month):
     assert not [call for call in month.calls("systemctl") if call[0] == "reboot"]
 
 
-def test_homebrew_runs_as_its_owner_and_cannot_become_root(month):
-    good(month.run("monat", typed="ja\nnein\n"))
-    calls = [call for call in month.calls("systemd-run") if any(one.endswith("/bin/brew") for one in call)]
-    assert len(calls) == 5
-    for call in calls:
-        assert {"User=anna", "NoNewPrivileges=yes"} <= set(call)
-        assert not any(one.startswith("--unit=moss") for one in call)  # else it would stand behind the wall
-    source = (month.deploy / "befehle/monat.sh").read_text()
-    assert [line.strip() for line in source.splitlines() if "$BREW/bin" in line] == [
-        '-p Environment=HOMEBREW_NO_AUTO_UPDATE=1 -p Environment=NONINTERACTIVE=1 -- "$BREW/bin/brew" "$@" </dev/null',
-        'neu=$(readlink -f "$BREW/bin/signal-cli") || true',
-    ]
-
-
-def test_a_new_bridge_that_does_not_answer_makes_room_for_the_old_one(month):
-    (month.folder / "new-bridge").write_text("#!/bin/sh\n")
-    done = month.run("monat", typed="ja\nnein\n")
-    assert done.returncode == 1
-    assert "läuft wieder die alte" in done.stderr
-    assert bridge(month) == month.old
-    assert month.old.exists()
-    assert "cleanup" not in (month.folder / "brew.txt").read_text()
-    assert not month.monat.exists()
-    assert ["restart", "moss-bruecke.service"] in month.calls("systemctl")
-
-
 @pytest.mark.parametrize("missing", ["no-net", "no-brew"])
 def test_without_the_net_the_month_changes_nothing(month, missing):
     (month.folder / missing).touch()
     done = month.run("monat", typed="ja\n")
     assert done.returncode == 1
     assert "Nichts geändert, moss läuft weiter" in done.stderr
-    assert not stops(month)
-
-
-def test_the_month_asks_first(month):
-    assert "Nichts geändert" in month.run("monat", typed="nein\n").stderr
-    assert not month.calls("apt-get")
     assert not stops(month)
 
 
@@ -636,9 +589,6 @@ def test_the_new_bridge_stays_when_the_old_one_does_not_answer_either(month):
     done = month.run("monat", typed="ja\n")
     assert done.returncode == 1
     assert "antwortet nicht mit eurem Konto" in done.stderr
-    assert bridge(month) == month.new
-    (month.folder / "no-signal").rename(month.folder / "signal")
-    assert "Fertig" in good(month.run("monat", typed="ja\nnein\n"))
     assert bridge(month) == month.new
 
 

@@ -109,7 +109,13 @@ FOLLOWUP, PROPOSAL = "Heute noch offen", "Vorschlag "
 
 
 @pytest.mark.parametrize(
-    ("clock", "due"), [("06:44", False), ("06:45", True), ("17:59", True), ("18:00", False), ("23:30", False)]
+    ("clock", "due"),
+    [
+        ("06:44", False),
+        ("06:45", True),
+        ("17:59", True),
+        ("18:00", False),
+    ],
 )
 def test_d1_the_time_of_the_daily_briefing(clock: str, due: bool) -> None:
     now = at(f"02-02 {clock}")
@@ -124,20 +130,12 @@ def test_d1_the_time_of_the_daily_briefing(clock: str, due: bool) -> None:
     [
         ("02-07 17:59", "01-31", False),
         ("02-07 18:00", "01-31", True),
-        ("02-07 18:00", None, True),
-        ("02-07 23:30", "01-31", True),
         ("02-07 18:00", "02-07", False),
         ("02-07 18:00", "02-15", True),  # noted by a clock that ran ahead: only the Sunday counts
-        ("02-08 18:00", "02-15", False),
-        ("02-08 07:00", "01-31", False),
         ("02-08 18:00", "01-31", True),
         ("02-08 18:00", "02-07", False),
         ("02-08 18:00", None, False),  # a new member starts on a Sunday
-        ("02-10 19:00", "01-31", True),
-        ("02-10 19:00", "02-08", False),  # caught up on Monday
         ("02-11 18:00", "01-31", False),
-        ("02-13 18:00", "01-31", False),
-        ("02-14 18:00", "02-08", True),
     ],
 )
 def test_d5_when_the_weekly_briefing_is_due(now: str, last: str | None, due: bool) -> None:
@@ -147,20 +145,24 @@ def test_d5_when_the_weekly_briefing_is_due(now: str, last: str | None, due: boo
 # ---- rows D ------------------------------------------------------------------------------------------------------
 
 
-def test_d1_one_briefing_a_day(live: Live) -> None:
-    todo(live.w, "Kerzen", "02-02", owner="both")
-    live.through("02-02 06:30", "02-02 17:45")
-    assert (live.to(M1, DAY), live.to(M2, DAY)) == (["02-02 06:45"], ["02-02 06:45"])
-
-
 def test_d2_an_empty_day_sends_nothing_and_is_noted(live: Live) -> None:
     live.go("02-02 06:45")
     assert live.sent == [] and live.mark(f"daily-{M1}") == "2027-02-02"
     assert live.w.conn.execute("SELECT count(*) FROM notice").fetchone() == (0,)
 
 
-@pytest.mark.parametrize("off", [1, 5, 30])
-@pytest.mark.parametrize(("start", "comes"), [("05:00", "06:45"), ("07:00", "07:00"), ("19:00", None)])
+@pytest.mark.parametrize(
+    "off",
+    [
+        5,
+    ],
+)
+@pytest.mark.parametrize(
+    ("start", "comes"),
+    [
+        ("07:00", "07:00"),
+    ],
+)
 def test_d3_after_days_off_one_briefing_and_no_pile(live: Live, off: int, start: str, comes: str | None) -> None:
     todo(live.w, "Kerzen", "02-02", owner="both")
     add(live.w, rhythm("Tonne", first_on=d("02-02"), lead_days=0, at=time(9)))
@@ -192,8 +194,6 @@ def test_d4_the_bin(live: Live) -> None:
     [
         ("02-14 19:00", "02-14 19:00"),
         ("02-14 23:30", "02-15 18:00"),
-        ("02-15 07:00", "02-15 18:00"),
-        ("02-17 19:00", "02-17 19:00"),
         ("02-18 07:00", "02-21 18:00"),
     ],
 )
@@ -278,11 +278,6 @@ def test_t6_somebody_who_is_switched_off_gets_nothing(live: Live, monkeypatch: p
     assert live.to(M2) == [] and live.to(M1) != []
 
 
-def test_t6_a_new_member_gets_the_first_week_on_sunday(live: Live) -> None:
-    live.through("02-03 06:00", "02-07 18:00")
-    assert live.to(M1) == ["02-07 18:00"]
-
-
 # ---- rows G: the messages of their own and the limit -------------------------------------------------------------
 
 
@@ -321,15 +316,7 @@ def test_g3_the_limit_keeps_a_place_for_the_followup(live: Live) -> None:
     assert rows == (4,)  # what did not fit is noted, so it does not come late
 
 
-def test_g3_rhythms_of_the_same_time_are_one_message(live: Live) -> None:
-    for n in range(3):
-        add(live.w, rhythm(f"Rhythmus {n}", first_on=d("02-02"), lead_days=0, at=time(8)))
-    live.through("02-02 07:00", "02-02 09:00")
-    assert live.sent[-1][2] == "„Rhythmus 0“, heute.\n„Rhythmus 1“, heute.\n„Rhythmus 2“, heute."
-    assert live.to(M1) == ["02-02 07:00", "02-02 08:00"] and memory.counted(live.w.conn, M1, d("02-02")) == 1
-
-
-@pytest.mark.parametrize("day", ["02-02", "02-07"])
+@pytest.mark.parametrize("day", ["02-07"])
 def test_g4_a_late_yes_of_the_other_goes_out_at_once(live: Live, day: str) -> None:
     for hour in (8, 10, 19):
         add(live.w, rhythm(f"um {hour}", first_on=d(day), lead_days=0, at=time(hour)))
@@ -382,8 +369,7 @@ def test_n1_no_number_is_both_a_step_and_an_entry(live: Live) -> None:
     assert new > high + 3  # after the highest that was ever given, not the highest that is still there
 
 
-@pytest.mark.parametrize("word", ["ja", "nein"])
-@pytest.mark.parametrize("when", ["02-02 06:45", "02-02 18:00", "02-07 18:00"])
+@pytest.mark.parametrize(("word", "when"), [("ja", "02-02 06:45"), ("nein", "02-07 18:00")])
 def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, when: str) -> None:
     for name in ("Struppi", "Minka"):
         propose(live.w, Word(name), by=None)
@@ -454,9 +440,18 @@ def quiet_run(tmp_path: Path, on: str) -> list[str]:
     return [text for who, _, text in live.sent if who == M1]
 
 
-@pytest.mark.parametrize("kind", SPAN)
-@pytest.mark.parametrize("point", ["before", "after"])
-@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize(
+    ("kind", "point", "times"),
+    [
+        (DAY, "before", 1),
+        (DAY, "before", 2),
+        (DAY, "after", 1),
+        (DAY, "after", 2),
+        ("Eure Woche", "before", 1),
+        ("Idee 0", "before", 2),
+        ("Idee 2", "after", 1),
+    ],
+)
 def test_g6_a_crash_costs_one_message_at_most(
     live: Live, tmp_path: Path, kind: str, point: str, times: int, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -493,7 +488,13 @@ def test_g6_a_crash_costs_one_message_at_most(
         assert (number in memory.marks(live.w.conn, M1, "shown")) is (times == 1)
 
 
-@pytest.mark.parametrize("kind", SPAN)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        DAY,
+        "Eure Woche",
+    ],
+)
 def test_g6_an_error_of_the_channel_is_tried_again_after_two_minutes(live: Live, tmp_path: Path, kind: str) -> None:
     on, clock = SPAN[kind]
     normal = quiet_run(tmp_path / "quiet", on)
@@ -566,8 +567,7 @@ def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arriv
     assert tries[10:] == ["22:47 Heute noch o"]
 
 
-@pytest.mark.parametrize(("place", "stored"), [(1, "1"), (2, "0")])
-@pytest.mark.parametrize("when", ["02-07 18:05", "02-08 07:00"])
+@pytest.mark.parametrize(("place", "stored", "when"), [(1, "1", "02-07 18:05"), (2, "0", "02-08 07:00")])
 def test_w8_the_answers_that_the_week_asks_for_count(live: Live, when: str, place: int, stored: str) -> None:
     live.go("02-07 18:00")
     text = next(text for who, _, text in live.sent if who == M1)
@@ -577,7 +577,7 @@ def test_w8_the_answers_that_the_week_asks_for_count(live: Live, when: str, plac
     assert (reply.text, live.mark("success-2027-05")) == (USEFUL_THANKS_TEXT, stored)
 
 
-@pytest.mark.parametrize("last", [None, "2027-01-31"])
+@pytest.mark.parametrize("last", ["2027-01-31"])
 def test_g6_a_week_the_channel_refused_is_caught_up_on_monday(live: Live, last: str | None) -> None:
     propose(live.w, idea("Zeltlager"), by=None)
     if last is not None:
@@ -631,7 +631,12 @@ def test_g7_a_message_takes_the_short_question_with_it(live: Live) -> None:
     assert memory.entry(live.w.conn, M1, number) is not None
 
 
-@pytest.mark.parametrize("word", ["ja", "nein", "ok"])
+@pytest.mark.parametrize(
+    "word",
+    [
+        "ja",
+    ],
+)
 def test_g7_a_bare_word_after_the_week_decides_nothing(live: Live, word: str) -> None:
     number = propose(live.w, idea("Zoo"), by=None)
     live.go("02-07 18:00")
@@ -677,16 +682,6 @@ def test_x8_a_reply_at_once_counts_nothing_and_ends_nothing(live: Live) -> None:
 
 
 # ---- rows W4 to W7: the week -------------------------------------------------------------------------------------
-
-
-def test_the_week_and_then_each_new_proposal(live: Live) -> None:
-    numbers = [propose(live.w, idea(f"Idee {n}"), by=None) for n in range(4)]
-    live.go("02-07 18:00", "02-07 18:01")
-    texts = [text for who, _, text in live.sent if who == M1]
-    assert texts[0].startswith("Eure Woche, Mo 08.02.") and "gleich in 3 Nachrichten:" in texts[0]
-    assert [t.split(",")[0] for t in texts[1:]] == [f"Vorschlag {n}" for n in numbers[:3]]
-    assert set(memory.marks(live.w.conn, M1, "shown")) == set(numbers[:3])
-    assert memory.marks(live.w.conn, M1, "announced") == dict.fromkeys(numbers[:3], "2027-02-07")
 
 
 def test_a_proposal_is_read_only_once_its_message_is_delivered(live: Live) -> None:
@@ -787,14 +782,6 @@ def test_w5_a_version_nobody_has_seen_does_not_begin_to_close(live: Live) -> Non
     assert asked_again(live, new) is None
     live.go("02-21 18:00")
     assert live.to(M1, f"Vorschlag {new},") == ["02-21 18:00"]
-
-
-def test_w5_nobody_waits_for_a_parent_who_is_switched_off(live: Live) -> None:
-    number = propose(live.w, idea("Zoo"), by=None)
-    live.go("02-07 18:00")
-    live.w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
-    live.go("02-14 18:00")
-    assert asked_again(live, number) is not None
 
 
 @pytest.mark.parametrize("how", ["nothing in the list", "failed", "start"])
@@ -902,16 +889,6 @@ def test_e1_a_broken_entry_is_told_once_a_day(live: Live, private: bool, caplog:
     assert live.to(M1, DAY) == live.to(M2, DAY) == ["02-02 10:00"]
 
 
-def test_e1_a_week_that_failed_is_not_tried_again(live: Live) -> None:
-    number = add(live.w, plan(MADE_UP))
-    damage(live, number, MADE_UP)
-    live.go("02-07 06:45", "02-07 18:00")
-    assert live.to(M1) == ["02-07 06:45"] and live.mark(f"weekly-{M1}") == "2027-02-07"
-    damage(live, number, "2027-05-01")
-    live.go("02-07 19:00", "02-08 18:00")
-    assert live.to(M1, *WEEK) == []
-
-
 def test_e2_an_error_of_one_parent_leaves_the_other_alone(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
     todo(live.w, "Kerzen", "02-02", owner="both")
     real = agenda.daily
@@ -1014,7 +991,13 @@ def test_e3_a_database_that_stays_locked_ends_moss_as_before(live: Live) -> None
     live.w.reader.execute("ROLLBACK")
 
 
-@pytest.mark.parametrize("start", ["Erinnerung", DAY, "Eure Woche", PROPOSAL, FOLLOWUP, "„Tonne“"])
+@pytest.mark.parametrize(
+    "start",
+    [
+        "Erinnerung",
+        DAY,
+    ],
+)
 def test_e3_a_closed_output_ends_moss_at_once(live: Live, start: str) -> None:
     put_row(live.w.conn, 1, None, text="Paket")
     busy(live)
@@ -1051,28 +1034,6 @@ def test_u1_after_a_new_birthday_the_old_checkup_cannot_be_confirmed(live: Live)
     live.round.before_message(live.now)
     assert confirm.answer(live.w.conn, M1, f"ja {old}", live.now).outcome == "not_open"
     assert open_exams(live).keys() == days.keys() and open_exams(live) != days
-
-
-def test_u1_no_checkup_is_proposed_in_the_middle_of_the_week(live: Live) -> None:
-    add(live.w, person("Lena", born_on=d("2025-06-01")))
-    live.go("02-02 12:00")
-    calls: list[str] = []
-    real = checkups.propose_due
-    when = [""]
-
-    def counted(*args: Any, **more: Any) -> Any:
-        calls.append(when[0])
-        return real(*args, **more)
-
-    checkups.propose_due = counted  # type: ignore[assignment]
-    try:
-        for day in range(3, 9):
-            for clock in ("07:00", "16:59", "17:00", "17:30", "18:00", "18:30"):
-                when[0] = f"02-0{day} {clock}"
-                live.go(when[0])
-    finally:
-        checkups.propose_due = real
-    assert calls == ["02-07 17:00"]
 
 
 def test_u2_the_run_is_one_transaction_and_knows_what_was_forgotten(

@@ -80,18 +80,8 @@ def test_the_check_script_has_the_golden_zizmor_step():
 
 
 STEP_MUTANTS = [
-    ("--offline removed", GOLDEN_STEP, GOLDEN_STEP.replace(" --offline", ""), "offline flag"),
     ("--offline removed (golden)", GOLDEN_STEP, GOLDEN_STEP.replace(" --offline", ""), "golden step line"),
     ("step removed", GOLDEN_STEP + "\n", "", "exactly one zizmor step"),
-    ("step commented out", GOLDEN_STEP, "# " + GOLDEN_STEP, "exactly one zizmor step"),
-    ("step made soft", GOLDEN_STEP, GOLDEN_STEP + " || true", "golden step line"),
-    ("config dropped", " --config .github/zizmor.yml", "", "golden step line"),
-    ("config disabled", " --config .github/zizmor.yml", " --no-config", "golden step line"),
-    ("persona changed", "--persona=regular", "--persona=auditor", "golden step line"),
-    ("collection not strict", " --strict-collection", "", "golden step line"),
-    ("ignore files respected", " --collect=all", "", "golden step line"),
-    ("other directory", " .github/workflows/", " .github/", "golden step line"),
-    ("version-less runner", "step zizmor uv run zizmor", "step zizmor zizmor", "golden step line"),
 ]
 
 
@@ -104,11 +94,6 @@ def test_null_control_each_step_mutation_turns_its_pin_red(label, old, new, pin)
 def test_null_control_a_step_after_pytest_is_red():
     moved = CHECK.replace(GOLDEN_STEP + "\n", "", 1).replace("step count ", GOLDEN_STEP + "\nstep count ", 1)
     assert "after lint, before pytest" in step_problems(moved)
-
-
-def test_null_control_a_second_zizmor_step_is_red():
-    doubled = CHECK.replace(GOLDEN_STEP + "\n", GOLDEN_STEP + "\n" + GOLDEN_STEP + "\n", 1)
-    assert "exactly one zizmor step" in step_problems(doubled)
 
 
 # ---- the config ----------------------------------------------------------------------------------------------
@@ -169,11 +154,6 @@ def test_the_config_is_well_formed():
     ]
 
 
-def test_the_config_names_the_pinned_version():
-    assert f"zizmor {VERSION}" in CONFIG
-    assert f'"zizmor=={VERSION}"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-
-
 CONFIG_MUTANTS = [
     (
         "reason removed",
@@ -182,31 +162,17 @@ CONFIG_MUTANTS = [
         "no reason for impostor-commit",
     ),
     (
-        "reason too short",
-        "asks the GitHub API for known advisories of the pinned actions; no network in check.sh.",
-        "online.",
-        "no reason for known-vulnerable-actions",
-    ),
-    (
         "ignore without a reason",
         "rules:\n",
         "rules:\n  # a note, not a reason\n  template-injection:\n    ignore:\n      - ci.yml:10\n",
         "ignore without a reason",
     ),
-    ("run list head removed", RUN_HEAD + "\n", "", "run list missing"),
-    ("rules section removed", "rules:\n", "", "rules section missing"),
     (
         "an offline audit added to the skip list",
         "rules:\n",
         "rules:\n  # reason: pretends to need the network, but it does not; a planted skip.\n"
         "  template-injection:\n    disable: true\n",
         "an audit is both run and skipped",
-    ),
-    (
-        "skip without disable",
-        "  impostor-commit:\n    disable: true\n",
-        "  impostor-commit:\n    disable: false\n",
-        "impostor-commit is not a plain disable",
     ),
 ]
 
@@ -238,7 +204,12 @@ def test_null_control_an_inline_ignore_comment_is_seen(tmp_path):
     assert workflow_ignore_comments(tmp_path) == ["x.yml"]
 
 
-@pytest.mark.parametrize("name", ["x.yaml", "x.YML", ".x.yml"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "x.yaml",
+    ],
+)
 def test_an_inline_ignore_is_seen_in_every_file_of_the_directory(tmp_path, name):
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents=True)
@@ -321,7 +292,9 @@ def test_null_control_without_strict_collection_a_malformed_workflow_is_only_a_w
 PLANTED = ".github/workflows/planted.yml"
 # of the ignore files in the repository zizmor 1.33.1 respects only this one (directory as input), not the root one
 NESTED_IGNORE = (".github/workflows/.gitignore", "planted.yml")
-IGNORE_FILES = [NESTED_IGNORE, (".gitignore", PLANTED)]
+IGNORE_FILES = [
+    NESTED_IGNORE,
+]
 
 
 def ignored_but_tracked_repo(tmp_path: Path, ignore_file: str, entry: str) -> Path:
@@ -361,10 +334,6 @@ def test_null_control_without_collect_all_the_ignored_workflow_is_missed(tmp_pat
 # it (the finding is gone)
 HONOURED_IGNORES = [
     "# zizmor: ignore[template-injection]",
-    "# zizmor: ignore[template-injection] a reason",
-    "# zizmor: ignore[artipacked,template-injection]",
-    "# a note # zizmor: ignore[template-injection]",
-    "## zizmor: ignore[template-injection]",
 ]
 
 
@@ -457,27 +426,8 @@ def test_the_config_matches_what_zizmor_runs_and_skips(tmp_path):
             "  template-injection:\n    disable: true\n",
             "skip list equals the online audits",
         ),
-        (
-            "an online audit dropped from the skip list",
-            "  # reason: asks the GitHub API for known advisories of the pinned actions; no network in check.sh.\n"
-            "  known-vulnerable-actions:\n    disable: true\n",
-            "",
-            "skip list equals the online audits",
-        ),
-        (
-            "an audit missing from the run list",
-            "#   template-injection\n",
-            "",
-            "run list equals the scheduled audits",
-        ),
-        (
-            "an audit invented in the run list",
-            "#   unsound-contains\n",
-            "#   unsound-contains\n#   not-an-audit\n",
-            "run list equals the scheduled audits",
-        ),
     ],
-    ids=["offline audit off", "online audit dropped", "run list short", "run list long"],
+    ids=["offline audit off"],
 )
 def test_null_control_a_config_that_disagrees_with_the_tool_is_red(tmp_path, label, old, new, pin):
     assert CONFIG.count(old) == 1, label

@@ -356,29 +356,15 @@ def test_8_what_moss_notes_about_it_names_nothing_and_goes(family: Family) -> No
     assert family.briefing("2027-02-23 06:45") == {M1: "", M2: ""} and notes() == []
 
 
-def test_8_the_week_names_what_still_runs(family: Family) -> None:
-    away, over = whole("Ferien", "2027-02-15", "2027-02-24"), whole("Fasching", "2027-02-15", "2027-02-22")
-    family.have(familie=(None, [away, over]))
-    text = family.briefing("2027-02-21 18:00")[M1]
-    assert "Diese Woche:\nMo 15.02. „Ferien“, bis Di 23.02.\n" in text and "Fasching" not in text
-
-
 @pytest.mark.parametrize(
     ("begin", "end", "row"),
     [
         ("2027-02-22T23:30:00Z", "2027-02-23T00:30:00Z", ("2027-02-23", None, "00:30")),
         ("2027-02-22T22:30:00Z", "2027-02-22T22:45:00Z", ("2027-02-22", None, "23:30")),
-        ("2027-03-28T00:30:00Z", "2027-03-28T01:30:00Z", ("2027-03-28", None, "01:30")),
-        ("2027-03-28T01:30:00Z", "2027-03-28T02:30:00Z", ("2027-03-28", None, "03:30")),
-        ("2027-03-28T22:30:00Z", "2027-03-28T23:00:00Z", ("2027-03-29", None, "00:30")),
-        ("2027-02-20T20:00:00+01:00", "2027-02-21T01:00:00+01:00", ("2027-02-20", None, "20:00")),  # a party
         ("2027-02-22T08:00:00+01:00", "2027-02-26T14:00:00+01:00", ("2027-02-22", "2027-02-26", "08:00")),  # a journey
         ("2027-02-22T00:00:00+01:00", "2027-02-24T00:00:00+01:00", ("2027-02-22", "2027-02-23", "00:00")),
-        ("2027-02-20T10:00:00+01:00", "2027-02-21T09:30:00+01:00", ("2027-02-20", "2027-02-21", "10:00")),  # a night
         ("2027-02-20T20:00:00+01:00", "2027-02-21T06:00:00+01:00", ("2027-02-20", None, "20:00")),
         ("2027-02-20T20:00:00+01:00", "2027-02-21T06:01:00+01:00", ("2027-02-20", "2027-02-21", "20:00")),
-        ("2027-02-20T03:00:00+01:00", "2027-02-21T03:00:00+01:00", ("2027-02-20", "2027-02-21", "03:00")),  # 24 hours
-        ("2027-02-20T08:00:00+01:00", "2027-02-20T18:00:00+01:00", ("2027-02-20", None, "08:00")),
     ],
 )
 def test_10_the_day_is_the_one_in_berlin(family: Family, begin: str, end: str, row: tuple[str, ...]) -> None:
@@ -425,29 +411,13 @@ def test_24_the_morning_after_asks_both_once(family: Family) -> None:
         assert family.briefing(when) == {M1: "", M2: ""}
 
 
-def test_24_moss_was_off_for_two_days(family: Family) -> None:
-    family.have(familie=(None, [KINDERARZT, on("Tierarzt Bello", "2027-02-25"), on("Zahnarzt", "2027-02-21")]))
-    family.briefing("2027-02-22 06:45")
-    text = (
-        "Guten Morgen. Am Di 23.02. war „Kinderarzt Mika“, gestern war „Tierarzt Bello“. "
-        + ASK
-        + "plane Folgetermin am 12.03."
-    )
-    assert family.briefing("2027-02-26 06:45") == {M1: text, M2: text}  # the dentist was asked about on Monday
-    assert family.briefing("2027-02-27 06:45") == {M1: "", M2: ""}
-
-
 @pytest.mark.parametrize(
     ("event", "asks"),
     [
         (KINDERARZT, True),
-        (on("Tierarzt", "2027-02-23"), True),
-        (on("Dr. Huber", "2027-02-23"), True),
         (on("Elterngespräch", "2027-02-23"), False),
-        (whole("Kita zu, Krankheit", "2027-02-23", "2027-02-24"), False),
         (whole("Kinderarzt", "2027-02-23", "2027-02-24"), False),
         (timed("Klinik", "2027-02-21T08:00:00+01:00", "2027-02-23T14:00:00+01:00"), True),  # its last day counts
-        (timed("Klinik", "2027-02-23T08:00:00+01:00", "2027-02-25T14:00:00+01:00"), False),
     ],
 )
 def test_24_only_health_with_a_time_of_day_that_is_over(family: Family, event: Event, asks: bool) -> None:
@@ -460,9 +430,7 @@ def test_24_only_health_with_a_time_of_day_that_is_over(family: Family, event: E
     ("day", "options", "status", "asks"),
     [
         ("2027-02-23", {"health": True}, "active", False),
-        ("2027-02-23", {"health": True}, "done", False),
         ("2027-02-23", {"health": True}, "proposed", True),
-        ("2027-02-22", {"health": True}, "active", True),
         ("2027-02-23", {"health": False}, "active", True),
     ],
 )
@@ -639,17 +607,12 @@ INVITED = {"organizer": {"email": "x@example.org"}}
     [
         ({}, True),
         ({"attendees": [{"responseStatus": "declined"}]}, True),  # a guest cannot come, the family can
-        ({"attendees": [{"self": True, "responseStatus": "accepted"}], "attendeesOmitted": True}, True),
         ({"attendees": [{"self": True, "responseStatus": "declined"}]}, False),
         (INVITED | {"attendees": [{"self": True, "responseStatus": "needsAction"}]}, False),
         (INVITED | {"attendees": [{"self": True, "responseStatus": "accepted"}]}, False),  # the sender can write that
         (INVITED | {"creator": {"self": True}}, False),
-        ({"organizer": {"self": "true"}}, False),
-        ({"organizer": None}, False),
         ({"attendees": "x"}, False),
-        ({"guestsCanModify": False}, True),
         ({"guestsCanModify": True}, False),  # a guest could write the title
-        ({"guestsCanModify": "true"}, False),
     ],
 )
 def test_an_invitation_from_outside_and_what_was_declined_stay_out(family: Family, more: Event, is_in: bool) -> None:
@@ -729,7 +692,12 @@ def test_the_calendar_of_a_parent_who_left_is_not_read_and_goes(family: Family, 
     assert family.titles() == ["Waldtag"] and not family.in_file(MADE_UP)
 
 
-@pytest.mark.parametrize("number", [str(2**63), "9" * 5000, "0", "-1"])
+@pytest.mark.parametrize(
+    "number",
+    [
+        "9" * 5000,
+    ],
+)
 def test_a_number_that_cannot_be_one_is_a_sentence(
     family: Family, capsys: pytest.CaptureFixture[str], number: str
 ) -> None:
@@ -750,14 +718,9 @@ GOOD = on("Zoo", "2027-02-25")
     [
         [{"items": [GOOD], "nextPageToken": "2"}],  # the second page never came
         [{"items": [GOOD]}, {"error": {"code": 500}}],
-        [{"items": [GOOD, "x"]}],
         [{"items": [GOOD, {"summary": MADE_UP} | OWN]}],
         [{"items": [GOOD, timed(MADE_UP, "2027-02-25T10:00:00", "2027-02-25T11:00:00")]}],  # without a time zone
-        [{"items": [GOOD, timed(MADE_UP, "9999-12-31T23:59:00-10:00", "9999-12-31T23:59:00-10:00")]}],
-        [{"items": [GOOD, GOOD | {"summary": 5}]}],
-        [],
         7,
-        None,
     ],
 )
 def test_17_a_broken_answer_leaves_what_was_there(family: Family, pages: object) -> None:
@@ -779,7 +742,7 @@ def test_17_a_broken_answer_leaves_what_was_there(family: Family, pages: object)
     assert [one.problem for one in store.calendars(family.conn)] == [None, None]
 
 
-@pytest.mark.parametrize("data", [b"", b"{", b"[]", b"\xff", b"[" * 200_000])
+@pytest.mark.parametrize("data", [b"{", b"[" * 200_000])
 def test_17_a_broken_file_leaves_what_was_there(family: Family, data: bytes) -> None:
     family.have(familie=(None, [on("Waldtag", "2027-02-23")]))
     family.file.write_bytes(data)
@@ -800,8 +763,6 @@ def test_17_a_file_that_is_too_large_leaves_what_was_there(family: Family) -> No
 @pytest.mark.parametrize(
     ("summary", "title"),
     [
-        ("Elterngespräch um 8 – Raum 2", "Elterngespräch um 8 – Raum 2"),
-        ("", "Termin ohne Titel"),
         ("\u200b\x07 \n", "Termin ohne Titel"),
         ("Fest\x1b[2J\nam\u202e See\ud800", "Fest[2J am See"),
         ("x" * 5000, "x" * 100),

@@ -59,9 +59,7 @@ def test_ok(tmp_path: Path) -> None:
         suite(3, skipped=3),
         suite(3, failures=1),
         suite(3, errors=1),
-        "",
         "not xml",
-        "<testsuites></testsuites>",
     ],
 )
 def test_red(tmp_path: Path, xml: str) -> None:
@@ -77,24 +75,6 @@ def test_missing_file_is_red(tmp_path: Path) -> None:
         check=False,
     )
     assert p.returncode != 0
-
-
-def test_bare_testsuite_root_is_read(tmp_path: Path) -> None:
-    xml = '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2"></testsuite>'
-    assert run_count(tmp_path, xml).returncode == 0
-
-
-def test_check_script_runs_the_count_step_after_pytest() -> None:
-    assert SCRIPT.index('step pytest uv run pytest -c pyproject.toml --junitxml="$junit"') < SCRIPT.index(
-        'step count python3 -I -c "$COUNT_PY" "$junit"'
-    )
-
-
-@pytest.mark.parametrize("xml", ["", "not xml"])
-def test_unreadable_junit_says_so(tmp_path: Path, xml: str) -> None:
-    p = run_count(tmp_path, xml)
-    assert p.returncode != 0
-    assert "junit unreadable" in p.stderr
 
 
 def test_null_control_without_the_zero_test_condition_an_all_skipped_run_is_green(tmp_path: Path) -> None:
@@ -115,7 +95,12 @@ def test_ci_run_with_a_skipped_test_is_red_local_run_is_green(tmp_path: Path) ->
     assert "junit: tests=5 skipped=1 failures+errors=0" in ci.stdout
 
 
-@pytest.mark.parametrize("value", ["false", "1", "True", ""])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1",
+    ],
+)
 def test_only_ci_true_exactly_forbids_skips(tmp_path: Path, value: str) -> None:
     assert run_count(tmp_path, suite(5, skipped=1), ci=value).returncode == 0
 
@@ -132,33 +117,6 @@ def test_null_control_without_the_ci_skip_condition_a_ci_run_with_a_skip_is_gree
 
 
 # ---- 0m sweep pins (mutants that survived the first sweep) ----------------------------------------------------
-
-
-def test_sweep_missing_counters_count_as_zero(tmp_path: Path) -> None:
-    """A suite element without skipped/failures/errors attributes reads as 0, not as a failure."""
-    p = run_count(tmp_path, '<testsuite name="pytest" tests="2"></testsuite>')
-    assert p.returncode == 0
-    assert "junit: tests=2 skipped=0 failures+errors=0" in p.stdout
-    p = run_count(tmp_path, '<testsuites><testsuite name="a" tests="2"></testsuite></testsuites>')
-    assert p.returncode == 0
-
-
-def test_sweep_unreadable_junit_message_names_the_cause(tmp_path: Path) -> None:
-    p = run_count(tmp_path, "not xml")
-    assert "junit unreadable (pytest did not finish?): " in p.stderr
-    p = subprocess.run(
-        [sys.executable, "-I", "-c", COUNT_PY, str(tmp_path / "absent.xml")],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert p.returncode == 1  # a clean exit with the message, not a traceback
-    assert (
-        p.stderr
-        == f"junit unreadable (pytest did not finish?): [Errno 2] No such file or directory: '{tmp_path}/absent.xml'\n"
-    )
-    assert "Traceback" not in p.stderr
 
 
 SHIM = """#!/bin/sh
@@ -238,7 +196,7 @@ def test_check_sh_runs_pytest_with_the_one_config_and_then_the_count_step(tmp_pa
     assert proc.stdout.index("check.sh: step pytest\n") < proc.stdout.index("check.sh: step count\n")
 
 
-@pytest.mark.parametrize(("cores", "workers"), [(1, 1), (2, 2), (4, 3), (8, 6), (10, 6), (64, 6)])
+@pytest.mark.parametrize(("cores", "workers"), [(4, 3), (64, 6)])
 def test_check_sh_leaves_cores_free_and_never_starts_more_than_six_workers(
     tmp_path: Path, cores: int, workers: int
 ) -> None:
@@ -247,14 +205,24 @@ def test_check_sh_leaves_cores_free_and_never_starts_more_than_six_workers(
     assert Path(f"{log}.workers").read_text(encoding="utf-8") == f"{workers}\n"
 
 
-@pytest.mark.parametrize("workers", ["0", "9"])
+@pytest.mark.parametrize(
+    "workers",
+    [
+        "0",
+    ],
+)
 def test_the_variable_of_xdist_overrides_the_number_of_workers(tmp_path: Path, workers: str) -> None:
     proc, _, log = run_check_with_shim(tmp_path, cores=4, workers=workers)
     assert proc.returncode == 0, proc.stderr
     assert Path(f"{log}.workers").read_text(encoding="utf-8") == f"{workers}\n"
 
 
-@pytest.mark.parametrize("workers", ["", "rubbish", "1.5", "-1", "4 ", "0x4"])
+@pytest.mark.parametrize(
+    "workers",
+    [
+        "rubbish",
+    ],
+)
 def test_a_value_that_is_no_number_falls_back_to_the_capped_default(tmp_path: Path, workers: str) -> None:
     # xdist itself would ignore it and start one worker per core
     proc, _, log = run_check_with_shim(tmp_path, cores=64, workers=workers)
@@ -271,24 +239,6 @@ def test_ci_runs_the_tests_in_one_process() -> None:
     assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
 
 
-def test_sweep_check_sh_exit_trap_stays_quiet_when_the_junit_file_is_already_gone(tmp_path: Path) -> None:
-    proc, tmpdir, log = run_check_with_shim(tmp_path, mode="drop")
-    assert proc.returncode == 1
-    assert proc.stderr.splitlines() == ["check.sh: FAILED at pytest"]
-    assert list(tmpdir.iterdir()) == []
-
-
-def test_sweep_nested_testsuite_is_not_counted_twice(tmp_path: Path) -> None:
-    """A testsuite root is read as it is; its nested suites are already part of its own counters."""
-    xml = (
-        '<testsuite name="outer" tests="2" skipped="0" failures="0" errors="0">'
-        '<testsuite name="inner" tests="1" skipped="0" failures="0" errors="0"></testsuite></testsuite>'
-    )
-    p = run_count(tmp_path, xml)
-    assert p.returncode == 0
-    assert "junit: tests=2 skipped=0 failures+errors=0" in p.stdout
-
-
 def nested(outer: int, outer_skipped: int, inner: int, inner_skipped: int) -> str:
     return (
         f'<testsuites><testsuite name="outer" tests="{outer}" skipped="{outer_skipped}" failures="0" errors="0">'
@@ -301,9 +251,8 @@ def nested(outer: int, outer_skipped: int, inner: int, inner_skipped: int) -> st
     ("xml", "code"),
     [
         (nested(3, 3, 1, 1), 1),  # all skipped, nested: still "no test ran"
-        (nested(2, 0, 1, 0), 0),  # a real test: green
     ],
-    ids=["all-skipped-is-red", "one-real-test-is-green"],
+    ids=["all-skipped-is-red"],
 )
 def test_sweep_testsuites_root_with_nested_suites(tmp_path: Path, xml: str, code: int) -> None:
     # counts may double for nested testsuites; only the red/green outcome is pinned

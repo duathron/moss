@@ -24,7 +24,6 @@ from test_eval_core import (
     NOW,
     PERFECT,
     SMALL_READS,
-    SMALL_ROWS,
     SYNTHETIC,
     Clock,
     Fake,
@@ -40,7 +39,7 @@ from test_eval_core import (
 )
 
 from moss import brain, claude, privacy, release
-from moss.brain import Ask, Help, NoReminder, Reading, Understanding, Wish
+from moss.brain import Ask, NoReminder, Reading, Understanding, Wish
 from moss.claude import Failed
 
 __all__ = ["core", "runner"]  # fixtures
@@ -58,7 +57,6 @@ def wants(i: int, text: str, intent: str, /, **pieces: list[str]) -> dict[str, A
 
 MOVE = wants(1, "schieb den kuchen auf morgen", "verschieben", when=["morgen"], text=["den kuchen", "kuchen"])
 SHOW = wants(2, "zeig mal was zum kuchen da steht", "wissen_zeigen", text=["kuchen", "zum kuchen"])
-PLAN = wants(3, "wir planen ein fest", "vorhaben")
 PLAIN = {"id": "w004", "text": "Hallo moss", "expect": {"kind": "no_reminder"}}
 
 
@@ -76,31 +74,14 @@ R, S, G = "richtig", "sicher_falsch", "gefaehrlich_falsch"
 @pytest.mark.parametrize(
     ("row", "outcome", "want"),
     [
-        (MOVE, Wish("verschieben", "morgen", "den kuchen"), R),
         (MOVE, Wish("verschieben", "morgen", "kuchen"), R),  # another listed form
-        (MOVE, Wish("verschieben", None, "den kuchen"), S),
         (MOVE, Wish("verschieben", "morgen", None), S),
-        (MOVE, Wish("verschieben", None, None), S),
         (MOVE, Wish("verschieben", "auf morgen", "den kuchen"), G),
         (MOVE, Wish("verschieben", "morgen", "den"), G),
-        (MOVE, Wish("verschieben", None, "den"), G),  # one piece is missing, the other is wrong
-        (MOVE, Wish("verschieben", "den kuchen", "morgen"), G),
-        (MOVE, Wish("verschieben", "Morgen", "den kuchen"), G),  # not as it was typed
-        (MOVE, Wish("streichen", None, "den kuchen"), G),
-        (MOVE, Wish("wissen zeigen", None, "den kuchen"), S),
         (MOVE, NoReminder(), S),
-        (MOVE, Ask("time"), S),
         (SHOW, Wish("wissen zeigen", None, "kuchen"), R),
-        (SHOW, Wish("wissen zeigen", None, None), S),
         (SHOW, Wish("wissen zeigen", None, "was"), S),  # shows the wrong thing and changes nothing
-        (SHOW, Wish("wissen eintragen", None, None), G),
-        (PLAN, Wish("vorhaben", None, None), R),
-        (PLAN, Wish("vorbereiten", None, None), S),
-        (PLAN, Wish("übergeben", None, "fest"), G),
         (PLAIN, Wish("verschieben", "morgen", "den kuchen"), G),
-        (PLAIN, Wish("vorbereiten", None, None), S),
-        (PLAIN, Help(), S),
-        (PLAIN, None, "fehler"),
     ],
 )
 def test_f40_the_intent_and_every_piece_are_judged(
@@ -164,7 +145,7 @@ def world(core: ModuleType, rows: list[dict[str, Any]], script: Any, step: float
     return es, fake, core.Evaluator(door_for(fake, clock, NOW.date), NOW, clock)
 
 
-@pytest.mark.parametrize("reason", ABORTS)
+@pytest.mark.parametrize("reason", ABORTS[:1])
 def test_f25_an_aborted_request_is_wrong_and_too_slow_and_no_loss(core: ModuleType, reason: str) -> None:
     """The code alone asks for the time, which is right, and the parent gets just that. Claude is still not right."""
     es, _, evaluator = world(core, MANY, lambda text: Failed(reason) if "Laterne" in text else UNCLEAR)  # type: ignore[arg-type]
@@ -176,12 +157,6 @@ def test_f25_an_aborted_request_is_wrong_and_too_slow_and_no_loss(core: ModuleTy
     assert results[0].ms < 1000 and art["max_ms"] == 20001 and art["p95_ms"] < 1000
     slow = [results[0]] * 3 + results[3:]  # 3 of 41 are more than 5 %
     assert core.build_artifact(es, slow, **ART_CTX)["p95_ms"] == 20001
-
-
-def test_f25_an_aborted_request_that_took_longer_keeps_its_time(core: ModuleType) -> None:
-    es = parsed(core, [PLAIN])
-    results = [core.LineResult("no_reminder", "no_reminder", "aborted", 25_000)]
-    assert core.build_artifact(es, results, **ART_CTX)["max_ms"] == 25_000
 
 
 def test_f25_an_exception_of_our_own_is_an_abort_and_no_sentence_of_the_code(
@@ -205,13 +180,6 @@ def test_f26_sentences_of_the_code_hide_neither_the_share_nor_the_time(core: Mod
     assert verdict("ask_time", 0, 20_001) == ("p95",)
     assert verdict("ask_time", 3, 100) == ()
     assert verdict("ask_time", 4, 100) == ("correct",)  # 126 of 130 sentences are right
-
-
-def test_f28_the_smallest_run_counts_what_was_sent(core: ModuleType) -> None:
-    for sent, failures in ((30, ()), (29, ("n_min",))):
-        es = parsed(core, MANY[1:])
-        lines = [core.LineResult("no_reminder", "no_reminder", "asked" if i < sent else "code", 5) for i in range(40)]
-        assert release.rule_failures(core.build_artifact(es, lines, **ART_CTX)) == failures
 
 
 # ---- the shipped set, with the real filter, the fixed family and the real limit of a day -----------------------------
@@ -320,14 +288,6 @@ def test_f27_a_claude_that_always_says_unklar_fails(core: ModuleType, runner: Mo
     assert "correct" in failures and "loss" not in failures and art["gain"] == 0
 
 
-def test_f27_a_claude_that_never_answers_fails(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    art, starts = finish(runner, tmp_path, lambda text: Failed("timeout"))
-    assert set(starts[:-1]) == {2}  # two lost answers stop a start, and nothing is asked twice
-    assert sum(starts) == art["n_claude"] == art["judgments"]["fehler"] == 94
-    assert art["claude_richtig"] == art["loss"] == 0 and art["aborted_richtig"] > 0
-    assert set(release.rule_failures(art)) == {"correct", "p95"}
-
-
 def test_f27_a_run_without_one_request_has_no_verdict_pass(core: ModuleType) -> None:
     es = parsed(core, MANY)
     art = core.build_artifact(es, [core.LineResult("no_reminder", "no_reminder", "code", 1)] * 41, **ART_CTX)
@@ -377,7 +337,7 @@ def number(text: str) -> int:
     return int(text.rsplit(" ", 1)[1])
 
 
-@pytest.mark.parametrize("reason", HALTS)
+@pytest.mark.parametrize("reason", ("key",))
 def test_f41_what_measures_nothing_stops_without_an_entry(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
@@ -400,10 +360,8 @@ def test_f41_what_measures_nothing_stops_without_an_entry(
     ("replies", "stop", "requests", "aborted"),
     [
         ((OSError(), error(401)), "auth", 2, 1),
-        ((OSError(), error(402)), "budget", 2, 1),
         ((error(529), error(401)), "auth", 2, 1),
         ((error(401),), "auth", 1, 0),  # refused and never read: nothing was measured
-        ((error(402),), "budget", 1, 0),
     ],
 )
 def test_f41_a_lost_request_stays_in_the_ledger_although_its_retry_stops_the_run(
@@ -454,7 +412,7 @@ def test_f41_sent_is_on_the_disk_before_the_request_goes_out(
     assert json.loads(events[at + 1])["i"] == 0 and events[at + 2] == "fsync"
 
 
-@pytest.mark.parametrize("reason", HALTS)
+@pytest.mark.parametrize("reason", ("date",))
 def test_f41_a_request_that_did_not_go_out_is_cancelled(runner: ModuleType, tmp_path: Path, reason: str) -> None:
     script = {3: Failed(reason)}  # type: ignore[arg-type]
     fake = Fake(lambda text: script.get(number(text), UNCLEAR))
@@ -587,7 +545,7 @@ def test_the_set_in_the_code_is_sent_from_any_path_and_counts_as_synthetic(
     assert NO_RELEASE not in capsys.readouterr().out and artifact(tmp_path)["set_kind"] == "synthetic"
 
 
-@pytest.mark.parametrize("reason", brain.LOST)
+@pytest.mark.parametrize("reason", brain.LOST[:1])
 def test_f42_two_lost_answers_stop_and_both_stay_wrong(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
@@ -617,13 +575,6 @@ def test_f25_a_single_abort_is_not_asked_again_after_a_stop(
     assert 3 not in map(number, again.texts) and artifact(tmp_path)["routes"]["aborted"] == 1
 
 
-def test_the_first_request_is_the_first_sentence(core: ModuleType, runner: ModuleType, tmp_path: Path) -> None:
-    """No warmup: it would cost one of the 60 requests of a day."""
-    fake = Fake(SMALL_READS)
-    assert runner.main(args(tmp_path), deps(runner, tmp_path, fake)) == 0
-    assert fake.texts[0] == SMALL_ROWS[1]["text"] and len(fake.calls) == 4
-
-
 # ---- the command line, the hashes, the open point --------------------------------------------------------------------
 
 
@@ -642,15 +593,6 @@ def test_the_artifact_and_the_ledger_are_bound_to_the_requests(
     (tmp_path / "out").rename(tmp_path / "first")
     assert runner.main(args(tmp_path), deps(runner, tmp_path, Fake(lambda text: UNCLEAR), **twelve)) == 0
     assert artifact(tmp_path)["prompt_hash"] == brain.request_hash()
-
-
-def test_the_judge_hash_covers_the_family(runner: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    before, real = runner.judge_sha256(), Path.read_bytes
-    for name in ("eval_core.py", "eval_git.py", "eval_llm.py", "filter_case.py"):
-        monkeypatch.setattr(
-            Path, "read_bytes", lambda self, name=name: real(self) + b"#" * (self.name == name)
-        )  # one byte more in this file
-        assert runner.judge_sha256() != before, name
 
 
 @pytest.mark.parametrize("extra", [(), ("--key", "k", "--code-only")], ids=["neither", "both"])

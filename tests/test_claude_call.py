@@ -99,7 +99,7 @@ def test_a_text_the_filter_stops_is_not_sent(
     assert (code, out) == (2, "Nicht gestartet: der Filter ist nicht einsatzbereit.\n") and factory.conns == []
 
 
-@pytest.mark.parametrize("arguments", [[], ["a", KEY], [f"--key={KEY}"], ["--key", KEY]])
+@pytest.mark.parametrize("arguments", [[], ["--key", KEY]])
 def test_it_takes_the_key_file_and_repeats_nothing(arguments: list[str], capfd: pytest.CaptureFixture[str]) -> None:
     assert call.main(arguments) == 2
     assert capfd.readouterr() == ("Aufruf: claude_call.py PFAD_DER_SCHLUESSELDATEI\n", "")

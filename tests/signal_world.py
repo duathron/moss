@@ -14,6 +14,7 @@ MIKA = "0a1b2c3d-0000-4000-8000-00000000000a"
 JONAS = "0a1b2c3d-0000-4000-8000-00000000000b"
 STRANGER = "0a1b2c3d-0000-4000-8000-0000000000ff"
 OWN = "0a1b2c3d-0000-4000-8000-000000000001"  # the account of moss
+NUMBER = "+490000000000"  # invented
 
 BUSY = {"code": -1, "message": "Receive command cannot be used if messages are already being received.", "data": None}
 
@@ -30,8 +31,8 @@ def data(message: str | None, **more: Any) -> dict[str, Any]:
 def item(who: str | None = MIKA, exception: str | None = None, **content: Any) -> dict[str, Any]:
     """One received envelope. `content`: dataMessage, editMessage, receiptMessage ..."""
     envelope = {
-        "source": who,
-        "sourceNumber": None,
+        "source": NUMBER,  # the number if the bridge knows it: only `sourceUuid` is always the identifier
+        "sourceNumber": NUMBER,
         "sourceUuid": who,
         "sourceName": "Mika Muster",  # a name proves nothing: strangers get the same one
         "sourceDevice": 1,
@@ -65,12 +66,13 @@ class Bridge:
         self.asked: list[dict[str, Any]] = []  # the parameters of every `receive`
         self.sent: list[tuple[list[str], str]] = []
         self.slept: list[float] = []
+        self.limits: set[tuple[str, float | None]] = set()  # how long moss waits for each answer
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
         self.at_the_end: Callable[[], object] = lambda: None
 
     def connect(self) -> socket.socket:
         ours, theirs = socket.socketpair()
-        threading.Thread(target=self.serve, args=(theirs,), daemon=True).start()
+        threading.Thread(target=self.serve, args=(theirs, ours), daemon=True).start()
         return ours
 
     def sleep(self, seconds: float) -> None:
@@ -78,10 +80,12 @@ class Bridge:
         if not self.script:
             raise Done
 
-    def serve(self, connection: socket.socket) -> None:
+    def serve(self, connection: socket.socket, client: socket.socket | None = None) -> None:
         with connection, connection.makefile("rb") as lines:
             request = json.loads(lines.readline())
             assert (request["jsonrpc"], request["id"]) == ("2.0", 1)
+            if client is not None:
+                self.limits.add((request["method"], client.gettimeout()))
             answer = getattr(self, f"_{request['method']}")(request["params"])
             if answer is not None:
                 with contextlib.suppress(OSError):  # moss hangs up on a line that is too long

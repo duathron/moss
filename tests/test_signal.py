@@ -4,6 +4,7 @@ import logging
 import os
 import socket
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 from netguard import NetworkBlocked
-from signal_world import BUSY, JONAS, MIKA, OWN, STRANGER, Bridge, Done, attachment, data, item, text
+from signal_world import BUSY, JONAS, MIKA, NUMBER, OWN, STRANGER, Bridge, Done, attachment, data, item, text
 from test_smoke import env, run_moss
 
 from moss import __main__ as entry
@@ -26,7 +27,7 @@ from moss.channels import signal
 from moss.channels.signal import BridgeError, SignalChannel, SignalError, open_bridge
 from moss.store import open_store
 
-SECRETS = (MIKA, JONAS, STRANGER, OWN, "Mika", "Laterne", "geheim")
+SECRETS = (MIKA, JONAS, STRANGER, OWN, NUMBER, "Mika", "Laterne", "geheim")
 
 
 @dataclass
@@ -119,7 +120,7 @@ def test_3_a_group_gets_nothing_not_even_a_sentence(echo: Echo, content: dict[st
 def test_3_nothing_can_be_sent_to_a_group_a_number_or_another_channel() -> None:
     bridge = Bridge()
     channel = SignalChannel(bridge.connect, print)
-    for to in (Sender("signal", "Z3J1cHBl"), Sender("signal", "+490000000000"), Sender("cli", MIKA)):
+    for to in (Sender("signal", "Z3J1cHBl"), Sender("signal", NUMBER), Sender("cli", MIKA)):
         with pytest.raises(BridgeError) as info:
             channel.send(Outbound(to, "x"))
         assert str(info.value) == signal.NOT_ONE_PERSON
@@ -138,6 +139,8 @@ CUT = "ä" * 1000
         ({"dataMessage": data(None, attachments=[attachment("audio/aac", 9)])}, signal.ONLY_TEXT),
         ({"dataMessage": data(None, sticker={"packId": "a", "stickerId": 1})}, signal.ONLY_TEXT),
         ({"dataMessage": data(None, contacts=[{"name": {"display": "Mika"}}])}, signal.ONLY_TEXT),
+        ({"dataMessage": data("Laterne", viewOnce=True)}, signal.ONLY_TEXT),
+        ({"dataMessage": data(None, pollCreate={"question": "Laterne?", "options": ["a", "b"]})}, signal.ONLY_TEXT),
         # row 5: the rest of a long message is no file
         ({"dataMessage": data(LONG, attachments=[attachment("text/x-signal-plain", 6000)])}, LONG),
         # row 6
@@ -189,6 +192,13 @@ def test_8_the_pause_grows_to_a_minute_and_no_error_of_the_connection_gets_out()
         channel.send(Outbound(Sender("signal", MIKA), "x"))
 
 
+def test_8_moss_waits_for_a_message_without_a_limit_and_for_all_else_with_one(echo: Echo) -> None:
+    """A request for a message that moss gives up goes on in the bridge and takes the next message with it."""
+    bridge = Bridge(text("eins"))
+    echo.run(bridge)
+    assert bridge.limits == {("version", 30), ("receive", None), ("send", 120)}
+
+
 def test_8_an_answer_that_is_not_sent_does_not_end_moss(echo: Echo) -> None:
     bridge = Bridge(text("Laterne"), text("Laterne"))
     bridge.refuse = {"code": -5, "message": f"Rate limit failure for {MIKA}", "data": None}
@@ -230,6 +240,12 @@ def test_10_a_broken_or_huge_line_is_dropped_and_moss_goes_on(echo: Echo, broken
     echo.printed()
 
 
+def test_10_oversized_messages_of_a_stranger_do_not_slow_the_parents(echo: Echo) -> None:
+    bridge = Bridge(*[text("geheim" * 200_000, STRANGER)] * 10, text("Hallo"))
+    assert echo.run(bridge) == [([MIKA], "Hallo")]
+    assert bridge.slept[:10] == [1] * 10
+
+
 def test_a_new_safety_number_is_said_without_a_name(echo: Echo) -> None:
     assert echo.run(Bridge(item(exception="UntrustedIdentityException"))) == []
     assert f"moss: {signal.NEW_KEY}\n" in echo.printed()
@@ -259,7 +275,13 @@ def test_a_second_moss_ends_after_90_seconds_and_a_short_wait_does_not() -> None
 
 def test_a_bridge_without_an_account_is_said(echo: Echo) -> None:
     echo.run(Bridge({"code": -32602, "message": "Method requires valid account parameter", "data": None}, text("x")))
-    assert f"moss: {signal.ACCOUNT_MISSING}\n" in echo.printed()
+    said = echo.printed()
+    assert f"moss: {signal.ACCOUNT_MISSING}\n" in said
+    assert "abgemeldet" in said and "Starte sie neu" not in said  # after a lost login a restart does not help
+
+
+def test_a_busy_bridge_names_the_network_too() -> None:
+    assert "Netz" in signal.TWICE
 
 
 @pytest.mark.parametrize(
@@ -330,6 +352,24 @@ def test_11_folder_and_socket_must_be_closed_to_others(home: Path) -> None:
         assert refused(home / "link" / "socket") == signal.FOLDER_OPEN
     (folder / "file").touch(mode=0o600)
     assert refused(folder / "file") == signal.SOCKET_OPEN
+
+
+@pytest.mark.parametrize(("name", "said"), [("signal", signal.FOLDER_OPEN), ("socket", signal.SOCKET_OPEN)])
+def test_11_folder_and_socket_of_somebody_else(
+    home: Path, monkeypatch: pytest.MonkeyPatch, name: str, said: str
+) -> None:
+    real = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        found = list(real(path))
+        if path.name == name:
+            found[stat.ST_UID] += 1
+        return os.stat_result(found)
+
+    path = home / ".config" / "moss" / "signal" / "socket"
+    with listen(path):
+        monkeypatch.setattr(Path, "lstat", lstat)
+        assert refused(path) == said
 
 
 def test_11_the_path_of_the_socket_fits_on_both_systems(home: Path) -> None:

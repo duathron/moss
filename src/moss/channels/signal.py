@@ -33,7 +33,7 @@ ANSWER_SECONDS: Final = 30
 SEND_SECONDS: Final = 120
 MAX_PAUSE: Final = 60.0
 BUSY_PAUSE: Final = 5.0
-BUSY_SECONDS: Final = 90.0  # longer than a request that a stopped moss has left behind in the bridge
+BUSY_SECONDS: Final = 90.0  # longer than a request left behind by a stopped moss, if there is a network
 ALREADY_RECEIVING: Final = -1  # error codes of the bridge
 NO_ACCOUNT: Final = -32602
 LONG_TEXT: Final = "text/x-signal-plain"  # the rest of a long message, not a file of the sender
@@ -54,8 +54,10 @@ BAD_ANSWER: Final = "Die Signal-Brücke hat etwas geschickt, das moss nicht lese
 TOO_OLD: Final = "Die Signal-Brücke ist zu alt. moss braucht signal-cli 0.14.11 oder neuer."
 NEWER: Final = "Die Signal-Brücke ist neuer als die geprüfte Version 0.14.11. Ich mache weiter."
 WAITING: Final = "Die Signal-Brücke empfängt noch für einen früheren Start. Ich warte."
-TWICE: Final = "Läuft moss schon einmal? Oder fehlt der Brücke --receive-mode manual?"
-ACCOUNT_MISSING: Final = "Die Signal-Brücke hat nicht genau ein Konto geladen. Starte sie neu, wenn das Netz da ist."
+TWICE: Final = "Läuft moss schon einmal? Oder fehlt das Netz, oder der Brücke --receive-mode manual?"
+ACCOUNT_MISSING: Final = (
+    "Die Signal-Brücke hat nicht genau ein Konto: ohne Netz gestartet oder von Signal abgemeldet (docs/signal.md)."
+)
 NO_RECEIVE: Final = "Die Signal-Brücke kann gerade nicht empfangen. Ich versuche es weiter."
 BACK: Final = "Die Signal-Brücke antwortet wieder."
 NEW_KEY: Final = "Eine Nachricht liegt fest: Der Absender hat eine neue Sicherheitsnummer (docs/signal.md)."
@@ -206,6 +208,9 @@ class SignalChannel:
                 self._sleep(BUSY_PAUSE)
                 continue
             busy_since = None
+            if trouble == BAD_ANSWER:  # the bridge is well: a stranger can cause this and must not slow the parents
+                self._sleep(1.0)
+                continue
             self._sleep(pause)
             pause = min(pause * 2, MAX_PAUSE)
 

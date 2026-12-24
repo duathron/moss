@@ -72,7 +72,8 @@ def resume(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         conn.execute("UPDATE member_state SET paused_at = NULL WHERE member_id = ?", (member_id,))
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # a stop can come right after the COMMIT
+            conn.execute("ROLLBACK")
         raise
     return live(old, now)
 

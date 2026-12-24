@@ -216,7 +216,8 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             result = replace(result, about="alarm")
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # a stop can come right after the COMMIT
+            conn.execute("ROLLBACK")
         raise
     if result.outcome == "forgotten":
         memory.scrub(conn)  # not possible inside the transaction; an incomplete one is repeated at the next start

@@ -36,7 +36,7 @@ if __name__ == "__main__":
     crash.end_on_sigterm()
 
 from moss import access, chat, chat_facts, chat_plans, late, notify, thinking, words
-from moss.alive import after
+from moss.alive import after, is_taken
 from moss.app import run
 from moss.audit import record
 from moss.auth import Member, has_active, member_for
@@ -227,6 +227,8 @@ def main() -> int:
         parser.error("--echo goes with --channel signal and without --llm")
     if args.alive is not None and (args.channel != "signal" or args.echo):
         parser.error("--alive goes with --channel signal and without --echo")
+    if args.alive is not None and is_taken(args.alive, Path(args.db)):
+        parser.error("--alive names a file that moss must not replace")
     try:
         if not args.echo:
             words.load()  # a damaged list refuses the start, not the first message; the error names only the file

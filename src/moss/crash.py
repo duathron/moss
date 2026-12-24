@@ -2,6 +2,7 @@
 the family. Here only its kind and the place in the program come out."""
 
 import contextlib
+import logging
 import signal
 import sys
 import threading
@@ -13,10 +14,10 @@ MAX_PLACES: Final = 8
 
 
 def _say(kind: type[BaseException], trace: TracebackType | None) -> None:
-    """Never raises: Python would print the whole error then."""
+    """Never raises, also not at Ctrl-C: Python would print the whole error then."""
     if issubclass(kind, KeyboardInterrupt):
         return
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(BaseException):
         places = []
         while trace is not None:
             code = trace.tb_frame.f_code
@@ -30,6 +31,7 @@ def keep_quiet() -> None:
     """For every start of a program of moss, before it does anything."""
     sys.excepthook = lambda kind, error, trace: _say(kind, trace)
     threading.excepthook = lambda args: _say(args.exc_type, args.exc_traceback)
+    logging.raiseExceptions = False  # a line that cannot be written: `logging` would print the error it is about
     sys.unraisablehook = lambda args: _say(args.exc_type, args.exc_traceback)
 
 

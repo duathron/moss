@@ -62,6 +62,10 @@ class Proxy:
         self.defensive: bool | None = None
         self.sql: list[str] = []
 
+    @property
+    def in_transaction(self) -> bool:
+        return self.conn.in_transaction
+
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
         self.sql.append(sql)
         if sql in self.raises:

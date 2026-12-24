@@ -85,7 +85,8 @@ def swap_members(conn: sqlite3.Connection, member_id: int, other_id: int) -> Non
         conn.execute(move, (*mine[:2], other_id))
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # a stop can come right after the COMMIT
+            conn.execute("ROLLBACK")
         raise
 
 

@@ -30,6 +30,13 @@ def test_the_memory_limits_need_one_line_and_a_restart(pi):
     assert (pi.folder / "boot/firmware/cmdline.txt.vor-moss").read_text() == "console=tty1 root=PARTUUID=1-2 quiet\n"
 
 
+def test_the_wait_for_the_clock_comes_with_its_package(pi):
+    assert pi.set_up(PASSWORD * 2).returncode == 0
+    assert ["enable", "systemd-time-wait-sync.service"] in pi.calls("systemctl")
+    install = next(args for args in pi.calls("apt-get") if "install" in args)
+    assert "systemd-timesyncd" in install  # not every system has it: Ubuntu 26.04 comes with chrony
+
+
 def test_a_strange_boot_file_is_left_alone(pi):
     pi.controllers.write_text("cpu\n")
     pi.cmdline.write_text("one\ntwo\n")

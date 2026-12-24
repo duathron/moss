@@ -3,7 +3,8 @@ whole machine. As root: python3.14 tests/pi_system.py --ci
 
 `signal-cli` itself runs here without an account and without a network; everything after that talks to the stand-in
 `pi_bridge.py`. All names, keys and texts are invented. One row after the other, each with its null control where the
-wall or a setting is what makes it green; a row that fails does not stop the next one.
+wall or a setting is what makes it green. A row that fails does not stop the next one, unless that one needs it; each
+failure comes with the journal of moss since its row began, and all of them are listed at the end.
 """
 
 import contextlib
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -38,8 +40,12 @@ CLAUDE = "sk-ant-kunstwort-0123456789"
 DIGITS = "1234567890" * 6
 SECRETS = {PASSWORD, ACCOUNT, RECOVERY, CLAUDE, "code-kunstwort", "google-kunstwort"}
 
+ROWS_END = 600  # seconds; the job has 15 minutes, and the list at the end must still come
+
 failed: list[str] = []
+skipped: list[str] = []
 begun = time.monotonic()
+row_begun = time.time()
 
 
 def say(line: str) -> None:
@@ -50,7 +56,27 @@ def check(name: str, is_good: bool, detail: object = "") -> None:
     say(f"{'good  ' if is_good else 'FAILED'} {name}")
     if not is_good:
         failed.append(name)
-        print(str(detail)[-3000:], flush=True)
+        print(str(detail)[-6000:], flush=True)
+        since = f"--since=@{int(row_begun)}"
+        print("--- journal of moss\n" + out("journalctl", "-q", "-n", "40", since, "--unit=moss*"), flush=True)
+        denied = out("journalctl", "-q", "-k", "-n", "10", since, "--grep=apparmor=.DENIED")
+        print(f"--- AppArmor\n{denied}\n---" if denied else "---", flush=True)
+
+
+def attempt[T](row: Callable[..., T], *args: object, is_possible: bool = True) -> T | None:
+    """One row. What goes wrong in it ends this row, not the run."""
+    global row_begun
+    row_begun = time.time()
+    if not is_possible or time.monotonic() - begun > ROWS_END:
+        say(f"SKIPPED {row.__name__}: {'no time left' if is_possible else 'it needs a row that failed'}")
+        skipped.append(row.__name__)
+        return None
+    say(f"== {row.__name__}")
+    try:
+        return row(*args)
+    except Exception:
+        check(f"{row.__name__} comes to its end", False, traceback.format_exc())
+        return None
 
 
 def run(*command: str | Path, typed: str = "", seconds: float = 150) -> subprocess.CompletedProcess[str]:
@@ -110,6 +136,13 @@ def is_up() -> bool:
     return bool(ask("version")) and show("moss-chat", "ActiveState") == "active" and "läuft" in journal("moss-chat")
 
 
+def comes_up() -> bool:
+    """For the rows that need a running moss, whatever the row before has left."""
+    if not wait(is_up, 5):
+        moss("start")
+    return wait(is_up, 45)
+
+
 @contextlib.contextmanager
 def changed(unit: str, text: str) -> Iterator[None]:
     """A null control: this line against the shipped ones, for a moment."""
@@ -132,8 +165,8 @@ class Watch(threading.Thread):
         self.seen: set[str] = set()
 
     def run(self) -> None:
-        words = [secret.encode() for secret in SECRETS]
         while True:
+            words = [secret.encode() for secret in list(SECRETS)]  # the private key comes later
             for folder in Path("/proc").glob("[0-9]*"):
                 for name in ("cmdline", "environ"):
                     with contextlib.suppress(OSError):
@@ -143,6 +176,17 @@ class Watch(threading.Thread):
 
 
 # ---- the rows ----------------------------------------------------------------------------------------------------
+
+
+def quiet_machine() -> None:
+    """What the runner has and the Pi has not: it would get in the way of apt."""
+    os.environ["NEEDRESTART_SUSPEND"] = "1"  # else it restarts services of the runner after each package
+    run("systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service")
+    for name in ("systemd", "cryptsetup-bin", "chrony", "needrestart"):
+        say(f"{name}: {out('dpkg-query', '-W', '-f=${Version} ${db:Status-Status}', name) or 'not there'}")
+    say(f"kernel: {out('uname', '-r')}, /proc/cmdline: {Path('/proc/cmdline').read_text().strip()}")
+    say(f"controllers: {Path('/sys/fs/cgroup/cgroup.controllers').read_text().strip()}")
+    say(f"apt.conf.d: {sorted(os.listdir('/etc/apt/apt.conf.d'))}")
 
 
 def set_up() -> None:
@@ -159,8 +203,12 @@ def set_up() -> None:
         (folder / "zz-ci.conf").write_text("[Service]\nPrivateNetwork=yes\n")
     done = run("sh", script, typed=f"{PASSWORD}\n{PASSWORD}\n", seconds=300)
     check("the set-up runs through", done.returncode == 0, done.stdout + done.stderr)
-    if done.returncode != 0:
-        sys.exit(1)
+    if done.returncode != 0:  # once more, past the step that failed: what else would have?
+        script.write_text(script.read_text().replace("\nset -eu\n", "\nset -u\n"))
+        done = run("sh", script, typed=f"{PASSWORD}\n{PASSWORD}\n", seconds=300)
+        print(f"--- once more without `set -e`: {done.returncode}\n{(done.stdout + done.stderr)[-6000:]}", flush=True)
+    if not (os.path.ismount(DATA) and (PI / "moss-dienst").exists()):
+        return
     check("the area is open, without devices and set-uid", "nosuid" in out("findmnt", "-no", "OPTIONS", str(DATA)))
     before = out("cryptsetup", "luksUUID", str(IMAGE))
     (DATA / "daten/stays").touch()
@@ -174,6 +222,36 @@ def set_up() -> None:
     check("systemd knows every line of the units", not lines, "\n".join(lines))
 
 
+def system() -> None:
+    config = out("apt-config", "dump")
+    for line in (
+        'APT::Periodic::Unattended-Upgrade "1";',
+        'Unattended-Upgrade::Automatic-Reboot "false";',
+        'Unattended-Upgrade::Origins-Pattern:: "origin=Raspberry Pi Foundation,codename=${distro_codename}";',
+    ):
+        check(f"apt has {line}", line in config, "\n".join(one for one in config.splitlines() if "nattended" in one))
+
+
+def clock() -> None:
+    """The services wait for `time-sync.target`, and that waits for this unit. At boot on the Pi; here by hand."""
+    unit = "systemd-time-wait-sync"
+    check("the wait for the clock is switched on", out("systemctl", "is-enabled", unit) == "enabled")
+    check(
+        "timesyncd sets the clock", show("systemd-timesyncd", "ActiveState") == "active", journal("systemd-timesyncd")
+    )
+    run("systemctl", "start", "--no-block", unit)
+    is_set = wait(lambda: show(unit, "ActiveState") == "active", 20)
+    say(f"set by the network of the runner: {is_set}")
+    if not is_set:  # the runner may let no NTP through. This file is how timesyncd says that the clock is set.
+        flag = Path("/run/systemd/timesync/synchronized")
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+        is_set = wait(lambda: show(unit, "ActiveState") == "active", 20)
+    check("the wait ends when the clock is set", is_set, journal(unit, "systemd-timesyncd"))
+    if not is_set:
+        run("systemctl", "stop", unit)  # else every later start hangs on it
+
+
 def real_signal_cli() -> None:
     """The one row with the real program: no account, no network, the whole wall."""
     done = moss("konto-uebernehmen", typed=f"{ACCOUNT}\n{RECOVERY}\n")
@@ -184,7 +262,10 @@ def real_signal_cli() -> None:
     others = [path for path in DATA.rglob("*signal-cli*") if not path.is_relative_to(DATA / "bruecke")]
     others += [path for home in ("/root", "/home") for path in Path(home).glob("**/.local/share/signal-cli")]
     check("and nowhere else", not others, others)
-    SIGNAL_DATA.rename(DATA / "bruecke/first")
+    look = run("bash", PI / "pruefen.sh")
+    check("the wall holds with the real program", look.returncode == 0, look.stdout + look.stderr)
+    if SIGNAL_DATA.exists():
+        SIGNAL_DATA.rename(DATA / "bruecke/first")
     env = "\n".join(line for line in (PI / "units/moss-bruecke.service").read_text().splitlines() if "XDG" not in line)
     unit = PI / "units/moss-bruecke.service"
     shipped = unit.read_text()
@@ -215,7 +296,7 @@ def stand_in() -> None:
     link.symlink_to(program)
 
 
-def commands(keys: Path) -> None:
+def account() -> None:
     moss_good(
         "konto-neu", "konto-neu", typed=f"{'ja' + chr(10) if SIGNAL_DATA.exists() else ''}{ACCOUNT}\n{RECOVERY}\n"
     )
@@ -223,6 +304,9 @@ def commands(keys: Path) -> None:
     (SIGNAL_DATA / "inbox.jsonl").write_text(json.dumps(envelope))
     (SIGNAL_DATA / "inbox.jsonl").chmod(0o644)
     moss_good("kennung", "kennung", typed="code-kunstwort\n", says=MIKA)
+
+
+def commands(keys: Path) -> None:
     moss_good("eltern dazu", "eltern", "dazu", typed=f"{MIKA}\n", says="member 1")
     moss_good("eltern dazu, the second", "eltern", "dazu", typed=f"{JONAS}\n", says="member 2")
     moss_good("eltern umziehen", "eltern", "umziehen", "1", "2", says="swapped")
@@ -404,7 +488,14 @@ def power_cut() -> None:
     for name in ("moss-neu", "moss"):
         if Path("/dev/mapper", name).exists():
             run("cryptsetup", "close", name)
-    check("the area can be shut", done.returncode == 0 and not any(DATA.iterdir()), done.stderr)
+    is_shut = done.returncode == 0 and not any(DATA.iterdir())
+    check(
+        "the area can be shut",
+        is_shut,
+        done.stderr + out("systemctl", "list-units", "--no-pager", "moss*", "var-lib-moss*"),
+    )
+    if not is_shut:
+        return
     done = moss("start")
     check("start refuses", done.returncode == 1 and "oeffnen" in done.stderr, done.stderr)
     done = run("systemctl", "start", "moss-chat")
@@ -441,26 +532,37 @@ def secrets(watch: Watch) -> None:
 def main() -> int:
     if sys.argv[1:] != ["--ci"]:
         sys.exit("This changes the whole machine. Only for CI.")
-    set_up()
+    attempt(quiet_machine)
+    attempt(set_up)
+    attempt(system)
+    attempt(clock)
+    if os.path.ismount(DATA) and (PI / "moss-dienst").exists():
+        services()
+    else:
+        skipped.append("every row that needs the program and the open area")
+    for title, names in (("failed", failed), ("skipped", skipped)):
+        say(f"{len(names)} {title}" + "".join(f"\n    {name}" for name in names))
+    return 1 if failed or skipped else 0
+
+
+def services() -> None:
     watch = Watch()
     watch.start()
     keys = Path(tempfile.mkdtemp(prefix="pi-", dir="/dev/shm"))
-    real_signal_cli()
-    stand_in()
-    commands(keys)
-    private = backup(keys)
-    start()
-    wall()
-    crash()
-    account_watch()
-    safety_number()
-    restore(private)
-    stop()
-    power_cut()
-    sign_of_life()
-    secrets(watch)
-    say(f"{len(failed)} failed: {failed}" if failed else "all good")
-    return 1 if failed else 0
+    attempt(real_signal_cli)
+    attempt(stand_in)
+    attempt(account)
+    attempt(commands, keys)
+    private = attempt(backup, keys)
+    attempt(start)
+    attempt(wall)
+    for row in (crash, account_watch, safety_number):
+        attempt(row, is_possible=comes_up())
+    attempt(restore, private, is_possible=bool(private))
+    attempt(stop)
+    attempt(power_cut)
+    attempt(sign_of_life, is_possible=comes_up())
+    attempt(secrets, watch)
 
 
 if __name__ == "__main__":

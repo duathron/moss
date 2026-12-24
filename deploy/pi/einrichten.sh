@@ -35,8 +35,11 @@ done
 
 sag "== Pakete"
 export DEBIAN_FRONTEND=noninteractive
-apt-get -q update </dev/null
-apt-get -q -y install gnupg git curl cryptsetup unattended-upgrades </dev/null
+# The automatic updates may be at work: wait for them. Without a terminal of its own dpkg shows no progress in lines.
+still() { apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0 "$@" </dev/null; }
+still update
+# systemd-timesyncd brings the wait for the clock (below). It takes the place of chrony, if that is there.
+still install gnupg git curl cryptsetup unattended-upgrades systemd-timesyncd
 
 sag "== Einstellungen des Systems"
 # moss starts only when the clock has been set by the network.

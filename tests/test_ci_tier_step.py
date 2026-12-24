@@ -5,7 +5,7 @@ The whole step is compared with ONE golden literal: any edit of the step (an app
 `shell:` or `continue-on-error:` line, a changed argument, a removed `tee`, text kept only in a comment) is red.
 The step runs main's tier.py under `python3 -I -` with `set -o pipefail`, from the full ref
 `refs/remotes/origin/main` (a short name `origin/main` can be shadowed by a tag; the base branch is author-chosen,
-so main is hard-coded). Beside the literal, the pins cover what it cannot: one step named `tier`, the two jobs
+so main is hard-coded). Beside the literal, the pins cover what it cannot: one step named `tier`, the jobs
 `check` and `container`, the daily schedule, no `continue-on-error`/`|| true` anywhere, the order (after checkout,
 before setup-uv) and the `edited` trigger.
 A behaviour witness runs the step's real `run:` block in a git fixture with a tag named `origin/main`.
@@ -111,7 +111,8 @@ def failed_pins(text: str) -> set[str]:
     checks = {
         "golden step": tier_step(text) == GOLDEN_STEP,
         "one tier step": lines.count(STEP_HEAD) == 1,
-        "two jobs": jobs_at >= 0 and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  container:"],
+        "the jobs": jobs_at >= 0
+        and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  pi:", "  container:"],
         "no continue-on-error": "continue-on-error" not in text,
         "no || true": "|| true" not in text,
         "after checkout, before setup-uv": None not in (head, checkout, setup_uv) and checkout < head < setup_uv,
@@ -127,7 +128,7 @@ def test_tier_step_pins_hold_on_the_real_ci_yml():
 
 def test_null_control_pre_0m_2_ci_yml_fails_the_pins():
     bad = failed_pins(PRE_0M_2_CI)
-    assert {"golden step", "one tier step", "after checkout, before setup-uv", "two jobs", "daily schedule"} <= bad
+    assert {"golden step", "one tier step", "after checkout, before setup-uv", "the jobs", "daily schedule"} <= bad
 
 
 GIT_LINE = GOLDEN_STEP.splitlines()[-1]
@@ -184,8 +185,8 @@ def test_null_control_duplicate_tier_step_is_red():
     assert "one tier step" in failed_pins(CI.replace(step, step + DUPLICATE, 1))
 
 
-def test_null_control_third_job_is_red():
-    assert "two jobs" in failed_pins(CI + SECOND_JOB)
+def test_null_control_another_job_is_red():
+    assert "the jobs" in failed_pins(CI + SECOND_JOB)
 
 
 def test_null_control_missing_schedule_is_red():

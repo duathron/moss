@@ -1,0 +1,157 @@
+"""The service files of the Pi against the table of the plan (part V14). Whether systemd does what they say shows only
+`tests/pi_system.py`."""
+
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+from pi_world import BREW_PYTHON, PI
+
+UNITS = PI / "units"
+WALL = UNITS / "moss-.service.d/wand.conf"
+DATA = "/var/lib/moss"
+DB = f"{DATA}/daten/moss.db"
+SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
+SIGNAL = f"{DATA}/signal:{DATA}/chat/.config/moss/signal"  # the first one is in no folder that a service can change
+IGNORE = "--ignore-attachments --ignore-stories --ignore-avatars --ignore-stickers"
+
+
+def read(path: Path) -> dict[str, list[str]]:
+    """Every setting with all its values, in order. The sections do not matter: no setting is in two of them."""
+    found = defaultdict(list)
+    for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
+        if line and line[0] not in "#[":
+            name, _, value = line.partition("=")
+            found[name].append(" ".join(value.split()))
+    return dict(found)
+
+
+# service: (command, environment, folders it sees, memory, more)
+TABLE = {
+    "bruecke": (
+        f"/opt/moss/signal-cli --scrub-log daemon --socket {SOCKET} --receive-mode manual --no-receive-stdout {IGNORE}",
+        [f"HOME={DATA}/bruecke", f"XDG_DATA_HOME={DATA}/bruecke"],
+        [f"{DATA}/bruecke", SIGNAL],
+        "1G",
+        {"Restart": ["always"], "RestartSec": ["30"], "TimeoutStopSec": ["88"]},
+    ),
+    "chat": (
+        f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss",
+        [f"HOME={DATA}/chat"],
+        [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben", SIGNAL],
+        "512M",
+        {"Restart": ["always"], "RestartSec": ["30"], "KillSignal": ["SIGINT"]},
+    ),
+    "kalender": (
+        f"{BREW_PYTHON} -P -s -m moss.calendar --db {DB} --read",
+        [f"HOME={DATA}/kalender"],
+        [f"{DATA}/daten", f"{DATA}/kalender"],
+        "256M",
+        {"Type": ["oneshot"], "KillSignal": ["SIGINT"]},
+    ),
+    "sicherung": (
+        f"{BREW_PYTHON} -P -s -m moss.backup make --db {DB} --to /var/lib/moss-ausgang --key /etc/moss/sicherung.asc",
+        ["HOME=/tmp"],
+        [f"{DATA}/daten", "/var/lib/moss-ausgang"],
+        "256M",
+        {"Type": ["oneshot"], "KillSignal": ["SIGINT"], "PrivateNetwork": ["yes"]},
+    ),
+    "wache": (
+        "+/usr/bin/systemctl try-restart moss-bruecke.service",
+        [],
+        [SIGNAL],
+        "128M",
+        {"ExecCondition": [f"{BREW_PYTHON} -P -s /opt/moss/aktuell/deploy/pi/hat_konto.py"]},
+    ),
+}
+
+
+def test_every_service_is_in_the_table():
+    assert {path.stem for path in UNITS.glob("*.service")} == {f"moss-{name}" for name in TABLE}
+
+
+@pytest.mark.parametrize("name", TABLE)
+def test_a_service_is_what_the_table_says(name):
+    command, env, folders, memory, more = TABLE[name]
+    unit = read(UNITS / f"moss-{name}.service")
+    assert unit["ExecStart"] == [command]
+    assert unit.get("Environment", []) == env
+    assert unit["BindPaths"] == folders
+    assert unit["MemoryMax"] == [memory]
+    assert "time-sync.target" in unit["After"][0].split()
+    shut = [] if name == "sicherung" else ["/var/lib/moss-ausgang"]
+    assert unit.get("InaccessiblePaths", []) == shut  # one day somebody has the key, but not the backups too
+    assert {key: unit.get(key) for key in more} == more
+    assert not set(unit) & set(read(WALL)) - {"Environment"}  # it does not touch the wall
+
+
+def test_the_old_socket_goes_before_the_bridge_starts():
+    assert read(UNITS / "moss-bruecke.service")["ExecStartPre"] == [f"/usr/bin/rm -f {SOCKET}"]
+
+
+def test_chat_and_bridge_together_stop_within_100_seconds():
+    chat, bridge = (read(UNITS / f"moss-{name}.service") for name in ("chat", "bruecke"))
+    assert "moss-bruecke.service" in chat["After"][0].split()  # so they stop one after the other
+    assert int(chat["TimeoutStopSec"][0]) + int(bridge["TimeoutStopSec"][0]) <= 97
+
+
+def test_the_wall_has_every_line_of_the_plan():
+    yes = (
+        "NoNewPrivileges PrivateDevices PrivatePIDs ProtectKernelTunables ProtectKernelModules"
+        " ProtectKernelLogs ProtectControlGroups ProtectClock RestrictSUIDSGID RestrictNamespaces"
+    ).split()
+    assert read(WALL) == {
+        "AssertPathIsMountPoint": [DATA],
+        "RequiresMountsFor": [DATA],
+        "PartOf": ["moss.target"],
+        "StartLimitIntervalSec": ["0"],
+        "User": ["moss"],
+        "UMask": ["0077"],
+        "Environment": ["PYTHONPATH=/opt/moss/aktuell/src", "PYTHONDONTWRITEBYTECODE=1"],
+        "PrivateTmp": ["disconnected"],
+        "LimitCORE": ["0"],
+        "TemporaryFileSystem": [f"{DATA}:ro"],
+        "ProtectHome": ["tmpfs"],
+        "BindReadOnlyPaths": ["/home/linuxbrew/.linuxbrew"],
+        "ProtectSystem": ["strict"],
+        "CapabilityBoundingSet": [""],
+        "RestrictAddressFamilies": ["AF_UNIX AF_INET AF_INET6 AF_NETLINK"],
+        "SystemCallArchitectures": ["native"],
+        **{name: ["yes"] for name in yes},
+    }
+
+
+def test_nobody_leaves_the_wall():
+    """One command does: the `+systemctl` of the watch. systemd gives it no wall and no PID space of its own."""
+    assert set(UNITS.rglob("*.conf")) == {WALL}
+    lines = [line for path in UNITS.glob("*.service") for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [line for line in lines if line.startswith("Exec") and "=+" in line] == [
+        "ExecStart=+/usr/bin/systemctl try-restart moss-bruecke.service"
+    ]
+
+
+def test_the_target_starts_all_and_never_by_itself():
+    target = read(UNITS / "moss.target")
+    assert set(" ".join(target["Wants"]).split()) == {
+        "time-sync.target",
+        "moss-bruecke.service",
+        "moss-chat.service",
+        *(path.name for path in UNITS.glob("*.timer")),
+    }
+    assert target["AssertPathIsMountPoint"] == [DATA]
+    for path in UNITS.rglob("*"):
+        assert not path.is_file() or "[Install]" not in path.read_text(encoding="utf-8"), path.name
+
+
+@pytest.mark.parametrize(
+    ("name", "more"),
+    [
+        ("kalender", {"OnCalendar": ["*:07,37"]}),
+        ("sicherung", {"OnCalendar": ["03:30"], "Persistent": ["yes"]}),
+        ("wache", {"OnCalendar": ["*:0/15"]}),
+    ],
+)
+def test_a_timer_is_what_the_table_says_and_stops_with_the_target(name, more):
+    unit = read(UNITS / f"moss-{name}.timer")
+    assert unit.pop("Description")
+    assert unit == {"PartOf": ["moss.target"], **more}

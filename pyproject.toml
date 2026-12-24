@@ -46,3 +46,6 @@ select = ["E", "F", "I", "B", "UP", "S"]
 "tests/test_count_step.py" = ["S101", "S603"]
 "tests/test_container_policy.py" = ["S101", "S603"]
 "tests/test_zizmor_step.py" = ["S101", "S603"]
+"deploy/pi/kennung.py" = ["S603"]  # starts signal-cli, a fixed command
+"tests/pi_*.py" = ["S101", "S105", "S603", "S607"]  # runs the scripts of the Pi, with invented passwords
+"tests/test_pi_*.py" = ["S101", "S105", "S108", "S603", "S607"]

@@ -1,0 +1,14 @@
+# A bridge that was started without the internet has no account and never looks again: start it anew.
+[Unit]
+Description=moss: Wache ueber das Signal-Konto
+After=time-sync.target
+
+[Service]
+Type=oneshot
+BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
+InaccessiblePaths=/var/lib/moss-ausgang
+MemoryMax=128M
+# Good only if the bridge answers that it has no account at all; else nothing happens.
+ExecCondition=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s /opt/moss/aktuell/deploy/pi/hat_konto.py
+# `+` runs as root and outside the wall, also outside the PID space of the check.
+ExecStart=+/usr/bin/systemctl try-restart moss-bruecke.service

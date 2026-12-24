@@ -1258,6 +1258,7 @@ UNSURE_TEXT: Final = f"Das ist mir nicht eindeutig. {NOTHING_CHANGED} Schreib bi
 # as part V7 writes the two steps of a check-up; a test compares them with a real proposal
 _APPOINTMENT: Final = "Termin für die {} machen"
 _VISIT: Final = "zur {} gehen"
+_KEPT: Final[tuple[memory.Status, ...]] = ("active", "done")  # a parent has said yes to it
 
 
 class _No(Exception):
@@ -1677,6 +1678,23 @@ def _question_after(member_id: int, done: Sequence[_Target], finished: Sequence[
         kept.here = replace(kept.here, at=now, note_for=one.entry.id)
     who = "willst du dir" if one.entry.private else "wollt ihr euch"
     return f"Was {who} zu {quote(one.plan.title)} fürs nächste Jahr {ask}: {_cmd('notiz', one.entry.id, text=GAP)}"
+
+
+def asks_by_itself(conn: sqlite3.Connection, member_id: int, first: date, last: date) -> bool:
+    """Is there a running or finished plan about health for these days? Then `_question_after` asks what comes next."""
+    for entry in (e for status in _KEPT for e in memory.entries(conn, member_id, "plan", status)):
+        plan = entry.content
+        if not entry.health or not isinstance(plan, Plan):
+            continue
+        if plan.kind != "checkup":
+            if plan.target_on <= last and first <= _last_day(plan):
+                return True
+        elif any(
+            s.text == _VISIT.format(plan.occasion) and s.status != "dropped" and first <= s.due_on <= last
+            for s in plan.steps
+        ):
+            return True  # its period is weeks long, only the day of the visit counts
+    return False
 
 
 def _is_health(conn: sqlite3.Connection, member_id: int, text: str, day: date | None = None) -> bool:

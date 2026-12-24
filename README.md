@@ -75,6 +75,17 @@ uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"
 uv run python tests/run_at.py "2027-02-22 06:45" --channel cli --db "$D/moss.db"
 ```
 
+On Tuesday the calendar has "Kinderarzt Mika" at 9:00. The next morning moss asks once whether there is a follow-up
+appointment. No answer means no; `plane Folgetermin am 12.3.` makes a proposal of it. moss asks after every appointment
+about health with a time of day, also after the vet, but not if you have planned it with moss or if it is one of a
+regular course. Which title is about health is decided on the device:
+
+```sh
+uv run python tests/run_at.py "2027-02-23 06:45" --channel cli --db "$D/moss.db"
+uv run python tests/run_at.py "2027-02-24 05:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --read
+uv run python tests/run_at.py "2027-02-24 06:45" --channel cli --db "$D/moss.db"
+```
+
 `--forget 2` removes Anna's calendar with all its appointments at once. Proposals and questions that already came from
 the appointments of a calendar stay; remove them in the chat with `Vergiss ...` and the name or number:
 

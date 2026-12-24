@@ -40,7 +40,7 @@ _ENTRY_MARKERS: Final = {
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
-_OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
+_OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*", "visits-*", "told-*-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
     "|".join(form.replace("*", _NUMBER).replace("{}", _NUMBER) for form in (*_ENTRY_MARKERS, *_OTHER_MARKERS))
@@ -70,7 +70,7 @@ Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
 Action = Literal["activate", "forget"] | StepAction
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
-Mark = Literal["shown", "asked", "announced"]
+Mark = Literal["shown", "asked", "announced", "told"]
 
 
 class EntryError(Exception):
@@ -1315,6 +1315,14 @@ def marks(conn: sqlite3.Connection, member_id: int, kind: Mark) -> dict[int, str
         raise EntryError from None
     rows = conn.execute("SELECT key, value FROM app_meta WHERE key GLOB ?", (f"{kind}-{member_id}-*",))
     return {int(key.rpartition("-")[2]): value for key, value in rows}
+
+
+def set_told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: date) -> None:
+    """The appointments of several days this member knows of and that still run. Every other one is forgotten here."""
+    with _transaction(conn):
+        conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (f"told-{member_id}-*",))
+        for number in numbers:
+            set_marker(conn, f"told-{member_id}-{number}", day.isoformat())
 
 
 def checkup_marks(conn: sqlite3.Connection) -> frozenset[str]:

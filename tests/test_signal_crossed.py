@@ -21,7 +21,7 @@ from test_smoke import enrolled, run_admin
 from thinking_store import DOOR, answer, put_in_place
 
 from moss import __main__ as entry
-from moss import chat_plans, memory
+from moss import chat_plans, memory, store
 from moss.auth import add_member
 from moss.brain import Engine, Health
 from moss.channels.signal import SignalChannel
@@ -376,6 +376,23 @@ def test_a_receipt_of_the_last_five_minutes_counts_across_midnight(
 @pytest.mark.parametrize("typed", ["Hilfe", "später 20 Minuten", "ja 3", SENTENCE])
 def test_everything_else_of_another_day_is_only_reported(chat: Chat, typed: str) -> None:
     assert "kam erst jetzt an" in chat.say("01-16 00:00", typed, sent="01-15 23:59")
+
+
+# ---- the question after an appointment ------------------------------------------------------------------------------
+
+
+def test_a_message_that_crossed_the_question_after_a_doctor_keeps_its_meaning(chat: Chat) -> None:
+    store.allow_calendar(chat.conn, 1, "familie", None)
+    [calendar] = store.calendars(chat.conn)
+    store.replace_appointments(chat.conn, calendar, [("2027-01-14", None, "09:00", "Kinderarzt")], 1800000000)
+    chat.say("01-15 06:43", SENTENCE)
+    chat.go("01-15 06:45")
+    assert all("Gestern war „Kinderarzt“" in chat.to(who)[-1] for who in (MIKA, JONAS))
+    assert SAVED in chat.say("01-15 06:47", "ja", sent="01-15 06:44")  # to the offer, which its writer had read
+    chat.say("01-15 06:48", "ja")  # to the question: no yes that stores anything
+    assert chat.rows(SAVED_ROWS) == [(M, "den Zahnarzt")] and chat.rows("SELECT id FROM entry") == []
+    offered = chat.say("01-15 06:49", "plane Folgetermin am 12.3.", JONAS)
+    assert offered.startswith("Vorschlag 1, für euch beide: „Folgetermin“, Fr 12.03.")
 
 
 # ---- the start ---------------------------------------------------------------------------------------------------

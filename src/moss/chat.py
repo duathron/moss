@@ -4,9 +4,9 @@ Nothing here saves anything: only `confirm.answer` does, and only for an exact `
 for a `ja 14` with the number of an open proposal.
 No log line carries a text, an address or an id.
 
-Order (binding): the yes or no; `Pause`, `Weiter` and `später ...`; `chat_plans.claim`; `ok` and `erledigt`;
-`chat_facts.claim`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if they
-were not asked.
+Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits; the yes or no;
+`Pause`, `Weiter` and `später ...`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `brain.understand`,
+and for another intent its owner. If nobody claims a message, it is as if they were not asked.
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -26,7 +26,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state
+from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state, visits
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
@@ -396,14 +396,19 @@ def respond(
     chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
-    answered = confirm.answer(conn, member_id, msg.text, now_ts)
-    claimed = False
-    if answered.outcome in ("none", "dropped"):
+    visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
+    answered = confirm.Answer("none", None) if visit is not None else confirm.answer(conn, member_id, msg.text, now_ts)
+    core, more, claimed = visit or "", None, False
+    if visit is not None:
+        pass  # it changes nothing, and nothing else reads it
+    elif answered.outcome in ("none", "dropped"):
         core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, first)
     else:
         core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
     # decided on the bare core, before any prefix; the help says itself who is speaking
     is_help_text = core == HELP_TEXT
+    if visit is None and not is_help_text:
+        chat_plans.end_visits_after(member_id, f"{core}\n{more or ''}")
     # with every access: thinking may send without the release for understanding
     notice = CLAUDE_NOTICE if engine is not None else ""
     reply = f"{core}\n{notice}" if is_help_text and notice else core

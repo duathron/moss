@@ -316,7 +316,8 @@ _NO_CONTENT: Final = _PARTICLES | _set(
     dir uns euch dies diese dieses diesen alles alle fuer nur so ja ok dann noch schon gleich erst also da hier mehr"""
 )
 _MONTHS: Final = frozenset(map(key, parse._MONTH_NUMBER))
-_ENDS_A_DAY: Final = _MONTHS | frozenset(map(key, (*parse._WEEKDAYS, *parse._DAY_OFFSET)))
+_OFFSETS: Final = frozenset(map(key, parse._DAY_OFFSET))
+_ENDS_A_DAY: Final = _MONTHS | frozenset(map(key, parse._WEEKDAYS)) | _OFFSETS
 # Behind a number they say what is counted: "ich 31 Minuten", "erledigt 3 Sachen"
 _COUNTED: Final = _MONTHS | _set(
     """uhr h minute minuten min stunde stunden std tag tage tagen woche wochen monat monate monaten jahr jahre jahren
@@ -457,7 +458,7 @@ def _opened(word: CommandWord, raw: str, who: dict[tuple[str, ...], str]) -> Com
             return Command("zeig") if word == "zeig" else AskBack("number", "denk")
     if word == "verschiebe":
         return _move(rest)
-    if word == "folgetermin":  # always for this part: the filter does not know the word as health
+    if word == "folgetermin":  # always for this part
         m = _WITH_COLON.fullmatch(rest) or re.fullmatch(r"(\d+)()[.!]?", rest) or re.fullmatch(r"(\d+) (\d+\..*)", rest)
         if m is not None:
             valid = _valid([m[1]])
@@ -1068,6 +1069,14 @@ class _Waits:
     names: frozenset[object]
 
 
+@dataclass(frozen=True)
+class Visits:
+    """moss has asked at this time whether the visits that ended since that day have a follow-up."""
+
+    at: int
+    since: date
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
@@ -1077,7 +1086,8 @@ class _State:
     for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means.
     `unread`: the plan of the talk, if this message was written before its questions were out.
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
-    `waits`: the orders that wait for an answer about a word, whatever is written meanwhile."""
+    `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
+    `visits`: the question after an appointment about health, until moss asks something else."""
 
     before: _Last = _Last()
     here: _Last = _Last()
@@ -1092,6 +1102,7 @@ class _State:
     earlier: str = ""
     letter: str = ""
     waits: list[_Waits] = field(default_factory=list)
+    visits: Visits | None = None
 
 
 _states: dict[int, _State] = {}
@@ -1185,6 +1196,28 @@ def heard(member_id: int, text: str, knew: Callable[[int], bool] | None = None) 
     state.kept = state.asked = None if state.asked is not None and state.asked.about == "other" else state.asked
 
 
+def ask_about_visits(member_id: int, now: int, since: date) -> None:
+    _state(member_id).visits = Visits(now, since)
+
+
+def visits_asked(member_id: int) -> Visits | None:
+    return _state(member_id).visits
+
+
+def end_visits(member_id: int) -> None:
+    _state(member_id).visits = None
+
+
+_ASKS_YES_OR_NO: Final = re.compile(r"\?|\bja oder nein\b|\b(?:ja|nein) \d")
+
+
+def end_visits_after(member_id: int, reply: str) -> None:
+    """The last question of moss counts: if this reply asks something, the one after a visit is over. Read from the text
+    and from memory only: after an answer that is stored nothing may fail."""
+    if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply)) is not None:
+        end_visits(member_id)
+
+
 def takes_ok(member_id: int, now: int, knew: Callable[[int], bool]) -> bool:
     """Does an `ok` belong to something this file has said, and not to a reminder? For a message not yet `heard`."""
     asked = _state(member_id).asked
@@ -1241,6 +1274,7 @@ def _parents(conn: sqlite3.Connection, viewer: int) -> tuple[_Parent, ...]:
 # ---- texts about steps -------------------------------------------------------------------------------------------
 # A command in a reply can be typed exactly as it stands, and then does what the text says. Whatever nobody has said
 # (a day, a time, a note) is never made up as an example: `GAP` stands there, and with it nothing is changed.
+# Only the question after a visit shows a day, and says that it is an example (`visits`).
 
 GAP: Final = "…"
 ANSWER_FREELY: Final = "In den nächsten 10 Minuten kannst du auch einfach so antworten."
@@ -1258,6 +1292,7 @@ UNSURE_TEXT: Final = f"Das ist mir nicht eindeutig. {NOTHING_CHANGED} Schreib bi
 # as part V7 writes the two steps of a check-up; a test compares them with a real proposal
 _APPOINTMENT: Final = "Termin für die {} machen"
 _VISIT: Final = "zur {} gehen"
+_KEPT: Final[tuple[memory.Status, ...]] = ("active", "done")  # a parent has said yes to it
 
 
 class _No(Exception):
@@ -1679,10 +1714,101 @@ def _question_after(member_id: int, done: Sequence[_Target], finished: Sequence[
     return f"Was {who} zu {quote(one.plan.title)} fürs nächste Jahr {ask}: {_cmd('notiz', one.entry.id, text=GAP)}"
 
 
+_NEXT_VISIT: Final = frozenset(map(_stem, ("folgetermin", "folgetermine", "termin", "termine")))
+
+
+def _is_about(plan: str, visit: str) -> bool:
+    """Do these titles share a word? A follow-up that says nothing else may belong to every visit."""
+    own = [w for w in _stems(plan) if w not in _NEXT_VISIT]
+    if not own:
+        return "folgetermin" in key(plan)
+    return any(_alike(a, b) for a in own for b in _stems(visit) if b not in _NEXT_VISIT)
+
+
+def asks_by_itself(conn: sqlite3.Connection, member_id: int, title: str, first: date, last: date) -> bool:
+    """Is there a running or finished plan about health for this visit, or for the one after it? Then `_question_after`
+    asks what comes next. `first`, `last`: the days of the visit."""
+    for entry in (e for status in _KEPT for e in memory.entries(conn, member_id, "plan", status)):
+        plan = entry.content
+        if not entry.health or not isinstance(plan, Plan):
+            continue
+        if plan.kind != "checkup":
+            if plan.target_on >= first and _is_about(plan.title, title):
+                return True
+        elif any(
+            s.text == _VISIT.format(plan.occasion) and s.status != "dropped" and first <= s.due_on <= last
+            for s in plan.steps
+        ):
+            return True  # its period is weeks long, only the day of the visit counts
+    return False
+
+
+_PLAIN_WORD: Final = re.compile(r"(?:Dr|Prof|med)\.|[^\W_]+(?:-[^\W_]+)*")
+_MAX_VISIT: Final = 60  # characters of a title in a sentence that a parent sends back
+
+
+def follow_up(conn: sqlite3.Connection, member_id: int, title: str | None, day: str, now: int, *, private: bool) -> str:
+    """The command that plans the next appointment after this one, ready to copy.
+
+    A title of a calendar stands here outside of any quotation marks. So it is named only if it is nothing but a few
+    plain words, and if the whole sentence is read back as exactly this plan and stays on the device. Else the sentence
+    goes without it.
+    """
+    first = "privat " if private else ""
+    short = _cmd("plane", text=f"{first}Folgetermin am {day}")
+    if title is None or len(title) > _MAX_VISIT or not all(map(_PLAIN_WORD.fullmatch, title.split())):
+        return short
+    name = f"Folgetermin {title}"
+    is_read = day if day != GAP else f"{_today(now) + SOON:%d.%m.%Y}"
+    try:
+        made = _made(conn, member_id, Command("plane", text=f"{first}{name} am {is_read}"), now)
+    except _No:
+        return short
+    step = Step(name, made.plan.target_on, True, "open")
+    wanted = Plan(name, "occasion", name, made.plan.target_on, None, True, "person", (step,))
+    if Day(made.plan.target_on) != read_day(is_read, now) or made != _Made(wanted, private, True, False, ()):
+        return short
+    return _cmd("plane", text=f"{first}{name} am {day}")
+
+
+_YES_FIRST: Final = re.compile(
+    r"(?:ja+|jo|jep|jup|jawohl)\b[\s,.:;!–-]*(?:(?:der |ein |einen )?folgetermin(?: ist)?\b)?", re.I
+)
+_NONE: Final = _SAY_NO | _set("kein keine keinen keiner")
+_BESIDE_NONE: Final = _NONE | _POLITE | _set("es gibt folgetermin folgetermine weiterer weiteren mehr noetig alles gut")
+_MAX_SIMPLE: Final = 60
+
+
+def visit_answer(text: str, now: int) -> Bare | Day | DayAsk | None:
+    """A simple answer to the question whether there is a follow-up: no, yes, or a day with or without a yes.
+
+    None: more than that, or something that is a word of its own ("ok", "ja 14", and "Morgen", which is a hello).
+    """
+    text = _one_form(text)
+    words = {*_words(text)}
+    if len(text) > _MAX_SIMPLE or _is_question(text):
+        return None
+    if words & _NONE and words <= _BESIDE_NONE:
+        return Bare(False)
+    rest = _YES_FIRST.sub("", text, count=1) if (yes := _YES_FIRST.match(text)) is not None else text
+    left = {*_words(rest)}
+    if yes is not None and left <= _POLITE:
+        return Bare(True)
+    names_a_day = _LIKE_A_DATE.search(rest) is not None or left & _ENDS_A_DAY - (frozenset() if yes else _OFFSETS)
+    if not names_a_day or not all(_is_day_word(w) or key(w) in ("und", "oder") for w in rest.split() if _words(w)):
+        return None
+    return read_day(rest, now)
+
+
+def with_day(day: Day | DayAsk, write: Callable[[str], str], before: str, now: int) -> str:
+    """The command that `write` makes with this day, or the question for one that moss can take."""
+    if isinstance(day, DayAsk):
+        return _ask_day(day, write, now).reply
+    return "\n".join([f"{before}{write(_typed_day(day.day, now))}", *_no_clock(day, now)])
+
+
 def _is_health(conn: sqlite3.Connection, member_id: int, text: str, day: date | None = None) -> bool:
     """`day`: the one the text is for. It counts too: "Bei Dr. Huber anrufen" is health because a day belongs to it."""
-    if "folgetermin" in key(text):  # the filter does not know this word
-        return True
     if day is not None:
         text = f"{text}\n{thinking.day_text(day)}"
     try:
@@ -3980,5 +4106,5 @@ def end_talk(member_id: int) -> None:
     if state is None:
         return
     state.before = state.here = _Last()
-    state.was = state.kept = state.asked = None
+    state.was = state.kept = state.asked = state.visits = None
     _end_free_answers(member_id)

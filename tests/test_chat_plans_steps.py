@@ -1470,6 +1470,7 @@ def by_hand(source: str) -> list[str]:
 # What a parent has typed just now goes back into a command, and texts are put together to be judged or stored.
 NO_MESSAGE = [
     *["_question_after: occasion"] * 3,
+    "asks_by_itself: occasion",
     "_note: text",
     "_note: note",
     *["_written: text"] * 2,

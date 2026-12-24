@@ -20,6 +20,7 @@ change one. `scripts/wordlist_candidates.py` finds the candidates for the two na
 """
 
 import hashlib
+import re
 import threading
 import unicodedata
 from collections.abc import Iterator, Mapping, Set
@@ -35,8 +36,8 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "gesundheit-paare.txt": "f265cac468df6ae8a03e4fc122c8b4e8d9f5fc780621a5e1fe82b64c69b25284",  # and this one
-    "gesundheit.txt": "b740e6ec5097cff2ac413ce4808aac1e449744a21a3e8dd5dec8a51dd07317ad",  # read by `moss.privacy`
+    "gesundheit-paare.txt": "9eb8fd5c92186495a59afd9a77ce40a6466b3395661107e3997fcffc1c481874",  # and this one
+    "gesundheit.txt": "763d2b925da197f7c3f5473f9d9e59fce7311b3f958eb9e8ec59f4958a9ea3fc",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
@@ -50,6 +51,7 @@ _SHA256: Final = {
     "words-9.txt": "fa91078852868a3f0858e814d9a740c3bdbdcf692155d6be8a7f255566917cc5",
 }
 _ENDINGS: Final = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")  # plan D7
+_LETTERS: Final = re.compile(r"[^\W\d_]+")
 _LOCK: Final = threading.Lock()
 _UMLAUTS: Final = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
 
@@ -136,6 +138,36 @@ def is_known(word: str, sentence_start: bool) -> bool:
     # The removal check above saw the word as written. A letter whose other case is another letter (dotless i) would
     # turn an unremoved spelling into a removed name here.
     return other in vocabulary.known and _fold(other) == _fold(word)
+
+
+def is_verb(word: str) -> bool:
+    """True for an infinitive: "klingeln" has "klingelt" beside it, "Blumen" has nothing."""
+    small = word.lower()
+    stem = small[:-2] if small.endswith("en") else small[:-1] if small.endswith(("ln", "rn")) else ""
+    return len(stem) > 1 and (is_known(stem + "t", False) or is_known(stem + "et", False))
+
+
+def everyday_endings(written: str) -> dict[str, tuple[frozenset[str], bool]]:
+    """For each part of a person's name as listed, folded: the endings that make an everyday word of it ("n" of Lasse),
+    and whether it may be a surname. The one rule for the filter and the last door.
+
+    A surname may stand in the plural ("bei Schneidern"): there only a verb in "en" counts, and the filter wants it
+    small. All is a surname but the first word of a full name without a comma or a hyphen.
+    """
+    parts = _LETTERS.findall(unicodedata.normalize("NFC", written))
+    first = len(parts) > 1 and not re.search(r"[,\-‐‑–]", written)
+    found: dict[str, tuple[frozenset[str], bool]] = {}
+    for number, part in enumerate(parts):
+        surname = number > 0 or not (first or (len(parts) == 1 and not is_surname(part)))
+        endings = frozenset(
+            ending
+            for ending in ("n", "en")
+            if is_known(word := part.lower() + ending, False)
+            and (not surname or (word.endswith("en") and is_verb(word)))
+        )
+        before = found.get(_fold(part), (endings, False))
+        found[_fold(part)] = (endings & before[0], surname or before[1])
+    return found
 
 
 def is_name_form(word: str) -> bool:

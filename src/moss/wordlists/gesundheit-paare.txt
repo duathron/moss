@@ -10,18 +10,24 @@
 @wer = ich mir dir ihm ihr ihnen uns er sie oma omi opa opi mama mami papa papi kind kleiner kleinen baby tante onkel uroma uropa
 @alte = oma omi opa opi uroma uropa schwiegermutter schwiegervater
 @verwandt = oma omi opa opi uroma uropa schwiegermutter schwiegervater mama papa tante onkel
+@person = er ihm ihr mich sohn tochter bruder schwester großer großen kleiner kleinen kleine baby kind kinder kindern gruppe tante onkel oma omi opa opi uroma uropa mama mami papa papi
+@only = der die das den dem des ein eine einen einem ist sind war neu neue neuen neues alt alte alten kaputt kaufen holen besorgen bestellen reparieren ersetzen austauschen kleben wegwerfen wieder schon auch bitte noch für in
 @koerper = kopf schädel stirn auge augen ohr ohren nase lippe zunge hals nacken schulter schultern arm arme ellenbogen ellbogen handgelenk hand hände finger daumen bauch rücken hüfte bein beine knie wade waden schienbein knöchel fuß füße zeh zehen wange kiefer kinn zahn zähne gelenk gelenke rippe rippen
 
 # harmless together
 !rezept rezepte rezepten + kochen backen kocht backt gekocht gebacken raussuchen heraussuchen kochbuch kuchen torte plätzchen kekse brot suppe salat soße nudeln pizza lasagne auflauf eintopf gulasch marmelade waffeln pfannkuchen muffins braten *suppe *kuchen *torte *plätzchen *auflauf *salat *brot + holen holt abholen bestellen einlösen verlängern abgeben nachbestellen
-!rezepte + suchen woche ausprobieren
+!rezepte + suchen woche ausprobieren + @person holen abholen einlösen
 !tablette tabletten + spülmaschine geschirrspüler kaffeemaschine pool + nehmen nimmt nehme genommen
-!blut blutig blutiger wunden wunde narben narbe + halloween kostüm schminke schminken fasching karneval zombie falsches falschem falschen
+!blut blutig blutiger wunden wunde narben narbe + halloween kostüm schminke schminken fasching karneval zombie falsches falschem falschen + @person
 !krankenwagen + playmobil lego spielzeug
-!gips + basteln abdruck
+!gips + basteln abdruck + @person
 !pflaster + verlegen einfahrt terrasse
 !kontrolle + heizung werkstatt fahrkarten schornsteinfeger
 !verbandskasten + auto tüv
+!gebrochen + brett bretter griff henkel schraube latte ast stift *lehne *rad *stuhl *tisch *schrank *zaun *griff *deckel + nur @only
+!gips + löcher loch wand wände spachtel spachteln + nur @only füllen stopfen zumachen
+!läuse blattläuse + rose rosen blumen tomaten basilikum *pflanze *pflanzen *rosen *strauch + nur @only an auf hat haben gegen was hilft
+!rückfall + liga kreisklasse tabelle platz + nur @only auf zwei drei vier zweite dritte vierte
 
 # feeling and falling ill
 gehts gings + @wer + schlecht mies elend dreckig miserabel
@@ -120,7 +126,7 @@ angst + starke ständig rausgehen rauszugehen
 ritzt ritzen geritzt + sich
 niemanden + sehen + mag will möchte
 zieht + zurück + sich
-redet spricht + niemandem niemand + mehr mit
+redet spricht + niemandem niemand keinem + mehr mit
 
 # addiction
 trinkt säuft getrunken + heimlich zuviel alkohol
@@ -173,3 +179,34 @@ frau + aus + polen + @alte
 schlafanzug + straße + @alte
 windeln + wieder + nachts
 pflege + heim dienst
+
+# severe, and nothing an ordinary day says (part filter-4)
+leben + keinen + sinn + mehr
+antun + sich + was etwas + will wollte möchte könnte
+hängt hing + an + der + nadel + @wer bruder schwester schwager cousin freund
+ist + an + der + nadel + wieder seit
+trocken + bin + tage tagen wochen monate monaten jahre jahren
+trocken + ist + seit + monaten jahren + er papa opa onkel bruder mann
+aufstehen + nicht + mehr + seit + tagen wochen monaten
+steht + kaum + noch + auf + seit + tagen wochen monaten
+herz + schlägt + nicht
+herz + aufgehört + schlagen
+herzschlag herztöne + kein keine keinen nicht
+blaulicht + mit + abgeholt geholt gebracht mitgenommen weggebracht
+dabehalten + sie die + ihn mich ihm oma opa papa mama + wollen haben müssen
+ausgebrannt + bin fühle fühlt fühl
+ausgebrannt + völlig total komplett + @person
+müde + nur + noch + seit + tagen wochen monaten
+heul heule heult weine weint + nur + noch
+pfleger + @alte
+drogen + nimmt nehmen genommen konsumiert abhängig
+tropf + am + hängt hing liegt
+beobachtung + zur + bleiben bleibt bleib dableiben
+schüssel kloschüssel + über + hängt hing gehangen + @wer
+stiche stichen + kinn stirn kopf knie augenbraue lippe finger
+werte + nicht + nochmal + hin soll muss messen + gut ordnung gefallen
+clean + seit + tagen wochen monaten jahren
+behalten + sie + über + nacht + da
+erkennt + mich + nicht + mehr + sie er @verwandt
+rote + punkte flecken + lauter überall + @koerper
+neue neues + knie hüfte + kriegt bekommt gekriegt bekommen + @alte

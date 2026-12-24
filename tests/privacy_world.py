@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 from datetime import date
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -52,6 +53,12 @@ def is_surname(word: str) -> bool:
     return any(small in (name.lower() + ending for ending in _ENDINGS) for name in SURNAMES)
 
 
+def is_verb(word: str, known: Any) -> bool:
+    small = word.lower()
+    stem = small[:-2] if small.endswith("en") else small[:-1] if small.endswith(("ln", "rn")) else ""
+    return len(stem) > 1 and any(known(stem + ending, False) is True for ending in ("t", "et"))
+
+
 def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: object = is_surname) -> None:
     """Put a `moss.words` in place whose functions are `known` and `surname` (the real ones come with V1a)."""
     module = ModuleType("moss.words")
@@ -59,6 +66,8 @@ def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: 
     module.is_surname = surname  # type: ignore[attr-defined]
     module.is_name_form = lambda word: False  # type: ignore[attr-defined]
     module.is_listed = lambda word: False  # type: ignore[attr-defined]
+    module.is_verb = lambda word: is_verb(word, known)  # type: ignore[attr-defined]
+    module.everyday_endings = lambda written: {}  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "moss.words", module)
     monkeypatch.setattr("moss.words", module, raising=False)
 

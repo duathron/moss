@@ -205,6 +205,9 @@ _DAY_FIELDS: Final = ("tag", "zieltag")
 _GIFT_FIELD: Final = "geschenk_fuer"
 _ISO: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HIDDEN_DAY: Final = re.compile(r"DATUM_[0-9]+")
+_BEFORE_TARGET: Final = re.compile(
+    r"(?i)\s*zieltag\s+minus\s+([0-9]{1,3})(?:\s+tage?)?\s*"
+)  # the day of a step if the target is told roughly
 _LONGEST: Final = 10_000  # only against nonsense: the limits of the store are checked per plan
 
 
@@ -277,11 +280,13 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
             own[text] = words
     texts = iter(back)
 
-    def put(field: str, text: str) -> str | date | None:
+    def put(field: str, text: str) -> str | date | timedelta | None:
         if field == _GIFT_FIELD:  # a placeholder that is not in this request spoils only this one mark
             return (privacy.restore(filtered, [(text, _LONGEST)]) or (_NOT_CLEAR,))[0]
         if field not in _DAY_FIELDS:
             return tidy(next(texts))  # an address comes back with the line end it was typed with
+        if field == "tag" and (before := _BEFORE_TARGET.fullmatch(text)):
+            return timedelta(days=int(before[1]))  # `read_plan` knows the target
         if not _HIDDEN_DAY.fullmatch(text):
             return _iso_day(text)
         days = days_in("am " + next(texts), today)
@@ -901,16 +906,24 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     of_questions = marks[1 + len(back["schritte"]) :]
 
     steps: list[tuple[Step, int | None, Receivers]] = []
+    guesses: list[bool] = []
     for raw, mark in zip(back["schritte"], marks[1:], strict=False):
         text, day = raw["text"], raw["tag"]
+        # A day of a text or of an old step comes as a day. One that is counted back is a guess of Claude, who knows
+        # only roughly how much time there is: it is no deadline and never answers for a day of the texts.
+        guessed = isinstance(day, timedelta) and day != timedelta(0)
+        if isinstance(day, timedelta):
+            day = max(today, target - day)
         if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
-            step = Step(memory._text(text, 200), day, day in given, "open")
+            step = Step(memory._text(text, 200), day, day in given and not guessed, "open")
             steps.append((step, raw["ersetzt"], mark))
+            guesses.append(guessed)
     steps = steps[: memory.MAX_STEPS]
     dropped_steps = len(back["schritte"]) - len(steps)
 
     named = {d for text in (subject.order, subject.letter, *subject.answers) for d in days_in(text, today)}
-    planned = {target, None if asks_for_end else end, *subject.fixed_days, *(step.due_on for step, _, _ in steps)}
+    sure = {step.due_on for (step, _, _), guessed in zip(steps, guesses, strict=False) if not guessed}
+    planned = {target, None if asks_for_end else end, *subject.fixed_days, *sure}
     missing = tuple(sorted(d for d in named | set(subject.open_days) if d > today and d not in planned))
     missing = missing[: memory.MAX_QUESTIONS]
     own: list[tuple[str, Receivers]] = [
@@ -1296,7 +1309,11 @@ def shoes_text(name: str, size: int | None, length: int | None, width: int | Non
 
 
 def _distance(day: date, last: date | None, today: date) -> str:
-    """How far a day is, for a day that the filter hides. Nothing for one that is over."""
+    """How far a day is, for a day that the filter hides. Nothing for one that is over.
+
+    From four weeks on only roughly: beside the day of today the exact number would tell the day. The steps come back
+    counted from it (`_BEFORE_TARGET`), so moss still puts them on their exact days.
+    """
     first, end = (day - today).days, ((last or day) - today).days
     if end < 0:
         return ""
@@ -1304,6 +1321,9 @@ def _distance(day: date, last: date | None, today: date) -> str:
         return "heute"
     if first <= 0:
         return f"noch {end} Tage"
+    if first >= 28:
+        about = f"in etwa {round(first / 7)} Wochen" if first < 90 else f"in etwa {round(first / 30.4)} Monaten"
+        return about if first == end else f"{about}, {end - first + 1} Tage lang"
     return f"in {first} Tagen" if first == end else f"in {first} bis {end} Tagen"
 
 
@@ -2114,6 +2134,34 @@ def _add_note(sheet: _Sheet, source: Entry | None) -> str:
     return note
 
 
+def _with_known_days(
+    raw: Mapping[str, Any],
+    target: date,
+    is_told: bool,
+    old: Mapping[object, Sequence[tuple[date, bool]]],
+    means: Callable[[int | None], object],
+    named: Collection[date],
+) -> dict[str, Any]:
+    """The answer with the days that moss knows better than Claude, so that none of them moves without a word.
+
+    `old`: a step that stood there already, by its id and its text -> its day, and whether Claude was told that day. Of
+    two with the same text the nearer one is meant. The day stays if Claude has counted back to it, or has never heard
+    it and no answer of a parent names the new one. The same for the target.
+    """
+
+    def stays(new: object, told: bool) -> bool:
+        return new is None or isinstance(new, timedelta) or (not told and new not in named)
+
+    steps = []
+    for step in raw["schritte"]:
+        new = step["tag"]
+        near = target - new if isinstance(new, timedelta) else new or target
+        known = old.get(means(step["ersetzt"])) or old.get(step["text"]) or ()
+        day, told = min(known, key=lambda one: abs(one[0] - near), default=(new, True))
+        steps.append(dict(step) | {"tag": day if stays(new, told) else new})
+    return dict(raw) | {"schritte": steps} | ({"zieltag": target} if stays(raw["zieltag"], is_told) else {})
+
+
 @_if_damaged(lambda *_, **__: Result("memory"))
 def refine(
     conn: sqlite3.Connection,
@@ -2182,11 +2230,16 @@ def refine(
     hidden = sheet.once_hidden.get(numbers[0], ())
     shown_title = sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on, hidden=hidden)
     sheet.add(sheet.written(numbers[0], plan.title, shown_title))
+    old_days: dict[object, list[tuple[date, bool]]] = {}
     for of, one in zip(numbers, whole, strict=True):
         label = OLD_STEP if running is None else ALREADY if one is running.proposed else CONFIRMED
         for step in one.steps:
             if step.status != "dropped":
-                shown = sheet.dated(label, step.text, step.due_on)
+                shown = sheet.dated(label, step.text, step.due_on, hidden=sheet.once_hidden.get(of, ()))
+                if step.due_on >= today:  # one that is over needs a new day
+                    known = (step.due_on, shown.endswith(day_text(step.due_on)))
+                    old_days[step.id] = [known]
+                    old_days.setdefault(step.text, []).append(known)
                 sheet.add(sheet.written(of, step.text, shown), means=step.id)
     asked = {q: sheet.written(of, q, q) for of, one in zip(numbers, whole, strict=True) for q in one.questions}
     for question, shown_question in asked.items():
@@ -2220,7 +2273,9 @@ def refine(
         missing = tuple(sorted(day for day in named if day > today and day not in planned))
         thought = _unchanged(plan, settled, missing, bool(missing or words))
     else:
-        thought = read_plan(raw | {"zieltag": plan.target_on} if running else raw, subject, sheet.names, today)
+        is_told = running is None and shown_title.endswith(day_text(plan.target_on, plan.end_on))
+        days = _with_known_days(raw, plan.target_on, is_told, old_days, lambda n: sheet.means(sent, n), named)
+        thought = read_plan(days | {"zieltag": plan.target_on} if running else days, subject, sheet.names, today)
     if thought is None:
         return Result("answer")
     again = _entry(conn, asked_by, number)  # the parents can write while Claude thinks
@@ -2858,7 +2913,12 @@ def think_pick(
     back = sheet.send(door, birthday)
     if isinstance(back, str):
         return without(back)
-    thought = read_plan(back[1], subject, names, today)
+    raw = (
+        back[1]
+        if isinstance(pick, Event)
+        else _with_known_days(back[1], pick.day, text.endswith(day_text(pick.day)), {}, lambda _: None, ())
+    )
+    thought = read_plan(raw, subject, names, today)
     if thought is None:
         return without("answer")
     if isinstance(pick, Idea):  # under its own title, so that next Sunday it is found again; a present stays one

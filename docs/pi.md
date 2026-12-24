@@ -283,11 +283,17 @@ but a part of it still lies there: start nothing, and ask.
 Signal folder with the Recovery Key in it. moss deletes neither. When all is well: `sudo rm -r` and the path it names.
 
 The backups lie on the Pi, in `/var/lib/moss-ausgang`, encrypted, for 14 days. **As long as nothing fetches them, a broken
-card takes them along.** Until that part is built, copy the newest one to the Mac by hand:
+card takes them along.** So let your Mac fetch them into iCloud Drive every hour: `docs/backup.md`, step 5, ten minutes,
+once. A backup you make by hand with `sichern` travels only after the next night. If one has to leave the Pi now:
 
 ```sh
-ssh -t NAME@moss.local 'sudo sh -c "cp /var/lib/moss-ausgang/*.gpg /home/NAME/ && chown NAME /home/NAME/*.gpg"'
-scp 'NAME@moss.local:moss-*.db.gpg' ~/moss-backup/
+sudo systemctl start moss-sicherung
+```
+
+and then on the Mac:
+
+```sh
+sh "$HOME/Library/Application Support/moss/holen.sh"
 ```
 
 Security updates of the system come by themselves, but **some of them work only after a restart, and nobody restarts the Pi
@@ -336,15 +342,41 @@ Before there is any data (the steps above are not done yet) a new version comes 
 
 ## A new device, or a dead one
 
-1. If the old one still runs: `sudo moss-dienst sichern`, `sudo moss-dienst stopp`, copy the newest backup to the Mac. Then
-   turn it off (`sudo poweroff`) and leave it off: two devices with the name `moss` get in each other's way.
+1. If the old one still runs, stop moss **first**, so that nothing is written after the last backup, then make one:
+
+   ```sh
+   sudo moss-dienst stopp
+   sudo systemctl start moss-sicherung
+   ```
+
+   On the Mac fetch it, and go on only after `Alles da`:
+
+   ```sh
+   sh "$HOME/Library/Application Support/moss/holen.sh"
+   ```
+
+   Then turn the old one off (`sudo poweroff`) and leave it off: two devices with the name `moss` get in each other's way.
    On the Mac: `ssh-keygen -R moss.local`. Else ssh refuses the new one: `REMOTE HOST IDENTIFICATION HAS CHANGED`.
-2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same).
-3. Bring the newest backup to it (`scp` from the Mac) and put it in place, before anything of step 5:
+   The hourly job of the Mac now reports an error until step 3 here is done, first `Der Pi weist sich anders aus als
+   bisher`. That is right: it never accepts a new device by itself. The backups in iCloud stay as they are.
+2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same). Your first login in step 1 asks whether
+   you trust the new device; after your `yes` the hourly job trusts it too.
+   **Do not start moss before step 3 here is done:** an empty moss makes empty backups, and three of them can push the good
+   ones out of iCloud. If a command says `Der Datenbereich ist noch zu` because the Pi was restarted: `oeffnen`, and
+   `stopp` right after it.
+3. Bring the newest backup to it and put it in place, before anything of step 5. On the Mac:
+
+   ```sh
+   cd "$HOME/Library/Mobile Documents/com~apple~CloudDocs/moss-sicherung"
+   scp "$(ls moss-*.db.gpg | tail -n 1)" ~/.ssh/moss-abholen.pub NAME@moss.local:
+   ```
+
+   On the Pi, with the name of that file. The last line lets the Mac fetch from the new device:
 
    ```sh
    sudo moss-dienst zurueckholen moss-20270101T023000Z.db.gpg
    sudo moss-dienst tauschen
+   sudo moss-dienst abholen-schluessel moss-abholen.pub
    ```
 
    Do not rename the file: moss reads the day from its name.

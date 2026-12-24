@@ -33,9 +33,13 @@ _ENTRY_MARKERS: Final = {
     "asked-*-{}": True,
     "shown-*-{}": False,
     "announced-*-{}": False,
-    "guessed-{}": True,  # "1": moss itself has made this proposal private, its writer may share it. "0": not any more
+    # "1": moss itself has made this proposal private, its writer may share it. "0": not any more. `WAITS` and
+    # `WAITS_ALONE`: at a word of an order that moss has asked about, and at the plan of the order
+    "guessed-{}": True,
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
 }
+WAITS: Final = "2"  # private only until Claude has judged the order
+WAITS_ALONE: Final = "3"  # the parent has said "privat"
 _OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -558,19 +562,85 @@ def propose_change(
 def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
     """The same proposal once more, for both parents, instead of a private one; its new number.
 
-    Only while it is open, only by its writer, only if moss itself has made it private ("guessed-<number>"), and never
-    one about health.
+    Only while it is open, only by its writer, only if moss itself has made it private ("guessed-<number>"), for good or
+    until Claude has judged it, and never one about health.
     """
     with _transaction(conn):
         old = entry(conn, actor, entry_id)  # a private one is there only for its writer
         if old is None or not old.private or old.health or not is_open(old, now):
             raise EntryError from None
-        if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") != "1":
+        if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
         return number
+
+
+_FROM_PLAN: Final = "UPDATE word SET source_entry = ? WHERE entry_id = ? AND source_reminder IS NULL"
+
+
+def let_wait(conn: sqlite3.Connection, member_id: int, plan: int | None, words: Iterable[int], *, alone: bool) -> None:
+    """An order of this parent waits for the answers about these words. They and its plan, if it has one, are private.
+
+    `alone`: the parent wants it so for good. A word that both parents see already stays as it is.
+    """
+    with _transaction(conn):
+        own = [n for n in words if (word := entry(conn, member_id, n)) is not None and word.private]
+        for number in own if plan is None else (plan, *own):
+            set_marker(conn, f"guessed-{number}", WAITS_ALONE if alone else WAITS)
+        if plan is not None:
+            for number in own:
+                conn.execute(_FROM_PLAN, (plan, number))
+
+
+def is_waiting(conn: sqlite3.Connection, number: int) -> bool:
+    return marker(conn, f"guessed-{number}") in (WAITS, WAITS_ALONE)
+
+
+def waiting_words(conn: sqlite3.Connection, member_id: int) -> tuple[Entry, ...]:
+    """The words moss has asked this parent about for an order that Claude has not judged yet, answered or not."""
+    states: tuple[Status, ...] = ("proposed", "active", "rejected")
+    found = (word for status in states for word in entries(conn, member_id, "word", status))
+    return tuple(word for word in found if word.private and is_waiting(conn, word.id))
+
+
+def judged(
+    conn: sqlite3.Connection, member_id: int, old: int | None, new: int, words: Iterable[int], *, shared: bool
+) -> None:
+    """Claude has judged an order: `new` takes the place of its plan `old`, and these answered words wait no more.
+
+    `shared`: it is no present, so both parents get the answers too.
+    """
+    with _transaction(conn):
+        if old is not None and old != new:
+            _supersede(conn, old, new)
+        done = [new, *words]
+        for number in done:
+            conn.execute(
+                "DELETE FROM app_meta WHERE key = ? AND value IN (?, ?)", (f"guessed-{number}", WAITS, WAITS_ALONE)
+            )
+        for number in done[1:]:
+            conn.execute(_FROM_PLAN, (new, number))
+            if shared:
+                _share_word(conn, member_id, number)
+
+
+def _share_word(conn: sqlite3.Connection, member_id: int, number: int) -> None:
+    """The same answer once more for both, with a new number, instead of the private one."""
+    old = entry(conn, member_id, number)
+    if old is None or not isinstance(old.content, Word) or _known_word(conn, old.content, SHARED):
+        return
+    new = _insert(conn, old.content, old.created_by, False, False, old.created_at, None)
+    conn.execute(
+        "UPDATE entry SET (status, decided_by, decided_at) = "
+        "(SELECT status, decided_by, decided_at FROM entry WHERE id = ?) WHERE id = ?",
+        (number, new),
+    )
+    # not `_delete`: a "no" that goes takes every yes along, and this one only gets another number
+    for form in _ENTRY_MARKERS:
+        conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
+    conn.execute("DELETE FROM entry WHERE id = ?", (number,))
 
 
 def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:

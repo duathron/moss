@@ -27,7 +27,7 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo]\n"
+USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo] [--alive FILE]\n"
 
 
 HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one
@@ -82,6 +82,12 @@ def run_admin(args: list[str], data: bytes = b"") -> subprocess.CompletedProcess
         env=env(),
         check=False,
     )
+
+
+def start_code(code: str, *args: str, **extra: str) -> subprocess.Popen[bytes]:
+    """A process that goes on while the test looks at it."""
+    pipe = subprocess.PIPE
+    return subprocess.Popen([sys.executable, "-c", code, *args], stdin=pipe, stdout=pipe, stderr=pipe, env=env(**extra))
 
 
 def db_path(tmp_path: Path) -> Path:

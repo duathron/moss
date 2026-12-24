@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from moss import crash
 from moss.auth import AuthError, Role, add_member, disable_member, move_member, swap_members
 from moss.channels.signal import CHANNEL, is_identifier
 from moss.scheduler import MAX_TEXT, ReminderError, add_reminder
@@ -106,4 +107,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    crash.keep_quiet()
     sys.exit(main())

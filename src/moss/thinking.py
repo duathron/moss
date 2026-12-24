@@ -220,7 +220,12 @@ def _fits(value: object, schema: Mapping[str, Any]) -> bool:
 
 
 class Back(dict[str, Any]):
-    """An answer that came back, or one object in it. It has the words of the family, so it never shows them."""
+    """An answer that came back, or one object in it. It has the words of the family, so it never shows them.
+
+    `own`, only of the whole answer: each text as it is stored -> the words in it that Claude wrote itself.
+    """
+
+    own: Mapping[str, frozenset[str]]
 
     def __repr__(self) -> str:
         return "<answer>"
@@ -264,6 +269,11 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
     back = privacy.restore(filtered, [(text, _LONGEST) for text in sent])
     if back is None:
         return None
+    own: dict[str, frozenset[str]] = {}
+    for raw, full in zip(sent, back, strict=True):  # from the raw text: in the full one the names are back
+        text, words = _stored(tidy(full), _LONGEST), privacy.own_words(filtered, raw)
+        if text is not None:
+            own[text] = words
     texts = iter(back)
 
     def put(field: str, text: str) -> str | date | None:
@@ -277,6 +287,7 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
         return min(days) if len(days) == 1 else None
 
     result: Back = _each_text(answer, put)
+    result.own = own
     return result
 
 
@@ -1311,6 +1322,14 @@ def _is_named(text: str, person: Name) -> bool:
     )
 
 
+@dataclass(frozen=True, repr=False)
+class _Written:
+    """A text for a request, and the words in it that Claude wrote itself."""
+
+    text: str
+    own: tuple[str, ...] = ()
+
+
 class _Sheet:
     """The pieces of one request, in their order, and what a text stands for: Claude answers with its number.
 
@@ -1328,6 +1347,10 @@ class _Sheet:
         # in a shared run the texts of both parents go along, so a word that only one of them has cleared stays hidden
         cleared = [memory.label(word.content) for word in answered if word.status == "active"]
         self.names, self.plain_words = family.for_filter(conn, self.viewer, cleared)
+        self.hidden = family.hidden_names(conn)
+        marks = memory.own_texts(conn, self.viewer)
+        free = family.nameless(sorted({word for words in marks.values() for word in words}), self.names)
+        self.own = {at: tuple(word for word in words if word in free) for at, words in marks.items()}
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
         self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
@@ -1343,22 +1366,29 @@ class _Sheet:
             birthday=birthday,
         )
 
-    def add(self, *texts: str, means: Any = None, typed: bool = False) -> None:
+    def written(self, number: int, text: str, shown: str) -> _Written:
+        """`shown`, which has this text of plan `number` in it, with the words Claude wrote itself in the text."""
+        return _Written(shown, self.own.get((number, text), ()))
+
+    def add(self, *texts: str | _Written, means: Any = None, typed: bool = False) -> None:
         """Texts of the subject itself. If the filter blocks one, nothing leaves."""
-        for text in texts:
+        for one in (_Written(t) if isinstance(t, str) else t for t in texts):
             if means is not None:
                 self.meaning[len(self.pieces)] = means
             if typed:
                 self.typed.add(len(self.pieces))
-            self.pieces.append(Piece(text=text, private=False, health=False, creator=NOBODY))
+            self.pieces.append(Piece(text=one.text, private=False, health=False, creator=NOBODY, own=one.own))
 
-    def add_known(self, *texts: str, entry: Entry | None = None, means: Any = None, typed: bool = False) -> bool:
+    def add_known(
+        self, *texts: str | _Written, entry: Entry | None = None, means: Any = None, typed: bool = False
+    ) -> bool:
         """What belongs to one entry, or to an appointment, as a whole or not at all. `means` is for the first text."""
         private, health = (entry.private, entry.health) if entry else (False, False)
         creator = entry.created_by if entry and entry.created_by is not None else NOBODY
-        group = [Piece(text=t, private=private, health=health, creator=creator) for t in texts]
+        parts = [_Written(t) if isinstance(t, str) else t for t in texts]
+        group = [Piece(text=p.text, private=private, health=health, creator=creator, own=p.own) for p in parts]
         sent = self._filtered(group)
-        if isinstance(sent, NotSent) or len(sent.kept) < len(group) or _is_health(self.names, *texts):
+        if isinstance(sent, NotSent) or len(sent.kept) < len(group) or _is_health(self.names, *(p.text for p in parts)):
             return False
         if means is not None:
             self.meaning[len(self.pieces)] = means
@@ -1564,13 +1594,10 @@ def _add_family(
         plan = entry.content
         if entry.id in without or not isinstance(plan, Plan) or not _is_recent(entry, known, sheet.today):
             continue
-        texts = [sheet.dated(_LABELS[known.standing], known.title, known.day, known.last_day)]
+        title = sheet.dated(_LABELS[known.standing], known.title, known.day, known.last_day)
+        texts: list[str | _Written] = [sheet.written(entry.id, known.title, title)]
         if known.standing in ("planned", "proposed"):
-            texts += [
-                f"{STEP}: {step.text}, {'erledigt' if step.status == 'done' else 'offen'}"
-                for step in plan.steps
-                if step.status != "dropped"
-            ]
+            texts += _steps(sheet, entry.id, plan)
         if plan.note and entry.id != without_note:
             texts += [LAST_YEAR + ":", plan.note]
         sheet.add_known(*texts, entry=entry, means=known)
@@ -1578,6 +1605,14 @@ def _add_family(
     for event in _coming(calendar, sheet.names, sheet.today):
         if event != without_event and not is_repeat(event, here):
             sheet.add_known(sheet.event(OTHER_EVENT, event))
+
+
+def _steps(sheet: _Sheet, number: int, plan: Plan) -> list[_Written]:
+    return [
+        sheet.written(number, step.text, f"{STEP}: {step.text}, {'erledigt' if step.status == 'done' else 'offen'}")
+        for step in plan.steps
+        if step.status != "dropped"
+    ]
 
 
 def _coming(calendar: Iterable[CalendarEntry], names: Sequence[Name], today: date) -> list[Event]:
@@ -1778,6 +1813,26 @@ def _store_plan(
         thought.why_private,
         is_secret=is_secret,
     )
+
+
+def _mark_own(conn: sqlite3.Connection, sheet: _Sheet, back: tuple[Filtered, Back], result: Result) -> None:
+    """Keep beside the stored plans which words of their texts Claude wrote itself, so that they may go back to it.
+
+    An old mark stays only for a text that this answer does not have, and never for a word this request has blocked. If
+    a name has been forgotten or changed since the call, there is no mark at all: nobody can say what it hid.
+    """
+    known = sheet.hidden <= family.hidden_names(conn)
+    plans: list[tuple[Viewer, int]] = [*result.private]
+    if result.number is not None:
+        plans.append((memory.SHARED, result.number))
+    for viewer, number in plans:
+        words: dict[str, Collection[str]] = {
+            text: own for (n, text), own in memory.own_texts(conn, viewer).items() if n == number
+        }
+        words |= back[1].own
+        memory.mark_own(
+            conn, viewer, number, {t: privacy.without_hidden(back[0], own) for t, own in words.items()} if known else {}
+        )
 
 
 def _store_words(
@@ -1994,6 +2049,7 @@ def think(
             words=sheet.new_words(back[0]),
             now=now,
         )
+        _mark_own(conn, sheet, back, result)
         _after_judging(conn, asked_by, result, before, answered, order.private)
     return result
 
@@ -2068,27 +2124,29 @@ def refine(
     if any(_is_health(sheet.names, *plan_texts(PROPOSED, one), *answered, *answers) for one in whole):
         return Result("health")
     birthday = _birthday_field([plan.title, plan.occasion], plan.target_on, sheet.names, today, beside=answers)
-    sheet.add(sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on))
-    for one in whole:
+    numbers = tuple(e.id for e in running.entries) if running else (number,)  # as in `whole`
+    sheet.add(sheet.written(numbers[0], plan.title, sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on)))
+    for of, one in zip(numbers, whole, strict=True):
         label = OLD_STEP if running is None else ALREADY if one is running.proposed else CONFIRMED
         for step in one.steps:
             if step.status != "dropped":
-                sheet.add(sheet.dated(label, step.text, step.due_on), means=step.id)
-    asked = dict.fromkeys(q for one in whole for q in one.questions)
-    for question in asked:
+                shown = sheet.dated(label, step.text, step.due_on)
+                sheet.add(sheet.written(of, step.text, shown), means=step.id)
+    asked = {q: sheet.written(of, q, q) for of, one in zip(numbers, whole, strict=True) for q in one.questions}
+    for question, shown_question in asked.items():
         if question not in answered:
-            sheet.add(QUESTION + ":", question, means=_Asked(question))
+            sheet.add(QUESTION + ":", shown_question, means=_Asked(question))
     for about_it, answer in pairs:
         if about_it is not None:  # right before its answer: the instruction reads both together
-            sheet.add(QUESTION + ":", about_it, means=_Asked(about_it) if about_it in asked else None)
+            is_asked = about_it in asked
+            sheet.add(QUESTION + ":", asked.get(about_it, about_it), means=_Asked(about_it) if is_asked else None)
         sheet.add(ANSWER + ":")
         sheet.add(answer, typed=True)
     source = _last_note(_plans(conn, sheet.viewer, now), plan.occasion, today)
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
-    about = {e.id for e in running.entries} if running else {number}
-    _add_family(sheet, conn, calendar, now, without=about, without_note=source.id if source and note else None)
+    _add_family(sheet, conn, calendar, now, without=numbers, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
         return Result(back)
@@ -2185,6 +2243,7 @@ def refine(
             public=public,
             extends=running.original.id if running and (thought.gift is None or private) else None,
         )
+        _mark_own(conn, sheet, back, result)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
     if result.cause in (None, "nothing"):
         result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
@@ -2755,9 +2814,21 @@ def think_pick(
         new = pick if thought.gift is not None else Event(content.target_on, content.end_on, content.title)
         return _is_planned(new, views[giver], names)
 
-    result = _store_plan(
-        conn, thought, writer=None, private_to=None, old=None, names=names, texts=(), own=(), words=(), now=now, has=has
-    )
+    with memory._transaction(conn):
+        result = _store_plan(
+            conn,
+            thought,
+            writer=None,
+            private_to=None,
+            old=None,
+            names=names,
+            texts=(),
+            own=(),
+            words=(),
+            now=now,
+            has=has,
+        )
+        _mark_own(conn, sheet, back, result)
     return (
         result if result.cause in (None, "nothing") else without(result.cause, result.dropped_gifts, result.is_secret)
     )
@@ -2808,10 +2879,8 @@ def prepare(
         return Prepared("memory")
     if _is_health(sheet.names, *plan_texts(PROPOSED, plan), order):
         return Prepared("health")
-    sheet.add(sheet.with_hidden_day(SUBJECT, plan.title, plan.target_on, plan.end_on))
-    for step in plan.steps:
-        if step.status != "dropped":
-            sheet.add(f"{STEP}: {step.text}, {'erledigt' if step.status == 'done' else 'offen'}")
+    title = sheet.with_hidden_day(SUBJECT, plan.title, plan.target_on, plan.end_on)
+    sheet.add(sheet.written(number, plan.title, title), *_steps(sheet, number, plan))
     sheet.add(ORDER + ":", order)
     back = sheet.send(door, announce=announce)
     if isinstance(back, str):

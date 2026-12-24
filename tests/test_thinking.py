@@ -1675,6 +1675,7 @@ INSIDE = (
     *(thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
     thinking._Running,
     thinking._DamagedError,
+    thinking._Written,
 )
 
 

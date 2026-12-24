@@ -67,7 +67,7 @@ from moss.privacy import (
     _Token,
 )
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
-from moss.words import is_known, is_surname
+from moss.words import is_known, is_listed, is_surname
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -872,8 +872,18 @@ def _are_numbered(placeholders: set[str]) -> bool:
     return all(numbers == set(range(1, len(numbers) + 1)) for numbers in found.values())
 
 
-def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence[str], now: date) -> bool:
-    """The last check of the finished bytes. Whatever it cannot read is not safe."""
+def _is_safe(
+    body: bytes,
+    run: str,
+    names: Sequence[Name],
+    plain_words: Sequence[str],
+    now: date,
+    own: Sequence[Sequence[str]] = (),
+) -> bool:
+    """The last check of the finished bytes. Whatever it cannot read is not safe.
+
+    `own`: for each text the words Claude wrote there itself. They pass in that text only, and none on a list of names.
+    """
     try:
         head, tail = _FRAMES[run]
         middle = body[len(head) : len(body) - len(tail)]
@@ -887,11 +897,15 @@ def _is_safe(body: bytes, run: str, names: Sequence[Name], plain_words: Sequence
         births = _births([name.geburtsdatum for name in names if name.geburtsdatum is not None])
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
         placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
+        free = [_confirmed([w for w in one if not is_listed(w)], names) for one in own or [()] * len(texts)]
         return (
             user == {}
             and today in {_day_text(day) for day in _todays(now)}
             and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
-            and all(_is_safe_text(text, listed, births, confirmed, now) for text in texts.values())
+            and all(
+                _is_safe_text(text, listed, births, confirmed | mine, now)
+                for text, mine in zip(texts.values(), free, strict=True)
+            )
             and _are_numbered(placeholders)
             and (ages is None or (set(ages) <= placeholders and all(map(_is_age, ages.values()))))
             and (birthday is None or (run == "durchdenken" and _BIRTHDAY.fullmatch(birthday) is not None))
@@ -1058,7 +1072,7 @@ class _OpenDoor:
         left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
         if left < 1:
             return Failed("limit")
-        if not _is_safe(body, run, filtered.names, filtered.plain_words, self._fixed or now):
+        if not _is_safe(body, run, filtered.names, filtered.plain_words, self._fixed or now, filtered.own):
             return Failed("blocked")
         answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
         if isinstance(answer, Failed):

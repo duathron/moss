@@ -329,6 +329,15 @@ def undone_on_error(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
         raise
 
 
+def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
+    """What moss has asked from `begun` on stood in an answer that did not get out: no `ja` may reach it."""
+    offered, question = _open(conn, member_id)
+    if offered is not None and offered[2] >= begun:
+        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+    if question is not None and question.asked_at >= begun:
+        memory.take_question(conn, member_id)
+
+
 def drop_question(conn: sqlite3.Connection, member_id: int) -> None:
     """moss sends this member something unasked: a `ja` from now on must not reach the older question."""
     memory.take_question(conn, member_id)

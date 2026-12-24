@@ -4,19 +4,24 @@ follow-up and the rhythms, besides the reminders of `scheduler.tick`.
 Every message goes out through `Round.deliver`. It notes "going out" before it sends and "done" after it, so a crash
 costs one double message and never a lost week. After a second crash at the same message moss gives it up. Every step
 catches its own errors; the log holds only their kind.
+
+If a send fails (part V12, D10), that parent is tried again after 2, 10 and then every 60 minutes, and nobody else
+waits. What has certainly not gone out is tried without end. What may have arrived is tried five times, and once more
+when this parent writes or something else has reached them. Counted in memory: a restart begins anew.
 """
 
 import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 from typing import Final, Literal, get_args
 
-from moss import agenda, briefing, checkups, confirm, memory, scheduler, state
+from moss import agenda, briefing, checkups, confirm, late, memory, scheduler, state
 from moss.agenda import Item
-from moss.channel import Outbound, Sender
+from moss.channel import NotSent, Outbound, Sender
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Word
 from moss.scheduler import BEFORE_WEEK, EVENING, LAST_CALL, TZ
@@ -27,7 +32,7 @@ log = logging.getLogger(__name__)
 MAX_A_DAY: Final = 3  # messages of their own, for each parent; briefings and reminders do not count
 MAX_WORDS: Final = 5  # unknown words in one weekly briefing
 WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every later error of the channel
-MAX_TRIES: Final = 5  # an error of the channel does not mean that the message has not arrived
+MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
 _NOTHING: Final = "-"  # `sending` while no message is going out
 _KINDS: Final = ("daily", "weekly", "followup", "rhythm", "proposal", "failed")  # the place is the number in `sending`
 
@@ -56,6 +61,19 @@ def _caught(what: str) -> Iterator[None]:
         log.warning("%s failed: %s", what, type(exc).__name__)
 
 
+class Waiting(Exception):
+    """This reminder is not tried now."""
+
+
+@dataclass
+class _Failing:
+    """A message that did not get out: how often it was tried, and how often of that it may have arrived."""
+
+    tries: int = 0
+    unclear: int = 0
+    allowed: int = MAX_TRIES
+
+
 class Round:
     """One for each process. `end_talk` ends the running talk of a parent: what comes next answers the new message."""
 
@@ -71,7 +89,7 @@ class Round:
         self._conn, self._channel, self._only = conn, channel, only_address
         self._send, self._end_talk = send, end_talk
         self._later: dict[int, int] = {}  # member: when the channel may be tried again
-        self._failed: dict[str, int] = {}  # message: how often the channel has refused it
+        self._failing: dict[int, dict[str, _Failing]] = {}  # member: what did not get out to them, by message
         self._not_noted: dict[str, int] = {}  # message: how often it was sent although "done" could not be written
         self._people: frozenset[int] | None = None  # the entries about people at the last run of the check-ups
         self._checkups_on: date | None = None
@@ -88,7 +106,7 @@ class Round:
         At most one call to Claude, last and only if the round had nothing to send: it can take a minute.
         """
         self._has_sent = False
-        scheduler.tick(self._conn, now, self._channel, self._only, self._send_reminder)
+        self._remind(now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         if not scheduler.in_quiet_hours(now):
@@ -120,18 +138,109 @@ class Round:
             "SELECT id FROM member WHERE active = 1 AND channel = ? AND (? IS NULL OR address = ?) ORDER BY id",
             (self._channel, self._only, self._only),
         )
-        return [row[0] for row in rows]
+        return sorted((row[0] for row in rows), key=self._is_failing)
 
-    def _send_reminder(self, msg: Outbound) -> None:
+    def _is_failing(self, member: int) -> bool:
+        """These come last: a send that hangs must not hold up the other parent."""
+        return bool(self._failing.get(member))
+
+    def _remind(self, now: int) -> None:
+        """What is due, parent by parent: who has to wait claims nothing and keeps the open question and the nudge."""
+        people = self._conn.execute(
+            "SELECT id, address, active FROM member WHERE channel = ? AND (? IS NULL OR address = ?) ORDER BY id",
+            (self._channel, self._only, self._only),
+        ).fetchall()
+        for member, address, active in sorted(people, key=lambda row: self._is_failing(row[0])):
+            if active:
+                self._ask_again(member, address, now)
+            due = scheduler._due_rows(self._conn, now, self._channel, address)
+            if self._waits(member, now) or (due and all(self._is_held(member, f"reminder-{n}") for n in due)):
+                continue
+            scheduler.tick(self._conn, now, self._channel, address, partial(self._send_reminder, member, now))
+
+    def _send_reminder(self, member: int, now: int, msg: Outbound) -> None:
         """A reminder ends the talk too, but it never waits for that."""
+        nudged = self._conn.execute(
+            "SELECT r.id FROM nudge n JOIN reminder r ON r.id = n.reminder_id WHERE r.member_id = ? AND n.at = ?",
+            (member, now),
+        ).fetchone()
+        claimed = self._conn.execute(  # `tick` goes by this order, so the last one claimed is the one of now
+            "SELECT id FROM reminder WHERE member_id = ? AND claimed_at = ? AND done_at IS NULL "
+            "ORDER BY due_at DESC, id DESC",
+            (member, now),
+        ).fetchone()
+        message = None if nudged is not None or claimed is None else f"reminder-{claimed[0]}"
+        if self._waits(member, now) or (message is not None and self._is_held(member, message)):
+            raise Waiting
         with _caught("end of a talk"):
-            row = self._conn.execute(
-                "SELECT id FROM member WHERE channel = ? AND address = ?", (msg.recipient.channel, msg.recipient.id)
-            ).fetchone()
-            if row is not None:
-                self._end_talk(row[0])
+            self._end_talk(member)
+        try:
+            self._try(member, message, msg, now)
+        except Exception:
+            if nudged is not None:  # it had its one try, but nobody has read it: an `erledigt` is no answer to it
+                self._conn.execute(
+                    "UPDATE nudge SET at = (SELECT done_at FROM reminder WHERE id = reminder_id) WHERE reminder_id = ?",
+                    nudged,
+                )
+            raise
+
+    def _ask_again(self, member: int, address: str, now: int) -> None:
+        """An answer did not get out (`late`): the parent is told, once. That is an answer too, so neither the quiet
+        hours nor a pause hold it back."""
+        owed = late.owed(self._conn, member)
+        if owed is None or self._waits(member, now):
+            return
+        message = f"owed-{owed.sent_at}-{owed.count}"
+        if self._is_held(member, message):
+            return
+        text = owed.text(datetime.fromtimestamp(now, TZ))
+        try:
+            self._try(member, message, Outbound(Sender(self._channel, address), text), now)
+        except BrokenPipeError:
+            raise
+        except Exception as exc:
+            log.warning("message not sent: %s", type(exc).__name__)
+            return
+        late.settle_owed(self._conn, member)
+
+    # ---- sending and failing -------------------------------------------------------------------------------------
+
+    def _waits(self, member: int, now: int) -> bool:
+        return now < self._later.get(member, 0) <= now + max(WAITS)
+
+    def _is_held(self, member: int, message: str) -> bool:
+        found = self._failing.get(member, {}).get(message)
+        return found is not None and found.unclear >= found.allowed
+
+    def heard(self, member: int) -> None:
+        """This parent has written, or something has reached them: what waits is tried now, the rest once more."""
+        self._later.pop(member, None)
+        for found in self._failing.get(member, {}).values():
+            if found.unclear >= MAX_TRIES:
+                found.allowed = MAX_TRIES + 1
+
+    def answer(self, member: int, msg: Outbound, now: int) -> None:
+        """The answer to a message goes out at once and only once. How it went counts for everything else."""
+        self._try(member, None, msg, now)
+
+    def _try(self, member: int, message: str | None, msg: Outbound, now: int) -> None:
+        """Every send. `message`: what is tried again if it fails."""
         self._has_sent = True
-        self._send(msg)
+        try:
+            self._send(msg)
+        except BrokenPipeError:
+            raise
+        except Exception as exc:
+            tries = 1
+            if message is not None:
+                found = self._failing.setdefault(member, {}).setdefault(message, _Failing())
+                found.unclear += not isinstance(exc, NotSent)
+                tries = found.tries = found.tries + 1
+            self._later[member] = now + WAITS[min(tries, len(WAITS)) - 1]
+            raise
+        if message is not None:
+            self._failing.get(member, {}).pop(message, None)
+        self.heard(member)
 
     # ---- the one way out -----------------------------------------------------------------------------------------
 
@@ -140,7 +249,7 @@ class Round:
     ) -> None:
         """Send one message. `done` notes it: with True once it is out, with False if it is given up."""
         now = int(at.timestamp())
-        if now < self._later.get(member, 0) <= now + max(WAITS):
+        if self._waits(member, now):
             return
         row = self._conn.execute(
             "SELECT channel, address FROM member WHERE id = ? AND active = 1", (member,)
@@ -148,7 +257,7 @@ class Round:
         if row is None or state.paused_until(self._conn, member, now) is not None:
             return
         message = f"{at.date()}-{member}-{_KINDS.index(kind)}-{number}"
-        if self._failed.get(message, 0) >= MAX_TRIES:
+        if self._is_held(member, message):
             return
         before, _, tries = (memory.marker(self._conn, "sending") or _NOTHING).rpartition("-")
         tried = max(int(tries) if before == message else 0, self._not_noted.get(message, 0))
@@ -157,19 +266,13 @@ class Round:
                 memory.set_marker(self._conn, "sending", f"{message}-{tried + 1}")
                 confirm.drop_question(self._conn, member)
                 self._end_talk(member)
-            self._has_sent = True
             try:
-                self._send(Outbound(Sender(*row), text))
+                self._try(member, message, Outbound(Sender(*row), text), now)
             except BrokenPipeError:
                 raise
             except Exception as exc:
                 log.warning("message not sent: %s", type(exc).__name__)
-                failed = self._failed[message] = self._failed.get(message, 0) + 1
-                self._later[member] = now + WAITS[min(failed, len(WAITS)) - 1]
-                if failed >= MAX_TRIES and kind != "weekly":  # a week stays due: the next evening catches up
-                    self._give_up(message, done)
-                else:
-                    memory.set_marker(self._conn, "sending", _NOTHING)
+                memory.set_marker(self._conn, "sending", _NOTHING)
                 return
             self._not_noted[message] = tried + 1
             self._note(message, done, sent=True)
@@ -185,7 +288,6 @@ class Round:
             done(sent)
             memory.set_marker(self._conn, "sending", _NOTHING)
         self._not_noted.pop(message, None)
-        self._failed.pop(message, None)
 
     # ---- the briefings -------------------------------------------------------------------------------------------
 

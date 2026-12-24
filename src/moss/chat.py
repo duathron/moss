@@ -30,6 +30,7 @@ from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
+    ALREADY_LATER_TEXT,
     ASK_TEXT,
     BEFORE_ALARM_TEXT,
     BEFORE_ANSWER_TEXT,
@@ -69,6 +70,7 @@ from moss.cli_text import (
     PAUSED_TEXT,
     PLAN_FINISHED_NOTE,
     QUOTA_TEXT,
+    QUOTED_GONE_TEXT,
     RECEIPT_TEXT,
     REJECTED_TEXTS,
     RESUMED_TEXT,
@@ -352,26 +354,40 @@ def _named(text: str) -> str:
     return quote(line if len(line) <= NAMED else f"{line[:NAMED]}…")
 
 
-def _crossed_text(conn: sqlite3.Connection, member_id: int, typed: str, now: datetime, knew: Knew) -> str | None:
+def _crossed_text(
+    conn: sqlite3.Connection, member_id: int, typed: str, now: datetime, knew: Knew, quote_of: str | None
+) -> str | None:
     """The one place for a message that has crossed a text of moss. None: it means what it means in the terminal.
 
     It is no answer to what its writer could not know, and it lets no question go that waits. A receipt settles what
     its writer could know, if that is clear. Everything else is not done, and the reply asks for it again.
     What a warning or the questions of a plan have left in memory is judged in `chat_plans.heard`, by the same `knew`.
+    `quote_of`: the message it is a reply to. Of a reminder, a receipt settles that one, whatever else was sent.
     """
     text, now_ts = one_form(typed), int(now.timestamp())
     asked = (*confirm.asked_at(conn, member_id, now_ts), *chat_facts.asked_at(conn, member_id, now_ts))
     is_unread = not all(map(knew.text, asked))
     done, later = state.command(text) == "done", snooze(text, now)
     is_ok = state.normalize(text) in ("ok", "okay")
+    kind: receipt.Kind = "later" if isinstance(later, datetime) else "done"
+    until = int(later.timestamp()) if isinstance(later, datetime) else None
+
+    def settle(number: int | None) -> str:
+        settled = settled_text(receipt.settle(conn, member_id, kind, now_ts, until, only=number))
+        return f"{settled}\n{STILL_ASKED_TEXT}" if asked else settled
+
+    if (done or until is not None) and quote_of is not None:
+        replied = receipt.quoted(conn, member_id, now_ts, quote_of)
+        if replied is not None:
+            return QUOTED_GONE_TEXT if replied == "gone" else settle(replied)
     if (done or isinstance(later, datetime)) and not (is_ok and chat_plans.takes_ok(member_id, now_ts, knew.text)):
+        if (known := receipt.repeated(conn, member_id, now_ts, knew)) is not None:
+            return (RECEIPT_TEXT if known[0] == "done" else ALREADY_LATER_TEXT).format(text=known[1])
         found = receipt.meant(conn, member_id, now_ts, knew)
         if found is not None and found.reminder_id is None:
             return (BEFORE_ANSWER_TEXT if found.was_out else BEFORE_ALARM_TEXT).format(text=quote(found.newest))
         if found is not None and (is_unread or not found.is_newest):
-            kind, until = ("later", int(later.timestamp())) if isinstance(later, datetime) else ("done", None)
-            settled = settled_text(receipt.settle(conn, member_id, kind, now_ts, until, only=found.reminder_id))
-            return f"{settled}\n{STILL_ASKED_TEXT}" if asked else settled
+            return settle(found.reminder_id)
     if is_unread:
         is_bare = typed.strip() in confirm.YES | confirm.NO
         return BEFORE_QUESTION_TEXT if is_bare else CROSSED_QUESTION_TEXT.format(text=_named(text))
@@ -391,7 +407,7 @@ def respond(
 ) -> list[Outbound]:
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
-    if knew is not None and (crossed := _crossed_text(conn, member_id, msg.text, now, knew)) is not None:
+    if knew is not None and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None:
         return [Outbound(msg.sender, crossed)]
     chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
     first = state.first_contact(conn, member_id, now_ts)

@@ -6,6 +6,7 @@ edited (pinned by a test); the schema version is `PRAGMA user_version`.
 """
 
 import errno
+import fcntl
 import logging
 import os
 import sqlite3
@@ -356,6 +357,27 @@ def _open_file(path: Path, create: bool) -> int:
         os.close(fd)
         raise
     return fd
+
+
+class InUse(StoreError):
+    pass
+
+
+@contextmanager
+def only_moss(path: Path) -> Iterator[None]:
+    """One moss for each database: holds a lock beside it, on a small file that stays there, until the block ends. The
+    system frees it after a crash. Never on the database: closing that file would drop SQLite's own locks."""
+    _check_dir(path.parent)
+    os.close(_open_file(path, create=False))  # without a database no lock file either
+    fd = _open_file(path.with_name(f"{path.name}.lock"), create=True)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InUse("Mit dieser Datenbank läuft moss schon.") from None
+        yield
+    finally:
+        os.close(fd)
 
 
 def _check_header(fd: int, path: Path) -> None:

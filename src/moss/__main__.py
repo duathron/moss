@@ -39,7 +39,7 @@ from moss.channels.signal import CHANNEL as SIGNAL
 from moss.channels.signal import SOCKET, Refused, SignalChannel, SignalError, open_bridge
 from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
-from moss.store import StoreError, open_store
+from moss.store import StoreError, only_moss, open_store
 
 Respond = Callable[[Member, Inbound], Iterable[Outbound]]
 
@@ -125,31 +125,44 @@ def connect(
                     spoken.said(member_id, begun, out)
 
     def respond(member: Member, msg: Inbound) -> Iterable[Outbound]:
-        if spoken is not None and msg.sent_at is not None:
-            return on_signal(spoken, member, msg, msg.sent_at)
+        if spoken is not None and msg.sent_at is not None and msg.stamp is not None:
+            on_signal(spoken, member, msg, msg.sent_at, msg.stamp)
+            return ()
         round_.before_message(now())
         send_now = notify.reply_now(channel.send, msg.sender)
         return chat.respond(conn, member.id, msg, wall_clock(), engine=engine, send_now=send_now)
 
-    def on_signal(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int) -> Iterator[Outbound]:
-        """The answers one by one, and after the last one is out, the time of that."""
+    def on_signal(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int, stamp: int) -> None:
+        """Sends the answers itself: here an answer that does not get out is noted. After a crash the store knows it."""
         begun = now()
+        if not spoken.begin(member.id, stamp, sent_at, begun):
+            return
+        round_.heard(member.id)
         try:
-            round_.before_message(begun)
-            at = wall_clock()
-            above = late.above(sent_at, at)
-            if isinstance(msg, Refused):
-                yield Outbound(msg.sender, above + msg.reply)
-                return
-            if (instead := late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))) is not None:
-                yield Outbound(msg.sender, instead)
-                return
-            send_now = notify.reply_now(lambda first: channel.send(replace(first, text=above + first.text)), msg.sender)
-            knew = spoken.knew(member.id, sent_at)
-            for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
-                yield replace(reply, text=above + reply.text)
-        finally:
-            spoken.said(member.id, begun, now())
+            for reply in answers(spoken, member, msg, sent_at):
+                round_.answer(member.id, reply, now())
+        except Exception:
+            spoken.lost(member.id, begun, now())
+            raise
+        spoken.answered(member.id, begun, now())
+
+    def answers(spoken: late.Spoken, member: Member, msg: Inbound, sent_at: int) -> Iterator[Outbound]:
+        round_.before_message(now())
+        at = wall_clock()
+        above = late.above(sent_at, at)
+        if isinstance(msg, Refused):
+            yield Outbound(msg.sender, above + msg.reply)
+            return
+        if (instead := late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))) is not None:
+            yield Outbound(msg.sender, instead)
+            return
+
+        def send_first(first: Outbound) -> None:
+            round_.answer(member.id, replace(first, text=above + first.text), now())
+
+        send_now, knew = notify.reply_now(send_first, msg.sender), spoken.knew(member.id, sent_at)
+        for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
+            yield replace(reply, text=above + reply.text)
 
     return tick, respond
 
@@ -195,8 +208,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.echo and (args.channel != "signal" or args.llm):
         parser.error("--echo goes with --channel signal and without --llm")
-    if args.echo:
-        return echo(args.db)
+    try:
+        with only_moss(Path(args.db)):
+            return echo(args.db) if args.echo else start(args)
+    except StoreError as exc:
+        print(f"moss: {exc}", file=sys.stderr)
+        return 3
+
+
+def start(args: argparse.Namespace) -> int:
     try:
         words.load()  # a damaged list refuses the start, not the first message; the error names only the file
         conn = open_store(Path(args.db), create=False)

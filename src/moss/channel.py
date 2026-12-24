@@ -21,17 +21,25 @@ class Sender:
 
 @dataclass(frozen=True)
 class Inbound:
-    """`sent_at`: when the server of the messenger got it, in Unix seconds. None: it was typed just now."""
+    """`sent_at`: when the server of the messenger got it, in Unix seconds. None: it was typed just now.
+    `stamp`: the same time as the messenger gives it, so the same message has the same one if it comes a second time.
+    `quoted`: the text of the one message it is a reply to."""
 
     sender: Sender
     text: str = field(repr=False)
     sent_at: int | None = field(default=None, kw_only=True, repr=False)
+    stamp: int | None = field(default=None, kw_only=True, repr=False)
+    quoted: str | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)
 class Outbound:
     recipient: Sender
     text: str = field(repr=False)
+
+
+class NotSent(Exception):
+    """The message has certainly not gone out. After any other error of `send` it may have arrived."""
 
 
 class ChannelAdapter(Protocol):

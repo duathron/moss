@@ -4,6 +4,7 @@
 adds the copy that falls due later. All or nothing. Nothing here logs.
 """
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +26,7 @@ _WAITING: Final = (
     f"WHERE r.member_id = :member AND r.outcome = 'sent' AND r.done_at >= :now - :awaiting AND {UNRECEIPTED} "
     "ORDER BY COALESCE((SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), r.done_at) DESC, r.id DESC"
 )
+_HEAD: Final = re.compile(r"Erinnerung(?: \(verspätet, fällig [0-9. :]+\))?: ")  # as in `scheduler.render`
 # Every sent reminder of that time with all that moss and the member have said about it since, answered or not.
 _ASKED: Final = (
     "SELECT r.id, r.text, r.done_at, (SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), "
@@ -50,10 +52,20 @@ def meant(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew) -> Mea
     It is clear only if the last one that was surely out is also the last one that can have been out. One that got its
     receipt in a text the writer did not know still counts: the answer means that one, and not the next older one.
     """
-    rows = conn.execute(_ASKED, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS}).fetchall()
+    rows, surely, possibly = _asked_last(conn, member_id, now, knew)
     waiting = {number: (nudged or sent, number, text) for number, text, sent, nudged, settled in rows if not settled}
     if not waiting:
         return None
+    at, newest, text = max(waiting.values())
+    clear = surely if surely == possibly and surely in waiting else None
+    return Meant(clear, clear == newest, text, knew.came(at))
+
+
+def _asked_last(
+    conn: sqlite3.Connection, member_id: int, now: int, knew: Knew
+) -> tuple[list[tuple[int, str, int, int | None, int | None]], int | None, int | None]:
+    """All sent reminders, the last one whose text was surely out for this writer, and the last that can have been."""
+    rows = conn.execute(_ASKED, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS}).fetchall()
     asked = [
         (at, number)
         for number, _, sent, nudged, settled in rows
@@ -61,11 +73,35 @@ def meant(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew) -> Mea
         for at in (sent, nudged)
         if at is not None
     ]
-    surely = max((one for one in asked if knew.text(one[0])), default=(0, None))[1]
+    surely = max((one for one in asked if knew.came(one[0])), default=(0, None))[1]
     possibly = max((one for one in asked if one[0] <= knew.sent_at), default=(0, None))[1]
-    at, newest, text = max(waiting.values())
-    clear = surely if surely == possibly and surely in waiting else None
-    return Meant(clear, clear == newest, text, knew.text(at))
+    return rows, surely, possibly
+
+
+def repeated(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew) -> tuple[Kind, str] | None:
+    """The answer means a reminder that has its receipt, but the text that said so did not get out: moss had asked for
+    the same answer again. That receipt as it is; from now on it counts as told. Nothing else is settled."""
+    rows, surely, possibly = _asked_last(conn, member_id, now, knew)
+    for number, text, _, _, settled in rows:
+        if number == surely == possibly and settled is not None and knew.lost(settled):
+            [(kind,)] = conn.execute(
+                "UPDATE receipt SET at = ? WHERE reminder_id = ? RETURNING kind", (now, number)
+            ).fetchall()
+            return kind, text
+    return None
+
+
+def quoted(conn: sqlite3.Connection, member_id: int, now: int, quote: str) -> int | Literal["gone"] | None:
+    """The waiting reminder a parent has replied to, by the text of it that Signal shows above the reply. "gone": it
+    waits no more. None: this is no reminder."""
+    said = quote.strip()
+    if (head := _HEAD.match(said)) is None and not said.startswith(scheduler.render_nudge("").split("\n")[0]):
+        return None
+    rows = conn.execute(_WAITING, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS})
+    for number, text in rows:
+        if said == scheduler.render_nudge(text) or (head is not None and said[head.end() :] == text.strip()):
+            return number
+    return "gone"
 
 
 @dataclass(frozen=True)

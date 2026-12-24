@@ -107,7 +107,7 @@ Stop moss first, and start it only when the command is done:
 uv run python -m moss.backup swap --new "$D/restored.db" --db "$D/moss.db"
 ```
 
-It refuses while moss has the database open, but it cannot yet keep moss from starting at that very moment. The old
+It refuses while moss runs with this database, and moss does not start while it works. The old
 database stays beside the new one as `moss.db.alt-…`, not encrypted. When you no longer need it, delete it with the
 files that belong to it: `rm "$D"/moss.db.alt-*`. Everything since the backup is missing, what you had moss forget
 since then is back, and a reminder may come a second time.

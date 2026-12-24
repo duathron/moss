@@ -8,7 +8,10 @@ import json
 import socket
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+from moss.channels.signal import open_bridge
 
 MIKA = "0a1b2c3d-0000-4000-8000-00000000000a"
 JONAS = "0a1b2c3d-0000-4000-8000-00000000000b"
@@ -69,9 +72,14 @@ class Bridge:
         self.limits: set[tuple[str, float | None]] = set()  # how long moss waits for each answer
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
         self.unreachable: str | None = None  # nothing can be sent to this person
+        self.unclear: str | None = None  # what is sent to this person arrives, but the bridge hangs up without a word
+        self.away: Path | None = None  # the bridge does not run: here its socket file would be
+        self.leaves: Path | None = None  # it goes `away` like this after the next message
         self.at_the_end: Callable[[], object] = lambda: None
 
     def connect(self) -> socket.socket:
+        if self.away is not None:
+            return open_bridge(self.away)
         ours, theirs = socket.socketpair()
         threading.Thread(target=self.serve, args=(theirs, ours), daemon=True).start()
         return ours
@@ -100,13 +108,15 @@ class Bridge:
     def _version(self, params: dict[str, Any]) -> bytes:
         return self._line(result={"version": self.version})
 
-    def _send(self, params: dict[str, Any]) -> bytes:
+    def _send(self, params: dict[str, Any]) -> bytes | None:
         assert set(params) == {"recipient", "message"}
         if params["recipient"] == [self.unreachable]:
             return self._line(error={"code": -3, "message": f"Failed to send to {self.unreachable}", "data": None})
         if self.refuse is not None:
             return self._line(error=self.refuse)
         self.sent.append((params["recipient"], params["message"]))
+        if params["recipient"] == [self.unclear]:
+            return None
         done = [{"recipientAddress": {"uuid": who, "number": None}, "type": "SUCCESS"} for who in params["recipient"]]
         return self._line(result={"timestamp": 1800000000300, "results": done})
 
@@ -116,6 +126,7 @@ class Bridge:
             self.at_the_end()
             return None
         step = self.script.pop(0)
+        self.away, self.leaves = self.leaves, None
         if step is None or isinstance(step, bytes):
             return step
         if "code" in step:

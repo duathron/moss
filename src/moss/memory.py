@@ -40,7 +40,7 @@ _ENTRY_MARKERS: Final = {
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
-_OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*")
+_OTHER_MARKERS: Final = ("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*", "last-*", "owed-*")
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
     "|".join(form.replace("*", _NUMBER).replace("{}", _NUMBER) for form in (*_ENTRY_MARKERS, *_OTHER_MARKERS))
@@ -1307,6 +1307,10 @@ def set_marker(conn: sqlite3.Connection, key: str, value: str) -> None:
         "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         (_marker_key(key), value),
     )
+
+
+def clear_marker(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM app_meta WHERE key = ?", (_marker_key(key),))
 
 
 def marks(conn: sqlite3.Connection, member_id: int, kind: Mark) -> dict[int, str]:

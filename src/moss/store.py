@@ -724,6 +724,19 @@ def replace_appointments(
         scrub(conn)
 
 
+def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
+    """What is stored from the own calendar of a parent who is no longer active. The calendar itself stays allowed."""
+    with _writing(conn):
+        gone = conn.execute(
+            "DELETE FROM appointment WHERE calendar_id IN "
+            "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
+        ).rowcount
+        if gone:
+            _mark_scrub(conn)
+    if gone:
+        scrub(conn)
+
+
 def set_calendar_problem(conn: sqlite3.Connection, calendar: Calendar, problem: Literal["login", "unreadable"]) -> None:
     """It could not be read. What was read before stays."""
     conn.execute(

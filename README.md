@@ -73,7 +73,8 @@ uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"
 uv run python tests/run_at.py "2027-02-22 06:45" --channel cli --db "$D/moss.db"
 ```
 
-`--forget 2` removes Anna's calendar with all its appointments at once:
+`--forget 2` removes Anna's calendar with all its appointments at once. Proposals and questions that already came from
+the appointments of a calendar stay; remove them in the chat with `Vergiss ...` and the name or number:
 
 ```sh
 uv run python -m moss.calendar --db "$D/moss.db" --forget 2

@@ -8,7 +8,8 @@ from the calendar again, without a call, and the briefing says that not everythi
 
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Final, NamedTuple
 
@@ -69,7 +70,35 @@ class Lookahead:
         self._blocks = list(self._found.blocks)
         self._is_missing = self._found.cause is not None
 
+    def _look_again(self, conn: sqlite3.Connection) -> None:
+        """The calendar may have changed since the last step. What is no longer shared goes from everything still open.
+
+        What is new waits for next week. An idea goes too, whatever it says: it may carry a title that is gone.
+        """
+        before, self._calendar = self._calendar, _calendar(conn, self.day)
+        gone = set(before) - set(self._calendar)
+        if self._found is None or not any((one.last_day or one.day) >= self.day for one in gone):
+            return
+        shared = {(one.title.casefold(), one.day) for one in self._calendar}
+        shared |= {(one.title.casefold(), one.day) for one in self._found.birthdays}  # moss knows them by itself
+
+        def kept[T: (Event, Leftover)](some: Iterable[T]) -> tuple[T, ...]:
+            return tuple(one for one in some if (one.title.casefold(), one.day) in shared)
+
+        def blocks(some: Iterable[Block]) -> tuple[Block, ...]:
+            left = (replace(block, events=kept(block.events)) for block in some)
+            return tuple(block for block in left if block.events or block.with_ideas)
+
+        self._found = replace(self._found, blocks=blocks(self._found.blocks), rest=kept(self._found.rest))
+        self._blocks = list(blocks(self._blocks))
+        self._judged = [replace(j, prepare=kept(j.prepare), ideas=(), rest=kept(j.rest)) for j in self._judged]
+        if self._picks is not None:
+            self._picks = list(kept(pick for pick in self._picks if isinstance(pick, Event)))
+        self._not_thought = list(kept(pick for pick in self._not_thought if isinstance(pick, Event)))
+        self._rest = list(kept(self._rest))
+
     def step(self, conn: sqlite3.Connection, now: int) -> None:
+        self._look_again(conn)
         if self._blocks:
             self._judge(conn, now)
         elif self._picks:
@@ -84,6 +113,7 @@ class Lookahead:
 
     def result(self, conn: sqlite3.Connection) -> tuple[tuple[Leftover, ...], Gap | None]:
         """The titles without a plan, and why something is missing. Each title says who may read it."""
+        self._look_again(conn)
         if not self.is_over:
             self._end(conn)
         if not self._is_missing:

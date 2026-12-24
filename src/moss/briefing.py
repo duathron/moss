@@ -151,6 +151,14 @@ def _clock(found: Appointment, today: date) -> str:
     return ("" if found.at is None else f"{found.at:%H:%M} ") + quote(found.title) + until
 
 
+def _of_the_morning(found: Appointment, today: date) -> str:
+    """One that began on a morning without a briefing says since when it runs."""
+    if found.day == today:
+        return _clock(found, today)
+    until = day_words(found.last_day or today, today)
+    return f"{quote(found.title)}, seit {day_words(found.day, today)}, bis {until}"
+
+
 def _by_time(found: Appointment) -> tuple[date, time]:
     return found.day, found.at or time.min
 
@@ -171,7 +179,7 @@ def daily_text(
             lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_who(conn, member_id, item)}")
         elif item.block == "today":
             lines.append(f"Fällig: {_step(conn, member_id, item)}, {_who(conn, member_id, item)}")
-    lines += [f"Termin: {_clock(found, today)}" for found in sorted(appointments, key=_by_time)]
+    lines += [f"Termin: {_of_the_morning(found, today)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
             lines.append(_rhythm_line(conn, member_id, item, today))

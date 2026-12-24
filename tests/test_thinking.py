@@ -799,6 +799,36 @@ def test_f36_merging(entries: list[CalendarEntry], want: list[Any]) -> None:
         assert shape(entries[::-1]) == want
 
 
+def journeys(*days: int, nights: int = 2, title: str = "Dienstreise") -> list[CalendarEntry]:
+    return [entry for d in days for entry in on(title, d, last=d + nights)]
+
+
+@pytest.mark.parametrize(
+    ("entries", "want"),
+    [
+        (journeys(*range(1, 57, 7)), [(1, 3, "Dienstreise", 8, 7)]),
+        (journeys(*range(1, 57, 14), nights=1), [(1, 2, "Dienstreise", 4, 14)]),  # every other weekend
+        # three single days in a row, every week, are the same thing
+        ([e for d in (1, 8, 15) for e in on("Dienstreise", d, d + 1, d + 2)], [(1, 3, "Dienstreise", 3, 7)]),
+        (journeys(1, 8), [(1, 3, "Dienstreise", 1, None), (8, 10, "Dienstreise", 1, None)]),
+        (journeys(1, 8, 20), [(d, d + 2, "Dienstreise", 1, None) for d in (1, 8, 20)]),
+        (journeys(1, 5, 8, 12, 15, 19, nights=1), [(1, 2, "Dienstreise", 6, None)]),  # twice a week
+        (journeys(1, 11, 21), [(1, 3, "Dienstreise", 3, 10)]),
+        # another length, or a day beside it, is another appointment
+        (
+            journeys(1, 8, 15) + journeys(22, nights=4) + on("Dienstreise", 30),
+            [(1, 3, "Dienstreise", 3, 7), (22, 26, "Dienstreise", 1, None), (30, None, "Dienstreise", 1, None)],
+        ),
+        # what has begun stands for itself, what is over does not count
+        (journeys(-15, -8, -1, 6, 13), [(-1, 1, "Dienstreise", 1, None), (6, 8, "Dienstreise", 2, 7)]),
+        (journeys(-21, -14, -7), []),
+    ],
+)
+def test_v11_several_days_that_repeat_are_one_series(entries: list[CalendarEntry], want: list[Any]) -> None:
+    assert shape(entries) == want
+    assert shape(entries[::-1]) == want
+
+
 def test_f36_no_entry_is_lost() -> None:
     for n in range(1, 400):
         bits = n * 0x9E3779B97F4A7C15

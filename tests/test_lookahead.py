@@ -5,6 +5,7 @@
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,7 @@ from test_notify import WEEK, Live
 
 from moss import memory, scheduler, state, store, thinking
 from moss.briefing import GAP_TEXTS
-from moss.lookahead import Thinking
+from moss.lookahead import Lookahead, Thinking
 from moss.scheduler import TZ, outlook_due
 from moss.thinking import Block, Event, Judged, Leftover, Result
 
@@ -408,3 +409,98 @@ def test_x6_the_log_holds_no_title(live: Live, dates: Callable[..., None], caplo
     Claude(live, None, "error")
     minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 18:00")
     assert MADE_UP not in caplog.text
+
+
+# ---- the calendar changes while the outlook runs (part V11) ------------------------------------------------------
+
+
+def narrow(live: Live) -> None:
+    store.allow_calendar(live.w.conn, 1, "calendar-1", M1)
+
+
+def forget(live: Live) -> None:
+    assert store.forget_calendar(live.w.conn, 1)
+
+
+def delete(live: Live) -> None:
+    [one] = [c for c in store.calendars(live.w.conn) if c.id == 1]
+    store.replace_appointments(live.w.conn, one, [], live.now)
+
+
+def nothing(live: Live) -> None:
+    pass
+
+
+@pytest.mark.parametrize("change", [narrow, forget, delete, nothing])
+@pytest.mark.parametrize("before", ["17:01", "17:02", "17:03", "17:59"])  # judged, chosen, one thought through, over
+def test_s1_what_is_not_shared_any_more_goes_nowhere(
+    live: Live, dates: Callable[..., None], change: Callable[[Live], None], before: str
+) -> None:
+    dates(*FOUR[1:], ("Kinderarzt", "02-12"))
+    live.w.conn.execute("INSERT INTO calendar (id, source_id) VALUES (2, 'calendar-2')")
+    live.w.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (2, '2027-03-01', 'Straßenfest')")
+    claude = Claude(live, None, "answer")  # the first plan fails, so its title waits for the briefing
+    last = at(f"{SUNDAY} {before}")
+    minutes(live, f"{SUNDAY} 17:00", f"{last - timedelta(minutes=1):%m-%d %H:%M}")
+    made = len(claude.titles)
+    seen: list[str] = []
+    ask = live.thinking.judge
+
+    def judge(conn: Any, block: Block, calendar: Sequence[Any], now: int) -> Judged:
+        seen.extend(e.title for e in (*block.events, *calendar))
+        return ask(conn, block, calendar, now)
+
+    live.round._lookahead._thinking = live.thinking._replace(judge=judge)  # type: ignore[union-attr]
+    change(live)
+    minutes(live, f"{last:%m-%d %H:%M}", f"{SUNDAY} 18:00")
+    gone = ["Hochzeit", "Ausflug", "Zoo", "Kinderarzt"]
+    later = {*claude.titles[made:], *seen}
+    # what stands in the own calendar of a parent stays in the days of the week
+    texts = [re.sub(r"Diese Woche:\n.*?\n\n", "", week_text(live, m), flags=re.S) for m in (M1, M2)]
+    if change is nothing:  # null control
+        assert "Zoo" in texts[1] and "Kinderarzt" in texts[1]
+        assert before == "17:59" or later & {*gone}
+        return
+    assert not later & {*gone}
+    for title in ("Zoo", "Kinderarzt"):
+        assert title not in texts[0] and title not in texts[1]
+    # what is still shared is not lost: thought through, or named
+    assert "Straßenfest" in claude.titles and "Straßenfest" in week_text(live, M2)
+
+
+@pytest.mark.parametrize("after", [None, 1, 2])
+def test_s1_a_stored_birthday_stays_and_an_idea_from_the_old_calendar_goes(world: World, after: int | None) -> None:
+    """Forgotten after the first of two calls that judge, or after both. An idea may carry the title that is gone."""
+    conn, names = world.conn, ("Waldtag", "Flohmarkt")
+    for number, title in enumerate(names, 1):
+        store.allow_calendar(conn, number, f"calendar-{number}", None)
+        row = (number, "2027-03-01", title)
+        conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (?, ?, ?)", row)
+    wood, market = (Event(d("03-01"), None, title) for title in names)
+    born = Event(d("03-05"), None, "Geburtstag von Mika")
+    idea_ = thinking.Idea("Gummistiefel zum Waldtag", "Waldtag", "occasion", d("03-01"), "", None, None)
+    ill = Leftover("Waldtag", d("03-01"), "unjudged", None)
+    week = thinking.Week((Block((wood,), with_ideas=True), Block((market,), with_ideas=False)), (born,), ())
+    tried: list[str] = []
+
+    def think_pick(conn: Any, pick: Any, calendar: Sequence[Any], now: int) -> Result:
+        tried.append(pick.title)
+        return Result(None)
+
+    def judge(conn: Any, block: Block, calendar: Sequence[Any], now: int) -> Judged:
+        ideas, rest = ((idea_,), (ill,)) if block.with_ideas else ((), ())
+        return Judged(prepare=block.events, ideas=ideas, rest=rest, events=block.events)
+
+    ahead = Lookahead(Thinking(lambda *a: week, judge, thinking.choose, think_pick), d(SUNDAY))
+    ahead.begin(conn, 0)
+    for n in range(1, 9):
+        if not ahead.is_over:
+            ahead.step(conn, 0)
+        if n == after:
+            store.forget_calendar(conn, 1)
+    said = {*tried, *(left.title for left in ahead.result(conn)[0])}
+    if after is None:  # null control
+        assert said == {"Waldtag", "Gummistiefel zum Waldtag", "Flohmarkt", "Geburtstag von Mika"}
+    else:
+        assert "Geburtstag von Mika" in said and not any("Waldtag" in title for title in said)
+        assert "Flohmarkt" in said

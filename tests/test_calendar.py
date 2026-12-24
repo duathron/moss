@@ -25,6 +25,7 @@ from moss.thinking import CalendarEntry
 
 NAMES = {"familie": "Familie Muster", "anna": "Anna", "jonas": "Jonas", "arbeit": "Arbeit"}  # id in Google: its name
 MADE_UP = "Quastenflosser"
+FORGOTTEN = f"Kalender 2: vergessen, mit allen Terminen\n{calendar.STAYS_TEXT}\n"
 SUNDAY = datetime(2027, 2, 21, 17, 0, tzinfo=TZ)
 Event = dict[str, Any]
 
@@ -281,6 +282,27 @@ def test_8_and_9_several_days(family: Family, ask: Callable[[], str]) -> None:
     ]
 
 
+def test_8_a_journey_of_every_week_stands_once_and_hides_nothing(family: Family) -> None:
+    weeks = ("02-23", "02-26"), ("03-02", "03-05"), ("03-09", "03-12"), ("03-16", "03-19"), ("03-23", "03-26")
+    trips = [whole("Papa auf Dienstreise", f"2027-{first}", f"2027-{after}") for first, after in weeks]
+    dates = [on("Taufe", "2027-04-10"), on("Einschulung", "2027-04-12")]
+    family.have(familie=(None, [*trips, *dates]))
+    text = family.briefing("2027-02-21 18:00")[M1]
+    assert "bitte denkt selbst daran:\n„Papa auf Dienstreise“, „Taufe“, „Einschulung“\n" in text
+
+
+def test_8_a_morning_that_was_missed_is_made_up_for(family: Family) -> None:
+    hut = timed("Hütte", "2027-02-23T10:00:00+01:00", "2027-02-25T09:30:00+01:00")
+    kita = whole("Kita zu", "2027-02-22", "2027-02-26")
+    away, over = whole("Ferien", "2027-02-20", "2027-02-27"), on("Waldtag", "2027-02-22")
+    family.have(familie=(None, [kita, hut, away, over]))
+    assert "Ferien" not in family.briefing("2027-02-21 06:45")[M1]  # the very first one: nothing to make up for
+    text = "Guten Morgen. Heute, Mi 24.02.:\n"
+    text += "Termin: „Kita zu“, seit Mo 22.02., bis Do 25.02.\nTermin: „Hütte“, seit Di 23.02., bis Do 25.02."
+    assert family.briefing("2027-02-24 06:45") == {M1: text, M2: text}
+    assert family.briefing("2027-02-25 06:45") == {M1: "", M2: ""}  # told once
+
+
 def test_8_the_week_names_what_still_runs(family: Family) -> None:
     away, over = whole("Ferien", "2027-02-15", "2027-02-24"), whole("Fasching", "2027-02-15", "2027-02-22")
     family.have(familie=(None, [away, over]))
@@ -299,6 +321,11 @@ def test_8_the_week_names_what_still_runs(family: Family) -> None:
         ("2027-02-20T20:00:00+01:00", "2027-02-21T01:00:00+01:00", ("2027-02-20", None, "20:00")),  # a party
         ("2027-02-22T08:00:00+01:00", "2027-02-26T14:00:00+01:00", ("2027-02-22", "2027-02-26", "08:00")),  # a journey
         ("2027-02-22T00:00:00+01:00", "2027-02-24T00:00:00+01:00", ("2027-02-22", "2027-02-23", "00:00")),
+        ("2027-02-20T10:00:00+01:00", "2027-02-21T09:30:00+01:00", ("2027-02-20", "2027-02-21", "10:00")),  # a night
+        ("2027-02-20T20:00:00+01:00", "2027-02-21T06:00:00+01:00", ("2027-02-20", None, "20:00")),
+        ("2027-02-20T20:00:00+01:00", "2027-02-21T06:01:00+01:00", ("2027-02-20", "2027-02-21", "20:00")),
+        ("2027-02-20T03:00:00+01:00", "2027-02-21T03:00:00+01:00", ("2027-02-20", "2027-02-21", "03:00")),  # 24 hours
+        ("2027-02-20T08:00:00+01:00", "2027-02-20T18:00:00+01:00", ("2027-02-20", None, "08:00")),
     ],
 )
 def test_10_the_day_is_the_one_in_berlin(family: Family, begin: str, end: str, row: tuple[str, ...]) -> None:
@@ -361,7 +388,7 @@ def test_16_forget_removes_one_calendar_at_once(family: Family) -> None:
     family.have(familie=(None, [on("Waldtag", "2027-02-23")]), anna=(M1, [on(MADE_UP, "2027-02-22")]))
     family.file.rename(family.file.with_name("away"))  # it works without the source
     assert family.in_file(MADE_UP)
-    assert family.run("--forget", "2") == (0, "Kalender 2: vergessen, mit allen Terminen\n")
+    assert family.run("--forget", "2") == (0, FORGOTTEN)
     assert family.titles() == ["Waldtag"] and [one.id for one in store.calendars(family.conn)] == [1]
     assert not family.in_file(MADE_UP)
     assert family.run("--forget", "2")[0] == 4
@@ -377,6 +404,50 @@ def test_16_a_run_that_began_before_a_forget_stores_nothing(family: Family) -> N
     store.set_calendar_problem(family.conn, old, "unreadable")
     [new] = store.calendars(family.conn)
     assert family.rows() == [] and (new.read_at, new.problem) == (None, None)
+
+
+def test_16_only_who_takes_a_calendar_from_the_other_is_told_what_stays(family: Family) -> None:
+    family.events = {"familie": []}
+    family.write()
+    told = []
+    for reader in ("both", "both", str(M1), str(M2), "both"):
+        code, out = family.run("--allow", "1", "--for", reader)
+        assert code == 0
+        told.append(calendar.STAYS_TEXT in out)
+    assert told == [False, False, True, False, False]
+    assert "Vergiss" in calendar.STAYS_TEXT
+
+
+@pytest.mark.parametrize("is_active", [True, False])
+def test_the_calendar_of_a_parent_who_left_is_not_read_and_goes(family: Family, is_active: bool) -> None:
+    family.have(familie=(None, [on("Waldtag", "2027-02-23")]), jonas=(M2, [on(MADE_UP, "2027-02-22")]))
+    family.conn.execute("UPDATE member SET active = ? WHERE id = ?", (is_active, M2))
+    family.write({})
+    assert family.run("--read")[0] == 4  # a run that cannot read takes only what belongs to nobody any more
+    assert family.titles() == ([MADE_UP, "Waldtag"] if is_active else ["Waldtag"])
+    assert family.in_file(MADE_UP) is is_active
+    family.events["jonas"].append(on("Zahnarzt", "2027-02-24"))
+    family.write()
+    code, out = family.run("--read")
+    assert code == 0
+    if is_active:  # null control
+        assert family.titles() == [MADE_UP, "Waldtag", "Zahnarzt"]
+        return
+    assert out == "Kalender 1: 1 Termine\nKalender 2: das Mitglied ist nicht aktiv, wird nicht gelesen\n"
+    assert family.titles() == ["Waldtag"] and not family.in_file(MADE_UP)
+
+
+@pytest.mark.parametrize("number", [str(2**63), "9" * 5000, "0", "-1"])
+def test_a_number_that_cannot_be_one_is_a_sentence(
+    family: Family, capsys: pytest.CaptureFixture[str], number: str
+) -> None:
+    family.events = {"familie": []}
+    family.write()
+    for args in ((f"--forget={number}",), (f"--allow={number}", "--for=both"), ("--allow=1", f"--for={number}")):
+        with pytest.raises(SystemExit) as info:
+            family.run(*args)
+        assert info.value.code == 2 and "keine Nummer" in capsys.readouterr().err
+    assert family.run("--forget", str(2**63 - 1))[0] == 4  # null control: there is only no such calendar
 
 
 GOOD = on("Zoo", "2027-02-25")

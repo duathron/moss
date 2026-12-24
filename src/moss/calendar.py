@@ -19,10 +19,11 @@ Always with `-m`: started as a file it would stand in front of Python's own `cal
 import argparse
 import functools
 import json
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import count
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -36,6 +37,11 @@ from moss.thinking import AHEAD, HALF_YEAR, entry_title
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
 NO_TITLE: Final = "Termin ohne Titel"
+NIGHT_ENDS: Final = time(6)  # what ends later than this on the next day is a second day
+STAYS_TEXT: Final = (
+    "Vorschläge und Fragen, die aus diesen Terminen schon entstanden sind, bleiben. "
+    "Löschen im Chat: Vergiss … (Name oder Nummer)"
+)
 # Lists of what is let in: a kind that Google invents tomorrow stays out.
 _OPEN: Final = ("default", "public")
 _KINDS: Final = ("default", "birthday", "fromGmail")
@@ -119,8 +125,8 @@ def _row(item: dict[str, Any]) -> AppointmentRow | None:
         else:
             begin, finish = _moment(start["dateTime"]), _moment(end["dateTime"])
             day, at = begin.date(), f"{begin:%H:%M}"
-            # an evening that ends after midnight is one day, a journey is several
-            is_long = finish - begin >= timedelta(days=1)
+            # an evening that ends after midnight is one day, a night away and a journey are several
+            is_long = finish.time() > NIGHT_ENDS or finish - begin >= timedelta(days=1)
             last = (finish - timedelta(seconds=1)).date() if is_long else day
         title = entry_title(item.get("summary", "")[:MAX_ID]) or NO_TITLE
     except LookupError, TypeError, ValueError, AttributeError, OverflowError:
@@ -184,8 +190,11 @@ def allow(conn: sqlite3.Connection, source: Source, number: int, member_id: int 
     if sys.stdin.readline(100).strip().casefold() != "ja":
         print("Nichts geändert.")
         return
+    was_shared = any(one.id == number and one.member_id is None for one in store.calendars(conn))
     store.allow_calendar(conn, number, found.source_id, member_id)
     print("Erlaubt.")
+    if was_shared and member_id is not None:
+        print(STAYS_TEXT)
 
 
 def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
@@ -195,7 +204,11 @@ def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
     allowed = store.calendars(conn)
     if not allowed:
         print("Noch ist kein Kalender erlaubt.")
+    store.drop_appointments_of_inactive(conn)
     for one in allowed:
+        if one.member_id is not None and not memory.is_active_member(conn, one.member_id):
+            print(f"Kalender {one.id}: das Mitglied ist nicht aktiv, wird nicht gelesen")
+            continue
         try:
             rows = _rows(source.events(one.source_id, first, last), first, last)
         except CalendarError:
@@ -208,8 +221,15 @@ def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
     return is_good
 
 
+def _number(value: str) -> int:
+    """Of a calendar or a member, as far as the database can count."""
+    if not re.fullmatch("[0-9]{1,19}", value) or not 1 <= int(value) < 2**63:
+        raise argparse.ArgumentTypeError("das ist keine Nummer")
+    return int(value)
+
+
 def _reader(value: str) -> str | int:
-    return value if value == "both" else int(value)
+    return value if value == "both" else _number(value)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -218,8 +238,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--file", type=Path)
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--show", action="store_true")
-    what.add_argument("--allow", type=int, metavar="N")
-    what.add_argument("--forget", dest="gone", type=int, metavar="N")
+    what.add_argument("--allow", type=_number, metavar="N")
+    what.add_argument("--forget", dest="gone", type=_number, metavar="N")
     what.add_argument("--read", action="store_true")
     parser.add_argument("--for", dest="reader", type=_reader, metavar="both|MEMBER")
     return parser
@@ -242,6 +262,7 @@ def main() -> int:
             if not store.forget_calendar(conn, args.gone):
                 raise CalendarError("Diese Kalendernummer gibt es nicht.")
             print(f"Kalender {args.gone}: vergessen, mit allen Terminen")
+            print(STAYS_TEXT)
             return 0
         source = from_file(args.file)
         if args.read:

@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parent.parent
 PI = ROOT / "deploy" / "pi"
 BREW_PYTHON = "/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14"
 OUR_PATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+DAMAGED = (
+    "Der Datenbereich ist beschädigt (Code {}), deshalb bleibt er zu und moss aus. "
+    'Was hilft: docs/pi.md, "The data area stays shut".\n'
+)
+UNCHECKED = DAMAGED.replace("ist beschädigt", "ließ sich nicht prüfen")
 MAIN = "https://github.com/duathron/moss.git"
 GIT = "git -c user.name=Muster -c user.email=muster@example.invalid -c core.hooksPath=/dev/null".split()
 
@@ -72,6 +77,11 @@ elif name == "cryptsetup":
             sys.exit(2)
         else:
             (world / "dev" / args[-1]).write_text(image)
+elif name == "fsck.ext4":
+    print("moss: UNEXPECTED INCONSISTENCY")
+    sys.exit(int((world / "fsck").read_text()) if is_there("fsck") else 0)
+elif name == "logger":
+    (world / "logged").write_text(" ".join(args) + "\n" + sys.stdin.read())
 elif name == "mkfs.ext4":
     if is_there("break-mkfs"):
         sys.exit(1)
@@ -140,7 +150,7 @@ elif name == "systemd-run":
 """
 NAMES = (
     "id useradd mountpoint mount cryptsetup mkfs.ext4 fallocate install runuser timedatectl systemctl systemd-run"
-    " apt-get journalctl free mv sync stat flock dpkg"
+    " apt-get journalctl free mv sync stat flock dpkg fsck.ext4 logger"
 ).split()
 
 

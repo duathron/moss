@@ -52,6 +52,7 @@ HILFE='sudo moss-dienst BEFEHL
 
 PAUSE=()
 ENDE=0
+TASTEN="" # how the terminal was before a key was pasted into it
 
 sag() { printf '%s\n' "$*"; }
 halt() {
@@ -66,6 +67,7 @@ frag() { # frag VARIABLE TEXT
 }
 frag_geheim() { # nothing of it is shown
     local _zeile=""
+    einfuegen
     printf '%s ' "$2" >&2
     read -rs _zeile || true
     printf '\n' >&2
@@ -82,6 +84,19 @@ ja() { # asks again until it is a yes or a no
             [nN] | [nN][eE][iI][nN]) return 1 ;;
         esac
         printf 'Bitte ja oder nein.\n' >&2
+    done
+}
+einfuegen() { # from here on, and until this command has ended, nothing that is pasted reaches the shell behind it
+    [[ -t 0 && -z $TASTEN ]] || return 0
+    TASTEN=$(stty -g)
+    stty -echo quit undef susp undef # Ctrl-Z would hand the rest of the paste to that shell
+}
+verwirf() { # the rest of a paste, until nothing has come for two seconds: a shell would write it into its history
+    local weg="x"
+    stty -icanon min 1 time 0 2>/dev/null || true # so that half a line counts too
+    while [[ -n $weg ]]; do
+        weg=""
+        ! read -rs -n 4096 -t 2 weg || weg="x" # an empty line is no end
     done
 }
 nummer() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]] || halt "Das ist keine Nummer: ${1:-(leer)}"; }
@@ -138,9 +153,13 @@ aufraeumen() {
     [[ $ENDE == 0 ]] || return "$rc"
     ENDE=1
     trap '' INT TERM HUP
-    stty echo 2>/dev/null || true
+    [[ -n $TASTEN ]] || stty echo 2>/dev/null || true
     systemctl stop "moss-befehl-$$-*.service" "homebrew-$$-*.service" 2>/dev/null || true
     [[ ! -e $HOLEN ]] || rm -rf "$HOLEN"
+    if [[ -n $TASTEN ]]; then
+        verwirf
+        stty "$TASTEN" 2>/dev/null || true
+    fi
     if offen && unfertig; then halb=ja; fi
     for einheit in ${PAUSE[@]+"${PAUSE[@]}"}; do
         # Not moss as a whole: it may be half of the old version and half of the new one.
@@ -167,8 +186,7 @@ oeffnen() {
             [[ $rc != 2 ]] || halt "Das Passwort stimmt nicht. Nichts wurde gestartet."
             [[ $rc == 0 ]] || halt "Der Datenbereich ließ sich nicht öffnen. Nichts wurde gestartet."
         fi
-        mount -o nodev,nosuid /dev/mapper/moss "$DATEN" ||
-            halt "Der Datenbereich ließ sich nicht einhängen. Nichts wurde gestartet."
+        sh "$HIER/einhaengen.sh" || exit 1 # it has said why
     fi
     start
 }
@@ -493,12 +511,10 @@ sudo rm $ZURUECK$zeile"
         quelle=$HOLEN/$name
     fi
     sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein, danach Enter. Du siehst nichts davon."
-    stty -echo 2>/dev/null || true
     while IFS= read -r zeile; do
         schluessel+=$zeile$'\n'
         [[ $zeile != *'END PGP PRIVATE KEY BLOCK'* ]] || break
     done
-    stty echo 2>/dev/null || true
     # The key lies in /tmp of this step: in memory, seen by no other service, and gone with the step, also after an
     # error (PrivateTmp and PrivatePIDs in wand.conf). Not in /run: all services are one user and see the same /run.
     # shellcheck disable=SC2016
@@ -542,6 +558,9 @@ haupt() {
     [[ $(id -u) == 0 ]] || halt "Bitte mit sudo: sudo moss-dienst $befehl"
     trap aufraeumen EXIT
     trap 'exit 130' INT TERM HUP
+    case $befehl in # before anything can stop them: who knows the command pastes at once
+        zurueckholen | claude-schluessel | konto-uebernehmen) einfuegen ;;
+    esac
     case $befehl in
         oeffnen | start | stopp | stand) "$befehl" ;;
         sicherung-schluessel) sicherung_schluessel "$@" ;;

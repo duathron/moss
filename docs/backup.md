@@ -77,7 +77,8 @@ GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME && pbpaste | g
 ```
 
 **On the Pi** paste the note only after `Paste now` appears in a line of its own, then press Return and Ctrl-D. You see
-nothing of it. `/dev/shm` is memory, not the card. If that line does not come, do not paste:
+nothing of it. `/dev/shm` is memory, not the card. If that line does not come, do not paste.
+Do not press Ctrl-C while you paste, or the rest of the key ends up in the history of the shell:
 
 ```sh
 GNUPGHOME="$(mktemp -d /dev/shm/moss-key.XXXXXX)" && export GNUPGHOME && stty -echo &&

@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 from pi_bridge import GOOD_KEY
-from pi_world import PI, ROOT, Pi
+from pi_terminal import KEY, PASTES, paste
+from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
 
 from moss import access
@@ -66,6 +67,48 @@ def test_a_wrong_password_is_one_sentence_and_starts_nothing(pi):
     assert done.stderr == "Das Passwort stimmt nicht. Nichts wurde gestartet.\n"
     assert not pi.calls("mount")
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
+
+
+def shut_with(pi, status):
+    """The area is shut, and the check of its file system ends like this."""
+    (pi.folder / "mounted").rename(pi.folder / "was-mounted")
+    pi.image.write_text("luks laterne-7\nfile system")
+    (pi.folder / "fsck").write_text(str(status))
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_file_system_is_checked_before_it_is_mounted(pi, status):
+    shut_with(pi, status)
+    assert "moss startet" in good(pi.run("oeffnen", typed="laterne-7\n"))
+    lines = map(json.loads, (pi.folder / "calls.jsonl").read_text().splitlines())
+    [check, mount] = [call for call in lines if call[0] in ("fsck.ext4", "mount")]
+    assert check == ["fsck.ext4", "-f", "-p", f"{pi.folder}/dev/moss"]  # `-p` never does what needs a question
+    assert mount[0] == "mount"
+
+
+@pytest.mark.parametrize("status", [2, 4, 7, 8, 12, 32, 127])
+def test_an_area_that_is_damaged_or_cannot_be_checked_stays_shut(pi, status):
+    shut_with(pi, status)
+    for _ in range(2):  # it asks for the password again: nothing of the first try is left open
+        done = pi.run("oeffnen", typed="laterne-7\n")
+        assert (done.returncode, done.stderr) == (1, (DAMAGED if 4 <= status <= 7 else UNCHECKED).format(status))
+        assert done.stdout == "Ich sehe den Datenbereich durch. Das kann eine Minute dauern.\n"
+        assert not (pi.folder / "dev/moss").exists()
+    assert not pi.calls("mount")
+    assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
+    assert len(pi.calls("fsck.ext4")) == 2
+    assert "\n## The data area stays shut\n" in (ROOT / "docs/pi.md").read_text(encoding="utf-8")
+    logged = (pi.folder / "logged").read_text()
+    assert logged == f"-t moss-fsck\nmoss: UNEXPECTED INCONSISTENCY\nCode {status}\n"
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_files_that_lost_their_name_are_told(pi, found):
+    shut_with(pi, 1)
+    (pi.data / "lost+found").mkdir()
+    if found:
+        (pi.data / "lost+found/#12").touch()
+    assert ("Dateien ohne Namen gefunden (lost+found)" in good(pi.run("oeffnen", typed="laterne-7\n"))) == found
 
 
 NEED_THE_AREA = (
@@ -572,6 +615,55 @@ def test_a_note_that_is_no_key_brings_nothing_back(pi):
     assert done.returncode == 1
     assert "Das war nicht der private Schlüssel." in done.stderr
     assert not (pi.data / "daten/zurueckgeholt.db").exists()
+
+
+# The other pastes, and the null control, are in the job `pi`, through the real `sudo`.
+@pytest.mark.parametrize("how", ["Ctrl-C twice", "Ctrl-Z", "Ctrl-Backslash", "the end of the time"])
+def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
+    before, pieces = PASTES[how]
+    screen, history = pasted(pi, before, pieces)
+    assert "zurueckholen" in history  # the shell does write one
+    assert "kunstwort" not in screen + history
+    assert not [path for path in pi.folder.rglob("*") if path.is_file() and b"kunstwort" in path.read_bytes()]
+
+
+def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi):
+    (pi.folder / "mounted").rename(pi.folder / "was-mounted")
+    home = pi.folder / "home"
+    home.mkdir()
+    # What comes before the command has begun can still be seen on the screen. It must not become a command.
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst zurueckholen", [KEY], asks="")
+    assert "Zuerst: sudo moss-dienst oeffnen" in screen
+    assert "zurueckholen" in history
+    assert "kunstwort" not in history
+
+
+def test_a_note_with_a_heading_above_the_secret_stays_out_of_the_shell(pi):
+    home = pi.folder / "home"
+    home.mkdir()
+    note = "Aus dem Passwortmanager\n\nsk-ant-kunstwort-0123456789\nsk-ant-kunstwort-9876543210\n"
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst claude-schluessel", [note], "Schlüssel für Claude:")
+    assert "claude-schluessel" in history
+    assert "kunstwort" not in screen + history
+
+
+def test_a_real_key_pasted_at_a_terminal_brings_the_backup_back(pi, key):
+    public, private = key
+    good(pi.run("eltern", "dazu", typed=f"{MIKA}\n"))
+    good(pi.run("sicherung-schluessel", str(public)))
+    good(pi.run("sichern"))
+    home = pi.folder / "home"
+    home.mkdir()
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst zurueckholen", [private])
+    assert "1 Mitglieder" in screen
+    assert private.splitlines()[5] not in screen + history
+
+
+def pasted(pi, before, pieces):
+    (pi.outbox / "moss-20261224T023000Z.db.gpg").write_text("x")
+    home = pi.folder / "home"
+    home.mkdir()
+    return paste(home, f"{before}{pi.deploy}/moss-dienst zurueckholen", pieces)
 
 
 def test_the_private_key_is_refused_as_the_public_one(pi):

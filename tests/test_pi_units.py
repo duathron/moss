@@ -49,7 +49,7 @@ TABLE = {
         [f"HOME={DATA}/kalender"],
         [f"{DATA}/daten", f"{DATA}/kalender"],
         "256M",
-        {"Type": ["oneshot"], "KillSignal": ["SIGINT"]},
+        {"Type": ["oneshot"], "KillSignal": ["SIGINT"], "TimeoutStartSec": ["10min"]},  # a oneshot has none by itself
     ),
     "sicherung": (
         f"{BREW_PYTHON} -P -s -m moss.backup make --db {DB} --to /var/lib/moss-ausgang --key /etc/moss/sicherung.asc",

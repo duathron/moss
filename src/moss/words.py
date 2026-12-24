@@ -33,7 +33,7 @@ _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
     "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
-    "gesundheit.txt": "92bb29d02684d2a2c15dfe25bc9724e8af35fe5c533f5877dc8c86c9d14fccc5",  # read by `moss.privacy`
+    "gesundheit.txt": "04f8972b58248d2bf2d3ea381d8c06a0e3ae53a1648031458f2fde2fe5d485f8",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",
     "words-1.txt": "b3f14095222463063f160bb3be570220595baefbae2f846f8f8e1538120ea04b",
@@ -107,7 +107,7 @@ def _fold(text: str) -> str:
     return leakcheck.fold(unicodedata.normalize("NFC", text).translate(_UMLAUTS))
 
 
-def _stems(word: str) -> Iterator[str]:
+def name_stems(word: str) -> Iterator[str]:
     """The folded word and what is left of it without each ending a name may have."""
     folded = _fold(word)
     yield folded
@@ -121,7 +121,7 @@ def is_known(word: str, sentence_start: bool) -> bool:
     vocabulary = load()
     word = unicodedata.normalize("NFC", word)
     allowed = {word, "+" + word, "^" + word} if sentence_start else {word, "+" + word}
-    if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in _stems(word)):
+    if any(allowed.isdisjoint(vocabulary.removed.get(stem, allowed)) for stem in name_stems(word)):
         return False
     if word in vocabulary.known:
         return True
@@ -138,7 +138,7 @@ def is_name_form(word: str) -> bool:
     """True for a small word with the mark "+" in `removed.txt`: its noun is a rare word and counts as a name."""
     removed = load().removed
     word = unicodedata.normalize("NFC", word)
-    return any("+" + word in removed.get(stem, ()) for stem in _stems(word))
+    return any("+" + word in removed.get(stem, ()) for stem in name_stems(word))
 
 
 def is_surname(word: str) -> bool:
@@ -149,4 +149,13 @@ def is_surname(word: str) -> bool:
     word = unicodedata.normalize("NFC", word)
     if word in vocabulary.no_surnames:
         return False
-    return any(stem in vocabulary.surnames for stem in _stems(word))
+    return any(stem in vocabulary.surnames for stem in name_stems(word))
+
+
+def is_listed(word: str) -> bool:
+    """True if a word stands on one of the lists of names, alone or with an ending: surnames, cities, removed words.
+
+    In any spelling, also one that is another word: `is_known` and `is_surname` know those exceptions, this does not."""
+    vocabulary = load()
+    word = unicodedata.normalize("NFC", word)
+    return any(stem in vocabulary.surnames or stem in vocabulary.removed for stem in name_stems(word))

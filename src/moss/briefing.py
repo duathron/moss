@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final, Literal
+from zlib import crc32
 
 from moss import agenda, chat_facts, chat_plans, memory, store
 from moss.agenda import Item
@@ -49,6 +50,15 @@ class Appointment:
     title: str
     at: time | None = None
     last_day: date | None = None  # only if it is another one
+
+    @property
+    def end(self) -> date:
+        return self.last_day or self.day
+
+    @property
+    def number(self) -> int:
+        """For the marker that it was told. Of the title only one of 256 numbers: the marker must not give it away."""
+        return int(f"{self.day:%Y%m%d}{self.end:%Y%m%d}{crc32(self.title.encode()) % 256:03}")
 
 
 def _appointment(row: store.AppointmentRow) -> Appointment:
@@ -174,7 +184,7 @@ def _clock(found: Appointment, today: date) -> str:
 
 
 def _of_the_morning(found: Appointment, today: date) -> str:
-    """One that began on a morning without a briefing says since when it runs."""
+    """One that is told only after its first morning says since when it runs."""
     if found.day == today:
         return _clock(found, today)
     until = day_words(found.last_day or today, today)
@@ -193,10 +203,11 @@ def daily_text(
     *,
     appointments: Sequence[Appointment] = (),
     unread: str = "",
+    visits: str = "",
 ) -> str:
-    """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread`."""
-    if unread and not items and not appointments:
-        return f"Guten Morgen. {unread}"
+    """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`."""
+    if (unread or visits) and not items and not appointments:
+        return "Guten Morgen. " + "\n".join(filter(None, (unread, visits)))
     lines = [f"Guten Morgen. Heute, {day_words(today, today)}:"]
     for item in items:
         if item.block == "overdue":
@@ -217,6 +228,8 @@ def daily_text(
     example = _own_first(items, member_id)
     if example is not None:
         lines.append(f"Antworte zum Beispiel: erledigt {example}.")
+    if visits:
+        lines.append(visits)
     return "\n".join(lines)
 
 

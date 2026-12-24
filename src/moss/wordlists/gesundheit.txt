@@ -997,3 +997,11 @@ kfo
 zahnt
 zahnung
 entwöhnung
+
+# after an appointment (part V11)
+*folgetermin*
+*nachkontroll*
+*verlaufskontroll*
+*wiedervorstell*
+befund*
+kontrolle

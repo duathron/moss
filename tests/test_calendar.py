@@ -1,5 +1,6 @@
-"""Part V11, task 1: what moss reads from the calendars, who sees it, and what never leaves. Rows 1 to 18 of the plan,
-from a file. The commands are the real ones; every answer is written by hand in the form of Google (Familie Muster).
+"""Part V11, tasks 1 and 3: what moss reads from the calendars, who sees it, and what never leaves. Rows 1 to 18 and
+24 of the plan, from a file. The commands are the real ones; every answer is written by hand in the form of Google
+(Familie Muster).
 
 2027: 21 February is a Sunday; the clocks change on 28 March.
 """
@@ -15,9 +16,14 @@ from typing import Any
 import pytest
 import thinking_store
 from confirm_world import M1, M2, World
+from memory_world import active, add, plan, set_status, step
+from test_smoke import enrolled, run_moss
 
-from moss import briefing, calendar, lookahead, memory, notify, store, thinking
+from moss import briefing, calendar, chat, lookahead, memory, notify, store, thinking
+from moss.brain import Engine, Health
 from moss.briefing import Appointment
+from moss.channel import Inbound, Sender
+from moss.chat_plans import HEALTH_STAYS
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Fact
 from moss.scheduler import TZ
@@ -301,11 +307,43 @@ def test_8_a_morning_that_was_missed_is_made_up_for(family: Family) -> None:
     kita = whole("Kita zu", "2027-02-22", "2027-02-26")
     away, over = whole("Ferien", "2027-02-20", "2027-02-27"), on("Waldtag", "2027-02-22")
     family.have(familie=(None, [kita, hut, away, over]))
-    assert "Ferien" not in family.briefing("2027-02-21 06:45")[M1]  # the very first one: nothing to make up for
+    first = "Guten Morgen. Heute, So 21.02.:\nTermin: „Ferien“, seit Sa 20.02., bis Fr 26.02."
+    assert family.briefing("2027-02-21 06:45")[M1] == first
     text = "Guten Morgen. Heute, Mi 24.02.:\n"
     text += "Termin: „Kita zu“, seit Mo 22.02., bis Do 25.02.\nTermin: „Hütte“, seit Di 23.02., bis Do 25.02."
     assert family.briefing("2027-02-24 06:45") == {M1: text, M2: text}
     assert family.briefing("2027-02-25 06:45") == {M1: "", M2: ""}  # told once
+
+
+def test_8_what_moss_learns_late_stands_in_one_morning(family: Family) -> None:
+    kita = whole("Kita zu", "2027-02-22", "2027-02-27")
+    family.have(familie=(None, [kita]))
+    assert "„Kita zu“, bis Fr 26.02." in family.briefing("2027-02-22 06:45")[M1]
+    # learned on Monday after the briefing: one of the same days, one that began before, one that is over by then
+    more = [whole("Oma zu Besuch", "2027-02-22", "2027-02-27"), whole("Messe", "2027-02-19", "2027-02-24")]
+    family.events["familie"] += [*more, whole("Umzug", "2027-02-20", "2027-02-23")]
+    assert family.read() == 0
+    text = "Guten Morgen. Heute, Di 23.02.:\nTermin: „Messe“, seit Fr 19.02., bis Di 23.02.\n"
+    text += "Termin: „Oma zu Besuch“, seit Mo 22.02., bis Fr 26.02."
+    assert family.briefing("2027-02-23 06:45") == {M1: text, M2: text}
+    assert family.briefing("2027-02-24 06:45") == {M1: "", M2: ""}
+    # whoever may see the calendar only now reads what still runs
+    family.events["anna"] = [whole("Fortbildung", "2027-02-22", "2027-02-27")]
+    family.allow("anna", M2)
+    assert family.read() == 0
+    text = "Guten Morgen. Heute, Do 25.02.:\nTermin: „Fortbildung“, seit Mo 22.02., bis Fr 26.02."
+    assert family.briefing("2027-02-25 06:45") == {M1: "", M2: text}
+
+
+def test_8_what_moss_notes_about_it_names_nothing_and_goes(family: Family) -> None:
+    def notes() -> list[str]:
+        return [row[0] for row in family.conn.execute("SELECT key FROM app_meta WHERE key GLOB 'told-*'")]
+
+    family.have(familie=(None, [whole(MADE_UP, "2027-02-22", "2027-02-25")]))
+    family.briefing("2027-02-22 06:45")
+    assert len(notes()) == 2 and all(len(one.rpartition("-")[2]) == 19 for one in notes())
+    assert family.run("--forget", "1")[0] == 0
+    assert family.briefing("2027-02-23 06:45") == {M1: "", M2: ""} and notes() == []
 
 
 def test_8_the_week_names_what_still_runs(family: Family) -> None:
@@ -356,6 +394,196 @@ def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Call
     assert "Laternenfest" in text and "arzt" not in text.casefold()
     week = family.briefing("2027-01-17 18:00")[M1]
     assert "denkt bitte auch daran:\n„Kinderarzt Mika“, Di 19.01.\n" in week
+
+
+# ---- after an appointment about health ---------------------------------------------------------------------------
+
+ASK = (
+    "Gibt es einen Folgetermin? Wenn nicht, schreib einfach nichts. Sonst schreib diesen Satz mit dem richtigen Tag, "
+    "der hier ist nur ein Beispiel: "
+)
+SENTENCE = "plane Folgetermin Kinderarzt Mika am 10.03."
+KINDERARZT = on("Kinderarzt Mika", "2027-02-23", "09:00")
+AFTER = f"Guten Morgen. Gestern war „Kinderarzt Mika“. {ASK}{SENTENCE}"
+
+
+def test_24_the_morning_after_asks_both_once(family: Family) -> None:
+    family.have(familie=(None, [KINDERARZT]))
+    assert ASK not in family.briefing("2027-02-23 06:45")[M1]
+    assert family.briefing("2027-02-24 06:45") == {M1: AFTER, M2: AFTER}  # alone it is reason enough
+    for when in ("2027-02-24 06:46", "2027-02-24 12:00", "2027-02-25 06:45", "2027-02-26 06:45"):
+        assert family.briefing(when) == {M1: "", M2: ""}
+
+
+def test_24_moss_was_off_for_two_days(family: Family) -> None:
+    family.have(familie=(None, [KINDERARZT, on("Tierarzt Bello", "2027-02-25"), on("Zahnarzt", "2027-02-21")]))
+    family.briefing("2027-02-22 06:45")
+    text = (
+        "Guten Morgen. Am Di 23.02. war „Kinderarzt Mika“, gestern war „Tierarzt Bello“. "
+        + ASK
+        + "plane Folgetermin am 12.03."
+    )
+    assert family.briefing("2027-02-26 06:45") == {M1: text, M2: text}  # the dentist was asked about on Monday
+    assert family.briefing("2027-02-27 06:45") == {M1: "", M2: ""}
+
+
+@pytest.mark.parametrize(
+    ("event", "asks"),
+    [
+        (KINDERARZT, True),
+        (on("Tierarzt", "2027-02-23"), True),
+        (on("Dr. Huber", "2027-02-23"), True),
+        (on("Elterngespräch", "2027-02-23"), False),
+        (whole("Kita zu, Krankheit", "2027-02-23", "2027-02-24"), False),
+        (whole("Kinderarzt", "2027-02-23", "2027-02-24"), False),
+        (timed("Klinik", "2027-02-21T08:00:00+01:00", "2027-02-23T14:00:00+01:00"), True),  # its last day counts
+        (timed("Klinik", "2027-02-23T08:00:00+01:00", "2027-02-25T14:00:00+01:00"), False),
+    ],
+)
+def test_24_only_health_with_a_time_of_day_that_is_over(family: Family, event: Event, asks: bool) -> None:
+    family.have(familie=(None, [event]))
+    family.briefing("2027-02-23 06:45")
+    assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
+
+
+@pytest.mark.parametrize(
+    ("day", "options", "status", "asks"),
+    [
+        ("2027-02-23", {"health": True}, "active", False),
+        ("2027-02-23", {"health": True}, "done", False),
+        ("2027-02-23", {"health": True}, "proposed", True),
+        ("2027-02-22", {"health": True}, "active", True),
+        ("2027-02-23", {"health": False}, "active", True),
+    ],
+)
+def test_24_not_if_a_plan_for_it_asks_already(
+    family: Family, day: str, options: dict[str, bool], status: str, asks: bool
+) -> None:
+    family.have(familie=(None, [KINDERARZT]))
+    target = date.fromisoformat(day)
+    number = add(
+        family.conn, plan("Kinderarzt", target_on=target, steps=(step("Kinderarzt", due_on=target),)), **options
+    )
+    set_status(family.conn, number, status)
+    assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
+
+
+@pytest.mark.parametrize(
+    ("day", "is_dropped", "asks"),
+    [("2027-02-23", False, False), ("2027-02-23", True, True), ("2027-02-20", False, True)],
+)
+def test_24_of_a_check_up_only_the_day_of_the_visit_counts(
+    family: Family, day: str, is_dropped: bool, asks: bool
+) -> None:
+    family.have(familie=(None, [KINDERARZT]))
+    steps = (
+        step("Termin für die U7 machen", due_on=date(2027, 2, 23)),
+        step("zur U7 gehen", due_on=date.fromisoformat(day)),
+    )
+    child = active(family.conn, Fact("person", "Mika Muster", role="child"))
+    first, last = date(2027, 2, 1), date(2027, 4, 30)
+    checkup = plan("U7", kind="checkup", occasion="U7", about=child, target_on=first, end_on=last, steps=steps)
+    active(family.conn, checkup, by=None, health=True)
+    if is_dropped:
+        family.conn.execute("UPDATE step SET status = 'dropped' WHERE text = 'zur U7 gehen'")
+    assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
+
+
+@pytest.mark.parametrize(
+    ("weeks", "asks"), [(("02-09", "02-16", "02-23", "03-02"), False), (("02-09", "02-16", "02-23"), True)]
+)
+def test_24_a_later_date_in_the_calendar_is_the_follow_up(family: Family, weeks: tuple[str, ...], asks: bool) -> None:
+    family.have(familie=(None, [on("Logopädie Mika", f"2027-{day}") for day in weeks]))
+    assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
+
+
+def test_24_the_own_calendar_asks_only_its_reader_and_offers_a_private_plan(family: Family) -> None:
+    family.have(familie=(None, [KINDERARZT]), anna=(M1, [on("Zahnarzt", "2027-02-23")]))
+    got = family.briefing("2027-02-24 06:45")
+    assert got[M2] == AFTER
+    assert got[M1] == f"{AFTER}\nGestern war „Zahnarzt“. {ASK}plane privat Folgetermin Zahnarzt am 10.03."
+
+
+def test_24_below_everything_else_of_the_morning(family: Family) -> None:
+    family.have(familie=(None, [KINDERARZT, on("Waldtag", "2027-02-24")]))
+    active(family.conn, plan(target_on=date(2027, 3, 1), steps=(step(due_on=date(2027, 2, 24)),)))
+    family.is_read_often = False
+    lines = family.briefing("2027-02-24 06:45")[M1].splitlines()
+    starts = ("Guten Morgen. Heute, Mi 24.02.:", "Fällig: ", "Termin: 15:30 „Waldtag“", "Den Kalender ", "Antworte ")
+    assert [line.startswith(start) for line, start in zip(lines, starts, strict=False)] == [True] * 5
+    assert lines[5:] == [AFTER.removeprefix("Guten Morgen. ")]
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_24_the_sentence_of_the_question_leads_to_a_plan(
+    family: Family, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    fake = thinking_store.put_in_place(monkeypatch)
+    now = datetime(2027, 2, 24, 7, 0, tzinfo=TZ)
+    engine = Engine(thinking_store.DOOR, True, Health(lambda: 0.0, print), lambda: now)
+    family.have(familie=(M1 if private else None, [KINDERARZT]))
+
+    def say(typed: str) -> str:
+        [answer] = chat.respond(family.conn, M1, Inbound(Sender("cli", "local"), typed), now, engine=engine)
+        return answer.text
+
+    asked = family.briefing("2027-02-24 06:45")[M1]
+    offered = say(asked.rpartition("Beispiel: ")[2].replace("10.03.", "12.3."))
+    readers = "nur für dich" if private else "für euch beide"
+    assert offered.startswith(f"{HEALTH_STAYS}\nVorschlag 1, {readers}: „Folgetermin Kinderarzt Mika“, Fr 12.03.\n")
+    assert memory.entries(family.conn, M1, "plan", "active") == ()  # nothing without a yes
+    assert "Eingeplant" in say("ja 1")
+    [kept] = memory.entries(family.conn, M1, "plan", "active")
+    assert kept.health and kept.private is private
+    assert len(memory.entries(family.conn, M2, "plan", "active")) == (0 if private else 1)
+    assert fake.sent == []  # Claude was there, and nobody asked it
+    assert "Fällig: 2 „Folgetermin Kinderarzt Mika“" in family.briefing("2027-03-12 06:45")[M1]
+
+
+def test_24_a_briefing_that_did_not_get_out_asks_the_next_morning(
+    family: Family, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kita = whole("Kita zu", "2027-02-24", "2027-02-27")
+    family.have(familie=(None, [KINDERARZT, kita]))
+    with monkeypatch.context() as m:
+        m.setattr(notify.Round, "deliver", lambda self, member, kind, number, text, at, done: done(False))
+        assert family.briefing("2027-02-24 06:45") == {M1: "", M2: ""}
+    text = "Guten Morgen. Heute, Do 25.02.:\nTermin: „Kita zu“, seit Mi 24.02., bis Fr 26.02.\n"
+    text += f"Am Di 23.02. war „Kinderarzt Mika“. {ASK}{SENTENCE.replace('10.', '11.')}"
+    assert family.briefing("2027-02-25 06:45") == {M1: text, M2: text}
+
+
+def test_24_a_week_of_the_family_over_the_real_start(tmp_path: Path) -> None:
+    """The invented calendar of the README, read again every night. On Thursday and Friday moss is off."""
+    path = enrolled(tmp_path)
+    sample = str(Path(__file__).parent.parent / "scripts" / "calendar_muster.json")
+
+    def read(when: str, *args: str) -> None:
+        done = run_moss(["calendar", "--db", path, "--file", sample, *args], b"ja\n", when)
+        assert (done.returncode, done.stderr) == (0, b"")
+
+    def says(when: str, typed: str = "") -> str:
+        done = run_moss(["--channel", "cli", "--db", path], typed.encode(), when)
+        assert (done.returncode, done.stderr) == (0, b"")
+        return done.stdout.decode()
+
+    read("2027-02-22 05:00", "--allow", "1", "--for", "both")
+    week = {}
+    for day in ("22", "23", "24", "27", "28"):
+        read(f"2027-02-{day} 05:00", "--read")
+        week[day] = says(f"2027-02-{day} 06:45")
+    question = AFTER.removeprefix("Guten Morgen. ")
+    assert week == {
+        "22": "Guten Morgen. Heute, Mo 22.02.:\nTermin: 15:30 „Elterngespräch“\n",
+        "23": "Guten Morgen. Heute, Di 23.02.:\nTermin: 09:00 „Kinderarzt Mika“\n",
+        "24": f"Guten Morgen. Heute, Mi 24.02.:\nTermin: „Kita zu“, bis Fr 26.02.\n{question}\n",
+        "27": "",
+        "28": "",
+    }
+    offered = says("2027-02-28 12:00", "plane Folgetermin am 12.3.\n")
+    assert "Vorschlag 1, für euch beide: „Folgetermin“, Fr 12.03." in offered
+    assert "Eingeplant" in says("2027-02-28 12:01", "ja 1\n")
+    assert "Fällig: 2 „Folgetermin“" in says("2027-03-12 06:45")
 
 
 # ---- what is not stored, and what goes again ---------------------------------------------------------------------

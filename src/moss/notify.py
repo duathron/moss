@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Final, Literal, get_args
 
-from moss import agenda, briefing, checkups, confirm, late, memory, receipt, scheduler, state
+from moss import agenda, briefing, chat_plans, checkups, confirm, late, memory, receipt, scheduler, state, visits
 from moss.agenda import Item
 from moss.channel import NotSent, Outbound, Sender
 from moss.lookahead import Lookahead, Thinking
@@ -329,18 +329,34 @@ class Round:
             return
         try:
             items = agenda.daily(self._conn, member, today, last_daily=last)
-            # what takes several days is told once: on its first morning, or on the next one that has a briefing
-            since = today if last is None else min(last + timedelta(days=1), today)
-            dates = [a for a in briefing.appointments(self._conn, member, today, today) if a.day >= since]
+            # what takes several days is told once: on its first morning, or on the first one that knows of it
+            running = briefing.appointments(self._conn, member, today, today)
+            told = memory.marks(self._conn, member, "told")
+            dates = [a for a in running if a.day == today or a.number not in told]
+            yesterday = today - timedelta(days=1)
+            since = min(self._day_of(f"visits-{member}") or yesterday, yesterday)
+            question = visits.question(self._conn, member, since, int(at.timestamp()))
             unread = briefing.calendar_text(self._conn, member, at)
-            text = briefing.daily_text(self._conn, member, items, today, appointments=dates, unread=unread)
+            text = briefing.daily_text(
+                self._conn, member, items, today, appointments=dates, unread=unread, visits=question
+            )
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)
             return
-        if items or dates or unread:
-            self.deliver(member, "daily", 0, text, at, lambda sent: self._mark(key, today))
-        else:
+
+        def done(sent: bool) -> None:
             self._mark(key, today)
+            self._mark(f"visits-{member}", today if sent else since)  # what nobody has read comes the next morning
+            if sent and question:
+                chat_plans.ask_about_visits(member, int(at.timestamp()), since)
+            if sent:
+                memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
+
+        if items or dates or unread or question:
+            self.deliver(member, "daily", 0, text, at, done)
+        else:
+            with memory._transaction(self._conn):
+                done(True)
 
     def _weekly(self, member: int, at: datetime) -> None:
         key, today = f"weekly-{member}", at.date()

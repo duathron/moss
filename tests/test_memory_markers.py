@@ -38,6 +38,8 @@ GOOD = (
     "daily-7351",
     "weekly-1",
     "failed-10",
+    "visits-7351",
+    "told-7351-2027022220270226143",
     "shown-7351-14",
     "asked-1-9",
     "announced-2-100",

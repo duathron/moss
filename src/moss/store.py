@@ -291,6 +291,14 @@ END""",
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100)
 ) STRICT""",
     ),
+    (  # the words Claude wrote itself in a text of a plan, with a space between them. They count for exactly this text
+        """CREATE TABLE own_text (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 3000),
+  words TEXT NOT NULL CHECK (length(words) >= 1),
+  PRIMARY KEY (entry_id, text)
+) STRICT""",
+    ),
 )
 
 
@@ -716,9 +724,16 @@ def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:
     with _writing(conn):
         if conn.execute("DELETE FROM calendar WHERE id = ?", (number,)).rowcount == 0:
             return False
+        _forget_told(conn)
         _mark_scrub(conn)
     scrub(conn)
     return True
+
+
+def _forget_told(conn: sqlite3.Connection) -> None:
+    """What was told of entries that take several days, for both parents: a note does not say which calendar it is from.
+    At worst a holiday that still runs is told a second time."""
+    conn.execute("DELETE FROM app_meta WHERE key GLOB 'told-*'")
 
 
 def replace_appointments(
@@ -754,6 +769,7 @@ def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
             "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
         ).rowcount
         if gone:
+            _forget_told(conn)
             _mark_scrub(conn)
     if gone:
         scrub(conn)

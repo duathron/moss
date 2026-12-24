@@ -75,6 +75,19 @@ uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"
 uv run python tests/run_at.py "2027-02-22 06:45" --channel cli --db "$D/moss.db"
 ```
 
+On Tuesday the calendar has "Kinderarzt Mika" at 9:00. The next morning moss asks once whether there is a follow-up
+appointment. No answer means no. `nein`, `ja` or only the day (`12.3.`) works too: moss then writes the sentence that
+makes a proposal of it, `plane Folgetermin Kinderarzt Mika am 12.03.`. moss asks after every appointment about health
+with a time of day, also after the vet, but not if you have planned it with moss, if the calendar has a later date with
+the same title, or if the title says that it was cancelled or is a visit, a call or a course. Which title is about
+health is decided on the device:
+
+```sh
+uv run python tests/run_at.py "2027-02-23 06:45" --channel cli --db "$D/moss.db"
+uv run python tests/run_at.py "2027-02-24 05:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --read
+uv run python tests/run_at.py "2027-02-24 06:45" --channel cli --db "$D/moss.db"
+```
+
 `--forget 2` removes Anna's calendar with all its appointments at once. Proposals and questions that already came from
 the appointments of a calendar stay; remove them in the chat with `Vergiss ...` and the name or number:
 
@@ -96,6 +109,8 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
   ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
   Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged
   whether it is about a present; if it is, both stay with whoever wrote it.
+- A word that Claude itself wrote in a step, a question or a title may go back to Claude in that same text. It stays
+  blocked in everything a parent types, in a text a parent has changed, and if it is a listed name.
 - The model never writes on its own: every change is confirmed in code before it is stored.
 - This repository holds code only. No real names, phone numbers, appointments or messages, ever.
   Tests and examples use synthetic data only.

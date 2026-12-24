@@ -172,7 +172,12 @@ def _still_ordinary(ordinary: Sequence[str], called: Sequence[str], names: Seque
     ordinary = [word for word in ordinary if not _is_too_much(privacy._normalize(word))]
     words = [privacy._normalize(word) for word in (*called, *ordinary)]
     parts = [*enumerate(words)]
-    parts += [(n, part) for n in range(len(called), len(words)) for part in _small_forms(words[n])]
+    parts += [
+        (n, part)
+        for n in range(len(called), len(words))
+        for part in _small_forms(words[n])
+        if not privacy._is_misspelt(part)
+    ]
     result = privacy.outgoing(
         privacy.MANY_ENTRIES,  # the run in which one blocked word does not stop the others
         [privacy.Piece(text=part, private=False, health=False, creator=0) for _, part in parts],

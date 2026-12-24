@@ -86,11 +86,15 @@ elif name == "install":
 elif name == "runuser":
     sys.exit(subprocess.call(args[args.index("--") + 1:]))
 elif name == "timedatectl":
-    print("yes")
+    print("no" if is_there("no-clock") else "yes")
+elif name == "journalctl":
+    if is_there("journal"):
+        print((world / "journal").read_text())
 elif name == "systemctl" and args[0] == "show":
-    is_off = moss.is_symlink() and not is_there("runs")
-    state = "inactive" if is_off else "active"
-    print({"ActiveState": state, "Result": "success"}.get(args[args.index("-p") + 1], ""))
+    what = args[args.index("-p") + 1]
+    told = json.loads((world / "units.json").read_text()) if is_there("units.json") else {}
+    state = "inactive" if moss.is_symlink() and not is_there("runs") else "active"
+    print(told.get(args[-1], {}).get(what) or {"ActiveState": state, "Result": "success"}.get(what, ""))
 elif name == "systemctl" and moss.is_symlink() and "moss.target" in args:
     if args[0] == "start":
         start_moss()
@@ -114,13 +118,11 @@ elif name == "systemd-run":
     wall = (world / "opt/moss/aktuell/deploy/pi/units/moss-.service.d/wand.conf").read_text().splitlines()
     env = dict(line.split("=", 1)[1].split("=", 1) for line in [*wall, *given] if line.startswith("Environment="))
     env["PATH"] = "/usr/bin:/bin:/opt/homebrew/bin"
-    folder = None
-    if any(line.startswith("RuntimeDirectory=") for line in given):
-        folder = env["RUNTIME_DIRECTORY"] = tempfile.mkdtemp(prefix="pi-", dir="/tmp")
+    folder = env["TMPDIR"] = tempfile.mkdtemp(prefix="pi-", dir="/tmp")  # PrivateTmp
     status = subprocess.call(args[at + 1:], env=env)
-    if folder:
-        subprocess.call(["gpgconf", "--homedir", folder, "--kill", "all"], env=env)
-        shutil.rmtree(folder)
+    for home in pathlib.Path(folder).glob("*/private-keys-v1.d"):
+        subprocess.call(["gpgconf", "--homedir", str(home.parent), "--kill", "all"], env=env)
+    shutil.rmtree(folder)
     sys.exit(status)
 """
 NAMES = (
@@ -172,7 +174,7 @@ class Pi:
 
     def set_up_done(self) -> None:
         """As `einrichten.sh` leaves it, with the data area open."""
-        for name in ("daten", "bruecke", "chat/.config/moss/signal", "kalender/.config/moss", "leben"):
+        for name in ("daten", "bruecke", "signal", "chat/.config/moss/signal", "kalender/.config/moss", "leben"):
             (self.data / name).mkdir(parents=True)
         self.outbox.mkdir()
         for path in (self.data, self.outbox):

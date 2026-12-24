@@ -36,6 +36,7 @@ def one_byte(name: str) -> Callable[[Path], object]:
         ("removed.txt", one_byte("removed.txt")),
         ("surnames.txt", lambda folder: (folder / "surnames.txt").rename(folder / "elsewhere.txt")),
         ("gesundheit.txt", one_byte("gesundheit.txt")),
+        ("gesundheit-paare.txt", one_byte("gesundheit-paare.txt")),
         ("gesundheit.txt", lambda folder: (folder / "gesundheit.txt").rename(folder / "elsewhere.txt")),
     ],
 )

@@ -7,7 +7,9 @@ After=time-sync.target
 Environment=HOME=/var/lib/moss/bruecke
 Environment=XDG_DATA_HOME=/var/lib/moss/bruecke
 BindPaths=/var/lib/moss/bruecke
-BindPaths=/var/lib/moss/chat/.config/moss/signal
+# The folder of the socket lies at the top, where only root can put a link in its place.
+BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
+InaccessiblePaths=/var/lib/moss-ausgang
 MemoryMax=1G
 # A socket file left behind by a crash would keep the bridge from starting.
 ExecStartPre=/usr/bin/rm -f /var/lib/moss/chat/.config/moss/signal/socket

@@ -1,7 +1,8 @@
 """A stand-in for the program `signal-cli` in the place of the service on the Pi. Everything in it is invented.
 
 What it knows lies in `$XDG_DATA_HOME/signal-cli`, as with the real one: `data/<number>` for each try to take the
-account over, `identities.json` {who: [state, digits]}, `inbox.jsonl` for `receive`. A file `no-net` there means that
+account over, `identities.json` {who: [state, digits]}, `inbox.jsonl` for `receive`: whoever
+reads it first uses it up, the daemon or the program. A file `no-net` there means that
 the network is gone; a daemon started then has no account for good.
 """
 
@@ -15,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from signal_world import OWN, Bridge
+from signal_world import OWN, Bridge, text
 
 HOME = Path(os.environ.get("XDG_DATA_HOME", "/nonexistent")) / "signal-cli"
 GOOD_KEY = "K" * 64
@@ -29,6 +30,14 @@ def has_net() -> bool:
     return not (HOME / "no-net").exists()
 
 
+def take_inbox() -> list[str]:
+    path = HOME / "inbox.jsonl"
+    lines = path.read_text().splitlines() if path.exists() else []
+    if lines:
+        path.write_text("")
+    return lines
+
+
 class Daemon(Bridge):
     def __init__(self) -> None:
         super().__init__()
@@ -38,8 +47,11 @@ class Daemon(Bridge):
         return self._line(result=[{"number": None, "aci": OWN} for _ in self.accounts])
 
     def _receive(self, params: dict[str, Any]) -> bytes:
-        time.sleep(params["timeout"])
-        return self._line(result=[])
+        end = time.monotonic() + params["timeout"]
+        while not (lines := take_inbox()) and time.monotonic() < end:
+            time.sleep(0.2)
+        found = [json.loads(line)["envelope"] for line in lines]
+        return self._line(result=[text(one["dataMessage"]["message"], one["sourceUuid"]) for one in found])
 
 
 def daemon(path: str) -> None:
@@ -76,7 +88,7 @@ def main(args: list[str]) -> int:
     elif "jsonRpc" in args:
         json_rpc()
     elif "receive" in args:
-        sys.stdout.write((HOME / "inbox.jsonl").read_text())
+        sys.stdout.writelines(f"{line}\n" for line in take_inbox())
     elif "listIdentities" in args:
         for who, (state, digits) in identities().items():
             print(f"{who}: {state} Added: 2026-12-24 Fingerprint: 05 Safety Number: {digits}")

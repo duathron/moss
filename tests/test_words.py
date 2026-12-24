@@ -32,7 +32,8 @@ ENZ_COUNT = 685_829
 CC0_SHA256 = "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
 PARTS = [f"words-{n}.txt" for n in range(1, 10)]
 OWN = ["cities.txt", "extra.txt", "removed.txt", "surnames.txt"]
-NAMES = sorted([*PARTS, *OWN, "cc0.txt", "gesundheit.txt"])  # the health list belongs to `moss.privacy`
+HEALTH = ("gesundheit.txt", "gesundheit-paare.txt")
+NAMES = sorted([*PARTS, *OWN, "cc0.txt", *HEALTH])  # the health lists belong to `moss.privacy`
 # Plan D7, written out a second time on purpose.
 OPEN_RARE = 63  # see test_a_surname_that_is_a_rare_word_is_removed
 ENDINGS = ("s", "es", "'s", "’s", "'", "’", "n", "en", "ens")
@@ -203,7 +204,7 @@ def gone(path: Path) -> None:
     path.rename(path.parent.parent / "elsewhere")
 
 
-@pytest.mark.parametrize("name", [*PARTS, *OWN, "gesundheit.txt"])
+@pytest.mark.parametrize("name", [*PARTS, *OWN, *HEALTH])
 @pytest.mark.parametrize("damage", [flip, broken_utf8, gone])
 def test_a_changed_or_missing_list_refuses(copy: Path, name: str, damage: Callable[[Path], None]) -> None:
     damage(copy / name)
@@ -259,7 +260,7 @@ def test_two_threads_at_the_first_call_load_once(copy: Path, monkeypatch: pytest
         thread.start()
     for thread in threads:
         thread.join(20)
-    assert sorted(reads) == sorted([*PARTS, *OWN, "gesundheit.txt"])
+    assert sorted(reads) == sorted([*PARTS, *OWN, *HEALTH])
     assert len(found) == 4 and len({id(vocabulary) for vocabulary in found}) == 1
 
 

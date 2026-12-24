@@ -879,10 +879,12 @@ def _is_safe(
     plain_words: Sequence[str],
     now: date,
     own: Sequence[Sequence[str]] = (),
+    hidden: Sequence[Sequence[Name]] = (),
 ) -> bool:
     """The last check of the finished bytes. Whatever it cannot read is not safe.
 
     `own`: for each text the words Claude wrote there itself. They pass in that text only, and none on a list of names.
+    `hidden`: for each text what was hidden when it was made. There it counts like a listed name or birth date.
     """
     try:
         head, tail = _FRAMES[run]
@@ -893,18 +895,23 @@ def _is_safe(
         user = json.loads(content)
         if _compact(content).encode() != middle or _compact(user) != content:  # nothing beside the parsed values
             return False
-        listed, confirmed = _name_forms(names), _confirmed(plain_words, names)
-        births = _births([name.geburtsdatum for name in names if name.geburtsdatum is not None])
+        confirmed = _confirmed(plain_words, names)
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
         placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
-        free = [_confirmed([w for w in one if not is_listed(w)], names) for one in own or [()] * len(texts)]
+        here = [(*names, *more) for more in hidden or [()] * len(texts)]
+        forms = {all_here: _name_forms(all_here) for all_here in here}
+        births = {all_here: _births([n.geburtsdatum for n in all_here if n.geburtsdatum]) for all_here in here}
+        mine = [
+            _confirmed([w for w in one if not is_listed(w)], all_here)
+            for one, all_here in zip(own or [()] * len(texts), here, strict=True)
+        ]
         return (
             user == {}
             and today in {_day_text(day) for day in _todays(now)}
             and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
             and all(
-                _is_safe_text(text, listed, births, confirmed | mine, now)
-                for text, mine in zip(texts.values(), free, strict=True)
+                _is_safe_text(text, forms[all_here], births[all_here], confirmed | free, now)
+                for text, all_here, free in zip(texts.values(), here, mine, strict=True)
             )
             and _are_numbered(placeholders)
             and (ages is None or (set(ages) <= placeholders and all(map(_is_age, ages.values()))))
@@ -1072,7 +1079,8 @@ class _OpenDoor:
         left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
         if left < 1:
             return Failed("limit")
-        if not _is_safe(body, run, filtered.names, filtered.plain_words, self._fixed or now, filtered.own):
+        names, plain_words = filtered.names, filtered.plain_words
+        if not _is_safe(body, run, names, plain_words, self._fixed or now, filtered.own, filtered.hidden):
             return Failed("blocked")
         answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
         if isinstance(answer, Failed):

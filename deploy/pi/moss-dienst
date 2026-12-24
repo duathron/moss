@@ -18,9 +18,11 @@ ZURUECK=$DATEN/daten/zurueckgeholt.db
 AUSGANG=/var/lib/moss-ausgang
 SCHLUESSEL=/etc/moss/sicherung.asc
 TRESOR=/var/lib/moss-tresor.img
-HOLEN=/run/moss-holen
-UNFERTIG=/opt/moss/unfertig           # an update or its way back has begun (wechsel.sh)
-VORHER=/opt/moss/signal-cli.vorher    # the bridge from before `monat`, until the new one has answered
+HOLEN=/run/moss-holen.$$
+UNFERTIG=/opt/moss/unfertig        # an update or its way back has begun (wechsel.sh)
+VORHER=/opt/moss/signal-cli.vorher # the bridge from before `monat`, until the new one has answered
+# What `stand` may name: names that moss gives itself. The folder belongs to `moss`, so any other name can be a trap.
+LIEGT='^(moss\.db\.alt-[0-9]{8}T[0-9]{6}Z(-wal|-shm|-journal)?|moss\.db\.vor-[0-9a-f]{40}|zurueckgeholt\.db(\.part|-wal|-shm|-journal)?|signal-cli-alt-[0-9]{8}-[0-9]{6})$'
 
 HILFE='sudo moss-dienst BEFEHL
 
@@ -67,10 +69,17 @@ frag_geheim() { # nothing of it is shown
     printf '\n' >&2
     printf -v "$1" '%s' "$_zeile"
 }
-ja() {
-    local antwort
-    frag antwort "$1 (ja/nein)"
-    [[ $antwort == ja ]]
+ja() { # asks again until it is a yes or a no
+    local antwort=""
+    while :; do
+        printf '%s ' "$1 (ja/nein)" >&2
+        read -r antwort || [[ -n $antwort ]] || halt "Keine Antwort, abgebrochen."
+        case $antwort in
+            [jJ] | [jJ][aA]) return 0 ;;
+            [nN] | [nN][eE][iI][nN]) return 1 ;;
+        esac
+        printf 'Bitte ja oder nein.\n' >&2
+    done
 }
 nummer() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]] || halt "Das ist keine Nummer: ${1:-(leer)}"; }
 datei() { [[ -f ${1:-} && -r $1 && -s $1 ]] || halt "Diese Datei finde ich nicht, oder sie ist leer: ${1:-(keine genannt)}"; }
@@ -93,7 +102,7 @@ als() {
     shift
     while IFS= read -r zeile; do
         eigen+=(-p "$zeile")
-    done < <(grep -E '^(Environment|BindPaths|PrivateNetwork|MemoryMax)=' "$HIER/units/moss-$dienst.service")
+    done < <(grep -E '^(Environment|BindPaths|InaccessiblePaths|PrivateNetwork|MemoryMax|KillSignal|TimeoutStopSec)=' "$HIER/units/moss-$dienst.service")
     systemd-run --quiet --collect --wait --pipe --service-type=exec --expand-environment=no \
         --unit="moss-befehl-$$-$RANDOM" --description=moss-dienst "${eigen[@]}" "$@"
 }
@@ -188,21 +197,36 @@ vor_datei() { # by the time of a file
     if [[ -f $1 ]]; then vor "$(date -r "$1" +%s)"; else sag "noch nie"; fi
 }
 stand() {
-    local name wert lauf
+    local name wert lauf fremd=0
     if offen; then sag "Datenbereich:     offen"; else sag "Datenbereich:     ZU. Zuerst: sudo moss-dienst oeffnen"; fi
     for name in bruecke chat; do
         printf '%-17s %s\n' "$name:" "$(systemctl show -p ActiveState --value "moss-$name.service")"
     done
+    [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] ||
+        sag "Uhr:              NICHT aus dem Netz gestellt. Nach einem Neustart wartet moss, bis das Internet da ist"
     for name in kalender sicherung wache; do
         wert=$(systemctl show -p Result --value "moss-$name.service")
-        lauf=$(systemctl show -p ExecMainStartTimestamp --value "moss-$name.service")
-        [[ $wert == success ]] || wert="FEHLER ($wert): journalctl -u moss-$name"
-        printf '%-17s %s, Zeitplan %s\n' "$name:" "${lauf:-noch nicht gelaufen}, $wert" \
+        lauf=$(systemctl show -p InactiveExitTimestamp --value "moss-$name.service")
+        case $name-$wert in
+            wache-exec-condition) wert="nichts zu tun" ;;
+            wache-success) wert="hat die Brücke neu gestartet, sie hatte kein Konto" ;;
+            *-success) wert="gut" ;;
+            *) wert="FEHLER ($wert): journalctl -u moss-$name" ;;
+        esac
+        [[ $(systemctl show -p ActiveState --value "moss-$name.service") != activating ]] || wert="läuft gerade"
+        if [[ -z $lauf ]]; then lauf="noch nicht gelaufen"; else lauf+=", $wert"; fi
+        printf '%-17s %s, Zeitplan %s\n' "$name:" "$lauf" \
             "$(systemctl show -p ActiveState --value "moss-$name.timer")"
     done
     wert=""
     [[ ! -f $DATEN/leben/moss || -L $DATEN/leben/moss ]] || read -r -n 12 wert <"$DATEN/leben/moss" || true
-    if [[ $wert =~ ^[1-9][0-9]{0,11}$ ]]; then wert=$(vor "$wert"); else wert="noch keins"; fi
+    if [[ ! $wert =~ ^[1-9][0-9]{0,11}$ ]]; then
+        wert="noch keins"
+    elif (($(date +%s) - wert < 1200)); then
+        wert=$(vor "$wert")
+    else
+        wert="$(vor "$wert"): moss arbeitet NICHT. Eben erst gestartet? Dann in 5 Minuten noch einmal"
+    fi
     sag "letztes Zeichen:  $wert"
     name=$(neueste)
     if [[ -n $name ]]; then wert="$name, $(vor_datei "$AUSGANG/$name")"; else wert="noch keine"; fi
@@ -215,23 +239,33 @@ stand() {
     lauf=$(systemctl show -p InvocationID --value moss-chat.service)
     if [[ ! -e $DATEN/chat/.config/moss/claude-release.json ]]; then
         wert="fehlt"
+    elif [[ ! -e $DATEN/chat/.config/moss/claude.env ]]; then
+        wert="abgelegt, aber der Schlüssel fehlt: sudo moss-dienst claude-schluessel"
     elif [[ -z $lauf ]]; then
         wert="abgelegt, der Chat läuft nicht"
-    elif journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf" | grep -c 'gültige Freigabe fehlt' >/dev/null; then
-        wert="passt nicht zu dieser Version, Claude hilft nicht beim Verstehen"
     else
-        wert="abgelegt, nichts beanstandet"
+        case $(journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf") in
+            *'gültige Freigabe fehlt'*) wert="passt nicht zu dieser Version, Claude hilft nicht beim Verstehen" ;;
+            *'Claude lässt sich nicht einrichten'* | *'claude off until restart'*)
+                wert="abgelegt, aber Claude ist AUS: journalctl -u moss-chat, oft ist es der Schlüssel" ;;
+            *'Der Chat über Signal läuft'*) wert="abgelegt, nichts beanstandet" ;;
+            *) wert="abgelegt. Ob sie passt, steht nicht im Log: sudo moss-dienst stopp, dann start" ;;
+        esac
     fi
     sag "Claude-Freigabe:  $wert"
     if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
         read -r wert </sys/class/thermal/thermal_zone0/temp
         sag "Hitze:            $((wert / 1000)) °C (ab 80 bremst der Pi)"
     fi
+    [[ ! -e /run/reboot-required ]] ||
+        sag "Neustart:         FÄLLIG, sonst wirken Sicherheitsupdates nicht. sudo reboot, danach oeffnen"
     free -h
     if offen; then df -h / "$DATEN"; else df -h /; fi
     for name in "$DB".alt-* "$DB".vor-* "$ZURUECK"* "$DATEN"/bruecke/signal-cli-alt-*; do
-        [[ ! -e $name ]] || sag "liegt noch da:    $name"
+        [[ -e $name || -L $name ]] || continue
+        if [[ ${name##*/} =~ $LIEGT ]]; then sag "liegt noch da:    $name"; else ((fremd += 1)); fi
     done
+    [[ $fremd == 0 ]] || sag "liegt noch da:    $fremd mit Namen, die moss nicht vergibt. Nichts löschen, nachfragen"
     for name in "$HIER"/befehle/stand-*.sh; do
         # shellcheck disable=SC1090
         [[ ! -f $name ]] || . "$name"
@@ -282,10 +316,11 @@ konto_neu() {
 }
 kennung() {
     local wort
+    sag "Die Brücke hält jetzt an. Was außer dem Codewort bis zum Ende dieses Befehls an moss geht, ist verloren."
+    pausiere moss-bruecke.service # before the word is sent: a running moss would take it and drop it
     sag "Denk dir ein Codewort aus, das niemand erraten kann, und schick es jetzt vom Handy an moss, als ganze Nachricht."
     frag wort "Dasselbe Wort hier:"
     [[ -n $wort ]] || halt "Kein Wort, nichts getan."
-    pausiere moss-bruecke.service
     sag "Ich sehe 20 Sekunden lang nach. Gib von der Ausgabe nichts weiter."
     printf '%s\n' "$wort" | als bruecke -- "$PYTHON" -P -s "$HIER/kennung.py" ||
         halt "Das ging nicht. Was es heißt, steht in docs/signal.md, Schritt 4."
@@ -320,12 +355,14 @@ unbestaetigt() { # who has a new safety number. The numbers themselves are not s
     als bruecke -- "$SIGNAL_CLI" --scrub-log listIdentities </dev/null | sed -n 's/^\(.*\): UNTRUSTED .*/\1/p'
 }
 sicherheitsnummer() {
-    local liste wer ziffern rest
+    local liste wer ziffern="" rest neu=""
     sag "Ein neues Handy bekommt bei Signal eine neue Sicherheitsnummer. Bis sie verglichen ist, schweigt moss dort.
-1. Frag den Elternteil selbst, am besten persönlich: Hast du ein neues Handy oder Signal neu installiert?
+1. Frag den Elternteil: Hast du ein neues Handy oder Signal neu installiert?
+   NIE ÜBER SIGNAL FRAGEN: dort antwortet vielleicht ein Fremder. Am besten persönlich, das hat bis abends Zeit.
+   Sonst rufst du selbst an, normal, nicht in Signal, und fragst etwas, das nur ihr beide wisst.
    Bei NEIN hat vielleicht jemand anderes das Konto. Dann nichts annehmen und in docs/signal.md nachlesen
    (\"A new safety number\")."
-    ja "Hast du gefragt, und die Antwort war ja?" || {
+    ja "Hast du so gefragt, und die Antwort war ja?" || {
         systemctl stop moss-bruecke.service
         halt "Nichts angenommen. Die Brücke ist aus, moss schweigt für alle. Lies docs/signal.md, dann: sudo moss-dienst start"
     }
@@ -336,24 +373,37 @@ sicherheitsnummer() {
     [[ -n $liste ]] || halt "Keine neue Nummer da. Ist die Nachricht angekommen? Dann in zwei Minuten noch einmal."
     for wer in $liste; do
         [[ $wer =~ ^[+0-9a-f][0-9a-f-]*$ ]] || halt "Diese Zeile verstehe ich nicht. Nichts angenommen."
-        sag "3. Neue Nummer bei: $wer
-   Auf dem NEUEN HANDY: Chat mit moss, oben auf den Namen tippen, \"Sicherheitsnummer\". Tippe alle 60 Ziffern von
-   dort ab, Leerzeichen sind egal."
-        frag ziffern "Ziffern vom Handy:"
+    done
+    sag "3. Auf dem NEUEN HANDY: Chat mit moss, oben auf den Namen tippen, \"Sicherheitsnummer\". Tippe alle 60 Ziffern
+   von dort ab, Leerzeichen sind egal. Vom Handy ablesen oder im Anruf von eben vorlesen lassen, NIE aus einer
+   Nachricht oder von einem Bild."
+    while [[ ! $ziffern =~ ^[0-9]{60}$ ]]; do
+        [[ -z $ziffern ]] || sag "Das waren keine 60 Ziffern. Noch einmal."
+        frag ziffern "Ziffern vom Handy (leer = abbrechen):"
         ziffern=${ziffern//[[:space:]]/}
-        rest=$wer
-        if [[ $ziffern =~ ^[0-9]{60}$ ]] &&
-            als bruecke -- "$SIGNAL_CLI" --scrub-log trust --verified-safety-number "$ziffern" "$wer" </dev/null; then
-            rest=$(unbestaetigt) || rest=$wer
-        fi
-        if [[ $'\n'$rest$'\n' == *$'\n'"$wer"$'\n'* ]]; then
+        [[ -n $ziffern ]] || halt "Abgebrochen. Nichts angenommen."
+    done
+    # Strangers can stand in the list too. The digits fit only the one whose phone shows them: `signal-cli` compares.
+    for wer in $liste; do
+        als bruecke -- "$SIGNAL_CLI" --scrub-log trust --verified-safety-number "$ziffern" "$wer" \
+            </dev/null 2>/dev/null || continue
+        rest=$(unbestaetigt) || {
             PAUSE=()
-            halt "Die Ziffern passen nicht. Für $wer ist nichts angenommen, und die Brücke bleibt aus.
+            halt "Die Ziffern passen, aber ob es gespeichert ist, ließ sich nicht nachlesen. Die Brücke bleibt aus. Bitte nachfragen."
+        }
+        [[ $'\n'$rest$'\n' == *$'\n'"$wer"$'\n'* ]] || neu=$wer
+        break
+    done
+    if [[ -z $neu ]]; then
+        PAUSE=()
+        halt "Die Ziffern passen zu keiner neuen Nummer. Es ist nichts angenommen, und die Brücke bleibt aus.
 Vertippt? Dann diesen Befehl noch einmal, vorher: sudo moss-dienst start
 Stimmen die Ziffern und es passt trotzdem nicht: nicht das Handy dieses Elternteils. Brücke aus lassen, nachfragen."
-        fi
-        sag "Angenommen. Sieh auf dem Handy auch unter \"Gekoppelte Geräte\" nach und entferne, was ihr nicht kennt."
-    done
+    fi
+    sag "Angenommen: $neu
+Sieh auf dem Handy auch unter \"Gekoppelte Geräte\" nach und entferne, was ihr nicht kennt."
+    [[ -z $rest ]] || sag "Es gibt noch andere neue Nummern, sie bleiben gesperrt. Hat auch der andere Elternteil ein neues Handy, dann
+diesen Befehl noch einmal, mit dessen Handy. Sonst sind es Fremde: nichts tun."
 }
 
 # ---- Claude and Google
@@ -368,12 +418,14 @@ claude_schluessel() {
 }
 claude_freigabe() {
     datei "${1:-}"
+    ! grep -q client_secret "$1" || halt "Das ist die Datei von Google: sudo moss-dienst google-datei"
     ablegen chat "$DATEN/chat/.config/moss/claude-release.json" <"$1"
     systemctl try-restart moss-chat.service
     sag "Abgelegt. Ob sie zu dieser Version passt, zeigt in einer Minute 'sudo moss-dienst stand'."
 }
 google_datei() {
     datei "${1:-}"
+    grep -q client_secret "$1" || halt "Das ist nicht die Datei von Google (google-client.json)."
     ablegen kalender "$DATEN/kalender/.config/moss/google-client.json" <"$1"
     sag "Abgelegt. Lösche jetzt deine Kopie: $1"
 }
@@ -409,7 +461,7 @@ sichern() { moss sicherung moss.backup make --db "$DB" --to "$AUSGANG" --key "$S
 neueste() { # the name of the newest backup in the outbox, or nothing
     local name letzte=""
     for name in "$AUSGANG"/moss-*Z.db.gpg; do
-        [[ ! -f $name ]] || letzte=${name##*/}
+        [[ ! -f $name || ! ${name##*/} =~ ^moss-[0-9]{8}T[0-9]{6}Z\.db\.gpg$ ]] || letzte=${name##*/}
     done
     sag "$letzte"
 }
@@ -421,6 +473,10 @@ zurueckholen() {
     [[ $name =~ ^moss-[0-9]{8}T[0-9]{6}Z\.db\.gpg$ ]] || halt "So heißt keine Sicherung von moss: $name"
     [[ ! -e $ZURUECK ]] || halt "Es liegt noch eine zurückgeholte da: $ZURUECK
 Einsetzen: sudo moss-dienst tauschen. Nur ein Test: sudo rm $ZURUECK"
+    for zeile in .part -wal -shm -journal; do
+        [[ ! -e $ZURUECK$zeile ]] || halt "Ein Versuch ist abgebrochen und hat einen Rest hinterlassen. Weg damit, dann noch einmal:
+sudo rm $ZURUECK$zeile"
+    done
     quelle=$AUSGANG/$name
     if [[ -n ${1:-} && ! $1 -ef $quelle ]]; then # from elsewhere: `moss` gets a copy to read, in memory, still encrypted
         datei "$1"
@@ -428,17 +484,19 @@ Einsetzen: sudo moss-dienst tauschen. Nur ein Test: sudo rm $ZURUECK"
         install -m 0644 "$1" "$HOLEN/$name"
         quelle=$HOLEN/$name
     fi
-    sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein. Du siehst nichts davon."
+    sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein, danach Enter. Du siehst nichts davon."
     stty -echo 2>/dev/null || true
     while IFS= read -r zeile; do
         schluessel+=$zeile$'\n'
         [[ $zeile != *'END PGP PRIVATE KEY BLOCK'* ]] || break
     done
     stty echo 2>/dev/null || true
-    # The key lies in a folder in memory that goes with this step, also after an error.
+    # The key lies in /tmp of this step: in memory, seen by no other service, and gone with the step, also after an
+    # error (PrivateTmp and PrivatePIDs in wand.conf). Not in /run: all services are one user and see the same /run.
     # shellcheck disable=SC2016
-    printf '%s' "$schluessel" | als sicherung -p RuntimeDirectory=moss-schluessel -p RuntimeDirectoryMode=0700 -- \
-        /bin/sh -c 'export GNUPGHOME="$RUNTIME_DIRECTORY"
+    printf '%s' "$schluessel" | als sicherung -- \
+        /bin/sh -c 'GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1
+            export GNUPGHOME
             gpg --batch --quiet --import 2>/dev/null || { echo "Das war nicht der private Schlüssel." >&2; exit 1; }
             exec "$@"' sh \
         "$PYTHON" -P -s -m moss.backup restore --from "$quelle" --to "$ZURUECK" || halt "Nichts zurückgeholt."
@@ -447,8 +505,14 @@ Einsetzen:      sudo moss-dienst tauschen
 Nur ein Test:   sudo rm $ZURUECK"
 }
 tauschen() {
+    local rest
     [[ -e $ZURUECK ]] || halt "Es ist nichts zurückgeholt. Zuerst: sudo moss-dienst zurueckholen"
-    if [[ ! -e $DB && -z $(compgen -G "$DB.alt-*") ]]; then # a new device: nothing to lay aside
+    # A new device has nothing to lay aside. With an old database beside it this is a swap that was cut off, see below.
+    if [[ ! -e $DB && -z $(compgen -G "$DB.alt-*") ]]; then
+        for rest in "$DB"-wal "$DB"-shm "$DB"-journal; do # beside a foreign `-wal` the new one would break
+            [[ ! -e $rest ]] || halt "Die Datenbank fehlt, aber ein Teil von ihr liegt noch da: $rest
+Nichts starten, nichts löschen, nichts umbenennen. Bitte nachfragen."
+        done
         als sicherung -- /bin/mv -n "$ZURUECK" "$DB"
         sag "Eingesetzt."
         return

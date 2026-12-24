@@ -317,6 +317,8 @@ MAY_NAME = {
         "multiprocessing.connection.Connection": 1,  # only as the type of the pipe's end
         "multiprocessing.get_context": 1,
     },
+    # starts `gpg`, and `starts_only_gpg` says that it starts nothing else
+    "backup.py": {"subprocess": 0, "subprocess.run": 1, "subprocess.TimeoutExpired": 1},
     # looks how every loaded module of moss was loaded
     "access.py": {"sys.modules.items": 1},
     # loads its sibling `eval_filter.py` from its path
@@ -532,9 +534,39 @@ def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
     may = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
+    # one more plain import of what it already has is no second start; `starts_only_gpg` looks at the start itself
+    same = {"import subprocess\n", "from subprocess import run\n"} if rel == "backup.py" else set()
     for name, plant in S1_PLANTS:
         found = reaches_around(real, rel, plant)
-        assert (name in found) is (name not in may), (plant, found)
+        assert (name in found) is (name not in may and plant not in same), (plant, found)
+
+
+def starts_only_gpg(source: str) -> bool:
+    """The one start of a program is `[program, ...]`, and `program` is only ever a place out of `GPG_PLACES`."""
+    tree = ast.parse(source)
+    starts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func).startswith("subprocess")]
+    lines = source.splitlines()
+    stored = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    return (
+        [ast.unparse(s.args[0]) for s in starts] == ["[program, *options, *args]"]
+        and {k.arg for k in starts[0].keywords} == {"input", "capture_output", "timeout", "check"}
+        and (stored.count("program"), stored.count("GPG_PLACES")) == (1, 1)
+        and "    program = next((place for place in GPG_PLACES if os.access(place, os.X_OK)), None)" in lines
+        and any(line.startswith('GPG_PLACES: Final = ("/opt/homebrew/bin/gpg", "/usr/bin/gpg")  #') for line in lines)
+    )
+
+
+def test_s1_the_backup_starts_gpg_and_nothing_else() -> None:
+    real = (SRC / "backup.py").read_text()
+    assert starts_only_gpg(real)
+    for old, new in (
+        ("[program, *options", "['/usr/bin/curl', *options"),
+        ('"/usr/bin/gpg")', '"/usr/bin/curl")'),
+        ("    options = [", "    program = '/usr/bin/curl'\n    options = ["),
+        ("input=data,", "input=data, executable='/usr/bin/curl',"),
+    ):
+        assert real.count(old) == 1
+        assert not starts_only_gpg(real.replace(old, new)), new
 
 
 def test_s1_the_plants_are_all_there() -> None:

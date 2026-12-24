@@ -284,7 +284,7 @@ def test_11_the_version_of_the_bridge(version: str, said: str | None) -> None:
     assert lines == ([] if said is None else [said])
 
 
-# ---- the socket file --------------------------------------------------------------------------------------------------
+# ---- the socket file -------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -359,7 +359,7 @@ def test_the_real_start_over_a_real_socket_file(home: Path, echo: Echo) -> None:
     assert done.stderr.decode() == "".join(f"moss: {line}\n" for line in said)
 
 
-# ---- the start --------------------------------------------------------------------------------------------------------
+# ---- the start -------------------------------------------------------------------------------------------------------
 
 
 def test_without_echo_signal_is_not_built_yet(echo: Echo) -> None:

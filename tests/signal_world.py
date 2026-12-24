@@ -1,6 +1,6 @@
 """A small counterpart of `signal-cli daemon --receive-mode manual`, after the JSON shapes of release 0.14.11.
 
-It speaks the same lines over connected socket pairs, so no test opens a network. All names and identifiers are invented.
+It speaks the same lines over connected socket pairs, so no test opens a network. All identifiers are invented.
 """
 
 import contextlib

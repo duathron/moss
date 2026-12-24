@@ -279,6 +279,10 @@ class Interrupting:
         self.real = real
         self.seen: list[str] = []
 
+    @property
+    def in_transaction(self) -> bool:
+        return self.real.in_transaction
+
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
         self.seen.append(sql)
         if sql.startswith("UPDATE member_state"):

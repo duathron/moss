@@ -213,6 +213,7 @@ def settle(
         else:
             conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # a stop can come right after the COMMIT
+            conn.execute("ROLLBACK")
         raise
     return result

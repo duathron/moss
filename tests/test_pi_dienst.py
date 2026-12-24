@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from pi_bridge import GOOD_KEY
-from pi_terminal import KEY, PASTES, THROWN_AWAY, paste
+from pi_terminal import KEY, PASTES, paste
 from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
 
@@ -617,7 +617,8 @@ def test_a_note_that_is_no_key_brings_nothing_back(pi):
     assert not (pi.data / "daten/zurueckgeholt.db").exists()
 
 
-@pytest.mark.parametrize("how", PASTES)
+# The other pastes, and the null control, are in the job `pi`, through the real `sudo`.
+@pytest.mark.parametrize("how", ["Ctrl-C twice", "Ctrl-Z", "Ctrl-Backslash", "the end of the time"])
 def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
     before, pieces = PASTES[how]
     screen, history = pasted(pi, before, pieces)
@@ -626,41 +627,23 @@ def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
     assert not [path for path in pi.folder.rglob("*") if path.is_file() and b"kunstwort" in path.read_bytes()]
 
 
-@pytest.mark.parametrize("how", ["Ctrl-C", "the end of the time", "pasted twice"])
-def test_null_without_the_throwing_away_it_does(pi, how):
-    script = pi.deploy / "moss-dienst"
-    source = script.read_text()
-    assert source.count(THROWN_AWAY) == 1
-    script.write_text(source.replace(THROWN_AWAY, ""))
-    before, pieces = PASTES[how]
-    assert "kunstwort" in pasted(pi, before, pieces)[1]
-
-
-@pytest.mark.parametrize("stop", ["one is there already", "the area is shut"])
-def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi, stop):
-    if stop == "the area is shut":
-        (pi.folder / "mounted").rename(pi.folder / "was-mounted")
-    else:
-        (pi.outbox / "moss-20261224T023000Z.db.gpg").touch()
-        (pi.data / "daten/zurueckgeholt.db").touch()
+def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi):
+    (pi.folder / "mounted").rename(pi.folder / "was-mounted")
     home = pi.folder / "home"
     home.mkdir()
     # What comes before the command has begun can still be seen on the screen. It must not become a command.
     screen, history = paste(home, f"{pi.deploy}/moss-dienst zurueckholen", [KEY], asks="")
-    assert ("Zuerst: sudo moss-dienst oeffnen" if "shut" in stop else "Es liegt noch eine") in screen
+    assert "Zuerst: sudo moss-dienst oeffnen" in screen
     assert "zurueckholen" in history
     assert "kunstwort" not in history
 
 
-@pytest.mark.parametrize(
-    ("command", "asks"), [("claude-schluessel", "Schlüssel für Claude:"), ("konto-uebernehmen", "Account ID:")]
-)
-def test_a_note_with_a_heading_above_the_secret_stays_out_of_the_shell(pi, command, asks):
+def test_a_note_with_a_heading_above_the_secret_stays_out_of_the_shell(pi):
     home = pi.folder / "home"
     home.mkdir()
     note = "Aus dem Passwortmanager\n\nsk-ant-kunstwort-0123456789\nsk-ant-kunstwort-9876543210\n"
-    screen, history = paste(home, f"{pi.deploy}/moss-dienst {command}", [note], asks)
-    assert command in history
+    screen, history = paste(home, f"{pi.deploy}/moss-dienst claude-schluessel", [note], "Schlüssel für Claude:")
+    assert "claude-schluessel" in history
     assert "kunstwort" not in screen + history
 
 

@@ -30,7 +30,7 @@ PASTES = {  # what stands before the command, and what comes when it asks
     # Good without the throwing away too: it shows that the command ends.
     "a lost window": ("", [KEY[:HALF], 0.3, REST[0], GONE]),
 }
-THROWN_AWAY = "        verwirf\n"  # the line of `moss-dienst` that the null controls take out
+THROWN_AWAY = "        verwirf\n"  # the line of `moss-dienst` that the null control of the job `pi` takes out
 
 
 class Shell:

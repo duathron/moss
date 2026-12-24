@@ -533,7 +533,8 @@ def test_a_bridge_from_somewhere_else_is_not_taken(month):
     (month.folder / "no-upgrade").touch()
     link = month.folder / "home/linuxbrew/.linuxbrew/bin/signal-cli"
     link.unlink()
-    link.symlink_to("/bin/sh")
+    (month.folder / "elsewhere").write_text("#!/bin/sh\n# answers\n")
+    link.symlink_to(month.folder / "elsewhere")
     assert month.run("monat").returncode == 1
     assert bridge(month) == month.old
 

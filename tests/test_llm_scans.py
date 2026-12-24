@@ -246,7 +246,7 @@ def test_s4_null_control(plant: str) -> None:
 #     or a tuple, `getattr` with a computed name on anything but a module
 #   - what a value does: the host in a variable, the command of an allowed `subprocess` call, a patched function
 #   - a third-party package or a C extension that opens a connection itself (moss has no runtime dependency)
-#   - what is not Python: shell scripts, the container, the interpreter's own variables and start files
+#   - what is not Python: shell scripts, the services of the Pi, the interpreter's own variables and start files
 # `test_claude.py` checks the host, the context and the environment at run time.
 
 NET_MODULES = (

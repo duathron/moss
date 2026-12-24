@@ -119,19 +119,3 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
 ## On a Raspberry Pi
 
 `docs/pi.md` sets moss up on a Raspberry Pi 5: services, encrypted data, nightly backup, the daily commands.
-
-## Container check
-
-CI runs the container check in its own job `container`, with `main`'s copy of the check against the pull request.
-To run it on your machine, you need Docker and no moss project on the Docker daemon:
-
-```sh
-/bin/sh scripts/container_check.sh . scripts/container_policy.py
-```
-
-- It builds the image and creates the container, starts it once, and prints `container_check: OK` when every rule holds.
-- It refuses to run (exit code 4) if a moss project, the volume `moss_moss-data`, the network `moss_default` or a
-  `moss-check=ref` container already exists on the daemon. It deletes none of them.
-- It overwrites a `moss:local` tag on your Docker host.
-- It handles no secrets, and the build context excludes `.env*`, databases and key files.
-- The live tests (`/bin/sh tests/live/run.sh`) follow the same rules and need the same empty daemon.

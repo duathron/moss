@@ -207,7 +207,7 @@ def test_the_day_of_the_door_is_the_one_in_berlin(monkeypatch: pytest.MonkeyPatc
             return datetime(2026, 12, 21, 23, 30, tzinfo=UTC).astimezone(tz)
 
     monkeypatch.setattr(claude, "datetime", Late)
-    monkeypatch.setenv("TZ", "UTC")  # as in the container
+    monkeypatch.setenv("TZ", "UTC")  # a device whose clock is not set to Berlin
     time.tzset()
     try:
         assert claude._berlin_today() == date(2026, 12, 22)

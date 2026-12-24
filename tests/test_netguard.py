@@ -413,10 +413,6 @@ def test_n8_the_guard_blocks_when_moss_cannot_be_imported(monkeypatch: pytest.Mo
 # N9: the new test files themselves cannot reach around the guard
 
 
-# Exempt, with the reason: the container test of an older part starts docker through subprocess on purpose; it never
-# reaches an LLM host. Every other file under tests/live (a future one too) is scanned.
-N9_EXEMPT = ("live/test_container_live.py",)
-
 _STACK = ("moss.claude", "moss.brain", "moss.visible", "llm_world", "tests.llm_world")
 
 
@@ -478,12 +474,11 @@ def _new_test_files(here: Path = Path(__file__).parent) -> list[Path]:
         "test_netguard.py",
         "netguard.py",
         "llm_world.py",
-        "live/*.py",
     ):
         found.update(here.glob(pattern))
     # derived from the import graph: every test file that reaches the adapter stack is scanned without a plan change
     found.update(p for p in here.rglob("*.py") if imports_the_llm_stack(p.read_text()))
-    return sorted(found - {here / name for name in N9_EXEMPT})
+    return sorted(found)
 
 
 PROGRAM_MODULES = ("_socket", "subprocess", "ctypes", "multiprocessing", "pty", "webbrowser")
@@ -528,19 +523,15 @@ def test_n9_no_reach_around_in_the_new_test_files() -> None:
     files = _new_test_files()
     names = {p.name for p in files}
     assert {"netguard.py", "test_netguard.py"} <= names
-    assert "test_container_live.py" not in names
-    assert all((Path(__file__).parent / name).is_file() for name in N9_EXEMPT)
     offenders = [b for p in files for b in reach_around(p)]
     assert offenders == []
 
 
 def test_s9_the_import_graph_adds_files_without_a_plan_change() -> None:
-    here = Path(__file__).parent
     names = {p.name for p in _new_test_files()}
     assert {"test_visible.py", "llm_world.py", "test_claude.py"} <= names
     assert {"test_door.py", "test_door_check.py", "test_claude_call.py", "test_prompts.py"} <= names
     assert "test_smoke.py" not in names
-    assert all((here / name).is_file() for name in N9_EXEMPT)
 
 
 @pytest.mark.parametrize(
@@ -944,12 +935,13 @@ def test_create_connection_refuses_a_port_given_as_text() -> None:
         socket.create_connection(("127.0.0.1", "80"), timeout=1)
 
 
-def test_n9_a_future_file_under_live_is_scanned_and_only_the_exempt_one_is_not(tmp_path: Path) -> None:
-    (tmp_path / "live").mkdir()
-    for name in ("live/test_future.py", "live/helper.py", *N9_EXEMPT, "test_llm_new.py"):
-        (tmp_path / name).write_text("")
+def test_n9_a_future_file_is_scanned_by_its_name_or_its_import_and_a_plain_one_is_not(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "test_llm_new.py").write_text("")
+    (tmp_path / "sub/test_future.py").write_text("import moss.brain\n")
+    (tmp_path / "sub/test_plain.py").write_text("")
     found = {p.relative_to(tmp_path).as_posix() for p in _new_test_files(tmp_path)}
-    assert found == {"live/test_future.py", "live/helper.py", "test_llm_new.py"}
+    assert found == {"test_llm_new.py", "sub/test_future.py"}
 
 
 @pytest.mark.parametrize(

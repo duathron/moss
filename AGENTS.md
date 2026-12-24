@@ -1,7 +1,7 @@
 # Rules for agents working in this repository
 
 - Synthetic data only (family "Muster"). Never real names, numbers, dates or messages.
-- Work on a branch. Merge only via PR with a green `check`.
+- Work on a branch. Merge only via PR with green `check` and `pi`.
 - Run `sh scripts/check.sh` before you push your own branch.
 - Never run `scripts/check.sh` or tests on a branch you have not reviewed; planted code runs as the owner.
 - Every test has a timeout.

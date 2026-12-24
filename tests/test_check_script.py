@@ -24,17 +24,9 @@ SELF = "tests/test_check_script.py"
 ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR", "TMPDIR")
 
 
-def pin_modules(root: Path) -> set[str]:
-    """The test modules check.sh's pins step names (derived from the script, not listed here)."""
-    script = root / "scripts/check.sh"
-    text = script.read_text() if script.is_file() else ""
-    return {f"tests/{m}.py" for m in re.findall(r'"tests\.(test_\w+)":\s*\d+', text)}
-
-
 def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
-    # Rule: the copy keeps every file except this one and the product test modules (tests/test_*.py that the
-    # pins step does not name); the nested runs prove check.sh, the outer run executes the real suite once.
-    pins = pin_modules(root)
+    # Rule: the copy keeps every file except the test modules (tests/test_*.py, this one too); the nested runs prove
+    # check.sh, the outer run executes the real suite once.
     listing = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=root,
@@ -42,9 +34,7 @@ def make_copy(dst: Path, root: Path = REPO_ROOT) -> Path:
         capture_output=True,
     ).stdout.decode("utf-8")
     for rel in sorted({e for e in listing.split("\0") if e}):
-        if rel == SELF:
-            continue
-        if re.fullmatch(r"tests/test_[^/]*\.py", rel) and rel not in pins:
+        if re.fullmatch(r"tests/test_[^/]*\.py", rel):
             continue
         src = root / rel
         if src.is_symlink() or not src.is_file():
@@ -93,10 +83,10 @@ def assert_failed_at(copy: Path, step: str, workers: int = 2) -> None:
     assert last_line(out) == f"check.sh: FAILED at {step}", out
 
 
-EMPTY_PINS = """import pytest
+STAND_IN = """import pytest
 
 
-@pytest.mark.parametrize("i", range({count}))
+@pytest.mark.parametrize("i", range(40))
 def test_i(i: int) -> None:
     pass
 """
@@ -104,20 +94,14 @@ def test_i(i: int) -> None:
 
 @pytest.fixture
 def copy(tmp_path: Path) -> Path:
-    """A copy whose two pin modules have as many tests as check.sh asks for, but empty ones. The outer run does the
-    real pins, and so does the clean copy; here they would only run again beside every plant."""
+    """A copy with one module of trivial tests in place of the suite: the outer run does the real tests."""
     copy = make_copy(tmp_path / "copy")
-    pins = re.findall(r'"tests\.(test_\w+)":\s*(\d+)', (copy / "scripts/check.sh").read_text())
-    assert len(pins) == 2 and all(int(count) > 80 for _, count in pins)
-    for module, count in pins:
-        (copy / f"tests/{module}.py").write_text(EMPTY_PINS.format(count=count))
+    (copy / "tests/test_stand_in.py").write_text(STAND_IN)
     return copy
 
 
-def test_check_green_on_clean_copy(tmp_path: Path) -> None:
-    rc, out = run_check(copy := make_copy(tmp_path / "copy"))
-    pins = pin_modules(copy)
-    assert len(pins) == 2 and all((copy / pin).read_bytes() == (REPO_ROOT / pin).read_bytes() for pin in pins)
+def test_check_green_on_clean_copy(copy: Path) -> None:
+    rc, out = run_check(copy)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out
 
@@ -351,9 +335,6 @@ def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
 def test_check_red_on_an_internal_error_in_a_worker(copy: Path) -> None:
     # xdist calls the run green when the error comes at the last test and the other worker is done: few trivial tests
     # and the wait make that the case. On a full machine it can be red by itself, then without the line of conftest.py.
-    trivial = 'import pytest\n\n\n@pytest.mark.parametrize("i", range(40))\ndef test_i(i: int) -> None:\n    pass\n'
-    (copy / "tests/test_container_check_shell_pins.py").write_text(trivial)
-    (copy / "tests/test_container_policy_pins.py").write_text("")
     (copy / "tests/test_planted.py").write_text("def test_planted() -> None:\n    pass\n")
     plant_conftest(
         copy,
@@ -429,37 +410,30 @@ def test_check_red_at_count_on_planted_skip_everything_conftest(copy: Path) -> N
     assert_failed_at(copy, "count")
 
 
-# F2: a PR-added pytest config or conftest that drops the shell pins without a skip.
+# F2: a PR-added pytest config that drops a failing test without a skip.
 # pytest.ini wins over pyproject.toml; tox.ini and setup.cfg rank below it, so only pytest.ini can override the options.
-# The planted file keeps `--ignore=tests/live` and `timeout = 30`, otherwise test_c3_addopts_ignores_live and
-# test_every_test_has_timeout (which run under the plain config) are red: a careful PR drops only the shell pins.
-DROP_PINS_INI = (
-    "[pytest]\ntimeout = 30\naddopts = --ignore=tests/live --ignore=tests/test_container_check_shell_pins.py\n"
-)
-DROP_PINS_CONFTEST = 'collect_ignore = ["test_container_check_shell_pins.py"]\n'
+DROP_TEST_INI = "[pytest]\ntimeout = 30\naddopts = --ignore=tests/test_planted.py\n"
+
+
+def plant_ini_that_drops_a_failing_test(copy: Path) -> None:
+    (copy / "pytest.ini").write_text(DROP_TEST_INI)
+    (copy / "tests/test_planted.py").write_text('def test_planted() -> None:\n    raise AssertionError("planted")\n')
 
 
 def test_check_ignores_a_planted_pytest_ini(copy: Path) -> None:
-    (copy / "pytest.ini").write_text(DROP_PINS_INI)
-    rc, out = run_check(copy)
-    assert rc == 0, out
-    assert last_line(out) == "check.sh: OK", out
-    assert "pins: tests.test_container_check_shell_pins=" in out
+    plant_ini_that_drops_a_failing_test(copy)
+    assert_failed_at(copy, "pytest")
 
 
-def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_pins_and_the_pins_step_is_red(copy: Path) -> None:
+def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_failing_test(copy: Path) -> None:
     script = copy / "scripts/check.sh"
     text = script.read_text()
     assert "uv run pytest -c pyproject.toml --junitxml" in text
     script.write_text(text.replace("uv run pytest -c pyproject.toml --junitxml", "uv run pytest --junitxml"))
-    (copy / "tests/test_count_step.py").write_text("")  # it pins the text of check.sh itself
-    (copy / "pytest.ini").write_text(DROP_PINS_INI)
-    assert_failed_at(copy, "pins")
-
-
-def test_check_red_at_pins_on_a_planted_conftest_that_ignores_the_shell_pins(copy: Path) -> None:
-    plant_conftest(copy, DROP_PINS_CONFTEST)
-    assert_failed_at(copy, "pins")
+    plant_ini_that_drops_a_failing_test(copy)
+    rc, out = run_check(copy)
+    assert rc == 0, out
+    assert last_line(out) == "check.sh: OK", out
 
 
 def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
@@ -470,33 +444,20 @@ def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy:
     assert last_line(out) == "check.sh: OK", out
 
 
-def declared_pins(root: Path) -> list[str]:
-    """The test modules check.sh's pins step names, read from the script text (the test does not use the helper)."""
-    text = (root / "scripts/check.sh").read_text()
-    return sorted(f"tests/{m}.py" for m in re.findall(r'"tests\.(test_\w+)":\s*\d+', text))
-
-
 def test_the_copy_carries_no_product_test_module(tmp_path: Path) -> None:
     real = make_copy(tmp_path / "real")
-    pins = declared_pins(REPO_ROOT)
-    assert len(pins) == 2, pins
-    kept = sorted(p.relative_to(real).as_posix() for p in (real / "tests").glob("test_*.py"))
-    assert kept == pins
-    # not vacuous: the repository itself does hold product test modules the copy leaves out
-    product = [p for p in (REPO_ROOT / "tests").glob("test_*.py") if p.relative_to(REPO_ROOT).as_posix() not in pins]
-    assert len(product) > 10
-    assert not [p for p in product if (real / "tests" / p.name).exists()]
-    # null control on a synthetic repository: the pinned module stays, the product module stays out,
-    # and a non-test helper stays (a plain copy would take the product module)
+    assert list((real / "tests").glob("test_*.py")) == []
+    # not vacuous: the repository itself does hold test modules the copy leaves out
+    assert len(list((REPO_ROOT / "tests").glob("test_*.py"))) > 10
+    # null control on a synthetic repository: the product module stays out and a non-test helper stays (a plain copy
+    # would take the product module)
     repo = tmp_path / "fixture"
-    (repo / "scripts").mkdir(parents=True)
-    (repo / "tests").mkdir()
+    (repo / "tests").mkdir(parents=True)
     env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
-    (repo / "scripts/check.sh").write_text('MINIMUM = {"tests.test_pinned": 3}\n')
-    for rel in ("tests/test_pinned.py", "tests/test_product.py", "tests/helper_world.py"):
+    for rel in ("tests/test_product.py", "tests/helper_world.py"):
         (repo / rel).write_text("# synthetic\n")
     out = make_copy(tmp_path / "out", root=repo)
-    assert sorted(p.name for p in (out / "tests").iterdir()) == ["helper_world.py", "test_pinned.py"]
+    assert sorted(p.name for p in (out / "tests").iterdir()) == ["helper_world.py"]
     plain = shutil.copytree(repo, tmp_path / "plain", ignore=shutil.ignore_patterns(".git"))
     assert (plain / "tests/test_product.py").exists()

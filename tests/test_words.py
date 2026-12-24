@@ -167,11 +167,6 @@ def test_the_guard_reads_the_leakcheck_that_runs() -> None:
     assert Path(leakcheck.__file__).resolve() == ROOT / LEAKCHECK
 
 
-def test_the_image_rule_lets_the_list_files_in() -> None:
-    text = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    assert text.count(f"!{FOLDER}*.txt") == 1
-
-
 # ---------------------------------------------------------------- loading (T16)
 
 

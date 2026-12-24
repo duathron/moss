@@ -4,7 +4,7 @@
 # After pytest the junit file must show tests that really ran: a test module that ends the
 # process with exit code 0 (os._exit(0)) makes pytest return 0 with zero tests, and writes no junit.
 # (With workers that ends the workers and pytest is red itself; it still holds for a conftest and for zero workers.)
-# With CI=true no test may be skipped (the shell pins skip on macOS, so a local run allows skips).
+# With CI=true no test may be skipped (the backup tests skip without gpg, so a local run allows skips).
 set -eu
 
 step() {
@@ -39,27 +39,6 @@ if skipped > 0 and os.environ.get("CI") == "true":
     sys.exit("a test was skipped in CI (skips are allowed only on a local run)")
 '
 
-# The two container pin files must show at least this many tests (skipped ones count, they are still in the junit
-# file). A PR-added conftest.py (collect_ignore, deselect) or a CLI option cannot drop them without a red run.
-# Raise the numbers when tests are added to these files; lowering them needs a reviewed change here.
-PINS_PY='
-import sys
-import xml.etree.ElementTree as ET
-
-MINIMUM = {"tests.test_container_check_shell_pins": 106, "tests.test_container_policy_pins": 88}
-try:
-    root = ET.parse(sys.argv[1]).getroot()
-except (ET.ParseError, OSError) as exc:
-    sys.exit(f"junit unreadable (pytest did not finish?): {exc}")
-seen = {}
-for case in root.iter("testcase"):
-    seen[case.get("classname", "")] = seen.get(case.get("classname", ""), 0) + 1
-short = [f"{name}: {seen.get(name, 0)} < {least}" for name, least in MINIMUM.items() if seen.get(name, 0) < least]
-if short:
-    sys.exit("pin tests missing from the run: " + "; ".join(short))
-print("pins: " + ", ".join(f"{name}={seen[name]}" for name in MINIMUM))
-'
-
 # Pytest runs on several cores (pytest-xdist): three quarters of the cores, at most 6, so the machine stays usable and
 # the memory small. PYTEST_XDIST_AUTO_NUM_WORKERS, the variable of xdist itself, overrides it (0 = one process). Anything
 # but digits is replaced by the default: xdist would ignore it and start one worker per core.
@@ -83,6 +62,5 @@ step lint uv run ruff check .
 step zizmor uv run zizmor --offline --no-progress --persona=regular --strict-collection --collect=all --config .github/zizmor.yml .github/workflows/
 step pytest uv run pytest -c pyproject.toml --junitxml="$junit" -n auto --dist worksteal --max-worker-restart=0
 step count python3 -I -c "$COUNT_PY" "$junit"
-step pins python3 -I -c "$PINS_PY" "$junit"
 
 echo "check.sh: OK"

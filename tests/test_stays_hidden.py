@@ -278,6 +278,15 @@ def test_a_deadline_of_the_text_never_moves_without_a_word(conn: sqlite3.Connect
     assert on_its_day == (says == "2027-02-05") and asks != on_its_day
 
 
+def test_only_a_step_on_the_target_day_itself_is_sure(conn: sqlite3.Connection, asked: Fake) -> None:
+    order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
+    steps = step("Aufbauen", "Zieltag minus 0"), step("Backen", "Zieltag minus 1")
+    asked.answers.append(answer(*steps, fragen=[], zieltag=None))
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+    assert {s.text: s.due_fixed for s in content(conn, number).steps} == {"Aufbauen": True, "Backen": False}
+
+
 def test_an_old_step_in_new_words_keeps_its_day(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked, "Fest, Karla wird am 20.2. sieben", "Karla", "{} einladen")
     asked.answers.append(

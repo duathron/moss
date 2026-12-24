@@ -77,6 +77,7 @@ class Bridge:
         self.unreachable: str | None = None  # nothing can be sent to this person
         self.unclear: str | None = None  # what is sent to this person arrives, but the bridge hangs up without a word
         self.stuck: str | None = None  # a message with this word can never be sent, to nobody
+        self.stuck_code = -32602  # certain; what really fails for one message is unclear: -32603, -1
         self.has_net = True  # without: nothing is sent, and Signal itself cannot be asked
         self.away: Path | None = None  # the bridge does not run: here its socket file would be
         self.leaves: Path | None = None  # it goes `away` like this after the next message
@@ -125,7 +126,7 @@ class Bridge:
         if self.refuse is not None:
             return self._line(error=self.refuse)
         if self.stuck is not None and self.stuck in params["message"]:
-            return self._line(error={"code": -32602, "message": "geheim", "data": None})
+            return self._line(error={"code": self.stuck_code, "message": "geheim", "data": None})
         self.sent.append((params["recipient"], params["message"]))
         if params["recipient"] == [self.unclear]:
             return None

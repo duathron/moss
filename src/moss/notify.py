@@ -41,8 +41,8 @@ WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every la
 MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
 _NOTHING: Final = "-"  # `sending` while no message is going out
 STUCK_TEXT: Final = (
-    "Eine Nachricht an dich {when} geht nicht hinaus, andere schon. Ich versuche es weiter, aber schau bitte selbst "
-    "nach: Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Eine Nachricht an dich {when} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
+    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`
@@ -277,8 +277,8 @@ class Round:
         if trouble is None:
             return True
         if is_ahead(trouble.later):
-            is_one = len(trouble.messages) == 1 and _ANSWER not in trouble.messages
-            return is_one and trouble.tries >= 2 and trouble.last < now and found is None and not is_nudge
+            is_one = len(trouble.messages) == 1 and trouble.tries >= 2
+            return is_one and trouble.last < now and found is None and not is_nudge
         if member not in self._turn:  # after one failure in all it keeps its place; a nudge has one try and comes last
             tries = inf if is_nudge else found.tries if found is not None else int(trouble.tries < 2)
             self._asked.setdefault(member, []).append((tries, message))
@@ -337,7 +337,7 @@ class Round:
             found.is_alone |= found.was_passed and trouble is None
             if found.is_alone:
                 found.later = wait(found.tries)
-                self._trouble.setdefault(member, _Trouble()).messages.add(message)
+                self._trouble.setdefault(member, _Trouble())  # the next one that fails now is an outage
                 return
         if trouble is None or now > trouble.later + max(WAITS):  # after a quiet hour it begins anew
             trouble = self._trouble[member] = _Trouble()
@@ -346,9 +346,14 @@ class Round:
         trouble.later = wait(trouble.tries)
 
     def _tell_stuck(self, member: int, at: datetime) -> None:
-        """One message fails for certain again and again while others get through: the parent hears of it, once."""
+        """Others get through, but one message has certainly not gone out three times, or it may have arrived and has
+        used up its tries: the parent hears of it, once."""
+        if confirm.asked_at(self._conn, member, int(at.timestamp())):  # it would drop the question
+            return
         for found in self._failing.get(member, {}).values():
-            if found.is_alone and found.tries >= len(WAITS) and not found.unclear and not found.is_told:
+            is_stuck = found.is_alone and found.tries - found.unclear >= len(WAITS)
+            is_over = found.was_passed and found.unclear >= found.allowed
+            if (is_stuck or is_over) and not found.is_told:
 
                 def done(sent: bool, found: _Failing = found) -> None:
                     found.is_told = True

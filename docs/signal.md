@@ -338,9 +338,14 @@ Not tried by anybody: all of this against Signal itself, two real phones, a whol
 - **A message of moss does not get out:** moss tries it again after 2 minutes, then after 10, then every 60. A late
   reminder says so.
 - **One single message cannot get out, the others can:** at first moss cannot tell that from an outage, so what is due
-  in the first minutes can come a few minutes late. Then only this one waits, and moss tells you once: "Eine Nachricht an
-  dich von ... geht nicht hinaus, andere schon." It is tried on every hour. A reminder stays open and visible under `Was
-  weißt du über Erinnerungen?`; a briefing is dropped when its time is over.
+  in the first minutes can come a few minutes late; with several such messages at once up to about an hour late for each
+  further one. Then only these wait, and moss tells you once: "Eine Nachricht an dich von ... ist vielleicht nicht
+  angekommen, andere schon." The time is that of the first try. Look for yourself then. If it has certainly not gone out,
+  moss goes on trying every hour, else it stops after six tries. A reminder stays open and visible under `Was weißt du
+  über Erinnerungen?`; a briefing is dropped when its time is over. On a day without other messages the second reminder
+  ("Noch offen") can stay out because of it.
+- **The internet comes and goes:** moss can then take a healthy message for such a one. It says the same sentence, and the
+  message comes up to an hour later, or as soon as you write.
 - **The bridge or the internet was gone and is back:** moss notices it by itself, usually within about two minutes, and
   then sends what has waited. Writing anything to moss does the same at once.
 - **It may have arrived, but the bridge did not say so:** at most five tries, then once more when you write, when
@@ -399,8 +404,14 @@ happens if the old phone was transferred to the new one within Signal, because t
 The bridge does this on purpose. A new number can also mean that somebody else has taken over the account of this parent,
 and moss would tell them everything. **So never accept a number only because somebody has a new phone. Compare it.**
 
-1. Ask the parent, in person or on a call where you know the voice, never in a chat: do you have a new phone, or
-   Signal newly installed? If not, stop here and accept nothing.
+1. Ask the parent: do you have a new phone, or Signal newly installed? Best in person: it can wait until the evening,
+   nothing is lost for two weeks. If it must be a call, call yourself, not inside Signal, and ask something only the two of
+   you know: a voice can be imitated.
+
+   **If the answer is no, somebody else may have the account of this parent.** Accept nothing and leave the bridge off
+   (moss is then silent for both of you). Tell the parent by voice, not by Signal. They open Signal on their phone: if it
+   is logged out, they register again there. Then they remove every linked device they do not know and turn on the
+   registration lock (both in the settings of Signal). Only then start the bridge and go on at 2.
 2. The parent writes one message to moss from the new phone. Wait two minutes, so that the bridge can fetch the new key.
 3. Stop the bridge (step 6) and wait until it has ended. moss can go on running.
 4. On the device, list the numbers:
@@ -410,11 +421,17 @@ and moss would tell them everything. **So never accept a number only because som
    ```
 
    Look for the line with `UNTRUSTED`. It begins with who it is, usually the identifier of the parent, and ends with
-   `Safety Number:` and twelve groups of five digits. Paste nothing of this output anywhere. If no line has `UNTRUSTED`,
-   start the bridge again and go back to 2.
+   `Safety Number:` and twelve groups of five digits. If no line has `UNTRUSTED`, start the bridge again and go back to 2.
+
+   **Do not copy or photograph this list.** It also shows moss itself with its Account ID, one of the two values
+   that open the account. The lines of moss always say `TRUSTED_VERIFIED`: they tell nothing about the parent.
 5. On the new phone: open the chat with moss, tap the name at the top, then the entry for the safety number
    ("Sicherheitsnummer"). Hold the phone beside the screen of the device and compare **all twelve groups**. If you are not
-   in one place, the parent reads them out on the call.
+   in one place, the parent reads them out on the call of step 1.
+
+   Equal numbers only prove that moss talks to the account on this phone. They do not show a second linked device, a phone
+   that is unlocked in the wrong hands, or an account that was moved together with its key. So look at the linked devices
+   in Signal on the phone too, and remove what you do not know.
 6. **If one digit is different, or two lines have `UNTRUSTED` and neither fits: stop, accept nothing, leave the bridge
    off, and ask.** It is not the phone of this parent that writes to moss.
 7. If all are the same, accept it. Type the digits **from the phone**, do not copy them from the list: then `signal-cli`
@@ -428,10 +445,11 @@ and moss would tell them everything. **So never accept a number only because som
    )
    ```
 
-   No output is good. `Failed to set the trust for this number` means that the digits do not fit: nothing was accepted, go
-   back to 5.
-8. Run `signal-cli --scrub-log listIdentities` again. The line must now say `TRUSTED_VERIFIED`. Start the bridge. What moss
-   had to say comes within a few minutes, at the latest when the parent writes.
+   No output is good. `Failed to set the trust for this number` or `Safety number has invalid format` means that the digits
+   do not fit: nothing was accepted, go back to 5.
+8. Run `signal-cli --scrub-log listIdentities` again. The line of the parent, the one that said `UNTRUSTED` in step 4, must
+   now say `TRUSTED_VERIFIED`. Start the bridge. What moss had to say comes within a few minutes, at the latest when the
+   parent writes.
 
 The bridge keeps what the parent wrote in the meantime for up to two weeks and hands it over then. moss answers what is
 from the same day and only reports the rest: send it again if it still holds.

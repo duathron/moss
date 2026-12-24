@@ -211,12 +211,12 @@ def test_f34_a_day_that_is_a_birthday_is_told_as_a_distance(conn: sqlite3.Connec
     fake.answers = [answer()]
     think(conn, calendar=calendar)
     lines = [t for t in fake.sent[-1].texts if t.startswith(thinking.OTHER_EVENT)]
-    assert any("Besuch" in t and "Tagen" not in t for t in lines)  # beside Erna it would tell her birthday
-    assert any(t.endswith("in 29 Tagen") and "Flohmarkt" in t for t in lines)
-    assert any(t.endswith("in 29 bis 32 Tagen") for t in lines)
+    assert any("Besuch" in t and "Wochen" not in t for t in lines)  # beside Erna it would tell her birthday
+    assert any(t.endswith("in etwa 4 Wochen") and "Flohmarkt" in t for t in lines)
+    assert any(t.endswith("in etwa 4 Wochen, 4 Tage lang") for t in lines)
     assert any(t.endswith("Sonntag, 14.02.2027") and "Turnfest" in t for t in lines)
     hidden = [t for t in lines if "Geburtstag" in t]
-    assert len(hidden) == 1 and "Tagen" not in hidden[0] and "03" not in hidden[0]
+    assert len(hidden) == 1 and "Wochen" not in hidden[0] and "03" not in hidden[0]
 
 
 def test_f35_a_hidden_deadline_stays_one_or_is_told_as_missing(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -1672,6 +1672,11 @@ def test_f22_a_reason_that_is_too_long_is_judged_and_then_left_out() -> None:
         (1, None, "in 1 Tagen"),
         (1, 1, "in 1 Tagen"),
         (1, 4, "in 1 bis 4 Tagen"),
+        (27, None, "in 27 Tagen"),
+        (28, None, "in etwa 4 Wochen"),
+        (36, 38, "in etwa 5 Wochen, 3 Tage lang"),
+        (89, None, "in etwa 13 Wochen"),
+        (115, None, "in etwa 4 Monaten"),
     ],
 )
 def test_f34_how_a_distance_reads(first: int, last: int | None, text: str) -> None:
@@ -1683,6 +1688,7 @@ def test_f34_a_series_is_told_in_one_line(conn: sqlite3.Connection, fake: Fake) 
     saturdays = [date(2027, 2, 13) + timedelta(days=7 * n) for n in range(3)]
     mixed = [date(2027, 2, 1) + timedelta(days=n) for n in (0, 2, 7, 9, 14, 16)]  # Mondays and Wednesdays
     weekly = [date(2027, 2, 2) + timedelta(days=7 * n) for n in range(4)]
+    # the first of these Saturdays is the birthday of Erna
     days = {"Basteln": saturdays, "Schwimmen": mixed, "Turnen": weekly, "Geburtstag": weekly}
     fake.answers = [answer()]
     think(conn, calendar=[CalendarEntry(day, None, title) for title, some in days.items() for day in some])
@@ -1691,7 +1697,7 @@ def test_f34_a_series_is_told_in_one_line(conn: sqlite3.Connection, fake: Fake) 
         "Anderer Termin: Turnen, 4 Termine im Abstand von 7 Tagen, der nächste am Dienstag, 02.02.2027",
         "Anderer Termin: Schwimmen, 6 Termine mehrmals in der Woche, der nächste am Montag, 01.02.2027",
         "Anderer Termin: Geburtstag, 4 Termine im Abstand von 7 Tagen, Tag nicht genannt",
-        "Anderer Termin: Basteln, 3 Termine im Abstand von 7 Tagen, der nächste in 29 Tagen",  # the birthday of Erna
+        "Anderer Termin: Basteln, 3 Termine im Abstand von 7 Tagen, der nächste in etwa 4 Wochen",
     }
 
 
@@ -1816,7 +1822,7 @@ def test_f34_a_day_the_filter_hides(conn: sqlite3.Connection) -> None:
     here = sheet(conn)
     assert here.viewer == SHARED and thinking._Sheet(conn, "durchdenken", M2, TODAY).viewer == M2
     for title, last, want in (
-        ("Feier", None, "X: Feier, in 29 Tagen"),
+        ("Feier", None, "X: Feier, in etwa 4 Wochen"),
         ("Besuch bei Oma Erna", None, "X: Besuch bei Oma Erna"),
         ("Geburtstag", None, "X: Geburtstag, Tag nicht genannt"),
     ):
@@ -2579,7 +2585,7 @@ def test_f34_no_distance_beside_the_one_whose_birthday_it_is(conn: sqlite3.Conne
     titles = ("Oma Erna wird 72", "Kaffee mit Oma", "Ernas Tag", "Besuch bei Mika")
     fake.answers = [answer()]
     think(conn, calendar=[CalendarEntry(date(2027, 2, 13), None, t) for t in titles])
-    lines = {t for t in fake.sent[-1].texts if "Tagen" in t}
+    lines = {t for t in fake.sent[-1].texts if "in etwa 4 Wochen" in t}
     assert len(lines) == 1 and all("Besuch" in t for t in lines)
 
 

@@ -406,7 +406,7 @@ def _health_pairs() -> _Pairs:
         elif line.startswith("!"):
             first, second, *third = line[1:].split(" + ")
             beside = tuple(_fold(e[1:] if e[0] == "*" else f" {e}") for e in second.split())
-            unless = frozenset(_fold(e) for group in third for e in group.split())
+            unless = frozenset(_fold(w) for group in third for e in group.split() for w in shared.get(e, [e]))
             harmless.append((frozenset(map(_fold, first.split())), beside, unless))
         elif line and not line.startswith("#"):
             groups = [[w for e in group.split() for w in shared.get(e, [e])] for group in line.split(" + ")]
@@ -424,12 +424,19 @@ def _health_pairs() -> _Pairs:
 _CLAUSE: Final = re.compile(r"[,;:.!?()\n]|(?<!\w)(?:und|oder)(?!\w)")
 
 
-def _without_harmless(folded: str) -> str:
+def _called_persons(names: Sequence[Name]) -> set[str]:
+    persons = [n for n in names if n.art.casefold() == "person"]
+    return {_fold(part) for n in persons for written in (n.name, *n.spitznamen) for part in written.split()}
+
+
+def _without_harmless(folded: str, names: Sequence[Name]) -> str:
     """The text with "#" for a health word that is none beside its neighbours: "Rezept" beside "Kuchen"."""
     out, last = [], 0
+    called = _called_persons(names)
     for end in (*_CLAUSE.finditer(folded), None):
         clause = folded[last : end.start() if end else len(folded)]
         here = set(_PART.findall(clause))
+        here |= {"ihm"} if here & called else set()  # a name says as much as a pronoun
         gone: set[str] = set()
         for health, beside, unless in _health_pairs().harmless:
             if health & here and not unless & here and any(f" {word}".endswith(beside) for word in here):
@@ -459,8 +466,7 @@ def _means_health_together(words: Sequence[str]) -> bool:
 
 def _with_pronouns(line: str, names: Sequence[Name]) -> list[str]:
     """The folded words of a line, with "ihm" for each name: a listed one, or a word nobody knows ("Leons Knie")."""
-    persons = [n for n in names if n.art.casefold() == "person"]
-    called = {_fold(part) for n in persons for written in (n.name, *n.spitznamen) for part in written.split()}
+    called = _called_persons(names)
     own = _health_pairs().whole  # "oma" says more than a pronoun
 
     def shown(word: str) -> str:
@@ -655,7 +661,7 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
     """
     text = _normalize(text)
     text = _SPELT_OUT.sub(lambda m: re.sub(r"[ .]", "", m.group()), text)
-    folded = _without_harmless(_fold(text))
+    folded = _without_harmless(_fold(text), names)
     normal, health = _health_list()
     # each word as typed, then once more with the words joined that a hyphen or the end of a line cuts
     words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
@@ -826,6 +832,8 @@ class _Index:
         """The same for a word as typed, or its small form ("Mikachen"). The listed name wins over the vocabulary."""
         letters = _fold(word)
         form = self.find(letters)
+        if form is not None and letters not in self.forms and _is_everyday(word, form):
+            return None
         if form is not None or letters.removesuffix("s") in _NO_SMALL_FORM:
             return form
         return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
@@ -836,6 +844,20 @@ class _Index:
         letters = "".join(filter(str.isalnum, _fold(_normalize(word))))
         # "Lindenstr" is read as "Lindenstraße", so the short form counts for both
         return any(re.sub(r"strasse\Z", "str", form) in letters for form in self.forms)
+
+
+def _is_everyday(word: str, form: _Form) -> bool:
+    """True for "lassen" beside a Lasse and "kochen" beside a Koch: an ordinary word, not the name with an ending.
+
+    A surname may stand in the plural ("bei Schneidern"): there only a small verb in "en" counts.
+    """
+    small = word.lower()
+    if not small.endswith("n") or not form.entity.person:
+        return False
+    shown = form.entity.shown
+    if form.family is not None or form.entity.kind == "FAMILIE" or (" " not in shown and _surname(shown)):
+        return word == small and small.endswith("en") and _known(small, False) and _is_verb(word)
+    return _known(small, False)
 
 
 def _without_diminutive(letters: str) -> list[str]:
@@ -2606,8 +2628,9 @@ _ITS_WAY: Final = frozenset("am an auf im in zum zur unter der den dem".split())
 _ITS_NAME: Final = re.compile(
     r"purzelbaum|regenbogen|sonnenschein|sonnenblumen?|pusteblumen?|loewenzahn|kunterbunt|sternschnuppen?|sternentaler"
     r"|schmetterlinge?|marienkaefer|wirbelwind|rappelkiste|farbenklecks|seepferdchen|gaensebluemchen|arche|noah|strolche"
-    r"|wichtel|zwerge|spatzen|froesche|baeren|igel|eulen|hummeln?|kleeblatt|villa|eintracht|germania|borussia|fortuna|concordia"
+    r"|wichtel|zwerge|spatzen|froesche|baeren|igel|eulen|hummeln?|kleeblatt|villa|eintracht|einigkeit|germania|borussia|fortuna|concordia"
     r"|[a-z]+(?:nest|land|hoehle|insel|stern|kiste|wichtel|zwerge|strolche|spatzen)"
+    r"|(?:nord|sued|ost|west)(?:hang|park|stadt|see|berg|tor|ring|feld)"
 )
 _ITS_LANDSCAPE: Final = re.compile(
     r"(?!(?:spiel|park|sport|markt)platz)(?:[a-z]*(?:hain|berg|hof|park|wald|see|bach|feld|weg|platz|anger|huegel|hang|tal|teich|ufer|tor|markt|muehle|wiese"
@@ -2618,7 +2641,7 @@ _ITS_LANDSCAPE: Final = re.compile(
 def _is_place_name(s: str, tokens: Sequence[_Token], i: int) -> bool:
     """True for a known word that is the name of the kita, school or club in front of it."""
     at = i - 1
-    while at >= 0 and i - at < 4 and tokens[at].folded in _ITS_WAY:
+    while at >= 0 and i - at < 4 and (tokens[at].folded in _ITS_WAY or tokens[at].folded == "villa"):
         at -= 1
     if at < 0 or _PLACE_WITH_A_NAME.fullmatch(tokens[at].folded) is None:
         return False
@@ -2626,7 +2649,7 @@ def _is_place_name(s: str, tokens: Sequence[_Token], i: int) -> bool:
     if any(re.fullmatch(r"[ \"'„“”»«‚‘-]{1,3}", gap) is None for gap in gaps):
         return False
     quoted = gaps[-1].strip(" -") != ""
-    shape = _ITS_NAME if at == i - 1 else _ITS_LANDSCAPE
+    shape = _ITS_NAME if at == i - 1 or tokens[i - 1].folded == "villa" else _ITS_LANDSCAPE
     return quoted or shape.fullmatch(tokens[i].folded) is not None
 
 

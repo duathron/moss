@@ -205,6 +205,7 @@ _DAY_FIELDS: Final = ("tag", "zieltag")
 _GIFT_FIELD: Final = "geschenk_fuer"
 _ISO: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HIDDEN_DAY: Final = re.compile(r"DATUM_[0-9]+")
+_BEFORE_TARGET: Final = re.compile(r"Zieltag minus ([0-9]{1,3})")  # the day of a step if the target is told roughly
 _LONGEST: Final = 10_000  # only against nonsense: the limits of the store are checked per plan
 
 
@@ -277,11 +278,13 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
             own[text] = words
     texts = iter(back)
 
-    def put(field: str, text: str) -> str | date | None:
+    def put(field: str, text: str) -> str | date | timedelta | None:
         if field == _GIFT_FIELD:  # a placeholder that is not in this request spoils only this one mark
             return (privacy.restore(filtered, [(text, _LONGEST)]) or (_NOT_CLEAR,))[0]
         if field not in _DAY_FIELDS:
             return tidy(next(texts))  # an address comes back with the line end it was typed with
+        if field == "tag" and (before := _BEFORE_TARGET.fullmatch(text)):
+            return timedelta(days=int(before[1]))  # `read_plan` knows the target
         if not _HIDDEN_DAY.fullmatch(text):
             return _iso_day(text)
         days = days_in("am " + next(texts), today)
@@ -903,6 +906,8 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
     steps: list[tuple[Step, int | None, Receivers]] = []
     for raw, mark in zip(back["schritte"], marks[1:], strict=False):
         text, day = raw["text"], raw["tag"]
+        if isinstance(day, timedelta):
+            day = max(today, target - day)  # Claude knows only roughly how much time there is
         if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
             step = Step(memory._text(text, 200), day, day in given, "open")
             steps.append((step, raw["ersetzt"], mark))
@@ -1296,7 +1301,11 @@ def shoes_text(name: str, size: int | None, length: int | None, width: int | Non
 
 
 def _distance(day: date, last: date | None, today: date) -> str:
-    """How far a day is, for a day that the filter hides. Nothing for one that is over."""
+    """How far a day is, for a day that the filter hides. Nothing for one that is over.
+
+    From four weeks on only roughly: beside the day of today the exact number would tell the day. The steps come back
+    counted from it (`_BEFORE_TARGET`), so moss still puts them on their exact days.
+    """
     first, end = (day - today).days, ((last or day) - today).days
     if end < 0:
         return ""
@@ -1304,6 +1313,9 @@ def _distance(day: date, last: date | None, today: date) -> str:
         return "heute"
     if first <= 0:
         return f"noch {end} Tage"
+    if first >= 28:
+        about = f"in etwa {round(first / 7)} Wochen" if first < 90 else f"in etwa {round(first / 30.4)} Monaten"
+        return about if first == end else f"{about}, {end - first + 1} Tage lang"
     return f"in {first} Tagen" if first == end else f"in {first} bis {end} Tagen"
 
 

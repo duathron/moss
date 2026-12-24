@@ -10,6 +10,7 @@
 @wer = ich mir dir ihm ihr ihnen uns er sie oma omi opa opi mama mami papa papi kind kleiner kleinen baby tante onkel uroma uropa
 @alte = oma omi opa opi uroma uropa schwiegermutter schwiegervater
 @verwandt = oma omi opa opi uroma uropa schwiegermutter schwiegervater mama papa tante onkel
+@person = er ihm ihr mich kind kleiner kleinen baby tante onkel oma omi opa opi uroma uropa mama mami papa papi
 @koerper = kopf schädel stirn auge augen ohr ohren nase lippe zunge hals nacken schulter schultern arm arme ellenbogen ellbogen handgelenk hand hände finger daumen bauch rücken hüfte bein beine knie wade waden schienbein knöchel fuß füße zeh zehen wange kiefer kinn zahn zähne gelenk gelenke rippe rippen
 
 # harmless together
@@ -22,6 +23,10 @@
 !pflaster + verlegen einfahrt terrasse
 !kontrolle + heizung werkstatt fahrkarten schornsteinfeger
 !verbandskasten + auto tüv
+!gebrochen + brett bretter griff henkel schraube latte ast stift *lehne *rad *stuhl *tisch *schrank *zaun *griff *deckel + @koerper @person schlüsselbein knochen becken sich hat hatte gefallen gestürzt sturz unfall
+!gips + löcher loch wand wände spachtel spachteln baumarkt + @koerper @person ab gefallen gestürzt
+!läuse blattläuse + rose rosen blumen tomaten basilikum *pflanze *pflanzen *rosen *strauch + @koerper @person kinder kita schule haare haar
+!rückfall + liga tabelle verein mannschaft gewohnheit gewohnheiten zeiten + drogen alkohol
 
 # feeling and falling ill
 gehts gings + @wer + schlecht mies elend dreckig miserabel
@@ -120,7 +125,7 @@ angst + starke ständig rausgehen rauszugehen
 ritzt ritzen geritzt + sich
 niemanden + sehen + mag will möchte
 zieht + zurück + sich
-redet spricht + niemandem niemand + mehr mit
+redet spricht + niemandem niemand keinem + mehr mit
 
 # addiction
 trinkt säuft getrunken + heimlich zuviel alkohol
@@ -173,3 +178,33 @@ frau + aus + polen + @alte
 schlafanzug + straße + @alte
 windeln + wieder + nachts
 pflege + heim dienst
+
+# severe, and nothing an ordinary day says (part filter-4)
+leben + keinen + sinn
+antun + sich + was etwas
+hängt hing + an + der + nadel + @wer bruder schwester schwager cousin freund
+ist + an + der + nadel + wieder seit
+trocken + bin + tage tagen wochen monate monaten jahre jahren
+trocken + ist + seit + monaten jahren + er papa opa onkel bruder mann
+aufstehen + nicht + seit + tagen wochen monaten
+steht + auf + kaum nicht + seit + tagen wochen monaten
+herz + schlägt + nicht
+herz + aufgehört + schlagen
+herzschlag herztöne + kein keine keinen nicht
+blaulicht + mit + abgeholt geholt gebracht mitgenommen weggebracht
+dabehalten + ihn mich ihm oma opa papa mama + wollen haben
+ausgebrannt + bin fühle fühlt fühl
+ausgebrannt + völlig total komplett + @person
+leer + müde
+müde + nur + noch + seit + tagen wochen monaten
+heul heule heult weine weint + nur + noch
+pfleger + @alte
+drogen + nimmt nehmen genommen konsumiert abhängig
+tropf + am + hängt hing liegt
+beobachtung + zur + bleiben bleibt bleib dableiben
+schüssel kloschüssel + über + hängt hing gehangen + @wer
+stiche stichen + kinn stirn kopf knie augenbraue lippe finger
+werte + nicht + nochmal
+erkennt + mich + nicht + mehr + sie er @verwandt
+rote + punkte flecken + lauter überall + @koerper
+neue neues + knie hüfte + kriegt bekommt gekriegt bekommen + @alte

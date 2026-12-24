@@ -739,6 +739,16 @@ def _small_forms(part: str) -> Iterator[str]:
         yield from {stem, re.sub(r"a(?=u[^aeiou]*$)|(?<!a)[aou](?=[^aeiou]*$)", r"\g<0>e", stem)}
 
 
+def _with_endings(part: str, surname: bool) -> str:
+    """The name with its endings, but not "lassen" of Lasse: an ordinary word, as in the filter."""
+    ordinary = [
+        ending
+        for ending in ("n", "en")
+        if is_known(part + ending, False) and (not surname or (ending == "en" and is_known(part + "t", False)))
+    ]
+    return part + (f"(?!(?:{'|'.join(ordinary)})(?![^\\W\\d_]))" if ordinary else "") + _ENDING
+
+
 def _spellings(names: Sequence[Name]) -> set[str]:
     """A pattern for every listed name and every part of one that tells who or what it is, with its endings."""
     forms: set[str] = set()
@@ -748,13 +758,16 @@ def _spellings(names: Sequence[Name]) -> set[str]:
             parts = re.findall(r"[0-9]+|[^\W\d_]+", _plain(written))
             if not parts:
                 continue
-            forms.add(r"\W{0,4}".join(parts) + _ENDING)
+            if len(parts) > 1:
+                forms.add(r"\W{0,4}".join(parts) + _ENDING)
             for part in parts:
                 if len(parts) > 1 and (len(part) < 2 or part.isdigit() or part in _NO_NAME):
                     continue
                 if len(parts) > 1 and (part in _KIN if person else _HOUSE.fullmatch(part)):
                     continue
-                forms.add(part + _ENDING)
+                forms.add(
+                    _with_endings(part, person and len(parts) > 1 and part == parts[-1]) if person else part + _ENDING
+                )
                 forms |= {f"{stem}(?:chen|lein)s?" for stem in _small_forms(part) if len(stem) > 2}
     return forms
 

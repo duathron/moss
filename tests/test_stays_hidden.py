@@ -142,7 +142,7 @@ def test_a_hidden_day_that_is_the_day_of_the_plan(conn: sqlite3.Connection, aske
     assert number is not None
     assert ("DATUM", "20.2.") in memory.hidden_values(conn, SHARED)[number]
     text = again(conn, asked, add(conn, plan("Zoo", target_on=date(2027, 3, 6))))
-    assert "20.02." not in text and "Theater" in text and "Tagen" not in text
+    assert "20.02." not in text and "Theater" in text and "Wochen" not in text
     assert "DATUM_1" in prepared(conn, asked, number, "Schreib eine Karte")
 
 
@@ -168,12 +168,23 @@ def test_the_day_of_the_plan_that_is_a_birthday_is_told_as_a_distance(conn: sqli
     first = asked.text
     assert number is not None
     for text in (first, again(conn, asked, number)):
-        assert "in 36 Tagen" in text and "20.02." not in text and "Samstag" not in text
+        assert "in etwa 5 Wochen" in text and "20.02." not in text and "Samstag" not in text and "36" not in text
+
+
+def test_steps_counted_from_a_day_that_claude_knows_only_roughly(conn: sqlite3.Connection, asked: Fake) -> None:
+    order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
+    steps = [step("Heute", "Zieltag minus 99"), step("Torte", "Zieltag minus 7"), step("Fest", "Zieltag minus 0")]
+    asked.answers.append(answer(*steps, step("Falsch", "Zieltag minus eins"), fragen=[], zieltag=None))
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+    found = {s.text: s.due_on for s in content(conn, number).steps}
+    assert found == {"Heute": TODAY, "Torte": date(2027, 2, 13), "Fest": TARGET}
+    assert "20.02." not in again(conn, asked, number)
 
 
 def test_the_day_of_any_other_plan_is_told(conn: sqlite3.Connection, asked: Fake) -> None:
     think(conn, asked, "Theater mit Karla am 20.2.", "Karla", "{} fragen")
-    assert "Samstag, 20.02.2027" in asked.text and "in 36 Tagen" not in asked.text
+    assert "Samstag, 20.02.2027" in asked.text and "in etwa" not in asked.text
 
 
 # ---- what a parent does with the plan ----
@@ -528,11 +539,117 @@ def test_what_is_too_long_for_a_word_is_not_compared() -> None:
         ("Tisch an der gesamtschule nordstern", "Grundschule Anmeldung im Herbst"),
         ('Kindergarten "Sommerfest" schreiben', "Kindergarten Sommerfest planen"),
         ("Sportverein Eintracht Beitrag zahlen", "Sportverein Beitrag zahlen"),
+        ("Tag der offenen Tür gesamtschule nordhang", "Schule Parkplatz suchen"),
+        ("turnverein einigkeit", "Musikschule Tonleiter üben"),
     ],
 )
 def test_an_ordinary_word_that_is_a_name_where_it_stands(name: str, none: str) -> None:
     assert "UNBEKANNT_1" in outgoing(piece(name)).texts[0]
     assert outgoing(piece(none)).texts == (none,)
+
+
+def test_both_words_of_the_name_behind_the_place() -> None:
+    assert outgoing(piece("hort villa kunterbunt überweisen")).texts == ("hort UNBEKANNT_1 UNBEKANNT_2 überweisen",)
+
+
+@pytest.mark.parametrize(
+    ("health", "harmless"),
+    [
+        ("Er möchte nicht mehr leben|sie sieht keinen Sinn mehr im Leben", "Ich mag nicht mehr in der Stadt leben"),
+        ("Mein Bruder hängt wieder an der Nadel|er ist seit Jahren an der Nadel", "Nadel und Faden|Kugel an der Nadel"),
+        (
+            "Bin heute 100 Tage trocken|er ist seit drei Monaten trocken",
+            "Telefon ist trocken|Rasen seit Monaten trocken",
+        ),
+        ("Sie hatte einen Rückfall|nach dem Rückfall anrufen", "Rückfall in die zweite Liga|Rückfall in alte Zeiten"),
+        ("Lena will seit Wochen nicht mehr aufstehen|er steht seit Tagen kaum auf", "Früh aufstehen|Um 6 aufstehen"),
+        ("Oma redet mit keinem mehr|Lena spricht mit keinem mehr", "Keinem davon erzählen|Mit Oma reden"),
+        ("Das Herz schlägt nicht mehr|kein Herzschlag zu sehen", "Herz ausschneiden|Die Uhr schlägt nicht mehr"),
+        ("Sind mit Blaulicht abgeholt worden|mit Blaulicht weggebracht", "Blaulicht-Kuchen backen|Auto mit Blaulicht"),
+        (
+            "Sie wollen ihn noch dabehalten|sie haben Oma dabehalten",
+            "Kannst du den Schlüssel dabehalten|Heft dabehalten",
+        ),
+        ("Ich bin völlig ausgebrannt|Papa ist total ausgebrannt", "Kerze ist ausgebrannt|Birne im Flur ausgebrannt"),
+        ("Er ist nur noch leer und müde|seit Wochen nur noch müde", "Akku leer, Kabel suchen|Lena ist müde"),
+        ("Ich heul nur noch|Mama weint nur noch", "Nur noch zwei Karten|Lena weint beim Abschied"),
+        ("Pfleger für Oma suchen|Opas Pfleger, Opa braucht Hemden", "Pfleger im Zoo fragen|Der Pfleger zeigt Robben"),
+        ("Er nimmt wieder Drogen|von Drogen abhängig", "Elternabend zum Thema Drogen|Drogen als Thema in der Schule"),
+        ("Papa hängt am Tropf|Oma liegt am Tropf", "Wasserhahn tropft|Tropf Wachs aufs Papier"),
+        ("Zur Beobachtung bleiben|Lena bleibt zur Beobachtung", "Beobachtung der Vögel|Bogen zur Beobachtung"),
+        ("Lena hängt über der Schüssel|er hing über der Schüssel", "Schüssel über Nacht einweichen|Lampe hängt schief"),
+        ("Sechs Stiche am Kinn|Knie mit drei Stichen zu", "Sechs Stiche nähen üben|Stiche beim Kartenspiel zählen"),
+        (
+            "Die Werte sind nicht gut, nochmal hin|Werte nicht gut, nochmal messen",
+            "Werte ablesen|Werte am Zähler notieren",
+        ),
+        (
+            "Er erkennt mich nicht mehr|Oma erkennt mich oft nicht mehr",
+            "Handy erkennt den Finger nicht|Ich erkenne es nicht",
+        ),
+        (
+            "Lauter rote Punkte am Bauch|überall rote Flecken am Arm",
+            "Rote Punkte aufs Kleid|Rote Punkte aufs Gesicht malen",
+        ),
+        (
+            "Das neue Knie kriegt Oma im März|Opa bekommt eine neue Hüfte",
+            "Neue Hose, Knie flicken|Oma bekommt neue Schuhe",
+        ),
+        ("Wir sind bald zu fünft|bald zu viert, im Mai", "Zu fünft ins Kino|Tisch zu viert"),
+        ("Bald zu dritt, im Mai|wir sind bald zu sechst", "Zu dritt ins Kino|Tisch zu sechst"),
+        ("Er will sich etwas antun|sie will sich was antun", "Das will ich mir nicht antun|Den Stau antun"),
+        ("Sein Herz hat aufgehört zu schlagen", "Herz aus Papier|Die Glocke hat aufgehört zu schlagen"),
+        ("Sie will nicht mehr da sein|er möchte nicht mehr da sein", "Um 8 da sein|Die Milch ist nicht mehr da"),
+        (
+            "Dass er nicht mehr da sein will|dass sie nicht mehr da sein möchte",
+            "Lena will um 8 da sein|Wer will da sein",
+        ),
+        # no health word beside these neighbours, but one beside a person or a part of the body
+        (
+            "Lena hat gebrochen|Finger am Rad gebrochen|Lena, Arm gebrochen",
+            "Brett gebrochen|Stuhllehne gebrochen, kleben",
+        ),
+        ("Gips an der Hand, Wand streichen|Lena Gips Wand", "Gips für die Löcher in der Wand|Gips aus dem Baumarkt"),
+        ("Läuse in der Kita, Rosen gießen|Lena Läuse Rosen", "Die Rosen haben Läuse|Zimmerpflanze hat Läuse"),
+    ],
+)
+def test_what_hits_no_ordinary_day_is_held(health: str, harmless: str) -> None:
+    for text in health.split("|"):
+        assert privacy.is_health(text, [LENA]), text
+    for text in harmless.split("|"):
+        assert not privacy.is_health(text, [LENA]), text
+
+
+def test_an_everyday_word_is_no_name_with_an_ending() -> None:
+    def sent(text: str) -> str:
+        names = [Name("person", name, (), "kind", None) for name in ("Lasse Muster", "Mark Koch", "Mai Schneider")]
+        filtered = privacy.outgoing(
+            "durchdenken", [piece(text)], names=names, plain_words=(), asked_by=None, today=TODAY, birthday=None
+        )
+        assert isinstance(filtered, Filtered)
+        return filtered.texts[0]
+
+    for text in ("Drachen steigen lassen", "Alte Marken sammeln", "Mama will kochen"):
+        assert sent(text) == text
+    for text in "Lasse|lasse|LASSE|Lasses|Lasschen|Marks|Mais|Koch|Kochs|Kochens|bei Kochen|bei schneidern".split("|"):
+        assert "_1" in sent(f"{text} anrufen"), text
+
+
+def test_a_word_hidden_once_stays_hidden_with_every_ending() -> None:
+    """Linde is a surname too, so "Linden" may be the family. With Lasse the everyday word goes."""
+    noted = replace(piece("Linden anrufen, Drachen steigen lassen"), hidden=(("UNBEKANNT", "Linde"),))
+    assert outgoing(noted).texts == ("UNBEKANNT_1 anrufen, Drachen steigen lassen",)
+    noted = replace(piece("Lasses Drachen steigen lassen"), hidden=(("UNBEKANNT", "Lasse"),))
+    assert outgoing(noted).texts == ("UNBEKANNT_1 Drachen steigen lassen",)
+
+
+def test_the_door_knows_the_same_everyday_words() -> None:
+    names = [Name("person", name, (), "kind", None) for name in ("Lasse Muster", "Mark Schneider")]
+    listed = claude._name_forms(names)
+    assert listed is not None
+    assert not any(listed.search(text) for text in ("steigen lassen", "alte marken"))
+    for text in ("lasse", "lasses", "lasschen", "marks", "schneidern", "lasse muster"):
+        assert listed.search(text), text
 
 
 def test_every_line_of_the_pairs_has_two_groups_and_no_word_in_both() -> None:

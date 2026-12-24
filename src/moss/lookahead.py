@@ -15,20 +15,8 @@ from typing import Final, NamedTuple
 
 from moss import briefing
 from moss.briefing import Gap
-from moss.thinking import (
-    AHEAD,
-    HALF_YEAR,
-    NO_TITLE,
-    Block,
-    CalendarEntry,
-    Cause,
-    Choice,
-    Event,
-    Judged,
-    Leftover,
-    Pick,
-    Result,
-)
+from moss.store import NO_TITLE
+from moss.thinking import AHEAD, HALF_YEAR, Block, CalendarEntry, Cause, Choice, Event, Judged, Leftover, Pick, Result
 from moss.thinking import Week as Found
 
 log = logging.getLogger(__name__)

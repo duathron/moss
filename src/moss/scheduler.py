@@ -179,7 +179,11 @@ def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: dateti
     try:
         if conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is None:
             raise ReminderError from None
-        cur = conn.execute(store.ADD_REMINDER, (store.LAST_REMINDER, member_id, text, due_at))
+        cur = conn.execute(  # a number is never given twice: what moss counts in memory (`notify`, `late`) goes by it
+            "INSERT INTO reminder (id, member_id, text, due_at) SELECT 1 + max(ifnull(max(id), 0), ?), ?, ?, ? "
+            "FROM reminder",
+            (store.last_reminder(conn), member_id, text, due_at),
+        )
     except sqlite3.IntegrityError:
         raise ReminderError from None
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT that succeeded always has a rowid

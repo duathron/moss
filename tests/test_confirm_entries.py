@@ -670,7 +670,7 @@ def test_t34_only_a_ja_in_time_forgets(w: World, what: str, text: str, delay: in
     assert say(w, text, delay=delay) == reply
     left = (w.reader.execute("SELECT count(*) FROM entry").fetchone()[0], len(w.reminders()))
     assert left == ((0, 1) if gone and what == "entry_id" else (1, 0) if gone else (1, 1))
-    due = w.reader.execute("SELECT count(*) FROM app_meta").fetchone()[0]
+    due = w.reader.execute("SELECT count(*) FROM app_meta WHERE key != 'reminder-last'").fetchone()[0]
     assert due == 0  # `answer` has scrubbed the file, and the mark is gone
 
 

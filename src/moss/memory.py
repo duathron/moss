@@ -17,7 +17,7 @@ from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
 from moss import leakcheck, privacy, scheduler
-from moss.store import LAST_REMINDER, SCRUB_DUE
+from moss.store import LAST_REMINDER, SCRUB_DUE, last_reminder
 from moss.store import scrub as scrub
 from moss.visible import plain
 
@@ -950,8 +950,7 @@ def forget(
                 "DELETE FROM nudge WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)", who
             )
             [(highest,)] = conn.execute("SELECT max(id) FROM reminder").fetchall()
-            before = int(marker(conn, LAST_REMINDER) or 0)
-            set_marker(conn, LAST_REMINDER, str(max(highest, before)))
+            set_marker(conn, LAST_REMINDER, str(max(highest, last_reminder(conn))))
             conn.execute("DELETE FROM reminder WHERE member_id = ? AND text = ?", who)
         # a new value every time: `scrub` removes only the mark it has read (random: a counter would start again)
         conn.execute(

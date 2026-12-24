@@ -13,6 +13,7 @@ FETCH = UNITS / "moss-sicherung.service.d/abholen.conf"
 DATA = "/var/lib/moss"
 DB = f"{DATA}/daten/moss.db"
 SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
+SIGNAL = f"{DATA}/signal:{DATA}/chat/.config/moss/signal"  # the first one is in no folder that a service can change
 IGNORE = "--ignore-attachments --ignore-stories --ignore-avatars --ignore-stickers"
 
 
@@ -31,14 +32,14 @@ TABLE = {
     "bruecke": (
         f"/opt/moss/signal-cli --scrub-log daemon --socket {SOCKET} --receive-mode manual --no-receive-stdout {IGNORE}",
         [f"HOME={DATA}/bruecke", f"XDG_DATA_HOME={DATA}/bruecke"],
-        [f"{DATA}/bruecke", f"{DATA}/chat/.config/moss/signal"],
+        [f"{DATA}/bruecke", SIGNAL],
         "1G",
         {"Restart": ["always"], "RestartSec": ["30"], "TimeoutStopSec": ["90"]},
     ),
     "chat": (
         f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss",
         [f"HOME={DATA}/chat"],
-        [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben"],
+        [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben", SIGNAL],
         "512M",
         {"Restart": ["always"], "RestartSec": ["30"], "KillSignal": ["SIGINT"]},
     ),
@@ -59,7 +60,7 @@ TABLE = {
     "wache": (
         "+/usr/bin/systemctl try-restart moss-bruecke.service",
         [],
-        [f"{DATA}/chat/.config/moss/signal"],
+        [SIGNAL],
         "128M",
         {"ExecCondition": [f"{BREW_PYTHON} -P -s /opt/moss/aktuell/deploy/pi/hat_konto.py"]},
     ),
@@ -79,6 +80,8 @@ def test_a_service_is_what_the_table_says(name):
     assert unit["BindPaths"] == folders
     assert unit["MemoryMax"] == [memory]
     assert "time-sync.target" in unit["After"][0].split()
+    shut = [] if name == "sicherung" else ["/var/lib/moss-ausgang"]
+    assert unit.get("InaccessiblePaths", []) == shut  # one day somebody has the key, but not the backups too
     assert {key: unit.get(key) for key in more} == more
     assert not set(unit) & set(read(WALL)) - {"Environment"}  # it does not touch the wall
 
@@ -95,7 +98,7 @@ def test_chat_and_bridge_together_stop_within_100_seconds():
 
 def test_the_wall_has_every_line_of_the_plan():
     yes = (
-        "NoNewPrivileges PrivateTmp PrivateDevices PrivatePIDs ProtectKernelTunables ProtectKernelModules"
+        "NoNewPrivileges PrivateDevices PrivatePIDs ProtectKernelTunables ProtectKernelModules"
         " ProtectKernelLogs ProtectControlGroups ProtectClock RestrictSUIDSGID RestrictNamespaces"
     ).split()
     assert read(WALL) == {
@@ -106,6 +109,8 @@ def test_the_wall_has_every_line_of_the_plan():
         "User": ["moss"],
         "UMask": ["0077"],
         "Environment": ["PYTHONPATH=/opt/moss/aktuell/src", "PYTHONDONTWRITEBYTECODE=1"],
+        "PrivateTmp": ["disconnected"],
+        "LimitCORE": ["0"],
         "TemporaryFileSystem": [f"{DATA}:ro"],
         "ProtectHome": ["tmpfs"],
         "BindReadOnlyPaths": ["/home/linuxbrew/.linuxbrew"],
@@ -117,11 +122,13 @@ def test_the_wall_has_every_line_of_the_plan():
     }
 
 
-def test_only_the_watch_leaves_the_wall_and_only_for_the_processes():
-    [extra] = {path for path in UNITS.rglob("*.conf")} - {WALL, FETCH}
-    assert extra.relative_to(UNITS).as_posix() == "moss-wache.service.d/zz-prozesse.conf"
-    assert extra.name > WALL.name  # systemd reads them by name, the last one wins
-    assert read(extra) == {"PrivatePIDs": ["no"]}
+def test_nobody_leaves_the_wall():
+    """One command does: the `+systemctl` of the watch. systemd gives it no wall and no PID space of its own."""
+    assert set(UNITS.rglob("*.conf")) == {WALL, FETCH}  # what FETCH says is in the next test
+    lines = [line for path in UNITS.glob("*.service") for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [line for line in lines if line.startswith("Exec") and "=+" in line] == [
+        "ExecStart=+/usr/bin/systemctl try-restart moss-bruecke.service"
+    ]
 
 
 def test_the_backups_and_only_they_are_opened_for_the_one_that_hands_them_to_the_mac():

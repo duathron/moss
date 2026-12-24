@@ -199,7 +199,8 @@ macOS sends it to iCloud by itself; whether that has happened shows only the lit
 |---|---|
 | `Der Pi antwortet nicht` | Nothing, if you are not at home. Else: is the light of the Pi on? |
 | `Der Pi lässt diesen Mac nicht herein` | The two steps above with `moss-abholen.pub` once more |
-| `Der Pi weist sich anders aus als bisher` | Expected only after setting the Pi up anew: `ssh-keygen -R moss.local`, log in once with `ssh NAME@moss.local`, then the step with `moss-abholen.pub`. Otherwise stop and ask |
+| `Der Pi weist sich anders aus als bisher` | Expected only when you have set the Pi up anew: `docs/pi.md`, "A new device". It never accepts the new one by itself. Otherwise stop and ask |
+| `viel zu langsam` | Nothing the first time. Every hour: is the Pi all right? `sudo moss-dienst stand` |
 | `älter als 26 Stunden` | On the Pi: `sudo moss-dienst stand`. After a power cut first `oeffnen` |
 | `iCloud Drive ist auf diesem Mac nicht da`, `lässt mich nicht an iCloud Drive` | System Settings: iCloud Drive on; under "Privacy & Security", "Files and Folders", allow `sh` |
 | `das keine Sicherung von moss ist` | Nothing of it was taken. Do not start anything on the Pi, ask |

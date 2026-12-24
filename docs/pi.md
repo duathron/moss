@@ -44,6 +44,7 @@ sudo apt-get install -y build-essential procps curl file git
 ```
 
 ```sh
+echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> ~/.bashrc
 eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 brew install signal-cli python@3.14
 brew pin signal-cli
@@ -114,7 +115,8 @@ sudo moss-dienst konto-uebernehmen
 
 **Good:** `Das Konto ist da.` If it says anything else, do what it says and do not simply repeat it.
 
-**You.** Think of a code word nobody can guess. The command waits for you to send it to moss from your phone:
+**You.** Think of a code word nobody can guess. The command waits for you to send it to moss from your phone. While it
+runs moss does not listen: what anybody else writes to it then is lost.
 
 ```sh
 sudo moss-dienst kennung
@@ -138,15 +140,18 @@ sudo moss-dienst claude-schluessel
 On the Mac:
 
 ```sh
-scp ~/.config/moss/claude-release.json ~/.config/moss/google-client.json NAME@moss.local:
+scp ~/.config/moss/claude-release.json ~/.config/moss/google-client.json NAME@moss.local:/dev/shm/
 ```
+
+(`/dev/shm` is memory: the secret in the file of Google never gets onto the unencrypted card.
+Keep the window on the Pi open meanwhile: the system may clear that place when you log out.)
 
 On the Pi:
 
 ```sh
-sudo moss-dienst claude-freigabe claude-release.json
-sudo moss-dienst google-datei google-client.json
-rm claude-release.json google-client.json
+sudo moss-dienst claude-freigabe /dev/shm/claude-release.json
+sudo moss-dienst google-datei /dev/shm/google-client.json
+rm /dev/shm/claude-release.json /dev/shm/google-client.json
 ```
 
 **Google.** The app must stand on "In production", or the login ends after seven days (`docs/calendar.md`, 2.3). The
@@ -190,7 +195,8 @@ sudo moss-dienst stand
 `journalctl -u moss-chat -n 20`; the table "What moss says" in `docs/signal.md` explains the lines.
 
 1. Write `Hilfe` to moss from your phone. The answer comes.
-2. The wall between the services. It must end with `Die Wand hält.`; if not, `sudo moss-dienst stopp` and ask:
+2. The wall between the services, and that a service over its memory limit is ended. It must end with `Die Wand hält.`; if
+   not, `sudo moss-dienst stopp` and ask:
 
    ```sh
    sudo bash /opt/moss/aktuell/deploy/pi/pruefen.sh
@@ -206,6 +212,9 @@ sudo moss-dienst stand
    The second one asks for the **private** key: copy the whole note and paste it. The numbers of both must be the same.
    This was a test, so remove what it brought back, with the line it prints.
 4. Pull the plug once, on purpose, and do the next section. Better now than on the first evening it happens.
+5. Does moss wait for the clock? Do "After a power cut" once more with the cable to the internet pulled out of the
+   **router** (the Mac must still reach the Pi). `oeffnen` says `Die Uhr ist noch nicht aus dem Netz gestellt`, `stand`
+   shows `bruecke: inactive`. Plug the cable in again: within some minutes `stand` shows `active`, without you.
 
 ## After a power cut
 
@@ -250,7 +259,7 @@ private to one parent.
 |---|---|
 | see how it is | `stand` |
 | stop it, start it | `stopp` (up to 100 seconds), `start` |
-| a parent has a new phone, moss is silent for them | `sicherheitsnummer`. It asks for the 60 digits **from the phone**, never accept them any other way |
+| a parent has a new phone, moss is silent for them | `sicherheitsnummer`. Ask them in person or call them yourself, **never within Signal**: a stranger may answer there. The 60 digits come **from the phone**, never from a message |
 | a parent has a new Signal account | `kennung`, then `eltern umziehen N` |
 | the two parents were entered the wrong way round | `eltern umziehen 1 2` |
 | remove a parent | `eltern aus N` |
@@ -258,6 +267,11 @@ private to one parent.
 | moss says it cannot read the calendar | `kalender lesen`, then the table in `docs/calendar.md`, 6; a new login is `kalender anmelden` |
 | the database is broken, or you want an older day back | `zurueckholen`, compare the numbers, `tauschen`. Everything since that backup is missing |
 | all commands | nothing behind it |
+
+If `tauschen` says that an earlier swap broke off: start, delete and rename nothing, and ask. Both databases are still there.
+
+**`stand` is good** when bridge and chat are `active`, no line says `FEHLER`, `NICHT`, `AUS` or `FÄLLIG`, and the watch has
+`nichts zu tun`.
 
 `stand` also names what still lies there and can go: databases laid aside (`moss.db.alt-…`), and after `konto-neu` the old
 Signal folder with the Recovery Key in it. moss deletes neither. When all is well: `sudo rm -r` and the path it names.
@@ -277,18 +291,35 @@ and then on the Mac:
 sh "$HOME/Library/Application Support/moss/holen.sh"
 ```
 
-A new version of moss has no command yet either. Security updates of the system come by themselves; for some of them the
-Pi needs a restart now and then, and after it `oeffnen`.
+A new version of moss has no command yet either. If you must: `sudo moss-dienst stopp` first, then `git pull` in
+`/opt/moss/repo` and `einrichten.sh`.
+
+Security updates of the system come by themselves, but **some of them work only after a restart, and nobody restarts the Pi
+for you**. When `stand` says `Neustart: FÄLLIG`: `sudo reboot`, then `oeffnen`. `signal-cli` and Python come from Homebrew
+and get **no updates at all** until moss has a command for it.
 
 ## A new device, or a dead one
 
-1. If the old one still runs: `sudo moss-dienst sichern`, `sudo moss-dienst stopp`, copy the newest backup to the Mac.
-2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same).
-3. Bring the newest backup to it (`scp` from the Mac) and put it in place, before anything of step 5:
+1. If the old one still runs: bring a fresh backup to the Mac with the two commands just above "A new version of moss",
+   and wait for `Alles da`. Then `sudo moss-dienst stopp`, turn it off (`sudo poweroff`) and leave it off: two devices with the name `moss` get in each other's way.
+   On the Mac: `ssh-keygen -R moss.local`. Else ssh refuses the new one: `REMOTE HOST IDENTIFICATION HAS CHANGED`.
+   The hourly job of the Mac now reports an error until step 3 here is done, first `Der Pi weist sich anders aus als
+   bisher`. That is right: it never accepts a new device by itself. The backups in iCloud stay as they are.
+2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same). Your first login in step 1 asks whether
+   you trust the new device; after your `yes` the hourly job trusts it too.
+3. Bring the newest backup to it and put it in place, before anything of step 5. On the Mac:
+
+   ```sh
+   cd "$HOME/Library/Mobile Documents/com~apple~CloudDocs/moss-sicherung"
+   scp "$(ls moss-*.db.gpg | tail -n 1)" ~/.ssh/moss-abholen.pub NAME@moss.local:
+   ```
+
+   On the Pi, with the name of that file. The last line lets the Mac fetch from the new device:
 
    ```sh
    sudo moss-dienst zurueckholen moss-20270101T023000Z.db.gpg
    sudo moss-dienst tauschen
+   sudo moss-dienst abholen-schluessel moss-abholen.pub
    ```
 
    Do not rename the file: moss reads the day from its name.

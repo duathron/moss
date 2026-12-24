@@ -18,6 +18,7 @@ NAME='moss-20[0-9]{2}(0[1-9]|1[0-2])([0-2][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0
 MAX_DATEI=200000000   # bytes, as in moss.backup: `restore` takes no larger one
 MAX_ALLES=2000000000  # bytes, for one packet and for all backups in iCloud
 MAX_ZAHL=100          # files, for both
+MAX_ZEIT=1800        # seconds, for all that one call may take: the next hour must find the way free
 FRISCH=$((26 * 3600)) # seconds: last night's backup
 BEHALTEN=$((14 * 86400))
 VORAUS=-3600 # the two clocks may differ by an hour; what is dated later is wrong or false
@@ -42,7 +43,8 @@ jetzt=$(date +%s)
 
 schlecht() { halt "Vom Pi kam etwas, das keine Sicherung von moss ist ($*). Ich habe nichts davon genommen. Bitte nachfragen."; }
 zum_pi() { # nothing of the owner's own ssh settings counts, and the Pi can add nothing to them
-    ssh -F /dev/null -n -T -i "$HOME/.ssh/moss-abholen" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$MAX_ZEIT" \
+        ssh -F /dev/null -n -T -i "$HOME/.ssh/moss-abholen" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
         -o StrictHostKeyChecking=yes -o UserKnownHostsFile="\"$HOME/.ssh/known_hosts\"" -o UpdateHostKeys=no \
         -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "moss-abholen@$pi" "$@"
 }
@@ -58,10 +60,12 @@ read -r rc <"$neu/rc" || rc=255
 meldet() { grep -q "$1" "$neu/meldung"; }
 if [ "$(wc -c <"$neu/paket")" -ge "$MAX_ALLES" ]; then
     schlecht "zu groß"
+elif [ "$rc" = 142 ]; then # ended by the alarm clock
+    halt "Der Pi schickt viel zu langsam, ich habe abgebrochen. In einer Stunde versuche ich es wieder."
 elif [ "$rc" = 3 ]; then
     halt "Auf dem Pi liegt noch keine Sicherung, die ich holen kann. Morgen früh sollte eine da sein."
 elif [ "$rc" = 255 ] && meldet 'Host key verification failed'; then
-    halt "Der Pi weist sich anders aus als bisher. Ist es ein neues Gerät? Dann docs/backup.md, Schritt 5, sonst nachfragen."
+    halt "Der Pi weist sich anders aus als bisher. Nur wenn du ihn neu eingerichtet hast: docs/pi.md, \"A new device\". Sonst nachfragen."
 elif [ "$rc" = 255 ] && meldet 'Permission denied'; then
     halt "Der Pi lässt diesen Mac nicht herein. Sein Schlüssel fehlt dort (docs/backup.md, Schritt 5)."
 elif [ "$rc" = 255 ]; then

@@ -7,6 +7,8 @@ Environment=HOME=/var/lib/moss/chat
 BindPaths=/var/lib/moss/daten
 BindPaths=/var/lib/moss/chat
 BindPaths=/var/lib/moss/leben
+BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
+InaccessiblePaths=/var/lib/moss-ausgang
 MemoryMax=512M
 ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss --channel signal \
     --db /var/lib/moss/daten/moss.db --llm claude --alive /var/lib/moss/leben/moss

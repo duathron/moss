@@ -9,6 +9,7 @@ import plistlib
 import shutil
 import subprocess
 import tarfile
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,13 +19,14 @@ from pi_world import PI, ROOT
 MAC = ROOT / "deploy/mac"
 TOOLS = (
     "awk cat chmod cmp cp cut date dd dirname find grep head id ls mkdir mktemp mv rm sed sh sort ssh-keygen tar touch"
-    " tr wc"
+    " tr wc perl sleep"
 ).split()
 SSH = r"""#!/bin/sh
 printf '%s\n' "$*" >>WORLD/ssh-calls
 [ ! -e WORLD/ssh-says ] || { cat WORLD/ssh-says >&2; exit 255; }
 for last; do :; done
 case $last in moss-abholen@*) last="" ;; esac
+[ ! -e WORLD/slow ] || exec sleep 15
 if [ -z "$last" ] && [ -e WORLD/packet ]; then cat WORLD/packet && touch WORLD/all-taken; exit 0; fi
 SSH_ORIGINAL_COMMAND=$last exec /bin/sh WORLD/abholen.sh
 """
@@ -352,6 +354,13 @@ def test_no_way_to_the_pi_is_one_sentence_and_harms_nothing(mac, ssh_says, sente
     assert mac.in_icloud() == sorted(old)
 
 
+def test_a_pi_that_sends_without_end_is_left_after_a_time(mac):
+    (mac.folder / "slow").touch()
+    at = time.monotonic()
+    refused(mac.fetch(("MAX_ZEIT=1800 ", "MAX_ZEIT=1 ")), "viel zu langsam")
+    assert time.monotonic() - at < 10
+
+
 def test_no_backup_on_the_pi_yet(mac):
     refused(mac.fetch(), "noch keine Sicherung")
 
@@ -369,6 +378,7 @@ def test_without_icloud_the_pi_is_not_even_asked(mac):
 def test_the_pi_gives_only_its_backups(mac):
     names = mac.on_the_pi(HOUR)
     (mac.outbox / "moss-secret.txt").write_text("x")
+    (mac.outbox / "moss-2026122\x1bT023000Z.db.gpg").write_text("x")  # the Mac would refuse the whole packet
     (mac.outbox / name(2 * HOUR)).symlink_to("/etc/passwd")
     done = subprocess.run(["/bin/sh", mac.folder / "abholen.sh"], capture_output=True, env={}, check=True, timeout=20)
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:

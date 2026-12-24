@@ -21,7 +21,7 @@ esac
 
 cd /var/lib/moss-ausgang
 set --
-for name in moss-????????T??????Z.db.gpg; do
+for name in moss-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.db.gpg; do
     # One made by hand (`sichern`) can be read only after the next night: it must not stop the others.
     if [ -f "$name" ] && [ ! -L "$name" ] && [ -r "$name" ]; then set -- "$@" "$name"; fi
 done

@@ -68,6 +68,7 @@ def ahead(engine: Engine | None) -> Thinking:
         judge=lambda conn, block, calendar, now: thinking.judge(conn, door, block, calendar, now),
         choose=thinking.choose,
         think_pick=lambda conn, pick, calendar, now: thinking.think_pick(conn, door, pick, calendar, now),
+        is_on=door is not None,
     )
 
 

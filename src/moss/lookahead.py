@@ -34,6 +34,7 @@ class Thinking(NamedTuple):
     judge: Callable[[sqlite3.Connection, Block, Calendar, int], Judged]
     choose: Callable[[sqlite3.Connection, Found, Sequence[Judged]], Choice]
     think_pick: Callable[[sqlite3.Connection, Pick, Calendar, int], Result]
+    is_on: bool = True  # without access to Claude nothing was missed, it was never asked for
 
 
 def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
@@ -89,6 +90,8 @@ class Lookahead:
             self._end(conn)
         if not self._is_missing:
             return tuple(self._rest), None
+        if not self._thinking.is_on:
+            return tuple(self._rest), "off"
         gap: Gap = "incomplete"
         if self._cause is not None and not self._has_worked:
             gap = _GAPS.get(self._cause, "incomplete")

@@ -416,7 +416,11 @@ SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: 
 # (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
 # Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
 WITHOUT_HOLD: dict[tuple[str, str], str] = {
-    ("__main__.py", "ahead"): "the outlook of the week reads the calendar and what is stored, never a message",
+    (
+        "__main__.py",
+        "ahead",
+    ): "the outlook of the week reads the calendar and stored entries; what may be stored has passed "
+    "the hold, but a name moss does not know yet can stand in a note that is a minute old (V9-R8)",
 }
 
 

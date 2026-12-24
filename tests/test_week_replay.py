@@ -5,7 +5,6 @@ Rows Z1 to Z5 of the plan. The expected week is written down by hand. 7 February
 
 import ast
 import io
-import os
 import runpy
 import sqlite3
 import subprocess
@@ -17,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_smoke import enrolled, run_admin, run_demo, run_moss
+from test_smoke import enrolled, env, run_admin, run_demo, run_moss
 
 from moss import __main__ as entry
 from moss import chat_plans, store
@@ -75,7 +74,7 @@ def replay(folder: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
         capture_output=True,
         timeout=30,
         cwd=folder,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8", "TMPDIR": str(folder)},
+        env=env(TMPDIR=str(folder)),
         check=False,
     )
 
@@ -87,6 +86,9 @@ def test_z2_the_script_takes_no_database_and_leaves_a_real_one_alone(tmp_path: P
         assert replay(real.parent, *args).returncode == 2
     done = replay(real.parent, "--dead-claude")
     assert (done.returncode, done.stderr) == (0, b"")
+    assert done.stdout.decode().startswith(
+        "Eine erfundene Woche. Auch die Ideen von Claude sind erfunden, niemand wird "
+    )
     assert done.stdout.decode().endswith("\n17 Nachrichten: Anna 10, Jonas 7\n")
     assert real.read_bytes() == before
     assert [p.name for p in real.parent.iterdir()] == [real.name]
@@ -140,6 +142,7 @@ def test_z3_the_outlook_uses_the_door_of_the_chat_or_none(monkeypatch: pytest.Mo
         ahead.judge(none, none, (), 0)
         ahead.think_pick(none, none, (), 0)
     assert got == [engine.door, engine.door, None, None]
+    assert (entry.ahead(engine).is_on, entry.ahead(None).is_on) == (True, False)
 
 
 # ---- Z4 --------------------------------------------------------------------------------------------------------------
@@ -179,6 +182,7 @@ def test_z4_the_sunday_evening_comes_without_a_door_and_without_a_release(tmp_pa
     week = start(path, "2027-02-07 18:30")
     assert week.startswith("Eure Woche, Mo 08.02. bis So 14.02.")
     assert week.count("Eure Woche") == 1  # Jonas is not at this terminal: nothing for him is printed here
+    assert "Claude ist nicht eingeschaltet" in week and "nicht alles durchdenken" not in week  # nothing ran at 17:00
     assert week.endswith("War diese Woche etwas Nützliches dabei? Antworte: nützlich oder nichts dabei.\n")
     assert start(path, "2027-02-07 18:31") == ""
 

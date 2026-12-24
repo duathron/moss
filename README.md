@@ -17,20 +17,31 @@ printf 'jonas\n' | uv run python -m moss.admin --db "$D/moss.db" add-member --ch
 uv run python scripts/memory_demo.py --db "$D/moss.db" --member 1
 ```
 
-The chat, ended with Ctrl-D. `Hilfe` lists what it understands; `zeig 1`, then `ja 1` plans the first proposal:
+The chat starts without a word and ends with Ctrl-D:
 
 ```sh
 uv run python -m moss --channel cli --db "$D/moss.db"
 ```
 
-A morning and a Sunday evening without waiting for them (`date -v` is the one of macOS), and a whole week of both
-parents in a few seconds:
+Type `Hilfe`, then `zeig 1` and `ja 1`, which plans the first proposal. Try `plane Sommerfest am 5. Juli` before
+`Hallo`: after moss has asked for a name, it takes nothing short for ten minutes.
+
+A morning and a Sunday evening without waiting for them, also ended with Ctrl-D (`date -v` is the one of macOS). Run
+each of them once and after `ja 1`: a briefing comes only once, and without a plan the morning has nothing to say. The
+morning is the day of the first step, 17 days after the proposals were made, so it is later than the Sunday:
 
 ```sh
 uv run python tests/run_at.py "$(date -v+17d '+%F 06:45')" --channel cli --db "$D/moss.db"
 uv run python tests/run_at.py "$(date -v+sun '+%F 18:00')" --channel cli --db "$D/moss.db"
+```
+
+A whole week of both parents in a few seconds. The week and the ideas of Claude in it are invented, nobody is asked:
+
+```sh
 uv run python scripts/week_replay.py
 ```
+
+For a second try take a new folder, for example `D=~/moss-probe-2`, and begin at `mkdir`.
 
 ## Principles
 

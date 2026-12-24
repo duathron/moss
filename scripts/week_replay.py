@@ -128,6 +128,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="week_replay")
     parser.add_argument("--dead-claude", action="store_true")
     args = parser.parse_args()
+    print("Eine erfundene Woche. Auch die Ideen von Claude sind erfunden, niemand wird gefragt.\n")
     with tempfile.TemporaryDirectory() as folder:  # only the owner may read it, as the store demands
         sent = replay(Path(folder), is_dead=args.dead_claude)
     each = Counter(who for who, _, _ in sent)

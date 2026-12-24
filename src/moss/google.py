@@ -55,11 +55,11 @@ BROWSER_SECONDS: Final = 2.0  # browsers open connections in advance and send no
 MAX_LINE: Final = 8192
 
 READERS: Final = ("reader", "writerWithoutPrivateAccess", "writer", "owner")  # who sees more than "busy"
-KINDS: Final = ("default", "birthday")
+KINDS: Final = ("default",)  # birthdays of Google are private there and stay out; moss keeps its own
 LIST_FIELDS: Final = "kind,nextPageToken,items(id,summary,summaryOverride)"
 EVENT_FIELDS: Final = (
     "kind,nextPageToken,accessRole,items(status,summary,start(date,dateTime),end(date,dateTime),visibility,eventType,"
-    "organizer(self),attendees(self,responseStatus))"
+    "guestsCanModify,organizer(self),attendees(self,responseStatus))"
 )
 
 NOT_REACHED: Final = "Google ist nicht erreichbar."
@@ -243,6 +243,8 @@ def _save(refresh: str) -> None:
             os.fsync(file.fileno())
         os.replace(new, folder / KEY_FILE)
     except OSError:
+        with contextlib.suppress(OSError):
+            new.unlink(missing_ok=True)
         raise CalendarError("Der Schlüssel ließ sich nicht speichern.") from None
 
 

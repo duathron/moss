@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import stat
@@ -157,7 +158,7 @@ def test_the_calendar_from_google_stands_in_the_briefing(world: Google) -> None:
     # exactly this is asked for: no description, no place, no name or address of a guest
     assert events[3].pop("fields") == [
         "kind,nextPageToken,accessRole,items(status,summary,start(date,dateTime),end(date,dateTime),visibility,"
-        "eventType,organizer(self),attendees(self,responseStatus))"
+        "eventType,guestsCanModify,organizer(self),attendees(self,responseStatus))"
     ]
     assert events[3] == {
         "singleEvents": ["true"],
@@ -165,8 +166,38 @@ def test_the_calendar_from_google_stands_in_the_briefing(world: Google) -> None:
         "timeMax": ["2027-04-19T00:00:00+02:00"],
         "maxAttendees": ["1"],
         "maxResults": ["2500"],
-        "eventTypes": ["default", "birthday"],
+        "eventTypes": ["default"],
     }
+
+
+def test_the_list_and_every_request_have_the_whole_form(world: Google) -> None:
+    world.events = {ADDRESS: []}
+    assert world.run("--show")[0] == 0
+    keys, listed = world.asked
+    assert keys[4] == {"Accept-Encoding": "identity", "Content-Type": "application/x-www-form-urlencoded"}
+    assert listed == (
+        "GET",
+        "www.googleapis.com",
+        "/calendar/v3/users/me/calendarList",
+        {
+            "minAccessRole": ["reader"],
+            "maxResults": ["250"],
+            "fields": ["kind,nextPageToken,items(id,summary,summaryOverride)"],
+        },
+        {"Accept-Encoding": "identity", "Authorization": f"Bearer {HOUR}"},
+    )
+
+
+def test_17_the_limit_is_for_all_pages_together(world: Google, monkeypatch: pytest.MonkeyPatch) -> None:
+    have(world)
+    pages = [page("A", nextPageToken="zwei"), page("B")]
+    size = sum(len(one.body) for one in pages)
+    for limit, code in ((size - 1, 4), (size, 0)):
+        replies = [Reply(200, KEYS), *pages]
+        monkeypatch.setattr(world, "reply", lambda host, path, replies=replies: replies.pop(0))
+        monkeypatch.setattr(google, "MAX_ANSWER", limit)
+        assert world.run("--read")[0] == code
+        assert world.titles() == (["Elterngespräch"] if code else ["A", "B"])
 
 
 def page(titles: str, **more: Any) -> Reply:
@@ -354,16 +385,49 @@ def test_21_the_login_stores_only_the_long_key(world: Google) -> None:
     assert json.loads(path.read_text()) == {"refresh_token": "1//neu-geheim"}
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert sorted(p.name for p in world.folder.iterdir()) == [google.CLIENT_FILE, google.KEY_FILE]
-    [(method, host, target, form, _)] = world.asked  # what had the wrong state was never sent to Google
-    assert (method, host, target, form["code"]) == ("POST", google.AUTH_HOST, "/token", [CODE])
     query = dict(urllib.parse.parse_qsl(told[0].partition("?")[2]))
     assert told[0].startswith("https://accounts.google.com/o/oauth2/v2/auth?")
-    assert (query["scope"], query["code_challenge_method"]) == (google.SCOPE, "S256")
-    assert query["redirect_uri"].startswith("http://127.0.0.1:") and form["redirect_uri"] == [query["redirect_uri"]]
+    back, state = query["redirect_uri"], query["state"]
+    assert re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", back) and len(state) >= 43
+    assert query == {
+        "client_id": "1-x.apps.example",
+        "redirect_uri": back,
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly",
+        "code_challenge": query["code_challenge"],
+        "code_challenge_method": "S256",
+        "state": state,
+        "access_type": "offline",
+        "prompt": "consent select_account",
+    }
+    [(method, host, target, form, _)] = world.asked  # what had the wrong state was never sent to Google
+    assert (method, host, target) == ("POST", google.AUTH_HOST, "/token")
+    assert form == {
+        "client_id": ["1-x.apps.example"],
+        "client_secret": ["client-geheim"],
+        "grant_type": ["authorization_code"],
+        "code": [CODE],
+        "code_verifier": form["code_verifier"],
+        "redirect_uri": [back],
+    }
 
     digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
     assert base64.urlsafe_b64encode(digest).decode() == query["code_challenge"] + "="
     assert not any(secret in told[0] for secret in (*SECRETS, form["code_verifier"][0]))
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_a_save_that_fails_leaves_the_old_key_and_no_copy(
+    world: Google, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    def full(*args: object) -> None:
+        raise OSError
+
+    monkeypatch.setattr(google.os, step, full)
+    with pytest.raises(google.CalendarError, match="nicht speichern"):
+        google._save("1//neu-geheim")
+    assert stored(world) == REFRESH
+    assert sorted(p.name for p in world.folder.iterdir()) == [google.CLIENT_FILE, google.KEY_FILE]
 
 
 @pytest.mark.parametrize(
@@ -420,6 +484,8 @@ def test_the_login_through_the_command_with_a_fixed_port(world: Google, monkeypa
     assert code == 0 and f"redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}&" in out
     assert out.endswith(
         "Angemeldet, nur zum Lesen.\nGoogle beendet diese Anmeldung nach 7 Tagen. Siehe docs/calendar.md.\n"
+        "Prüfe mit --show: Stehen dort deine eigenen Kalender, war es das falsche Konto. Dann bei Google den Zugriff "
+        "entfernen (myaccount.google.com/connections), ~/.config/moss/google-token.json löschen und neu anmelden.\n"
     )
     assert stored(world) == "1//neu-geheim" and not any(one in out for one in (*SECRETS, "neu-geheim"))
 

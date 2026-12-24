@@ -366,12 +366,24 @@ def test_13_private_and_the_kinds_that_are_no_appointment(family: Family) -> Non
     outside += [
         {"eventType": kind} for kind in ("focusTime", "outOfOffice", "workingLocation", "fromGmail", "somethingNew")
     ]
-    inside = [{}, {"visibility": "public"}, {"eventType": "birthday"}]
+    inside = [{}, {"visibility": "public"}]
     events = [on(f"{MADE_UP} {n}", "2027-02-22", **more) for n, more in enumerate(outside)]
     events += [on(f"Termin {n}", "2027-02-22", **more) for n, more in enumerate(inside)]
     family.have(familie=(None, [*events, {"id": "x", "status": "cancelled"}]))
-    assert family.titles() == [f"Termin {n}" for n in range(3)]
+    assert family.titles() == [f"Termin {n}" for n in range(2)]
     assert not family.in_file(MADE_UP)
+
+
+# as Google's page on the kinds of events describes it: private, free, all day, every year
+BIRTHDAY = {"eventType": "birthday", "visibility": "private", "transparency": "transparent"}
+
+
+def test_13_birthdays_of_google_stay_out_and_one_written_by_hand_is_in(family: Family) -> None:
+    fest = [whole(MADE_UP, "2027-02-22", "2027-02-23", **BIRTHDAY)]
+    fest.append(whole(MADE_UP, "2027-02-22", "2027-02-23", eventType="birthday"))
+    family.have(familie=(None, [*fest, whole("Oma Geburtstag", "2027-02-22", "2027-02-23")]))
+    assert family.titles() == ["Oma Geburtstag"]
+    assert "„Oma Geburtstag“" in family.briefing("2027-02-22 06:45")[M1]
 
 
 def test_14_description_place_and_guests_are_not_stored(family: Family) -> None:
@@ -397,6 +409,9 @@ INVITED = {"organizer": {"email": "x@example.org"}}
         ({"organizer": {"self": "true"}}, False),
         ({"organizer": None}, False),
         ({"attendees": "x"}, False),
+        ({"guestsCanModify": False}, True),
+        ({"guestsCanModify": True}, False),  # a guest could write the title
+        ({"guestsCanModify": "true"}, False),
     ],
 )
 def test_an_invitation_from_outside_and_what_was_declined_stay_out(family: Family, more: Event, is_in: bool) -> None:

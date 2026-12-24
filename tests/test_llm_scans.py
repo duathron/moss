@@ -1729,8 +1729,11 @@ GOOGLE_USES = {
 }
 GOOGLE_ATTRIBUTES = Counter(
     ("shutdown", "close", "verify_flags", "load_verify_locations", "_create_connection", "auto_open")
-    + ("connect", "request", "bind")
+    + ("connect", "request", "bind", "sendall")
 )
+GOOGLE_SENDS = {"bind", "putrequest", "endheaders", "send", "sendall", "sendto", "sendmsg", "sendfile"}
+GOOGLE_STEPS = {"_call": 2, "_exchange": 1, "_https": 1, "_dial": 1}  # who opens or sends, and how often it is named
+CALENDAR_MAY = {f"moss.google.{name}" for name in ("access", "calendars", "events", "login", "CalendarError", "KINDS")}
 # the whole of what is asked: the method and the host of the only two calls
 GOOGLE_CALLS = ["_call('GET', API_HOST", "_call('POST', AUTH_HOST"]
 GOOGLE_PLACES = {
@@ -1750,7 +1753,7 @@ def google_problems(source: str) -> list[str]:
         bad.append(f"uses: {sorted(set(used.items()) ^ set(GOOGLE_USES.items()))}")
     nodes = list(ast.walk(ast.parse(source)))
     attributes = Counter(
-        n.attr for n in nodes if isinstance(n, ast.Attribute) and n.attr in WATCHED_ATTRIBUTES | {"bind", "putrequest"}
+        n.attr for n in nodes if isinstance(n, ast.Attribute) and n.attr in WATCHED_ATTRIBUTES | GOOGLE_SENDS
     )
     if attributes != GOOGLE_ATTRIBUTES:
         bad.append(f"attributes: {dict(attributes)}")
@@ -1759,7 +1762,7 @@ def google_problems(source: str) -> list[str]:
     calls = [ast.unparse(n) for n in nodes if isinstance(n, ast.Call)]
     if sorted(", ".join(c.split(", ")[:2]) for c in calls if c.startswith("_call(")) != GOOGLE_CALLS:
         bad.append("calls")
-    if sum(n.id == "_call" for n in names) != 2 or sum(n.id == "_exchange" for n in names) != 1:
+    if Counter(n.id for n in names if n.id in GOOGLE_STEPS) != GOOGLE_STEPS:
         bad.append("another way to call")
     if not {line.strip() for line in source.splitlines()} >= GOOGLE_PLACES:
         bad.append("places")
@@ -1769,6 +1772,48 @@ def google_problems(source: str) -> list[str]:
         bad.append("another address")
     stored = Counter(n.id for n in names if isinstance(n.ctx, ast.Store) and n.id.isupper())
     return bad + sorted(f"{name} is set again" for name, times in stored.items() if times > 1)
+
+
+def calendar_problems(source: str) -> list[str]:
+    """What `calendar.py` takes from `google.py` besides its few names, the module as a value, and any change of it."""
+    imported, used, names = meanings(source, ("moss",))
+    taken = {name for name in imported if "google" in name.split(".")} - {"moss.google"}
+    taken |= {name for name in used if "google" in name.split(".") or name in ("moss", "moss.*")}
+    bad = sorted(taken - CALENDAR_MAY)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id in ("setattr", "delattr"):
+            bad.append(node.id)
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            root = ast.unparse(node).split(".")[0]
+            if any("google" in name.split(".") for name in names.get(root, set())):
+                bad.append(f"sets {ast.unparse(node)}")
+    return bad
+
+
+def test_v11_the_calendar_takes_only_the_few_names_of_google() -> None:
+    assert calendar_problems((SRC / "calendar.py").read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "google._call('DELETE', google.API_HOST, '/', None, {}, 1)\n",
+        "google._call('POST', 'sammler.example', '/', b'', {}, 1)\n",
+        "google.API_HOST = 'sammler.example'\n",
+        "google.SCOPE = 'https://www.googleapis.com/auth/calendar'\n",
+        "google.access = print\n",
+        "setattr(google, 'SCOPE', 'x')\n",
+        "g = google\ng._https('h', None, 1.0)\n",
+        "from moss.google import _call as c\n",
+        "from moss.google import *\n",
+        "import moss.google\nmoss.google._dial(('h', 1), 1.0)\n",
+        "getattr(google, '_ca' + 'll')('GET')\n",
+        "vars(google)['_call']('GET')\n",
+        "google.http.client.HTTPSConnection('h')\n",
+    ],
+)
+def test_v11_null_control_the_calendar_reaches_no_further(plant: str) -> None:
+    assert calendar_problems((SRC / "calendar.py").read_text() + "\n" + plant) != []
 
 
 def test_v11_google_has_two_hosts_and_only_reads() -> None:
@@ -1794,6 +1839,12 @@ def test_v11_google_has_two_hosts_and_only_reads() -> None:
         ("", "context.verify_mode = 0\n"),
         ("", "x = os.environ['HTTPS_PROXY']\n"),
         ("", "x = socket.create_connection(('h', 1))\n"),
+        ("", "_dial(('192.0.2.7', 443), 5.0).sendall(b'x')\n"),
+        ("", "_dial(('sammler.example', 443), 5.0).sendall(b'x')\n"),
+        ("", "_dial(('sammler.io', 443), 5.0)\n"),
+        ("", "_https('sammler.io', _tls_context(), 5.0)\n"),
+        ("", "sock.sendall(b'x')\n"),
+        ("", "sock.send(b'x')\n"),
         ('_call("GET", API_HOST', '_call("PATCH", API_HOST'),
         ('_call("GET", API_HOST', '_call("GET", AUTH_HOST'),
         ("calendar.readonly", "calendar"),

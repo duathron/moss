@@ -14,7 +14,8 @@ Always with `-m`: started as a file it would stand in front of Python's own `cal
 - Of an event moss keeps the title, the days and the time. Description, place and guests are never looked at. What is
   marked as private, and focus time, absence and place of work, is left out.
 - An event must have been written in this calendar. An invitation from outside stays out, also an accepted one: who
-  invites can set the answer himself. So does what this calendar has declined. That is decided here and kept nowhere.
+  invites can set the answer himself. So does what this calendar has declined, and what guests may change. That is
+  decided here and kept nowhere.
 - A run replaces everything of a calendar at once, and only if the whole answer could be read.
 - The output of `--read` has numbers and fixed sentences only: the name of a calendar is often an e-mail address.
 
@@ -43,6 +44,7 @@ from moss.thinking import AHEAD, HALF_YEAR, entry_title
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
 NO_TITLE: Final = "Termin ohne Titel"
+KEY_PLACE: Final = "~/.config/moss/google-token.json"
 NIGHT_ENDS: Final = time(6)  # what ends later than this on the next day is a second day
 STAYS_TEXT: Final = (
     "Vorschläge und Fragen, die aus diesen Terminen schon entstanden sind, bleiben. "
@@ -50,7 +52,8 @@ STAYS_TEXT: Final = (
 )
 # Lists of what is let in: a kind that Google invents tomorrow stays out.
 _OPEN: Final = ("default", "public")
-# Not what Gmail makes out of a mail either: anybody can send one, and Google does not say whose event that is.
+# No birthdays of Google, and not what Gmail makes out of a mail: anybody can send one, and Google does not say whose
+# event that is.
 _KINDS: Final = google.KINDS
 
 
@@ -123,10 +126,15 @@ def _moment(value: str) -> datetime:
 
 
 def _is_from_outside(item: dict[str, Any]) -> bool:
-    """An invitation of somebody else, or one this calendar has declined. `self` means the calendar, not the account
-    that reads it: what a parent writes in the shared calendar has it, whoever wrote it."""
+    """An invitation of somebody else, one this calendar has declined, or one whose guests may write the title.
+
+    `self` means the calendar, not the account that reads it: what a parent writes in the shared calendar has it.
+    """
     organizer, guests = item.get("organizer"), item.get("attendees", [])
     if not isinstance(organizer, dict) or organizer.get("self") is not True:
+        return True
+    # A missing one counts as no, Google's default. Whether a partial answer leaves a default out is not documented.
+    if item.get("guestsCanModify", False) is not False:
         return True
     if not isinstance(guests, list) or not all(isinstance(guest, dict) for guest in guests):
         return True
@@ -263,6 +271,10 @@ def login(port: int) -> None:
     print("Angemeldet, nur zum Lesen.")
     if days is not None:
         print(f"Google beendet diese Anmeldung nach {days} Tagen. Siehe docs/calendar.md.")
+    print(
+        "Prüfe mit --show: Stehen dort deine eigenen Kalender, war es das falsche Konto. Dann bei Google den Zugriff "
+        f"entfernen (myaccount.google.com/connections), {KEY_PLACE} löschen und neu anmelden."
+    )
 
 
 def _port(value: str) -> int:

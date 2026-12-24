@@ -1114,9 +1114,9 @@ def merged(entries: Iterable[CalendarEntry], today: date) -> list[Event]:
     """Calendar entries as things to think about, the next day first. What is over is left out.
 
     The same title on days in a row is one period. The same title at least three times in the same distance is one
-    series, on one weekday or on several; its day is the next one. Everything else stays single, also two days on which
-    the Kita is closed. Entries of the last half year belong into `entries`: they show that the last dates of a course
-    are still the course, so a rejected one stays rejected.
+    series, on one weekday or on several; its day is the next one. So are periods of the same length. Everything else
+    stays single, also two days on which the Kita is closed. Entries of the last half year belong into `entries`: they
+    show that the last dates of a course are still the course, so a rejected one stays rejected.
     """
     groups: dict[str, list[CalendarEntry]] = {}
     for entry in entries:
@@ -1138,6 +1138,14 @@ def merged(entries: Iterable[CalendarEntry], today: date) -> list[Event]:
             every = rows[0][1] if len(rows) == 1 else None
             events.append(Event(min(ahead), None, title, len(ahead), every, series=True))
         rest = _in_a_row(span for span in spans if span[0] not in series or span[0] != span[1])
+        for length in sorted({b - a for a, b in rest if a != b}):
+            starts = [a for a, b in rest if b - a == length]
+            rows = [row for n in range(7) if (row := _grid([d for d in starts if d.weekday() == n]))[0]]
+            rows = rows or [row for row in [_grid(starts)] if row[0]]
+            if ahead := [d for days, _ in rows for d in days if d >= today]:
+                every = rows[0][1] if len(rows) == 1 else None
+                events.append(Event(min(ahead), min(ahead) + length, title, len(ahead), every, series=True))
+                rest = [(a, b) for a, b in rest if a not in ahead]
         events += [Event(a, None if a == b else b, title) for a, b in rest if b >= today]
     return sorted(events, key=lambda e: e.day)
 

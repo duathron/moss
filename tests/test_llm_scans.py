@@ -302,6 +302,7 @@ DYNAMIC_BUILTINS = {"__import__", "__builtins__", "eval", "exec"}
 # (`tier.py`, `eval_git.py`) and load their sibling files (`eval_llm.py`); none may open a connection.
 MAY_USE = {
     "claude.py": {"http", "ssl", "socket"},  # `transport_problems` says which parts of them
+    "channels/signal.py": {"socket"},  # `test_signal_opens_only_a_socket_file` says which parts of it
     "leakcheck.py": {"subprocess"},
     "scripts/tier.py": {"subprocess"},
     "scripts/eval_git.py": {"subprocess"},
@@ -317,6 +318,8 @@ MAY_NAME = {
         "multiprocessing.connection.Connection": 1,  # only as the type of the pipe's end
         "multiprocessing.get_context": 1,
     },
+    # starts `gpg`, and `starts_only_gpg` says that it starts nothing else
+    "backup.py": {"subprocess": 0, "subprocess.run": 1, "subprocess.TimeoutExpired": 1},
     # looks how every loaded module of moss was loaded
     "access.py": {"sys.modules.items": 1},
     # loads its sibling `eval_filter.py` from its path
@@ -531,10 +534,69 @@ S1_PLANTS = (
 def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
-    may = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}}.get(rel, set())
+    allowed = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}, "channels/signal.py": {"socket"}}
+    may = allowed.get(rel, set())
+    # one more plain import of what it already has is no second start; `starts_only_gpg` looks at the start itself
+    same = {"import subprocess\n", "from subprocess import run\n"} if rel == "backup.py" else set()
     for name, plant in S1_PLANTS:
         found = reaches_around(real, rel, plant)
-        assert (name in found) is (name not in may), (plant, found)
+        assert (name in found) is (name not in may and plant not in same), (plant, found)
+
+
+def starts_only_gpg(source: str) -> bool:
+    """The one start of a program is `[program, ...]`, and `program` is only ever a place out of `GPG_PLACES`."""
+    tree = ast.parse(source)
+    starts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func).startswith("subprocess")]
+    lines = source.splitlines()
+    stored = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    return (
+        [ast.unparse(s.args[0]) for s in starts] == ["[program, *options, *args]"]
+        and {k.arg for k in starts[0].keywords} == {"input", "capture_output", "timeout", "check"}
+        and (stored.count("program"), stored.count("GPG_PLACES")) == (1, 1)
+        and "    program = next((place for place in GPG_PLACES if os.access(place, os.X_OK)), None)" in lines
+        and any(line.startswith('GPG_PLACES: Final = ("/opt/homebrew/bin/gpg", "/usr/bin/gpg")  #') for line in lines)
+    )
+
+
+def test_s1_the_backup_starts_gpg_and_nothing_else() -> None:
+    real = (SRC / "backup.py").read_text()
+    assert starts_only_gpg(real)
+    for old, new in (
+        ("[program, *options", "['/usr/bin/curl', *options"),
+        ('"/usr/bin/gpg")', '"/usr/bin/curl")'),
+        ("    options = [", "    program = '/usr/bin/curl'\n    options = ["),
+        ("input=data,", "input=data, executable='/usr/bin/curl',"),
+    ):
+        assert real.count(old) == 1
+        assert not starts_only_gpg(real.replace(old, new)), new
+
+
+# One socket is made, for a file (AF_UNIX): with it `connect` takes a path and never an internet address. The other two
+# `socket.socket` are the types of the two signatures.
+SIGNAL_SOCKET = {"socket.AF_UNIX": 1, "socket.socket": 3}
+
+
+def signal_sockets(source: str) -> bool:
+    imported, used = reached(source, ("moss", "channels"))
+    whole = {name for name in imported if name.split(".")[0] == "socket"} == {"socket"}
+    return whole and {name: n for name, n in used.items() if name.split(".")[0] == "socket"} == SIGNAL_SOCKET
+
+
+def test_signal_opens_only_a_socket_file() -> None:
+    real = (SRC / "channels" / "signal.py").read_text()
+    assert signal_sockets(real)
+    for plant in (
+        "x = socket.socket()\n",
+        "x = socket.socket(socket.AF_INET)\n",
+        "x = socket.create_connection(('h', 1))\n",
+        "x = socket.getaddrinfo('h', 1)\n",
+        "x = getattr(socket, 'AF_' + 'INET')\n",
+        "s = socket\n",
+        "from socket import AF_INET\n",
+        "from socket import create_connection as c\n",
+    ):
+        assert not signal_sockets(real + "\n" + plant), plant
+    assert not signal_sockets(real.replace("socket.AF_UNIX", "socket.AF_INET"))
 
 
 def test_s1_the_plants_are_all_there() -> None:

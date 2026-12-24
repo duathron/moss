@@ -50,10 +50,25 @@ def test_add_member_prints_id_and_stores(db: Path) -> None:
     assert stat.S_IMODE(os.stat(db).st_mode) == 0o600
 
 
+SIGNAL_ID = "0a1b2c3d-0000-4000-8000-00000000000a"
+
+
 def test_add_member_signal_channel(db: Path) -> None:
-    r = add(db, b"+49000000001\n", channel="signal")
+    r = add(db, f"{SIGNAL_ID}\n".encode(), channel="signal")
     assert (r.returncode, r.stdout) == (0, b"member 1\n")
-    assert addresses(db) == [("signal", "+49000000001")]
+    assert addresses(db) == [("signal", SIGNAL_ID)]
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    ["+49000000001", "Mika Muster", "muster.01", "u:muster.01", SIGNAL_ID.upper(), f"PNI:{SIGNAL_ID}", SIGNAL_ID[:-1]],
+)
+def test_a_signal_member_needs_the_fixed_identifier(db: Path, wrong: str) -> None:
+    r = add(db, f"{wrong}\n".encode(), channel="signal")
+    assert (r.returncode, r.stdout, r.stderr) == (4, b"", f"moss-admin: {admin.NOT_SIGNAL}\n".encode())
+    assert wrong.encode() not in r.stderr
+    assert not db.exists()
+    assert add(db, f"{wrong}\n".encode()).returncode == 0  # only the channel `signal` asks for it
 
 
 def test_address_is_never_read_from_argv(db: Path) -> None:

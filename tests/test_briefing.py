@@ -464,7 +464,6 @@ def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> No
         "Guten Morgen. Heute, Di 23.02.:\nTermin: „Waldtag“\nTermin: 15:30 „Elterngespräch“"
     )
     assert "Di 23.02. „Waldtag“\nDi 23.02. 15:30 „Elterngespräch“\n" in weekly(world, M1, "02-21", appointments=found)
-    assert briefing.appointments(world.conn, M1, d("02-22"), d("02-28")) == ()  # until part V11
 
 
 def test_x6_no_value_shows_its_content(world: World) -> None:

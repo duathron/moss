@@ -26,7 +26,7 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli} --db DB [--llm {claude}]\n"
+USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo]\n"
 
 
 HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one
@@ -116,9 +116,9 @@ def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
         ([], b"moss: error: the following arguments are required: --channel, --db\n"),
         (
             ["--channel", "telegram"],
-            b"moss: error: argument --channel: invalid choice: 'telegram' (choose from 'cli')\n",
+            b"moss: error: argument --channel: invalid choice: 'telegram' (choose from 'cli', 'signal')\n",
         ),
-        (["--channel", "x"], b"moss: error: argument --channel: invalid choice: 'x' (choose from 'cli')\n"),
+        (["--channel", "x"], b"moss: error: argument --channel: invalid choice: 'x' (choose from 'cli', 'signal')\n"),
         (["--channel", "cli", "extra"], b"moss: error: the following arguments are required: --db\n"),
     ],
 )
@@ -130,7 +130,7 @@ def test_h10_bad_args(args: list[str], error: bytes) -> None:
 def test_h11_channel_choices_pinned() -> None:
     actions = [a for a in build_parser()._actions if a.dest == "channel"]
     assert len(actions) == 1
-    assert list(actions[0].choices) == ["cli"]
+    assert list(actions[0].choices) == ["cli", "signal"]
     assert actions[0].required is True
     assert isinstance(actions[0], argparse._StoreAction)
 
@@ -437,6 +437,33 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     assert "Verworfen. Es wurde nichts gespeichert." in out
     assert "Gespeichert" not in out
     assert rows == []
+
+
+def test_the_sample_calendar_of_the_readme(tmp_path: Path) -> None:
+    """Allowed, read and in the briefing, each time through the real command."""
+    db = ["--db", str(db_path(tmp_path))]
+    run_admin([*db, "add-member", "--channel", "cli", "--role", "parent"], b"local\n")
+    sample = ["--file", str(Path(__file__).parents[1] / "scripts" / "calendar_muster.json")]
+
+    def run_calendar(*args: str) -> str:
+        p = subprocess.run(
+            [sys.executable, RUN_AT, "2027-02-21 17:00", "calendar", *db, *sample, *args],
+            input=b"ja\n",
+            capture_output=True,
+            timeout=30,
+            env=env(),
+            check=False,
+        )
+        assert (p.returncode, p.stderr) == (0, b"")
+        return p.stdout.decode()
+
+    assert "3 „Arbeit“: wird nicht gelesen\n" in run_calendar("--show")
+    run_calendar("--allow", "1", "--for", "both")
+    run_calendar("--allow", "2", "--for", "1")
+    assert run_calendar("--read") == "Kalender 1: 12 Termine\nKalender 2: 2 Termine\n"
+    bare = [sys.executable, "-m", "moss.calendar", *db, "--forget", "2"]
+    p = subprocess.run(bare, input=b"", capture_output=True, timeout=30, env=env(), check=False)
+    assert p.stdout.decode().startswith("Kalender 2: vergessen, mit allen Terminen\n")
 
 
 def run_demo(path: str, member: int) -> subprocess.CompletedProcess[bytes]:

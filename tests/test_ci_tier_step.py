@@ -6,9 +6,9 @@ The whole step is compared with ONE golden literal: any edit of the step (an app
 The step runs main's tier.py under `python3 -I -` with `set -o pipefail`, from the full ref
 `refs/remotes/origin/main` (a short name `origin/main` can be shadowed by a tag; the base branch is author-chosen,
 so main is hard-coded). Beside the literal, the pins cover what it cannot: one step named `tier`, the jobs
-`check` and `pi`, the daily schedule, no `continue-on-error`/`|| true` anywhere, nothing at workflow level that reaches
-every job (`env`, `defaults`, wider permissions), no `pull_request_target`, the order (after checkout,
-before setup-uv) and the `edited` trigger.
+`check` and `pi`, the whole job `pi`, the daily schedule, no `continue-on-error`/`|| true` anywhere, nothing at
+workflow level that reaches every job (`env`, `defaults`, wider permissions), no `pull_request_target`, the order
+(after checkout, before setup-uv) and the `edited` trigger.
 A behaviour witness runs the step's real `run:` block in a git fixture with a tag named `origin/main`.
 """
 
@@ -80,6 +80,21 @@ GOLDEN_STEP = "\n".join(
     ]
 )
 
+# The whole job `pi`, the last one of the file: GitHub counts a skipped required job as success.
+GOLDEN_PI = """  pi:
+    name: pi
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: programs from Homebrew
+        run: /home/linuxbrew/.linuxbrew/bin/brew install signal-cli python@3.14
+      - name: set up the Pi and try its services
+        run: sudo /home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 tests/pi_system.py --ci
+"""
+
 # The run block of the step before the tag fix (short ref `origin/$BASE_REF`), the null control of the witness.
 PRE_FIX_RUN = r"""set -o pipefail
 git -c core.fsmonitor=false show "origin/$BASE_REF:scripts/tier.py" | python3 -I - "origin/$BASE_REF" --declared-from-env PR_BODY | tee -a "$GITHUB_STEP_SUMMARY"
@@ -114,6 +129,7 @@ def failed_pins(text: str) -> set[str]:
         "golden step": tier_step(text) == GOLDEN_STEP,
         "one tier step": lines.count(STEP_HEAD) == 1,
         "the jobs": jobs_at >= 0 and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  pi:"],
+        "golden pi job": text.partition("\n  pi:\n")[2] == GOLDEN_PI.removeprefix("  pi:\n"),
         "no continue-on-error": "continue-on-error" not in text,
         "no || true": "|| true" not in text,
         "after checkout, before setup-uv": None not in (head, checkout, setup_uv) and checkout < head < setup_uv,
@@ -195,6 +211,8 @@ MUTANTS = [
         "permissions:\n  contents: write\n",
         "permissions contents read",
     ),
+    ("pi job skipped", "    name: pi\n", "    name: pi\n    if: false\n", "golden pi job"),
+    ("pi run line emptied", GOLDEN_PI.splitlines()[-1], '        run: ""', "golden pi job"),
 ]
 
 

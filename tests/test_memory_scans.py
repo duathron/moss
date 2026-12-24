@@ -28,7 +28,7 @@ HOMES: dict[str, set[tuple[str, str]]] = {
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
-TABLES += ("person_member", "asking", "asked_topic")
+TABLES += ("person_member", "asking", "asked_topic", "calendar", "appointment")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
 SQL_HOMES = {"store.py", "memory.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}

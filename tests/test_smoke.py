@@ -439,6 +439,33 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     assert rows == []
 
 
+def test_the_sample_calendar_of_the_readme(tmp_path: Path) -> None:
+    """Allowed, read and in the briefing, each time through the real command."""
+    db = ["--db", str(db_path(tmp_path))]
+    run_admin([*db, "add-member", "--channel", "cli", "--role", "parent"], b"local\n")
+    sample = ["--file", str(Path(__file__).parents[1] / "scripts" / "calendar_muster.json")]
+
+    def run_calendar(*args: str) -> str:
+        p = subprocess.run(
+            [sys.executable, RUN_AT, "2027-02-21 17:00", "calendar", *db, *sample, *args],
+            input=b"ja\n",
+            capture_output=True,
+            timeout=30,
+            env=env(),
+            check=False,
+        )
+        assert (p.returncode, p.stderr) == (0, b"")
+        return p.stdout.decode()
+
+    assert "3 „Arbeit“: wird nicht gelesen\n" in run_calendar("--show")
+    run_calendar("--allow", "1", "--for", "both")
+    run_calendar("--allow", "2", "--for", "1")
+    assert run_calendar("--read") == "Kalender 1: 12 Termine\nKalender 2: 2 Termine\n"
+    bare = [sys.executable, "-m", "moss.calendar", *db, "--forget", "2"]
+    p = subprocess.run(bare, input=b"", capture_output=True, timeout=30, env=env(), check=False)
+    assert p.stdout.decode().startswith("Kalender 2: vergessen, mit allen Terminen\n")
+
+
 def run_demo(path: str, member: int) -> subprocess.CompletedProcess[bytes]:
     script = Path(__file__).parents[1] / "scripts" / "memory_demo.py"
     return subprocess.run(

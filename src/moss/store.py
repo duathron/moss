@@ -10,7 +10,8 @@ import logging
 import os
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 from typing import Final, Literal
@@ -271,6 +272,23 @@ BEGIN
   UPDATE asking SET about = NEW.id WHERE about = OLD.replaces;
   UPDATE OR IGNORE asked_topic SET about = NEW.id WHERE about = OLD.replaces;
 END""",
+    ),
+    (  # the calendars moss may read, and what stands in them (part V11). A calendar nobody allowed has no row at all
+        # `member_id`: only this parent sees it; NULL: it was allowed for both
+        """CREATE TABLE calendar (
+  id INTEGER PRIMARY KEY CHECK (id >= 1),
+  source_id TEXT NOT NULL UNIQUE CHECK (length(source_id) BETWEEN 1 AND 1024),
+  member_id INTEGER REFERENCES member(id),
+  read_at INTEGER CHECK (read_at IS NULL OR read_at BETWEEN 0 AND 253402300799),
+  problem TEXT CHECK (problem IS NULL OR problem IN ('login', 'unreadable'))
+) STRICT""",
+        f"""CREATE TABLE appointment (
+  calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  last_day TEXT CHECK (last_day IS NULL OR ({_is_day("last_day")} AND last_day > day)),
+  at TEXT CHECK (at IS NULL OR (octet_length(at) = 5 AND at GLOB '[0-2][0-9]:[0-5][0-9]' AND at < '24')),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100)
+) STRICT""",
     ),
 )
 
@@ -617,3 +635,141 @@ def set_topic_state(conn: sqlite3.Connection, state: TopicState) -> None:
         "returned_at = excluded.returned_at",
         astuple(state),
     )
+
+
+# ---- the calendars (part V11) ------------------------------------------------------------------------------------
+
+type AppointmentRow = tuple[str, str | None, str | None, str]  # day, last day if it is another one, time, title
+
+
+@dataclass(frozen=True, repr=False)
+class Calendar:
+    """One that moss may read. `source_id` is often an e-mail address: it belongs in no log and no output."""
+
+    id: int
+    source_id: str
+    member_id: int | None  # None: for both
+    read_at: int | None  # the last time that worked
+    problem: Literal["login", "unreadable"] | None  # of the last time, if it did not work
+
+
+@contextmanager
+def _writing(conn: sqlite3.Connection) -> Iterator[None]:
+    """All of it or nothing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:  # after some errors (a full disk) SQLite has already undone everything itself
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _mark_scrub(conn: sqlite3.Connection) -> None:
+    """In the transaction that deletes, with a new value every time: see `scrub`."""
+    conn.execute(
+        "INSERT INTO app_meta (key, value) VALUES (?, CAST(abs(random() / 2) AS TEXT)) "
+        "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (SCRUB_DUE,),
+    )
+
+
+def calendars(conn: sqlite3.Connection) -> tuple[Calendar, ...]:
+    rows = conn.execute("SELECT id, source_id, member_id, read_at, problem FROM calendar ORDER BY id")
+    return tuple(Calendar(*row) for row in rows)
+
+
+def allow_calendar(conn: sqlite3.Connection, number: int, source_id: str, member_id: int | None) -> None:
+    """From now on moss reads it. One that is allowed already keeps its number and changes only who sees it."""
+    conn.execute(
+        "INSERT INTO calendar (id, source_id, member_id) VALUES (?, ?, ?) "
+        "ON CONFLICT (source_id) DO UPDATE SET member_id = excluded.member_id",
+        (number, source_id, member_id),
+    )
+
+
+def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:
+    """Delete it with all its appointments, also from the bytes of the file. False: there is none."""
+    with _writing(conn):
+        if conn.execute("DELETE FROM calendar WHERE id = ?", (number,)).rowcount == 0:
+            return False
+        _mark_scrub(conn)
+    scrub(conn)
+    return True
+
+
+def replace_appointments(
+    conn: sqlite3.Connection, calendar: Calendar, found: Collection[AppointmentRow], now: int
+) -> None:
+    """What was read takes the place of everything that was there. Nothing happens if it was forgotten meanwhile."""
+    with _writing(conn):
+        # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
+        done = conn.execute(
+            "UPDATE calendar SET read_at = ?, problem = NULL WHERE id = ? AND source_id = ?",
+            (now, calendar.id, calendar.source_id),
+        )
+        if done.rowcount == 0:
+            return
+        old = conn.execute("SELECT day, last_day, at, title FROM appointment WHERE calendar_id = ?", (calendar.id,))
+        gone = set(old.fetchall()) - set(found)
+        conn.execute("DELETE FROM appointment WHERE calendar_id = ?", (calendar.id,))
+        conn.executemany(
+            "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)",
+            [(calendar.id, *row) for row in dict.fromkeys(found)],
+        )
+        if gone:
+            _mark_scrub(conn)
+    if gone:
+        scrub(conn)
+
+
+def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
+    """What is stored from the own calendar of a parent who is no longer active. The calendar itself stays allowed."""
+    with _writing(conn):
+        gone = conn.execute(
+            "DELETE FROM appointment WHERE calendar_id IN "
+            "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
+        ).rowcount
+        if gone:
+            _mark_scrub(conn)
+    if gone:
+        scrub(conn)
+
+
+def set_calendar_problem(conn: sqlite3.Connection, calendar: Calendar, problem: Literal["login", "unreadable"]) -> None:
+    """It could not be read. What was read before stays."""
+    conn.execute(
+        "UPDATE calendar SET problem = ? WHERE id = ? AND source_id = ?", (problem, calendar.id, calendar.source_id)
+    )
+
+
+def appointments(conn: sqlite3.Connection, member_id: int, first: str, last: str) -> tuple[AppointmentRow, ...]:
+    """What this person may see of these days, also what began before them. Each one once."""
+    rows = conn.execute(
+        "SELECT DISTINCT a.day, a.last_day, a.at, a.title FROM appointment a JOIN calendar c ON c.id = a.calendar_id "
+        "WHERE a.day <= :last AND ifnull(a.last_day, a.day) >= :first "
+        "AND (c.member_id IS NULL OR c.member_id = :member) "
+        "ORDER BY a.day, a.at, a.title, a.last_day",
+        {"first": first, "last": last, "member": member_id},
+    )
+    return tuple(rows.fetchall())
+
+
+def shared_appointments(conn: sqlite3.Connection, first: str, last: str) -> tuple[AppointmentRow, ...]:
+    """What both parents know of: in a calendar for both, or the same in the own calendars of two active parents.
+
+    Only this may go to Claude or become a proposal for both. That everybody active sees it is not enough: while only
+    one parent is active, that would be this parent's own calendar.
+    """
+    rows = conn.execute(
+        "SELECT a.day, a.last_day, a.at, a.title FROM appointment a JOIN calendar c ON c.id = a.calendar_id "
+        "LEFT JOIN member m ON m.id = c.member_id "
+        "WHERE a.day <= :last AND ifnull(a.last_day, a.day) >= :first "
+        "AND (c.member_id IS NULL OR m.active = 1) "
+        "GROUP BY a.day, a.last_day, a.at, a.title "
+        "HAVING max(c.member_id IS NULL) = 1 OR count(DISTINCT c.member_id) >= 2 "
+        "ORDER BY a.day, a.at, a.title, a.last_day",
+        {"first": first, "last": last},
+    )
+    return tuple(rows.fetchall())

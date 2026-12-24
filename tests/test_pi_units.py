@@ -9,6 +9,7 @@ from pi_world import BREW_PYTHON, PI
 
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wand.conf"
+FETCH = UNITS / "moss-sicherung.service.d/abholen.conf"
 DATA = "/var/lib/moss"
 DB = f"{DATA}/daten/moss.db"
 SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
@@ -117,10 +118,15 @@ def test_the_wall_has_every_line_of_the_plan():
 
 
 def test_only_the_watch_leaves_the_wall_and_only_for_the_processes():
-    [extra] = {path for path in UNITS.rglob("*.conf")} - {WALL}
+    [extra] = {path for path in UNITS.rglob("*.conf")} - {WALL, FETCH}
     assert extra.relative_to(UNITS).as_posix() == "moss-wache.service.d/zz-prozesse.conf"
     assert extra.name > WALL.name  # systemd reads them by name, the last one wins
     assert read(extra) == {"PrivatePIDs": ["no"]}
+
+
+def test_the_backups_and_only_they_are_opened_for_the_one_that_hands_them_to_the_mac():
+    # `ExecStopPost` runs also after a backup that ended with an error
+    assert read(FETCH) == {"ExecStopPost": ["/bin/sh -c 'chmod 0640 /var/lib/moss-ausgang/moss-*.db.gpg'"]}
 
 
 def test_the_target_starts_all_and_never_by_itself():

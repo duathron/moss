@@ -263,11 +263,18 @@ private to one parent.
 Signal folder with the Recovery Key in it. moss deletes neither. When all is well: `sudo rm -r` and the path it names.
 
 The backups lie on the Pi, in `/var/lib/moss-ausgang`, encrypted, for 14 days. **As long as nothing fetches them, a broken
-card takes them along.** Until that part is built, copy the newest one to the Mac by hand:
+card takes them along.** So let your Mac fetch them into iCloud Drive every hour: `docs/backup.md`, step 5, ten minutes,
+once. A backup you make by hand with `sichern` travels only after the next night. If one has to leave the Pi now, for
+example before you change the device:
 
 ```sh
-ssh -t NAME@moss.local 'sudo sh -c "cp /var/lib/moss-ausgang/*.gpg /home/NAME/ && chown NAME /home/NAME/*.gpg"'
-scp 'NAME@moss.local:moss-*.db.gpg' ~/moss-backup/
+sudo systemctl start moss-sicherung
+```
+
+and then on the Mac:
+
+```sh
+sh "$HOME/Library/Application Support/moss/holen.sh"
 ```
 
 A new version of moss has no command yet either. Security updates of the system come by themselves; for some of them the

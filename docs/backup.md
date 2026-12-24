@@ -137,3 +137,76 @@ fi
 ```
 
 If you want the old database back, now or after any swap, swap once more: `--new "$OLD"` instead of the restored file.
+
+## 5. From the Raspberry Pi into iCloud Drive
+
+Every hour, when it is awake and at home, your Mac fetches the encrypted backups from the Pi and puts them into the folder
+`moss-sicherung` in iCloud Drive. Nobody can read them there without the private key, not Apple either. It keeps 14 days
+and always at least the last three, and deletes nothing in that folder that is not a backup of moss. If the Mac is off,
+the Pi goes on collecting and the Mac fetches the rest later.
+
+**Read, not tried:** nobody has done this with a real Pi and the real iCloud Drive yet.
+
+You need: moss on the Pi (`docs/pi.md`, up to step 6), iCloud Drive turned on, and the repo on the Mac. `NAME` is your user
+on the Pi. No `sudo` on the Mac.
+
+**On the Mac**, in the folder of the repo:
+
+```sh
+sh deploy/mac/einrichten.sh
+```
+
+**Good:** `Der stündliche Auftrag ist eingeschaltet.` If you reach the Pi by another address than `moss.local`, write it
+behind the command. Then bring the public half of the new key to the Pi. The other half stays on the Mac; it opens nothing
+but these encrypted files:
+
+```sh
+scp ~/.ssh/moss-abholen.pub NAME@moss.local:
+```
+
+**On the Pi:**
+
+```sh
+sudo moss-dienst abholen-schluessel moss-abholen.pub
+sudo systemctl start moss-sicherung
+```
+
+**Good:** `Abgelegt.` The second line makes a fresh backup, so that there is something to fetch.
+
+**On the Mac again.** Let the hourly job run now, wait a minute and look at what it says:
+
+```sh
+launchctl kickstart "gui/$(id -u)/de.moss.holen"
+tail -n 3 ~/Library/Logs/moss-holen.log
+```
+
+**Good:** `Alles da. Neu geholt: …`. If a window asks whether `sh` may use iCloud Drive, allow it and start the job once
+more. Look into the folder `moss-sicherung` in the Finder too, and the next morning at the log: the job must also work
+while the screen is locked. On the Pi `sudo moss-dienst stand` then shows `am Mac angekommen`.
+
+**Now the real test, before moss gets real data:** bring a backup back *from iCloud*. In step 3 use this folder:
+
+```sh
+B="$HOME/Library/Mobile Documents/com~apple~CloudDocs/moss-sicherung"
+```
+
+The Mac tells the Pi `angekommen` only when a backup of the last 26 hours lies in that folder in its full size. From there
+macOS sends it to iCloud by itself; whether that has happened shows only the little cloud beside the file in the Finder.
+
+### What the log says
+
+| It says | What to do |
+|---|---|
+| `Der Pi antwortet nicht` | Nothing, if you are not at home. Else: is the light of the Pi on? |
+| `Der Pi lässt diesen Mac nicht herein` | The two steps above with `moss-abholen.pub` once more |
+| `Der Pi weist sich anders aus als bisher` | Expected only after setting the Pi up anew: `ssh-keygen -R moss.local`, log in once with `ssh NAME@moss.local`, then the step with `moss-abholen.pub`. Otherwise stop and ask |
+| `älter als 26 Stunden` | On the Pi: `sudo moss-dienst stand`. After a power cut first `oeffnen` |
+| `iCloud Drive ist auf diesem Mac nicht da`, `lässt mich nicht an iCloud Drive` | System Settings: iCloud Drive on; under "Privacy & Security", "Files and Folders", allow `sh` |
+| `das keine Sicherung von moss ist` | Nothing of it was taken. Do not start anything on the Pi, ask |
+| `mit anderer Größe`, `liegt zu viel` | Nothing was written over. Look into the folder and move aside what does not belong there |
+
+After an error the next hour tries again by itself. What you had moss forget stays in the older backups for these 14 days,
+and what is deleted may lie in iCloud under "Recently Deleted" for some weeks more.
+
+To end it: `launchctl bootout "gui/$(id -u)/de.moss.holen"`, then delete `~/Library/LaunchAgents/de.moss.holen.plist`.
+After a new version of moss in the repo, run `sh deploy/mac/einrichten.sh` again: the job uses a copy of its own.

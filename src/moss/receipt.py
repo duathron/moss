@@ -74,7 +74,7 @@ def _said(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew) -> lis
         surely = tuple(at for at in (sent, nudged) if at is not None and at not in maybe)
         found.append(_Said(number, text, surely, maybe, settled, number in knew.lost, True))
     for number, times in knew.unclear.items():
-        row = conn.execute(  # one that was forgotten can have left its number to a new one, which is due later
+        row = conn.execute(  # none if it was forgotten
             "SELECT text FROM reminder WHERE id = ? AND done_at IS NULL AND due_at <= ?", (number, min(times))
         ).fetchone()
         if row is not None:

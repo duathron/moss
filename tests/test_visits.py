@@ -4,6 +4,7 @@ the device because of it. Row 24 of the plan; the first tests of it stand in `te
 
 from collections.abc import Callable
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,7 +13,20 @@ from memory_world import add, plan, set_status, step
 from test_calendar import Family, on, timed, whole
 from test_calendar import family as family  # a fixture
 
-from moss import brain, chat, chat_facts, chat_plans, claude, confirm, lookahead, memory, notify, privacy, thinking
+from moss import (
+    brain,
+    chat,
+    chat_facts,
+    chat_plans,
+    claude,
+    confirm,
+    lookahead,
+    memory,
+    notify,
+    privacy,
+    thinking,
+    words,
+)
 from moss.brain import Engine, Health
 from moss.channel import Inbound, Sender
 from moss.memory import Word
@@ -133,6 +147,28 @@ def test_what_was_told_goes_with_a_parent_who_left(family: Family) -> None:
     family.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
     family.read()
     assert told(family) == [] and not family.in_file(note)
+
+
+# ---- a damaged list of health words ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("damage", ["gone", "empty", "no text", "cut in half"])
+def test_a_damaged_health_list_costs_only_the_question(
+    family: Family, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    family.have(familie=(None, [KINDERARZT, on("Waldtag", "2027-02-24"), on("Zoo", "2027-02-25")]))
+    whole = privacy.HEALTH_FILE.read_bytes()
+    left = {"empty": b"", "no text": b"\xff\xfe", "cut in half": whole[: whole.index(b"\n", len(whole) // 2) + 1]}
+    if damage in left:
+        (tmp_path / "gesundheit.txt").write_bytes(left[damage])
+    privacy._health_list.cache_clear()
+    with monkeypatch.context() as m:
+        m.setattr(words, "_DIR", tmp_path)
+        assert family.briefing(MORNING)[M1] == "Guten Morgen. Heute, Mi 24.02.:\nTermin: 15:30 „Waldtag“"
+        with pytest.raises(words.WordListError):  # the filter itself says no
+            privacy.is_health("Waldtag", ())
+    text = family.briefing("2027-02-25 06:45")[M1]  # repaired: nothing is missing
+    assert "„Zoo“" in text and "Am Di 23.02. war „Kinderarzt Mika“. Gibt es einen Folgetermin?" in text
 
 
 # ---- the answer --------------------------------------------------------------------------------------------------

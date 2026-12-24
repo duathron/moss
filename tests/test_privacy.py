@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 
 import pytest
 from privacy_world import (
@@ -30,7 +31,7 @@ from privacy_world import (
     visible,
 )
 
-from moss import privacy
+from moss import privacy, words
 from moss.privacy import Filtered, NotSent, Piece
 from moss.words import is_known
 
@@ -495,9 +496,15 @@ def test_w12_null_control_without_the_health_check(monkeypatch: pytest.MonkeyPat
     assert isinstance(send("Mika ist krank"), Filtered)
 
 
-def test_t10_without_the_health_list_nothing_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("left", [None, 0.5])
+def test_t10_without_the_whole_health_list_nothing_is_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left: float | None
+) -> None:
+    whole = privacy.HEALTH_FILE.read_bytes()
+    monkeypatch.setattr(words, "_DIR", tmp_path)
+    if left is not None:  # cut at the end of a line: nothing in it looks wrong
+        (tmp_path / "gesundheit.txt").write_bytes(whole[: whole.index(b"\n", int(len(whole) * left)) + 1])
     privacy._health_list.cache_clear()
-    monkeypatch.setattr(privacy, "HEALTH_FILE", privacy.HEALTH_FILE.with_name("missing.txt"))
     try:
         assert reason(send("Kuchen")) == "error"
     finally:

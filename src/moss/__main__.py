@@ -34,6 +34,7 @@ if __name__ == "__main__":
 
     crash.keep_quiet()
     crash.end_on_sigterm()
+    crash.hear_a_stop()
 
 from moss import access, chat, chat_facts, chat_plans, late, notify, thinking, words
 from moss.alive import after, is_taken

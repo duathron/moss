@@ -43,3 +43,10 @@ def end_on_sigterm() -> None:
     """The stop of the system, like Ctrl-C: whatever runs is left through its own cleaning up. As the first process of
     a container or a service moss would not hear it at all without this."""
     signal.signal(signal.SIGTERM, _stop)
+
+
+def hear_a_stop() -> None:
+    """Whatever the starting program did: a process inherits which signals are blocked and which are ignored. Set the
+    handler for SIGTERM before, if there is one: a stop that has waited comes at once."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})

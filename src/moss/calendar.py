@@ -348,4 +348,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     crash.keep_quiet()
+    crash.hear_a_stop()
     sys.exit(main())

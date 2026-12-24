@@ -590,3 +590,38 @@ def test_a_stop_in_the_terminal_is_a_normal_end_too(tmp_path: Path) -> None:
         moss.send_signal(signals.SIGTERM)
         assert moss.wait(5) == 0
         assert moss.stderr.read() == b""
+
+
+INHERITED = {
+    "blocked": "import signal\nsignal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})\n",
+    "ignored": "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n",
+}
+WAITS = (
+    'import runpy, sys, time\ndef waits(*a, **k):\n    print("da", file=sys.stderr, flush=True)\n    time.sleep(60)\n'
+)
+
+
+@pytest.mark.parametrize("how", ["blocked", "ignored"])
+@pytest.mark.parametrize(
+    ("patch", "module", "args"),
+    [
+        ("import moss.app\nmoss.app.run = waits\n", "moss", ("--channel", "cli")),
+        ("import moss.store\nmoss.store.open_store = waits\n", "moss.calendar", ("--show",)),
+        ("import moss.store\nmoss.store._check_dir = waits\n", "moss.backup", ("swap", "--new", "x")),
+    ],
+)
+def test_a_stop_is_heard_whatever_the_starting_program_did_with_it(
+    tmp_path: Path, how: str, patch: str, module: str, args: tuple[str, ...]
+) -> None:
+    """A process inherits which signals are blocked and which are ignored."""
+    code = INHERITED[how] + WAITS + patch + RUN.format(module=module)
+    with start_code(code, *args, "--db", enrolled(tmp_path)) as started:
+        assert started.stderr is not None
+        try:
+            assert started.stderr.readline() == b"da\n"
+            started.send_signal(signals.SIGINT)
+            assert started.wait(5) == -signals.SIGINT  # so the system sees that Ctrl-C has ended it
+            assert started.stderr.read() == b""
+        finally:
+            if started.poll() is None:
+                started.kill()

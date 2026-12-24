@@ -103,7 +103,8 @@ def failed_pins(text: str) -> set[str]:
     checks = {
         "golden job": job == GOLDEN_JOB,
         "order: checkout, main copy, live": order,
-        "two jobs": jobs_at >= 0 and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  container:"],
+        "the jobs": jobs_at >= 0
+        and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  pi:", "  container:"],
         "check has no container step": bool(check_job(text))
         and not re.search(r"container|docker|compose|live", check_job(text)),
         "no setup-uv in container": "setup-uv" not in job,
@@ -299,14 +300,14 @@ def test_the_job_level_env_of_check_is_not_a_workflow_level_env():
     assert "no workflow-level env or defaults" not in failed_pins(CI)
 
 
-def test_null_control_a_third_job_is_red():
-    assert "two jobs" in failed_pins(split_temp(CI)[0] + "\n  other:\n    runs-on: x\n    steps:\n      - run: hi\n")
+def test_null_control_another_job_is_red():
+    assert "the jobs" in failed_pins(split_temp(CI)[0] + "\n  other:\n    runs-on: x\n    steps:\n      - run: hi\n")
 
 
 def test_null_control_pre_0h_ci_yml_fails_the_pins():
     pre = split_temp(CI)[0].split(JOB_HEAD)[0].replace(CRON, "") + "\n"
     bad = failed_pins(pre)
-    assert {"golden job", "two jobs", "daily schedule"} <= bad
+    assert {"golden job", "the jobs", "daily schedule"} <= bad
 
 
 # ---- TEMPORARY (task 2b) -----------------------------------------------------------------------------------

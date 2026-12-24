@@ -1,0 +1,304 @@
+# moss on the Raspberry Pi (operator)
+
+**Read, not tried.** Nobody has done these steps on a Pi yet. The scripts run in CI on another Linux, with a stand-in for
+Signal. What only the device can show is at the end.
+
+What you get: moss runs by itself, starts again after a crash and backs itself up every night. Everything of the family
+lies in one encrypted file. The price: **after every power cut moss is silent until you type a password** ("After a power
+cut" below).
+
+You need a Raspberry Pi 5 with 4 GB, a card or better an SSD, a cable to the router, your Mac, your password manager, and
+about an hour. `NAME` is always your user on the Pi. Use invented data only until all conditions for real family data are
+met.
+
+Three rules for the whole hour:
+
+- Type secrets only yourself, in a window without an AI agent. You never see them while you type; that is on purpose.
+- Do the steps in order. If a step does not print what stands under **Good**, stop there.
+- Every script may be started again. None of them overwrites or deletes data.
+
+## 1. The system (10 minutes, on the Mac)
+
+In the Raspberry Pi Imager choose "Raspberry Pi 5" and "Raspberry Pi OS Lite (64-bit)". In the settings:
+
+- name of the device: `moss`; time zone: `Europe/Berlin`
+- your own user with a password of its own (this is not the password of moss's data)
+- SSH: only with a key, and paste your public one (`cat ~/.ssh/id_ed25519.pub`; if there is none, first `ssh-keygen`)
+
+Write it, put it in, connect the cable, turn the Pi on, wait three minutes. Then on the Mac:
+
+```sh
+ssh NAME@moss.local
+```
+
+**Good:** a line that ends with `$`. From here on everything runs in this window unless it says "on the Mac".
+If the name is not found: look up the address of the Pi in your router and use it instead of `moss.local`. With an SSD
+that does not start: `sudo raspi-config`, "Advanced Options", "Boot Order".
+
+## 2. Homebrew (15 minutes, mostly waiting)
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential procps curl file git
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+```sh
+eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+brew install signal-cli python@3.14
+brew pin signal-cli
+signal-cli --version
+```
+
+**Good:** `signal-cli 0.14.11` or newer. If it prints an error instead, the reason may be the larger memory pages of the
+Pi 5. Add the line `kernel=kernel8.img` at the end of `/boot/firmware/config.txt` (`sudo nano /boot/firmware/config.txt`),
+`sudo reboot`, log in and try the last line again. If it still fails, stop and keep the message.
+
+## 3. moss and its encrypted area (10 minutes)
+
+```sh
+sudo mkdir -p /opt/moss
+sudo git clone https://github.com/duathron/moss.git /opt/moss/repo
+```
+
+The next script runs as root. Read it first, and `moss-dienst` beside it (`q` ends):
+
+```sh
+less /opt/moss/repo/deploy/pi/einrichten.sh
+```
+
+```sh
+sudo sh /opt/moss/repo/deploy/pi/einrichten.sh
+```
+
+**Good, the first time:** `Der erste Teil ist fertig. Jetzt neu starten`. So `sudo reboot`, wait a minute, log in, and
+**run the same line again.** Now it asks for a new password for the data area. Make a long one in the password manager
+and save it there *before* you type it. You type it three times.
+
+**Good, the second time:** `Fertig. Weiter in docs/pi.md mit Schritt 4.`
+
+| It says | What to do |
+|---|---|
+| `Device or resource busy`, `No key available`, or it just ends after the password | The passwords were not the same. Run the line again |
+| `fehlt der Platz` | It needs 8 GB. Take a larger card |
+| `In /var/lib/moss liegt schon etwas` | Stop and ask. Nothing was changed |
+| `Die Speichergrenzen sind trotz Neustart aus` | Stop and ask |
+
+Without this password only a backup helps. Nobody can reset it.
+
+## 4. The key for the backups (5 minutes)
+
+On the Mac do step 1 of `docs/backup.md`: it puts the private key into your password manager and leaves the public one in
+`~/moss-backup-public.asc`. Then, on the Mac:
+
+```sh
+scp ~/moss-backup-public.asc NAME@moss.local:
+```
+
+On the Pi:
+
+```sh
+sudo moss-dienst sicherung-schluessel moss-backup-public.asc
+```
+
+**Good:** `Abgelegt.` (The backup itself works only after step 5.)
+
+## 5. Accounts (15 minutes)
+
+**Signal.** Account ID and Recovery Key are in your password manager (`docs/signal.md`, step 1 says what they look like).
+This logs the other device out:
+
+```sh
+sudo moss-dienst konto-uebernehmen
+```
+
+**Good:** `Das Konto ist da.` If it says anything else, do what it says and do not simply repeat it.
+
+**You.** Think of a code word nobody can guess. The command waits for you to send it to moss from your phone:
+
+```sh
+sudo moss-dienst kennung
+```
+
+It prints your identifier, 36 characters. Copy it and paste it into the next one (it stays invisible):
+
+```sh
+sudo moss-dienst eltern dazu
+```
+
+**Good:** `member 1`. For the second parent do both once more, with their phone: `member 2`. A wrong one:
+`sudo moss-dienst eltern umziehen 1` asks for the right identifier.
+
+**Claude.** First your key, then the release that a measured run has written on the Mac. On the Pi:
+
+```sh
+sudo moss-dienst claude-schluessel
+```
+
+On the Mac:
+
+```sh
+scp ~/.config/moss/claude-release.json ~/.config/moss/google-client.json NAME@moss.local:
+```
+
+On the Pi:
+
+```sh
+sudo moss-dienst claude-freigabe claude-release.json
+sudo moss-dienst google-datei google-client.json
+rm claude-release.json google-client.json
+```
+
+**Google.** The app must stand on "In production", or the login ends after seven days (`docs/calendar.md`, 2.3). The
+browser runs on the Mac, so open a **second window on the Mac** for a tunnel and leave it open:
+
+```sh
+ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 NAME@moss.local
+```
+
+In that window:
+
+```sh
+sudo moss-dienst kalender anmelden
+```
+
+Open the printed address in the browser on the Mac, choose **the account of moss**, allow reading. **Good:**
+`Angemeldet, nur zum Lesen.` Show the address to nobody while it waits.
+
+```sh
+sudo moss-dienst kalender zeigen
+sudo moss-dienst kalender erlauben 1 both
+sudo moss-dienst kalender lesen
+```
+
+If `zeigen` lists your own calendars, it was the wrong account: `docs/calendar.md`, step 3. Instead of `both` the number of
+one parent makes a calendar private to them.
+
+## 6. Start and try it (10 minutes)
+
+```sh
+sudo moss-dienst start
+```
+
+Wait three minutes, then:
+
+```sh
+sudo moss-dienst stand
+```
+
+**Good:** `bruecke:` and `chat:` are `active`, and `letztes Zeichen` is a few minutes old at most. If not, look at
+`journalctl -u moss-chat -n 20`; the table "What moss says" in `docs/signal.md` explains the lines.
+
+1. Write `Hilfe` to moss from your phone. The answer comes.
+2. The wall between the services. It must end with `Die Wand hält.`; if not, `sudo moss-dienst stopp` and ask:
+
+   ```sh
+   sudo bash /opt/moss/aktuell/deploy/pi/pruefen.sh
+   ```
+
+3. A backup, and the way back. Only this shows that the key in your password manager is right:
+
+   ```sh
+   sudo moss-dienst sichern
+   sudo moss-dienst zurueckholen
+   ```
+
+   The second one asks for the **private** key: copy the whole note and paste it. The numbers of both must be the same.
+   This was a test, so remove what it brought back, with the line it prints.
+4. Pull the plug once, on purpose, and do the next section. Better now than on the first evening it happens.
+
+## After a power cut
+
+The Pi starts, moss does not. At home, on the Mac:
+
+```sh
+ssh NAME@moss.local
+sudo moss-dienst oeffnen
+```
+
+It asks first for the password of your user, if at all, then for the password of the data area. **Good:** `moss startet.`
+What moss had to say comes within a few minutes; messages of the family wait at Signal.
+
+| It says | What to do |
+|---|---|
+| `Das Passwort stimmt nicht` | Copy it from the password manager. You can try as often as you like |
+| `Die Uhr ist noch nicht aus dem Netz gestellt` | Nothing. moss starts as soon as the internet is there |
+| `ließ sich nicht öffnen`, `ließ sich nicht einhängen` | `sudo reboot` and once more. If it stays, "A new device" below |
+| the Mac does not find `moss.local` | Is the light of the Pi on? Else the address from the router |
+
+This does not work from outside your home, and not from a phone.
+
+## What a second parent needs
+
+To write with moss: nothing but the entry in step 5. To wake it after a power cut while you are away: a computer at home,
+a login of their own on the Pi, and the password of the data area in **their** password manager. The login, with their
+public key instead of `ssh-ed25519 ...`:
+
+```sh
+sudo adduser anna
+sudo usermod -aG sudo anna
+sudo install -d -m 700 -o anna -g anna /home/anna/.ssh
+echo 'ssh-ed25519 ...' | sudo tee /home/anna/.ssh/authorized_keys
+```
+
+Let them do "After a power cut" once with you beside them. Whoever has both can read everything on the Pi, also what is
+private to one parent.
+
+## Every day
+
+| You want | Command (always with `sudo moss-dienst`) |
+|---|---|
+| see how it is | `stand` |
+| stop it, start it | `stopp` (up to 100 seconds), `start` |
+| a parent has a new phone, moss is silent for them | `sicherheitsnummer`. It asks for the 60 digits **from the phone**, never accept them any other way |
+| a parent has a new Signal account | `kennung`, then `eltern umziehen N` |
+| the two parents were entered the wrong way round | `eltern umziehen 1 2` |
+| remove a parent | `eltern aus N` |
+| a calendar less | `kalender zeigen`, `kalender vergessen N` |
+| moss says it cannot read the calendar | `kalender lesen`, then the table in `docs/calendar.md`, 6; a new login is `kalender anmelden` |
+| the database is broken, or you want an older day back | `zurueckholen`, compare the numbers, `tauschen`. Everything since that backup is missing |
+| all commands | nothing behind it |
+
+`stand` also names what still lies there and can go: databases laid aside (`moss.db.alt-…`), and after `konto-neu` the old
+Signal folder with the Recovery Key in it. moss deletes neither. When all is well: `sudo rm -r` and the path it names.
+
+The backups lie on the Pi, in `/var/lib/moss-ausgang`, encrypted, for 14 days. **As long as nothing fetches them, a broken
+card takes them along.** Until that part is built, copy the newest one to the Mac by hand:
+
+```sh
+ssh -t NAME@moss.local 'sudo sh -c "cp /var/lib/moss-ausgang/*.gpg /home/NAME/ && chown NAME /home/NAME/*.gpg"'
+scp 'NAME@moss.local:moss-*.db.gpg' ~/moss-backup/
+```
+
+A new version of moss has no command yet either. Security updates of the system come by themselves; for some of them the
+Pi needs a restart now and then, and after it `oeffnen`.
+
+## A new device, or a dead one
+
+1. If the old one still runs: `sudo moss-dienst sichern`, `sudo moss-dienst stopp`, copy the newest backup to the Mac.
+2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same).
+3. Bring the newest backup to it (`scp` from the Mac) and put it in place, before anything of step 5:
+
+   ```sh
+   sudo moss-dienst zurueckholen moss-20270101T023000Z.db.gpg
+   sudo moss-dienst tauschen
+   ```
+
+   Do not rename the file: moss reads the day from its name.
+4. Step 5 without `kennung` and `eltern dazu`, then step 6. The Signal account always comes with the Recovery Key, never as
+   a copy of a folder. Your phone will say that the safety number of moss has changed; this one time that is expected.
+5. When all works, wipe the old one: write a new system on its card.
+
+## Where things are
+
+| Place | What |
+|---|---|
+| `/var/lib/moss-tresor.img` | the encrypted area; open it is `/var/lib/moss` |
+| `/var/lib/moss-ausgang` | the encrypted backups |
+| `/opt/moss/aktuell` | the program |
+| `/etc/moss/sicherung.asc` | the public key, not secret |
+| `journalctl -u 'moss-*'` | the log, without any text of the family |
+
+Not known until somebody has done this on a Pi: whether `signal-cli` runs with the large memory pages behind the whole
+wall, how much memory it needs, whether the limits for memory work after the restart in step 3, and everything with the
+real Signal and Google.

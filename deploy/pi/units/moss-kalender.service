@@ -1,0 +1,15 @@
+[Unit]
+Description=moss: Kalender lesen
+After=time-sync.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/var/lib/moss/kalender
+BindPaths=/var/lib/moss/daten
+BindPaths=/var/lib/moss/kalender
+MemoryMax=256M
+ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss.calendar --db /var/lib/moss/daten/moss.db --read
+# As the first process of its own PID space Python does not hear SIGTERM.
+KillSignal=SIGINT
+SuccessExitStatus=130
+TimeoutStopSec=9

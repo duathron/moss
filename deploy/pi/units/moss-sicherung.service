@@ -1,0 +1,17 @@
+# It writes to `daten` too: SQLite puts its side files there even for reading.
+[Unit]
+Description=moss: Sicherung
+After=time-sync.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/tmp
+BindPaths=/var/lib/moss/daten
+BindPaths=/var/lib/moss-ausgang
+PrivateNetwork=yes
+MemoryMax=256M
+ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss.backup make \
+    --db /var/lib/moss/daten/moss.db --to /var/lib/moss-ausgang --key /etc/moss/sicherung.asc
+KillSignal=SIGINT
+SuccessExitStatus=130
+TimeoutStopSec=9

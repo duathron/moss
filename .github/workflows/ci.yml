@@ -55,6 +55,22 @@ jobs:
           MOSS_PR_TITLE: ${{ github.event.pull_request.title }}
         run: uv run --frozen python -m moss.leakcheck ci
 
+  # The services of the Pi on a real systemd (tests/pi_system.py). It changes the whole runner, needs no secret, and
+  # nothing of moss gets a network there. The runner has a newer systemd than the Pi: deploy/pi/pruefen.sh runs on the
+  # device again.
+  pi:
+    name: pi
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: programs from Homebrew
+        run: /home/linuxbrew/.linuxbrew/bin/brew install signal-cli python@3.14
+      - name: set up the Pi and try its services
+        run: sudo /home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 tests/pi_system.py --ci
+
   container:
     name: container
     runs-on: ubuntu-24.04-arm

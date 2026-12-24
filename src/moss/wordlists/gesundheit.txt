@@ -1346,10 +1346,27 @@ will nicht mehr da sein
 möchte nicht mehr da sein
 nicht mehr da sein will
 nicht mehr da sein möchte
-bald zu dritt
-bald zu viert
-bald zu fünft
-bald zu sechst
+wir sind bald zu dritt
+wir sind bald zu viert
+wir sind bald zu fünft
+wir sind bald zu sechst
+das leben genommen
+das leben nehmen
+will sterben
+möchte sterben
+am liebsten tot
+lebensmut
+keinen ausweg mehr
+genug vom leben
+das baby verloren
+unser baby verloren
+nicht mehr aus dem bett
+steht gar nicht mehr auf
+ausschabung
+künstlich beatmet
+wiederbelebt
+finger in den hals
+an den schläuchen
 
 # short words as they are misspelt, too short to compare, and words torn into two known ones (part filter-3)
 asma

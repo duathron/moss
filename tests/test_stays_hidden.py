@@ -1,9 +1,10 @@
 """What the filter hid in a request stays hidden in every text made from its answer (part filter-3)."""
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from thinking_world import step as any_step
 from moss import chat_plans, claude, memory, privacy, thinking
 from moss.memory import SHARED, Fact, Step, Word
 from moss.privacy import Filtered, Name, NotSent, Piece
-from moss.thinking import Order
+from moss.thinking import Order, day_text
 
 # an order of a parent, what the filter must hide in it, a step Claude writes about it
 CASES = [
@@ -180,6 +181,136 @@ def test_steps_counted_from_a_day_that_claude_knows_only_roughly(conn: sqlite3.C
     found = {s.text: s.due_on for s in content(conn, number).steps}
     assert found == {"Heute": TODAY, "Torte": date(2027, 2, 13), "Fest": TARGET}
     assert "20.02." not in again(conn, asked, number)
+
+
+GUESS = TODAY + timedelta(days=35)  # what "in etwa 5 Wochen" tells
+
+
+def as_told(sent: Filtered, counts_all: bool) -> list[dict[str, Any]]:
+    """The old steps as Claude may write them: with the day it reads, or counted back from the rough target."""
+    steps = []
+    for number, text in enumerate(sent.texts, 1):
+        if text.startswith("Bisheriger Schritt: "):
+            title, _, when = text.removeprefix("Bisheriger Schritt: ").partition(", ")
+            found = re.search(r"(\d\d)\.(\d\d)\.(\d{4})", when)
+            day = date(int(found[3]), int(found[2]), int(found[1])) if found else None
+            back = f"Zieltag minus {0 if day is None else (GUESS - day).days}"
+            steps.append(any_step(title, back if day is None or counts_all else f"{day}", ersetzt=number))
+    return steps
+
+
+@pytest.mark.parametrize("counts_all", [False, True])
+@pytest.mark.parametrize("numbered", [True, False])
+def test_no_old_step_moves_when_the_plan_is_thought_through_again(
+    conn: sqlite3.Connection, asked: Fake, counts_all: bool, numbered: bool
+) -> None:
+    first = [step("Einladen", "Zieltag minus 21"), step("Aufbauen", "Zieltag minus 0")]
+    asked.answers.append(answer(*first, fragen=[], zieltag=None))
+    order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+    old = {s.text: s.due_on for s in content(conn, number).steps}
+    assert old == {"Einladen": date(2027, 1, 30), "Aufbauen": TARGET}
+
+    def reply(sent: Filtered) -> dict[str, Any]:
+        steps = [s if numbered else s | {"ersetzt": None} for s in as_told(sent, counts_all)]
+        return answer(*steps, step("Torte", " zieltag minus 7 Tage "), fragen=[], zieltag=None)
+
+    asked.answers.append(reply)
+    result = thinking.refine(conn, DOOR, number, ["Karla mag Schokolade"], (), asked_by=M1, now=NOW)
+    told = "\n".join(asked.sent[-1].texts)
+    assert "Aufbauen, in etwa 5 Wochen" in told and "Samstag, DATUM" not in told
+    assert result.number is not None
+    now = {s.text: s.due_on for s in content(conn, result.number).steps}
+    assert now == old | {"Torte": date(2027, 2, 13)}
+
+
+@pytest.mark.parametrize("numbered", [True, False])
+def test_an_old_step_that_is_over_or_stands_there_twice(
+    conn: sqlite3.Connection, asked: Fake, monkeypatch: pytest.MonkeyPatch, numbered: bool
+) -> None:
+    order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
+    texts = [("Alt", "2027-01-16"), ("Putzen", "2027-01-30"), ("Putzen", "2027-02-06")]
+    asked.answers.append(answer(*(step(*one) for one in texts), fragen=[], zieltag=None))
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+
+    def reply(sent: Filtered) -> dict[str, Any]:
+        steps = [s if numbered else s | {"ersetzt": None} for s in as_told(sent, True)]
+        return answer(*steps, step("Neu", "Zieltag minus 1"), fragen=[])
+
+    asked.answers.append(reply)
+    monkeypatch.setattr("thinking_store.TODAY", date(2027, 1, 17))
+    result = thinking.refine(conn, DOOR, number, ["Ja"], (), asked_by=M1, now=NOW + 2 * 86400)
+    assert result.number is not None
+    found = [(s.text, s.due_on.day) for s in content(conn, result.number).steps]
+    assert ("Alt", 17) in found and [day for text, day in found if text == "Putzen"] == [30, 6]
+
+
+def test_a_parent_moves_an_old_step(conn: sqlite3.Connection, asked: Fake) -> None:
+    order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
+    asked.answers.append(answer(step("Aufbauen", "Zieltag minus 0"), fragen=[], zieltag=None))
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+    for reply, claude_says, day in (
+        ("Aufbauen lieber am 18.2.", "2027-02-18", date(2027, 2, 18)),
+        ("Lieber abends", "2027-02-19", date(2027, 2, 18)),  # nobody has named this day, the step was told with its own
+    ):
+        says = claude_says if reply[0] == "A" else "Zieltag minus 1"
+
+        def rewritten(sent: Filtered, says: str = says) -> dict[str, Any]:
+            return answer(any_step("Aufbauen", says, ersetzt=as_told(sent, True)[0]["ersetzt"]), fragen=[])
+
+        asked.answers.append(rewritten)
+        number = thinking.refine(conn, DOOR, number, [reply], (), asked_by=M1, now=NOW).number
+        assert number is not None and [s.due_on for s in content(conn, number).steps] == [day]
+
+
+@pytest.mark.parametrize("says", ["2027-02-05", "Zieltag minus 14", "Zieltag minus 15"])
+def test_a_deadline_of_the_text_never_moves_without_a_word(conn: sqlite3.Connection, asked: Fake, says: str) -> None:
+    order = Order("Fest am 20.2., Karla wird am 20.2. sieben. Anmeldung bis 5.2.", "text", TARGET, False)
+    asked.answers.append(answer(step("Anmelden", says), fragen=[], zieltag=None))
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    assert number is not None
+    found = content(conn, number)
+    on_its_day = [s.due_fixed for s in found.steps if s.due_on == date(2027, 2, 5)] == [True]
+    asks = any(q.startswith(thinking.NOT_PLANNED) and "05.02.2027" in q for q in found.questions)
+    assert on_its_day == (says == "2027-02-05") and asks != on_its_day
+
+
+def test_an_old_step_in_new_words_keeps_its_day(conn: sqlite3.Connection, asked: Fake) -> None:
+    number = think(conn, asked, "Fest, Karla wird am 20.2. sieben", "Karla", "{} einladen")
+    asked.answers.append(
+        lambda sent: answer(as_told(sent, True)[0] | {"text": "Einladungen verteilen"}, fragen=[], zieltag=None)
+    )
+    result = thinking.refine(conn, DOOR, number, ["Ja"], (), asked_by=M1, now=NOW)
+    assert result.number is not None
+    assert [s.due_on for s in content(conn, result.number).steps] == [date(2027, 2, 1)]
+
+
+def test_a_target_that_claude_leaves_out_stays(conn: sqlite3.Connection, asked: Fake) -> None:
+    number = add(conn, plan("Zoo", target_fixed=False))
+    asked.answers.append(answer(step("Neu"), fragen=[], zieltag=None))
+    result = thinking.refine(conn, DOOR, number, ["Ja"], (), asked_by=M1, now=NOW)
+    assert day_text(TARGET) in asked.text
+    assert result.number is not None and content(conn, result.number).target_on == TARGET
+
+
+@pytest.mark.parametrize("says", [None, "2027-02-10"])
+def test_a_proposed_day_on_a_birthday_stays(conn: sqlite3.Connection, asked: Fake, says: str | None) -> None:
+    """Oma Erna is born on a 13 February, so Claude hears the day of the plan only roughly."""
+    day = date(2027, 2, 13)
+    steps = (Step("Karten kaufen", date(2027, 2, 1), False, "open"),)
+    number = add(conn, plan("Wintermarkt", target_on=day, target_fixed=False, steps=steps))
+    asked.answers.append(answer(step("Neu", "Zieltag minus 5"), fragen=[], zieltag=says))
+    result = thinking.refine(conn, DOOR, number, ["Wir gehen zu viert"], (), asked_by=M1, now=NOW)
+    assert "13.02." not in asked.text and result.number is not None
+    found = content(conn, result.number)
+    assert found.target_on == day and [s.due_on for s in found.steps] == [date(2027, 2, 8)]
+    asked.answers.append(answer(step("Neu", "Zieltag minus 5"), fragen=[], zieltag=says))
+    pick = thinking.Idea("Eislaufen", "Eislaufen", "season", day, "", None, None)
+    result = thinking.think_pick(conn, DOOR, pick, (), NOW)
+    assert result.number is not None and content(conn, result.number).target_on == day
 
 
 def test_the_day_of_any_other_plan_is_told(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -561,17 +692,20 @@ def test_both_words_of_the_name_behind_the_place() -> None:
             "Bin heute 100 Tage trocken|er ist seit drei Monaten trocken",
             "Telefon ist trocken|Rasen seit Monaten trocken",
         ),
-        ("Sie hatte einen Rückfall|nach dem Rückfall anrufen", "Rückfall in die zweite Liga|Rückfall in alte Zeiten"),
-        ("Lena will seit Wochen nicht mehr aufstehen|er steht seit Tagen kaum auf", "Früh aufstehen|Um 6 aufstehen"),
+        ("Sie hatte einen Rückfall|nach dem Rückfall anrufen", "Rückfall in die zweite Liga|Rückfall auf Platz zwei"),
+        (
+            "Lena will seit Wochen nicht mehr aufstehen|er steht seit Tagen kaum noch auf",
+            "Seit Tagen müssen wir nicht früh aufstehen|Das Paket steht seit Tagen auf der Treppe, nicht abgeholt",
+        ),
         ("Oma redet mit keinem mehr|Lena spricht mit keinem mehr", "Keinem davon erzählen|Mit Oma reden"),
         ("Das Herz schlägt nicht mehr|kein Herzschlag zu sehen", "Herz ausschneiden|Die Uhr schlägt nicht mehr"),
         ("Sind mit Blaulicht abgeholt worden|mit Blaulicht weggebracht", "Blaulicht-Kuchen backen|Auto mit Blaulicht"),
         (
             "Sie wollen ihn noch dabehalten|sie haben Oma dabehalten",
-            "Kannst du den Schlüssel dabehalten|Heft dabehalten",
+            "Kannst du den Schlüssel dabehalten|Oma will Lena bis Sonntag dabehalten, haben wir Zeit",
         ),
         ("Ich bin völlig ausgebrannt|Papa ist total ausgebrannt", "Kerze ist ausgebrannt|Birne im Flur ausgebrannt"),
-        ("Er ist nur noch leer und müde|seit Wochen nur noch müde", "Akku leer, Kabel suchen|Lena ist müde"),
+        ("Ist seit Monaten nur noch leer und müde|seit Wochen nur noch müde", "Akku leer, Lena müde|Lena ist müde"),
         ("Ich heul nur noch|Mama weint nur noch", "Nur noch zwei Karten|Lena weint beim Abschied"),
         ("Pfleger für Oma suchen|Opas Pfleger, Opa braucht Hemden", "Pfleger im Zoo fragen|Der Pfleger zeigt Robben"),
         ("Er nimmt wieder Drogen|von Drogen abhängig", "Elternabend zum Thema Drogen|Drogen als Thema in der Schule"),
@@ -580,8 +714,8 @@ def test_both_words_of_the_name_behind_the_place() -> None:
         ("Lena hängt über der Schüssel|er hing über der Schüssel", "Schüssel über Nacht einweichen|Lampe hängt schief"),
         ("Sechs Stiche am Kinn|Knie mit drei Stichen zu", "Sechs Stiche nähen üben|Stiche beim Kartenspiel zählen"),
         (
-            "Die Werte sind nicht gut, nochmal hin|Werte nicht gut, nochmal messen",
-            "Werte ablesen|Werte am Zähler notieren",
+            "Die Werte sind nicht gut, ich soll nochmal hin|Werte nicht in Ordnung, nochmal hin",
+            "Pool Werte nicht ok, nochmal messen|Werte am Zähler notieren",
         ),
         (
             "Er erkennt mich nicht mehr|Oma erkennt mich oft nicht mehr",
@@ -595,8 +729,8 @@ def test_both_words_of_the_name_behind_the_place() -> None:
             "Das neue Knie kriegt Oma im März|Opa bekommt eine neue Hüfte",
             "Neue Hose, Knie flicken|Oma bekommt neue Schuhe",
         ),
-        ("Wir sind bald zu fünft|bald zu viert, im Mai", "Zu fünft ins Kino|Tisch zu viert"),
-        ("Bald zu dritt, im Mai|wir sind bald zu sechst", "Zu dritt ins Kino|Tisch zu sechst"),
+        ("Wir sind bald zu fünft|wir sind bald zu viert, im Mai", "Zu fünft ins Kino|Bald zu viert ins Kino"),
+        ("Wir sind bald zu dritt, im Mai|wir sind bald zu sechst", "Zu dritt ins Kino|Tisch zu sechst"),
         ("Er will sich etwas antun|sie will sich was antun", "Das will ich mir nicht antun|Den Stau antun"),
         ("Sein Herz hat aufgehört zu schlagen", "Herz aus Papier|Die Glocke hat aufgehört zu schlagen"),
         ("Sie will nicht mehr da sein|er möchte nicht mehr da sein", "Um 8 da sein|Die Milch ist nicht mehr da"),
@@ -604,12 +738,37 @@ def test_both_words_of_the_name_behind_the_place() -> None:
             "Dass er nicht mehr da sein will|dass sie nicht mehr da sein möchte",
             "Lena will um 8 da sein|Wer will da sein",
         ),
+        (
+            "Er hat sich das Leben genommen|sie will sich das Leben nehmen",
+            "Leben in der Bude|Zeit nehmen für das Leben",
+        ),
+        ("Sie will sterben|er möchte sterben", "Die Blume soll nicht sterben|Sterne basteln"),
+        ("Ich wäre am liebsten tot|kein Lebensmut mehr", "Am liebsten Pizza|Mut machen für das Leben"),
+        ("Sie sieht keinen Ausweg mehr|er hat genug vom Leben", "Kein Ausweg aus dem Labyrinth|Genug vom Regen"),
+        (
+            "Wir haben das Baby verloren|sie hat unser Baby verloren",
+            "Wir haben das Spiel verloren|Das Baby hat die Mütze verloren",
+        ),
+        ("Mama kommt nicht mehr aus dem Bett|er steht gar nicht mehr auf", "Nicht mehr aus dem Haus|Bett beziehen"),
+        ("Die Ausschabung ist am Montag|er wurde wiederbelebt", "Form ausschaben|Alte Tradition beleben"),
+        ("Er wird künstlich beatmet|Papa hängt an den Schläuchen", "Künstliche Blumen kaufen|Schläuche im Garten"),
+        ("Er liegt auf der Intensiv|sie verletzt sich selbst", "Intensiv üben|Sie macht es selbst"),
+        ("Sie steckt sich den Finger in den Hals|er ist auf Entzug", "Finger aus dem Glas|Auf Entdeckung gehen"),
+        ("Seit drei Monaten clean|er ist seit Jahren clean", "Clean Code lesen|Seit drei Monaten Regen"),
+        (
+            "Sie behalten Lena über Nacht da|sie behalten Opa über Nacht da",
+            "Lena bleibt über Nacht|Teig über Nacht da lassen",
+        ),
+        (
+            "Papa hat wieder angefangen zu trinken|sie hat wieder zu trinken angefangen",
+            "Wieder zu Fuß|Etwas zu trinken",
+        ),
         # no health word beside these neighbours, but one beside a person or a part of the body
         (
             "Lena hat gebrochen|Finger am Rad gebrochen|Lena, Arm gebrochen",
-            "Brett gebrochen|Stuhllehne gebrochen, kleben",
+            "Das alte Brett ist gebrochen|Stuhllehne gebrochen, kleben",
         ),
-        ("Gips an der Hand, Wand streichen|Lena Gips Wand", "Gips für die Löcher in der Wand|Gips aus dem Baumarkt"),
+        ("Gips an der Hand, Wand streichen|Lena Gips Wand", "Gips für die Löcher in der Wand|Gips für die Wand kaufen"),
         ("Läuse in der Kita, Rosen gießen|Lena Läuse Rosen", "Die Rosen haben Läuse|Zimmerpflanze hat Läuse"),
     ],
 )
@@ -617,6 +776,35 @@ def test_what_hits_no_ordinary_day_is_held(health: str, harmless: str) -> None:
     for text in health.split("|"):
         assert privacy.is_health(text, [LENA]), text
     for text in harmless.split("|"):
+        assert not privacy.is_health(text, [LENA]), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    """Emil Rad gebrochen|Unterarm gebrochen mit dem Fahrrad|Oberschenkel gebrochen vom Fahrrad
+Wirbel gebrochen am Schrank
+Handwurzel gebrochen Klappstuhl|Mittelfuß am Tisch gebrochen|Mittelfinger am Tisch gebrochen
+Tochter mit Fahrrad gebrochen
+Der Große am Zaun den Unterarm gebrochen|am Zaun gebrochen|Der Große, Gips vom Baumarkt|Unser Sohn Gips Wand
+Emil mit Gips an der Wand|Emil Läuse Blumen|Läuse in der Gruppe Blumen, Mütze waschen
+Läuse bei den Blumen der Kindergruppe
+Schwager Rückfall Liga|Rückfall in alte Gewohnheiten|Lena kann mit Gips nicht basteln|Omas Rezepte diese Woche
+Emil Blut am Kostüm|Unser Sohn Wunde, Kostüm aus
+Lena Blut Kostüm""".replace("\n", "|").split("|"),
+)
+def test_in_doubt_an_ordinary_thing_makes_nothing_harmless(text: str) -> None:
+    assert privacy.is_health(text, [LENA])
+
+
+def test_some_things_stay_harmless_beside_a_person() -> None:
+    for text in (
+        "Lena will nach dem Rezept von Oma Kuchen backen",
+        "Lena wünscht sich einen Krankenwagen von Playmobil",
+        "Papa soll Tabletten für die Spülmaschine kaufen",
+        "Opa will das Pflaster in der Einfahrt verlegen",
+        "Papa ist bei der Kontrolle der Heizung da",
+        "Papa kauft den Verbandskasten für das Auto",
+    ):
         assert not privacy.is_health(text, [LENA]), text
 
 
@@ -635,12 +823,55 @@ def test_an_everyday_word_is_no_name_with_an_ending() -> None:
         assert "_1" in sent(f"{text} anrufen"), text
 
 
+def test_no_everyday_word_if_another_name_is_meant() -> None:
+    lasse = Name("person", "Lasse Muster", (), "kind", None)
+    for names, text in (
+        ([lasse, Name("person", "Uwe Lassen", (), "andere", None)], "Drachen steigen lassen"),
+        ([Name("Ort", "Kita Linde", (), "", None)], "Linden pflanzen"),
+        ([Name("Ort", "Linde", (), "", None), Name("person", "Linde Muster", (), "kind", None)], "linden pflanzen"),
+    ):
+        sent = privacy.outgoing(
+            "durchdenken", [piece(text)], names=names, plain_words=(), asked_by=None, today=TODAY, birthday=None
+        )
+        assert isinstance(sent, Filtered) and "_1" in sent.texts[0]
+
+
 def test_a_word_hidden_once_stays_hidden_with_every_ending() -> None:
     """Linde is a surname too, so "Linden" may be the family. With Lasse the everyday word goes."""
     noted = replace(piece("Linden anrufen, Drachen steigen lassen"), hidden=(("UNBEKANNT", "Linde"),))
     assert outgoing(noted).texts == ("UNBEKANNT_1 anrufen, Drachen steigen lassen",)
     noted = replace(piece("Lasses Drachen steigen lassen"), hidden=(("UNBEKANNT", "Lasse"),))
     assert outgoing(noted).texts == ("UNBEKANNT_1 Drachen steigen lassen",)
+
+
+NAMES = """Lasse Mark Linde Mai Till Kai Jette Malte Birke Falk Tore Wiebke Rose Finn Tim Ernst Wolke Marie Anna Jörg
+Käthe Lange Weiß Schön Freund Wiese Groß König Jäger Kurz Klein Braun Koch Lang Bauer Schneider Müller Vogel Sommer
+Fuchs Weber Kühn Reise Lampe Buche Fliege Feile Backe Kauf Schlaf Reiß Näh Pflüg Löwe Bär Hahn Stern Engel Schäfer
+Böhm Jung Reich Sand Feld""".split()
+
+
+@pytest.mark.parametrize("form", ["{} Muster", "Mika {}", "{}", "Mika {}-Muster", "{}, Erika"])
+def test_what_the_filter_lets_out_passes_the_last_door(form: str) -> None:
+    for name in NAMES:
+        listed = [Name("person", form.format(name), (), "kind", None)]
+        pattern = claude._name_forms(listed)
+        words = [name + ending for ending in ("", "s", "es", "n", "en", "ens", "chen")]
+        text = "\n".join(f"mit {word} reden\n{word.lower()} holen" for word in words)
+        sent = privacy.outgoing(
+            "durchdenken", [piece(text)], names=listed, plain_words=(), asked_by=None, today=TODAY, birthday=None
+        )
+        assert isinstance(sent, Filtered) and "_1" in sent.texts[0], name
+        assert claude._is_safe_text(sent.texts[0], pattern, None, frozenset(), TODAY), (name, sent.texts[0])
+
+
+def test_every_part_that_may_be_a_surname_is_one() -> None:
+    for listed in ("Anna Bauer-Koch", "Bauer, Erika", "Bauer"):
+        names = [Name("person", listed, (), "andere", None)]
+        for text, goes in (("Mit Bauern reden", False), ("bei bauern essen", False), ("Kuchen backen", True)):
+            sent = privacy.outgoing(
+                "durchdenken", [piece(text)], names=names, plain_words=(), asked_by=None, today=TODAY, birthday=None
+            )
+            assert isinstance(sent, Filtered) and (sent.texts[0] == text) == goes, (listed, sent)
 
 
 def test_the_door_knows_the_same_everyday_words() -> None:

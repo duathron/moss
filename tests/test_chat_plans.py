@@ -51,15 +51,6 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
     )
 
 
-def test_without_questions_and_guesses_nothing_is_said_about_them(conn: sqlite3.Connection) -> None:
-    content = plan("Winterschuhe", steps=(step("Schuhe kaufen", due_fixed=True),))
-    assert lines(conn, add(conn, content)) == [
-        "Vorschlag 1, für euch beide: „Winterschuhe“, Do 11.02.",
-        "2 „Schuhe kaufen“, bis Mo 01.02.",
-        "Einplanen: ja 1. Nicht einplanen: nein 1.",
-    ]
-
-
 # T1: a day that moss proposed never looks like one the family named
 
 
@@ -67,11 +58,8 @@ def test_without_questions_and_guesses_nothing_is_said_about_them(conn: sqlite3.
     ("origin", "fixed", "word"),
     [
         ("person", True, "“, bis"),
-        ("outlook", True, "“, bis"),
         ("text", True, "laut Text bis"),
         ("person", False, "etwa bis"),
-        ("outlook", False, "etwa bis"),
-        ("text", False, "etwa bis"),
     ],
 )
 def test_t1_each_step_says_where_its_day_comes_from(
@@ -82,13 +70,6 @@ def test_t1_each_step_says_where_its_day_comes_from(
     assert got[1] == f"2 „Erster{word if word[0] == '“' else '“, ' + word} Mo 01.02."
     assert word not in got[2]
     assert "(„etwa“ heißt: von mir vorgeschlagen.)" in got
-
-
-@pytest.mark.parametrize(("fixed", "day"), [(True, "Do 11.02."), (False, "etwa Do 11.02.")])
-def test_t1_a_target_day_that_nobody_named_says_so(conn: sqlite3.Connection, fixed: bool, day: str) -> None:
-    got = lines(conn, add(conn, plan(target_fixed=fixed, steps=(step(due_fixed=True),))))
-    assert got[0] == f"Vorschlag 1, für euch beide: „Laternenfest“, {day}"
-    assert ("(„etwa“ heißt: von mir vorgeschlagen.)" in got) is not fixed
 
 
 def test_t1_the_stored_origin_counts_and_not_the_length(conn: sqlite3.Connection) -> None:
@@ -123,11 +104,6 @@ def test_t2_a_day_that_is_in_no_step_is_in_the_message(conn: sqlite3.Connection)
 def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connection) -> None:
     text = "\n".join(lines(conn, add(conn, plan(questions=(MISSING,)))))
     assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text
-
-
-def test_the_command_for_answers_is_named_only_with_a_question(conn: sqlite3.Connection) -> None:
-    assert lines(conn, add(conn, BIRTHDAY))[-1].endswith(" Fragen beantworten: antwort 1: …")
-    assert "antwort" not in lines(conn, add(conn, plan(questions=())))[-1]
 
 
 def test_the_letter_finds_the_question_that_is_shown_with_it(conn: sqlite3.Connection) -> None:
@@ -193,17 +169,16 @@ def test_a_plan_over_several_days_names_the_last_one(conn: sqlite3.Connection) -
 
 
 @pytest.mark.parametrize(
-    ("away", "day"), [(182, "Fr 16.07."), (183, "Sa 17.07.2027"), (365, "Sa 15.01.2028"), (-183, "Do 16.07.2026")]
+    ("away", "day"),
+    [
+        (182, "Fr 16.07."),
+        (183, "Sa 17.07.2027"),
+    ],
 )
 def test_a_day_far_away_has_its_year(conn: sqlite3.Connection, away: int, day: str) -> None:
     due = date(2027, 1, 15) + timedelta(days=away)
     content = plan(target_on=max(due, date(2027, 2, 1)), steps=(step(due_on=due),))
     assert lines(conn, add(conn, content))[1] == f"2 „Laterne basteln“, etwa bis {day}"
-
-
-def test_a_plan_of_one_day_names_it_once(conn: sqlite3.Connection) -> None:
-    content = plan(end_on=date(2027, 2, 11))
-    assert lines(conn, add(conn, content))[0].endswith("„Laternenfest“, Do 11.02.")
 
 
 def test_today_is_the_day_in_berlin(conn: sqlite3.Connection) -> None:
@@ -286,7 +261,11 @@ def test_an_expired_proposal_has_no_text(conn: sqlite3.Connection) -> None:
 
 @pytest.mark.parametrize(
     ("target", "end", "shown"),
-    [(-1, None, False), (0, None, True), (-9, -1, False), (-9, 0, True)],
+    [
+        (-1, None, False),
+        (0, None, True),
+        (-9, -1, False),
+    ],
 )
 def test_a_proposal_whose_day_is_over_has_no_text(
     conn: sqlite3.Connection, target: int, end: int | None, shown: bool

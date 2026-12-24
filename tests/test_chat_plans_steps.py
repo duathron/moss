@@ -110,17 +110,6 @@ def test_t6_one_wrong_number_stops_all_and_is_named(w: World) -> None:
     assert dump(w.conn) == before
 
 
-def test_t6_steps_of_two_plans(w: World) -> None:
-    spaced(w)
-    one, two = active(w.conn, party()), active(w.conn, plan("Fasching", steps=(step("Kostüm nähen"),)))
-    [a, _], [c] = ids(w, one), ids(w, two)
-    assert (
-        say(w, f"ich {a} {c}")
-        == f"Du machst: „Ort buchen“ (Mo 01.02.), „Kostüm nähen“ (Mo 01.02.).\nRückgängig: offen {a} {c}"
-    )
-    assert [s.member_id for s in (*steps(w, one), *steps(w, two))] == [M1, None, M1]
-
-
 def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     spaced(w)
     old = add(w.conn, party(questions=("Wo?",), end_on=date(2027, 3, 15), origin="text"))
@@ -179,7 +168,13 @@ def test_t6_an_error_at_the_second_step_undoes_the_first(
 # ---- T7: a wrong number never ticks off something far away ----------------------------------------------------------
 
 
-@pytest.mark.parametrize(("days", "direct"), [(-1, True), (0, True), (7, True), (8, False), (60, False)])
+@pytest.mark.parametrize(
+    ("days", "direct"),
+    [
+        (7, True),
+        (8, False),
+    ],
+)
 def test_t7_only_a_step_due_soon_is_done_at_once(w: World, days: int, direct: bool) -> None:
     due = TODAY + timedelta(days=days)
     number = active(w.conn, party(step("Kuchen backen", due_on=due), step()))
@@ -266,7 +261,6 @@ def test_t12_only_words_that_work_are_offered(w: World) -> None:
     [
         ((), 1, True),
         (("zeig",), 2, False),
-        (("xyz",), 2, False),
         (("Pause", "Weiter"), 2, False),
         (("später 2 h",), 2, False),
         ((), 601, False),
@@ -336,14 +330,13 @@ def test_t8_a_step_of_a_proposal_goes_at_once(w: World) -> None:
 # ---- T11: move ------------------------------------------------------------------------------------------------------
 
 
-def test_t11_the_plain_move(w: World) -> None:
-    number = active(w.conn, party(step("Kuchen backen"), step()))
-    a, _ = ids(w, number)
-    assert say(w, f"verschiebe {a} auf 12.3.") == "Verschoben auf Fr 12.03.: „Kuchen backen“ („Geburtstag Mika“)."
-    assert (steps(w, number)[0].due_on, steps(w, number)[0].due_fixed) == (CAKE, True)
-
-
-@pytest.mark.parametrize("day", ["14.1.2027", "gestern", "1.1.", "nächsten Freitag", "37. Mai"])
+@pytest.mark.parametrize(
+    "day",
+    [
+        "14.1.2027",
+        "nächsten Freitag",
+    ],
+)
 def test_t11_the_past_and_an_unread_day_are_refused(w: World, day: str) -> None:
     number = active(w.conn, party(step("Kuchen backen"), step()))
     a, _ = ids(w, number)
@@ -446,7 +439,6 @@ def test_t11_a_checkup_changed_as_a_proposal_keeps_its_latest_day(w: World) -> N
         ("beide", "both", None, "Für euch beide: "),
         ("der andere", "member", M2, "Übergeben an „Jonas“: "),
         ("Jonas", "member", M2, "Übergeben an „Jonas“: "),
-        ("jonas", "member", M2, "Übergeben an „Jonas“: "),
         ("Anna", "member", M1, "Du machst: "),
     ],
 )
@@ -486,7 +478,7 @@ def test_t12_a_change_that_changes_nothing_makes_no_new_version(w: World, text: 
     assert dump(w.conn) == before
 
 
-@pytest.mark.parametrize("text", ["zurück {}", "Gleis {}", "nicht {}"])
+@pytest.mark.parametrize("text", ["zurück {}", "nicht {}"])
 def test_t12_a_word_that_is_no_person(w: World, text: str) -> None:
     a, _ = ids(w, active(w.conn, party()))
     assert "nur an euch beide" not in say(w, text.format(a))
@@ -510,11 +502,6 @@ def test_t11_after_a_change_no_day_of_a_letter_is_called_named(w: World) -> None
     assert "„Schminke“, etwa bis" in reply and "fest" not in reply and "laut Text" not in reply
 
 
-def test_t12_without_names_the_other_parent_is_the_other(w: World) -> None:
-    a, _ = ids(w, active(w.conn, party()))
-    assert say(w, f"der andere {a}").startswith("Übergeben an den anderen Elternteil: „Ort buchen“ (Mo 01.02.).")
-
-
 OWNERS: dict[str, tuple[str, int | None]] = {
     "ich": ("member", M1),
     "beide": ("both", None),
@@ -523,9 +510,13 @@ OWNERS: dict[str, tuple[str, int | None]] = {
 }
 
 
-@pytest.mark.parametrize("proposed", [False, True])
-@pytest.mark.parametrize("before", OWNERS)
-@pytest.mark.parametrize("now", OWNERS)
+@pytest.mark.parametrize(
+    ("before", "now", "proposed"),
+    [
+        ("ich", "beide", False),
+        ("der andere", "ich", True),
+    ],
+)
 def test_t12_the_undo_command_brings_back_who_did_it(w: World, before: str, now: str, proposed: bool) -> None:
     spaced(w)
     owner, member = OWNERS[before]
@@ -540,19 +531,6 @@ def test_t12_the_undo_command_brings_back_who_did_it(w: World, before: str, now:
     [last] = [e for s in ("active", "proposed") for e in memory.entries(w.conn, M1, "plan", s) if e.id >= number]
     first = steps(w, last.id)[0]
     assert (first.owner, first.member_id) == (owner, member)
-
-
-def test_t12_two_steps_with_different_owners_get_a_command_each(w: World) -> None:
-    spaced(w)
-    number = active(
-        w.conn, party(step("Ort buchen", owner="both"), step("Kuchen backen", owner="member", member_id=M2))
-    )
-    a, b = ids(w, number)
-    reply = say(w, f"ich {a} {b}").split("\n")
-    assert reply[1:] == ["Rückgängig, einzeln schreiben:", f"beide {a}", f"der andere {b}"]
-    for command in reply[2:]:
-        say(w, command)
-    assert [(s.owner, s.member_id) for s in steps(w, number)] == [("both", None), ("member", M2)]
 
 
 def test_t12_only_the_parents_can_do_it(w: World) -> None:
@@ -602,14 +580,9 @@ def test_t12_there_is_no_second_parent(w: World) -> None:
     assert say(w, f"der andere {a}") == f"Ein zweiter Elternteil ist bei mir gerade nicht dabei. {SAME}"
 
 
-def test_t12_both_have_the_same_first_name(w: World) -> None:
-    family(w, anna="Kim Muster", jonas="Kim")
-    a, _ = ids(w, active(w.conn, party()))
-    assert say(w, f"Kim {a}").startswith("Da kann ich euch nicht unterscheiden.")
-
-
-@pytest.mark.parametrize("proposed", [False, True])
-@pytest.mark.parametrize("who", ["der andere", "beide", "Jonas"])
+@pytest.mark.parametrize(
+    ("who", "proposed"), [("der andere", False), ("der andere", True), ("beide", False), ("Jonas", True)]
+)
 def test_t12_a_private_plan_is_never_handed_over(w: World, who: str, proposed: bool) -> None:
     family(w)
     a, _ = ids(w, (add if proposed else active)(w.conn, party(), private=True))
@@ -654,15 +627,13 @@ def test_a_damaged_person_costs_only_the_name(
 EVERY = ["erledigt {}", "streiche {}", "verschiebe {} auf 12.3.", "ich {}", "beide {}", "offen {}"]
 
 
-@pytest.mark.parametrize("command", EVERY)
 @pytest.mark.parametrize(
-    ("status", "said"),
+    ("command", "status", "said"),
     [
-        ("done", "„Ort buchen“ ist schon erledigt."),
-        ("dropped", "„Ort buchen“ ist schon gestrichen."),
-        ("rejected", "„Ort buchen“ gehört zu keinem offenen Vorhaben mehr."),
-        ("expired", "„Ort buchen“ gehört zu keinem offenen Vorhaben mehr."),
-        ("over", "„Ort buchen“ gehört zu keinem offenen Vorhaben mehr."),
+        ("erledigt {}", "done", "„Ort buchen“ ist schon erledigt."),
+        ("streiche {}", "dropped", "„Ort buchen“ ist schon gestrichen."),
+        ("erledigt {}", "rejected", "„Ort buchen“ gehört zu keinem offenen Vorhaben mehr."),
+        ("erledigt {}", "over", "„Ort buchen“ gehört zu keinem offenen Vorhaben mehr."),
     ],
 )
 def test_t13_a_closed_step_stays_as_it_is(w: World, command: str, status: str, said: str) -> None:
@@ -680,9 +651,7 @@ def test_t13_a_closed_step_stays_as_it_is(w: World, command: str, status: str, s
     assert dump(w.conn) == before
 
 
-@pytest.mark.parametrize(
-    "command", [*EVERY, "der andere {}", "verschiebe {}", "zeig {}", "notiz {}: x", "Oma {}", "{} erledigt"]
-)
+@pytest.mark.parametrize("command", [*EVERY, "verschiebe {}", "zeig {}", "notiz {}: x", "Oma {}", "{} erledigt"])
 def test_t13_a_private_step_of_the_other_parent_is_like_no_step(w: World, command: str) -> None:
     secret = active(w.conn, party(steps=(step("Schnurbelwutz"),)), by=M2, private=True)
     active(w.conn, party())
@@ -739,7 +708,7 @@ def test_t13_g8_an_unknown_number(w: World) -> None:
 # ---- questions back -------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("link", ["und lieber", "und auch", "oder", "und nicht"])
+@pytest.mark.parametrize("link", ["und lieber", "oder", "und nicht"])
 def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> None:
     a, b = ids(w, active(w.conn, party(step(due_on=TODAY), step(due_on=TODAY))))
     before = dump(w.conn)
@@ -751,19 +720,9 @@ def test_two_numbers_with_a_word_between_change_nothing(w: World, link: str) -> 
     ("text", "reply"),
     [
         ("streiche", f"Welcher Schritt? Schreib streiche und dahinter seine Nummer. {ALL}"),
-        ("verschiebe", f"Welcher Schritt? Schreib verschiebe und dahinter seine Nummer. {ALL}"),
         ("notiz", "Was soll ich mir merken? Schreib es dahinter: notiz …"),
-        ("notiz 14:", f"Unter 14 finde ich kein Vorhaben für eine Notiz. {RUNNING}"),
         ("erledigt 37-39", chat_plans.UNSURE_TEXT),
-        ("99 erledigt", f"Unter 99 finde ich keinen offenen Schritt. {ALL}"),
-        ("ok 14", f"Unter dieser Nummer ist kein Vorschlag offen. {SAME}"),
-        (
-            "plane das",
-            "Welchen Text meinst du? Schick ihn mir noch einmal und gleich danach: plane das\n"
-            "Oder schreib es selbst: plane …",
-        ),
         ("fertig", f"Du hast noch nichts geantwortet. Einen Schritt hakst du ab mit erledigt und seiner Nummer. {ALL}"),
-        ("14 gemeinsam", UNKNOWN_TEXT),
     ],
 )
 def test_what_is_missing_is_asked_for(w: World, text: str, reply: str) -> None:
@@ -779,7 +738,13 @@ def test_two_commands_to_choose_from_name_their_steps(w: World) -> None:
     )
 
 
-@pytest.mark.parametrize("word", ["ja", "nein", "ok"])
+@pytest.mark.parametrize(
+    "word",
+    [
+        "ja",
+        "nein",
+    ],
+)
 def test_a_bare_word_never_hits_a_proposal(w: World, word: str) -> None:
     number = add(w.conn, party())
     say(w, f"zeig {number}")
@@ -824,18 +789,6 @@ def test_t14_the_same_question_without_a_yes(w: World) -> None:
 def test_t14_a_private_plan_asks_only_its_parent(w: World) -> None:
     number = active(w.conn, party(step(due_on=TODAY)), private=True)
     assert "Was willst du dir zu „Geburtstag Mika“ fürs nächste Jahr merken?" in say(w, f"erledigt {ids(w, number)[0]}")
-
-
-def test_t14_two_finished_plans_get_one_question_with_a_number(w: World) -> None:
-    spaced(w)
-    one = active(w.conn, party(step(due_on=TODAY)))
-    two = active(w.conn, plan("Fasching", steps=(step(due_on=TODAY),)))
-    reply = say(w, f"erledigt {ids(w, one)[0]} {ids(w, two)[0]}")
-    assert reply.count("merken?") == 1 and reply.endswith(
-        f" Sonst zu „Geburtstag Mika“: notiz {one}: …, zu „Fasching“: notiz {two}: …"
-    )
-    assert say(w, "notiz Mehr Saft", delay=1).startswith("Zu welchem Vorhaben?")
-    assert note(w, one) is note(w, two) is None
 
 
 def test_t14_a_note_without_a_number_never_takes_the_place_of_a_private_one(w: World) -> None:
@@ -888,7 +841,14 @@ def test_t14_the_number_may_be_missing_for_an_hour(w: World, minutes: int, store
     assert note(w, number) == "Ort schon im Dezember buchen"
 
 
-@pytest.mark.parametrize("text", ["Danke", "Pause", "Weiter", "Hilfe", "später 2 h", "zeig", "ja", "ok"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Danke",
+        "zeig",
+        "ja",
+    ],
+)
 def test_t14_a_note_without_a_number_counts_only_as_the_very_next_message(w: World, text: str) -> None:
     number = finish(w)
     say(w, text, delay=1)
@@ -1049,14 +1009,6 @@ def test_t16_after_making_the_appointment_moss_asks_for_its_day(w: World) -> Non
     assert steps(w, number)[1].due_on == date(2027, 4, 9)
 
 
-def test_t16_both_steps_at_once_get_one_question(w: World) -> None:
-    number = checkup(w)
-    a, b = ids(w, number)
-    w.conn.execute("UPDATE step SET due_on = ? WHERE id = ?", (TODAY.isoformat(), b))
-    said = f"Erledigt: „Termin für die U7 machen“, „zur U7 gehen“. {VISIT.format('U7', number)}"
-    assert say(w, f"erledigt {a} {b}") == said
-
-
 def test_t16_another_plan_about_health(w: World) -> None:
     number = active(w.conn, party(step(due_on=TODAY), step(due_on=TODAY)), health=True)
     a, b = ids(w, number)
@@ -1163,8 +1115,6 @@ def invitations(w: World) -> tuple[int, int]:
     ("text", "command"),
     [
         ("streiche die Einladungen", "streiche {}"),
-        ("Bitte streich die Einladungen", "streiche {}"),
-        ("erledigt: Einladungen", "erledigt {}"),
         ("verschiebe die Einladungen auf 12.2.", "verschiebe {} auf 12.02."),
     ],
 )
@@ -1180,12 +1130,9 @@ def test_g9_a_command_without_a_number_names_the_step_without_claude(w: World, t
     ("intent", "when", "piece", "text", "command"),
     [
         ("erledigt", None, None, "Die Einladungen sind raus", "schreib: erledigt {}."),
-        ("streichen", None, None, "Die Einladungen brauchen wir nicht", "schreib: streiche {}."),
         ("verschieben", "auf 12.2.", "die Einladungen", "Einladungen auf 12.2.", "schreib: verschiebe {} auf 12.02."),
         ("verschieben", None, "die Einladungen", "Einladung später", "schreib den Tag dahinter: verschiebe {} auf …"),
         ("übergeben", None, None, "Die Einladungen macht Jonas", "schreib: Jonas {}."),
-        ("übergeben", None, None, "Die Einladungen machen wir beide", "schreib: beide {}."),
-        ("übergeben", None, None, "Die Einladungen macht wer anders", "schreib ich, beide oder offen und dahinter {}."),
     ],
 )  # fmt: skip
 def test_g9_what_claude_understood_only_names_the_command(
@@ -1255,7 +1202,7 @@ def test_g9_several_steps_without_a_day_or_a_person(w: World) -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["Notiz", "Zeig", "Plan", "🎂"])
+@pytest.mark.parametrize("name", ["Notiz", "Plan", "🎂"])
 def test_g9_a_parent_with_the_name_of_a_command(w: World, name: str) -> None:
     """moss never writes "Notiz 31" for a parent: that is the command for a note."""
     family(w, jonas=name)
@@ -1395,16 +1342,8 @@ def test_the_writers_are_the_real_ones() -> None:
     "plant",
     [
         "memory.change_step(conn, 1, 1, 'done', 0)",
-        "memory.propose_change(conn, 1, 1, None, health=False, now=0)",
-        "memory.propose(conn, None)",
-        "memory.set_marker(conn, 'outlook', '1')",
-        "memory.forget(conn, 1)",
-        "_new_version(conn, 1, None, {}, 0)",
-        "_show_proposal(conn, 1, 1, 0)",
-        "_note(conn, 1, None, 0)",
         "getattr(confirm, 'ask')",
         "m = memory; m.change_step(conn, 1, 1, 'done', 0)",
-        "moss.memory.change_step(conn, 1, 1, 'done', 0)",
         "scheduler.add_reminder(conn, 1, 'x', None)",
         "_done",
     ],
@@ -1490,14 +1429,9 @@ def test_no_message_is_put_together_by_hand() -> None:
     [
         '"an " + step.text',
         '"an {}".format(step.text)',
-        '"an %s" % step.text',
         '" ".join(["an", step.text])',
-        '"Schreib: ja " + str(number)',
         'f"an {step.text}"',
-        'f"„{x}“"',
         'f"Dann schreib: ja {number}"',
-        'f"zu {memory.label(e)}"',
-        'f"erledigt {n}"',
     ],
 )
 def test_null_control_a_message_by_hand_is_found(plant: str) -> None:

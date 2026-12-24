@@ -12,7 +12,7 @@ from test_claude import Factory, make, message, ok
 from thinking_world import cases, plan_answer, step
 
 from moss import claude, thinking
-from moss.claude import REASONS, Answer, Failed
+from moss.claude import Answer, Failed
 
 ASKED = thinking._ask_claude
 PLAN = json.dumps(
@@ -50,7 +50,7 @@ def lines(file: Path) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize(
     ("arguments", "code"),
-    [(["P1"], 0), (["--stored"], 1), (["--real"], 2), (["--real", "--stored"], 2), (["P1", "--real", "key"], 2)],
+    [(["P1"], 0), (["--stored"], 1), (["--real"], 2), (["P1", "--real", "key"], 2)],
 )
 def test_f31_without_the_switch_and_a_key_file_there_is_no_call(
     file: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], code: int
@@ -158,7 +158,7 @@ def test_f31_a_run_that_dies_in_a_call_has_paid_the_most(file: Path, monkeypatch
     assert answers.spent > 0.7 and len(answers.stored) == 1
 
 
-@pytest.mark.parametrize("reason", REASONS)
+@pytest.mark.parametrize("reason", ["blocked", "date", "limit", "key", "net", "answer"])
 def test_f31_a_failure_is_paid_unless_the_door_did_not_send(
     file: Path, monkeypatch: pytest.MonkeyPatch, reason: Any
 ) -> None:

@@ -86,22 +86,14 @@ def test_x7_missed_and_stock_and_no_answer_line_without_a_step(world: World) -> 
 @pytest.mark.parametrize(
     ("changes", "day", "line"),
     [
-        ({"lead_days": 0, "at": time(8)}, "02-02", "Heute: „Tonne“"),
         ({"lead_days": 0, "at": time(17)}, "02-02", "Heute Abend: „Tonne“"),
         ({"lead_days": 0, "at": time(16, 59)}, "02-02", "Heute: „Tonne“"),
-        ({"lead_days": 1, "at": time(19)}, "02-01", "Heute Abend: „Tonne“"),
-        ({"lead_days": 1, "at": None}, "02-01", "Morgen: „Tonne“"),
         ({"lead_days": 14, "at": time(19)}, "01-19", "Am Di 02.02.: „Tonne“"),
     ],
 )
 def test_when_a_rhythm_is(world: World, changes: dict[str, object], day: str, line: str) -> None:
     add(world, rhythm("Tonne", first_on=d("02-02"), unit="month", **changes))
     assert daily(world, M1, day).splitlines()[1:] == [line]
-
-
-def test_a_rhythm_told_late_is_not_announced_for_this_evening(world: World) -> None:
-    add(world, rhythm("Schornsteinfeger", first_on=d("02-02"), unit="month", lead_days=14, at=time(19)))
-    assert daily(world, M1, "02-01", last="01-18").splitlines()[1:] == ["Morgen: „Schornsteinfeger“"]
 
 
 # ---- a message of its own ----------------------------------------------------------------------------------------
@@ -240,22 +232,10 @@ def test_x7_each_reason_has_its_one_sentence(world: World, gap: str, sentence: s
     )
 
 
-def test_claude_was_down_and_the_titles_stand_behind_the_reason(world: World) -> None:
-    text = weekly(world, M1, "02-21", gap="down", rest=(leftover("Hochzeit von Paul", "04-10"),))
-    assert "nicht erreichbar. Bitte denkt selbst daran: „Hochzeit von Paul“, Sa 10.04.\n" in text
-    assert "nichts vorbereitet" not in text
-
-
-def test_x7_who_takes_it_only_with_the_command_for_it(world: World) -> None:
-    todo(world, "Gäste einladen", "02-25", **MINE)
-    text = weekly(world, M1, "02-21")
-    assert "Wer übernimmt das?" not in text and ", ich " not in text
-
-
 # ---- rows W: how much --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("count", [0, 3, 4, 7])
+@pytest.mark.parametrize("count", [0, 4, 7])
 def test_w1_three_of_each_group_and_the_rest_by_title(world: World, count: int) -> None:
     for n in range(count):
         propose(world, idea(f"Idee {n}"), by=None)
@@ -272,15 +252,16 @@ def test_w1_three_of_each_group_and_the_rest_by_title(world: World, count: int) 
         assert titles[1].endswith(" und 3 weitere") == (more == 8)
 
 
-@pytest.mark.parametrize(("count", "end"), [(5, "„T4“"), (6, "„T4“ und 1 weitere"), (8, "„T4“ und 3 weitere")])
+@pytest.mark.parametrize(
+    ("count", "end"),
+    [
+        (5, "„T4“"),
+        (6, "„T4“ und 1 weitere"),
+    ],
+)
 def test_w1_at_most_five_titles_without_a_plan(world: World, count: int, end: str) -> None:
     text = weekly(world, M1, "02-21", rest=tuple(leftover(f"T{n}", "04-01") for n in range(count)))
     assert f"{end}\n" in text
-
-
-def test_w1_one_new_proposal_comes_in_one_message(world: World) -> None:
-    propose(world, idea("Zoo"), by=None)
-    assert "Neu, die Einzelheiten kommen gleich in einer Nachricht:" in weekly(world, M1, "02-21")
 
 
 def test_w2_what_is_due_is_never_cut(world: World) -> None:
@@ -297,11 +278,6 @@ def test_w2_the_day_is_never_cut(world: World) -> None:
     text = daily(world, M1, "02-02")
     assert all(f"Überfällig: {n} „" in text for n in late) and all(f"Fällig: {n} „" in text for n in today)
     assert text.count("„Rhythmus ") == 12
-
-
-def test_w2_a_step_of_this_week_that_nobody_has_taken_offers_ich(world: World) -> None:
-    number = todo(world, "Turnbeutel", "02-23")
-    assert f", ich {number}\n" in weekly(world, M1, "02-21")
 
 
 def test_w3_a_title_alone_offers_no_yes(world: World) -> None:

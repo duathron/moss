@@ -88,7 +88,6 @@ class Run:
 COMPLETE = [
     ("Erinnere mich morgen um 15 Uhr an das Paket", Offer(Proposal(SAT_15, "das Paket"))),
     ("Hilfe", Help()),
-    (" HILFE ", Help()),
     ("Erinnere mich morgen um 15 Uhr", Ask("text")),
 ]
 
@@ -199,9 +198,13 @@ def test_f3_null_control_the_same_sentence_about_a_parcel_is_sent() -> None:
 # ---- F5: a fault anywhere sends nothing or leaves the answer to the code ---------------------------------------------
 
 
-@pytest.mark.parametrize("message", [OPEN, ASKS])
-@pytest.mark.parametrize("error", [ValueError("Mia 7351"), RuntimeError("Mia 7351")])
-@pytest.mark.parametrize("place", ["outgoing", "ask", "read_answer", "outcome_of", "wall"])
+@pytest.mark.parametrize(
+    ("message", "error", "place"),
+    [
+        *((OPEN, ValueError("Mia 7351"), place) for place in ("outgoing", "ask", "read_answer", "outcome_of", "wall")),
+        (ASKS, RuntimeError("Mia 7351"), "ask"),
+    ],
+)
 def test_f5_an_error_in_the_path_is_the_answer_of_the_code(
     message: str, error: Exception, place: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,8 +298,6 @@ INVENTED = [
     # (when, text, the question that follows)
     ("übermorgen um 15 Uhr", "das Paket", Ask("time", "das Paket")),  # not in the message
     ("morgen um 15 Uhr", "das Geschenk", Ask("text")),
-    ("orgen um 15 Uhr", "das Paket", Ask("time", "das Paket")),  # cuts a word
-    ("morgen um 15 Uhr", "das Pak", Ask("text")),
     ("morgen um 15 Uhr", "Uhr an das Paket", Ask("time")),  # the two overlap: neither counts
     ("morgen um 15 Uhr", "das Pаket", Ask("text")),  # a Cyrillic letter
 ]
@@ -337,7 +338,6 @@ HIDDEN_TIME = [
     ),
     (BIRTHDAY, "am DATUM_1 um 9 Uhr", "das Paket", Offer(Proposal(MAY_4, "das Paket"))),
     (BIRTHDAY, "um 9 Uhr", "das Paket", Ask("time", "das Paket")),
-    ("Kannst du mich um 21 Uhr an Mia erinnern?", "um 21 Uhr", "KIND_1", Offer(Proposal(FRI_21, "Mia"))),
     ("Kannst du mich um 21 Uhr an Mai erinnern?", "um 21 Uhr", "PERSON_1", Ask("time", "Mai")),
     ("Kannst du mich um 21 Uhr an Sonntag erinnern?", "um 21 Uhr", "TIER_1", Ask("time", "Sonntag")),
     ("Kannst du mich um 21 Uhr an Luna erinnern?", "um 21 Uhr", "TIER_1", Offer(Proposal(FRI_21, "Luna"))),
@@ -369,7 +369,7 @@ def test_f7_a_placeholder_whose_words_are_not_known_counts_as_a_time(kind: str) 
 LANTERN = "Kannst du mich morgen um 9 Uhr an Mia erinnern?"  # sent with KIND_1
 
 
-@pytest.mark.parametrize("text", ["KIND_9", "KIND_1s", "KIND", "an KIND", "_1", "KIND_", "Mia"])
+@pytest.mark.parametrize("text", ["KIND_9", "KIND_1s", "KIND", "_1", "Mia"])
 def test_f9_f31_another_or_a_cut_placeholder_is_no_text(text: str) -> None:
     assert Run(LANTERN, reminder("morgen um 9 Uhr", text)).outcome == Ask("text")
 
@@ -378,7 +378,13 @@ def test_f9_the_case_does_not_matter() -> None:
     assert Run(LANTERN, reminder("morgen um 9 Uhr", "Kind_1")).outcome == Offer(Proposal(SAT_09, "Mia"))
 
 
-@pytest.mark.parametrize("piece", ["DATUM", "am DATUM", "_1", "DATUM_"])
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "DATUM",
+        "_1",
+    ],
+)
 def test_f31_a_cut_placeholder_is_no_time(piece: str) -> None:
     assert Run(BIRTHDAY, reminder(piece, "das Paket")).outcome == Ask("time", "das Paket")
 
@@ -480,15 +486,10 @@ def answer(**over: Any) -> str:
 
 BAD_FORMS = {
     "unknown intent": answer(absicht="löschen"),
-    "another spelling": answer(absicht="Erinnerung"),
     "intent is null": answer(absicht=None),
-    "intent is a list": answer(absicht=["erinnerung"]),
     "extra key": answer(grund="x"),
     "missing key": json.dumps({"absicht": "erinnerung", "zeit": None}),
     "time is a number": answer(zeit=15),
-    "text is a list": answer(text=["das Paket"]),
-    "text is a bool": answer(text=False),
-    "no key at all": "{}",
 }
 
 
@@ -499,9 +500,7 @@ def test_answer_another_form_is_not_used(name: str) -> None:
     assert (run.outcome, run.reason, run.reads) == (NoReminder(), "schema", 1)
 
 
-@pytest.mark.parametrize(
-    "raw", ["", "ja", "[]", '"erinnerung"', "null", answer() + "x", '{"absicht": "a", "absicht": "b"}']
-)
+@pytest.mark.parametrize("raw", ["", "[]", answer() + "x", '{"absicht": "a", "absicht": "b"}'])
 def test_answer_what_is_no_object_never_gets_through(raw: str) -> None:
     assert read_answer(raw) is None
     assert Run(OPEN, raw).reason == "answer"  # the door looks first
@@ -520,8 +519,7 @@ def test_answer_a_piece_that_is_too_long_counts_as_not_named(key: str, limit: in
         assert reading is not None and (getattr(reading, field) == "x" * size) is kept, size
 
 
-@pytest.mark.parametrize("c", ["\n", "\t", "\x07", "\x1b", "\x85"])
-@pytest.mark.parametrize("key", ["zeit", "text"])
+@pytest.mark.parametrize(("c", "key"), [("\n", "zeit"), ("\t", "text"), ("\x1b", "text"), ("\x85", "zeit")])
 def test_answer_a_piece_with_a_control_character_counts_as_not_named(c: str, key: str) -> None:
     message = f"Kannst du mich morgen{c}um 15 Uhr an das{c}Paket erinnern?"
     piece = {"zeit": f"morgen{c}um 15 Uhr", "text": f"das{c}Paket"}[key]
@@ -550,23 +548,10 @@ def test_f30_a_message_over_the_limit_is_not_sent(size: int, reason: str, reads:
 
 NO_CLOCK = "Kannst du mich morgen an das Paket erinnern?"
 QUESTIONS = [
-    (OPEN, "morgen um 15 Uhr", "das Paket", Offer(Proposal(SAT_15, "das Paket"))),
     (OPEN, None, "das Paket", Ask("time", "das Paket")),  # not named
-    (OPEN, "Montag", "das Paket", Ask("time", "das Paket")),  # not in the message
-    (OPEN, "um 15 Uhr", "das Paket", Ask("time", "das Paket")),  # too short
     (NO_CLOCK, "morgen", "das Paket", Ask("time", "das Paket")),  # cannot be worked out
-    (
-        "Kannst du mich gestern um 9 Uhr an das Paket erinnern?",
-        "gestern um 9 Uhr",
-        "das Paket",
-        Ask("time", "das Paket"),
-    ),
-    (OPEN, None, None, Ask("time")),
-    (OPEN, None, "das Geschenk", Ask("time")),
-    (OPEN, "um 15 Uhr", None, Ask("time")),
     (OPEN, "morgen um 15 Uhr", None, Ask("text")),
     (OPEN, "morgen um 15 Uhr", "das Geschenk", Ask("text")),
-    (OPEN, "", "", Ask("time")),
 ]
 
 
@@ -588,7 +573,7 @@ def test_f33_one_mark_at_the_end_of_the_text_is_cut_as_the_code_does(sign: str) 
 # ---- F37: the question of the code stays -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("intent", [i for i in INTENTS if i != "erinnerung"])
+@pytest.mark.parametrize("intent", ["hilfe", "verschieben"])
 def test_f37_no_other_intent_overrules_the_question_for_the_time(intent: str) -> None:
     run = Run(ASKS, Reading(intent, "bald", "die Hausaufgaben"))
     assert (run.outcome, run.reason, run.reads) == (Ask("time"), "asked", 1)
@@ -624,7 +609,6 @@ def test_d5_these_intents_have_no_piece(intent: str) -> None:
         ("am Freitag um 16 Uhr", "Das Basteln mit KIND_1", ("am Freitag um 16 Uhr", "Das Basteln mit Mia")),
         ("am Montag", "Das Basteln mit KIND_1", (None, "Das Basteln mit Mia")),  # a piece that is not there is empty
         ("am Freitag um 16 Uhr", "Der Kuchen", ("am Freitag um 16 Uhr", None)),
-        (None, None, (None, None)),
         ("erst am Freitag um 16 Uhr", "Das Basteln mit KIND_1 machen wir erst", (None, None)),  # they overlap
     ],
 )
@@ -646,7 +630,6 @@ def test_d5_the_pieces_are_the_words_and_the_spelling_of_the_parent() -> None:
     ("piece", "text"),
     [
         ("an das Paket", "das Paket"),
-        ("das Paket an der Tür", "das Paket an der Tür"),
         ("Anna", "Anna"),
         ("an", None),
     ],

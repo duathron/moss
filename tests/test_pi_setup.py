@@ -1,7 +1,7 @@
 """`deploy/pi/einrichten.sh` in a folder, with stand-ins for the system (`pi_world`). No data is ever overwritten."""
 
 import pytest
-from pi_world import Pi
+from pi_world import DAMAGED, Pi
 
 PASSWORD = "laterne-7\n"
 
@@ -68,6 +68,12 @@ def test_after_a_restart_the_area_is_opened_and_not_made_anew(pi):
     (pi.folder / "dev/moss-neu").rename(pi.folder / "dev/gone")
     assert pi.set_up("falsch\n").returncode != 0
     assert not list(pi.data.iterdir())  # nothing is written into the empty folder
+    (pi.folder / "fsck").write_text("4")
+    done = pi.set_up(PASSWORD)
+    assert (done.returncode, done.stderr) == (1, DAMAGED)
+    assert not (pi.folder / "dev/moss").exists()
+    assert not list(pi.data.iterdir())
+    (pi.folder / "fsck").write_text("1")  # repaired
     done = pi.set_up(PASSWORD)
     assert done.returncode == 0, done.stderr
     assert pi.image.read_text() == first

@@ -121,7 +121,7 @@ elif [ -e "$TRESOR" ]; then
     sag "Es gibt ihn schon. Er bleibt, wie er ist, und wird nur geöffnet. Sein Passwort:"
     [ ! -e /dev/mapper/moss-neu ] || cryptsetup close moss-neu # a first run that broke off just before the end
     [ -e /dev/mapper/moss ] || cryptsetup open "$TRESOR" moss
-    mount -o nodev,nosuid /dev/mapper/moss "$DATEN"
+    sh "$(dirname "$0")/einhaengen.sh"
 else
     # Built under another name, renamed when it is whole. So a file called $TRESOR.neu has never held any data, and
     # only that one is ever formatted.

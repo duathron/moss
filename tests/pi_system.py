@@ -858,9 +858,9 @@ def damaged_area() -> None:
     by_hand("cp", "--sparse=always", whole, IMAGE)
     try:
         by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
-        # The state is what the kernel notes when it meets such a place: only then `-p` looks at everything.
-        for what in ("zap_block -f /daten -p 0x5a 0", "set_super_value state 2"):
-            say(f"debugfs {what}: {run('debugfs', '-w', '-R', what, device).stderr.strip()}")
+        zapped = run("debugfs", "-w", "-R", "zap_block -f /daten -p 0x5a 0", device)
+        looked = run("fsck.ext4", "-p", device)
+        check("null: without `-f` the check misses it", looked.returncode == 0, (zapped, looked))
         by_hand("cryptsetup", "close", "moss")
         done = moss("oeffnen", typed=f"{PASSWORD}\n")
         is_said = done.returncode == 1 and "beschädigt" in done.stderr and len(done.stderr.splitlines()) == 1
@@ -918,7 +918,9 @@ def power_cut() -> None:
     features = out("dumpe2fs", "-h", "/dev/mapper/moss")
     check("the file system was not shut in an orderly way", "needs_recovery" in features, features)
     by_hand("cryptsetup", "close", "moss")
+    os.environ["E2FSCK_TIME"] = str(int(time.time()) - 30 * 86400)  # after a power cut the clock can be behind
     moss_good("oeffnen", "oeffnen", typed=f"{PASSWORD}\n", says="moss startet")
+    del os.environ["E2FSCK_TIME"]
     check("what was written last is there", last.exists() and last.read_text() == "the last one")
     last.unlink(missing_ok=True)
     check("everything is back", wait(is_up, 60), journal("moss-bruecke", "moss-chat"))

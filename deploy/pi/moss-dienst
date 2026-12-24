@@ -185,15 +185,7 @@ oeffnen() {
             [[ $rc != 2 ]] || halt "Das Passwort stimmt nicht. Nichts wurde gestartet."
             [[ $rc == 0 ]] || halt "Der Datenbereich ließ sich nicht öffnen. Nichts wurde gestartet."
         fi
-        rc=0
-        fsck.ext4 -p /dev/mapper/moss >/dev/null 2>&1 || rc=$? # 1: repaired. It stops where it would have to ask
-        ((rc < 2)) || {
-            cryptsetup close moss || true
-            halt "Der Datenbereich ist beschädigt oder lässt sich nicht prüfen, deshalb bleibt er zu und moss aus. \
-Was hilft: docs/pi.md, \"The data area is damaged\"."
-        }
-        mount -o nodev,nosuid /dev/mapper/moss "$DATEN" ||
-            halt "Der Datenbereich ließ sich nicht einhängen. Nichts wurde gestartet."
+        sh "$HIER/einhaengen.sh" || exit 1 # it has said why
     fi
     start
 }

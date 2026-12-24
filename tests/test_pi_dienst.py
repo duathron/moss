@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pi_bridge import GOOD_KEY
 from pi_terminal import PASTES, THROWN_AWAY, paste
-from pi_world import PI, ROOT, Pi
+from pi_world import DAMAGED, PI, ROOT, Pi
 from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
 
 from moss import access
@@ -82,7 +82,7 @@ def test_the_file_system_is_checked_before_it_is_mounted(pi, status):
     assert "moss startet" in good(pi.run("oeffnen", typed="laterne-7\n"))
     lines = map(json.loads, (pi.folder / "calls.jsonl").read_text().splitlines())
     [check, mount] = [call for call in lines if call[0] in ("fsck.ext4", "mount")]
-    assert check == ["fsck.ext4", "-p", f"{pi.folder}/dev/moss"]  # `-p` never does what needs a question
+    assert check == ["fsck.ext4", "-f", "-p", f"{pi.folder}/dev/moss"]  # `-p` never does what needs a question
     assert mount[0] == "mount"
 
 
@@ -91,11 +91,8 @@ def test_a_damaged_area_stays_shut(pi, status):
     shut_with(pi, status)
     for _ in range(2):  # it asks for the password again: nothing of the first try is left open
         done = pi.run("oeffnen", typed="laterne-7\n")
-        assert (done.returncode, done.stdout) == (1, "")
-        assert done.stderr == (
-            "Der Datenbereich ist beschädigt oder lässt sich nicht prüfen, deshalb bleibt er zu und moss aus. "
-            'Was hilft: docs/pi.md, "The data area is damaged".\n'
-        )
+        assert (done.returncode, done.stderr) == (1, DAMAGED)
+        assert done.stdout == "Ich sehe den Datenbereich durch. Das kann eine Minute dauern.\n"
         assert not (pi.folder / "dev/moss").exists()
     assert not pi.calls("mount")
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]

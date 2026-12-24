@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PI = ROOT / "deploy" / "pi"
 BREW_PYTHON = "/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14"
 OUR_PATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+DAMAGED = (
+    "Der Datenbereich ist beschädigt oder lässt sich nicht prüfen, deshalb bleibt er zu und moss aus. "
+    'Was hilft: docs/pi.md, "The data area is damaged".\n'
+)
 MAIN = "https://github.com/duathron/moss.git"
 GIT = "git -c user.name=Muster -c user.email=muster@example.invalid -c core.hooksPath=/dev/null".split()
 

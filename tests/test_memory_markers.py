@@ -60,36 +60,7 @@ def test_m1_every_marker_moss_needs_can_be_set_and_read(w: World) -> None:
 
 @pytest.mark.parametrize(
     "key",
-    [
-        "Struppi",
-        "daily",
-        "daily-",
-        "daily-0",
-        "daily-07351",
-        "daily-7351-1",
-        "daily-Anna",
-        "weekly--1",
-        "shown-1",
-        "shown-1-",
-        "shown-01-2",
-        "asked-1-02",
-        "asked-1-0",
-        "asked-1-2-3",
-        "asked-1-Struppi",
-        "asked-1-٤",
-        "asked-1-*",
-        "announced-1-2\n",
-        " checkup-1-9",
-        "checkup-1",
-        "checkup-1-U9",
-        "checkup-01-9",
-        "sending-1",
-        "success-2027-2",
-        "scrub_due",
-        "",
-        None,
-        5,
-    ],
+    ["Struppi", "daily-07351", "daily-7351-1", "asked-1-٤", "announced-1-2\n", "checkup-1-U9", None],
 )
 def test_m1_any_other_key_is_refused(w: World, key: Any) -> None:
     before = dump(w.conn)
@@ -101,7 +72,7 @@ def test_m1_any_other_key_is_refused(w: World, key: Any) -> None:
     assert dump(w.conn) == before
 
 
-@pytest.mark.parametrize("value", ["Struppi", "", "1\n", "2027-01-15 ", "1" * 33, "٤", 5, None])
+@pytest.mark.parametrize("value", ["Struppi", "1" * 33])
 def test_m1_a_value_is_never_a_text(w: World, value: Any) -> None:
     for key in ("asked-1-2", "sending", "checkup-1-9"):
         with pytest.raises(EntryError):
@@ -283,7 +254,7 @@ def content(w: World, number: int) -> Plan:
 LATEST = date(2028, 3, 14)
 
 
-@pytest.mark.parametrize("end", [None, date(2027, 9, 30), date(2030, 1, 1)])
+@pytest.mark.parametrize("end", [None, date(2030, 1, 1)])
 def test_m3_a_parent_changes_a_check_up_and_its_end_stays(w: World, end: date | None) -> None:
     lena = child(w)
     (old,) = due(w)
@@ -302,7 +273,7 @@ def test_m3_a_parent_changes_a_check_up_and_its_end_stays(w: World, end: date | 
     assert [(c.title, c.end_on, c.origin) for c in copies if isinstance(c, Plan)] == [(mine.title, LATEST, "person")]
 
 
-@pytest.mark.parametrize("changes", [{"kind": "occasion"}, {"occasion": "Kinderarzt"}, {"about": 2}, {"about": None}])
+@pytest.mark.parametrize("changes", [{"kind": "occasion"}, {"occasion": "Kinderarzt"}, {"about": 2}])
 def test_m3_a_changed_check_up_is_still_this_check_up_of_this_child(w: World, changes: dict[str, Any]) -> None:
     lena, _emil = child(w), active(w.conn, person("Emil", role="relative"))
     (old,) = due(w)

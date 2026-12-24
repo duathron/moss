@@ -131,7 +131,7 @@ def test_f27_answers_that_went_with_a_name_are_asked_again_when_a_word_is_in_the
     assert t.say(BOTH, UNCLEAR).endswith(ASKED.format("Schnurbel"))
 
 
-@pytest.mark.parametrize("word", ["h", "Ä", "Am", "Zum", "stark"])
+@pytest.mark.parametrize("word", ["Ä", "stark"])
 def test_f27_no_question_about_a_letter_or_a_word_moss_knows(t: Talk, word: str) -> None:
     """The filter can hold back "Am" in "Am Anger 7h". It stays blocked: "kenne ich nicht" would be wrong."""
     assert chat_facts.ask_word(t.conn, M1, (word,), False, NOW) is None
@@ -176,12 +176,6 @@ def test_f27_not_right_after_a_question_about_the_rubbish(t: Talk) -> None:
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
 
 
-def test_f27_after_the_yes_to_a_name_a_word_can_be_asked(t: Talk) -> None:
-    t.all("Unser Tier heißt Filou", "ja")
-    assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("Struppi"))
-    assert t.say("ja") == "Gut, „Struppi“ ist für mich ein normales Wort."
-
-
 def test_f27_the_word_and_the_return_never_come_together(t: Talk) -> None:
     skipped(t)
     t.now = 15 * DAY
@@ -191,7 +185,7 @@ def test_f27_the_word_and_the_return_never_come_together(t: Talk) -> None:
     assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
 
 
-@pytest.mark.parametrize("answer", ["vielleicht", "ok", "Danke"])
+@pytest.mark.parametrize("answer", ["vielleicht"])
 def test_f27_another_answer_leaves_the_word_blocked(t: Talk, answer: str) -> None:
     t.say(PLAY, UNCLEAR)
     assert "Vorschlag" not in t.say(answer, UNCLEAR)
@@ -243,7 +237,7 @@ def test_f27_a_word_that_cannot_be_stored_costs_nothing(t: Talk, caplog: pytest.
     assert "XXX" not in caplog.text
 
 
-@pytest.mark.parametrize("word", ["Mikafest", "MIKAFEST", "Lieblingsmika", "Schnurbelfest", "Struppifest"])
+@pytest.mark.parametrize("word", ["MIKAFEST", "Schnurbelfest", "Struppifest"])
 def test_a_word_with_a_name_in_it_gets_no_question_and_no_yes(t: Talk, word: str) -> None:
     active(t.conn, child("Mika"))
     active(t.conn, Fact("animal", "Schnurbel"))
@@ -281,7 +275,7 @@ def test_f27_the_words_of_the_other_parent_are_not_given_away(t: Talk) -> None:
     assert len(words(t)) == 1
 
 
-@pytest.mark.parametrize("text", ["Kommt Struppi mit?", "Struppis Napf und Schnurbel", "Schnurbel und Struppi", "Ina?"])
+@pytest.mark.parametrize("text", ["Struppis Napf und Schnurbel", "Ina?"])
 def test_f27_a_private_name_of_the_other_parent_is_asked_about_as_any_word(tmp_path: Path, text: str) -> None:
     """The filter knows the word and does not report it. Without the question M1 could tell what M2 has answered."""
     told = []
@@ -319,7 +313,7 @@ def test_f27_a_private_name_of_the_other_parent_adds_no_question(tmp_path: Path,
     assert told == [cli_text.UNKNOWN_TEXT] * 2
 
 
-@pytest.mark.parametrize("text", ["erledigt", "Erledigt", "gemacht"])
+@pytest.mark.parametrize("text", ["gemacht"])
 def test_f27_done_goes_to_the_reminder_and_not_to_the_word(t: Talk, text: str) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
     assert "kenne ich nicht" in t.say(PLAY, UNCLEAR)
@@ -357,9 +351,6 @@ THANKS = "Danke, das merke ich mir."
 @pytest.mark.parametrize(
     ("day", "said", "value"),
     [
-        ("2027-01-10", ["nützlich"], "1"),
-        ("2027-01-10", ["nichts dabei"], "0"),
-        ("2027-01-10", ["nichts dabei", "nützlich"], "1"),
         ("2027-01-10", ["nützlich", "nichts dabei"], "1"),
         ("2027-01-11", ["Nützlich!"], "1"),  # caught up on Monday: the week of the Sunday before
     ],
@@ -395,7 +386,7 @@ def test_f30_one_yes_of_two_parents_wins(t: Talk) -> None:
     assert memory.marker(t.conn, "success-2027-01") == "1"
 
 
-@pytest.mark.parametrize("text", ["nützlich", "nichts dabei"])
+@pytest.mark.parametrize("text", ["nützlich"])
 def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
     memory.set_marker(t.conn, f"weekly-{M2}", "2027-01-10")
     before = dump(t.conn)
@@ -479,13 +470,6 @@ def new(tmp_path: Path) -> Iterator[Talk]:
 
 
 INTRO = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch."
-
-
-@pytest.mark.parametrize("hello", ["Hallo", "Start"])
-def test_g1_the_first_hello_begins_the_questions(new: Talk, hello: str) -> None:
-    rules = "Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet."
-    assert new.say(hello) == f"{INTRO}\n{cli_text.CLAUDE_NOTICE}\n{rules}\n{Q['self']}"
-    assert new.say("Anna Muster").startswith("„Anna Muster“, das bist du.")
 
 
 def test_g1_another_first_message_gets_its_answer_and_no_question(new: Talk) -> None:

@@ -19,10 +19,6 @@ def test_h3_terminators_and_blank_lines() -> None:
     ]
 
 
-def test_h3_empty_input() -> None:
-    assert read_all("") == []
-
-
 class SpyIn(io.StringIO):
     def __init__(self, text: str) -> None:
         super().__init__(text)

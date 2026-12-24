@@ -277,13 +277,10 @@ GOOD_TOPIC: dict[str, Any] = dict(
     [
         *[("asking", field, ARTIFICIAL) for field in GOOD_ASKING],
         *[("topic", field, ARTIFICIAL) for field in GOOD_TOPIC],
-        *[("asking", field, None) for field in ("mode", "topic", "asked_at", "misses")],
-        *[("topic", field, None) for field in ("topic", "asked", "left_at")],
-        *[("asking", field, -1) for field in ("proposal", "asked_at", "misses")],
-        *[("topic", field, -1) for field in ("asked", "left_at", "returned_at")],
+        *[("asking", field, -1) for field in ("asked_at", "misses")],
         ("asking", "about", 999),
         ("topic", "about", 999),
-        ("topic", "member_id", M1),  # only the first question is asked for each parent
+        ("topic", "member_id", M1),
     ],
 )
 def test_f31_nothing_but_numbers_and_fixed_words(

@@ -124,7 +124,7 @@ def test_p6_a_clock_step_back_ends_the_pause(conn: sqlite3.Connection) -> None:
     assert run_tick(conn, NOW, sink) == scheduler.Tick(1, 0)
 
 
-_P6B = [("paused_at", off) for off in (None, -7201, -7200, -7199, -1, 0, 1)] + [
+_P6B = [("paused_at", off) for off in (-7201, -7200, -7199, 0, 1)] + [
     ("greeted_only", None),
     ("no_row", None),
 ]

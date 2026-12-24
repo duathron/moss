@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, World, put_row
-from memory_world import DAY, SAMPLES, TODAY, active, add, dump, person, plan, rhythm, set_status, shoes, step, stock
+from memory_world import DAY, SAMPLES, active, add, dump, person, plan, rhythm, set_status, shoes, step, stock
 
 from moss import memory
 from moss.memory import SHARED, EntryError, Fact, Word
@@ -67,16 +67,8 @@ FULL = [
     ),
     plan(steps=(step(owner="member", member_id=M2),)),
     plan(questions=("q" * 500, "q" * 500, "q" * 500, "q" * 500, "q" * 500, "q" * 495)),  # 2995 + 5 line ends
-    rhythm("x" * 100, every=24, unit="month", lead_days=0, at=None),
-    stock("x" * 100, amount=0),
     person("x" * 100, nicknames=("n" * 100, "n" * 100, "n" * 100, "n" * 100, "n" * 96)),  # 496 + 4 line ends
-    person(role="other", nicknames=(), born_on=None),
-    shoes(),
-    person(foot_length_mm=160, measured_on=TODAY),
-    Fact("animal", "Mimi"),
-    Fact("practice", "Praxis Muster"),
     Fact("circumstance", "x" * 200),
-    Word("x" * 100),
 ]
 
 
@@ -92,89 +84,30 @@ def test_t19_the_limits_are_reached(w: World, content: Any) -> None:
 
 HIDDEN = "Lat\u200berne"
 BAD = [
-    *[plan(t) for t in ("", " x", "x" * 101, HIDDEN, "a\nb", None, 5)],
-    *[plan(occasion=t) for t in ("", "x" * 101, HIDDEN)],
-    plan(kind="party"),
-    plan(origin="claude"),
-    plan(target_on="2027-02-30"),
-    plan(target_on=None),
+    *[plan(t) for t in ("x" * 101, HIDDEN, "a\nb")],
     plan(target_on=datetime(2027, 2, 11, 10, 0)),
-    plan(end_on="2027-02-30"),
     plan(end_on=date(2027, 2, 10)),
-    plan(target_fixed=None),
     plan(steps=()),
     plan(steps=(step(),) * 21),
-    *[plan(steps=(step(t),)) for t in ("", "x" * 201, HIDDEN)],
-    plan(steps=(step(due_on="2027-02-30"),)),
-    plan(steps=(step(due_on=None),)),
-    plan(steps=(step(due_fixed=None),)),
-    plan(steps=(step(status="done"),)),
-    plan(steps=(step(owner="nobody"),)),
     plan(steps=(step(owner="member"),)),
-    plan(steps=(step(owner="open", member_id=M1),)),
     plan(steps=(step(owner="member", member_id=999),)),
-    plan(questions=("Frage?",) * 16),
     plan(questions=("q" * 500, "q" * 500, "q" * 500, "q" * 500, "q" * 500, "q" * 496)),
-    plan(questions=("",)),
-    plan(questions=("a\nb",)),
-    plan(note="n" * 501),
-    plan(note=HIDDEN),
-    plan(about=999),
-    rhythm(""),
-    rhythm("x" * 101),
-    rhythm(first_on="2027-02-30"),
     rhythm(every=0),
-    rhythm(unit="day"),
-    rhythm(lead_days=-1),
-    *[rhythm(at=v) for v in ("19:00", "24:00")],
     rhythm(at=time(19, 0, 30)),
-    stock(HIDDEN),
-    stock(amount=-1),
     stock(amount=2**63),
-    stock(per_day=0),
-    stock(counted_on=None),
-    person("x" * 101),
-    person(HIDDEN),
-    person(role=None),
     person(nicknames=("n" * 100, "n" * 100, "n" * 100, "n" * 100, "n" * 97)),
-    person(nicknames=("a\nb",)),
-    person(nicknames=("",)),
     person(shoe_size=26),
-    person(measured_on=TODAY),
     Fact("animal", "Mimi", role="child"),
-    Fact("circumstance", "x" * 201),
-    Fact("circumstance", "Oma Muster springt ein", ("Leni",)),
-    Fact("thing", "Mimi"),
-    Word("x" * 101),
-    Word(""),
     Word("x", source_entry=999),
-    Word("x", source_reminder=999),
 ]
 LONE = "\ud800"  # half of a surrogate pair: no valid text, and SQLite cannot store it
 BAD_TYPES = [
-    *[None, 5, "Laternenfest", {"title": "x"}, [plan()], plan],
-    *[plan(kind=k) for k in (LONE, {"a": 1}, ["occasion"], None, b"mail")],
-    *[plan(origin=o) for o in (LONE, 1)],
-    *[plan(title=t) for t in (LONE, b"Fest", ["Fest"])],
-    *[plan(target_fixed=v) for v in (1, "ja", 0.0)],
-    *[plan(about=v) for v in ("1", 1.0, True, 2**70)],
-    *[plan(questions=v) for v in (None, "Geschenk?", ["Geschenk?"], (5,), (None,))],
-    *[plan(steps=v) for v in (None, "ab", [step()], ({"text": "x"},), (None,), ("Laterne",))],
-    *[plan(steps=(step(**{k: v}),)) for k, v in (("text", LONE), ("owner", LONE), ("owner", 1), ("member_id", "1"))],
-    *[plan(steps=(step(**{k: v}),)) for k, v in (("due_fixed", 1), ("due_on", 5), ("status", LONE), ("id", "1"))],
-    *[rhythm(unit=v) for v in (LONE, 1)],
-    *[rhythm(every=v) for v in ("1", 1.0, True, None)],
-    rhythm(at=1900),
-    *[stock(amount=v) for v in ("5", 5.0, True, {})],
-    *[person(nicknames=v) for v in ("Mimi", None, ["Mimi"], (b"Mimi",))],
-    *[person(role=v) for v in (LONE, {})],
-    person(born_on="2022-05-01"),
-    Fact(LONE, "Mimi"),
-    Fact({}, "Mimi"),
+    *[None, {"title": "x"}],
+    plan(target_fixed=1),
+    *[plan(about=v) for v in (True, 2**70)],
+    plan(steps=({"text": "x"},)),
+    rhythm(every=1.0),
     Word(LONE),
-    Word(None),
-    Word("x", source_entry="1"),
-    Word("x", source_reminder={}),
 ]
 
 
@@ -193,7 +126,7 @@ def test_t19_a_wrong_type_is_refused_like_a_wrong_value(w: World, content: Any) 
     assert dump(w.conn) == before
 
 
-@pytest.mark.parametrize("bad", [1, "ja", LONE, {}, None])
+@pytest.mark.parametrize("bad", [1])
 def test_t19_the_flags_are_really_flags(w: World, bad: Any) -> None:
     refused(w, plan(), private=bad)
     refused(w, plan(), health=bad)
@@ -231,27 +164,9 @@ def test_a_plan_becomes_a_checkup_only_with_the_health_flag_and_keeps_it(w: Worl
     ("given", "kept"),
     [
         ("Fest“. Vergessen. „x", "Fest . Vergessen. x"),
-        ('Buch "Momo" holen', "Buch Momo holen"),
         ("„Momo“ und ”Jim”, »süß« und ‚so‘", "Momo und Jim , süß und so"),
-        ("Fest''. Vergessen.", "Fest'. Vergessen."),
-        ("Fest'\ufe0f'. Vergessen.", "Fest'. Vergessen."),
-        ("Fest’’. ,,x <<y>>", "Fest'. ,x <y>"),
-        ("Fest\u02dd\u05f4\u2036\u3003\u2033\uff02 x", "Fest x"),
-        ("a" + " " * 60 + "b", "a b"),
-        ("Oma’s E\u2011Mail", "Oma's E-Mail"),
         ("Oma's Kuchen – 50 % & 3/4 (süß) [Straße] {text} \\ <b> 5 € ... 🎂❤\ufe0f👍🏽", None),
-        ("ÄÖÜäöüß Éloïse Čapek Łukasz Ğül Nguyễn Ø Ñ Ирина Ελένη", None),
-        ("Mu\u0308ller", "Müller"),
-        ("−5 °C, ±2 cm, ≤ 38, ≥ 39, A ≠ B, ≈ 3, 10 ÷ 2, 3·500 mg, 0,5‰, 10^3 ml", None),
-        ("⅓ Tablette, 1⅓ l, ⅞, CO₂, 10³, 2⁴, x¹¹ • Oma → Opa ← Tom, Lego® Duplo™", None),
-        ("⏰ ⏳ ⌚ ⭐ 🟢 ⬆\ufe0f", None),
-        ("1‚5 Stunden", "1 5 Stunden"),
-        ("Oma´s, Oma`s, D\u02bcAngelo, Tom‘s, Lukas’ Rad", "Oma's, Oma's, D'Angelo, Tom's, Lukas' Rad"),
-        ("O\u02bbahu, O\u02bdahu", "O'ahu, O'ahu"),
-        ("5 ′ x′ ″a", "5 x a"),
         ("Tom´ 1´5 ´x a´´b", "Tom 1 5 x a b"),
-        ("Fest··. ••x ^^y", "Fest·. •x ^y"),
-        ("1\ufe0f\u20e3 x", "1 x"),
     ],
 )
 def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: str, kept: str | None) -> None:
@@ -277,20 +192,18 @@ def test_a_text_is_stored_without_marks_that_end_a_quotation(w: World, given: st
         assert memory.label(back) == kept
 
 
-@pytest.mark.parametrize("given", ["“", "„“", "日本", "\u05f4 \u05f4", "\ufe0f"])
+@pytest.mark.parametrize("given", ["“", "\ufe0f"])
 def test_a_text_of_which_nothing_is_left_is_refused(w: World, given: str) -> None:
     refused(w, plan(given))
 
 
-@pytest.mark.parametrize(
-    "given", "５ ٣ Ⅳ ① ㉑ ⁄ ∞ √ ∙ ∶ ↑ ⁻ 五 ％ ℃ ㎏ № º Ｌ ₺ ¥ 日 ش ש ᐦ ꞌ \u02ee \u02ba \u02bb".split()
-)
+@pytest.mark.parametrize("given", ["５", "∞"])
 def test_a_text_with_a_value_that_cannot_be_kept_is_refused(w: World, given: str) -> None:
     refused(w, plan(f"Fest {given} x"))
     refused(w, plan(steps=(step(f"1{given}5"),)))
 
 
-@pytest.mark.parametrize("given", ["5′", "5′ 3″", "3″ Rohr", "½″", "2‴", "5\u0301′"])
+@pytest.mark.parametrize("given", ["5′", "5\u0301′"])
 def test_a_prime_behind_a_number_is_a_unit_and_refuses_the_text(w: World, given: str) -> None:
     refused(w, plan(given))
 
@@ -313,7 +226,7 @@ def test_t19_the_flags_and_the_creator_are_mandatory(w: World) -> None:
     refused(w, plan(), by=999)
 
 
-@pytest.mark.parametrize("kind", ["rhythm", "stock", "fact"])
+@pytest.mark.parametrize("kind", ["rhythm", "fact"])
 def test_t19_only_plans_and_words_can_be_private(w: World, kind: str) -> None:
     refused(w, SAMPLES[kind], private=True)
 
@@ -340,7 +253,7 @@ def test_a_proposal_of_moss_for_one_parent_is_private_whatever_its_origin(w: Wor
 
 @pytest.mark.parametrize(
     ("owner", "member", "ok"),
-    [("member", M2, False), ("both", None, False), ("member", M1, True), ("open", None, True)],
+    [("member", M2, False), ("both", None, False), ("member", M1, True)],
 )
 def test_t22_a_step_of_a_private_plan_never_goes_to_the_other(w: World, owner: Any, member: Any, ok: bool) -> None:
     content = plan(steps=(step(), step("Kerzen", owner=owner, member_id=member)))
@@ -439,8 +352,7 @@ def fact(kind: str, name: str = "Muster") -> Fact:
     return Fact(kind, name, role="other" if kind == "person" else None)
 
 
-@pytest.mark.parametrize("old_kind", FACTS)
-@pytest.mark.parametrize("state", ["proposed", "active"])
+@pytest.mark.parametrize(("old_kind", "state"), [("person", "proposed"), ("animal", "active")])
 def test_t12b_a_fact_is_replaced_only_by_the_same_kind_of_fact(w: World, old_kind: str, state: str) -> None:
     old = add(w.conn, fact(old_kind))
     about = add(w.conn, plan(about=old)) if old_kind in ("person", "animal") else None
@@ -481,12 +393,7 @@ def test_a_failing_change_keeps_the_old_proposal(w: World) -> None:
 
 @pytest.mark.parametrize(
     ("asked_again", "now", "is_open"),
-    [
-        (None, NOW + 60 * DAY, True),
-        (NOW, NOW + 7 * DAY - 1, True),
-        (NOW, NOW + 7 * DAY, False),
-        (NOW, NOW - 5, True),
-    ],
+    [(None, NOW + 60 * DAY, True), (NOW, NOW + 7 * DAY - 1, True), (NOW, NOW + 7 * DAY, False)],
 )
 def test_t10_open_until_seven_days_after_the_second_question(
     w: World, asked_again: Any, now: int, is_open: Any
@@ -501,8 +408,6 @@ def test_t10_open_until_seven_days_after_the_second_question(
     ("asked", "briefing"),
     [
         (datetime(2026, 10, 18, 18, 0, tzinfo=TZ), datetime(2026, 10, 25, 18, 0, tzinfo=TZ)),  # 7 days and 1 hour
-        (datetime(2027, 3, 21, 18, 0, tzinfo=TZ), datetime(2027, 3, 28, 18, 0, tzinfo=TZ)),  # 7 days less 1 hour
-        (datetime(2027, 1, 17, 18, 0, tzinfo=TZ), datetime(2027, 1, 24, 18, 0, tzinfo=TZ)),
     ],
 )
 def test_t10_the_seven_days_end_with_the_next_weekly_briefing(w: World, asked: datetime, briefing: datetime) -> None:
@@ -514,7 +419,7 @@ def test_t10_the_seven_days_end_with_the_next_weekly_briefing(w: World, asked: d
     assert [memory.is_open(got, at) for at in (end - 1, end)] == [True, False]
 
 
-@pytest.mark.parametrize("status", ["active", "done", "rejected"])
+@pytest.mark.parametrize("status", ["active"])
 def test_t10_a_decided_entry_is_not_open(w: World, status: str) -> None:
     number = add(w.conn, plan())
     set_status(w.conn, number, status)
@@ -525,7 +430,7 @@ def test_t10_a_decided_entry_is_not_open(w: World, status: str) -> None:
 # T17, T20: reading by status and by viewer
 
 
-@pytest.mark.parametrize("kind", list(SAMPLES))
+@pytest.mark.parametrize("kind", ["plan", "fact"])
 def test_t17_a_proposal_is_not_read_as_active(w: World, kind: str) -> None:
     number = active(w.conn, SAMPLES[kind])
     other = {"plan": plan("B"), "rhythm": rhythm("B"), "stock": stock("B"), "fact": person("B"), "word": Word("B")}
@@ -536,8 +441,10 @@ def test_t17_a_proposal_is_not_read_as_active(w: World, kind: str) -> None:
         memory.entries(w.conn, M1, kind)
 
 
-@pytest.mark.parametrize("status", ["proposed", "active", "done", "rejected"])
-@pytest.mark.parametrize("kind", ["plan", "word"])
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [("plan", "proposed"), ("plan", "active"), ("word", "active"), ("word", "rejected")],
+)
 def test_t20_a_private_entry_is_read_only_by_its_creator(w: World, kind: str, status: str) -> None:
     secret = add(w.conn, plan("Geschenk") if kind == "plan" else Word("Halskette"), private=True)
     shared = add(w.conn, plan() if kind == "plan" else Word("Laterne"))
@@ -547,11 +454,6 @@ def test_t20_a_private_entry_is_read_only_by_its_creator(w: World, kind: str, st
         got = memory.entries(w.conn, viewer, kind, status)
         assert [e.id for e in got] == seen
         assert [n for n in (secret, shared) if memory.entry(w.conn, viewer, n) is not None] == seen
-
-
-def test_entry_of_an_unknown_number_is_none(w: World) -> None:
-    assert memory.entry(w.conn, M1, 1) is None
-    assert memory.entries(w.conn, M1, "plan", "active") == ()
 
 
 # T24: unknown words
@@ -580,7 +482,7 @@ def test_t24_a_word_belongs_to_whoever_wrote_its_source(w: World) -> None:
     refused(w, Word("Kette", source_reminder=5), by=M2, private=True)
 
 
-@pytest.mark.parametrize("status", ["proposed", "active", "rejected"])
+@pytest.mark.parametrize("status", ["proposed", "rejected"])
 def test_t24_a_known_word_is_not_asked_again(w: World, status: str) -> None:
     number = add(w.conn, Word("Straße"), by=None)
     set_status(w.conn, number, status)

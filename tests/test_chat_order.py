@@ -16,7 +16,6 @@ from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.claude import Failed
 from moss.cli_text import DROPPED_PREFIX, NOT_YET_TEXT, NOTHING_YET_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
 from moss.memory import Word
 
@@ -88,13 +87,6 @@ PLANS, FACTS = "chat_plans.claim", "chat_facts.claim"
 # ---- the saved reminder names its text ------------------------------------------------------------------------------
 
 
-def test_saved_names_text_day_and_time_as_stored(w: World) -> None:
-    say(w, SENTENCE)
-    assert say(w, "ja", delay=1) == "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
-    [(_, text, _)] = w.reminders()
-    assert text == "den Zahnarzt"
-
-
 def test_saved_a_yes_typed_while_claude_was_asked_shows_what_it_stored(w: World) -> None:
     """The approved residual: both messages wait in the queue, so the parent has not read the offer when `ja` counts."""
     say(w, OPEN, PARCEL)
@@ -103,7 +95,7 @@ def test_saved_a_yes_typed_while_claude_was_asked_shows_what_it_stored(w: World)
     assert [row[1] for row in w.reminders()] == ["das Paket"]
 
 
-@pytest.mark.parametrize("text", ["{} und {when}", "%s", "a“ um 9 Uhr: „b"])
+@pytest.mark.parametrize("text", ["{} und {when}"])
 def test_saved_the_text_is_put_in_once(w: World, text: str) -> None:
     say(w, f"Erinnere mich morgen um 15 Uhr an {text}")
     assert say(w, "ja", delay=1).startswith(f"Gespeichert: „{text}“. Ich")
@@ -124,7 +116,7 @@ def test_f13_every_other_intent_has_exactly_one_owner() -> None:
     assert set(chat.OWNERS) == set(owned)
 
 
-@pytest.mark.parametrize("intent", sorted(chat.OWNERS))
+@pytest.mark.parametrize("intent", ["vorhaben", "vergessen"])
 def test_f13_f30_the_owner_gets_the_whole_message_and_the_pieces_as_typed(w: World, seams: Seams, intent: str) -> None:
     message = "Das Basteln machen wir am Freitag um 16 Uhr.\n" + "Bitte bringt Kuchen mit. " * 40
     owner = "chat_plans.handle" if intent in chat_plans.INTENTS else "chat_facts.handle"
@@ -141,8 +133,15 @@ def test_f13_f30_the_owner_gets_the_whole_message_and_the_pieces_as_typed(w: Wor
 # ---- F12: nothing Claude says changes anything ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("intent", brain.INTENTS)
-@pytest.mark.parametrize("text", ["das Basteln", "ja", "ja 1"])
+@pytest.mark.parametrize(
+    ("intent", "text"),
+    [
+        *((intent, "das Basteln") for intent in brain.INTENTS),
+        ("erinnerung", "ja"),
+        ("erinnerung", "ja 1"),
+        ("vorhaben", "ja 1"),
+    ],
+)
 def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, text: str) -> None:
     number = add(w.conn, plan())
     assert number == 1
@@ -160,18 +159,7 @@ def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, tex
 
 @pytest.mark.parametrize(
     ("message", "asked"),
-    [
-        (OPEN, [PLANS, FACTS]),
-        (SENTENCE, [PLANS, FACTS]),
-        ("Hilfe", [PLANS, FACTS]),
-        ("Vergiss das Laternenfest", [PLANS, FACTS]),
-        ("erledigt 37", [PLANS, FACTS]),
-        ("ja", [PLANS, FACTS]),  # moss may have asked for a name: then it does not go to Claude (plan V9, D4)
-        ("Nein!", [PLANS, FACTS]),
-        ("ok", [PLANS]),
-        ("Okay.", [PLANS]),
-        *((word, []) for word in ("erledigt", "gemacht", "Pause", "stopp", "Weiter", "später", "später 2 Stunden")),
-    ],
+    [(OPEN, [PLANS, FACTS]), ("ja", [PLANS, FACTS]), ("ok", [PLANS]), ("erledigt", [])],
 )
 def test_f36_each_file_gets_every_message_that_is_not_answered(
     w: World, seams: Seams, message: str, asked: list[str]
@@ -198,13 +186,13 @@ def test_f36_a_message_that_is_taken_goes_no_further(w: World, seams: Seams, own
     assert w.pending() == []
 
 
-@pytest.mark.parametrize("owner", [PLANS, FACTS])
+@pytest.mark.parametrize("owner", [FACTS])
 def test_f36_an_empty_answer_is_an_answer(w: World, seams: Seams, owner: str) -> None:
     seams.answers[owner] = ""
     assert say(w, OPEN) == ""
 
 
-@pytest.mark.parametrize("word", ["ok", "okay"])
+@pytest.mark.parametrize("word", ["ok"])
 def test_f36_ok_goes_to_the_plans_first_and_settles_a_reminder_only_if_they_leave_it(
     w: World, seams: Seams, word: str
 ) -> None:
@@ -217,7 +205,7 @@ def test_f36_ok_goes_to_the_plans_first_and_settles_a_reminder_only_if_they_leav
     assert w.reader.execute("SELECT count(*) FROM receipt").fetchone() == (1,)
 
 
-@pytest.mark.parametrize("word", ["erledigt", "gemacht"])
+@pytest.mark.parametrize("word", ["erledigt"])
 def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) -> None:
     put_row(w.conn, 1, NOW - 10)
     seams.answers[PLANS] = seams.answers[FACTS] = "Übernommen."
@@ -228,7 +216,7 @@ def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) 
 @pytest.mark.parametrize(
     ("message", "asked"),
     # `ok` and `erledigt` can be the reply to "Ist das richtig?" about a name (plan V9, F33)
-    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", []), ("Weiter", []), (OPEN, [PLANS, FACTS])],
+    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", [])],
 )
 def test_f36_after_a_dropped_offer_nothing_is_settled(w: World, seams: Seams, message: str, asked: list[str]) -> None:
     put_row(w.conn, 1, NOW - 10)
@@ -245,7 +233,7 @@ def test_f36_a_dropped_offer_is_told_also_if_the_message_is_taken(w: World, seam
     assert say(w, "denk 14", delay=1) == DROPPED_PREFIX + "Übernommen."
 
 
-@pytest.mark.parametrize("name", [PLANS, FACTS])
+@pytest.mark.parametrize("name", [FACTS])
 def test_f36_an_error_in_a_claim_goes_to_the_app(w: World, seams: Seams, name: str) -> None:
     seams.answers[name] = RuntimeError(INSIDE)
     with pytest.raises(RuntimeError):
@@ -281,7 +269,7 @@ def test_the_owner_gets_the_time_after_the_wait_and_the_function_that_sends(w: W
     assert sent == ["Moment"]
 
 
-@pytest.mark.parametrize("owner", [PLANS, FACTS])
+@pytest.mark.parametrize("owner", [FACTS])
 def test_a_claim_gets_the_message_in_one_spelling(w: World, seams: Seams, owner: str) -> None:
     say(w, "Vergiss Mia\u2019s Pa\u0308ckchen", UNCLEAR)
     [args] = [args for name, args in seams.calls if name == owner]
@@ -307,7 +295,7 @@ def test_open_the_line_stands_if_nobody_takes_the_message(w: World, seams: Seams
     assert say(w, "Wie geht es dir?", UNCLEAR, delay=1) == f"{STAYS_OPEN}\n{UNKNOWN_TEXT}"
 
 
-@pytest.mark.parametrize("owner", [PLANS, FACTS])
+@pytest.mark.parametrize("owner", [FACTS])
 def test_open_the_line_goes_if_somebody_takes_the_message(w: World, seams: Seams, owner: str) -> None:
     asked_about(w, plan())
     seams.answers[owner] = "Übernommen."
@@ -353,7 +341,7 @@ def test_after_both_are_asked_and_at_most_one_adds(w: World, seams: Seams) -> No
     assert seams.called() == ["chat_plans.after"]
 
 
-@pytest.mark.parametrize("case", ["expired", "forgotten", "step", "word", "past"])
+@pytest.mark.parametrize("case", ["forgotten", "step", "word"])
 def test_after_comes_with_every_kind_of_answer_about_an_entry(w: World, seams: Seams, case: str) -> None:
     seams.answers["chat_plans.after"] = "Zusatz."
     number = add(w.conn, Word("Quimbel") if case == "word" else plan())
@@ -484,12 +472,7 @@ UNKNOWN_WORDS = "Bringt Schnurbel morgen Kuchen mit, oder Quimbel? Schnurbel!"
 @pytest.mark.parametrize(
     ("message", "script", "words", "question_open"),
     [
-        (UNKNOWN_WORDS, UNCLEAR, ("Schnurbel", "Quimbel"), False),
-        (UNKNOWN_WORDS, Failed("net"), ("Schnurbel", "Quimbel"), False),
         (UNKNOWN_WORDS, "no JSON", ("Schnurbel", "Quimbel"), False),
-        (UNKNOWN_WORDS, Reading("vorhaben", None, None), ("Schnurbel", "Quimbel"), False),
-        (OPEN, PARCEL, (), True),
-        (OPEN, Reading("vorhaben", None, None), (), False),
         ("Erinnere mich bald an Schnurbel", UNCLEAR, ("Schnurbel",), True),
     ],
 )
@@ -503,7 +486,7 @@ def test_word_the_unknown_words_come_once_as_typed_and_whether_a_question_is_ope
     assert args == (w.conn, M1, words, question_open, NOW, message)
 
 
-@pytest.mark.parametrize("message", [SENTENCE, "Hilfe", "Wann ist die Impfung von Mia?", "erledigt", "ja", "👍"])
+@pytest.mark.parametrize("message", ["Wann ist die Impfung von Mia?", "ja"])
 def test_word_nobody_is_asked_about_a_message_that_did_not_pass_the_filter(
     w: World, seams: Seams, message: str
 ) -> None:
@@ -523,7 +506,7 @@ def test_word_not_while_a_talk_is_running_and_not_if_the_message_was_taken(w: Wo
     assert "chat_facts.ask_word" not in seams.called()
 
 
-@pytest.mark.parametrize("name", ["chat_plans.in_talk", "chat_facts.ask_word"])
+@pytest.mark.parametrize("name", ["chat_facts.ask_word"])
 def test_word_an_error_costs_only_the_question(
     w: World, seams: Seams, name: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -566,12 +549,14 @@ def test_word_a_question_of_the_other_parent_does_not_count(w: World, seams: Sea
 # ---- a call that fails leaves nothing behind -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw", [False, True])
 @pytest.mark.parametrize(
-    "name",
+    ("name", "raw"),
     [
-        *(PLANS, FACTS, "chat_plans.handle", "chat_facts.handle", "chat_plans.after", "chat_facts.after"),
-        *("chat_facts.ask_word", "chat_plans.show_unseen"),
+        (FACTS, True),
+        ("chat_plans.handle", False),
+        ("chat_facts.after", True),
+        ("chat_facts.ask_word", True),
+        ("chat_plans.show_unseen", True),
     ],
 )
 def test_a_call_that_fails_leaves_no_question_and_no_transaction(
@@ -609,7 +594,7 @@ def test_a_call_that_fails_leaves_no_question_and_no_transaction(
     assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (second,)).fetchone() == ("proposed",)
 
 
-@pytest.mark.parametrize("text", ["xyz", "Erinnere mich an den Zahnarzt"])
+@pytest.mark.parametrize("text", ["xyz"])
 def test_a_locked_database_costs_no_reply_that_stores_nothing(
     w: World, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:

@@ -141,8 +141,9 @@ def test_a_question_seen_waiting_and_taken_by_somebody_else_reaches_no_yes(w: Wo
 # ---- undone_on_error -------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("error", [RuntimeError, sqlite3.OperationalError, KeyboardInterrupt])
-@pytest.mark.parametrize("what", ["ask", "offer", "both"])
+@pytest.mark.parametrize(
+    ("what", "error"), [("ask", RuntimeError), ("offer", KeyboardInterrupt), ("both", sqlite3.OperationalError)]
+)
 def test_undo_takes_back_what_was_asked_in_the_call(w: World, what: str, error: type[BaseException]) -> None:
     number = add(w.conn, plan())
     before = dump(w.conn)

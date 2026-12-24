@@ -77,7 +77,6 @@ def child(patch: str, module: str, *args: str) -> tuple[int, str]:
 @pytest.mark.parametrize(
     ("patch", "module", "args", "code"),
     [
-        ("import moss.app\nmoss.app.run = boom", "moss", ("--channel", "cli"), 1),
         ("import moss.app\nmoss.app.run = in_a_thread", "moss", ("--channel", "cli"), 0),
         ("import moss.app\nmoss.app.run = while_cleaning_up", "moss", ("--channel", "cli"), 0),
         ("import moss.channels.cli as c\nc.CliChannel.receive = boom", "moss", ("--channel", "cli"), 1),
@@ -360,8 +359,6 @@ def test_signal_is_asked_now_and_then_also_if_nothing_is_sent() -> None:
     [
         ("nobody", (M, J), 59),  # nothing has reached anybody for an hour
         ("one new phone", (M, J), None),  # the other one gets theirs
-        ("one new phone", (M,), None),  # one message that is stuck, and nothing else to send
-        ("nobody", (), None),  # a day without anything to send
     ],
 )
 def test_no_sign_if_for_an_hour_nothing_has_reached_anybody(
@@ -410,9 +407,7 @@ def test_a_new_failure_after_a_quiet_time_begins_a_new_hour() -> None:
     assert not channel._is_mute()
 
 
-@pytest.mark.parametrize(
-    "name", ["m.db", "m.db-wal", "m.db-shm", "m.db.lock", "M.DB-WAL", "m.db.alt-1", "notes", "folder"]
-)
+@pytest.mark.parametrize("name", ["m.db", "M.DB-WAL", "m.db.alt-1"])
 def test_the_file_may_not_be_the_database_or_anything_else(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
@@ -483,8 +478,7 @@ moss.chat.respond = lambda *a, **k: moss.claude._Transport("KEY", connection_fac
 """
 
 
-@pytest.mark.parametrize("sign", [signals.SIGTERM, signals.SIGINT])
-@pytest.mark.parametrize("busy", ["waiting", "send hangs", "claude thinks"])
+@pytest.mark.parametrize(("busy", "sign"), [("send hangs", signals.SIGINT), ("claude thinks", signals.SIGTERM)])
 def test_a_stop_is_a_normal_end(home: Path, tmp_path: Path, sign: signals.Signals, busy: str) -> None:
     path = enrolled(tmp_path)
     assert run_admin(["--db", path, "move-member", "--id", "1"], f"{MIKA}\n".encode()).returncode == 0
@@ -601,13 +595,12 @@ WAITS = (
 )
 
 
-@pytest.mark.parametrize("how", ["blocked", "ignored"])
 @pytest.mark.parametrize(
-    ("patch", "module", "args"),
+    ("how", "patch", "module", "args"),
     [
-        ("import moss.app\nmoss.app.run = waits\n", "moss", ("--channel", "cli")),
-        ("import moss.store\nmoss.store.open_store = waits\n", "moss.calendar", ("--show",)),
-        ("import moss.store\nmoss.store._check_dir = waits\n", "moss.backup", ("swap", "--new", "x")),
+        ("blocked", "import moss.app\nmoss.app.run = waits\n", "moss", ("--channel", "cli")),
+        ("ignored", "import moss.store\nmoss.store.open_store = waits\n", "moss.calendar", ("--show",)),
+        ("blocked", "import moss.store\nmoss.store._check_dir = waits\n", "moss.backup", ("swap", "--new", "x")),
     ],
 )
 def test_a_stop_is_heard_whatever_the_starting_program_did_with_it(

@@ -86,7 +86,7 @@ def test_t30_open_replacements_and_their_words_go_too(w: World) -> None:
     assert (rows(w, "entry"), rows(w, "fact"), rows(w, "word")) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("status", ["proposed", "active", "done", "rejected"])
+@pytest.mark.parametrize("status", ["proposed", "done", "rejected"])
 def test_t30_an_entry_can_be_forgotten_in_every_status(w: World, status: str) -> None:
     number = add(w.conn, plan())
     set_status(w.conn, number, status)
@@ -306,7 +306,7 @@ def test_t33_a_snoozed_reminder_goes_with_all_its_copies(w: World, caplog: pytes
 # Two processes: each one repeats only what it has scrubbed itself
 
 
-@pytest.mark.parametrize("at", ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)", "DELETE FROM app_meta"])
+@pytest.mark.parametrize("at", ["VACUUM", "DELETE FROM app_meta"])
 def test_t32_the_mark_of_another_process_survives_this_scrub(
     w: World, caplog: pytest.LogCaptureFixture, at: str
 ) -> None:

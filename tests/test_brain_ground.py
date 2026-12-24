@@ -384,14 +384,18 @@ def kind(c: str) -> tuple[str, int, bool, bool]:
 
 
 def worth_a_message(lo: int, hi: int) -> list[str]:
-    """Every character that changes in the normal form, every mark, both ends of each stretch of one kind, and every
-    64th of the rest: ideographs, private use and code points nobody has assigned."""
+    """Everything below U+0250 (the Latin letters, digits and signs people here type), every character that changes in
+    the normal form, every mark, both ends of each stretch of one kind, and every 64th of the rest.
+
+    Left out are only characters from U+0250 on inside a stretch of one kind: mostly ideographs, private use and code
+    points nobody has assigned, but also letters and signs of other scripts."""
     chars = [chr(cp) for cp in range(lo, hi) if cp not in SURROGATES]
     kinds = [None, *map(kind, chars), None]
     return [
         c
         for n, (c, before, here, after) in enumerate(zip(chars, kinds, kinds[1:], kinds[2:], strict=False))
-        if here is not None and (here[2] or here[0][0] in "MZ" or before != here or after != here or n % 64 == 0)
+        if here is not None
+        and (c < "\u0250" or here[2] or here[0][0] in "MZ" or before != here or after != here or n % 64 == 0)
     ]
 
 
@@ -401,6 +405,7 @@ def test_g11_what_is_left_out_is_dull() -> None:
     left_out = [chr(cp) for cp in range(0x110000) if cp not in SURROGATES and chr(cp) not in taken]
     assert len(taken) > 40_000 and {c for c in left_out if norm(c) != c or unicodedata.combining(c)} == set()
     assert {"ä", "İ", "ß", LIGATURE, "\u0308", "\u00a0", "\U0002f800", "가"} <= taken
+    assert set(map(chr, range(0x250))) <= taken
 
 
 def check_view(message: str, view: _View) -> None:

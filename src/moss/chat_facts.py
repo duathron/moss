@@ -1903,6 +1903,25 @@ def ask_word(
     return chat_family.ask_word(conn, member_id, words, question_open, now, text)
 
 
+def unasked(conn: sqlite3.Connection, member_id: int, title: str, now: int) -> tuple[str, ...]:
+    """The words of a title to ask about before it goes to Claude, as typed.
+
+    Never one this parent has answered or was asked about before, but again one that an order still waits for.
+    Changes nothing.
+    """
+    return chat_family.unasked(conn, member_id, title, now)
+
+
+def ask_first(conn: sqlite3.Connection, member_id: int, words: Sequence[str], now: int) -> tuple[int, ...]:
+    """Store the questions about these words of `unasked`, for this parent alone, and give their numbers."""
+    return chat_family.ask_first(conn, member_id, words, now)
+
+
+def open_words(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int) -> tuple[str, ...]:
+    """Those of these questions about words that still wait, each with how to answer it: only with its number."""
+    return chat_family.open_words(conn, member_id, numbers, now)
+
+
 def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     """As `chat_plans.after`, and only if that one had nothing to say. After forgetting, also of a reminder,
     and after the yes to a fact always."""

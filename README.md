@@ -3,8 +3,9 @@
 A local family assistant for a Raspberry Pi 5 (4 GB). It lowers the everyday mental load of a family:
 reminders that ask for an acknowledgement, a morning briefing, and appointments over a messenger channel.
 
-Status: it runs in a terminal, with invented data only. It reads calendars from a file, not from Google yet. The
-chat over Signal is built but was never tried against Signal itself (`docs/signal.md`).
+Status: it runs in a terminal, with invented data only. It reads calendars from a file or from Google; the way to
+Google has been tested with made-up answers only, see `docs/calendar.md`. The chat over Signal is built but was never
+tried against Signal itself, see `docs/signal.md`.
 
 ## Try it
 
@@ -66,7 +67,8 @@ uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --fi
 uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --read
 ```
 
-The Sunday evening and the Monday morning, each ended with Ctrl-D. Nothing from the calendar "Arbeit" is there:
+The Sunday evening and the Monday morning, each ended with Ctrl-D. Nothing from the calendar "Arbeit" is there, and not
+the "Webinar" somebody from outside has invited the family to:
 
 ```sh
 uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"
@@ -90,6 +92,10 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.
+- Before a new plan (`plane ...`) goes to Claude, moss asks about words in its title that the filter does not know: an
+  ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
+  Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged
+  whether it is about a present; if it is, both stay with whoever wrote it.
 - The model never writes on its own: every change is confirmed in code before it is stored.
 - This repository holds code only. No real names, phone numbers, appointments or messages, ever.
   Tests and examples use synthetic data only.

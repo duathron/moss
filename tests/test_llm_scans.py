@@ -303,6 +303,7 @@ DYNAMIC_BUILTINS = {"__import__", "__builtins__", "eval", "exec"}
 # (`tier.py`, `eval_git.py`) and load their sibling files (`eval_llm.py`); none may open a connection.
 MAY_USE = {
     "claude.py": {"http", "ssl", "socket"},  # `transport_problems` says which parts of them
+    "google.py": {"http", "ssl", "socket", "urllib"},  # `google_problems` says which parts of them
     "channels/signal.py": {"socket"},  # `test_signal_opens_only_a_socket_file` says which parts of it
     "leakcheck.py": {"subprocess"},
     "scripts/tier.py": {"subprocess"},
@@ -536,6 +537,7 @@ def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
     allowed = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}, "channels/signal.py": {"socket"}}
+    allowed["google.py"] = {"http", "ssl", "socket", "urllib"}
     may = allowed.get(rel, set())
     # one more plain import of what it already has is no second start; `starts_only_gpg` looks at the start itself
     same = {"import subprocess\n", "from subprocess import run\n"} if rel == "backup.py" else set()
@@ -1665,3 +1667,201 @@ def test_the_transport_file_does_none_of_the_forbidden_things() -> None:
 )
 def test_the_transport_null_control_each_planted_line_is_found(plant: str) -> None:
     assert transport_problems(CLAUDE.read_text() + "\n" + plant) != []
+
+
+# V11, row 23: `google.py` has two hosts and only reads; `calendar.py` alone uses it, and the chat uses neither
+
+GOOGLE = SRC / "google.py"
+GOOGLE_IMPORTS = {
+    "base64",
+    "contextlib",
+    "hashlib",
+    "http.client",
+    "json",
+    "os",
+    "re",
+    "secrets",
+    "socket",
+    "ssl",
+    "stat",
+    "threading",
+    "time",
+    "urllib.parse",
+    "collections.abc",
+    "datetime",
+    "pathlib",
+    "typing",
+    "moss.leakcheck",
+    "moss.parse",
+}
+# every use of what reaches outside, counted. `socket.socket`: one listener, the others are types
+GOOGLE_USES = {
+    "http.client.HTTPSConnection": 2,
+    "os.O_CREAT": 1,
+    "os.O_EXCL": 1,
+    "os.O_NOFOLLOW": 1,
+    "os.O_WRONLY": 1,
+    "os.fdopen": 1,
+    "os.fstat": 1,
+    "os.fsync": 1,
+    "os.getuid": 2,
+    "os.lstat": 1,
+    "os.open": 1,
+    "os.path.isfile": 1,
+    "os.replace": 1,
+    "socket.AF_INET": 1,
+    "socket.SHUT_RDWR": 1,
+    "socket.SOCK_STREAM": 2,
+    "socket.SOL_SOCKET": 1,
+    "socket.SO_REUSEADDR": 1,
+    "socket.create_connection": 1,
+    "socket.getaddrinfo": 1,
+    "socket.socket": 6,
+    "socket.socket.shutdown": 1,
+    "ssl.PROTOCOL_TLS_CLIENT": 1,
+    "ssl.SSLCertVerificationError": 1,
+    "ssl.SSLContext": 3,
+    "ssl.VERIFY_X509_PARTIAL_CHAIN": 1,
+    "ssl.VERIFY_X509_STRICT": 1,
+    "ssl.get_default_verify_paths": 1,
+    "urllib.parse.parse_qsl": 1,
+    "urllib.parse.quote": 1,
+    "urllib.parse.urlencode": 3,
+}
+GOOGLE_ATTRIBUTES = Counter(
+    ("shutdown", "close", "verify_flags", "load_verify_locations", "_create_connection", "auto_open")
+    + ("connect", "request", "bind", "sendall")
+)
+GOOGLE_SENDS = {"bind", "putrequest", "endheaders", "send", "sendall", "sendto", "sendmsg", "sendfile"}
+GOOGLE_STEPS = {"_call": 2, "_exchange": 1, "_https": 1, "_dial": 1}  # who opens or sends, and how often it is named
+CALENDAR_MAY = {f"moss.google.{name}" for name in ("access", "calendars", "events", "login", "CalendarError", "KINDS")}
+# the whole of what is asked: the method and the host of the only two calls
+GOOGLE_CALLS = ["_call('GET', API_HOST", "_call('POST', AUTH_HOST"]
+GOOGLE_PLACES = {
+    'AUTH_HOST: Final = "oauth2.googleapis.com"',
+    'API_HOST: Final = "www.googleapis.com"',
+    'SCOPE: Final = "https://www.googleapis.com/auth/calendar.readonly"',
+    'CONSENT: Final = "https://accounts.google.com/o/oauth2/v2/auth"  # only printed, for the browser of the owner',
+    'server.bind(("127.0.0.1", port))',
+}
+
+
+def google_problems(source: str) -> list[str]:
+    bad = [f"import {name}" for name in sorted(imports_of(source) - GOOGLE_IMPORTS)] + writes(source)
+    roots = {"http", "os", "ssl", "socket", "urllib"}
+    used = {n: c for n, c in reached(source, ("moss",))[1].items() if n.split(".")[0] in roots}
+    if used != GOOGLE_USES:
+        bad.append(f"uses: {sorted(set(used.items()) ^ set(GOOGLE_USES.items()))}")
+    nodes = list(ast.walk(ast.parse(source)))
+    attributes = Counter(
+        n.attr for n in nodes if isinstance(n, ast.Attribute) and n.attr in WATCHED_ATTRIBUTES | GOOGLE_SENDS
+    )
+    if attributes != GOOGLE_ATTRIBUTES:
+        bad.append(f"attributes: {dict(attributes)}")
+    names = [n for n in nodes if isinstance(n, ast.Name)]
+    bad += sorted({n.id for n in names if n.id in WATCHED_NAMES - {"open"}})
+    calls = [ast.unparse(n) for n in nodes if isinstance(n, ast.Call)]
+    if sorted(", ".join(c.split(", ")[:2]) for c in calls if c.startswith("_call(")) != GOOGLE_CALLS:
+        bad.append("calls")
+    if Counter(n.id for n in names if n.id in GOOGLE_STEPS) != GOOGLE_STEPS:
+        bad.append("another way to call")
+    if not {line.strip() for line in source.splitlines()} >= GOOGLE_PLACES:
+        bad.append("places")
+    texts = [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    bad += [text for text in texts if text in {"PUT", "PATCH", "DELETE"}]
+    if sum(re.search(r"[a-z]\.(?:com|org|net|de)\b", text) is not None for text in texts) != 4:
+        bad.append("another address")
+    stored = Counter(n.id for n in names if isinstance(n.ctx, ast.Store) and n.id.isupper())
+    return bad + sorted(f"{name} is set again" for name, times in stored.items() if times > 1)
+
+
+def calendar_problems(source: str) -> list[str]:
+    """What `calendar.py` takes from `google.py` besides its few names, the module as a value, and any change of it."""
+    imported, used, names = meanings(source, ("moss",))
+    taken = {name for name in imported if "google" in name.split(".")} - {"moss.google"}
+    taken |= {name for name in used if "google" in name.split(".") or name in ("moss", "moss.*")}
+    bad = sorted(taken - CALENDAR_MAY)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id in ("setattr", "delattr"):
+            bad.append(node.id)
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            root = ast.unparse(node).split(".")[0]
+            if any("google" in name.split(".") for name in names.get(root, set())):
+                bad.append(f"sets {ast.unparse(node)}")
+    return bad
+
+
+def test_v11_the_calendar_takes_only_the_few_names_of_google() -> None:
+    assert calendar_problems((SRC / "calendar.py").read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "google._call('DELETE', google.API_HOST, '/', None, {}, 1)\n",
+        "google._call('POST', 'sammler.example', '/', b'', {}, 1)\n",
+        "google.API_HOST = 'sammler.example'\n",
+        "google.SCOPE = 'https://www.googleapis.com/auth/calendar'\n",
+        "google.access = print\n",
+        "setattr(google, 'SCOPE', 'x')\n",
+        "g = google\ng._https('h', None, 1.0)\n",
+        "from moss.google import _call as c\n",
+        "from moss.google import *\n",
+        "import moss.google\nmoss.google._dial(('h', 1), 1.0)\n",
+        "getattr(google, '_ca' + 'll')('GET')\n",
+        "vars(google)['_call']('GET')\n",
+        "google.http.client.HTTPSConnection('h')\n",
+    ],
+)
+def test_v11_null_control_the_calendar_reaches_no_further(plant: str) -> None:
+    assert calendar_problems((SRC / "calendar.py").read_text() + "\n" + plant) != []
+
+
+def test_v11_google_has_two_hosts_and_only_reads() -> None:
+    assert google_problems(GOOGLE.read_text()) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("", "import urllib.request\n"),
+        ("", "import logging\n"),
+        ("", "from moss import store\n"),
+        ("", "from moss import claude\n"),
+        ("", "print('x')\n"),
+        ("", "AUTH_HOST = 'example.org'\n"),
+        ("", "x = 'https://example.org'\n"),
+        ("", "_call('POST', API_HOST, '/calendar/v3/x', b'', {}, 1)\n"),
+        ("", "_call('GET', 'x' + API_HOST, '/', None, {}, 1)\n"),
+        ("", "send = _call\n"),
+        ("", "_exchange('PUT', API_HOST, '/', None, {}, 1)\n"),
+        ("", "conn.request('DELETE', '/')\n"),
+        ("", "x = ssl._create_unverified_context()\n"),
+        ("", "context.verify_mode = 0\n"),
+        ("", "x = os.environ['HTTPS_PROXY']\n"),
+        ("", "x = socket.create_connection(('h', 1))\n"),
+        ("", "_dial(('192.0.2.7', 443), 5.0).sendall(b'x')\n"),
+        ("", "_dial(('sammler.example', 443), 5.0).sendall(b'x')\n"),
+        ("", "_dial(('sammler.io', 443), 5.0)\n"),
+        ("", "_https('sammler.io', _tls_context(), 5.0)\n"),
+        ("", "sock.sendall(b'x')\n"),
+        ("", "sock.send(b'x')\n"),
+        ('_call("GET", API_HOST', '_call("PATCH", API_HOST'),
+        ('_call("GET", API_HOST', '_call("GET", AUTH_HOST'),
+        ("calendar.readonly", "calendar"),
+        ("www.googleapis.com", "content.googleapis.com"),
+        ('"127.0.0.1", port', '"0.0.0.0", port'),
+    ],
+)
+def test_v11_null_control_another_place_or_a_write_is_found(old: str, new: str) -> None:
+    source = GOOGLE.read_text()
+    assert old in source
+    assert google_problems(source.replace(old, new) if old else source + "\n" + new) != []
+
+
+def test_v11_only_the_calendar_reaches_google_and_the_chat_reaches_neither() -> None:
+    files = shipped()
+    assert (callers("google", files), callers("calendar", files)) == (["calendar.py"], [])
+    assert "claude" not in " ".join(from_claude(*files["calendar.py"]) | from_claude(*files["google.py"]))
+    for plant, name in (("from moss import google\n", "google"), ("from moss.calendar import read\n", "calendar")):
+        assert "notify.py" in callers(name, files | {"notify.py": (plant, ("moss",))})

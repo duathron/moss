@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -136,11 +137,17 @@ def _is_guessed(conn: sqlite3.Connection, number: int) -> bool:
     return memory.marker(conn, f"guessed-{number}") == "1"
 
 
+def _is_unjudged(conn: sqlite3.Connection, number: int) -> bool:
+    """Is it private only until Claude has judged whether it is a present?"""
+    return memory.marker(conn, f"guessed-{number}") == memory.WAITS
+
+
 def _guessed(conn: sqlite3.Connection, found: memory.Entry) -> list[str]:
     """Why a proposal is private that nobody has asked to be, and the way out."""
-    if not found.private or not _is_guessed(conn, found.id):
+    unjudged = _is_unjudged(conn, found.id)
+    if not found.private or not (unjudged or _is_guessed(conn, found.id)):
         return []
-    why = "Nur für dich, weil es nach einem Geschenk klingt."
+    why = "Nur für dich, " + ("bis ich nachgedacht habe." if unjudged else "weil es nach einem Geschenk klingt.")
     if found.health:
         return [why]
     return [f"{why} Soll der andere Elternteil das alles auch lesen, schreib: {_cmd('gemeinsam', found.id)}"]
@@ -1046,6 +1053,21 @@ class _Shown:
     begun: int
 
 
+@dataclass(frozen=True, repr=False)
+class _Waits:
+    """An order as it was typed that has not gone to Claude yet: moss has asked about `words` of its title first.
+
+    `plan`: the proposal the code has made of it meanwhile, None if it names no day. `since`: when it was typed.
+    `names`: what the filter hid then.
+    """
+
+    text: str
+    words: tuple[int, ...]
+    plan: int | None
+    since: int
+    names: frozenset[object]
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
@@ -1054,7 +1076,8 @@ class _State:
     `renumbered`: as in `_newer`, but not stored yet. `shown`: the plan of the talk. `answers`: for each plan what waits
     for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means.
     `unread`: the plan of the talk, if this message was written before its questions were out.
-    `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes."""
+    `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
+    `waits`: the orders that wait for an answer about a word, whatever is written meanwhile."""
 
     before: _Last = _Last()
     here: _Last = _Last()
@@ -1068,6 +1091,7 @@ class _State:
     text: str = ""
     earlier: str = ""
     letter: str = ""
+    waits: list[_Waits] = field(default_factory=list)
 
 
 _states: dict[int, _State] = {}
@@ -2293,18 +2317,8 @@ def _suggest(
     gift: bool = False,
     extends: int | None = None,
 ) -> str:
-    """Store a new proposal of this parent and show it. Every text of it is judged as health here. `gift`: moss itself
-    makes it private, and says so."""
-    there = _is_there(conn, member_id, plan, now, private or gift)
-    if there is not None:
-        raise _No(f"{quote(plan.title)} gibt es schon genau so. {NOTHING_CHANGED} Ansehen: {_cmd('zeig', there)}")
-    texts = [(f"{plan.title}\n{step.text}", step.due_on) for step in plan.steps]
-    health = health or any(_is_health(conn, member_id, text, day) for text, day in texts)
-    number = memory.propose(conn, plan, created_by=member_id, private=private or gift, health=health, now=now)
-    if number is None:
-        raise _No(ENTRY_FAILED_TEXT)
-    if gift and not private:
-        memory.set_marker(conn, f"guessed-{number}", "1")
+    """Store a new proposal of this parent and show it. `gift`: moss itself makes it private, and says so."""
+    number = _keep(conn, member_id, plan, now, private=private, health=health, gift=gift)
     if extends is not None:
         memory.set_marker(conn, f"extends-{number}", str(extends))
     shown = _show_proposal(conn, member_id, number, now)
@@ -2313,9 +2327,39 @@ def _suggest(
     return shown
 
 
-def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, first: str = BY_MYSELF) -> str:
-    """`plane Geburtstag Mika am 14.3.: Ort buchen bis 22.1., Einladungen`, without Claude. `first` tells why, but not
-    for something about health: that never goes to Claude."""
+def _keep(
+    conn: sqlite3.Connection, member_id: int, plan: Plan, now: int, *, private: bool, health: bool, gift: bool
+) -> int:
+    """Store a new proposal of this parent, private too if it is a `gift`. Every text of it is judged as health here."""
+    there = _is_there(conn, member_id, plan, now, private or gift)
+    if there is not None:
+        raise _No(f"{quote(plan.title)} gibt es schon genau so. {NOTHING_CHANGED} Ansehen: {_cmd('zeig', there)}")
+    health = health or _has_health(conn, member_id, plan)
+    number = memory.propose(conn, plan, created_by=member_id, private=private or gift, health=health, now=now)
+    if number is None:
+        raise _No(ENTRY_FAILED_TEXT)
+    if gift and not private:
+        memory.set_marker(conn, f"guessed-{number}", "1")
+    return number
+
+
+def _has_health(conn: sqlite3.Connection, member_id: int, plan: Plan) -> bool:
+    return any(_is_health(conn, member_id, f"{plan.title}\n{step.text}", step.due_on) for step in plan.steps)
+
+
+@dataclass(frozen=True, repr=False)
+class _Made:
+    """The plan the code makes of an order. `gift`: moss itself has to keep it private."""
+
+    plan: Plan
+    private: bool
+    health: bool
+    gift: bool
+    hints: tuple[str, ...]
+
+
+def _made(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _Made:
+    """`plane Geburtstag Mika am 14.3.: Ort buchen bis 22.1., Einladungen`, without Claude. Stores nothing."""
     wish, today = _wished(got, now), _today(now)
     title, target = wish.title, wish.day.day
     own = [text for text, _ in wish.steps]
@@ -2340,8 +2384,15 @@ def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, 
     hints = [*late, *(_no_clock(clocks[0], now) if clocks else [])]
     if wish.is_shared:
         hints.append(f"{_day(steps[-1].due_on, today)} habe ich für alle {len(steps)} Schritte genommen.")
-    shown = _suggest(conn, member_id, plan, now, private=wish.private, health=health, gift=gift != "")
-    return "\n".join([*hints, *([] if health else [first]), shown])
+    return _Made(plan, wish.private, health, gift != "", tuple(hints))
+
+
+def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, first: str = BY_MYSELF) -> str:
+    """The plan of the code, stored and shown. `first` tells why, but not for something about health: that never goes to
+    Claude."""
+    made = _made(conn, member_id, got, now)
+    shown = _suggest(conn, member_id, made.plan, now, private=made.private, health=made.health, gift=made.gift)
+    return "\n".join([*made.hints, *([] if made.health else [first]), shown])
 
 
 def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
@@ -2415,6 +2466,8 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
         old, content = waits
         if more.private and _is_guessed(conn, old.id):  # from now on it is private because the parent wants it so
             memory.set_marker(conn, f"guessed-{old.id}", "0")
+        elif more.private and _is_unjudged(conn, old.id):
+            memory.let_wait(conn, member_id, old.id, (), alone=True)
         if len(content.steps) >= memory.MAX_STEPS:
             raise _No(f"Mehr als {memory.MAX_STEPS} Schritte gehen nicht. {NOTHING_CHANGED}")
         _, shown = _new_version(conn, member_id, old, content, {}, now, (step,))
@@ -2490,7 +2543,7 @@ def _sharable(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         raise _No(f"{title} ist kein offener Vorschlag mehr. {NOTHING_CHANGED}")
     if found.health:
         raise _No(f"{title} hat mit Gesundheit zu tun und bleibt nur für dich. {NOTHING_CHANGED}")
-    if not _is_guessed(conn, number):
+    if not (_is_guessed(conn, number) or _is_unjudged(conn, number)):
         raise _No(f"{title} sollte nur für dich sein. {NOTHING_CHANGED}")
     return found
 
@@ -2902,6 +2955,13 @@ _WHY_NOT: Final[Mapping[thinking.Cause, str]] = MappingProxyType(
         "over": NOT_OPEN_TEXT,
     }
 )
+# Before the first call to Claude, about words of the title. Answered only with the number.
+ASK_FIRST: Final = "Bevor ich nachdenke: Ist das ein normales Wort oder ein Name?"
+ASK_ALL_FIRST: Final = "Bevor ich nachdenke: Sind das normale Wörter oder Namen?"
+ASK_MORE: Final = "Noch eins, bevor ich nachdenke:"
+AFTER_THE_ANSWER: Final = "Danach denke ich von allein weiter."
+WITH_THE_NUMBER: Final = "Schreib bitte die Nummer dazu:"
+NOT_BY_ITSELF: Final = "Von allein geht es hier nicht mehr weiter."
 _TRY_AGAIN: Final = frozenset(("off", "net", "timeout", "store", "budget", thinking.UNUSABLE))
 _MARKS_OF_SPEECH: Final = dict.fromkeys(map(ord, '„“”"«»'), "'")
 
@@ -3015,13 +3075,17 @@ def _thought(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
+    first: Callable[[], str | None] = lambda: None,
+    old: int | None = None,
 ) -> thinking.Result | str:
-    """The one way of a new order to Claude. A text: part V9 wants to know something first, and nothing has left."""
+    """The one way of a new order to Claude. A text: moss wants to know something first, and nothing has left."""
     held = chat_facts.hold(conn, member_id, text, now)
     if held is not None:
         return held
     if _is_health(conn, member_id, text, day):
         return thinking.Result("health")
+    if (question := first()) is not None:
+        return question
     return _ran(
         lambda: thinking.think(
             conn,
@@ -3031,6 +3095,7 @@ def _thought(
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),
+            old=old,
         ),
         thinking.Result("store"),
     )
@@ -3048,6 +3113,8 @@ def _ordered(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
+    first: Callable[[], str | None] = lambda: None,
+    old: int | None = None,
 ) -> thinking.Result | str:
     """An order in the words of a parent. One day in front of the colon is the day of the plan."""
     text, private = _for_me(said)
@@ -3063,7 +3130,7 @@ def _ordered(
     is_target = isinstance(day, Day) and (len(head) <= MAX_TITLE or not _is_long(text))
     origin: Literal["person", "text"] = "text" if _is_long(text) else "person"
     target = day.day if isinstance(day, Day) and is_target else None
-    return _thought(conn, member_id, text, origin, target, private, now, engine, send_now)
+    return _thought(conn, member_id, text, origin, target, private, now, engine, send_now, first, old)
 
 
 def _plan(
@@ -3078,7 +3145,8 @@ def _plan(
     if engine is None or GAP in got.text:  # "plane Fest am …" is only copied
         held = chat_facts.hold(conn, member_id, got.text, now)
         return held if held is not None else _plan_alone(conn, member_id, got, now, None)
-    result = _ordered(conn, member_id, got.text, now, engine, send_now)
+    first = partial(_ask_words, conn, member_id, got, now, engine, send_now)
+    result = _ordered(conn, member_id, got.text, now, engine, send_now, first)
     if isinstance(result, str):
         return result
     shown = None if result.cause is not None else _after_a_run(conn, member_id, result, now, _for_me(got.text)[1])
@@ -3108,6 +3176,164 @@ def _plan_alone(conn: sqlite3.Connection, member_id: int, got: Command, now: int
     if cause is None or stored is None or stored.health:
         return said
     return f"{said}\nMeine Ideen dazu später mit: {_cmd('denk', stored.id)}"
+
+
+def _ask_words(
+    conn: sqlite3.Connection,
+    member_id: int,
+    got: Command,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """The question about the unknown words of a title, before anything of it goes to Claude. None: nothing to ask.
+
+    The order waits in memory. With a day the plan of the code is stored at once, so that nothing is lost if no answer
+    comes. Only Claude may be able to tell that it is a present. Until then the plan and the words are for this parent
+    alone. The same if the words were answered for an order that came to nothing: then this one runs at once.
+    """
+    text, private = _for_me(got.text)
+    if _is_long(text):
+        return None
+    try:
+        title = _cut_day(_head_and_steps(text, now)[0], now).text
+    except _No:
+        return None
+    words = chat_facts.unasked(conn, member_id, title, now)
+    answered = [word.id for word in thinking.answered_words(conn, member_id, [text])]
+    if not words and not answered:
+        return None
+    old = _open_order(conn, member_id, words, now)
+    number = None if old is None else old.id
+    with memory._transaction(conn):
+        with suppress(_No):  # no day, or the same plan is there already
+            made = _made(conn, member_id, got, now)
+            same = _is_there(conn, member_id, made.plan, now, True)
+            if same is not None and memory.is_waiting(conn, same):
+                number = same
+            elif old is None:
+                number = _keep(conn, member_id, made.plan, now, private=True, health=False, gift=False)
+            else:
+                health = _has_health(conn, member_id, made.plan)
+                number = memory.propose_change(conn, member_id, old.id, made.plan, health=health, now=now)
+        asked = (*chat_facts.ask_first(conn, member_id, words, now), *answered)
+        memory.let_wait(conn, member_id, number, asked, alone=private)
+    if old is not None and number is not None and number != old.id:
+        _newer[old.id] = number
+    state = _state(member_id)
+    waits = _Waits(got.text, asked, number, now, family.hidden_names(conn))
+    state.waits = [*(w for w in state.waits if not {*w.words} & {*asked}), waits]
+    if not words:
+        return _run_waiting(conn, member_id, waits, now, engine, send_now)
+    _end_free_answers(member_id)
+    questions = chat_facts.open_words(conn, member_id, asked, now)
+    lines = [ASK_FIRST if len(questions) == 1 else ASK_ALL_FIRST, *questions, AFTER_THE_ANSWER]
+    if number is not None:
+        lines.append(f"Bis dahin ist es Vorschlag {number}. Ansehen: {_cmd('zeig', number)}")
+    return "\n".join(lines)
+
+
+def _open_order(conn: sqlite3.Connection, member_id: int, words: Sequence[str], now: int) -> memory.Entry | None:
+    """The plan of an order that waits for one of these words already: this one corrects it, also after a restart."""
+    said = {key(word) for word in words}
+    for word in memory.waiting_words(conn, member_id):
+        if word.status == "proposed" and key(memory.label(word.content)) in said:
+            plan = _plan_of_word(conn, member_id, word.id)
+            if plan is not None and memory.is_open(plan, now) and memory.is_waiting(conn, plan.id):
+                return plan
+    return None
+
+
+def _plan_of_word(conn: sqlite3.Connection, member_id: int, number: int) -> memory.Entry | None:
+    word = memory.entry(conn, member_id, number)
+    source = word.content.source_entry if word is not None and isinstance(word.content, memory.Word) else None
+    return None if source is None else memory.entry(conn, member_id, source)
+
+
+def _run_waiting(
+    conn: sqlite3.Connection,
+    member_id: int,
+    waits: _Waits,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """The order goes to Claude now, as the filter lets it out. Its proposal of the code gives way to the new one. None:
+    moss does not have it any more. It waits no longer, also if this fails: a second yes must not call Claude again."""
+    state = _state(member_id)
+    state.waits.remove(waits)
+    if not waits.names <= family.hidden_names(conn):  # the text may hold the name that is gone
+        return None
+    kept = None if waits.plan is None else memory.entry(conn, member_id, _current(waits.plan))
+    if kept is None and waits.plan is not None:  # shared by `gemeinsam`, or forgotten
+        kept = next(filter(None, (_plan_of_word(conn, member_id, n) for n in waits.words)), None)
+    is_today = _today(now) == _today(waits.since)
+    if kept is None and (waits.plan is not None or not is_today):  # "nächste Woche" is another one by now
+        return None
+    if kept is not None and not memory.is_open(kept, now):
+        return None
+    if kept is not None and (kept.id != waits.plan or not is_today):  # what is stored counts
+        return _think_again(conn, member_id, kept.id, (), now, engine, send_now)
+    result = _ordered(conn, member_id, waits.text, now, engine, send_now, old=None if kept is None else kept.id)
+    if isinstance(result, str):  # moss wants to know something else first
+        state.waits.append(waits)
+        return result
+    shown = None
+    if result.cause is None:
+        shown = _after_a_run(conn, member_id, result, now, _for_me(waits.text)[1], kept)
+    if shown is not None:
+        return shown
+    cause = result.cause or thinking.UNUSABLE
+    if kept is None and cause in ("whom", "memory"):
+        return _WHY_NOT[cause]
+    if kept is None:
+        return _plan_alone(conn, member_id, Command("plane", text=waits.text), now, cause)
+    stays = f"{quote(memory.label(kept.content))} bleibt Vorschlag {kept.id}. Ansehen: {_cmd('zeig', kept.id)}"
+    later = f"\nMeine Ideen dazu später mit: {_cmd('denk', kept.id)}" if cause in _TRY_AGAIN else ""
+    return f"{_WHY_NOT[cause]} {stays}{later}"
+
+
+def _not_by_itself(conn: sqlite3.Connection, member_id: int, word: int, now: int) -> str:
+    """The answer about a word whose order moss does not have any more: what to type."""
+    plan = _plan_of_word(conn, member_id, word)
+    if plan is not None:
+        with suppress(_No):  # decided against, over, or about health
+            found, _ = _plan_for_claude(conn, member_id, "denk", plan.id, now)
+            title = quote(memory.label(found.content))
+            return f"{NOT_BY_ITSELF} Meine Ideen zu {title} kommen mit: {_cmd('denk', found.id)}"
+    return f"{NOT_BY_ITSELF} Schreib den Auftrag bitte noch einmal: {_cmd('plane', text=GAP)}"
+
+
+_ABOUT_A_WORD: Final = frozenset(
+    "ja nein ok okay normal normale normales normaler wort wörter woerter name namen ein eine kein keine das ist sind "
+    "es beide alle und bitte".split()
+)
+
+
+def _without_its_number(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """How to answer a question about a word of a title, for whoever has tried in another way. It releases nothing.
+
+    None: no such question is open, or the message is for another one.
+    """
+    said = [w.casefold() for w in re.findall(r"\w+", _one_form(text))]
+    numbers = {int(w) for w in said if w.isdecimal()}
+    rest = {w for w in said if not w.isdecimal()}
+    bare = _yes_or_no(_one_form(text), True) is not None
+    if not (bare or (rest and rest <= _ABOUT_A_WORD)):
+        return None
+    waiting = [word.id for word in memory.waiting_words(conn, member_id)]
+    waiting += [n for w in _state(member_id).waits for n in w.words if n not in waiting]
+    open_ones = [n for n in waiting if chat_facts.open_words(conn, member_id, [n], now)]
+    if not open_ones or (numbers and not numbers & {*open_ones}):
+        return None
+    if not numbers and rest <= {"ja", "nein", "ok", "okay", "bitte"}:
+        asked = _asked(member_id, now)
+        # after a proposal, or a question of part V9, it belongs there, and an `ok` at any time to a reminder
+        if asked in ("proposal", "who") or _answers_v9(conn, member_id, now):
+            return None
+        if asked is None and not rest & {"ja", "nein"}:
+            return None
+    return "\n".join([WITH_THE_NUMBER, *chat_facts.open_words(conn, member_id, open_ones, now)])
 
 
 def about_a_letter(text: str) -> str | None:
@@ -3411,6 +3637,7 @@ def _think_again(
         held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
         if held is not None:
             return f"{held}\nDeine Antworten zu {quote(plan.title)} bleiben notiert. Danach: {_cmd('fertig')}"
+    unjudged = _is_unjudged(conn, entry.id)
     result = _ran(
         lambda: thinking.refine(
             conn,
@@ -3428,7 +3655,7 @@ def _think_again(
         raise _No(_not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))
     if replies:
         _answers(member_id).pop(entry.id, None)
-    shown = _after_a_run(conn, member_id, result, now, entry.private, entry)
+    shown = _after_a_run(conn, member_id, result, now, entry.private and not unjudged, entry)
     if shown is None or (result.cause == "nothing" and not result.settled):
         shown = "\n".join(filter(None, (f"{NOTHING_NEW} Ansehen: {_cmd('zeig', entry.id)}", shown)))
     others = _answers(member_id)
@@ -3578,6 +3805,8 @@ def _claimed(
     parents = _parents(conn, member_id)
     names = [p.name for p in parents if p.name is not None]
     got = command(text, names)
+    if (said := _without_its_number(conn, member_id, text, now)) is not None:
+        return said
     if got is None:
         asked = _asked(member_id, now)
         bare = _yes_or_no(_one_form(text), asked is not None)
@@ -3707,6 +3936,36 @@ def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, n
         return None
     done = [_Target(found, found.content, step) for step in found.content.steps if step.id == answered.step_id]
     return _question_after(member_id, done, done if answered.outcome == "step_finished" else [], now)
+
+
+def go_on(
+    conn: sqlite3.Connection,
+    member_id: int,
+    answered: confirm.Answer,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """After an answer about a word: the plan that waited for it, or how to go on if moss does not have the order any
+    more. None: none waited.
+
+    `not_open` counts too: the other parent has answered first, or the plan was forgotten and the word with it.
+    """
+    number = answered.entry_id
+    if answered.outcome not in ("activated", "rejected", "not_open") or number is None:
+        return None
+    waits = next((w for w in _state(member_id).waits if number in w.words), None)
+    if waits is None:
+        is_ours = answered.outcome != "not_open" and any(w.id == number for w in memory.waiting_words(conn, member_id))
+        return _said(member_id, now, _not_by_itself(conn, member_id, number, now)) if is_ours else None
+    left = chat_facts.open_words(conn, member_id, waits.words, now)
+    if left:
+        return _said(member_id, now, "\n".join([ASK_MORE, *left]))
+    try:
+        said = _run_waiting(conn, member_id, waits, now, engine, send_now)
+    except _No as no:
+        said = no.reply
+    return _said(member_id, now, _not_by_itself(conn, member_id, number, now) if said is None else said)
 
 
 def in_talk(member_id: int, now: int) -> bool:

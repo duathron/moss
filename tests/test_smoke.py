@@ -465,7 +465,7 @@ def test_the_sample_calendar_of_the_readme(tmp_path: Path) -> None:
     assert "3 „Arbeit“: wird nicht gelesen\n" in run_calendar("--show")
     run_calendar("--allow", "1", "--for", "both")
     run_calendar("--allow", "2", "--for", "1")
-    assert run_calendar("--read") == "Kalender 1: 12 Termine\nKalender 2: 2 Termine\n"
+    assert run_calendar("--read") == ("Kalender 1: 12 Termine, Einladungen weggelassen: 1\nKalender 2: 2 Termine\n")
     bare = [sys.executable, "-m", "moss.calendar", *db, "--forget", "2"]
     p = subprocess.run(bare, input=b"", capture_output=True, timeout=30, env=env(), check=False)
     assert p.stdout.decode().startswith("Kalender 2: vergessen, mit allen Terminen\n")

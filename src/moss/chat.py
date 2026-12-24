@@ -217,7 +217,13 @@ def _safely(
 
 
 def _answered_text(
-    conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, end: int | None, now: int
+    conn: sqlite3.Connection,
+    member_id: int,
+    answered: confirm.Answer,
+    end: int | None,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: SendNow,
 ) -> tuple[str, str | None]:
     """The reply to a yes or no that met something, and one addition at most, for an entry or a step."""
     if answered.outcome == "saved":
@@ -239,6 +245,10 @@ def _answered_text(
             return core, more
     if answered.about == "alarm":
         return core, None
+    go_on = partial(chat_plans.go_on, conn, member_id, answered, now, engine, send_now)
+    more = _safely(conn, member_id, go_on, None)  # a plan that waited for this answer about a word
+    if more is not None:  # "not open" above it would be wrong: the other parent has answered first
+        return (more, None) if answered.outcome == "not_open" else (core, more)
     more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, answered, now), None)
     if more is None and not by_facts:
         more = facts()
@@ -391,7 +401,7 @@ def respond(
     if answered.outcome in ("none", "dropped"):
         core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, first)
     else:
-        core, more = _answered_text(conn, member_id, answered, end, now_ts)
+        core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
     # decided on the bare core, before any prefix; the help says itself who is speaking
     is_help_text = core == HELP_TEXT
     # with every access: thinking may send without the release for understanding

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal
 
-from moss import auth, claude, family, memory, privacy, scheduler
+from moss import auth, claude, family, leakcheck, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
@@ -1318,12 +1318,16 @@ class _Sheet:
     not let out as a whole is left away: in "durchdenken" a single blocked piece would stop everything.
     """
 
-    def __init__(self, conn: sqlite3.Connection, run: str, asked_by: int | None, today: date) -> None:
-        """`asked_by` only for a private plan: then private entries of this person may go along."""
+    def __init__(
+        self, conn: sqlite3.Connection, run: str, asked_by: int | None, today: date, answered: Iterable[Entry] = ()
+    ) -> None:
+        """`asked_by` only for a private plan: then private entries of this person may go along. `answered`: what
+        `_answered_for` has found, only for the run of the order it was asked for."""
         self.run, self.asked_by, self.today = run, asked_by, today
         self.viewer: Viewer = memory.SHARED if asked_by is None else asked_by
         # in a shared run the texts of both parents go along, so a word that only one of them has cleared stays hidden
-        self.names, self.plain_words = family.for_filter(conn, self.viewer)
+        cleared = [memory.label(word.content) for word in answered if word.status == "active"]
+        self.names, self.plain_words = family.for_filter(conn, self.viewer, cleared)
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
         self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
@@ -1893,6 +1897,37 @@ def _has_birthday(text: str, name: Name) -> bool:
     return False
 
 
+def answered_words(conn: sqlite3.Connection, member_id: int, texts: Iterable[str]) -> list[Entry]:
+    """What this parent has answered about words of these texts, for an order that Claude has not judged yet. Nobody
+    else knows of these answers."""
+    said = leakcheck.fold("\n".join(texts))
+    return [
+        word
+        for word in memory.waiting_words(conn, member_id)
+        if word.status != "proposed"
+        if re.search(rf"(?<![^\W_]){re.escape(leakcheck.fold(memory.label(word.content)))}(?![^\W_])", said)
+    ]
+
+
+def _answered_for(conn: sqlite3.Connection, member_id: int, texts: Iterable[str], alone: bool) -> list[Entry]:
+    """Those for this run. `alone`: an order that the parent wants to be private; its answers open no shared run."""
+    value = memory.WAITS_ALONE if alone else memory.WAITS
+    found = answered_words(conn, member_id, texts)
+    return [word for word in found if memory.marker(conn, f"guessed-{word.id}") == value]
+
+
+def _after_judging(
+    conn: sqlite3.Connection, member_id: int, result: Result, old: Entry | None, words: Iterable[Entry], alone: bool
+) -> None:
+    """After a run about what was private only until Claude has judged it. If nothing came of it for this parent, all of
+    it stays as it is, and `denk` can still judge it."""
+    mine = [number for member, number in result.private if member == member_id]
+    new = mine[-1] if result.number is None and mine else result.number
+    if new is not None:
+        shared = not alone and not result.is_secret
+        memory.judged(conn, member_id, None if old is None else old.id, new, [w.id for w in words], shared=shared)
+
+
 @_if_damaged(lambda *_, **__: Result("memory"))
 def think(
     conn: sqlite3.Connection,
@@ -1903,13 +1938,19 @@ def think(
     asked_by: int,
     now: int,
     announce: Announce = None,
+    old: int | None = None,
 ) -> Result:
-    """Think an order or a letter through and store the plan as a proposal. One call."""
+    """Think an order or a letter through and store the plan as a proposal. One call.
+
+    `old`: the open private proposal that the code has made of the same order. The new one takes its place, and Claude
+    does not hear of it.
+    """
     today = _today(now)
     if order.day is not None and order.day < today:
         return Result("over")
+    answered = _answered_for(conn, asked_by, [order.text], order.private)
     try:
-        sheet = _Sheet(conn, "durchdenken", asked_by if order.private else None, today)
+        sheet = _Sheet(conn, "durchdenken", asked_by if order.private else None, today, answered)
     except ValueError:
         return Result("memory")
     text = order.text
@@ -1929,25 +1970,32 @@ def think(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
-    _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None)
+    without = () if old is None else (old,)
+    _add_family(sheet, conn, calendar, now, without=without, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
         return Result(back)
     thought = read_plan(back[1], subject, sheet.names, today)
     if thought is None:
         return Result("answer")
-    return _store_plan(
-        conn,
-        thought,
-        writer=asked_by,
-        private_to=asked_by if order.private else None,
-        old=None,
-        names=sheet.names,
-        texts=(text,),
-        own=() if letter else (text,),
-        words=sheet.new_words(back[0]),
-        now=now,
-    )
+    before = None if old is None else _entry(conn, asked_by, old)
+    if before is not None and not memory.is_open(before, now):  # the parents can write while Claude thinks
+        before = None
+    with memory._transaction(conn):
+        result = _store_plan(
+            conn,
+            thought,
+            writer=asked_by,
+            private_to=asked_by if order.private else None,
+            old=None,
+            names=sheet.names,
+            texts=(text,),
+            own=() if letter else (text,),
+            words=sheet.new_words(back[0]),
+            now=now,
+        )
+        _after_judging(conn, asked_by, result, before, answered, order.private)
+    return result
 
 
 def _add_note(sheet: _Sheet, source: Entry | None) -> str:
@@ -1974,6 +2022,9 @@ def refine(
     is new becomes a proposal of its own, "Ergänzung: ...", or goes into the one that is still open. `number` may be the
     plan or any of its extensions, that makes no difference. If the answers turn a shared plan into a present, the
     shared one stays and the new steps go into a private plan of the one who wrote.
+
+    A proposal that is private only until Claude has judged it is thought through like a shared one. It becomes one,
+    unless it is about a present.
     """
     today = _today(now)
     pairs = [(None, reply) if isinstance(reply, str) else reply for reply in replies]
@@ -1985,8 +2036,12 @@ def refine(
         return Result("health")
     if not _can_change(entry, today, now):
         return Result("over")
+    waits = entry.status == "proposed" and memory.is_waiting(conn, number)
+    unjudged = waits and memory.marker(conn, f"guessed-{number}") == memory.WAITS
+    private, texts = entry.private and not unjudged, plan_texts(PROPOSED, entry.content)
+    own_words = _answered_for(conn, asked_by, texts, private)
     try:
-        sheet = _Sheet(conn, "durchdenken", asked_by if entry.private else None, today)
+        sheet = _Sheet(conn, "durchdenken", asked_by if private else None, today, own_words)
     except ValueError:
         return Result("memory")
     running = _running(conn, entry, sheet.viewer, now)
@@ -2079,7 +2134,10 @@ def refine(
             return counts
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
-    if thought.gift is not None and not entry.private:  # the shared plan stays, only what is new is about the present
+    if unjudged:  # the parent may have written a present into it meanwhile
+        private = thought.gift is not None or gift_for(texts, sheet.names) is not None
+        old = again if private else None
+    if thought.gift is not None and not private:  # the shared plan stays, only what is new is about the present
         old = None
         thought = _only_new(thought, replaced, public)
         if not thought.plan.steps and not thought.plan.questions:
@@ -2100,9 +2158,9 @@ def refine(
                     memory._supersede(conn, old.id, running.original.id)
             return counts
     else:
-        thought, kept = _with_old_steps(thought, plan, replaced, named, today, entry.private)
+        thought, kept = _with_old_steps(thought, plan, replaced, named, today, private)
         marked = zip(thought.plan.steps, thought.step_gifts, strict=True)
-        days = {step.due_on for step, gift in marked if gift is None or entry.private}
+        days = {step.due_on for step, gift in marked if gift is None or private}
         days |= {thought.plan.target_on, thought.plan.end_on}
         thought = _with_old_questions(thought, _still_open(plan.questions, settled, days, today))
         thought = replace(thought, plan=replace(thought.plan, note=plan.note))
@@ -2111,21 +2169,23 @@ def refine(
     def has(giver: int, content: Plan) -> bool:  # the same refine twice makes no second private plan
         return any(_holds(entry.content, content) for entry, _ in _plans(conn, giver, now))
 
-    result = _store_plan(
-        conn,
-        thought,
-        writer=asked_by,
-        private_to=asked_by if entry.private else None,
-        old=old,
-        names=sheet.names,
-        texts=answers,
-        own=answers,
-        words=words,
-        now=now,
-        has=has,
-        public=public,
-        extends=running.original.id if running and (thought.gift is None or entry.private) else None,
-    )
+    with memory._transaction(conn):
+        result = _store_plan(
+            conn,
+            thought,
+            writer=asked_by,
+            private_to=asked_by if private else None,
+            old=old,
+            names=sheet.names,
+            texts=answers,
+            own=answers,
+            words=words,
+            now=now,
+            has=has,
+            public=public,
+            extends=running.original.id if running and (thought.gift is None or private) else None,
+        )
+        _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
     if result.cause in (None, "nothing"):
         result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
     if result.cause is None and result.number is None and not entry.private and running is None:

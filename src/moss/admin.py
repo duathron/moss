@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Final
 
 from moss.auth import AuthError, Role, add_member, disable_member
+from moss.channels.signal import is_identifier
 from moss.scheduler import MAX_TEXT, ReminderError, add_reminder
 from moss.store import StoreError, open_store
 
 MAX_ADDRESS_BYTES: Final = 1026  # 256 characters of 4 bytes, plus "\r\n"
+NOT_SIGNAL: Final = "signal identifier invalid (like 01234567-89ab-cdef-0123-456789abcdef, not a number or a name)"
 MAX_REMINDER_BYTES: Final = MAX_TEXT * 4 + 2  # 500 characters of 4 bytes, plus "\r\n"
 
 
@@ -58,6 +60,8 @@ def _parse_at(value: str) -> datetime:
 def _run(args: argparse.Namespace) -> str:
     adding = args.command == "add-member"
     address = read_line(MAX_ADDRESS_BYTES, AuthError("member invalid")) if adding else ""
+    if adding and args.channel == "signal" and not is_identifier(address):
+        raise AuthError(NOT_SIGNAL)  # before the store is opened, so no database is created
     reminding = args.command == "add-reminder"
     text = read_line(MAX_REMINDER_BYTES, ReminderError()) if reminding else ""
     at = _parse_at(args.at) if reminding else None

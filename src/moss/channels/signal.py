@@ -13,13 +13,14 @@ import os
 import re
 import socket
 import stat
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from moss.channel import MAX_TEXT, Inbound, Outbound, Sender
+from moss.channel import MAX_TEXT, Inbound, NotSent, Outbound, Sender
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ BUSY_PAUSE: Final = 5.0
 BUSY_SECONDS: Final = 90.0  # longer than a request left behind by a stopped moss, if there is a network
 ALREADY_RECEIVING: Final = -1  # error codes of the bridge
 NO_ACCOUNT: Final = -32602
+# Unknown key and rate limit: with these the bridge has sent nothing. "Failed to send" (-1) can also be a lost network.
+SURELY_NOT: Final = (NO_ACCOUNT, -4, -5)
 LONG_TEXT: Final = "text/x-signal-plain"  # the rest of a long message, not a file of the sender
 
 # to the parent
@@ -74,12 +77,16 @@ _UNTRUSTED: Final = "UntrustedIdentityException"
 _DUPLICATE: Final = "ProtocolDuplicateMessageException"  # the message was there before
 
 
-class SignalError(Exception):
+class SignalError(NotSent):
     """moss cannot run like this. str(exc) is one of the sentences above."""
 
 
 class BridgeError(Exception):
     """One request failed, the next may work. str(exc) is one of the sentences above."""
+
+
+class Unsent(BridgeError, NotSent):
+    """There was no connection, or the bridge says that nothing went out."""
 
 
 @dataclass(frozen=True)
@@ -107,7 +114,7 @@ def open_bridge(path: Path) -> socket.socket:
     try:
         file = path.lstat()
     except OSError:
-        raise BridgeError(NO_BRIDGE) from None
+        raise Unsent(NO_BRIDGE) from None
     if not stat.S_ISSOCK(file.st_mode) or not _is_private(file):
         raise SignalError(SOCKET_OPEN)
     connection = socket.socket(socket.AF_UNIX)
@@ -116,7 +123,7 @@ def open_bridge(path: Path) -> socket.socket:
         connection.connect(str(path))
     except OSError:
         connection.close()
-        raise BridgeError(NO_BRIDGE) from None
+        raise Unsent(NO_BRIDGE) from None
     return connection
 
 
@@ -137,6 +144,9 @@ class SignalChannel:
         self._sleep = sleep
         self._clock = clock
         self._trouble: str | None = None  # what was said last, so that it is said once
+        self._unsure = False  # is Signal itself there? Asked after a failed send and after trouble with receiving
+        self._gone = False  # it was not
+        self.back = threading.Event()  # it is there again; whoever acts on it clears it
 
     def start(self) -> None:
         """Is the bridge there, and new enough? Raises SignalError if not."""
@@ -169,13 +179,33 @@ class SignalChannel:
                     yield msg
 
     def send(self, msg: Outbound) -> None:
-        """To one person. BridgeError if the bridge does not say that it was sent; never an OSError."""
+        """To one person. BridgeError if the bridge does not say that it was sent; never an OSError. It is a `NotSent`
+        too if it certainly was not."""
         if msg.recipient.channel != CHANNEL or not is_identifier(msg.recipient.id):
-            raise BridgeError(NOT_ONE_PERSON)
-        reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
-        if "result" not in reply:
-            log.warning("send failed: code %s", _code(reply))
-            raise BridgeError(NOT_SENT)
+            raise Unsent(NOT_ONE_PERSON)
+        try:
+            reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
+            if "result" not in reply:
+                log.warning("send failed: code %s", _code(reply))
+                raise Unsent(NOT_SENT) if _code(reply) in SURELY_NOT else BridgeError(NOT_SENT)
+        except BridgeError:
+            self._unsure = True
+            raise
+
+    def _look(self) -> None:
+        """Is Signal itself there? A `receive` without a message does not prove it: the bridge also ends it after a
+        minute in which it was still connecting (0.14.11, `LibSignalChatConnection.readRequest`). The list of the
+        devices of this account comes from the server each time."""
+        self._unsure = False
+        try:
+            is_there = "result" in self._ask("listDevices", {}, ANSWER_SECONDS)
+        except BridgeError:
+            is_there = False
+        if not is_there:
+            self._unsure = self._gone = True
+        elif self._gone:
+            self._gone = False
+            self.back.set()
 
     def _fetch(self) -> list[Any]:
         """The next message, or none after a minute. Waits here as long as the bridge has trouble.
@@ -195,6 +225,12 @@ class SignalChannel:
             else:
                 result = reply.get("result")
                 if isinstance(result, list):
+                    # without a network the bridge tries again by itself and answers late
+                    hung = self._clock() - asked > RECEIVE_SECONDS + ANSWER_SECONDS
+                    if hung or self._trouble not in (None, BAD_ANSWER):  # that one can come from a stranger
+                        self._unsure = self._gone = True
+                    if self._unsure:
+                        self._look()
                     if self._trouble is not None:
                         self._trouble = None
                         self._say(BACK)
@@ -263,24 +299,28 @@ def read_item(item: dict[str, Any]) -> Inbound | None:
     if not isinstance(who, str) or not is_identifier(who):
         return None
     sender = Sender(CHANNEL, who)
-    sent_at = int(envelope["serverReceivedTimestamp"]) // 1000  # not `timestamp`: that is the clock of the phone
+    stamp = int(envelope["serverReceivedTimestamp"])  # not `timestamp`: that is the clock of the phone
+    sent_at = stamp // 1000
     failure = _failure(item)
     if failure is not None:
-        return None if failure == _DUPLICATE else Refused(sender, "", UNREADABLE, sent_at=sent_at)
+        return None if failure == _DUPLICATE else Refused(sender, "", UNREADABLE, sent_at=sent_at, stamp=stamp)
     edit = envelope.get("editMessage")
     data = envelope.get("dataMessage") if edit is None else edit["dataMessage"]
     if data is None or data.get("groupInfo") is not None or data.get("reaction") is not None:
         return None
     if edit is not None:
-        return Refused(sender, "", EDITED, sent_at=sent_at)
+        return Refused(sender, "", EDITED, sent_at=sent_at, stamp=stamp)
     attached = data.get("attachments") or []
     long_texts = [a for a in attached if a.get("contentType") == LONG_TEXT]
     others = ("viewOnce", "sticker", "contacts", "pollCreate", "payment")
     if len(long_texts) < len(attached) or any(data.get(name) for name in others):
-        return Refused(sender, "", ONLY_TEXT, sent_at=sent_at)
+        return Refused(sender, "", ONLY_TEXT, sent_at=sent_at, stamp=stamp)
     text = data.get("message") or ""
     size = len(text.encode("utf-8", "surrogatepass"))
     # The bridge puts the whole long text into `message`. If it could not load it, only the beginning is there.
     if len(text) > MAX_TEXT or any((a.get("size") or MAX_LINE) > size for a in long_texts):
-        return Refused(sender, "", TOO_LONG, sent_at=sent_at)
-    return Inbound(sender, text, sent_at=sent_at) if text.strip() else None
+        return Refused(sender, "", TOO_LONG, sent_at=sent_at, stamp=stamp)
+    quote = data.get("quote")
+    said = quote.get("text") if isinstance(quote, dict) else None
+    quoted = said if isinstance(said, str) else None
+    return Inbound(sender, text, sent_at=sent_at, stamp=stamp, quoted=quoted) if text.strip() else None

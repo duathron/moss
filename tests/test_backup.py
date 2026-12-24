@@ -85,7 +85,8 @@ def out(w: World) -> Path:
 
 
 def listing(folder: Path) -> dict[str, bytes]:
-    return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
+    """Without the lock file of `store.only_moss`: it is empty and stays."""
+    return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file() and p.suffix != ".lock"}
 
 
 def opened(sealed: Path, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> bytes:
@@ -526,7 +527,7 @@ def test_b7_swap_refuses_a_new_file_that_is_in_use(w: World) -> None:
     rc, line, err = run("swap", "--new", new, "--db", w.path)
     assert (rc, line) == (3, "")
     assert err == "moss-backup: Die neue Datei ist noch in Benutzung. Nichts geändert.\n"
-    assert {p.name for p in w.path.parent.iterdir()} == before
+    assert {p.name for p in w.path.parent.iterdir()} == before | {"m.db.lock"}
     other.close()
 
 

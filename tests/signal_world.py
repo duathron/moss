@@ -8,7 +8,10 @@ import json
 import socket
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+from moss.channels.signal import open_bridge
 
 MIKA = "0a1b2c3d-0000-4000-8000-00000000000a"
 JONAS = "0a1b2c3d-0000-4000-8000-00000000000b"
@@ -17,6 +20,9 @@ OWN = "0a1b2c3d-0000-4000-8000-000000000001"  # the account of moss
 NUMBER = "+490000000000"  # invented
 
 BUSY = {"code": -1, "message": "Receive command cannot be used if messages are already being received.", "data": None}
+
+
+NO_NET = {"code": -3, "message": "Failed: geheim", "data": None}
 
 
 class Done(Exception):
@@ -69,9 +75,15 @@ class Bridge:
         self.limits: set[tuple[str, float | None]] = set()  # how long moss waits for each answer
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
         self.unreachable: str | None = None  # nothing can be sent to this person
+        self.unclear: str | None = None  # what is sent to this person arrives, but the bridge hangs up without a word
+        self.has_net = True  # without: nothing is sent, and Signal itself cannot be asked
+        self.away: Path | None = None  # the bridge does not run: here its socket file would be
+        self.leaves: Path | None = None  # it goes `away` like this after the next message
         self.at_the_end: Callable[[], object] = lambda: None
 
     def connect(self) -> socket.socket:
+        if self.away is not None:
+            return open_bridge(self.away)
         ours, theirs = socket.socketpair()
         threading.Thread(target=self.serve, args=(theirs, ours), daemon=True).start()
         return ours
@@ -87,7 +99,7 @@ class Bridge:
             assert (request["jsonrpc"], request["id"]) == ("2.0", 1)
             if client is not None:
                 self.limits.add((request["method"], client.gettimeout()))
-            answer = getattr(self, f"_{request['method']}")(request["params"])
+            answer = getattr(self, f"_{request['method'].lower()}")(request["params"])
             if answer is not None:
                 with contextlib.suppress(OSError):  # moss hangs up on a line that is too long
                     connection.sendall(answer)
@@ -100,13 +112,20 @@ class Bridge:
     def _version(self, params: dict[str, Any]) -> bytes:
         return self._line(result={"version": self.version})
 
-    def _send(self, params: dict[str, Any]) -> bytes:
+    def _listdevices(self, params: dict[str, Any]) -> bytes:
+        return self._line(result=[{"id": 1}]) if self.has_net else self._line(error=NO_NET)
+
+    def _send(self, params: dict[str, Any]) -> bytes | None:
         assert set(params) == {"recipient", "message"}
         if params["recipient"] == [self.unreachable]:
             return self._line(error={"code": -3, "message": f"Failed to send to {self.unreachable}", "data": None})
+        if not self.has_net:
+            return self._line(error=NO_NET)
         if self.refuse is not None:
             return self._line(error=self.refuse)
         self.sent.append((params["recipient"], params["message"]))
+        if params["recipient"] == [self.unclear]:
+            return None
         done = [{"recipientAddress": {"uuid": who, "number": None}, "type": "SUCCESS"} for who in params["recipient"]]
         return self._line(result={"timestamp": 1800000000300, "results": done})
 
@@ -116,6 +135,7 @@ class Bridge:
             self.at_the_end()
             return None
         step = self.script.pop(0)
+        self.away, self.leaves = self.leaves, None
         if step is None or isinstance(step, bytes):
             return step
         if "code" in step:

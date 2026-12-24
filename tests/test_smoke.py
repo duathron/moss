@@ -1,5 +1,6 @@
 import argparse
 import ast
+import contextlib
 import io
 import os
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from moss import __main__ as entry
-from moss import store
+from moss import backup, store
 from moss.__main__ import build_parser
 from moss.audit import record
 from moss.auth import Member, member_for
@@ -249,6 +250,7 @@ class FakeConn:
 def stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"")))
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(entry, "only_moss", contextlib.nullcontext)  # these tests have no database
 
 
 def test_s14_connection_closed_after_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -314,26 +316,33 @@ def test_unexpected_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
     monkeypatch.setattr(entry, "open_store", broken)
+    stdio(monkeypatch)
     with pytest.raises(RuntimeError, match="unexpected"):
         entry.main()
 
 
-def test_run_gets_the_round_bound_to_the_cli_channel_and_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_gets_the_round_bound_to_the_cli_channel_and_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     seen: dict[str, object] = {}
-    chans: list[object] = []
-    conn = FakeConn([])
+    conn = store.open_store(Path(enrolled(tmp_path)))
+
+    def run(channel: object, **given: object) -> int:
+        seen.update(given)
+        with pytest.raises(ZeroDivisionError):  # an error of the reminders reaches the loop, which counts it
+            given["tick"]()  # type: ignore[operator]
+        return 0
+
     monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
-    monkeypatch.setattr(entry, "run", lambda ch, **k: (chans.append(ch), seen.update(k), 0)[2])
+    monkeypatch.setattr(entry, "run", run)
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(entry.notify.scheduler, "tick", lambda *a: calls.append(a) or 1 / 0)
     monkeypatch.setattr(entry, "wall_clock", lambda: datetime.fromtimestamp(1_800_000_000.9, TZ))
     stdio(monkeypatch)
     assert entry.main() == 0
     assert seen["interval"] == 30
-    with pytest.raises(ZeroDivisionError):  # an error of the reminders reaches the loop, which counts it
-        seen["tick"]()  # type: ignore[operator]
-    [(got_conn, now, channel, only, _)] = calls
+    [(got_conn, now, channel, only, _, _)] = calls
     assert (got_conn, now, channel, only) == (conn, 1_800_000_000, "cli", "local")
     assert type(now) is int
 
@@ -784,3 +793,47 @@ def test_the_thinking_script_runs_every_situation_without_a_call() -> None:
     heads = [line.split(",")[0] for line in out.splitlines() if ", Lauf " in line]
     assert heads == ["W1", "W2", "W3", "W4", "W5", "P1", "P2", "P3", "P4", "P5", "P6"]
     assert "Bisher ausgegeben: " in out
+
+
+# ---- E1 and E2: one moss for each database -----------------------------------------------------------------------
+
+ONE = b"moss: Mit dieser Datenbank l\xc3\xa4uft moss schon.\n"
+# answers one message and is gone, without any cleaning up
+GONE = (
+    "import os, sys\nfrom moss import __main__ as m\nfrom moss.channels.cli import CliChannel\nreal = CliChannel.send\n"
+    "def send(self, msg):\n    real(self, msg)\n    sys.stdout.flush()\n    os._exit(9)\n"
+    "CliChannel.send = send\nsys.exit(m.main())\n"
+)
+
+
+def test_e1_the_second_moss_ends_with_one_sentence(tmp_path: Path) -> None:
+    path = enrolled(tmp_path)
+    terminal = ["--channel", "cli", "--db", path]
+    due = ["add-reminder", "--member", "1", "--at"]
+    assert run_admin(["--db", path, *due, "2026-01-15T10:00:00+01:00"], b"Laterne\n").returncode == 0
+    first = subprocess.Popen(
+        [sys.executable, RUN_AT, NOON, *terminal], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env()
+    )
+    with first:
+        assert first.stdin is not None and first.stdout is not None
+        assert first.stdout.readline().endswith(b"Laterne\n")  # it runs; nobody says that a second time
+        for args in (terminal, ["--channel", "signal", "--db", path], ["--channel", "signal", "--echo", "--db", path]):
+            second = run_moss(args, b"Hilfe\n")
+            assert (second.returncode, second.stdout, second.stderr) == (3, b"", ONE)
+        # the operator's commands may run beside it
+        assert run_admin(["--db", path, *due, "2030-01-15T10:00:00+01:00"], b"Kerzen\n").returncode == 0
+        assert backup.numbers_in(backup.image_of(Path(path))) == "1 Mitglieder, 0 Einträge, 2 Erinnerungen"
+        first.stdin.close()
+        assert (first.wait(timeout=20), first.stdout.read()) == (0, b"")
+    third = run_moss(terminal)
+    assert (third.returncode, third.stdout) == (0, b"")
+
+
+def test_e2_after_a_crash_moss_starts_again(tmp_path: Path) -> None:
+    terminal = ["--channel", "cli", "--db", enrolled(tmp_path)]
+    gone = subprocess.run(
+        [sys.executable, "-c", GONE, *terminal], input=b"Hilfe\n", capture_output=True, timeout=25, env=env()
+    )
+    assert gone.returncode == 9 and gone.stdout != b""
+    done = run_moss(terminal, b"Hilfe\n")
+    assert (done.returncode, done.stderr) == (0, b"") and done.stdout != b""

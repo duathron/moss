@@ -43,6 +43,7 @@ class Chat:
         self.conn.execute("INSERT INTO member_state (member_id, greeted_at) VALUES (1, 0), (2, 0)")
         self.clock = at("01-15 09:00")
         monkeypatch.setattr(entry, "wall_clock", lambda: self.clock)
+        self.stamp = 0
         self.bridge = Bridge()
         self.channel = SignalChannel(self.bridge.connect, print, sleep=self.bridge.sleep)
         self.tick, self.respond = entry.connect(self.conn, self.channel, None, "signal", None)
@@ -50,7 +51,8 @@ class Chat:
     def get(self, when: str, received: dict[str, Any], sent: str | None = None) -> list[str]:
         """moss gets this at `when`; Signal had it at `sent`. What the sender reads, and nobody else reads anything."""
         self.clock = at(when)
-        received["envelope"]["serverReceivedTimestamp"] = int(at(sent or when).timestamp() * 1000) + 999
+        self.stamp = (self.stamp + 1) % 1000  # no two messages have the same one, also not in the same minute
+        received["envelope"]["serverReceivedTimestamp"] = int(at(sent or when).timestamp() * 1000) + self.stamp
         self.bridge.script = [received]
         before = len(self.bridge.sent)
         msg = next(self.channel.receive())

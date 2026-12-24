@@ -42,6 +42,7 @@ NUDGE_GAP_SECONDS: Final = 1800
 NUDGE_MAX_PER_DAY: Final = 3
 
 Due = Literal["wait", "now", "late"]
+MayGo = Callable[[Literal["reminder", "nudge"], int], bool]  # asked before each claim: may this one go out now?
 
 # A row is open when it is not done and has no live claim: never claimed, claim older than the lease,
 # or a claim in the future (the clock stepped back). A claim up to one lease ahead is a live claim of a
@@ -237,12 +238,19 @@ def _drop_question(conn: sqlite3.Connection, reminder_id: int) -> None:
 
 
 def _nudge(
-    conn: sqlite3.Connection, now: int, channel: str, only_address: str | None, send: Callable[[Outbound], None]
+    conn: sqlite3.Connection,
+    now: int,
+    channel: str,
+    only_address: str | None,
+    send: Callable[[Outbound], None],
+    may_go: MayGo,
 ) -> None:
     """The one nudge of a reminder that waits too long: claim (commit), send. A failed send keeps the claim:
     at most once, like after a crash (R-1b-3), never a retry loop against a sender that is down."""
     nudged = 0
     for reminder_id in _nudge_rows(conn, now, channel, only_address):
+        if not may_go("nudge", reminder_id):
+            continue
         _drop_question(conn, reminder_id)
         if not _claim_nudge(conn, reminder_id, now):
             continue
@@ -270,11 +278,14 @@ def tick(
     channel: str,
     only_address: str | None,
     send: Callable[[Outbound], None],
+    may_go: MayGo = lambda kind, reminder_id: True,
 ) -> Tick:
     """Send every due reminder of this channel (and address). A failing send never stops the other rows."""
     done = 0
     failed = 0
     for reminder_id in _due_rows(conn, now, channel, only_address):
+        if not may_go("reminder", reminder_id):
+            continue
         _drop_question(conn, reminder_id)
         if not _claim(conn, reminder_id, now):
             continue
@@ -301,5 +312,5 @@ def tick(
     if done:
         log.info("reminders done: %d", done)
     if not in_quiet_hours(now):  # E5 holds only what moss sends unasked: the nudge waits, it is not dropped
-        _nudge(conn, now, channel, only_address, send)
+        _nudge(conn, now, channel, only_address, send, may_go)
     return Tick(done, failed)

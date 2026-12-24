@@ -5,6 +5,7 @@ only behind its switch (`test_access_start.py`). The door is a real one with a s
 runs in `test_smoke.py`.
 """
 
+import contextlib
 import io
 import socket
 import sqlite3
@@ -505,6 +506,7 @@ def test_e5_without_the_switch_the_entry_builds_no_engine_and_connects_nowhere(
     calls: list[dict[str, Any]] = []
     seen: dict[str, Any] = {}
     monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
+    monkeypatch.setattr(entry, "only_moss", contextlib.nullcontext)
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: Conn())
     monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
     monkeypatch.setattr(entry.chat, "respond", lambda *a, **k: calls.append(k) or [])

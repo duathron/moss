@@ -4099,6 +4099,20 @@ def in_talk(member_id: int, now: int) -> bool:
     return _is_running(_talk(member_id), now)
 
 
+def unsaid(member_id: int, begun: int) -> None:
+    """The answer moss has made from `begun` on did not get out: nothing can be a reply to it, a letter neither."""
+    end_talk(member_id)
+    state = _states.get(member_id)
+    if state is not None and state.shown is not None and state.shown.begun >= begun:
+        state.shown = None
+
+
+def noted(member_id: int) -> object:
+    """What of a parent is only in memory and would be there twice if they sent it again."""
+    state = _state(member_id)
+    return {number: tuple(replies) for number, replies in state.answers.items()}, tuple(state.waits)
+
+
 def end_talk(member_id: int) -> None:
     """The next message is no free answer, no `ok` to a proposal and no note without a number any more: moss has said
     something else. What was noted for `fertig` stays, and so does the message for `plane das`."""

@@ -540,7 +540,7 @@ def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
 
 @pytest.mark.parametrize("arrives", [True, False])
 def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arrives: bool) -> None:
-    """With Signal an error may come although the message has arrived."""
+    """With Signal an error may come although the message has arrived. Then moss waits for a sign of this parent."""
     todo(live.w, "Kerzen", "02-09", owner="both")
     tries: list[str] = []
 
@@ -551,14 +551,19 @@ def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arriv
 
     setattr(live, "after" if arrives else "before", fail)
     start = int(at("02-09 06:45").timestamp())
-    for minute in range(17 * 60):
+    for minute in range(16 * 60):
         live.now = start + 60 * minute
         live.round.run(live.now)
     assert tries == [f"{clock} Guten Morgen" for clock in ("06:45", "06:47", "06:57", "07:57", "08:57")] + [
         f"{clock} Heute noch o" for clock in ("18:00", "18:02", "18:12", "19:12", "20:12")
     ]
-    assert live.mark(f"daily-{M1}") == "2027-02-09"
+    assert live.mark(f"daily-{M1}") is None  # nobody has told what takes several days: the next morning does
     assert len(live.to(M2)) == 2
+    for _ in range(3):  # one last try, however often this parent writes from now on
+        live.now += 180
+        live.round.heard(M1)
+        live.round.run(live.now)
+    assert tries[10:] == ["22:47 Heute noch o"]
 
 
 @pytest.mark.parametrize(("place", "stored"), [(1, "1"), (2, "0")])

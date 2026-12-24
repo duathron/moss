@@ -5,7 +5,7 @@
 counterpart on a Mac, never against Signal and never on a Pi. So every step below is read only, "Move to the other
 device" too. Tried with stand-ins, without Signal: the blocks with input in steps 3, 4 and 5, the start of moss in step 6,
 and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and restored connection (9); in step 8 the blocks, and the
-five trials as tests with a clock of their own. Tried on a Mac with an empty folder: the Time Machine commands in step 3.
+six trials as tests with a clock of their own. Tried on a Mac with an empty folder: the Time Machine commands in step 3.
 
 What you get: first the echo (steps 1 to 7), you write to moss from your phone and your own text comes back, no
 reminders, no Claude. Then the real chat (step 8). Do the echo first: it shows that the identifier is yours, before
@@ -315,7 +315,8 @@ What changes against the echo:
   not clear, moss asks you to answer again.
 - All this compares the clock of Signal with the clock of this device, so that one must be right (set by the network).
   After a restart moss is careful with messages from before it: at worst it asks you once more.
-- Replying to one certain message (swiping on it) makes no difference: moss reads only the text.
+- Replying to one certain reminder (swiping on it) with `erledigt`, `ok` or `später` means that one, also if a newer one
+  has come since. For every other text and every other message a reply makes no difference.
 - After "kam unlesbar an" wait five minutes before you write it again. Signal usually repeats the message by itself, and
   then you would have it twice.
 - The terminal no longer starts with this database. To try something there, take a database of its own (`README.md`).
@@ -327,9 +328,30 @@ What to try:
 3. Write `Hilfe` before midnight while moss is stopped, start it after midnight. moss only says that it came late.
 4. With two parents: a reminder of one never appears at the other.
 5. `uv run python -m moss --channel cli --db "$DB"` refuses to start.
+6. Set a reminder in 5 minutes, stop the bridge, wait until six minutes after the reminder was due, start the bridge and
+   write `Hilfe`. The reminder comes once, with "verspätet" (only from five minutes on it says so).
 
-Not tried by anybody: all of this against Signal itself, two real phones, a whole day with briefings, and the Pi. Not
-built yet: if an answer cannot be sent, it is lost without a word, and a reminder is tried again every two minutes.
+Not tried by anybody: all of this against Signal itself, two real phones, a whole day with briefings, and the Pi.
+
+### When something goes wrong
+
+- **A message of moss does not get out:** moss tries it again after 2 minutes, then after 10, then every 60. A late
+  reminder says so.
+- **The bridge or the internet was gone and is back:** moss notices it by itself, usually within about two minutes, and
+  then sends what has waited. Writing anything to moss does the same at once.
+- **It may have arrived, but the bridge did not say so:** at most five tries, then once more when you write, when
+  something else has reached you or when the connection is back. You can get such a message several times. After the sixth
+  try it stays out, so if the internet comes and goes all day a reminder can be missing.
+- **`erledigt` after such a reminder:** if moss does not know which reminder you have read last, it names one and asks.
+  Answer once more if you mean that one; else reply to the one you mean.
+- **The other parent does not wait for that.** What is due for them goes out first. But one try can hang for up to two
+  minutes, and for that time moss does nothing else.
+- **An answer does not get out:** moss tells you with "Meine Antwort auf deine Nachricht von ... kam nicht durch". What
+  stood in it counts as not read: a question in it is dropped, a plan has to be shown again.
+  - "Schick sie bitte noch einmal": your message has changed nothing. Send it again.
+  - "Was du wolltest, ist vielleicht schon gemacht": look first, with `zeig` for plans and `Was weißt du über
+    Erinnerungen?` for reminders. Send it again only if it is not there, or you have it twice.
+- **moss crashes in the middle of a message:** after the start it does not do it again and sends the second sentence.
 
 ## What moss says
 
@@ -343,6 +365,7 @@ built yet: if an answer cannot be sent, it is lost without a word, and a reminde
 | `Die Signal-Brücke ist zu alt` | `brew unpin signal-cli`, `brew upgrade signal-cli`, `brew pin signal-cli` |
 | `... hat nicht genau ein Konto` | Restart the bridge **once** with the network on: it does not look again by itself. If the line comes back, see below |
 | `Läuft moss schon einmal?` | Close the other moss. Is the network on? Without one the bridge is still busy with the request of the moss before: turn it on, wait a minute, start moss again. Else start the bridge with `--receive-mode manual` |
+| `Mit dieser Datenbank läuft moss schon.` | Close the other moss. The file `moss.db.lock` beside the database stays and is no error; leave it |
 | `... ist ein Elternteil bei Signal` | This database has moved: start with `--channel signal`, or take another one for the terminal |
 | `... ist niemand bei Signal` | Step 8, the move, or step 5 |
 | `... eine neue Sicherheitsnummer` | Somebody changed phones or installed Signal again. Stop and ask |

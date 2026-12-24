@@ -260,21 +260,17 @@ def restore(source: Path, target: Path, now: datetime) -> str:
 
 @contextlib.contextmanager
 def _nobody_uses(db: Path) -> Iterator[None]:
-    """Refuses while another process has the database open. It does not keep one from starting: that takes the lock
-    of moss itself (V13, task 2)."""
-    try:
-        fd = os.open(f"{db}-shm", os.O_RDWR | os.O_NOFOLLOW)
-    except FileNotFoundError:  # SQLite removes it with the last connection
-        yield
-        return
-    try:
+    """Refuses while another process has the database open, and keeps moss from starting with it."""
+    with contextlib.ExitStack() as held:
         try:
-            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, SHM_IN_USE)
-        except BlockingIOError, PermissionError:
+            with contextlib.suppress(FileNotFoundError):  # SQLite removes it with the last connection
+                fd = os.open(f"{db}-shm", os.O_RDWR | os.O_NOFOLLOW)
+                held.callback(os.close, fd)
+                fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, SHM_IN_USE)
+            held.enter_context(store.only_moss(db))
+        except BlockingIOError, PermissionError, store.InUse:
             raise BackupError("moss läuft noch oder etwas anderes nutzt die Datenbank. Nichts geändert.") from None
         yield
-    finally:
-        os.close(fd)
 
 
 def swap(new: Path, db: Path, now: datetime) -> str:

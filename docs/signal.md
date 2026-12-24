@@ -339,7 +339,8 @@ Not tried by anybody: all of this against Signal itself, two real phones, a whol
   bridge is back it can take up to an hour; write anything to moss, and it comes at once. A late reminder says so.
 - **It may have arrived, but the bridge did not say so:** at most five tries, then once more when you write or when
   something else has reached you. You can get such a message several times.
-- **The other parent does not wait for that.** Only the first failing try can hold them up, for two minutes at most.
+- **The other parent does not wait for that.** What is due for them goes out first. But one try can hang for up to two
+  minutes, and for that time moss does nothing else.
 - **An answer does not get out:** moss tells you with "Meine Antwort auf deine Nachricht von ... kam nicht durch". What
   stood in it counts as not read: a question in it is dropped, a plan has to be shown again. What you had asked for may
   be done all the same. Look with `zeig` before you send a `notiz` or a `plane` again, or you have it twice.

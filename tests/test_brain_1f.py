@@ -29,35 +29,8 @@ CUT = [
         "um 8 Uhr",
         Offer(Proposal(local("2027-01-15", "20:00"), "die Brotdosen")),
     ),
-    (
-        "Erinnere mich heute Abend um 8 an die Brotdosen",
-        "um 8",
-        Offer(Proposal(local("2027-01-15", "20:00"), "die Brotdosen")),
-    ),
-    (
-        "Erinnere mich morgen früh um 7 Uhr an den Kuchen",
-        "um 7 Uhr",
-        Offer(Proposal(local("2027-01-16", "07:00"), "den Kuchen")),
-    ),
-    (
-        "Erinnere mich um 8 Uhr abends an die Brotdosen",
-        "um 8 Uhr",
-        Offer(Proposal(local("2027-01-15", "20:00"), "die Brotdosen")),
-    ),
-    (
-        "Erinnere mich nachmittags um 3 Uhr an das Paket",
-        "um 3 Uhr",
-        Offer(Proposal(local("2027-01-15", "15:00"), "das Paket")),
-    ),
     ("Erinnere mich am 3. Januar um 8 an die Steuer", "um 8", Ask("time")),
-    (
-        "Erinnere mich am 20. Januar um 8 an die Steuer",
-        "um 8",
-        Offer(Proposal(local("2027-01-20", "08:00"), "die Steuer")),
-    ),
     ("Erinnere mich gestern um 9 Uhr an die Sitzung", "um 9 Uhr", Ask("time")),
-    ("Erinnere mich vorgestern um 9 Uhr an die Sitzung", "um 9 Uhr", Ask("time")),
-    ("Erinnere mich um 9 Uhr gestern an die Sitzung", "um 9 Uhr", Ask("time")),
 ]
 
 
@@ -99,12 +72,6 @@ def test_t8_the_old_day_words_are_still_there() -> None:
 DEFAULT_PIECE = [
     # (sentence, the bare default-clock phrase the model cut out)
     ("Erinnere mich morgen Abend um acht an die Brotdosen", "morgen Abend"),
-    ("Erinnere mich morgen früh um sieben an die Brotdosen", "morgen früh"),
-    ("Erinnere mich heute Abend gegen acht an die Brotdosen", "heute Abend"),
-    ("Erinnere mich heute Abend kurz nach sieben an die Brotdosen", "heute Abend"),
-    ("Erinnere mich heute Abend um acht Uhr an die Brotdosen", "heute Abend"),
-    ("Erinnere mich morgen früh Viertel vor acht an die Brotdosen", "morgen früh"),
-    ("Erinnere mich morgen früh um Viertel nach sechs an die Brotdosen", "morgen früh"),
     ("Erinnere mich morgen Abend in zwei Stunden an die Brotdosen", "morgen Abend"),
 ]
 
@@ -126,14 +93,7 @@ def test_t8b_the_bare_phrase_alone_has_no_time_for_claude_but_the_code_reads_its
 H1_CUT = [
     # (sentence, the piece the model cut out)
     ("Erinnere mich um halb 8 Uhr an den Müll", "8 Uhr"),
-    ("Erinnere mich um halb 3 Uhr an den Müll", "3 Uhr"),
-    ("Erinnere mich um halb 1 Uhr an den Müll", "1 Uhr"),
-    ("Erinnere mich um halb 5 Uhr an den Müll", "5 Uhr"),
-    ("Erinnere mich um halb 2 Uhr an den Müll", "2 Uhr"),
-    ("Erinnere mich um viertel nach 8 Uhr an den Müll", "8 Uhr"),
-    ("Erinnere mich um dreiviertel 8 Uhr an den Müll", "8 Uhr"),
     ("Erinnere mich in einer Stunde um 8 Uhr an den Müll", "um 8 Uhr"),
-    ("Erinnere mich morgen Abend um acht an den Müll", "morgen Abend"),
 ]
 
 

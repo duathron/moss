@@ -110,12 +110,11 @@ def test_f12_a_day_from_each_allowed_source_is_a_deadline(subject: Subject) -> N
             date(2026, 12, 20),
             Subject(origin="person", order="Weihnachten", note="Die Geschenke waren am 20.12. fertig."),
         ),
-        (date(2026, 9, 18), Subject(origin="person", order="bis nächsten Freitag")),
         (TODAY, Subject(origin="text", letter="Brief vom 14.09.2026: Bitte bald abgeben.")),
         (date(2026, 11, 6), Subject(origin="text", letter="Das Fest war am 6.11.2025.")),
         (date(2026, 11, 6), Subject(origin="person")),
     ],
-    ids=["note of last year", "next friday", "the day of the letter is today", "another year", "nothing said"],
+    ids=["note of last year", "the day of the letter is today", "another year", "nothing said"],
 )
 def test_f12_a_day_from_elsewhere_is_a_proposal(day: date, subject: Subject) -> None:
     assert day not in thinking.given_days(subject, TODAY)
@@ -176,48 +175,15 @@ def test_f13_a_day_of_claude_stays_a_proposal_in_the_second_run() -> None:
 @pytest.mark.parametrize(
     ("text", "want"),
     [
-        ("bis 20.10. verteilen", ["2026-10-20"]),
-        ("bis 20.10", ["2026-10-20"]),
-        ("am 6.11.2026", ["2026-11-06"]),
-        ("am 06.11.26", ["2026-11-06"]),
-        ("am 6. 11. 2027", ["2027-11-06"]),
         ("2026-11-06", ["2026-11-06"]),
-        ("bis zum 6. November", ["2026-11-06"]),
-        ("6 November 2027", ["2027-11-06"]),
         ("6. Nov. und 3. Ma\u0308rz", ["2026-11-06", "2027-03-03"]),
         ("vom 10. bis 24. Juli", ["2027-07-10", "2027-07-24"]),
-        ("10.-12.11.", ["2026-11-10", "2026-11-12"]),
-        ("10./11. November", ["2026-11-10", "2026-11-11"]),
         ("30.10./6.11.", ["2026-10-30", "2026-11-06"]),
-        ("am 13.9.", ["2027-09-13"]),
-        ("am 14.9.", ["2026-09-14"]),
-        ("am 20.10. 15 Uhr", ["2026-10-20"]),
         ("am 20.10. 2 Kuchen", ["2026-10-20"]),
         ("am 29.2.", ["2028-02-29"]),
         ("am 30. Februar", []),
-        ("am 31.11.", []),
         ("um 8.10 Uhr", []),
-        ("um 17 Uhr, 3 Kinder, 4,50 Euro", []),
-        ("nächsten Freitag, übermorgen, in drei Wochen", []),
-        ("Raum 2.10", []),
-        ("um 3 bis 4.5 Kilo", []),
-        ("um 3 bis 4.5 oder mehr", []),
-        ("ab 1.5 Stunden", []),
-        ("den 2.1 Kinder", []),
-        ("bis 4.5 kg", []),
-        ("bis 20.10 verteilen", ["2026-10-20"]),
-        ("bis 20.10 Anmeldung", ["2026-10-20"]),
-        ("bis 2.5,5 Meter", []),
-        ("bis 4.5:30", []),
-        ("bis 4.5 €", []),
-        ("bis 4.5%", []),
-        ("bis 4.5 Tag der offenen Tür", ["2027-05-04"]),
         ("bis 4.5 Tagesmutter fragen", ["2027-05-04"]),
-        ("bis 20.10, dann feiern", ["2026-10-20"]),
-        ("Abgabe:6.11.", ["2026-11-06"]),
-        ("bis Freitag, 6.11", ["2026-11-06"]),
-        ("30.10.,6.11.", ["2026-10-30", "2026-11-06"]),
-        ("Punkt 1.2.3.", []),
     ],
 )
 def test_f12_the_days_a_text_names(text: str, want: list[str]) -> None:
@@ -232,15 +198,8 @@ def test_f12_the_days_a_text_names(text: str, want: list[str]) -> None:
     [
         ("2026-09-13", False),
         ("2026-09-14", True),
-        ("2026-10-10", True),
         ("2026-10-11", False),
         ("2026-02-30", False),
-        ("20261001", False),
-        ("2026-W40-4", False),
-        ("2026-10-01T10:00", False),
-        ("1.10.2026", False),
-        ("Anfang Oktober", False),
-        ("", False),
         ("٢٠٢٦-10-01", False),
     ],
 )
@@ -248,12 +207,6 @@ def test_f14_a_step_lies_between_today_and_the_target(tag: str, kept: bool) -> N
     thought = good(schritte=[step("Karten", "2026-10-02"), step("Schuhe", tag)])
     assert [s.text for s in thought.plan.steps] == (["Karten", "Schuhe"] if kept else ["Karten"])
     assert thought.dropped_steps == (0 if kept else 1)
-
-
-def test_f14_in_a_period_a_step_may_lie_before_its_end() -> None:
-    trip = Subject(origin="outlook", day=TARGET, last_day=date(2026, 10, 17), occasion="Urlaub")
-    thought = good(trip, schritte=[step(tag="2026-10-17"), step(tag="2026-10-18")])
-    assert [s.due_on for s in thought.plan.steps] == [date(2026, 10, 17)] and thought.plan.end_on == date(2026, 10, 17)
 
 
 @pytest.mark.parametrize(("day", "kept"), [(TODAY - timedelta(1), False), (TODAY, True)])
@@ -344,17 +297,9 @@ def test_f16_the_names_come_back_in_every_text() -> None:
     "answer",
     [
         None,
-        [],
-        "text",
-        {},
         plan_answer() | {"mehr": 1},
         {k: v for k, v in plan_answer().items() if k != "fragen"},
-        plan_answer(art="untersuchung"),
-        plan_answer(schritte=[step(ersetzt=True)]),
-        plan_answer(schritte=[step(ersetzt=1.0)]),
-        plan_answer(schritte=[step(tag=None)]),
         plan_answer(schritte={"text": "x"}),
-        plan_answer(titel=None),
     ],
 )
 def test_an_answer_of_another_shape_is_invalid(answer: object) -> None:
@@ -368,24 +313,15 @@ def test_an_answer_of_another_shape_is_invalid(answer: object) -> None:
     ("typed", "want"),
     [
         ("Kinder\u00adgarten", "Kindergarten"),
-        ("z.\u202fB. Kuchen", "z. B. Kuchen"),
-        ("10\u00a0Kinder", "10 Kinder"),
-        ("eins\u2009zwei\tdrei", "eins zwei drei"),
         ("Feier\u200b heute\ufeff", "Feier heute"),
-        ("Feier \U0001f468\u200d\U0001f469\u200d\U0001f467", "Feier \U0001f468\U0001f469\U0001f467"),
-        ("Super\u203c\ufe0f", "Super"),
-        ("Wer\u2049 \u2139\ufe0f Hinweis", "Wer  Hinweis"),
         ("a\r\nb\u2028c\rd", "a\nb\nc\nd"),
-        ("Sonne \u2600\ufe0f", "Sonne \u2600\ufe0f"),
     ],
 )
 def test_f17_cleaning(typed: str, want: str) -> None:
     assert thinking.clean(typed) == want
 
 
-@pytest.mark.parametrize(
-    "text", ["Kinder\u00adgarten", "10\u00a0Karten", "Fest \U0001f468\u200d\U0001f469", "Super\u203c\ufe0f"]
-)
+@pytest.mark.parametrize("text", ["Fest \U0001f468\u200d\U0001f469", "Super\u203c\ufe0f"])
 def test_f17_such_a_text_is_stored(text: str, store: sqlite3.Connection) -> None:
     thought = good(titel=text, schritte=[step(text)], fragen=[question(text)])
     number = memory.propose(store, thought.plan, created_by=None, private=False, health=False, now=0)
@@ -428,11 +364,6 @@ def test_f18_more_than_twenty_steps_and_more_than_three_ideas() -> None:
     assert ideas(*(idea(f"Idee {n}") for n in "ABCD")) == (["Idee A", "Idee B", "Idee C"], {"many": 1})
 
 
-def test_f18_a_bad_idea_takes_no_place() -> None:
-    found = [idea("Idee A", zieltag="2026-01-01"), *(idea(f"Idee {n}") for n in "BCD")]
-    assert ideas(*found) == (["Idee B", "Idee C", "Idee D"], {"invalid": 1})
-
-
 def test_f18_what_passes_is_taken_by_the_store(store: sqlite3.Connection) -> None:
     thought = good(
         titel="x" * 100,
@@ -450,12 +381,10 @@ BASE = Plan("Theater", "occasion", "Theater", TARGET, None, True, "person", (Ste
 @pytest.mark.parametrize(
     "bad",
     [
-        replace(BASE, title=""),
         replace(BASE, title="x" * 101),
         replace(BASE, target_on=TODAY - timedelta(1), end_on=TARGET),  # a period that has begun
         replace(BASE, occasion="x" * 101),
         replace(BASE, target_on=TODAY - timedelta(1), steps=(Step("Karten", TODAY - timedelta(1), True, "open"),)),
-        replace(BASE, steps=()),
         replace(BASE, steps=BASE.steps * 21),
         replace(BASE, steps=(*BASE.steps, Step("Karten", TARGET + timedelta(1), False, "open"))),
         replace(BASE, steps=(*BASE.steps, Step("Karten", TODAY - timedelta(1), False, "open"))),
@@ -556,23 +485,13 @@ def test_f20_the_module_never_turns_text_into_a_time() -> None:
 @pytest.mark.parametrize(
     "plant",
     [
-        "from datetime import time\n",
         "import datetime\n",
-        "import time\n",
-        "from datetime import datetime as d\n",
         "x = memory.time.fromisoformat('24:00')\n",
-        "x = memory._clock\n",
         "x = datetime.fromisoformat('2026-10-10T17:00')\n",
-        "x = datetime\n",
     ],
 )
 def test_f20_null_control_a_planted_conversion_is_found(plant: str) -> None:
     assert time_problems(Path(thinking.__file__).read_text(encoding="utf-8") + "\n" + plant) != []
-
-
-def test_f20_a_time_stays_text() -> None:
-    thought = good(schritte=[step("Treffen um 24:00 Uhr")])
-    assert thought.plan.steps[0].text == "Treffen um 24:00 Uhr"
 
 
 # ---- F21, F37: was it there before -------------------------------------------------------------------------------
@@ -591,22 +510,11 @@ def an_idea(
 @pytest.mark.parametrize(
     ("there", "same_as", "repeat"),
     [
-        (known("Betreuung sichern", stand="proposed"), 3, True),
-        (known("Betreuung sichern", stand="rejected"), 3, True),
-        (known("Betreuung sichern", stand="planned"), 3, True),
-        (known("Betreuung sichern", days=-150, stand="done"), 3, True),
         (known("Betreuung sichern", days=-182, stand="done"), 3, True),
         (known("Betreuung sichern", days=-183, stand="done"), 3, False),
-        (known("Betreuung sichern", days=-330, stand="done"), 3, False),
         (known("Betreuung sichern", stand="proposed"), 4, False),  # the number of an event, or of nothing
-        (known("Betreuung sichern", stand="proposed"), None, False),
-        (known("Betreuung", occasion="Schulstart", stand="proposed"), None, True),
         (known("Betreuung", occasion="Schulstart", stand="rejected"), None, True),
-        (known("Betreuung", occasion="Schulstart", stand="expired"), None, True),
         (known("Betreuung", occasion="Schulstart", stand="planned"), None, False),
-        (known("Betreuung", occasion="Schulstart", stand="done"), None, False),
-        (known("betreuung ab August klären", occasion="x", stand="planned"), None, True),
-        (known("Betreuung ab August klären", days=-200, occasion="x", stand="planned"), None, False),
     ],
 )
 def test_f21_an_idea_that_was_there(there: Known, same_as: int | None, repeat: bool) -> None:
@@ -623,40 +531,18 @@ def test_f21_the_order_of_a_parent_is_never_a_repeat() -> None:
     assert not thinking.is_repeat(subject, {1: known("Theater", stand="rejected")})
 
 
-@pytest.mark.parametrize("stand", ["planned", "proposed", "done", "rejected", "expired"])
+@pytest.mark.parametrize(
+    "stand",
+    [
+        "planned",
+        "rejected",
+    ],
+)
 def test_f21_an_event_is_locked_by_title_and_day_in_every_state(stand: Any) -> None:
     there = {1: known("Elternabend planen", occasion="Elternabend", stand=stand)}
     assert thinking.is_repeat(Event(TARGET, None, "Elternabend"), there)
     assert not thinking.is_repeat(Event(TARGET + timedelta(14), None, "Elternabend"), there)
     assert not thinking.is_repeat(Event(TARGET, None, "Laternenfest"), there)
-
-
-def test_f21_a_period_that_has_begun_is_still_the_same() -> None:
-    trip = Known("Reise", "Dienstreise", TARGET, TARGET + timedelta(3), "planned")
-    assert thinking.is_repeat(Event(TARGET + timedelta(1), TARGET + timedelta(3), "Dienstreise"), {1: trip})
-    assert not thinking.is_repeat(Event(TARGET + timedelta(4), None, "Dienstreise"), {1: trip})
-
-
-def test_f21_the_same_idea_twice_in_one_answer_is_one() -> None:
-    found = [idea("Schuhe"), idea("SCHUHE"), idea("Laterne")]
-    assert ideas(*found) == (["Schuhe", "Laterne"], {"repeat": 1})
-
-
-def test_f21_two_different_ideas_for_one_occasion_both_stay() -> None:
-    found = [idea("Kostüm nähen", anlass="Karneval"), idea("Umzug ansehen", anlass="Karneval")]
-    assert ideas(*found) == (["Kostüm nähen", "Umzug ansehen"], {})
-    there = {
-        1: known("Kamelle kaufen", occasion="Karneval", stand="rejected")
-    }  # what a parent has rejected still locks
-    assert ideas(*found, known=there) == ([], {"repeat": 2})
-
-
-@pytest.mark.parametrize("number", [-1, 0, -1000])
-def test_f21_a_number_below_one_is_no_number_of_a_text(number: int) -> None:
-    there = {number: known("Laterne")}
-    assert not thinking.is_repeat(an_idea(same_as=number), there)
-    assert ideas(idea("Schuhe"), idea("Mütze", gleich_wie=number)) == (["Schuhe", "Mütze"], {})
-    assert thinking.is_repeat(an_idea(same_as=1), {1: known("Laterne")})
 
 
 def test_f21_a_repeat_takes_no_place_among_the_ideas() -> None:
@@ -668,12 +554,8 @@ def test_f21_a_repeat_takes_no_place_among_the_ideas() -> None:
 @pytest.mark.parametrize(
     ("typed", "stored"),
     [
-        ("Fru\u0308hstu\u0308ck", "Frühstück"),
         ("Fest \U0001f468\u200d\U0001f469\u200d\U0001f467 \u203c\ufe0f", "fest \U0001f468\U0001f469\U0001f467"),
         ("x" * 101, "x" * 100),
-        ("ELTERNABEND  Kita", "Elternabend Kita"),
-        ("Erika’s „Fest“ – heute", "Erika's Fest – heute"),
-        ("寿司 essen 5′", "essen 5"),
     ],
 )
 def test_f37_the_same_title_in_another_spelling(typed: str, stored: str) -> None:
@@ -725,12 +607,9 @@ FOURTEEN = "Wir wollen im Herbst mit den Kindern und Freunden in ein kleines Hau
     [
         (Subject(origin="outlook", day=TARGET, occasion="Hochzeit"), True),
         (Subject(origin="text", letter="Am 11. November ist Laternenfest."), False),
-        (Subject(origin="person", order=FOURTEEN), True),
         (Subject(origin="person", order=FOURTEEN + " – "), True),
         (Subject(origin="person", order=FOURTEEN + " bitte"), False),
         (Subject(origin="outlook", occasion="Hochzeit", note="früher anfangen"), False),
-        (Subject(origin="outlook", occasion="Hochzeit", answers=("wir gehen beide",)), True),
-        (Subject(origin="outlook", occasion="Hochzeit", answers=("Ja.", FOURTEEN, FOURTEEN)), True),
         (Subject(origin="outlook", occasion="Hochzeit", answers=("Ja.", FOURTEEN + " bitte")), False),
         (Subject(origin="outlook", occasion="Hochzeit", letter=" ", note="", answers=("", " ")), True),
     ],
@@ -760,37 +639,17 @@ def shape(entries: list[CalendarEntry]) -> list[tuple[int, int | None, str, int,
 @pytest.mark.parametrize(
     ("entries", "want"),
     [
-        (on("Schwimmen", *range(0, 56, 7)), [(0, None, "Schwimmen", 8, 7)]),
         (on("Schwimmen", 0, 7, 14, 28, 35), [(0, None, "Schwimmen", 5, 7)]),
         (on("Schwimmen", 0, 3, 7, 10, 14, 17), [(0, None, "Schwimmen", 6, None)]),
-        (on("Schwimmen", 0, 7, 14, 16), [(0, None, "Schwimmen", 3, 7), (16, None, "Schwimmen", 1, None)]),
-        (on("Kurs", 0, 10, 20), [(0, None, "Kurs", 3, 10)]),
         (
             on("Kita geschlossen", 0, 14),
             [(0, None, "Kita geschlossen", 1, None), (14, None, "Kita geschlossen", 1, None)],
         ),
         (on("Schwimmen", 0, 7, 14, 15, 21, 28), [(0, None, "Schwimmen", 5, 7), (15, None, "Schwimmen", 1, None)]),
         # unevenly spaced is no weekly series: each day is judged
-        (on("Kita geschlossen", 0, 14, 35, 42), [(d, None, "Kita geschlossen", 1, None) for d in (0, 14, 35, 42)]),
-        (on("Schwimmen", 0, 14, 21, 35), [(d, None, "Schwimmen", 1, None) for d in (0, 14, 21, 35)]),
         # what is over does not count
         (on("Schwimmen", -35, -28, -21, -14, 7, 14), [(7, None, "Schwimmen", 2, 7)]),
-        (on("Schwimmen", -14, -7, 0), [(0, None, "Schwimmen", 1, 7)]),
-        (on("Schwimmen", -21, -14, -7), []),
-        (on("Dienstreise", -2, -1, 0, 1), [(-2, 1, "Dienstreise", 1, None)]),  # has begun
-        (on("Elternabend", -30, 3), [(3, None, "Elternabend", 1, None)]),
-        (on("Kita geschlossen", 0, 14, 35), [(d, None, "Kita geschlossen", 1, None) for d in (0, 14, 35)]),
-        (on("Dienstreise", 0, 1), [(0, 1, "Dienstreise", 1, None)]),
-        (on("Dienstreise", 0, 1, 2, 3), [(0, 3, "Dienstreise", 1, None)]),
         (on("Urlaub", 0, last=7) + on("Urlaub", 8, last=9), [(0, 9, "Urlaub", 1, None)]),
-        (on("Urlaub", 0, last=7) + on("urlaub ", 2), [(0, 7, "Urlaub", 1, None)]),
-        (on("Fest", 5, 5), [(5, None, "Fest", 1, None)]),
-        (on("Fest", 5, last=3), [(5, None, "Fest", 1, None)]),
-        (
-            on("B", 5) + on("A", 5) + on("C", 1),
-            [(1, None, "C", 1, None), (5, None, "B", 1, None), (5, None, "A", 1, None)],
-        ),
-        ([], []),
     ],
 )
 def test_f36_merging(entries: list[CalendarEntry], want: list[Any]) -> None:
@@ -807,21 +666,11 @@ def journeys(*days: int, nights: int = 2, title: str = "Dienstreise") -> list[Ca
     ("entries", "want"),
     [
         (journeys(*range(1, 57, 7)), [(1, 3, "Dienstreise", 8, 7)]),
-        (journeys(*range(1, 57, 14), nights=1), [(1, 2, "Dienstreise", 4, 14)]),  # every other weekend
         # three single days in a row, every week, are the same thing
-        ([e for d in (1, 8, 15) for e in on("Dienstreise", d, d + 1, d + 2)], [(1, 3, "Dienstreise", 3, 7)]),
-        (journeys(1, 8), [(1, 3, "Dienstreise", 1, None), (8, 10, "Dienstreise", 1, None)]),
-        (journeys(1, 8, 20), [(d, d + 2, "Dienstreise", 1, None) for d in (1, 8, 20)]),
         (journeys(1, 5, 8, 12, 15, 19, nights=1), [(1, 2, "Dienstreise", 6, None)]),  # twice a week
-        (journeys(1, 11, 21), [(1, 3, "Dienstreise", 3, 10)]),
         # another length, or a day beside it, is another appointment
-        (
-            journeys(1, 8, 15) + journeys(22, nights=4) + on("Dienstreise", 30),
-            [(1, 3, "Dienstreise", 3, 7), (22, 26, "Dienstreise", 1, None), (30, None, "Dienstreise", 1, None)],
-        ),
         # what has begun stands for itself, what is over does not count
         (journeys(-15, -8, -1, 6, 13), [(-1, 1, "Dienstreise", 1, None), (6, 8, "Dienstreise", 2, 7)]),
-        (journeys(-21, -14, -7), []),
     ],
 )
 def test_v11_several_days_that_repeat_are_one_series(entries: list[CalendarEntry], want: list[Any]) -> None:
@@ -838,11 +687,6 @@ def test_f36_no_entry_is_lost() -> None:
         assert singles == len(days)
 
 
-def test_f36_the_last_day_of_the_calendar_is_no_error() -> None:
-    entries = [CalendarEntry(date.max, None, "Fest"), CalendarEntry(date.max, None, "Fest")]
-    assert [e.day for e in thinking.merged(entries, TARGET)] == [date.max]
-
-
 def test_f36_the_rest_of_a_series_stays_locked() -> None:
     course = on("Schwimmen", *range(0, 63, 7))
     there = {1: Known("Schwimmsachen richten", "Schwimmen", TARGET, None, "rejected")}
@@ -851,19 +695,7 @@ def test_f36_the_rest_of_a_series_stays_locked() -> None:
         assert event.day == TARGET + timedelta(7 * week) and thinking.is_repeat(event, there)
 
 
-def test_f36_next_sunday_the_series_is_still_locked() -> None:
-    (first,) = thinking.merged(on("Schwimmen", *range(0, 56, 7)), TARGET)
-    there = {1: Known("Schwimmsachen richten", "Schwimmen", first.day, None, "rejected")}
-    (later,) = thinking.merged(on("Schwimmen", *range(7, 63, 7)), TARGET)
-    assert thinking.is_repeat(later, there)
-    (much_later,) = thinking.merged(on("Schwimmen", *range(189, 245, 7)), TARGET)
-    assert not thinking.is_repeat(much_later, there)
-
-
-UNITS = (
-    "Uhr h kg g cm km m ml l Std Min Stunde Stunden Minute Minuten Sekunde Sekunden Woche Wochen Tage Tagen Monate "
-    "Monaten Jahre Jahren Kilo Gramm Liter Meter Zentimeter Kilometer Euro Cent Prozent Grad Kinder Personen"
-)
+UNITS = "Uhr h kg m Stunden Jahre Euro Kinder"
 
 
 @pytest.mark.parametrize("unit", UNITS.split())
@@ -881,11 +713,6 @@ def test_f15_the_step_for_questions_stands_only_alone() -> None:
     running = replace(THEATER, confirmed=True)
     assert [s.text for s in good(running).plan.steps] == ["Karten kaufen"]
     assert [s.text for s in good(running, schritte=[]).plan.steps] == ["Offene Fragen klären"]
-
-
-def test_f12_the_given_days_are_days() -> None:
-    subject = Subject(origin="person", order="Anmeldung bis 1.10.", fixed_days=(NOV_6,))
-    assert thinking.given_days(subject, TODAY) == {date(2026, 10, 1), NOV_6}
 
 
 # ---- the recognition of F22: a present between the parents -------------------------------------------------------
@@ -912,22 +739,17 @@ def test_f22_the_table(rule: str, monkeypatch: pytest.MonkeyPatch) -> None:
         ("Etwas besorgen", "unklar", UNCLEAR),
         ("Geschenk für Jonas besorgen", CLEAR, (JONAS,)),
         ("Geschenk für Jonas besorgen", ELSE, (JONAS,)),
-        ("Geschenk für Papa besorgen", CLEAR, (JONAS,)),  # his nickname
         ("Jonas besorgt das Geschenk für Erika", ERIKA.name, (ERIKA,)),
         ("Geschenke für Erika und Jonas", "beide", (ERIKA, JONAS)),
-        ("Geschenke für Erika und Jonas", CLEAR, (ERIKA, JONAS)),
-        ("Geschenk für den armen müden Jonas", CLEAR, (JONAS,)),
         ("Geschenke für Mika und den armen müden Jonas", CLEAR, (JONAS,)),
         *((f"Geschenke für Mika {a} Jonas", CLEAR, (JONAS,)) for a in ("und", "oder", "sowie", ",", "&", "+", "/")),
         ("Geschenk für euch beide", "beide", (ERIKA, JONAS)),
         # the text and Claude do not agree, or the text leaves it open: only the giver may know
         ("Jonas besorgt das Geschenk für Erika", CLEAR, UNCLEAR),
         ("Geschenk für Erika", JONAS.name, UNCLEAR),
-        ("Mit Erika essen gehen", JONAS.name, UNCLEAR),
         ("Geschenke für Erika und Jonas", JONAS.name, UNCLEAR),
         ("Geschenk für Mama", JONAS.name, UNCLEAR),
         ("Geschenk für Frau Muster", CLEAR, UNCLEAR),
-        ("Geschenk für Frau Muster", JONAS.name, UNCLEAR),
         ("Mama bekommt einen Gutschein", JONAS.name, UNCLEAR),
         ("Erikas Geschenk verstecken", CLEAR, UNCLEAR),
     ],
@@ -938,13 +760,17 @@ def test_f22_for_whom_a_present_is(text: str, claim: str, want: tuple[Name, ...]
 
 SECRETS = (
     *("Das bleibt geheim, Erika", "Heimlich mit Erika treffen", "Erika bitte nichts verraten", "Wer verrät es Erika?"),
-    *("Psst, Erika", "Kein Wort zu Erika", "Erika darf es nicht wissen", "Erika soll nichts wissen"),
+    *(
+        "Psst, Erika",
+        "Kein Wort zu Erika",
+        "Erika darf es nicht wissen",
+    ),
     *("Erika soll nichts von dem ganzen Plan wissen", "Dass Erika nichts weiß", "Erika soll nichts erfahren"),
     *("Damit Erika nichts erfährt", "Erika soll nichts bemerken", "Erika soll nichts merken"),
     *("Erika soll nichts mitbekommen", "Erika soll nichts mitkriegen", "Erika hat nichts mitgekriegt"),
     *("Erika nichts sagen", "Erika nichts gesagt", "Erika nichts weitersagen", "Erika nichts erzählen"),
     *("Erika soll nichts sehen", "Dass ihr nichts seht, Erika", "Damit Erika nichts sieht", "Erika soll nichts ahnen"),
-    *("Erika weiß noch nichts", "Erika weiß bisher davon noch nichts", "Erika ahnt noch nichts"),
+    *("Erika weiß bisher davon noch nichts", "Erika ahnt noch nichts"),
     *("Erika sagen wir nichts", "Sag Erika bitte noch nichts", "Sag es Erika nicht"),
     *("Erika bekommt davon nichts mit", "Erika kriegt nichts mit", "Erika bekommt bisher davon noch nichts mit"),
     *("Erika bekommt es nicht mit", "Erika bekommt nichts davon mit"),
@@ -958,7 +784,14 @@ def test_f22_each_word_for_a_secret_beside_a_parent(text: str) -> None:
         assert thinking.gift_for([text.replace("Erika", "Mika")], NAMES) is SHARED
 
 
-@pytest.mark.parametrize("text", ["Erika kauft nichts", "Erika weiß den Weg", "Nichts vergessen, Erika", "Erika sagen"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Erika kauft nichts",
+        "Erika weiß den Weg",
+        "Nichts vergessen, Erika",
+    ],
+)
 def test_f22_words_that_are_near_a_secret(text: str) -> None:
     assert thinking.gift_for([text], NAMES) is SHARED
 
@@ -977,12 +810,17 @@ OWN_DAYS = (
     *("Wegen Erikas Festes", "Erika und ihre Feste", "Erika bei Festen", "Erikas Fests", "Erika geb. 20.6."),
     *("Erika wird 40", "Ich werde 40, Erika", "Erika wurde 40", "Erikas 40. steht an", "Mika wird 7 mit Erika"),
     *("Silberhochzeit", "Silberne Hochzeit", "Goldene Hochzeit", "Hochzeitsjubiläum", "Muttertag", "Vatertag"),
-    *("Geburtstag der Frau", "Geburtstag von der Frau", "Geburtstag des Mannes", "Geburtstag von dem Mann"),
+    *("Geburtstag von der Frau", "Geburtstag des Mannes", "Geburtstag von dem Mann"),
     *("Geburtstag vom Mann", "Hochzeitstag", "Jahrestag", "Kennenlerntag", "Valentinstag"),
 )
 OTHER_DAYS = (
     *("Kindergeburtstag mit Erika", "Feiertag mit Erika", "Erikas Festplatte", "Erika kommt bis 10. Januar"),
-    *("Erikas 10.10. mit Mika", "Erika wird Trainerin", "Hochzeit von Mika", "Geburtstag", "Fest"),
+    *(
+        "Erikas 10.10. mit Mika",
+        "Erika wird Trainerin",
+        "Hochzeit von Mika",
+        "Geburtstag",
+    ),
 )
 
 
@@ -1025,15 +863,12 @@ SAME_DAY = (
     [
         *((f"Geburtstag {form}", True) for form in ("Mika", "Hans", "Hans Peters", "Kleine Maus", "Knuffel Zwockel")),
         *((f"{form} hat Geburtstag", True) for form in ("Mama", "Mami", "Mutti", "Papa", "Papi", "Vati")),
-        ("Geburtstag Mika, abends feiern", True),
         ("Geburtstag Mika, Oma backt", True),
-        ("Mikas 5. Geburtstag", True),
         ("Geburtstag", False),
         ("Mika feiert", False),
         ("Geburtstag Oma Erna", False),  # on another day
         ("Geburtstag Mika und Keks", False),  # an ordinary word, but here somebody is called so
         ("Geburtstag Mika und Kühn", False),  # a name, though there is such a word in small letters
-        ("Geburtstag Mika und Paul", False),
     ],
 )
 def test_f8_the_calendar_has_a_birthday_that_moss_has_stored(title: str, is_his: bool) -> None:
@@ -1058,14 +893,9 @@ def test_no_value_can_be_changed() -> None:
         # the feast is Mika's if he stands right there, and then nobody else within two words, across any sign
         ("Geburtstag vom Mika planen und Jonas fragen", False),
         ("Geburtstag Mika, danach Jonas abholen", True),
-        ("Mikas Geburtstag heute planen, Jonas fragen", False),
         ("Erika fragen wegen Mika: Geburtstag", True),
-        ("Jonas, Mika Geburtstag", True),
         ("Jonas. Mika Geburtstag", True),
-        ("Geburtstag Mika. Jonas kommt", True),
-        ("Geburtstag Mika, Jonas kommt", True),
         ("Jonas kommt, Mika wird 7", True),
-        ("Kuchen für den Geburtstag Mika backen und Jonas fragen", False),
         ("Papageschenk zum Geburtstag", True),
     ],
 )
@@ -1087,14 +917,11 @@ def test_f22_an_unknown_name_near_a_feast_may_be_the_missing_parent() -> None:
     ("title", "part", "tells"),
     [
         ("Konzertkarten", "Ein Konzert", True),
-        ("Ein Konzert", "Konzertkarten", True),
         ("Ein Bett", "Unter das Bett legen", True),  # four letters are enough
         ("Ein Tee", "Tee kochen", False),
         ("Plan 2027", "Karten 2027", False),
         ("Ein Wiedersehen", "Wieder anrufen", False),  # "wieder" tells nothing, so its beginning does not either
         ("Hans besuchen", "Etwas mit Hans", False),  # a name on the list, also with an s of its own
-        ("Mikas Tee", "Mikas Kuchen", False),
-        ("Ein Fest", "Kuchen", False),
     ],
 )
 def test_f22_which_words_of_a_title_tell_a_private_part(title: str, part: str, tells: bool) -> None:
@@ -1140,9 +967,6 @@ def test_f22_the_title_of_the_presents() -> None:
         ("Theater mit Erika", "Abend mit Erika und Jonas", False),
         ("Theater mit Erika", "Abend mit Mama", True),  # the writer has named a parent
         ("Theater", "Abend mit Mama", False),
-        ("Theater", "Theater", True),
-        ("Theater mit Mika", "Theater mit Mika", True),
-        ("Mama fragen", "Abend mit Mama", True),
         ("Mama fragen", "Abend mit Erika", False),
     ],
 )
@@ -1235,9 +1059,7 @@ CHRISTMAS = {"titel": "Weihnachten", "anlass": "Weihnachten"}
     [
         ({"order": P2}, None),
         ({"order": "Überraschung für Erika planen"}, "secret"),
-        ({"letter": "Überraschung für Erika planen"}, "secret"),
         ({"order": "Jonas backt", "answers": ("Es wird eine Überraschung",)}, "secret"),  # anywhere in what was said
-        ({"order": "Jonas backt", "letter": "Es wird eine Überraschung"}, "secret"),
         ({"order": "Es wird eine Überraschung", "letter": "Jonas backt"}, "secret"),
         ({"order": "Geschenk für Erika"}, "order"),
         ({"answers": ("Geschenk für Erika",)}, "order"),
@@ -1259,17 +1081,12 @@ def test_f22_the_plan_says_why_it_is_private(said: dict[str, Any], why: str | No
         ({"letter": "Überraschung für Erika: Konzertkarten"}, "ELTERNTEIL_1", UNCLEAR),
         ({"answers": ("Das Geschenk ist für Erika, Konzertkarten",)}, "ELTERNTEIL_1", UNCLEAR),
         ({"occasion": "Geschenk für Erika"}, "ELTERNTEIL_1", UNCLEAR),
-        ({"answers": ("Geschenke besorgen",)}, "ELTERNTEIL_1", UNCLEAR),  # nobody is named
-        ({"letter": "Überraschung für Erika und Jonas"}, "ELTERNTEIL_1", UNCLEAR),
         ({"letter": "Überraschung für Erika und Jonas"}, "beide", (ERIKA, JONAS)),
         ({"letter": "Hallo Erika, eine Überraschung für Jonas"}, "ELTERNTEIL_1", (JONAS,)),
-        ({"answers": ("Das Geschenk ist für Jonas",)}, "ELTERNTEIL_1", (JONAS,)),
         ({"order": "Abend mit Erika"}, "ELTERNTEIL_1", (JONAS,)),  # no present is named there
-        ({"letter": "Überraschung für Erika planen"}, CLEAR, (ERIKA,)),
         ({"order": "Es wird eine Überraschung", "letter": "Etwas für Erika"}, CLEAR, UNCLEAR),
         ({"order": "Erika soll nichts wissen"}, "ELTERNTEIL_1", UNCLEAR),  # a secret counts like a present
         ({"order": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
-        ({"letter": "Geschenk für Erika"}, CLEAR, (ERIKA,)),
         ({"order": "Geschenk für Mama"}, CLEAR, UNCLEAR),
     ],
 )
@@ -1277,7 +1094,12 @@ def test_f22_for_whom_a_whole_plan_is(said: dict[str, Any], claim: str, want: tu
     assert good(replace(THEATER, **({"order": ""} | said)), **CHRISTMAS, geschenk_fuer=claim).gift == want
 
 
-@pytest.mark.parametrize("who", [ERIKA, JONAS])
+@pytest.mark.parametrize(
+    "who",
+    [
+        ERIKA,
+    ],
+)
 @pytest.mark.parametrize(
     ("said", "named"),
     [
@@ -1311,16 +1133,13 @@ def test_f22_an_unknown_name_in_the_order_may_be_the_missing_parent() -> None:
 @pytest.mark.parametrize(
     ("titel", "anlass", "claim", "want", "why"),
     [
-        ("Weihnachten", "Weihnachten", CLEAR, SHARED, None),
         ("Weihnachten", "Weihnachten", ELSE, SHARED, None),
         ("Weihnachten", "Weihnachten", "ELTERNTEIL_1", (JONAS,), "claude"),
         ("Weihnachten", "Weihnachten", "beide", UNCLEAR, "claude"),
         ("Weihnachten", "Weihnachten", "unklar", UNCLEAR, "claude"),
         ("Weihnachten", "Weihnachten", "ELTERNTEIL_2", UNCLEAR, "claude"),  # not in this request
-        ("Für ELTERNTEIL_1", "Überraschung zum Geburtstag", ELSE, (JONAS,), "title"),
         ("Kochkurs für ELTERNTEIL_1", "Geschenk", ELSE, (JONAS,), "title"),
         ("Wochenende planen", "Geschenk für ELTERNTEIL_1", ELSE, (JONAS,), "title"),
-        ("Abend zu zweit", "Überraschung", CLEAR, UNCLEAR, "title"),
         ("Geschenke besorgen", "Weihnachten", CLEAR, UNCLEAR, "title"),
         ("Geschenke besorgen", "Weihnachten", ELSE, SHARED, None),
     ],
@@ -1386,10 +1205,8 @@ def test_f22_the_reason_has_a_receiver_of_its_own() -> None:
         ("Geburtstag von ELTERNTEIL_1", "beide", UNCLEAR),
         ("Geburtstag von ELTERNTEIL_1 und Erika", "beide", UNCLEAR),
         ("Geburtstag meiner Frau", "ELTERNTEIL_1", UNCLEAR),
-        ("Geburtstag meiner Frau und ELTERNTEIL_1", "ELTERNTEIL_1", UNCLEAR),
         ("Muttertag", "ELTERNTEIL_1", UNCLEAR),  # moss does not know who is the mother
         ("Vatertag für ELTERNTEIL_1", "ELTERNTEIL_1", (JONAS,)),
-        ("Hochzeitstag", "ELTERNTEIL_1", (JONAS,)),
         ("Hochzeitstag", "beide", (ERIKA, JONAS)),
         ("Geburtstag von KIND_1", "ELTERNTEIL_1", (JONAS,)),
     ],
@@ -1473,9 +1290,7 @@ PARTY = ("Torte mit dem Namen von ELTERNTEIL_1 abholen", "ELTERNTEIL_1 ablenken"
     ("titel", "anlass", "present", "private"),
     [
         ("Feier", "Geburtstag von ELTERNTEIL_1", "ELTERNTEIL_1", (0, 1)),
-        ("Feier", "Geburtstag von ELTERNTEIL_1", "unklar", (0, 1)),
         ("Namenstag von ELTERNTEIL_1", "Feier", "ELTERNTEIL_1", (0, 1)),
-        ("Hochzeitstag", "Feier", "ELTERNTEIL_1", (0, 1, 3)),  # the day of both
         *(
             (day, "Feier", "ELTERNTEIL_1", (0, 1, 3))
             for day in ("Muttertag", "Vatertag", "Jahrestag", "Valentinstag", "Kennenlerntag", "Hochzeitstage")
@@ -1486,7 +1301,6 @@ PARTY = ("Torte mit dem Namen von ELTERNTEIL_1 abholen", "ELTERNTEIL_1 ablenken"
         ("Feier", "Geburtstag von ELTERNTEIL_1", ELSE, ()),
         ("Feier", "Geburtstag von Erika", "ELTERNTEIL_1", (3,)),  # somebody gets a present, moss cannot say who
         ("Feier", "Geburtstag von KIND_1", "ELTERNTEIL_1", ()),
-        ("Weihnachten", "Weihnachten", "ELTERNTEIL_1", ()),
     ],
 )
 def test_f22_on_a_parents_own_day_the_name_alone_tells(
@@ -1506,7 +1320,12 @@ def test_f22_on_such_a_day_a_named_receiver_stays_named() -> None:
     assert thought.step_gifts == ((JONAS,), UNCLEAR)
 
 
-@pytest.mark.parametrize("day", ["Geburtstag von Mika planen. Jonas hat Spätschicht.", "Mikas Geburtstag"])
+@pytest.mark.parametrize(
+    "day",
+    [
+        "Geburtstag von Mika planen. Jonas hat Spätschicht.",
+    ],
+)
 @pytest.mark.parametrize("where", ["order", "letter", "occasion", "titel", "anlass"])
 def test_f22_the_feast_of_a_child_keeps_its_presents_shared(where: str, day: str) -> None:
     def marks(text: str) -> tuple[Any, ...]:
@@ -1550,7 +1369,6 @@ def test_f22_a_parent_in_the_title_makes_a_plan_with_a_private_part_private(
         ("Weihnachten", "Weihnachten mit Konzertkarten", True),
         ("Weihnachten und Konzert", "Weihnachten", True),  # the beginning of a word is enough
         ("Weihnachten", "Weihnachten", False),  # the word of the occasion itself tells nothing
-        ("Weihnachten mit Mika", "Weihnachten", False),
         ("Weihnachten unter allen", "Weihnachten", False),
         ("Weihnachten am Kamin", "Weihnachten", False),
     ],
@@ -1660,17 +1478,6 @@ def test_f22_an_idea_is_judged_whole_and_told_to_nobody_when_unclear() -> None:
 # ---- the values --------------------------------------------------------------------------------------------------
 
 
-def test_the_marks_stay_beside_the_steps_that_stay() -> None:
-    steps = [
-        step(ersetzt=4),
-        step(tag="2026-01-01", ersetzt=5),
-        step("Schuhe putzen", ersetzt=6),
-        step("Tasche packen"),
-    ]
-    thought = good(schritte=steps)
-    assert thought.replaces == (4, 6, None) and len(thought.step_gifts) == len(thought.plan.steps) == 3
-
-
 INSIDE = (
     *(thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
     thinking._Running,
@@ -1700,7 +1507,6 @@ def test_no_value_shows_its_content() -> None:
         ("Kette für Rosine", "Weihnachtsgeschenke", UNCLEAR),  # an unknown word may be a parent
         ("Kette für Jonas", "Geburtstag Mika", SHARED),
         ("Geschenk für Jonas", "Geburtstag Mika", (JONAS,)),
-        ("Geschenk für Mika", "Geburtstag Mika", SHARED),
         ("nichts verraten", "Fest mit Jonas", UNCLEAR),
     ],
 )

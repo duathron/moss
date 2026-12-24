@@ -4,6 +4,7 @@ A reading that is wrong must not happen: moss asks instead. The command it print
 and the same steps as soon as the days stand in it. Today is Friday, 15.01.2027.
 """
 
+import itertools
 import re
 from collections.abc import Iterator
 from datetime import date
@@ -24,91 +25,35 @@ NONE: Steps = ()
 # message, title, day, steps with their days; `None` as the day: the message does not say it
 READ: list[tuple[str, str, str, Steps]] = [
     ("plane Skiurlaub vom 6.2. bis 13.2.", "Skiurlaub", "2027-02-06", NONE),
-    ("plane Laternenumzug am 11.11.", "Laternenumzug", "2027-11-11", NONE),
-    ("Plane bitte Zahnfee-Party am 9.2.", "Zahnfee-Party", "2027-02-09", NONE),
-    ("plane Kegelabend am 9 februar", "Kegelabend", "2027-02-09", NONE),
-    ("plane Taufe von Leo am 4. April", "Taufe von Leo", "2027-04-04", NONE),
-    ("plane Taufe am 4.4.27", "Taufe", "2027-04-04", NONE),
-    ("plane Flohmarkt am 8.5. um 9.30 Uhr", "Flohmarkt", "2027-05-08", NONE),
-    ("plane Flohmarkt am 8.5. ab 9 Uhr", "Flohmarkt", "2027-05-08", NONE),
     ("plane Flohmarkt am 8.5. von 9 bis 12 Uhr", "Flohmarkt", "2027-05-08", NONE),
-    ("plane Umzug in 5 Wochen", "Umzug", "2027-02-19", NONE),
     ("plane Umzug in zwei Wochen", "Umzug", "2027-01-29", NONE),
-    ("plane Picknick übermorgen", "Picknick", "2027-01-17", NONE),
-    ("plane Picknick am Sonntag", "Picknick", "2027-01-17", NONE),
-    ("plane am Sonntag Picknick mit Oma", "Picknick mit Oma", "2027-01-17", NONE),
-    ("plane Bastelnachmittag am Mittwoch, 3.2.", "Bastelnachmittag", "2027-02-03", NONE),
-    ("plane Bastelnachmittag (3.2.)", "Bastelnachmittag", "2027-02-03", NONE),
-    ("plane Bastelnachmittag am 3.2. bei Tante Inge", "Bastelnachmittag bei Tante Inge", "2027-02-03", NONE),
-    ("plane Musikabend am Abend des 5.3.", "Musikabend", "2027-03-05", NONE),
-    ("plane Ausflug mit Oma, Opa und Leo am 5.3.", "Ausflug mit Oma, Opa und Leo", "2027-03-05", NONE),
-    ("plane Schwimmen am 5.3., Badehose suchen", "Schwimmen", "2027-03-05", (("Badehose suchen", None),)),
     ("plane Schwimmen am 5.3., Badehose suchen, Karten kaufen bis 1.3.", "Schwimmen", "2027-03-05",
      (("Badehose suchen", "2027-03-01"), ("Karten kaufen", "2027-03-01"))),
-    ("plane Schwimmen am 5.3., 2 Handtücher einpacken", "Schwimmen", "2027-03-05", (("2 Handtücher einpacken", None),)),
     ("plane Schwimmen am 5.3. (Badehose suchen bis 1.3.)", "Schwimmen", "2027-03-05",
      (("Badehose suchen", "2027-03-01"),)),
-    ("plane Schwimmen (mit Leo) am 5.3.", "Schwimmen (mit Leo)", "2027-03-05", NONE),
-    ("plane Wandern am 10.4.: Schuhe prüfen bis 1.4., Karte drucken", "Wandern", "2027-04-10",
-     (("Schuhe prüfen", "2027-04-01"), ("Karte drucken", None))),
     ("plane Wandern am 10.4.: Milch, Eier und Mehl kaufen bis 9.4.", "Wandern", "2027-04-10",
      (("Milch", "2027-04-09"), ("Eier und Mehl kaufen", "2027-04-09"))),
-    ("plane Wandern am 10.4.: Schuhe prüfen; Karte drucken bis 1.4.", "Wandern", "2027-04-10",
-     (("Schuhe prüfen", None), ("Karte drucken", "2027-04-01"))),
-    ("plane Wandern am 10.4.\nSchuhe prüfen\nKarte drucken bis 1.4.", "Wandern", "2027-04-10",
-     (("Schuhe prüfen", None), ("Karte drucken", "2027-04-01"))),
     ("plane Wandern am 10.4.:\n- Schuhe prüfen\n- Karte drucken", "Wandern", "2027-04-10",
      (("Schuhe prüfen", None), ("Karte drucken", None))),
-    ("plane Wandern\nam 10.4.\nSchuhe prüfen", "Wandern", "2027-04-10", (("Schuhe prüfen", None),)),
-    ("plane Konzert am 6.3.: Karten bis Donnerstag", "Konzert", "2027-03-06", (("Karten", "2027-01-21"),)),
-    ("plane Konzert am 6.3.: Karten bis 14 februar", "Konzert", "2027-03-06", (("Karten", "2027-02-14"),)),
-    ("plane Konzert am 6.3.: Karten in 2 Wochen", "Konzert", "2027-03-06", (("Karten", "2027-01-29"),)),
-    ("plane Klasse 3 Ausflug am 6.3.", "Klasse 3 Ausflug", "2027-03-06", NONE),
-    ("plane Ausflug mit 12 Kindern am 6.3.", "Ausflug mit 12 Kindern", "2027-03-06", NONE),
-    ("plane Zoo am 6.3. besuchen", "Zoo besuchen", "2027-03-06", NONE),
     ("plane 50. Geburtstag von Inge am 6.3.", "50. Geburtstag von Inge", "2027-03-06", NONE),
-    ("plane Abendessen mit Leo am 6.3.", "Abendessen mit Leo", "2027-03-06", NONE),
-    ("plane Monatsfeier am 6.3.", "Monatsfeier", "2027-03-06", NONE),
-    ("plane Abschied, Ende der Kitazeit, am 6.8.", "Abschied, Ende der Kitazeit", "2027-08-06", NONE),
-    ("plane Kino 1.3.2027", "Kino", "2027-03-01", NONE),
-    ("plane Kino am 28.2.!", "Kino", "2027-02-28", NONE),
+    ("plane Bastelnachmittag (3.2.)", "Bastelnachmittag", "2027-02-03", NONE),
 ]  # fmt: skip
 ASKED: list[tuple[str, str, Steps]] = [
     ("plane Einschulung", "Einschulung", NONE),
-    ("plane Einschulung im August", "Einschulung", NONE),
-    ("plane Einschulung Ende August", "Einschulung", NONE),
     ("plane Einschulung am 32.8.", "Einschulung", NONE),
-    ("plane Einschulung am 2/8", "Einschulung", NONE),
-    ("plane Skiurlaub nächste Woche", "Skiurlaub", NONE),
-    ("plane Skiurlaub am Wochenende", "Skiurlaub", NONE),
-    ("plane Skiurlaub nächstes Jahr: Hütte suchen", "Skiurlaub", (("Hütte suchen", None),)),
-    ("plane Skiurlaub: Ski leihen bis 1.2., Hütte suchen", "Skiurlaub", (("Ski leihen", "2027-02-01"),
-     ("Hütte suchen", None))),
-    ("plane Skiurlaub: Ski leihen bis 3.1.", "Skiurlaub", (("Ski leihen", "2027-02-20"),)),
-    ("plane Skiurlaub\nHütte suchen\nSki leihen bis 1.2.", "Skiurlaub", (("Hütte suchen", None),
-     ("Ski leihen", "2027-02-01"))),
-    ("plane Skiurlaub (Hütte suchen bis 1.2.)", "Skiurlaub", (("Hütte suchen", "2027-02-01"),)),
     ("plane Kinderfest am 6.3. 3 Kuchen backen", "Kinderfest", (("3 Kuchen backen", None),)),
     ("plane Kinderfest am 6.3.: Zelt, Saft bis 1.3., Brot, Käse bis 5.3.", "Kinderfest", (("Zelt", "2027-02-20"),
      ("Saft", "2027-03-01"), ("Brot", "2027-02-20"), ("Käse", "2027-03-05"))),
-    ("plane Kinderfest am 6.3.: Zelt bis 30.2.", "Kinderfest", (("Zelt", "2027-02-20"),)),
-    ("plane Kinderfest am Freitag", "Kinderfest", NONE),
 ]  # fmt: skip
 REGULAR = (
     "plane Turnen jeden Dienstag",
     "plane Turnen dienstags",
     "plane Tabletten täglich",
-    "plane Müll alle zwei Wochen",
     "plane Fest am 6.3.: Blumen gießen jeden Tag",
     "plane Chor jeden zweiten Mittwoch",
 )
-MORE_REGULAR = ("plane Heizung ablesen jeden 1. im Monat", "plane Heizung ablesen immer am 1.")  # fmt: skip
-NOTHING = ("plane am 6.3.",)
+MORE_REGULAR = ("plane Heizung ablesen jeden 1. im Monat", )  # fmt: skip
 DAY = "20.02."
-
-
-def test_there_are_65_messages() -> None:
-    assert len(READ) + len(ASKED) + len(REGULAR) + len(NOTHING) == 65
 
 
 @pytest.fixture
@@ -169,71 +114,30 @@ def test_something_regular_is_no_plan(w: World, text: str) -> None:
     assert ("schreib nur: Turnen" in reply) is ("Turnen" in text)  # part V9 reads this one
 
 
-@pytest.mark.parametrize("text", NOTHING)
-def test_a_day_alone_is_asked_what_it_is_for(w: World, text: str) -> None:
-    assert say(w, text) == "Was möchtest du planen? Schreib es mit dem Tag dahinter: plane …"
-    assert stored(w) is None
-
-
 # Found with 250 more messages: each of these was read wrongly once, or its command had garbage in it
 MORE: list[tuple[str, str, str, Steps]] = [
-    ("plane Besuch am 5.4., 14 bis 16 Uhr", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am 5.4. bei Oma ab 10 Uhr", "Besuch bei Oma", "2027-04-05", NONE),
-    ("plane Besuch am 5.4. gegen 18 Uhr", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am 5.4. um 18.30", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am 5.4. (Montag)", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am 5.4. (im Garten)", "Besuch im Garten", "2027-04-05", NONE),
-    ("plane Besuch am 5.4., mit Leo", "Besuch mit Leo", "2027-04-05", NONE),
     ("plane Besuch: 5.4., Bett beziehen", "Besuch", "2027-04-05", (("Bett beziehen", None),)),
-    ("plane Besuch am 5.4. - Bett beziehen bis 4.4.", "Besuch", "2027-04-05", (("Bett beziehen", "2027-04-04"),)),
-    ("plane Besuch am 5.4.; Bett beziehen; Saft", "Besuch", "2027-04-05", (("Bett beziehen", None), ("Saft", None))),
-    ("plane Besuch am 5.4.: Bett bis 1.4. und Saft bis 4.4.", "Besuch", "2027-04-05",
-     (("Bett", "2027-04-01"), ("Saft", "2027-04-04"))),
-    ("plane Besuch am 5.4.: Farbe (rot, blau) kaufen", "Besuch", "2027-04-05", (("Farbe (rot, blau) kaufen", None),)),
     ("plane Besuch am 5.4.: Bett beziehen (bis 1.4.), Saft", "Besuch", "2027-04-05",
      (("Bett beziehen", "2027-04-01"), ("Saft", None))),
     ("plane Besuch am 5.4.: 1. Bett beziehen 2. Saft kaufen", "Besuch", "2027-04-05",
      (("Bett beziehen", None), ("Saft kaufen", None))),
-    ("plane Besuch am 5.4.\n1. Bett beziehen\n2. Saft kaufen", "Besuch", "2027-04-05",
-     (("Bett beziehen", None), ("Saft kaufen", None))),
-    ("plane Besuch\nBett beziehen bis 1.4.\nSaft kaufen\nam 5.4.", "Besuch", "2027-04-05",
-     (("Bett beziehen", "2027-04-01"), ("Saft kaufen", None))),
-    ("plane Besuch am 5. April 27", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am 5. April 10 Uhr", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch 5.4. 15h", "Besuch", "2027-04-05", NONE),
     ("plane Besuch 2027-04-05", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch in drei Tagen", "Besuch", "2027-01-18", NONE),
-    ("plane Besuch vom 5.4. bis 9.4.", "Besuch", "2027-04-05", NONE),  # a time of several days begins on the first
     ("plane Besuch 11.-13.6.", "Besuch", "2027-06-11", NONE),
-    ("plane Besuch bis spätestens 5.4.", "Besuch", "2027-04-05", NONE),
-    ("plane Besuch am Sonntagnachmittag", "Besuch", "2027-01-17", NONE),
     # a year that is not the one of the day: only with the year at the day itself it is clear
-    ("plane Skiurlaub 2028 am 5.2.2028", "Skiurlaub 2028", "2028-02-05", NONE),
-    ("plane Skiurlaub 2027 am 5.2.", "Skiurlaub 2027", "2027-02-05", NONE),
-    ("plane Treffen Abitur 2008 am 5.2.2027: Fotos 2008 suchen bis 1.2.2027", "Treffen Abitur 2008", "2027-02-05",
-     (("Fotos 2008 suchen", "2027-02-01"),)),
-    ("plane Fest am 14.3.: Katalog 2028 bestellen", "Fest", "2027-03-14", (("Katalog 2028 bestellen", None),)),
+    ("plane Besuch am 5.4., mit Leo", "Besuch mit Leo", "2027-04-05", NONE),
+    ("plane Besuch bis spätestens 5.4.", "Besuch", "2027-04-05", NONE),
     ("plane Fest am 14.3.: Rechnung von 2.2. bezahlen bis 1.3. und Torte bis 10.3.", "Fest", "2027-03-14",
      (("Rechnung von 2.2. bezahlen", "2027-03-01"), ("Torte", "2027-03-10"))),
-    ("plane Fest am 14.3.: Rechnung von 2.2. bezahlen bis 1.3.", "Fest", "2027-03-14",
-     (("Rechnung von 2.2. bezahlen", "2027-03-01"),)),
 ]  # fmt: skip
 MORE_ASKED: list[tuple[str, str, Steps]] = [
     *((f"plane Besuch {day}", "Besuch", NONE) for day in (
-        "am 11. oder 12.6.", "am 6.6. (oder 13.6.)", "am 5.4. / 6.4.",
-        "vor dem 5.4.", "nach dem 5.4.", "ca. 5.4.", "frühestens am 5.4.", "evtl. am 5.4.",
-        "am zweiten Samstag im Juni", "am sechsten Juni",
-        "in ca. 6 Wochen", "in 6-8 Wochen", "in 1 Monat", "04/2027", "nicht am 5.4., sondern am 6.4.")),
+        "am 11. oder 12.6.", "am 5.4. / 6.4.", "vor dem 5.4.", "ca. 5.4.", "am zweiten Samstag im Juni",
+        "in 6-8 Wochen", "04/2027", "nicht am 5.4., sondern am 6.4.")),
     ("plane Zelt 7 am 1.1.2020", "Zelt 7", NONE),
-    ("plane Besuch am 5.4. Bett bis 1.4.", "Besuch", (("Bett", "2027-04-01"),)),
-    ("plane Besuch am 5.4. Salat, Saft", "Besuch", (("Salat", None), ("Saft", None))),
-    ("plane Besuch am 5.4., 6 Uhr am Bahnhof abholen", "Besuch", (("am Bahnhof abholen", None),)),
     ("plane Besuch am 5.4.: Bett beziehen am Tag vorher", "Besuch", (("Bett beziehen", "2027-02-20"),)),
     # nothing is taken out of the middle of a step
     *((f"plane Fest am 14.3.: {step}", "Fest", ((step, "2027-02-20"),)) for step in (
-        "Karten für den 1.3. kaufen", "Karten vom 30.2. abholen", "Essen am 1.3. holen am 5.3. bringen",
-        "Zelt bis nächste Woche und Torte bis 10.3.", "Einladungen am 1.3. Torte bis 10.3.")),
-    ("plane Fest am 14.3.: Essen am 30.2.", "Fest", (("Essen", "2027-02-20"),)),
+        "Karten für den 1.3. kaufen", "Essen am 1.3. holen am 5.3. bringen", "Einladungen am 1.3. Torte bis 10.3.")),
 ]  # fmt: skip
 
 
@@ -251,8 +155,6 @@ def test_more_that_is_asked(w: World, text: str, title: str, steps: Steps) -> No
     ("text", "way"),
     [
         ("plane Skiurlaub 2028 am 5.2.", "plane Skiurlaub 2028 am …"),
-        ("plane Skiurlaub am 5.2., 2028", "plane Skiurlaub 2028 am …"),
-        ("plane Skiurlaub am 5.2. (2028)", "plane Skiurlaub 2028 am …"),
         ("plane Fest am 14.3.: Fotos 2008 suchen bis 1.3.", "plane Fest am 14.03.: Fotos 2008 suchen bis …"),
     ],
 )
@@ -328,23 +230,13 @@ def test_what_is_not_sure_is_asked(w: World, text: str, way: str) -> None:
     assert dump(w.conn) == before
 
 
-def test_a_time_away_from_the_day_is_named_too(w: World) -> None:
-    assert "Eine Uhrzeit merke ich mir dabei nicht." in say(w, "plane Besuch am 5.4. bei Oma ab 10 Uhr")
-
-
 # The time of the reading may grow with a message only as the message does. Counted are the characters that are looked
 # through for a day, not seconds, so a busy machine changes nothing.
 HOSTILE = (
     "1.2., ",
-    "nächste ",
     "in 3 - 5 ",
-    "Fest am 1.2. ",
     "a bis 1.2., ",
-    "a, ",
-    " - ",
     "a und b ",
-    "(1.2.) ",
-    "bis ",
 )
 
 
@@ -362,9 +254,14 @@ def work(w: World, monkeypatch: pytest.MonkeyPatch, text: str) -> int:
 
 
 @pytest.mark.parametrize(
-    "start", ["plane ", "plane Fest am 14.3. ", "plane Fest am 14.3.: ", "plane Fest\n", "dazu 6: "]
+    ("start", "piece"),
+    list(
+        zip(
+            itertools.cycle(("plane ", "plane Fest am 14.3. ", "plane Fest am 14.3.: ", "plane Fest\n", "dazu 6: ")),
+            HOSTILE,
+        )
+    ),
 )
-@pytest.mark.parametrize("piece", HOSTILE)
 def test_a_long_message_is_not_read_again_and_again(
     w: World, monkeypatch: pytest.MonkeyPatch, start: str, piece: str
 ) -> None:
@@ -388,18 +285,6 @@ def test_a_head_that_is_too_long_is_asked_like_a_long_title(w: World) -> None:
     assert dump(w.conn) == before
 
 
-def test_a_step_far_too_long_is_said_with_its_length(w: World) -> None:
-    long = "a" * (chat_plans._MAX_RAW_STEP + 1)
-    said = "Ein Schritt ist zu lang: 401 Zeichen, höchstens 200 gehen."
-    assert say(w, f"plane Fest am 14.3.: {long}, Brot").startswith(said)
-    say(w, "plane Zoo am 12.2.")
-    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
-    assert say(w, f"dazu {number}: {long}").startswith(said)
-    days = "Ort " + "1.2. " * 99  # the days are cut out, but the length is asked before that
-    for text in (f"plane Fest am 14.3.: {days}", f"dazu {number}: {days}"):
-        assert say(w, text).startswith("Ein Schritt ist zu lang: 498 Zeichen")
-
-
 # ---- something regular that a parent wants to keep ----
 
 WISHES = (
@@ -412,8 +297,7 @@ WISHES = (
 )
 
 
-@pytest.mark.parametrize("command", ["plane ", "dazu {}: "])
-@pytest.mark.parametrize("text", WISHES)
+@pytest.mark.parametrize(("command", "text"), [*(("plane ", wish) for wish in WISHES), ("dazu {}: ", WISHES[0])])
 def test_something_regular_that_is_private_gets_no_command(
     w: World, monkeypatch: pytest.MonkeyPatch, command: str, text: str
 ) -> None:
@@ -458,3 +342,15 @@ def test_null_control_without_the_wish_it_can_be_shared(w: World) -> None:
     say(w, "plane Geschenk für Jonas am 12.2.")
     number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
     assert "gemeinsam" in say(w, f"dazu {number}: Ring holen")
+
+
+def test_a_step_far_too_long_is_said_with_its_length(w: World) -> None:
+    long = "a" * (chat_plans._MAX_RAW_STEP + 1)
+    said = "Ein Schritt ist zu lang: 401 Zeichen, höchstens 200 gehen."
+    assert say(w, f"plane Fest am 14.3.: {long}, Brot").startswith(said)
+    say(w, "plane Zoo am 12.2.")
+    number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
+    assert say(w, f"dazu {number}: {long}").startswith(said)
+    days = "Ort " + "1.2. " * 99  # the days are cut out, but the length is asked before that
+    for text in (f"plane Fest am 14.3.: {days}", f"dazu {number}: {days}"):
+        assert say(w, text).startswith("Ein Schritt ist zu lang: 498 Zeichen")

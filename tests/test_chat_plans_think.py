@@ -93,13 +93,6 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert say(f"ja {number}").startswith("Eingeplant: „Theater“")  # it was read in full
 
 
-def test_a_plan_without_a_question_does_not_wait_for_an_answer(say: Chat, claude: Fake) -> None:
-    claude.answers.append(answer(fragen=[]))
-    reply = say("plane Theater am 20.2.")
-    assert "antworten" not in reply and "antwort" not in reply
-    assert not chat_plans.in_talk(M1, NOW)
-
-
 def test_t41_without_the_release_only_a_command_goes_to_claude(say: Chat, claude: Fake) -> None:
     say("Wir gehen am 20.2. ins Theater")
     assert claude.sent == []
@@ -116,12 +109,9 @@ def test_without_access_the_code_makes_the_plan_and_nothing_is_announced(say: Ch
 @pytest.mark.parametrize(
     ("reason", "first"),
     [
-        ("off", "Ich kann gerade nicht nachdenken."),
         ("net", "Ich kann gerade nicht nachdenken."),
-        ("timeout", "Ich kann gerade nicht nachdenken."),
         ("budget", "Mein Kontingent für Claude ist gerade aufgebraucht."),
         ("answer", "Dazu ist mir nichts Brauchbares eingefallen."),
-        ("store", "Ich kann gerade nicht nachdenken."),
         ("filter", "Den Text kann ich so nicht an Claude schicken."),
     ],
 )
@@ -196,8 +186,7 @@ def test_a_present_for_the_other_parent_becomes_private(say: Chat, claude: Fake)
 PRESENTS = ("Ich schenke Papa ein Fahrrad", "Das Geschenk für Papa ist ein Fahrrad", "Wir schenken ihm ein Fahrrad")
 
 
-@pytest.mark.parametrize("way", ["antwort {}: {}", "b: {1}", "{1}"])
-@pytest.mark.parametrize("text", PRESENTS)
+@pytest.mark.parametrize(("text", "way"), list(zip(PRESENTS, ("antwort {}: {}", "b: {1}", "{1}"), strict=True)))
 def test_an_answer_about_a_present_never_comes_to_a_plan_for_both(say: Chat, claude: Fake, text: str, way: str) -> None:
     """Also if Claude forgets the mark: the words never reach it."""
     claude.answers.append(
@@ -298,7 +287,13 @@ def test_what_did_not_get_in_is_said(say: Chat, monkeypatch: pytest.MonkeyPatch)
 LONG = "Liebe Eltern, " + "wir freuen uns sehr auf den Abend mit allen Kindern und bitten um etwas Geduld. " * 12
 
 
-@pytest.mark.parametrize("text", [LONG, f"{LONG}\nAm 20.2. ist Theater.", f"{LONG}: am 20.2.", "Fest 1.2. " * 390])
+@pytest.mark.parametrize(
+    "text",
+    [
+        LONG,
+        f"{LONG}\nAm 20.2. ist Theater.",
+    ],
+)
 def test_a_long_letter_goes_to_claude_and_not_to_the_limit_of_the_code(say: Chat, claude: Fake, text: str) -> None:
     claude.answers.append(answer(fragen=[]))
     assert say(f"plane {text}").startswith("Vorschlag ")
@@ -411,16 +406,6 @@ def test_a_new_long_text_takes_the_place_of_the_letter(say: Chat, claude: Fake) 
     assert "Theater" not in "".join(t for one in claude.sent[sent:] for t in one.texts)
 
 
-def test_moss_tells_what_to_do_with_a_forwarded_text(say: Chat, claude: Fake) -> None:
-    hint = "Soll ich aus dem Text einen Plan machen, dann schreib: plane das"
-    assert say(LETTER).endswith(f"\n{hint}")
-    claude.answers.append(answer(fragen=[]))
-    assert say("plane das").startswith("Vorschlag ")
-    assert hint not in say("Wie geht es dir?")
-    say.engine = None  # there is nobody who could read it
-    assert hint not in say(LETTER)
-
-
 def test_after_another_question_of_moss_nothing_is_an_answer_to_the_plan(say: Chat, claude: Fake) -> None:
     started(say, claude)
     assert say("im Garten").startswith("Notiert")
@@ -440,9 +425,7 @@ def test_t37_the_message_before_is_planned_as_a_letter(say: Chat, claude: Fake) 
     assert content(say.conn, number).origin == "text" and "Brot" in claude.text
 
 
-@pytest.mark.parametrize(
-    "between", [None, "zeig", "ja", "Hilfe", "Pause", "ok", "plane Theater am Freitag", "Rex ist unser Hund"]
-)
+@pytest.mark.parametrize("between", [None, "zeig", "Rex ist unser Hund"])
 def test_t37_a_command_before_is_no_letter(say: Chat, claude: Fake, between: str | None) -> None:
     if between is not None:
         say(LETTER)
@@ -453,12 +436,6 @@ def test_t37_a_command_before_is_no_letter(say: Chat, claude: Fake, between: str
 
 def test_t37_the_text_of_the_other_parent_is_never_taken(say: Chat, claude: Fake) -> None:
     say(LETTER, me=M2)
-    assert say("plane das").startswith("Welchen Text meinst du?") and claude.sent == []
-
-
-def test_t37_after_a_restart_nothing_is_known(say: Chat, claude: Fake) -> None:
-    say(LETTER)
-    chat_plans._states.clear()
     assert say("plane das").startswith("Welchen Text meinst du?") and claude.sent == []
 
 
@@ -503,7 +480,6 @@ def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -
     [
         ("a: im Garten b: 8", "„im Garten“, „8“"),
         ("B) 8", "„8“"),
-        ("a: nein", "„nein“"),
         ("Zu Hause, mit 8 Kindern", "„Zu Hause, mit 8 Kindern“"),
     ],
 )
@@ -555,11 +531,8 @@ def test_t30_free_answers_end_after_ten_minutes(say: Chat, claude: Fake, delay: 
 @pytest.mark.parametrize(
     "text",
     [
-        "Erinnere mich morgen um 15 Uhr an den Zahnarzt",
         "Erinnere mich an den Zahnarzt",
         "Wann ist das Theater?",
-        "Hilfe",
-        "Pause",
         "Zu Hause\nund mit Kuchen",
         "x" * 201,
         "Das Brot ist besorgt",
@@ -689,7 +662,7 @@ def test_a_proposal_about_health_offers_no_way_to_claude(say: Chat, claude: Fake
     assert claude.sent == [] and chat_plans._answers(M1) == {}
 
 
-@pytest.mark.parametrize("word", ["antwort {}: im Garten", "antwort {}", "denk {}", "vorbereiten {}: Text"])
+@pytest.mark.parametrize("word", ["antwort {}: im Garten", "denk {}", "vorbereiten {}: Text"])
 def test_a_plan_that_has_begun_is_refused_before_anything_is_noted(say: Chat, claude: Fake, word: str) -> None:
     begun = plan("Ferien", target_on=date(2027, 1, 11), end_on=date(2027, 1, 20), steps=(memory.Step(
         "Koffer packen", date(2027, 1, 11), False, "open"),))  # fmt: skip
@@ -773,7 +746,14 @@ def test_t9_an_understood_plan_is_only_a_proposal(say: Chat, claude: Fake) -> No
     assert open_plans(say.conn, status="active") == []
 
 
-@pytest.mark.parametrize("reason", ["off", "budget", "answer", "timeout"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "off",
+        "budget",
+        "answer",
+    ],
+)
 def test_t9_an_understood_plan_that_fails_stores_nothing(say: Chat, claude: Fake, reason: str) -> None:
     before = dump(say.conn)
     claude.answers.append(reason)

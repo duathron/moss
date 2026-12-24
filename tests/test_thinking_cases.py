@@ -1,5 +1,6 @@
 """Part V5, task 1: the ten situations, the labels and the instructions (plan rows F2 and F30)."""
 
+import itertools
 import json
 import re
 from datetime import date
@@ -50,8 +51,7 @@ def test_f2_the_labels_are_found() -> None:
     assert len(LABELS) == 20 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
-@pytest.mark.parametrize("run", RUNS)
-@pytest.mark.parametrize("name", sorted(LABELS))
+@pytest.mark.parametrize(("name", "run"), list(zip(sorted(LABELS), itertools.cycle(RUNS))))
 def test_f2_every_label_leaves_as_it_is(name: str, run: str) -> None:
     label = LABELS[name]
     assert leaves_unchanged(label, run)

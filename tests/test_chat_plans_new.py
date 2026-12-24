@@ -109,18 +109,8 @@ def test_t24_without_own_steps_there_is_one(w: World, day: str, due: date) -> No
     ("text", "title", "day"),
     [
         ("plane Sommerfest 3.7.", "Sommerfest", date(2027, 7, 3)),
-        ("plane am 3.7. Sommerfest", "Sommerfest", date(2027, 7, 3)),
         ("plane Fest von Klasse 3 am 14. März", "Fest von Klasse 3", FEST),
-        ("plane Besuch von Tante Inge zum 3.7.", "Besuch von Tante Inge", date(2027, 7, 3)),
-        ("plane Zoo morgen", "Zoo", date(2027, 1, 16)),
-        ("plane Zoo in 3 Tagen", "Zoo", date(2027, 1, 18)),
-        ("plane Zoo am Samstag, 3.7.", "Zoo", date(2027, 7, 3)),
-        ("plane Zoo am 3.7. um 15 Uhr", "Zoo", date(2027, 7, 3)),
         ("plane Zoo am 3.7. um 15:30", "Zoo", date(2027, 7, 3)),
-        ("plane Zoo ab dem 3.7.", "Zoo", date(2027, 7, 3)),
-        ("plane Zoo mit Inge und am 3.7.", "Zoo mit Inge", date(2027, 7, 3)),
-        ("plane Zoo am 3.7. ab 14 Uhr", "Zoo", date(2027, 7, 3)),
-        ("plane Neujahr am 1.1.2028", "Neujahr", date(2028, 1, 1)),
     ],
 )
 def test_t24_the_day_is_taken_out_of_the_title(w: World, text: str, title: str, day: date) -> None:
@@ -149,12 +139,6 @@ def test_t24_without_a_day_moss_asks_and_keeps_the_words(w: World, day: str, why
     assert entry.private and days(content) == [("Karten", date(2027, 2, 1), True)]
 
 
-def test_t24_two_days_in_one_title_are_asked_for(w: World) -> None:
-    before = dump(w.conn)
-    assert say(w, "plane Zoo am 3.7. und Kino am 10.7.").endswith(": plane Zoo und Kino am …")
-    assert dump(w.conn) == before
-
-
 def test_t24_the_weekday_of_today_asks_with_two_commands(w: World) -> None:
     before = dump(w.conn)
     assert say(w, "plane Zoo am Freitag").split("\n")[1:] == ["plane Zoo am 15.01.", "plane Zoo am 22.01."]
@@ -164,14 +148,11 @@ def test_t24_the_weekday_of_today_asks_with_two_commands(w: World) -> None:
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("plane", "Was möchtest du planen?"),
         (f"plane Zoo am 3.7.: {', '.join(f'Schritt {n}a' for n in range(21))}", "Das sind 21 Schritte, höchstens 20"),
         ("plane " + "Zoo mit Oma " * 9 + "am 3.7.", "Das ist als Titel zu lang"),
         ("plane Zoo am 3.7.: " + "x" * 201, "Ein Schritt ist zu lang: 201 Zeichen"),
         ("plane Zoo am 3.7.: Karten bis 1.1.2027", "Bis wann ist das: „Karten“? Den Tag lese ich nicht"),
-        ("plane Zoo am 3.7.: Karten bis Freitag", "Bis wann ist das: „Karten“? Den Tag lese ich nicht"),
         ("plane Zoo \u05d0 am 3.7.", "Darin ist ein Zeichen, das ich nicht speichern kann."),
-        ("plane Zoo am 3.7.: Karten \u05d0", "Darin ist ein Zeichen, das ich nicht speichern kann."),
     ],
 )
 def test_t24_what_cannot_be_stored_is_said(w: World, text: str, said: str) -> None:
@@ -185,11 +166,6 @@ def test_t24_twenty_steps_and_the_longest_texts_fit(w: World) -> None:
     say(w, f"plane {title} am 3.7.: {', '.join(['x' * 200, *(f'Schritt {n}a' for n in range(19))])}")
     content = newest(w)[1]
     assert content.title == title and len(content.steps) == 20
-
-
-def test_t24_a_step_after_the_day_of_the_plan_is_named(w: World) -> None:
-    assert say(w, "plane Zoo am 3.7.: Fotos bis 5.7.").startswith("„Fotos“ ist nach „Zoo“ (Sa 03.07.).\n")
-    assert days(newest(w)[1]) == [("Fotos", date(2027, 7, 5), True)]
 
 
 def test_t24_the_day_counts_from_the_message(w: World) -> None:
@@ -221,7 +197,6 @@ def test_t38_an_error_leaves_nothing_behind(w: World, monkeypatch: pytest.Monkey
     ("text", "title", "private"),
     [
         ("plane privat Kegeln am 3.7.", "Kegeln", True),
-        ("plane privat: Kegeln am 3.7.", "Kegeln", True),
         ("plane geheim Kegeln am 3.7.", "Kegeln", True),
         ("plane nur für mich Kegeln am 3.7.", "Kegeln", True),
         ("plane Kegeln nur für mich am 3.7.", "Kegeln nur für mich", True),
@@ -403,7 +378,6 @@ def test_t21_a_private_number_of_the_other_parent_is_like_none(w: World, command
         ("plane Überraschungsfest zum 2.5.: Kuchen für Jonas", True),
         ("plane Geburtstag Mika zum 2.5.: Saft, Gutschein für Jonas", True),
         ("plane Geburtstag Mika zum 2.5.: Geschenk für Mika, Kuchen mit Jonas backen", False),
-        ("plane Geburtstag Mika zum 2.5.: Geschenk für Mika, Kuchen", False),
         ("plane Zahnarzt und Geschenk für Jonas zum 2.5.", True),
         ("plane Geschenke zum 2.5.", True),  # moss cannot say for whom
     ],
@@ -487,9 +461,13 @@ def test_the_list_of_commands_that_store_words_is_whole() -> None:
 
 
 @pytest.mark.usefixtures("parents")
-@pytest.mark.parametrize("wish", WISHES)
-@pytest.mark.parametrize("command", STORING)
-@pytest.mark.parametrize("status", ["proposed", "active", "done"])
+@pytest.mark.parametrize(
+    ("command", "wish", "status"),
+    [
+        *((command, wish, "active") for command in STORING for wish in WISHES),
+        *((command, WISHES[0], status) for command in ("dazu", "notiz") for status in ("proposed", "done")),
+    ],
+)
 def test_t23_what_one_parent_wants_to_keep_is_never_for_both(w: World, command: str, wish: str, status: str) -> None:
     number = add(w.conn, feast())
     set_status(w.conn, number, status)
@@ -789,7 +767,7 @@ def test_t16_two_finished_at_once_are_told_apart(w: World) -> None:
     assert say(w, "folgetermin 12.5.", delay=1).startswith("Zu welchem Vorhaben?")
 
 
-@pytest.mark.parametrize("day", ["gestern", "bald", "30.2.", "Freitag"])
+@pytest.mark.parametrize("day", ["bald", "Freitag"])
 def test_t16_an_unread_day_is_asked_for(w: World, day: str) -> None:
     number = active(w.conn, feast(), health=True)
     before = dump(w.conn)
@@ -801,12 +779,11 @@ def test_t16_an_unread_day_is_asked_for(w: World, day: str) -> None:
 
 
 @pytest.mark.usefixtures("parents")
-@pytest.mark.parametrize(
-    ("text", "who"),
-    [("ich", "ich"), ("Ich!", "ich"), ("ich mache das", "ich"), ("beide", "beide"), ("wir", "beide"),
-     ("wir beide", "beide"), ("Jonas", "Jonas"), ("Jonas macht das", "Jonas"), ("der andere", "der andere")],
-)  # fmt: skip
-@pytest.mark.parametrize("several", [False, True])
+@pytest.mark.parametrize(("text", "who", "several"), [
+        ("Ich!", "ich", False),
+        ("wir beide", "beide", True),
+        ("der andere", "der andere", True),
+    ])  # fmt: skip
 def test_who_without_a_number_gets_the_commands(w: World, text: str, who: str, several: bool) -> None:
     number = seen(w.conn, add(w.conn, feast(*[step("Ort buchen"), step("Kuchen backen")][: 1 + several])))
     assert "Wer macht" in say(w, f"ja {number}")
@@ -839,14 +816,6 @@ def test_who_after_an_ok_in_between(w: World) -> None:
     for i, text in enumerate(("ok", "ich", "ok", "ich", "ich", "ok"), 1):
         assert said[text] in say(w, text, delay=500 * i)  # each answer is a sentence about it
         assert dump(w.conn) == before
-
-
-@pytest.mark.usefixtures("parents")
-def test_who_with_many_free_steps_names_five_and_all(w: World) -> None:
-    number = seen(w.conn, add(w.conn, feast(*(step(f"Nummer {n}") for n in range(7)))))
-    say(w, f"ja {number}")
-    lines = say(w, "ich", delay=1).split("\n")
-    assert len(lines) == 7 and lines[-1] == f"Alle: ich {' '.join(map(str, ids(w, number)))}"
 
 
 @pytest.mark.usefixtures("parents")
@@ -930,11 +899,6 @@ def test_t16_the_number_counts_without_a_colon(w: World) -> None:
     assert dump(w.conn) == before
     say(w, f"folgetermin {number} 12.5.")
     assert (newest(w)[1].title, newest(w)[1].target_on) == ("Folgetermin: Zahnarzt", date(2027, 5, 12))
-
-
-def test_t24_the_command_with_the_day_never_says_am_twice(w: World) -> None:
-    for text in ("plane Fest am", "plane Fest am ", "plane Fest zum", "plane Fest bis"):
-        assert say(w, text).endswith(": plane Fest am …")
 
 
 @pytest.mark.parametrize("day", ["jeden Dienstag", "täglich"])

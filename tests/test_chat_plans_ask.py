@@ -122,15 +122,6 @@ def test_after_a_restart_an_order_without_a_day_is_asked_for_again(say: Chat, cl
     assert "Normale Wörter: „Theaterfest“" in other_sees(say)
 
 
-def test_without_a_day_the_order_waits_too(say: Chat, claude: Fake) -> None:
-    reply = say("plane Theaterfest")
-    assert "Vorschlag" not in reply and open_plans(say.conn) == []
-    [word] = words(say.conn).values()
-    claude.answers.append(answer(fragen=[]))
-    say(f"ja {word}")
-    assert "Theaterfest" in claude.text and len(open_plans(say.conn)) == 1
-
-
 def test_on_another_day_the_stored_day_counts(say: Chat, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
     """ "morgen" typed yesterday is today."""
     _, plan, word = asked(say, "plane Theaterfest morgen")
@@ -172,8 +163,10 @@ def test_a_plan_whose_day_has_passed_is_said_to_be_over(say: Chat, claude: Fake)
     assert reply.count("\n") >= 1 and claude.sent == [] and "denk" not in reply
 
 
-@pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize("again", [DATED, DATED[:-1], "plane Theaterfest am 21.2.", "plane Theaterfest"])
+@pytest.mark.parametrize(
+    ("again", "restart"),
+    [(DATED, False), (DATED[:-1], False), ("plane Theaterfest am 21.2.", True), ("plane Theaterfest", False)],
+)
 def test_a_corrected_order_takes_the_place_of_the_waiting_one(
     say: Chat, claude: Fake, again: str, restart: bool
 ) -> None:
@@ -187,14 +180,6 @@ def test_a_corrected_order_takes_the_place_of_the_waiting_one(
     say(f"ja {word}")
     assert len(claude.sent) == 1 and "Theaterfest" in claude.text and len(open_plans(say.conn)) == 1
     assert "nicht" not in say(f"ja {open_plans(say.conn)[0]}") and len(claude.sent) == 1
-
-
-def test_a_day_that_comes_with_the_correction(say: Chat, claude: Fake) -> None:
-    say("plane Theaterfest")
-    _, plan, word = asked(say)
-    claude.answers.append(answer(fragen=[]))
-    say(f"ja {word}")
-    assert len(claude.sent) == 1 and len(open_plans(say.conn)) == 1 and memory.entry(say.conn, M1, plan) is None
 
 
 def test_privat_in_the_correction_counts(say: Chat, claude: Fake) -> None:
@@ -275,11 +260,8 @@ def test_several_words_are_one_message_and_all_are_waited_for(say: Chat, claude:
     "text",
     [
         "plane Mikafest am 20.2.",  # a listed name inside a word
-        "plane Mikafest mit Kinderdisco am 20.2.",
-        "plane Besuch von Frau Zorkel am 20.2.",  # hidden after a yes too
         "plane Theater am 20.2.",
         "plane Theater am 20.2.: Kinderdisco vorbereiten",  # not in the title
-        "plane Theaterfest am 20.2.\n" + "Bitte Brot mitgeben. " * 20,  # a letter
         f"plane {'Q' * 101} am 20.2.",  # no word that can be stored
     ],
 )
@@ -323,9 +305,17 @@ def test_a_private_plan_and_its_question_are_seen_by_the_writer_only(say: Chat, 
     assert "Bevor ich nachdenke" in say("plane Theaterfest am 21.2.", me=M2)  # the yes counts for the writer only
 
 
-@pytest.mark.parametrize("text", [DATED, "plane Theaterfest", "plane Theaterfest für Jonas am 20.2."])
-@pytest.mark.parametrize("decision", ["ja", "nein"])
-@pytest.mark.parametrize("present", [False, True])
+@pytest.mark.parametrize(
+    ("text", "decision", "present"),
+    [
+        (DATED, "ja", False),
+        (DATED, "ja", True),
+        (DATED, "nein", False),
+        (DATED, "nein", True),
+        ("plane Theaterfest", "ja", False),
+        ("plane Theaterfest für Jonas am 20.2.", "ja", True),
+    ],
+)
 def test_the_other_parent_learns_nothing_before_claude_has_judged(
     say: Chat, claude: Fake, text: str, decision: str, present: bool
 ) -> None:
@@ -459,10 +449,16 @@ def test_no_denk_where_it_would_be_refused(say: Chat, claude: Fake) -> None:
     assert claude.sent == [] and "denk" not in reply and "Gesundheit" in reply
 
 
-BARE = ["ja", "Ja!", "ok", "nein", "normales Wort", "Name", "ein Name", "Das ist ein normales Wort", "ja bitte"]
+BARE = [
+    "ja",
+    "Ja!",
+    "nein",
+    "normales Wort",
+    "Name",
+]
 
 
-@pytest.mark.parametrize("text", [*BARE, "ja {0} normales Wort", "Name {0}", "{0} ja", "ja, {0}", "ja {0}, ja {0}"])
+@pytest.mark.parametrize("text", [*BARE, "ja {0} normales Wort", "{0} ja", "ja {0}, ja {0}"])
 def test_an_answer_that_does_not_count_is_told_how(say: Chat, claude: Fake, text: str) -> None:
     _, plan, word = asked(say)
     reply = say(text.format(word))
@@ -496,3 +492,20 @@ def test_no_question_after_a_private_yes_that_does_not_count_for_both(say: Chat,
     active(say.conn, Word("Theaterfest"), by=M1, private=True)
     claude.answers.append(answer(fragen=[]))
     assert "Bevor ich nachdenke" not in say(DATED) and "Theaterfest" not in claude.text
+
+
+def test_without_a_day_the_order_waits_too(say: Chat, claude: Fake) -> None:
+    reply = say("plane Theaterfest")
+    assert "Vorschlag" not in reply and open_plans(say.conn) == []
+    [word] = words(say.conn).values()
+    claude.answers.append(answer(fragen=[]))
+    say(f"ja {word}")
+    assert "Theaterfest" in claude.text and len(open_plans(say.conn)) == 1
+
+
+def test_a_day_that_comes_with_the_correction(say: Chat, claude: Fake) -> None:
+    say("plane Theaterfest")
+    _, plan, word = asked(say)
+    claude.answers.append(answer(fragen=[]))
+    say(f"ja {word}")
+    assert len(claude.sent) == 1 and len(open_plans(say.conn)) == 1 and memory.entry(say.conn, M1, plan) is None

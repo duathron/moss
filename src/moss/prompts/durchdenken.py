@@ -50,6 +50,12 @@ nichts, was die Texte schon beantworten.
 Tage
 - In tag und zieltag steht ein Tag genau in der Form Jahr-Monat-Tag, zum Beispiel 2031-05-17, oder genau ein \
 Platzhalter wie DATUM_1, wenn dieser Tag in den Texten versteckt ist.
+- Ausnahme: Steht beim Vorhaben nur ungefähr, wann es ist, zum Beispiel "in etwa 5 Wochen", dann ist der genaue Tag \
+den Eltern bekannt und mit Absicht nicht genannt. Frag nicht danach. In zieltag steht dann der Platzhalter dieses \
+Tages oder, wenn es keinen gibt, null. Jeder Tag, der in den Texten oder bei "Bisheriger Schritt" steht, bleibt genau \
+dieser Tag oder sein Platzhalter; rechne ihn nie um. Nur bei einem neuen Schritt, dessen Tag du selbst wählst, schreib \
+in tag, wie viele Tage er vor dem Zieltag liegt, genau in der Form "Zieltag minus 21", am Zieltag selbst "Zieltag \
+minus 0".
 - Nennen die Texte zum Vorhaben Tage, bis zu denen etwas fertig sein muss, dann bekommt jeder davon einen Schritt an \
 genau diesem Tag.
 - Behaupte nie, etwas sei eine Frist oder an einem Tag fällig, wenn es nicht in den Texten steht. Erfahrungswerte \

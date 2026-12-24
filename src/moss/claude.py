@@ -67,7 +67,7 @@ from moss.privacy import (
     _Token,
 )
 from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
-from moss.words import is_known, is_listed, is_surname
+from moss.words import everyday_endings, is_known, is_listed, is_surname
 
 HOST: Final = "api.anthropic.com"
 PORT: Final = 443
@@ -748,13 +748,16 @@ def _spellings(names: Sequence[Name]) -> set[str]:
             parts = re.findall(r"[0-9]+|[^\W\d_]+", _plain(written))
             if not parts:
                 continue
-            forms.add(r"\W{0,4}".join(parts) + _ENDING)
+            everyday = everyday_endings(written) if person else {}
+            if len(parts) > 1:
+                forms.add(r"\W{0,4}".join(parts) + _ENDING)
             for part in parts:
                 if len(parts) > 1 and (len(part) < 2 or part.isdigit() or part in _NO_NAME):
                     continue
                 if len(parts) > 1 and (part in _KIN if person else _HOUSE.fullmatch(part)):
                     continue
-                forms.add(part + _ENDING)
+                ordinary = "|".join(sorted(everyday.get(part, (frozenset(), True))[0]))  # "lassen" is no form of Lasse
+                forms.add(part + (rf"(?!(?:{ordinary})(?![^\W\d_]))" if ordinary else "") + _ENDING)
                 forms |= {f"{stem}(?:chen|lein)s?" for stem in _small_forms(part) if len(stem) > 2}
     return forms
 

@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Final, NamedTuple, NoReturn
 
@@ -331,6 +331,13 @@ def _on_a_list(word: str) -> bool:
     return words.is_listed(word) is True
 
 
+def _everyday_endings(written: str) -> Mapping[str, tuple[frozenset[str], bool]]:
+    """The one place that asks which endings make an everyday word of a listed name (`words.everyday_endings`)."""
+    from moss import words
+
+    return words.everyday_endings(written)
+
+
 def _word_stems(text: str) -> frozenset[str]:
     """The one place that asks what is left of the words of a text without the endings of names (`words.name_stems`)."""
     from moss import words
@@ -395,7 +402,7 @@ def _health_pairs() -> _Pairs:
     """The file as the search needs it. A line with one group, or none at all, is an error: nothing is sent."""
     from moss import words
 
-    harmless: list[tuple[frozenset[str], tuple[str, ...], frozenset[str]]] = []
+    harmless: list[tuple[frozenset[str], tuple[str, ...], bool, frozenset[str]]] = []
     shared: dict[str, list[str]] = {}
     whole: dict[str, set[tuple[int, int]]] = {}
     sizes: list[int] = []
@@ -406,8 +413,8 @@ def _health_pairs() -> _Pairs:
         elif line.startswith("!"):
             first, second, *third = line[1:].split(" + ")
             beside = tuple(_fold(e[1:] if e[0] == "*" else f" {e}") for e in second.split())
-            unless = frozenset(_fold(e) for group in third for e in group.split())
-            harmless.append((frozenset(map(_fold, first.split())), beside, unless))
+            others = frozenset(_fold(w) for group in third for e in group.split() for w in shared.get(e, [e]))
+            harmless.append((frozenset(map(_fold, first.split())), beside, "nur" in others, others))
         elif line and not line.startswith("#"):
             groups = [[w for e in group.split() for w in shared.get(e, [e])] for group in line.split(" + ")]
             if len(groups) < 2 or not all(groups):
@@ -421,21 +428,31 @@ def _health_pairs() -> _Pairs:
     return _Pairs({word: frozenset(places) for word, places in whole.items()}, tuple(sizes), tuple(harmless))
 
 
-_CLAUSE: Final = re.compile(r"[,;:.!?()\n]|(?<!\w)(?:und|oder)(?!\w)")
+_CLAUSE: Final = re.compile(r"[,;:.!?()\n]|(?<!\w)(?:und|oder)(?!\w)", re.IGNORECASE)
 
 
-def _without_harmless(folded: str) -> str:
-    """The text with "#" for a health word that is none beside its neighbours: "Rezept" beside "Kuchen"."""
+def _without_harmless(text: str, names: Sequence[Name]) -> str:
+    """The folded text with "#" for a health word that is none beside its neighbours: "Rezept" beside "Kuchen".
+
+    Not if the part of the sentence has one of the words that speak against it, a name or a word nobody knows ("ihm").
+    A line with "nur" is stricter: nothing but the thing and the words behind "nur" may stand there. In doubt it is
+    health: "Unterarm am Fahrrad gebrochen".
+    """
     out, last = [], 0
-    for end in (*_CLAUSE.finditer(folded), None):
-        clause = folded[last : end.start() if end else len(folded)]
-        here = set(_PART.findall(clause))
+    for end in (*_CLAUSE.finditer(text), None):
+        clause = text[last : end.start() if end else len(text)]
+        folded = _fold(clause)
+        here = set(_PART.findall(folded))
         gone: set[str] = set()
-        for health, beside, unless in _health_pairs().harmless:
-            if health & here and not unless & here and any(f" {word}".endswith(beside) for word in here):
-                gone |= health & here
-        out.append(_PART.sub(lambda m, gone=gone: "#" if m.group() in gone else m.group(), clause) if gone else clause)
-        out.append(end.group() if end else "")
+        for health, beside, only, others in _health_pairs().harmless:
+            if health & here:
+                things = {word for word in here if f" {word}".endswith(beside)}
+                rest = here - health - things
+                persons = {form for word in _with_pronouns(clause, names) for form in (word, word.removesuffix("s"))}
+                if things and (rest <= others if only else others.isdisjoint(persons)):
+                    gone |= health & here
+        out.append(_PART.sub(lambda m, gone=gone: "#" if m.group() in gone else m.group(), folded) if gone else folded)
+        out.append(_fold(end.group()) if end else "")
         last = end.end() if end else last
     return "".join(out)
 
@@ -655,7 +672,7 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
     """
     text = _normalize(text)
     text = _SPELT_OUT.sub(lambda m: re.sub(r"[ .]", "", m.group()), text)
-    folded = _without_harmless(_fold(text))
+    folded = _without_harmless(text, names)
     normal, health = _health_list()
     # each word as typed, then once more with the words joined that a hyphen or the end of a line cuts
     words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
@@ -744,6 +761,7 @@ class _Index:
 
     def __init__(self, names: Sequence[Name]) -> None:
         self.forms: dict[str, _Form] = {}
+        self.names = tuple(names)
         self.places: set[str] = set()  # the listed places as a whole: "zehnmorgen", "anger" for "Am Anger"
         self.widest = 1
         parts: dict[str, dict[str, tuple[_Entity, bool, str]]] = {}
@@ -807,6 +825,26 @@ class _Index:
                 entity = _shared(" ".join(spelling), [known.entity, entity], None)
         self.forms[letters] = _Form(entity, cuts)
 
+    @cached_property
+    def _everyday(self) -> dict[str, tuple[bool, bool]]:
+        """ "lassen" of Lasse: is it an everyday word, and only if typed small? All names that give it have to agree."""
+        found: dict[str, tuple[bool, bool]] = {}
+        for name in self.names:
+            person = name.art.casefold() == "person"
+            for written in (name.name, *name.spitznamen):
+                for part, (endings, surname) in _everyday_endings(_normalize(written)).items():
+                    for ending in ("n", "en"):
+                        agreed, small = found.get(part + ending, (True, False))
+                        found[part + ending] = (agreed and person and ending in endings, small or surname)
+        return found
+
+    def _is_everyday(self, word: str, letters: str) -> bool:
+        """True for "lassen" beside a Lasse and "kochen" beside a Koch, but not for "Kochen": the family."""
+        if not letters.endswith("n") or letters in self.forms:
+            return False
+        agreed, small = self._everyday.get(letters, (False, False))
+        return agreed and (not small or word == word.lower())
+
     def is_only_a_surname(self, word: str) -> bool:
         """True for a listed word that is the surname of persons: "Koch" of "Mika Koch", but not "Mika"."""
         form = self.find_word(word)
@@ -826,6 +864,8 @@ class _Index:
         """The same for a word as typed, or its small form ("Mikachen"). The listed name wins over the vocabulary."""
         letters = _fold(word)
         form = self.find(letters)
+        if form is not None and self._is_everyday(word, letters):
+            return None
         if form is not None or letters.removesuffix("s") in _NO_SMALL_FORM:
             return form
         return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
@@ -2567,10 +2607,10 @@ def _is_noun(word: str) -> bool:
 
 
 def _is_verb(word: str) -> bool:
-    """True for an infinitive: "klingeln" has "klingelt" beside it, "Blumen" has nothing."""
-    small = word.lower()
-    stem = small[:-2] if small.endswith("en") else small[:-1] if small.endswith(("ln", "rn")) else ""
-    return len(stem) > 1 and (_known(stem + "t", False) or _known(stem + "et", False))
+    """The one place that asks for infinitives (`words.is_verb`)."""
+    from moss import words
+
+    return words.is_verb(word)
 
 
 def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
@@ -2606,8 +2646,9 @@ _ITS_WAY: Final = frozenset("am an auf im in zum zur unter der den dem".split())
 _ITS_NAME: Final = re.compile(
     r"purzelbaum|regenbogen|sonnenschein|sonnenblumen?|pusteblumen?|loewenzahn|kunterbunt|sternschnuppen?|sternentaler"
     r"|schmetterlinge?|marienkaefer|wirbelwind|rappelkiste|farbenklecks|seepferdchen|gaensebluemchen|arche|noah|strolche"
-    r"|wichtel|zwerge|spatzen|froesche|baeren|igel|eulen|hummeln?|kleeblatt|villa|eintracht|germania|borussia|fortuna|concordia"
+    r"|wichtel|zwerge|spatzen|froesche|baeren|igel|eulen|hummeln?|kleeblatt|villa|eintracht|einigkeit|germania|borussia|fortuna|concordia"
     r"|[a-z]+(?:nest|land|hoehle|insel|stern|kiste|wichtel|zwerge|strolche|spatzen)"
+    r"|(?:nord|sued|ost|west)(?:hang|park|stadt|see|berg|tor|ring|feld)"
 )
 _ITS_LANDSCAPE: Final = re.compile(
     r"(?!(?:spiel|park|sport|markt)platz)(?:[a-z]*(?:hain|berg|hof|park|wald|see|bach|feld|weg|platz|anger|huegel|hang|tal|teich|ufer|tor|markt|muehle|wiese"
@@ -2618,7 +2659,7 @@ _ITS_LANDSCAPE: Final = re.compile(
 def _is_place_name(s: str, tokens: Sequence[_Token], i: int) -> bool:
     """True for a known word that is the name of the kita, school or club in front of it."""
     at = i - 1
-    while at >= 0 and i - at < 4 and tokens[at].folded in _ITS_WAY:
+    while at >= 0 and i - at < 4 and (tokens[at].folded in _ITS_WAY or tokens[at].folded == "villa"):
         at -= 1
     if at < 0 or _PLACE_WITH_A_NAME.fullmatch(tokens[at].folded) is None:
         return False
@@ -2626,7 +2667,7 @@ def _is_place_name(s: str, tokens: Sequence[_Token], i: int) -> bool:
     if any(re.fullmatch(r"[ \"'„“”»«‚‘-]{1,3}", gap) is None for gap in gaps):
         return False
     quoted = gaps[-1].strip(" -") != ""
-    shape = _ITS_NAME if at == i - 1 else _ITS_LANDSCAPE
+    shape = _ITS_NAME if at == i - 1 or tokens[i - 1].folded == "villa" else _ITS_LANDSCAPE
     return quoted or shape.fullmatch(tokens[i].folded) is not None
 
 

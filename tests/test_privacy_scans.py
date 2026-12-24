@@ -44,6 +44,8 @@ SEAMS = {
     "_name_form": "is_name_form",
     "_on_a_list": "is_listed",
     "_word_stems": "name_stems",
+    "_is_verb": "is_verb",
+    "_everyday_endings": "everyday_endings",
 }
 HOMES = dict.fromkeys(SEAMS.values(), "words.py") | dict.fromkeys(SEAMS, "privacy.py")
 

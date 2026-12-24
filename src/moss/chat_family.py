@@ -1140,16 +1140,69 @@ def _unasked(conn: sqlite3.Connection, member_id: int, words: Iterable[str], now
             memory.propose(conn, Word(word), created_by=member_id, private=True, health=False, now=now)
         except EntryError:  # too long, or with signs that nothing stored may have
             continue
-        form = leakcheck.fold(word)
-        same = [
-            entry
-            for status in _WORD_STATES
-            for entry in memory.entries(conn, member_id, "word", status)
-            if leakcheck.fold(memory.label(entry.content)) == form
-        ]
+        same = _same_word(conn, member_id, word)
         if all(memory.is_open(entry, now) and entry.id not in asked for entry in same):
             return same[0]
     return None
+
+
+def _same_word(conn: sqlite3.Connection, member_id: int, word: str) -> list[Entry]:
+    """What this parent may see about the word, in any status."""
+    form = leakcheck.fold(word)
+    return [
+        entry
+        for status in _WORD_STATES
+        for entry in memory.entries(conn, member_id, "word", status)
+        if leakcheck.fold(memory.label(entry.content)) == form
+    ]
+
+
+def unasked(conn: sqlite3.Connection, member_id: int, title: str, private: bool, now: int) -> tuple[str, ...]:
+    """As `chat_facts.unasked`."""
+    viewer: memory.Viewer = member_id if private else memory.SHARED
+    try:
+        words = family.askable(conn, member_id, viewer, title)
+    except ValueError:  # the list is not usable: then nothing goes to Claude either
+        return ()
+    asked = memory.marks(conn, member_id, "asked")
+    found: dict[str, str] = {}
+    for word in words:
+        if len(word) == 1 or chat_facts.is_everyday(word, person=False):
+            continue
+        same = _same_word(conn, member_id, word)
+        if all(memory.is_open(entry, now) and entry.id not in asked for entry in same):
+            found.setdefault(leakcheck.fold(word), word)
+    return tuple(found.values())
+
+
+def ask_first(
+    conn: sqlite3.Connection, member_id: int, words: Sequence[str], private: bool, source: int | None, now: int
+) -> tuple[int, ...]:
+    """As `chat_facts.ask_first`."""
+    numbers = []
+    for word in words:
+        # a private yes would not count for a plan of both
+        same = (entry.id for entry in _same_word(conn, member_id, word) if private or not entry.private)
+        number = next(same, None)
+        if number is None:
+            content = Word(word, source)
+            number = memory.propose(conn, content, created_by=member_id, private=private, health=False, now=now)
+        if number is None:
+            raise EntryError
+        memory.set_marker(conn, f"asked-{member_id}-{number}", _today(now).isoformat())
+        numbers.append(number)
+    return tuple(numbers)
+
+
+def open_words(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int) -> tuple[str, ...]:
+    """As `chat_facts.open_words`."""
+    entries = (memory.entry(conn, member_id, number) for number in numbers)
+    return tuple(_how_to_answer(entry) for entry in entries if entry is not None and memory.is_open(entry, now))
+
+
+def _how_to_answer(entry: Entry) -> str:
+    how = cli_text.CONFIRM_WORD_TEXT.format(number=entry.id)
+    return f"{cli_text.quote(memory.label(entry.content))} ({how})"
 
 
 def _after_word(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
@@ -1158,8 +1211,7 @@ def _after_word(conn: sqlite3.Connection, member_id: int, answered: confirm.Answ
         entry = memory.entry(conn, member_id, answered.entry_id)
         if entry is None or not memory.is_open(entry, now):
             return None
-        how = cli_text.CONFIRM_WORD_TEXT.format(number=entry.id)
-        return f"{cli_text.quote(memory.label(entry.content))} ({how})"
+        return _how_to_answer(entry)
     asking = _asking(conn, member_id, now)
     is_asked = asking is not None and asking.mode != "stopped" and _is_recent(asking, now)
     if answered.outcome != "rejected" or answered.text is None or is_asked:

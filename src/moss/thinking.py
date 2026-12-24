@@ -645,6 +645,11 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     return None if shared else _named(text, _NOT_CLEAR, reader.parents)
 
 
+def names_a_parent(text: str, names: Sequence[Name]) -> bool:
+    """Does a word of this text mean a parent for sure? Then only Claude may be able to tell that it is a present."""
+    return "P" in _Reader(names).read(text).kinds
+
+
 def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name], others: Sequence[str] = ()) -> Receivers:
     """`gift_for` for a text that comes to others which both parents may read already.
 
@@ -1895,8 +1900,13 @@ def think(
     asked_by: int,
     now: int,
     announce: Announce = None,
+    old: int | None = None,
 ) -> Result:
-    """Think an order or a letter through and store the plan as a proposal. One call."""
+    """Think an order or a letter through and store the plan as a proposal. One call.
+
+    `old`: the open proposal that the code has made of the same order. The new one takes its place, and Claude does not
+    hear of it.
+    """
     today = _today(now)
     if order.day is not None and order.day < today:
         return Result("over")
@@ -1921,25 +1931,34 @@ def think(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
-    _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None)
+    without = () if old is None else (old,)
+    _add_family(sheet, conn, calendar, now, without=without, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
         return Result(back)
     thought = read_plan(back[1], subject, sheet.names, today)
     if thought is None:
         return Result("answer")
-    return _store_plan(
+    before = None if old is None else _entry(conn, asked_by, old)
+    if before is not None and not memory.is_open(before, now):  # the parents can write while Claude thinks
+        before = None
+    result = _store_plan(
         conn,
         thought,
         writer=asked_by,
         private_to=asked_by if order.private else None,
-        old=None,
+        old=before,
         names=sheet.names,
         texts=(text,),
         own=() if letter else (text,),
         words=sheet.new_words(back[0]),
         now=now,
     )
+    mine = [number for member, number in result.private if member == asked_by]
+    if before is not None and not before.private and result.number is None and mine:
+        with memory._transaction(conn):  # it is about a present: the other parent must not find the first one either
+            memory._supersede(conn, before.id, mine[-1])
+    return result
 
 
 def _add_note(sheet: _Sheet, source: Entry | None) -> str:

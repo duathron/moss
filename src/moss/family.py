@@ -11,6 +11,7 @@ from typing import Final
 
 from moss import memory, privacy
 from moss.visible import plain
+from moss.words import is_known
 
 _KINDS: Final = {
     "person": "person",
@@ -79,9 +80,48 @@ def can_be_ordinary(conn: sqlite3.Connection, member_id: int, words: Sequence[st
     """
     if not words:
         return ()
+    called, names = _known_to(conn, member_id)
+    return _still_ordinary(words, called, names)
+
+
+def askable(conn: sqlite3.Connection, member_id: int, viewer: memory.Viewer, title: str) -> tuple[str, ...]:
+    """The unknown words of a title about which this parent can be asked before it goes to Claude, as typed.
+
+    `viewer` as in `for_filter`: the run the title is for. None at all if a listed name stands inside an unknown word:
+    such a title keeps its placeholder. None either that would stay hidden after a yes. A name only the other parent
+    has called one is not looked at here, as in `can_be_ordinary`: without its question this parent could tell.
+    """
+    _, ordinary = for_filter(conn, viewer)
+    called, names = _known_to(conn, member_id)
+    words, index = _unknown(title, names, ordinary), privacy._Index(names)
+    for word in re.findall(r"[^\W\d_]+", title):
+        if index.is_inside(word) and index.find_word(word) is None and not is_known(word, False):
+            return ()
+    if not words or _still_ordinary(words, called, names) != words:
+        return ()
+    hidden = _unknown(title, names, (*ordinary, *words))
+    return tuple(word for word in words if word not in hidden)
+
+
+def _unknown(title: str, names: Sequence[privacy.Name], ordinary: Sequence[str]) -> tuple[str, ...]:
+    """The words of the title that the filter does not know. Only these come back, nothing is sent."""
+    sent = privacy.outgoing(
+        "durchdenken",
+        [privacy.Piece(text=title, private=False, health=False, creator=0)],
+        names=names,
+        plain_words=ordinary,
+        asked_by=None,
+        today=date(2000, 1, 1),  # counts for ages and dates only
+        birthday=None,
+    )
+    return () if isinstance(sent, privacy.NotSent) else tuple(dict.fromkeys(word for _, word in sent.unknown_words))
+
+
+def _known_to(conn: sqlite3.Connection, member_id: int) -> tuple[list[str], list[privacy.Name]]:
+    """The words called names that this parent knows of, and all names with them."""
     names = [translated(name) for name in memory.names(conn)]
     called = [memory.label(entry.content) for entry in memory.entries(conn, member_id, "word", "rejected")]
-    return _still_ordinary(words, called, [*names, *_people(called, names)])
+    return called, [*names, *_people(called, names)]
 
 
 def _people(called: Sequence[str], names: Sequence[privacy.Name]) -> list[privacy.Name]:

@@ -1472,8 +1472,8 @@ NO_MESSAGE = [
     "_note: text",
     "_note: note",
     *["_written: text"] * 2,
-    "_suggest: title",
-    "_suggest: text",
+    "_has_health: title",
+    "_has_health: text",
     "_addition: text",
     "_plan_visit: title",
 ]

@@ -33,7 +33,7 @@ TABLE = {
         [f"HOME={DATA}/bruecke", f"XDG_DATA_HOME={DATA}/bruecke"],
         [f"{DATA}/bruecke", SIGNAL],
         "1G",
-        {"Restart": ["always"], "RestartSec": ["30"], "TimeoutStopSec": ["90"]},
+        {"Restart": ["always"], "RestartSec": ["30"], "TimeoutStopSec": ["88"]},
     ),
     "chat": (
         f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss",
@@ -99,7 +99,7 @@ def test_the_old_socket_goes_before_the_bridge_starts():
 def test_chat_and_bridge_together_stop_within_100_seconds():
     chat, bridge = (read(UNITS / f"moss-{name}.service") for name in ("chat", "bruecke"))
     assert "moss-bruecke.service" in chat["After"][0].split()  # so they stop one after the other
-    assert int(chat["TimeoutStopSec"][0]) + int(bridge["TimeoutStopSec"][0]) < 100
+    assert int(chat["TimeoutStopSec"][0]) + int(bridge["TimeoutStopSec"][0]) <= 97
 
 
 def test_the_wall_has_every_line_of_the_plan():

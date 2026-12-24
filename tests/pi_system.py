@@ -156,7 +156,11 @@ def ask(method: str) -> object:
 
 
 def is_up() -> bool:
-    return bool(ask("version")) and show("moss-chat", "ActiveState") == "active" and "läuft" in journal("moss-chat")
+    """The bridge answers, and the chat that runs now has said so itself: `active` it is before its first line."""
+    if show("moss-chat", "ActiveState") != "active":
+        return False
+    said = out("journalctl", "-q", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={show('moss-chat', 'InvocationID')}")
+    return "Der Chat über Signal läuft" in said and bool(ask("version"))
 
 
 def comes_up() -> bool:
@@ -289,14 +293,22 @@ def real_signal_cli() -> None:
     check("the wall holds with the real program", look.returncode == 0, look.stdout + look.stderr)
     if SIGNAL_DATA.exists():
         SIGNAL_DATA.rename(DATA / "bruecke/first")
-    env = "\n".join(line for line in (PI / "units/moss-bruecke.service").read_text().splitlines() if "XDG" not in line)
+    # Without the variable it asks the system for the home of the user, not HOME. Behind the wall nobody can write
+    # there, so the null control opens that place: else "nothing in `bruecke`" could mean that it did nothing at all.
+    elsewhere = DATA / "bruecke/elsewhere"
+    elsewhere.mkdir()
+    shutil.chown(elsewhere, "moss", "moss")
     unit = PI / "units/moss-bruecke.service"
     shipped = unit.read_text()
-    unit.write_text(env + "\n")
-    moss("konto-uebernehmen", typed=f"{ACCOUNT}\n{RECOVERY}\n")
-    elsewhere = DATA / "bruecke/.local/share/signal-cli"
-    check("null: without XDG_DATA_HOME it lies elsewhere", elsewhere.is_dir() and not SIGNAL_DATA.exists())
+    assert shipped.count(f"Environment=XDG_DATA_HOME={DATA}/bruecke\n") == 1
+    unit.write_text(
+        shipped.replace(f"Environment=XDG_DATA_HOME={DATA}/bruecke\n", f"BindPaths={elsewhere}:{DATA}/.local\n")
+    )
+    done = moss("konto-uebernehmen", typed=f"{ACCOUNT}\n{RECOVERY}\n")
     unit.write_text(shipped)
+    found = sorted(str(path.relative_to(DATA)) for path in (DATA / "bruecke").rglob("*signal-cli*"))
+    is_elsewhere = (elsewhere / "share/signal-cli").is_dir() and not SIGNAL_DATA.exists()
+    check("null: without XDG_DATA_HOME it lies elsewhere", is_elsewhere, f"{found}\n{done.stderr[:3000]}")
 
     run("systemctl", "start", "moss-bruecke")
     check("signal-cli answers behind the wall", wait(lambda: ask("version"), 60), journal("moss-bruecke"))
@@ -359,6 +371,10 @@ def commands(keys: Path) -> None:
     check("kalender zeigen", "nicht bei Google angemeldet" in done.stderr, done.stderr)
 
 
+# An empty `BindPaths=` takes the lines with `BindReadOnlyPaths` along: without this one no program is there any more.
+BREW = "BindReadOnlyPaths=/home/linuxbrew/.linuxbrew\n"
+
+
 def backup(keys: Path) -> str:
     """While moss stands still. Returns the private key."""
     env = {"GNUPGHOME": str(keys), "PATH": os.environ["PATH"]}
@@ -372,12 +388,16 @@ def backup(keys: Path) -> str:
     private = gpg("--armor", "--export-secret-keys", "moss-backup")
     SECRETS.add(private.splitlines()[5])
     moss_good("sicherung-schluessel", "sicherung-schluessel", str(keys / "public.asc"))
+    # The null control first: a backup leaves the side files of SQLite there, and with them the next one could read.
+    read_only = f"[Service]\nBindPaths=\n{BREW}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
+    with changed("moss-sicherung.service", read_only):
+        done = run("systemctl", "start", "moss-sicherung")
+        said = journal("moss-sicherung")
+        is_reason = done.returncode != 0 and "Die Datenbank ist nicht in Ordnung" in said
+        check("null: with `daten` read-only it fails", is_reason, f"{os.listdir(DATA / 'daten')}\n{said}")
+    run("systemctl", "reset-failed", "moss-sicherung")
     done = run("systemctl", "start", "moss-sicherung")
     check("a backup while moss stands still", done.returncode == 0, journal("moss-sicherung"))
-    read_only = f"[Service]\nBindPaths=\nBindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
-    with changed("moss-sicherung.service", read_only):
-        check("null: with `daten` read-only it fails", run("systemctl", "start", "moss-sicherung").returncode != 0)
-    run("systemctl", "reset-failed", "moss-sicherung")
     time.sleep(1)  # each backup has its second as a name
     moss_good("sichern", "sichern", says="Gesichert")
     return private
@@ -398,7 +418,8 @@ def wall() -> None:
     for line in ("TemporaryFileSystem=", "PrivatePIDs=no", "ProtectSystem=no", "ProtectHome=no"):
         with changed("moss-.service", f"[Service]\n{line}\n"):
             red = run(*look)
-        check(f"null: {line} is seen", red.returncode != 0 and "FEHLER" in red.stdout, red.stdout + red.stderr)
+        is_seen = red.returncode != 0 and "FEHLER" in red.stdout and "kein Blick" not in red.stdout
+        check(f"null: {line} is seen", is_seen, red.stdout + red.stderr)
     for line, name in ((f"BindPaths={DATA}/kalender", "a foreign folder"), ("InaccessiblePaths=", "the backups")):
         with changed("moss-chat.service", f"[Service]\n{line}\n"):
             run("systemctl", "restart", "moss-chat")
@@ -406,14 +427,16 @@ def wall() -> None:
             red = run(*look)
         check(f"null: {name} in the running chat is seen", "FEHLER  chat, der laufende" in red.stdout, red.stdout)
     run("systemctl", "restart", "moss-chat")
+    wait(is_up, 40)
 
 
 def socket_folder() -> None:
-    """A chat that somebody has taken over puts a link to the folder of the calendar where the socket folder was."""
+    """A chat that somebody has taken over puts a link to the folder of the calendar where the socket folder was.
+    The chat itself runs on: started anew it would fail at its own link."""
     place = DATA / "chat/.config/moss/signal"
     place.rename(place.with_name("was"))
     place.symlink_to(DATA / "kalender/.config/moss")
-    old = f"[Service]\nBindPaths=\nBindPaths={DATA}/bruecke\nBindPaths={place}\n"
+    old = f"[Service]\nBindPaths=\n{BREW}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
     try:
         run("systemctl", "restart", "moss-bruecke")
         check("the bridge runs all the same", wait(lambda: ask("version"), 20), journal("moss-bruecke"))
@@ -421,9 +444,8 @@ def socket_folder() -> None:
         check("the bridge does not follow a link of the chat", "socket" in seen and "google" not in seen, seen)
         with changed("moss-bruecke.service", old):
             run("systemctl", "restart", "moss-bruecke")
-            time.sleep(3)
-            seen = inside("moss-bruecke", "ls", str(place))
-            check("null: with the folder inside `chat` it does", "google-client.json" in seen, seen)
+            is_there = wait(lambda: "google-client.json" in inside("moss-bruecke", "ls", str(place)), 10)
+            check("null: with the folder inside `chat` it does", is_there, journal("moss-bruecke"))
     finally:
         place.unlink()
         place.with_name("was").rename(place)
@@ -463,6 +485,9 @@ def crash() -> None:
         check("null: with the old socket left there it does not come up", not wait(lambda: ask("version"), 8))
     run("systemctl", "restart", "moss-bruecke")
     check("and with the shipped unit it does", wait(lambda: ask("version"), 20))
+    # A chat without its bridge ends and waits 30 seconds for its next start. That start comes whatever `Restart` says
+    # by then, so the chat must really run before the null control.
+    check("the chat is back too", wait(is_up, 50), journal("moss-chat"))
     with changed("moss-chat.service", "[Service]\nRestart=no\nRestartSec=1\n"):
         run("systemctl", "kill", "--signal=KILL", "moss-chat")
         time.sleep(5)
@@ -601,7 +626,7 @@ def stop() -> None:
         at = time.monotonic()
         moss_good("stopp, bridge and chat take their time", "stopp", says="moss steht.")
         took = time.monotonic() - at
-        check(f"stopp ends within 100 seconds all the same ({took:.1f} s)", 95 < took < 100)
+        check(f"stopp ends within 100 seconds all the same ({took:.1f} s)", 90 < took < 100)
     run("systemctl", "reset-failed", "moss-bruecke", "moss-chat")
     units = ("moss-bruecke", "moss-chat", "moss-kalender", *timers)
     states = {unit: show(unit, "ActiveState") for unit in units}

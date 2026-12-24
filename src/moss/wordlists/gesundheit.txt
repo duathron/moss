@@ -62,6 +62,34 @@
 !schokoladennikoläusen
 !merkur
 
+# normal words that are close to a health word: one with a mistake in it is still normal (part filter-3)
+!rückenteil
+!rückenteile
+!graffitis
+!arztkoffer
+!arztkoffers
+!arztkostüm
+!arztkostüme
+!tierarztkoffer
+!blutorange
+!blutorangen
+!blutwurst
+!blutbuche
+!kunstblut
+!gipsabdruck
+!gipsabdrücke
+!spülmaschinentabletten
+!geschirrspültabletten
+!schlafanzug
+!schlafanzüge
+!verschieben
+!verschiebung
+!schultüte
+!schultüten
+!schnitzeljagd
+!beratungstermin
+!beratungstermine
+
 # people and places of medicine
 *arzt*
 *ärzt*
@@ -1005,3 +1033,355 @@ entwöhnung
 *wiedervorstell*
 befund*
 kontrolle
+
+# the verbs of being ill in more forms, and general words (part filter-3)
+huste
+hustest
+niest
+niesen
+niese
+geniest
+würgt
+würgen
+gewürgt
+kreidebleich
+leichenblass
+aschfahl
+schwillt
+anschwellen
+heilt
+verheilt
+verheilen
+narbe
+narben
+vernarbt
+hühnerauge*
+schwummerig
+ziept
+ziepen
+lahmt
+torkelt
+taumelt
+wimmert
+zahnartz*
+zahnarz*
+*kinderstation*
+*geburtsstation*
+*überwachungsstation*
+leidet
+chronisch*
+*phobie*
+*psych*
+*itis
+eitern
+ansteckendes
+ansteckender
+umgeknickt
+verstaucht
+
+# more of the same subjects, second round (part filter-3)
+malade
+unpässlich
+schwächelt
+fröstelt
+mulmig
+schwummrig
+schummrig
+*krampf*
+autsch
+blaues auge
+verunglückt
+essgestört*
+fressattack*
+blähbauch
+*verdauung*
+umstandshose*
+umstandsmode
+umstandskleid*
+erschöpfung*
+depri
+gemobbt
+besoffen
+betrunken
+volltrunken
+dement
+demente
+dementen
+orientierungslos
+gebrechlich
+essen auf rädern
+bettlägrig*
+hochbegab*
+sprühstoß*
+sprühstöß*
+kompresse*
+wadenwickel
+nahrungsergänzung*
+magnesium
+eisenmangel
+frau doktor
+herr doktor
+*doktor
+
+# feeling and falling ill, pain, breathing (part filter-3)
+schlapp
+unwohl
+heiser*
+*hustel*
+*röchel*
+keucht
+keuchen
+japst
+*atemnot*
+*kurzatmig*
+*blässe*
+angesteckt
+ansteckung*
+*bettlägerig*
+*auskurier*
+*genesung*
+aua
+*geröntgt*
+*verspannt*
+*verspannung*
+unterleib*
+*kreislaufschw*
+*herzrasen*
+*herzstolper*
+*herzprobl*
+*herzschwäch*
+*leberwert*
+*nierenwert*
+*zuckerwert*
+*schweißausbr*
+*schwächeanfall*
+zusammengesackt
+weggetreten
+flach gelegen
+
+# skin, eating, sleep, teething (part filter-3)
+pustel
+pusteln
+juckt
+jucken
+gejuckt
+*haarausfall*
+*hautprobl*
+*appetitlos*
+erbricht
+montezumas rache
+flotter otto
+dünnpfiff
+stuhlgang
+*blasenprobl*
+*schlafprobl*
+*schlafmangel*
+*einschlafhilf*
+*schlafwandl*
+zahnen
+*backenzahn*
+*backenzähn*
+*schweißgebadet*
+
+# falls and injuries, hospital (part filter-3)
+hingefallen
+gestürzt
+humpelt
+humpeln
+gehumpelt
+hinkt
+verknackst
+*überdehnt*
+*ausgerenkt*
+eingerenkt
+*vereitert*
+eitert
+eitrig
+gebissen
+*intensivstation*
+stationär*
+ambulant*
+visite
+*krankentransp*
+kassenkosten
+kassenpatient*
+kassenleistung*
+unters messer
+*patient*
+wirkstoff*
+nebenwirkung*
+beim dr
+vom dr
+
+# pregnancy and loss (part filter-3)
+*babybauch*
+mutterschutz
+mutterpass
+*sternenkind*
+totgeb*
+*frühgeb*
+*frühchen*
+ssw
+guter hoffnung
+in anderen umständen
+abstillen
+ein baby bekommen
+bekommt ein baby
+bekommen ein baby
+kriegt ein baby
+kriegen ein baby
+
+# mental health, addiction (part filter-3)
+*angstzust*
+*stimmungsschwank*
+*antriebslos*
+*nervenzusammenbr*
+zusammenbruch
+*trauergrupp*
+*trauerbegleit*
+*trauerberat*
+seelisch*
+*seelsorg*
+*krisendienst*
+lebensmüd*
+umbringen
+umzubringen
+psyche
+psycho
+burn out
+eheberatung
+paarberatung
+*familienberat*
+*erziehungsberat*
+*selbsthilfe*
+entzug
+entziehung*
+*rückfällig*
+kiffen
+kifft
+gekifft
+bekifft
+*suchthilfe*
+*suchtgrupp*
+*suchtprobl*
+*suchtklinik*
+*alkoholsucht*
+*tablettensucht*
+*spielsücht*
+im sterben
+
+# dementia, care, therapy and support for children (part filter-3)
+vergesslich
+*vergesslichkeit*
+gedächtnisverl*
+gedächtnistest*
+gedächtnisspr*
+gedächtnisstör*
+*kurzzeitpfleg*
+*verhinderungspfleg*
+*altenpfleg*
+betreutes wohnen
+*pflegeplatz*
+*pflegekraft*
+*pflegekräft*
+*pflegeantrag*
+*pflegegeld*
+*pflegeberat*
+*pflegeversich*
+*hausnotruf*
+*treppenlift*
+*badewannenlift*
+*duschstuhl*
+*toilettenstuhl*
+merkzeichen
+hyperaktiv*
+konzentrationsstör*
+lispel*
+lispelt
+mundmotor*
+*rechtschreibschw*
+*leseschwäch*
+*rechenschwäch*
+nachteilsausgleich
+wirbelsäule*
+testung
+
+# the usual compounds of short words, so that a misspelt one is close to them (part filter-3)
+*zahnarzt*
+*kinderarzt*
+*hausarzt*
+*tierarzt*
+*augenarzt*
+*frauenarzt*
+*hautarzt*
+*ohrenarzt*
+*impftermin*
+*kopfschmerz*
+*bauchschmerz*
+*halsschmerz*
+*zahnschmerz*
+*schürfwunde*
+*krankmeldung*
+*krankgeschrieben*
+*blutabnahme*
+*verschreibung*
+*sonnenallergie*
+*impfung*
+*ergotherapie*
+*physiotherapie*
+*sprachtherapie*
+*psychotherapie*
+*ohrenschmerz*
+*rückenschmerz*
+*knieschmerz*
+*gelenkschmerz*
+*arzttermin*
+*arztbesuch*
+*arztpraxis*
+
+# short words as they are misspelt, too short to compare, and words torn into two known ones (part filter-3)
+asma
+asmaspray
+zeke
+zeken
+zekenbiss
+zegge
+zeggen
+fiba
+fieba
+leuse
+leusen
+kopfleuse
+fiber
+fibe
+fieper
+hussten
+hussta
+husste
+kränk
+korona
+gebärmütter
+hüstel
+rettungswägen
+schwelung
+verspännt
+grippfe
+gribbe
+gripe
+übergebn
+fiebr
+hustn
+schwanga
+penizillin
+erbrächen
+nasen spray
+ultra schall
+wind pocken
+mittel ohr
+schlaf störung
+vor sorge termin
+hör test
+seh test
+hör gerät
+algerie
+alergie

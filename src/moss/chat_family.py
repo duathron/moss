@@ -1082,7 +1082,8 @@ def ask_word(
     is_quiet = asking is None or not _is_recent(asking, now)
     if question_open or not (is_quiet or _is_let_go(asking)):
         return None
-    word = _unasked(conn, member_id, _with_hidden(conn, member_id, words, text), now)
+    candidates = family.can_be_ordinary(conn, member_id, _with_hidden(conn, member_id, words, text))
+    word = _unasked(conn, member_id, candidates, now)
     if word is not None:
         _put(conn, member_id, None, word.id, now)
         memory.set_marker(conn, f"asked-{member_id}-{word.id}", _today(now).isoformat())

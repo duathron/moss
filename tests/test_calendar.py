@@ -1,0 +1,462 @@
+"""Part V11, task 1: what moss reads from the calendars, who sees it, and what never leaves. Rows 1 to 18 of the plan,
+from a file. The commands are the real ones; every answer is written by hand in the form of Google (Familie Muster).
+
+2027: 21 February is a Sunday; the clocks change on 28 March.
+"""
+
+import io
+import json
+import sys
+from collections.abc import Callable, Iterator
+from datetime import date, datetime, time
+from pathlib import Path
+from typing import Any
+
+import pytest
+import thinking_store
+from confirm_world import M1, M2, World
+
+from moss import briefing, calendar, lookahead, memory, notify, store, thinking
+from moss.briefing import Appointment
+from moss.lookahead import Lookahead, Thinking
+from moss.memory import Fact
+from moss.scheduler import TZ
+from moss.thinking import CalendarEntry
+
+NAMES = {"familie": "Familie Muster", "anna": "Anna", "jonas": "Jonas", "arbeit": "Arbeit"}  # id in Google: its name
+MADE_UP = "Quastenflosser"
+SUNDAY = datetime(2027, 2, 21, 17, 0, tzinfo=TZ)
+Event = dict[str, Any]
+
+
+def timed(title: str, begin: str, end: str, **more: Any) -> Event:
+    return {"summary": title, "start": {"dateTime": begin}, "end": {"dateTime": end}, "status": "confirmed"} | more
+
+
+def on(title: str, day: str, clock: str = "15:30", **more: Any) -> Event:
+    return timed(title, f"{day}T{clock}:00+01:00", f"{day}T{clock}:59+01:00", **more)
+
+
+def whole(title: str, first: str, after: str, **more: Any) -> Event:
+    """All day. `after` is the day after the last one, as Google names it."""
+    return {"summary": title, "start": {"date": first}, "end": {"date": after}, "status": "confirmed"} | more
+
+
+def never(*args: object) -> Any:
+    raise AssertionError("nobody asks Claude here")
+
+
+class Family:
+    """The store of two parents, and the file that stands for Google."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        self.w = World(tmp_path)
+        self.conn = self.w.conn
+        self.file = tmp_path / "answer.json"
+        self.events: dict[str, list[Event]] = {}
+        self.now = SUNDAY
+        self._patch, self._capsys = monkeypatch, capsys
+        monkeypatch.setattr(calendar, "wall_clock", lambda: self.now)
+
+    def answer(self) -> dict[str, Any]:
+        listed = [{"id": one, "summary": NAMES[one]} for one in self.events]
+        pages = {one: [{"items": found}] for one, found in self.events.items()}
+        return {"calendarList": [{"items": listed}], "events": pages}
+
+    def write(self, answer: object = None) -> None:
+        self.file.write_text(json.dumps(self.answer() if answer is None else answer), encoding="utf-8")
+
+    def run(self, *args: str, say: str = "ja\n") -> tuple[int, str]:
+        with self._patch.context() as m:
+            m.setattr(sys, "argv", ["moss-calendar", "--db", str(self.w.path), "--file", str(self.file), *args])
+            m.setattr(sys, "stdin", io.StringIO(say))
+            code = calendar.main()
+        seen = self._capsys.readouterr()
+        return code, seen.out + seen.err
+
+    def allow(self, source_id: str, reader: int | None) -> None:
+        self.write()
+        number = [*self.events].index(source_id) + 1
+        code, out = self.run("--allow", str(number), "--for", "both" if reader is None else str(reader))
+        assert code == 0 and out.endswith("Erlaubt.\n")
+
+    def read(self) -> int:
+        self.write()
+        return self.run("--read")[0]
+
+    def have(self, **calendars: tuple[int | None, list[Event]]) -> None:
+        """Allow these and read them: the id, who sees it, the events."""
+        self.events = {source_id: found for source_id, (_, found) in calendars.items()}
+        for source_id, (reader, _) in calendars.items():
+            self.allow(source_id, reader)
+        assert self.read() == 0
+
+    def briefing(self, when: str) -> dict[int, str]:
+        """What the round of this minute sends each parent."""
+        sent = {"local": "", "other": ""}
+
+        def send(msg: Any) -> None:
+            sent[msg.recipient.id] += msg.text
+
+        thinks = Thinking(thinking.outlook, never, thinking.choose, never, is_on=False)
+        round_ = notify.Round(self.conn, "cli", None, send, lambda member: None, thinks)
+        round_.run(int(datetime.fromisoformat(when).replace(tzinfo=TZ).timestamp()))
+        return {M1: sent["local"], M2: sent["other"]}
+
+    def rows(self) -> list[tuple[str, str | None, str | None, str]]:
+        return self.conn.execute("SELECT day, last_day, at, title FROM appointment ORDER BY day, at, title").fetchall()
+
+    def titles(self) -> list[str]:
+        return [row[3] for row in self.rows()]
+
+    def in_file(self, text: str) -> bool:
+        """Do the bytes of the database, or of what lies beside it, hold this text?"""
+        files = [p for p in self.w.path.parent.iterdir() if p.name.startswith(self.w.path.name)]
+        assert self.w.path in files
+        return any(text.encode() in p.read_bytes() for p in files)
+
+
+@pytest.fixture
+def family(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Iterator[Family]:
+    made = Family(tmp_path, monkeypatch, capsys)
+    yield made
+    made.w.close()
+
+
+# ---- the briefings -----------------------------------------------------------------------------------------------
+
+
+def test_1_today_stands_in_the_morning(family: Family) -> None:
+    family.have(familie=(None, [on("Elterngespräch", "2027-02-22"), on("Waldtag", "2027-02-23")]))
+    text = "Guten Morgen. Heute, Mo 22.02.:\nTermin: 15:30 „Elterngespräch“"
+    assert family.briefing("2027-02-22 06:45") == {M1: text, M2: text}
+    assert "Elterngespräch" not in family.briefing("2027-02-23 06:45")[M1]
+
+
+def test_2_next_week_stands_in_the_sunday_with_day_and_time(family: Family) -> None:
+    family.have(familie=(None, [on("Elterngespräch", "2027-02-24"), on("Zoo", "2027-03-01")]))
+    assert "Diese Woche:\nMi 24.02. 15:30 „Elterngespräch“\n\n" in family.briefing("2027-02-21 18:00")[M1]
+
+
+def test_3_a_calendar_nobody_allowed_is_nowhere(family: Family) -> None:
+    family.have(familie=(None, [on("Elterngespräch", "2027-02-22")]))
+    family.events["arbeit"] = [on(MADE_UP, "2027-02-22")]
+    assert family.read() == 0
+    assert family.in_file("Elterngespräch")
+    assert not any(family.in_file(text) for text in (MADE_UP, "arbeit", "Arbeit"))
+    family.allow("arbeit", None)  # null control
+    assert family.read() == 0
+    assert family.in_file(MADE_UP) and MADE_UP in family.briefing("2027-02-21 18:00")[M1]
+
+
+def test_4_a_new_calendar_waits_for_a_yes_and_the_numbers_stay(family: Family) -> None:
+    family.events = {"familie": [on("Waldtag", "2027-02-22")], "anna": [on("Friseur", "2027-02-22")]}
+    family.write()
+    for say in ("nein\n", "\n", "", "jaja\n"):
+        code, out = family.run("--allow", "2", "--for", "both", say=say)
+        assert code == 0 and out.endswith("Nichts geändert.\n")
+        assert out.startswith("2 „Anna“, für beide\nDiesen Kalender lesen? Arbeitskalender bitte nicht.")
+    assert family.read() == 0 and family.rows() == []
+    family.allow("anna", M1)
+    lines = "1 „Familie Muster“: wird nicht gelesen\n2 „Anna“: nur für Mitglied 7351, zuletzt gelesen: noch nie\n"
+    assert family.run("--show") == (0, lines)
+    assert family.read() == 0 and family.titles() == ["Friseur"]
+    family.events = {"jonas": [], "familie": []}  # a new one stands first, and Anna's is no longer shared
+    family.write()
+    heads = [line.split(":")[0] for line in family.run("--show")[1].splitlines()]
+    assert heads == ["1 „Jonas“", "2 nicht mehr geteilt", "3 „Familie Muster“"]
+
+
+def test_4_only_an_active_parent_can_be_the_reader(family: Family) -> None:
+    family.events = {"familie": []}
+    family.write()
+    family.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    for number, reader in (("1", str(M2)), ("1", "99"), ("5", "both")):
+        assert family.run("--allow", number, "--for", reader)[0] == 4
+    assert store.calendars(family.conn) == ()
+
+
+@pytest.mark.parametrize("reader", [M1, None])
+def test_5_what_is_for_one_parent_leaves_no_trace_for_the_other(family: Family, reader: int | None) -> None:
+    events = [on(MADE_UP, "2027-02-22"), whole("Zahnarzt", "2027-02-23", "2027-02-24")]
+    family.have(anna=(reader, events))
+    week = family.briefing("2027-02-21 18:00")
+    morning = family.briefing("2027-02-22 06:45")
+    assert MADE_UP in week[M1] and MADE_UP in morning[M1]
+    if reader is None:  # null control
+        assert MADE_UP in week[M2] and MADE_UP in morning[M2]
+        return
+    assert week[M2] == (
+        "Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\n"
+        "Neue Ideen fehlen, Claude ist nicht eingeschaltet.\n\n" + briefing.USEFUL_TEXT
+    )
+    assert morning[M2] == ""
+
+
+# ---- what both know of, and what goes to Claude ------------------------------------------------------------------
+
+
+def shared(family: Family) -> list[CalendarEntry]:
+    return list(lookahead._calendar(family.conn, family.now.date()))
+
+
+def test_7_the_same_in_both_own_calendars_is_shared_and_stands_there_once(family: Family) -> None:
+    same = on("Konzert", "2027-02-23")
+    family.have(
+        anna=(M1, [same, on("Fest", "2027-02-24"), whole("Reise", "2027-02-25", "2027-02-27")]),
+        jonas=(M2, [same, on("Feier", "2027-02-24"), whole("Reise", "2027-02-25", "2027-02-28")]),
+    )
+    # another title, or another last day, is another appointment
+    assert shared(family) == [CalendarEntry(date(2027, 2, 23), None, "Konzert")]
+    for text in family.briefing("2027-02-21 18:00").values():
+        assert text.count("Di 23.02. 15:30 „Konzert“") == 1
+
+
+def test_7_twice_for_one_parent_is_not_shared(family: Family) -> None:
+    family.have(anna=(M1, [on("Konzert", "2027-02-23")]), arbeit=(M1, [on("Konzert", "2027-02-23")]))
+    assert shared(family) == []
+    found = briefing.appointments(family.conn, M1, date(2027, 2, 23), date(2027, 2, 23))
+    assert [(a.title, a.at) for a in found] == [("Konzert", time(15, 30))]
+
+
+@pytest.fixture
+def ask(family: Family, monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
+    """The whole outlook with the real filter: the texts that would go to Claude. The day is 15 January 2027."""
+    fake = thinking_store.put_in_place(monkeypatch)
+    family.now = datetime.combine(thinking_store.TODAY, time(17), TZ)
+    now, door = int(family.now.timestamp()), thinking_store.DOOR
+    thinks = Thinking(
+        thinking.outlook,
+        lambda conn, block, entries, now: thinking.judge(conn, door, block, entries, now),
+        thinking.choose,
+        lambda conn, pick, entries, now: thinking.think_pick(conn, door, pick, entries, now),
+    )
+
+    def run() -> str:
+        fake.sent.clear()
+        # without a verdict everything needs work, so the calls about single appointments leave too; they fail
+        fake.answers[:] = [{"urteile": [], "ideen": []}, "net", "net", "net"]
+        ahead = Lookahead(thinks, family.now.date())
+        ahead.begin(family.conn, now)
+        while not ahead.is_over:
+            ahead.step(family.conn, now)
+        assert len(fake.sent) >= 2
+        return "\n".join(text for one in fake.sent for text in one.texts)
+
+    return run
+
+
+@pytest.mark.parametrize("both_active", [True, False])
+def test_6_the_own_calendar_never_goes_to_claude(family: Family, ask: Callable[[], str], both_active: bool) -> None:
+    own = [on("Klassentreffen", "2027-01-30"), on("Friseur", "2027-01-19")]
+    family.have(anna=(M1, own), familie=(None, [on("Laternenfest", "2027-02-03")]))
+    if not both_active:
+        family.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    text = ask()
+    assert "Laternenfest" in text and "Klassentreffen" not in text and "Friseur" not in text
+    family.allow("anna", None)  # null control
+    assert "Klassentreffen" in ask()
+
+
+def test_6_the_own_calendar_of_a_parent_who_left_shares_nothing(family: Family) -> None:
+    same = [on("Konzert", "2027-02-23")]
+    family.have(anna=(M1, same), jonas=(M2, same))
+    assert len(shared(family)) == 1
+    family.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    assert shared(family) == []
+
+
+def test_8_and_9_several_days(family: Family, ask: Callable[[], str]) -> None:
+    kita, wood = whole("Kita zu", "2027-01-18", "2027-01-21"), whole("Waldtag", "2027-01-19", "2027-01-20")
+    family.have(familie=(None, [kita, wood]))
+    assert family.rows()[0] == ("2027-01-18", "2027-01-20", None, "Kita zu")
+    assert ask().count("Termin: Kita zu, Montag, 18.01.2027 bis Mittwoch, 20.01.2027") >= 1
+    week = family.briefing("2027-01-17 18:00")[M1]
+    assert "Mo 18.01. „Kita zu“, bis Mi 20.01.\nDi 19.01. „Waldtag“\n" in week
+    mornings = [family.briefing(f"2027-01-{day} 06:45")[M1] for day in (18, 19, 20)]
+    assert mornings == [
+        "Guten Morgen. Heute, Mo 18.01.:\nTermin: „Kita zu“, bis Mi 20.01.",
+        "Guten Morgen. Heute, Di 19.01.:\nTermin: „Waldtag“",
+        "",
+    ]
+
+
+def test_8_the_week_names_what_still_runs(family: Family) -> None:
+    away, over = whole("Ferien", "2027-02-15", "2027-02-24"), whole("Fasching", "2027-02-15", "2027-02-22")
+    family.have(familie=(None, [away, over]))
+    text = family.briefing("2027-02-21 18:00")[M1]
+    assert "Diese Woche:\nMo 15.02. „Ferien“, bis Di 23.02.\n" in text and "Fasching" not in text
+
+
+@pytest.mark.parametrize(
+    ("begin", "end", "row"),
+    [
+        ("2027-02-22T23:30:00Z", "2027-02-23T00:30:00Z", ("2027-02-23", None, "00:30")),
+        ("2027-02-22T22:30:00Z", "2027-02-22T22:45:00Z", ("2027-02-22", None, "23:30")),
+        ("2027-03-28T00:30:00Z", "2027-03-28T01:30:00Z", ("2027-03-28", None, "01:30")),
+        ("2027-03-28T01:30:00Z", "2027-03-28T02:30:00Z", ("2027-03-28", None, "03:30")),
+        ("2027-03-28T22:30:00Z", "2027-03-28T23:00:00Z", ("2027-03-29", None, "00:30")),
+        ("2027-02-20T20:00:00+01:00", "2027-02-21T01:00:00+01:00", ("2027-02-20", None, "20:00")),  # a party
+        ("2027-02-22T08:00:00+01:00", "2027-02-26T14:00:00+01:00", ("2027-02-22", "2027-02-26", "08:00")),  # a journey
+        ("2027-02-22T00:00:00+01:00", "2027-02-24T00:00:00+01:00", ("2027-02-22", "2027-02-23", "00:00")),
+    ],
+)
+def test_10_the_day_is_the_one_in_berlin(family: Family, begin: str, end: str, row: tuple[str, ...]) -> None:
+    family.have(familie=(None, [timed("Fest", begin, end)]))
+    assert family.rows() == [(*row, "Fest")]
+
+
+def test_11_only_placeholders_leave_and_the_word_is_asked(family: Family, ask: Callable[[], str]) -> None:
+    fact = Fact("person", "Mika Muster", role="child")
+    child = memory.propose(family.conn, fact, created_by=M1, private=False, health=False, now=0)
+    assert child is not None
+    memory.activate(family.conn, M1, child, 0)
+    family.have(familie=(None, [on("Ausflug mit Mika und Brömmelix", "2027-01-30")]))
+    text = ask()
+    assert "Ausflug mit" in text and "Mika" not in text and "Brömmelix" not in text
+    [word] = memory.entries(family.conn, M1, "word", "proposed")
+    assert f"{word.id} „Brömmelix“" in family.briefing("2027-01-17 18:00")[M1]
+
+
+def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Callable[[], str]) -> None:
+    family.have(familie=(None, [on("Kinderarzt Mika", "2027-01-19"), on("Laternenfest", "2027-01-20")]))
+    text = ask()
+    assert "Laternenfest" in text and "arzt" not in text.casefold()
+    week = family.briefing("2027-01-17 18:00")[M1]
+    assert "denkt bitte auch daran:\n„Kinderarzt Mika“, Di 19.01.\n" in week
+
+
+# ---- what is not stored, and what goes again ---------------------------------------------------------------------
+
+
+def test_13_private_and_the_kinds_that_are_no_appointment(family: Family) -> None:
+    outside = [{"visibility": "private"}, {"visibility": "confidential"}, {"status": "cancelled"}]
+    outside += [{"eventType": kind} for kind in ("focusTime", "outOfOffice", "workingLocation", "somethingNew")]
+    inside = [{}, {"visibility": "public"}, {"eventType": "birthday"}, {"eventType": "fromGmail"}]
+    events = [on(f"{MADE_UP} {n}", "2027-02-22", **more) for n, more in enumerate(outside)]
+    events += [on(f"Termin {n}", "2027-02-22", **more) for n, more in enumerate(inside)]
+    family.have(familie=(None, [*events, {"id": "x", "status": "cancelled"}]))
+    assert family.titles() == [f"Termin {n}" for n in range(4)]
+    assert not family.in_file(MADE_UP)
+
+
+def test_14_description_place_and_guests_are_not_stored(family: Family) -> None:
+    more = {"description": f"{MADE_UP} eins", "location": f"{MADE_UP} zwei"}
+    guests = [{"displayName": f"{MADE_UP} drei"}]
+    family.have(familie=(None, [on("Elterngespräch", "2027-02-22", attendees=guests, **more)]))
+    assert family.in_file("Elterngespräch") and not family.in_file(MADE_UP)
+
+
+def test_15_what_was_deleted_goes_with_the_next_run(family: Family) -> None:
+    many = [on(f"{MADE_UP} {n}", "2027-02-22") for n in range(300)]
+    family.have(familie=(None, [*many, on("Waldtag", "2027-02-23")]))
+    assert family.in_file(MADE_UP)
+    del family.events["familie"][:300]
+    assert family.read() == 0
+    assert family.titles() == ["Waldtag"]
+    assert family.in_file("Waldtag") and not family.in_file(MADE_UP)
+
+
+def test_16_forget_removes_one_calendar_at_once(family: Family) -> None:
+    family.have(familie=(None, [on("Waldtag", "2027-02-23")]), anna=(M1, [on(MADE_UP, "2027-02-22")]))
+    family.file.rename(family.file.with_name("away"))  # it works without the source
+    assert family.in_file(MADE_UP)
+    assert family.run("--forget", "2") == (0, "Kalender 2: vergessen, mit allen Terminen\n")
+    assert family.titles() == ["Waldtag"] and [one.id for one in store.calendars(family.conn)] == [1]
+    assert not family.in_file(MADE_UP)
+    assert family.run("--forget", "2")[0] == 4
+
+
+def test_16_a_run_that_began_before_a_forget_stores_nothing(family: Family) -> None:
+    """Its number may belong to another calendar by now, for another reader."""
+    family.have(anna=(M1, [on("Friseur", "2027-02-22")]))
+    [old] = store.calendars(family.conn)
+    assert store.forget_calendar(family.conn, old.id)
+    store.allow_calendar(family.conn, old.id, "familie", None)
+    store.replace_appointments(family.conn, old, [("2027-02-22", None, None, "Friseur")], 5)
+    store.set_calendar_problem(family.conn, old, "unreadable")
+    [new] = store.calendars(family.conn)
+    assert family.rows() == [] and (new.read_at, new.problem) == (None, None)
+
+
+GOOD = on("Zoo", "2027-02-25")
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [{"items": [GOOD], "nextPageToken": "2"}],  # the second page never came
+        [{"items": [GOOD]}, {"error": {"code": 500}}],
+        [{"items": [GOOD, "x"]}],
+        [{"items": [GOOD, {"summary": MADE_UP, "status": "confirmed"}]}],
+        [{"items": [GOOD, timed(MADE_UP, "2027-02-25T10:00:00", "2027-02-25T11:00:00")]}],  # without a time zone
+        [{"items": [GOOD, timed(MADE_UP, "9999-12-31T23:59:00-10:00", "9999-12-31T23:59:00-10:00")]}],
+        [{"items": [GOOD, GOOD | {"summary": 5}]}],
+        [],
+        7,
+        None,
+    ],
+)
+def test_17_a_broken_answer_leaves_what_was_there(family: Family, pages: object) -> None:
+    family.have(familie=(None, [on("Waldtag", "2027-02-23")]), anna=(M1, [on("Friseur", "2027-02-22")]))
+    family.events["anna"] = [on("Kino", "2027-02-22")]
+    answer = family.answer()
+    answer["events"]["familie"] = pages
+    family.write(answer)
+    assert family.run("--read") == (4, "Kalender 1: nicht lesbar, der alte Stand bleibt\nKalender 2: 1 Termine\n")
+    assert family.titles() == ["Kino", "Waldtag"]  # the other calendar is not held up
+    assert [one.problem for one in store.calendars(family.conn)] == ["unreadable", None]
+    answer["events"]["familie"] = [{"items": [GOOD], "nextPageToken": "2"}, {"items": [on("Ausflug", "2027-02-26")]}]
+    family.write(answer)
+    assert family.run("--read")[0] == 0  # null control: two whole pages
+    assert family.titles() == ["Kino", "Zoo", "Ausflug"]
+    assert [one.problem for one in store.calendars(family.conn)] == [None, None]
+
+
+@pytest.mark.parametrize("data", [b"", b"{", b"[]", b"\xff", b"[" * 200_000])
+def test_17_a_broken_file_leaves_what_was_there(family: Family, data: bytes) -> None:
+    family.have(familie=(None, [on("Waldtag", "2027-02-23")]))
+    family.file.write_bytes(data)
+    assert family.run("--read")[0] == 4 and family.titles() == ["Waldtag"]
+    assert family.run("--show") == (4, "moss-calendar: Die Kalenderdatei lässt sich nicht lesen.\n")
+
+
+def test_17_a_file_that_is_too_large_leaves_what_was_there(family: Family) -> None:
+    family.have(familie=(None, [on("Waldtag", "2027-02-23")]))
+    family.events["familie"] = [GOOD]
+    data = json.dumps(family.answer()).encode()
+    family.file.write_bytes(data.ljust(calendar.MAX_BYTES + 1))
+    assert family.run("--read")[0] == 4 and family.titles() == ["Waldtag"]
+    family.file.write_bytes(data.ljust(calendar.MAX_BYTES))  # null control
+    assert family.run("--read")[0] == 0 and family.titles() == ["Zoo"]
+
+
+@pytest.mark.parametrize(
+    ("summary", "title"),
+    [
+        ("Elterngespräch um 8 – Raum 2", "Elterngespräch um 8 – Raum 2"),
+        ("", "Termin ohne Titel"),
+        ("\u200b\x07 \n", "Termin ohne Titel"),
+        ("Fest\x1b[2J\nam\u202e See\ud800", "Fest[2J am See"),
+        ("x" * 5000, "x" * 100),
+    ],
+)
+def test_18_odd_titles(family: Family, summary: str, title: str) -> None:
+    without = {key: value for key, value in GOOD.items() if key != "summary"}
+    family.have(familie=(None, [on(summary, "2027-02-22"), without]))
+    assert family.titles() == [title, "Termin ohne Titel"]
+    assert f"Termin: 15:30 „{title}“" in family.briefing("2027-02-22 06:45")[M1]
+
+
+def test_the_output_of_a_run_has_numbers_only(family: Family) -> None:
+    family.have(familie=(None, [on(MADE_UP, "2027-02-22")]))
+    assert family.run("--read") == (0, "Kalender 1: 1 Termine\n")
+    assert "familie" not in repr(store.calendars(family.conn))
+    assert MADE_UP not in repr(Appointment(date(2027, 2, 22), MADE_UP))
+
+
+def test_only_half_a_year_back_and_eight_weeks_ahead(family: Family) -> None:
+    days = (("2026-08-21", "2026-08-22"), ("2026-08-22", "2026-08-23"))
+    days += (("2027-04-18", "2027-04-19"), ("2027-04-19", "2027-04-20"))
+    family.have(familie=(None, [whole("Kurs", *pair) for pair in days]))
+    assert [row[0] for row in family.rows()] == ["2026-08-22", "2027-04-18"]

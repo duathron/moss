@@ -3,7 +3,8 @@
 A local family assistant for a Raspberry Pi 5 (4 GB). It lowers the everyday mental load of a family:
 reminders that ask for an acknowledgement, a morning briefing, and appointments over a messenger channel.
 
-Status: it runs in a terminal, with invented data only. No calendar and no messenger yet.
+Status: it runs in a terminal, with invented data only. It reads calendars from a file, not from Google yet. No
+messenger yet.
 
 ## Try it
 
@@ -42,6 +43,41 @@ uv run python scripts/week_replay.py
 ```
 
 For a second try take a new folder, for example `D=~/moss-probe-2`, and begin at `mkdir`.
+
+### Appointments in the briefing
+
+`scripts/calendar_muster.json` has three invented calendars in the form of Google's answer: the family, Anna's own and
+her work. A folder of its own again, with you as member 1:
+
+```sh
+D=~/moss-probe-calendar
+mkdir -m 700 "$D"
+printf 'local\n' | uv run python -m moss.admin --db "$D/moss.db" add-member --channel cli --role parent
+printf 'jonas\n' | uv run python -m moss.admin --db "$D/moss.db" add-member --channel cli --role parent
+```
+
+Nothing is read before you allow it. Look at the list, allow the family for both and Anna's calendar only for member 1
+(answer each question with `ja`), and read. The appointments are in February 2027, so the clock is set to that time:
+
+```sh
+uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --show
+uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --allow 1 --for both
+uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --allow 2 --for 1
+uv run python tests/run_at.py "2027-02-21 17:00" calendar --db "$D/moss.db" --file scripts/calendar_muster.json --read
+```
+
+The Sunday evening and the Monday morning, each ended with Ctrl-D. Nothing from the calendar "Arbeit" is there:
+
+```sh
+uv run python tests/run_at.py "2027-02-21 18:00" --channel cli --db "$D/moss.db"
+uv run python tests/run_at.py "2027-02-22 06:45" --channel cli --db "$D/moss.db"
+```
+
+`--forget 2` removes Anna's calendar with all its appointments at once:
+
+```sh
+uv run python -m moss.calendar --db "$D/moss.db" --forget 2
+```
 
 ## Principles
 

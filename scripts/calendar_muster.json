@@ -1,0 +1,327 @@
+{
+ "calendarList": [
+  {
+   "kind": "calendar#calendarList",
+   "items": [
+    {
+     "kind": "calendar#calendarListEntry",
+     "id": "familie-muster",
+     "summary": "Familie Muster",
+     "timeZone": "Europe/Berlin",
+     "accessRole": "reader"
+    },
+    {
+     "kind": "calendar#calendarListEntry",
+     "id": "anna-muster",
+     "summary": "Anna",
+     "timeZone": "Europe/Berlin",
+     "accessRole": "reader"
+    },
+    {
+     "kind": "calendar#calendarListEntry",
+     "id": "arbeit-anna",
+     "summary": "Arbeit",
+     "timeZone": "Europe/Berlin",
+     "accessRole": "reader"
+    }
+   ]
+  }
+ ],
+ "events": {
+  "familie-muster": [
+   {
+    "kind": "calendar#events",
+    "summary": "Familie Muster",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "reader",
+    "items": [
+     {
+      "kind": "calendar#event",
+      "id": "muster001",
+      "status": "confirmed",
+      "summary": "Elterngespräch",
+      "start": {
+       "dateTime": "2027-02-22T15:30:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-22T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default",
+      "description": "Bitte die Mappe von Mika mitbringen",
+      "location": "Kita, Raum 2",
+      "attendees": [
+       {
+        "displayName": "Frau Beispiel",
+        "responseStatus": "accepted"
+       }
+      ]
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster002",
+      "status": "confirmed",
+      "summary": "Kinderarzt Mika",
+      "start": {
+       "dateTime": "2027-02-23T09:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-23T09:30:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster003",
+      "status": "confirmed",
+      "summary": "Kita zu",
+      "start": {
+       "date": "2027-02-24"
+      },
+      "end": {
+       "date": "2027-02-27"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster004",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-01-28T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-01-28T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster005",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-02-04T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-04T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster006",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-02-11T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-11T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster007",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-02-18T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-18T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster008",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-02-25T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-25T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster009",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-03-04T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-03-04T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster010",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-03-11T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-03-11T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster011",
+      "status": "confirmed",
+      "summary": "Turnen Mika",
+      "start": {
+       "dateTime": "2027-03-18T16:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-03-18T17:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster012",
+      "status": "confirmed",
+      "summary": "Überraschung",
+      "start": {
+       "dateTime": "2027-02-25T20:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-25T21:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default",
+      "visibility": "private"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster900",
+      "status": "cancelled"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster013",
+      "status": "confirmed",
+      "summary": "Frühlingsfest",
+      "start": {
+       "date": "2027-03-20"
+      },
+      "end": {
+       "date": "2027-03-21"
+      },
+      "eventType": "default"
+     }
+    ]
+   }
+  ],
+  "anna-muster": [
+   {
+    "kind": "calendar#events",
+    "summary": "Anna",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "reader",
+    "items": [
+     {
+      "kind": "calendar#event",
+      "id": "muster014",
+      "status": "confirmed",
+      "summary": "Friseur",
+      "start": {
+       "dateTime": "2027-02-22T18:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-22T19:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster015",
+      "status": "confirmed",
+      "summary": "Klassentreffen",
+      "start": {
+       "dateTime": "2027-03-13T19:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-03-13T23:30:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     }
+    ]
+   }
+  ],
+  "arbeit-anna": [
+   {
+    "kind": "calendar#events",
+    "summary": "Arbeit",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "reader",
+    "items": [
+     {
+      "kind": "calendar#event",
+      "id": "muster016",
+      "status": "confirmed",
+      "summary": "Budgetrunde",
+      "start": {
+       "dateTime": "2027-02-22T10:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-22T11:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "default"
+     },
+     {
+      "kind": "calendar#event",
+      "id": "muster017",
+      "status": "confirmed",
+      "summary": "Konzept schreiben",
+      "start": {
+       "dateTime": "2027-02-23T10:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "end": {
+       "dateTime": "2027-02-23T12:00:00+01:00",
+       "timeZone": "Europe/Berlin"
+      },
+      "eventType": "focusTime"
+     }
+    ]
+   }
+  ]
+ }
+}

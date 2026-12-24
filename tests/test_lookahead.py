@@ -15,8 +15,8 @@ from confirm_world import M1, M2, World, put_row
 from test_agenda import at, d, idea, propose
 from test_notify import WEEK, Live
 
-from moss import briefing, memory, scheduler, state, thinking
-from moss.briefing import GAP_TEXTS, Appointment
+from moss import memory, scheduler, state, store, thinking
+from moss.briefing import GAP_TEXTS
 from moss.lookahead import Thinking
 from moss.scheduler import TZ, outlook_due
 from moss.thinking import Block, Event, Judged, Leftover, Result
@@ -83,18 +83,14 @@ def live(world: World) -> Live:
 
 
 @pytest.fixture
-def dates(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """What the calendar has, as part V11 will give it: (title, day) for both, or for one parent."""
-    found: dict[int, list[Appointment]] = {M1: [], M2: []}
-
-    def appointments(conn: Any, member: int, first: date, last: date) -> tuple[Appointment, ...]:
-        return tuple(a for a in found[member] if first <= a.day <= last)
-
-    monkeypatch.setattr(briefing, "appointments", appointments)
+def dates(live: Live) -> Callable[..., None]:
+    """What the calendar has: (title, day) in one for both, or in the own one of this parent."""
 
     def put(*entries: tuple[str, str], only: int | None = None) -> None:
-        for member in (M1, M2) if only is None else (only,):
-            found[member] += [Appointment(d(day), title) for title, day in entries]
+        conn, number = live.w.conn, only or 1
+        store.allow_calendar(conn, number, f"calendar-{number}", only)
+        rows = [(number, d(day).isoformat(), title) for title, day in entries]
+        conn.executemany("INSERT INTO appointment (calendar_id, day, title) VALUES (?, ?, ?)", rows)
 
     return put
 

@@ -203,7 +203,8 @@ class Round:
             return
         try:
             items = agenda.daily(self._conn, member, today, last_daily=last)
-            dates = briefing.appointments(self._conn, member, today, today)
+            # what takes several days is told on the first morning only
+            dates = [a for a in briefing.appointments(self._conn, member, today, today) if a.day == today]
             text = briefing.daily_text(self._conn, member, items, today, appointments=dates)
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)

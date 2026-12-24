@@ -38,11 +38,9 @@ class Thinking(NamedTuple):
 
 
 def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
-    """What every active parent has in the calendar: a proposal for both must not come from a date only one can see."""
-    members = [row[0] for row in conn.execute("SELECT id FROM member WHERE active = 1 ORDER BY id")]
-    each = [briefing.appointments(conn, member, today - HALF_YEAR, today + AHEAD) for member in members]
-    both = [found for found in (each[0] if each else ()) if all(found in others for others in each)]
-    return tuple(CalendarEntry(found.day, None, found.title) for found in both)
+    """Only what both parents know of: what one of them has alone never goes to Claude."""
+    found = briefing.shared_appointments(conn, today - HALF_YEAR, today + AHEAD)
+    return tuple(CalendarEntry(one.day, one.last_day, one.title) for one in found)
 
 
 class Lookahead:

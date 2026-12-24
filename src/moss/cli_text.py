@@ -75,6 +75,13 @@ DAMAGED_TEXT = (
 
 ASK_TEXT = "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
 SAVED_TEXT = "Gespeichert: „{text}“. Ich erinnere dich am {when}."
+# To an answer that was sent before the question (Signal): nothing happens, the question stays open.
+BEFORE_QUESTION_TEXT = "Das kam vor meiner Frage. Bitte antworte noch einmal."
+BEFORE_ALARM_TEXT = "Das kam vor meiner Erinnerung {text}. Meinst du die, antworte noch einmal."
+CROSSED_QUESTION_TEXT = "{text} kam vor meiner Frage. Beantworte bitte erst die, dann schick das noch einmal."
+CROSSED_TEXT = "{text} kam vor meiner letzten Nachricht. Lies sie bitte erst, dann schick das noch einmal."
+STILL_ASKED_TEXT = "Meine Frage ist noch offen."
+BEFORE_ANSWER_TEXT = "Das kam vor meiner letzten Antwort. Offen ist noch {text}: Meinst du die, antworte noch einmal."
 DISCARDED_TEXT = "Verworfen. Es wurde nichts gespeichert."
 EXPIRED_TEXT = "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
 PAST_TEXT = "Der Zeitpunkt ist schon vorbei. Es wurde nichts gespeichert."

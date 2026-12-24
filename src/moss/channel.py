@@ -21,8 +21,11 @@ class Sender:
 
 @dataclass(frozen=True)
 class Inbound:
+    """`sent_at`: when the server of the messenger got it, in Unix seconds. None: it was typed just now."""
+
     sender: Sender
     text: str = field(repr=False)
+    sent_at: int | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)

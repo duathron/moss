@@ -24,15 +24,20 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from types import MappingProxyType
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    BEFORE_ALARM_TEXT,
+    BEFORE_ANSWER_TEXT,
+    BEFORE_QUESTION_TEXT,
     CHANGE_REJECTED_TEXT,
     CLAUDE_NOTICE,
+    CROSSED_QUESTION_TEXT,
+    CROSSED_TEXT,
     DAMAGED_TEXT,
     DISCARDED_TEXT,
     DOWN_TEXT,
@@ -72,14 +77,19 @@ from moss.cli_text import (
     STEP_NUMBER_TEXT,
     STEP_PAST_TEXT,
     STEP_TEXTS,
+    STILL_ASKED_TEXT,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
     WELCOME_TEXT,
+    quote,
 )
 from moss.parse import Unclear, snooze
 from moss.privacy import Name
 from moss.scheduler import TZ
 from moss.visible import one_form
+
+if TYPE_CHECKING:
+    from moss.late import Knew
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +106,7 @@ ALARM_TEXTS: Final = {
     "past": PAST_TEXT,
     "failed": FAILED_TEXT,
 }
+NAMED: Final = 60  # so many characters of a message stand in a reply that names it
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
 # What a parent reads if nobody understood the message, by the one reason of `brain` (plan V4, D7). A question for the
@@ -330,6 +341,44 @@ def _new_text(
     return *_understood_text(conn, member_id, text, now, engine, send_now, first), False
 
 
+def is_bare_answer(text: str) -> bool:
+    """Only a yes, a no or a receipt, and nothing beside it."""
+    return text.strip() in confirm.YES | confirm.NO or state.command(one_form(text)) == "done"
+
+
+def _named(text: str) -> str:
+    """A message of the parent in a reply to it, by its beginning if it is long."""
+    line = " ".join(text.split())
+    return quote(line if len(line) <= NAMED else f"{line[:NAMED]}…")
+
+
+def _crossed_text(conn: sqlite3.Connection, member_id: int, typed: str, now: datetime, knew: Knew) -> str | None:
+    """The one place for a message that has crossed a text of moss. None: it means what it means in the terminal.
+
+    It is no answer to what its writer could not know, and it lets no question go that waits. A receipt settles what
+    its writer could know, if that is clear. Everything else is not done, and the reply asks for it again.
+    What a warning or the questions of a plan have left in memory is judged in `chat_plans.heard`, by the same `knew`.
+    """
+    text, now_ts = one_form(typed), int(now.timestamp())
+    asked = (*confirm.asked_at(conn, member_id, now_ts), *chat_facts.asked_at(conn, member_id, now_ts))
+    is_unread = not all(map(knew.text, asked))
+    done, later = state.command(text) == "done", snooze(text, now)
+    is_ok = state.normalize(text) in ("ok", "okay")
+    if (done or isinstance(later, datetime)) and not (is_ok and chat_plans.takes_ok(member_id, now_ts, knew.text)):
+        found = receipt.meant(conn, member_id, now_ts, knew)
+        if found is not None and found.reminder_id is None:
+            return (BEFORE_ANSWER_TEXT if found.was_out else BEFORE_ALARM_TEXT).format(text=quote(found.newest))
+        if found is not None and (is_unread or not found.is_newest):
+            kind, until = ("later", int(later.timestamp())) if isinstance(later, datetime) else ("done", None)
+            settled = settled_text(receipt.settle(conn, member_id, kind, now_ts, until, only=found.reminder_id))
+            return f"{settled}\n{STILL_ASKED_TEXT}" if asked else settled
+    if is_unread:
+        is_bare = typed.strip() in confirm.YES | confirm.NO
+        return BEFORE_QUESTION_TEXT if is_bare else CROSSED_QUESTION_TEXT.format(text=_named(text))
+    number = confirm.yes_to(typed) or chat_plans.speaks_of(conn, member_id, text)
+    return None if number is None or knew.plan(number) else CROSSED_TEXT.format(text=_named(text))
+
+
 def respond(
     conn: sqlite3.Connection,
     member_id: int,
@@ -338,9 +387,13 @@ def respond(
     *,
     engine: brain.Engine | None = None,
     send_now: SendNow = None,
+    knew: Knew | None = None,
 ) -> list[Outbound]:
+    """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
-    chat_plans.heard(member_id, msg.text)
+    if knew is not None and (crossed := _crossed_text(conn, member_id, msg.text, now, knew)) is not None:
+        return [Outbound(msg.sender, crossed)]
+    chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)
     answered = confirm.answer(conn, member_id, msg.text, now_ts)

@@ -281,6 +281,19 @@ def _replace(
         raise
 
 
+def asked_at(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, ...]:
+    """When moss has asked what still waits for the yes or no of this member. Changes nothing."""
+    offered, question = _open(conn, member_id)
+    times = (None if offered is None else offered[2], None if question is None else question.asked_at)
+    return tuple(at for at in times if at is not None and 0 <= now - at <= TTL_SECONDS)
+
+
+def yes_to(text: str) -> int | None:
+    """The number in a `ja 14`."""
+    numbered = _NUMBERED.fullmatch(text.strip())
+    return int(numbered[2]) if numbered is not None and numbered[1] in YES else None
+
+
 def waiting(conn: sqlite3.Connection, member_id: int) -> bool:
     """Does an offer or a short question wait for the next message of this member? Changes nothing."""
     return _open(conn, member_id) != (None, None)

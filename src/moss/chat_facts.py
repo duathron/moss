@@ -1928,6 +1928,11 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
     return chat_family.after(conn, member_id, answered, now)
 
 
+def asked_at(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, ...]:
+    """When moss has put the question about the family that still waits for its answer. Changes nothing."""
+    return chat_family.asked_at(conn, member_id, now)
+
+
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None = None) -> None:
     """End the open round of questions for this member. Without an open question nothing changes.
 

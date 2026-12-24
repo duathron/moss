@@ -72,6 +72,9 @@ elif name == "cryptsetup":
             sys.exit(2)
         else:
             (world / "dev" / args[-1]).write_text(image)
+elif name == "fsck.ext4":
+    print("moss: UNEXPECTED INCONSISTENCY")
+    sys.exit(int((world / "fsck").read_text()) if is_there("fsck") else 0)
 elif name == "mkfs.ext4":
     if is_there("break-mkfs"):
         sys.exit(1)
@@ -140,7 +143,7 @@ elif name == "systemd-run":
 """
 NAMES = (
     "id useradd mountpoint mount cryptsetup mkfs.ext4 fallocate install runuser timedatectl systemctl systemd-run"
-    " apt-get journalctl free mv sync stat flock dpkg"
+    " apt-get journalctl free mv sync stat flock dpkg fsck.ext4"
 ).split()
 
 

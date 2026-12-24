@@ -23,6 +23,8 @@ import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from pi_terminal import PASTES, THROWN_AWAY, paste
+
 HERE = Path(__file__).resolve().parent.parent
 REPO = Path("/opt/moss/repo")
 UPSTREAM = Path("/opt/moss-upstream")
@@ -710,6 +712,83 @@ def restore(private: str) -> None:
     check("moss runs again after the swap", wait(is_up, 60), journal("moss-chat"))
 
 
+def pasted_key() -> None:
+    """The private key is pasted at a real terminal, through the real `sudo` with its own terminal between the two."""
+
+    def at_shell(program: str | Path, how: str) -> tuple[str, str]:
+        home = Path(tempfile.mkdtemp(prefix="shell-", dir="/tmp"))
+        return paste(home, f"sudo {program} zurueckholen", PASTES[how][1])
+
+    for how in ("Ctrl-C", "pasted twice", "a lost window"):
+        screen, history = at_shell("/usr/local/sbin/moss-dienst", how)
+        is_clean = "zurueckholen" in history and "kunstwort0" not in screen + history
+        check(f"{how}: nothing of the key reaches the shell", is_clean, (screen, history))
+        found = out("sh", "-c", f"grep -rlsI kunstwort00kunstwort00 /tmp /var/tmp /dev/shm /root {DATA}")
+        check(f"{how}: nor any file", not found, found)
+        is_over = wait(lambda: not out("pgrep", "-f", "moss-dienst zurueckholen"), 15)
+        check(f"{how}: the command has ended", is_over, out("ps", "-ef"))
+    check("nor the log", "kunstwort00kunstwort00" not in run("journalctl", "-o", "cat").stdout)
+    check("nothing was brought back", not (DATA / "daten/zurueckgeholt.db").exists())
+    source = (PI / "moss-dienst").read_text()
+    assert source.count(THROWN_AWAY) == 1
+    without = Path("/opt/moss/moss-dienst-ohne")
+    without.write_text(source.replace(THROWN_AWAY, ""))
+    without.chmod(0o755)
+    screen, history = at_shell(without, "Ctrl-C")
+    check("null: without the throwing away it does", "kunstwort" in history, (screen, history))
+
+
+def hanging_calendar() -> None:
+    """A run that hangs while it reads. The time is short here; that the shipped one is 10 minutes, systemd says."""
+    unit, db = "moss-kalender", DATA / "daten/moss.db"
+    check(
+        "a run of the calendar has a limit", show(unit, "TimeoutStartUSec") == "10min", show(unit, "TimeoutStartUSec")
+    )
+    answer, python = DATA / "kalender/answer.json", "/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s"
+    command = f"{python} -m moss.calendar --db {db} --file {answer}"
+
+    def give(*titles: str) -> None:
+        day = time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400))
+        after = time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400))
+        own = {"status": "confirmed", "organizer": {"self": True}, "start": {"date": day}, "end": {"date": after}}
+        events = [own | {"summary": title} for title in titles]
+        new = answer.with_name("answer.new")
+        listed = [{"items": [{"id": "familie", "summary": "Familie Muster"}]}]
+        new.write_text(json.dumps({"calendarList": listed, "events": {"familie": [{"items": events}]}}))
+        new.chmod(0o644)
+        new.replace(answer)
+
+    def stored() -> str:
+        code = "for row in sqlite3.connect(sys.argv[1]).execute('SELECT title FROM appointment ORDER BY title'):"
+        return " ".join(as_moss(f"{code}\n    print(row[0])", db).split())
+
+    give("Waldtag")
+    done = step("kalender", f"echo ja | {command} --allow 1 --for both && {command} --read")
+    check("the calendar is read once", done.returncode == 0 and stored() == "Waldtag", (done, stored()))
+    os.mkfifo(answer.with_name("fifo"), 0o644)
+    answer.with_name("fifo").replace(answer)
+    hangs = f"[Service]\nExecStart=\nExecStart={command} --read\nTimeoutStartSec="
+    with changed(f"{unit}.service", hangs + "infinity\n"):
+        run("systemctl", "start", "--no-block", unit)
+        time.sleep(5)
+        check("null: without a limit it hangs on", show(unit, "ActiveState") == "activating", show(unit, "ActiveState"))
+        run("systemctl", "stop", unit)
+    fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/6\nAccuracySec=100ms\n"
+    with changed(f"{unit}.service", hangs + "2\n"), changed(f"{unit}.timer", fast):
+        run("systemctl", "restart", f"{unit}.timer")
+        is_failed = wait(lambda: show(unit, "Result") == "timeout" and show(unit, "ActiveState") == "failed", 25)
+        check("a run that hangs ends by itself and counts as failed", is_failed, journal(unit))
+        check("`stand` says so", "FEHLER (timeout)" in overview("kalender"), overview("kalender"))
+        check("what was read before is still there, whole", stored() == "Waldtag", stored())
+        give("Kino", "Zoo")
+        check("the next time reads it again, by itself", wait(lambda: stored() == "Kino Zoo", 20), journal(unit))
+        run("systemctl", "stop", f"{unit}.timer", unit)
+    done = step("kalender", f"{command} --forget 1")
+    check("the calendar of this row is gone again", done.returncode == 0, done.stderr)
+    run("systemctl", "reset-failed", unit)
+    run("systemctl", "restart", f"{unit}.timer")
+
+
 def stop() -> None:
     fifo = DATA / "kalender/fifo"
     os.mkfifo(fifo)
@@ -767,8 +846,49 @@ def stop() -> None:
     moss("stopp")
 
 
+def by_hand(*command: str | Path) -> None:
+    done = run(*command, typed=f"{PASSWORD}\n")
+    assert done.returncode == 0, (command, done.stdout, done.stderr)
+
+
+def damaged_area() -> None:
+    """The folder of the database is broken, on a copy. The area is shut before and after."""
+    whole, device = IMAGE.with_name("whole.img"), Path("/dev/mapper/moss")
+    IMAGE.replace(whole)
+    by_hand("cp", "--sparse=always", whole, IMAGE)
+    try:
+        by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
+        # The state is what the kernel notes when it meets such a place: only then `-p` looks at everything.
+        for what in ("zap_block -f /daten -p 0x5a 0", "set_super_value state 2"):
+            say(f"debugfs {what}: {run('debugfs', '-w', '-R', what, device).stderr.strip()}")
+        by_hand("cryptsetup", "close", "moss")
+        done = moss("oeffnen", typed=f"{PASSWORD}\n")
+        is_said = done.returncode == 1 and "beschädigt" in done.stderr and len(done.stderr.splitlines()) == 1
+        check("a damaged area is refused with one sentence", is_said, done)
+        is_shut = not device.exists() and not os.path.ismount(DATA) and not any(DATA.iterdir())
+        check("and it is shut again, nothing runs", is_shut and show("moss.target", "ActiveState") != "active")
+        by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
+        looked = run("fsck.ext4", "-f", "-n", device)
+        check(
+            "nothing was forced: the damage is still there", bool(looked.returncode & 4), looked.stdout + looked.stderr
+        )
+        mounted = run("mount", "-o", "nodev,nosuid", device, DATA)
+        check("null: the mount alone takes it", mounted.returncode == 0, mounted.stderr)
+    finally:
+        run("umount", str(DATA))
+        run("cryptsetup", "close", "moss")
+        whole.replace(IMAGE)
+
+
 def power_cut() -> None:
     """What a restart leaves: nothing runs, the area is shut."""
+    last = DATA / "daten/last"
+    with last.open("w") as file:  # the image as it is at this moment is what a real power cut leaves
+        file.write("the last one")
+        os.fsync(file.fileno())
+    cut = IMAGE.with_name("cut.img")
+    copied = run("cp", "--sparse=always", IMAGE, cut)
+    check("the image as after a power cut", copied.returncode == 0, copied.stderr)
     done = run("umount", str(DATA))
     for name in ("moss-neu", "moss"):
         if Path("/dev/mapper", name).exists():
@@ -792,7 +912,15 @@ def power_cut() -> None:
         "nothing runs and nothing is written",
         show("moss.target", "ActiveState") != "active" and not any(DATA.iterdir()),
     )
+    damaged_area()
+    cut.replace(IMAGE)
+    by_hand("cryptsetup", "open", "--tries", "1", IMAGE, "moss")
+    features = out("dumpe2fs", "-h", "/dev/mapper/moss")
+    check("the file system was not shut in an orderly way", "needs_recovery" in features, features)
+    by_hand("cryptsetup", "close", "moss")
     moss_good("oeffnen", "oeffnen", typed=f"{PASSWORD}\n", says="moss startet")
+    check("what was written last is there", last.exists() and last.read_text() == "the last one")
+    last.unlink(missing_ok=True)
     check("everything is back", wait(is_up, 60), journal("moss-bruecke", "moss-chat"))
 
 
@@ -1043,6 +1171,8 @@ def services() -> None:
     for row in (socket_folder, who_am_i, crash, account_watch, safety_number):
         attempt(row, is_possible=comes_up())
     attempt(restore, private, is_possible=bool(private))
+    attempt(pasted_key, is_possible=bool(private))
+    attempt(hanging_calendar)
     attempt(stop)
     attempt(power_cut)
     attempt(sign_of_life, is_possible=comes_up())

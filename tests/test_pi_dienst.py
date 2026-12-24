@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from pi_bridge import GOOD_KEY
+from pi_terminal import PASTES, THROWN_AWAY, paste
 from pi_world import PI, ROOT, Pi
 from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
 
@@ -66,6 +67,40 @@ def test_a_wrong_password_is_one_sentence_and_starts_nothing(pi):
     assert done.stderr == "Das Passwort stimmt nicht. Nichts wurde gestartet.\n"
     assert not pi.calls("mount")
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
+
+
+def shut_with(pi, status):
+    """The area is shut, and the check of its file system ends like this."""
+    (pi.folder / "mounted").rename(pi.folder / "was-mounted")
+    pi.image.write_text("luks laterne-7\nfile system")
+    (pi.folder / "fsck").write_text(str(status))
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_file_system_is_checked_before_it_is_mounted(pi, status):
+    shut_with(pi, status)
+    assert "moss startet" in good(pi.run("oeffnen", typed="laterne-7\n"))
+    lines = map(json.loads, (pi.folder / "calls.jsonl").read_text().splitlines())
+    [check, mount] = [call for call in lines if call[0] in ("fsck.ext4", "mount")]
+    assert check == ["fsck.ext4", "-p", f"{pi.folder}/dev/moss"]  # `-p` never does what needs a question
+    assert mount[0] == "mount"
+
+
+@pytest.mark.parametrize("status", [2, 4, 8, 12, 127])
+def test_a_damaged_area_stays_shut(pi, status):
+    shut_with(pi, status)
+    for _ in range(2):  # it asks for the password again: nothing of the first try is left open
+        done = pi.run("oeffnen", typed="laterne-7\n")
+        assert (done.returncode, done.stdout) == (1, "")
+        assert done.stderr == (
+            "Der Datenbereich ist beschädigt oder lässt sich nicht prüfen, deshalb bleibt er zu und moss aus. "
+            'Was hilft: docs/pi.md, "The data area is damaged".\n'
+        )
+        assert not (pi.folder / "dev/moss").exists()
+    assert not pi.calls("mount")
+    assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
+    assert len(pi.calls("fsck.ext4")) == 2
+    assert "\n## The data area is damaged\n" in (ROOT / "docs/pi.md").read_text(encoding="utf-8")
 
 
 NEED_THE_AREA = (
@@ -572,6 +607,32 @@ def test_a_note_that_is_no_key_brings_nothing_back(pi):
     assert done.returncode == 1
     assert "Das war nicht der private Schlüssel." in done.stderr
     assert not (pi.data / "daten/zurueckgeholt.db").exists()
+
+
+@pytest.mark.parametrize("how", PASTES)
+def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
+    before, pieces = PASTES[how]
+    screen, history = pasted(pi, before, pieces)
+    assert "zurueckholen" in history  # the shell does write one
+    assert "kunstwort" not in screen + history
+    assert not [path for path in pi.folder.rglob("*") if path.is_file() and b"kunstwort" in path.read_bytes()]
+
+
+@pytest.mark.parametrize("how", ["Ctrl-C", "the end of the time", "pasted twice"])
+def test_null_without_the_throwing_away_it_does(pi, how):
+    script = pi.deploy / "moss-dienst"
+    source = script.read_text()
+    assert source.count(THROWN_AWAY) == 1
+    script.write_text(source.replace(THROWN_AWAY, ""))
+    before, pieces = PASTES[how]
+    assert "kunstwort" in pasted(pi, before, pieces)[1]
+
+
+def pasted(pi, before, pieces):
+    (pi.outbox / "moss-20261224T023000Z.db.gpg").write_text("x")
+    home = pi.folder / "home"
+    home.mkdir()
+    return paste(home, f"{before}{pi.deploy}/moss-dienst zurueckholen", pieces)
 
 
 def test_the_private_key_is_refused_as_the_public_one(pi):

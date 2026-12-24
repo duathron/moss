@@ -398,8 +398,11 @@ def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Call
 
 # ---- after an appointment about health ---------------------------------------------------------------------------
 
-ASK = "Gibt es einen Folgetermin? Wenn nicht, schreib einfach nichts. Sonst schreib diesen Satz mit dem Tag: "
-SENTENCE = "plane Folgetermin am …"
+ASK = (
+    "Gibt es einen Folgetermin? Wenn nicht, schreib einfach nichts. Sonst schreib diesen Satz mit dem richtigen Tag, "
+    "der hier ist nur ein Beispiel: "
+)
+SENTENCE = "plane Folgetermin Kinderarzt Mika am 10.03."
 KINDERARZT = on("Kinderarzt Mika", "2027-02-23", "09:00")
 AFTER = f"Guten Morgen. Gestern war „Kinderarzt Mika“. {ASK}{SENTENCE}"
 
@@ -415,7 +418,11 @@ def test_24_the_morning_after_asks_both_once(family: Family) -> None:
 def test_24_moss_was_off_for_two_days(family: Family) -> None:
     family.have(familie=(None, [KINDERARZT, on("Tierarzt Bello", "2027-02-25"), on("Zahnarzt", "2027-02-21")]))
     family.briefing("2027-02-22 06:45")
-    text = "Guten Morgen. Am Di 23.02. war „Kinderarzt Mika“, gestern war „Tierarzt Bello“. " + ASK + SENTENCE
+    text = (
+        "Guten Morgen. Am Di 23.02. war „Kinderarzt Mika“, gestern war „Tierarzt Bello“. "
+        + ASK
+        + "plane Folgetermin am 12.03."
+    )
     assert family.briefing("2027-02-26 06:45") == {M1: text, M2: text}  # the dentist was asked about on Monday
     assert family.briefing("2027-02-27 06:45") == {M1: "", M2: ""}
 
@@ -445,7 +452,7 @@ def test_24_only_health_with_a_time_of_day_that_is_over(family: Family, event: E
         ("2027-02-23", {"health": True}, "active", False),
         ("2027-02-23", {"health": True}, "done", False),
         ("2027-02-23", {"health": True}, "proposed", True),
-        ("2027-02-24", {"health": True}, "active", True),
+        ("2027-02-22", {"health": True}, "active", True),
         ("2027-02-23", {"health": False}, "active", True),
     ],
 )
@@ -454,7 +461,9 @@ def test_24_not_if_a_plan_for_it_asks_already(
 ) -> None:
     family.have(familie=(None, [KINDERARZT]))
     target = date.fromisoformat(day)
-    number = add(family.conn, plan("Termin", target_on=target, steps=(step("Termin", due_on=target),)), **options)
+    number = add(
+        family.conn, plan("Kinderarzt", target_on=target, steps=(step("Kinderarzt", due_on=target),)), **options
+    )
     set_status(family.conn, number, status)
     assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
 
@@ -480,8 +489,10 @@ def test_24_of_a_check_up_only_the_day_of_the_visit_counts(
     assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
 
 
-@pytest.mark.parametrize(("weeks", "asks"), [(("02-09", "02-16", "02-23", "03-02"), False), (("02-23", "03-02"), True)])
-def test_24_a_course_that_goes_on_is_not_asked_about(family: Family, weeks: tuple[str, ...], asks: bool) -> None:
+@pytest.mark.parametrize(
+    ("weeks", "asks"), [(("02-09", "02-16", "02-23", "03-02"), False), (("02-09", "02-16", "02-23"), True)]
+)
+def test_24_a_later_date_in_the_calendar_is_the_follow_up(family: Family, weeks: tuple[str, ...], asks: bool) -> None:
     family.have(familie=(None, [on("Logopädie Mika", f"2027-{day}") for day in weeks]))
     assert (ASK in family.briefing("2027-02-24 06:45")[M1]) is asks
 
@@ -490,7 +501,7 @@ def test_24_the_own_calendar_asks_only_its_reader_and_offers_a_private_plan(fami
     family.have(familie=(None, [KINDERARZT]), anna=(M1, [on("Zahnarzt", "2027-02-23")]))
     got = family.briefing("2027-02-24 06:45")
     assert got[M2] == AFTER
-    assert got[M1] == f"{AFTER}\nGestern war „Zahnarzt“. {ASK}plane privat Folgetermin am …"
+    assert got[M1] == f"{AFTER}\nGestern war „Zahnarzt“. {ASK}plane privat Folgetermin Zahnarzt am 10.03."
 
 
 def test_24_below_everything_else_of_the_morning(family: Family) -> None:
@@ -517,16 +528,16 @@ def test_24_the_sentence_of_the_question_leads_to_a_plan(
         return answer.text
 
     asked = family.briefing("2027-02-24 06:45")[M1]
-    offered = say(asked.rpartition("mit dem Tag: ")[2].replace("…", "12.3."))
+    offered = say(asked.rpartition("Beispiel: ")[2].replace("10.03.", "12.3."))
     readers = "nur für dich" if private else "für euch beide"
-    assert offered.startswith(f"{HEALTH_STAYS}\nVorschlag 1, {readers}: „Folgetermin“, Fr 12.03.\n")
+    assert offered.startswith(f"{HEALTH_STAYS}\nVorschlag 1, {readers}: „Folgetermin Kinderarzt Mika“, Fr 12.03.\n")
     assert memory.entries(family.conn, M1, "plan", "active") == ()  # nothing without a yes
     assert "Eingeplant" in say("ja 1")
     [kept] = memory.entries(family.conn, M1, "plan", "active")
     assert kept.health and kept.private is private
     assert len(memory.entries(family.conn, M2, "plan", "active")) == (0 if private else 1)
     assert fake.sent == []  # Claude was there, and nobody asked it
-    assert "Fällig: 2 „Folgetermin“" in family.briefing("2027-03-12 06:45")[M1]
+    assert "Fällig: 2 „Folgetermin Kinderarzt Mika“" in family.briefing("2027-03-12 06:45")[M1]
 
 
 def test_24_a_briefing_that_did_not_get_out_asks_the_next_morning(
@@ -538,7 +549,7 @@ def test_24_a_briefing_that_did_not_get_out_asks_the_next_morning(
         m.setattr(notify.Round, "deliver", lambda self, member, kind, number, text, at, done: done(False))
         assert family.briefing("2027-02-24 06:45") == {M1: "", M2: ""}
     text = "Guten Morgen. Heute, Do 25.02.:\nTermin: „Kita zu“, seit Mi 24.02., bis Fr 26.02.\n"
-    text += f"Am Di 23.02. war „Kinderarzt Mika“. {ASK}{SENTENCE}"
+    text += f"Am Di 23.02. war „Kinderarzt Mika“. {ASK}{SENTENCE.replace('10.', '11.')}"
     assert family.briefing("2027-02-25 06:45") == {M1: text, M2: text}
 
 

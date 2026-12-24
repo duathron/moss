@@ -14,13 +14,13 @@ from datetime import date, datetime, time, timedelta
 from typing import Final, Literal
 from zlib import crc32
 
-from moss import agenda, chat_facts, chat_plans, memory, store, thinking
+from moss import agenda, chat_facts, chat_plans, memory, store
 from moss.agenda import Item
 from moss.chat_plans import day_words
 from moss.cli_text import quote
 from moss.memory import Fact, Plan, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
-from moss.thinking import CalendarEntry, Leftover
+from moss.thinking import Leftover
 
 MAX_TITLES: Final = 5  # in a line that names only titles
 HEALTH_DAYS: Final = 14  # how far ahead the week names an appointment about health
@@ -79,39 +79,6 @@ def appointments(conn: sqlite3.Connection, member_id: int, first: date, last: da
 def shared_appointments(conn: sqlite3.Connection, first: date, last: date) -> tuple[Appointment, ...]:
     """The same, but only what both parents know of: see `store.shared_appointments`."""
     return tuple(map(_appointment, store.shared_appointments(conn, first.isoformat(), last.isoformat())))
-
-
-def visits_text(conn: sqlite3.Connection, member_id: int, since: date, today: date) -> str:
-    """The question after an appointment about health with a time of day, for those that ended since then.
-
-    Not if a plan asks already, and not for a course that goes on. The titles are judged here, on the device.
-    """
-    yesterday = today - timedelta(days=1)
-    known = appointments(conn, member_id, today - thinking.HALF_YEAR, today + thinking.AHEAD)
-    entries = [CalendarEntry(one.day, one.last_day, one.title) for one in known]
-    courses = {event.title.casefold() for event in thinking.merged(entries, today) if event.series}
-    found = [
-        one
-        for one in known
-        if one.at is not None and since <= one.end <= yesterday and one.title.casefold() not in courses
-        if chat_plans._is_health(conn, member_id, one.title, one.day)
-        if not chat_plans.asks_by_itself(conn, member_id, one.day, one.end)
-    ]
-    shared = shared_appointments(conn, since, yesterday)
-    lines = []
-    for private in ("", "privat "):  # what stands only in the own calendar is offered as a private plan
-        those = [one for one in found if (one in shared) is (private == "")]
-        if those:
-            were = [
-                f"{'gestern' if one.end == yesterday else f'am {day_words(one.end, today)}'} war {quote(one.title)}"
-                for one in those
-            ]
-            said = _titles(were)
-            command = chat_plans.typed(chat_plans.Command("plane", text=f"{private}Folgetermin am {_GAP}"))
-            ask = "Gibt es einen Folgetermin? Wenn nicht, schreib einfach nichts. "
-            ask += f"Sonst schreib diesen Satz mit dem Tag: {command}"
-            lines.append(f"{said[0].upper()}{said[1:]}. {ask}")
-    return "\n".join(lines)
 
 
 def calendar_text(conn: sqlite3.Connection, member_id: int, now: datetime) -> str:

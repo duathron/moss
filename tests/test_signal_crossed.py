@@ -395,6 +395,30 @@ def test_a_message_that_crossed_the_question_after_a_doctor_keeps_its_meaning(ch
     assert offered.startswith("Vorschlag 1, für euch beide: „Folgetermin“, Fr 12.03.")
 
 
+def test_an_answer_that_crossed_the_question_after_a_doctor_is_none_to_it(chat: Chat) -> None:
+    store.allow_calendar(chat.conn, 1, "familie", None)
+    [calendar] = store.calendars(chat.conn)
+    store.replace_appointments(chat.conn, calendar, [("2027-01-14", None, "09:00", "Kinderarzt")], 1800000000)
+    chat.say("01-15 06:43", "Hilfe")
+    chat.go("01-15 06:45")
+    for typed in ("nein", "12.3."):
+        assert "Folgetermin" not in (said := chat.say("01-15 06:47", typed, sent="01-15 06:44")) and "Gut." not in said
+    assert chat.say("01-15 06:48", "12.3.") == "Dann schreib: plane Folgetermin Kinderarzt am 12.03."
+    chat.say("01-15 06:49", "nein", JONAS)
+    chat.reminder(M, "Laterne", "01-15 07:00")
+    chat.go("01-15 07:00")
+    assert chat.say("01-15 07:01", "nein") != "Gut."  # something came after it
+
+
+def test_no_to_the_question_after_a_doctor(chat: Chat) -> None:
+    store.allow_calendar(chat.conn, 1, "familie", None)
+    [calendar] = store.calendars(chat.conn)
+    store.replace_appointments(chat.conn, calendar, [("2027-01-14", None, "09:00", "Kinderarzt")], 1800000000)
+    chat.say("01-15 06:43", "Hilfe")
+    chat.go("01-15 06:45")
+    assert chat.say("01-15 06:48", "nein") == "Gut."
+
+
 # ---- the start ---------------------------------------------------------------------------------------------------
 
 

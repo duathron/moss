@@ -76,9 +76,11 @@ uv run python tests/run_at.py "2027-02-22 06:45" --channel cli --db "$D/moss.db"
 ```
 
 On Tuesday the calendar has "Kinderarzt Mika" at 9:00. The next morning moss asks once whether there is a follow-up
-appointment. No answer means no; `plane Folgetermin am 12.3.` makes a proposal of it. moss asks after every appointment
-about health with a time of day, also after the vet, but not if you have planned it with moss or if it is one of a
-regular course. Which title is about health is decided on the device:
+appointment. No answer means no. `nein`, `ja` or only the day (`12.3.`) works too: moss then writes the sentence that
+makes a proposal of it, `plane Folgetermin Kinderarzt Mika am 12.03.`. moss asks after every appointment about health
+with a time of day, also after the vet, but not if you have planned it with moss, if the calendar has a later date with
+the same title, or if the title says that it was cancelled or is a visit, a call or a course. Which title is about
+health is decided on the device:
 
 ```sh
 uv run python tests/run_at.py "2027-02-23 06:45" --channel cli --db "$D/moss.db"

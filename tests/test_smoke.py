@@ -843,3 +843,38 @@ def test_e2_after_a_crash_moss_starts_again(tmp_path: Path) -> None:
     assert gone.returncode == 9 and gone.stdout != b""
     done = run_moss(terminal, b"Hilfe\n")
     assert (done.returncode, done.stderr) == (0, b"") and done.stdout != b""
+
+
+# stores two appointments in place of what is there; sys.argv[2] says whether it is killed in between
+STORES = """if True:
+    import os, signal, sys
+    from pathlib import Path
+    from moss import store
+    conn = store.open_store(Path(sys.argv[1]), create=False)
+    seen = []
+    def look(sql):
+        seen.extend([sql] if "INSERT INTO appointment" in sql else [])
+        if len(seen) == 2 and sys.argv[2] == "True":  # the old rows are gone, the first new one is there
+            os.kill(os.getpid(), signal.SIGKILL)
+    conn.set_trace_callback(look)
+    [one] = store.calendars(conn)
+    new = [("2027-02-25", None, None, "Zoo"), ("2027-02-26", None, None, "Kino")]
+    store.replace_appointments(conn, one, new, one.read_at + 60)
+    assert len(seen) == 2
+"""
+
+
+@pytest.mark.parametrize("is_killed", [True, False])
+def test_a_calendar_run_that_is_killed_while_it_stores_leaves_what_was_there(tmp_path: Path, is_killed: bool) -> None:
+    """The hard end of a run that hangs on the Pi. False is the null control: the same run without it."""
+    path = enrolled(tmp_path)
+    with contextlib.closing(store.open_store(Path(path), create=False)) as conn:
+        store.allow_calendar(conn, 1, "familie", None)
+        [one] = store.calendars(conn)
+        store.replace_appointments(conn, one, [("2027-02-23", None, None, "Waldtag")], NOON_TS)
+    command = [sys.executable, "-c", STORES, path, str(is_killed)]
+    done = subprocess.run(command, input=b"", capture_output=True, timeout=25, env=env(), check=False)
+    assert (done.returncode, done.stderr) == (-signal.SIGKILL if is_killed else 0, b"")
+    after = [("Waldtag",)] if is_killed else [("Zoo",), ("Kino",)]
+    assert rows(path, "SELECT title FROM appointment ORDER BY day") == after
+    assert rows(path, "SELECT read_at FROM calendar") == [(NOON_TS if is_killed else NOON_TS + 60,)]

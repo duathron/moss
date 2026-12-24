@@ -7,8 +7,6 @@
 
 import io
 import json
-import signal
-import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, time
@@ -787,35 +785,6 @@ def test_17_a_broken_file_leaves_what_was_there(family: Family, data: bytes) -> 
     family.file.write_bytes(data)
     assert family.run("--read")[0] == 4 and family.titles() == ["Waldtag"]
     assert family.run("--show") == (4, "moss-calendar: Die Kalenderdatei lässt sich nicht lesen.\n")
-
-
-@pytest.mark.parametrize("is_killed", [True, False])
-def test_17_a_run_that_is_killed_while_it_stores_leaves_what_was_there(family: Family, is_killed: bool) -> None:
-    """The hard end of a run that hangs on the Pi. False is the null control: the same run without it."""
-    family.have(familie=(None, [on("Waldtag", "2027-02-23")]))
-    [one] = store.calendars(family.conn)
-    rows = [("2027-02-25", None, None, "Zoo"), ("2027-02-26", None, None, "Kino")]
-    code = """if True:
-        import os, pathlib, signal, sys
-        from moss import store
-        conn = store.open_store(pathlib.Path(sys.argv[1]), create=False)
-        seen = []
-        def look(sql):
-            seen.extend([sql] if "INSERT INTO appointment" in sql else [])
-            if len(seen) == 2 and sys.argv[2] == "True":  # the old rows are gone, the first new one is there
-                os.kill(os.getpid(), signal.SIGKILL)
-        conn.set_trace_callback(look)
-        [one] = store.calendars(conn)
-        store.replace_appointments(conn, one, ROWS, one.read_at + 60)
-        assert len(seen) == 2
-    """.replace("ROWS", repr(rows))
-    command = [sys.executable, "-c", code, str(family.w.path), str(is_killed)]
-    env = {"HOME": str(family.w.path.parent)}
-    done = subprocess.run(command, env=env, check=False, timeout=20)  # noqa: S603 - argv list of our own interpreter
-    assert done.returncode == (-signal.SIGKILL if is_killed else 0)
-    [after] = store.calendars(family.conn)
-    assert family.titles() == (["Waldtag"] if is_killed else ["Zoo", "Kino"])
-    assert (after == one) == is_killed
 
 
 def test_17_a_file_that_is_too_large_leaves_what_was_there(family: Family) -> None:

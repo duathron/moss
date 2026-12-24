@@ -425,6 +425,7 @@ WRITES: dict[str, Write] = {
     "take_question": lambda c: memory.take_question(c, M1),
     "claim_notice": lambda c: memory.claim_notice(c, M1, "daily", 0, TODAY, counts=False, now=NOW),
     "set_marker": lambda c: memory.set_marker(c, "intro", "1"),
+    "clear_marker": lambda c: memory.clear_marker(c, "guessed-9"),
     "share": lambda c: memory.share(c, M1, 9, NOW),
     "let_wait": lambda c: memory.let_wait(c, M1, 9, [12], alone=False),
     "judged": lambda c: memory.judged(c, M1, 9, 3, [12], shared=True),

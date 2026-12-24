@@ -219,7 +219,7 @@ class Round:
             if found.unclear >= MAX_TRIES:
                 found.allowed = MAX_TRIES + 1
 
-    def answer(self, member: int, msg: Outbound, now: int) -> None:
+    def send_answer(self, member: int, msg: Outbound, now: int) -> None:
         """The answer to a message goes out at once and only once. How it went counts for everything else."""
         self._try(member, None, msg, now)
 

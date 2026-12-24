@@ -362,7 +362,7 @@ def _crossed_text(
     It is no answer to what its writer could not know, and it lets no question go that waits. A receipt settles what
     its writer could know, if that is clear. Everything else is not done, and the reply asks for it again.
     What a warning or the questions of a plan have left in memory is judged in `chat_plans.heard`, by the same `knew`.
-    `quote_of`: the message it is a reply to. Of a reminder, a receipt settles that one, whatever else was sent.
+    `quote_of`: the message it is a reply to. A receipt settles that very one, whatever else was sent.
     """
     text, now_ts = one_form(typed), int(now.timestamp())
     asked = (*confirm.asked_at(conn, member_id, now_ts), *chat_facts.asked_at(conn, member_id, now_ts))

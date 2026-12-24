@@ -1,5 +1,6 @@
 """Part V4b, task B2: the pause after lost answers and the numbers (rows F18, B1 to B10 of part 1d-2)."""
 
+import contextlib
 import io
 import re
 import sqlite3
@@ -173,6 +174,7 @@ def test_b8_a_bad_byte_on_stdin_arrives_as_text_not_as_a_surrogate(monkeypatch: 
             return None
 
     monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
+    monkeypatch.setattr(entry, "only_moss", contextlib.nullcontext)
     monkeypatch.setattr(entry, "open_store", lambda path, **kw: Conn())
     monkeypatch.setattr(entry, "run", fake_run)
     strict = io.TextIOWrapper(io.BytesIO(b"Erinnere \xff\xfe mich\n"), encoding="utf-8")

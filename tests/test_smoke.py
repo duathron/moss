@@ -812,7 +812,7 @@ def test_e1_the_second_moss_ends_with_one_sentence(tmp_path: Path) -> None:
     due = ["add-reminder", "--member", "1", "--at"]
     assert run_admin(["--db", path, *due, "2026-01-15T10:00:00+01:00"], b"Laterne\n").returncode == 0
     first = subprocess.Popen(
-        [sys.executable, "-m", "moss", *terminal], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env()
+        [sys.executable, RUN_AT, NOON, *terminal], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env()
     )
     with first:
         assert first.stdin is not None and first.stdout is not None

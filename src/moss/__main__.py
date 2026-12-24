@@ -140,7 +140,7 @@ def connect(
         round_.heard(member.id)
         try:
             for reply in answers(spoken, member, msg, sent_at):
-                round_.answer(member.id, reply, now())
+                round_.send_answer(member.id, reply, now())
         except Exception:
             spoken.lost(member.id, begun, now())
             raise
@@ -158,7 +158,7 @@ def connect(
             return
 
         def send_first(first: Outbound) -> None:
-            round_.answer(member.id, replace(first, text=above + first.text), now())
+            round_.send_answer(member.id, replace(first, text=above + first.text), now())
 
         send_now, knew = notify.reply_now(send_first, msg.sender), spoken.knew(member.id, sent_at)
         for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
@@ -209,20 +209,17 @@ def main() -> int:
     if args.echo and (args.channel != "signal" or args.llm):
         parser.error("--echo goes with --channel signal and without --llm")
     try:
+        if not args.echo:
+            words.load()  # a damaged list refuses the start, not the first message; the error names only the file
         with only_moss(Path(args.db)):
             return echo(args.db) if args.echo else start(args)
-    except StoreError as exc:
+    except (StoreError, words.WordListError) as exc:
         print(f"moss: {exc}", file=sys.stderr)
         return 3
 
 
 def start(args: argparse.Namespace) -> int:
-    try:
-        words.load()  # a damaged list refuses the start, not the first message; the error names only the file
-        conn = open_store(Path(args.db), create=False)
-    except (StoreError, words.WordListError) as exc:
-        print(f"moss: {exc}", file=sys.stderr)
-        return 3
+    conn = open_store(Path(args.db), create=False)
     on_signal = args.channel == SIGNAL
     try:
         if has_active(conn, SIGNAL) != on_signal:  # one parent, one channel: else what is private shows up in the other

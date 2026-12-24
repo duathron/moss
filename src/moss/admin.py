@@ -1,4 +1,6 @@
-"""Enrol and disable members, add reminders: python -m moss.admin --db DB add-member|disable-member|add-reminder.
+"""Enrol, move and disable members, add reminders: python -m moss.admin --db DB
+add-member|disable-member|add-reminder|move-member. `move-member` takes a parent to Signal (or to another identifier
+there) under the same number.
 
 The address and the reminder text are read from stdin, never from argv (argv is visible to every local process).
 """
@@ -10,8 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from moss.auth import AuthError, Role, add_member, disable_member
-from moss.channels.signal import is_identifier
+from moss.auth import AuthError, Role, add_member, disable_member, move_member
+from moss.channels.signal import CHANNEL, is_identifier
 from moss.scheduler import MAX_TEXT, ReminderError, add_reminder
 from moss.store import StoreError, open_store
 
@@ -32,6 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     rem = sub.add_parser("add-reminder")
     rem.add_argument("--member", type=int, required=True)
     rem.add_argument("--at", required=True)
+    move = sub.add_parser("move-member")
+    move.add_argument("--id", type=int, required=True)
     return parser
 
 
@@ -59,8 +63,9 @@ def _parse_at(value: str) -> datetime:
 
 def _run(args: argparse.Namespace) -> str:
     adding = args.command == "add-member"
-    address = read_line(MAX_ADDRESS_BYTES, AuthError("member invalid")) if adding else ""
-    if adding and args.channel == "signal" and not is_identifier(address):
+    moving = args.command == "move-member"
+    address = read_line(MAX_ADDRESS_BYTES, AuthError("member invalid")) if adding or moving else ""
+    if (moving or (adding and args.channel == CHANNEL)) and not is_identifier(address):
         raise AuthError(NOT_SIGNAL)  # before the store is opened, so no database is created
     reminding = args.command == "add-reminder"
     text = read_line(MAX_REMINDER_BYTES, ReminderError()) if reminding else ""
@@ -72,6 +77,9 @@ def _run(args: argparse.Namespace) -> str:
             return f"member {add_member(conn, args.channel, address, role).id}\n"
         if at is not None:
             return f"reminder {add_reminder(conn, args.member, text, at)}\n"
+        if moving:
+            move_member(conn, args.id, CHANNEL, address)
+            return f"member {args.id} moved\n"
         disable_member(conn, args.id)
         return f"member {args.id} disabled\n"
     finally:

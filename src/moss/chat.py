@@ -31,6 +31,8 @@ from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
     ASK_TEXT,
+    BEFORE_ALARM_TEXT,
+    BEFORE_QUESTION_TEXT,
     CHANGE_REJECTED_TEXT,
     CLAUDE_NOTICE,
     DAMAGED_TEXT,
@@ -75,6 +77,7 @@ from moss.cli_text import (
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
     WELCOME_TEXT,
+    quote,
 )
 from moss.parse import Unclear, snooze
 from moss.privacy import Name
@@ -320,6 +323,16 @@ def _new_text(
     return *_understood_text(conn, member_id, text, now, engine, send_now, first), False
 
 
+def _early_text(conn: sqlite3.Connection, member_id: int, typed: str, sent_at: int, now: datetime) -> str | None:
+    """The reply to an answer that was sent before moss asked. Nothing is done and nothing is let go."""
+    text = one_form(typed)
+    settles = state.command(text) == "done" or snooze(text, now) is not None
+    early, newer = confirm.came_too_early(conn, member_id, typed, sent_at, int(now.timestamp()), settles=settles)
+    if not early:
+        return None
+    return BEFORE_QUESTION_TEXT if newer is None else BEFORE_ALARM_TEXT.format(text=quote(newer))
+
+
 def respond(
     conn: sqlite3.Connection,
     member_id: int,
@@ -330,6 +343,8 @@ def respond(
     send_now: SendNow = None,
 ) -> list[Outbound]:
     now_ts = int(now.timestamp())
+    if msg.sent_at is not None and (early := _early_text(conn, member_id, msg.text, msg.sent_at, now)) is not None:
+        return [Outbound(msg.sender, early)]
     chat_plans.heard(member_id, msg.text)
     first = state.first_contact(conn, member_id, now_ts)
     end = state.paused_until(conn, member_id, now_ts)

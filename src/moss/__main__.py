@@ -1,4 +1,4 @@
-"""Entry point: python -m moss --channel cli --db PATH [--llm claude], or --channel signal --echo --db PATH"""
+"""Entry point: python -m moss --channel cli|signal --db PATH [--llm claude], or --channel signal --echo --db PATH"""
 
 import argparse
 import contextlib
@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -27,13 +28,14 @@ if __name__ == "__main__":
 
             hashed = release.src_sha256()
 
-from moss import access, chat, chat_facts, chat_plans, notify, thinking, words
+from moss import access, chat, chat_facts, chat_plans, late, notify, thinking, words
 from moss.app import run
 from moss.audit import record
-from moss.auth import Member, member_for
+from moss.auth import Member, has_active, member_for
 from moss.brain import Engine
-from moss.channel import Inbound, Outbound
+from moss.channel import ChannelAdapter, Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
+from moss.channels.signal import CHANNEL as SIGNAL
 from moss.channels.signal import SOCKET, Refused, SignalChannel, SignalError, open_bridge
 from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
@@ -41,7 +43,12 @@ from moss.store import StoreError, open_store
 
 Respond = Callable[[Member, Inbound], list[Outbound]]
 
-ONLY_ECHO = "moss: Über Signal gibt es bisher nur das Echo (--echo). Der Chat über Signal ist noch nicht gebaut."
+ON_SIGNAL = (
+    "moss: In dieser Datenbank ist ein Elternteil bei Signal. Starte mit --channel signal, und nimm zum Ausprobieren "
+    "im Terminal eine eigene Testdatenbank (docs/signal.md)."
+)
+NOT_ON_SIGNAL = "moss: In dieser Datenbank ist niemand bei Signal. Erst move-member oder add-member (docs/signal.md)."
+RUNNING = "moss: Der Chat über Signal läuft. Strg-C beendet ihn."
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,8 +83,17 @@ def ahead(engine: Engine | None) -> Thinking:
     )
 
 
-def connect(conn: sqlite3.Connection, cli: CliChannel, engine: Engine | None) -> tuple[Callable[[], None], Respond]:
-    """What moss does every 30 seconds, and what it does with a message."""
+def connect(
+    conn: sqlite3.Connection,
+    channel: ChannelAdapter,
+    engine: Engine | None,
+    name: str,
+    only_address: str | None,
+) -> tuple[Callable[[], None], Respond]:
+    """What moss does every 30 seconds, and what it does with a message.
+
+    `only_address` None: for every active parent of this channel, each in their own chat.
+    """
 
     def now() -> int:
         return int(wall_clock().timestamp())
@@ -86,18 +102,32 @@ def connect(conn: sqlite3.Connection, cli: CliChannel, engine: Engine | None) ->
         chat_plans.end_talk(member_id)
         chat_facts.stop_asking(conn, member_id, now())
 
-    round_ = notify.Round(conn, "cli", CLI_LOCAL.id, cli.send, end_talk, ahead(engine))
+    round_ = notify.Round(conn, name, only_address, channel.send, end_talk, ahead(engine))
 
     def respond(member: Member, msg: Inbound) -> list[Outbound]:
         round_.before_message(now())
-        send_now = notify.reply_now(cli.send, msg.sender)
-        return chat.respond(conn, member.id, msg, wall_clock(), engine=engine, send_now=send_now)
+        at = wall_clock()
+        if msg.sent_at is None:
+            send_now = notify.reply_now(channel.send, msg.sender)
+            return chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now)
+        above = late.above(msg.sent_at, at)
+        if isinstance(msg, Refused):
+            return [Outbound(msg.sender, above + msg.reply)]
+        if (instead := late.other_day(msg.sent_at, at)) is not None:
+            return [Outbound(msg.sender, instead)]
+        send_now = notify.reply_now(lambda first: channel.send(replace(first, text=above + first.text)), msg.sender)
+        replies = chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now)
+        return [replace(reply, text=above + reply.text) for reply in replies]
 
     return lambda: round_.run(now()), respond
 
 
 def echo_back(member: Member, msg: Inbound) -> list[Outbound]:
     return [Outbound(msg.sender, msg.reply if isinstance(msg, Refused) else msg.text)]
+
+
+def signal_channel() -> SignalChannel:
+    return SignalChannel(partial(open_bridge, Path(SOCKET).expanduser()), lambda line: say(f"moss: {line}"))
 
 
 def echo(db: str) -> int:
@@ -107,7 +137,7 @@ def echo(db: str) -> int:
     except StoreError as exc:
         say(f"moss: {exc}")
         return 3
-    channel = SignalChannel(partial(open_bridge, Path(SOCKET).expanduser()), lambda line: say(f"moss: {line}"))
+    channel = signal_channel()
     try:
         channel.start()
         say("moss: Das Echo läuft. Strg-C beendet es.")
@@ -133,31 +163,47 @@ def main() -> int:
     args = parser.parse_args()
     if args.echo and (args.channel != "signal" or args.llm):
         parser.error("--echo goes with --channel signal and without --llm")
-    if args.channel == "signal":
-        if args.echo:
-            return echo(args.db)
-        say(ONLY_ECHO)
-        return 2
+    if args.echo:
+        return echo(args.db)
     try:
         words.load()  # a damaged list refuses the start, not the first message; the error names only the file
         conn = open_store(Path(args.db), create=False)
     except (StoreError, words.WordListError) as exc:
         print(f"moss: {exc}", file=sys.stderr)
         return 3
-    sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
-    sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
+    on_signal = args.channel == SIGNAL
     try:
+        if has_active(conn, SIGNAL) != on_signal:  # one parent, one channel: else what is private shows up in the other
+            say(NOT_ON_SIGNAL if on_signal else ON_SIGNAL)
+            return 3
+        channel: ChannelAdapter
+        if on_signal:
+            channel = bridge = signal_channel()
+            bridge.start()
+        else:
+            sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
+            sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
+            channel = CliChannel()
         engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
-        cli = CliChannel()
-        tick, respond = connect(conn, cli, engine)
+        name, only = (SIGNAL, None) if on_signal else (CLI_LOCAL.channel, CLI_LOCAL.id)
+        tick, respond = connect(conn, channel, engine, name, only)
+        if on_signal:
+            say(RUNNING)
         rc = run(
-            cli,
+            channel,
             member_for=partial(member_for, conn),
             audit=partial(record, conn),
             tick=tick,
             interval=TICK_SECONDS,
             respond=respond,
         )
+    except SignalError as exc:
+        say(f"moss: {exc}")
+        return 3
+    except KeyboardInterrupt:
+        if not on_signal:
+            raise
+        return 0
     finally:
         conn.close()
     if rc == 1:

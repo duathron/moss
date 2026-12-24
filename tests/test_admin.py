@@ -71,6 +71,34 @@ def test_a_signal_member_needs_the_fixed_identifier(db: Path, wrong: str) -> Non
     assert add(db, f"{wrong}\n".encode()).returncode == 0  # only the channel `signal` asks for it
 
 
+def move(db: Path, number: int, to: str) -> tuple[int, bytes, bytes]:
+    r = run_admin(["--db", str(db), "move-member", "--id", str(number)], f"{to}\n".encode())
+    assert to.encode() not in r.stdout + r.stderr
+    return r.returncode, r.stdout, r.stderr
+
+
+def test_13_a_parent_moves_to_signal_and_keeps_the_number(db: Path) -> None:
+    add(db, b"local\n")
+    assert move(db, 1, SIGNAL_ID) == (0, b"member 1 moved\n", b"")
+    assert addresses(db) == [("signal", SIGNAL_ID)]
+    other = SIGNAL_ID[:-1] + "b"  # the way back from a wrong identifier
+    assert move(db, 1, other) == (0, b"member 1 moved\n", b"")
+    assert addresses(db) == [("signal", other)]
+
+
+def test_13_a_move_that_cannot_be_changes_nothing(db: Path) -> None:
+    assert move(db, 1, SIGNAL_ID) == (3, b"", b"moss-admin: database missing\n") and not db.exists()
+    add(db, b"local\n")
+    add(db, f"{SIGNAL_ID}\n".encode(), channel="signal")
+    before = addresses(db)
+    assert move(db, 1, "+49000000001") == (4, b"", f"moss-admin: {admin.NOT_SIGNAL}\n".encode())
+    assert move(db, 1, SIGNAL_ID) == (4, b"", b"moss-admin: member exists\n")
+    assert move(db, 7, SIGNAL_ID[:-1] + "b") == (4, b"", b"moss-admin: member unknown\n")
+    run_admin(["--db", str(db), "disable-member", "--id", "1"])
+    assert move(db, 1, SIGNAL_ID[:-1] + "b") == (4, b"", b"moss-admin: member unknown\n")
+    assert addresses(db) == before
+
+
 def test_address_is_never_read_from_argv(db: Path) -> None:
     r = run_admin(["--db", str(db), "add-member", "--channel", "cli", "--role", "parent", "local"], b"x\n")
     assert r.returncode == 2
@@ -197,7 +225,7 @@ def test_usage_and_error_without_arguments() -> None:
     r = run_admin([])
     assert (r.returncode, r.stdout) == (2, b"")
     assert r.stderr == (
-        b"usage: moss-admin [-h] --db DB {add-member,disable-member,add-reminder} ...\n"
+        b"usage: moss-admin [-h] --db DB {add-member,disable-member,add-reminder,move-member} ...\n"
         b"moss-admin: error: the following arguments are required: --db, command\n"
     )
 

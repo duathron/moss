@@ -7,6 +7,7 @@ runs in `test_smoke.py`.
 
 import io
 import socket
+import sqlite3
 import sys
 import types
 from collections.abc import Iterator
@@ -479,6 +480,9 @@ def test_c7_the_code_path_renders_the_same_text_once(w: World) -> None:
 
 
 class Conn:
+    def execute(self, *_: object) -> sqlite3.Cursor:
+        return sqlite3.connect(":memory:").execute("SELECT 1 WHERE 0")  # nobody is at Signal
+
     def close(self) -> None:
         pass
 

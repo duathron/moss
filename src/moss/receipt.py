@@ -22,6 +22,24 @@ _WAITING: Final = (
     f"WHERE r.member_id = :member AND r.outcome = 'sent' AND r.done_at >= :now - :awaiting AND {UNRECEIPTED} "
     "ORDER BY COALESCE((SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), r.done_at) DESC, r.id DESC"
 )
+_ASKED: Final = _WAITING.replace(
+    "SELECT r.id, r.text",
+    "SELECT r.id, r.text, r.done_at, (SELECT n.at FROM nudge n WHERE n.reminder_id = r.id)",
+)
+
+
+def asked_since(conn: sqlite3.Connection, member_id: int, sent_at: int, now: int) -> str | None:
+    """The text of the reminder `settle` would take now, if it would have been another one, or none, at `sent_at`.
+
+    Not for the nudge of the same reminder: who answers a reminder means it, also if its nudge has crossed the answer.
+    """
+    rows = conn.execute(_ASKED, {"member": member_id, "now": now, "awaiting": AWAITING_SECONDS}).fetchall()
+    known = [
+        (nudged if nudged is not None and nudged < sent_at else sent, number)
+        for number, _, sent, nudged in rows
+        if sent < sent_at
+    ]
+    return rows[0][1] if rows and (not known or max(known)[1] != rows[0][0]) else None
 
 
 @dataclass(frozen=True)

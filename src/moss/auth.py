@@ -49,6 +49,24 @@ def add_member(conn: sqlite3.Connection, channel: str, address: str, role: Role)
     return Member(cur.lastrowid, role)
 
 
+def move_member(conn: sqlite3.Connection, member_id: int, channel: str, address: str) -> None:
+    """The same parent somewhere else. The number stays, and with it all that belongs to it. Active members only."""
+    try:
+        moved = conn.execute(
+            "UPDATE member SET channel = ?, address = ? WHERE id = ? AND active = 1", (channel, address, member_id)
+        ).rowcount
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", "") == "SQLITE_CONSTRAINT_UNIQUE":
+            raise AuthError("member exists") from None
+        raise AuthError("member invalid") from None
+    if moved == 0:
+        raise AuthError("member unknown") from None
+
+
+def has_active(conn: sqlite3.Connection, channel: str) -> bool:
+    return conn.execute("SELECT 1 FROM member WHERE channel = ? AND active = 1", (channel,)).fetchone() is not None
+
+
 def disable_member(conn: sqlite3.Connection, member_id: int) -> None:
     if conn.execute("UPDATE member SET active = 0 WHERE id = ?", (member_id,)).rowcount == 0:
         raise AuthError("member unknown") from None

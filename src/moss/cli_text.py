@@ -75,6 +75,9 @@ DAMAGED_TEXT = (
 
 ASK_TEXT = "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
 SAVED_TEXT = "Gespeichert: „{text}“. Ich erinnere dich am {when}."
+# To an answer that was sent before the question (Signal): nothing happens, the question stays open.
+BEFORE_QUESTION_TEXT = "Das kam vor meiner Frage. Bitte antworte noch einmal."
+BEFORE_ALARM_TEXT = "Das kam vor meiner Erinnerung {text}. Bitte antworte noch einmal."
 DISCARDED_TEXT = "Verworfen. Es wurde nichts gespeichert."
 EXPIRED_TEXT = "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
 PAST_TEXT = "Der Zeitpunkt ist schon vorbei. Es wurde nichts gespeichert."

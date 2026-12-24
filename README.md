@@ -3,8 +3,8 @@
 A local family assistant for a Raspberry Pi 5 (4 GB). It lowers the everyday mental load of a family:
 reminders that ask for an acknowledgement, a morning briefing, and appointments over a messenger channel.
 
-Status: it runs in a terminal, with invented data only. It reads calendars from a file, not from Google yet. No
-messenger yet.
+Status: it runs in a terminal, with invented data only. It reads calendars from a file, not from Google yet. The
+chat over Signal is built but was never tried against Signal itself (`docs/signal.md`).
 
 ## Try it
 

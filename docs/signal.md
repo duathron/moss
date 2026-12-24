@@ -1,14 +1,15 @@
-# Signal: the echo (operator)
+# Signal: the echo and the chat (operator)
 
 **Read, not tried.** Nobody has run these steps yet. The `signal-cli` commands come from its source and man page, release
 0.14.11; Homebrew on the Pi comes from its formula and its web page. moss itself was tested only against a small
 counterpart on a Mac, never against Signal and never on a Pi. So every step below is read only, "Move to the other
 device" too. Tried with stand-ins, without Signal: the blocks with input in steps 3, 4 and 5, the start of moss in step 6,
-and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and restored connection (9). Tried on a Mac with an empty folder:
-the Time Machine commands in step 3.
+and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and restored connection (9); in step 8 the blocks, and the
+five trials as tests with a clock of their own. Tried on a Mac with an empty folder: the Time Machine commands in step 3.
 
-What you get: you write to moss from your phone and your own text comes back. No reminders, no Claude. The real chat
-over Signal comes later; `--channel signal` without `--echo` refuses to start.
+What you get: first the echo (steps 1 to 7), you write to moss from your phone and your own text comes back, no
+reminders, no Claude. Then the real chat (step 8). Do the echo first: it shows that the identifier is yours, before
+anything private is sent to it.
 
 Two programs run side by side: `signal-cli` (here "the bridge") talks to Signal, moss talks to the bridge through a file
 that only you can open. The commands are for the Mac (zsh) and the Raspberry Pi (bash) alike, unless a step says so.
@@ -255,6 +256,62 @@ up. Without a network it may not end at all: turn the network on and wait.
    minute at the latest.
 10. Leave it running for a day, then write. If Signal slows us down or moss stays silent, stop there.
 
+## 8. The real chat
+
+Only invented data, as in the terminal. The bridge runs as before. Stop the echo first: one moss at a time.
+
+**Quick trial:** the database of the echo will do. Start it without `--echo` (below) and skip the move.
+
+**With the database you have used in the terminal,** move your entry to Signal. The number stays, and with it your plans,
+what is private and your reminders. There is no way back to the terminal for this database, so make a backup first
+(`docs/backup.md`) if you want to keep it. Stop the moss in the terminal, then:
+
+```sh
+DB=~/moss-probe/moss.db
+```
+
+```sh
+(
+  printf 'Identifier: '; read -rs WHO; echo
+  printf '%s\n' "$WHO" | uv run python -m moss.admin --db "$DB" move-member --id 1
+)
+```
+
+Good is `member 1 moved`. Use exactly the identifier that worked in the echo: from the next start on everything of
+member 1 goes there, also what is private. If it was the wrong one, stop moss at once and run the block again with the
+right one. For the second parent run it with `--id 2`, or register them as in step 5 if they have no entry yet.
+
+Start (for the quick trial first `DB=~/moss-echo/moss.db`):
+
+```sh
+uv run python -m moss --channel signal --db "$DB"
+```
+
+It says `moss: Der Chat über Signal läuft. Strg-C beendet ihn.` With `--llm claude` behind it moss also uses Claude, under
+the same conditions as in the terminal. `--echo` still works at any time.
+
+What changes against the echo:
+
+- moss writes by itself: reminders, briefings, proposals. Each parent gets their own, in their own chat.
+- A message that reached Signal more than five minutes ago is answered with its time above. One from **another day** is
+  only reported, not carried out: send it again if it still holds.
+- A `ja` or `erledigt` that you sent before moss asked does nothing; moss asks you to answer again. This compares the
+  clock of Signal with the clock of this device, so that one must be right (set by the network).
+- After "kam unlesbar an" wait five minutes before you write it again. Signal usually repeats the message by itself, and
+  then you would have it twice.
+- The terminal no longer starts with this database. To try something there, take a database of its own (`README.md`).
+
+What to try:
+
+1. `Erinnere mich in 6 Minuten an die Laterne`, then `ja`. The reminder comes; answer `erledigt`.
+2. Stop moss, write `Hilfe`, wait seven minutes, start moss. The answer begins with "Zu deiner Nachricht von ...".
+3. Write `Hilfe` before midnight while moss is stopped, start it after midnight. moss only says that it came late.
+4. With two parents: a reminder of one never appears at the other.
+5. `uv run python -m moss --channel cli --db "$DB"` refuses to start.
+
+Not tried by anybody: all of this against Signal itself, two real phones, a whole day with briefings, and the Pi. Not
+built yet: if an answer cannot be sent, it is lost without a word, and a reminder is tried again every two minutes.
+
 ## What moss says
 
 | Line | What to do |
@@ -267,6 +324,8 @@ up. Without a network it may not end at all: turn the network on and wait.
 | `Die Signal-Brücke ist zu alt` | `brew unpin signal-cli`, `brew upgrade signal-cli`, `brew pin signal-cli` |
 | `... hat nicht genau ein Konto` | Restart the bridge **once** with the network on: it does not look again by itself. If the line comes back, see below |
 | `Läuft moss schon einmal?` | Close the other moss. Is the network on? Without one the bridge is still busy with the request of the moss before: turn it on, wait a minute, start moss again. Else start the bridge with `--receive-mode manual` |
+| `... ist ein Elternteil bei Signal` | This database has moved: start with `--channel signal`, or take another one for the terminal |
+| `... ist niemand bei Signal` | Step 8, the move, or step 5 |
 | `... eine neue Sicherheitsnummer` | Somebody changed phones or installed Signal again. Stop and ask |
 
 **No account even after a restart with a network:** Signal has logged this device out. If you have just moved the account

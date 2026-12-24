@@ -365,10 +365,9 @@ class Round:
                 self._checkups_on = at.date()
 
     def _is_week_due(self, at: datetime) -> bool:
-        """Does anybody get a weekly briefing this evening?"""
+        """Does anybody on this channel get a weekly briefing this evening?"""
         evening = datetime.combine(at.date(), EVENING, TZ)
-        active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1")]
-        return any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in active)
+        return any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in self._members())
 
     def _look_ahead(self, at: datetime) -> None:
         """One step of the outlook. The day is noted before the first call: a restart never pays for it twice."""
@@ -395,11 +394,13 @@ class Round:
         return (), "incomplete"
 
     def _note_asked_by_all(self, now: int) -> None:
-        """A proposal closes seven days after the last active parent who may see it was asked for the second time."""
+        """A proposal closes seven days after the last parent who may see it was asked for the second time.
+
+        Only whom this channel reaches: nobody else can be asked, and the proposal would never close.
+        """
         waits: dict[int, bool] = {}
-        active = [row[0] for row in self._conn.execute("SELECT id FROM member WHERE active = 1 ORDER BY id")]
         viewer: dict[int, int] = {}
-        for member in active:
+        for member in self._members():
             asked = memory.marks(self._conn, member, "asked").keys()
             read = asked & memory.marks(self._conn, member, "shown").keys()
             for kind in get_args(memory.Kind):

@@ -42,7 +42,12 @@ LONG_TEXT: Final = "text/x-signal-plain"  # the rest of a long message, not a fi
 ONLY_TEXT: Final = "Ich kann nur Text lesen. Schreib es mir bitte in Worten."
 TOO_LONG: Final = "Das ist zu lang für mich. Teil es bitte in kleinere Nachrichten."
 EDITED: Final = "Änderungen sehe ich nicht. Schick den Text bitte neu."
-UNREADABLE: Final = "Deine Nachricht kam unlesbar an. Schick sie bitte noch einmal."
+# The bridge asks the phone for it again by itself, but not after every kind of error (`handleEnvelope`, 0.14.11). A
+# message the parent sends again as well would be done twice.
+UNREADABLE: Final = (
+    "Deine Nachricht kam unlesbar an. Meist schickt Signal sie gleich von selbst noch einmal, warte bitte kurz. "
+    "Kommt in fünf Minuten nichts von mir, schreib sie neu."
+)
 
 # to whoever runs moss
 PATH_TOO_LONG: Final = f"Der Pfad der Socket-Datei ist länger als {MAX_PATH_BYTES} Byte. Nimm ein kürzeres HOME."
@@ -258,23 +263,24 @@ def read_item(item: dict[str, Any]) -> Inbound | None:
     if not isinstance(who, str) or not is_identifier(who):
         return None
     sender = Sender(CHANNEL, who)
+    sent_at = int(envelope["serverReceivedTimestamp"]) // 1000  # not `timestamp`: that is the clock of the phone
     failure = _failure(item)
     if failure is not None:
-        return None if failure == _DUPLICATE else Refused(sender, "", UNREADABLE)
+        return None if failure == _DUPLICATE else Refused(sender, "", UNREADABLE, sent_at=sent_at)
     edit = envelope.get("editMessage")
     data = envelope.get("dataMessage") if edit is None else edit["dataMessage"]
     if data is None or data.get("groupInfo") is not None or data.get("reaction") is not None:
         return None
     if edit is not None:
-        return Refused(sender, "", EDITED)
+        return Refused(sender, "", EDITED, sent_at=sent_at)
     attached = data.get("attachments") or []
     long_texts = [a for a in attached if a.get("contentType") == LONG_TEXT]
     others = ("viewOnce", "sticker", "contacts", "pollCreate", "payment")
     if len(long_texts) < len(attached) or any(data.get(name) for name in others):
-        return Refused(sender, "", ONLY_TEXT)
+        return Refused(sender, "", ONLY_TEXT, sent_at=sent_at)
     text = data.get("message") or ""
     size = len(text.encode("utf-8", "surrogatepass"))
     # The bridge puts the whole long text into `message`. If it could not load it, only the beginning is there.
     if len(text) > MAX_TEXT or any((a.get("size") or MAX_LINE) > size for a in long_texts):
-        return Refused(sender, "", TOO_LONG)
-    return Inbound(sender, text) if text.strip() else None
+        return Refused(sender, "", TOO_LONG, sent_at=sent_at)
+    return Inbound(sender, text, sent_at=sent_at) if text.strip() else None

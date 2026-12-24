@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
 
-from moss import memory, scheduler
+from moss import memory, receipt, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
 
@@ -279,6 +279,23 @@ def _replace(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+
+
+def came_too_early(
+    conn: sqlite3.Connection, member_id: int, text: str, sent_at: int, now: int, *, settles: bool
+) -> tuple[bool, str | None]:
+    """Was this answer sent before moss asked? Then it means something else. Changes nothing: the question stays open.
+
+    A bare yes or no counts only for a question from an earlier second. `settles`: the message is an answer to what
+    moss has sent at its time; with it comes the text of the newer one it would hit now. `ja 14` names what it means.
+    """
+    if text.strip() in YES | NO:
+        offered, question = _open(conn, member_id)
+        asked = [] if offered is None else [offered[2]]
+        asked += [] if question is None else [question.asked_at]
+        return any(sent_at <= at for at in asked), None
+    newer = receipt.asked_since(conn, member_id, sent_at, now) if settles else None
+    return newer is not None, newer
 
 
 def waiting(conn: sqlite3.Connection, member_id: int) -> bool:

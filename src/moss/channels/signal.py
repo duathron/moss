@@ -218,11 +218,9 @@ class SignalChannel:
             connection.sendall(line)
             with connection.makefile("rb") as answers:
                 while True:
-                    raw = answers.readline(MAX_LINE + 1)
+                    raw = answers.readline(MAX_LINE)  # a longer line is cut here, and then it is no JSON
                     if not raw:
                         raise BridgeError(NO_BRIDGE)
-                    if len(raw) > MAX_LINE:
-                        raise BridgeError(BAD_ANSWER)
                     reply = json.loads(raw)
                     if not isinstance(reply, dict):
                         raise BridgeError(BAD_ANSWER)

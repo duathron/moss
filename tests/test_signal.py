@@ -219,7 +219,7 @@ def test_9_nothing_is_fetched_while_moss_thinks(echo: Echo) -> None:
         b"[]\n",
         b'"geheim"\n',
         b"[" * 100_000 + b"\n",
-        b'{"id": 1, "result": "' + b"geheim" * 200_000 + b'"}\n',
+        text("geheim" * 200_000),
         [{"envelope": "geheim"}, 7, None, {}],
         [item(dataMessage={"message": 7}), item(dataMessage=data("geheim", attachments=["geheim"]))],
     ],

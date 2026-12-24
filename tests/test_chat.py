@@ -405,8 +405,8 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
         )
-        if settles and not (name == "chat.py" and _enclosing(tree, line) == "_new_text"):
-            bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text")
+        if settles and not (name == "chat.py" and _enclosing(tree, line) in ("_new_text", "_crossed_text")):
+            bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text and chat._crossed_text")
         answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
         )

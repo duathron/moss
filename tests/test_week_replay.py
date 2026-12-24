@@ -193,7 +193,7 @@ def test_z4_the_checkups_are_looked_at_before_a_message_is_answered(monkeypatch:
     monkeypatch.setattr(entry.chat, "respond", lambda *a, **k: order.append("answer") or [])
     monkeypatch.setattr(entry, "wall_clock", lambda: datetime.fromtimestamp(1_800_000_000, TZ))
     none: Any = None
-    _, respond = entry.connect(none, CliChannel(), None)
+    _, respond = entry.connect(none, CliChannel(), None, "cli", "local")
     respond(Member(1, "parent"), Inbound(CLI_LOCAL, "ja 1"))
     assert order == ["before 1800000000", "answer"]
 

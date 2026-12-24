@@ -402,11 +402,6 @@ def test_the_real_start_over_a_real_socket_file(home: Path, echo: Echo) -> None:
 # ---- the start -------------------------------------------------------------------------------------------------------
 
 
-def test_without_echo_signal_is_not_built_yet(echo: Echo) -> None:
-    done = run_moss(["--channel", "signal", "--db", str(echo.db)])
-    assert (done.returncode, done.stdout, done.stderr.decode()) == (2, b"", f"{entry.ONLY_ECHO}\n")
-
-
 @pytest.mark.parametrize("args", [["--channel", "cli"], ["--channel", "signal", "--llm", "claude"]])
 def test_echo_goes_only_with_signal_and_without_claude(args: list[str]) -> None:
     done = run_moss([*args, "--echo", "--db", "x.db"])

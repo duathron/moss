@@ -4,7 +4,8 @@ A local family assistant for a Raspberry Pi 5 (4 GB). It lowers the everyday men
 reminders that ask for an acknowledgement, a morning briefing, and appointments over a messenger channel.
 
 Status: it runs in a terminal, with invented data only. It reads calendars from a file or from Google; the way to
-Google has been tested with made-up answers only, see `docs/calendar.md`. No messenger yet.
+Google has been tested with made-up answers only, see `docs/calendar.md`. The chat over Signal is built but was never
+tried against Signal itself, see `docs/signal.md`.
 
 ## Try it
 

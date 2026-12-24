@@ -237,6 +237,11 @@ class FakeConn:
     def __init__(self, log: list[str]) -> None:
         self.log = log
 
+    def execute(self, sql: str, values: tuple[object, ...]) -> sqlite3.Cursor:
+        """Nobody is at Signal: the only thing `main` itself asks the store."""
+        assert sql.startswith("SELECT 1 FROM member") and values == ("signal",)
+        return sqlite3.connect(":memory:").execute("SELECT 1 WHERE 0")
+
     def close(self) -> None:
         self.log.append("close")
 

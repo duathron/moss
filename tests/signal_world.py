@@ -68,6 +68,7 @@ class Bridge:
         self.slept: list[float] = []
         self.limits: set[tuple[str, float | None]] = set()  # how long moss waits for each answer
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
+        self.unreachable: str | None = None  # nothing can be sent to this person
         self.at_the_end: Callable[[], object] = lambda: None
 
     def connect(self) -> socket.socket:
@@ -101,6 +102,8 @@ class Bridge:
 
     def _send(self, params: dict[str, Any]) -> bytes:
         assert set(params) == {"recipient", "message"}
+        if params["recipient"] == [self.unreachable]:
+            return self._line(error={"code": -3, "message": f"Failed to send to {self.unreachable}", "data": None})
         if self.refuse is not None:
             return self._line(error=self.refuse)
         self.sent.append((params["recipient"], params["message"]))

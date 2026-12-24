@@ -829,6 +829,20 @@ def test_e4_a_planted_exception_in_the_judge_leaks_nothing_and_leaves_no_artifac
         assert MARKER.encode() not in p.read_bytes()
 
 
+def test_e4_the_excepthook_of_the_runner_prints_the_type_only(
+    core: ModuleType, runner: ModuleType, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    runner.install_excepthook()
+    assert sys.excepthook is not sys.__excepthook__
+    try:
+        raise KeyError(MARKER)
+    except KeyError:
+        sys.excepthook(*sys.exc_info())  # type: ignore[arg-type]
+    out = capsys.readouterr()
+    assert "KeyError" in out.err and MARKER not in out.err and MARKER not in out.out
+
+
 def test_e5_a_private_set_never_prints_text_even_with_show_text(
     core: ModuleType, runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

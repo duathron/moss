@@ -395,6 +395,7 @@ def test_the_later_date_of_the_other_parent_stays_unknown(family: Family) -> Non
     [
         "Tierarzt Bello einschläfern",
         "Hospiz Oma",
+        "Schwangerschaftsabbruch",
         "Fehlgeburt Nachsorge",
         "Abgesagt: Kinderarzt Mika",
         "Kinderarzt anrufen",

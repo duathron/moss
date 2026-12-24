@@ -687,6 +687,11 @@ def test_f36_no_entry_is_lost() -> None:
         assert singles == len(days)
 
 
+def test_f36_the_last_day_of_the_calendar_is_no_error() -> None:
+    entries = [CalendarEntry(date.max, None, "Fest"), CalendarEntry(date.max, None, "Fest")]
+    assert [e.day for e in thinking.merged(entries, TARGET)] == [date.max]
+
+
 def test_f36_the_rest_of_a_series_stays_locked() -> None:
     course = on("Schwimmen", *range(0, 63, 7))
     there = {1: Known("Schwimmsachen richten", "Schwimmen", TARGET, None, "rejected")}

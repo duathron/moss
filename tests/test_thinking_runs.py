@@ -1189,6 +1189,14 @@ def test_f8_two_names_one_letter_apart_are_in_doubt() -> None:
         "Geschenk von Mika zum Geburtstag Paul besorgen",
         "Mikas Geburtstag planen. Nein, von Paul.",
         "Mika wird 7",
+        "Mika wird 5 Jahre alt",
+        "Mikas 7. Geburtstag",
+        "Geburtstag Mika. Paul wird 8",
+        "Plane Mikas Geburtstag feiern",
+        "Bitte Mikas Geburtstag planen, bitte",
+        "Mika wird 14 Tage bei uns sein",
+        "Mika wird 7.2. abgeholt",
+        "Oma Erna wird 14. Februar abgeholt",
     ],
 )
 def test_f8_and_no_day_or_distance_tells_it_instead(conn: sqlite3.Connection, fake: Fake, text: str) -> None:
@@ -1197,7 +1205,8 @@ def test_f8_and_no_day_or_distance_tells_it_instead(conn: sqlite3.Connection, fa
     think(conn, order(text, day=day))
     ours = "Mika" in text and "Erna" in text  # then the day belongs to one of the two, and no field says to whom
     assert fake.sent[-1].birthday is None or not ours
-    assert "Tagen" not in fake.sent[-1].texts[0] and f"{day:%d.%m}" not in repr(fake.sent[-1].texts)
+    assert fake.sent[-1].texts[0] == f"{thinking.SUBJECT}: {thinking.ORDER}"  # not "in etwa 10 Monaten" either
+    assert f"{day:%d.%m}" not in repr(fake.sent[-1].texts)
 
 
 @pytest.mark.parametrize(

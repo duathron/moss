@@ -644,6 +644,10 @@ EXPECTED_OVERRIDES = [
     ("x/conftest.py", "runs code at test time"),
     ("features.json", "status flips only on a passing smoke test"),
 ]
+OVERRIDE_PATTERNS = (  # in the same order
+    "claude.md agents.md contributing.md security.md */claude.md */agents.md gemini.md */gemini.md */.claude/*"
+    " .claude/* skills/* */skills/* .github/*instructions* conftest.py */conftest.py features.json"
+).split()
 
 
 @pytest.mark.parametrize(("path", "reason"), EXPECTED_OVERRIDES[::6])
@@ -658,7 +662,8 @@ def test_sweep_every_override_entry_beats_a_match_everything_light_rule(monkeypa
 def test_sweep_override_table_has_exactly_the_expected_rows_and_the_null_control_is_light(monkeypatch):
     monkeypatch.setattr(tier, "LIGHT_RULES", (("**", "match everything"),))
     assert tier.high_reason("docs/y") is None  # null control: the match-everything rule does reach a plain path
-    assert len(tier.HIGH_OVERRIDES) == len(EXPECTED_OVERRIDES)
+    reasons = [reason for _, reason in EXPECTED_OVERRIDES]
+    assert list(tier.HIGH_OVERRIDES) == list(zip(OVERRIDE_PATTERNS, reasons, strict=True))
 
 
 # ---- 0m sweep pins, fix r1 ---------------------------------------------------------------------------------------

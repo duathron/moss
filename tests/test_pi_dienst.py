@@ -135,6 +135,13 @@ def test_nothing_runs_while_the_area_is_shut(pi, command):
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
 
 
+def test_every_command_of_the_shared_line_asks_for_the_area():
+    script = (PI / "moss-dienst").read_text(encoding="utf-8")
+    [line] = re.findall(r"^ {8}([a-z][^()]*)\)\n +nur_offen\n", script, re.MULTILINE)
+    asks_itself = {"start", "update", "zurueck", "monat"}  # these four are started above
+    assert set(re.findall(r"[a-z-]+", line)) == {*NEED_THE_AREA} - asks_itself
+
+
 def test_every_command_of_the_help_exists(pi):
     text = good(pi.run())
     names = set(re.findall(r"^  ([a-z-]+)", text, re.MULTILINE)) | {"stopp", "stand", "konto-neu"}

@@ -43,6 +43,9 @@ def _day(day: date, today: date) -> str:
     return f"{_WEEKDAYS[day.weekday()]} {day:%d.%m.}{year}"
 
 
+day_words = _day  # the same day reads the same in the briefings
+
+
 def _source(step: Step, plan: Plan) -> str:
     """What is known about the day: moss proposed it, or it stands in a text. Else nothing: a changed proposal counts as
     one of a person, and the store cannot tell which of its days that person has named."""
@@ -2855,6 +2858,11 @@ def after(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, no
 def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str | None:
     if answered.outcome in ("activated", "rejected", "not_open", "entry_past"):  # the answers to a proposal
         _state(member_id).asked = None
+        if answered.about == "step" and answered.step_id is not None:
+            # the reply names `erledigt`: that needs no question then, and an `ok` ticks off no reminder
+            _note_named(member_id, now, [_cmd("erledigt", answered.step_id)])
+            _state(member_id).asked = _Asked("other", now)
+            return None
         if answered.entry_id is None:
             return None
         if answered.outcome == "not_open":

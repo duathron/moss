@@ -47,7 +47,7 @@ def test_t30_everything_that_hangs_on_an_entry_goes_with_it(w: World) -> None:
     known = active(w.conn, Word("Stockbrot", source_entry=fest))
     kept = add(w.conn, Word("Kerze", source_entry=other))
     assert confirm.ask(w.conn, M1, "forget", NOW, entry_id=fest)
-    assert confirm.ask(w.conn, M2, "done", NOW, step_id=3)
+    assert confirm.ask(w.conn, M2, "done", NOW, step_id=fest + 1)
     assert memory.forget(w.conn, M1, entry_id=fest) is True
     assert [memory.entry(w.conn, M1, n) for n in (fest, waiting, known)] == [None] * 3
     assert rows(w, "question") == 0

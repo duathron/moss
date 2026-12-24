@@ -1674,7 +1674,9 @@ def test_f35_a_yes_to_something_else_in_a_round(t: Talk) -> None:
     older = add(t.conn, Fact("animal", "Struppi"), now=NOW - DAY)
     festival = seen(t.conn, add(t.conn, plan()))
     t.until("address")
-    assert t.say(f"ja {festival}").startswith("Eingeplant: „Laternenfest“.\nNoch hat niemand 1 und 2.")
+    assert t.say(f"ja {festival}").startswith(
+        f"Eingeplant: „Laternenfest“.\nNoch hat niemand {festival + 1} und {festival + 2}."
+    )
     assert t.say(f"ja {older}") == "Gemerkt: „Struppi“."
 
 

@@ -41,12 +41,12 @@ def shape(result: memory.StepResult) -> tuple[Any, ...]:
 def test_t18_each_change_of_a_step(w: World) -> None:
     number = active(w.conn, plan(steps=tuple(step(f"Schritt {i}") for i in range(1, 6))))
     base = steps(w, number)
-    done = memory.change_step(w.conn, M2, 1, "done", NOW)
+    done = memory.change_step(w.conn, M2, 2, "done", NOW)
     assert shape(done) == ("changed", "Schritt 1", "Laternenfest")
-    assert memory.change_step(w.conn, M1, 2, "move", NOW, due_on=LATER).outcome == "changed"
-    assert memory.change_step(w.conn, M1, 3, "drop", NOW).outcome == "changed"
-    assert memory.change_step(w.conn, M1, 4, "assign", NOW, owner="member", assignee=M2).outcome == "changed"
-    assert memory.change_step(w.conn, M1, 5, "assign", NOW, owner="both").outcome == "changed"
+    assert memory.change_step(w.conn, M1, 3, "move", NOW, due_on=LATER).outcome == "changed"
+    assert memory.change_step(w.conn, M1, 4, "drop", NOW).outcome == "changed"
+    assert memory.change_step(w.conn, M1, 5, "assign", NOW, owner="member", assignee=M2).outcome == "changed"
+    assert memory.change_step(w.conn, M1, 6, "assign", NOW, owner="both").outcome == "changed"
     got = steps(w, number)
     assert [s.status for s in got] == ["done", "open", "dropped", "open", "open"]
     assert [s.due_on for s in got] == [base[0].due_on, LATER, *[base[0].due_on] * 3]
@@ -58,9 +58,9 @@ def test_t18_each_change_of_a_step(w: World) -> None:
 @pytest.mark.parametrize("last", ["done", "drop"])
 def test_t18_the_last_open_step_finishes_the_plan(w: World, last: Any) -> None:
     number = active(w.conn, plan())
-    assert memory.change_step(w.conn, M1, 1, "drop", NOW + 1).outcome == "changed"
-    assert memory.change_step(w.conn, M1, 2, "move", NOW + 1, due_on=LATER).outcome == "changed"
-    result = memory.change_step(w.conn, M1, 2, last, NOW + 2)
+    assert memory.change_step(w.conn, M1, 2, "drop", NOW + 1).outcome == "changed"
+    assert memory.change_step(w.conn, M1, 3, "move", NOW + 1, due_on=LATER).outcome == "changed"
+    result = memory.change_step(w.conn, M1, 3, last, NOW + 2)
     assert shape(result) == ("finished", "Kerzen kaufen", "Laternenfest")
     got = memory.entry(w.conn, M1, number)
     assert got is not None and (got.status, got.finished_at) == ("done", NOW + 2)
@@ -71,17 +71,17 @@ def test_t18_only_steps_of_an_active_plan_change(w: World, status: str) -> None:
     set_status(w.conn, add(w.conn, plan()), status)
     before = dump(w.conn)
     for action, new in (("done", {}), ("drop", {}), ("move", {"due_on": LATER}), ("assign", {"owner": "both"})):
-        assert memory.change_step(w.conn, M1, 1, action, NOW, **new).outcome == "refused"
+        assert memory.change_step(w.conn, M1, 2, action, NOW, **new).outcome == "refused"
     assert dump(w.conn) == before
 
 
 @pytest.mark.parametrize("first", ["done", "drop"])
 def test_t18_a_closed_step_never_changes_again(w: World, first: Any) -> None:
     active(w.conn, plan())
-    memory.change_step(w.conn, M1, 1, first, NOW)
+    memory.change_step(w.conn, M1, 2, first, NOW)
     before = dump(w.conn)
     for action, new in (("done", {}), ("drop", {}), ("move", {"due_on": LATER}), ("assign", {"owner": "both"})):
-        assert memory.change_step(w.conn, M2, 1, action, NOW, **new).outcome == "refused"
+        assert memory.change_step(w.conn, M2, 2, action, NOW, **new).outcome == "refused"
     assert dump(w.conn) == before
 
 
@@ -89,11 +89,11 @@ def test_t18_a_change_without_its_value_is_refused(w: World) -> None:
     active(w.conn, plan())
     before = dump(w.conn)
     for action in ("move", "assign", "delete"):
-        assert memory.change_step(w.conn, M1, 1, action, NOW).outcome == "refused"
+        assert memory.change_step(w.conn, M1, 2, action, NOW).outcome == "refused"
     for new in ({"owner": "member"}, {"owner": "member", "assignee": 999}, {"owner": "open", "assignee": M1}):
-        assert memory.change_step(w.conn, M1, 1, "assign", NOW, **new).outcome == "refused"
+        assert memory.change_step(w.conn, M1, 2, "assign", NOW, **new).outcome == "refused"
     with pytest.raises(EntryError):
-        memory.change_step(w.conn, M1, 1, "move", NOW, due_on="2027-02-30")
+        memory.change_step(w.conn, M1, 2, "move", NOW, due_on="2027-02-30")
     assert dump(w.conn) == before
 
 
@@ -104,11 +104,11 @@ def test_t22_a_private_step_is_never_handed_to_the_other(w: World) -> None:
     active(w.conn, plan("Geschenk"), private=True)
     before = dump(w.conn)
     for new in ({"owner": "member", "assignee": M2}, {"owner": "both"}):
-        assert memory.change_step(w.conn, M1, 1, "assign", NOW, **new).outcome == "refused"
-        assert confirm.ask(w.conn, M1, "assign", NOW, step_id=1, **new) is False
+        assert memory.change_step(w.conn, M1, 2, "assign", NOW, **new).outcome == "refused"
+        assert confirm.ask(w.conn, M1, "assign", NOW, step_id=2, **new) is False
     assert dump(w.conn) == before
-    assert memory.change_step(w.conn, M1, 1, "assign", NOW, owner="member", assignee=M1).outcome == "changed"
-    assert memory.change_step(w.conn, M1, 1, "assign", NOW, owner="open").outcome == "changed"
+    assert memory.change_step(w.conn, M1, 2, "assign", NOW, owner="member", assignee=M1).outcome == "changed"
+    assert memory.change_step(w.conn, M1, 2, "assign", NOW, owner="open").outcome == "changed"
 
 
 # T21: everything that writes by number
@@ -136,11 +136,11 @@ def test_t21_the_other_parent_gets_the_answers_of_an_unknown_number(w: World) ->
     proposal = add(w.conn, plan("Idee"), private=True)
     before = dump(w.conn)
     unknown = attempts(w, M2, 999, 999, 999)
-    assert attempts(w, M2, secret, 1, proposal) == unknown
+    assert attempts(w, M2, secret, 2, proposal) == unknown
     assert dump(w.conn) == before
     assert unknown == [("unknown", None, None)] * 3 + [False] * 5 + ["entry invalid"]
     # the same calls of the creator all work
-    assert attempts(w, M1, secret, 1, proposal) == [
+    assert attempts(w, M1, secret, 2, proposal) == [
         ("changed", "S0", "Geschenk"),
         ("refused", None, None),  # the step is done by now
         ("refused", None, None),
@@ -317,7 +317,7 @@ def test_t28_a_message_of_moss_is_noted_once_and_counted_per_day_and_person(w: W
     assert dump(w.conn) == before
 
 
-STEP, ENTRY, REMINDER = {"step_id": 1}, {"entry_id": 2}, {"reminder_id": 1}
+STEP, ENTRY, REMINDER = {"step_id": 2}, {"entry_id": 4}, {"reminder_id": 1}
 
 
 @pytest.mark.parametrize(
@@ -378,8 +378,8 @@ def test_t18_a_step_never_moves_to_a_day_that_is_over(w: World, days: int, outco
     active(w.conn, plan())
     day = TODAY + timedelta(days=days)
     before = dump(w.conn)
-    assert confirm.ask(w.conn, M1, "move", NOW, step_id=1, due_on=day) is (outcome == "changed")
-    assert memory.change_step(w.conn, M1, 1, "move", NOW, due_on=day).outcome == outcome
+    assert confirm.ask(w.conn, M1, "move", NOW, step_id=2, due_on=day) is (outcome == "changed")
+    assert memory.change_step(w.conn, M1, 2, "move", NOW, due_on=day).outcome == outcome
     if outcome == "past":
         assert dump(w.conn) == before
 
@@ -408,23 +408,24 @@ class Failing:
 
 Write = Callable[[Any], object]
 FLAGS: dict[str, Any] = {"created_by": M1, "private": False, "health": False, "now": NOW}
+# the numbers of the store below: a plan and its steps, one after the other
 WRITES: dict[str, Write] = {
     "propose": lambda c: memory.propose(c, plan("Neu"), **FLAGS),
-    "propose_change (edit)": lambda c: memory.propose_change(c, M1, 2, plan("Neu"), health=True, now=NOW),
-    "propose_change (active)": lambda c: memory.propose_change(c, M1, 3, shoes(27), health=True, now=NOW),
-    "activate": lambda c: memory.activate(c, M1, 4, NOW),
-    "reject": lambda c: memory.reject(c, M1, 4, NOW),
-    "reject (kept)": lambda c: memory.reject(c, M1, 2, NOW),
+    "propose_change (edit)": lambda c: memory.propose_change(c, M1, 3, plan("Neu"), health=True, now=NOW),
+    "propose_change (active)": lambda c: memory.propose_change(c, M1, 6, shoes(27), health=True, now=NOW),
+    "activate": lambda c: memory.activate(c, M1, 7, NOW),
+    "reject": lambda c: memory.reject(c, M1, 7, NOW),
+    "reject (kept)": lambda c: memory.reject(c, M1, 3, NOW),
     "forget (entry)": lambda c: memory.forget(c, M1, entry_id=1),
     "forget (reminder)": lambda c: memory.forget(c, M1, reminder_id=1),
-    "change_step": lambda c: memory.change_step(c, M1, 1, "done", NOW),
+    "change_step": lambda c: memory.change_step(c, M1, 2, "done", NOW),
     "set_note": lambda c: memory.set_note(c, M1, 1, "Notiz", health=True),
-    "mark_asked_again": lambda c: memory.mark_asked_again(c, M1, 2, NOW),
-    "put_question": lambda c: memory.put_question(c, M1, memory.Question("forget", NOW, entry_id=2)),
+    "mark_asked_again": lambda c: memory.mark_asked_again(c, M1, 3, NOW),
+    "put_question": lambda c: memory.put_question(c, M1, memory.Question("forget", NOW, entry_id=3)),
     "take_question": lambda c: memory.take_question(c, M1),
     "claim_notice": lambda c: memory.claim_notice(c, M1, "daily", 0, TODAY, counts=False, now=NOW),
     "set_marker": lambda c: memory.set_marker(c, "intro", "1"),
-    "share": lambda c: memory.share(c, M1, 6, NOW),
+    "share": lambda c: memory.share(c, M1, 9, NOW),
 }
 
 
@@ -440,7 +441,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     put_row(w.conn, 1, NOW - 9)
     w.conn.execute("INSERT INTO nudge VALUES (1, ?)", (NOW,))
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))
-    confirm.ask(w.conn, M1, "done", NOW, step_id=1)
+    confirm.ask(w.conn, M1, "done", NOW, step_id=2)
     n = 1
     while True:
         if joined:

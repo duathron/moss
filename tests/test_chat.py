@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -359,57 +360,64 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
 def scan(root: Path) -> list[str]:
     bad: list[str] = []
     for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text())
-        name = path.relative_to(root).as_posix()
-        for node in ast.walk(tree):
-            line = getattr(node, "lineno", 0)
-            uses_add = (
-                (isinstance(node, ast.Name) and node.id == "add_reminder")
-                or (isinstance(node, ast.Attribute) and node.attr == "add_reminder")
-                or (isinstance(node, ast.alias) and node.name.split(".")[-1] == "add_reminder")
-            )
-            if uses_add and name not in ("scheduler.py", "admin.py"):
-                owner = _enclosing(tree, line)
-                if not ((name == "confirm.py" and owner == "answer") or (name == "receipt.py" and owner == "settle")):
-                    bad.append(f"{name}:{line}: add_reminder outside its owners")
-            if isinstance(node, ast.alias) and node.name == "add_reminder" and name in ("confirm.py", "receipt.py"):
-                bad.append(f"{name}:{line}: add_reminder imported into {name}")
-            folded = _fold(node) if isinstance(node, ast.Constant | ast.BinOp | ast.JoinedStr) else None
-            if folded is not None:
-                if _INSERT.search(folded) and name != "scheduler.py":
-                    bad.append(f"{name}:{line}: reminder insert outside scheduler")
-                if name in ("chat.py", "confirm.py") and "reminder" in folded.lower():
-                    bad.append(f"{name}:{line}: string mentions reminder")
-            if (
-                isinstance(node, ast.ImportFrom)
-                and (node.module or "").endswith("scheduler")
-                and any(a.name == "*" for a in node.names)
-                and name not in ("scheduler.py", "admin.py")
-            ):
-                bad.append(f"{name}:{line}: star import of scheduler")
-            if (
-                isinstance(node, ast.ImportFrom)
-                and (node.module or "").endswith("receipt")
-                and any(a.name == "*" for a in node.names)
-                and name != "receipt.py"
-            ):
-                bad.append(f"{name}:{line}: star import of receipt")
-            settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
-                isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
-            )
-            if settles and not (name == "chat.py" and _enclosing(tree, line) == "_new_text"):
-                bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text")
-            answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
-                isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
-            )
-            if answers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
-                bad.append(f"{name}:{line}: confirm.answer used outside chat.respond")
-            offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
-                isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
-            )
-            if offers and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
-                bad.append(f"{name}:{line}: confirm.offer used outside chat._understood_text")
+        bad += scan_file(path.relative_to(root).as_posix(), path.read_text())
     return bad
+
+
+@cache
+def scan_file(name: str, source: str) -> tuple[str, ...]:
+    """A file with this text is read once in the whole run."""
+    bad: list[str] = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", 0)
+        uses_add = (
+            (isinstance(node, ast.Name) and node.id == "add_reminder")
+            or (isinstance(node, ast.Attribute) and node.attr == "add_reminder")
+            or (isinstance(node, ast.alias) and node.name.split(".")[-1] == "add_reminder")
+        )
+        if uses_add and name not in ("scheduler.py", "admin.py"):
+            owner = _enclosing(tree, line)
+            if not ((name == "confirm.py" and owner == "answer") or (name == "receipt.py" and owner == "settle")):
+                bad.append(f"{name}:{line}: add_reminder outside its owners")
+        if isinstance(node, ast.alias) and node.name == "add_reminder" and name in ("confirm.py", "receipt.py"):
+            bad.append(f"{name}:{line}: add_reminder imported into {name}")
+        folded = _fold(node) if isinstance(node, ast.Constant | ast.BinOp | ast.JoinedStr) else None
+        if folded is not None:
+            if _INSERT.search(folded) and name != "scheduler.py":
+                bad.append(f"{name}:{line}: reminder insert outside scheduler")
+            if name in ("chat.py", "confirm.py") and "reminder" in folded.lower():
+                bad.append(f"{name}:{line}: string mentions reminder")
+        if (
+            isinstance(node, ast.ImportFrom)
+            and (node.module or "").endswith("scheduler")
+            and any(a.name == "*" for a in node.names)
+            and name not in ("scheduler.py", "admin.py")
+        ):
+            bad.append(f"{name}:{line}: star import of scheduler")
+        if (
+            isinstance(node, ast.ImportFrom)
+            and (node.module or "").endswith("receipt")
+            and any(a.name == "*" for a in node.names)
+            and name != "receipt.py"
+        ):
+            bad.append(f"{name}:{line}: star import of receipt")
+        settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
+            isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
+        )
+        if settles and not (name == "chat.py" and _enclosing(tree, line) == "_new_text"):
+            bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text")
+        answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
+            isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
+        )
+        if answers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
+            bad.append(f"{name}:{line}: confirm.answer used outside chat.respond")
+        offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
+            isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
+        )
+        if offers and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
+            bad.append(f"{name}:{line}: confirm.offer used outside chat._understood_text")
+    return tuple(bad)
 
 
 def test_c14_the_real_tree_is_clean() -> None:

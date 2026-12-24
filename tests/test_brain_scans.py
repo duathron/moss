@@ -2,6 +2,7 @@
 
 import ast
 import sys
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -149,6 +150,19 @@ RESTS_ON |= {"privacy.py", "words.py", "leakcheck.py", "claude.py"}  # the filte
 RESTS_ON |= {f"prompts/{p.name}" for p in (SRC / "prompts").glob("*.py")}
 
 
+@cache
+def imports(name: str, source: str) -> frozenset[str]:
+    """Every module and every name in it that this file imports. Each scan here reads a file with this text once."""
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert not node.level, f"relative import in {name}"
+            modules |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
+    return frozenset(modules)
+
+
 def rests_on(files: dict[str, str], start: str = "brain.py") -> set[str]:
     """The files of moss that `start` imports, directly or through others. A package counts with its `__init__.py`."""
     seen: set[str] = set()
@@ -158,14 +172,7 @@ def rests_on(files: dict[str, str], start: str = "brain.py") -> set[str]:
         if name in seen:
             continue
         seen.add(name)
-        modules: set[str] = set()
-        for node in ast.walk(ast.parse(files[name])):
-            if isinstance(node, ast.Import):
-                modules |= {a.name for a in node.names}
-            elif isinstance(node, ast.ImportFrom):
-                assert not node.level, f"relative import in {name}"
-                modules |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
-        for module in modules:
+        for module in imports(name, files[name]):
             parts = module.split(".")
             if parts[0] == "moss":
                 paths = ["/".join(parts[1:i]) for i in range(1, len(parts) + 1)]
@@ -245,24 +252,28 @@ OUTCOME_HOMES |= {("brain.py", "route")}  # it only compares with them
 
 def outcome_calls(files: dict[str, str]) -> set[tuple[str, str]]:
     """(file, enclosing function) of every call that builds an outcome case."""
-    found: set[tuple[str, str]] = set()
-    for name, source in files.items():
-        tree = ast.parse(source)
-        for func in ast.walk(tree):
-            if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for node in ast.walk(func):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
-                    found.add((name, func.name))
-        for node in ast.walk(tree):  # a call outside every function
+    return {(name, where) for name, source in files.items() for where in outcomes_in(source)}
+
+
+@cache
+def outcomes_in(source: str) -> frozenset[str]:
+    found: set[str] = set()
+    tree = ast.parse(source)
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for node in ast.walk(func):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
-                inside = any(
-                    isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is node for n in ast.walk(f))
-                    for f in ast.walk(tree)
-                )
-                if not inside:
-                    found.add((name, "<module>"))
-    return found
+                found.add(func.name)
+    for node in ast.walk(tree):  # a call outside every function
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in OUTCOMES:
+            inside = any(
+                isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is node for n in ast.walk(f))
+                for f in ast.walk(tree)
+            )
+            if not inside:
+                found.add("<module>")
+    return frozenset(found)
 
 
 def real_sources() -> dict[str, str]:
@@ -318,23 +329,33 @@ def _receiver_names(node: ast.expr) -> set[str]:
 
 def call_sites(files: dict[str, str]) -> dict[str, set[tuple[str, str]]]:
     """For each watched call: the set of (file, enclosing function) where it is called."""
-    found: dict[str, set[tuple[str, str]]] = {
-        k: set() for k in ("parse", "parse_when", "text_ok", "outgoing", "ask", "understand")
-    }
+    found: dict[str, set[tuple[str, str]]] = {watched: set() for watched in WATCHED}
     for name, source in files.items():
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-            if callee == "ask" and isinstance(func, ast.Attribute) and "claude" not in _receiver_names(func.value):
-                continue  # `confirm.ask` is the question to the parent
-            if callee == "parse" and isinstance(func, ast.Attribute) and _receiver_names(func.value) == {"ast"}:
-                continue  # `release.py` reads source files, not messages
-            if callee in found:
-                found[callee].add((name, _func_of(tree, node)))
+        for callee, where in calls_in(source):
+            found[callee].add((name, where))
     return found
+
+
+WATCHED = ("parse", "parse_when", "text_ok", "outgoing", "ask", "understand")
+
+
+@cache
+def calls_in(source: str) -> frozenset[tuple[str, str]]:
+    """(watched call, enclosing function) in one file."""
+    found: set[tuple[str, str]] = set()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        if callee == "ask" and isinstance(func, ast.Attribute) and "claude" not in _receiver_names(func.value):
+            continue  # `confirm.ask` is the question to the parent
+        if callee == "parse" and isinstance(func, ast.Attribute) and _receiver_names(func.value) == {"ast"}:
+            continue  # `release.py` reads source files, not messages
+        if callee in WATCHED:
+            found.add((callee, _func_of(tree, node)))
+    return frozenset(found)
 
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
@@ -477,9 +498,17 @@ def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
 
     The text that was asked about has to be in the same call, and nothing may set it again in between.
     """
-    ways, found = ways_to_claude(files), set()
+    ways = frozenset(ways_to_claude(files))
+    others = {name: source for name, source in files.items() if name.removesuffix(".py") not in SENDERS}
+    return {(name, where) for name, source in others.items() for where in past_the_hold(source, ways)}
 
-    def walk(node: ast.AST, name: str, where: str, held: str | None, given: set[str]) -> None:
+
+@cache
+def past_the_hold(source: str, ways: frozenset[tuple[str, str]]) -> frozenset[str]:
+    """The functions of one file, or `import`."""
+    found: set[str] = set()
+
+    def walk(node: ast.AST, where: str, held: str | None, given: set[str]) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             where, held = node.name, None
         if isinstance(node, ast.Call):
@@ -487,15 +516,15 @@ def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
             given = {ast.unparse(n) for value in values for n in ast.walk(value) if isinstance(n, ast.expr)}
         if isinstance(node, ast.Attribute) and (ast.unparse(node.value).rpartition(".")[2], node.attr) in ways:
             if held is None or held not in given:
-                found.add((name, where))
+                found.add(where)
         elif isinstance(node, ast.ImportFrom):
             module = (node.module or "").rpartition(".")[2]
             hidden = any((module, a.name) in ways for a in node.names)  # by its bare name no scan would find it
             renamed = any(a.asname and a.name in SENDERS for a in node.names)
             if hidden or renamed:
-                found.add((name, "import"))
+                found.add("import")
         elif isinstance(node, ast.Import) and any(a.asname and a.name.endswith(SENDERS) for a in node.names):
-            found.add((name, "import"))
+            found.add("import")
         for _, value in ast.iter_fields(node):
             items = value if isinstance(value, list) else [value]
             now = held
@@ -507,12 +536,10 @@ def calls_past_the_hold(files: dict[str, str]) -> set[tuple[str, str]]:
                 if now is not None and isinstance(item, ast.AST) and _changes(item, now):
                     now = None
                 if isinstance(item, ast.AST):
-                    walk(item, name, where, now, given)
+                    walk(item, where, now, given)
 
-    for name, source in files.items():
-        if name.removesuffix(".py") not in SENDERS:
-            walk(ast.parse(source), name, "<module>", None, set())
-    return found
+    walk(ast.parse(source), "<module>", None, set())
+    return frozenset(found)
 
 
 def test_hold_stands_before_every_way_to_claude() -> None:

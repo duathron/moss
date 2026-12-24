@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, timedelta
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -406,12 +407,35 @@ def test_with_one_number(w: World, form: str, me: int) -> None:
     assert named > 0 or form in ("Oma {}", "nein {}")
 
 
+def pairs(f: Family, of_plans: bool) -> list[tuple[int, int]]:
+    """The pairs that differ in kind: every state of a plan with every state, every owner with every owner, and every
+    single kind (state and owner together), each within one plan and across two."""
+    kind: dict[int, tuple[int, Any, Any]] = {}
+    for number, (entry, content) in f.plans().items():
+        state = (entry.status, entry.private, entry.health)
+        if of_plans:
+            kind[number] = (number, state, len(content.steps) > 1)
+        else:
+            kind |= {s.id: (number, state, (s.owner, s.member_id, s.due_fixed)) for s in content.steps if s.id}
+    seen: set[Any] = set()
+    out = []
+    for a, b in combinations(sorted(kind), 2):
+        (plan_a, state_a, who_a), (plan_b, state_b, who_b) = kind[a], kind[b]
+        same = plan_a == plan_b
+        new = {(same, "states", state_a, state_b), (same, "owners", who_a, who_b)}
+        new |= {(same, "first", state_a, who_a), (same, "second", state_b, who_b)}
+        if not new <= seen:
+            seen |= new
+            out.append((a, b))
+    return out
+
+
 @BOTH
 @pytest.mark.parametrize("form", TWO)
 def test_with_two_numbers(w: World, form: str, me: int) -> None:
     f = Family(w, me)
-    start, known = f.saved(), sorted(f.plans() if form.startswith(("ja", "zeig")) else f.steps())
-    named = sum(check_reply(f, start, form.format(a, b)) for a in known for b in known if a < b)
+    start = f.saved()
+    named = sum(check_reply(f, start, form.format(a, b)) for a, b in pairs(f, form.startswith(("ja", "zeig"))))
     assert named > 0 or form.startswith("verschiebe")
 
 

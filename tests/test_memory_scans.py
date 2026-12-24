@@ -2,6 +2,7 @@
 
 import ast
 import re
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -92,35 +93,50 @@ def asks_claude(tree: ast.Module) -> set[ast.AST]:
 
 
 def call_problems(files: dict[str, str]) -> list[str]:
+    return [
+        problem
+        for name, source in files.items()
+        for problem in problems_in(name, source, "ask" in CLAUDE_CALLERS.get(name, ()))
+    ]
+
+
+@cache
+def problems_in(name: str, source: str, may_ask_claude: bool) -> tuple[str, ...]:
+    """A file with this text is read once in the whole run."""
     out = []
-    for name, source in files.items():
-        tree = ast.parse(source)
-        for ref, where in references(tree):
-            if ref in HOMES and (name, where) not in HOMES[ref]:
-                out.append(f"{name}: {ref} in {where}")
-        door = asks_claude(tree) if "ask" in CLAUDE_CALLERS.get(name, ()) else set()
-        for node in ast.walk(tree):
-            asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
-                isinstance(node, ast.ImportFrom)
-                and any(a.name == "ask" for a in node.names)
-                and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
-            )
-            if asks and node not in door and name not in CHAT_MODULES:
-                out.append(f"{name}: ask")
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
-                if any(isinstance(a, ast.Constant) and a.value in {*HOMES, "ask"} for a in node.args):
-                    out.append(f"{name}: getattr")
-    return out
+    tree = ast.parse(source)
+    for ref, where in references(tree):
+        if ref in HOMES and (name, where) not in HOMES[ref]:
+            out.append(f"{name}: {ref} in {where}")
+    door = asks_claude(tree) if may_ask_claude else set()
+    for node in ast.walk(tree):
+        asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
+            isinstance(node, ast.ImportFrom)
+            and any(a.name == "ask" for a in node.names)
+            and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
+        )
+        if asks and node not in door and name not in CHAT_MODULES:
+            out.append(f"{name}: ask")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            if any(isinstance(a, ast.Constant) and a.value in {*HOMES, "ask"} for a in node.args):
+                out.append(f"{name}: getattr")
+    return tuple(out)
 
 
 def sql_problems(files: dict[str, str]) -> list[str]:
     return [
-        f"{name}: {node.value[:40]}"
+        f"{name}: {text[:40]}"
         for name, source in files.items()
         if name not in SQL_HOMES
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and SQL.search(node.value)
+        for text in strings_in(source)
+        if SQL.search(text)
     ]
+
+
+@cache
+def strings_in(source: str) -> tuple[str, ...]:
+    nodes = ast.walk(ast.parse(source))
+    return tuple(node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str))
 
 
 def person_problems(source: str) -> list[str]:

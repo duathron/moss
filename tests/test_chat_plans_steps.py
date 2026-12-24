@@ -1365,6 +1365,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "confirm.ask",
         "memory.propose",
         "memory.share",
+        "memory.let_wait",
     } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls
     # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
     for start in ("show_unseen", "handle"):
@@ -1472,8 +1473,8 @@ NO_MESSAGE = [
     "_note: text",
     "_note: note",
     *["_written: text"] * 2,
-    "_suggest: title",
-    "_suggest: text",
+    "_has_health: title",
+    "_has_health: text",
     "_addition: text",
     "_plan_visit: title",
 ]

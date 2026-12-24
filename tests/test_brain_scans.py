@@ -362,7 +362,8 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
     "parse_when": {("brain.py", "_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
-    "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary")},  # the second one sends nothing
+    # those of `family` send nothing
+    "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary"), ("family.py", "_unknown")},
     "ask": {("brain.py", "_ask_claude"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }

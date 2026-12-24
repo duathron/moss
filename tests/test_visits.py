@@ -4,6 +4,7 @@ the device because of it. Row 24 of the plan; the first tests of it stand in `te
 
 from collections.abc import Callable
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -133,6 +134,27 @@ def test_what_was_told_goes_with_a_parent_who_left(family: Family) -> None:
     family.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
     family.read()
     assert told(family) == [] and not family.in_file(note)
+
+
+# ---- a damaged list of health words ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("damage", ["gone", "empty", "no text"])
+def test_a_damaged_health_list_costs_only_the_question(
+    family: Family, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    family.have(familie=(None, [KINDERARZT, on("Waldtag", "2027-02-24"), on("Zoo", "2027-02-25")]))
+    file = tmp_path / "gesundheit.txt"
+    if damage != "gone":
+        file.write_bytes(b"" if damage == "empty" else b"\xff\xfe")
+    privacy._health_list.cache_clear()
+    with monkeypatch.context() as m:
+        m.setattr(privacy, "HEALTH_FILE", file)
+        assert family.briefing(MORNING)[M1] == "Guten Morgen. Heute, Mi 24.02.:\nTermin: 15:30 „Waldtag“"
+        with pytest.raises((OSError, ValueError)):  # the filter itself says no
+            privacy.is_health("Waldtag", ())
+    text = family.briefing("2027-02-25 06:45")[M1]  # repaired: nothing is missing
+    assert "„Zoo“" in text and "Am Di 23.02. war „Kinderarzt Mika“. Gibt es einen Folgetermin?" in text
 
 
 # ---- the answer --------------------------------------------------------------------------------------------------

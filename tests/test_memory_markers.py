@@ -228,6 +228,7 @@ def test_m2_markers_go_away_with_their_number(w: World, way: str) -> None:
     else:
         assert memory.forget(w.conn, M1, entry_id=change if way == "forget" else lena)
     left = {f"{kind}-{M2}-{kept}" for kind in ("asked", "shown", "announced")}
+    left |= {"reminder-last"} if way == "with a reminder" else set()  # its number is never given again
     assert set(markers(w.conn)) == left | {f"checkup-{kept}-9"}
 
 

@@ -178,6 +178,9 @@ def _one_line(text: str) -> str:
     return " ".join(clean(text).split())
 
 
+NO_TITLE: Final = "Termin ohne Titel"  # of an appointment that has none
+
+
 def entry_title(text: str) -> str:
     """A title from the calendar as the store takes it: what it refuses becomes a space, the rest is cut at 100.
 

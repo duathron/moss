@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Final, Literal, NamedTuple
 
-from moss import state
+from moss import state, store
 from moss.channel import Outbound, Sender
 from moss.parse import SNOOZE_DEFAULT_SECONDS as SNOOZE_DEFAULT_SECONDS
 from moss.parse import SNOOZE_MAX_SECONDS as SNOOZE_MAX_SECONDS
@@ -179,7 +179,7 @@ def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: dateti
     try:
         if conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is None:
             raise ReminderError from None
-        cur = conn.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (?, ?, ?)", (member_id, text, due_at))
+        cur = conn.execute(store.ADD_REMINDER, (store.LAST_REMINDER, member_id, text, due_at))
     except sqlite3.IntegrityError:
         raise ReminderError from None
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT that succeeded always has a rowid

@@ -312,6 +312,12 @@ HARDENING: Final = (  # (pragma, value to set, value read back)
 
 
 SCRUB_DUE: Final = "scrub_due"  # `app_meta` key: something was forgotten and its bytes may still be in the file
+LAST_REMINDER: Final = "reminder-last"  # `app_meta` key: the highest number there was when one was last forgotten
+# The number of a reminder is never given twice: what moss counts in memory (`notify`, `late`) goes by it.
+ADD_REMINDER: Final = (
+    "INSERT INTO reminder (id, member_id, text, due_at) SELECT 1 + max((SELECT ifnull(max(id), 0) FROM reminder), "
+    "(SELECT ifnull(max(CAST(value AS INTEGER)), 0) FROM app_meta WHERE key = ?)), ?, ?, ?"
+)
 
 
 class StoreError(Exception):

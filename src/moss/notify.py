@@ -5,19 +5,24 @@ Every message goes out through `Round.deliver`. It notes "going out" before it s
 costs one double message and never a lost week. After a second crash at the same message moss gives it up. Every step
 catches its own errors; the log holds only their kind.
 
-If a send fails (part V12, D10), that parent is tried again after 2, 10 and then every 60 minutes, and nobody else
-waits. What has certainly not gone out is tried without end. What may have arrived is tried five times, and once more
-when this parent writes, something else has reached them or the connection is back after it was gone. Counted in
-memory: a restart begins anew.
+If a send fails (part V12, D10), that parent is tried again after 2, 10 and then every 60 minutes, each time with the
+message that was tried least, and nobody else waits. What has certainly not gone out is tried without end. What may
+have arrived is tried five times, and once more when this parent writes, something else has reached them or the
+connection is back after it was gone. Counted in memory: a restart begins anew.
+
+An outage and one message that can never go out look the same at first. So after the second failure of one message a
+new one may go before its time. If it gets through, the failing one waits alone from then on, and the parent is told
+once that something is stuck. If it fails too, it is an outage, and everything waits.
 """
 
 import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import partial
+from math import inf
 from typing import Final, Literal, get_args
 
 from moss import agenda, briefing, chat_plans, checkups, confirm, late, memory, receipt, scheduler, state, visits
@@ -35,9 +40,17 @@ MAX_WORDS: Final = 5  # unknown words in one weekly briefing
 WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every later error of the channel
 MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
 _NOTHING: Final = "-"  # `sending` while no message is going out
-_KINDS: Final = ("daily", "weekly", "followup", "rhythm", "proposal", "failed")  # the place is the number in `sending`
+STUCK_TEXT: Final = (
+    "Eine Nachricht an dich {when} geht nicht hinaus, andere schon. Ich versuche es weiter, aber schau bitte selbst "
+    "nach: Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+)
+_ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
+_KINDS: Final = (  # the place is the number in `sending`
+    *("daily", "weekly", "followup", "rhythm", "proposal", "failed"),
+    "stuck",
+)
 
-Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed"]
+Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck"]
 Send = Callable[[Outbound], None]
 
 
@@ -66,9 +79,24 @@ def _caught(what: str) -> Iterator[None]:
 class _Failing:
     """A message that did not get out: how often it was tried, and how often of that it may have arrived."""
 
+    since: int
     tries: int = 0
     unclear: int = 0
     allowed: int = MAX_TRIES
+    was_passed: bool = False  # something else has reached this parent since
+    is_alone: bool = False  # and then it failed again: the fault is its own, so only this one waits
+    later: int = 0  # until then, if `is_alone`
+    is_told: bool = False
+
+
+@dataclass
+class _Trouble:
+    """All that has failed since something last reached this parent."""
+
+    messages: set[str] = field(default_factory=set)
+    tries: int = 0
+    last: int = 0
+    later: int = 0  # until then nothing else is tried
 
 
 class Round:
@@ -85,7 +113,9 @@ class Round:
     ) -> None:
         self._conn, self._channel, self._only = conn, channel, only_address
         self._send, self._end_talk = send, end_talk
-        self._later: dict[int, int] = {}  # member: when the channel may be tried again
+        self._trouble: dict[int, _Trouble] = {}  # by member
+        self._asked: dict[int, list[tuple[float, str]]] = {}  # member: what wants the one try, and its tries so far
+        self._turn: dict[int, str] = {}  # member: what gets it in this round
         self._failing: dict[int, dict[str, _Failing]] = {}  # member: what did not get out to them, by message
         self._broken: set[int] = set()  # their last send has failed: they come last, because one can hang
         self._unclear: dict[int, dict[int, list[int]]] = {}  # member: when a reminder or its nudge may have arrived
@@ -106,21 +136,15 @@ class Round:
         At most one call to Claude, last and only if the round had nothing to send: it can take a minute.
         """
         self._has_sent = False
+        self._asked, self._turn = {}, {}
         self._remind(now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
-        if not scheduler.in_quiet_hours(now):
-            members = self._members()
-            for member in members:
-                with _caught("daily briefing"):
-                    self._daily(member, at)
-                with _caught("weekly briefing"):
-                    self._weekly(member, at)
-                with _caught("proposals"):
-                    self._proposals(member, at)
-            for member in members:
-                with _caught("follow-up or rhythm"):
-                    self._singles(member, at)
+        self._briefings(now, at)
+        if self._asked:  # their wait is over: one try for each of them, now that everything has asked for it
+            self._turn = {member: min(found, key=lambda one: one[0])[1] for member, found in self._asked.items()}
+            self._remind(now)
+            self._briefings(now, at)
         if self._pass_due:
             with _caught("pass over the proposals"):
                 self._note_asked_by_all(now)
@@ -128,6 +152,24 @@ class Round:
         if not self._has_sent:
             with _caught("outlook"):
                 self._look_ahead(at)
+
+    def _briefings(self, now: int, at: datetime) -> None:
+        """Everything but the reminders."""
+        if scheduler.in_quiet_hours(now):
+            return
+        members = self._members()
+        for member in members:
+            with _caught("daily briefing"):
+                self._daily(member, at)
+            with _caught("weekly briefing"):
+                self._weekly(member, at)
+            with _caught("proposals"):
+                self._proposals(member, at)
+        for member in members:
+            with _caught("follow-up or rhythm"):
+                self._singles(member, at)
+            with _caught("word about a stuck message"):
+                self._tell_stuck(member, at)
 
     def before_message(self, now: int) -> None:
         """Before a message of a parent is answered: a yes must not meet a check-up of a birthday that has changed."""
@@ -156,9 +198,9 @@ class Round:
                 scheduler.tick(self._conn, now, self._channel, row[0], send, may_go)
 
     def _may_go(self, member: int, now: int, kind: Literal["reminder", "nudge"], number: int) -> bool:
-        """After a send that has failed nothing more goes out to this parent now, and nothing is claimed for it."""
+        """What may not go now is not claimed either."""
         self._next = kind, number
-        return not self._waits(member, now) and not (kind == "reminder" and self._is_held(member, f"reminder-{number}"))
+        return self._may(member, f"{kind}-{number}", now, is_nudge=kind == "nudge")
 
     def _send_reminder(self, member: int, now: int, msg: Outbound) -> None:
         """A reminder ends the talk too, but it never waits for that."""
@@ -200,13 +242,13 @@ class Round:
         moss works on a message that is there already: that one can be the answer to the question.
         """
         owed = late.owed(self._conn, member)
-        if owed is None or self._waits(member, now):
+        if owed is None:
             return
         message = f"owed-{owed.sent_at}-{owed.count}"
         row = self._conn.execute(
             "SELECT channel, address FROM member WHERE id = ? AND channel = ? AND active = 1", (member, self._channel)
         ).fetchone()
-        if row is None or self._is_held(member, message):
+        if row is None or not self._may(member, message, now):
             return
         if is_unasked:
             confirm.drop_since(self._conn, member, 0)
@@ -222,23 +264,37 @@ class Round:
 
     # ---- sending and failing -------------------------------------------------------------------------------------
 
-    def _waits(self, member: int, now: int) -> bool:
-        return now < self._later.get(member, 0) <= now + max(WAITS)
+    def _may(self, member: int, message: str, now: int, *, is_nudge: bool = False) -> bool:
+        """May this message go to this parent now?"""
 
-    def _is_held(self, member: int, message: str) -> bool:
-        found = self._failing.get(member, {}).get(message)
-        return found is not None and found.unclear >= found.allowed
+        def is_ahead(later: int) -> bool:  # not after the clock was set back
+            return now < later <= now + max(WAITS)
+
+        failing = self._failing.get(member, {})
+        found, trouble = failing.get(message), self._trouble.get(member)
+        if found is not None and (found.unclear >= found.allowed or is_ahead(found.later)):
+            return False
+        if trouble is None:
+            return True
+        if is_ahead(trouble.later):
+            is_one = len(trouble.messages) == 1 and _ANSWER not in trouble.messages
+            return is_one and trouble.tries >= 2 and trouble.last < now and found is None and not is_nudge
+        if member not in self._turn:  # after one failure in all it keeps its place; a nudge has one try and comes last
+            tries = inf if is_nudge else found.tries if found is not None else int(trouble.tries < 2)
+            self._asked.setdefault(member, []).append((tries, message))
+        return self._turn.get(member) == message
 
     def heard(self, member: int) -> None:
-        """This parent has written, or something has reached them: what waits is tried now, the rest once more."""
-        self._later.pop(member, None)
+        """This parent has written, or the connection is back: what waits is tried now, the rest once more."""
+        self._trouble.pop(member, None)
         for found in self._failing.get(member, {}).values():
+            found.later = 0
             if found.unclear >= MAX_TRIES:
                 found.allowed = MAX_TRIES + 1
 
     def back(self) -> None:
         """The connection was gone and is there again."""
-        for member in {*self._later, *self._failing}:
+        for member in {*self._trouble, *self._failing}:
             self.heard(member)
 
     def send_answer(self, member: int, msg: Outbound, now: int) -> None:
@@ -253,18 +309,53 @@ class Round:
         except BrokenPipeError:
             raise
         except Exception as exc:
-            tries = 1
-            if message is not None:
-                found = self._failing.setdefault(member, {}).setdefault(message, _Failing())
-                found.unclear += not isinstance(exc, NotSent)
-                tries = found.tries = found.tries + 1
             self._broken.add(member)
-            self._later[member] = now + WAITS[min(tries, len(WAITS)) - 1]
+            self._failed(member, message, now, is_unclear=not isinstance(exc, NotSent))
             raise
+        failing = self._failing.get(member, {})
         if message is not None:
-            self._failing.get(member, {}).pop(message, None)
+            failing.pop(message, None)
         self._broken.discard(member)
-        self.heard(member)
+        self._trouble.pop(member, None)
+        for found in failing.values():
+            found.was_passed = True
+            if found.unclear >= MAX_TRIES:
+                found.allowed = MAX_TRIES + 1
+
+    def _failed(self, member: int, message: str | None, now: int, *, is_unclear: bool) -> None:
+        """Who waits now, and how long: this message alone, or everything for this parent."""
+
+        def wait(tries: int) -> int:
+            return now + WAITS[min(tries, len(WAITS)) - 1]
+
+        trouble = self._trouble.get(member)
+        if message is not None:
+            found = self._failing.setdefault(member, {}).setdefault(message, _Failing(now))
+            found.tries += 1
+            found.unclear += is_unclear
+            # only the first one after a success: if the connection is gone again, the next one makes all of them wait
+            found.is_alone |= found.was_passed and trouble is None
+            if found.is_alone:
+                found.later = wait(found.tries)
+                self._trouble.setdefault(member, _Trouble()).messages.add(message)
+                return
+        if trouble is None or now > trouble.later + max(WAITS):  # after a quiet hour it begins anew
+            trouble = self._trouble[member] = _Trouble()
+        trouble.messages.add(message or _ANSWER)
+        trouble.tries, trouble.last = trouble.tries + 1, now
+        trouble.later = wait(trouble.tries)
+
+    def _tell_stuck(self, member: int, at: datetime) -> None:
+        """One message fails for certain again and again while others get through: the parent hears of it, once."""
+        for found in self._failing.get(member, {}).values():
+            if found.is_alone and found.tries >= len(WAITS) and not found.unclear and not found.is_told:
+
+                def done(sent: bool, found: _Failing = found) -> None:
+                    found.is_told = True
+
+                when = late._when(datetime.fromtimestamp(found.since, TZ), at)
+                self.deliver(member, "stuck", 0, STUCK_TEXT.format(when=when), at, done)
+                return
 
     # ---- the one way out -----------------------------------------------------------------------------------------
 
@@ -273,15 +364,13 @@ class Round:
     ) -> None:
         """Send one message. `done` notes it: with True once it is out, with False if it is given up."""
         now = int(at.timestamp())
-        if self._waits(member, now):
-            return
         row = self._conn.execute(
             "SELECT channel, address FROM member WHERE id = ? AND active = 1", (member,)
         ).fetchone()
         if row is None or state.paused_until(self._conn, member, now) is not None:
             return
         message = f"{at.date()}-{member}-{_KINDS.index(kind)}-{number}"
-        if self._is_held(member, message):
+        if not self._may(member, message, now):
             return
         before, _, tries = (memory.marker(self._conn, "sending") or _NOTHING).rpartition("-")
         tried = max(int(tries) if before == message else 0, self._not_noted.get(message, 0))
@@ -335,7 +424,10 @@ class Round:
             dates = [a for a in running if a.day == today or a.number not in told]
             yesterday = today - timedelta(days=1)
             since = min(self._day_of(f"visits-{member}") or yesterday, yesterday)
-            question = visits.question(self._conn, member, since, int(at.timestamp()))
+            question, is_asked = "", False
+            with _caught("question after a visit"):  # it reads the list of health words, and nothing else here does
+                question = visits.question(self._conn, member, since, int(at.timestamp()))
+                is_asked = True
             unread = briefing.calendar_text(self._conn, member, at)
             text = briefing.daily_text(
                 self._conn, member, items, today, appointments=dates, unread=unread, visits=question
@@ -346,7 +438,8 @@ class Round:
 
         def done(sent: bool) -> None:
             self._mark(key, today)
-            self._mark(f"visits-{member}", today if sent else since)  # what nobody has read comes the next morning
+            # what nobody has read, or moss could not ask, comes the next morning
+            self._mark(f"visits-{member}", today if sent and is_asked else since)
             if sent and question:
                 chat_plans.ask_about_visits(member, int(at.timestamp()), since)
             if sent:

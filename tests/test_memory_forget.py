@@ -4,13 +4,14 @@ import logging
 import re
 import sqlite3
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from confirm_world import M1, M2, NOW, World, put_row
 from memory_world import active, add, person, plan, rhythm, set_status, shoes, step
 
-from moss import confirm, memory, receipt, store
+from moss import confirm, memory, receipt, scheduler, store
 from moss.memory import Word
 from moss.store import SCRUB_DUE, open_store
 
@@ -58,6 +59,23 @@ def test_t30_everything_that_hangs_on_an_entry_goes_with_it(w: World) -> None:
     assert memory.forget(w.conn, M2, entry_id=lena) is True
     got = memory.entry(w.conn, M1, other)
     assert got is not None and got.content.about is None
+
+
+def test_the_number_of_a_forgotten_reminder_is_never_given_again(w: World) -> None:
+    """Moss counts tries and lost receipts by this number, in memory: a new reminder must not inherit them."""
+
+    def new(text: str) -> int:
+        return scheduler.add_reminder(w.conn, M1, text, datetime.fromtimestamp(NOW + 60, scheduler.TZ))
+
+    first, second, third = new("Laterne"), new("Kerzen"), new("Kerzen")
+    assert (second, third) == (first + 1, first + 2)
+    assert memory.forget(w.conn, M1, reminder_id=second) is True  # both with this text
+    assert new("Fackel") == third + 1
+    assert memory.forget(w.conn, M1, reminder_id=third + 1) is True
+    assert memory.forget(w.conn, M1, reminder_id=first) is True  # an older one does not take the number back
+    w.conn.close()
+    w.conn = open_store(w.path, create=False)
+    assert new("Stockbrot") == third + 2
 
 
 def test_t30_open_replacements_and_their_words_go_too(w: World) -> None:

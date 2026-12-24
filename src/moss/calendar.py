@@ -39,11 +39,10 @@ from moss.cli_text import quote
 from moss.google import CalendarError
 from moss.scheduler import TZ
 from moss.store import AppointmentRow, StoreError, open_store
-from moss.thinking import AHEAD, HALF_YEAR, entry_title
+from moss.thinking import AHEAD, HALF_YEAR, NO_TITLE, entry_title
 
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
-NO_TITLE: Final = "Termin ohne Titel"
 KEY_PLACE: Final = "~/.config/moss/google-token.json"
 NIGHT_ENDS: Final = time(6)  # what ends later than this on the next day is a second day
 STAYS_TEXT: Final = (

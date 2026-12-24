@@ -15,7 +15,20 @@ from typing import Final, NamedTuple
 
 from moss import briefing
 from moss.briefing import Gap
-from moss.thinking import AHEAD, HALF_YEAR, Block, CalendarEntry, Cause, Choice, Event, Judged, Leftover, Pick, Result
+from moss.thinking import (
+    AHEAD,
+    HALF_YEAR,
+    NO_TITLE,
+    Block,
+    CalendarEntry,
+    Cause,
+    Choice,
+    Event,
+    Judged,
+    Leftover,
+    Pick,
+    Result,
+)
 from moss.thinking import Week as Found
 
 log = logging.getLogger(__name__)
@@ -39,9 +52,10 @@ class Thinking(NamedTuple):
 
 
 def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
-    """Only what both parents know of: what one of them has alone never goes to Claude."""
+    """Only what both parents know of: what one of them has alone never goes to Claude. Nor does an appointment without
+    a title: it can be a private one whose mark Google has not sent."""
     found = briefing.shared_appointments(conn, today - HALF_YEAR, today + AHEAD)
-    return tuple(CalendarEntry(one.day, one.last_day, one.title) for one in found)
+    return tuple(CalendarEntry(one.day, one.last_day, one.title) for one in found if one.title != NO_TITLE)
 
 
 class Lookahead:

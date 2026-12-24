@@ -337,6 +337,10 @@ Not tried by anybody: all of this against Signal itself, two real phones, a whol
 
 - **A message of moss does not get out:** moss tries it again after 2 minutes, then after 10, then every 60. A late
   reminder says so.
+- **One single message cannot get out, the others can:** at first moss cannot tell that from an outage, so what is due
+  in the first minutes can come a few minutes late. Then only this one waits, and moss tells you once: "Eine Nachricht an
+  dich von ... geht nicht hinaus, andere schon." It is tried on every hour. A reminder stays open and visible under `Was
+  weißt du über Erinnerungen?`; a briefing is dropped when its time is over.
 - **The bridge or the internet was gone and is back:** moss notices it by itself, usually within about two minutes, and
   then sends what has waited. Writing anything to moss does the same at once.
 - **It may have arrived, but the bridge did not say so:** at most five tries, then once more when you write, when
@@ -368,7 +372,7 @@ Not tried by anybody: all of this against Signal itself, two real phones, a whol
 | `Mit dieser Datenbank läuft moss schon.` | Close the other moss. The file `moss.db.lock` beside the database stays and is no error; leave it |
 | `... ist ein Elternteil bei Signal` | This database has moved: start with `--channel signal`, or take another one for the terminal |
 | `... ist niemand bei Signal` | Step 8, the move, or step 5 |
-| `... eine neue Sicherheitsnummer` | Somebody changed phones or installed Signal again. Stop and ask |
+| `... eine neue Sicherheitsnummer` | Somebody changed phones or installed Signal again: "A new safety number" below |
 
 **No account even after a restart with a network:** Signal has logged this device out. If you have just moved the account
 yourself, this is the old device: leave it off. If not, somebody else has taken the account over, or Signal has blocked it.
@@ -378,6 +382,62 @@ If the bridge says `Address already in use` and no other bridge runs, an old fil
 `rm ~/.config/moss/signal/socket`.
 
 Signal can change its servers: about once a month update `signal-cli` (row "zu alt") and try the echo again.
+
+## A new safety number
+
+Read in the source of `signal-cli` 0.14.11, **not tried**.
+
+**What the family notices.** A parent has a new phone, or has installed Signal again. From then on moss is silent for this
+parent: no answers, no reminders, no briefing, and no word about why. For the other parent everything goes on. Nothing
+happens if the old phone was transferred to the new one within Signal, because then the number stays the same.
+
+**Where the hint stands.** Only in the window of moss (the second one of step 6), never in the chat:
+
+- `Eine Nachricht liegt fest: Der Absender hat eine neue Sicherheitsnummer`, once for each message that comes in, or
+- `send failed: code -4`, if moss wanted to send something first.
+
+The bridge does this on purpose. A new number can also mean that somebody else has taken over the account of this parent,
+and moss would tell them everything. **So never accept a number only because somebody has a new phone. Compare it.**
+
+1. Ask the parent, in person or on a call where you know the voice, never in a chat: do you have a new phone, or
+   Signal newly installed? If not, stop here and accept nothing.
+2. The parent writes one message to moss from the new phone. Wait two minutes, so that the bridge can fetch the new key.
+3. Stop the bridge (step 6) and wait until it has ended. moss can go on running.
+4. On the device, list the numbers:
+
+   ```sh
+   signal-cli --scrub-log listIdentities
+   ```
+
+   Look for the line with `UNTRUSTED`. It begins with who it is, usually the identifier of the parent, and ends with
+   `Safety Number:` and twelve groups of five digits. Paste nothing of this output anywhere. If no line has `UNTRUSTED`,
+   start the bridge again and go back to 2.
+5. On the new phone: open the chat with moss, tap the name at the top, then the entry for the safety number
+   ("Sicherheitsnummer"). Hold the phone beside the screen of the device and compare **all twelve groups**. If you are not
+   in one place, the parent reads them out on the call.
+6. **If one digit is different, or two lines have `UNTRUSTED` and neither fits: stop, accept nothing, leave the bridge
+   off, and ask.** It is not the phone of this parent that writes to moss.
+7. If all are the same, accept it. Type the digits **from the phone**, do not copy them from the list: then `signal-cli`
+   compares them once more by itself.
+
+   ```sh
+   (
+     printf 'Who (beginning of the UNTRUSTED line, without the colon): '; read -r WHO
+     printf 'Safety number from the phone: '; read -r NUMBER
+     signal-cli --scrub-log trust --verified-safety-number "$NUMBER" "$WHO"
+   )
+   ```
+
+   No output is good. `Failed to set the trust for this number` means that the digits do not fit: nothing was accepted, go
+   back to 5.
+8. Run `signal-cli --scrub-log listIdentities` again. The line must now say `TRUSTED_VERIFIED`. Start the bridge. What moss
+   had to say comes within a few minutes, at the latest when the parent writes.
+
+The bridge keeps what the parent wrote in the meantime for up to two weeks and hands it over then. moss answers what is
+from the same day and only reports the rest: send it again if it still holds.
+
+Never use `trust --trust-all-known-keys` or the start option `--trust-new-identities always`: both accept every number
+without a comparison, also that of a stranger.
 
 ## Move to the other device
 

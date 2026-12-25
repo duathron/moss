@@ -294,6 +294,18 @@ def test_06b_a_confirmed_rule_stays_and_the_question_says_so(t: Talk) -> None:
     assert [one.is_accepted for one in keep.rule_offers(t.conn, NOW)] == [True]  # never offered again
 
 
+def test_06b_an_open_offer_is_shown_to_the_parent_who_has_got_it(t: Talk) -> None:
+    _, ids = three_occasions(t.conn)
+    rule = keep.offer_rule(t.conn, ids, RULE, NOW)
+    memory.set_marker(t.conn, f"shown-{M1}-{rule}", TODAY.isoformat())  # it stood in the week of this one only
+    assert t.say(f"zeig {rule}") == (
+        f"Vorschlag {rule}, für euch beide: „{RULE}“. Soll das eure Regel sein? ja {rule} oder nein {rule}"
+    )
+    assert t.say(f"zeig {rule}", member=M2) == f"Unter {rule} finde ich nichts."
+    t.say(f"ja {rule}")
+    assert t.say(f"zeig {rule}") == f"Unter {rule} finde ich nichts."
+
+
 def test_06b_a_rule_is_offered_once_and_never_from_something_private(w: World) -> None:
     _, ids = three_occasions(w.conn)
     assert keep.offer_rule(w.conn, ids, RULE, NOW) == keep.offer_rule(w.conn, ids[::-1], RULE, NOW + 1)
@@ -405,7 +417,9 @@ def test_18_what_moss_knows_names_everything_new_with_its_number(t: Talk) -> Non
     ):
         assert line in said.splitlines()
     assert "Umstände" not in said
-    assert t.say("Was weißt du über Regeln?") == f"{rule} Eure Regel: „Wir fahren Rad“."
+    assert t.say("Was weißt du über Regeln?") == (
+        f"{rule} Eure Regel: „Wir fahren Rad“.\nÄndern: Vergiss {rule}, dann Regel: … mit dem neuen Satz."
+    )
     assert t.say("Was weißt du über Gedanken?") == f"{thought} „Turnbeutel“ (Gedanke), nur für dich."
     assert t.say("Was weißt du über Unterwegs?", member=M2).startswith(
         f"{trip} die Abwesenheit von dem anderen Elternteil"
@@ -422,6 +436,28 @@ def test_one_day_is_no_span_and_equal_days_in_a_row_are_one(t: Talk) -> None:
         keep._add_cover(t.conn, kita, d(day), "Opa" if day == "08-12" else "Oma")
     said = t.say(f"Was weißt du über {kita}?")
     assert "Da ist: 05.08. bis 09.08. „Oma“, 11.08. „Oma“, 12.08. „Opa“." in said
+
+
+def test_a_rule_is_forgotten_by_its_number_with_or_without_the_word(t: Talk) -> None:
+    rule = add(t.conn, Fact("circumstance", "Wir fahren Rad"))
+    confirm.answer(t.conn, M1, f"ja {rule}", NOW)
+    memory.set_marker(t.conn, f"rule-{rule}", "1")
+    asked = t.say(f"Vergiss {rule}")
+    assert "Soll ich „Wir fahren Rad“ vergessen?" in asked
+    t.say("nein")
+    assert t.say(f"Vergiss Regel {rule}") == asked
+    t.say("ja")
+    assert not memory.rules(t.conn, M1)
+
+
+def test_a_plan_called_like_one_of_the_new_groups_is_still_found(t: Talk) -> None:
+    names = ("Reise", "Betreuung", "Unterwegs", "Regeln", "Gedanken", "Schließzeit", "Abwesenheit")
+    plans = {name: active(t.conn, plan(name)) for name in names}
+    for name, number in plans.items():
+        assert t.say(f"Was weißt du über {name}?").startswith(f"{number} „{name}“"), name
+    trip = away(t.conn).numbers[0]
+    both = t.say("Was weißt du über Reise?").splitlines()
+    assert [line.split()[0] for line in both] == [str(trip), str(plans["Reise"])]
 
 
 def test_a_day_that_was_left_alone_ends_the_sentence_with_one_full_stop(t: Talk) -> None:
@@ -513,6 +549,18 @@ def test_10b_a_deadline_is_never_put_off_and_nothing_goes_behind_the_day_of_the_
     done = yes(w.conn, (put_off(first), put_off(second, "02-12")), "later")
     assert done.left == (first.id, second.id) and done.moved == ()
     assert steps_of(w.conn, number) == (first, second)
+
+
+def test_10b_nobody_gets_a_step_for_a_day_on_which_they_are_away(w: World) -> None:
+    one, other = steps_of(w.conn, mine(w.conn, step(due_on=d("02-02")), step("Kerzen", due_on=d("02-04"))))
+
+    def leaves() -> None:  # after the question was asked
+        w.conn.execute(
+            "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (900, ?, '2027-02-03', '2027-02-04')", (M2,)
+        )
+
+    done = yes(w.conn, Journey(d("02-01"), d("02-05"), (), (give(one), give(other))), "away", before=leaves)
+    assert (done.offered, done.left) == (((one.id, M2),), (other.id,))
 
 
 def test_10b_a_private_step_is_never_offered_whatever_the_list_says(w: World) -> None:
@@ -795,6 +843,13 @@ def test_a_rule_is_asked_about_and_is_one_after_the_yes(t: Talk) -> None:
     known = chat_facts.tell_rule(t.conn, M2, "Zu Geburtstagen schenken wir ein Buch", NOW + 9)
     assert known == "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
     assert memory.entry(t.conn, M1, number) == before
+
+
+def test_a_rule_without_a_text_asks_for_the_rule(t: Talk) -> None:
+    for text in ("", "…", "x" * 201):
+        said = chat_facts.tell_rule(t.conn, M1, text, NOW)
+        assert said == "Wie heißt eure Regel? Schreib einen Satz bis 200 Zeichen dahinter: Regel: …"
+    assert rows(t.conn, "entry") == []
 
 
 def test_the_read_period_is_the_narrowest_of_the_calendars_this_person_sees(w: World) -> None:

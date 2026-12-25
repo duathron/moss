@@ -144,7 +144,7 @@ def test_3_1_every_form_is_answered_and_nothing_is_stored(family: Family, questi
     "message",
     [
         "Was brauchen wir für Samstag?",
-        "Was ist am Samstag und wer fährt?",
+        "Was ist mit Turnen, wer fährt?",
         "Was ist am 31.2.?",
         "Wann soll ich losfahren?",
         "Wer holt Mika ab?",

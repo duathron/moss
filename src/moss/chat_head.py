@@ -126,8 +126,8 @@ def _names_a_time(point: str, cut: chat_plans._Cut) -> bool:
 
 
 def _is_known(cut: chat_plans._Cut, known: _Known) -> bool:
-    """`cut`: the point and its day. Only whole words, and all but the small ones must be there. A day in the point is the
-    one of the thing: a clock time, or a day moss does not read, is never known."""
+    """`cut`: the point and its day. Only whole words, and all but the small ones must be there. A day in the point is
+    the one of the thing: a clock time, or a day moss does not read, is never known."""
     wanted = {*chat_plans._words(cut.text)} - _SMALL_WORDS
     there = {*chat_plans._words(known.text)}
     if not known.is_sure or not wanted or not wanted <= there:

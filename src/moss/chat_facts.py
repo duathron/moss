@@ -1649,7 +1649,7 @@ _TYPED: Final = re.compile(
     re.IGNORECASE,
 )
 _BY_NUMBER: Final = re.compile(
-    r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
+    r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?:die\s+|unsere\s+)?regel\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
     re.IGNORECASE,
 )
 _DENIAL: Final = _set("nicht nie niemals kein keine keinen")

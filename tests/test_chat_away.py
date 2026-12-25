@@ -90,6 +90,7 @@ def test_what_can_wait_until_the_day_after_and_never_into_a_holiday(w: World) ->
 
 def test_a_step_is_not_put_into_another_journey(w: World) -> None:
     away(w, "Ich bin vom 20.1. bis 22.1. weg")
+    away(w, "Ich bin vom 23.1. bis 24.1. weg", member=M2)  # his journey moves nothing of hers
     waits, stays = one(w, "Kisten", "01-19", **MINE), one(w, "Kuchen", "01-19", "01-21", **MINE)
     said = say(w, "Ich bin Dienstag weg")
     assert f"auf Sa 23.01.: {waits} „Kisten“ („Fest“)\n" in said and f"zu spät: {stays} „Kuchen“" in said
@@ -345,6 +346,7 @@ def test_2_12_told_after_the_briefing_of_the_day(live: Live) -> None:
 def test_2_12_too_late_for_any_briefing(live: Live) -> None:
     live.go("01-15 07:00")
     one(live.w, "Alt", "01-14", due_fixed=True, **MINE)
+    one(live.w, "Älter", "01-13", owner="both")
     number = one(live.w, "Anmeldung", "01-15", due_fixed=True, **MINE)
     said = say(live.w, "Ich bin heute weg")
     assert f"liest es zu spät, sag es bitte selbst: {number} „Anmeldung“" in said and "Biete ich" not in said

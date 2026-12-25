@@ -148,7 +148,7 @@ def test_2_3_what_was_moved_stays_a_proposal_and_can_be_moved_again(w: World) ->
         ("02-19", None, "heute, dann Fr 22.01."),  # null control: five weeks away
         ("01-18", "01-30", "heute, dann Mo 18.01., das ist der erste Tag von „Fest“"),  # not into the holiday
         ("01-14", "01-20", "heute, dann Mi 20.01., das ist der letzte Tag von „Fest“"),  # due while it runs
-        ("01-16", "01-20", "(„Fest“), heute, du, weil „Fest“ morgen beginnt"),
+        ("01-15", "01-20", "(„Fest“), heute, du, weil „Fest“ heute beginnt"),
         ("01-15", None, "(„Fest“), heute, du, weil „Fest“ heute ist"),
         ("01-14", "01-16", "(„Fest“), heute, du, weil „Fest“ nur bis morgen geht"),
         ("01-14", None, "(„Fest“), heute, du, weil „Fest“ schon vorbei ist"),
@@ -166,7 +166,7 @@ def test_2_4_never_beyond_the_day_of_the_plan(w: World, target: str, end: str | 
 def test_2_4_a_check_up_goes_to_its_last_day_and_names_the_child(w: World) -> None:
     child = add(w, person("Mika", nicknames=(), born_on=None))
     make = step("Termin für die U7 machen", due_on=d("01-15"))
-    checkup = plan("U7", kind="checkup", occasion="U7", target_on=d("01-10"), end_on=d("01-19"), about=child)
+    checkup = plan("U7", kind="checkup", occasion="U7", target_on=d("01-17"), end_on=d("01-19"), about=child)
     add(w, plan(**{**vars(checkup), "steps": (make,), "origin": "code"}), by=None)
     said = say(w, "Land unter")
     assert (

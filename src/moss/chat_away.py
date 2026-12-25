@@ -98,7 +98,7 @@ def _days(when: str, now: int) -> tuple[date, date] | str | None:
         return NOT_POSSIBLE_TEXT if name_days else None  # days, but one of them is over
     ends = [_end(last, one, end) for one in _options(first)]
     if isinstance(first, DayAsk):
-        return _which(*(_typed(one, until, now) for one, until in zip(first.options, ends, strict=True)))
+        return _which(*(_as_message(one, until, now) for one, until in zip(first.options, ends, strict=True)))
     return _checked(first.day, ends[0], when, now)
 
 
@@ -107,7 +107,7 @@ def _one_day(when: str, now: int) -> tuple[date, date] | str | None:
     if day is None:
         return NOT_POSSIBLE_TEXT if _A_DATE.fullmatch(when) else None
     if isinstance(day, DayAsk):
-        return _which(*(_typed(one, one, now) for one in day.options))
+        return _which(*(_as_message(one, one, now) for one in day.options))
     return _checked(day.day, day.day, when, now)
 
 
@@ -143,7 +143,7 @@ def _checked(first: date, last: date, when: str, now: int) -> tuple[date, date] 
     if _A_YEAR.search(when) is None and _A_YEAR.search(chat_plans._typed_day(first, now)) is not None:
         # "vom 12.1. bis 14.1." in the middle of January: rather a slip than a journey in a year
         days = _span_words(first, last, today)
-        return f"Meinst du {days}? Dann schreib das Jahr dazu: {_typed(first, last, now)}"
+        return f"Meinst du {days}? Dann schreib das Jahr dazu: {_as_message(first, last, now)}"
     return first, last
 
 
@@ -151,7 +151,7 @@ def _which(this: str, next_: str) -> str:
     return f"Meinst du heute oder in einer Woche? Schreib: {this} oder {next_}"
 
 
-def _typed(first: date, last: date, now: int) -> str:
+def _as_message(first: date, last: date, now: int) -> str:
     """The message as it can be sent."""
     begin, end = (chat_plans._typed_day(day, now) for day in (first, last))
     return f"Ich bin am {begin} weg" if first == last else f"Ich bin vom {begin} bis {end} weg"

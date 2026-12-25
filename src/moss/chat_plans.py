@@ -23,7 +23,7 @@ from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import auth, brain, chat_facts, confirm, family, memory, parse, privacy, state, thinking
+from moss import auth, brain, chat_facts, confirm, family, last_time, memory, parse, privacy, state, thinking
 from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
@@ -117,6 +117,11 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         lines.append(f"({quote(_GUESS)} heißt: von mir vorgeschlagen.)")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
+    # not for what a parent typed and moss only noted, nor for what adds to a plan that has more steps than these
+    is_typed = plan.origin == "person" and plan.title == plan.occasion and not plan.questions
+    if not (found.health or is_typed or memory.marker(conn, f"extends-{number}")):
+        about = [plan.title] if found.private else [plan.title, plan.occasion]  # a present is no feast
+        lines += last_time.lines(conn, plan, about, thinking._year_before(today))
     questions = lettered(plan)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:

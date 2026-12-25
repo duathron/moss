@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from string import ascii_lowercase
 from typing import Any, Final, Literal
 
-from moss import auth, claude, family, leakcheck, memory, privacy, scheduler
+from moss import auth, claude, family, last_time, leakcheck, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
@@ -67,6 +67,8 @@ ALREADY: Final = "Schon vorgeschlagen"  # a step of the open extension of a plan
 EVENT: Final = "Termin"
 OTHER_EVENT: Final = "Anderer Termin"
 CIRCUMSTANCE: Final = "Umstand"
+RULE: Final = "Regel"  # a circumstance that the parents have decided
+LAST_TIME: Final = "Beim letzten Mal"  # before each step of the last plan for the same occasion
 PLANNED: Final = "Geplant"
 PROPOSED: Final = "Vorgeschlagen"
 DONE: Final = "Erledigt"
@@ -1642,12 +1644,17 @@ def _add_family(
 
     `without` are the plans the run is about, `without_note` a plan whose note stands with the subject already.
     """
+    try:
+        rules, sources = memory.rules(conn, sheet.viewer), last_time.rule_plans(conn, now)
+    except ValueError, TypeError:
+        raise _DamagedError from None
     for entry in _entries(conn, sheet.viewer, "fact", "active"):
         fact = entry.content
         if not isinstance(fact, Fact):
             continue
         if fact.kind == "circumstance":
-            sheet.add_known(CIRCUMSTANCE + ":", fact.name, entry=entry)
+            label = RULE if entry.id in rules else CIRCUMSTANCE
+            sheet.add_known(label + ":", sheet.beside(sources.get(entry.id, ()), fact.name), entry=entry)
         elif fact.kind in ("person", "animal"):
             sheet.add_known(
                 f"{fact.name}: {_WHO[fact.role or 'other'] if fact.kind == 'person' else 'Tier'}", entry=entry
@@ -2094,6 +2101,7 @@ def think(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    _add_last_time(sheet, conn, [text])
     without = () if old is None else (old,)
     _add_family(sheet, conn, calendar, now, without=without, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
@@ -2133,6 +2141,21 @@ def _add_note(sheet: _Sheet, source: Entry | None) -> str:
     ):
         return ""
     return note
+
+
+def _add_last_time(
+    sheet: _Sheet, conn: sqlite3.Connection, about: Iterable[str], without: Collection[int] = ()
+) -> None:
+    """The steps of the last time, each with the number of its own plan, so that what is hidden there stays hidden.
+
+    Only what both parents read, also in a private order, and nothing about health.
+    """
+    try:
+        last = last_time.latest(conn, sheet.names, about, _year_before(sheet.today), without)
+    except ValueError, TypeError:
+        raise _DamagedError from None
+    for step in last.steps if last else ():
+        sheet.add_known(sheet.written(step.entry, step.text, f"{LAST_TIME}: {last_time.told(step)}"))
 
 
 def _with_known_days(
@@ -2257,6 +2280,7 @@ def refine(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    _add_last_time(sheet, conn, [plan.title, plan.occasion], numbers)
     _add_family(sheet, conn, calendar, now, without=numbers, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
@@ -2951,6 +2975,7 @@ def think_pick(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    _add_last_time(sheet, conn, [pick.title] if isinstance(pick, Event) else [pick.title, pick.occasion])
     event = pick if isinstance(pick, Event) else None
     _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None, without_event=event)
     back = sheet.send(door, birthday)

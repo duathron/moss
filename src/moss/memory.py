@@ -40,6 +40,7 @@ _ENTRY_MARKERS: Final = {
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
     "rule-{}": True,  # this circumstance is a rule of the family
     "quiet-*-{}": True,  # this parent wants no questions about the plan
+    "thought-{}": True,  # the thought this proposal was made from; the value is its number
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"

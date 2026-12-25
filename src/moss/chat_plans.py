@@ -3309,9 +3309,9 @@ def plan_from(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
-) -> tuple[str, int | None]:
+) -> tuple[str, tuple[int, ...]]:
     """A `plane ...` in words that are stored already (a thought, part W6-1), on the way of every other one. The answer,
-    and the number of the proposal that stands now, or None. Of several it is one for both parents, if there is one."""
+    and the numbers of the proposals that stand now: a run can make a private one beside the one for both parents."""
     head, *steps = _COLON.split(text, maxsplit=1)
     order = f"{'privat ' if private else ''}{head.strip()} am {day:%d.%m.%Y}{''.join(f':{rest}' for rest in steps)}"
     before = {e.id for e in memory.entries(conn, member_id, "plan", "proposed")}
@@ -3320,15 +3320,14 @@ def plan_from(
         said = _plan(conn, member_id, Command("plane", text=order), now, engine, send_now)
     except _No as no:
         _state(member_id).shown = shown
-        return _said(member_id, now, no.reply), None
+        return _said(member_id, now, no.reply), ()
     except BaseException as exc:  # as in `_claimed`
         _state(member_id).here, _state(member_id).shown = _Last(), shown
         if isinstance(exc, memory.EntryError):
-            return ENTRY_FAILED_TEXT, None
+            return ENTRY_FAILED_TEXT, ()
         raise
-    new = [e for e in memory.entries(conn, member_id, "plan", "proposed") if e.id not in before]
-    stands = next((e.id for e in new if not e.private), new[-1].id if new else None)
-    return _said(member_id, now, said), stands
+    new = (e.id for e in memory.entries(conn, member_id, "plan", "proposed") if e.id not in before)
+    return _said(member_id, now, said), tuple(new)
 
 
 def _plan_alone(conn: sqlite3.Connection, member_id: int, got: Command, now: int, cause: thinking.Cause | None) -> str:

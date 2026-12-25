@@ -398,6 +398,34 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     ]
 
 
+# ---- any day, also a past one: for the questions of a parent (part W6-3) ------------------------------------------
+
+
+def steps(conn: Connection, member_id: int) -> tuple[tuple[Entry, Plan, Step], ...]:
+    """Every step of the running and the finished plans, whatever became of it, with its owner as in a briefing."""
+    found = []
+    for status in ("active", "done"):
+        for head in _read(conn, member_id, "plan", status):
+            for step in head.content.steps if isinstance(head.content, Plan) else ():
+                owner, owner_id = _owner(conn, step)
+                found.append((head, head.content, replace(step, owner=owner, member_id=owner_id)))
+    return tuple(found)
+
+
+def terms(conn: Connection, member_id: int, first: date, last: date) -> tuple[tuple[Rhythm, date], ...]:
+    """Every date of every rhythm in these days."""
+    return tuple(
+        (rhythm, date.fromordinal(term))
+        for rhythm, _, _ in _rhythms(conn, member_id, first)
+        for term in _terms(rhythm, first.toordinal(), last.toordinal())
+    )
+
+
+def stocks(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
+    """Every stock as it is on this day, the first to order first."""
+    return tuple(item for _, item in _stocks(conn, member_id, day, None))
+
+
 # ---- the command: python -m moss.agenda --db DB --member N --day YYYY-MM-DD ----------------------------------------
 
 BLOCK_NAMES: Final[dict[Block, str]] = {

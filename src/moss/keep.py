@@ -461,7 +461,7 @@ def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: in
 
 
 def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
-    """A private step is never offered, whatever the list says."""
+    """A private step is never offered, whatever the list says, nor one to somebody who is away on its day."""
     found = memory.find_step(conn, member_id, one.step_id)
     if found is None or one.to == member_id or not memory.is_active_member(conn, one.to):
         return False
@@ -472,6 +472,8 @@ def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
         "member",
         member_id,
     ):
+        return False
+    if any(away.member_id == one.to for away in absences(conn, member_id, step.due_on, step.due_on)):
         return False
     return (step.due_on, step.due_fixed, memory.last_day(plan)) == (one.due_on, one.due_fixed, one.target_on)
 

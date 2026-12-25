@@ -16,10 +16,10 @@ vom letzten Jahr".
 - Alles andere ist Wissen über die Familie: Personen, Tiere, Maße, "Umstand", "Regel", "Anderer Termin", "Geplant", \
 "Vorgeschlagen", "Erledigt" und "Abgelehnt". Nutze es, wo es das Vorhaben berührt, zum Beispiel wenn ein anderer \
 Termin in die Quere kommt oder eine gute Gelegenheit ist. Plane diese anderen Dinge nicht mit und wiederhole sie nicht.
-- Eine "Regel" haben die Eltern beschlossen. Halte dich daran und frag nicht danach. Sagt der Auftrag etwas anderes, \
-gilt der Auftrag.
+- Eine "Regel" haben die Eltern beschlossen. Halte dich daran und frag nicht danach.
 - "Beim letzten Mal" nennt je einen Schritt von damals, als die Familie so etwas schon einmal gemacht hat. Lass weg, \
 was damals gestrichen wurde, und setz früher an, was mehrmals verschoben wurde.
+- Sagen der Auftrag oder eine Antwort der Eltern etwas anderes, gilt das. Eine Regel gilt vor dem letzten Mal.
 - "Schritt" gehört zu dem Vorhaben, das davor steht. Endet ein Text mit einem Doppelpunkt, gehört der nächste Text \
 dazu.
 - Namen und manche Angaben sind durch Platzhalter wie KIND_1, ELTERNTEIL_2, KITA_1, DATUM_1 oder UNBEKANNT_1 ersetzt. \

@@ -10,7 +10,7 @@
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Final
 
@@ -27,7 +27,10 @@ BETWEEN: Final = timedelta(days=30)  # two offers, whatever they are about
 MONTHS: Final = 6  # until the same one may come again
 MOST_CHARS: Final = 199  # of a line in the week: a longer one would be cut, and with it the way to say yes
 _TOLD: Final = re.compile(r"\s*(?:neue\s+)?regel\s*:(.*)", re.IGNORECASE | re.DOTALL)
-_SMALL: Final = frozenset("von vom zu zum zur der die das des dem den für bei beim und s".split())
+SAME_FEAST: Final = timedelta(days=14)
+# they go together with a name or number behind them: the first ones say nothing, the others make a difference
+_SILENT: Final = frozenset("von vom der die das des dem den für und".split())
+_SMALL: Final = _SILENT | frozenset("bei beim mit zu zum zur an am im".split())
 
 
 def claim(
@@ -60,9 +63,13 @@ class _Found:
     """`steps`: one of each of the three times. `occasion` and `step` as they stood there last."""
 
     steps: tuple[int, ...]
+    kind: tuple[str, ...]
     occasion: str
     step: str
     is_done: bool
+
+    def pattern(self) -> _Pattern:
+        return _Pattern(self.kind, words(self.step), self.is_done)
 
     def rule(self) -> str:
         """As it is stored: a stored text has no quotation marks."""
@@ -85,15 +92,15 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     people = _people(conn)
     had = memory.marks(conn, member_id, "shown")
     offer = next((one for one in offers if one.is_open and one.entry not in had), None)
-    if offer is not None and offer.entry is not None:
+    found = None if offer is None else _offered(conn, offer, people)
+    if offer is not None and offer.entry is not None and found is not None:
         number, day = offer.entry, offer.day
-        found = _offered(conn, offer, people)
     else:
         day, found = today, _new(conn, offers, people, today, now)
         number = 0 if found is None else keep.offer_rule(conn, found.steps, found.rule(), now)
     if found is None:
         return None
-    pattern = _pattern(found.occasion, found.step, found.is_done, people)
+    pattern = found.pattern()
     is_first = not any(one.day < day and pattern in _patterns(conn, one, people) for one in offers)
 
     def sent(shown: tuple[int, ...]) -> None:
@@ -115,37 +122,75 @@ def _people(conn: sqlite3.Connection) -> frozenset[str]:
     )
 
 
-def _kept(occasion: str, people: frozenset[str]) -> list[str]:
-    """Its words without names, numbers and years."""
-    return [
-        word
-        for word in re.findall(r"\w+", occasion)
-        if not any(c.isdigit() for c in word)
-        if people.isdisjoint((word.casefold(), word.casefold().removesuffix("s"))) and word.casefold() not in _SMALL
-    ]
+def _is_name(word: str, people: frozenset[str]) -> bool:
+    return not people.isdisjoint((word.casefold(), word.casefold().removesuffix("s")))
 
 
-def _pattern(occasion: str, step: str, is_done: bool, people: frozenset[str]) -> _Pattern:
-    return _Pattern(tuple(word.casefold() for word in _kept(occasion, people)), words(step), is_done)
+def _kind(occasion: str, people: frozenset[str]) -> tuple[tuple[str, ...], str]:
+    """What makes two occasions the same: the words without names, numbers and years. And how it reads without them.
 
-
-def _shown(occasion: str, people: frozenset[str]) -> str:
-    kept = _kept(occasion, people)
-    return occasion if len(kept) == len(re.findall(r"\w+", occasion)) else " ".join(kept)
+    A small word goes only with the name behind it: "Geburtstag von Ben" is "Geburtstag". "Besuch bei Ben" reads
+    "Besuch", but is not the same as "Besuch von Ben". Without a name or number the occasion stays as it was written.
+    """
+    key: list[str] = []
+    rest, goes = occasion, False
+    for found in reversed(list(re.finditer(r"\w+(?:['’]s\b)?", occasion))):
+        word, end = re.split("['’]", found[0].casefold())[0], found.end()
+        is_number = any(c.isdigit() for c in word)
+        is_small = goes and word in _SMALL
+        goes = is_number or is_small or _is_name(word, people)
+        if goes:
+            end += is_number and occasion[end : end + 1] == "."  # "5. Geburtstag"
+            rest = rest[: found.start()] + rest[end:]
+        if not goes or (is_small and word not in _SILENT):
+            key.append(word)
+    shown = occasion if rest == occasion else " ".join(rest.split()).strip(" .,;:&'’-–")
+    return tuple(reversed(key)) if shown else (), shown
 
 
 def _patterns(conn: sqlite3.Connection, offer: RuleOffer, people: frozenset[str]) -> set[_Pattern]:
     """What was offered then, read from those of its steps that are still there: the offer itself keeps no text."""
     found = [memory.find_step(conn, memory.SHARED, step) for step in offer.steps]
-    return {_pattern(one[1].occasion, one[2].text, one[2].status == "done", people) for one in found if one is not None}
+    return {
+        _Pattern(_kind(one[1].occasion, people)[0], words(one[2].text), one[2].status == "done")
+        for one in found
+        if one is not None
+    }
+
+
+def _kinds(conn: sqlite3.Connection, people: frozenset[str]) -> dict[tuple[str, ...], list[Occasion]]:
+    """The occasions of each kind in the order of their days. Feasts within two weeks (family, day care, friends) are
+    one."""
+    kinds: dict[tuple[str, ...], list[Occasion]] = {}
+    begins: dict[tuple[str, ...], date] = {}
+    for one in last_time.occasions(conn):
+        kind, day = _kind(one.plan.occasion, people)[0], memory.last_day(one.plan)
+        times = kinds.setdefault(kind, [])
+        if times and day - begins[kind] < SAME_FEAST:
+            before = times.pop()
+            one = replace(
+                one,
+                numbers=before.numbers + one.numbers,
+                titles=before.titles + one.titles,
+                finished_on=max(before.finished_on, one.finished_on),
+                steps=before.steps + one.steps,
+            )
+        else:
+            begins[kind] = day
+        times.append(one)
+    kinds.pop((), None)  # nothing but names and numbers
+    return kinds
 
 
 def _offered(conn: sqlite3.Connection, offer: RuleOffer, people: frozenset[str]) -> _Found | None:
-    """An open offer once more, in the same words."""
-    for one in reversed(last_time.occasions(conn)):
-        for step in one.steps:
-            if step.id in offer.steps:
-                return _Found(offer.steps, _shown(one.plan.occasion, people), step.text, step.is_done)
+    """An open offer once more, in the same words. None if it does not hold any more."""
+    for kind, times in _kinds(conn, people).items():
+        for one in reversed(times):
+            for step in one.steps:
+                if step.id in offer.steps:
+                    holds = len(times) >= TIMES and all(_only(other, step) for other in times[-TIMES:])
+                    shown = _kind(one.plan.occasion, people)[1]
+                    return _Found(offer.steps, kind, shown, step.text, step.is_done) if holds else None
     return None
 
 
@@ -155,9 +200,6 @@ def _new(
     """The first pattern of the newest occasion that may be offered today."""
     if any(today - one.day < BETWEEN for one in offers):
         return None
-    kinds: dict[tuple[str, ...], list[Occasion]] = {}
-    for one in last_time.occasions(conn):
-        kinds.setdefault(tuple(word.casefold() for word in _kept(one.plan.occasion, people)), []).append(one)
     names = family.for_filter(conn, memory.SHARED)[0]
     before = [(one, _patterns(conn, one, people)) for one in offers]
     told = {
@@ -167,26 +209,26 @@ def _new(
         if isinstance(entry.content, Fact) and entry.content.kind == "circumstance"
         if status == "active" or memory.is_open(entry, now)  # an old offer without an answer stays in the store
     }
-    for kind, times in sorted(kinds.items(), key=lambda one: one[1][-1].finished_on, reverse=True):
-        if not kind or len(times) < TIMES:
-            continue
+    newest_first = sorted(_kinds(conn, people).items(), key=lambda one: one[1][-1].finished_on, reverse=True)
+    for kind, times in newest_first:
         last = [last_time.without_health(one, names) for one in times[-TIMES:]]
-        if any(one is None for one in last):
+        if len(times) < TIMES or any(one is None for one in last):
             continue
         for step in last[-1].steps if last[-1] is not None else ():
             same = [_only(one, step) for one in last if one is not None]
-            if not all(same):
-                continue
+            if not all(same) or any(_is_name(word, people) for word in words(step.text)):
+                continue  # what is done for one child is no rule for all
             found = _Found(
                 tuple(one.id for one in same if one is not None),
-                _shown(times[-1].plan.occasion, people),
+                kind,
+                _kind(times[-1].plan.occasion, people)[1],
                 step.text,
                 step.is_done,
             )
-            pattern = _Pattern(kind, words(step.text), step.is_done)
+            pattern = found.pattern()
             if (
-                _may_come(pattern, [one for one, patterns in before if pattern in patterns], times, step, today)
-                and words(found.rule()) not in told
+                _may_come([one for one, patterns in before if pattern in patterns], times, step, today)
+                and told.isdisjoint((words(found.rule()), words(replace(found, is_done=not step.is_done).rule())))
                 and len(found.line(10**6, False)) <= MOST_CHARS
                 and not privacy.is_health(found.rule(), names)
             ):
@@ -200,17 +242,16 @@ def _only(one: Occasion, step: Past) -> Past | None:
     return same[0] if same and all(other.is_done == step.is_done for other in same) else None
 
 
-def _may_come(
-    pattern: _Pattern, before: Sequence[RuleOffer], times: Sequence[Occasion], step: Past, today: date
-) -> bool:
+def _may_come(before: Sequence[RuleOffer], times: Sequence[Occasion], step: Past, today: date) -> bool:
     """Never after a yes. Else half a year after the last offer of the same, if it has held since."""
     if not before:
         return True
     last = max(before, key=lambda one: one.day)
     if any(one.is_accepted for one in before) or today < _months_later(last.day, MONTHS):
         return False
-    since = [one for one in times if one.finished_on >= last.day and not {s.id for s in one.steps} & set(last.steps)]
-    return bool(since) and all(_only(one, step) for one in since)
+    since = [one for one in times if one.finished_on >= last.day]
+    is_new = any(not {s.id for s in one.steps} & set(last.steps) for one in since)
+    return is_new and all(_only(one, step) for one in since)
 
 
 def _months_later(day: date, months: int) -> date:

@@ -2,7 +2,8 @@
 
 - Everything is read as both parents read it (`memory.SHARED`), also for a private order: a private plan counts for
   nothing here, and nothing about health does. So no line and no request can hint at one.
-- An occasion is a plan with all that extends it, and it is over when all of that is done.
+- An occasion is a plan with all that extends it, and it is over when all of that is done. One without any step that was
+  done was called off and teaches nothing.
 - `thinking` sends the steps through the filter, `chat_plans` tells the parents what came of it. Both take them from
   `latest`, so they speak of the same time.
 """
@@ -54,7 +55,7 @@ def words(text: str) -> tuple[str, ...]:
 
 
 def occasions(conn: sqlite3.Connection) -> tuple[Occasion, ...]:
-    """Every shared occasion that is over, the one that ended last at the end. Not one with a plan marked as health."""
+    """Every shared occasion that is over, by the day of the feast. Not one with a plan marked as health."""
     found = {
         e.id: e
         for status in ("active", "done")
@@ -71,7 +72,9 @@ def occasions(conn: sqlite3.Connection) -> tuple[Occasion, ...]:
         for root, group in groups.items()
         if all(e.status == "done" and not e.health for e in group)
     ]
-    return tuple(_occasion(conn, group, at) for at, _, group in sorted(over, key=lambda one: one[:2]))
+    every = [_occasion(conn, group, at) for at, _, group in sorted(over, key=lambda one: one[:2])]
+    held = [one for one in every if any(step.is_done for step in one.steps)]
+    return tuple(sorted(held, key=lambda one: memory.last_day(one.plan)))
 
 
 def _occasion(conn: sqlite3.Connection, group: Sequence[Entry], finished_at: int) -> Occasion:
@@ -136,19 +139,37 @@ def latest(
     """The last time of this occasion: the rule of `thinking._last_note`, here without a note too.
 
     `about`: titles, or what a parent wrote; the occasion of the old plan stands in one of them in whole words.
-    `without`: the plans the run itself is about. None also if nothing of it may be told.
+    The feast of another child is not the last time of this one. `without`: the plans the run itself is about. None also
+    if nothing of it may be told.
     """
+    about = list(about)
     texts = [f" {' '.join(words(text))} " for text in about]
+    children = _children(conn, about)
     for one in reversed(occasions(conn)):
         wanted = " ".join(words(one.plan.occasion))
         if one.finished_on < _year_before(today) or not wanted or not any(f" {wanted} " in text for text in texts):
             continue
         if set(without) & set(one.numbers):
             continue
+        others = _children(conn, one.titles)
+        if children and others and not children & others:
+            continue
         fit = without_health(one, names)
         if fit is not None and fit.steps:
             return replace(fit, steps=fit.steps[:MAX_STEPS])
     return None
+
+
+def _children(conn: sqlite3.Connection, texts: Iterable[str]) -> set[str]:
+    """The children named here, by first name or nickname: "Mikas". The family name is the same for all."""
+    here = {word for text in texts for word in words(text)}
+    here |= {word.removesuffix("s") for word in here}
+    return {
+        one.name
+        for one in memory.names(conn)
+        if one.kind == "person" and one.role == "child"
+        if here & {word for form in (one.name.split()[0], *one.nicknames) for word in words(form)}
+    }
 
 
 def told(step: Past) -> str:
@@ -171,10 +192,15 @@ def told(step: Past) -> str:
 # ---- what the parents read ---------------------------------------------------------------------------------------
 
 
-def lines(conn: sqlite3.Connection, plan: Plan, about: Iterable[str], today: date) -> list[str]:
-    """What the proposal leaves out or puts earlier because of the last time: worked out here, not by Claude."""
+def lines(conn: sqlite3.Connection, plan: Plan, learned: int) -> list[str]:
+    """What the proposal leaves out or puts earlier because of the last time: worked out here, not by Claude.
+
+    `learned`: the number of the old plan that Claude was told of for this proposal.
+    """
     try:
-        last = latest(conn, family.for_filter(conn, memory.SHARED)[0], about, today)
+        names = family.for_filter(conn, memory.SHARED)[0]
+        old = next((one for one in occasions(conn) if one.numbers[0] == learned), None)
+        last = None if old is None else without_health(old, names)
     except ValueError, TypeError:  # a damaged row: the proposal itself is still shown
         return []
     if last is None:
@@ -182,14 +208,15 @@ def lines(conn: sqlite3.Connection, plan: Plan, about: Iterable[str], today: dat
     done = {words(step.text) for step in last.steps if step.is_done}
     gone = [
         step.text
-        for step in last.steps
+        for step in last.steps[:MAX_STEPS]
         if not step.is_done and words(step.text) not in done
         if not any(_may_be_same(step.text, new.text) for new in plan.steps)
     ]
-    sooner = [new.text for new in plan.steps if any(_is_sooner(new, plan, old) for old in last.steps)]
+    sooner = [new.text for new in plan.steps if any(_is_sooner(new, plan, step) for step in last.steps[:MAX_STEPS])]
+    feast = f"({quote(last.plan.title)}, {last.plan.target_on:%d.%m.%Y})"
     found = (
-        ("Beim letzten Mal gestrichen, darum nicht dabei", gone),
-        ("Früher als beim letzten Mal, weil ihr es verschoben habt", sooner),
+        (f"Beim letzten Mal {feast} gestrichen, darum nicht dabei", gone),
+        (f"Früher als beim letzten Mal {feast}, weil ihr es verschoben habt", sooner),
     )
     return [f"{head}: {_titles(titles)}." for head, titles in found if titles]
 

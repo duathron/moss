@@ -23,7 +23,7 @@ from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import auth, brain, chat_facts, confirm, family, last_time, memory, parse, privacy, state, thinking
+from moss import auth, brain, chat_facts, confirm, family, keep, last_time, memory, parse, privacy, state, thinking
 from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
@@ -117,11 +117,9 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         lines.append(f"({quote(_GUESS)} heißt: von mir vorgeschlagen.)")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
-    # not for what a parent typed and moss only noted, nor for what adds to a plan that has more steps than these
-    is_typed = plan.origin == "person" and plan.title == plan.occasion and not plan.questions
-    if not (found.health or is_typed or memory.marker(conn, f"extends-{number}")):
-        about = [plan.title] if found.private else [plan.title, plan.occasion]  # a present is no feast
-        lines += last_time.lines(conn, plan, about, today)
+    learned = memory.marker(conn, f"learned-{number}")
+    if learned is not None:  # only what Claude was really told
+        lines += last_time.lines(conn, plan, int(learned))
     questions = lettered(plan)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:
@@ -2726,9 +2724,24 @@ def _newer_number(conn: sqlite3.Connection, member_id: int, number: int, now: in
     return f"Der geänderte Vorschlag hat die Nummer {latest}. Ansehen: {_cmd('zeig', latest)}."
 
 
+def _offered_rule(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
+    """An open offer of a rule, as soon as this parent has got it: before that the number means nothing to them."""
+    found = memory.entry(conn, member_id, number)
+    is_offer = any(one.is_open and one.entry == number for one in keep.rule_offers(conn, now))
+    if found is None or not is_offer or number not in memory.marks(conn, member_id, "shown"):
+        return None
+    return (
+        f"Vorschlag {number}, für euch beide: {quote(memory.label(found.content))}. "
+        f"Soll das eure Regel sein? {_cmd('ja', number)} oder {_cmd('nein', number)}"
+    )
+
+
 def _nothing_to_show(
     conn: sqlite3.Connection, member_id: int, found: memory.Entry | None, number: int, now: int
 ) -> str:
+    offered = _offered_rule(conn, member_id, number, now)
+    if offered is not None:
+        return offered
     if found is None or not isinstance(found.content, Plan):
         newer = _newer_number(conn, member_id, number, now)
         return f"Unter {number} finde ich nichts." + (f" {newer}" if newer is not None else "")

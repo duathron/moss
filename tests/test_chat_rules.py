@@ -17,11 +17,23 @@ from test_agenda import at
 from test_notify import Live
 from thinking_store import DOOR, Fake, answer, put_in_place
 
-from moss import chat, chat_plans, keep, memory, thinking
+from moss import chat, chat_plans, chat_rules, keep, memory, thinking
 from moss.channel import Inbound, Sender
 from moss.memory import SHARED, Fact
+from moss.prompts import durchdenken
 from moss.thinking import Order
 
+KINDS = {
+    "Fahrt in den Zoo": (("fahrt", "in", "den", "zoo"), "Fahrt in den Zoo"),
+    "Urlaub an der Nordsee 2026": (("urlaub", "an", "der", "nordsee"), "Urlaub an der Nordsee"),
+    "Lenas 5. Geburtstag": (("geburtstag",), "Geburtstag"),
+    "Geburtstag von Mika und Ben": (("geburtstag",), "Geburtstag"),
+    "Ausflug mit Mika": (("ausflug", "mit"), "Ausflug"),
+    "Besuch bei Ben": (("besuch", "bei"), "Besuch"),
+    "Besuch von Ben": (("besuch",), "Besuch"),
+    "St. Martin": (("st", "martin"), "St. Martin"),
+    "Mika 2026": ((), ""),
+}
 FIRST, HALF_YEAR_LATER = "01-10 18:00", "07-11 18:00"
 ASKS, AGAIN = "Dreimal gleich bei ", "Weiter jedes Mal gleich bei "
 BOOK = {"Buch besorgen": "done 5"}
@@ -46,10 +58,10 @@ def say(live: Live, text: str, when: str = "01-10 19:00", member: int = M1) -> s
 
 def thrice(live: Live, *does: dict[str, str]) -> list[int]:
     """The birthdays of three children in three years, with the same step each time or with these."""
-    names = ("Geburtstag Mika", "Geburtstag von Ben 2025", "Lenas 5. Geburtstag")
+    names = ("Geburtstag Mika", "Geburtstag von Ben 2025", "Lenas 5. Geburtstag", "Geburtstag Mika")
     done = does or (BOOK, BOOK, BOOK)
     return [
-        feast(live.w.conn, one, title=name, occasion=name, on=date(2024 + n, 11, 4))
+        feast(live.w.conn, one, title=name, occasion=name, on=date(2023 + n, 11, 4))
         for n, (name, one) in enumerate(zip(names, done, strict=False))
     ]
 
@@ -67,11 +79,11 @@ def number_in(line: str) -> int:
 # ---- told by a parent --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("word", ["Regel: ", "neue Regel:"])
-def test_4_8_a_told_rule_waits_for_the_yes_and_has_its_own_group(live: Live, word: str) -> None:
+def test_4_8_a_told_rule_waits_for_the_yes_and_has_its_own_group(live: Live) -> None:
+    word = "neue Regel:"
     assert say(live, f"{word}Zu Geburtstagen schenken wir ein Buch") == (
-        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, ihr lest sie "
-        "beide. Richtig? Antworte ja oder nein."
+        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, ihr könnt sie "
+        "beide schon jetzt lesen. Richtig? Antworte ja oder nein."
     )
     [waits] = memory.entries(live.w.conn, SHARED, "fact", "proposed")
     say(live, "ja")
@@ -86,9 +98,9 @@ def test_4_8_a_told_rule_waits_for_the_yes_and_has_its_own_group(live: Live, wor
         assert there in shown and not_there not in shown
 
 
-@pytest.mark.parametrize("text", ["Regel", "Regeln: keine", "Die Regel: Schuhe aus", "Merke dir: Regel ist Regel"])
-def test_4_8_null_other_sentences_are_no_rule(live: Live, text: str) -> None:
-    assert "neue Regel" not in say(live, text) and memory.rules(live.w.conn, M1) == frozenset()
+def test_4_8_null_another_sentence_is_no_rule(live: Live) -> None:
+    """More of them in `test_takers.py`."""
+    assert "neue Regel" not in say(live, "Regeln: keine") and memory.rules(live.w.conn, M1) == frozenset()
 
 
 def test_4_9_what_is_known_becomes_a_rule_at_once(live: Live) -> None:
@@ -121,18 +133,21 @@ def test_4_10_4_15_a_rule_goes_along_until_it_is_forgotten_and_never_about_healt
     live: Live, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claude = put_in_place(monkeypatch)
-    for text in (
-        "Regel: Mika bekommt immer ein Buch",
-        "Regel: Nach jeder Impfung gibt es Eis",
-        "Merke dir: Es ist eng",
-    ):
+    practice = active(live.w.conn, Fact("practice", "Sonnental"))
+    for text in ("Regel: Mika bekommt immer ein Buch", "Regel: Nach Sonnental gibt es Eis", "Merke dir: Es ist eng"):
         reply = say(live, text)
-        assert ("Impfung" in text) is ("Claude" in reply)
+        assert ("Sonnental" in text) is ("Claude" in reply)
+        assert (
+            not any("bekommt immer" in one for one in request(live, claude)) or "Mika" not in text
+        )  # not before the yes
         say(live, "ja")
+    memory.forget(live.w.conn, M1, entry_id=practice)  # the mark of the rule still says health
     texts = request(live, claude)
     assert texts[texts.index("Regel:") + 1] == "KIND_1 bekommt immer ein Buch"
     assert texts[texts.index("Umstand:") + 1] == "Es ist eng" and texts.count("Regel:") == 1
-    assert not any("Impfung" in text for text in texts)
+    assert not any("Eis" in text.split() for text in texts)
+    assert "Sagen der Auftrag oder eine Antwort der Eltern etwas anderes, gilt das." in durchdenken.SYSTEM
+    assert "Eine Regel gilt vor dem letzten Mal." in durchdenken.SYSTEM
     rule = min(memory.rules(live.w.conn, M1))
     say(live, f"Vergiss {rule}")
     say(live, "ja")
@@ -164,8 +179,11 @@ def test_4_11_the_third_time_is_offered(live: Live, did: str, line: str, stored:
     "does",
     [
         (BOOK, BOOK),
-        (BOOK, {"Buch besorgen": "drop"}, BOOK),
-        (BOOK, {"Ball kaufen": "done 5"}, BOOK),
+        (BOOK, {"Buch besorgen": "drop", "Torte": "done 1"}, BOOK),
+        (BOOK, {"Buch einpacken": "done 5"}, BOOK),  # nearly the same step
+        (BOOK, BOOK, BOOK, {"Buch besorgen": "drop", "Torte": "done 1"}),
+        ({"Buch besorgen": "drop"},) * 3,  # called off each time
+        ({"Mikas Buch besorgen": "done 5"},) * 3,  # for one child, so not for all
         (BOOK, BOOK, {"Buch besorgen": "done 5", "Musik": ""}),  # the third one is not over
     ],
 )
@@ -178,6 +196,37 @@ def test_4_11_null_not_three_times_the_same(live: Live, does: tuple[dict[str, st
 def test_4_11_null_an_extension_is_no_occasion_of_its_own(live: Live) -> None:
     first, _ = thrice(live, BOOK, BOOK)
     feast(live.w.conn, BOOK, title="Ergänzung: Geburtstag", occasion="Geburtstag Mika", extends=first)
+    live.go(FIRST)
+    assert live.to(M1, "Eure Woche") and offered(live) == []
+
+
+def test_4_11_null_once_done_and_once_dropped_in_the_same_occasion(live: Live) -> None:
+    *_, last = thrice(live)
+    feast(live.w.conn, {"Buch besorgen": "drop"}, title="Ergänzung: Geburtstag", extends=last)
+    live.go(FIRST)
+    assert live.to(M1, "Eure Woche") and offered(live) == []
+
+
+def test_4_11_only_the_last_three_count_and_feasts_of_two_weeks_are_one(live: Live) -> None:
+    feast(live.w.conn, {"Buch besorgen": "drop", "Torte": "done 1"}, on=date(2022, 11, 4))
+    thrice(live, BOOK)
+    for day in (4, 5, 17):  # family, day care, friends: the last one is 13 days after the first
+        feast(live.w.conn, BOOK, title="Geburtstag Mika", occasion="Geburtstag Mika", on=date(2024, 11, day))
+    live.go("01-03 18:00")
+    assert live.to(M1, "Eure Woche") and offered(live) == []
+    feast(live.w.conn, BOOK, on=date(2025, 11, 4))
+    live.go(FIRST)
+    assert len(offered(live)) == 1
+
+
+def test_4_11_the_occasion_reads_as_it_was_written_without_names(live: Live) -> None:
+    people = chat_rules._people(live.w.conn)
+    assert {text: chat_rules._kind(text, people) for text in KINDS} == KINDS
+
+
+def test_4_11_null_the_opposite_of_a_rule_is_not_offered(live: Live) -> None:
+    active(live.w.conn, Fact("circumstance", "Bei Geburtstag lassen wir weg: Buch besorgen"))
+    thrice(live)
     live.go(FIRST)
     assert live.to(M1, "Eure Woche") and offered(live) == []
 
@@ -248,7 +297,9 @@ def test_4_13_the_same_comes_after_half_a_year_with_a_new_case_and_then_waits_ag
     assert len(offered(live)) == 1
 
 
-@pytest.mark.parametrize("since", [(), ({"Buch besorgen": "drop"}, BOOK, BOOK, BOOK), ({"Ball kaufen": "done 5"},)])
+@pytest.mark.parametrize(
+    "since", [(), ({"Buch besorgen": "drop", "Torte": "done 1"}, BOOK, BOOK, BOOK), ({"Ball kaufen": "done 5"},)]
+)
 def test_4_13_null_without_a_new_case_or_with_an_exception_it_stays_away(
     live: Live, since: tuple[dict[str, str], ...]
 ) -> None:
@@ -314,6 +365,23 @@ def test_4_13b_both_parents_get_the_same_offer_also_later_and_after_a_failure(li
     assert offered(live) == offered(live, M2) == [line]
 
 
+def test_4_13b_null_an_open_offer_that_no_longer_holds_is_not_repeated(live: Live) -> None:
+    thrice(live)
+
+    def broken(member: int, text: str) -> None:
+        if member == M2:
+            raise OSError
+
+    live.before = broken
+    live.go(FIRST)
+    assert len(offered(live)) == 1
+    another(live, {"Buch besorgen": "drop", "Torte": "done 1"}, date(2027, 1, 28))
+    live.before = lambda member, text: None
+    live.restart()
+    live.go("01-31 18:00")
+    assert live.to(M2, "Eure Woche") and offered(live, M2) == []
+
+
 def test_4_13c_a_no_holds_as_long_as_one_of_the_three_is_there(live: Live) -> None:
     three = thrice(live)
     live.go(FIRST)
@@ -334,7 +402,8 @@ def test_4_13c_a_no_holds_as_long_as_one_of_the_three_is_there(live: Live) -> No
 # ---- 4-14 and the filter -----------------------------------------------------------------------------------------
 
 
-def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live) -> None:
+def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
     thrice(live)
     other = add(live.w.conn, Fact("circumstance", "Oma kommt mittwochs"), now=int(at("01-08 09:00").timestamp()))
     live.through("01-10 18:00", "01-10 21:00")
@@ -343,6 +412,7 @@ def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live) -> None:
         texts = [text for who, _, text in live.sent if who == member]
         assert sum(text.count("Buch besorgen") for text in texts) == 1
         assert any(f"{other} „Oma kommt mittwochs“" in text for text in texts)  # as before
+    assert "Buch" not in caplog.text and "Geburtstag" not in caplog.text
 
 
 def test_a_rule_that_moss_offered_keeps_hidden_what_its_plans_have_hidden(

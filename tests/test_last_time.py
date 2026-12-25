@@ -27,7 +27,9 @@ TOLD = [
     "Beim letzten Mal: „Deko“, gestrichen",
     "Beim letzten Mal: „Kuchen backen“, erledigt am Tag des Festes",
 ]
-GONE, SOONER = "Beim letzten Mal gestrichen, darum nicht dabei: ", "Früher als beim letzten Mal, weil ihr es verschoben"
+THEN = "(„Geburtstag Mika“, 04.11.2026)"
+GONE = f"Beim letzten Mal {THEN} gestrichen, darum nicht dabei: "
+SOONER = f"Früher als beim letzten Mal {THEN}, weil ihr es verschoben habt: "
 
 
 @pytest.fixture
@@ -80,22 +82,48 @@ def test_4_1_every_run_gets_the_steps_of_the_last_time(
     conn: sqlite3.Connection, fake: Fake, run: Callable[[sqlite3.Connection, Fake], list[str]]
 ) -> None:
     feast(conn, {"Altes": "done 2"}, on=date(2026, 6, 1))
-    feast(conn, OLD)
+    old = feast(conn, OLD)
     assert run(conn, fake) == TOLD
+    assert memory.marker(conn, f"learned-{open_plans(conn)[-1]}") == str(old)
 
 
 def test_4_1_null_the_first_time_sends_what_it_sent_before(conn: sqlite3.Connection, fake: Fake) -> None:
     feast(conn, OLD, title="Umzug", occasion="Umzug")
+    feast(conn, {"Torte": "drop", "Deko": "drop"})  # called off: that teaches nothing
     assert think(conn, fake) == []
+
+
+def test_4_1_the_last_time_is_the_last_feast_and_the_one_of_this_child(conn: sqlite3.Connection, fake: Fake) -> None:
+    """One old step of Mika is ticked off long after the feast of Ben."""
+    active(conn, Fact("person", "Ben Muster", role="child"))
+    feast(conn, {"Schatzsuche": "done -200"}, on=date(2026, 2, 20), title="Mikas Geburtstag")
+    feast(conn, {"Zauberer": "done 1"}, on=date(2026, 8, 5), title="Geburtstag Ben")
+    for text, there in (
+        ("Geburtstag", "Zauberer"),
+        ("Mikis Geburtstag", "Schatzsuche"),
+        ("Bens Geburtstag", "Zauberer"),
+    ):
+        fake.answers.append(birthday())
+        thinking.think(conn, DOOR, Order(f"{text} feiern", "person", FEAST, False), (), asked_by=M1, now=NOW)
+        [line] = told(fake)
+        assert there in line
+
+
+def test_4_1_a_day_in_a_step_goes_without_the_distance_to_the_feast(conn: sqlite3.Connection, fake: Fake) -> None:
+    """Both together would be the day of the birthday, and that one is hidden."""
+    feast(conn, {"Am 3.11. Kuchen backen": "done 1", "Torte": "done 1"})
+    first, second = think(conn, fake)
+    assert first.endswith("“, erledigt") and second.endswith("“, erledigt 1 Tag vor dem Fest")
 
 
 @pytest.mark.parametrize(("rest", "there"), [("done 3", True), ("", False)])
 def test_4_1_an_occasion_is_over_with_all_that_extends_it(
     conn: sqlite3.Connection, fake: Fake, rest: str, there: bool
 ) -> None:
-    first = feast(conn, {"Deko": "drop"})
+    first = feast(conn, {"Deko": "drop", "Torte": "done 1"})
     feast(conn, {"Musik": rest}, title="Ergänzung: Geburtstag Mika", extends=first)
-    assert [line.split("„")[1].split("“")[0] for line in think(conn, fake)] == (["Deko", "Musik"] if there else [])
+    found = [line.split("„")[1].split("“")[0] for line in think(conn, fake)]
+    assert found == (["Deko", "Torte", "Musik"] if there else [])
 
 
 def test_4_1_at_most_twenty_steps_and_none_older_than_a_year(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -108,7 +136,7 @@ def test_4_1_at_most_twenty_steps_and_none_older_than_a_year(conn: sqlite3.Conne
 
 def test_4_1_a_plan_is_not_its_own_last_time(conn: sqlite3.Connection, fake: Fake) -> None:
     """Everything of the feast is done before its day, and a parent goes on with what extends it."""
-    first = feast(conn, {"Deko": "drop"}, on=FEAST - timedelta(days=30))
+    first = feast(conn, {"Deko": "done 5"}, on=FEAST - timedelta(days=30))
     conn.execute("UPDATE plan SET target_on = ? WHERE entry_id = ?", (FEAST.isoformat(), first))
     more = add(conn, plan("Ergänzung: Geburtstag", occasion="Geburtstag"))
     memory.set_marker(conn, f"extends-{more}", str(first))
@@ -178,8 +206,8 @@ def test_4_4_the_reply_and_the_message_of_sunday_say_what_the_last_time_changed(
     fake.answers.append(birthday(step("Einladungen verschicken", "2027-02-01"), step("Kuchen backen", "2027-02-19")))
     reply = say("plane Geburtstag am 20.2.")
     expected = [
-        "Beim letzten Mal gestrichen, darum nicht dabei: „Deko“, „Mitgebsel“.",
-        "Früher als beim letzten Mal, weil ihr es verschoben habt: „Einladungen verschicken“.",
+        f"{GONE}„Deko“, „Mitgebsel“.",
+        f"{SOONER}„Einladungen verschicken“.",
     ]
     assert [line for line in reply.splitlines() if "letzten Mal" in line] == expected
     [number] = open_plans(say.conn)
@@ -188,28 +216,44 @@ def test_4_4_the_reply_and_the_message_of_sunday_say_what_the_last_time_changed(
 
 
 def test_4_4_what_claude_proposes_all_the_same_is_not_called_left_out(say: Chat, fake: Fake) -> None:
-    feast(say.conn, OLD | {"Mitgebsel": "drop"})
+    first = feast(say.conn, OLD | {"Mitgebsel": "drop", "Musik": "drop"})
+    feast(say.conn, {"Musik": "done 1"}, title="Ergänzung: Geburtstag", extends=first)  # done in the end
     fake.answers.append(birthday(step("Dekoration besorgen", "2027-02-10"), step("Einladungen", "2027-02-17")))
     reply = say("plane Geburtstag am 20.2.")
     assert f"{GONE}„Mitgebsel“.\n" in reply and SOONER not in reply  # three days before is later than five
 
 
 def test_4_4_five_titles_in_a_line(say: Chat, fake: Fake) -> None:
-    feast(say.conn, {name: "drop" for name in "Luftballons Girlande Musik Zauberer Clown Piñata Feuerwerk".split()})
+    dropped = "Luftballons Girlande Musik Zauberer Clown Piñata Feuerwerk".split()
+    feast(say.conn, dict.fromkeys(dropped, "drop") | {"Torte": "done 1"})
     fake.answers.append(birthday(step("Kuchen backen", "2027-02-10")))
     assert "„Clown“ und 2 weitere." in say("plane Geburtstag am 20.2.")
 
 
-def test_4_4_no_line_where_it_would_not_be_true(say: Chat, fake: Fake) -> None:
-    feast(say.conn, OLD)
+def test_4_4_the_lines_speak_of_what_claude_was_told_and_of_nothing_else(say: Chat, fake: Fake) -> None:
+    old = feast(say.conn, OLD)
+    fake.answers.append(birthday(step("Torte", "2027-02-19")))
+    assert "letzten Mal" not in say("plane Mikas Party am 20.2.") and told(fake) == []
+    fake.answers.append(birthday(step("Torte", "2027-02-19"), titel="Party im Garten", anlass="Kinderfest"))
+    assert f"{GONE}„Deko“." in say("plane Geburtstag am 20.2.") and told(fake) == TOLD
+    number = open_plans(say.conn)[-1]
+    feast(say.conn, {"Zauberer": "drop", "Torte": "done 1"}, on=date(2026, 12, 20))
+    shown = say(f"zeig {number}")
+    assert f"{GONE}„Deko“." in shown and "Zauberer" not in shown
+    say(f"dazu {number}: Musik aussuchen")  # the proposal gets a new number, and the note goes with it
+    before, number = number, open_plans(say.conn)[-1]
+    assert number != before and f"{GONE}„Deko“." in say(f"zeig {number}")
+    fake.answers.append(birthday(step("Torte", "2027-02-18"), titel="Party im Garten", anlass="Kinderfest"))
+    say(f"antwort {number}: a) Zehn Kinder")
+    say("fertig")  # this run has no last time: "Kinderfest" was never there
+    number = open_plans(say.conn)[-1]
+    assert told(fake) == [] and "letzten Mal" not in say(f"zeig {number}")
+    memory.set_marker(say.conn, f"learned-{number}", str(old))
+    memory.forget(say.conn, M1, entry_id=old)
+    assert "letzten Mal" not in say(f"zeig {number}")
+    assert memory.marker(say.conn, f"learned-{number}") is None
     say.engine = None
-    assert GONE not in say("plane Geburtstag am 20.2.")  # moss has only noted it
-    ill = add(say.conn, plan("Geburtstag", questions=("Wer?",)), health=True)
-    assert GONE not in say(f"zeig {ill}")  # Claude has never seen this one
-    more = add(say.conn, plan("Ergänzung: Geburtstag", occasion="Geburtstag", questions=("Wer?",)))
-    assert GONE in say(f"zeig {more}")
-    memory.set_marker(say.conn, f"extends-{more}", str(active(say.conn, plan("Geburtstag"))))
-    assert GONE not in say(f"zeig {more}")  # the plan it adds to may have the step
+    assert "letzten Mal" not in say("plane Geburtstag am 21.2.")  # moss has only noted it
 
 
 def test_4_4_a_private_last_time_is_in_no_line(say: Chat, fake: Fake) -> None:
@@ -232,11 +276,12 @@ def test_4_4_a_private_last_time_is_in_no_line(say: Chat, fake: Fake) -> None:
 def test_4_5_only_a_later_day_that_a_parent_has_named_counts(
     conn: sqlite3.Connection, fake: Fake, did: str, said: str
 ) -> None:
-    feast(conn, {"Einladungen": did})
+    old = feast(conn, {"Einladungen": did})
     assert think(conn, fake) == [f"Beim letzten Mal: „Einladungen“, {said} 5 Tage vor dem Fest"]
     new = add(
         conn, plan("Geburtstag", steps=(Step("Einladungen", date(2027, 2, 1), False, "open"),), questions=("Wo?",))
     )
+    memory.set_marker(conn, f"learned-{new}", str(old))
     assert (SOONER in (chat_plans.plan_text(conn, M1, new, NOW) or "")) is ("verschoben" in said)
 
 
@@ -268,10 +313,12 @@ def test_4_6b_what_was_hidden_then_stays_hidden(conn: sqlite3.Connection, fake: 
     for one in content(conn, number).steps:
         assert one.id is not None
         memory.change_step(conn, M1, one.id, "done", NOW)
+    first = feast(conn, {"Saal": "done 9"})  # what hides them is the note of the extension, not of the plan itself
+    memory.set_marker(conn, f"extends-{number}", str(first))
     memory.forget(conn, M1, entry_id=rose)
     if not marked:  # null control: it is the note of that plan that hides them
         conn.execute("DELETE FROM hidden_value")
-    [line] = think(conn, fake)
+    [line] = [line for line in think(conn, fake) if "Saal" not in line]
     assert "Torte" in line
     assert ("Sonne" in line or "3.11." in line) is not marked
 
@@ -291,12 +338,13 @@ def test_4_7_old_plans_know_only_done_and_dropped(conn: sqlite3.Connection, fake
 
 
 def test_a_damaged_row_stops_the_run_and_tells_nothing(conn: sqlite3.Connection, fake: Fake) -> None:
-    feast(conn, OLD)
+    old = feast(conn, OLD)
     conn.execute("PRAGMA ignore_check_constraints = ON")
     conn.execute("UPDATE step_event SET day = 'x' WHERE kind = 'done'")
     got = thinking.think(conn, DOOR, Order("Geburtstag feiern", "person", FEAST, False), (), asked_by=M1, now=NOW)
     assert got.cause == "memory" and fake.sent == []
     new = add(conn, plan("Geburtstag", questions=("Wo?",)))
+    memory.set_marker(conn, f"learned-{new}", str(old))
     assert "Wo?" in (shown := chat_plans.plan_text(conn, M1, new, NOW) or "") and "letzten Mal" not in shown
 
 

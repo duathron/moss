@@ -66,7 +66,7 @@ from moss.privacy import (
     _starts_sentence,
     _Token,
 )
-from moss.prompts import durchdenken, probe, verstehen, vorbereiten, wochenausblick
+from moss.prompts import durchdenken, probe, verstehen, vorbereiten, weitblick, wochenausblick
 from moss.words import everyday_endings, is_known, is_listed, is_surname
 
 HOST: Final = "api.anthropic.com"
@@ -961,6 +961,7 @@ RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
         "vorbereiten": RunSettings(
             vorbereiten.SYSTEM, _compact(vorbereiten.SCHEMA), "medium", 16000, 30.0, "vorbereiten"
         ),
+        "weitblick": RunSettings(weitblick.SYSTEM, _compact(weitblick.SCHEMA), "high", 16000, 30.0, "weitblick"),
         "probe": RunSettings(probe.SYSTEM, _compact(probe.SCHEMA), "low", 4096, 20.0, "verstehen"),
     }
 )

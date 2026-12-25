@@ -21,7 +21,7 @@ from moss import leakcheck
 from moss.parse import _MONTH_NUMBER, _MONTHS, _WEEKDAYS, DAY_WORDS
 from moss.visible import is_mark, is_visible
 
-RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten")
+RUNS: Final = ("verstehen", "durchdenken", "wochenausblick", "vorbereiten", "weitblick")
 MANY_ENTRIES: Final = "wochenausblick"  # the one run that drops a blocked entry and sends the rest
 REASONS: Final = ("health", "private", "marker", "empty", "error")
 HEALTH_FILE = Path(__file__).parent / "wordlists" / "gesundheit.txt"

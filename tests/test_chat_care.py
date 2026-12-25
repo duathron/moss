@@ -463,6 +463,15 @@ def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:
     assert "Do 13.05. „Opa“, Fr 14.05. „Oma“\n" in say(w, "Betreuung")
 
 
+def test_8b_the_institution_is_named_if_the_question_had_several(w: World) -> None:
+    kept(w, "Kita zu: 7.5.", "Hort zu: 7.5.")
+    say(w, "Betreuung 7.5.: Oma")
+    kita = next(one.number for one in keep.closures(w.conn, M1, date(2027, 5, 7)) if one.name == "Kita")
+    w.conn.execute("INSERT INTO cover (closure_id, day, who) VALUES (?, '2027-05-07', 'Opa')", (kita,))
+    said = say(w, "ja")
+    assert "geändert hat: Fr 07.05. („Kita“)." in said and "Hort“)." not in said
+
+
 @pytest.mark.parametrize(
     ("talk", "there"),
     [

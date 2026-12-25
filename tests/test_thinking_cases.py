@@ -21,12 +21,13 @@ LABELS = {
 }
 # which labels the instruction of a run has to explain
 EXPLAINED = {
-    "durchdenken": set(LABELS) - {"EVENT", "NO_DAY"},
+    "durchdenken": set(LABELS) - {"EVENT", "NO_DAY"},  # "wochenausblick" has no steps of the last time
     "wochenausblick": {
         "EVENT",
         "NO_DAY",
         "LAST_YEAR",
         "CIRCUMSTANCE",
+        "RULE",
         "PLANNED",
         "PROPOSED",
         "DONE",
@@ -48,7 +49,7 @@ def leaves_unchanged(text: str, run: str) -> bool:
 
 
 def test_f2_the_labels_are_found() -> None:
-    assert len(LABELS) == 20 and LABELS["SUBJECT"] == "Das Vorhaben"
+    assert len(LABELS) == 22 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
 @pytest.mark.parametrize(("name", "run"), list(zip(sorted(LABELS), itertools.cycle(RUNS))))

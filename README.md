@@ -28,6 +28,17 @@ uv run python -m moss --channel cli --db "$D/moss.db"
 Type `Hilfe`, then `zeig 1` and `ja 1`, which plans the first proposal. Try `plane Sommerfest am 5. Juli` before
 `Hallo`: after moss has asked for a name, it takes nothing short for ten minutes.
 
+More to type. moss asks before it keeps any of this; answer with `ja` or `nein`:
+
+```text
+Was ist am Samstag?                                          a question about what moss knows
+Kopf leeren: Turnbeutel, Schuhe für Mika, Regal anbringen    thoughts only you can see
+Land unter                                                   what of today and tomorrow can wait
+Ich bin Dienstag bis Donnerstag weg                          a journey: what waits, what the other parent is offered
+Kita zu: 3.5. bis 21.5.                                      closing days, then `Betreuung 3.5. bis 21.5.: Oma`
+Regel: Zu Geburtstagen gibt es Kuchen                        a rule for your plans
+```
+
 A morning and a Sunday evening without waiting for them, also ended with Ctrl-D (`date -v` is the one of macOS). Run
 each of them once and after `ja 1`: a briefing comes only once, and without a plan the morning has nothing to say. The
 morning is the day of the first step, 17 days after the proposals were made, so it is later than the Sunday:

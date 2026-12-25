@@ -39,7 +39,9 @@ _ENTRY_MARKERS: Final = {
     "guessed-{}": True,
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
     "rule-{}": True,  # this circumstance is a rule of the family
+    "learned-{}": True,  # this proposal was made with the steps of an old plan: its value is the number of that one
     "quiet-*-{}": True,  # this parent wants no questions about the plan
+    "thought-{}": True,  # the thought this proposal was made from; the value is its number
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
@@ -271,8 +273,12 @@ class Care:
 
 @dataclass(frozen=True, repr=False)
 class Gone:
+    """`state` and `month` of a thought as they were when moss asked: the other parent may keep it meanwhile."""
+
     what: Literal["thought", "absence", "closure"]
     number: int
+    state: Literal["offered", "kept"] | None = None
+    month: date | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -866,6 +872,7 @@ def _delete(conn: sqlite3.Connection, tops: Iterable[int], new: int | None = Non
             _mark_scrub(conn)  # the text of an offered rule goes for good, whoever deletes it
         for form in _ENTRY_MARKERS:
             conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
+        conn.execute("DELETE FROM app_meta WHERE key GLOB 'learned-*' AND value = ?", (str(number),))
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
 
 

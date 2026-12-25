@@ -399,7 +399,7 @@ def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
 
 def test_f32_the_help_fits_on_one_screen() -> None:
     lines = cli_text.HELP_TEXT.splitlines()
-    assert len(lines) <= 12 and len(cli_text.HELP_TEXT) <= 600
+    assert len(lines) <= 16 and max(map(len, lines)) <= 72
     for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
         assert word not in cli_text.HELP_TEXT
 
@@ -417,9 +417,16 @@ COMMANDS = {
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
+    "Regel: …": "Wie heißt eure Regel?",
     "Was weißt du?": "Noch nicht bestätigt: 1 „Sommerfest“",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
+    "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
+    "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
+    "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
+    "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
+    "Wie lange reicht das Futter?": "Zu „Futter“ steht bei mir nichts.",
+    "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage:",
     "Pause": "Pause bis 11:00 Uhr.",
     "Weiter": "Pause beendet.",
 }
@@ -432,7 +439,7 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
         rest = rest.partition(command)[2]
         reply = t.say(command, *([Failed("net")] if command.startswith("plane") else []))
         assert reply.startswith(begins), (command, reply)
-        if "Richtig?" in reply:
+        if "ja oder nein" in reply:  # else the next command would only end this question
             t.say("nein")
     assert "ja oder nein" in rest
 
@@ -450,8 +457,13 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Schreiben: \n"
         "Erinnern: \n"
         "Danach: , oder  (nach 30 Minuten noch einmal)\n"
-        "Merken: \n"
+        "Merken: . Für immer: \n"
         "Wissen: , , \n"
+        "Alles loswerden: \n"
+        "Voller Tag: \n"
+        "Verreist: \n"
+        "Nachfragen:  \n"
+        "Betreuung: \n"
         "Ruhe:  (2 Stunden),  beendet sie\n"
         "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     )

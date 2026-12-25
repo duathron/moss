@@ -20,8 +20,13 @@ HELP_TEXT = (
     "Schreiben: vorbereiten 14: Einladung\n"
     "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
     "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
-    "Merken: Papiermüll jeden Mittwoch\n"
+    "Merken: Papiermüll jeden Mittwoch. Für immer: Regel: …\n"
     "Wissen: Was weißt du?, Vergiss …, Fragen\n"
+    "Alles loswerden: Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk\n"
+    "Voller Tag: Land unter\n"
+    "Verreist: Ich bin Dienstag bis Donnerstag weg\n"
+    "Nachfragen: Was ist am Samstag? Wie lange reicht das Futter?\n"
+    "Betreuung: Kita zu: 7.5., 2.8. bis 20.8.\n"
     "Ruhe: Pause (2 Stunden), Weiter beendet sie\n"
     "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
 )
@@ -368,7 +373,7 @@ SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
 RULE_HINT_TEXT = "Wie heißt eure Regel? Schreib einen Satz bis 200 Zeichen dahinter: Regel: …"
 RULE_KNOWN_TEXT = "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
 NEW_RULE_TEXT = (
-    "Eure neue Regel: {text}.{note} Ich halte mich beim Planen daran, ihr lest sie beide. "
+    "Eure neue Regel: {text}.{note} Ich halte mich beim Planen daran, ihr könnt sie beide schon jetzt lesen. "
     "Richtig? Antworte ja oder nein."
 )
 OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"

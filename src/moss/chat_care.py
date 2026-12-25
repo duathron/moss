@@ -401,10 +401,10 @@ def _whom(conn: sqlite3.Connection, member_id: int, text: str) -> str | None:
     return _kept(name)
 
 
-def _away(conn: sqlite3.Connection, member_id: int, first: date, last: date) -> list[tuple[str, set[str], Absence]]:
-    """The parents with a journey in these days: the first name, everything they are called, and the journey."""
+def _away(conn: sqlite3.Connection, member_id: int, journeys: Iterable[Absence]) -> list[tuple[str, set[str], Absence]]:
+    """Who is on these journeys: the first name, everything the parent is called, and the journey."""
     found = []
-    for journey in keep.absences(conn, member_id, first, last):
+    for journey in journeys:
         number = person_of(conn, journey.member_id)
         person = None if number is None else memory.entry(conn, member_id, number)
         if person is not None and isinstance(person.content, Fact):
@@ -412,10 +412,16 @@ def _away(conn: sqlite3.Connection, member_id: int, first: date, last: date) -> 
     return found
 
 
-def _without_absent(conn: sqlite3.Connection, member_id: int, table: Table) -> tuple[Table, dict[str, set[date]]]:
-    """The map with only those who are really there, and the parents who are entered but away then, with these days."""
+def _without_absent(
+    conn: sqlite3.Connection, member_id: int, table: Table, journeys: Iterable[Absence] | None = None
+) -> tuple[Table, dict[str, set[date]]]:
+    """The map with only those who are really there, and the parents who are entered but away then, with these days.
+
+    `journeys`: None is all that are stored."""
     days = [day for closed in table.values() for day, who in closed.items() if who is not None]
-    away = _away(conn, member_id, min(days), max(days)) if days else []
+    if journeys is None:
+        journeys = keep.absences(conn, member_id, min(days), max(days)) if days else ()
+    away = _away(conn, member_id, journeys)
     absent: dict[str, set[date]] = {}
 
     def there(day: date, who: str | None) -> str | None:
@@ -427,6 +433,35 @@ def _without_absent(conn: sqlite3.Connection, member_id: int, table: Table) -> t
         return None if gone and gone.issuperset(parts) else who
 
     return {name: {day: there(day, who) for day, who in closed.items()} for name, closed in table.items()}, absent
+
+
+def _opened_by(conn: sqlite3.Connection, member_id: int, journey: Absence) -> dict[str, list[date]]:
+    """Institution -> the closing days that are open only because of this journey, stored or not."""
+    first, last = journey.first_on, journey.last_on
+    table = _table(keep.closures(conn, member_id, first), first)
+    others = [one for one in keep.absences(conn, member_id, first, last) if one.number != journey.number]
+    before, _ = _without_absent(conn, member_id, table, others)
+    after, _ = _without_absent(conn, member_id, table, [*others, journey])
+    opened = {
+        name: [day for day, who in closed.items() if who is None and before[name][day] is not None]
+        for name, closed in after.items()
+    }
+    return {name: days for name, days in opened.items() if days}
+
+
+def leaves_open(conn: sqlite3.Connection, member_id: int, journey: Absence, today: date) -> str | None:
+    """For the question about a journey: the closing days for which the traveller is entered, and nobody else."""
+    said = [
+        f"{', '.join(_span(span, today) for span in _spans(days))} {'' if number else 'bist du '}für {quote(name)}"
+        for number, (name, days) in enumerate(_opened_by(conn, member_id, journey).items())
+    ]
+    return f"{', '.join(said)} eingetragen, das zählt dann als offen." if said else None
+
+
+def how_to_fill(conn: sqlite3.Connection, member_id: int, journey: Absence, today: date) -> str | None:
+    """After the yes to it: how somebody else is entered for the first of these days."""
+    days = [day for found in _opened_by(conn, member_id, journey).values() for day in found]
+    return f"Eintragen: {_command((min(days), min(days), 1), 'Oma', today)}" if days else None
 
 
 def _absent_lines(absent: Mapping[str, set[date]], open_days: Iterable[date], today: date) -> list[str]:
@@ -752,7 +787,7 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     return f"{KEPT_TEXT} Offen {_ended(rest)}\nDie ganze Karte zeigt: Betreuung"
 
 
-# ---- the weekly briefing -----------------------------------------------------------------------------------------
+# ---- the briefings -------------------------------------------------------------------------------------------------
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
@@ -771,3 +806,14 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     why = f"ist niemand da, {' und '.join(gone)} ist dann unterwegs" if gone else "ist noch niemand eingetragen"
     text = f"{'Am' if first[2] == 1 else 'Von'} {_span(first, today)} {why}{others}."
     return Part(None, (Line(f"Betreuung{_where(table, days)}: {text} Eintragen: {_command(first, '…', today)}"),))
+
+
+def daily(conn: sqlite3.Connection, member_id: int, today: date) -> Part | None:
+    """One line on the morning of a closing day without anybody. Alone it is no reason for a briefing."""
+    table, _ = _without_absent(conn, member_id, _table(keep.closures(conn, member_id, today), today))
+    names = [quote(name) for name, closed in table.items() if closed.get(today, "") is None]
+    return (
+        Part(None, (Line(f"{' und '.join(names)} zu, bei mir steht niemand, der da ist."),), sends=False)
+        if names
+        else None
+    )

@@ -11,8 +11,9 @@ So liest du die Nachricht
 Jahre.
 - Ein Text, der mit "Termin" beginnt, ist ein Termin, den du beurteilst. "Tag nicht genannt" heißt, dass der Tag \
 absichtlich fehlt.
-- Alles andere ist Wissen über die Familie: Personen, Tiere, Maße, "Umstand", "Geplant", "Vorgeschlagen", "Erledigt" \
-und "Abgelehnt".
+- Alles andere ist Wissen über die Familie: Personen, Tiere, Maße, "Umstand", "Regel", "Geplant", "Vorgeschlagen", \
+"Erledigt" und "Abgelehnt".
+- Eine "Regel" haben die Eltern beschlossen. Halte dich daran und frag nicht danach.
 - "Schritt" gehört zu dem Vorhaben, das davor steht, ebenso "Notiz vom letzten Jahr": was die Eltern sich dazu gemerkt \
 haben. Endet ein Text mit einem Doppelpunkt, gehört der nächste Text \
 dazu.

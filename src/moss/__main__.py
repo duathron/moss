@@ -90,6 +90,7 @@ def ahead(engine: Engine | None) -> Thinking:
         choose=thinking.choose,
         think_pick=lambda conn, pick, calendar, now: thinking.think_pick(conn, door, pick, calendar, now),
         is_on=door is not None,
+        far_view=lambda conn, calendar, now: thinking.far_view(conn, door, calendar, now),
     )
 
 

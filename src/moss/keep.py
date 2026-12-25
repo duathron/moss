@@ -116,7 +116,8 @@ class RuleOffer:
 @dataclass(frozen=True, repr=False)
 class Done:
     """What a yes to several things did. `moved`: step and new day. `offered` and `ended`: step and for whom.
-    `left`: what has changed since moss asked and was not touched, numbers or days. `label`: what was forgotten."""
+    `left`: what has changed since moss asked and was not touched, numbers or days, a day with its institution if the
+    question had several. `label`: what was forgotten."""
 
     kind: GatheredKind
     numbers: tuple[int, ...] = ()
@@ -125,7 +126,7 @@ class Done:
     offered: tuple[tuple[int, int], ...] = ()
     ended: tuple[tuple[int, int], ...] = ()
     days: tuple[date, ...] = ()
-    left: tuple[int | date, ...] = ()
+    left: tuple[int | date | tuple[date, str], ...] = ()
     label: str | None = None
 
 
@@ -511,11 +512,14 @@ def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
     """A day that was changed meanwhile stays as it is, and a new closure names nobody on it."""
     numbers, days = [], []
     changed = _changed_care(conn, care)  # before anything is written
-    left = [day for _, day in changed]
+    left = {(day, name) for name, day in changed}
     names = dict(conn.execute("SELECT id, name FROM closure").fetchall())
     for one in care.days:
         is_left = not changed.isdisjoint(((names.get(one.closure_id), one.day), (None, one.day)))
-        (days if not is_left and _cover(conn, one) else left).append(one.day)
+        if not is_left and _cover(conn, one):
+            days.append(one.day)
+        else:
+            left.add((one.day, names.get(one.closure_id)))
     for closing in care.closings:
         for section in closing.sections:
             number = memory._next_number(conn)
@@ -528,9 +532,13 @@ def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
                 day = section.first_on + timedelta(days=n)
                 if day.isoweekday() < FREE_FROM:
                     days.append(day)
-                    if section.who is not None and day not in left:
+                    if section.who is not None and all(day != one for one, _ in left):
                         _add_cover(conn, number, day, section.who)
-    return Done("care", tuple(numbers), days=tuple(sorted(set(days))), left=tuple(sorted(set(left))))
+    has_several = len({names.get(one.closure_id) for one in care.days}) > 1
+    named = {(day, name if has_several else None) for day, name in left}
+    in_order = sorted(named, key=lambda one: (one[0], one[1] or ""))
+    untouched = tuple(day if name is None else (day, name) for day, name in in_order)
+    return Done("care", tuple(numbers), days=tuple(sorted(set(days))), left=untouched)
 
 
 def _add_cover(conn: sqlite3.Connection, closure: int, day: date, who: str) -> None:
@@ -561,8 +569,9 @@ def _let_go(conn: sqlite3.Connection, member_id: int, gone: Gone, now: int) -> D
     ended: tuple[tuple[int, int], ...] = ()
     if gone.what == "thought":
         row = conn.execute(
-            "DELETE FROM thought WHERE id = ? AND (shared = 1 OR member_id = ?) RETURNING text",
-            (gone.number, member_id),
+            "DELETE FROM thought WHERE id = :n AND (shared = 1 OR member_id = :member) "
+            "AND (:state IS NULL OR (state = :state AND month IS :month)) RETURNING text",
+            {"n": gone.number, "member": member_id, "state": gone.state, "month": _iso(gone.month)},
         ).fetchall()
     elif gone.what == "closure":
         row = conn.execute("DELETE FROM closure WHERE id = ? RETURNING name", (gone.number,)).fetchall()

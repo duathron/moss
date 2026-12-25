@@ -164,6 +164,19 @@ def outlook_due(at: datetime, last: date | None) -> bool:
     return BEFORE_WEEK <= at.time() <= LAST_CALL and not is_of_this_week(last, at.date())
 
 
+def far_due(at: datetime, tried: date | None, last: date | None) -> bool:
+    """May the far view be tried now? On a Sunday in January or July, until one has worked in this half of the year.
+
+    `tried`: the day of the last try, there is one a Sunday. `last`: the day of the last one that worked. A day after
+    today comes from a clock that ran ahead.
+    """
+    today = at.date()
+    if today.isoweekday() != 7 or today.month not in (1, 7) or not BEFORE_WEEK <= at.time() <= LAST_CALL:
+        return False
+    has_worked = last is not None and last <= today and (last.year, last.month > 6) == (today.year, today.month > 6)
+    return tried != today and not has_worked
+
+
 def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:
     """The only write path for reminders (admin now, chat in 1c). Returns the new id."""
     if not 1 <= member_id <= MAX_MEMBER_ID:

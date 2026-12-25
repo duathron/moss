@@ -28,7 +28,7 @@ from moss import (
 )
 from moss.brain import Engine
 from moss.briefing import Extra, Line, Part
-from moss.cli_text import GATHERED_TEXT, NOT_TOUCHED_TEXT
+from moss.cli_text import GATHERED_TEXT, NOT_TOUCHED_TEXT, quote
 from moss.keep import Done
 from moss.scheduler import TZ
 
@@ -88,10 +88,16 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     lines = [said or GATHERED_TEXT] if said or not is_left_alone else []
     if done.left:
         today = datetime.fromtimestamp(now, TZ).date()
-        names = [chat_plans.day_words(one, today) if isinstance(one, date) else str(one) for one in done.left]
+        names = [_left(one, today) for one in done.left]
         # a day without its year ends with a full stop, and so does the sentence
         lines.append(NOT_TOUCHED_TEXT.format(left=", ".join(names).removesuffix(".")))
     return "\n".join(lines)
+
+
+def _left(one: int | date | tuple[date, str], today: date) -> str:
+    if isinstance(one, tuple):
+        return f"{chat_plans.day_words(one[0], today)} ({quote(one[1])})"
+    return chat_plans.day_words(one, today) if isinstance(one, date) else str(one)
 
 
 # ---- a briefing --------------------------------------------------------------------------------------------------
@@ -148,6 +154,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
 def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
     blocks = _Blocks()
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
+    blocks.read(lambda: chat_care.daily(conn, member_id, today))
     return _extra(conn, blocks.parts, blocks.has_failed)
 
 

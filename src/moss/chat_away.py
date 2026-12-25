@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import agenda, auth, briefing, chat_plans, confirm, keep, memory, parse, scheduler, thinking
+from moss import agenda, auth, briefing, chat_care, chat_plans, confirm, keep, memory, parse, scheduler, thinking
 from moss.agenda import Item
 from moss.brain import Engine
 from moss.briefing import Line, Part
@@ -236,6 +236,8 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
         if sorted_.offers:
             lines.append(f"Bis {he} annimmt, bleibt es deins.")
         lines.append(_who_reads(conn, member_id, other, first, last, now))
+    care = chat_care.leaves_open(conn, member_id, Absence(0, member_id, first, last, None, False), today)
+    lines += [] if care is None else [care]
     journey = Journey(first, last, tuple(sorted_.moves), tuple(sorted_.offers))
     if not confirm.gather(conn, member_id, Gathered("away", journey), now):
         raise RuntimeError("nothing to ask about")
@@ -340,13 +342,20 @@ def _today(now: int) -> date:
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
     [number] = done.numbers
+    journey = _journey(conn, member_id, number)
+    care = None if journey is None else chat_care.how_to_fill(conn, member_id, journey, _today(now))
+    said = _noted(conn, member_id, done, number, journey, now)
+    return said if care is None else f"{said}\n{care}"
+
+
+def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, journey: Absence | None, now: int) -> str:
     said = ["Notiert."]
     if done.offered:
         him = called(conn, member_id, done.offered[0][1], "dem")
         steps = numbers((step for step, _ in done.offered[:-1]))
         steps += f"{' und ' if steps else ''}{done.offered[-1][0]}"
         said.append(f"{steps} {'ist' if len(done.offered) == 1 else 'sind'} {him} angeboten.")
-    other, journey = _other(conn, member_id), _journey(conn, member_id, number)
+    other = _other(conn, member_id)
     day = None if other is None or journey is None else _reads_on(conn, other, journey.first_on, journey.last_on, now)
     if other is None or day is None:
         return " ".join([*said, f"Ändert sich etwas, schreib: Vergiss {number}."])

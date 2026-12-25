@@ -23,7 +23,7 @@ from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import auth, brain, chat_facts, confirm, family, keep, memory, parse, privacy, state, thinking
+from moss import auth, brain, chat_facts, confirm, family, keep, last_time, memory, parse, privacy, state, thinking
 from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
@@ -117,6 +117,9 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         lines.append(f"({quote(_GUESS)} heißt: von mir vorgeschlagen.)")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
+    learned = memory.marker(conn, f"learned-{number}")
+    if learned is not None:  # only what Claude was really told
+        lines += last_time.lines(conn, plan, int(learned))
     questions = lettered(plan)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:
@@ -2746,6 +2749,14 @@ def _nothing_to_show(
     return f"{quote(found.content.title)} ist kein offener Vorschlag mehr."
 
 
+def open_questions(
+    conn: sqlite3.Connection, member_id: int, entry: memory.Entry, today: date
+) -> tuple[tuple[str, str], ...]:
+    """Letter and text of what a running plan still asks, as long as `antwort` takes an answer (`_plan_for_claude`)."""
+    is_over = not isinstance(entry.content, Plan) or entry.content.target_on < today
+    return () if entry.health or is_over else thinking.open_questions(conn, member_id, entry.id, today)
+
+
 def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str:
     """The whole plan or proposal with this number."""
     shown = _show_proposal(conn, member_id, number, now)
@@ -2764,6 +2775,9 @@ def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> st
         lines.append(line if step.status == "open" else f"{step.id} {quote(step.text)}, {closed[step.status]}")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
+    if questions := open_questions(conn, member_id, found, today):
+        lines += ["Noch offen:", *(f"{letter}) {quote(question)}" for letter, question in questions)]
+        lines.append(f"Antworten: {_cmd('antwort', number, text=f'{questions[0][0]}) {GAP}')}")
     lines.append(
         "Das Vorhaben ist fertig."
         if all(step.status != "open" for step in plan.steps)
@@ -3299,6 +3313,36 @@ def _plan(
     if cause in ("whom", "memory"):
         return _WHY_NOT[cause]
     return _plan_alone(conn, member_id, got, now, cause)
+
+
+def plan_from(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    day: date,
+    private: bool,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> tuple[str, tuple[int, ...]]:
+    """A `plane ...` in words that are stored already (a thought, part W6-1), on the way of every other one. The answer,
+    and the numbers of the proposals that stand now: a run can make a private one beside the one for both parents."""
+    head, *steps = _COLON.split(text, maxsplit=1)
+    order = f"{'privat ' if private else ''}{head.strip()} am {day:%d.%m.%Y}{''.join(f':{rest}' for rest in steps)}"
+    before = {e.id for e in memory.entries(conn, member_id, "plan", "proposed")}
+    shown = _state(member_id).shown
+    try:
+        said = _plan(conn, member_id, Command("plane", text=order), now, engine, send_now)
+    except _No as no:
+        _state(member_id).shown = shown
+        return _said(member_id, now, no.reply), ()
+    except BaseException as exc:  # as in `_claimed`
+        _state(member_id).here, _state(member_id).shown = _Last(), shown
+        if isinstance(exc, memory.EntryError):
+            return ENTRY_FAILED_TEXT, ()
+        raise
+    new = (e.id for e in memory.entries(conn, member_id, "plan", "proposed") if e.id not in before)
+    return _said(member_id, now, said), tuple(new)
 
 
 def _plan_alone(conn: sqlite3.Connection, member_id: int, got: Command, now: int, cause: thinking.Cause | None) -> str:

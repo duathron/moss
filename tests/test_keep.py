@@ -747,7 +747,7 @@ def test_16b_an_answer_about_a_present_leaves_no_sign(
     fake.answers = [settle(ASKED[1])]
     assert refine(conn, number, said, by=M2).settled == 1  # the writer reads the same as always
     assert left(conn, number) == left(conn, number, M2) == ("ac" if is_told else "abc")
-    assert [chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown
+    assert ([chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown) is not is_told
 
 
 @pytest.mark.parametrize("said", ["Beim Griechen. Überraschung für Erika.", "Beim Griechen."])
@@ -908,7 +908,7 @@ def test_a_rule_is_asked_about_and_is_one_after_the_yes(t: Talk) -> None:
     said = chat_facts.tell_rule(t.conn, M1, "Zu Geburtstagen schenken wir ein Buch", NOW)
     assert said == (
         "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, "
-        "ihr lest sie beide. Richtig? Antworte ja oder nein."
+        "ihr könnt sie beide schon jetzt lesen. Richtig? Antworte ja oder nein."
     )
     [number] = memory.rules(t.conn, M2)
     t.say("ja")

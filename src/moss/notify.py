@@ -25,7 +25,22 @@ from functools import partial
 from math import inf
 from typing import Final, Literal, get_args
 
-from moss import agenda, briefing, chat_plans, checkups, confirm, late, memory, more, receipt, scheduler, state, visits
+from moss import (
+    agenda,
+    briefing,
+    chat_plans,
+    checkups,
+    confirm,
+    far_view,
+    keep,
+    late,
+    memory,
+    more,
+    receipt,
+    scheduler,
+    state,
+    visits,
+)
 from moss.agenda import Item
 from moss.channel import NotSent, Outbound, Sender
 from moss.lookahead import Lookahead, Thinking
@@ -642,18 +657,30 @@ class Round:
         return any(scheduler.briefing_due("weekly", evening, self._day_of(f"weekly-{m}")) for m in self._members())
 
     def _look_ahead(self, at: datetime) -> None:
-        """One step of the outlook. The day is noted before the first call: a restart never pays for it twice."""
+        """One step of the outlook, and twice a year the far view behind it. The day is noted before the first call: a
+        restart never pays for it twice."""
         today, now = at.date(), int(at.timestamp())
         if scheduler.outlook_due(at, self._day_of("outlook")) and self._is_week_due(at):
             with memory._transaction(self._conn):  # another process may have been faster
                 if not scheduler.outlook_due(at, self._day_of("outlook")):
                     return
                 self._mark("outlook", today)
+            with _caught("end of old questions"):
+                keep.drop_offered(self._conn, today - far_view.KEPT)
             self._lookahead = Lookahead(self._thinking, today)
             self._lookahead.begin(self._conn, now)
         elif self._lookahead is not None and self._lookahead.day == today and not self._lookahead.is_over:
             if at.time() <= LAST_CALL:
                 self._lookahead.step(self._conn, now)
+        elif self._thinking.is_on and self._is_far_due(at) and self._is_week_due(at):
+            with memory._transaction(self._conn):  # as above
+                if not self._is_far_due(at):
+                    return
+                self._mark("far-tried", today)
+            far_view.look(self._conn, self._thinking.far_view, today, now)
+
+    def _is_far_due(self, at: datetime) -> bool:
+        return scheduler.far_due(at, self._day_of("far-tried"), self._day_of("far"))
 
     def _outlook(self, today: date, now: int) -> tuple[tuple[Leftover, ...], briefing.Gap | None]:
         """For the weekly briefing: titles without a plan, and why something is missing."""

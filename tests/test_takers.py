@@ -16,6 +16,8 @@ TAKEN_BY = {
     "Land unter in der Küche": CLAUDE,
     "Ich bin Anna": "facts",
     "Ich bin dann mal weg": CLAUDE,
+    "Ich bin am Freitag nicht da, erinnere mich am Donnerstag an den Müll": CLAUDE,
+    "Ich bin morgen um 15 Uhr weg": CLAUDE,
     "Betreuung: 40 Dosen, 2 am Tag": "facts",
     "Lücken": CLAUDE,
     "Merke dir: Wir fahren immer Rad": "facts",

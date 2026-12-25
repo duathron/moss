@@ -131,6 +131,7 @@ def test_2_11_one_parent_alone(w: World) -> None:
         ("Ich bin morgen unterwegs", "01-16", "01-16"),
         ("Ich bin bis Montag weg", "01-15", "01-18"),
         ("Ich bin Di-Do weg", "01-19", "01-21"),
+        ("Bin Dienstag bis Donnerstag weg", "01-19", "01-21"),
         ("Ich bin vom 28. Januar bis 2. Februar weg", "01-28", "02-02"),
         ("Ich bin Dienstag bis Montag weg", "01-19", "01-25"),
         ("Ich bin vom 20.1. bis 20.3. weg", "01-20", "03-20"),
@@ -505,5 +506,5 @@ def test_care_the_morning_of_an_open_closing_day(live: Live) -> None:
         live.go(f"01-{day} 07:00")
         texts = [text for _, _, text in live.sent if text.startswith("Guten Morgen")]
         assert len(texts) == 2  # both parents
-        assert all(("\n„Kita“ zu, niemand da.\n" in text) is (day != "20") for text in texts)
+        assert all(("\n„Kita“ zu, bei mir steht niemand, der da ist.\n" in text) is (day != "20") for text in texts)
         live.sent.clear()

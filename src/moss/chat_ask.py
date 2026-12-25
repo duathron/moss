@@ -25,6 +25,7 @@ from moss.chat_plans import day_words
 from moss.cli_text import quote
 from moss.memory import Entry, Fact, Plan, Step, Stock
 from moss.scheduler import TZ
+from moss.visible import is_visible
 
 MOST_CHARS: Final = 120
 MOST_LINES: Final = 15  # then "und 3 weitere"
@@ -298,9 +299,9 @@ class _Reader:
             closed = {one.name: {day: who.get(day) for day in workdays}}
             there, absent = chat_care._without_absent(self.conn, self.me, closed)
             missing = sum(there[one.name][day] is None for day in workdays)
-            nobody = "niemand da" if absent else "noch niemand eingetragen"
+            nobody = "steht bei mir niemand, der da ist" if absent else "noch niemand eingetragen"
             if len(days) == 1:
-                extra = nobody if missing else f"da ist {quote(who[days[0]])}"
+                extra = nobody.replace("steht bei mir", "bei mir steht") if missing else f"da ist {quote(who[days[0]])}"
             else:
                 on = "an 1 Tag" if missing == 1 else f"an {missing} Tagen"
                 extra = f"{on} {nobody}" if missing else ""
@@ -475,7 +476,7 @@ class _Query:
 
 def _query(typed: str, reader: _Reader) -> _Query | None:
     """None if nothing is left that could be looked for."""
-    shown = _LEADS.sub("", typed.strip(), count=1).strip()
+    shown = "".join(c for c in _LEADS.sub("", typed.strip(), count=1) if is_visible(c)).strip()
     called: list[set[str]] = []
     for entry in reader.facts:
         fact = entry.content

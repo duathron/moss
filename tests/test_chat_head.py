@@ -88,6 +88,13 @@ def test_1_1_without_a_point_moss_says_how(w: World) -> None:
     say_unknown(w, "Kopf leer gefegt")
 
 
+def test_1_1_a_list_that_nearly_begins_right_does_not_go_to_claude(w: World) -> None:
+    for start in ("Guten Morgen! Kopf leeren", "🧠 Kopf leeren", "Kopf leere", "Kopf bitte leeren", "Kopf ausleeren"):
+        assert say(w, f"{start}: Turnbeutel, Geschenk") == chat_head.HOW_TEXT
+    say_unknown(w, "Ich will den Kopf leeren und dann ins Kino")
+    say_unknown(w, "Ich muss den Kopf leeren um 18:30 Uhr")
+
+
 def test_1_1_a_numbered_list_loses_its_numbers(w: World) -> None:
     assert say(w, "Kopf leeren:\n1. Milch\n2. Brot\n3. Mai Fest").startswith(
         f"{ALL_NEW} „Milch“, „Brot“, „3. Mai Fest“."
@@ -203,6 +210,15 @@ def test_1_2_the_same_words_are_known(w: World) -> None:
         "Kuchen backen, Geschenk für die Oma, Katzenfutter, sommerfest, Kapitel 3",
     )
     assert reply.startswith("Das habe ich schon:") and "für mich" not in reply
+
+
+def test_the_day_of_a_point_is_read_once(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    much(w)
+    read, cut_day = list[str](), chat_plans._cut_day
+    monkeypatch.setattr(chat_plans, "_cut_day", lambda text, now: read.append(text) or cut_day(text, now))
+    points = [f"P{n} " + "am Montag um " * 14 + "x" for n in range(10, 30)]  # as long as a message can be
+    assert say(w, f"Kopf leeren: {', '.join(points)}").endswith(ASKS)
+    assert read == points
 
 
 @pytest.mark.parametrize("point", ["Rezept morgen um 8", "heute noch Bank", "Müll um acht", "Oma nächste Woche"])
@@ -507,6 +523,32 @@ def test_1_9b_a_shared_thought_stays_if_the_proposal_is_private(
     chat_("zeig Gedanken", me=M2 if is_gift else M1)
     for parent in (M1, M2):
         assert len(keep.thoughts(conn, parent)) == is_gift
+
+
+def test_1_9b_a_thought_that_was_shared_after_its_private_proposal_stays(
+    conn: sqlite3.Connection, claude: Fake
+) -> None:
+    n, chat_ = thought(conn, "Theater"), Chat(conn)
+    claude.answers.append("net")
+    chat_(f"plane {n} am 20.2.")
+    [number] = open_plans(conn)
+    chat_(f"gemeinsam {n}")
+    chat_(f"ja {number}")
+    assert stored(conn, number, M1).private and stored(conn, number, M1).status == "active"
+    for parent in (M1, M2):
+        assert "„Theater“" in chat_("zeig Gedanken", me=parent)
+
+
+@pytest.mark.parametrize("far", [False, True])
+def test_a_yes_does_not_forget_what_the_other_parent_has_kept_meanwhile(w: World, far: bool) -> None:
+    [n] = keep.offer_points(w.conn, [("Turnbeutel", None)], NOW) if far else [thought(w.conn, shared=True)]
+    say(w, f"Vergiss {n}")
+    say(w, f"behalte {n}" if far else f"behalte {n} bis Mai", member=M2)
+    reply = say(w, "ja")
+    assert reply.startswith("Nichts vergessen.\nNicht angefasst") and str(n) in reply
+    assert texts(w) == texts(w, M2) == ["Turnbeutel"]
+    say(w, f"Vergiss {n}")
+    assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
 
 
 def test_1_11_health_is_noted_and_never_leaves(conn: sqlite3.Connection, claude: Fake) -> None:

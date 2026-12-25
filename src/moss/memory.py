@@ -273,8 +273,12 @@ class Care:
 
 @dataclass(frozen=True, repr=False)
 class Gone:
+    """`state` and `month` of a thought as they were when moss asked: the other parent may keep it meanwhile."""
+
     what: Literal["thought", "absence", "closure"]
     number: int
+    state: Literal["offered", "kept"] | None = None
+    month: date | None = None
 
 
 @dataclass(frozen=True, repr=False)

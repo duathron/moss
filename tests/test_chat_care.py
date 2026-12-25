@@ -3,6 +3,7 @@
 2027: 1 March is a Monday, 7 May a Friday, 2 and 9 August are Mondays, 4 July is a Sunday.
 """
 
+import time
 from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
@@ -13,7 +14,7 @@ from memory_world import dump
 from test_notify import WEEK, Live
 
 from moss import chat, chat_care, keep, store
-from moss.channel import Inbound
+from moss.channel import MAX_TEXT, Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.cli_text import UNDONE_TEXTS
 from moss.scheduler import TZ
@@ -188,15 +189,45 @@ def test_the_beginning_of_a_letter_gets_the_example(w: World, text: str, reply: 
     assert say(w, text) == reply
 
 
+def test_a_long_message_does_not_stop_moss() -> None:
+    begun = time.monotonic()
+    for start in ("Betreuung", "Betreuung 7.5.", "Kita zu", "Kita", "Schließtage", "Schließtage " * 300, "7 " * 2000):
+        for filler in (" ", " \n", "1 ", "a "):
+            text = (start + filler * MAX_TEXT)[: MAX_TEXT - 1]
+            for form in (chat_care._COVERED, chat_care._CLOSED, chat_care._LETTER, chat_care._NO_COLON):
+                for end in ("x", ":"):
+                    form.fullmatch(text + end)
+    assert time.monotonic() - begun < 15  # each of them once; the slow form alone took 37 seconds
+
+
+def test_old_letters_are_read_or_refused(w: World) -> None:
+    for typed in ("Kİta zu: 7.5.", "Kita zu: Dİ 11.5.", "Kita zu: 7.5. (Dİ)", "Kita zu: 7. Aprİl"):
+        assert "Schreib zum Beispiel: Kita zu" in say(w, typed)
+    assert say(w, "ſchule zu: ſa 7.8., 6. Auguſt").startswith("Schule zu, 1 Tag: Fr 06.08.\n")
+
+
+def test_a_forgotten_colon_gets_the_example_and_an_order_stays_one(w: World) -> None:
+    for typed in ("Betreuung 7.5. Frau Quastenflosser", "Betreuung 9.8. bis 13.8. Oma"):
+        assert say(w, typed) == "Da fehlt ein Doppelpunkt. Schreib zum Beispiel: Betreuung 7.5.: Oma"
+    for typed in (
+        "Betreuung 7.5. absagen?",
+        "Betreuung 7.5. Oma fragen",
+        "Betreuung 7.5. Frau Muster absagen",
+        "Betreuung 7.5. Oma?",
+    ):
+        assert chat_care.claim(w.conn, M1, typed, 1_803_891_600, None, None) is None
+
+
 def test_only_somebody_moss_knows_is_there_and_a_reason_is_named(w: World) -> None:
     named(w)
     typed = "3.5. (Anna), 4.5. (Oma Jonas und Babysitter), 5.5. (Mika), 6.5. (Oma Geburtstag), 7.5. (Anna bis 6.8.)"
+    typed += ", 10.5. (Oma, Brückentag)"
     reply = say(w, f"Kita zu: {typed}")
     assert (
-        "\nNicht als Person genommen: „Mika“, „Oma Geburtstag“, „Anna bis 6.8.“. "
+        "\nNicht als Person genommen: „Mika“, „Oma Geburtstag“, „Anna bis 6.8.“, „Oma, Brückentag“. "
         "Ist doch jemand da, schreib nach dem Ja zum Beispiel: Betreuung 5.5.: Oma\n" in reply
     )
-    assert "Geklärt sind 2, offen 3." in reply
+    assert "Geklärt sind 2, offen 4." in reply
     say(w, "ja")
     assert who(w) == {"2027-05-03": "Anna", "2027-05-04": "Oma Jonas und Babysitter"}
 
@@ -430,6 +461,35 @@ def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:
     kept(w, "Kita zu: 13.5. (Opa)", member=M2)
     assert "inzwischen geändert hat: Do 13.05." in say(w, "ja")
     assert "Do 13.05. „Opa“, Fr 14.05. „Oma“\n" in say(w, "Betreuung")
+
+
+def test_8b_the_institution_is_named_if_the_question_had_several(w: World) -> None:
+    kept(w, "Kita zu: 7.5.", "Hort zu: 7.5.")
+    say(w, "Betreuung 7.5.: Oma")
+    kita = next(one.number for one in keep.closures(w.conn, M1, date(2027, 5, 7)) if one.name == "Kita")
+    w.conn.execute("INSERT INTO cover (closure_id, day, who) VALUES (?, '2027-05-07', 'Opa')", (kita,))
+    said = say(w, "ja")
+    assert "geändert hat: Fr 07.05. („Kita“)." in said and "Hort“)." not in said
+
+
+@pytest.mark.parametrize(
+    ("talk", "there"),
+    [
+        # who asked first has a closure that the other one's question did not know
+        ("J Kita zu: 7.5. (Opa)|A Kita zu: 7.5.|A ja|A Betreuung 7.5.: Oma|J ja|A ja", "Opa"),
+        ("A Kita zu: 7.5. (Opa)|J Kita zu: 7.5.|J ja|J Betreuung 7.5.: Oma|J ja|A ja", "Oma"),
+        # two closures have this day, and only one of them has somebody
+        ("A Kita zu: 7.5. (Opa), 7.5.|A ja|A Betreuung 7.5.: Oma|J Betreuung 7.5.: Opa|J ja|A ja", "Opa"),
+        ("A Kita zu: 7.5., 7.5. (Opa)|A ja|A Betreuung 7.5.: Oma|J Betreuung 7.5.: offen|J ja|A ja", None),
+        ("A Kita zu: 7.5. (Oma), 7.5.|A ja|A Betreuung 7.5.: Oma|J Betreuung 7.5.: offen|J ja|A ja", None),
+    ],
+)
+def test_8b_in_all_closures_of_the_institution(w: World, talk: str, there: str | None) -> None:
+    replies = [say(w, line[2:], member=M1 if line[0] == "A" else M2) for line in talk.split("|")]
+    assert "Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05." in replies[-1]
+    assert not any("Nicht angefasst" in reply for reply in replies[:-1])
+    shown = "Da ist noch niemand eingetragen." if there is None else f"Da ist: Fr 07.05. „{there}“"
+    assert say(w, "Betreuung").split("\n")[1] == shown
 
 
 # ---- 5-9: forgetting ---------------------------------------------------------------------------------------------

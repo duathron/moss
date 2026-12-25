@@ -185,6 +185,10 @@ def test_3_1_the_days_a_question_can_name() -> None:
     assert days("so") == days("Ostern") == days("am 31.2.") == ""
 
 
+def test_3_1_nothing_hidden_comes_back_with_the_question(empty: Family) -> None:
+    assert empty.say("Was ist mit \u2066Zoo\u200bx\u0007?") == empty.say("Was ist mit Zoox?")
+
+
 def test_3_1_the_weekday_of_today_shows_both_days(empty: Family) -> None:
     empty.calendar([("2027-01-22", None, None, "Zeugnis")])
     assert empty.say("Was ist am Freitag?") == f"Am Fr 15.01. steht bei mir nichts.\nFr 22.01.: „Zeugnis“\n{MORE}"
@@ -250,8 +254,10 @@ def test_3_1_who_is_entered_but_away_is_not_there(family: Family) -> None:
     )
     for me in (M1, M2):
         said = family.say("Was ist am 21.1.?", me=me)
-        assert "„Kita“ zu, niemand da" in said and "da ist" not in said
-        assert family.say("Wann hat der Hort geschlossen?", me=me).endswith("Fr 22.01., an 1 Tag niemand da")
+        assert "„Kita“ zu, bei mir steht niemand, der da ist" in said and "da ist „" not in said
+        assert family.say("Wann hat der Hort geschlossen?", me=me).endswith(
+            "Fr 22.01., an 1 Tag steht bei mir niemand, der da ist"
+        )
 
 
 # ---- "nichts" only for a question that is understood as a whole ------------------------------------------------------

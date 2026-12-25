@@ -38,6 +38,8 @@ TAKEN_BY = {
     "Was weißt du über Mia?": "facts",
     "Vergiss 99": "facts",
     "Vorschläge": CLAUDE,
+    "Was brauchen wir für Samstag?": CLAUDE,
+    "Wer holt Mika ab?": CLAUDE,
     # neither
     "Unser Hund heißt Filou": "facts",
     "Wir wohnen in Musterstadt": "facts",

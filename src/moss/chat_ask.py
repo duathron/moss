@@ -4,6 +4,8 @@ lasts, and what there is about a person or a thing.
 - Only the whole message in one of these forms is a question for this file. Everything else goes on as if this file did
   not exist, also a question with a second one in it.
 - It only reads, asks nothing back and ends no talk. Nothing goes to Claude, also if nothing was found.
+- moss says "nichts" only if it has understood the whole question. If a time, a pronoun or the like is left over that no
+  answer here takes into account, the message goes on (`_is_understood`, for every form).
 - Everything is read as the parent who asks, and every number is counted from that. So an answer is letter by letter the
   same as if what is private to the other parent did not exist.
 - moss knows only what was entered: "bei mir steht nichts", never that somebody is free.
@@ -13,7 +15,7 @@ lasts, and what there is about a person or a thing.
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
@@ -32,6 +34,8 @@ NOTHING_ON_TEXT: Final = "Am {day} steht bei mir nichts."
 NOTHING_IN_TEXT: Final = "Von {first} bis {last} steht bei mir nichts."
 NOTHING_ABOUT_TEXT: Final = "Zu {name} steht bei mir nichts."
 NOTHING_AHEAD_TEXT: Final = "Zu {name} steht bei mir nichts an."
+NOTHING_OPEN_TEXT: Final = "Bei mir steht kein offener Schritt."
+NOTHING_OVERDUE_TEXT: Final = "Bei mir steht kein überfälliger Schritt."
 NO_OPEN_STEP_TEXT: Final = "Zu {name} steht bei mir kein offener Schritt."
 SIMILAR_TEXT: Final = "Ähnlich klingt:"
 NO_MORE_TEXT: Final = "Mehr steht nicht bei mir."
@@ -65,6 +69,7 @@ _COUNT: Final = rf"(?P<n>\d{{1,3}}|{'|'.join(_NUMBER_WORDS)})"
 _WEEK_FORM: Final = re.compile(rf"(?:in |in der |die )?{_WHICH} woche")
 _WEEKEND_FORM: Final = re.compile(rf"(?:am |an |das )?(?:{_WHICH} )?wochenende")
 _THE_MONTH_FORM: Final = re.compile(rf"(?:im |in )?{_WHICH} monat")
+_YEAR_FORM: Final = re.compile(rf"(?:in |im )?{_WHICH} jahr")
 _MONTH_FORM: Final = re.compile(rf"(?:im |in )?(?:{_WHICH} )?(?P<month>{_MONTH})\.?(?: (?P<year>20\d\d))?")
 _AGO_FORM: Final = re.compile(rf"vor {_COUNT} (?P<unit>tag|woche|monat|jahr)(?:e|en|n)?")
 _COMING_FORM: Final = re.compile(
@@ -137,7 +142,7 @@ def _weekday(m: re.Match[str], today: date, is_past: bool) -> list[date]:
     if m["this"]:
         return [today]
     if m["next"] or m["after"]:
-        return [today + timedelta(days=7)]
+        return [today + timedelta(days=14 if m["after"] else 7)]
     return [today, today + timedelta(days=7)]  # "am Freitag" on a Friday: both, moss does not ask back
 
 
@@ -145,7 +150,7 @@ def _periods(words: str, now: int, is_past: bool) -> list[Days]:
     """The days these words name, else none. Every answer names its days, so a parent sees which were meant."""
     today = datetime.fromtimestamp(now, TZ).date()
     text = " ".join(words.casefold().replace(",", " ").split()).removeprefix("für ").rstrip(".")
-    if text in _SHORT_DAYS:  # "Was ist so?" is no Sunday, "am So" is one
+    if text in _SHORT_DAYS or text.startswith("bis "):  # "Was ist so?" is no Sunday; "bis Samstag" is no single day
         return []
     monday = today - timedelta(days=today.weekday())
     if (m := _WEEK_FORM.fullmatch(text)) is not None:
@@ -161,6 +166,9 @@ def _periods(words: str, now: int, is_past: bool) -> list[Days]:
     if (m := _THE_MONTH_FORM.fullmatch(text)) is not None:
         first = _shifted(today.replace(day=1), _which(m))
         return [_part_of(first, _month_end(first), today, is_past)]
+    if (m := _YEAR_FORM.fullmatch(text)) is not None:
+        year = today.year + _which(m)
+        return [_part_of(date(year, 1, 1), date(year, 12, 31), today, is_past)]
     if (m := _MONTH_FORM.fullmatch(text)) is not None:
         month, is_past = parse._MONTH_NUMBER[m["month"]], is_past or m["last"] is not None
         before = is_past and (month > today.month or (m["last"] is not None and month == today.month))
@@ -218,6 +226,7 @@ class _Thing:
     is_plan: bool = False
     is_step: bool = False
     is_current: bool = False
+    is_appointment: bool = False
     note: str | None = None
 
     def place(self, first: date, last: date) -> date | None:
@@ -226,8 +235,11 @@ class _Thing:
             return max(self.first, first)
         return self.also if self.also is not None and first <= self.also <= last else None
 
-    def is_over(self, today: date) -> bool:
-        return self.last < today and not self.is_current
+    def is_over(self, here: datetime) -> bool:
+        """What has a time is over an hour after it began: moss does not know its end, and somebody may be late."""
+        if self.is_current or self.last != here.date() or self.first != self.last or self.at is None:
+            return self.last < here.date() and not self.is_current
+        return datetime.combine(self.last, self.at) + timedelta(hours=1) <= here.replace(tzinfo=None)
 
 
 class _Reader:
@@ -235,7 +247,8 @@ class _Reader:
 
     def __init__(self, conn: sqlite3.Connection, member_id: int, now: int) -> None:
         self.conn, self.me, self.now = conn, member_id, now
-        self.today = datetime.fromtimestamp(now, TZ).date()
+        self.here = datetime.fromtimestamp(now, TZ)
+        self.today = self.here.date()
         self.facts = [e for e in memory.entries(conn, member_id, "fact", "active") if isinstance(e.content, Fact)]
         self.first_names = chat_plans._names(conn, member_id)
 
@@ -256,7 +269,7 @@ class _Reader:
 
     def appointments(self, first: date, last: date) -> Iterator[_Thing]:
         for one in briefing.appointments(self.conn, self.me, first, last):
-            yield _Thing(quote(one.title), one.day, one.end, one.title, at=one.at)
+            yield _Thing(quote(one.title), one.day, one.end, one.title, at=one.at, is_appointment=True)
 
     def reminders(self) -> Iterator[_Thing]:
         """Only this parent's own. `später` makes copies: one for each text and day."""
@@ -306,11 +319,10 @@ class _Reader:
                     label = f"Geburtstag von {quote(memory.label(entry.content))}"
                     yield _Thing(label, day, day, "Geburtstag", self._names_of(entry.id), extra=turns)
 
-    def plans(self, *, proposed: bool) -> Iterator[_Thing]:
+    def plans(self) -> Iterator[_Thing]:
         heads = [e for status in ("active", "done") for e in memory.entries(self.conn, self.me, "plan", status)]
-        if proposed:
-            waiting = memory.entries(self.conn, self.me, "plan", "proposed")
-            heads += [e for e in waiting if memory.is_open(e, self.now)]
+        waiting = memory.entries(self.conn, self.me, "plan", "proposed")
+        heads += [e for e in waiting if memory.is_open(e, self.now)]
         for head in heads:
             plan = head.content
             if not isinstance(plan, Plan):
@@ -359,12 +371,19 @@ class _Reader:
                 step.due_on,
                 step.due_on,
                 step.text,
-                f"{plan.title} {self._names_of(plan.about)}",
+                f"{plan.title} {self._names_of(plan.about)} {self._owners(step) if is_open else ''}",
                 extra=self._open(step, offer) if is_open else self._done(done_on),
                 also=self.today if is_open and step.due_on < self.today else done_on,
                 is_step=True,
                 is_current=is_open,
             )
+
+    def _owners(self, step: Step) -> str:
+        """All names of who does it, to search in: for an open step only, nothing here tells who has finished one."""
+        both = (
+            [one for (one,) in self.conn.execute("SELECT id FROM member")] if step.owner == "both" else [step.member_id]
+        )
+        return " ".join(self._names_of(store.person_of(self.conn, one)) for one in both if one is not None)
 
     def _done(self, day: date | None) -> str:
         return UNKNOWN_DAY_TEXT if day is None else f"erledigt am {self.day(day)}"
@@ -391,7 +410,7 @@ class _Reader:
             *self.closures(first, last),
             *self.rhythms(first, last),
             *self.birthdays(first, last),
-            *self.plans(proposed=False),
+            *self.plans(),
             *self.orders(),
             *self.steps(),
         ]
@@ -406,7 +425,7 @@ class _Reader:
             *self.closures(date.min, date.max),
             *self.rhythms(first, last),
             *self.birthdays(first, last),
-            *self.plans(proposed=True),
+            *self.plans(),
             *self.steps(),
         ]
 
@@ -415,7 +434,7 @@ class _Reader:
     def calendar(self, days: Days | None = None) -> list[str]:
         """What is to be said about the calendars this parent sees. `days`: those the answer is about."""
         state = briefing.calendar_state(self.conn, self.me)
-        unread = briefing.calendar_text(self.conn, self.me, datetime.fromtimestamp(self.now, TZ))
+        unread = briefing.calendar_text(self.conn, self.me, self.here)
         if state is None:
             return [unread or NO_CALENDAR_TEXT]
         lines = []
@@ -430,7 +449,7 @@ _SAYS_LITTLE: Final = frozenset(
     chat_plans._stem(word)
     for word in """termin termine denn eigentlich wieder noch genau nochmal beim unserem unseren unserer unsren meinem
     meinen meiner eurem euren eurer naechste naechster naechsten naechstes letzte letzter letzten letztes zuletzt mal
-    dran los dieses jahr soweit""".split()
+    dran los soweit ende schluss vorbei fertig faellig""".split()
 )
 _LEADS: Final = re.compile(
     r"(?:(?:de[rnms]|die|das|eine?[rnms]?|(?:un[sf]e?re?|mein|dein|eure?|euer)[rnms]?|denn|eigentlich|wieder|noch|bei|beim"
@@ -442,11 +461,12 @@ _LEADS: Final = re.compile(
 @dataclass(frozen=True, repr=False)
 class _Query:
     """`shown`: the words as typed, for the answer. `words`: for each word that counts what it may be called; of a
-    person or an animal all names. `names`: which of them are such names."""
+    person or an animal all names. `names`: which of them are such names. `small`: which were typed small."""
 
     shown: str
     words: tuple[frozenset[str], ...]
     names: frozenset[int]
+    small: frozenset[int]
 
 
 def _query(typed: str, reader: _Reader) -> _Query | None:
@@ -463,7 +483,9 @@ def _query(typed: str, reader: _Reader) -> _Query | None:
         if same:
             names.add(len(words))
         words.append(frozenset({word}.union(*same)))
-    return _Query(quote(shown), tuple(words), frozenset(names)) if words and shown else None
+    capital = set(chat_plans._stems(" ".join(word for word in typed.split() if word[0].isupper())))
+    small = frozenset(n for n, forms in enumerate(words) if not forms & capital)
+    return _Query(quote(shown), tuple(words), frozenset(names), small) if words and shown else None
 
 
 def _is_name(word: str, name: str) -> bool:
@@ -495,6 +517,14 @@ def _similar(query: _Query, things: Sequence[_Thing]) -> list[_Thing]:
     return [thing for n, thing in found if n == most]
 
 
+def _is_odd(reader: _Reader, query: _Query, *, strict: bool) -> bool:
+    """Is there a word beside known ones that is nowhere? "Turnen abgesagt" is no name of a thing, so moss must not say
+    that there is nothing. A word with a capital may be one ("Mika Schwimmen"), unless `strict`."""
+    known = set(query.names).union(*(_hits(query, f"{one.about} {one.beside}") for one in reader.always()))
+    odd = set(range(len(query.words))) - known
+    return bool(known) and bool(odd if strict else odd & query.small)
+
+
 # ---- the answers -------------------------------------------------------------------------------------------------
 
 
@@ -505,6 +535,10 @@ def _cut(lines: Sequence[str], most: int = MOST_LINES) -> list[str]:
 
 def _by_time(thing: _Thing) -> tuple[time, str]:
     return thing.at or time.max, thing.label
+
+
+def _by_day(thing: _Thing) -> tuple[date, tuple[time, str]]:
+    return thing.first, _by_time(thing)
 
 
 def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
@@ -543,7 +577,11 @@ def _days_text(reader: _Reader, days: Days, query: _Query | None) -> str:
             if first == last
             else NOTHING_IN_TEXT.format(first=reader.day(first), last=reader.day(last))
         )
-        said = [text if query is None else text.replace("bei mir", f"bei mir zu {query.shown}")]
+        if query is not None:
+            text = text.replace("bei mir", f"bei mir zu {query.shown}")
+            near = [one for one in _similar(query, reader.on_days(first, last)) if one.place(first, last) is not None]
+            text = _similar_text(reader, text, near) or text
+        said = [text]
     else:
         head = [] if first == last else [f"{reader.day(first)} bis {reader.day(last)}:"]
         most = MOST_LINES - len(head)
@@ -559,7 +597,7 @@ def _dated(reader: _Reader, thing: _Thing, *, note: bool = False) -> str:
         until = f"bis {reader.day(thing.first)}, " if thing.is_current and thing.first >= today else ""
         return f"{thing.label}, {until}{thing.extra}"
     near = {0: "heute, ", 1: "morgen, "}.get((thing.first - today).days, "")
-    text = f"{near}{'zuletzt ' if thing.is_over(today) else ''}{reader.day(thing.first)}"
+    text = f"{'zuletzt ' if thing.is_over(reader.here) else ''}{near}{reader.day(thing.first)}"
     if thing.last != thing.first:
         text += f" bis {reader.day(thing.last)}"
     if thing.at is not None:
@@ -571,30 +609,36 @@ def _dated(reader: _Reader, thing: _Thing, *, note: bool = False) -> str:
     return f"{thing.label[0].upper()}{thing.label[1:]}: {text}"
 
 
-def _one_each(things: Iterable[_Thing], today: date, *, is_past: bool = False) -> tuple[list[_Thing], list[_Thing]]:
-    """Of everything called the same the next time, or else the last one. What is ahead first, then what is over.
+def _one_each(things: Iterable[_Thing], here: datetime, *, is_past: bool = False) -> tuple[list[_Thing], list[_Thing]]:
+    """Of everything called the same the next day it is, or else the last time. What is ahead first, then what is over.
 
+    All of that next day, and of appointments also the day after: two children can have a "Zahnarzt" each.
     `is_past`: the other way round, somebody asked when it was."""
     groups: dict[tuple[str, bool], list[_Thing]] = {}
-    for thing in things:
+    for thing in sorted(things, key=_by_day):
         groups.setdefault((thing.label, thing.is_step), []).append(thing)
     ahead, over = [], []
     for group in groups.values():
-        coming = [one for one in group if not one.is_over(today)]
-        gone = [one for one in group if one.is_over(today)]
-        if coming and not (is_past and gone):
-            ahead.append(min(coming, key=lambda one: one.first))
-        else:
-            over.append(max(gone, key=lambda one: one.first))
-    ahead.sort(key=lambda one: (one.first, _by_time(one)))
-    over.sort(key=lambda one: one.first, reverse=True)
+        coming = [one for one in group if not one.is_over(here)]
+        gone = [one for one in group if one.is_over(here)]
+        if not coming or (is_past and gone):
+            over.append(gone[-1])
+            continue
+        *same, last = [one for one in coming if one.first == coming[0].first]
+        later = [one for one in coming if one.first > last.first and one.is_appointment]
+        if later:
+            at = "" if later[0].at is None else f", {later[0].at:%H:%M} Uhr"
+            last = replace(last, extra=f"dann {day_words(later[0].first, here.date())}{at}")
+        ahead += [*same, last]
+    ahead.sort(key=_by_day)
+    over.sort(key=_by_day, reverse=True)
     return ahead, over
 
 
 def _similar_text(reader: _Reader, nothing: str, things: Sequence[_Thing], *, is_past: bool = False) -> str | None:
     if not things:
         return None
-    ahead, over = _one_each(things, reader.today, is_past=is_past)
+    ahead, over = _one_each(things, reader.here, is_past=is_past)
     lines = [_dated(reader, one) for one in ((*over, *ahead) if is_past else (*ahead, *over))]
     return "\n".join([f"{nothing} {SIMILAR_TEXT}", *_cut(lines, MOST_HITS)])
 
@@ -607,42 +651,48 @@ def _nothing(
     reader: _Reader, typed: str, query: _Query, things: Sequence[_Thing], text: str, *, is_past: bool = False
 ) -> str | None:
     """None for "Turnen und Schwimmen": moss has looked for one thing with that name, and nobody meant that."""
-    if _is_several(typed):
+    if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = text.format(name=query.shown)
     similar = _similar_text(reader, nothing, _similar(query, things), is_past=is_past)
     return similar or "\n".join([nothing, *reader.calendar()])
 
 
-def _when_text(reader: _Reader, typed: str, is_past: bool) -> str | None:
-    query = _query(typed, reader)
-    if query is None:
-        return None
+def _when_text(reader: _Reader, typed: str, query: _Query, *, is_past: bool, is_end: bool) -> str | None:
     things = reader.always()
     found = [one for one in things if _is_about(query, one.about, one.beside, itself=True)]
-    ahead, over = _one_each(found, reader.today, is_past=is_past)
+    ahead, over = _one_each(found, reader.here, is_past=is_past)
     hits = (over or ahead) if is_past else (ahead or over)
     hits = [one for one in hits if not one.is_step] or hits  # "Laterne basteln" is not when the feast is
     if not hits:
         return _nothing(reader, typed, query, things, NOTHING_ABOUT_TEXT, is_past=is_past)
-    unread = briefing.calendar_text(reader.conn, reader.me, datetime.fromtimestamp(reader.now, TZ))
+    if is_end and any(one.first == one.last for one in hits):
+        return None  # when something begins is no answer to when it is over
+    unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
     return "\n".join([*_cut([_dated(reader, one) for one in hits], MOST_HITS), *([unread] if unread else [])])
 
 
-def _who_text(reader: _Reader, typed: str) -> str | None:
-    query = _query(typed, reader)
-    if query is None:
-        return None
+def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) -> str | None:
     steps = list(reader.steps())
     found = [one for one in steps if _is_about(query, one.about, one.beside, itself=True)]
+    # "am Samstag" may be the day of the feast: a step of another day is told too if there is none of these days
+    found = [one for one in found if any(one.place(*span) is not None for span in days)] or found
     still = sorted((one for one in found if one.is_current), key=lambda one: one.first)
     done = sorted((one for one in found if not one.is_current), key=lambda one: one.first, reverse=True)
     if still or done:
         return "\n".join(_cut([_dated(reader, one) for one in still or done], MOST_HITS))
-    if _is_several(typed):
+    if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = NO_OPEN_STEP_TEXT.format(name=query.shown)
     return _similar_text(reader, nothing, [one for one in _similar(query, steps) if one.is_current]) or nothing
+
+
+def _open_text(reader: _Reader, *, overdue: bool) -> str:
+    steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
+    steps = [one for one in steps if not overdue or one.first < reader.today]
+    return "\n".join(
+        _cut([_dated(reader, one) for one in steps]) or [NOTHING_OVERDUE_TEXT if overdue else NOTHING_OPEN_TEXT]
+    )
 
 
 def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
@@ -663,20 +713,14 @@ def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
     return lines
 
 
-def _stock_text(reader: _Reader, typed: str, *, counted: bool) -> str | None:
-    query = _query(typed, reader)
-    if query is None:
-        return None
+def _stock_text(reader: _Reader, typed: str, query: _Query, *, counted: bool) -> str | None:
     lines = _stock_lines(reader, query, counted=counted)
-    if not lines and _is_several(typed):
+    if not lines and (counted or _is_several(typed)):  # "Wie viele Kinder haben wir?" is about no stock
         return None
     return "\n".join(_cut(lines) or [NOTHING_ABOUT_TEXT.format(name=query.shown)])
 
 
-def _shoe_text(reader: _Reader, typed: str) -> str | None:
-    query = _query(typed, reader)
-    if query is None:
-        return None
+def _shoe_text(reader: _Reader, query: _Query) -> str:
     lines = []
     for entry in reader.facts:
         fact = entry.content
@@ -696,13 +740,10 @@ def _told(reader: _Reader, query: _Query) -> list[str]:
     return [chat_known._line(reader.conn, reader.me, hit, reader.now) for hit in hits]
 
 
-def _about_text(reader: _Reader, typed: str, *, ahead_only: bool) -> str | None:
-    query = _query(typed, reader)
-    if query is None:
-        return None
+def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool) -> str | None:
     things = reader.always()
     found = [one for one in things if _is_about(query, one.about, one.beside)]
-    ahead, over = _one_each(found, reader.today)
+    ahead, over = _one_each(found, reader.here)
     lines = [_dated(reader, one, note=True) for one in ahead]
     if not ahead_only:
         lines += _stock_lines(reader, query, counted=False) + _told(reader, query)
@@ -710,7 +751,7 @@ def _about_text(reader: _Reader, typed: str, *, ahead_only: bool) -> str | None:
     if not lines:
         text = NOTHING_AHEAD_TEXT if ahead_only else NOTHING_ABOUT_TEXT
         return _nothing(reader, typed, query, things, text)
-    unread = briefing.calendar_text(reader.conn, reader.me, datetime.fromtimestamp(reader.now, TZ))
+    unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
     return "\n".join([*_cut(lines), *([unread] if unread else [])])
 
 
@@ -718,11 +759,17 @@ def _about_text(reader: _Reader, typed: str, *, ahead_only: bool) -> str | None:
 
 _HELLO: Final = re.compile(r"(?:(?:hallo|hey|hi|moss|und)\b[\s,!]*)+", re.IGNORECASE)
 _FILL: Final = r"(?:(?: (?:denn|eigentlich|alles|so|noch|an|bitte|wieder))*)"  # behind the verb
-_END: Final = r"(?:(?: (?:denn|eigentlich|alles|(?<!am )so|noch|los|vor|an|bitte|wieder|moss))*)"
+_END: Final = r"(?:(?: (?:denn|eigentlich|alles|(?<!am )so|noch|los|vor|an|bitte|wieder|moss|geplant|auf dem plan))*)"
 _WAS: Final = r"war|waren|stand|standen|hatten wir|hatte ich"
 _TWO_QUESTIONS: Final = re.compile(
     r"[?;:!\n,]|(?:\b(?:und|oder)|\.)\s+(?:was|wann|wer|wen|wem|wie|wo|wohin|warum|welche\w*|kannst|soll\w*|muss|müssen|ist"
     r"|haben|hat|erinner\w*)\b",
+    re.IGNORECASE,
+)
+# Somebody wants something done as well: "Wann ist Turnen erinnere mich morgen daran".
+_ORDER: Final = re.compile(
+    r"\b(?:erinner(?:e|n|st|t)?|merk(?:e|en|t)?|notier(?:e|en|t)?|plane|schreib(?:e|en)?|trag(?:e|en)?|sag(?:e|en)?|vergiss"
+    r"|streich(?:e|en)?|verschieb(?:e|en)?|l(?:ö|oe)sch(?:e|en)?|bestell(?:e|en)?)\b",
     re.IGNORECASE,
 )
 
@@ -731,62 +778,120 @@ def _form(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.IGNORECASE)
 
 
-_WITH: Final = _form(rf"was (?:ist|war) mit (?P<x>.+?){_END}")
+_WITH: Final = _form(rf"was (?:ist|(?P<was>war)) mit (?P<x>.+?){_END}")
 _AT: Final = _form(rf"was (?:ist|steht)(?: denn| alles)* (?:bei|für) (?P<x>.+?)(?P<ahead> an)?{_END}")
 _DAY: Final = _form(
     rf"(?:was|welche termine) (?:(?P<was>{_WAS})|ist|sind|steht|stehen|kommt|liegt|haben wir|habe? ich)"
     rf"{_FILL} (?P<x>.+?){_END}"
 )
-_WHEN: Final = _form(
-    r"wann (?:(?P<was>war|waren|hatte|hatten)|ist|sind|kommt|kommen|hat|haben|habe?)(?: wir| ich)? (?P<x>.+)"
+_ANYTHING: Final = _form(
+    r"(?:haben wir|habe? ich|hat|ist|steht|gibt es|gibts) (?P<x>.+?)(?: schon| noch)?"
+    r" (?:et)?was(?: vor| an| los| geplant)?"
 )
-_WHO: Final = _form(r"wer (?:macht|übernimmt|uebernimmt)(?: denn| eigentlich)? (?P<x>.+)")
+_MUST: Final = _form(
+    r"was (?:muss|müssen|muessen|soll|sollen) (?:ich|wir) (?!.*\b(?:für|bis)\b)(?P<x>.+?) (?:machen|tun|erledigen)"
+)
+_AHEAD: Final = _form(r"was (?:steht|liegt)(?: denn| alles| so| noch| bei uns)* an")
+_OPEN: Final = _form(r"was (?:ist|steht)(?: denn| alles| so| noch)* (?:offen|(?P<overdue>(?:ü|ue)berf(?:ä|ae)llig))")
+_WHEN: Final = _form(
+    r"(?:wann|um wie ?viel uhr) (?:(?P<was>war|waren|hatte|hatten)|ist|sind|kommt|kommen|hat|haben|habe?)(?: wir| ich)?"
+    r" (?P<x>.+)"
+)
+_WHO: Final = _form(
+    r"wer (?:(?:macht|übernimmt|uebernimmt)(?: denn| eigentlich)?|k(?:ü|ue)mmert sich(?: denn| eigentlich)? um)"
+    r" (?P<x>.+)"
+)
 _HOW_LONG: Final = _form(rf"wie lange (?:reicht|reichen) (?P<x>.+?){_END}")
 _HOW_MUCH: Final = _form(rf"wie ?viele? (?P<x>.+?) haben wir{_END}")
 _SHOE: Final = _form(rf"welche {chat_facts._SHOE_WORD} hat (?P<x>.+?){_END}")
+# In this order: the first one that fits. _AHEAD and _OPEN have no words of their own.
+_FORMS: Final = (_AHEAD, _OPEN, _WITH, _AT, _DAY, _ANYTHING, _MUST, _WHEN, _WHO, _HOW_LONG, _HOW_MUCH, _SHOE)
+_IS_PAST: Final = re.compile(r"\b(?:zuletzt|letzte[rnms]?)\b", re.IGNORECASE)
+_IS_END: Final = re.compile(r"\b(?:zu ende|schluss|vorbei)\b", re.IGNORECASE)
 
-
-def _answer(reader: _Reader, text: str) -> str | None:
-    if (m := _WITH.fullmatch(text)) is not None:
-        return _in_days(reader, m["x"], None, False) or _about_text(reader, m["x"], ahead_only=False)
-    if (m := _AT.fullmatch(text)) is not None and not _periods(m["x"], reader.now, False):
-        return _split(reader, m["x"]) or _about_text(reader, m["x"], ahead_only=bool(m["ahead"]))
-    if (m := _DAY.fullmatch(text)) is not None:
-        return _in_days(reader, m["x"], None, m["was"] is not None)
-    if (m := _WHEN.fullmatch(text)) is not None:
-        is_past = m["was"] is not None or re.search(r"\b(?:zuletzt|letzte[rnms]?)\b", m["x"], re.IGNORECASE)
-        return _when_text(reader, m["x"], bool(is_past))
-    if (m := _WHO.fullmatch(text)) is not None:
-        return _who_text(reader, m["x"])
-    for form, answer in _OTHERS:
-        if (m := form.fullmatch(text)) is not None:
-            return answer(reader, m["x"])
-    return None
-
-
-_OTHERS: Final[tuple[tuple[re.Pattern[str], Callable[[_Reader, str], str | None]], ...]] = (
-    (_HOW_LONG, lambda reader, x: _stock_text(reader, x, counted=False)),
-    (_HOW_MUCH, lambda reader, x: _stock_text(reader, x, counted=True)),
-    (_SHOE, _shoe_text),
+# Of the words that `chat_plans` leaves out of a search these change nothing here. All others do: "nicht", "er", "bis",
+# "Samstag", a number.
+_MEANS_NOTHING: Final = chat_plans._set(
+    """der dem den des die das ein eine einem einen einer es am im in an auf aus bei mit von vom zu zum zur ueber um
+    fuer und oder unser unsere mein meine noch mal doch da hier so wir ich uns alle alles bitte los weg raus schon
+    fertig"""
+)
+_NOT_READ: Final = chat_plans._set(
+    """anfang mitte bald demnaechst gleich spaeter nachher vorher danach irgendwann immer oft zeit frei uhr ab seit
+    zwischen ausser statt gegen waehrend spaetestens fruehestens uebernaechste uebernaechster uebernaechsten
+    uebernaechstes"""
+)
+_NAMED_TIME: Final = (
+    r"(?:oster|pfingst|weihnacht|silvester|neujahr|nikolaus|advent|karneval|fasching)\w*|\w*ferien|urlaub"
+)
+_A_THING: Final = re.compile(_NAMED_TIME)  # "Wann ist Ostern?" can be looked for, "Wann ist an Ostern Turnen?" not
+_IN_A_NAMED_TIME: Final = re.compile(
+    rf"\b(?:in|im|an|am|ueber|zu)(?: den| der| dem)? (?:{_NAMED_TIME}|sommer|herbst|winter|fruehling|fruehjahr)\b"
 )
 
 
-_FORMS: Final = (_WITH, _AT, _DAY, _WHEN, _WHO, *(form for form, _ in _OTHERS))
+def _is_understood(rest: str) -> bool:
+    """Is nothing left over in these words that changes what was asked, and that no answer here takes into account?"""
+    words = chat_plans._words(_IS_END.sub(" ", rest))
+    if _IN_A_NAMED_TIME.search(" ".join(words)) or (words and words[-1] == "auf"):  # "Wann hat die Kita auf?"
+        return False
+    if "geburtstag" in words and {"mein", "meine"} & {*words}:
+        return False  # it would be the one of everybody
+    for word in words:
+        if word in _MEANS_NOTHING:
+            continue
+        if word in chat_plans._EMPTY_WORDS or word.isdecimal() or word in _NOT_READ or word == "ende":
+            return False
+        if parse.is_ordinal(word) or (parse.names_time(word) and _A_THING.fullmatch(word) is None):
+            return False
+    return True
 
 
-def _in_days(reader: _Reader, words: str, query: _Query | None, is_past: bool) -> str | None:
-    days = _periods(words, reader.now, is_past)
-    return "\n".join(_days_text(reader, one, query) for one in days) or None
-
-
-def _split(reader: _Reader, typed: str) -> str | None:
-    """ "Mika am Samstag": the days stand behind the name."""
+def _without_days(typed: str, now: int, is_past: bool) -> tuple[str, list[Days]]:
+    """ "Mika nächste Woche Turnen": the words without the time in them, and its days. The longest time counts."""
     words = typed.split()
-    for n in range(1, len(words)):
-        query = _query(" ".join(words[:n]), reader)
-        if query is not None and (said := _in_days(reader, " ".join(words[n:]), query, False)) is not None:
-            return said
-    return None
+    for length in range(len(words), 0, -1):
+        for begin in range(len(words) - length + 1):
+            if days := _periods(" ".join(words[begin : begin + length]), now, is_past):
+                return " ".join(words[:begin] + words[begin + length :]), days
+    return typed, []
+
+
+def _answer(reader: _Reader, text: str) -> str | None:
+    """Every form with words of its own goes the same way: take the time out, check what is left, look for it."""
+    form, m = next((form, m) for form in _FORMS if (m := form.fullmatch(text)) is not None)
+    if form is _AHEAD:
+        return _days_text(reader, (reader.today, reader.today + timedelta(days=1)), None)
+    if form is _OPEN:
+        return _open_text(reader, overdue=m["overdue"] is not None)
+    is_past = m.groupdict().get("was") is not None or (form is _WHEN and _IS_PAST.search(m["x"]) is not None)
+    rest, days = _without_days(m["x"], reader.now, is_past)
+    if not _is_understood(rest):
+        return None
+    query = _query(rest, reader)
+    if form is _MUST and query is None and not days:  # "Was muss ich noch machen?"
+        return _open_text(reader, overdue=False)
+    if form in (_DAY, _MUST) and query is not None:
+        return None
+    if form in (_WITH, _AT, _DAY, _ANYTHING, _MUST) and days:
+        if query is not None and len(query.words) > 1 and _is_odd(reader, query, strict=True):
+            return None
+        return "\n".join(_days_text(reader, one, query) for one in days)
+    if query is None:
+        return None
+    if form in (_WITH, _AT):
+        return _about_text(reader, rest, query, ahead_only=form is _AT and m["ahead"] is not None)
+    if form is _WHEN:
+        if days:
+            if _IS_END.search(rest) or _is_odd(reader, query, strict=False):
+                return None
+            return "\n".join(_days_text(reader, one, query) for one in days)
+        return _when_text(reader, rest, query, is_past=is_past, is_end=_IS_END.search(rest) is not None)
+    if form is _WHO:
+        return _who_text(reader, rest, query, days)
+    if days or form not in (_HOW_LONG, _HOW_MUCH, _SHOE):
+        return None
+    return _shoe_text(reader, query) if form is _SHOE else _stock_text(reader, rest, query, counted=form is _HOW_MUCH)
 
 
 def claim(
@@ -806,7 +911,7 @@ def claim(
         asked = asked[hello.end() :]
     asked = re.sub(r", (?=de[nm] |\d)", " ", asked)  # "am Samstag, den 13.11."
     asked = re.sub(r"(?<=[^\W\d])\.\Z", "", asked)
-    if _TWO_QUESTIONS.search(asked) or not any(form.fullmatch(asked) for form in _FORMS):
+    if _TWO_QUESTIONS.search(asked) or _ORDER.search(asked) or not any(form.fullmatch(asked) for form in _FORMS):
         return None
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():
         return None

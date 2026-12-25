@@ -170,6 +170,8 @@ def test_3_1_the_days_a_question_can_name() -> None:
 
     assert days("heute") == "15.01.27" and days("morgen Abend") == "16.01.27" and days("am So") == "17.01.27"
     assert days("am Freitag") == "15.01.27 22.01.27" and days("am Freitag", True) == "08.01.27"
+    assert days("übernächsten Freitag") == "29.01.27" and days("übernächsten Samstag") == "23.01.27"
+    assert days("dieses Jahr") == "15.01.27-31.12.27" and days("bis Samstag") == ""
     assert days("nächsten Freitag") == "22.01.27" and days("letzten Montag") == "11.01.27"
     assert days("diese Woche") == "15.01.27-17.01.27" and days("diese Woche", True) == "11.01.27-15.01.27"
     assert days("am Wochenende") == "16.01.27-17.01.27" and days("am Wochenende", True) == "09.01.27-10.01.27"
@@ -232,6 +234,115 @@ def test_3_1_journeys_and_closing_times(family: Family) -> None:
     )
 
 
+# ---- "nichts" only for a question that is understood as a whole ------------------------------------------------------
+
+WHOLE_SATURDAY = f"{SATURDAY.format(more=VISIT)}\n{MORE}"
+BIRTHDAY = f"{SATURDAY.format(more='').replace('10:00 „Turnen“ · ', '')}\n{MORE}"
+TURNEN = f"Sa 16.01.: 10:00 „Turnen“\n{MORE}"
+CAKE = "7 „Kuchen backen“ („Geburtstag bei Ben“), bis Sa 16.01., offen, für „Jonas“"
+
+
+def test_a_time_anywhere_in_the_question_is_taken_as_a_time(family: Family) -> None:
+    answers = {
+        "Was ist für Samstag geplant?": WHOLE_SATURDAY,
+        "Was ist am Samstag geplant?": WHOLE_SATURDAY,
+        "Was ist für den 16.1. geplant?": WHOLE_SATURDAY,
+        "Was steht für morgen auf dem Plan?": WHOLE_SATURDAY,
+        "Was ist bei uns am Samstag?": WHOLE_SATURDAY,
+        "Haben wir am Samstag schon was vor?": WHOLE_SATURDAY,
+        "Ist am Samstag was?": WHOLE_SATURDAY,
+        "Was muss ich morgen noch machen?": WHOLE_SATURDAY,
+        "Was ist bei Ben morgen geplant?": BIRTHDAY,
+        "Hat Ben morgen was?": BIRTHDAY,
+        "Wann ist am Samstag Turnen?": TURNEN,
+        "Um wie viel Uhr ist morgen Turnen?": TURNEN,
+        "Wann ist im Februar Turnen?": "Von Mo 01.02. bis So 28.02. steht bei mir zu „Turnen“ nichts.",
+        "Wann hat Mika morgen Turnen?": (
+            "Am Sa 16.01. steht bei mir zu „Mika Turnen“ nichts. Ähnlich klingt:\n"
+            "„Turnen“: morgen, Sa 16.01., 10:00 Uhr"
+        ),
+        "Was ist mit Mika nächste Woche?": "Von Mo 18.01. bis So 24.01. steht bei mir zu „Mika“ nichts.",
+        "Wer kümmert sich um den Kuchen?": CAKE,
+        "Wer macht am Samstag den Kuchen?": CAKE,
+        "Um wie viel Uhr ist Turnen?": "„Turnen“: morgen, Sa 16.01., 10:00 Uhr",
+        "Wann ist der Besuch zu Ende?": "„Besuch aus Lindenhof“: Do 14.01. bis Mi 20.01.",
+        "Was steht an?": (
+            "Fr 15.01. bis Sa 16.01.:\n"
+            "Fr 15.01.: „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01. · „Katzenfutter“ bestellen\n"
+            f"{SATURDAY.format(more='')}\n{MORE}"
+        ),
+    }
+    assert {question: family.say(question) for question in answers} == answers
+
+
+@pytest.mark.parametrize(
+    "questions",
+    [
+        ("Was steht für Ende Januar an?", "Was ist bis Samstag?", "Was muss ich für Samstag machen?"),
+        ("Wann ist an Ostern Turnen?", "Wann ist Turnen am Vormittag?", "Wann ist die zweite Impfung?"),
+        ("Wann hat er Turnen?", "Wann ist nicht Turnen?", "Wann haben wir Zeit?", "Wann ist mein Geburtstag?"),
+        (
+            "Wann ist Turnen abgesagt?",
+            "Wann ist am Samstag Turnen abgesagt?",
+            "Was ist bei Ben am Samstag Schönes geplant?",
+            "Wann ist Turnen zu Ende?",
+        ),
+        (
+            "Wann ist Turnen erinnere mich morgen um 9 Uhr daran",
+            "Wann ist Kita Schließtag am 3.3. bitte merken",
+            "Wie viele Kinder haben wir?",
+            "Wie viel Uhr haben wir?",
+        ),
+    ],
+)
+def test_what_is_not_understood_as_a_whole_goes_on(family: Family, questions: tuple[str, ...]) -> None:
+    claimed = [chat_ask.claim(family.conn, M1, question, NOW, None, None) for question in questions]
+    assert claimed == [None] * len(questions)
+
+
+def test_of_the_same_name_what_is_over_does_not_hide_the_next(empty: Family) -> None:
+    empty.at = NOW_DT.replace(hour=14)
+    days = [("2027-01-15", "10:00"), ("2027-01-15", "16:00"), ("2027-01-15", "17:00"), ("2027-01-22", "10:00")]
+    empty.calendar([(day, None, at, "Turnen") for day, at in days])
+    assert empty.say("Wann ist Turnen?") == (
+        "„Turnen“: heute, Fr 15.01., 16:00 Uhr\n„Turnen“: heute, Fr 15.01., 17:00 Uhr, dann Fr 22.01., 10:00 Uhr"
+    )
+    assert empty.say("Wann war Turnen?") == "„Turnen“: zuletzt heute, Fr 15.01., 10:00 Uhr"
+
+
+def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
+    before = TODAY - timedelta(days=2)
+    steps = (step("Zelt leihen", due_on=before), step("Ofen putzen", due_on=TODAY), step("Kerzen holen", due_on=TODAY))
+    number = active(empty.conn, plan("Sommerfest", target_on=ZOO, steps=steps))
+    tent, oven, candles = empty.steps(number)
+    memory.change_step(empty.conn, M1, oven, "drop", NOW)
+    memory.change_step(empty.conn, M1, candles, "done", NOW)
+    late = f"{tent} „Zelt leihen“ („Sommerfest“), offen seit Mi 13.01., niemand hat es übernommen"
+    today = f"Fr 15.01.: {late}\n{candles} „Kerzen holen“ („Sommerfest“), erledigt am Fr 15.01."
+    assert empty.say("Was ist heute?") == f"{today}\n{MORE}\n{NO_CALENDAR}"
+    assert empty.say("Was ist noch offen?") == empty.say("Was ist überfällig?") == late
+    memory.change_step(empty.conn, M1, tent, "done", NOW)
+    assert empty.say("Was muss ich noch machen?") == "Bei mir steht kein offener Schritt."
+    assert empty.say("Was ist überfällig?") == "Bei mir steht kein überfälliger Schritt."
+    done = f"Sa 16.01.: Vorhaben {number} „Sommerfest“, alles erledigt"
+    assert empty.say("Was ist morgen?") == f"{done}\n{MORE}\n{NO_CALENDAR}"
+
+
+def test_a_proposal_is_on_its_day_and_says_that_it_is_one(empty: Family) -> None:
+    number = add(empty.conn, plan("Laternenfest", target_on=ZOO), by=M2)
+    line = f"Vorhaben {number} „Laternenfest“"
+    assert empty.say("Was ist morgen?") == (f"Sa 16.01.: {line}, noch nicht bestätigt\n{MORE}\n{NO_CALENDAR}")
+
+
+def test_an_open_step_is_found_by_who_does_it_and_a_finished_one_is_not(family: Family) -> None:
+    [_, cake] = family.steps(5)
+    line = f"{cake} „Kuchen backen“ („Geburtstag bei Ben“)"
+    assert family.say("Hat Jonas morgen was?") == f"Sa 16.01.: {line}, offen, für „Jonas“\n{MORE}"
+    assert family.say("Was ist überfällig?") == "Bei mir steht kein überfälliger Schritt."
+    memory.change_step(family.conn, M2, cake, "done", NOW)
+    assert family.say("Hat Jonas morgen was?") == "Am Sa 16.01. steht bei mir zu „Jonas“ nichts."
+
+
 # ---- 3-2: no sentence that exists gets another meaning ---------------------------------------------------------------
 
 
@@ -268,7 +379,7 @@ def test_3_3_what_is_private_to_the_other_changes_no_letter(family: Family, ques
         family.conn.execute(
             "INSERT INTO appointment (calendar_id, day, title) VALUES (1, ?, ?)", (f"2027-02-{day:02}", f"Probe {day}")
         )
-    before = family.say(question)
+    before, open_before = family.say(question), family.say("Was ist noch offen?")
     everything = plan(
         "Theater mit Mika",
         target_on=date(2027, 2, 20),
@@ -286,6 +397,7 @@ def test_3_3_what_is_private_to_the_other_changes_no_letter(family: Family, ques
         "INSERT INTO reminder (member_id, text, due_at) VALUES (?, 'Theater mit Mika', ?)", (M2, NOW + 86400)
     )
     assert family.say(question) == before and "Theater b" not in before
+    assert family.say("Was ist noch offen?") == open_before
     theirs = family.say(question, me=M2)
     assert "„Theater buchen für Mika“" in theirs or "„Theater absagen“" in theirs or "„Theater mit Mika“" in theirs
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from moss import agenda, brain, briefing, chat_facts, chat_known, chat_plans, keep, memory, parse, store
+from moss import agenda, brain, briefing, chat_care, chat_facts, chat_known, chat_plans, keep, memory, parse, store
 from moss.brain import Engine
 from moss.chat_plans import day_words
 from moss.cli_text import quote
@@ -294,12 +294,16 @@ class _Reader:
             if not workdays:
                 continue
             who = {cover.day: cover.who for cover in one.covers}
-            missing = sum(day not in who for day in workdays)
+            # a parent who is entered but away then is not there: the same count as in the map of the care
+            closed = {one.name: {day: who.get(day) for day in workdays}}
+            there, absent = chat_care._without_absent(self.conn, self.me, closed)
+            missing = sum(there[one.name][day] is None for day in workdays)
+            nobody = "niemand da" if absent else "noch niemand eingetragen"
             if len(days) == 1:
-                extra = "noch niemand eingetragen" if missing else f"da ist {quote(who[days[0]])}"
+                extra = nobody if missing else f"da ist {quote(who[days[0]])}"
             else:
                 on = "an 1 Tag" if missing == 1 else f"an {missing} Tagen"
-                extra = f"{on} noch niemand eingetragen" if missing else ""
+                extra = f"{on} {nobody}" if missing else ""
             about = f"{one.name} geschlossen"
             yield _Thing(f"{quote(one.name)} zu", one.first_on, one.last_on, about, "Betreuung", extra=extra)
 

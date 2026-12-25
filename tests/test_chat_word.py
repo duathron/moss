@@ -14,7 +14,7 @@ from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
-from moss import chat_facts, chat_plans, cli_text, confirm, memory, more
+from moss import chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.claude import Failed
 from moss.memory import Fact, Word
@@ -430,16 +430,6 @@ COMMANDS = {
     "Pause": "Pause bis 11:00 Uhr.",
     "Weiter": "Pause beendet.",
 }
-# Commands that other parts of wave 6 bring. Once one is there the test is red until it is taken out here.
-NOT_HERE_YET = {
-    "Regel: …",
-    "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk",
-    "Land unter",
-    "Ich bin Dienstag bis Donnerstag weg",
-    "Was ist am Samstag?",
-    "Wie lange reicht das Futter?",
-    "Kita zu: 7.5., 2.8. bis 20.8.",
-}
 
 
 def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
@@ -447,10 +437,6 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
     for command, begins in COMMANDS.items():
         assert command in rest, command
         rest = rest.partition(command)[2]
-        if command in NOT_HERE_YET:
-            for asked in (more.first, more.last):
-                assert asked(t.conn, M1, command, NOW, None, None) is None, command
-            continue
         reply = t.say(command, *([Failed("net")] if command.startswith("plane") else []))
         assert reply.startswith(begins), (command, reply)
         if "ja oder nein" in reply:  # else the next command would only end this question

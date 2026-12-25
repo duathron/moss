@@ -548,10 +548,12 @@ def blocks(live: Live, member: int = M1) -> list[str]:
 
 def test_1_6_two_briefings_then_let_go_once_then_silent(live: Live) -> None:
     n = thought(live.w.conn)
-    keep.offer_points(live.w.conn, [("Turnbeutel?", None)], NOW)  # nobody has kept this one
-    live.go(*SUNDAYS)
-    assert blocks(live) == [f"{n} „Turnbeutel“, nur für dich"] * 2 + [GONE, ""]
-    assert blocks(live, M2) == [""] * 4 and not any("Gedanken" in text for who, _, text in live.sent if who == M2)
+    [point] = keep.offer_points(live.w.conn, [("Turnbeutel?", None)], NOW)  # of the far view, nobody has kept it
+    live.go(*SUNDAYS, "02-14 18:00")
+    far = f"{point} „Turnbeutel?“"  # once in its own block, where the thoughts wait for a week; never among them
+    assert blocks(live) == [far, *[f"{n} „Turnbeutel“, nur für dich"] * 2, GONE, ""]
+    assert blocks(live, M2) == [far, *[""] * 4]
+    assert not any("Gedanken" in text for who, _, text in live.sent if who == M2)
     assert len(keep.thoughts(live.w.conn, M1)) == 2  # only silent
     assert "Es steht nichts an" not in live.sent[0][2]
 

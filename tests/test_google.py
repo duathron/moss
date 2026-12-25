@@ -163,7 +163,7 @@ def test_the_calendar_from_google_stands_in_the_briefing(world: Google) -> None:
     assert events[3] == {
         "singleEvents": ["true"],
         "timeMin": ["2026-08-22T00:00:00+02:00"],
-        "timeMax": ["2027-04-19T00:00:00+02:00"],
+        "timeMax": ["2028-08-23T00:00:00+02:00"],
         "maxAttendees": ["1"],
         "maxResults": ["2500"],
         "eventTypes": ["default"],

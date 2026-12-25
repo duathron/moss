@@ -19,7 +19,7 @@ from test_thinking_runs import all_for_erika
 from thinking_store import DOOR, Fake, answer, family_store, put_in_place
 from thinking_world import step as new_step
 
-from moss import briefing, chat_facts, chat_head, chat_plans, confirm, keep, memory, store, thinking
+from moss import briefing, chat_facts, chat_head, chat_plans, confirm, keep, memory, more, store, thinking
 from moss.keep import StepEvent
 from moss.memory import (
     Care,
@@ -410,8 +410,23 @@ def test_18_what_moss_knows_names_everything_new_with_its_number(t: Talk) -> Non
     assert t.say("Was weißt du über Unterwegs?", member=M2).startswith(
         f"{trip} die Abwesenheit von dem anderen Elternteil"
     )
-    assert "Da ist: 07.05. „Oma Erna“, 10.05. „Oma Erna“." in t.say(f"Was weißt du über {kita}?")
+    assert "Da ist: 07.05. bis 10.05. „Oma Erna“." in t.say(f"Was weißt du über {kita}?")
     assert f"{kita} " in t.say("Was weißt du über Oma Erna?")
+
+
+def test_one_day_is_no_span_and_equal_days_in_a_row_are_one(t: Talk) -> None:
+    yes(t.conn, Journey(d("02-02"), d("02-02"), (), ()), "away")
+    assert "Unterwegs: deine Abwesenheit am 02.02.2027" in t.say("Was weißt du?").splitlines()
+    kita = yes(t.conn, Care((Closing("Kita", (Section(d("08-02"), d("08-13"), None),)),), ()), "care").numbers[0]
+    for day in ("08-05", "08-06", "08-09", "08-11", "08-12"):  # Thursday, Friday, Monday; Tuesday is open
+        keep._add_cover(t.conn, kita, d(day), "Opa" if day == "08-12" else "Oma")
+    said = t.say(f"Was weißt du über {kita}?")
+    assert "Da ist: 05.08. bis 09.08. „Oma“, 11.08. „Oma“, 12.08. „Opa“." in said
+
+
+def test_a_day_that_was_left_alone_ends_the_sentence_with_one_full_stop(t: Talk) -> None:
+    done = keep.Done("care", (), left=(d("05-07"),))
+    assert more.answered(t.conn, M1, done, NOW).endswith("geändert hat: Fr 07.05.")
 
 
 # ---- 0-8 to 0-12: the yes ----------------------------------------------------------------------------------------

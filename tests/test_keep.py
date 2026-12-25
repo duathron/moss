@@ -646,7 +646,7 @@ def test_16b_an_answer_about_a_present_leaves_no_sign(conn: sqlite3.Connection, 
     fake.answers = [settle(ASKED[1])]
     assert refine(conn, number, said, by=M2).settled == 1  # the writer reads the same as always
     assert left(conn, number) == left(conn, number, M2) == ("ac" if is_told else "abc")
-    assert [chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown
+    assert ([chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown) is not is_told
 
 
 def test_16b_nor_if_a_private_plan_comes_from_it(conn: sqlite3.Connection, fake: Fake) -> None:

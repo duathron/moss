@@ -26,7 +26,7 @@ from moss.memory import Fact, Rhythm, Word
 UNCLEAR = Reading("unklar", None, None)
 RIGHT = "\nRichtig? Antworte ja oder nein."
 Q = cli_text.QUESTION_TEXTS
-FREE = "Wann ist eigentlich der Elternabend in der Schule?"
+FREE = "Wo ist eigentlich der Elternabend in der Schule?"
 
 
 class Talk:
@@ -310,7 +310,7 @@ def test_f3_a_long_message_and_a_late_one_take_the_normal_way(t: Talk, topic: st
     before = t.stored()
     t.say(("Wir haben heute lange geredet. " * 9)[:201], UNCLEAR)
     t.wait(601)
-    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Wo kommt der Bus?", UNCLEAR)
     assert t.stored() == before
 
 
@@ -318,7 +318,7 @@ def test_f3_a_long_message_and_a_late_one_take_the_normal_way(t: Talk, topic: st
 def test_f3_ten_minutes_are_ten_minutes(t: Talk, seconds: int) -> None:
     t.until("animals")
     t.wait(seconds)  # and one more for the message
-    t.say("Wann kommt der Bus?", *([UNCLEAR] if seconds == 600 else []))
+    t.say("Wo kommt der Bus?", *([UNCLEAR] if seconds == 600 else []))
 
 
 @pytest.mark.parametrize(
@@ -329,14 +329,14 @@ def test_f3_the_short_question_after_a_sentence_with_a_name_too(t: Talk, message
     t.say(message)
     t.say(text)
     t.say(text)
-    t.say("Wann kommt der Bus?")
+    t.say("Wo kommt der Bus?")
     assert t.asked == 0
 
 
 @pytest.mark.parametrize("message", ["Papiermüll jeden Mittwoch"])
 def test_f3_not_after_a_rhythm_or_a_stock(t: Talk, message: str) -> None:
     t.say(message)
-    assert t.say("Wann kommt der Bus?", UNCLEAR).startswith(cli_text.UNDONE_TEXTS["activate"])
+    assert t.say("Wo kommt der Bus?", UNCLEAR).startswith(cli_text.UNDONE_TEXTS["activate"])
 
 
 def test_f3_a_rhythm_does_not_open_the_way_for_the_name_asked_before(t: Talk) -> None:
@@ -365,12 +365,12 @@ def test_f3_a_reminder_without_its_time_is_asked_back_by_the_code(t: Talk) -> No
 
 def test_f3_the_other_parent_is_not_held_back(t: Talk) -> None:
     t.until("animals")
-    t.say("Wann kommt der Bus?", UNCLEAR, member=M2)
+    t.say("Wo kommt der Bus?", UNCLEAR, member=M2)
 
 
 def test_f3_an_answered_name_lets_a_question_go(t: Talk) -> None:
     t.all("Filou ist unser Hund. Papiermüll jeden Mittwoch.", "ja", "ja")
-    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Wo kommt der Bus?", UNCLEAR)
 
 
 # ---- the ten minutes: whatever ends a question, and whatever way a message takes ------------------------------------
@@ -419,11 +419,11 @@ def test_hold_after_the_yes_only_a_few_words(t: Talk, in_round: bool) -> None:
     else:
         t.say("Unser Hund heißt Sonne")
     t.say("ja")
-    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Wo kommt der Bus?", UNCLEAR)
     t.say("Papiermüll alle 2 Wochen mittwochs")
-    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Wo kommt der Bus?", UNCLEAR)
     t.all("und noch Wolke", "und Wolke")
-    t.say("Wann kommt der Bus?")  # moss has just asked for a whole sentence with the name
+    t.say("Wo kommt der Bus?")  # moss has just asked for a whole sentence with the name
     t.wait(601)
     t.say("und Wolke", UNCLEAR)
 
@@ -1688,7 +1688,7 @@ def test_f15_the_intent_alone_stores_nothing(t: Talk) -> None:
 
 def test_nothing_changes_for_a_family_that_was_never_asked(t: Talk) -> None:
     before = dump(t.conn)
-    t.say("Wann kommt der Bus?", UNCLEAR)
+    t.say("Wo kommt der Bus?", UNCLEAR)
     t.say("ja", UNCLEAR)
     t.say("Das geht so", UNCLEAR)
     assert dump(t.conn) == before

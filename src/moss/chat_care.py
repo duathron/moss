@@ -1,12 +1,357 @@
-"""The days on which nobody is there for the children (part W6-5)."""
+"""The days on which nobody is there for the children (part W6-5).
 
+- "Kita zu: 7.5., 2.8. bis 20.8. (Anna)", "Betreuung 7.5.: Oma" and "Betreuung" alone. Everything else is not ours.
+- Only Monday to Friday counts, and a weekend does not end a gap. A day is open if one institution that is closed then
+  has nobody. A day that is closed twice for the same institution counts once.
+- One day that cannot be read, and nothing of the message is taken over. The question names every day and everybody who
+  would be stored; only the yes stores them (`keep.carry_out`).
+- Both parents read the same map, but each only appointments from calendars this parent sees. Nothing goes to Claude.
+"""
+
+import re
 import sqlite3
-from collections.abc import Callable
-from datetime import date
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Final
 
+from moss import briefing, chat_plans, confirm, keep, parse
 from moss.brain import Engine
-from moss.briefing import Part
-from moss.keep import Done
+from moss.briefing import Line, Part
+from moss.cli_text import UNDONE_TEXTS, quote
+from moss.keep import FREE_FROM, Closure, Done
+from moss.memory import Care, Closing, Covering, Gathered, Section
+from moss.scheduler import TZ
+from moss.store import CALENDAR_AHEAD
+from moss.visible import plain
+
+LONGEST: Final = 183  # days of one range. "20.8. bis 2.8." would be almost a year: the end is before the beginning
+MOST: Final = 400  # ranges, or days with somebody, in one question
+MOST_WHO: Final = 60
+IN_ONE_LINE: Final = 3  # so many ranges stand in one line, more get a line each
+MOST_DATES: Final = 5  # lines with appointments
+SHOWN: Final = 60  # characters of something that cannot be read
+FIRST_NOTICE: Final = range(36, 43)  # days from the Sunday of a weekly briefing to the first day of a gap
+
+EXAMPLE: Final = "Kita zu: 7.5., 2.8. bis 20.8."
+COVER_EXAMPLE: Final = "Betreuung 7.5.: Oma"
+UNREAD_TEXT: Final = "Das kann ich nicht als Tag lesen: {text}. Schreib zum Beispiel: {example}"
+PAST_TEXT: Final = "{text} ist schon vorbei. Ich habe nichts übernommen."
+FAR_TEXT: Final = "{text} ist mir zu weit weg, ich plane höchstens 18 Monate voraus. Ich habe nichts übernommen."
+MANY_TEXT: Final = "Das ist zu viel auf einmal. Schreib es mir bitte in mehreren Nachrichten."
+WEEKEND_TEXT: Final = "{days} ist Wochenende und zählt nicht."
+WHO_TEXT: Final = f"Wer ist dann da? Schreib zum Beispiel: {COVER_EXAMPLE}"
+WHO_FAILED_TEXT: Final = (
+    f"Wer da ist, kann ich so nicht festhalten. Schreib es bitte kurz, zum Beispiel: {COVER_EXAMPLE}"
+)
+NOT_CLOSED_TEXT: Final = "An dem Tag steht bei mir keine Schließzeit."
+NONE_CLOSED_TEXT: Final = "An diesen Tagen steht bei mir keine Schließzeit."
+REST_TEXT: Final = "An den anderen Tagen steht bei mir keine Schließzeit."
+NOTHING_TEXT: Final = f"Bei mir steht noch keine Schließzeit. Schreib zum Beispiel: {EXAMPLE}"
+SAME_TEXT: Final = "Das steht schon so bei mir."
+ASK_TEXT: Final = "Soll ich das so festhalten? Antworte ja oder nein."
+ALL_CLEAR_TEXT: Final = "Für alle Tage steht jemand da."
+KEPT_TEXT: Final = "Festgehalten."
+DATES_TEXT: Final = "In deinen und den gemeinsamen Kalendern steht dann:"
+NUMBERS_TEXT: Final = "Alle Nummern: Was weißt du über Betreuung?"
+
+_NAMES: Final = {"kita": "Kita", "schule": "Schule", "hort": "Hort", "betreuung": "Betreuung"}
+_CLOSED: Final = re.compile(rf"\s*({'|'.join(_NAMES)})\s+zu\s*:(.*)", re.IGNORECASE | re.DOTALL)
+_COVERED: Final = re.compile(r"\s*betreuung\s+([^:]+?)\s*:(?!\d\d)(.*)", re.IGNORECASE | re.DOTALL)
+_SHOW: Final = re.compile(r"\s*(?:betreuung|lückenkarte)\s*[.!?]?\s*", re.IGNORECASE)
+_OPEN: Final = frozenset(("offen", "noch offen", "wieder offen", "niemand", "noch niemand", "keiner"))
+
+_SHORT: Final = tuple(name[:2] for name in parse._WEEKDAYS)
+_WEEKDAY: Final = f"(?:{'|'.join((*parse._WEEKDAYS, *_SHORT))})"
+_AFTER_WEEKDAY: Final = re.compile(rf"\b({_WEEKDAY})\.?,\s*(?=\d)", re.IGNORECASE)  # "Fr, 7.5." is one day
+_NEXT: Final = re.compile(r"(?:[,;\n]|\bund\b)(?![^()]*\))", re.IGNORECASE)  # not the one in "(Oma, Opa)"
+_WITH_WHO: Final = re.compile(r"([^()]*)\(([^()]*)\)\W*")
+_RANGE: Final = re.compile(r"(.+?)\s*(?:\bbis(?: zum| einschließlich)?\b|[-–—])\s*(.+)", re.IGNORECASE)
+_BEFORE: Final = re.compile(r"(?:am|vom|von|ab|den|dem)\s+", re.IGNORECASE)
+_BEFORE_DATE: Final = rf"(?:(?P<weekday>{_WEEKDAY})\.? (?:den |dem )?)?(?P<d>\d{{1,2}})"
+_DATE: Final = re.compile(
+    rf"{_BEFORE_DATE}\. ?(?:(?P<m>\d{{1,2}})(?:\.(?: ?(?P<y>\d{{4}}))?)?"
+    rf"|(?P<month>{chat_plans._MONTH_WORD})\.?(?: (?P<yn>\d{{4}}))?)",
+    re.IGNORECASE,
+)
+_BESIDE: Final = frozenset(("um", "uhr", "von"))
+_DAY_ALONE: Final = re.compile(rf"{_BEFORE_DATE}\.?", re.IGNORECASE)  # "2. bis 20.8."
+
+type Table = Mapping[str, Mapping[date, str | None]]  # institution -> its closed working days -> who is there
+type Span = tuple[date, date, int]  # the first and the last day, and how many working days
+
+
+class _No(Exception):
+    """The reply to a message of which nothing is taken over."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.text = text
+
+
+# ---- reading days ------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Typed:
+    """A date as it was typed. `year` None: the next such day is meant."""
+
+    day: int
+    month: int
+    year: int | None = None
+    weekday: int | None = None
+
+    def _on(self, years: Iterable[int]) -> list[date]:
+        """This day in each of these years, or only in its own. 30.2. is in none."""
+        found = []
+        for year in years if self.year is None else (self.year,):
+            try:
+                found.append(date(year, self.month, self.day))
+            except ValueError:
+                continue
+        return found
+
+    def after(self, first: date) -> date | None:
+        """The next such day, `first` included. With a year that very day."""
+        found = self._on(range(first.year, first.year + 9))  # 29.2. can be eight years away
+        return next((day for day in found if self.year is not None or day >= first), None)
+
+    def before(self, last: date) -> date | None:
+        """The last such day, `last` included. With a year that very day."""
+        found = self._on((last.year, last.year - 1))
+        return next((day for day in found if self.year is not None or day <= last), None)
+
+
+def _weekday(name: str | None) -> int | None:
+    return None if name is None else _SHORT.index(name[:2].lower())
+
+
+def _typed(text: str) -> _Typed | None:
+    m = _DATE.fullmatch(text)
+    if m is None:
+        return None
+    month = int(m["m"]) if m["m"] else parse._MONTH_NUMBER[m["month"].lower()]
+    year = m["y"] or m["yn"]
+    return _Typed(int(m["d"]), month, None if year is None else int(year), _weekday(m["weekday"]))
+
+
+def _named(text: str, now: int) -> date | None:
+    """A day without its date: "heute", "Montag", "in 2 Wochen"."""
+    found = chat_plans.read_day(text, now)
+    return found.day if isinstance(found, chat_plans.Day) and not found.clock else None
+
+
+def _fits(day: date, weekday: int | None) -> bool:
+    """Not if another day of the week was typed beside it."""
+    return weekday is None or day.weekday() == weekday
+
+
+def _range(first: str, last: str, now: int) -> tuple[date, date] | None:
+    """Without a year: the next such range that is not over. One that has begun already counts too."""
+    begin, end, alone = _typed(first), _typed(last), _DAY_ALONE.fullmatch(first)
+    begins = _named(first, now) if begin is None and alone is None else None
+    if begin is not None and begin.year is not None:
+        begins = begin.after(date.min)
+    ends = _named(last, now) if end is None else end.after(begins or _today(now))
+    if ends is None:
+        return None
+    if begin is not None and begins is None:
+        begins = begin.before(ends)
+    elif begin is None and alone is not None and 1 <= int(alone["d"]) <= ends.day:
+        begins = ends.replace(day=int(alone["d"]))
+    if begins is None or not 0 <= (ends - begins).days <= LONGEST:
+        return None
+    weekday = begin.weekday if begin is not None else None if alone is None else _weekday(alone["weekday"])
+    return (begins, ends) if _fits(begins, weekday) and _fits(ends, None if end is None else end.weekday) else None
+
+
+def _days_in(text: str, now: int) -> tuple[date, date] | None:
+    """The first and the last day that this names, both the same for a single one."""
+    today = _today(now)
+    text = _BEFORE.sub("", " ".join(chat_plans._spelled(text, today).split()), count=1)
+    both = _RANGE.fullmatch(text)
+    if both is not None:
+        return _range(both[1], _BEFORE.sub("", both[2], count=1), now)
+    typed = _typed(text)
+    day = _named(text, now) if typed is None else typed.after(today)
+    return None if day is None or (typed is not None and not _fits(day, typed.weekday)) else (day, day)
+
+
+def _pieces(text: str) -> list[str]:
+    parts = _NEXT.split(_AFTER_WEEKDAY.sub(r"\1 ", text))
+    return [piece for part in parts if (piece := part.strip(" \t\r-–•*"))]
+
+
+def _is_time(text: str) -> bool:
+    """In "7.5. (Fr)" and "7.5. (ab 12 Uhr)" nobody is named who is there."""
+    words = re.findall(r"\w+", text)
+    return bool(words) and all(parse.is_time_word(w) or parse.shifts_time(w) or w.lower() in _BESIDE for w in words)
+
+
+def _who(text: str) -> str | None:
+    """Who is there, None for nobody."""
+    name = " ".join(text.split()).strip(" .!")
+    if name.casefold() in _OPEN or not any(c.isalpha() for c in name):
+        return None
+    kept = plain(name)
+    if kept is None or not 1 <= len(kept) <= MOST_WHO:
+        raise _No(WHO_FAILED_TEXT)
+    return kept
+
+
+def _sections(text: str, now: int, example: str, *, with_who: bool) -> list[Section]:
+    """All days of a message, or `_No`: never only those that could be read."""
+    today, found = _today(now), []
+    for piece in _pieces(text):
+        bracket = _WITH_WHO.fullmatch(piece) if with_who else None
+        days = _days_in(piece if bracket is None else bracket[1], now)
+        shown = quote(piece if len(piece) <= SHOWN else f"{piece[:SHOWN]}…")
+        if days is None or (bracket is not None and _is_time(bracket[2])):
+            raise _No(UNREAD_TEXT.format(text=shown, example=example))
+        if days[1] < today:
+            raise _No(PAST_TEXT.format(text=shown))
+        if days[1] > today + CALENDAR_AHEAD:
+            raise _No(FAR_TEXT.format(text=shown))
+        found.append(Section(*days, None if bracket is None else _who(bracket[2])))
+    if len(found) > MOST:
+        raise _No(MANY_TEXT)
+    return found
+
+
+def _names_a_day(text: str, now: int, *, like: str) -> bool:
+    """Is a day in it, or something that wants to be one? Else the message is not ours."""
+    return re.search(like, text) is not None or any(_days_in(piece, now) for piece in _pieces(text))
+
+
+# ---- the map -----------------------------------------------------------------------------------------------------
+
+
+def _today(now: int) -> date:
+    return datetime.fromtimestamp(now, TZ).date()
+
+
+def _working(first: date, last: date) -> list[date]:
+    days = (first + timedelta(days=n) for n in range((last - first).days + 1))
+    return [day for day in days if day.isoweekday() < FREE_FROM]
+
+
+def _table(closures: Iterable[Closure], today: date) -> dict[str, dict[date, str | None]]:
+    """What is stored, from today on. If two closures of an institution name somebody, the later answer counts."""
+    table: dict[str, dict[date, str | None]] = {}
+    covers = []
+    for one in closures:
+        days = table.setdefault(one.name, {})
+        for day in _working(max(one.first_on, today), one.last_on):
+            days.setdefault(day, None)
+        covers += [(cover.number, one.name, cover) for cover in one.covers if cover.day in days]
+    for _, name, cover in sorted(covers, key=lambda found: found[0]):
+        table[name][cover.day] = cover.who
+    return {name: days for name, days in table.items() if days}
+
+
+def _open_days(table: Table) -> list[date]:
+    return sorted({day for days in table.values() for day, who in days.items() if who is None})
+
+
+def _spans(days: Iterable[date]) -> list[Span]:
+    """Working days in a row. A weekend between two of them does not part them."""
+    found: list[Span] = []
+    for day in sorted(set(days)):
+        if found and (day - found[-1][1]).days == (3 if day.weekday() == 0 else 1):
+            first, _, count = found[-1]
+            found[-1] = (first, day, count + 1)
+        else:
+            found.append((day, day, 1))
+    return found
+
+
+def _by_who(days: Mapping[date, str | None]) -> list[tuple[Span, str | None]]:
+    """The same, also parted where somebody else is there."""
+    found = [(span, who) for who in set(days.values()) for span in _spans(d for d in days if days[d] == who)]
+    return sorted(found, key=lambda one: one[0])
+
+
+def _span(span: Span, today: date) -> str:
+    first, last, _ = span
+    if first == last:
+        return chat_plans.day_words(first, today)
+    begin, end = chat_plans.day_words(first, today), chat_plans.day_words(last, today)
+    return f"{begin.removesuffix(f'{last:%Y}')} bis {end}"  # the same year only once
+
+
+def _there(days: Mapping[date, str | None], today: date) -> list[str]:
+    return [f"{_span(span, today)} {quote(who)}" for span, who in _by_who(days) if who is not None]
+
+
+def _count(number: int) -> str:
+    return "1 Tag" if number == 1 else f"{number} Tage"
+
+
+def _ended(text: str) -> str:
+    """A day without its year has its full stop already."""
+    return text if text.endswith(".") else f"{text}."
+
+
+def _typed_as(day: date, today: date) -> str:
+    """As a parent types it, with the year only if another day would be meant without it."""
+    is_next = _Typed(day.day, day.month).after(today) == day
+    return f"{day.day}.{day.month}.{'' if is_next else day.year}"
+
+
+def _command(span: Span, who: str, today: date) -> str:
+    first, last, _ = span
+    until = "" if first == last else f" bis {_typed_as(last, today)}"
+    return f"Betreuung {_typed_as(first, today)}{until}: {who}"
+
+
+def _closed_lines(table: Table, today: date) -> list[str]:
+    """When what is closed, and who is there."""
+    lines = []
+    if sum(len(_spans(days)) for days in table.values()) > IN_ONE_LINE:
+        for name, days in table.items():
+            lines.append(f"{name} zu, {_count(len(days))}:")
+            for span, who in _by_who(days):
+                lines.append(f"{_span(span, today)}: {'offen' if who is None else quote(who)}")
+        return lines
+    for name, days in table.items():
+        lines.append(f"{name} zu, {_count(len(days))}: {', '.join(_span(span, today) for span in _spans(days))}")
+    there = dict.fromkeys(text for days in table.values() for text in _there(days, today))
+    return [*lines, *([f"Da ist: {', '.join(there)}"] if there else [])]
+
+
+def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date) -> list[str]:
+    lines, open_days = _closed_lines(table, today), _open_days(table)
+    if not open_days:
+        return [*lines, ALL_CLEAR_TEXT]
+    clear = len({day for days in table.values() for day in days}) - len(open_days)
+    gaps = _spans(open_days)
+    if not clear and len(gaps) == 1:  # the first line has said it all
+        return [*lines, "Da ist noch niemand eingetragen.", *_dates(conn, member_id, open_days, today)]
+    lines.append(f"Geklärt {'ist' if clear == 1 else 'sind'} {clear or 'noch keine'}, offen {len(open_days)}.")
+    lines.append(_ended(f"Der erste offene Tag ist {chat_plans.day_words(open_days[0], today)}"))
+    longest = max(gaps, key=lambda gap: gap[2])  # of several the first
+    if longest[2] > 1:
+        lines.append(f"Die längste Lücke: {_span(longest, today)}, {_count(longest[2])}.")
+    elif len(gaps) > 1:
+        lines.append("Keine Lücke ist länger als 1 Tag.")
+    return [*lines, *_dates(conn, member_id, open_days, today)]
+
+
+def _dates(conn: sqlite3.Connection, member_id: int, days: Sequence[date], today: date) -> list[str]:
+    """What this parent has on the open days. Of the other one's own calendar nothing, and no word that there is one."""
+    found = [
+        f"{chat_plans.day_words(one.day, today)} {briefing._clock(one, today)}"
+        for one in briefing.appointments(conn, member_id, days[0], days[-1])
+        if any(one.day <= day <= one.end for day in days)
+    ]
+    if len(found) < 2:
+        return [f"{DATES_TEXT} {found[0]}"] if found else []
+    if len(found) > MOST_DATES:
+        found = [*found[: MOST_DATES - 1], f"und {len(found) - MOST_DATES + 1} weitere"]
+    return [DATES_TEXT, *found]
+
+
+# ---- the messages ------------------------------------------------------------------------------------------------
 
 
 def claim(
@@ -18,14 +363,125 @@ def claim(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     """The answer to a whole message this file knows by itself. None: not ours."""
+    if _SHOW.fullmatch(text):
+        return _show(conn, member_id, now)
+    try:
+        closed = _CLOSED.fullmatch(text)
+        if closed is not None:
+            is_ours = _names_a_day(closed[2], now, like=r"\d")
+            return _close(conn, member_id, _NAMES[closed[1].lower()], closed[2], now) if is_ours else None
+        covered = _COVERED.fullmatch(text)
+        if covered is not None and _names_a_day(covered[1], now, like=r"\d\s?\.\s?\d"):
+            return _cover(conn, member_id, covered[1], covered[2], now)
+    except _No as no:
+        return no.text
     return None
 
 
-def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    """The block of the weekly briefing. None: nothing to say."""
-    return None
+def _show(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    today = _today(now)
+    closures = keep.closures(conn, member_id, today)
+    table = _table(closures, today)
+    if not table:
+        return NOTHING_TEXT
+    open_days = _open_days(table)
+    first = open_days[0] if open_days else min(day for days in table.values() for day in days)
+    how = f"{'Eintragen' if open_days else 'Ändern'}: {_command((first, first, 1), 'Oma', today)}."
+    how += f" Löschen: Vergiss {closures[0].number}."
+    lines = [*_map(conn, member_id, table, today), how]
+    return "\n".join([*lines, NUMBERS_TEXT] if len(closures) > 1 else lines)
+
+
+def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: int) -> str:
+    today = _today(now)
+    sections, weekend = [], []
+    for one in _sections(text, now, EXAMPLE, with_who=True):
+        (sections if _working(max(one.first_on, today), one.last_on) else weekend).append(one)
+    left_out = [WEEKEND_TEXT.format(days=_span((one.first_on, one.last_on, 0), today)) for one in weekend]
+    if not sections:
+        return "\n".join([*left_out, UNDONE_TEXTS["care"]])
+    known = _table(keep.closures(conn, member_id, today), today).get(name, {})  # who is there already stays
+    days: dict[date, str | None] = {}
+    for one in sections:
+        for day in _working(max(one.first_on, today), one.last_on):
+            days[day] = one.who or days.get(day) or known.get(day)
+    before = {day: known[day] for day in days if known.get(day) not in (None, days[day])}
+    _gather(conn, member_id, Care(closings=(Closing(name, tuple(sections)),)), now)
+    lines = [*_map(conn, member_id, {name: days}, today), *_before(before, today), *left_out]
+    return "\n".join([*lines, ASK_TEXT])
+
+
+def _cover(conn: sqlite3.Connection, member_id: int, when: str, whom: str, now: int) -> str:
+    today = _today(now)
+    typed = _sections(when, now, COVER_EXAMPLE, with_who=False)
+    who = _who(whom)
+    if _is_time(whom) or not any(c.isalpha() for c in whom):  # or the "…" of the briefing
+        return WHO_TEXT
+    wanted = {day for one in typed for day in _working(max(one.first_on, today), one.last_on)}
+    closed: set[date] = set()
+    names: dict[str, None] = {}
+    changes: list[Covering] = []
+    before: dict[date, str | None] = {}
+    for one in keep.closures(conn, member_id, today):
+        covers = {cover.day: cover for cover in one.covers}
+        for day in sorted(wanted.intersection(_working(one.first_on, one.last_on))):
+            closed.add(day)
+            old = covers.get(day)
+            if (None if old is None else old.who) == who:
+                continue
+            names[one.name] = None
+            changes.append(Covering(one.number, day, who, None if old is None else old.number))
+            if old is not None:
+                before[day] = old.who
+    if not closed:
+        is_one = len(typed) == 1 and typed[0].first_on == typed[0].last_on
+        return NOT_CLOSED_TEXT if is_one else NONE_CLOSED_TEXT
+    if not changes:
+        return SAME_TEXT
+    if len(changes) > MOST:
+        return MANY_TEXT
+    _gather(conn, member_id, Care(days=tuple(changes)), now)
+    spans = ", ".join(_span(span, today) for span in _spans(one.day for one in changes))
+    lines = [f"{' und '.join(names)} zu, {spans}: {'offen' if who is None else f'{quote(who)} ist da'}."]
+    rest = [REST_TEXT] if wanted - closed else []
+    return "\n".join([*lines, *_before(before, today), *rest, ASK_TEXT])
+
+
+def _before(days: Mapping[date, str | None], today: date) -> list[str]:
+    """Whom the yes would replace."""
+    return [f"Bisher steht da: {', '.join(_there(days, today))}"] if days else []
+
+
+def _gather(conn: sqlite3.Connection, member_id: int, care: Care, now: int) -> None:
+    if not confirm.gather(conn, member_id, Gathered("care", care), now):
+        raise _No(WHO_FAILED_TEXT)
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
-    return ""
+    if not done.numbers and not done.days:
+        return UNDONE_TEXTS["care"]
+    today = _today(now)
+    open_days = _open_days(_table(keep.closures(conn, member_id, today), today))
+    if not open_days:
+        return f"{KEPT_TEXT} {ALL_CLEAR_TEXT}"
+    first = chat_plans.day_words(open_days[0], today)
+    rest = f"ist noch 1 Tag: {first}" if len(open_days) == 1 else f"sind noch {len(open_days)} Tage, zuerst {first}"
+    return f"{KEPT_TEXT} Offen {_ended(rest)}\nDie ganze Karte zeigt: Betreuung"
+
+
+# ---- the weekly briefing -----------------------------------------------------------------------------------------
+
+
+def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """A gap six weeks ahead. It needs no marker: only one Sunday has this distance to its first day, and a briefing
+    that comes late counts from its Sunday."""
+    sunday = today - timedelta(days=today.isoweekday() % 7)
+    gaps = _spans(_open_days(_table(keep.closures(conn, member_id, today), today)))
+    gaps = [gap for gap in gaps if (gap[0] - sunday).days in FIRST_NOTICE]
+    if not gaps:
+        return None
+    first, more = gaps[0], len(gaps) - 1
+    others = "" if not more else " (und eine weitere Lücke)" if more == 1 else f" (und {more} weitere Lücken)"
+    text = f"{'Am' if first[2] == 1 else 'Von'} {_span(first, today)} ist noch niemand eingetragen{others}."
+    return Part(None, (Line(f"Betreuung: {text} Eintragen: {_command(first, '…', today)}"),))

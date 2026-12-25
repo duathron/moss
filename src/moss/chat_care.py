@@ -93,7 +93,7 @@ class _No(Exception):
 
 
 @dataclass(frozen=True)
-class _Typed:
+class _WrittenDay:
     """A date as it was typed. `year` None: the next such day is meant."""
 
     day: int
@@ -126,13 +126,13 @@ def _weekday(name: str | None) -> int | None:
     return None if name is None else _SHORT.index(name[:2].lower())
 
 
-def _typed(text: str) -> _Typed | None:
+def _written_day(text: str) -> _WrittenDay | None:
     m = _DATE.fullmatch(text)
     if m is None:
         return None
     month = int(m["m"]) if m["m"] else parse._MONTH_NUMBER[m["month"].lower()]
     year = m["y"] or m["yn"]
-    return _Typed(int(m["d"]), month, None if year is None else int(year), _weekday(m["weekday"]))
+    return _WrittenDay(int(m["d"]), month, None if year is None else int(year), _weekday(m["weekday"]))
 
 
 def _named(text: str, now: int) -> date | None:
@@ -148,7 +148,7 @@ def _fits(day: date, weekday: int | None) -> bool:
 
 def _range(first: str, last: str, now: int) -> tuple[date, date] | None:
     """Without a year: the next such range that is not over. One that has begun already counts too."""
-    begin, end, alone = _typed(first), _typed(last), _DAY_ALONE.fullmatch(first)
+    begin, end, alone = _written_day(first), _written_day(last), _DAY_ALONE.fullmatch(first)
     begins = _named(first, now) if begin is None and alone is None else None
     if begin is not None and begin.year is not None:
         begins = begin.after(date.min)
@@ -172,7 +172,7 @@ def _days_in(text: str, now: int) -> tuple[date, date] | None:
     both = _RANGE.fullmatch(text)
     if both is not None:
         return _range(both[1], _BEFORE.sub("", both[2], count=1), now)
-    typed = _typed(text)
+    typed = _written_day(text)
     day = _named(text, now) if typed is None else typed.after(today)
     return None if day is None or (typed is not None and not _fits(day, typed.weekday)) else (day, day)
 
@@ -294,7 +294,7 @@ def _ended(text: str) -> str:
 
 def _typed_as(day: date, today: date) -> str:
     """As a parent types it, with the year only if another day would be meant without it."""
-    is_next = _Typed(day.day, day.month).after(today) == day
+    is_next = _WrittenDay(day.day, day.month).after(today) == day
     return f"{day.day}.{day.month}.{'' if is_next else day.year}"
 
 

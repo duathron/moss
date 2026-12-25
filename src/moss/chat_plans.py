@@ -2730,6 +2730,14 @@ def _nothing_to_show(
     return f"{quote(found.content.title)} ist kein offener Vorschlag mehr."
 
 
+def open_questions(
+    conn: sqlite3.Connection, member_id: int, entry: memory.Entry, today: date
+) -> tuple[tuple[str, str], ...]:
+    """Letter and text of what a running plan still asks, as long as `antwort` takes an answer (`_plan_for_claude`)."""
+    is_over = not isinstance(entry.content, Plan) or entry.content.target_on < today
+    return () if entry.health or is_over else thinking.open_questions(conn, member_id, entry.id, today)
+
+
 def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str:
     """The whole plan or proposal with this number."""
     shown = _show_proposal(conn, member_id, number, now)
@@ -2748,6 +2756,9 @@ def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> st
         lines.append(line if step.status == "open" else f"{step.id} {quote(step.text)}, {closed[step.status]}")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
+    if questions := open_questions(conn, member_id, found, today):
+        lines += ["Noch offen:", *(f"{letter}) {quote(question)}" for letter, question in questions)]
+        lines.append(f"Antworten: {_cmd('antwort', number, text=f'{questions[0][0]}) {GAP}')}")
     lines.append(
         "Das Vorhaben ist fertig."
         if all(step.status != "open" for step in plan.steps)

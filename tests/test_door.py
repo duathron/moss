@@ -421,6 +421,7 @@ GOLD = {
     "durchdenken": ("medium", 16000),
     "wochenausblick": ("high", 16000),
     "vorbereiten": ("medium", 16000),
+    "weitblick": ("high", 16000),
     "probe": ("low", 4096),
 }
 
@@ -462,6 +463,7 @@ def test_the_deadlines_are_those_of_the_plan(world: World, monkeypatch: pytest.M
         "durchdenken": 30.0,
         "wochenausblick": 30.0,
         "vorbereiten": 30.0,
+        "weitblick": 30.0,
         "probe": 20.0,
     }
     limits: list[float] = []
@@ -492,7 +494,7 @@ def test_a_changed_text_in_one_run_leaves_the_other_runs_as_they_are(monkeypatch
     changed = claude.RUN_SETTINGS["verstehen"]._replace(system="Etwas anderes.")
     monkeypatch.setattr(claude, "RUN_SETTINGS", dict(claude.RUN_SETTINGS) | {"verstehen": changed})
     after = hashes()
-    assert len(set(before.values())) == 5 and [run for run in before if before[run] != after[run]] == ["verstehen"]
+    assert len(set(before.values())) == 6 and [run for run in before if before[run] != after[run]] == ["verstehen"]
 
 
 # ---- W10: the retry sends the same filtered bytes --------------------------------------------------------------------

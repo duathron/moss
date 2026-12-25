@@ -16,7 +16,20 @@ from typing import Final, NamedTuple
 from moss import briefing
 from moss.briefing import Gap
 from moss.store import NO_TITLE
-from moss.thinking import AHEAD, HALF_YEAR, Block, CalendarEntry, Cause, Choice, Event, Judged, Leftover, Pick, Result
+from moss.thinking import (
+    AHEAD,
+    HALF_YEAR,
+    Block,
+    CalendarEntry,
+    Cause,
+    Choice,
+    Event,
+    Judged,
+    Leftover,
+    Pick,
+    Point,
+    Result,
+)
 from moss.thinking import Week as Found
 
 log = logging.getLogger(__name__)
@@ -30,13 +43,14 @@ Calendar = Sequence[CalendarEntry]
 
 
 class Thinking(NamedTuple):
-    """`thinking.outlook`, `judge`, `choose` and `think_pick`; `judge` and `think_pick` without their `door`."""
+    """`thinking.outlook`, `judge`, `choose`, `think_pick` and `far_view`; what asks Claude has no `door` here."""
 
     outlook: Callable[[sqlite3.Connection, Calendar, int], Found]
     judge: Callable[[sqlite3.Connection, Block, Calendar, int], Judged]
     choose: Callable[[sqlite3.Connection, Found, Sequence[Judged]], Choice]
     think_pick: Callable[[sqlite3.Connection, Pick, Calendar, int], Result]
     is_on: bool = True  # without access to Claude nothing was missed, it was never asked for
+    far_view: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point]] = lambda conn, calendar, now: ()
 
 
 def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
@@ -44,6 +58,9 @@ def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...
     a title: it can be a private one whose mark Google has not sent."""
     found = briefing.shared_appointments(conn, today - HALF_YEAR, today + AHEAD)
     return tuple(CalendarEntry(one.day, one.last_day, one.title) for one in found if one.title != NO_TITLE)
+
+
+shared_calendar: Final = _calendar  # for the far view: it gets the calendar only from here
 
 
 class Lookahead:

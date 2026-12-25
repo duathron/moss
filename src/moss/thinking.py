@@ -31,7 +31,7 @@ from moss import auth, claude, family, leakcheck, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
-from moss.prompts import durchdenken, vorbereiten, wochenausblick
+from moss.prompts import durchdenken, vorbereiten, weitblick, wochenausblick
 from moss.store import person_of
 from moss.visible import is_visible, plain
 from moss.words import is_known
@@ -200,6 +200,7 @@ _SCHEMAS: Final[Mapping[str, Mapping[str, Any]]] = {
     "durchdenken": durchdenken.SCHEMA,
     "wochenausblick": wochenausblick.SCHEMA,
     "vorbereiten": vorbereiten.SCHEMA,
+    "weitblick": weitblick.SCHEMA,
 }
 _TYPES: Final = {"object": dict, "array": list, "string": str, "integer": int, "null": type(None)}
 _DAY_FIELDS: Final = ("tag", "zieltag")
@@ -2995,6 +2996,91 @@ def think_pick(
     return (
         result if result.cause in (None, "nothing") else without(result.cause, result.dropped_gifts, result.is_secret)
     )
+
+
+# ---- the far view ----------------------------------------------------------------------------------------------------
+# Twice a year up to five questions about the next 18 months. Both parents read every one of them, so what only one may
+# know is not made private here: it is left away, and nobody is told.
+
+MAX_POINTS: Final = 5
+FAR_MONTHS: Final = 18
+Point = tuple[str, date | None]  # the question, and the first day of the month in which moss may ask it again
+
+_YEAR_AND_MONTH: Final = re.compile(r"(20[0-9]{2})-(0[1-9]|1[0-2])")
+_SENTENCE_END: Final = re.compile(rf"(?<=[.!?])\s+(?!(?:{_MONTH})(?![^\W\d_]))", re.IGNORECASE)  # not "am 15. März"
+_DEADLINE: Final = re.compile(
+    r"\bende[nt]\b|\bläuft\b.*\bab\b|\bablaufen\b|\babläuft\b|frist(?!ig)|stichtag|spätestens|\bbis zum\b"
+    r"|(?:anmelde|einsende)schluss",
+    re.IGNORECASE,
+)
+_WHEN: Final = re.compile(
+    rf"\b(?:{_MONTH}|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch|20[0-9]{{2}}|am [0-9]{{1,2}})(?![^\W_])",
+    re.IGNORECASE,
+)
+
+
+@_if_damaged(lambda *_: ())
+def far_view(
+    conn: sqlite3.Connection, door: claude.Door | None, calendar: Sequence[CalendarEntry], now: int
+) -> tuple[Point, ...]:
+    """Ask Claude, once, and give what both parents may read. Nothing is stored. Empty: the run did not work, or
+    nothing is left of its answer."""
+    today = _today(now)
+    try:
+        sheet = _Sheet(conn, "weitblick", None, today)
+    except ValueError:
+        return ()
+    _add_family(sheet, conn, calendar, now)
+    back = sheet.send(door)
+    if isinstance(back, str):
+        return ()
+    sent, answer = back
+    return read_points(answer, [sheet.pieces[position].text for position in sent.kept], sheet.names, today)
+
+
+def read_points(back: Mapping[str, Any], given: Sequence[str], names: Sequence[Name], today: date) -> tuple[Point, ...]:
+    """The points of an answer of "weitblick" that stay. `given`: the texts Claude had, before the filter."""
+    days = frozenset(day for text in given for day in days_in(text, today))
+    told = {when.casefold() for text in given if _DEADLINE.search(text) for when in _WHEN.findall(text)}
+    kept: dict[str, Point] = {}
+    for raw in back["punkte"]:
+        text, month = _stored(raw["text"], 200), _far_month(raw["monat"], today)
+        if text is None or not text.endswith("?") or (month is None and raw["monat"] is not None):
+            continue
+        if not days_in(text, today) <= days or any(_states_deadline(s, told, today) for s in _SENTENCE_END.split(text)):
+            continue
+        if _is_health(names, text) or _is_for_a_parent(text, names, raw[_GIFT_FIELD]):
+            continue
+        kept.setdefault(text.casefold(), (text, month))
+    return tuple(kept.values())[:MAX_POINTS]
+
+
+def _far_month(text: str | None, today: date) -> date | None:
+    found = _YEAR_AND_MONTH.fullmatch(text or "")
+    if found is None:
+        return None
+    year, month = int(found[1]), int(found[2])
+    ahead = (year - today.year) * 12 + month - today.month
+    return date(year, month, 1) if 0 <= ahead <= FAR_MONTHS else None
+
+
+def _states_deadline(sentence: str, told: Collection[str], today: date) -> bool:
+    """A word for a deadline is fine only in a question, and there only without a time of Claude's own: "Wusstet ihr,
+    dass die Anmeldung im März endet?" states it too. A whole day is compared with the texts before."""
+    if _DEADLINE.search(sentence) is None:
+        return False
+    if not sentence.endswith("?"):
+        return True
+    return not days_in(sentence, today) and any(when.casefold() not in told for when in _WHEN.findall(sentence))
+
+
+def _is_for_a_parent(text: str, names: Sequence[Name], claim: str) -> bool:
+    """Can it be about a present or a surprise for a parent? Also if it only names a parent's own day: in the week too
+    only the other parent hears of that."""
+    if claimed_gift([text], names, claim) is not None or gift_for([text], names) is not None:
+        return True
+    reader = _Reader(names)
+    return _whose_day(reader, [reader.read(text, letter=True)]) is not None  # as in a letter "bei euch" is no parent
 
 
 # ---- writing one text ------------------------------------------------------------------------------------------------

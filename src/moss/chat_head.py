@@ -59,6 +59,11 @@ LET_GO_MORE: Final = "Ich spreche sie nicht mehr an, sie bleiben unter Was weiß
 
 _HOW_MANY: Final = ("", "Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs", "Sieben", "Acht", "Neun", "Zehn", "Elf")
 _EMPTY_HEAD: Final = re.compile(r"kopf[\s-]*(?:leeren\b|leer\s*(?=:|\W*\Z))[\s:.,;!–-]*(.*)", re.IGNORECASE | re.DOTALL)
+# "Guten Morgen! Kopf leeren: ...", "Kopf bitte ausleeren: ...": a list that was meant for moss alone, so moss says how
+# it is written. The colon is not the one of a clock time.
+_NEARLY: Final = re.compile(r"\bkopf\W+(?:\w+\W+){0,3}?\w*leer(?:e|en|t)?\b", re.IGNORECASE)
+_NEARLY_WITHIN: Final = 40  # characters
+_COLON_SOON: Final = re.compile(r"[^\w:]*(?:\w+[^\w:]+){0,2}\w*\s*:(?!\d\d\b)")
 _BETWEEN: Final = re.compile(r"[;\n\r]|,(?!\d)|(?<!\d),")  # not the comma in "1,5 Liter"
 _BOX: Final = re.compile(r"[\s•*–-]*(?:\[[ xX]?\]|[☐☑☒□])\s*")
 _COUNT: Final = re.compile(rf"\s*(\d{{1,2}})[.)]\s+(?!(?:{chat_plans._MONTH_WORD})\b)", re.IGNORECASE)  # "3. Mai"
@@ -111,19 +116,18 @@ class _Known:
     sleeps: bool = False
 
 
-def _names_a_time(point: str, now: int) -> bool:
+def _names_a_time(point: str, cut: chat_plans._Cut) -> bool:
     words = chat_plans._words(point)
     return (
-        chat_plans._cut_day(point, now).day is not None
+        cut.day is not None
         or _AN_HOUR.search(point) is not None
         or any(word in _TIME_WORDS or parse.names_time(word) for word in words)
     )
 
 
-def _is_known(point: str, known: _Known, now: int) -> bool:
-    """Only whole words, and all but the small ones must be there. A day in the point is the one of the thing: a clock
-    time, or a day moss does not read, is never known."""
-    cut = chat_plans._cut_day(point, now)
+def _is_known(cut: chat_plans._Cut, known: _Known) -> bool:
+    """`cut`: the point and its day. Only whole words, and all but the small ones must be there. A day in the point is the
+    one of the thing: a clock time, or a day moss does not read, is never known."""
     wanted = {*chat_plans._words(cut.text)} - _SMALL_WORDS
     there = {*chat_plans._words(known.text)}
     if not known.is_sure or not wanted or not wanted <= there:
@@ -244,8 +248,9 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
     everything = _everything(conn, member_id, now)
     everything.sort(key=lambda known: (not known.sleeps, known.day or date.max))  # with a command to type: always named
     new, near, hits = [], dict[str, _Known](), dict[str, _Known]()
+    cuts = {point: chat_plans._cut_day(point, now) for point in points}  # slow: once for each, not for each known thing
     for point in points:
-        found = {known.line: known for known in everything if _is_known(point, known, now)}
+        found = {known.line: known for known in everything if _is_known(cuts[point], known)}
         for line in list(found)[:MOST_HITS]:
             hits.setdefault(line, found[line])
         if not found:
@@ -257,7 +262,7 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
     if new:
         named = (quote(one) + (f" (ähnlich: {near[one].line})" if one in near else "") for one in new)
         lines.append(f"{'Neu' if hits else 'Das ist alles neu'} für mich: {', '.join(named)}.")
-    has_time = any(_names_a_time(point, now) for point in new)
+    has_time = any(_names_a_time(point, cuts[point]) for point in new)
     due = _due_line([*hits.values(), *near.values()], _today(now) + timedelta(days=1))
     if due is not None:
         lines.append(due)
@@ -530,6 +535,9 @@ def claim(
     emptied = _EMPTY_HEAD.fullmatch(text)
     if emptied is not None:
         return _empty_head(conn, member_id, emptied[1], now)
+    nearly = _NEARLY.search(text[:_NEARLY_WITHIN])
+    if nearly is not None and _COLON_SOON.match(text[nearly.end() :][:_NEARLY_WITHIN]):
+        return HOW_TEXT
     return _about_a_thought(conn, member_id, text, now, engine, send_now)
 
 

@@ -530,8 +530,9 @@ def _let_go(conn: sqlite3.Connection, member_id: int, gone: Gone, now: int) -> D
     ended: tuple[tuple[int, int], ...] = ()
     if gone.what == "thought":
         row = conn.execute(
-            "DELETE FROM thought WHERE id = ? AND (shared = 1 OR member_id = ?) RETURNING text",
-            (gone.number, member_id),
+            "DELETE FROM thought WHERE id = :n AND (shared = 1 OR member_id = :member) "
+            "AND (:state IS NULL OR (state = :state AND month IS :month)) RETURNING text",
+            {"n": gone.number, "member": member_id, "state": gone.state, "month": _iso(gone.month)},
         ).fetchall()
     elif gone.what == "closure":
         row = conn.execute("DELETE FROM closure WHERE id = ? RETURNING name", (gone.number,)).fetchall()

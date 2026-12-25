@@ -438,3 +438,72 @@ def test_2_15_nothing_is_offered_to_who_is_away_since_the_question(w: World) -> 
     away(w, "Ich bin am 20.1. weg", member=M2)
     said = say(w, "ja")
     assert "angeboten" not in said and f"Nicht angefasst, weil es sich inzwischen geändert hat: {number}." in said
+
+
+# ---- a closing day for which the traveller is entered ----------------------------------------------------------------
+
+
+def closing(w: World, name: str, **who: str) -> None:
+    """The institution is closed on each of these days ("d19": 19 January), and this is who is there. "": nobody."""
+    for day, there in who.items():
+        on = f"2027-01-{day[1:]}"
+        added = w.conn.execute("INSERT INTO closure (name, first_on, last_on) VALUES (?, ?, ?)", (name, on, on))
+        if there:
+            w.conn.execute("INSERT INTO cover (closure_id, day, who) VALUES (?, ?, ?)", (added.lastrowid, on, there))
+
+
+CARE = "das zählt dann als offen"
+
+
+def test_care_the_traveller_reads_which_closing_days_open(w: World) -> None:
+    closing(w, "Kita", d18="Anna", d19="Anna", d20="Anna", d21="Oma", d22="Anna")
+    closing(w, "Hort", d21="Anna")
+    assert say(w, ASK).splitlines()[1:] == [
+        f"Di 19.01. bis Mi 20.01. bist du für „Kita“, Do 21.01. für „Hort“ eingetragen, {CARE}.",
+        READS,
+        END,
+    ]
+    assert say(w, "ja").splitlines()[1:] == ["Eintragen: Betreuung 19.1.: Oma"]
+
+
+def test_care_nothing_if_the_journey_opens_no_day(w: World) -> None:
+    closing(w, "Kita", d18="Anna", d19="Anna und Oma", d20="Jonas", d21="")
+    assert CARE not in say(w, ASK) and "Eintragen" not in say(w, "ja")
+
+
+def test_care_is_counted_as_in_the_map(w: World) -> None:
+    """Jonas is away already: his own day is open without her, the one of both opens only now."""
+    away(w, member=M2)
+    closing(w, "Kita", d19="Jonas", d20="Anna und Jonas")
+    assert f"\nMi 20.01. bist du für „Kita“ eingetragen, {CARE}.\n" in say(w, ASK)
+    assert say(w, "ja").endswith("\nEintragen: Betreuung 20.1.: Oma")
+    assert "das zählt als offen: Di 19.01. bis Mi 20.01." in say(w, "Betreuung")
+
+
+def test_care_shows_nothing_private_of_the_other_parent(tmp_path: Path) -> None:
+    said = []
+    for name in ("without", "with"):
+        (tmp_path / name).mkdir()
+        world = World(tmp_path / name)
+        parents(world)
+        closing(world, "Kita", d19="Anna", d20="Jonas")
+        if name == "with":
+            one(world, "Geheimnis", "01-20", private=True, due_fixed=True, **MINE)
+        said.append((say(world, ASK, member=M2), say(world, "ja", member=M2).partition("\n")[2]))
+        world.close()
+    assert said[0] == said[1] and CARE in said[0][0] and "Eintragen" in said[0][1]
+
+
+def test_care_the_morning_of_an_open_closing_day(live: Live) -> None:
+    w = live.w
+    away(w, "Ich bin Dienstag weg")
+    closing(w, "Kita", d18="", d19="Anna", d20="Oma", d21="")
+    live.go("01-18 07:00")
+    assert mornings(live, M1) == []  # alone it is no reason for a briefing
+    for day in ("19", "20", "21"):
+        one(w, "Tonne", f"01-{day}", due_fixed=True, owner="both")
+        live.go(f"01-{day} 07:00")
+        texts = [text for _, _, text in live.sent if text.startswith("Guten Morgen")]
+        assert len(texts) == 2  # both parents
+        assert all(("\n„Kita“ zu, niemand da.\n" in text) is (day != "20") for text in texts)
+        live.sent.clear()

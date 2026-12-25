@@ -148,6 +148,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
 def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
     blocks = _Blocks()
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
+    blocks.read(lambda: chat_care.daily(conn, member_id, today))
     return _extra(conn, blocks.parts, blocks.has_failed)
 
 

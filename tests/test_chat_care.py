@@ -19,7 +19,7 @@ from moss.cli_text import UNDONE_TEXTS
 from moss.scheduler import TZ
 
 MARCH = "2027-03-01 10:00"
-KITA = "Kita zu: 7.5., 2.8. bis 6.8. (Anna), 9.8. bis 20.8."
+KITA = "Kita zu: 7.5., 2.8. bis 6.8. (Opa), 9.8. bis 20.8."
 ASK = "Soll ich das so festhalten? Antworte ja oder nein."
 NOTICE = "Betreuung: Von Mo 09.08. bis Fr 20.08. ist noch niemand eingetragen. Eintragen: Betreuung 9.8. bis 20.8.: …"
 
@@ -39,7 +39,15 @@ def say(w: World, text: str, when: str = MARCH, member: int = M1) -> str:
 def kept(w: World, *texts: str, when: str = MARCH, member: int = M1) -> None:
     for text in texts:
         assert ASK in say(w, text, when, member)
-        assert say(w, "ja", when, member).startswith("Festgehalten.")
+        reply = say(w, "ja", when, member)
+        assert reply.startswith("Festgehalten.") and "Nicht angefasst" not in reply
+
+
+def named(w: World) -> None:
+    """Anna, Jonas and Mika are known."""
+    for member, line in ((M1, "Ich bin Anna"), (M2, "Ich bin Jonas"), (M1, "Unser Sohn heißt Mika")):
+        say(w, line, member=member)
+        assert say(w, "ja", member=member).startswith("Gemerkt")
 
 
 def stored(w: World) -> list[tuple[str, str]]:
@@ -66,7 +74,7 @@ def test_1_the_example_of_the_plan(w: World) -> None:
     calendars(w, (None, "2027-05-07", "19:00", "Elternabend"))
     assert say(w, KITA) == (
         "Kita zu, 16 Tage: Fr 07.05., Mo 02.08. bis Fr 20.08.\n"
-        "Da ist: Mo 02.08. bis Fr 06.08. „Anna“\n"
+        "Da ist: Mo 02.08. bis Fr 06.08. „Opa“\n"
         "Geklärt sind 5, offen 11.\n"
         "Der erste offene Tag ist Fr 07.05.\n"
         "Die längste Lücke: Mo 09.08. bis Fr 20.08., 10 Tage.\n"
@@ -74,7 +82,7 @@ def test_1_the_example_of_the_plan(w: World) -> None:
     )
     assert say(w, "ja") == "Festgehalten. Offen sind noch 11 Tage, zuerst Fr 07.05.\nDie ganze Karte zeigt: Betreuung"
     assert stored(w) == [("2027-05-07", "2027-05-07"), ("2027-08-02", "2027-08-06"), ("2027-08-09", "2027-08-20")]
-    assert who(w) == {f"2027-08-0{n}": "Anna" for n in range(2, 7)}
+    assert who(w) == {f"2027-08-0{n}": "Opa" for n in range(2, 7)}
 
 
 @pytest.mark.parametrize(
@@ -85,8 +93,9 @@ def test_1_the_example_of_the_plan(w: World) -> None:
         ("23.2.", MARCH, [("2028-02-23", "2028-02-23")]),  # over since a week: the next one
         ("1.3.", MARCH, [("2027-03-01", "2027-03-01")]),  # today
         ("29.2.", MARCH, [("2028-02-29", "2028-02-29")]),
+        ("22.7. bis 3.9.", MARCH, [("2027-07-22", "2027-09-03")]),  # the summer of a school
         (
-            "Fr, 7. Mai und 2.-6.8.27\n- vom 20.12. bis zum 3.1.2028 (Oma, Opa)",
+            "Fr, 7. Mai und 2.-6.8.27\n- vom Mo 20.12. bis zum 3.1.2028 (Oma, Opa)",
             MARCH,
             [("2027-05-07", "2027-05-07"), ("2027-08-02", "2027-08-06"), ("2027-12-20", "2028-01-03")],
         ),
@@ -113,7 +122,10 @@ def test_1_other_sentences_keep_their_meaning(w: World, monkeypatch: pytest.Monk
 
 
 # 7.5. is a Friday
-@pytest.mark.parametrize("typed", ["32.8.", "30.2.", "20.8. bis 2.8.", "Do 7.5.", "7.5. (Fr)", "7.5. (ab 12 Uhr)"])
+@pytest.mark.parametrize(
+    "typed",
+    ["32.8.", "30.2.", "20.8. bis 2.8.", "Do 7.5.", "7.5. (Do)", "Do 7.5. bis 10.5.", "7.5. bis Di 10.5.", "ab 24.12."],
+)
 def test_4_one_wrong_day_and_nothing_is_taken_over(w: World, typed: str) -> None:
     before = dump(w.conn)
     assert say(w, f"Kita zu: 3.5., {typed}, 4.5.") == (
@@ -122,11 +134,106 @@ def test_4_one_wrong_day_and_nothing_is_taken_over(w: World, typed: str) -> None
     assert dump(w.conn) == before  # no question either, so no yes can reach it
 
 
-@pytest.mark.parametrize(("typed", "reply"), [("7.5.2026", "schon vorbei"), ("7.5.2029", "18 Monate")])
-def test_4_a_day_that_is_over_or_too_far(w: World, typed: str, reply: str) -> None:
+def test_4_a_day_that_is_over_or_too_far(w: World) -> None:
     before = dump(w.conn)
-    assert reply in say(w, f"Kita zu: 3.5., {typed}")
+    assert "18 Monate" in say(w, "Kita zu: 3.5., 7.5.2029")
+    assert say(w, "Kita zu 2027: 4.1., 5.1.") == "Schon vorbei: „4.1.“, „5.1.“. Ich habe nichts übernommen."
     assert dump(w.conn) == before
+    assert "\nSchon vorbei, zählt nicht: „4.1.2027“\n" in say(w, "Kita zu: 3.5., 4.1.2027")
+    assert say(w, "ja").startswith("Festgehalten.") and stored(w) == [("2027-05-03", "2027-05-03")]
+
+
+# ---- whole letters, and who is somebody --------------------------------------------------------------------------
+
+SUMMER = ("2027-07-26", "2027-08-13")
+NEW_YEAR = ("2027-12-24", "2027-12-31")
+MAY = ("2027-05-07", "2027-05-07")
+
+
+@pytest.mark.parametrize(
+    ("letter", "when", "days"),
+    [
+        (
+            "Kita zu 2027: 04.01., 07.05. (Brückentag), 26.07.–13.08., 24.12.-31.12.",
+            "2026-12-28 10:00",
+            [("2027-01-04", "2027-01-04"), MAY, SUMMER, NEW_YEAR],
+        ),
+        (
+            "Kita-Schließtage 2027:\n• 04.01.2027 (Betriebsausflug)\n• 07.05.2027 (Brückentag nach Himmelfahrt)\n"
+            "• 26.07.2027 bis 13.08.2027 (Sommerschließung)\n• 24.12.2027 bis 31.12.2027 (zwischen den Jahren)",
+            MARCH,
+            [MAY, SUMMER, NEW_YEAR],
+        ),
+        ("Kindergarten zu: 07.05., ab 26.7. bis 13.8.", MARCH, [MAY, SUMMER]),
+        ("Kita zu Freitag 7.5., Montag 17. Mai, vom 26.7. bis zum 13.8.", MARCH, [MAY, ("2027-05-17",) * 2, SUMMER]),
+        ("Kita geschlossen:\n07.05. (Fr)\n26.07. - 13.08. (15 Tage, ab 12 Uhr)", MARCH, [MAY, SUMMER]),
+    ],
+)
+def test_five_letters_give_these_days_and_all_of_them_are_open(
+    w: World, letter: str, when: str, days: list[tuple[str, str]]
+) -> None:
+    kept(w, letter, when=when)
+    assert stored(w) == days and who(w) == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "reply"),
+    [
+        ("Schließtage 2027: 7.5.", "Welche Einrichtung? Schreib zum Beispiel: Kita zu 2027: 7.5., 2.8. bis 20.8."),
+        ("Unsere Schließtage:\n7.5.", "Welche Einrichtung? Schreib zum Beispiel: Kita zu: 7.5., 2.8. bis 20.8."),
+        ("Kita zu 2027/28: 7.5.", "Welche Tage? Schreib zum Beispiel: Kita zu: 7.5., 2.8. bis 20.8."),
+    ],
+)
+def test_the_beginning_of_a_letter_gets_the_example(w: World, text: str, reply: str) -> None:
+    assert say(w, text) == reply
+
+
+def test_only_somebody_moss_knows_is_there_and_a_reason_is_named(w: World) -> None:
+    named(w)
+    typed = "3.5. (Anna), 4.5. (Oma Jonas und Babysitter), 5.5. (Mika), 6.5. (Oma Geburtstag), 7.5. (Anna bis 6.8.)"
+    reply = say(w, f"Kita zu: {typed}")
+    assert (
+        "\nNicht als Person genommen: „Mika“, „Oma Geburtstag“, „Anna bis 6.8.“. "
+        "Ist doch jemand da, schreib nach dem Ja zum Beispiel: Betreuung 5.5.: Oma\n" in reply
+    )
+    assert "Geklärt sind 2, offen 3." in reply
+    say(w, "ja")
+    assert who(w) == {"2027-05-03": "Anna", "2027-05-04": "Oma Jonas und Babysitter"}
+
+
+def test_a_doubt_is_nobody(w: World) -> None:
+    named(w)
+    kept(w, "Kita zu: 9.8. bis 13.8.")
+    before = dump(w.conn)
+    for whom in ("Anna bis Mittwoch", "Oma nur montags", "Oma?", "vielleicht Oma", "Oma\nBetreuung 10.8.: Opa"):
+        assert "nicht sicher, wer wann da ist" in say(w, f"Betreuung 9.8. bis 13.8.: {whom}")
+    assert dump(w.conn) == before
+    for whom in ("noch unklar", "weiß noch nicht", "keine Ahnung", "nicht Oma"):
+        assert say(w, f"Betreuung 9.8.: {whom}") == "Das steht schon so bei mir."  # open
+    kept(w, "Betreuung 9.8.: Jan von Muster", "Betreuung 10.8.: ich")  # any name, and the other one reads "ich" too
+    assert who(w) == {"2027-08-09": "Jan von Muster", "2027-08-10": "Anna"}
+
+
+def test_a_parent_who_is_away_is_not_there(w: World) -> None:
+    named(w)
+    kept(w, "Kita zu: 9.8. bis 13.8. (Jonas), 16.8. bis 20.8. (Jonas, Oma)")
+    assert "Für alle Tage steht jemand da." in say(w, "Betreuung") and "unterwegs" not in say(w, "Betreuung")
+    assert chat_care.weekly(w.conn, M1, date(2027, 7, 4), 0) is None
+    w.conn.execute(
+        "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (99, ?, '2027-08-11', '2027-08-17')", (M2,)
+    )
+    reply = say(w, "Betreuung")
+    assert reply == say(w, "Betreuung", member=M2)
+    assert (
+        "\nJonas ist dann unterwegs, das zählt als offen: Mi 11.08. bis Fr 13.08.\n"
+        "Jonas ist dann unterwegs: Mo 16.08. bis Di 17.08.\nGeklärt sind 7, offen 3.\n" in reply
+    )
+    assert "\nJonas ist dann unterwegs, das zählt als offen: Di 17.08.\n" in say(w, "Betreuung 17.8.: Jonas")
+    part = chat_care.weekly(w.conn, M1, date(2027, 7, 4), 0)
+    assert part is not None and part.lines[0].text == (
+        "Betreuung: Von Mi 11.08. bis Fr 13.08. ist niemand da, Jonas ist dann unterwegs. "
+        "Eintragen: Betreuung 11.8. bis 13.8.: …"
+    )
 
 
 # ---- 5-2, 5-3: counting ------------------------------------------------------------------------------------------
@@ -149,22 +256,44 @@ def test_3_a_day_counts_once_for_each_institution(w: World) -> None:
     assert say(w, "Betreuung").startswith(
         "Kita zu, 7 Tage: Mo 02.08. bis Di 10.08.\nDa ist: Mo 02.08. bis Fr 06.08. „Oma“\nGeklärt sind 5, offen 2.\n"
     )
-    kept(w, "Schule zu: 6.8.")  # nobody is there for the school child
-    reply = say(w, "Lückenkarte")
-    assert "Kita zu, 7 Tage: Mo 02.08. bis Di 10.08.\nSchule zu, 1 Tag: Fr 06.08.\n" in reply
-    assert "Geklärt sind 4, offen 3." in reply
+    kept(w, "Schule zu: 5.8. bis 6.8.")  # nobody is there for the school child
+    assert say(w, "Lückenkarte").startswith(
+        "Kita zu, 7 Tage:\nMo 02.08. bis Fr 06.08.: „Oma“\nMo 09.08. bis Di 10.08.: offen\n"
+        "Schule zu, 2 Tage:\nDo 05.08. bis Fr 06.08.: offen\n"
+        "Geklärt sind 3, offen 4.\nDer erste offene Tag ist Do 05.08. (Schule).\n"
+    )
+    part = chat_care.weekly(w.conn, M1, date(2027, 6, 27), 0)
+    assert part is not None and part.lines[0].text.startswith("Betreuung (Kita und Schule): Von Do 05.08. bis Di")
+    assert say(w, "Betreuung 9.8. bis 10.8.: Opa") and say(w, "ja").startswith(
+        "Festgehalten. Offen sind noch 2 Tage, zuerst Do 05.08. (Schule).\n"
+    )
+
+
+def test_3_what_is_stored_already_is_named_and_nobody_is_lost(w: World) -> None:
+    kept(w, "Kita zu: 1.3. bis 5.3. (Oma), 7.5. (Opa), 7.5.")  # today is open or not like any other day
+    assert "Kita zu, 6 Tage: Mo 01.03. bis Fr 05.03., Fr 07.05.\n" in say(w, "Betreuung")
+    reply = say(w, "Kita zu: 1.3., 2.3. (offen), 3.3. (Opa)")
+    assert "\nDa ist: Mo 01.03. „Oma“, Mi 03.03. „Opa“\nGeklärt sind 2, offen 1.\n" in reply
+    assert "\nBisher steht da: Di 02.03. bis Mi 03.03. „Oma“\n" in reply
+    assert "\nSteht schon bei mir: Mo 01.03. bis Fr 05.03. (löschen: Vergiss 1)\n" in reply
+    say(w, "ja")
+    reply = say(w, "Betreuung")
+    assert "Da ist: Mo 01.03. „Oma“, Mi 03.03. „Opa“, Do 04.03. bis Fr 05.03. „Oma“, Fr 07.05. „Opa“" in reply
+    assert "Der erste offene Tag ist Di 02.03." in reply
+    kept(w, "Kita zu: 4.3. (Oma)")  # the same once more: nothing has changed meanwhile
+    assert "zweimal etwas anderes" in say(w, "Kita zu: 8.3. (Oma), 8.3. (offen)")
 
 
 def test_a_whole_year_has_a_line_for_each_range_and_fits_a_phone(w: World) -> None:
     kept(
         w,
-        "Kita zu: 26.3., 7.5. (Oma), 17.5. (Oma), 28.5., 2.8. bis 6.8. (Anna), 9.8. bis 13.8., 4.10., "
+        "Kita zu: 26.3., 7.5. (Oma), 17.5. (Oma), 28.5., 2.8. bis 6.8. (Opa), 9.8. bis 13.8., 4.10., "
         "24.12. bis 31.12., 3.1.",
     )
     reply = say(w, "Betreuung")
     assert reply.startswith(
         "Kita zu, 22 Tage:\nFr 26.03.: offen\nFr 07.05.: „Oma“\nMo 17.05.: „Oma“\nFr 28.05.: offen\n"
-        "Mo 02.08. bis Fr 06.08.: „Anna“\nMo 09.08. bis Fr 13.08.: offen\nMo 04.10.2027: offen\n"
+        "Mo 02.08. bis Fr 06.08.: „Opa“\nMo 09.08. bis Fr 13.08.: offen\nMo 04.10.2027: offen\n"
         "Fr 24.12.2027 bis Mo 03.01.2028: offen\n"
     )
     assert "\nLöschen" not in reply and "Eintragen: Betreuung 26.3.: Oma. Löschen: Vergiss 1.\n" in reply
@@ -180,11 +309,14 @@ def test_5_only_the_own_and_the_shared_calendar(w: World) -> None:
         (M1, "2027-05-07", "09:00", "Frühdienst"),
         (M2, "2027-05-07", "10:00", "Quastenflosser"),
         (None, "2027-05-07", "19:00", "Elternabend"),
-        (None, "2027-05-08", None, "Flohmarkt"),  # not on an open day
+        (None, "2027-05-10", None, "Flohmarkt"),  # between two open days
+        (None, "2027-05-11", None, "Zahnarzt"),
     )
-    kept(w, "Kita zu: 7.5.")
+    kept(w, "Kita zu: 7.5., 10.5. (Oma), 11.5.")
     head = "In deinen und den gemeinsamen Kalendern steht dann:"
-    assert f"{head}\nFr 07.05. 09:00 „Frühdienst“\nFr 07.05. 19:00 „Elternabend“\nEintragen" in say(w, "Betreuung")
+    assert f"{head}\nFr 07.05. 09:00 „Frühdienst“\nFr 07.05. 19:00 „Elternabend“\nDi 11.05. „Zahnarzt“\nEin" in say(
+        w, "Betreuung"
+    )
     assert f"{head}\nFr 07.05. 10:00 „Quastenflosser“\nFr 07.05. 19:00 „Elternabend“\n" in say(
         w, "Betreuung", member=M2
     )
@@ -288,13 +420,23 @@ def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:
     kept(w, "Betreuung 7.5.: Opa", member=M2)
     assert "Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05." in say(w, "ja")
     assert who(w) == {"2027-05-07": "Opa", "2027-05-10": "Oma"}
+    # the same if the days are entered once more
+    assert "steht jemand da" in say(w, "Kita zu: 7.5. (Babysitter), 10.5. (Oma)")
+    kept(w, "Betreuung 7.5.: offen", "Betreuung 10.5.: Opa", member=M2)
+    assert "inzwischen geändert hat: Fr 07.05., Mo 10.05." in say(w, "ja")
+    assert "Da ist: Mo 10.05. „Opa“\nGeklärt ist 1, offen 1." in say(w, "Betreuung")
+    # and if the other one has entered a closure that was not there before
+    say(w, "Kita zu: 13.5. (Oma), 14.5. (Oma)")
+    kept(w, "Kita zu: 13.5. (Opa)", member=M2)
+    assert "inzwischen geändert hat: Do 13.05." in say(w, "ja")
+    assert "Do 13.05. „Opa“, Fr 14.05. „Oma“\n" in say(w, "Betreuung")
 
 
 # ---- 5-9: forgetting ---------------------------------------------------------------------------------------------
 
 
 def test_9_forgetting_takes_the_days_and_who_was_there(w: World) -> None:
-    kept(w, "Kita zu: 7.5. (Quastenflosser), 10.5. (Oma)")
+    kept(w, "Kita zu: 7.5., 10.5. (Oma)", "Betreuung 7.5.: Quastenflosser")
     first, second = (one.number for one in keep.closures(w.conn, M1, date(2027, 3, 1)))
     say(w, f"Vergiss {first}")
     say(w, "ja")

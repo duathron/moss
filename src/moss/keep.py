@@ -479,7 +479,24 @@ def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
 
 
 def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
+    """What was changed meanwhile comes first: on such a day a new closure names nobody either, so that it does not
+    take the place of what the other parent has entered."""
     numbers, days, left = [], [], []
+    asked = {(one.closure_id, one.day) for one in care.days}
+    typed = {
+        (closing.name, _iso(section.first_on + timedelta(days=n)))
+        for closing in care.closings
+        for section in closing.sections
+        if section.who is not None
+        for n in range((section.last_on - section.first_on).days + 1)
+    }
+    entered = conn.execute("SELECT o.name, o.id, c.day FROM cover c JOIN closure o ON o.id = c.closure_id").fetchall()
+    for name, number, on in entered:  # in a closure that was not there when the question was asked
+        day = date.fromisoformat(on)
+        if (name, on) in typed and (number, day) not in asked:
+            left.append(day)
+    for one in care.days:
+        (days if _cover(conn, one) else left).append(one.day)
     for closing in care.closings:
         for section in closing.sections:
             number = memory._next_number(conn)
@@ -492,10 +509,8 @@ def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
                 day = section.first_on + timedelta(days=n)
                 if day.isoweekday() < FREE_FROM:
                     days.append(day)
-                    if section.who is not None:
+                    if section.who is not None and day not in left:
                         _add_cover(conn, number, day, section.who)
-    for one in care.days:
-        (days if _cover(conn, one) else left).append(one.day)
     return Done("care", tuple(numbers), days=tuple(sorted(set(days))), left=tuple(sorted(set(left))))
 
 

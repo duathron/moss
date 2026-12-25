@@ -1325,6 +1325,11 @@ def _in_form(content: Any) -> Any:
     """The same with its texts as they are stored later, and so as they are shown. `EntryError`: one does not fit."""
     if isinstance(content, tuple) and isinstance(content[0], str):
         return tuple(_text(text, 200) for text in content)
+    spans = [content] if isinstance(content, Journey) else []
+    if isinstance(content, Care):
+        spans = [section for one in content.closings for section in one.sections]
+    if any(span.last_on < span.first_on for span in spans):  # the yes could only fail
+        raise EntryError from None
     if not isinstance(content, Care):
         return content
 

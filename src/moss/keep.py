@@ -364,15 +364,18 @@ def rule_offers(conn: sqlite3.Connection, now: int) -> tuple[RuleOffer, ...]:
 def offer_rule(conn: sqlite3.Connection, step_ids: Sequence[int], text: str, now: int) -> int:
     """Propose a rule to both parents and note which steps it comes from. An open offer for them is given back as it is.
 
-    `EntryError` if one of the steps is private or about health.
+    `EntryError` if one of the steps is private or about health, or if there was another offer today: the day is what
+    tells two offers apart.
     """
     steps = tuple(sorted(set(step_ids)))
     with memory._transaction(conn):
         for one in rule_offers(conn, now):
             if one.is_open and one.entry is not None and one.steps == steps:
                 return one.entry
+        today = _iso(_today(now))
+        is_second = conn.execute("SELECT 1 FROM rule_offer WHERE day = ?", (today,)).fetchone() is not None
         found = [_shared_step(conn, step) for step in steps]
-        if not found or not all(found):
+        if is_second or not found or not all(found):
             raise EntryError from None
         practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
         health = privacy.is_health(text, practices)
@@ -383,7 +386,7 @@ def offer_rule(conn: sqlite3.Connection, step_ids: Sequence[int], text: str, now
             raise EntryError from None
         memory.set_marker(conn, f"rule-{number}", "1")
         for step in steps:
-            conn.execute("INSERT INTO rule_offer VALUES (?, ?, ?, 0)", (step, _iso(_today(now)), number))
+            conn.execute("INSERT INTO rule_offer VALUES (?, ?, ?, 0)", (step, today, number))
         return number
 
 

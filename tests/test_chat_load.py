@@ -1,0 +1,213 @@
+"""Part W6-2, "Land unter" (plan section 3.2, rows 2-1 to 2-6 and 2-13). NOW is Friday, 15 January 2027, 09:00."""
+
+from collections.abc import Iterator
+from datetime import datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from confirm_world import M1, M2, NOW_DT, World
+from memory_world import person, plan, step
+from test_agenda import MINE, YOURS, add, at, d, propose, todo
+
+from moss import chat, keep, memory, store
+from moss.channel import Inbound
+from moss.channels.cli import CLI_LOCAL
+
+NOTHING = "Für heute und morgen steht bei mir nichts. Termine, die ich nicht kenne, sehe ich nicht."
+ASKS = "Soll ich diesen Schritt verschieben? Antworte ja oder nein."
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Iterator[World]:
+    world = World(tmp_path)
+    parents(world)
+    yield world
+    world.close()
+
+
+def parents(w: World) -> None:
+    for member, name in ((M1, "Anna Muster"), (M2, "Jonas Muster")):
+        number = propose(w, person(name, nicknames=(), role="parent", born_on=None), by=member)
+        assert store.link_person(w.conn, member, number)
+        assert memory.activate(w.conn, member, number, int(at("01-15 08:00").timestamp())).outcome == "activated"
+
+
+def say(w: World, text: str, *, member: int = M1, when: datetime = NOW_DT) -> str:
+    """No access to Claude at all."""
+    [out] = chat.respond(w.conn, member, Inbound(CLI_LOCAL, text), when)
+    return out.text
+
+
+def one(w: World, text: str, due: str, target: str = "02-11", *, title: str = "Fest", **who: Any) -> int:
+    """A step of a plan on this day; a second one keeps the plan open."""
+    options = {name: who.pop(name) for name in ("private", "end_on") if name in who}
+    content = plan(title, target_on=d(target), end_on=options.get("end_on"), steps=(step(text, due_on=d(due), **who),))
+    entry = memory.entry(w.conn, M1, add(w, content, yes=at("01-09 09:00"), private=options.get("private", False)))
+    assert entry is not None and isinstance(entry.content, memory.Plan)
+    return entry.content.steps[0].id or 0
+
+
+def stored(w: World, number: int, member: int = M1) -> memory.Step:
+    found = memory.find_step(w.conn, member, number)
+    assert found is not None
+    return found[2]
+
+
+def calendar(w: World, *rows: tuple[str, str | None, str | None, str], member: int | None = None) -> None:
+    number = 1 if member is None else member
+    w.conn.execute(
+        "INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (?, ?, ?, ?)",
+        (number, str(number), member, int(NOW_DT.timestamp())),
+    )
+    w.conn.executemany(
+        f"INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES ({number}, ?, ?, ?, ?)",  # noqa: S608
+        [(d(day).isoformat(), last and d(last).isoformat(), clock, title) for day, last, clock, title in rows],
+    )
+
+
+def test_2_1_deadline_appointment_and_proposal_stand_apart(w: World) -> None:
+    fixed = one(w, "Anmeldung abgeben", "01-16", title="Ausflug", due_fixed=True, **MINE)
+    today = one(w, "Kuchenform suchen", "01-15", **MINE)
+    tomorrow = one(w, "Deko sichten", "01-16", "01-19", title="Geburtstag", owner="both")
+    one(w, "Übermorgen erst", "01-17", **MINE)
+    calendar(w, ("01-15", None, "15:30", "Turnen"), ("01-15", None, "08:00", "Frühstück"), ("01-17", None, None, "Zoo"))
+    assert say(w, "Land unter!") == (
+        "Das geht nicht weg:\n"
+        f"{fixed} „Anmeldung abgeben“ („Ausflug“), morgen, du\n"
+        "Termine, die ihr selbst absagen müsstet:\n"
+        "heute 15:30 „Turnen“\n"
+        "Das habe nur ich vorgeschlagen, es kann warten:\n"
+        f"{today} „Kuchenform suchen“, heute, dann Fr 22.01.\n"
+        f"{tomorrow} „Deko sichten“, morgen, dann Di 19.01., das ist der Tag von „Geburtstag“\n"
+        "Soll ich diese 2 verschieben? Antworte ja oder nein."
+    )
+    assert say(w, "ja") == f"Verschoben: {today}, {tomorrow}. Es bleiben Vorschläge, keine Fristen."
+    assert (stored(w, fixed).due_on, stored(w, today).due_on) == (d("01-16"), d("01-22"))
+
+
+def test_2_1_an_appointment_of_several_days(w: World) -> None:
+    calendar(w, ("01-13", "01-18", None, "Messe"))
+    assert "heute „Messe“, bis Mo 18.01.\n" in say(w, "Land unter") + "\n"
+
+
+def test_2_1_nothing_known_and_nothing_to_move(w: World) -> None:
+    assert say(w, "land unter") == NOTHING
+    one(w, "Anmeldung", "01-15", due_fixed=True, **MINE)
+    assert "Soll ich" not in say(w, "Land unter")
+    say(w, "ja")
+    assert stored(w, 1 + max(e.id for e in memory.entries(w.conn, M1, "plan", "active"))).due_on == d("01-15")
+
+
+@pytest.mark.parametrize("text", ["Land unter in der Küche", "Land"])
+def test_only_the_whole_message(w: World, text: str) -> None:
+    one(w, "Kuchenform suchen", "01-15", **MINE)
+    assert "Kuchenform" not in say(w, text)
+
+
+def test_2_2_a_step_of_the_other_parent_stands_in_no_line_and_no_number(w: World) -> None:
+    own = [one(w, text, "01-15", **who) for text, who in (("Meins", MINE), ("Beide", {"owner": "both"}), ("Offen", {}))]
+    before = say(w, "Land unter")
+    assert all(f"\n{number} „" in before for number in own) and "diese 3 " in before
+    for text, day, fixed in (("Seins", "01-15", False), ("Seine Frist", "01-16", True), ("Altes", "01-10", False)):
+        one(w, text, day, due_fixed=fixed, **YOURS)
+    say(w, "nein")
+    assert say(w, "Land unter") == before
+
+
+def test_2_2_what_is_overdue_is_only_counted(w: World) -> None:
+    old = one(w, "Alt", "01-10", **MINE)
+    assert say(w, "Land unter") == f"{NOTHING}\nDazu ist 1 Schritt überfällig, den habe ich nicht angefasst."
+    one(w, "Älter", "01-09", owner="both")
+    one(w, "Kuchenform suchen", "01-15", **MINE)
+    assert f"\nDazu sind 2 überfällig, die habe ich nicht angefasst.\n{ASKS}" in say(w, "Land unter")
+    say(w, "ja")
+    assert stored(w, old).due_on == d("01-10")
+
+
+def test_2_3_what_was_moved_stays_a_proposal_and_can_be_moved_again(w: World) -> None:
+    number = one(w, "Kuchenform suchen", "01-15", **MINE)
+    say(w, "Land unter")
+    assert say(w, "ja") == f"Verschoben: {number}. Es bleibt ein Vorschlag, keine Frist."
+    assert (stored(w, number).due_on, stored(w, number).due_fixed) == (d("01-22"), False)
+    later = NOW_DT + timedelta(days=7)
+    say(w, "Land unter", when=later)
+    say(w, "ja", when=later)
+    assert (stored(w, number).due_on, stored(w, number).due_fixed) == (d("01-29"), False)
+    entry = memory.find_step(w.conn, M1, number)
+    assert entry is not None
+    assert [e.kind for e in keep.history(w.conn, M1, entry[0].id)] == ["put_off", "put_off"]
+
+
+@pytest.mark.parametrize(
+    ("target", "end", "line"),
+    [
+        ("02-19", None, "heute, dann Fr 22.01."),  # null control: five weeks away
+        ("01-18", None, "heute, dann Mo 18.01., das ist der Tag von „Fest“"),
+        ("01-16", "01-20", "heute, dann Mi 20.01., das ist der letzte Tag von „Fest“"),
+        ("01-16", None, "(„Fest“), heute, du, weil „Fest“ morgen ist"),
+        ("01-15", None, "(„Fest“), heute, du, weil „Fest“ heute ist"),
+        ("01-15", "01-16", "(„Fest“), heute, du, weil „Fest“ nur bis morgen geht"),
+        ("01-14", None, "(„Fest“), heute, du, weil „Fest“ schon vorbei ist"),
+    ],
+)
+def test_2_4_never_beyond_the_day_of_the_plan(w: World, target: str, end: str | None, line: str) -> None:
+    number = one(w, "Kuchenform suchen", "01-15", target, end_on=end and d(end), **MINE)
+    [found] = [one for one in say(w, "Land unter").splitlines() if one.startswith(f"{number} ")]
+    assert found.removeprefix(f"{number} „Kuchenform suchen“").strip(" ,") == line
+    say(w, "ja")
+    last = d(end or target)
+    assert stored(w, number).due_on == (min(d("01-22"), last) if last > d("01-16") else d("01-15"))
+
+
+def test_2_4_a_check_up_goes_to_its_last_day_and_names_the_child(w: World) -> None:
+    child = add(w, person("Mika", nicknames=(), born_on=None))
+    make = step("Termin für die U7 machen", due_on=d("01-15"))
+    checkup = plan("U7", kind="checkup", occasion="U7", target_on=d("01-10"), end_on=d("01-19"), about=child)
+    add(w, plan(**{**vars(checkup), "steps": (make,), "origin": "code"}), by=None)
+    said = say(w, "Land unter")
+    assert "„Termin für die U7 machen“ („Mika“), heute, dann Di 19.01., das ist der letzte Tag von „U7“\n" in said
+
+
+@pytest.mark.parametrize("reply", ["nein", "Hallo"])
+def test_2_5_without_a_yes_nothing_moves(w: World, reply: str) -> None:
+    number = one(w, "Kuchenform suchen", "01-15", **MINE)
+    say(w, "Land unter")
+    say(w, reply)
+    say(w, "ja")
+    assert stored(w, number).due_on == d("01-15")
+
+
+def test_2_6_a_private_step_only_for_its_owner(w: World) -> None:
+    calendar(w, ("01-16", None, "10:00", "Geheimtreff"), member=M1)
+    number = one(w, "Kette kaufen", "01-15", private=True, owner="open")
+    one(w, "Gravur abholen", "01-10", private=True, owner="open")
+    assert say(w, "Land unter", member=M2) == NOTHING
+    mine = say(w, "Land unter")
+    assert f"{number} „Kette kaufen“" in mine and "„Geheimtreff“" in mine and "1 Schritt überfällig" in mine
+
+
+def test_a_step_changed_before_the_yes_is_left_alone(w: World) -> None:
+    number, other = (todo(w, text, "01-15", owner="both") for text in ("Eins", "Zwei"))
+    say(w, "Land unter")
+    say(w, f"erledigt {number}", member=M2)
+    left = f"Nicht angefasst, weil es sich inzwischen geändert hat: {number}."
+    assert say(w, "ja") == f"Verschoben: {other}. Es bleibt ein Vorschlag, keine Frist.\n{left}"
+    third = todo(w, "Drei", "01-15", owner="both")
+    say(w, "Land unter")
+    say(w, f"ich {third}", member=M2)
+    assert say(w, "ja").startswith("Nichts geändert.\nNicht angefasst")
+
+
+def test_an_unread_calendar_is_told(w: World) -> None:
+    calendar(w)
+    assert time(9) == NOW_DT.time() and say(w, "Land unter") == NOTHING
+    assert "Den Kalender konnte ich seit Fr 15.01. nicht lesen" in say(w, "Land unter", when=at("01-18 09:00"))
+
+
+@pytest.mark.parametrize("text", ["Land unter", "Ich bin morgen weg"])
+def test_an_open_question_about_the_family_does_not_take_it(w: World, text: str) -> None:
+    say(w, "Fragen")
+    number = one(w, "Kuchenform suchen", "01-16", **MINE)
+    assert f"{number} „Kuchenform suchen“" in say(w, text)
+    assert say(w, "ja").startswith(("Verschoben: ", "Notiert."))

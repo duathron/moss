@@ -185,6 +185,10 @@ def test_3_1_the_days_a_question_can_name() -> None:
     assert days("so") == days("Ostern") == days("am 31.2.") == ""
 
 
+def test_3_1_nothing_hidden_comes_back_with_the_question(empty: Family) -> None:
+    assert empty.say("Was ist mit \u2066Zoo\u200bx\u0007?") == empty.say("Was ist mit Zoox?")
+
+
 def test_3_1_the_weekday_of_today_shows_both_days(empty: Family) -> None:
     empty.calendar([("2027-01-22", None, None, "Zeugnis")])
     assert empty.say("Was ist am Freitag?") == f"Am Fr 15.01. steht bei mir nichts.\nFr 22.01.: „Zeugnis“\n{MORE}"

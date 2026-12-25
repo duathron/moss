@@ -557,7 +557,8 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
         text, is_opening = cli_text.FORGET_TEXT.format(name=_name(conn, member_id, hit)), False
         if isinstance(hit, Absence):
             text = f"{text} {ABSENCE_GOES_TEXT}"
-        is_open = confirm.gather(conn, member_id, Gathered("forget", Gone(_what(hit), hit.number)), now)
+        as_it_is = (hit.state, hit.month) if isinstance(hit, Thought) else ()
+        is_open = confirm.gather(conn, member_id, Gathered("forget", Gone(_what(hit), hit.number, *as_it_is)), now)
     else:
         text, is_opening = _question(conn, member_id, hit, now)
         is_open = confirm.ask(conn, member_id, "forget", now, entry_id=hit.id)

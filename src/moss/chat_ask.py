@@ -25,6 +25,7 @@ from moss.chat_plans import day_words
 from moss.cli_text import quote
 from moss.memory import Entry, Fact, Plan, Step, Stock
 from moss.scheduler import TZ
+from moss.visible import is_visible
 
 MOST_CHARS: Final = 120
 MOST_LINES: Final = 15  # then "und 3 weitere"
@@ -471,7 +472,7 @@ class _Query:
 
 def _query(typed: str, reader: _Reader) -> _Query | None:
     """None if nothing is left that could be looked for."""
-    shown = _LEADS.sub("", typed.strip(), count=1).strip()
+    shown = "".join(c for c in _LEADS.sub("", typed.strip(), count=1) if is_visible(c)).strip()
     called: list[set[str]] = []
     for entry in reader.facts:
         fact = entry.content

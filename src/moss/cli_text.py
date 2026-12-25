@@ -365,6 +365,7 @@ BEFORE_TEXT = " Bisher: {text}"
 STOCK_BEFORE_TEXT = "{amount} vom {day}, {per_day} am Tag."
 KNOWN_TEXT = "Das weiß ich schon: {text}"
 SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
+RULE_HINT_TEXT = "Wie heißt eure Regel? Schreib einen Satz bis 200 Zeichen dahinter: Regel: …"
 RULE_KNOWN_TEXT = "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
 NEW_RULE_TEXT = (
     "Eure neue Regel: {text}.{note} Ich halte mich beim Planen daran, ihr lest sie beide. "

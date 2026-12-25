@@ -23,7 +23,7 @@ from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import auth, brain, chat_facts, confirm, family, memory, parse, privacy, state, thinking
+from moss import auth, brain, chat_facts, confirm, family, keep, memory, parse, privacy, state, thinking
 from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
@@ -2721,9 +2721,24 @@ def _newer_number(conn: sqlite3.Connection, member_id: int, number: int, now: in
     return f"Der geänderte Vorschlag hat die Nummer {latest}. Ansehen: {_cmd('zeig', latest)}."
 
 
+def _offered_rule(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
+    """An open offer of a rule, as soon as this parent has got it: before that the number means nothing to them."""
+    found = memory.entry(conn, member_id, number)
+    is_offer = any(one.is_open and one.entry == number for one in keep.rule_offers(conn, now))
+    if found is None or not is_offer or number not in memory.marks(conn, member_id, "shown"):
+        return None
+    return (
+        f"Vorschlag {number}, für euch beide: {quote(memory.label(found.content))}. "
+        f"Soll das eure Regel sein? {_cmd('ja', number)} oder {_cmd('nein', number)}"
+    )
+
+
 def _nothing_to_show(
     conn: sqlite3.Connection, member_id: int, found: memory.Entry | None, number: int, now: int
 ) -> str:
+    offered = _offered_rule(conn, member_id, number, now)
+    if offered is not None:
+        return offered
     if found is None or not isinstance(found.content, Plan):
         newer = _newer_number(conn, member_id, number, now)
         return f"Unter {number} finde ich nichts." + (f" {newer}" if newer is not None else "")

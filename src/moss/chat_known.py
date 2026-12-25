@@ -31,6 +31,7 @@ type Kept = Thought | Absence | Closure
 type Hit = Entry | OwnReminder | Kept
 
 RULE_TEXT: Final = "Eure Regel: {text}."
+CHANGE_RULE_TEXT: Final = "Ändern: Vergiss {number}, dann Regel: … mit dem neuen Satz."
 HISTORY_TEXT: Final = (
     "Verlauf: Ich weiß, wann Schritte erledigt, gestrichen oder verschoben wurden, dazu alte Zählungen und Fußmaße. "
     "Wer es war, merke ich mir nicht. Vergiss … löscht ihn mit."
@@ -76,6 +77,9 @@ _GROUP_OF: Final = {
     **dict.fromkeys(("unterwegs", "abwesenheiten", "abwesenheit", "reisen", "reise"), "absence"),
     **dict.fromkeys(("betreuung", "schliesszeiten", "schliesszeit"), "closure"),
 }
+
+# Since wave 6. A plan can have been called like one of them before, so these words are looked up as a name too.
+_NEW_GROUPS: Final = ("rule", "thought", "absence", "closure")
 
 
 def _words(text: str) -> str:
@@ -357,7 +361,7 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
     current = _current(conn, member_id, now)
     reminders = _reminders(conn, member_id, done=False)
     kept = _kept(conn, member_id)
-    found: list[Hit]
+    found: list[Hit] = []
     if asked in _REMINDERS:
         found = [*reminders]
     elif asked in _GROUP_OF:
@@ -365,11 +369,11 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         found = [e for e in (*current, *kept) if _group(e, rules) == _GROUP_OF[asked]]
     elif asked.isdigit():
         found = [e for e in (*current, *kept) if str(_number(e)) == asked]
-    else:
+    if _GROUP_OF.get(asked) in _NEW_GROUPS or not (asked in _REMINDERS or asked in _GROUP_OF or asked.isdigit()):
         everything: list[Hit] = [*current, *reminders, *kept]
-        found = matching(about, everything)
-        named = [hit for hit in found if isinstance(hit, Entry)]
-        speaking = _about(named, everything)
+        called = matching(about, everything)
+        named = [hit for hit in called if isinstance(hit, Entry)]
+        speaking = [*called, *_about(named, everything)]
         speaking += [one for one in kept if _words(about) in _texts(one)]  # a note, or who is there on a closed day
         found += [hit for n, hit in enumerate(speaking) if hit not in found and hit not in speaking[:n]]
     if not found:  # `zeig` still shows a finished plan with its note
@@ -379,7 +383,14 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         return cli_text.NOTHING_KNOWN_TEXT
     lines = [_line(conn, member_id, hit, now) for hit in found[:MOST_LINES]]
     more = len(found) - MOST_LINES
-    return "\n".join([*lines, *([f"und {more} weitere"] if more > 0 else [])])
+    if more > 0:
+        lines.append(f"und {more} weitere")
+    if _GROUP_OF.get(asked) == "rule":
+        known = memory.rules(conn, member_id)
+        first = next((_number(hit) for hit in found if isinstance(hit, Entry) and hit.id in known), None)
+        if first is not None:
+            lines.append(CHANGE_RULE_TEXT.format(number=first))
+    return "\n".join(lines)
 
 
 def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:

@@ -481,8 +481,41 @@ def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
     return (step.due_on, step.due_fixed, memory.last_day(plan)) == (one.due_on, one.due_fixed, one.target_on)
 
 
+def _changed_care(conn: sqlite3.Connection, care: Care) -> set[tuple[str | None, date]]:
+    """The institutions and days that are not any more what they were when moss asked. The map shows one answer for all
+    closures of an institution, so one changed closure counts for all. None: one is gone, and so nobody knows whose."""
+    names = dict(conn.execute("SELECT id, name FROM closure").fetchall())
+    covers = {
+        (closure, date.fromisoformat(day)): (number, who)
+        for number, closure, day, who in conn.execute("SELECT id, closure_id, day, who FROM cover")
+    }
+    asked = {(one.closure_id, one.day): one.cover_id for one in care.days}
+    wanted = {(names.get(one.closure_id), one.day): one.who for one in care.days}
+    for closing in care.closings:
+        for section in closing.sections:
+            for n in range((section.last_on - section.first_on).days + 1) if section.who is not None else ():
+                wanted[closing.name, section.first_on + timedelta(days=n)] = section.who
+    changed = {
+        (names.get(closure), day)
+        for (closure, day), number in asked.items()
+        if closure not in names or covers.get((closure, day), (None, None))[0] != number
+    }
+    for (closure, day), (_, who) in covers.items():  # somebody in a closure that the question did not know
+        key = (names[closure], day)
+        if (closure, day) not in asked and key in wanted and who != wanted[key]:
+            changed.add(key)
+    return changed
+
+
 def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
-    numbers, days, left = [], [], []
+    """A day that was changed meanwhile stays as it is, and a new closure names nobody on it."""
+    numbers, days = [], []
+    changed = _changed_care(conn, care)  # before anything is written
+    left = [day for _, day in changed]
+    names = dict(conn.execute("SELECT id, name FROM closure").fetchall())
+    for one in care.days:
+        is_left = not changed.isdisjoint(((names.get(one.closure_id), one.day), (None, one.day)))
+        (days if not is_left and _cover(conn, one) else left).append(one.day)
     for closing in care.closings:
         for section in closing.sections:
             number = memory._next_number(conn)
@@ -495,10 +528,8 @@ def _take_care(conn: sqlite3.Connection, care: Care) -> Done:
                 day = section.first_on + timedelta(days=n)
                 if day.isoweekday() < FREE_FROM:
                     days.append(day)
-                    if section.who is not None:
+                    if section.who is not None and day not in left:
                         _add_cover(conn, number, day, section.who)
-    for one in care.days:
-        (days if _cover(conn, one) else left).append(one.day)
     return Done("care", tuple(numbers), days=tuple(sorted(set(days))), left=tuple(sorted(set(left))))
 
 

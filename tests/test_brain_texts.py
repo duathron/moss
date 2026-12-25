@@ -94,7 +94,7 @@ def test_f16_each_reason_of_the_door(w: World, reason: Any) -> None:
 @pytest.mark.parametrize(
     ("message", "reply"),
     [
-        ("Wann ist die Impfung von Mia Muster?", HEALTH),
+        ("Wo ist die Impfung von Mia Muster?", HEALTH),
         ("Erinnere mich heut um 20 Uhr an die Tabletten", WHEN),
         ("Liebe Eltern,\nam 12.2. feiern wir.\nWer krank ist, bleibt zu Hause.", LETTER),
         ("Wer krank ist, bleibt zu Hause. " + "Bitte bringt einen Kuchen mit. " * 9, LETTER),

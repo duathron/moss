@@ -131,6 +131,7 @@ def test_2_11_one_parent_alone(w: World) -> None:
         ("Ich bin morgen unterwegs", "01-16", "01-16"),
         ("Ich bin bis Montag weg", "01-15", "01-18"),
         ("Ich bin Di-Do weg", "01-19", "01-21"),
+        ("Bin Dienstag bis Donnerstag weg", "01-19", "01-21"),
         ("Ich bin vom 28. Januar bis 2. Februar weg", "01-28", "02-02"),
         ("Ich bin Dienstag bis Montag weg", "01-19", "01-25"),
         ("Ich bin vom 20.1. bis 20.3. weg", "01-20", "03-20"),

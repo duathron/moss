@@ -42,7 +42,7 @@ NOTE_CHARACTER_TEXT: Final = (
 )
 
 # The whole message and nothing else: "Ich bin am Freitag nicht da, erinnere mich ..." is a reminder.
-_AWAY: Final = re.compile(r"ich bin\s+(.+?)\s+(?:weg|verreist|unterwegs|nicht da)\s*[.!]*", re.IGNORECASE)
+_AWAY: Final = re.compile(r"(?:ich\s+)?bin\s+(.+?)\s+(?:weg|verreist|unterwegs|nicht da)\s*[.!]*", re.IGNORECASE)
 _UNTIL: Final = re.compile(r"\s+bis\s+(?:zum\s+|einschließlich\s+)*", re.IGNORECASE)
 _DASH: Final = re.compile(r"\s*[-–—]\s*")
 _OPEN_END: Final = re.compile(r"ab\s+(.+)", re.IGNORECASE)

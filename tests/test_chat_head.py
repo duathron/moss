@@ -108,6 +108,12 @@ def say_unknown(w: World, text: str) -> str:
     return out.text
 
 
+def say_plain(w: World, text: str) -> str:
+    """Without any access to Claude."""
+    [out] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT)
+    return out.text
+
+
 # ---- 1-2, 1-3, 1-4, 1-12: what is there already ------------------------------------------------------------------
 
 
@@ -252,6 +258,13 @@ def test_the_commands_for_a_thought(w: World) -> None:
     assert say(w, f"gemeinsam {n}") == f"{n} „Turnbeutel“ könnt ihr schon beide lesen."
     assert say(w, f"streiche {n}").endswith("Antworte ja oder nein.") and texts(w) == ["Turnbeutel"]
     assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
+
+
+def test_a_number_that_only_counts_something_is_no_thought(w: World) -> None:
+    assert thought(w.conn) == 1
+    say_unknown(w, "behalte 1 Stück Kuchen")
+    assert say_plain(w, "plane 1 Woche Ostsee am 3.7.").startswith(chat_plans.BY_MYSELF)
+    assert texts(w) == ["Turnbeutel"] and keep.thoughts(w.conn, M1)[0].month is None
 
 
 def test_1_14_a_thought_and_a_step_together_change_nothing(w: World) -> None:

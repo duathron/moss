@@ -52,6 +52,7 @@ KNOWN_TEXT: Final = "Steht schon bei mir: {closures}"
 FAR_TEXT: Final = "{text} ist mir zu weit weg, ich plane höchstens 18 Monate voraus. Ich habe nichts übernommen."
 MANY_TEXT: Final = "Das ist zu viel auf einmal. Schreib es mir bitte in mehreren Nachrichten."
 WEEKEND_TEXT: Final = "Wochenende, zählt nicht: {days}"
+COLON_TEXT: Final = f"Da fehlt ein Doppelpunkt. Schreib zum Beispiel: {COVER_EXAMPLE}"
 WHO_TEXT: Final = f"Wer ist dann da? Schreib zum Beispiel: {COVER_EXAMPLE}"
 WHO_FAILED_TEXT: Final = (
     f"Wer da ist, kann ich so nicht festhalten. Schreib es bitte kurz, zum Beispiel: {COVER_EXAMPLE}"
@@ -90,7 +91,10 @@ _LETTER: Final = re.compile(
     rf"(?:[^:]*\b{_CLOSING_DAYS}\b[^:]*:(?!\d\d)|\s*{_CLOSING_DAYS}(?:\s+20\d\d)?\s)(?P<days>.*)",
     re.IGNORECASE | re.DOTALL,
 )
-_COVERED: Final = re.compile(r"\s*betreuung\s+([^:]+?)\s*:(?!\d\d)(.*)", re.IGNORECASE | re.DOTALL)
+# Neither has two neighbours that take the same characters: a message of spaces only would stop moss for a minute.
+_COVERED: Final = re.compile(r"\s*betreuung\s([^:]+):(?!\d\d)(.*)", re.IGNORECASE | re.DOTALL)
+_NO_COLON: Final = re.compile(r"\s*betreuung\s([^:]*\d\.?)\s([^\d:?]+)", re.IGNORECASE)
+_TITLED: Final = re.compile(r"(?:Frau|Herr) [A-ZÄÖÜ][\w-]+")
 _SHOW: Final = re.compile(r"\s*(?:betreuung|lückenkarte)\s*[.!?]?\s*", re.IGNORECASE)
 
 # ---- who is somebody ----
@@ -200,14 +204,18 @@ class _WrittenDay:
 
 
 def _weekday(name: str | None) -> int | None:
-    return None if name is None else _SHORT.index(name[:2].lower())
+    """-1, which is no day at all, for one with a letter that only looks like ours to `re.IGNORECASE` ("Dİ")."""
+    short = None if name is None else name[:2].casefold()
+    return None if short is None else _SHORT.index(short) if short in _SHORT else -1
 
 
 def _written_day(text: str) -> _WrittenDay | None:
     m = _DATE.fullmatch(text)
     if m is None:
         return None
-    month = int(m["m"]) if m["m"] else parse._MONTH_NUMBER[m["month"].lower()]
+    month = int(m["m"]) if m["m"] else parse._MONTH_NUMBER.get(m["month"].casefold())
+    if month is None:
+        return None
     year = m["y"] or m["yn"]
     return _WrittenDay(int(m["d"]), month, None if year is None else int(year), _weekday(m["weekday"]))
 
@@ -346,6 +354,12 @@ def _is_somebody(text: str, names: set[str]) -> bool:
         part in names or part in _CARERS or (part.split()[0] in _CARERS and part.partition(" ")[2] in names)
         for part in parts
     )
+
+
+def _is_name(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
+    """Only a name, and nothing to do: "Betreuung 7.5. Oma fragen" is not ours."""
+    name = " ".join(text.split()).strip(" .!")
+    return _TITLED.fullmatch(name) is not None or _is_somebody(name, _grown_ups(conn, member_id))
 
 
 def _with_who(conn: sqlite3.Connection, member_id: int, found: list[_Stretch]) -> list[_Stretch]:
@@ -584,12 +598,16 @@ def claim(
         closed = _CLOSED.fullmatch(text)
         if closed is not None and (closed["colon"] or _DAY_FIRST.match(closed["days"])):
             year = None if closed["year"] is None else int(closed["year"])
-            return _close(conn, member_id, _NAMES[closed["name"].lower()], closed["days"], now, year)
+            name = _NAMES.get(closed["name"].casefold())
+            return WHEN_TEXT if name is None else _close(conn, member_id, name, closed["days"], now, year)
         if closed is not None and re.search(rf":(?!\d\d).*{_ANY_DATE}", closed["days"], re.DOTALL):  # "2027/28: 7.5."
             return WHEN_TEXT
         covered = _COVERED.fullmatch(text)
         if covered is not None and _names_a_day(covered[1], now):
             return _cover(conn, member_id, covered[1], covered[2], now)
+        bare = _NO_COLON.fullmatch(text)
+        if bare is not None and _names_a_day(bare[1], now) and _is_name(conn, member_id, bare[2]):
+            return COLON_TEXT
         letter = _LETTER.fullmatch(text)
         if letter is not None and re.search(_ANY_DATE, letter["days"]):
             named = re.search(r"\b20\d\d\b", text)
@@ -675,22 +693,26 @@ def _cover(conn: sqlite3.Connection, member_id: int, when: str, whom: str, now: 
     wanted = {day for one in typed for day in one.days(today)}
     closed: set[date] = set()
     names: dict[str, None] = {}
-    changes: list[Covering] = []
+    every: list[tuple[str, Covering]] = []
+    new: set[tuple[str, date]] = set()
     before: dict[date, str | None] = {}
     for one in keep.closures(conn, member_id, today):
         covers = {cover.day: cover for cover in one.covers}
         for day in sorted(wanted.intersection(_working(one.first_on, one.last_on))):
             closed.add(day)
             old = covers.get(day)
+            every.append((one.name, Covering(one.number, day, who, None if old is None else old.number)))
             if (None if old is None else old.who) == who:
                 continue
             names[one.name] = None
-            changes.append(Covering(one.number, day, who, None if old is None else old.number))
+            new.add((one.name, day))
             if old is not None:
                 before[day] = old.who
     if not closed:
         is_one = len(typed) == 1 and typed[0].first_on == typed[0].last_on
         return NOT_CLOSED_TEXT if is_one else NONE_CLOSED_TEXT
+    # with every closure of the institution, so that `keep` sees each one that the other parent changes before the yes
+    changes = [one for name, one in every if (name, one.day) in new]
     if not changes:
         return SAME_TEXT
     if len(changes) > MOST:

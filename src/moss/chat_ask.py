@@ -687,7 +687,7 @@ def _shoe_text(reader: _Reader, typed: str) -> str | None:
     return "\n".join(_cut(lines) or [NOTHING_ABOUT_TEXT.format(name=name)])
 
 
-def _known(reader: _Reader, query: _Query) -> list[str]:
+def _told(reader: _Reader, query: _Query) -> list[str]:
     """What was told to moss and has no day: people, animals, places, circumstances, rules and thoughts."""
     hits: list[Entry | keep.Thought] = [
         e for e in reader.facts if isinstance(e.content, Fact) and _is_about(query, reader._names_of(e.id))
@@ -705,7 +705,7 @@ def _about_text(reader: _Reader, typed: str, *, ahead_only: bool) -> str | None:
     ahead, over = _one_each(found, reader.today)
     lines = [_dated(reader, one, note=True) for one in ahead]
     if not ahead_only:
-        lines += _stock_lines(reader, query, counted=False) + _known(reader, query)
+        lines += _stock_lines(reader, query, counted=False) + _told(reader, query)
         lines += [_dated(reader, one, note=True) for one in over]
     if not lines:
         text = NOTHING_AHEAD_TEXT if ahead_only else NOTHING_ABOUT_TEXT

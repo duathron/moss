@@ -192,6 +192,21 @@ def test_4_12_nothing_private_and_nothing_about_health_counts(live: Live, how: s
     assert live.to(M1, "Eure Woche") and offered(live) == offered(live, M2) == []
 
 
+def test_4_11_null_what_is_a_rule_already_is_not_offered(live: Live) -> None:
+    active(live.w.conn, Fact("circumstance", "Bei Geburtstag gehört immer dazu: Buch besorgen"))
+    thrice(live)
+    live.go(FIRST)
+    assert live.to(M1, "Eure Woche") and offered(live) == []
+
+
+def test_4_11_a_line_that_would_be_cut_gives_way_to_the_next(live: Live) -> None:
+    long = "Girlande " + "und noch eine Girlande " * 5 + "aufhängen"
+    thrice(live, *[{long: "done 5", "Buch besorgen": "done 5"}] * 3)
+    live.go(FIRST)
+    [line] = offered(live)
+    assert "„Buch besorgen“" in line
+
+
 # ---- 4-13: when it comes again -----------------------------------------------------------------------------------
 
 
@@ -240,6 +255,16 @@ def test_4_13_null_without_a_new_case_or_with_an_exception_it_stays_away(
     after_a_no(live)
     for month, does in enumerate(since, start=3):
         another(live, does, date(2027, month, 20))
+    live.go(HALF_YEAR_LATER)
+    assert live.to(M1, "Eure Woche") and offered(live) == []
+
+
+def test_4_13_null_what_was_over_on_the_day_of_the_offer_is_no_new_case(live: Live) -> None:
+    thrice(live, BOOK, BOOK)
+    feast(live.w.conn, BOOK, on=date(2027, 1, 15))  # done on 10 January, five days before
+    live.go(FIRST)
+    say(live, f"nein {number_in(offered(live)[0])}")
+    live.sent.clear()
     live.go(HALF_YEAR_LATER)
     assert live.to(M1, "Eure Woche") and offered(live) == []
 

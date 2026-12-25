@@ -204,6 +204,8 @@ def test_4_4_no_line_where_it_would_not_be_true(say: Chat, fake: Fake) -> None:
     feast(say.conn, OLD)
     say.engine = None
     assert GONE not in say("plane Geburtstag am 20.2.")  # moss has only noted it
+    ill = add(say.conn, plan("Geburtstag", questions=("Wer?",)), health=True)
+    assert GONE not in say(f"zeig {ill}")  # Claude has never seen this one
     more = add(say.conn, plan("Ergänzung: Geburtstag", occasion="Geburtstag", questions=("Wer?",)))
     assert GONE in say(f"zeig {more}")
     memory.set_marker(say.conn, f"extends-{more}", str(active(say.conn, plan("Geburtstag"))))

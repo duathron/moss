@@ -182,6 +182,8 @@ def matching(name: str, hits: list[Hit]) -> list[Hit]:
 
 def _to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.ForgetWish) -> list[Hit]:
     """What is meant. Also proposals nobody can answer any more: they are shown nowhere, but still stored."""
+    if wish.rule is not None and wish.rule in memory.rules(conn, member_id):
+        wish = chat_facts.ForgetWish(entry=wish.rule)
     if wish.entry is not None:
         entry = memory.entry(conn, member_id, wish.entry)
         return [one for one in _kept(conn, member_id) if one.number == wish.entry] if entry is None else [entry]
@@ -367,6 +369,8 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
     elif asked in _GROUP_OF:
         rules = memory.rules(conn, member_id)
         found = [e for e in (*current, *kept) if _group(e, rules) == _GROUP_OF[asked]]
+        if _GROUP_OF[asked] == "thought":  # the newest first: only the first ones are shown
+            found.sort(key=_number, reverse=True)
     elif asked.isdigit():
         found = [e for e in (*current, *kept) if str(_number(e)) == asked]
     if _GROUP_OF.get(asked) in _NEW_GROUPS or not (asked in _REMINDERS or asked in _GROUP_OF or asked.isdigit()):

@@ -396,6 +396,9 @@ END""",
   asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
   content TEXT CHECK (content IS NULL OR length(content) BETWEEN 1 AND 100000)
 ) STRICT""",
+        # so many days ahead were read at `read_at`; NULL: read before this column was there, so `OLD_AHEAD`
+        "ALTER TABLE calendar ADD COLUMN days_ahead INTEGER "
+        "CHECK (days_ahead IS NULL OR days_ahead BETWEEN 1 AND 3660)",
     ),
 )
 
@@ -780,6 +783,7 @@ type AppointmentRow = tuple[str, str | None, str | None, str]  # day, last day i
 
 CALENDAR_BACK: Final = timedelta(days=183)  # what is read of a calendar, seen from the day of the reading
 CALENDAR_AHEAD: Final = timedelta(days=548)
+OLD_AHEAD: Final = timedelta(weeks=8)  # what was read before part W6-0
 
 
 @dataclass(frozen=True, repr=False)
@@ -791,6 +795,11 @@ class Calendar:
     member_id: int | None  # None: for both
     read_at: int | None  # the last time that worked
     problem: Literal["login", "unreadable"] | None  # of the last time, if it did not work
+    days_ahead: int | None = None  # read at `read_at`
+
+    @property
+    def ahead(self) -> timedelta:
+        return OLD_AHEAD if self.days_ahead is None else timedelta(days=self.days_ahead)
 
 
 @contextmanager
@@ -816,7 +825,7 @@ def _mark_scrub(conn: sqlite3.Connection) -> None:
 
 
 def calendars(conn: sqlite3.Connection) -> tuple[Calendar, ...]:
-    rows = conn.execute("SELECT id, source_id, member_id, read_at, problem FROM calendar ORDER BY id")
+    rows = conn.execute("SELECT id, source_id, member_id, read_at, problem, days_ahead FROM calendar ORDER BY id")
     return tuple(Calendar(*row) for row in rows)
 
 
@@ -853,8 +862,8 @@ def replace_appointments(
     with _writing(conn):
         # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
         done = conn.execute(
-            "UPDATE calendar SET read_at = ?, problem = NULL WHERE id = ? AND source_id = ?",
-            (now, calendar.id, calendar.source_id),
+            "UPDATE calendar SET read_at = ?, days_ahead = ?, problem = NULL WHERE id = ? AND source_id = ?",
+            (now, CALENDAR_AHEAD.days, calendar.id, calendar.source_id),
         )
         if done.rowcount == 0:
             return

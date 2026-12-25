@@ -908,7 +908,7 @@ def test_a_rule_is_asked_about_and_is_one_after_the_yes(t: Talk) -> None:
     said = chat_facts.tell_rule(t.conn, M1, "Zu Geburtstagen schenken wir ein Buch", NOW)
     assert said == (
         "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, "
-        "ihr lest sie beide. Richtig? Antworte ja oder nein."
+        "ihr könnt sie beide schon jetzt lesen. Richtig? Antworte ja oder nein."
     )
     [number] = memory.rules(t.conn, M2)
     t.say("ja")

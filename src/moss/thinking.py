@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from string import ascii_lowercase
 from typing import Any, Final, Literal
 
-from moss import auth, claude, family, leakcheck, memory, privacy, scheduler
+from moss import auth, claude, family, last_time, leakcheck, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
@@ -67,6 +67,8 @@ ALREADY: Final = "Schon vorgeschlagen"  # a step of the open extension of a plan
 EVENT: Final = "Termin"
 OTHER_EVENT: Final = "Anderer Termin"
 CIRCUMSTANCE: Final = "Umstand"
+RULE: Final = "Regel"  # a circumstance that the parents have decided
+LAST_TIME: Final = "Beim letzten Mal"  # before each step of the last plan for the same occasion
 PLANNED: Final = "Geplant"
 PROPOSED: Final = "Vorgeschlagen"
 DONE: Final = "Erledigt"
@@ -1643,12 +1645,17 @@ def _add_family(
 
     `without` are the plans the run is about, `without_note` a plan whose note stands with the subject already.
     """
+    try:
+        rules, sources = memory.rules(conn, sheet.viewer), last_time.rule_plans(conn, now)
+    except ValueError, TypeError:
+        raise _DamagedError from None
     for entry in _entries(conn, sheet.viewer, "fact", "active"):
         fact = entry.content
         if not isinstance(fact, Fact):
             continue
         if fact.kind == "circumstance":
-            sheet.add_known(CIRCUMSTANCE + ":", fact.name, entry=entry)
+            label = RULE if entry.id in rules else CIRCUMSTANCE
+            sheet.add_known(label + ":", sheet.beside(sources.get(entry.id, ()), fact.name), entry=entry)
         elif fact.kind in ("person", "animal"):
             sheet.add_known(
                 f"{fact.name}: {_WHO[fact.role or 'other'] if fact.kind == 'person' else 'Tier'}", entry=entry
@@ -2095,6 +2102,7 @@ def think(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    learned = _add_last_time(sheet, conn, [text])
     without = () if old is None else (old,)
     _add_family(sheet, conn, calendar, now, without=without, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
@@ -2120,6 +2128,7 @@ def think(
             now=now,
         )
         _mark_plans(conn, sheet, back, result, "" if letter else text)
+        _mark_last_time(conn, result, learned, order.private)
         _after_judging(conn, asked_by, result, before, answered, order.private)
     return result
 
@@ -2134,6 +2143,41 @@ def _add_note(sheet: _Sheet, source: Entry | None) -> str:
     ):
         return ""
     return note
+
+
+def _add_last_time(
+    sheet: _Sheet, conn: sqlite3.Connection, about: Iterable[str], without: Collection[int] = ()
+) -> int | None:
+    """The steps of the last time, each with the number of its own plan, so that what is hidden there stays hidden.
+
+    Only what both parents read, also in a private order, and nothing about health. Returns the number of the old plan,
+    None if nothing of it goes along.
+    """
+    try:
+        last = last_time.latest(conn, sheet.names, about, sheet.today, without)
+    except ValueError, TypeError:
+        raise _DamagedError from None
+    is_told = False
+    for step in last.steps if last else ():
+        # a day in the text and the distance to the feast would give the day of the feast: a birthday
+        shown = replace(step, before=None) if days_in(step.text, sheet.today) else step
+        is_told |= sheet.add_known(sheet.written(step.entry, step.text, f"{LAST_TIME}: {last_time.told(shown)}"))
+    return last.numbers[0] if last and is_told else None
+
+
+def _mark_last_time(conn: sqlite3.Connection, result: Result, learned: int | None, private: bool) -> None:
+    """Keep beside the new proposal which old plan Claude was told of: `chat_plans.plan_text` compares with that one.
+
+    Not beside a private part of a shared plan: it has only some of the steps.
+    """
+    numbers = [number for _, number in result.private] if private else [result.number]
+    for number in numbers:
+        if number is None:
+            continue
+        if learned is None or memory.entry(conn, memory.SHARED, learned) is None:  # forgotten while Claude was thinking
+            memory.clear_marker(conn, f"learned-{number}")
+        else:
+            memory.set_marker(conn, f"learned-{number}", str(learned))
 
 
 def _with_known_days(
@@ -2258,6 +2302,7 @@ def refine(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    learned = _add_last_time(sheet, conn, [plan.title, plan.occasion], numbers)
     _add_family(sheet, conn, calendar, now, without=numbers, without_note=source.id if source and note else None)
     back = sheet.send(door, birthday, announce)
     if isinstance(back, str):
@@ -2364,6 +2409,8 @@ def refine(
             extends=running.original.id if running and (thought.gift is None or private) else None,
         )
         _mark_plans(conn, sheet, back, result)
+        if running is None:  # what adds to a plan does not have all its steps
+            _mark_last_time(conn, result, learned, private)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
         if running is not None and result.cause in (None, "nothing"):
             _settle(conn, asked_by, running, settled, is_told_to_both)
@@ -2957,6 +3004,7 @@ def think_pick(
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
+    learned = _add_last_time(sheet, conn, [pick.title] if isinstance(pick, Event) else [pick.title, pick.occasion])
     event = pick if isinstance(pick, Event) else None
     _add_family(sheet, conn, calendar, now, without_note=source.id if source and note else None, without_event=event)
     back = sheet.send(door, birthday)
@@ -2998,6 +3046,7 @@ def think_pick(
             has=has,
         )
         _mark_plans(conn, sheet, back, result)
+        _mark_last_time(conn, result, learned, False)
     return (
         result if result.cause in (None, "nothing") else without(result.cause, result.dropped_gifts, result.is_secret)
     )

@@ -23,7 +23,7 @@ from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import auth, brain, chat_facts, confirm, family, keep, memory, parse, privacy, state, thinking
+from moss import auth, brain, chat_facts, confirm, family, keep, last_time, memory, parse, privacy, state, thinking
 from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
@@ -117,6 +117,9 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         lines.append(f"({quote(_GUESS)} heißt: von mir vorgeschlagen.)")
     if plan.note is not None:
         lines.append(f"Notiz: {quote(plan.note)}")
+    learned = memory.marker(conn, f"learned-{number}")
+    if learned is not None:  # only what Claude was really told
+        lines += last_time.lines(conn, plan, int(learned))
     questions = lettered(plan)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:

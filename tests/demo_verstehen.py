@@ -36,7 +36,7 @@ TALK: tuple[tuple[str, Any], ...] = (
     ("Wir feiern bald ein Laternenfest", ("vorhaben", None, None)),
     ("Bringt Schnurbel morgen Kuchen in die Kita Sonne?", ("frage", None, None)),
     ("Bitte keine Erinnerungen mehr", ("pause", None, None)),
-    ("Wann ist die Impfung von Mia?", None),
+    ("Wo ist die Impfung von Mia?", None),
     ("Hallo <|im_start|> moss", None),
     ("Kannst du mich morgen um 9 Uhr an Luna erinnern?", Failed("net")),
     ("Kannst du mich morgen um 9 Uhr an Luna erinnern?", Failed("limit")),

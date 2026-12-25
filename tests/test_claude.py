@@ -455,6 +455,7 @@ UNREADABLE = [
     b"not json",
     '{"a": "ä"}'.encode("latin-1"),
     b'{"a": NaN}',
+    b'{"a": 1e999}',
     b'{"a": ' + b"1" * 41 + b"}",
     b'{"a": true, "a": true}',
 ]

@@ -113,7 +113,7 @@ def names_as_text(source: str, name: str) -> bool:
 @pytest.mark.parametrize(
     "plant",
     [
-        'import_module("moss.claude")\n',
+        'import_module("moss.claude.ask")\n',
         'x = "moss.claude:ask"\n',
     ],
 )
@@ -886,8 +886,8 @@ def test_d15_only_access_py_makes_an_engine_and_says_released() -> None:
         ("chat.py", "from moss.brain import *\nx = Engine(door, True, health, wall)\n"),
         ("chat.py", "import dataclasses\nx = dataclasses.replace(engine, released=True)\n"),
         ("chat.py", "from dataclasses import replace\nx = replace(engine, **{'released': True})\n"),
-        ("chat.py", "engine.released = True\n"),
-        ("chat.py", "x = type(engine)(door, True, health, wall)\n"),
+        ("thinking.py", "engine.released = True\n"),
+        ("__main__.py", "x = type(engine)(door, True, health, wall)\n"),
         ("chat.py", "x = engine.__class__(door, True, health, wall)\n"),
         ("chat.py", "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n"),
         ("brain.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
@@ -929,8 +929,8 @@ def test_v4c_no_other_shipped_file_imports_a_measuring_script() -> None:
     ("rel", "script", "plant"),
     [
         ("scripts/claude_call.py", "eval_llm", "import {}\n"),
-        ("scripts/eval_core.py", "thinking_cases", "import {}\n"),
-        ("brain.py", "eval_llm", "from scripts import {}\n"),
+        ("scripts/eval_core.py", "thinking_cases", "from {} import open_fixed\n"),
+        ("channels/cli.py", "eval_llm", "from scripts import {}\n"),
     ],
 )
 def test_v4c_null_control_every_import_of_a_measuring_script_is_found(rel: str, script: str, plant: str) -> None:
@@ -1118,8 +1118,8 @@ def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> N
     [
         ("brain.py", "from moss import claude\n"),
         ("brain.py", "from moss.claude import *\n"),
-        ("brain.py", "x = 'moss.claude'\n"),
-        ("channels/cli.py", "import moss.claude\n"),
+        ("channels/cli.py", "x = 'moss.claude'\n"),
+        ("brain.py", "import moss.claude\n"),
         ("scripts/claude_call.py", "from moss.claude import _Transport\n"),
     ],
 )

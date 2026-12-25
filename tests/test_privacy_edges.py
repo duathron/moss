@@ -263,7 +263,7 @@ im Jahr 19|'19|dritten April 19|3.4.19|3 . 4 . 2019|20/6/'24 Uhr|am 3."""
 @pytest.mark.parametrize(
     ("day", "word"),
     [*((day, "geboren") for day in [*re.split(r"[|\n]", BORN), "3.\n4.\n2019"])]
-    + [("3.4.19", "geb."), ("3.4.19", "born"), ("3.4.19", "Jahrgang")],
+    + [("Mai 6 19", "geb."), ("Mai 6 19", "born"), ("Mai 6 19", "Jahrgang")],  # "3.4.19" is hidden without the word
 )
 def test_no_part_of_a_birth_date_leaves(day: str, word: str) -> None:
     result = out(f"Kuchen {word} {day}", names=())
@@ -560,9 +560,9 @@ def test_null_control_an_amount_is_no_plate(text: str) -> None:
     ("kind", "other", "child", "listed_first"),
     [
         *product(["Tier"], ["Mila", "Mila Miez"], ["Mila", "Mila Muster"], [True, False]),
-        ("Einrichtung", "Turnverein Mila", "Mila", True),
+        ("Einrichtung", "Turnverein Mila", "Mila Muster", True),
         ("Ort", "Mila", "Mila", True),
-        ("Einrichtung", "Kita Mila", "Mila", True),
+        ("Einrichtung", "Kita Mila", "Mila Muster", True),
     ],
 )
 def test_a_name_shared_with_a_person_protects_the_surname(

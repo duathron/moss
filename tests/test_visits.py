@@ -395,10 +395,17 @@ def test_the_later_date_of_the_other_parent_stays_unknown(family: Family) -> Non
     [
         "Tierarzt Bello einschläfern",
         "Hospiz Oma",
+        "Palliativstation Opa",
         "Schwangerschaftsabbruch",
         "Fehlgeburt Nachsorge",
         "Abgesagt: Kinderarzt Mika",
+        "Kinderarzt fällt aus",
+        "Kinderarzt verschoben",
+        "Krankenhaus Oma besuchen",
         "Kinderarzt anrufen",
+        "Blutspende",
+        "Elternabend Kopfläuse",
+        "Dr. Oetker Backkurs",
     ],
 )
 def test_no_question_where_it_would_hurt_or_make_no_sense(family: Family, title: str) -> None:

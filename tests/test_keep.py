@@ -16,7 +16,7 @@ from memory_world import DAY, active, add, dump, person, plan, shoes, step, stoc
 from test_chat_family import UNCLEAR, Talk
 from test_store import v7_store
 from test_thinking_runs import all_for_erika
-from thinking_store import DOOR, Fake, answer, family_store, put_in_place
+from thinking_store import DOOR, Fake, answer, family_store, link, put_in_place
 from thinking_world import step as new_step
 
 from moss import briefing, chat_facts, chat_head, chat_plans, confirm, keep, memory, more, store, thinking
@@ -133,6 +133,7 @@ def test_01_a_full_store_of_version_11_keeps_every_row(tmp_path: Path, monkeypat
         assert [name for name in tables if not rows(c, name)] == []
         before = {name: rows(c, name) for name in tables}
         c.close()
+    before["calendar"] = [(*row, None) for row in before["calendar"]]  # the new column: nobody knows how far
     c = store.open_store(path)
     assert {name: rows(c, name) for name in tables} == before
     assert (
@@ -197,10 +198,12 @@ def test_05_old_counts_and_sizes_stay_with_their_day(w: World) -> None:
     food, lena = active(w.conn, stock()), active(w.conn, shoes(26))
     for amount, day in ((800, "01-16"), (600, "01-17")):
         food = change(w.conn, food, stock(amount=amount, counted_on=d(day)))
+    food = change(w.conn, food, stock(amount=600, counted_on=d("01-19")))  # the same count on another day
     lena = change(w.conn, lena, replace(shoes(27), measured_on=d("01-18")))
     assert rows(w.conn, "past_value") == [
         (food, "stock", 1000, "2027-01-15"),
         (food, "stock", 800, "2027-01-16"),
+        (food, "stock", 600, "2027-01-17"),
         (lena, "foot_length", 156, "2027-01-15"),
         (lena, "foot_width", 62, "2027-01-15"),
         (lena, "shoe", 26, "2027-01-15"),
@@ -212,6 +215,9 @@ def test_05_null_control_another_change_or_a_corrected_proposal_leaves_no_value(
     change(w.conn, food, stock(amount=1000, lead_days=9))
     typed = add(w.conn, stock("Hundefutter", amount=5000))
     memory.propose_change(w.conn, M1, typed, stock("Hundefutter", amount=500), health=False, now=NOW)
+    ben = add(w.conn, shoes(26, "Ben"))
+    corrected = replace(shoes(27, "Ben"), foot_width_mm=70)
+    memory.propose_change(w.conn, M1, ben, corrected, health=False, now=NOW)
     assert rows(w.conn, "past_value") == []
 
 
@@ -294,6 +300,14 @@ def test_06b_a_confirmed_rule_stays_and_the_question_says_so(t: Talk) -> None:
     assert [one.is_accepted for one in keep.rule_offers(t.conn, NOW)] == [True]  # never offered again
 
 
+def test_06b_a_refused_rule_leaves_no_byte(t: Talk) -> None:
+    _, ids = three_occasions(t.conn)
+    rule = keep.offer_rule(t.conn, ids, RULE, NOW)
+    t.say(f"nein {rule}")
+    assert memory.entry(t.conn, M1, rule) is None
+    assert t.conn.execute("SELECT count(*) FROM app_meta WHERE key = 'scrub_due'").fetchone() == (1,)
+
+
 def test_06b_an_open_offer_is_shown_to_the_parent_who_has_got_it(t: Talk) -> None:
     _, ids = three_occasions(t.conn)
     rule = keep.offer_rule(t.conn, ids, RULE, NOW)
@@ -310,13 +324,16 @@ def test_06b_a_rule_is_offered_once_and_never_from_something_private(w: World) -
     _, ids = three_occasions(w.conn)
     assert keep.offer_rule(w.conn, ids, RULE, NOW) == keep.offer_rule(w.conn, ids[::-1], RULE, NOW + 1)
     _, fresh = three_occasions(w.conn)  # a step of an earlier offer would be refused for another reason
+    with pytest.raises(memory.EntryError):  # the same day is the same offer: two would become one
+        keep.offer_rule(w.conn, fresh, "Etwas anderes", NOW + 1)
     for hidden in ({"private": True}, {"health": True}):
         _, others = three_occasions(w.conn, **hidden)
         before = dump(w.conn)
         with pytest.raises(memory.EntryError):
-            keep.offer_rule(w.conn, [*fresh[:2], others[0]], "Etwas anderes", NOW)
+            keep.offer_rule(w.conn, [*fresh[:2], others[0]], "Etwas anderes", NOW + DAY)
         assert dump(w.conn) == before
-    assert keep.offer_rule(w.conn, fresh, "Etwas anderes", NOW + DAY)
+    ill = memory.entry(w.conn, M1, keep.offer_rule(w.conn, fresh, "Bei Fieber kommt der Kinderarzt", NOW + DAY))
+    assert ill is not None and ill.health  # so it never goes to Claude
 
 
 def test_06c_what_stays_with_the_name_is_named_and_nothing_private_of_the_other(t: Talk) -> None:
@@ -357,10 +374,13 @@ def test_06d_every_other_way_a_text_goes_leaves_no_byte(w: World, way: str) -> N
     if way == "plan":
         assert keep.thought_became_plan(w.conn, M1, a_thought(w.conn))
     elif way == "drop":
-        keep.offer_points(w.conn, [("Quastenflosser?", d("06-01"))], NOW)
+        think(w.conn, "Turnbeutel")
+        _, kept = keep.offer_points(w.conn, [("Quastenflosser?", d("06-01")), ("Sommerferien?", None)], NOW)
+        assert keep.keep_thought(w.conn, M2, kept)
         keep.drop_offered(w.conn, d("01-15"))
-        assert len(keep.thoughts(w.conn, M1)) == 1  # not older than this day
-        keep.drop_offered(w.conn, d("01-16"))
+        assert len(keep.thoughts(w.conn, M1)) == 3  # not older than this day
+        keep.drop_offered(w.conn, d("01-16"))  # what a parent has written or kept stays, however old it is
+        assert [one.text for one in keep.thoughts(w.conn, M1)] == ["Turnbeutel", "Sommerferien?"]
     elif way == "note":
         keep.set_absence_note(w.conn, M1, a_journey(w.conn), "Blumen gießen")
     else:
@@ -421,6 +441,10 @@ def test_18_what_moss_knows_names_everything_new_with_its_number(t: Talk) -> Non
         f"{rule} Eure Regel: „Wir fahren Rad“.\nÄndern: Vergiss {rule}, dann Regel: … mit dem neuen Satz."
     )
     assert t.say("Was weißt du über Gedanken?") == f"{thought} „Turnbeutel“ (Gedanke), nur für dich."
+    assert t.say("Welche Regeln haben wir?") == t.say("Was weißt du über Regeln?")
+    many = think(t.conn, *(f"Sache {n}" for n in range(16)))
+    lines = t.say("Was weißt du über Gedanken?").splitlines()  # the newest first
+    assert [line.split()[0] for line in lines] == [*map(str, many[:0:-1]), "und"] and lines[-1] == "und 2 weitere"
     assert t.say("Was weißt du über Unterwegs?", member=M2).startswith(
         f"{trip} die Abwesenheit von dem anderen Elternteil"
     )
@@ -448,6 +472,8 @@ def test_a_rule_is_forgotten_by_its_number_with_or_without_the_word(t: Talk) -> 
     assert t.say(f"Vergiss Regel {rule}") == asked
     t.say("ja")
     assert not memory.rules(t.conn, M1)
+    for other in (active(t.conn, plan()), add(t.conn, Fact("circumstance", "Wir fahren Rad"))):  # no rule
+        assert t.say(f"Vergiss Regel {other}") == "Dazu weiß ich nichts." and not rows(t.conn, "question")
 
 
 def test_a_plan_called_like_one_of_the_new_groups_is_still_found(t: Talk) -> None:
@@ -462,7 +488,8 @@ def test_a_plan_called_like_one_of_the_new_groups_is_still_found(t: Talk) -> Non
 
 def test_a_day_that_was_left_alone_ends_the_sentence_with_one_full_stop(t: Talk) -> None:
     done = keep.Done("care", (), left=(d("05-07"),))
-    assert more.answered(t.conn, M1, done, NOW).endswith("geändert hat: Fr 07.05.")
+    said = "Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05."
+    assert more.answered(t.conn, M1, done, NOW) == said  # and not that anything was done
 
 
 # ---- 0-8 to 0-12: the yes ----------------------------------------------------------------------------------------
@@ -544,11 +571,11 @@ def test_10b_every_condition_of_an_offer_is_looked_at_again(w: World, what: str)
 
 
 def test_10b_a_deadline_is_never_put_off_and_nothing_goes_behind_the_day_of_the_plan(w: World) -> None:
-    number = mine(w.conn, step(due_fixed=True), step("Kerzen"))
-    first, second = steps_of(w.conn, number)
-    done = yes(w.conn, (put_off(first), put_off(second, "02-12")), "later")
-    assert done.left == (first.id, second.id) and done.moved == ()
-    assert steps_of(w.conn, number) == (first, second)
+    number = mine(w.conn, step(due_fixed=True), step("Kerzen"), step("Leim"))
+    first, second, third = steps_of(w.conn, number)
+    done = yes(w.conn, (put_off(first), put_off(second, "02-12"), put_off(third, "02-11")), "later")
+    assert done.left == (first.id, second.id) and done.moved == ((third.id, d("02-11")),)  # on the day itself: yes
+    assert steps_of(w.conn, number)[:2] == (first, second)
 
 
 def test_10b_nobody_gets_a_step_for_a_day_on_which_they_are_away(w: World) -> None:
@@ -587,6 +614,7 @@ def test_10_an_offer_ends_with_everything_that_happens_to_the_step(w: World) -> 
     ids = [one.id or 0 for one in steps]
     trip = away(w.conn, gives=tuple(map(give, steps))).numbers[0]
     assert sorted(keep.offers(w.conn, M2, TODAY)) == ids
+    assert sorted(keep.offers(w.conn, M2, d("02-05"))) == ids  # its last day
     assert keep.offers(w.conn, M2, d("02-06")) == {}  # the journey is over
     memory.change_step(w.conn, M2, ids[0], "assign", NOW, owner="member", assignee=M2)
     memory.change_step(w.conn, M1, ids[1], "done", NOW)
@@ -629,6 +657,8 @@ def test_12_there_is_never_a_second_question(w: World) -> None:
         ("thoughts", Gone("thought", 1)),
         ("later", ("Turnbeutel",)),
         ("care", Care((Closing("Kita", (Section(d("05-07"), d("05-07"), "x" * 61),)),), ())),
+        ("care", Care((Closing("Kita", (Section(d("05-08"), d("05-07"), None),)),), ())),
+        ("away", Journey(d("02-05"), d("02-04"), (), ())),
         ("forget", None),
     ],
 )
@@ -701,18 +731,28 @@ def test_16_a_run_that_fails_settles_nothing(conn: sqlite3.Connection, fake: Fak
     assert dump(conn) == before and left(conn, number) == "abc"
 
 
-@pytest.mark.parametrize("is_told", [False, True])
-def test_16b_an_answer_about_a_present_leaves_no_sign(conn: sqlite3.Connection, fake: Fake, is_told: bool) -> None:
+@pytest.mark.parametrize(
+    ("said", "is_told"),
+    [
+        ("Beim Griechen, da bekommt Erika ihr Geschenk.", False),
+        ("Beim Griechen.", True),
+        ("Am 12.02. schaue ich nach.", False),  # nobody has said whether the day is about a present
+    ],
+)
+def test_16b_an_answer_about_a_present_leaves_no_sign(
+    conn: sqlite3.Connection, fake: Fake, said: str, is_told: bool
+) -> None:
     number = active(conn, show(questions=ASKED))
     shown = [chat_plans._show(conn, m, number, NOW) for m in (M1, M2)]
-    said = "Beim Griechen, da bekommt Erika ihr Geschenk." if not is_told else "Beim Griechen."
     fake.answers = [settle(ASKED[1])]
     assert refine(conn, number, said, by=M2).settled == 1  # the writer reads the same as always
     assert left(conn, number) == left(conn, number, M2) == ("ac" if is_told else "abc")
     assert [chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown
 
 
-def test_16b_nor_if_a_private_plan_comes_from_it(conn: sqlite3.Connection, fake: Fake) -> None:
+@pytest.mark.parametrize("said", ["Beim Griechen. Überraschung für Erika.", "Beim Griechen."])
+def test_16b_nor_if_a_private_plan_comes_from_it(conn: sqlite3.Connection, fake: Fake, said: str) -> None:
+    link(conn, "Erika Muster", "Jonas Muster")
     number = active(conn, show(questions=ASKED))
 
     def reply(sent: Any) -> dict[str, Any]:
@@ -720,9 +760,39 @@ def test_16b_nor_if_a_private_plan_comes_from_it(conn: sqlite3.Connection, fake:
         return all_for_erika(sent, new_step("Ring holen", "2027-02-03"), titel="Theater", fragen=[], geklaert=found)
 
     fake.answers = [reply]
-    result = refine(conn, number, "Beim Griechen. Überraschung für Erika.", by=M2)
+    result = refine(conn, number, said, by=M2)
     assert result.settled == 1 and len(result.private) == 1
     assert left(conn, number) == left(conn, number, M2) == "abc"
+
+
+@pytest.mark.parametrize("extends", [False, True])
+def test_16b_nor_while_it_is_a_proposal(conn: sqlite3.Connection, fake: Fake, extends: bool) -> None:
+    number = add(conn, show(questions=ASKED))
+    if extends:
+        memory.set_marker(conn, f"extends-{number}", str(active(conn, show())))
+    before = [chat_plans.plan_text(conn, m, number, NOW) for m in (M1, M2)]
+    fake.answers = [settle(ASKED[1]), settle(ASKED[1])]
+    refine(conn, number, "Beim Griechen, da bekommt Erika ihr Geschenk.", by=M2)
+    assert [chat_plans.plan_text(conn, m, number, NOW) for m in (M1, M2)] == before != [None, None]
+    refine(conn, number, "Beim Griechen.", by=M2)
+    assert chat_plans.plan_text(conn, M1, number, NOW) is None  # a new number, without the question
+
+
+def test_16b_nor_if_an_addition_that_waits_is_about_a_present(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, show(questions=ASKED))
+    present = show(steps=(step("Geschenk für Erika kaufen"),))
+    waits = add(conn, present, by=M2, private=True)
+    memory.set_marker(conn, f"extends-{waits}", str(number))
+    memory.set_marker(conn, f"guessed-{waits}", memory.WAITS)
+    fake.answers = [settle(ASKED[1])]
+    assert refine(conn, waits, "Beim Griechen.", by=M2).settled == 1
+    assert left(conn, number) == "abc"
+
+
+def test_16b_what_is_settled_in_a_private_plan_is_for_its_writer(conn: sqlite3.Connection) -> None:
+    number = active(conn, show(questions=ASKED), private=True)
+    memory.settle_questions(conn, M1, [number], [ASKED[0]])
+    assert (memory.settled(conn, M1, number), memory.settled(conn, M2, number)) == ({0}, frozenset())
 
 
 def test_16c_the_question_about_a_day_goes_with_a_step_or_with_the_day(conn: sqlite3.Connection) -> None:
@@ -805,8 +875,12 @@ def test_22_the_open_question_holds_no_title_and_loses_its_content_after_ten_min
 
 
 def test_24_a_question_with_steht_is_no_answer_to_a_proposal() -> None:
-    assert chat_plans._ASKS.search("was steht morgen an")
-    assert not chat_plans._ASKS.search("zu hause")
+    for asked in ("was steht morgen an", "was habe ich morgen", "was hatten wir gestern", "was stand gestern an"):
+        assert chat_plans._ASKS.match(asked) and chat_plans._ASKS.match(f"und {asked}"), asked
+    for asked in ("was liegt morgen an", "wo liegt das", "wieviel futter ist da", "und wann ist das"):
+        assert chat_plans._ASKS.match(asked), asked
+    for told in ("zu hause", "und zu hause", "und die oma", "was mama liegt"):
+        assert not chat_plans._ASKS.match(told), told
 
 
 def test_25_rather_not_is_no_answer_to_a_plan(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,12 +928,16 @@ def test_a_rule_without_a_text_asks_for_the_rule(t: Talk) -> None:
 
 def test_the_read_period_is_the_narrowest_of_the_calendars_this_person_sees(w: World) -> None:
     assert briefing.calendar_state(w.conn, M1) is None
-    for row in ((1, "familie", None, NOW), (2, "anna", M1, NOW - 9 * DAY), (3, "arbeit", M1, None)):
-        w.conn.execute("INSERT INTO calendar VALUES (?, ?, ?, ?, NULL)", row)
+    read = ((1, "familie", None, NOW, 548), (2, "anna", M1, NOW - 9 * DAY, 548), (3, "arbeit", M1, None, None))
+    for row in read:
+        w.conn.execute("INSERT INTO calendar VALUES (?, ?, ?, ?, NULL, ?)", row)
     hers, his = briefing.calendar_state(w.conn, M1), briefing.calendar_state(w.conn, M2)
     assert hers is not None and his is not None
     assert (his.first, his.last, his.read_on) == (date(2026, 7, 16), date(2028, 7, 16), TODAY)
     assert (hers.first, hers.last, hers.read_on) == (date(2026, 7, 16), date(2028, 7, 7), d("01-06"))
+    w.conn.execute("UPDATE calendar SET days_ahead = NULL WHERE id = 1")  # read before the upgrade: eight weeks
+    states = [briefing.calendar_state(w.conn, m) for m in (M1, M2)]
+    assert [one and (one.last, one.read_on) for one in states] == [(d("03-12"), d("01-06")), (d("03-12"), TODAY)]
 
 
 def test_thoughts_are_counted_for_each_reader_and_start_again(w: World) -> None:

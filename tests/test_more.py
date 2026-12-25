@@ -19,6 +19,7 @@ from test_chat_family import Talk
 from test_notify import DAY, WEEK, Live
 
 from moss import (
+    briefing,
     chat_ask,
     chat_away,
     chat_care,
@@ -223,6 +224,8 @@ def test_20_the_store_reads_further_than_claude(
     assert family.titles() == ["Zoo", "Hochzeit"]
     seen = lookahead._calendar(family.conn, d("02-21"))
     assert [one.title for one in seen] == ["Zoo"]
+    state = briefing.calendar_state(family.conn, M1)
+    assert state is not None and state.last == state.read_on + timedelta(days=548)
     family.w.close()
 
 

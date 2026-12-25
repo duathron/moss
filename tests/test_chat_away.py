@@ -428,3 +428,11 @@ def test_2_15_who_travels_later_reads_what_was_offered_to_him(w: World) -> None:
     line = f"liegt bei dir:\nDir angeboten, „Anna“ ist auch weg: {number} „Anmeldung“ („Fest“), Mi 20.01.\n"
     assert line in say(w, "Ich bin am 20.1. weg", member=M2)
     assert line not in say(w, "Ich bin am 21.1. weg", member=M2)
+
+
+def test_2_15_nothing_is_offered_to_who_is_away_since_the_question(w: World) -> None:
+    number = one(w, "Anmeldung", "01-20", due_fixed=True, **MINE)
+    assert f"Biete ich „Jonas“ an, es hat eine Frist: {number} " in say(w, ASK)
+    away(w, "Ich bin am 20.1. weg", member=M2)
+    said = say(w, "ja")
+    assert "angeboten" not in said and f"Nicht angefasst, weil es sich inzwischen geändert hat: {number}." in said

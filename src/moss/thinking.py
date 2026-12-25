@@ -2350,11 +2350,13 @@ def refine(
             return counts
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
-    # an answer about a present must leave no trace in what the other parent reads
-    is_told_to_both = not private and not thought.is_secret and gift_for(answers, sheet.names) is None
     if unjudged:  # the parent may have written a present into it meanwhile
         private = thought.gift is not None or gift_for(texts, sheet.names) is not None
         old = again if private else None
+    # an answer about a present must leave no trace in what the other parent reads
+    if not private and gift_for(answers, sheet.names) is not None:
+        settled = set()
+    is_told_to_both = not private and not thought.is_secret
     if thought.gift is not None and not private:  # the shared plan stays, only what is new is about the present
         old = None
         thought = _only_new(thought, replaced, public)
@@ -2410,7 +2412,7 @@ def refine(
             _mark_last_time(conn, result, learned, private)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
         if running is not None and result.cause in (None, "nothing"):
-            _settle(conn, asked_by, running, settled, is_told_to_both and not result.is_secret)
+            _settle(conn, asked_by, running, settled, is_told_to_both)
     if result.cause in (None, "nothing"):
         result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
     if result.cause is None and result.number is None and not entry.private and running is None:

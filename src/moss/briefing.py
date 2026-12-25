@@ -103,11 +103,15 @@ class CalendarState:
 
 def calendar_state(conn: sqlite3.Connection, member_id: int) -> CalendarState | None:
     """None if this person sees no calendar that was read. Nothing tells that the other parent has one."""
-    seen = [one.read_at for one in store.calendars(conn) if one.member_id in (None, member_id)]
-    read = [datetime.fromtimestamp(at, TZ).date() for at in seen if at is not None]
+    read = [
+        (datetime.fromtimestamp(one.read_at, TZ).date(), one.ahead)
+        for one in store.calendars(conn)
+        if one.member_id in (None, member_id) and one.read_at is not None
+    ]
     if not read:
         return None
-    return CalendarState(max(read) - store.CALENDAR_BACK, min(read) + store.CALENDAR_AHEAD, min(read))
+    days = [day for day, _ in read]
+    return CalendarState(max(days) - store.CALENDAR_BACK, min(day + ahead for day, ahead in read), min(days))
 
 
 def _appointment(row: store.AppointmentRow) -> Appointment:

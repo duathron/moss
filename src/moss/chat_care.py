@@ -719,7 +719,7 @@ def _gather(conn: sqlite3.Connection, member_id: int, care: Care, now: int) -> N
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
     if not done.numbers and not done.days:
-        return UNDONE_TEXTS["care"]
+        return "" if done.left else UNDONE_TEXTS["care"]
     today = _today(now)
     table, _ = _without_absent(conn, member_id, _table(keep.closures(conn, member_id, today), today))
     open_days = _open_days(table)

@@ -130,7 +130,7 @@ def test_f6_the_check_compares_the_field_to_the_constant_and_needs_no_script() -
 
 
 def test_f3_the_source_hash_is_the_same_for_a_copy_of_only_the_files_of_the_image(tmp_path: Path) -> None:
-    """The image holds `src/moss/**/*.py` and `src/moss/wordlists/*.txt` (`.dockerignore`)."""
+    """The hash reads `src/moss/**/*.py` and `src/moss/wordlists/*.txt`, wherever they lie, and nothing else."""
     copy = tmp_path / "site-packages" / "moss"
     package = Path(release.__file__).parent
     for path in (*package.rglob("*.py"), *package.glob("wordlists/*.txt")):

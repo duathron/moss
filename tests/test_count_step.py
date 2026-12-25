@@ -174,20 +174,7 @@ for a in "$@"; do
             python3 -c "import os,sys; os.remove(sys.argv[1])" "$p"
             exit 1
         fi
-        {
-            printf '<testsuite tests="1" skipped="0" failures="0" errors="0">'
-            i=0
-            while [ "$i" -lt @@SHELL_MIN@@ ]; do
-                printf '<testcase classname="tests.test_container_check_shell_pins" name="t%s"/>' "$i"
-                i=$((i + 1))
-            done
-            i=0
-            while [ "$i" -lt @@POLICY_MIN@@ ]; do
-                printf '<testcase classname="tests.test_container_policy_pins" name="t%s"/>' "$i"
-                i=$((i + 1))
-            done
-            printf '</testsuite>'
-        } > "$p"
+        echo '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase name="t"/></testsuite>' > "$p"
         ;;
     esac
 done
@@ -202,9 +189,7 @@ def run_check_with_shim(
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir()
     uv = shim_dir / "uv"
-    uv.write_text(
-        SHIM.replace("@@SHELL_MIN@@", str(MIN_SHELL)).replace("@@POLICY_MIN@@", str(MIN_POLICY)), encoding="utf-8"
-    )
+    uv.write_text(SHIM, encoding="utf-8")
     uv.chmod(0o755)
     if cores is not None:
         getconf = shim_dir / "getconf"
@@ -244,14 +229,13 @@ def test_sweep_check_sh_junit_file_lives_in_tmpdir_and_is_removed_on_exit(tmp_pa
     assert list(tmpdir.iterdir()) == []
 
 
-def test_check_sh_runs_pytest_with_the_one_config_and_then_the_pins_step(tmp_path: Path) -> None:
+def test_check_sh_runs_pytest_with_the_one_config_and_then_the_count_step(tmp_path: Path) -> None:
     proc, _, log = run_check_with_shim(tmp_path)
     assert proc.returncode == 0, proc.stderr
     args = Path(f"{log}.args").read_text(encoding="utf-8").split()
     assert args[:4] == ["run", "pytest", "-c", "pyproject.toml"]
     assert args[5:] == ["-n", "auto", "--dist", "worksteal", "--max-worker-restart=0"]
-    assert "check.sh: step pins" in proc.stdout.splitlines()
-    assert proc.stdout.index("check.sh: step count") < proc.stdout.index("check.sh: step pins")
+    assert proc.stdout.index("check.sh: step pytest\n") < proc.stdout.index("check.sh: step count\n")
 
 
 @pytest.mark.parametrize(("cores", "workers"), [(1, 1), (2, 2), (4, 3), (8, 6), (10, 6), (64, 6)])
@@ -282,113 +266,9 @@ def test_ci_runs_the_tests_in_one_process() -> None:
     # a failure that depends on the order of the tests can hide between workers; the required check must show it
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     line = '      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"\n'
-    check_job = text[text.index("\n  check:\n") : text.index("\n  container:\n")]
+    check_job = text[text.index("\n  check:\n") : text.index("\n  pi:\n")]
     assert line in check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
     assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
-
-
-MATCH_PINS = re.search(r"PINS_PY='\n(.*?)\n'\n", SCRIPT, re.DOTALL)
-assert MATCH_PINS, "PINS_PY block not found in scripts/check.sh"
-PINS_PY = MATCH_PINS.group(1)
-SHELL_MOD = "tests.test_container_check_shell_pins"
-POLICY_MOD = "tests.test_container_policy_pins"
-
-
-def pin_minimums(code: str) -> tuple[int, int]:
-    found = re.search(rf'"{SHELL_MOD}": (\d+), "{POLICY_MOD}": (\d+)', code)
-    assert found, "MINIMUM dict not found in the pins step of scripts/check.sh"
-    return int(found.group(1)), int(found.group(2))
-
-
-# the minimums come from check.sh itself, so a raised minimum moves the boundary rows with it
-MIN_SHELL, MIN_POLICY = pin_minimums(PINS_PY)
-# this literal does not move: a changed minimum in check.sh is red until it is changed here as well
-REVIEWED_MINIMUMS = (106, 88)
-
-
-def test_the_pin_minimums_are_the_reviewed_numbers() -> None:
-    assert (MIN_SHELL, MIN_POLICY) == REVIEWED_MINIMUMS
-
-
-@pytest.mark.parametrize(("module", "least"), [(SHELL_MOD, 106), (POLICY_MOD, 88)])
-def test_null_control_a_lowered_pin_minimum_is_not_the_reviewed_number(module: str, least: int) -> None:
-    old = f'"{module}": {least}'
-    assert PINS_PY.count(old) == 1
-    assert pin_minimums(PINS_PY.replace(old, f'"{module}": {least - 1}', 1)) != REVIEWED_MINIMUMS
-
-
-def cases(module: str, n: int, skipped: bool = False) -> str:
-    body = "<skipped/>" if skipped else ""
-    return "".join(f'<testcase classname="{module}" name="t{i}">{body}</testcase>' for i in range(n))
-
-
-def pins_xml(shell: int, policy: int, skipped: bool = False) -> str:
-    return (
-        f'<testsuites><testsuite name="pytest" tests="1">{cases(SHELL_MOD, shell, skipped)}'
-        f'{cases(POLICY_MOD, policy, skipped)}<testcase classname="tests.test_other" name="x"/>'
-        "</testsuite></testsuites>"
-    )
-
-
-def run_pins(tmp_path: Path, xml: str, code: str = PINS_PY) -> subprocess.CompletedProcess[str]:
-    return run_count(tmp_path, xml, code)
-
-
-def test_pins_exact_minimum_is_green_and_skipped_cases_still_count(tmp_path: Path) -> None:
-    p = run_pins(tmp_path, pins_xml(MIN_SHELL, MIN_POLICY))
-    assert p.returncode == 0, p.stderr
-    assert p.stdout == f"pins: {SHELL_MOD}={MIN_SHELL}, {POLICY_MOD}={MIN_POLICY}\n"
-    assert run_pins(tmp_path, pins_xml(MIN_SHELL, MIN_POLICY, skipped=True)).returncode == 0
-
-
-@pytest.mark.parametrize(
-    ("shell", "policy", "named"),
-    [
-        (MIN_SHELL - 1, MIN_POLICY, SHELL_MOD),
-        (MIN_SHELL, MIN_POLICY - 1, POLICY_MOD),
-        (0, MIN_POLICY, SHELL_MOD),
-        (MIN_SHELL, 0, POLICY_MOD),
-        (MIN_SHELL - 1, MIN_POLICY - 1, SHELL_MOD),
-    ],
-)
-def test_pins_a_module_below_its_minimum_is_red_and_named(tmp_path: Path, shell: int, policy: int, named: str) -> None:
-    p = run_pins(tmp_path, pins_xml(shell, policy))
-    assert p.returncode == 1
-    assert p.stderr.startswith("pin tests missing from the run: ")
-    assert named in p.stderr
-    assert (f"{SHELL_MOD}:" in p.stderr) is (shell < MIN_SHELL)
-    assert (f"{POLICY_MOD}:" in p.stderr) is (policy < MIN_POLICY)
-
-
-def test_pins_module_names_are_matched_exactly(tmp_path: Path) -> None:
-    xml = f"<testsuite>{cases(SHELL_MOD + '_x', MIN_SHELL)}{cases(POLICY_MOD, MIN_POLICY)}</testsuite>"
-    p = run_pins(tmp_path, xml)
-    assert p.returncode == 1
-    assert f"{SHELL_MOD}: 0 < {MIN_SHELL}" in p.stderr
-
-
-def test_pins_missing_junit_file_is_red_with_a_message_not_a_traceback(tmp_path: Path) -> None:
-    p = subprocess.run(
-        [sys.executable, "-I", "-c", PINS_PY, str(tmp_path / "absent.xml")],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert p.returncode == 1
-    assert p.stderr.startswith("junit unreadable (pytest did not finish?): ")
-    assert "Traceback" not in p.stderr
-
-
-def test_check_sh_runs_the_pins_step_isolated_and_last() -> None:
-    assert SCRIPT.rstrip().endswith('step pins python3 -I -c "$PINS_PY" "$junit"\n\necho "check.sh: OK"'.rstrip())
-
-
-@pytest.mark.parametrize("xml", ["", "not xml"])
-def test_pins_unreadable_junit_is_red_and_says_so(tmp_path: Path, xml: str) -> None:
-    p = run_pins(tmp_path, xml)
-    assert p.returncode == 1
-    assert p.stderr.startswith("junit unreadable (pytest did not finish?): ")
 
 
 def test_sweep_check_sh_exit_trap_stays_quiet_when_the_junit_file_is_already_gone(tmp_path: Path) -> None:

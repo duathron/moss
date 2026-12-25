@@ -6,13 +6,15 @@ The whole step is compared with ONE golden literal: any edit of the step (an app
 The step runs main's tier.py under `python3 -I -` with `set -o pipefail`, from the full ref
 `refs/remotes/origin/main` (a short name `origin/main` can be shadowed by a tag; the base branch is author-chosen,
 so main is hard-coded). Beside the literal, the pins cover what it cannot: one step named `tier`, the jobs
-`check` and `container`, the daily schedule, no `continue-on-error`/`|| true` anywhere, the order (after checkout,
-before setup-uv) and the `edited` trigger.
+`check` and `pi`, the whole job `pi`, the daily schedule, no `continue-on-error`/`|| true` anywhere, nothing at
+workflow level that reaches every job (`env`, `defaults`, wider permissions), no `pull_request_target`, the order
+(after checkout, before setup-uv) and the `edited` trigger.
 A behaviour witness runs the step's real `run:` block in a git fixture with a tag named `origin/main`.
 """
 
 import contextlib
 import os
+import re
 import signal
 import subprocess
 from pathlib import Path
@@ -78,6 +80,21 @@ GOLDEN_STEP = "\n".join(
     ]
 )
 
+# The whole job `pi`, the last one of the file: GitHub counts a skipped required job as success.
+GOLDEN_PI = """  pi:
+    name: pi
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: programs from Homebrew
+        run: /home/linuxbrew/.linuxbrew/bin/brew install signal-cli python@3.14
+      - name: set up the Pi and try its services
+        run: sudo /home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 tests/pi_system.py --ci
+"""
+
 # The run block of the step before the tag fix (short ref `origin/$BASE_REF`), the null control of the witness.
 PRE_FIX_RUN = r"""set -o pipefail
 git -c core.fsmonitor=false show "origin/$BASE_REF:scripts/tier.py" | python3 -I - "origin/$BASE_REF" --declared-from-env PR_BODY | tee -a "$GITHUB_STEP_SUMMARY"
@@ -111,12 +128,16 @@ def failed_pins(text: str) -> set[str]:
     checks = {
         "golden step": tier_step(text) == GOLDEN_STEP,
         "one tier step": lines.count(STEP_HEAD) == 1,
-        "the jobs": jobs_at >= 0
-        and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  pi:", "  container:"],
+        "the jobs": jobs_at >= 0 and [n for n in job_names if n.rstrip().endswith(":")] == ["  check:", "  pi:"],
+        "golden pi job": text.partition("\n  pi:\n")[2] == GOLDEN_PI.removeprefix("  pi:\n"),
         "no continue-on-error": "continue-on-error" not in text,
         "no || true": "|| true" not in text,
         "after checkout, before setup-uv": None not in (head, checkout, setup_uv) and checkout < head < setup_uv,
         "edited re-runs CI": "types: [opened, synchronize, reopened, edited]" in text,
+        # a workflow-level env/defaults reaches every job (BASH_ENV, shell, LD_PRELOAD ...)
+        "no workflow-level env or defaults": not re.search(r"""^["']?(env|defaults)["']?\s*:""", text, re.MULTILINE),
+        "no pull_request_target": "pull_request_target" not in text,
+        "permissions contents read": text.count("permissions:") == 1 and "\npermissions:\n  contents: read\n" in text,
         "daily schedule": '  schedule:\n    - cron: "17 4 * * *"\n' in text,
     }
     return {name for name, ok in checks.items() if not ok}
@@ -171,6 +192,27 @@ MUTANTS = [
     ),
     ("short ref again", '"refs/remotes/origin/main:scripts', '"origin/main:scripts', "golden step"),
     ("edited removed", "reopened, edited]", "reopened]", "edited re-runs CI"),
+    (
+        "workflow env",
+        "permissions:\n  contents: read\n",
+        "permissions:\n  contents: read\nenv:\n  BASH_ENV: /tmp/evil\n",
+        "no workflow-level env or defaults",
+    ),
+    (
+        "workflow defaults with a quoted key",
+        "permissions:\n  contents: read\n",
+        'permissions:\n  contents: read\n"defaults":\n  run:\n    shell: sh\n',
+        "no workflow-level env or defaults",
+    ),
+    ("pull_request_target", "  pull_request:\n", "  pull_request_target:\n", "no pull_request_target"),
+    (
+        "permissions widened",
+        "permissions:\n  contents: read\n",
+        "permissions:\n  contents: write\n",
+        "permissions contents read",
+    ),
+    ("pi job skipped", "    name: pi\n", "    name: pi\n    if: false\n", "golden pi job"),
+    ("pi run line emptied", GOLDEN_PI.splitlines()[-1], '        run: ""', "golden pi job"),
 ]
 
 

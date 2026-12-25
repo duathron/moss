@@ -86,7 +86,8 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     if done.left:
         today = datetime.fromtimestamp(now, TZ).date()
         names = [chat_plans.day_words(one, today) if isinstance(one, date) else str(one) for one in done.left]
-        lines.append(NOT_TOUCHED_TEXT.format(left=", ".join(names)))
+        # a day without its year ends with a full stop, and so does the sentence
+        lines.append(NOT_TOUCHED_TEXT.format(left=", ".join(names).removesuffix(".")))
     return "\n".join(lines)
 
 

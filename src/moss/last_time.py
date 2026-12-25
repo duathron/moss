@@ -166,10 +166,9 @@ def told(step: Past) -> str:
 def lines(conn: sqlite3.Connection, plan: Plan, about: Iterable[str], since: date) -> list[str]:
     """What the proposal leaves out or puts earlier because of the last time: worked out here, not by Claude."""
     try:
-        names = family.for_filter(conn, memory.SHARED)[0]
-    except ValueError:  # without the names nobody can say what is about health
+        last = latest(conn, family.for_filter(conn, memory.SHARED)[0], about, since)
+    except ValueError, TypeError:  # a damaged row: the proposal itself is still shown
         return []
-    last = latest(conn, names, about, since)
     if last is None:
         return []
     done = {words(step.text) for step in last.steps if step.is_done}

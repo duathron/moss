@@ -32,6 +32,11 @@ TAKEN_BY = {
     "Was weißt du über Mia?": "facts",
     "Vergiss 99": "facts",
     "Vorschläge": CLAUDE,
+    # looks like a rule for `chat_rules.claim`
+    "Regel": CLAUDE,
+    "Die Regel: Schuhe aus": CLAUDE,
+    "Merke dir: Regel ist Regel": "facts",
+    "Was weißt du über Regeln?": "facts",
     # neither
     "Unser Hund heißt Filou": "facts",
     "Wir wohnen in Musterstadt": "facts",

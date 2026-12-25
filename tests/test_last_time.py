@@ -294,6 +294,8 @@ def test_a_damaged_row_stops_the_run_and_tells_nothing(conn: sqlite3.Connection,
     conn.execute("UPDATE step_event SET day = 'x' WHERE kind = 'done'")
     got = thinking.think(conn, DOOR, Order("Geburtstag feiern", "person", FEAST, False), (), asked_by=M1, now=NOW)
     assert got.cause == "memory" and fake.sent == []
+    new = add(conn, plan("Geburtstag", questions=("Wo?",)))
+    assert "Wo?" in (shown := chat_plans.plan_text(conn, M1, new, NOW) or "") and "letzten Mal" not in shown
 
 
 def test_a_feast_of_several_days(conn: sqlite3.Connection, fake: Fake) -> None:

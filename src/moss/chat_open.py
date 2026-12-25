@@ -15,7 +15,8 @@ from moss.memory import Plan
 
 MOST_PLANS: Final = 3
 _SWITCH: Final = re.compile(
-    r"\s*(?P<off>keine\s+)?fragen\s+(?:mehr\s+)?zu(?:m\s+vorhaben)?\s+#?(?P<number>[1-9][0-9]{0,8})\s*[.!]?\s*",
+    r"\s*(?:bitte\s+)?(?P<off>keine\s+)?fragen\s+(?:mehr\s+)?zu(?:m\s+vorhaben)?\s+#?(?P<number>[1-9][0-9]{0,8})"
+    r"(?:\s*,?\s*bitte)?\s*[.!?]?\s*",
     re.IGNORECASE,
 )
 
@@ -46,27 +47,33 @@ def claim(
     if found["off"]:
         memory.set_marker(conn, f"quiet-{member_id}-{entry.id}", "1")
         return f"Gut, nach {title} frage ich dich nicht mehr. Wieder an: Fragen zu {entry.id}"
-    for number in (entry.id, _original(conn, entry.id)):
-        memory.clear_marker(conn, f"quiet-{member_id}-{number}")
+    first = memory.entry(conn, member_id, _original(conn, entry.id))
+    if first is not None and first.id != entry.id and first.id in memory.marks(conn, member_id, "quiet"):
+        memory.clear_marker(conn, f"quiet-{member_id}-{first.id}")
+        title = f"{entry.id} {title} und {first.id} {quote(memory.label(first.content))}"
+    memory.clear_marker(conn, f"quiet-{member_id}-{entry.id}")
     return f"Gut, offene Fragen zu {title} nenne ich dir wieder am Sonntag."
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
     """The next three plans with open questions. The numbers come from what this person sees, and from nothing else."""
     quiet = memory.marks(conn, member_id, "quiet").keys()
-    plans = []
-    for entry in memory.entries(conn, member_id, "plan", "active"):
-        if isinstance(entry.content, Plan) and quiet.isdisjoint((entry.id, _original(conn, entry.id))):
-            count = len(chat_plans.open_questions(conn, member_id, entry, today))
-            plans += [(entry.content.target_on, entry.id, entry.content.title, count)] if count else []
-    if not plans:
-        return None
-    lines = [
-        Line(
-            f"{number} {quote(title)}, {chat_plans.day_words(day, today)}: {count} offene "
-            f"{'Frage' if count == 1 else 'Fragen'}, ansehen mit zeig {number}",
-            number,
-        )
-        for day, number, title, count in sorted(plans)[:MOST_PLANS]
+    plans = [
+        (e.content.target_on, e)
+        for e in memory.entries(conn, member_id, "plan", "active")
+        if isinstance(e.content, Plan)
     ]
+    lines: list[Line] = []
+    for day, entry in sorted(plans, key=lambda one: (one[0], one[1].id)):
+        if len(lines) == MOST_PLANS:
+            break
+        count = len(chat_plans.open_questions(conn, member_id, entry, today))
+        if count and quiet.isdisjoint((entry.id, _original(conn, entry.id))):
+            text = (
+                f"{entry.id} {quote(memory.label(entry.content))}, {chat_plans.day_words(day, today)}: {count} offene "
+                f"{'Frage' if count == 1 else 'Fragen'}, ansehen mit zeig {entry.id}"
+            )
+            lines.append(Line(text, entry.id))
+    if not lines:
+        return None
     return Part("Offene Fragen:", tuple(lines), f"Nicht mehr fragen: Keine Fragen zu {lines[0].number}")

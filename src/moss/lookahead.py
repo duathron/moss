@@ -50,7 +50,7 @@ class Thinking(NamedTuple):
     choose: Callable[[sqlite3.Connection, Found, Sequence[Judged]], Choice]
     think_pick: Callable[[sqlite3.Connection, Pick, Calendar, int], Result]
     is_on: bool = True  # without access to Claude nothing was missed, it was never asked for
-    far_view: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point]] = lambda conn, calendar, now: ()
+    far_view: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point] | Cause] = lambda conn, calendar, now: ()
 
 
 def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:

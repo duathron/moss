@@ -17,7 +17,7 @@ from test_chat_plans_think import Chat
 from test_notify import WEEK, Live
 from thinking_store import answer, put_in_place
 
-from moss import chat_care, chat_head, chat_rules, far_view, keep, memory, more, thinking
+from moss import chat_care, chat_head, chat_open, chat_rules, far_view, keep, memory, more, thinking
 from moss.briefing import Line, Part
 
 ASKS = ("Wo?", "Wie viele kommen?")
@@ -85,6 +85,19 @@ def test_8_a_private_plan_shows_only_to_its_owner(t: Talk) -> None:
     assert lines[0].startswith(f"{shared} „Zoo“") and lines[1] == f"Nicht mehr fragen: Keine Fragen zu {shared}"
 
 
+def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+    party(t)
+    party(t, "Zoo", "03-21")
+    read: list[Any] = []
+    entries = memory.entries
+    monkeypatch.setattr(memory, "entries", lambda *args: read.append(args[3]) or entries(*args))
+    now = int(at("02-07 18:00").timestamp())
+    assert chat_open.weekly(t.conn, M1, d("02-07"), now) is not None and read == ["active"]
+    party(t, "Ostern", "03-28", f"{thinking.NOT_PLANNED}{thinking.day_text(d('03-02'))}. Was ist an diesem Tag zu tun?")
+    chat_open.weekly(t.conn, M1, d("02-07"), now)
+    assert read.count("done") == 1
+
+
 # ---- 6-9, 6-11: answers ------------------------------------------------------------------------------------------
 
 
@@ -144,7 +157,8 @@ def test_10_off_is_for_this_parent_and_this_plan_until_it_is_on_again(t: Talk) -
     assert f"zeig {number}" not in week(t) and f"zeig {number}" in week(t, M2, "02-14")
     assert f"zeig {other}" in week(t, day="02-21")
     assert "Noch offen:" in t.say(f"zeig {number}")
-    assert t.say(f"fragen zu {number}.") == f"Gut, offene Fragen zu {title} nenne ich dir wieder am Sonntag."
+    assert t.say(f"Bitte keine Fragen zu {number}") == t.say(f"Keine Fragen zu {number}, bitte!")
+    assert t.say(f"fragen zu {number}?") == f"Gut, offene Fragen zu {title} nenne ich dir wieder am Sonntag."
     assert f"zeig {number}" in week(t, day="02-28")
 
 
@@ -155,7 +169,12 @@ def test_10_off_stays_when_the_plan_gets_a_new_number(t: Talk) -> None:
     memory.set_marker(t.conn, f"extends-{longer}", str(number))
     t.conn.execute("UPDATE entry SET status = 'active', decided_by = ?, decided_at = ? WHERE id = ?", (M1, NOW, longer))
     assert HEADING not in week(t) and f"zeig {longer}" in week(t, M2, "02-14")
-    t.say(f"Fragen zu {longer}")
+    t.say(f"Keine Fragen zu {longer}")
+    assert t.say(f"Fragen zu {longer}") == (
+        f"Gut, offene Fragen zu {longer} „Geburtstag Mika, Teil 2“ und {number} „Geburtstag Mika“ "
+        "nenne ich dir wieder am Sonntag."
+    )
+    assert "Teil 2“ nenne ich" in t.say(f"Fragen zu {longer}")  # the other one was on already
     assert f"zeig {longer}" in week(t, day="02-21")
 
 

@@ -23,14 +23,17 @@ wollen: ein Übergang wie Kita oder Schule, Betreuung in den Ferien, ein Ausweis
 etwas, das aus dem Alter der Kinder, einem Umstand oder dem letzten Jahr folgt. Das Wichtigste zuerst. Weniger ist \
 besser als etwas Beliebiges. Was schon geplant, vorgeschlagen oder abgelehnt ist, lässt du weg.
 - text: eine Frage an die Eltern, höchstens 140 Zeichen, ohne den Rest verständlich. Davor darf ein kurzer Satz \
-stehen, der sagt, worum es geht. Am Ende steht immer ein Fragezeichen.
+stehen, der sagt, worum es geht, aber keine Zeit nennt: keinen Tag, keinen Monat, keine Jahreszeit und kein Jahr. Was \
+mit einer Zeit zu tun hat, steht in der Frage: "Ist der Ausweis von KIND_1 im Sommer noch gültig?" Am Ende steht immer \
+ein Fragezeichen.
 - monat: der Monat, in dem es gut wäre, wieder daran zu denken, in der Form Jahr-Monat, zum Beispiel 2031-05, \
 frühestens der nächste und spätestens in 18 Monaten. null, wenn kein Monat besser passt als ein anderer.
 - geschenk_fuer: wer ein Geschenk oder eine Überraschung bekommt, genau eines davon: der Platzhalter des Elternteils, \
 also ELTERNTEIL_1 oder ELTERNTEIL_2; "beide"; "jemand anderes" bei Kindern, Verwandten und anderen; "unklar", wenn \
 es ein Elternteil sein kann und du es nicht sicher weißt; "kein Geschenk". Es zählt, was die Person beim Lesen erraten \
 würde, auch wenn das Wort Geschenk nicht vorkommt. Beide Eltern lesen jeden Punkt: Lass alles weg, was mit einem \
-Geschenk, einer Überraschung, dem Geburtstag oder dem Festtag eines Elternteils zu tun hat.
+Geschenk, einer Überraschung, dem Geburtstag oder dem Festtag eines Elternteils zu tun hat, und nenne im Text keinen \
+Elternteil.
 
 Fristen und Tage
 - Du weißt nicht, welche Fristen dort gelten, wo die Familie wohnt. Behaupte nie eine Frist, auch nicht in einer \

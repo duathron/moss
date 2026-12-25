@@ -22,6 +22,7 @@ from moss import claude, far_view, keep, memory, scheduler, store, thinking
 from moss.__main__ import ahead
 from moss.brain import Engine, Health
 from moss.memory import Fact
+from moss.privacy import Name
 from moss.scheduler import TZ
 
 SCHOOL = "Mika wird sechs. Wisst ihr, wann bei euch die Anmeldung für die Schule läuft?"
@@ -100,10 +101,12 @@ def week(live: Live, member: int = M1) -> str:
         ("2034-01-01 17:00", None, None, True),
         ("2027-07-04 17:55", "2027-01-03", "2027-01-03", True),
         ("2027-01-10 17:00", "2027-01-03", None, True),  # the device was off, or the run failed
-        ("2027-01-10 17:00", None, "2027-07-04", True),  # noted by a clock that ran ahead
+        ("2028-01-02 17:00", "2027-01-31", "2027-01-31", True),  # July has failed
+        ("2027-01-10 17:00", None, "2027-01-17", True),  # noted by a clock that ran ahead
         ("2027-01-10 17:00", "2027-01-03", "2027-01-03", False),
         ("2027-01-03 17:10", "2027-01-03", None, False),
         ("2027-02-07 17:00", None, None, False),
+        ("2027-08-01 17:00", None, None, False),
         ("2027-01-04 17:00", None, None, False),
         ("2027-01-03 16:59", None, None, False),
         ("2027-01-03 17:56", None, None, False),
@@ -165,6 +168,16 @@ def test_3_nothing_private_and_nothing_about_health(live: Live, asked: Claude) -
         assert text not in asked.text
 
 
+def test_3_no_more_appointments_than_in_one_call_of_the_outlook(live: Live, asked: Claude) -> None:
+    conn = live.w.conn
+    store.allow_calendar(conn, 1, "calendar-1", None)
+    rows = [(f"2027-01-{4 + n // 2:02}", f"Termin {n}") for n in range(thinking.MAX_EVENTS + 1)]
+    conn.executemany("INSERT INTO appointment (calendar_id, day, title) VALUES (1, ?, ?)", rows)
+    evening(live, "2027-01-03")
+    assert asked.text.count("Anderer Termin:") == thinking.MAX_EVENTS
+    assert "Termin 29," in asked.text and "Termin 30," not in asked.text
+
+
 # ---- 6-4: what is dropped ----------------------------------------------------------------------------------------
 
 GIVEN = ("Geplant: Zoo, Samstag, 06.02.2027",)
@@ -174,42 +187,81 @@ def left(*points: dict[str, Any]) -> list[str]:
     return [text for text, _ in thinking.read_points({"punkte": list(points)}, GIVEN, NAMES, date(2027, 1, 3))]
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [
-        point("Denkt an die Ferien."),
-        point("Habt ihr am 15. März Zeit?"),
-        point(month="2028-08"),
-        point(month="2026-12"),
-        point(month="bald"),
-        point("Die Anmeldung endet im März. Wusstet ihr das?"),
-        point("Wusstet ihr, dass die Anmeldung im März endet?"),
-        point("Habt ihr schon eine Idee für Erika?", gift="ELTERNTEIL_1"),
-        point("Habt ihr schon eine Idee?", gift="unklar"),
-        point("Habt ihr an ein Geschenk für Erika gedacht?"),
-        point("Soll es zu Erikas Geburtstag eine Überraschung geben?"),
-        point("Was plant ihr für Erikas Geburtstag?"),
-        point("Steht bei Mika wieder eine Impfung an?"),
+BAD = {
+    "no question": [point("Denkt an die Ferien.")],
+    "a day of its own": [point("Habt ihr am 15. März Zeit?")],
+    "a month out of reach": [point(month="2028-08"), point(month="2026-12"), point(month="bald")],
+    "too long for its line": [point("Was macht ihr " + "x" * 156 + "?")],
+    "a time is said": [
+        point("Mika muss im März angemeldet sein. Habt ihr das im Blick?"),
+        point("Die Bewerbung muss vor Ostern da sein. Klappt das?"),
+        point("In KW 11 ist Anmeldung. Wer geht hin?"),
+        point("Am 15/3 ist Anmeldung, wer geht?"),
     ],
-    ids=lambda one: f"{one['text'][:40]} {one['monat']} {one['geschenk_fuer']}",
-)
-def test_4_a_point_that_may_not_be_shown_goes_alone(bad: dict[str, Any]) -> None:
-    assert left(bad, point(HOLIDAYS)) == [HOLIDAYS]
+    "a deadline is said": [
+        point("Die Anmeldung endet bald. Wusstet ihr das?"),
+        point("Der Ausweis läuft bald ab. Wer kümmert sich?"),
+        point("Die Frist ist kurz. Wer kümmert sich?"),
+        point("Der Stichtag kommt bald. Wer kümmert sich?"),
+        point("Meldet Mika spätestens zum Schulfest an. Klappt das?"),
+        point("Mika braucht bis zum Schulfest einen Platz. Klappt das?"),
+        point("Es gibt einen Anmeldeschluss. Kennt ihr ihn?"),
+        point("Der Ausweis ist nicht mehr lange gültig. Wer kümmert sich?"),
+    ],
+    "a question says it": [
+        point("Wisst ihr, dass die Anmeldung bald endet?"),
+        point("Wusstet ihr schon von der Anmeldung im März?"),
+        point("Denkt ihr daran, Mika bis März anzumelden?"),
+    ],
+    "Claude says it is a present": [
+        point("Habt ihr schon eine Idee?", gift="ELTERNTEIL_1"),
+        point("Habt ihr schon eine Idee?", gift="unklar"),
+    ],
+    "it sounds like a present": [point("Habt ihr eine Überraschung geplant?", gift="jemand anderes")],
+    "it names a parent": [
+        point("Erika Muster wird vierzig. Wollt ihr das groß machen?"),
+        point("Soll Papa etwas Besonderes bekommen?"),
+    ],
+    "the day of a parent": [point("Wer besorgt etwas zum Muttertag?")],
+    "health": [point("Steht bei Mika wieder eine Impfung an?"), point("Braucht ihr einen Termin bei Dr. Fuchs?")],
+}
 
 
-@pytest.mark.parametrize(
-    "good",
-    [
+@pytest.mark.parametrize("bad", BAD.values(), ids=BAD)
+def test_4_a_point_that_may_not_be_shown_goes_alone(bad: list[dict[str, Any]]) -> None:
+    for one in bad:
+        assert left(one, point(HOLIDAYS)) == [HOLIDAYS], one
+
+
+def test_4_what_looks_like_it_stays() -> None:
+    for good in (
         point(month="2028-07"),
+        point("Was macht ihr " + "x" * 155 + "?"),
         point("Was braucht ihr für den Zoo am 06.02.?"),
         point("Wisst ihr, wann die Anmeldung endet?"),
+        point("Bis wann müsst ihr den Hortplatz für 2028 anmelden?"),
+        point("Läuft Mikas Ausweis vor der Reise im Juli ab?"),
+        point("Ist Mikas Ausweis bis zum Urlaub im Juli noch gültig?"),
+        point("Wisst ihr, ob es für die Anmeldung zur Schule 2028 eine Frist gibt?"),
         point("Wer besorgt das Geschenk für Mika?", gift="jemand anderes"),
         point("Feiert ihr Mikas Geburtstag wieder zu Hause?"),
-    ],
-    ids=lambda one: one["text"][:40],
-)
-def test_4_what_looks_like_it_stays(good: dict[str, Any]) -> None:
-    assert left(good) == [good["text"]]
+    ):
+        assert left(good) == [good["text"]]
+
+
+def test_4_the_month_that_runs_already_is_no_month() -> None:
+    back = {"punkte": [point(month="2027-01")]}
+    assert thinking.read_points(back, GIVEN, NAMES, date(2027, 1, 3)) == ((SCHOOL, None),)
+
+
+def test_4_the_names_of_the_family_count() -> None:
+    names = [Name("person", "Valentin Muster", (), "kind", None), Name("praxis", "Fuchsbau", (), "", None), *NAMES]
+    for text, stays in (
+        ("Welche Schule passt zu Valentin?", 1),
+        ("Was macht ihr am Valentinstag?", 0),
+        ("Wer ruft beim Fuchsbau an?", 0),  # a practice
+    ):
+        assert len(thinking.read_points({"punkte": [point(text)]}, GIVEN, names, date(2027, 1, 3))) == stays, text
 
 
 def test_4_never_more_than_five_and_none_twice() -> None:
@@ -231,13 +283,18 @@ def test_4_never_more_than_five_and_none_twice() -> None:
     ],
     ids=["net", "error", "link", "foreign placeholder", "nothing left"],
 )
-def test_5_the_week_comes_as_ever_and_the_next_sunday_tries_again(live: Live, asked: Claude, answer: Any) -> None:
+def test_5_the_week_comes_as_ever_and_the_next_sunday_tries_again(
+    live: Live, asked: Claude, answer: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     active(live.w.conn, plan(target_on=d("02-11")))
     asked.points = answer
     evening(live, "2027-01-03")
     assert asked.far == ["01-03"] and HEADING not in week(live)
     assert "Quastenflosser" not in week(live) and "Einen Teil" not in week(live)
     assert keep.thoughts(live.w.conn, M1) == ()
+    said = [one.getMessage() for one in caplog.records if one.name == "moss.far_view"]
+    cause = "net" if answer == "net" else "answer" if len(answer) == 2 else "nothing left"
+    assert said == ([] if answer == "error" else [f"far view failed: {cause}"])  # `notify` names the type of an error
     asked.points = [point()]
     evening(live, "2027-01-10")
     assert asked.far == ["01-03", "01-10"] and HEADING in week(live)
@@ -270,6 +327,13 @@ def test_6_a_month_that_comes_twice_has_its_year_and_without_one_it_is_the_next_
     asked.points = [point(HOLIDAYS, None)]
     evening(live, "2027-07-04")
     assert "Dann spreche ich es nächsten Sonntag wieder an." in week(live)
+
+
+def test_6_the_longest_point_keeps_its_question_mark_and_its_month(live: Live, asked: Claude) -> None:
+    asked.points = [point("Was macht ihr " + "x " * 77 + "x?", "2028-02")]
+    assert len(asked.points[0]["text"]) == thinking.MAX_POINT
+    evening(live, "2027-01-03")
+    assert "x?“ (Februar 2028)\n" in week(live)
 
 
 def test_6_who_was_not_reached_on_sunday_gets_it_with_the_next_briefing(live: Live) -> None:

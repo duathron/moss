@@ -417,7 +417,7 @@ COMMANDS = {
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
-    "Regel: …": "",
+    "Regel: …": "Wie heißt eure Regel?",
     "Was weißt du?": "Noch nicht bestätigt: 1 „Sommerfest“",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
@@ -453,7 +453,7 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
             continue
         reply = t.say(command, *([Failed("net")] if command.startswith("plane") else []))
         assert reply.startswith(begins), (command, reply)
-        if "Richtig?" in reply:
+        if "ja oder nein" in reply:  # else the next command would only end this question
             t.say("nein")
     assert "ja oder nein" in rest
 
@@ -471,7 +471,7 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Schreiben: \n"
         "Erinnern: \n"
         "Danach: , oder  (nach 30 Minuten noch einmal)\n"
-        "Merken: , \n"
+        "Merken: . Für immer: \n"
         "Wissen: , , \n"
         "Alles loswerden: \n"
         "Voller Tag: \n"

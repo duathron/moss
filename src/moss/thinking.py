@@ -474,7 +474,7 @@ _DAY_OF_ONE: Final = re.compile(  # with a parent in the same text
     r"(?<!kinder)geburtstag|namenstag|ehrentag|party|feier(?!tag)|fest(?:e[sn]?|s)?\b|jubilaeum|\bgeb \."
     r"|\b(?:wird|werde\w*|wurde\w*) [0-9]|(?<!\bbi)s [1-9][0-9] \.(?! [0-9])"  # "wird 40", "Erikas 40."
 )
-_DAY_OF_BOTH: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentin")
+_DAY_OF_BOTH: Final = re.compile(r"hochzeitstag|jahrestag|kennenlerntag|valentinst")
 _WEDDING: Final = re.compile(r"\whochzeit|\b(?:silbern|golden)\w* hochzeit|hochzeitsjub")  # unless it is that of others
 _DAY_OF_MOTHERS: Final = re.compile(r"muttertag|vatertag|geburtstag (?:von )?(?:der|des|dem|vom) (?:frau|mann)")
 # The marks around a word for a feast: "," any other sign, ";" the end of a sentence, "v" for "von", "d" a number. The
@@ -2442,9 +2442,12 @@ def open_questions(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, toda
     entry = memory.entry(conn, viewer, entry_id)
     if entry is None or entry.status != "active" or not isinstance(entry.content, Plan):
         return ()
+    if not entry.content.questions:
+        return ()
     link = memory.marker(conn, f"extends-{entry_id}")
     original = entry_id if link is None or not link.isdecimal() else int(link)
-    statuses: tuple[memory.Status, ...] = ("active", "done")
+    asks_for_a_day = any(question.startswith(NOT_PLANNED) for question in entry.content.questions)
+    statuses: tuple[memory.Status, ...] = ("active", "done") if asks_for_a_day else ()
     days = {
         step.due_on
         for status in statuses
@@ -3003,37 +3006,44 @@ def think_pick(
 # know is not made private here: it is left away, and nobody is told.
 
 MAX_POINTS: Final = 5
+MAX_POINT: Final = 170  # characters: with its number and its month it fits into one line of the briefing
 FAR_MONTHS: Final = 18
 Point = tuple[str, date | None]  # the question, and the first day of the month in which moss may ask it again
 
 _YEAR_AND_MONTH: Final = re.compile(r"(20[0-9]{2})-(0[1-9]|1[0-2])")
 _SENTENCE_END: Final = re.compile(rf"(?<=[.!?])\s+(?!(?:{_MONTH})(?![^\W\d_]))", re.IGNORECASE)  # not "am 15. März"
 _DEADLINE: Final = re.compile(
-    r"\bende[nt]\b|\bläuft\b.*\bab\b|\bablaufen\b|\babläuft\b|frist(?!ig)|stichtag|spätestens|\bbis zum\b"
-    r"|(?:anmelde|einsende)schluss",
+    r"\bende[nt]\b|\bläuft\b.*\bab\b|\bablaufen\b|\babläuft\b|frist(?!ig)|stichtag|spätestens|\bbis zum\b|gültig"
+    r"|(?:anmelde|einsende)schluss",  # "bis März" is a time and stands in `_WHEN`
     re.IGNORECASE,
 )
 _WHEN: Final = re.compile(
-    rf"\b(?:{_MONTH}|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch|20[0-9]{{2}}|am [0-9]{{1,2}})(?![^\W_])",
+    rf"\b(?:{_MONTH}|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch|20[0-9]{{2}}|am [0-9]{{1,2}}|kw [0-9]{{1,2}}"
+    r"|frühling|frühjahr|sommer|herbst|winter|fasching|karneval|ostern|pfingsten|advent|nikolaus|weihnachten|silvester"
+    r"|nächste[nr]? (?:woche|monat))(?![^\W_])",
+    re.IGNORECASE,
+)
+_CLAIM: Final = re.compile(  # the sentence says something, also if it ends with "?": "Die Anmeldung endet, wer geht?"
+    r"\b(?:dass|daran)\b|\bwusstet ihr\b|^(?:der|die|das|ihr|nur|(?:ab|am|bis|im|in)(?! (?:wann|welche)))\b",
     re.IGNORECASE,
 )
 
 
-@_if_damaged(lambda *_: ())
+@_if_damaged(lambda *_: "memory")
 def far_view(
     conn: sqlite3.Connection, door: claude.Door | None, calendar: Sequence[CalendarEntry], now: int
-) -> tuple[Point, ...]:
-    """Ask Claude, once, and give what both parents may read. Nothing is stored. Empty: the run did not work, or
-    nothing is left of its answer."""
+) -> tuple[Point, ...] | Cause:
+    """Ask Claude, once, and give what both parents may read, or why there is no answer. Nothing is stored."""
     today = _today(now)
     try:
         sheet = _Sheet(conn, "weitblick", None, today)
     except ValueError:
-        return ()
-    _add_family(sheet, conn, calendar, now)
+        return "memory"
+    next_ones = {_key(event.title) for event in _coming(calendar, sheet.names, today)[:MAX_EVENTS]}
+    _add_family(sheet, conn, [one for one in calendar if _key(one.title) in next_ones], now)
     back = sheet.send(door)
     if isinstance(back, str):
-        return ()
+        return back
     sent, answer = back
     return read_points(answer, [sheet.pieces[position].text for position in sent.kept], sheet.names, today)
 
@@ -3041,17 +3051,16 @@ def far_view(
 def read_points(back: Mapping[str, Any], given: Sequence[str], names: Sequence[Name], today: date) -> tuple[Point, ...]:
     """The points of an answer of "weitblick" that stay. `given`: the texts Claude had, before the filter."""
     days = frozenset(day for text in given for day in days_in(text, today))
-    told = {when.casefold() for text in given if _DEADLINE.search(text) for when in _WHEN.findall(text)}
     kept: dict[str, Point] = {}
     for raw in back["punkte"]:
-        text, month = _stored(raw["text"], 200), _far_month(raw["monat"], today)
+        text, month = _stored(raw["text"], MAX_POINT), _far_month(raw["monat"], today)
         if text is None or not text.endswith("?") or (month is None and raw["monat"] is not None):
             continue
-        if not days_in(text, today) <= days or any(_states_deadline(s, told, today) for s in _SENTENCE_END.split(text)):
+        if not days_in(text, today) <= days or any(map(_states_a_time, _SENTENCE_END.split(text))):
             continue
         if _is_health(names, text) or _is_for_a_parent(text, names, raw[_GIFT_FIELD]):
             continue
-        kept.setdefault(text.casefold(), (text, month))
+        kept.setdefault(text.casefold(), (text, None if month == today.replace(day=1) else month))
     return tuple(kept.values())[:MAX_POINTS]
 
 
@@ -3064,23 +3073,19 @@ def _far_month(text: str | None, today: date) -> date | None:
     return date(year, month, 1) if 0 <= ahead <= FAR_MONTHS else None
 
 
-def _states_deadline(sentence: str, told: Collection[str], today: date) -> bool:
-    """A word for a deadline is fine only in a question, and there only without a time of Claude's own: "Wusstet ihr,
-    dass die Anmeldung im März endet?" states it too. A whole day is compared with the texts before."""
-    if _DEADLINE.search(sentence) is None:
-        return False
-    if not sentence.endswith("?"):
-        return True
-    return not days_in(sentence, today) and any(when.casefold() not in told for when in _WHEN.findall(sentence))
+def _states_a_time(sentence: str) -> bool:
+    """moss knows no deadline, and Claude makes them up. So nothing is said about a time, it is only asked."""
+    is_said = not sentence.endswith("?") or _CLAIM.search(sentence) is not None
+    return is_said and (_DEADLINE.search(sentence) or _WHEN.search(sentence)) is not None
 
 
 def _is_for_a_parent(text: str, names: Sequence[Name], claim: str) -> bool:
-    """Can it be about a present or a surprise for a parent? Also if it only names a parent's own day: in the week too
-    only the other parent hears of that."""
+    """Can it be about a present or a surprise for a parent? Whatever names a parent or a parent's own day can."""
     if claimed_gift([text], names, claim) is not None or gift_for([text], names) is not None:
         return True
     reader = _Reader(names)
-    return _whose_day(reader, [reader.read(text, letter=True)]) is not None  # as in a letter "bei euch" is no parent
+    read = reader.read(text, letter=True)  # as in a letter "bei euch" is no parent
+    return "P" in read.kinds or _whose_day(reader, [read]) is not None
 
 
 # ---- writing one text ------------------------------------------------------------------------------------------------

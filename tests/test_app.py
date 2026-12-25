@@ -44,7 +44,7 @@ def test_help_text_exact() -> None:
         "Schreiben: vorbereiten 14: Einladung\n"
         "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
         "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
-        "Merken: Papiermüll jeden Mittwoch, Regel: …\n"
+        "Merken: Papiermüll jeden Mittwoch. Für immer: Regel: …\n"
         "Wissen: Was weißt du?, Vergiss …, Fragen\n"
         "Alles loswerden: Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk\n"
         "Voller Tag: Land unter\n"

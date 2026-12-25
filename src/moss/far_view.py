@@ -4,6 +4,7 @@
 left as an offer to both parents. It goes away by itself unless one of them writes `behalte`.
 """
 
+import logging
 import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
@@ -13,7 +14,9 @@ from moss import keep, memory
 from moss.briefing import Line, Part
 from moss.cli_text import quote
 from moss.lookahead import Calendar, shared_calendar
-from moss.thinking import _MONTHS, Point
+from moss.thinking import _MONTHS, Cause, Point
+
+log = logging.getLogger(__name__)
 
 KEPT: Final = timedelta(days=13)  # an offer that is older goes with the next outlook: on the second Sunday after it
 HEADING: Final = "Der weite Blick auf die nächsten anderthalb Jahre. Ihr müsst jetzt nichts tun:"
@@ -22,16 +25,18 @@ CLOSING: Final = "Aufheben: behalte {number}. Dann spreche ich es {when} wieder 
 
 def look(
     conn: sqlite3.Connection,
-    think: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point]],
+    think: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point] | Cause],
     today: date,
     now: int,
 ) -> None:
     """One call. Only a run that leaves something for the parents counts, else the next Sunday tries again."""
     points = think(conn, shared_calendar(conn, today), now)
-    if points:
-        with memory._transaction(conn):
-            keep.offer_points(conn, points, now)
-            memory.set_marker(conn, "far", today.isoformat())
+    if isinstance(points, str) or not points:
+        log.warning("far view failed: %s", points or "nothing left")
+        return
+    with memory._transaction(conn):
+        keep.offer_points(conn, points, now)
+        memory.set_marker(conn, "far", today.isoformat())
 
 
 def _month(month: date, today: date) -> str:

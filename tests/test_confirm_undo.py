@@ -82,7 +82,7 @@ def test_waiting_and_a_block_without_an_error_only_read(w: World, asked: bool) -
     w.reader.execute("BEGIN IMMEDIATE")
     seen = statements(w, act)
     w.reader.execute("ROLLBACK")
-    assert len(seen) == 4 and all(sql.startswith("SELECT ") for sql in seen)
+    assert len(seen) == 6 and all(sql.startswith("SELECT ") for sql in seen)
 
 
 def test_waiting_question_reads_every_field_as_take_question_does(w: World) -> None:

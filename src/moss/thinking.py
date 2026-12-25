@@ -24,6 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from string import ascii_lowercase
 from typing import Any, Final, Literal
 
 from moss import auth, claude, family, leakcheck, memory, privacy, scheduler
@@ -2304,6 +2305,8 @@ def refine(
             return counts
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
+    # an answer about a present must leave no trace in what the other parent reads
+    is_told_to_both = not private and not thought.is_secret and gift_for(answers, sheet.names) is None
     if unjudged:  # the parent may have written a present into it meanwhile
         private = thought.gift is not None or gift_for(texts, sheet.names) is not None
         old = again if private else None
@@ -2323,9 +2326,11 @@ def refine(
             and _same_parts(before, thought.plan)
             or not (thought.plan.steps or thought.plan.questions)
         ):
-            if old is not None and not thought.plan.steps and not thought.plan.questions:
-                with memory._transaction(conn):  # its questions are answered, and there was nothing else in it
+            with memory._transaction(conn):
+                if old is not None and not thought.plan.steps and not thought.plan.questions:
+                    # its questions are answered, and there was nothing else in it
                     memory._supersede(conn, old.id, running.original.id)
+                _settle(conn, asked_by, running, settled, is_told_to_both)
             return counts
     else:
         thought, kept = _with_old_steps(thought, plan, replaced, named, today, private)
@@ -2357,6 +2362,8 @@ def refine(
         )
         _mark_plans(conn, sheet, back, result)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
+        if running is not None and result.cause in (None, "nothing"):
+            _settle(conn, asked_by, running, settled, is_told_to_both and not result.is_secret)
     if result.cause in (None, "nothing"):
         result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
     if result.cause is None and result.number is None and not entry.private and running is None:
@@ -2416,6 +2423,42 @@ def _running(conn: sqlite3.Connection, entry: Entry, viewer: Viewer, now: int) -
     ]
     confirmed = tuple(e for e in parts if e.status != "proposed")
     return _Running(original, confirmed, next((e for e in parts if memory.is_open(e, now)), None))
+
+
+def _settle(
+    conn: sqlite3.Connection, writer: int, running: _Running, settled: Collection[str], is_told_to_both: bool
+) -> None:
+    """These questions are answered. In what both parents read only if the answer may be known to both."""
+    numbers = [e.id for e in running.entries if e.private or is_told_to_both]
+    memory.settle_questions(conn, writer, numbers, settled)
+
+
+def open_questions(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, today: date) -> tuple[tuple[str, str], ...]:
+    """Letter and text of what a running plan, or something that extends it, still asks. A letter never moves.
+
+    The question about a day without a step goes when the day is over or a step that this reader sees has it.
+    """
+    entry = memory.entry(conn, viewer, entry_id)
+    if entry is None or entry.status != "active" or not isinstance(entry.content, Plan):
+        return ()
+    link = memory.marker(conn, f"extends-{entry_id}")
+    original = entry_id if link is None or not link.isdecimal() else int(link)
+    statuses: tuple[memory.Status, ...] = ("active", "done")
+    days = {
+        step.due_on
+        for status in statuses
+        for e in memory.entries(conn, viewer, "plan", status)
+        if e.id == original or memory.marker(conn, f"extends-{e.id}") == str(original)
+        if isinstance(e.content, Plan)
+        for step in e.content.steps
+        if step.status != "dropped"
+    }
+    settled = memory.settled(conn, viewer, entry_id)
+    return tuple(
+        (letter, question)
+        for place, (letter, question) in enumerate(zip(ascii_lowercase, entry.content.questions, strict=False))
+        if place not in settled and _still_open([question], (), days, today)
+    )
 
 
 def _unchanged(plan: Plan, settled: Collection[str], missing: tuple[date, ...], is_secret: bool) -> Thought:

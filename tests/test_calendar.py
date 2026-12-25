@@ -782,8 +782,8 @@ def test_the_output_of_a_run_has_numbers_only(family: Family) -> None:
     assert MADE_UP not in repr(Appointment(date(2027, 2, 22), MADE_UP))
 
 
-def test_only_half_a_year_back_and_eight_weeks_ahead(family: Family) -> None:
+def test_only_half_a_year_back_and_eighteen_months_ahead(family: Family) -> None:
     days = (("2026-08-21", "2026-08-22"), ("2026-08-22", "2026-08-23"))
-    days += (("2027-04-18", "2027-04-19"), ("2027-04-19", "2027-04-20"))
+    days += (("2028-08-22", "2028-08-23"), ("2028-08-23", "2028-08-24"))
     family.have(familie=(None, [whole("Kurs", *pair) for pair in days]))
-    assert [row[0] for row in family.rows()] == ["2026-08-22", "2027-04-18"]
+    assert [row[0] for row in family.rows()] == ["2026-08-22", "2028-08-22"]

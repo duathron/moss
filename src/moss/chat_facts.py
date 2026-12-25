@@ -1858,6 +1858,11 @@ def claim(
     return chat_family.claim(conn, member_id, text, now)
 
 
+def tell_rule(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:
+    """A rule of the family, without the word in front: remembered like "Merke dir: ...", for both parents to read."""
+    return chat_family.tell_rule(conn, member_id, text, now)
+
+
 def handle(
     conn: sqlite3.Connection,
     member_id: int,

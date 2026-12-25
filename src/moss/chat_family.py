@@ -695,6 +695,25 @@ def _enter(
     return "\n".join(lines)
 
 
+def tell_rule(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:
+    """Store a circumstance that is a rule, and ask for the yes. One that is known already becomes a rule at once."""
+    found = chat_facts._circumstance(text)
+    if isinstance(found, chat_facts.Hint):
+        return _tell(conn, member_id, found, now)
+    try:
+        with memory._transaction(conn):
+            numbers, _, _ = _store(conn, member_id, found, text, now, None)
+            [entry] = _same(conn, member_id, found.contents[0], False, now)
+            memory.set_marker(conn, f"rule-{entry.id}", "1")
+    except EntryError:
+        return _tell(conn, member_id, chat_facts._sentence_hint("note"), now)
+    if entry.id not in numbers:
+        return cli_text.RULE_KNOWN_TEXT
+    _confirm(conn, member_id, entry, now, answers=False)
+    note = cli_text.NEVER_SENT_NOTE if entry.health else ""
+    return cli_text.NEW_RULE_TEXT.format(text=cli_text.quote(memory.label(entry.content)), note=note)
+
+
 def _for_animal(content: Any, name: str) -> Any:
     """ "40 Dosen, 2 am Tag" does not say whose food it is, and two animals must not share one stock."""
     if not isinstance(content, Stock) or not content.label.startswith("Futter") or not name:

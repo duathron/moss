@@ -7,17 +7,18 @@
 - No value of these types shows its content in `repr`, no error names it, and nothing here logs.
 """
 
+import json
 import re
 import sqlite3
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import astuple, dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
 from moss import leakcheck, privacy, scheduler
-from moss.store import LAST_REMINDER, SCRUB_DUE, last_reminder
+from moss.store import LAST_REMINDER, _mark_scrub, last_reminder
 from moss.store import scrub as scrub
 from moss.visible import plain
 
@@ -37,12 +38,15 @@ _ENTRY_MARKERS: Final = {
     # `WAITS_ALONE`: at a word of an order that moss has asked about, and at the plan of the order
     "guessed-{}": True,
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
+    "rule-{}": True,  # this circumstance is a rule of the family
+    "quiet-*-{}": True,  # this parent wants no questions about the plan
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
 _OTHER_MARKERS: Final = (
     *("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*"),
     *("visits-*", "told-*-*", "last-*", "owed-*", LAST_REMINDER),
+    *("far-tried", "far"),  # the last try of the far view, and the last one that worked
 )
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -71,9 +75,10 @@ Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
-Action = Literal["activate", "forget"] | StepAction
+GatheredKind = Literal["thoughts", "later", "away", "care", "forget"]
+Action = Literal["activate", "forget"] | StepAction | GatheredKind
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
-Mark = Literal["shown", "asked", "announced", "told"]
+Mark = Literal["shown", "asked", "announced", "told", "quiet"]
 
 
 class EntryError(Exception):
@@ -195,9 +200,102 @@ class OwnReminder:
     done: bool
 
 
+# ---- one yes for several things (part W6-0) ----
+# What such a question is about: numbers, days and fixed words. Text only where this parent has just typed it. Each part
+# also holds what the list was based on, so that `keep.carry_out` can leave alone what has changed before the yes.
+
+
+@dataclass(frozen=True, repr=False)
+class PutOff:
+    """A step that gets another day and stays a suggestion. `target_on`: `last_day` of its plan."""
+
+    step_id: int
+    due_on: date
+    new_on: date
+    owner: Owner
+    member_id: int | None
+    target_on: date
+
+
+@dataclass(frozen=True, repr=False)
+class Give:
+    """A step of the one who travels, to be offered to the other parent `to`."""
+
+    step_id: int
+    due_on: date
+    due_fixed: bool
+    target_on: date
+    to: int
+
+
+@dataclass(frozen=True, repr=False)
+class Journey:
+    first_on: date
+    last_on: date
+    moves: tuple[PutOff, ...] = ()
+    offers: tuple[Give, ...] = ()
+
+
+@dataclass(frozen=True, repr=False)
+class Section:
+    """Closed from the first to the last day; `who` is there then, None: nobody yet."""
+
+    first_on: date
+    last_on: date
+    who: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Closing:
+    """An institution as it was typed. Each section becomes a closure with a number of its own."""
+
+    name: str
+    sections: tuple[Section, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class Covering:
+    """Who is there on a day of a closure that is stored already (None: open again), instead of the row `cover_id`."""
+
+    closure_id: int
+    day: date
+    who: str | None
+    cover_id: int | None
+
+
+@dataclass(frozen=True, repr=False)
+class Care:
+    closings: tuple[Closing, ...] = ()
+    days: tuple[Covering, ...] = ()
+
+
+@dataclass(frozen=True, repr=False)
+class Gone:
+    what: Literal["thought", "absence", "closure"]
+    number: int
+
+
+@dataclass(frozen=True, repr=False)
+class Gathered:
+    """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was."""
+
+    kind: GatheredKind
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | None
+
+
+_GATHERED: Final[dict[str, Any]] = {
+    "thoughts": tuple[str, ...],
+    "later": tuple[PutOff, ...],
+    "away": Journey,
+    "care": Care,
+    "forget": Gone,
+}
+
+
 @dataclass(frozen=True, repr=False)
 class Question:
-    """The one short question a member can answer with a bare `ja` or `nein`."""
+    """The one short question a member can answer with a bare `ja` or `nein`. With `gathered` it has no other target,
+    and `action` is its kind."""
 
     action: Action
     asked_at: int
@@ -207,6 +305,7 @@ class Question:
     due_on: date | None = None
     owner: Owner | None = None
     assignee: int | None = None
+    gathered: Gathered | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -343,10 +442,13 @@ def _may_own(conn: sqlite3.Connection, owner: Owner, member_id: int | None, priv
 
 
 def _next_number(conn: sqlite3.Connection) -> int:
-    """Steps and entries share one row of numbers: both stand in one message, and `ja 3` must not decide about something
-    else than the 3 that is printed. One above the highest ever given, also if that one is deleted. Call it inside the
-    transaction of the INSERT."""
-    row = conn.execute("SELECT coalesce(max(seq), 0) + 1 FROM sqlite_sequence WHERE name IN ('entry', 'step')")
+    """Everything with a printed number shares one row of them: all stand in one message, and `ja 3` must not decide
+    about something else than the 3 that is printed. One above the highest ever given, also if that one is deleted. Call
+    it inside the transaction of the INSERT."""
+    row = conn.execute(
+        "SELECT coalesce(max(seq), 0) + 1 FROM sqlite_sequence "
+        "WHERE name IN ('entry', 'step', 'thought', 'absence', 'closure')"
+    )
     return int(row.fetchone()[0])
 
 
@@ -650,6 +752,8 @@ def _share_word(conn: sqlite3.Connection, member_id: int, number: int) -> None:
 
 def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
+    _keep_values(conn, old, new)
+    conn.execute("UPDATE rule_offer SET entry_id = ? WHERE entry_id = ?", (new, old))
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
     conn.execute("UPDATE word SET source_entry = ? WHERE source_entry = ?", (new, old))
     for form in (form for form, moves in _ENTRY_MARKERS.items() if moves):
@@ -664,6 +768,34 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
     conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     _delete(conn, [old], new)
+
+
+# The count of a stock and the sizes of a person that a new entry changes.
+_PAST_VALUES: Final = (
+    "INSERT OR IGNORE INTO past_value SELECT n.entry_id, 'stock', o.amount, o.counted_on "
+    "FROM stock o JOIN stock n ON n.entry_id = :new JOIN entry e ON e.id = o.entry_id "
+    "WHERE o.entry_id = :old AND e.status = 'active' AND o.amount IS NOT NULL "
+    "AND (o.amount IS NOT n.amount OR o.counted_on IS NOT n.counted_on)",
+    "INSERT OR IGNORE INTO past_value SELECT n.entry_id, 'foot_length', o.foot_length_mm, o.measured_on "
+    "FROM fact o JOIN fact n ON n.entry_id = :new JOIN entry e ON e.id = o.entry_id "
+    "WHERE o.entry_id = :old AND e.status = 'active' AND o.foot_length_mm IS NOT NULL "
+    "AND (o.foot_length_mm IS NOT n.foot_length_mm OR o.measured_on IS NOT n.measured_on)",
+    "INSERT OR IGNORE INTO past_value SELECT n.entry_id, 'foot_width', o.foot_width_mm, o.measured_on "
+    "FROM fact o JOIN fact n ON n.entry_id = :new JOIN entry e ON e.id = o.entry_id "
+    "WHERE o.entry_id = :old AND e.status = 'active' AND o.foot_width_mm IS NOT NULL "
+    "AND (o.foot_width_mm IS NOT n.foot_width_mm OR o.measured_on IS NOT n.measured_on)",
+    "INSERT OR IGNORE INTO past_value SELECT n.entry_id, 'shoe', o.shoe_size, o.measured_on "
+    "FROM fact o JOIN fact n ON n.entry_id = :new JOIN entry e ON e.id = o.entry_id "
+    "WHERE o.entry_id = :old AND e.status = 'active' AND o.shoe_size IS NOT NULL "
+    "AND (o.shoe_size IS NOT n.shoe_size OR o.measured_on IS NOT n.measured_on)",
+)
+
+
+def _keep_values(conn: sqlite3.Connection, old: int, new: int) -> None:
+    """What was measured before stays, with its day. Only what was valid: not the typing error in a proposal."""
+    conn.execute("UPDATE OR IGNORE past_value SET entry_id = ? WHERE entry_id = ?", (new, old))
+    for statement in _PAST_VALUES:
+        conn.execute(statement, {"old": old, "new": new})
 
 
 def _goes_with(
@@ -730,6 +862,8 @@ def _delete(conn: sqlite3.Connection, tops: Iterable[int], new: int | None = Non
         conn.execute("UPDATE word SET source_entry = NULL WHERE source_entry = ?", (number,))
     for number in going:
         _pass_on(conn, number)
+        if conn.execute("UPDATE rule_offer SET entry_id = NULL WHERE entry_id = ?", (number,)).rowcount:
+            _mark_scrub(conn)  # the text of an offered rule goes for good, whoever deletes it
         for form in _ENTRY_MARKERS:
             conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (form.format(number),))
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
@@ -781,6 +915,7 @@ def activate(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) 
         )
         if found.replaces is not None:
             _supersede(conn, found.replaces, entry_id)
+        conn.execute("UPDATE rule_offer SET accepted = 1 WHERE entry_id = ?", (entry_id,))
         return Decision("activated", found.kind, label(content))
 
 
@@ -884,6 +1019,7 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry) -> list[int]:
 
     - A shared U or J check-up of a child: all shared copies of the same check-up.
     - A child: all its shared check-ups and the words of its name. Any other name: only the words.
+    - A plan: a rule that moss has offered because of it and that has no yes. One with a yes stays.
     """
     content, tops = found.content, [found.id]
     if forget_key(found) is not None and isinstance(content, Plan) and content.about is not None:
@@ -891,6 +1027,13 @@ def _going(conn: sqlite3.Connection, member_id: int, found: Entry) -> list[int]:
     people = _chain(conn, [found.id])
     if isinstance(content, Fact) and content.role == "child":
         tops += [n for person in people for n, _ in _shared_checkups(conn, person)]
+    for number in tuple(tops):
+        offered = conn.execute(
+            "SELECT DISTINCT o.entry_id FROM rule_offer o JOIN step s ON s.id = o.step_id "
+            "JOIN entry e ON e.id = o.entry_id WHERE s.entry_id = ? AND e.status = 'proposed'",
+            (number,),
+        )
+        tops += [n for (n,) in offered.fetchall()]
     return tops + _same_words(conn, member_id, people)
 
 
@@ -952,12 +1095,7 @@ def forget(
             [(highest,)] = conn.execute("SELECT max(id) FROM reminder").fetchall()
             set_marker(conn, LAST_REMINDER, str(max(highest, last_reminder(conn))))
             conn.execute("DELETE FROM reminder WHERE member_id = ? AND text = ?", who)
-        # a new value every time: `scrub` removes only the mark it has read (random: a counter would start again)
-        conn.execute(
-            "INSERT INTO app_meta (key, value) VALUES (?, CAST(abs(random() / 2) AS TEXT)) "
-            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            (SCRUB_DUE,),
-        )
+        _mark_scrub(conn)
         return True
 
 
@@ -994,6 +1132,11 @@ def _is_past(day: date | None, now: int) -> bool:
     return day is not None and day < datetime.fromtimestamp(now, scheduler.TZ).date()
 
 
+def last_day(plan: Plan) -> date:
+    """The day of the plan, for one that takes several days the last of them: nothing is put off beyond it."""
+    return plan.target_on if plan.end_on is None else plan.end_on
+
+
 def change_step(
     conn: sqlite3.Connection,
     actor: int,
@@ -1004,31 +1147,78 @@ def change_step(
     due_on: date | None = None,
     owner: Owner | None = None,
     assignee: int | None = None,
+    put_off: bool = False,
 ) -> StepResult:
-    """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept."""
+    """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept.
+
+    `put_off`, only with "move": nobody has named the new day, so a suggestion stays one and a deadline stays one.
+    """
     new_day = _day(due_on)
     with _transaction(conn):
         found = find_step(conn, actor, step_id)
         if found is None:
             return StepResult("unknown")
         head, plan, step = found
-        if not _step_can(conn, head, step, action, due_on, owner, assignee):
+        if not _step_can(conn, head, step, action, due_on, owner, assignee) or (put_off and action != "move"):
             return StepResult("refused")
         if _is_past(due_on, now):
             return StepResult("past")
+        conn.execute(
+            "DELETE FROM step_offer WHERE step_id = ?", (step_id,)
+        )  # whatever happens to it, the offer is over
         if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
             conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
-        if action == "move":  # a person named the day
-            conn.execute("UPDATE step SET due_on = ?, due_fixed = 1 WHERE id = ?", (new_day, step_id))
+        if action == "move":
+            fixed = step.due_fixed if put_off else True  # a person named the day
+            conn.execute("UPDATE step SET due_on = ?, due_fixed = ? WHERE id = ?", (new_day, fixed, step_id))
+            if due_on != step.due_on:
+                _note_event(conn, step, "put_off" if put_off else "moved", new_day, now)
         elif action == "assign":
             conn.execute("UPDATE step SET owner = ?, member_id = ? WHERE id = ?", (owner, assignee, step_id))
         else:
             status = "done" if action == "done" else "dropped"
             conn.execute("UPDATE step SET status = ? WHERE id = ?", (status, step_id))
+            _note_event(conn, step, status, None, now)
             if not any(s.status == "open" for s in plan.steps if s.id != step_id):
                 conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (now, head.id))
                 return StepResult("finished", step.text, plan.title)
         return StepResult("changed", step.text, plan.title)
+
+
+def _note_event(conn: sqlite3.Connection, step: Step, kind: str, new_day: str | None, now: int) -> None:
+    today = datetime.fromtimestamp(now, scheduler.TZ).date()
+    conn.execute(
+        "INSERT INTO step_event (step_id, kind, old_on, new_on, day) VALUES (?, ?, ?, ?, ?)",
+        (step.id, kind, _day(step.due_on), new_day, _day(today)),
+    )
+
+
+def settle_questions(conn: sqlite3.Connection, actor: int, entry_ids: Iterable[int], texts: Collection[str]) -> None:
+    """These questions of running plans are answered. They keep their place, so no letter moves."""
+    with _transaction(conn):
+        for number in entry_ids:
+            found = entry(conn, actor, number)
+            if found is None or found.status != "active" or not isinstance(found.content, Plan):
+                continue
+            for place, text in enumerate(found.content.questions):
+                if text in texts:
+                    conn.execute("INSERT OR IGNORE INTO settled_question VALUES (?, ?)", (number, place))
+
+
+def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozenset[int]:
+    """The places of the answered questions of this plan, 0 for a)."""
+    if entry(conn, viewer, entry_id) is None:
+        return frozenset()
+    return frozenset(n for (n,) in conn.execute("SELECT place FROM settled_question WHERE entry_id = ?", (entry_id,)))
+
+
+def rules(conn: sqlite3.Connection, viewer: Viewer) -> frozenset[int]:
+    """The circumstances that are rules of the family, also those that still wait for a yes."""
+    numbers = [
+        int(key.removeprefix("rule-")) for (key,) in conn.execute("SELECT key FROM app_meta WHERE key GLOB 'rule-*'")
+    ]
+    found = [entry(conn, viewer, number) for number in numbers]
+    return frozenset(e.id for e in found if e is not None and e.status in ("proposed", "active"))
 
 
 def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, health: bool) -> bool:
@@ -1059,10 +1249,13 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
     """Store the member's one short question, instead of an older one.
 
     False for a target this person does not have, and for an action that does not fit the target, the values or the day.
+    What is gathered is checked for its form only: `keep.carry_out` looks at each target when the yes comes.
     """
     q = question
-    if not _fits(q, Question) or [q.entry_id, q.step_id, q.reminder_id].count(None) != 2:
+    if not _fits(q, Question) or [q.entry_id, q.step_id, q.reminder_id, q.gathered].count(None) != 3:
         return False
+    if q.gathered is not None:
+        return _put_gathered(conn, member_id, q, q.gathered)
     with _transaction(conn):
         if q.step_id is not None:
             at = find_step(conn, member_id, q.step_id)
@@ -1078,7 +1271,7 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
                 return False
         elif q.action != "forget" or q.reminder_id not in {r.id for r in own_reminders(conn, member_id)}:
             return False
-        conn.execute("DELETE FROM question WHERE member_id = ?", (member_id,))
+        _drop_questions(conn, member_id)
         conn.execute(
             "INSERT INTO question (member_id, action, entry_id, step_id, reminder_id, new_due, new_owner, new_member, "
             "asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1097,8 +1290,90 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
         return True
 
 
+def _drop_questions(conn: sqlite3.Connection, member_id: int) -> None:
+    conn.execute("DELETE FROM question WHERE member_id = ?", (member_id,))
+    conn.execute("DELETE FROM gathered WHERE member_id = ?", (member_id,))
+
+
+def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, gathered: Gathered) -> bool:
+    content = gathered.content
+    if question.action != gathered.kind or (question.due_on, question.owner, question.assignee) != (None, None, None):
+        return False
+    if content is not None:
+        if not _fits(content, _GATHERED[gathered.kind]) or not content:
+            return False
+        try:
+            content = _in_form(content)
+        except EntryError:
+            return False
+    # `astuple` goes all the way down: lists of lists of numbers, days and words
+    stored = (
+        None
+        if content is None
+        else json.dumps(astuple(replace(gathered, content=content))[1], default=date.isoformat, ensure_ascii=False)
+    )
+    with _transaction(conn):
+        _drop_questions(conn, member_id)
+        conn.execute(
+            "INSERT INTO gathered (member_id, kind, asked_at, content) VALUES (?, ?, ?, ?)",
+            (member_id, gathered.kind, question.asked_at, stored),
+        )
+    return True
+
+
+def _in_form(content: Any) -> Any:
+    """The same with its texts as they are stored later, and so as they are shown. `EntryError`: one does not fit."""
+    if isinstance(content, tuple) and isinstance(content[0], str):
+        return tuple(_text(text, 200) for text in content)
+    if not isinstance(content, Care):
+        return content
+
+    def who(text: str | None) -> str | None:
+        return None if text is None else _text(text, 60)
+
+    closings = tuple(
+        Closing(_text(one.name, 100), tuple(replace(s, who=who(s.who)) for s in one.sections))
+        for one in content.closings
+    )
+    return Care(closings, tuple(replace(day, who=who(day.who)) for day in content.days))
+
+
+def _unpacked(value: Any, hint: Any) -> Any:
+    """What `astuple` and `json` have made of a value of this type, as it was."""
+    parts = get_args(hint)
+    if get_origin(hint) in (Union, UnionType):
+        return None if value is None else _unpacked(value, parts[0])
+    if get_origin(hint) is tuple:
+        return tuple(_unpacked(one, parts[0]) for one in value)
+    if is_dataclass(hint) and isinstance(hint, type):
+        hints = get_type_hints(hint)
+        return hint(*(_unpacked(one, hints[f.name]) for one, f in zip(value, fields(hint), strict=True)))
+    return date.fromisoformat(value) if hint is date else value
+
+
+def _to_gathered(row: tuple[Any, ...]) -> Question:
+    """A damaged content reads like one whose time is over: no yes reaches it, and no message fails because of it."""
+    kind, asked_at, stored = row
+    content = None
+    if stored is not None:
+        with suppress(ValueError, TypeError, RecursionError):
+            read = _unpacked(json.loads(stored), _GATHERED[kind])
+            content = read if _fits(read, _GATHERED[kind]) else None
+    return Question(kind, asked_at, gathered=Gathered(kind, content))
+
+
+def clear_gathered(conn: sqlite3.Connection, before: int) -> None:
+    """Nobody can say yes to these any more, so what they are about goes. That there was one stays, for a late yes."""
+    conn.execute("UPDATE gathered SET content = NULL WHERE content IS NOT NULL AND asked_at < ?", (before,))
+
+
 def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
     """Read and consume the member's question."""
+    several = conn.execute(
+        "DELETE FROM gathered WHERE member_id = ? RETURNING kind, asked_at, content", (member_id,)
+    ).fetchall()
+    if several:
+        return _to_gathered(several[0])
     rows = conn.execute(
         "DELETE FROM question WHERE member_id = ? RETURNING action, asked_at, entry_id, step_id, reminder_id, "
         "new_due, new_owner, new_member",
@@ -1109,6 +1384,9 @@ def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
 
 def waiting_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
     """Read the member's question and leave it where it is."""
+    several = conn.execute("SELECT kind, asked_at, content FROM gathered WHERE member_id = ?", (member_id,)).fetchone()
+    if several is not None:
+        return _to_gathered(several)
     row = conn.execute(
         "SELECT action, asked_at, entry_id, step_id, reminder_id, new_due, new_owner, new_member "
         "FROM question WHERE member_id = ?",

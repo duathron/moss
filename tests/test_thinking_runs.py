@@ -853,7 +853,8 @@ def test_f26_an_answered_question_leaves_the_open_extension(conn: sqlite3.Connec
     first = extension(conn, fake, number, EATING, fragen=asked)
     before = dump(conn)
     fake.answers = [settle("Wer geht mit?"), settle("Wer geht mit?", "Wo essen wir?", fragen=[question()])]
-    assert refine(conn, number, "Zu dritt.") == Result("nothing", settled=1) and dump(conn) == before
+    assert refine(conn, number, "Zu dritt.") == Result("nothing", settled=1)
+    assert [line for line in dump(conn) if "settled_question" not in line or line.startswith("CREATE")] == before
     result = refine(conn, first, "Zu dritt, beim Griechen.")
     assert result.settled == 2 and content(conn, result.number).questions == ("Wo parken wir?",)
     assert texts(conn, result.number) == ["Abendessen buchen"] and proposals(conn) == 1

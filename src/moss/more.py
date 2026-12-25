@@ -1,0 +1,174 @@
+"""The order in which the parts of wave 6 are asked, and nothing else (part W6-0).
+
+- `first` and `last` are called by `chat`: before `chat_plans.claim`, and after everything the code knows by itself.
+- `weekly` and `daily` gather the new blocks of a briefing. A block that fails is left out, and the briefing says so. A
+  week never gets more than `MOST_LINES` new lines: what does not fit is not noted as shown and comes a week later.
+"""
+
+import logging
+import sqlite3
+from collections.abc import Callable, Sequence
+from datetime import date, datetime
+from typing import Final
+
+from moss import (
+    chat_ask,
+    chat_away,
+    chat_care,
+    chat_head,
+    chat_known,
+    chat_load,
+    chat_open,
+    chat_plans,
+    chat_rules,
+    confirm,
+    far_view,
+    memory,
+)
+from moss.brain import Engine
+from moss.briefing import Extra, Line, Part
+from moss.cli_text import GATHERED_TEXT, NOT_TOUCHED_TEXT
+from moss.keep import Done
+from moss.scheduler import TZ
+
+log = logging.getLogger(__name__)
+
+MOST_LINES: Final = 14  # new ones in a weekly briefing, all blocks with their headings together
+MOST_CHARS: Final = 199  # in one of these lines
+FAILED_TEXT: Final = "Einen Teil konnte ich nicht lesen."
+
+_FRONT: Final = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open)
+_ANSWERS: Final = {
+    "thoughts": chat_head,
+    "later": chat_load,
+    "away": chat_away,
+    "care": chat_care,
+    "forget": chat_known,
+}
+
+
+# ---- a message ---------------------------------------------------------------------------------------------------
+
+
+def first(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """Before `chat_plans.claim`, with the same meaning."""
+    for part in _FRONT:
+        reply = part.claim(conn, member_id, text, now, engine, send_now)
+        if reply is not None:
+            if confirm.gathers(conn, member_id):  # else "lieber nicht" would be an answer to a plan
+                chat_plans.end_talk(member_id)
+            return reply
+    return None
+
+
+def last(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """After everything else that the code knows by itself, before the parser and Claude."""
+    return chat_ask.claim(conn, member_id, text, now, engine, send_now)
+
+
+def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
+    """The reply after the yes to several things. What was left alone is named here, for every kind."""
+    lines = [_ANSWERS[done.kind].answered(conn, member_id, done, now) or GATHERED_TEXT]
+    if done.left:
+        today = datetime.fromtimestamp(now, TZ).date()
+        names = [chat_plans.day_words(one, today) if isinstance(one, date) else str(one) for one in done.left]
+        lines.append(NOT_TOUCHED_TEXT.format(left=", ".join(names)))
+    return "\n".join(lines)
+
+
+# ---- a briefing --------------------------------------------------------------------------------------------------
+
+
+class _Blocks:
+    """Reads the blocks one by one. The log gets only the type of an error."""
+
+    def __init__(self) -> None:
+        self.parts: list[Part] = []
+        self.has_failed = False
+
+    def read(self, part: Callable[[], Part | None]) -> bool:
+        """Did it have something to say?"""
+        try:
+            found = part()
+        except Exception as exc:
+            log.warning("part of a briefing failed: %s", type(exc).__name__)
+            self.has_failed = True
+            return False
+        if found is None or not (found.lines or found.closing):
+            return False
+        self.parts.append(found)
+        return True
+
+
+def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Extra:
+    blocks = _Blocks()
+    blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_care.weekly(conn, member_id, today, now))
+    if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else these two wait for a week
+        blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
+        blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now))
+    room = MOST_LINES - blocks.has_failed
+    fitting = []
+    for part in blocks.parts:
+        around = (part.heading is not None) + (part.closing is not None)
+        lines = part.lines[: max(room - around, 0)]
+        if around > room or (part.lines and not lines):
+            continue
+        room -= around + len(lines)
+        fitting.append(
+            Part(
+                None if part.heading is None else _short(part.heading),
+                tuple(Line(_short(line.text), line.number) for line in lines),
+                None if part.closing is None else _short(part.closing),
+                part.sends,
+                part.sent,
+            )
+        )
+    return _extra(conn, fitting, blocks.has_failed)
+
+
+def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
+    blocks = _Blocks()
+    blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
+    return _extra(conn, blocks.parts, blocks.has_failed)
+
+
+def _short(text: str) -> str:
+    """One line. A long one ends with "…", and a title that is cut there is closed again."""
+    line = " ".join(text.split())
+    if len(line) <= MOST_CHARS:
+        return line
+    cut = f"{line[: MOST_CHARS - 2]}…"
+    return cut + ("“" if cut.count("„") > cut.count("“") else "")
+
+
+def _extra(conn: sqlite3.Connection, parts: Sequence[Part], has_failed: bool) -> Extra:
+    def sent() -> None:
+        for part in parts:
+            try:
+                with memory._transaction(conn):
+                    part.sent(tuple(line.number for line in part.lines if line.number is not None))
+            except Exception as exc:
+                if not conn.in_transaction:  # SQLite itself has undone everything, also what the caller has noted
+                    raise
+                log.warning("part of a briefing not noted: %s", type(exc).__name__)
+
+    texts = [
+        "\n".join([*filter(None, (part.heading,)), *(line.text for line in part.lines), *filter(None, (part.closing,))])
+        for part in parts
+    ]
+    return Extra((*texts, *((FAILED_TEXT,) if has_failed else ())), any(part.sends for part in parts), sent)

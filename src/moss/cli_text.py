@@ -147,7 +147,14 @@ UNDONE_TEXTS = {
     "move": "Nichts geändert.",
     "drop": "Nichts geändert.",
     "assign": "Nichts geändert.",
+    "thoughts": "Davon ist nichts festgehalten.",
+    "later": "Nichts geändert.",
+    "away": "Nichts geändert.",
+    "care": "Nichts geändert.",
 }
+# After the yes to several things (part W6-0).
+GATHERED_TEXT = "Gut, das habe ich übernommen."
+NOT_TOUCHED_TEXT = "Nicht angefasst, weil es sich inzwischen geändert hat: {left}."
 LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Erledigt: „{text}“. Danke."
@@ -358,6 +365,11 @@ BEFORE_TEXT = " Bisher: {text}"
 STOCK_BEFORE_TEXT = "{amount} vom {day}, {per_day} am Tag."
 KNOWN_TEXT = "Das weiß ich schon: {text}"
 SEVERAL_TEXT = "Das passt auf mehrere: {names}. Schreib bitte den ganzen Namen."
+RULE_KNOWN_TEXT = "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
+NEW_RULE_TEXT = (
+    "Eure neue Regel: {text}.{note} Ich halte mich beim Planen daran, ihr lest sie beide. "
+    "Richtig? Antworte ja oder nein."
+)
 OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"
 NOBODY_TEXT = "{name} kenne ich noch nicht. Schreib mir zuerst, wer das ist, zum Beispiel: Unser Kind heißt {typed}"
 TAKEN_TEXT = "{name} ist schon der andere Elternteil. Schreib bitte deinen eigenen Namen, zum Beispiel: {sentence}"

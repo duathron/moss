@@ -118,11 +118,19 @@ def without_health(occasion: Occasion, names: Sequence[privacy.Name]) -> Occasio
     return replace(occasion, steps=steps)
 
 
+def _year_before(day: date) -> date:
+    """As in `thinking`, for the note of the last year."""
+    try:
+        return day.replace(year=day.year - 1)
+    except ValueError:  # 29 February
+        return date(day.year - 1, 2, 28)
+
+
 def latest(
     conn: sqlite3.Connection,
     names: Sequence[privacy.Name],
     about: Iterable[str],
-    since: date,
+    today: date,
     without: Collection[int] = (),
 ) -> Occasion | None:
     """The last time of this occasion: the rule of `thinking._last_note`, here without a note too.
@@ -133,7 +141,7 @@ def latest(
     texts = [f" {' '.join(words(text))} " for text in about]
     for one in reversed(occasions(conn)):
         wanted = " ".join(words(one.plan.occasion))
-        if one.finished_on < since or not wanted or not any(f" {wanted} " in text for text in texts):
+        if one.finished_on < _year_before(today) or not wanted or not any(f" {wanted} " in text for text in texts):
             continue
         if set(without) & set(one.numbers):
             continue
@@ -163,10 +171,10 @@ def told(step: Past) -> str:
 # ---- what the parents read ---------------------------------------------------------------------------------------
 
 
-def lines(conn: sqlite3.Connection, plan: Plan, about: Iterable[str], since: date) -> list[str]:
+def lines(conn: sqlite3.Connection, plan: Plan, about: Iterable[str], today: date) -> list[str]:
     """What the proposal leaves out or puts earlier because of the last time: worked out here, not by Claude."""
     try:
-        last = latest(conn, family.for_filter(conn, memory.SHARED)[0], about, since)
+        last = latest(conn, family.for_filter(conn, memory.SHARED)[0], about, today)
     except ValueError, TypeError:  # a damaged row: the proposal itself is still shown
         return []
     if last is None:

@@ -2151,7 +2151,7 @@ def _add_last_time(
     Only what both parents read, also in a private order, and nothing about health.
     """
     try:
-        last = last_time.latest(conn, sheet.names, about, _year_before(sheet.today), without)
+        last = last_time.latest(conn, sheet.names, about, sheet.today, without)
     except ValueError, TypeError:
         raise _DamagedError from None
     for step in last.steps if last else ():

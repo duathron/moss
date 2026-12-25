@@ -121,7 +121,7 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     is_typed = plan.origin == "person" and plan.title == plan.occasion and not plan.questions
     if not (found.health or is_typed or memory.marker(conn, f"extends-{number}")):
         about = [plan.title] if found.private else [plan.title, plan.occasion]  # a present is no feast
-        lines += last_time.lines(conn, plan, about, thinking._year_before(today))
+        lines += last_time.lines(conn, plan, about, today)
     questions = lettered(plan)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:

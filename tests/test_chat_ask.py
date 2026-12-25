@@ -208,6 +208,13 @@ def test_3_1_fifteen_lines_at_most(empty: Family) -> None:
     assert empty.say("Wann ist Probe?").splitlines()[-1] == "und 14 weitere"
 
 
+def test_3_1_one_full_stop_behind_the_day_to_order(empty: Family) -> None:
+    active(empty.conn, stock(amount=40, per_day=3, counted_on=TODAY))  # three days to deliver and seven to spare
+    assert empty.say("Wie lange reicht das Futter?") == (
+        "„Katzenfutter“ reicht noch etwa 13 Tage, bestellen bis Mo 18.01."
+    )
+
+
 def test_3_1_journeys_and_closing_times(family: Family) -> None:
     family.conn.execute(
         "INSERT INTO absence (id, member_id, first_on, last_on, note) VALUES (90, ?, '2027-01-19', '2027-01-21', ?)",

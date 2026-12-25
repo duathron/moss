@@ -650,7 +650,7 @@ def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
     for item in agenda.stocks(reader.conn, reader.me, reader.today):
         if not _is_about(query, item.text):
             continue
-        line = f"{briefing._stock(item, reader.today)}."
+        line = f"{briefing._stock(item, reader.today).removesuffix('.')}."  # it may end with a day
         found = memory.entry(reader.conn, reader.me, item.number)
         if counted and found is not None and isinstance(found.content, Stock):
             stock = found.content

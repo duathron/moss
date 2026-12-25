@@ -5,15 +5,16 @@ for a `ja 14` with the number of an open proposal.
 No log line carries a text, an address or an id.
 
 Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits; the yes or no;
-`Pause`, `Weiter` and `später ...`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `brain.understand`,
-and for another intent its owner. If nobody claims a message, it is as if they were not asked.
+`Pause`, `Weiter` and `später ...`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`;
+`more.last`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if they were
+not asked.
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
 (`state.pause`, `state.resume`, `confirm.offer`, `receipt.settle`, `claim`, `handle`); a failure in one of those
 propagates (no reply, the app audits `handler_failed`) and can never hide a committed save. The one exception are the
 additions (`after`, `ask_word`, `show_unseen`): the reply is fixed before them, and `_safely` drops their errors.
-A call into `chat_plans` or `chat_facts` that raises leaves no question behind that nobody has read
+A call into `more`, `chat_plans` or `chat_facts` that raises leaves no question behind that nobody has read
 (`confirm.undone_on_error`).
 """
 
@@ -27,6 +28,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state, visits
+from moss import more as parts
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
     ACTIVATED_TEXTS,
@@ -51,6 +53,7 @@ from moss.cli_text import (
     FAILED_TEXT,
     FIRST_CONTACT_TEXT,
     FORGOTTEN_TEXT,
+    GATHERED_TEXT,
     HEALTH_LONG_TEXT,
     HEALTH_TEXT,
     HELP_TEXT,
@@ -241,7 +244,12 @@ def _answered_text(
     if answered.outcome == "unseen" and answered.entry_id is not None:
         show = partial(chat_plans.show_unseen, conn, member_id, answered.entry_id, now)
         return _safely(conn, member_id, show, ENTRY_FAILED_TEXT) or ENTRY_PAST_TEXT, None
+    if answered.done is not None:
+        told = partial(parts.answered, conn, member_id, answered.done, now)
+        return _safely(conn, member_id, told, None) or GATHERED_TEXT, None
     core = entry_text(answered)
+    if answered.about == "gathered":
+        return core, None
     facts = partial(_safely, conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
     by_facts = answered.outcome == "forgotten" or (answered.outcome == "activated" and answered.kind == "fact")
     if by_facts:  # of a reminder too, and whatever `chat_plans` says: names may be open now
@@ -331,7 +339,9 @@ def _new_text(
         return settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))), None, False
     if later is None and (command is None or state.normalize(text) in ("ok", "okay")):
         with confirm.undone_on_error(conn, member_id):
-            claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
+            claimed = parts.first(conn, member_id, text, now_ts, engine, send_now)
+            if claimed is None:
+                claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
         if claimed is not None:
             return claimed, None, True
     about_a_word = dropped and answered.about == "word" and state.normalize(text) not in ("ok", "okay")
@@ -341,6 +351,8 @@ def _new_text(
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
+            if known is None:
+                known = parts.last(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
             return known, None, True
     return *_understood_text(conn, member_id, text, now, engine, send_now, first), False
@@ -456,7 +468,9 @@ def respond(
         word = answered.outcome == "dropped" and answered.about == "word"
         if answered.lost != "activate" or not (claimed or word):
             # the command may have changed something: "Nichts geändert." above its reply would be wrong
-            said = LAPSED_TEXT if claimed and answered.lost in STEP_TEXTS else UNDONE_TEXTS[answered.lost]
+            said = UNDONE_TEXTS[answered.lost]
+            if claimed and said == UNDONE_TEXTS["done"]:
+                said = LAPSED_TEXT
             reply = f"{said}\n{reply}"
     elif answered.outcome == "dropped":
         reply = DROPPED_PREFIX + reply

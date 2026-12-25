@@ -81,11 +81,14 @@ class Knows:
 
 @dataclass(frozen=True, repr=False)
 class ForgetWish:
-    """Exactly one of the three. A name is only searched for: it may be one that nobody knows."""
+    """Exactly one of the three. A name is only searched for: it may be one that nobody knows.
+
+    `rule`: the number behind the word "Regel" in the name. It counts only if it is the number of a rule."""
 
     entry: int | None = None
     reminder: int | None = None
     name: str | None = None
+    rule: int | None = None
 
 
 class _Unfit(Exception):
@@ -1643,13 +1646,14 @@ _WHAT: Final = re.compile(
 )
 _ABOUT: Final = re.compile(r"\s+(?:über|ueber|von)\s+(?P<about>.+)", re.IGNORECASE)
 _ALL_OF_US: Final = _set("uns mich alles alle")
+_WHICH_RULES: Final = re.compile(r"welche\s+regeln\s+(?:haben\s+wir|gibt\s+es|gelten)(?:\s+bei\s+uns)?", re.IGNORECASE)
 _FORGET: Final = re.compile(r"(?:bitte\s+)?vergi(?:ss|ß)\b(?:\s+bitte\b)?(?P<rest>.*?)(?:,?\s*\bbitte)?", re.IGNORECASE)
 _TYPED: Final = re.compile(
     r"(?:bitte\s+)?vergi(?:ss|ß)\s+(?:bitte\s+)?(?P<gone>.+)|was\s+wei(?:ß|ss|s)t\s+du\s+(?:über|ueber|von)\s+(?P<about>.+)",
     re.IGNORECASE,
 )
 _BY_NUMBER: Final = re.compile(
-    r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
+    r"(?:(?:die\s+|meine\s+)?(?P<reminder>erinnerung)\s+|(?P<rule>(?:die\s+|unsere\s+)?regel)\s+|(?:nummer|nr\.?|eintrag|die)\s+)?(?P<n>[1-9][0-9]{0,8})",
     re.IGNORECASE,
 )
 _DENIAL: Final = _set("nicht nie niemals kein keine keinen")
@@ -1662,6 +1666,8 @@ def command(text: str) -> Command | None:
 def knows(text: str) -> Knows | None:
     """`Was weißt du?` and `Was weißt du über Mia?`"""
     asked = _trim(_clean(text))
+    if _WHICH_RULES.fullmatch(asked):
+        return Knows("Regeln")
     m = _WHAT.match(asked) if len(asked) <= MAX_SENTENCE else None
     if m is None:
         return None
@@ -1694,7 +1700,7 @@ def forget_wish(text: str) -> ForgetWish | Hint | None:
     if _DENIAL & {*keys}:
         return None
     number = _BY_NUMBER.fullmatch(" ".join(words))
-    if number is not None:
+    if number is not None and number["rule"] is None:
         n = int(number["n"])
         return ForgetWish(reminder=n) if number["reminder"] else ForgetWish(entry=n)
     while keys and keys[0] in _LEADS and len(keys) > 1 and not keys[0].isdigit():
@@ -1704,7 +1710,7 @@ def forget_wish(text: str) -> ForgetWish | Hint | None:
     name = " ".join(words)
     if not words or len(name) > MAX_NAME or keys[0] in ("alles", "alle") or any(k in _NO_NAME for k in keys):
         return Hint(cli_text.FORGET_HINT, "children")
-    return ForgetWish(name=name)
+    return ForgetWish(name=name, rule=None if number is None else int(number["n"]))
 
 
 def how_to_tell() -> Hint:
@@ -1856,6 +1862,11 @@ def claim(
     fixed words never do. The rest is as in `chat_plans.claim`.
     """
     return chat_family.claim(conn, member_id, text, now)
+
+
+def tell_rule(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:
+    """A rule of the family, without the word in front: remembered like "Merke dir: ...", for both parents to read."""
+    return chat_family.tell_rule(conn, member_id, text, now)
 
 
 def handle(

@@ -17,7 +17,8 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "activate": {("confirm.py", "answer")},
     "reject": {("confirm.py", "answer")},
     "forget": {("confirm.py", "answer")},
-    "put_question": {("confirm.py", "ask"), ("confirm.py", "_replace")},
+    "carry_out": {("confirm.py", "answer")},
+    "put_question": {("confirm.py", "ask"), ("confirm.py", "gather"), ("confirm.py", "_replace")},
     "take_question": {
         ("confirm.py", "answer"),
         ("confirm.py", "drop_question"),
@@ -30,8 +31,10 @@ HOMES: dict[str, set[tuple[str, str]]] = {
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic", "calendar", "appointment", "own_text", "hidden_value")
+TABLES += ("step_event", "past_value", "settled_question", "thought", "thought_told", "absence", "step_offer")
+TABLES += ("closure", "cover", "rule_offer", "gathered")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
-SQL_HOMES = {"store.py", "memory.py"}
+SQL_HOMES = {"store.py", "memory.py", "keep.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}
 # No person: lists for the filter, facts about moss itself, and the cleaning of the file.
 WITHOUT_PERSON = {
@@ -43,7 +46,10 @@ WITHOUT_PERSON = {
     "set_marker",
     "clear_marker",
     "checkup_marks",
+    "clear_gathered",
 }
+# The same in `keep.py`: what moss offers to both parents.
+KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}
 
 
 def real_sources() -> dict[str, str]:
@@ -153,7 +159,8 @@ def person_problems(source: str) -> list[str]:
     """Public functions of `memory` that take the connection but no person, or a person with a default."""
     out = []
     for func in ast.parse(source).body:
-        if not isinstance(func, ast.FunctionDef) or func.name.startswith("_") or func.name in WITHOUT_PERSON:
+        known = WITHOUT_PERSON | KEEP_WITHOUT_PERSON
+        if not isinstance(func, ast.FunctionDef) or func.name.startswith("_") or func.name in known:
             continue
         args = func.args
         plain = [*args.posonlyargs, *args.args]
@@ -168,7 +175,7 @@ def test_t2_the_real_tree_is_clean() -> None:
     files = real_sources()
     assert call_problems(files) == []
     assert sql_problems(files) == []
-    assert person_problems(files["memory.py"]) == []
+    assert person_problems(files["memory.py"]) == person_problems(files["keep.py"]) == []
 
 
 def test_t2_positive_control_the_scan_sees_the_real_places() -> None:
@@ -288,6 +295,14 @@ CALLED_BY_CHAT = (
     "chat_facts.py",
     "chat_family.py",
     "chat_known.py",
+    "more.py",  # and all it calls, part W6-0
+    "chat_head.py",
+    "chat_load.py",
+    "chat_away.py",
+    "chat_ask.py",
+    "chat_rules.py",
+    "chat_care.py",
+    "chat_open.py",
 )  # `chat.py` calls them inside `confirm.undone_on_error`
 
 

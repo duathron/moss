@@ -14,6 +14,7 @@ import stat
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Final, Literal
 
@@ -306,6 +307,98 @@ END""",
   value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 3000),
   PRIMARY KEY (entry_id, kind, value)
 ) STRICT""",
+    ),
+    (  # part W6-0: what became of a step, thoughts, journeys, closing times, and one yes for several things
+        # nobody is named here: moss does not keep who did it
+        f"""CREATE TABLE step_event (
+  id INTEGER PRIMARY KEY,
+  step_id INTEGER NOT NULL REFERENCES step(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('done', 'dropped', 'moved', 'put_off')),
+  old_on TEXT NOT NULL CHECK ({_is_day("old_on")}),
+  new_on TEXT CHECK (new_on IS NULL OR ({_is_day("new_on")})),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  CHECK ((kind IN ('moved', 'put_off')) = (new_on IS NOT NULL))
+) STRICT""",
+        "CREATE INDEX step_event_step ON step_event (step_id)",
+        f"""CREATE TABLE past_value (
+  entry_id INTEGER NOT NULL REFERENCES entry(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('stock', 'foot_length', 'foot_width', 'shoe')),
+  value INTEGER NOT NULL CHECK (value >= 0),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  PRIMARY KEY (entry_id, kind, day, value)
+) STRICT""",
+        # `place`: 0 is question a) of the plan
+        """CREATE TABLE settled_question (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  place INTEGER NOT NULL CHECK (place BETWEEN 0 AND 14),
+  PRIMARY KEY (entry_id, place)
+) STRICT""",
+        # `month`: its first day. The numbers of thoughts, absences and closures are those of `memory._next_number`
+        f"""CREATE TABLE thought (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+  member_id INTEGER REFERENCES member(id),
+  shared INTEGER NOT NULL CHECK (shared IN (0, 1)),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  month TEXT CHECK (month IS NULL OR ({_is_day("month")} AND substr(month, 9) = '01')),
+  origin TEXT NOT NULL CHECK (origin IN ('parent', 'far')),
+  state TEXT NOT NULL CHECK (state IN ('offered', 'kept')),
+  CHECK ((origin = 'parent') = (member_id IS NOT NULL)),
+  CHECK (origin = 'parent' OR shared = 1),
+  CHECK (origin = 'far' OR state = 'kept')
+) STRICT""",
+        f"""CREATE TABLE thought_told (
+  thought_id INTEGER NOT NULL REFERENCES thought(id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  PRIMARY KEY (thought_id, member_id, day)
+) STRICT""",
+        # `told_on`: the day on which the other parent got all of it
+        f"""CREATE TABLE absence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  first_on TEXT NOT NULL CHECK ({_is_day("first_on")}),
+  last_on TEXT NOT NULL CHECK ({_is_day("last_on")} AND last_on >= first_on),
+  note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500),
+  told_on TEXT CHECK (told_on IS NULL OR ({_is_day("told_on")}))
+) STRICT""",
+        """CREATE TABLE step_offer (
+  step_id INTEGER PRIMARY KEY REFERENCES step(id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  absence_id INTEGER NOT NULL REFERENCES absence(id) ON DELETE CASCADE
+) STRICT""",
+        f"""CREATE TABLE closure (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+  first_on TEXT NOT NULL CHECK ({_is_day("first_on")}),
+  last_on TEXT NOT NULL CHECK ({_is_day("last_on")} AND last_on >= first_on)
+) STRICT""",
+        # a row is never changed, only replaced: its number says that it is still the same
+        f"""CREATE TABLE cover (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  closure_id INTEGER NOT NULL REFERENCES closure(id) ON DELETE CASCADE,
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  who TEXT NOT NULL CHECK (length(who) BETWEEN 1 AND 60),
+  UNIQUE (closure_id, day)
+) STRICT""",
+        # one row for each step a rule was offered for; the same day is the same offer. The entry has its text
+        f"""CREATE TABLE rule_offer (
+  step_id INTEGER NOT NULL REFERENCES step(id) ON DELETE CASCADE,
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  entry_id INTEGER REFERENCES entry(id) ON DELETE SET NULL,
+  accepted INTEGER NOT NULL CHECK (accepted IN (0, 1)),
+  PRIMARY KEY (step_id, day)
+) STRICT""",
+        # `content` is NULL once the ten minutes are over: a late yes still learns that it came too late
+        """CREATE TABLE gathered (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('thoughts', 'later', 'away', 'care', 'forget')),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  content TEXT CHECK (content IS NULL OR length(content) BETWEEN 1 AND 100000)
+) STRICT""",
+        # so many days ahead were read at `read_at`; NULL: read before this column was there, so `OLD_AHEAD`
+        "ALTER TABLE calendar ADD COLUMN days_ahead INTEGER "
+        "CHECK (days_ahead IS NULL OR days_ahead BETWEEN 1 AND 3660)",
     ),
 )
 
@@ -688,6 +781,11 @@ def set_topic_state(conn: sqlite3.Connection, state: TopicState) -> None:
 type AppointmentRow = tuple[str, str | None, str | None, str]  # day, last day if it is another one, time, title
 
 
+CALENDAR_BACK: Final = timedelta(days=183)  # what is read of a calendar, seen from the day of the reading
+CALENDAR_AHEAD: Final = timedelta(days=548)
+OLD_AHEAD: Final = timedelta(weeks=8)  # what was read before part W6-0
+
+
 @dataclass(frozen=True, repr=False)
 class Calendar:
     """One that moss may read. `source_id` is often an e-mail address: it belongs in no log and no output."""
@@ -697,6 +795,11 @@ class Calendar:
     member_id: int | None  # None: for both
     read_at: int | None  # the last time that worked
     problem: Literal["login", "unreadable"] | None  # of the last time, if it did not work
+    days_ahead: int | None = None  # read at `read_at`
+
+    @property
+    def ahead(self) -> timedelta:
+        return OLD_AHEAD if self.days_ahead is None else timedelta(days=self.days_ahead)
 
 
 @contextmanager
@@ -722,7 +825,7 @@ def _mark_scrub(conn: sqlite3.Connection) -> None:
 
 
 def calendars(conn: sqlite3.Connection) -> tuple[Calendar, ...]:
-    rows = conn.execute("SELECT id, source_id, member_id, read_at, problem FROM calendar ORDER BY id")
+    rows = conn.execute("SELECT id, source_id, member_id, read_at, problem, days_ahead FROM calendar ORDER BY id")
     return tuple(Calendar(*row) for row in rows)
 
 
@@ -759,8 +862,8 @@ def replace_appointments(
     with _writing(conn):
         # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
         done = conn.execute(
-            "UPDATE calendar SET read_at = ?, problem = NULL WHERE id = ? AND source_id = ?",
-            (now, calendar.id, calendar.source_id),
+            "UPDATE calendar SET read_at = ?, days_ahead = ?, problem = NULL WHERE id = ? AND source_id = ?",
+            (now, CALENDAR_AHEAD.days, calendar.id, calendar.source_id),
         )
         if done.rowcount == 0:
             return

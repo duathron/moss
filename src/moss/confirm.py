@@ -8,6 +8,8 @@ The memory (part V3) adds two ways to answer. A bare `ja` or `nein` answers the 
 under the same rules: ten minutes, the very next message. `ja 14` answers proposal 14 for as long as that one is open.
 A bare `ja` without a question never activates anything, even if only one proposal is open. No yes activates a plan that
 this person has not been shown in full (part V8): the marker `shown-<member>-<number>` says who has seen what.
+
+One question can be about several things at once (`gather`, part W6-0). It is answered like every short question.
 """
 
 import re
@@ -18,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
 
-from moss import memory, scheduler
+from moss import keep, memory, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
 
@@ -30,7 +32,7 @@ _NUMBERED: Final = re.compile(r"(ja|Ja|JA|nein|Nein|NEIN) ([1-9][0-9]{0,8})[.!]?
 
 Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none"]
 # About an entry, a step or something to forget. `kept` is the no to a question that is not about a proposal.
-# `unseen`: the yes to a plan this person has not been shown in full.
+# `unseen`: the yes to a plan this person has not been shown in full. `carried_out`: the yes to several things.
 EntryOutcome = Literal[
     "activated",
     "rejected",
@@ -44,9 +46,10 @@ EntryOutcome = Literal[
     "entry_expired",
     "entry_failed",
     "unseen",
+    "carried_out",
 ]
 # `word` is an entry too. `alarm` is a reminder: a scan keeps the name of that table out of the strings of this file.
-About = Literal["entry", "step", "word", "alarm"]
+About = Literal["entry", "step", "word", "alarm", "gathered"]
 _DECIDED: Final[dict[str, EntryOutcome]] = {
     "activated": "activated",
     "rejected": "rejected",
@@ -74,6 +77,8 @@ class Answer:
     like one that never existed: an `entry` with the number that was typed. `ja 3` with the number of an open step
     decides nothing: `not_open`, about this step. `==` leaves these three out, it compares what happened.
 
+    `done`: what the yes to several things did, only with `carried_out`; such a question has no number of its own.
+
     `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
     of it.
     """
@@ -90,6 +95,7 @@ class Answer:
     about: About | None = field(default=None, compare=False)
     entry_id: int | None = field(default=None, compare=False, repr=False)
     step_id: int | None = field(default=None, compare=False, repr=False)
+    done: keep.Done | None = field(default=None, compare=False, repr=False)
 
 
 def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -> tuple[About, int | None, int | None]:
@@ -99,6 +105,8 @@ def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -
     """
     if asked.reminder_id is not None:
         return "alarm", None, None
+    if asked.gathered is not None:
+        return "gathered", None, None
     head: memory.Entry | None = None
     try:
         if asked.step_id is not None:
@@ -155,7 +163,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
                 result = Answer("dropped", None, lost=lost)
-            elif not 0 <= now - asked.asked_at <= TTL_SECONDS:
+            elif not 0 <= now - asked.asked_at <= TTL_SECONDS or (asked.gathered and asked.gathered.content is None):
                 result = Answer("entry_expired", None, asked.action)
             elif not memory.is_active_member(conn, member_id):
                 result = Answer("entry_failed", None, asked.action)
@@ -176,6 +184,9 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     result = replace(result, stays=True, refused=decision.refused)
             elif no:
                 result = Answer("kept", None, asked.action)
+            elif asked.gathered is not None:
+                done = keep.carry_out(conn, member_id, asked.gathered, now)
+                result = Answer("carried_out", None, asked.action, done=done)
             elif asked.action == "forget":
                 gone = memory.forget(conn, member_id, entry_id=asked.entry_id, reminder_id=asked.reminder_id)
                 result = Answer("forgotten" if gone else "entry_failed", None, asked.action)
@@ -219,7 +230,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
         if conn.in_transaction:  # a stop can come right after the COMMIT
             conn.execute("ROLLBACK")
         raise
-    if result.outcome == "forgotten":
+    if result.outcome == "forgotten" or (result.done is not None and result.done.kind in ("forget", "care")):
         memory.scrub(conn)  # not possible inside the transaction; an incomplete one is repeated at the next start
     return result
 
@@ -253,6 +264,22 @@ def ask(
     """
     question = memory.Question(action, now, entry_id, step_id, reminder_id, due_on, owner, assignee)
     return memory.put_question(conn, member_id, question)
+
+
+def gather(conn: sqlite3.Connection, member_id: int, gathered: memory.Gathered, now: int) -> bool:
+    """As `ask`, for one yes to several things. False, and nothing noted, if the content does not fit its kind.
+
+    Whether the targets are there is looked at when the yes comes, and only then (`keep.carry_out`).
+    """
+    if gathered.content is None:
+        return False
+    return memory.put_question(conn, member_id, memory.Question(gathered.kind, now, gathered=gathered))
+
+
+def gathers(conn: sqlite3.Connection, member_id: int) -> bool:
+    """Does a question of `gather` wait for this member? Changes nothing."""
+    question = _open(conn, member_id)[1]
+    return question is not None and question.gathered is not None
 
 
 def _open(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[str, int, int] | None, memory.Question | None]:

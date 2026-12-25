@@ -38,8 +38,8 @@ from moss import crash, google, memory, store
 from moss.cli_text import quote
 from moss.google import CalendarError
 from moss.scheduler import TZ
-from moss.store import NO_TITLE, AppointmentRow, StoreError, open_store
-from moss.thinking import AHEAD, HALF_YEAR, entry_title
+from moss.store import CALENDAR_AHEAD, CALENDAR_BACK, NO_TITLE, AppointmentRow, StoreError, open_store
+from moss.thinking import entry_title
 
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
@@ -230,7 +230,7 @@ def allow(conn: sqlite3.Connection, source: Source, number: int, member_id: int 
 
 def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
     """Every allowed calendar, each for itself. False if one could not be read: it keeps what it had."""
-    first, last = now.date() - HALF_YEAR, now.date() + AHEAD
+    first, last = now.date() - CALENDAR_BACK, now.date() + CALENDAR_AHEAD
     is_good = True
     allowed = store.calendars(conn)
     if not allowed:

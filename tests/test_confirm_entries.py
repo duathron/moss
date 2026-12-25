@@ -656,6 +656,12 @@ def test_t26_no_repr_shows_a_content(w: World) -> None:
     seen += [memory.change_step(w.conn, M1, 1, "done", NOW), memory.Question("move", NOW, step_id=1, due_on=TODAY)]
     ask(w, "drop", step_id=2)
     seen.append(confirm.answer(w.conn, M1, "ja", NOW))
+    journey = memory.Journey(TODAY, TODAY, (memory.PutOff(1, TODAY, TODAY, "open", None, TODAY),))
+    care = memory.Care(
+        (memory.Closing(MARK, (memory.Section(TODAY, TODAY, MARK),)),), (memory.Covering(1, TODAY, MARK, 1),)
+    )
+    seen += [journey, *journey.moves, memory.Give(1, TODAY, True, TODAY, M2), care, *care.closings, *care.days]
+    seen += [*care.closings[0].sections, memory.Gone("thought", 1), memory.Gathered("thoughts", (MARK,))]
     assert MARK not in repr(seen) + str(seen)
     covered = {type(x) for x in seen}
     classes = {c for c in vars(memory).values() if dataclasses.is_dataclass(c)} | {confirm.Answer}

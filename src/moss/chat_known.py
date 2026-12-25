@@ -8,23 +8,38 @@
   `chat_family` begin. moss does not look whether something else still hides it.
 - If Claude understood the wish, moss puts no question but names the command: a `ja` that was typed while Claude was
   thinking must not delete anything.
+- Thoughts, absences and closing times (`keep`, part W6-0) have numbers of the same row. Their question is the one of
+  `confirm.gather`; everything else is the same.
 """
 
 import re
 import sqlite3
-from collections.abc import Sequence
-from datetime import datetime
-from typing import Final, get_args
+from collections.abc import Collection, Sequence
+from datetime import date, datetime, timedelta
+from typing import Final, Literal, get_args
 
-from moss import chat_facts, chat_family, chat_plans, cli_text, confirm, memory, store
+from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, memory, store
 from moss.cli_text import quote
-from moss.memory import Entry, Fact, Kind, OwnReminder, Plan, Status, Stock, Word
+from moss.keep import Absence, Closure, Done, Thought
+from moss.memory import Entry, Fact, Gathered, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
 
 MOST_NAMES: Final = 5  # in one line of the overview
 MOST_LINES: Final = 15
 
-type Hit = Entry | OwnReminder
+type Kept = Thought | Absence | Closure
+type Hit = Entry | OwnReminder | Kept
+
+RULE_TEXT: Final = "Eure Regel: {text}."
+CHANGE_RULE_TEXT: Final = "Ändern: Vergiss {number}, dann Regel: … mit dem neuen Satz."
+HISTORY_TEXT: Final = (
+    "Verlauf: Ich weiß, wann Schritte erledigt, gestrichen oder verschoben wurden, dazu alte Zählungen und Fußmaße. "
+    "Wer es war, merke ich mir nicht. Vergiss … löscht ihn mit."
+)
+# Always the same, whatever the journey has changed: the other parent may ask as well, and a step can be private.
+ABSENCE_GOES_TEXT: Final = "Notiz und Angebote gehen mit. Verschobene Tage bleiben, wie sie sind."
+GONE_TEXT: Final = "Vergessen: {name}."
+OFFERS_END_TEXT: Final = "Nicht mehr angeboten: {numbers}."
 
 # The lines of the overview in their order: what stands in front, and the word that asks for all of it with numbers.
 _LINES: Final = {
@@ -34,10 +49,14 @@ _LINES: Final = {
     "institution": ("Kita und Schule", "Kita"),
     "practice": ("Praxen", "Praxen"),
     "circumstance": ("Umstände", "Umstände"),
+    "rule": ("Regeln", "Regeln"),
     "rhythm": ("Regelmäßig", "Rhythmen"),
     "stock": ("Vorräte", "Vorräte"),
     "plan": ("Vorhaben", "Vorhaben"),
     "word": ("Normale Wörter", "Wörter"),
+    "thought": ("Gedanken", "Gedanken"),
+    "absence": ("Unterwegs", "Unterwegs"),
+    "closure": ("Betreuung", "Betreuung"),
 }
 _REMINDERS: Final = ("erinnerung", "erinnerungen")
 # Written as `chat_facts._key` writes them. The word in `_LINES` is one of them.
@@ -49,11 +68,18 @@ _GROUP_OF: Final = {
     "kita und schule": "institution",
     **dict.fromkeys(("praxen", "praxis", "aerzte", "arzt"), "practice"),
     **dict.fromkeys(("umstaende", "umstand"), "circumstance"),
+    **dict.fromkeys(("regeln", "regel"), "rule"),
     **dict.fromkeys(("rhythmen", "rhythmus", "regelmaessiges", "regelmaessig"), "rhythm"),
     **dict.fromkeys(("vorraete", "vorrat"), "stock"),
     **dict.fromkeys(("vorhaben", "plaene", "plan"), "plan"),
     **dict.fromkeys(("woerter", "wort", "normale woerter"), "word"),
+    **dict.fromkeys(("gedanken", "gedanke"), "thought"),
+    **dict.fromkeys(("unterwegs", "abwesenheiten", "abwesenheit", "reisen", "reise"), "absence"),
+    **dict.fromkeys(("betreuung", "schliesszeiten", "schliesszeit"), "closure"),
 }
+
+# Since wave 6. A plan can have been called like one of them before, so these words are looked up as a name too.
+_NEW_GROUPS: Final = ("rule", "thought", "absence", "closure")
 
 
 def _words(text: str) -> str:
@@ -61,8 +87,29 @@ def _words(text: str) -> str:
     return f" {' '.join(chat_facts._key(word) for word in re.findall(r'\w+', text))} "
 
 
-def _group(entry: Entry) -> str:
-    return entry.content.kind if isinstance(entry.content, Fact) else entry.kind
+def _group(hit: Entry | Kept, rules: Collection[int]) -> str:
+    if not isinstance(hit, Entry):
+        return _what(hit)
+    if hit.id in rules:
+        return "rule"
+    return hit.content.kind if isinstance(hit.content, Fact) else hit.kind
+
+
+def _what(kept: Kept) -> Literal["thought", "absence", "closure"]:
+    return "thought" if isinstance(kept, Thought) else "absence" if isinstance(kept, Absence) else "closure"
+
+
+def _number(hit: Hit) -> int:
+    return hit.id if isinstance(hit, Entry | OwnReminder) else hit.number
+
+
+def _kept(conn: sqlite3.Connection, member_id: int, today: date = date.min) -> list[Kept]:
+    """What `keep` has for this parent. Journeys and closing times only if they are not over on this day."""
+    return [
+        *keep.thoughts(conn, member_id),
+        *keep.absences(conn, member_id, today, date.max),
+        *keep.closures(conn, member_id, today),
+    ]
 
 
 def _all(conn: sqlite3.Connection, member_id: int) -> list[Entry]:
@@ -90,6 +137,12 @@ def _reminders(conn: sqlite3.Connection, member_id: int, *, done: bool) -> list[
 def _spellings(hit: Hit) -> list[str]:
     if isinstance(hit, OwnReminder):
         return [_words(hit.text)]
+    if isinstance(hit, Thought):
+        return [_words(hit.text)]
+    if isinstance(hit, Closure):
+        return [_words(hit.name)]
+    if isinstance(hit, Absence):
+        return []  # only by its number
     content = hit.content
     label = memory.label(content)
     names = [label, *(content.nicknames if isinstance(content, Fact) else ())]
@@ -98,16 +151,27 @@ def _spellings(hit: Hit) -> list[str]:
     return [_words(name) for name in names]
 
 
+def _texts(hit: Hit) -> str:
+    """Every text of it that can speak of somebody, as `_words` writes it."""
+    if isinstance(hit, OwnReminder | Thought):
+        return _words(hit.text)
+    if isinstance(hit, Absence):
+        return _words(hit.note or "")
+    if isinstance(hit, Closure):
+        return " | ".join(map(_words, (hit.name, *(one.who for one in hit.covers))))
+    return _words(memory.label(hit.content))
+
+
 def is_shown(conn: sqlite3.Connection, member_id: int, typed: str) -> bool:
     """Is this the whole text of something stored, as moss shows it? Then nothing in it is a small word to leave out."""
     wanted = _words(typed)
     if not wanted.strip() or wanted.strip().isdigit():
         return False
-    hits: list[Hit] = [*_all(conn, member_id), *_reminders(conn, member_id, done=True)]
-    return any(_spellings(hit)[0] == wanted for hit in hits)
+    hits: list[Hit] = [*_all(conn, member_id), *_reminders(conn, member_id, done=True), *_kept(conn, member_id)]
+    return any(_spellings(hit)[:1] == [wanted] for hit in hits)
 
 
-def _matching(name: str, hits: list[Hit]) -> list[Hit]:
+def matching(name: str, hits: list[Hit]) -> list[Hit]:
     """What is called exactly so, else what has the name in it as whole words."""
     wanted = _words(name)
     if not wanted.strip():
@@ -118,13 +182,15 @@ def _matching(name: str, hits: list[Hit]) -> list[Hit]:
 
 def _to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.ForgetWish) -> list[Hit]:
     """What is meant. Also proposals nobody can answer any more: they are shown nowhere, but still stored."""
+    if wish.rule is not None and wish.rule in memory.rules(conn, member_id):
+        wish = chat_facts.ForgetWish(entry=wish.rule)
     if wish.entry is not None:
         entry = memory.entry(conn, member_id, wish.entry)
-        return [] if entry is None else [entry]
+        return [one for one in _kept(conn, member_id) if one.number == wish.entry] if entry is None else [entry]
     if wish.reminder is not None:
         return [r for r in memory.own_reminders(conn, member_id) if r.id == wish.reminder]
-    hits: list[Hit] = [*_all(conn, member_id), *_reminders(conn, member_id, done=True)]
-    found = _matching(wish.name or "", hits)
+    hits: list[Hit] = [*_all(conn, member_id), *_reminders(conn, member_id, done=True), *_kept(conn, member_id)]
+    found = matching(wish.name or "", hits)
     entries = [hit for hit in found if isinstance(hit, Entry)]
     if 1 < len(found) == len(entries):
         # An entry with its open change, its words or its copies: one wish deletes them all. Only one of them can take
@@ -145,6 +211,9 @@ def _short(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     """Number and name, and what tells it from another one of the same name."""
     if isinstance(hit, OwnReminder):
         return f"Erinnerung {hit.id} {quote(hit.text)}"
+    if not isinstance(hit, Entry):
+        kind = " (Gedanke)" if isinstance(hit, Thought) else ""
+        return f"{hit.number} {_name(conn, member_id, hit)}{kind}"
     text = f"{hit.id} {quote(memory.label(hit.content))}{_whose(conn, member_id, hit)}"
     if isinstance(hit.content, Word):
         text += " (Wort)"
@@ -153,6 +222,21 @@ def _short(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     elif hit.status != "active":
         text += " (erledigt)" if hit.status == "done" else " (abgelehnt)"
     return text
+
+
+def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
+    """As it stands in a list and in the question."""
+    if isinstance(kept, Thought):
+        return quote(kept.text) + ("" if kept.is_own or kept.origin == "far" else " vom anderen Elternteil")
+    days = f"am {kept.first_on:%d.%m.%Y}"
+    if kept.last_on != kept.first_on:
+        days = f"vom {kept.first_on:%d.%m.%Y} bis {kept.last_on:%d.%m.%Y}"
+    if isinstance(kept, Closure):
+        return f"die Schließzeit {quote(kept.name)} {days}"
+    if kept.member_id == member_id:
+        return f"deine Abwesenheit {days}"
+    who = briefing._name(conn, member_id, kept.member_id).replace("der andere", "dem anderen")
+    return f"die Abwesenheit von {who} {days}"
 
 
 def _whose(conn: sqlite3.Connection, member_id: int, entry: Entry) -> str:
@@ -186,12 +270,18 @@ def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
 
 
 def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
-    current = _current(conn, member_id, now)
+    today = datetime.fromtimestamp(now, TZ).date()
+    current: list[Entry | Kept] = [*_current(conn, member_id, now), *_kept(conn, member_id, today)]
+    rules = memory.rules(conn, member_id)
     lines, first = [], None
     for group, (title, asked) in _LINES.items():
         names = []
         for entry in current:
-            if entry.status == "active" and _group(entry) == group:
+            if _group(entry, rules) != group:
+                continue
+            if not isinstance(entry, Entry):
+                names.append(_name(conn, member_id, entry))
+            elif entry.status == "active":
                 own = group == "person" and store.member_of(conn, entry.id) == member_id
                 names.append(quote(memory.label(entry.content)) + (" (du)" if own else ""))
         if names:
@@ -200,12 +290,14 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     open_ones = waiting(conn, member_id, now)
     if open_ones is not None:
         lines.append(open_ones)
-        first = first or next(_LINES[_group(e)][1] for e in current)
+        first = first or next(_LINES[_group(e, rules)][1] for e in current)
     reminders = _reminders(conn, member_id, done=False)
     if reminders:
         lines.append(f"Deine Erinnerungen: {len(reminders)}")
     if not lines:
         return cli_text.NOTHING_YET_TEXT
+    if keep.has_history(conn, member_id):
+        lines.append(HISTORY_TEXT)
     return "\n".join([*lines, cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen")])
 
 
@@ -213,6 +305,8 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     if isinstance(hit, OwnReminder):
         due = datetime.fromtimestamp(hit.due_at, TZ)
         return f"Erinnerung {hit.id} {quote(hit.text)}, am {due:%d.%m.%Y um %H:%M} Uhr."
+    if not isinstance(hit, Entry):
+        return _kept_line(conn, member_id, hit)
     content = hit.content
     if isinstance(content, Plan):
         last = content.end_on or content.target_on
@@ -223,12 +317,39 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
         own = store.member_of(conn, hit.id) == member_id
         today = datetime.fromtimestamp(now, TZ).date()
         text = chat_facts.describe(content, health=hit.health, today=today, own=own)
+        if hit.id in memory.rules(conn, member_id):
+            text = RULE_TEXT.format(text=quote(memory.label(content))) + (
+                cli_text.NEVER_SENT_NOTE if hit.health else ""
+            )
         if chat_family._is_theirs(conn, hit, member_id):
             text = cli_text.FROM_OTHER_TEXT.format(text=text)
         text = f"{hit.id} {text}"
     if hit.status == "done":
         return f"{text} {cli_text.DONE_PLAN_TEXT.format(number=hit.id)}"
     return text if hit.status == "active" else f"{text} Noch nicht bestätigt: {_to_confirm(hit)}"
+
+
+def _kept_line(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
+    text = _short(conn, member_id, kept, 0)
+    if isinstance(kept, Thought):
+        return f"{text}{'.' if kept.is_shared else ', nur für dich.'}"
+    if isinstance(kept, Absence):
+        return f"{text}.{'' if kept.note is None else f' Notiz: {quote(kept.note)}'}"
+    spans: list[tuple[date, date, str]] = []
+    for one in kept.covers:
+        if spans and spans[-1][2] == one.who and _is_next(spans[-1][1], one.day):
+            spans[-1] = (spans[-1][0], one.day, one.who)
+        else:
+            spans.append((one.day, one.day, one.who))
+    covers = ", ".join(
+        f"{begins:%d.%m.}{'' if ends == begins else f' bis {ends:%d.%m.}'} {quote(who)}" for begins, ends, who in spans
+    )
+    return f"{text}.{f' Da ist: {covers}.' if covers else ''}"
+
+
+def _is_next(day: date, other: date) -> bool:
+    """Is there no working day between them? A weekend parts nothing, an open working day does."""
+    return all((day + timedelta(days=n)).weekday() > 4 for n in range(1, (other - day).days))
 
 
 def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) -> str:
@@ -241,26 +362,39 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
     asked = " ".join(words)
     current = _current(conn, member_id, now)
     reminders = _reminders(conn, member_id, done=False)
-    found: list[Hit]
+    kept = _kept(conn, member_id)
+    found: list[Hit] = []
     if asked in _REMINDERS:
         found = [*reminders]
     elif asked in _GROUP_OF:
-        found = [e for e in current if _group(e) == _GROUP_OF[asked]]
+        rules = memory.rules(conn, member_id)
+        found = [e for e in (*current, *kept) if _group(e, rules) == _GROUP_OF[asked]]
+        if _GROUP_OF[asked] == "thought":  # the newest first: only the first ones are shown
+            found.sort(key=_number, reverse=True)
     elif asked.isdigit():
-        found = [e for e in current if str(e.id) == asked]
-    else:
-        everything: list[Hit] = [*current, *reminders]
-        found = _matching(about, everything)
-        named = [hit for hit in found if isinstance(hit, Entry)]
-        found += _about(named, everything)
+        found = [e for e in (*current, *kept) if str(_number(e)) == asked]
+    if _GROUP_OF.get(asked) in _NEW_GROUPS or not (asked in _REMINDERS or asked in _GROUP_OF or asked.isdigit()):
+        everything: list[Hit] = [*current, *reminders, *kept]
+        called = matching(about, everything)
+        named = [hit for hit in called if isinstance(hit, Entry)]
+        speaking = [*called, *_about(named, everything)]
+        speaking += [one for one in kept if _words(about) in _texts(one)]  # a note, or who is there on a closed day
+        found += [hit for n, hit in enumerate(speaking) if hit not in found and hit not in speaking[:n]]
     if not found:  # `zeig` still shows a finished plan with its note
         done: list[Hit] = [e for e in memory.entries(conn, member_id, "plan", "done")]
-        found = [hit for hit in done if str(hit.id) == asked] or _matching(about, done)
+        found = [hit for hit in done if str(_number(hit)) == asked] or matching(about, done)
     if not found:
         return cli_text.NOTHING_KNOWN_TEXT
     lines = [_line(conn, member_id, hit, now) for hit in found[:MOST_LINES]]
     more = len(found) - MOST_LINES
-    return "\n".join([*lines, *([f"und {more} weitere"] if more > 0 else [])])
+    if more > 0:
+        lines.append(f"und {more} weitere")
+    if _GROUP_OF.get(asked) == "rule":
+        known = memory.rules(conn, member_id)
+        first = next((_number(hit) for hit in found if isinstance(hit, Entry) and hit.id in known), None)
+        if first is not None:
+            lines.append(CHANGE_RULE_TEXT.format(number=first))
+    return "\n".join(lines)
 
 
 def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
@@ -293,7 +427,7 @@ def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
                 return True
             if isinstance(hit.content, Word) or (isinstance(hit.content, Fact) and hit.content.kind != "circumstance"):
                 return False
-        text = _words(hit.text if isinstance(hit, OwnReminder) else memory.label(hit.content))
+        text = _texts(hit)
         for name, longer in wanted.items():
             rest = text
             for other in sorted(longer, key=len, reverse=True):
@@ -309,7 +443,7 @@ def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
 
 
 def _command(hit: Hit) -> str:
-    return f"Vergiss {hit.id}" if isinstance(hit, Entry) else f"Vergiss Erinnerung {hit.id}"
+    return f"Vergiss {'Erinnerung ' if isinstance(hit, OwnReminder) else ''}{_number(hit)}"
 
 
 def _plain(text: str) -> chat_facts.Hint:
@@ -355,13 +489,21 @@ def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) 
     is_less = _is_hiding_less(conn, member_id, [entry, *along], names)
     lines += _named(conn, member_id, along, now, is_less)
     going = {entry.id, *(e.id for e in along)}
+    stays: list[Hit] = []
     if isinstance(content, Fact) and entry.replaces is None:
-        everything: list[Hit] = [*_current(conn, member_id, now), *_reminders(conn, member_id, done=False)]
-        about = _about([entry], everything)
-        stays = [hit for hit in about if isinstance(hit, OwnReminder) or hit.id not in going]
-        if stays:
-            shown = _some([_short(conn, member_id, hit, now) for hit in stays])
-            lines.append(cli_text.STAYS_TEXT.format(names=shown))
+        everything: list[Hit] = [
+            *_current(conn, member_id, now),
+            *_reminders(conn, member_id, done=False),
+            *_kept(conn, member_id),
+        ]
+        stays = [hit for hit in _about([entry], everything) if not isinstance(hit, Entry) or hit.id not in going]
+    steps_going = {step.id for e in (entry, *along) if isinstance(e.content, Plan) for step in e.content.steps}
+    for offer in keep.rule_offers(conn, now):  # a rule that got its yes does not need the plan it comes from
+        rule = None if offer.entry is None else memory.entry(conn, member_id, offer.entry)
+        if rule is not None and rule.id not in going and steps_going & set(offer.steps):
+            stays.append(rule)
+    if stays:
+        lines.append(cli_text.STAYS_TEXT.format(names=_some([_short(conn, member_id, hit, now) for hit in stays])))
     return " ".join([*lines, *_said(names, is_less)]), bool(names)
 
 
@@ -411,6 +553,11 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
     if isinstance(hit, OwnReminder):
         text, is_opening = _reminder_question(conn, member_id, hit, now)
         is_open = confirm.ask(conn, member_id, "forget", now, reminder_id=hit.id)
+    elif not isinstance(hit, Entry):
+        text, is_opening = cli_text.FORGET_TEXT.format(name=_name(conn, member_id, hit)), False
+        if isinstance(hit, Absence):
+            text = f"{text} {ABSENCE_GOES_TEXT}"
+        is_open = confirm.gather(conn, member_id, Gathered("forget", Gone(_what(hit), hit.number)), now)
     else:
         text, is_opening = _question(conn, member_id, hit, now)
         is_open = confirm.ask(conn, member_id, "forget", now, entry_id=hit.id)
@@ -423,6 +570,16 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
     return chat_facts.Hint(text, chat_family._topic_of(hit.content, own=False) if is_name else "animals")
 
 
+def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
+    """The reply after a thought, an absence or a closing time was forgotten."""
+    if not done.numbers:
+        return cli_text.UNDONE_TEXTS["forget"]
+    lines = [cli_text.FORGOTTEN_TEXT if done.label is None else GONE_TEXT.format(name=quote(done.label))]
+    if done.ended:
+        lines.append(OFFERS_END_TEXT.format(numbers=", ".join(str(step) for step, _ in done.ended)))
+    return "\n".join(lines)
+
+
 def name_command(conn: sqlite3.Connection, member_id: int, text: str | None, now: int) -> chat_facts.Hint:
     """Claude understood that something is to be forgotten: say how, and ask nothing."""
     wish = chat_facts.forget_wish(f"Vergiss {text}") if text else None
@@ -432,5 +589,8 @@ def name_command(conn: sqlite3.Connection, member_id: int, text: str | None, now
     if len(hits) > 1:
         return _which(conn, member_id, hits, now)
     [hit] = hits
-    name = quote(hit.text if isinstance(hit, OwnReminder) else memory.label(hit.content))
+    if isinstance(hit, Entry | OwnReminder):
+        name = quote(hit.text if isinstance(hit, OwnReminder) else memory.label(hit.content))
+    else:
+        name = _name(conn, member_id, hit)
     return _plain(cli_text.MEANT_TEXT.format(name=name, command=_command(hit)))

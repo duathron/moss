@@ -25,7 +25,7 @@ from functools import partial
 from math import inf
 from typing import Final, Literal, get_args
 
-from moss import agenda, briefing, chat_plans, checkups, confirm, late, memory, receipt, scheduler, state, visits
+from moss import agenda, briefing, chat_plans, checkups, confirm, late, memory, more, receipt, scheduler, state, visits
 from moss.agenda import Item
 from moss.channel import NotSent, Outbound, Sender
 from moss.lookahead import Lookahead, Thinking
@@ -138,6 +138,8 @@ class Round:
         self._has_sent = False
         self._asked, self._turn = {}, {}
         self._remind(now)
+        with _caught("end of a question"):
+            memory.clear_gathered(self._conn, now - confirm.TTL_SECONDS)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         self._briefings(now, at)
@@ -434,8 +436,16 @@ class Round:
                 question = visits.question(self._conn, member, since, int(at.timestamp()))
                 is_asked = True
             unread = briefing.calendar_text(self._conn, member, at)
+            extra = more.daily(self._conn, member, today, last, int(at.timestamp()))
             text = briefing.daily_text(
-                self._conn, member, items, today, appointments=dates, unread=unread, visits=question
+                self._conn,
+                member,
+                items,
+                today,
+                appointments=dates,
+                unread=unread,
+                visits=question,
+                extra=extra.blocks,
             )
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)
@@ -449,11 +459,13 @@ class Round:
                 chat_plans.ask_about_visits(member, int(at.timestamp()), since)
             if sent:
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
+                extra.sent()
 
-        if items or dates or unread or question:
+        if items or dates or unread or question or extra.sends:
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):
+                extra = replace(extra, sent=lambda: None)  # nobody has read it
                 done(True)
 
     def _weekly(self, member: int, at: datetime) -> None:
@@ -476,8 +488,18 @@ class Round:
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
             rest, gap = self._outlook(today, int(at.timestamp()))
             unread = briefing.calendar_text(self._conn, member, at)
+            extra = more.weekly(self._conn, member, today, int(at.timestamp()))
             text = briefing.weekly_text(
-                self._conn, member, items, today, appointments=dates, words=words, rest=rest, gap=gap, unread=unread
+                self._conn,
+                member,
+                items,
+                today,
+                appointments=dates,
+                words=words,
+                rest=rest,
+                gap=gap,
+                unread=unread,
+                extra=extra.blocks,
             )
         except Exception as exc:
             self._say_failed(member, at, exc, over)
@@ -492,6 +514,7 @@ class Round:
                 return
             for number in (*(i.number for i in items if i.block == "again"), *(number for number, _ in words)):
                 self._mark(f"asked-{member}-{number}", today)
+            extra.sent()
 
         self.deliver(member, "weekly", 0, text, at, done)
 
@@ -518,8 +541,15 @@ class Round:
             shown={(member, number): day for number, day in shown.items()},
             asked={(member, number): date.fromisoformat(day) for number, day in asked.items()},
         )
+        # a rule that moss offers has a line of its own; one that a parent has typed is asked about like everything
+        own = memory.rules(self._conn, member) & self._by_moss(member)
+        items = [i for i in items if i.number not in own]
         # read in the chat today: the title is enough
         return [replace(i, block="more") if i.block == "new" and shown.get(i.number) == today else i for i in items]
+
+    def _by_moss(self, member: int) -> set[int]:
+        """The proposals to remember something that no parent has made."""
+        return {e.id for e in memory.entries(self._conn, member, "fact", "proposed") if e.created_by is None}
 
     def _words(self, member: int, now: int, asked: dict[int, str]) -> list[tuple[int, str]]:
         """The unknown words this person was not asked about yet, neither here nor in the chat."""

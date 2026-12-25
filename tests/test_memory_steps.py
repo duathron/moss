@@ -417,12 +417,14 @@ WRITES: dict[str, Write] = {
     "let_wait": lambda c: memory.let_wait(c, M1, 9, [12], alone=False),
     "mark_plan": lambda c: memory.mark_plan(c, M1, 1, {"Laterne basteln": ["laterne"]}),
     "judged": lambda c: memory.judged(c, M1, 9, 3, [12], shared=True),
+    "settle_questions": lambda c: memory.settle_questions(c, M1, [1], ["Wer kommt?", "Wann?"]),
+    "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
 }
 
 
 @pytest.mark.parametrize(("name", "joined"), [(name, i % 2 == 0) for i, name in enumerate(WRITES)])
 def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: bool) -> None:
-    fest = active(w.conn, plan(steps=(step(),)))
+    fest = active(w.conn, plan(steps=(step(),), questions=("Wer kommt?", "Wann?")))
     add(w.conn, plan("Zweites"))
     old = active(w.conn, shoes(26))
     memory.propose_change(w.conn, M1, old, shoes(28), health=False, now=NOW)
@@ -433,6 +435,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     w.conn.execute("INSERT INTO nudge VALUES (1, ?)", (NOW,))
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))
     confirm.ask(w.conn, M1, "done", NOW, step_id=2)
+    confirm.gather(w.conn, M2, memory.Gathered("thoughts", ("Turnbeutel",)), NOW)
     n = 1
     while True:
         if joined:

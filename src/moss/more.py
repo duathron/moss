@@ -8,6 +8,7 @@
 import logging
 import sqlite3
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Final
 
@@ -82,7 +83,9 @@ def last(
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to several things. What was left alone is named here, for every kind."""
-    lines = [_ANSWERS[done.kind].answered(conn, member_id, done, now) or GATHERED_TEXT]
+    said = _ANSWERS[done.kind].answered(conn, member_id, done, now)
+    is_left_alone = bool(done.left) and replace(done, left=()) == Done(done.kind)  # all of it
+    lines = [said or GATHERED_TEXT] if said or not is_left_alone else []
     if done.left:
         today = datetime.fromtimestamp(now, TZ).date()
         names = [chat_plans.day_words(one, today) if isinstance(one, date) else str(one) for one in done.left]

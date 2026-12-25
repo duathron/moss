@@ -365,10 +365,11 @@ _NOTHING: Final = _set(
 )
 _GREETINGS: Final = ("guten morgen", "guten tag", "guten abend", "gute nacht")
 _ASKS: Final = re.compile(  # in the form of `key`, a question without its mark
-    r"(?:wann|wer|wen|wem|wieso|warum|weshalb|wohin|woher|welche[rsn]?)\b|wie (?:viele?|lange|oft|spaet)\b"
+    r"(?:und )?(?:"
+    r"(?:wann|wer|wen|wem|wieso|warum|weshalb|wohin|woher|welche[rsn]?|wieviele?)\b|wie (?:viele?|lange|oft|spaet)\b"
     r"|(?:was|wo|wie) (?:ist|sind|war|waren|hat|haben|kommt|kostet|macht|machen|soll|sollen|muss|muessen|geht|heisst"
-    r"|steht|stehen)\b"
-    r"|(?:(?:was|wo|wie) )?\w+st du\b|wie gehts\b"
+    r"|steht|stehen|stand|standen|liegt|liegen|lag|lagen|habe|hatte|hatten)\b"
+    r"|(?:(?:was|wo|wie) )?\w+st du\b|wie gehts\b)"
 )
 # also every message that `parse` reads as a reminder: they all begin so
 _REMINDS: Final = re.compile(

@@ -133,14 +133,14 @@ def test_4_a_day_that_is_over_or_too_far(w: World, typed: str, reply: str) -> No
 
 
 def test_2_a_weekend_counts_nothing_and_parts_no_gap(w: World) -> None:
-    reply = say(w, "Kita zu: 7.5. bis 10.5., 15.5.")
+    reply = say(w, "Kita zu: 7.5. bis 10.5., 15.5., 22.5. bis 23.5.")
     assert "Kita zu, 2 Tage: Fr 07.05. bis Mo 10.05.\n" in reply
     assert "Da ist noch niemand eingetragen.\n" in reply
-    assert "Sa 15.05. ist Wochenende und zählt nicht." in reply
+    assert "\nWochenende, zählt nicht: Sa 15.05., Sa 22.05. bis So 23.05.\n" in reply
     reply = say(w, "Kita zu: 5.5., 7.5. bis 10.5.")
     assert "Die längste Lücke: Fr 07.05. bis Mo 10.05., 2 Tage." in reply
     say(w, "nein")
-    assert say(w, "Kita zu: 15.5.") == "Sa 15.05. ist Wochenende und zählt nicht.\nNichts geändert."
+    assert say(w, "Kita zu: 15.5.") == "Wochenende, zählt nicht: Sa 15.05.\nNichts geändert."
     assert stored(w) == []
 
 
@@ -286,7 +286,7 @@ def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:
     kept(w, "Kita zu: 7.5. bis 10.5.")
     say(w, "Betreuung 7.5. bis 10.5.: Oma")
     kept(w, "Betreuung 7.5.: Opa", member=M2)
-    assert say(w, "ja").endswith("Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05..")
+    assert "Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05." in say(w, "ja")
     assert who(w) == {"2027-05-07": "Opa", "2027-05-10": "Oma"}
 
 

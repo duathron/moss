@@ -39,7 +39,7 @@ UNREAD_TEXT: Final = "Das kann ich nicht als Tag lesen: {text}. Schreib zum Beis
 PAST_TEXT: Final = "{text} ist schon vorbei. Ich habe nichts übernommen."
 FAR_TEXT: Final = "{text} ist mir zu weit weg, ich plane höchstens 18 Monate voraus. Ich habe nichts übernommen."
 MANY_TEXT: Final = "Das ist zu viel auf einmal. Schreib es mir bitte in mehreren Nachrichten."
-WEEKEND_TEXT: Final = "{days} ist Wochenende und zählt nicht."
+WEEKEND_TEXT: Final = "Wochenende, zählt nicht: {days}"
 WHO_TEXT: Final = f"Wer ist dann da? Schreib zum Beispiel: {COVER_EXAMPLE}"
 WHO_FAILED_TEXT: Final = (
     f"Wer da ist, kann ich so nicht festhalten. Schreib es bitte kurz, zum Beispiel: {COVER_EXAMPLE}"
@@ -397,7 +397,8 @@ def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: 
     sections, weekend = [], []
     for one in _sections(text, now, EXAMPLE, with_who=True):
         (sections if _working(max(one.first_on, today), one.last_on) else weekend).append(one)
-    left_out = [WEEKEND_TEXT.format(days=_span((one.first_on, one.last_on, 0), today)) for one in weekend]
+    free = ", ".join(_span((one.first_on, one.last_on, 0), today) for one in weekend)
+    left_out = [WEEKEND_TEXT.format(days=free)] if free else []
     if not sections:
         return "\n".join([*left_out, UNDONE_TEXTS["care"]])
     known = _table(keep.closures(conn, member_id, today), today).get(name, {})  # who is there already stays

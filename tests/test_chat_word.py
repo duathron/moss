@@ -422,7 +422,7 @@ COMMANDS = {
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
-    "Land unter": "Für heute und morgen steht bei mir nichts.",
+    "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
     "Wie lange reicht das Futter?": "Zu „Futter“ steht bei mir nichts.",

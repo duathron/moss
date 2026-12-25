@@ -15,7 +15,7 @@
 import re
 import sqlite3
 from collections.abc import Collection, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Final, Literal, get_args
 
 from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, memory, store
@@ -222,7 +222,9 @@ def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     """As it stands in a list and in the question."""
     if isinstance(kept, Thought):
         return quote(kept.text) + ("" if kept.is_own or kept.origin == "far" else " vom anderen Elternteil")
-    days = f"vom {kept.first_on:%d.%m.%Y} bis {kept.last_on:%d.%m.%Y}"
+    days = f"am {kept.first_on:%d.%m.%Y}"
+    if kept.last_on != kept.first_on:
+        days = f"vom {kept.first_on:%d.%m.%Y} bis {kept.last_on:%d.%m.%Y}"
     if isinstance(kept, Closure):
         return f"die Schließzeit {quote(kept.name)} {days}"
     if kept.member_id == member_id:
@@ -327,8 +329,21 @@ def _kept_line(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
         return f"{text}{'.' if kept.is_shared else ', nur für dich.'}"
     if isinstance(kept, Absence):
         return f"{text}.{'' if kept.note is None else f' Notiz: {quote(kept.note)}'}"
-    covers = ", ".join(f"{one.day:%d.%m.} {quote(one.who)}" for one in kept.covers)
+    spans: list[tuple[date, date, str]] = []
+    for one in kept.covers:
+        if spans and spans[-1][2] == one.who and _is_next(spans[-1][1], one.day):
+            spans[-1] = (spans[-1][0], one.day, one.who)
+        else:
+            spans.append((one.day, one.day, one.who))
+    covers = ", ".join(
+        f"{begins:%d.%m.}{'' if ends == begins else f' bis {ends:%d.%m.}'} {quote(who)}" for begins, ends, who in spans
+    )
     return f"{text}.{f' Da ist: {covers}.' if covers else ''}"
+
+
+def _is_next(day: date, other: date) -> bool:
+    """Is there no working day between them? A weekend parts nothing, an open working day does."""
+    return all((day + timedelta(days=n)).weekday() > 4 for n in range(1, (other - day).days))
 
 
 def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) -> str:

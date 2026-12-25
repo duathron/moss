@@ -30,6 +30,9 @@ TAKEN_BY = {
     "plane 99": "plans",
     "Notiz 99: Kuchen mitbringen": "plans",
     "verschiebe 99 auf Freitag": "plans",
+    "behalte 99": CLAUDE,
+    "behalte 3 Eier übrig": CLAUDE,
+    "plane 3 Tage Ostsee am 3.7.": "plans",
     # looks like something for `more.last`
     "Was weißt du?": "facts",
     "Was weißt du über Mia?": "facts",

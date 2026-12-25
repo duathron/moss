@@ -1,7 +1,7 @@
 """A day that is too full: put off what can wait (part W6-2).
 
 "Land unter" shows today and tomorrow in three parts: what has a deadline, appointments, and what only moss has
-proposed. After one yes the last part moves a week further, never beyond the day of its plan, and stays a proposal.
+proposed. After one yes the last part moves a week further, never beyond `latest_day`, and stays a proposal.
 Only steps of this parent, of both and of nobody: one of the other parent stands in no line and in no number.
 moss never asks why.
 """
@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
 
-from moss import agenda, briefing, chat_plans, cli_text, confirm, memory
+from moss import agenda, briefing, chat_plans, cli_text, confirm, keep, memory
 from moss.agenda import Item
 from moss.brain import Engine
 from moss.briefing import Appointment
@@ -23,7 +23,10 @@ from moss.memory import Gathered, Plan, PutOff
 from moss.scheduler import TZ
 
 WEEK: Final = timedelta(days=7)
-NOTHING_TEXT: Final = "Für heute und morgen steht bei mir nichts. Termine, die ich nicht kenne, sehe ich nicht."
+NOTHING_TEXT: Final = (
+    "Für heute und morgen habe ich keinen Schritt und keinen Termin. Erinnerungen kommen wie immer. "
+    "Termine, die ich nicht kenne, sehe ich nicht."
+)
 STAYS_TEXT: Final = "Das geht nicht weg:"
 APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet:"
 CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
@@ -49,17 +52,20 @@ def claim(
             late += 1
             continue
         when = _when(item.on, today)
-        last = memory.last_day(plan)
-        new = min(item.on + WEEK, last)
-        if item.fixed or new <= tomorrow:
-            line = f"{briefing._step(conn, member_id, item)}, {when}, {briefing._who(conn, member_id, item, today)}"
-            stays.append(line if item.fixed else f"{line}, weil {_no_room(plan, today)}")
+        whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, item.on)
+        new = min(item.on + WEEK, latest)
+        at_home = None if new <= tomorrow else day_at_home(conn, member_id, new, item.on, latest)
+        if item.fixed or at_home is None:
+            line = f"{briefing._step(conn, member_id, item)}, {when}, {whose}"
+            why = _no_room(plan, latest, today) if new <= tomorrow else "du danach weg bist"
+            stays.append(line if item.fixed else f"{line}, weil {why}")
             continue
-        line = f"{named(conn, member_id, item)}, {when}, dann {chat_plans.day_words(new, today)}"
-        if new == last:
-            line += f", das ist der {'Tag' if plan.end_on is None else 'letzte Tag'} von {quote(plan.title)}"
-        whose = briefing._who(conn, member_id, item, today)
-        waits.append(line + (f" ({whose})" if whose.endswith("angeboten") else ""))
+        new = at_home
+        line = f"{_named(conn, member_id, item)}, {when}, dann {chat_plans.day_words(new, today)}"
+        if new == latest:
+            which = "Tag" if plan.end_on is None else "erste Tag" if latest == plan.target_on else "letzte Tag"
+            line += f", das ist der {which} von {quote(plan.title)}"
+        waits.append(line if whose == "du" else f"{line} ({whose})")
         moves.append(replace(put_off, new_on=new))
     dates = [
         f"{_when(max(one.day, today), today)} {_appointment(one, today)}"
@@ -70,12 +76,7 @@ def claim(
     lines = [line for heading, found in named_parts if found for line in (heading, *found)] or [NOTHING_TEXT]
     if unread := briefing.calendar_text(conn, member_id, here):
         lines.append(unread)
-    if late:
-        lines.append(
-            "Dazu ist 1 Schritt überfällig, den habe ich nicht angefasst."
-            if late == 1
-            else f"Dazu sind {late} überfällig, die habe ich nicht angefasst."
-        )
+    lines += overdue(late)
     if moves:
         if not confirm.gather(conn, member_id, Gathered("later", tuple(moves)), now):
             raise RuntimeError("nothing to ask about")
@@ -97,11 +98,20 @@ def _when(day: date, today: date) -> str:
     return "heute" if day == today else "morgen"
 
 
-def _no_room(plan: Plan, today: date) -> str:
-    last, title = memory.last_day(plan), quote(plan.title)
-    if last < today:
+def _no_room(plan: Plan, latest: date, today: date) -> str:
+    title = quote(plan.title)
+    if latest < today:
         return f"{title} schon vorbei ist"
-    return f"{title} {_when(last, today)} ist" if plan.end_on is None else f"{title} nur bis {_when(last, today)} geht"
+    if plan.end_on is None:
+        return f"{title} {_when(latest, today)} ist"
+    if latest == plan.target_on:
+        return f"{title} {_when(latest, today)} beginnt"
+    return f"{title} nur bis {_when(latest, today)} geht"
+
+
+def _named(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
+    """Number and text; for a check-up the child too, because its steps read the same for every child."""
+    return briefing._step(conn, member_id, item) if item.checkup else f"{item.number} {quote(item.text)}"
 
 
 def _is_over(one: Appointment, here: datetime) -> bool:
@@ -134,9 +144,29 @@ def open_steps(conn: sqlite3.Connection, member_id: int, today: date, last: date
     return sorted(found, key=lambda one: agenda._by_day(one[0]))
 
 
-def named(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
-    """Number and text; for a check-up the child too, because its steps read the same for every child."""
-    return briefing._step(conn, member_id, item) if item.checkup else f"{item.number} {quote(item.text)}"
+def latest_day(plan: Plan, due: date) -> date:
+    """The latest day a step may be put off to. What prepares a holiday must not wait until its last day."""
+    is_before = plan.kind != "checkup" and due <= plan.target_on
+    return plan.target_on if is_before else memory.last_day(plan)
+
+
+def day_at_home(conn: sqlite3.Connection, member_id: int, day: date, due: date, latest: date) -> date | None:
+    """This day, or the first one after a journey of this parent that it falls into. None: that is too late.
+
+    Not for the journey the step is due in: there the parent knows what can be done on the way.
+    """
+    for one in keep.absences(conn, member_id, day, latest):  # the earliest first
+        if one.member_id == member_id and one.first_on <= day <= one.last_on and not one.first_on <= due <= one.last_on:
+            day = one.last_on + timedelta(days=1)
+    return day if day <= latest else None
+
+
+def overdue(count: int) -> list[str]:
+    if not count:
+        return []
+    if count == 1:
+        return ["Dazu ist 1 Schritt überfällig, den habe ich nicht angefasst."]
+    return [f"Dazu sind {count} überfällig, die habe ich nicht angefasst."]
 
 
 def called(conn: sqlite3.Connection, member_id: int, other: int, article: Literal["der", "dem", "den"] = "der") -> str:

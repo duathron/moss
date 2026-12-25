@@ -14,7 +14,10 @@ from moss import chat, keep, memory, store
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 
-NOTHING = "Für heute und morgen steht bei mir nichts. Termine, die ich nicht kenne, sehe ich nicht."
+NOTHING = (
+    "Für heute und morgen habe ich keinen Schritt und keinen Termin. Erinnerungen kommen wie immer. "
+    "Termine, die ich nicht kenne, sehe ich nicht."
+)
 ASKS = "Soll ich diesen Schritt verschieben? Antworte ja oder nein."
 
 
@@ -79,7 +82,7 @@ def test_2_1_deadline_appointment_and_proposal_stand_apart(w: World) -> None:
         "heute 15:30 „Turnen“\n"
         "Das habe nur ich vorgeschlagen, es kann warten:\n"
         f"{today} „Kuchenform suchen“, heute, dann Fr 22.01.\n"
-        f"{tomorrow} „Deko sichten“, morgen, dann Di 19.01., das ist der Tag von „Geburtstag“\n"
+        f"{tomorrow} „Deko sichten“, morgen, dann Di 19.01., das ist der Tag von „Geburtstag“ (beide)\n"
         "Soll ich diese 2 verschieben? Antworte ja oder nein."
     )
     assert say(w, "ja") == f"Verschoben: {today}, {tomorrow}. Es bleiben Vorschläge, keine Fristen."
@@ -143,11 +146,11 @@ def test_2_3_what_was_moved_stays_a_proposal_and_can_be_moved_again(w: World) ->
     ("target", "end", "line"),
     [
         ("02-19", None, "heute, dann Fr 22.01."),  # null control: five weeks away
-        ("01-18", None, "heute, dann Mo 18.01., das ist der Tag von „Fest“"),
-        ("01-16", "01-20", "heute, dann Mi 20.01., das ist der letzte Tag von „Fest“"),
-        ("01-16", None, "(„Fest“), heute, du, weil „Fest“ morgen ist"),
+        ("01-18", "01-30", "heute, dann Mo 18.01., das ist der erste Tag von „Fest“"),  # not into the holiday
+        ("01-14", "01-20", "heute, dann Mi 20.01., das ist der letzte Tag von „Fest“"),  # due while it runs
+        ("01-16", "01-20", "(„Fest“), heute, du, weil „Fest“ morgen beginnt"),
         ("01-15", None, "(„Fest“), heute, du, weil „Fest“ heute ist"),
-        ("01-15", "01-16", "(„Fest“), heute, du, weil „Fest“ nur bis morgen geht"),
+        ("01-14", "01-16", "(„Fest“), heute, du, weil „Fest“ nur bis morgen geht"),
         ("01-14", None, "(„Fest“), heute, du, weil „Fest“ schon vorbei ist"),
     ],
 )
@@ -156,7 +159,7 @@ def test_2_4_never_beyond_the_day_of_the_plan(w: World, target: str, end: str | 
     [found] = [one for one in say(w, "Land unter").splitlines() if one.startswith(f"{number} ")]
     assert found.removeprefix(f"{number} „Kuchenform suchen“").strip(" ,") == line
     say(w, "ja")
-    last = d(end or target)
+    last = d(end if end and target < "01-15" else target)
     assert stored(w, number).due_on == (min(d("01-22"), last) if last > d("01-16") else d("01-15"))
 
 
@@ -166,7 +169,9 @@ def test_2_4_a_check_up_goes_to_its_last_day_and_names_the_child(w: World) -> No
     checkup = plan("U7", kind="checkup", occasion="U7", target_on=d("01-10"), end_on=d("01-19"), about=child)
     add(w, plan(**{**vars(checkup), "steps": (make,), "origin": "code"}), by=None)
     said = say(w, "Land unter")
-    assert "„Termin für die U7 machen“ („Mika“), heute, dann Di 19.01., das ist der letzte Tag von „U7“\n" in said
+    assert (
+        "„Termin für die U7 machen“ („Mika“), heute, dann Di 19.01., das ist der letzte Tag von „U7“ (offen)\n" in said
+    )
 
 
 @pytest.mark.parametrize("reply", ["nein", "Hallo"])

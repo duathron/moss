@@ -16,11 +16,11 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import auth, chat_plans, confirm, keep, memory, parse, scheduler, thinking
+from moss import agenda, auth, briefing, chat_plans, confirm, keep, memory, parse, scheduler, thinking
 from moss.agenda import Item
 from moss.brain import Engine
 from moss.briefing import Line, Part
-from moss.chat_load import called, named, numbers, offers_end, open_steps
+from moss.chat_load import called, day_at_home, latest_day, numbers, open_steps, overdue
 from moss.chat_plans import Command, Day, DayAsk
 from moss.cli_text import ENTRY_FAILED_TEXT, YES_NO_TEXT, quote
 from moss.keep import Absence, Done
@@ -34,6 +34,7 @@ GAP: Final = chat_plans.GAP
 NOT_POSSIBLE_TEXT: Final = (
     f"Diese Tage kann ich nicht nehmen: Sie dürfen nicht vorbei sein, und es gehen höchstens {MOST_DAYS} am Stück."
 )
+WHICH_DAYS_TEXT: Final = "Schreib die Tage dazu: Ich bin Samstag bis Sonntag weg"
 NOT_THE_WRITER_TEXT: Final = "Die Notiz schreibt, wer verreist."
 TOO_LATE_TEXT: Final = "Das nächste Morgenbriefing kommt dafür zu spät, sag es {him} bitte selbst."
 NOTE_CHARACTER_TEXT: Final = (
@@ -50,6 +51,15 @@ _FROM: Final = re.compile(r"(?:vom|von|ab)\s+", re.IGNORECASE)
 _SHORT_DAY: Final = re.compile(rf"\b({'|'.join(chat_plans._WEEKDAYS)})\b\.?", re.IGNORECASE)
 _A_DATE: Final = re.compile(rf"(?:(?:am|vom|von|den|dem|der)\s+)*{thinking._SPAN_DAY}", re.IGNORECASE)
 _A_YEAR: Final = re.compile(r"(?<!\d)20\d\d(?!\d)")
+# Words for days that nobody here reads. Only such words: "am Dienstag nicht weg", "um 15 Uhr weg" are something else.
+_DAY_WORD: Final = rf"(?:über)?morgen|heute|wochenende|woche|{'|'.join(parse._WEEKDAYS)}|\d{{1,2}}\.(?:\d{{1,2}}\.?)?"
+_BESIDE: Final = (
+    r"am|an|im|in|ab|vom|von|bis|zum|das|der|den|dem|die|und|ganze|übers?"
+    r"|(?:über)?nächste[nrs]?|kommende[nrs]?|diese[nrs]?"
+)
+_VAGUE: Final = re.compile(
+    rf"(?:(?:{_BESIDE})[\s,]+)*(?:{_DAY_WORD})(?:[\s,]+(?:{_BESIDE}|{_DAY_WORD}))*", re.IGNORECASE
+)
 _NOTE: Final = re.compile(r"notiz\s+#?(\d{1,9})\b", re.IGNORECASE)
 
 
@@ -67,7 +77,7 @@ def claim(
     away = _AWAY.fullmatch(" ".join(text.split()))
     if away is None:
         return None
-    found = _days(away[1], now)
+    found = _days(away[1], now) or (WHICH_DAYS_TEXT if _VAGUE.fullmatch(away[1]) else None)
     return _ask(conn, member_id, *found, now) if isinstance(found, tuple) else found
 
 
@@ -99,6 +109,8 @@ def _days(when: str, now: int) -> tuple[date, date] | str | None:
     ends = [_end(last, one, end) for one in _options(first)]
     if isinstance(first, DayAsk):
         return _which(*(_as_message(one, until, now) for one, until in zip(first.options, ends, strict=True)))
+    if isinstance(last, DayAsk) and first.day == today:  # "bis Freitag" on a Friday
+        return _which(*(_as_message(today, until, now) for until in last.options))
     return _checked(first.day, ends[0], when, now)
 
 
@@ -174,14 +186,17 @@ def _span_words(first: date, last: date, today: date) -> str:
 class _Sorted:
     """The lines of the question, and what a yes does."""
 
-    waits: list[str]
+    waits: dict[date, list[str]]  # by the new day
     deadlines: list[str]
     too_late: list[str]  # proposals that cannot wait until after the journey
     private: list[str]
     both_away: list[str]
+    not_read: list[str]  # the other parent reads of the journey only after their day
     alone: list[str]
+    shared: list[str]  # of both or of nobody
     moves: list[PutOff]
     offers: list[Give]
+    late: int  # overdue when the journey begins today
 
 
 def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now: int) -> str:
@@ -192,15 +207,12 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
             known = f"Du bist bei mir schon weg {_end_of(days)}"
             return f"{known} Wenn sich das geändert hat, schreib zuerst: Vergiss {one.number}."
     other = _other(conn, member_id)
-    sorted_ = _sort(conn, member_id, other, first, last, today)
-    has_steps = bool(sorted_.moves or sorted_.offers or sorted_.private or sorted_.both_away or sorted_.alone)
-    there = "An dem Tag" if first == last else "In den Tagen"
-    lines = [
-        f"Du bist weg {_end_of(_span_words(first, last, today))} "
-        f"{there} liegt bei dir{':' if has_steps else ' kein Schritt.'}"
+    sorted_ = _sort(conn, member_id, other, first, last, now)
+    named_parts = [
+        (f"Kann warten, ich setze es auf {chat_plans.day_words(day, today)}", found)
+        for day, found in sorted(sorted_.waits.items())
     ]
-    after = chat_plans.day_words(last + timedelta(days=1), today)
-    named_parts = [(f"Kann warten, ich setze es auf {after}", sorted_.waits), ("Bleibt bei dir", sorted_.alone)]
+    named_parts.append(("Bleibt bei dir", sorted_.alone))
     if other is not None:
         him, he = called(conn, member_id, other, "dem"), called(conn, member_id, other)
         named_parts += [
@@ -208,8 +220,18 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
             (f"Biete ich {him} an, nach deiner Reise ist es zu spät", sorted_.too_late),
             ("Bleibt bei dir, nur du siehst es", sorted_.private),
             (f"Bleibt bei dir, {he} ist dann auch weg", sorted_.both_away),
+            (f"Bleibt bei dir, {he} liest es zu spät, sag es bitte selbst", sorted_.not_read),
         ]
+    named_parts.append(("Gehört euch beiden oder noch niemandem", sorted_.shared))
+    named_parts += _offered_to(conn, member_id, first, last, today)
+    there = "An dem Tag" if first == last else "In den Tagen"
+    has_steps = any(found for _, found in named_parts)
+    lines = [
+        f"Du bist weg {_end_of(_span_words(first, last, today))} "
+        f"{there} liegt bei dir{':' if has_steps else ' kein Schritt.'}"
+    ]
     lines += [f"{heading}: {'; '.join(found)}" for heading, found in named_parts if found]
+    lines += overdue(sorted_.late)
     if other is not None:
         if sorted_.offers:
             lines.append(f"Bis {he} annimmt, bleibt es deins.")
@@ -221,29 +243,55 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
     return "\n".join(lines)
 
 
-def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: date, last: date, today: date) -> _Sorted:
-    found = _Sorted([], [], [], [], [], [], [], [])
-    after = last + timedelta(days=1)
+def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: date, last: date, now: int) -> _Sorted:
+    today = _today(now)
+    found = _Sorted({}, [], [], [], [], [], [], [], [], [], 0)
     away = [one for one in keep.absences(conn, member_id, first, last) if one.member_id == other]
-    for item, _, put_off in open_steps(conn, member_id, today, last):
-        is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
-        if put_off.due_on < first or not (item.owner == "member" or is_private):
-            continue
-        name = named(conn, member_id, item)
+    reads = None if other is None else _reads_on(conn, other, first, last, now)
+    late = 0
+    for item, plan, put_off in open_steps(conn, member_id, today, last):
+        due, name = put_off.due_on, briefing._step(conn, member_id, item)
         dated = _dated(name, item, today)
-        if not item.fixed and after <= put_off.target_on:
-            found.waits.append(name)
+        is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
+        is_own = other is None or item.owner == "member" or is_private
+        if due < first:
+            late += is_own and first == today
+            continue
+        if not is_own:
+            found.shared.append(dated)
+            continue
+        after = day_at_home(conn, member_id, last + timedelta(days=1), due, latest_day(plan, due))
+        if not item.fixed and after is not None:
+            found.waits.setdefault(after, []).append(name)
             found.moves.append(replace(put_off, new_on=after))
         elif other is None:
             found.alone.append(dated)
         elif is_private:
             found.private.append(dated)
-        elif any(one.first_on <= put_off.due_on <= one.last_on for one in away):
+        elif any(one.first_on <= due <= one.last_on for one in away):
             found.both_away.append(dated)
+        elif reads is None or due < reads:
+            found.not_read.append(dated)
         else:
             (found.deadlines if item.fixed else found.too_late).append(dated)
-            found.offers.append(Give(item.number, put_off.due_on, bool(item.fixed), put_off.target_on, other))
-    return found
+            found.offers.append(Give(item.number, due, bool(item.fixed), put_off.target_on, other))
+    return replace(found, late=late)
+
+
+def _offered_to(
+    conn: sqlite3.Connection, member_id: int, first: date, last: date, today: date
+) -> list[tuple[str, list[str]]]:
+    """What the other parent has offered to this one for days on which now both are away."""
+    offers = keep.offers(conn, member_id, today)
+    found = [
+        (offers[item.number].by, _dated(briefing._step(conn, member_id, item), item, today))
+        for _, item in agenda._steps(conn, member_id, today, None)
+        if item.number in offers and offers[item.number].to == member_id
+        if item.on is not None and first <= item.on <= last
+    ]
+    if not found:
+        return []
+    return [(f"Dir angeboten, {called(conn, member_id, found[0][0])} ist auch weg", [text for _, text in found])]
 
 
 def _dated(name: str, item: Item, today: date) -> str:
@@ -298,7 +346,6 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
         steps = numbers((step for step, _ in done.offered[:-1]))
         steps += f"{' und ' if steps else ''}{done.offered[-1][0]}"
         said.append(f"{steps} {'ist' if len(done.offered) == 1 else 'sind'} {him} angeboten.")
-    said += offers_end(conn, member_id, done)
     other, journey = _other(conn, member_id), _journey(conn, member_id, number)
     day = None if other is None or journey is None else _reads_on(conn, other, journey.first_on, journey.last_on, now)
     if other is None or day is None:
@@ -367,17 +414,14 @@ def _shown(conn: sqlite3.Connection, member_id: int, journey: Absence, now: int)
 
 
 def _offered(conn: sqlite3.Connection, member_id: int, journey: Absence, today: date) -> list[str]:
-    steps = [
-        (found[2].due_on, one.step_id, found[2].text)
-        for one in keep.offers(conn, member_id, today).values()
-        if one.absence == journey.number and (found := memory.find_step(conn, member_id, one.step_id)) is not None
-    ]
+    offered = {one.step_id for one in keep.offers(conn, member_id, today).values() if one.absence == journey.number}
+    steps = [item for _, item in agenda._steps(conn, member_id, today, None) if item.number in offered]
     if not steps:
         return []
-    steps.sort()
-    said = "; ".join(f"{number} {quote(text)}, {chat_plans.day_words(on, today)}" for on, number, text in steps)
+    steps.sort(key=agenda._by_day)
+    said = "; ".join(_dated(briefing._step(conn, member_id, item), item, today) for item in steps)
     is_mine = journey.member_id == member_id
-    take = [] if is_mine else [f"Übernehmen: ich {numbers((number for _, number, _ in steps), ' ')}."]
+    take = [] if is_mine else [f"Übernehmen: ich {numbers((item.number for item in steps), ' ')}."]
     return [f"Angeboten: {_end_of(said)}", *take]
 
 

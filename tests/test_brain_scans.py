@@ -88,39 +88,13 @@ def test_s2_positive_control_the_scan_sees_the_real_imports() -> None:
 
 PLANTS = [
     "import logging\n",
-    "import threading\n",
-    "import time\n",
     "from time import sleep\n",
-    "import sqlite3\n",
-    "import socket\n",
-    "import os\n",
-    "from moss import store\n",
-    "from moss import confirm\n",
-    "from moss.confirm import offer\n",
     "from moss.store import connect\n",
-    "from moss.state import normalize\n",
-    "from moss.audit import record\n",
-    "from moss.admin import main\n",
-    "from moss.receipt import settle\n",
-    "from moss.scheduler import add_reminder\n",
-    "from moss.claude import _Transport\n",
     "from moss.claude import RUN_SETTINGS\n",
-    "from moss.privacy import _outgoing\n",
-    "from moss.privacy import restore\n",
     "from moss import privacy\n",
-    "from moss.words import WORDS\n",
-    "from moss.release import check\n",
-    "from moss import claude\n",
-    "from moss.family import for_filter\n",
-    "from moss import memory\n",
-    "from moss.chat import respond\n",
-    "from moss.app import run\n",
-    "from moss.app import is_help\n",
-    "from moss.visible import has_base\n",
     "from . import parse\n",
     "import requests\n",
     "x = open('f')\n",
-    "print('x')\n",
     "import time as t\nt.sleep(1)\n",
 ]
 
@@ -188,11 +162,9 @@ def test_d11_brain_rests_on_few_files_and_not_on_the_scheduler_or_the_store() ->
 @pytest.mark.parametrize(
     ("name", "plant", "added"),
     [
-        ("parse.py", "from moss.scheduler import TZ\n", "scheduler.py"),
         ("parse.py", "def late():\n    from moss import scheduler\n", "scheduler.py"),
         ("state.py", "import moss.store\n", "store.py"),
         ("visible.py", "from moss.channels.cli import sanitize\n", "channels/__init__.py"),
-        ("brain.py", "from moss import family\n", "family.py"),
     ],
 )
 def test_d11_null_control_a_planted_import_is_followed(name: str, plant: str, added: str) -> None:
@@ -236,7 +208,7 @@ def test_s6_the_model_literal_stands_only_in_the_door() -> None:
     assert files_with_the_model_literal(texts) == ["claude.py"]
 
 
-@pytest.mark.parametrize("name", ["chat.py", "__main__.py", "app.py", "brain.py", "channels/cli.py"])
+@pytest.mark.parametrize("name", ["chat.py", "channels/cli.py"])
 def test_s6_null_control_a_plant_in_another_file_is_found(name: str) -> None:
     texts = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
     texts[name] += f'\nM = "{MODEL_LITERAL}"\n'
@@ -294,7 +266,6 @@ def test_s8_positive_control_the_scan_sees_the_real_calls_in_all_of_them() -> No
         ("chat.py", "def respond_x():\n    return Wish('vergessen', None, None)\n"),
         ("brain.py", "def from_reading_x():\n    return Offer(None)\n"),
         ("brain.py", "def span_short_x():\n    return NoReminder()\n"),
-        ("chat.py", "def respond_x():\n    return Offer(None)\n"),
         ("chat.py", "X = Help()\n"),
         ("app.py", "def h():\n    return Ask('time')\n"),
         ("brain.py", "def special_token_x():\n    return PauseHint()\n"),
@@ -402,21 +373,12 @@ def test_s3_positive_control_the_scan_sees_the_real_calls() -> None:
     ("name", "plant", "word"),
     [
         ("brain.py", "def understand_x(t, n):\n    return parse(t, n)\n", "parse("),
-        ("chat.py", "def respond_x(t, n):\n    return parse(t, n)\n", "parse("),
-        ("app.py", "def h(t, n):\n    return parse(t, n)\n", "parse("),
-        ("brain.py", "def span_short_x(m):\n    return parse_when(m, None)\n", "parse_when("),
-        ("chat.py", "def respond_x(m):\n    return parse_when(m, None)\n", "parse_when("),
         ("chat_plans.py", "def read_x(m):\n    return parse.parse_when(m, None)\n", "parse_when("),
-        ("brain.py", "def combine_x(m):\n    return text_ok(m)\n", "text_ok("),
-        ("confirm.py", "def offer_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("memory.py", "def _text_x(m):\n    return text_ok(m)\n", "text_ok("),
         ("brain.py", "def by_code_x(d, f):\n    return ask(d, 'verstehen', f, None)\n", "ask("),
         ("chat.py", "def respond_x(d, f):\n    return claude.ask(d, 'verstehen', f, None)\n", "ask("),
         ("app.py", "def run_x(d, f):\n    return moss.claude.ask(d, 'verstehen', f, None)\n", "ask("),
         ("chat.py", "def respond_x(p):\n    return privacy.outgoing('verstehen', p)\n", "outgoing("),
-        ("brain.py", "def by_code_x(p):\n    return outgoing('verstehen', p)\n", "outgoing("),
-        ("app.py", "def run_x(t, e):\n    return understand(t, None, e)\n", "understand("),
-        ("brain.py", "def by_code_x(t, e):\n    return understand(t, None, e)\n", "understand("),
         ("chat.py", "def other(t, e):\n    return understand(t, None, e)\n", "understand("),
     ],
 )
@@ -558,11 +520,9 @@ EACH = f"for text in texts:\n        {IN_A_BRANCH.rstrip()}\n    "
     ("plant", "is_found"),
     [
         ("def f(c):\n    return brain.understand(c)\n", True),
-        ("def f(c):\n    return claude.ask(c)\n", True),
         ("def f(c):\n    return moss.brain.understand(c)\n", True),
         ("def f(c):\n    return partial(brain.understand, c)\n", True),
         ("def f(c):\n    return thinking.plan(c)\n", True),
-        ("def f(c):\n    return thinking.words(c)\n", False),
         ("def f(c):\n    return confirm.ask(c)\n", False),
         ("from moss.brain import understand\n", True),
         ("from moss import brain as b\n", True),

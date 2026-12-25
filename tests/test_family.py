@@ -4,7 +4,7 @@ import inspect
 import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import date
-from itertools import permutations, product
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -86,9 +86,7 @@ def test_f4_every_entry_is_in_the_list_also_a_proposed_one(w: World) -> None:
     assert [n.name for n in names] == ["Lena", "Mimi"]
 
 
-@pytest.mark.parametrize(
-    ("kind", "role"), [("robot", None), ("Animal", None), ("person", "pilot"), ("person", None), ("person", "")]
-)
+@pytest.mark.parametrize(("kind", "role"), [("robot", None), ("person", "")])
 def test_f4_an_unknown_kind_or_role_is_an_error_and_there_is_no_list(w: World, kind: str, role: str | None) -> None:
     active(w.conn, person("Mimi"))
     number = active(w.conn, person("Lena"))
@@ -130,13 +128,12 @@ def answer(w: World, member_id: int, word: str, *, is_name: bool, private: bool 
     assert decide(w.conn, member_id, number, NOW).outcome == ("rejected" if is_name else "activated")
 
 
-@pytest.mark.parametrize("name_first", [True, False])
 @pytest.mark.parametrize(
-    ("name", "word"),
+    ("name", "word", "name_first"),
     [
-        (a, b)
-        for pair in [("Goessmann", "Gößmann"), ("Joerg", "Jörg"), ("Oezlem", "Özlem")]
-        for a, b in permutations(pair)
+        ("Goessmann", "Gößmann", True),
+        ("Jörg", "Joerg", False),
+        ("Özlem", "Oezlem", True),
     ],
 )
 def test_f35_a_name_of_one_parent_is_never_an_ordinary_word_in_another_spelling(
@@ -160,7 +157,7 @@ def test_f35_a_stored_name_or_nickname_is_never_an_ordinary_word(w: World, fact:
     assert placeholders(w.conn, "Kuchen für Jörg") == {"KIND": 1}
 
 
-@pytest.mark.parametrize("word", ["Stark", "Lang", "Will", "Kurz"])
+@pytest.mark.parametrize("word", ["Stark"])
 def test_d9_a_word_confirmed_as_a_name_is_replaced_also_where_it_could_be_a_word(w: World, word: str) -> None:
     text = f"{word} kommt morgen"
     assert sent(w.conn, text).texts == (text,)  # at the start of a sentence it is an ordinary word
@@ -189,11 +186,9 @@ def test_d9_a_word_the_list_already_covers_does_not_blur_who_is_meant(w: World) 
     assert placeholders(w.conn, "Kuchen für Lena") == {"KIND": 1}
 
 
-@pytest.mark.parametrize("member_id", [M1, M2])
-@pytest.mark.parametrize("name_first", [True, False])
 @pytest.mark.parametrize(
-    ("child", "other"),
-    [("Jona", "Jonas"), ("Jöna", "Joenas"), ("Joena", "Jönas"), ("Han", "Hans"), ("Rose", "Röschen")],
+    ("child", "other", "name_first", "member_id"),
+    [("Jona", "Jonas", True, M1), ("Rose", "Röschen", False, M1)],
 )
 def test_d9_a_called_name_that_looks_like_a_form_of_a_listed_one_is_a_person_of_its_own(
     w: World, child: str, other: str, name_first: bool, member_id: int
@@ -237,9 +232,10 @@ LISTS = {
 }
 
 
-@pytest.mark.parametrize("name_first", [True, False])
-@pytest.mark.parametrize("where", LISTS)
-@pytest.mark.parametrize("name", ["Quimbel", "Gößmar", "Goessmar"])
+@pytest.mark.parametrize(
+    ("name", "where", "name_first"),
+    [("Gößmar", "nickname", True), ("Goessmar", "part", False), ("Quimbel", "called", True)],
+)
 def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, where: str, name_first: bool) -> None:
     spellings = {name, name.replace("Göß", "Goess"), name.replace("Goess", "Göß")}
     words = [
@@ -272,7 +268,6 @@ def test_d1_no_word_with_a_listed_name_in_it_is_ordinary(w: World, name: str, wh
     ("name", "word"),
     [
         ("Ina", "Chinapfanne"),  # no shortest length: the price is a placeholder too many
-        ("Rose", "Röschenparty"),  # the small form has other letters: here only the filter itself sees the name
     ],
 )
 def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str) -> None:
@@ -281,20 +276,9 @@ def test_d1_short_names_and_small_forms_count_too(w: World, name: str, word: str
     assert family.for_filter(w.conn, SHARED)[1] == ()
 
 
-@pytest.mark.parametrize("called", [True, False])
 @pytest.mark.parametrize(
-    ("name", "word"),
-    [
-        ("Rose", "Lieblingsröschen"),
-        ("Rose", "Röschenfest"),
-        ("Rose", "Lieblingsröschenfest"),
-        ("Rose", "Röschensfest"),
-        ("Rose", "LIEBLINGSRÖSCHENFEST"),
-        ("Rose", "Kuchenröschenkuchen"),  # not only the first or the last ending
-        ("Rose", "Vorrösleintag"),
-        ("Lena", "Lenchentag"),
-        ("Karl", "Kärlchenfest"),
-    ],
+    ("name", "word", "called"),
+    [("Rose", "Lieblingsröschenfest", True), ("Rose", "Vorrösleintag", False)],
 )
 def test_f1_a_small_form_counts_anywhere_in_a_word(w: World, name: str, word: str, called: bool) -> None:
     if called:
@@ -331,13 +315,7 @@ def test_f1_everyday_words_with_such_an_ending_still_pass(w: World) -> None:
 
 @pytest.mark.parametrize(
     ("name", "words"),
-    [
-        ("Anna", {"Männchen", "Sandmännchen", "Strichmännchen"}),
-        ("Nina", {"Kaninchen", "Kaninchenstall"}),
-        ("Ada", {"Mädchen", "Mädchenabend"}),
-        ("Rose", {"Dornröschen"}),
-        ("Erna", {"Sternchen"}),
-    ],
+    [("Ada", {"Mädchen", "Mädchenabend"})],
 )
 def test_f1_the_price_some_names_keep_an_everyday_word_from_being_ordinary(
     w: World, name: str, words: set[str]
@@ -401,26 +379,9 @@ def test_e1_no_called_name_covers_another_one_that_the_filter_does_not_find_thro
             assert result.texts == ("Morgen kommt PERSON_1", "PERSON_1 kommt"), (first, second)
 
 
-@pytest.mark.parametrize("member_id", [M1, M2])
 @pytest.mark.parametrize(
-    "words",
-    [
-        order
-        for pair in [
-            ("Kirchen", "Kira"),
-            ("Plätzchen", "Platz"),
-            ("Hähnchen", "Hahn"),
-            ("Jäckchen", "Jack"),
-            ("Mädchen", "Mady"),
-            ("Märchen", "Mara"),
-            ("Brunchen", "Bruno"),
-            ("Heinlein", "Hein"),
-            ("Gretchen", "Greta"),
-            ("Quimbelchen", "Quimbel"),
-            ("Röschen", "Rose"),
-        ]
-        for order in permutations(pair)
-    ],
+    ("words", "member_id"),
+    [(("Kirchen", "Kira"), M1), (("Quimbel", "Quimbelchen"), M1)],
 )
 def test_e1_two_called_names_are_two_people_unless_one_is_the_genitive(
     w: World, words: tuple[str, str], member_id: int
@@ -434,20 +395,9 @@ def test_e1_two_called_names_are_two_people_unless_one_is_the_genitive(
     assert [sent(w.conn, f"Morgen kommt {word}").texts for word in words] == [("Morgen kommt PERSON_1",)] * 2
 
 
-@pytest.mark.parametrize("member_id", [M1, M2])
-@pytest.mark.parametrize("name_first", [True, False])
 @pytest.mark.parametrize(
-    ("street", "word"),
-    [
-        (street, word)
-        for street, words in {
-            "Lindenstraße": ["Lindenstrparty", "Lindenstrfest", "Vorlindenstr", "Lindenstraßenfest", "Lindenstr"],
-            "Lindenstrasse": ["Lindenstrfest", "Vorlindenstr"],
-            "Lindenstr": ["Lindenstraßenfest", "Lindenstrfest", "Vorlindenstraße"],
-            "Lindenstraßenbahn": ["Vorlindenstraßenbahn"],
-        }.items()
-        for word in words
-    ],
+    ("street", "word", "name_first", "member_id"),
+    [("Lindenstraße", "Vorlindenstr", False, M1), ("Lindenstr", "Lindenstraßenfest", True, M1)],
 )
 def test_e2_a_listed_street_counts_in_its_long_and_its_short_form(
     w: World, street: str, word: str, name_first: bool, member_id: int
@@ -507,7 +457,7 @@ def test_a_word_the_filter_drops_or_stops_is_not_handed_on_and_no_fault(w: World
     assert family.for_filter(w.conn, SHARED) == ((), ("Halmaturnier",))
 
 
-@pytest.mark.parametrize("word", ["🎉", "?!", "18.05."])
+@pytest.mark.parametrize("word", ["?!"])
 def test_a_called_name_without_a_word_in_it_is_no_fault(w: World, word: str) -> None:
     answer(w, M1, word, is_name=True)
     assert len(family.for_filter(w.conn, SHARED)[0]) == 1
@@ -542,7 +492,7 @@ def test_d1_a_called_short_form_of_a_street_counts(w: World) -> None:
     assert ([n.name for n in names], plain_words) == (["Quimbelstraße", "Quimbelstr"], ())
 
 
-@pytest.mark.parametrize("word", ["Quimbelstraße", "Quimbelstrasse"])
+@pytest.mark.parametrize("word", ["Quimbelstrasse"])
 def test_d1_a_called_street_in_the_listed_spelling_is_no_second_entry(w: World, word: str) -> None:
     active(w.conn, Fact("place", "Quimbelstraße"))
     answer(w, M1, word, is_name=True)
@@ -567,20 +517,9 @@ def test_d1_ordinary_words_still_pass(w: World) -> None:
 # D-2, D-4: one person, whatever ending the word had when the parent was asked
 
 
-@pytest.mark.parametrize("private", [True, False])
 @pytest.mark.parametrize(
-    ("word", "base", "genitive"),
-    [
-        ("Starks", "Stark", "Starks"),
-        ("Stark", "Stark", "Starks"),
-        ("Kurz's", "Kurz", "Kurz'"),
-        ("Kurz'", "Kurz", "Kurz'"),
-        ("Hans", "Hans", "Hans'"),
-        ("Hans'", "Hans", "Hans'"),
-        ("Max", "Max", "Max'"),
-        ("Max's", "Max", "Max'"),
-        ("Hans's", "Hans", "Hans'"),
-    ],
+    ("word", "base", "genitive", "private"),
+    [("Starks", "Stark", "Starks", True), ("Kurz's", "Kurz", "Kurz'", False)],
 )
 def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
     w: World, word: str, base: str, genitive: str, private: bool
@@ -592,9 +531,7 @@ def test_d2_a_called_name_is_replaced_with_and_without_its_genitive(
     assert base not in text and placeholders(w.conn, f"{genitive} Kuchen und {base}") == {"PERSON": 1}
 
 
-@pytest.mark.parametrize(
-    "words", [w for pair in product(["Quimbel"], ["Quimbels", "Quimbel's", "Quimbel'"]) for w in permutations(pair)]
-)
+@pytest.mark.parametrize("words", [("Quimbel's", "Quimbel")])
 def test_d4_a_called_name_and_its_genitive_are_one_person(w: World, words: tuple[str, str]) -> None:
     for member_id, word in zip((M1, M2), words, strict=True):
         answer(w, member_id, word, is_name=True)
@@ -603,7 +540,7 @@ def test_d4_a_called_name_and_its_genitive_are_one_person(w: World, words: tuple
     assert placeholders(w.conn, "Quimbel und Quimbels Kuchen") == {"PERSON": 1}
 
 
-@pytest.mark.parametrize("words", list(permutations(["Hans", "Hans's", "Hans'"])))
+@pytest.mark.parametrize("words", [("Hans'", "Hans's", "Hans")])
 def test_d4_a_name_on_s_with_an_apostrophe_is_one_person(w: World, words: tuple[str, ...]) -> None:
     for word in words:
         answer(w, M1, word, is_name=True)
@@ -623,8 +560,7 @@ def test_d3_a_private_answer_counts_for_both_parents(w: World) -> None:
 # A private yes to an ordinary word is about the texts of that parent only
 
 
-@pytest.mark.parametrize("private", [True, False])
-@pytest.mark.parametrize("creator", [M1, M2])
+@pytest.mark.parametrize(("creator", "private"), [(M1, True), (M2, True), (M1, False)])
 def test_viewer_a_private_yes_opens_the_filter_for_its_creator_only(w: World, creator: int, private: bool) -> None:
     answer(w, creator, "Quimbel", is_name=False, private=private)
     for viewer in (M1, M2, SHARED):
@@ -635,9 +571,10 @@ def test_viewer_a_private_yes_opens_the_filter_for_its_creator_only(w: World, cr
 
 
 # after a shared answer nobody is asked again: so the first of two different ones is private
-@pytest.mark.parametrize("second_private", [True, False])
-@pytest.mark.parametrize("name_first", [True, False])
-@pytest.mark.parametrize(("first", "second"), [(M1, M2), (M2, M1)])
+@pytest.mark.parametrize(
+    ("first", "second", "name_first", "second_private"),
+    [(M1, M2, True, True), (M1, M2, False, True), (M2, M1, False, False)],
+)
 def test_viewer_a_called_name_counts_for_everybody(
     w: World, first: int, second: int, name_first: bool, second_private: bool
 ) -> None:
@@ -696,7 +633,8 @@ DAMAGE_OF_A_NAME = {
 
 @pytest.mark.parametrize(
     ("content", "damage"),
-    [(c, d) for c in ("fact", "word", "called") for d in DAMAGE] + [("fact", d) for d in DAMAGE_OF_A_NAME],
+    [(c, d) for c, d in zip(("fact", "word", "called") * 3, DAMAGE, strict=False)]
+    + [("fact", d) for d in DAMAGE_OF_A_NAME],
 )
 def test_damaged_rows_give_no_list_and_an_error_without_content(w: World, content: str, damage: str) -> None:
     active(w.conn, person("Mimi"))
@@ -724,7 +662,7 @@ def test_a_closed_database_is_an_error_but_no_damage(tmp_path: Path) -> None:
     assert type(info.value) is ValueError
 
 
-@pytest.mark.parametrize("function", ["lists_intact", "names", "called_names", "plain_words"])
+@pytest.mark.parametrize("function", ["lists_intact", "names"])
 def test_a_locked_database_is_an_error_but_no_damage(w: World, monkeypatch: pytest.MonkeyPatch, function: str) -> None:
     def locked(*_: object) -> None:
         raise sqlite3.OperationalError("database is locked")

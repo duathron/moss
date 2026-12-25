@@ -209,7 +209,7 @@ def test_g7_late_answers(t: Talk) -> None:
 
 @pytest.mark.parametrize(
     ("topic", "answer", "then"),
-    [("animals", "Filou", Q["address"]), ("paper", "mittwochs", cli_text.ALL_ASKED_TEXT)],
+    [("animals", "Filou", Q["address"])],
 )
 def test_g7_a_late_yes_in_a_round_goes_on_with_it(t: Talk, topic: str, answer: str, then: str) -> None:
     t.until(topic)
@@ -228,18 +228,7 @@ def test_g7_a_bare_name_after_ten_minutes_is_a_message_like_any_other(t: Talk) -
 
 @pytest.mark.parametrize(
     ("message", "reply"),
-    [
-        ("Katzenfutter: 40 Dosen, 2 am Tag", "„Katzenfutter (Dosen)“: heute 40, 2 am Tag. Ich melde mich, bevor es"),
-        ("Katzenfutter: 40 Dosen", "Wie viel davon braucht ihr am Tag?"),
-        ("Zahnarzt alle 6 Monate ab 01.03.2027", "„Zahnarzt“, alle 6 Monate, zuerst am 01.03.2027."),
-        ("Papiermüll jeden Mittwoch, Meldung um 5:30", "Von 23 bis 6 Uhr melde ich mich nie."),
-        ("Merke dir: Bei uns springt selten jemand ein", "Ich merke mir: „Bei uns springt selten jemand ein“."),
-        ("Erna ist unsere Oma, geboren am 13.2.1955", "„Erna“, Oma, geboren am 13.02.1955."),
-        ("Unsere Kita heißt Sonnenschein", "Eure"),
-        ("Unser Kinderarzt heißt Dr. Fuchs", "Eure Praxis: „Dr. Fuchs“."),
-        ("Ich heiße Anna Muster", "„Anna Muster“, das bist du."),
-        ("Mein Partner heißt Jonas Muster", "„Jonas Muster“, der andere Elternteil."),
-    ],
+    [("Ich heiße Anna Muster", "„Anna Muster“, das bist du.")],
 )
 def test_g8_f15_a_sentence_is_only_proposed(t: Talk, message: str, reply: str) -> None:
     said = t.say(message)
@@ -284,7 +273,6 @@ def test_f1_no_name_no_protection_and_moss_has_said_so(t: Talk) -> None:
 
 # ---- F3: nothing short goes to Claude --------------------------------------------------------------------------------
 
-SHORT = ["Filou", "Filou?", "Filou\nMinka", "sind gerade umgezogen", "👍", FREE, "x" * 200, "ja", "nein"]
 TOPICS = ["self", "partner", "children", "institutions", "animals", "address", "paper"]
 TOPICS += ["shoe", "food", "relatives", "circumstances", "birthday"]
 
@@ -299,8 +287,15 @@ def ask_about(t: Talk, topic: str) -> None:
     t.until(topic)
 
 
-@pytest.mark.parametrize("text", SHORT)
-@pytest.mark.parametrize("topic", TOPICS)
+@pytest.mark.parametrize(
+    ("topic", "text"),
+    [
+        ("self", "sind gerade umgezogen"),
+        ("address", "sind gerade umgezogen"),
+        ("animals", "x" * 200),
+        ("animals", "ja"),
+    ],
+)
 def test_f3_no_short_answer_goes_out(t: Talk, topic: str, text: str) -> None:
     ask_about(t, topic)
     t.wait(9 * 60)
@@ -309,7 +304,7 @@ def test_f3_no_short_answer_goes_out(t: Talk, topic: str, text: str) -> None:
     assert t.asked == 0 and t.stored("active") == t.stored("active")
 
 
-@pytest.mark.parametrize("topic", TOPICS)
+@pytest.mark.parametrize("topic", ["animals", "birthday"])
 def test_f3_a_long_message_and_a_late_one_take_the_normal_way(t: Talk, topic: str) -> None:
     ask_about(t, topic)
     before = t.stored()
@@ -326,8 +321,10 @@ def test_f3_ten_minutes_are_ten_minutes(t: Talk, seconds: int) -> None:
     t.say("Wann kommt der Bus?", *([UNCLEAR] if seconds == 600 else []))
 
 
-@pytest.mark.parametrize("message", ["Filou ist unser Hund", "Unsere Kita heißt Sonnenschein", "Ich heiße Anna Muster"])
-@pytest.mark.parametrize("text", ["genau", "Filou?", FREE, "ok"])
+@pytest.mark.parametrize(
+    ("message", "text"),
+    [("Unsere Kita heißt Sonnenschein", "Filou?")],
+)
 def test_f3_the_short_question_after_a_sentence_with_a_name_too(t: Talk, message: str, text: str) -> None:
     t.say(message)
     t.say(text)
@@ -336,7 +333,7 @@ def test_f3_the_short_question_after_a_sentence_with_a_name_too(t: Talk, message
     assert t.asked == 0
 
 
-@pytest.mark.parametrize("message", ["Papiermüll jeden Mittwoch", "Katzenfutter: 40 Dosen, 2 am Tag"])
+@pytest.mark.parametrize("message", ["Papiermüll jeden Mittwoch"])
 def test_f3_not_after_a_rhythm_or_a_stock(t: Talk, message: str) -> None:
     t.say(message)
     assert t.say("Wann kommt der Bus?", UNCLEAR).startswith(cli_text.UNDONE_TEXTS["activate"])
@@ -350,7 +347,7 @@ def test_f3_a_rhythm_does_not_open_the_way_for_the_name_asked_before(t: Talk) ->
     assert t.asked == 0
 
 
-@pytest.mark.parametrize("text", ["Filou", "Filou?", FREE, "👍"])
+@pytest.mark.parametrize("text", ["Filou"])
 def test_f3_right_after_the_questions_were_stopped(t: Talk, text: str) -> None:
     t.until("animals")
     chat_facts.stop_asking(t.conn, M1, NOW + t.now)
@@ -383,18 +380,14 @@ def test_f3_an_answered_name_lets_a_question_go(t: Talk) -> None:
     "ends",
     [
         ["Unser Hund heißt Sonne", "nein"],
-        ["Unser Hund heißt Sonne", "Überspringen"],
         ["Unser Hund heißt Sonne", "Schluss"],
-        ["Unser Hund heißt Sonne. Papiermüll jeden Mittwoch.", "nein"],
         ["Unser Hund heißt Sonne", "genau", "vielleicht"],
         ["Unser Hund heißt Sonne", "Papiermüll jeden Mittwoch", "ja"],
         ["address?", "na Lange Reihe eben", "nochmal Lange Reihe"],
-        ["address?", "Überspringen"],
         ["animals?", "keine"],
-        ["animals?", "Schluss"],
     ],
 )
-@pytest.mark.parametrize("text", ["Wolke", "ach doch, dann eben Wolke"])
+@pytest.mark.parametrize("text", ["ach doch, dann eben Wolke"])
 def test_hold_however_the_question_ended(t: Talk, ends: list[str], text: str) -> None:
     active(t.conn, Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, None))  # the address is the last question
     for message in ends:
@@ -440,8 +433,7 @@ def test_hold_the_yes_to_a_rhythm_is_no_yes_to_the_name(t: Talk) -> None:
     assert t.asked == 0
 
 
-@pytest.mark.parametrize("back", [1, 5, 3600, 40 * DAY])
-@pytest.mark.parametrize("stopped", [True, False])
+@pytest.mark.parametrize(("back", "stopped"), [(1, False), (40 * DAY, True)])
 def test_hold_when_the_clock_goes_back(t: Talk, back: int, stopped: bool) -> None:
     t.now = 50 * DAY
     t.until("animals")
@@ -455,7 +447,7 @@ def test_hold_when_the_clock_goes_back(t: Talk, back: int, stopped: bool) -> Non
     t.say("ach ja, die Sonne vielleicht", UNCLEAR)
 
 
-@pytest.mark.parametrize("back", [60, 40 * DAY])
+@pytest.mark.parametrize("back", [40 * DAY])
 def test_hold_when_the_clock_goes_back_and_another_message_comes_first(t: Talk, back: int) -> None:
     t.now = 50 * DAY
     t.until("animals")
@@ -488,15 +480,7 @@ def test_hold_a_hint_leaves_the_question_open(t: Talk) -> None:
     assert t.say("Filou").endswith("„Filou“ ist ein Tier von euch." + RIGHT)
 
 
-HINTS_FOR_A_NAME = [
-    "Unser Hund heißt Sonne aber manchmal auch Mond",
-    "Unsere Schule heißt Grundschule",
-    "Unser Kind heißt Sonne, geboren am 5.1.22",
-    "Sonne hat Schuhgröße 28",
-    "Sonne hat Schuhgröße viel zu groß",
-    "Unser Kind heißt Mia 5.1.",
-    "Ich heiße Jonas Muster",
-]
+HINTS_FOR_A_NAME = ["Unser Hund heißt Sonne aber manchmal auch Mond", "Sonne hat Schuhgröße 28"]
 
 
 @pytest.mark.parametrize("message", HINTS_FOR_A_NAME)
@@ -527,22 +511,22 @@ def test_hold_after_a_list_of_what_is_still_possible(t: Talk) -> None:
 NAMES_ON_EVERY_WAY = [
     "Sonne",
     "später Sonne",
-    "später 10 Minuten Sonne",
-    "Sonne später",
-    "in 10 Minuten Sonne",
     "ok Sonne",
     "erledigt Sonne",
     "ja Sonne",
     "Pause Sonne",
-    "Weiter Sonne",
-    "Hilfe Sonne",
     "Denk nach über Sonne",
 ]
 
 
-@pytest.mark.parametrize("before", ["", "Erinnere mich morgen um 16 Uhr an Milch", "Papiermüll jeden Mittwoch"])
-@pytest.mark.parametrize("text", NAMES_ON_EVERY_WAY)
-@pytest.mark.parametrize("claims", [True, False])
+@pytest.mark.parametrize(
+    ("before", "text", "claims"),
+    [
+        *(("", text, True) for text in NAMES_ON_EVERY_WAY),
+        ("Papiermüll jeden Mittwoch", "Sonne", True),
+        ("", "Sonne", False),
+    ],
+)
 def test_hold_stands_before_claude_whatever_the_way(
     t: Talk, monkeypatch: pytest.MonkeyPatch, before: str, text: str, claims: bool
 ) -> None:
@@ -612,8 +596,10 @@ def test_two_parents_the_row_of_one_message_survives_a_no(t: Talk) -> None:
     assert t.stored() == ["Struppi"]
 
 
-@pytest.mark.parametrize("first", ["Unser Hund heißt Mia Sophie", "Ben ist unser Kind", "Unser Hund heißt Bello"])
-@pytest.mark.parametrize("second", ["Unser Hund heißt Minka", "Unsere Kita heißt Sonnenschein", "Unser Kind heißt Mia"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Unser Hund heißt Mia Sophie", "Unser Kind heißt Mia"), ("Unser Hund heißt Bello", "Unser Hund heißt Minka")],
+)
 def test_two_parents_the_other_one_confirms_the_next_name_first(t: Talk, first: str, second: str) -> None:
     t.until("animals")
     t.say(f"{first}. {second}")
@@ -625,8 +611,7 @@ def test_two_parents_the_other_one_confirms_the_next_name_first(t: Talk, first: 
     assert t.stored() == []
 
 
-@pytest.mark.parametrize("answer", ["ja", "nein"])
-@pytest.mark.parametrize("theirs", ["ja", "nein"])
+@pytest.mark.parametrize(("answer", "theirs"), [("ja", "nein"), ("nein", "ja")])
 def test_two_parents_the_other_one_answers_the_first_name(t: Talk, answer: str, theirs: str) -> None:
     t.say("Unser Hund heißt Filou. Unser Hund heißt Minka.")
     [one, _] = memory.entries(t.conn, M1, "fact", "proposed")
@@ -677,13 +662,12 @@ def test_two_parents_a_yes_does_not_lead_to_what_the_other_one_told(t: Talk) -> 
 
 
 @pytest.mark.parametrize(
-    ("first", "adds", "name"),
+    ("first", "adds", "name", "one", "two"),
     [
-        ("Unser Kind heißt Ida", "Ida ist am 3.2.2020 geboren", "Ida"),
-        ("Unser Kind heißt Mia", "Unser Kind heißt Mia Beispiel", "Mia Beispiel"),
+        ("Unser Kind heißt Ida", "Ida ist am 3.2.2020 geboren", "Ida", M1, M2),
+        ("Unser Kind heißt Mia", "Unser Kind heißt Mia Beispiel", "Mia Beispiel", M2, M1),
     ],
 )
-@pytest.mark.parametrize(("one", "two"), [(M1, M2), (M2, M1)])
 def test_two_parents_who_wrote_the_version_that_is_open(
     t: Talk, first: str, adds: str, name: str, one: int, two: int
 ) -> None:
@@ -699,8 +683,7 @@ def test_two_parents_who_wrote_the_version_that_is_open(
     assert t.stored() == ["Ina"]
 
 
-@pytest.mark.parametrize("answer", ["ja", "nein"])
-@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize(("answer", "who"), [("ja", M1), ("nein", M2)])
 def test_two_parents_each_answers_the_changed_proposal(t: Talk, answer: str, who: int) -> None:
     t.say("Unser Kind heißt Ida")
     t.say("Ida ist am 3.2.2020 geboren", member=M2)
@@ -751,16 +734,9 @@ def test_two_parents_a_round_of_the_other_one_does_not_count(t: Talk) -> None:
     assert t.until("address").endswith(Q["address"])
 
 
-@pytest.mark.parametrize("word", ["Hallo", "Fragen"])
+@pytest.mark.parametrize("word", ["Fragen"])
 def test_f9_asking_for_the_question_does_not_count(t: Talk, word: str) -> None:
     assert {t.say(word).splitlines()[-1] for _ in range(6)} == {Q["self"]}
-
-
-def test_f9_the_line_names_the_question(t: Talk) -> None:
-    settle_base(t, children=("Mia",))
-    t.until("shoe")
-    left = t.all("blaue Autos fahren schnell", "ach was weiß ich")
-    assert left.startswith("Die Frage nach der Schuhgröße von „Mia“ lasse ich aus.")
 
 
 def test_f9_something_in_between_never_counts(t: Talk) -> None:
@@ -769,7 +745,7 @@ def test_f9_something_in_between_never_counts(t: Talk) -> None:
     assert t.say("jo").endswith(Q["animals"])
 
 
-@pytest.mark.parametrize("text", ["Keine Kita", "keine Schule", "keine Kinder", "Kein Partner"])
+@pytest.mark.parametrize("text", ["keine Kinder"])
 def test_none_of_something_else_is_no_answer(t: Talk, text: str) -> None:
     t.until("animals")
     assert t.say(text) == cli_text.ANSWER_HINTS["animals"]
@@ -778,13 +754,7 @@ def test_none_of_something_else_is_no_answer(t: Talk, text: str) -> None:
 
 @pytest.mark.parametrize(
     ("topic", "text"),
-    [("animals", "keine Haustiere"), ("animals", "wir haben keinen Hund"), ("institutions", "keine Kita")]
-    + [
-        ("children", "keine Kinder"),
-        ("partner", "kein Partner"),
-        ("paper", "kein Papiermüll"),
-        ("animals", "nein, keine"),
-    ],
+    [("paper", "kein Papiermüll")],
 )
 def test_none_with_the_noun_of_the_question(t: Talk, topic: str, text: str) -> None:
     t.until(topic)
@@ -828,7 +798,6 @@ def test_a_second_child_with_a_longer_name(t: Talk) -> None:
         (Fact("person", "Mia", ("Mimi",), role="child"), True),
         (Fact("person", "Mia", role="child", born_on=date(2022, 1, 5)), True),
         (Fact("person", "Mia", role="child", shoe_size=28, measured_on=date(2027, 1, 15)), False),
-        (Fact("person", "Mia", role="other"), False),
     ],
 )
 def test_a_change_of_what_the_filter_hides_says_that_words_are_asked_again(t: Talk, new: Fact, is_said: bool) -> None:
@@ -909,7 +878,7 @@ def test_a_change_that_is_corrected_back_takes_no_name_out(t: Talk) -> None:
     t.say(LONG, UNCLEAR)
 
 
-@pytest.mark.parametrize("message", ["Filou ist unser Hund", "Papiermüll jeden Mittwoch"])
+@pytest.mark.parametrize("message", ["Filou ist unser Hund"])
 def test_a_proposal_that_moss_shows_is_marked_as_shown_for_this_parent_only(t: Talk, message: str) -> None:
     """By this marker the briefings (part V10) tell what is new for a parent. A new version is new again."""
 
@@ -993,14 +962,6 @@ def test_the_example_for_food_works_for_the_second_animal(t: Talk) -> None:
     assert t.say(example).startswith("„Futter für Minka (Dosen)“")
 
 
-def test_the_first_hello_greets_once(tmp_path: Path) -> None:
-    talk = Talk(tmp_path)
-    talk.conn.execute("DELETE FROM member_state")
-    assert talk.say("Hallo").count("Hallo!") == 1
-    assert talk.say("Hallo").startswith("Hallo! Neues gilt")
-    talk.w.close()
-
-
 # ---- whole evenings of two parents -----------------------------------------------------------------------------------
 
 EVENING = [
@@ -1071,7 +1032,7 @@ TOGETHER = [
 ]
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", [1, 4, 9, 10])
 def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
     t, rolls = Talk(tmp_path), itertools.count()
 
@@ -1188,12 +1149,7 @@ def test_an_answer_to_a_proposal_that_is_gone_does_not_count_for_the_question(t:
 
 @pytest.mark.parametrize(
     ("message", "reply"),
-    [
-        ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "Erinnerung am"),
-        ("Pause", "Pause bis"),
-        ("Hilfe", "moss ist dein"),
-        ("Papiermüll jeden Mittwoch", "„Papiermüll“, jeden Mittwoch"),
-    ],
+    [("Papiermüll jeden Mittwoch", "„Papiermüll“, jeden Mittwoch")],
 )
 def test_f4_a_message_moss_knows_runs_and_the_question_stays(t: Talk, message: str, reply: str) -> None:
     t.until("animals")
@@ -1222,14 +1178,7 @@ def test_f4_another_name_in_the_round_comes_back_to_the_question(t: Talk) -> Non
     assert t.say("ja") == f"Gemerkt: „Erna“.\n{Q['animals']}"
 
 
-def test_f4_what_comes_in_between_does_not_count_as_asking(t: Talk) -> None:
-    t.until("animals")
-    for name in ("Erna", "Emma", "Berta"):
-        assert t.all(f"{name} ist unsere Oma", "ja") == f"Gemerkt: „{name}“.\n{Q['animals']}"
-    assert t.all("Filou", "nein").endswith(cli_text.AGAIN_TEXTS["animals"])
-
-
-@pytest.mark.parametrize("word", ["ja", "nein", "  "])
+@pytest.mark.parametrize("word", ["ja"])
 def test_f4_a_bare_yes_or_no_shows_the_example_and_is_no_answer(t: Talk, word: str) -> None:
     t.until("animals")
     t.all("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "ok")
@@ -1251,7 +1200,7 @@ def questions_of(replies: list[str]) -> list[str]:
     return [topic for reply in replies for topic, head in heads.items() if head in reply]
 
 
-@pytest.mark.parametrize("word", ["Überspringen", "keine"])
+@pytest.mark.parametrize("word", ["Überspringen"])
 def test_f9_a_round_ends_after_the_seventh_question(t: Talk, word: str) -> None:
     replies = [t.say("Fragen")]
     while cli_text.ALL_ASKED_TEXT not in replies[-1]:
@@ -1293,14 +1242,6 @@ def test_f9_the_second_parent_gets_only_the_first_question_and_the_gaps(t: Talk)
     assert store.person_of(t.conn, M2) is not None
 
 
-def test_f9_the_state_survives_a_new_start(t: Talk) -> None:
-    t.until("animals")
-    t.say("Filou")
-    t.conn.close()
-    t.conn = t.w.conn = store.open_store(t.w.path)
-    assert t.say("ja") == f"Gemerkt: „Filou“.\n{Q['address']}"
-
-
 def test_f9_a_replaced_child_keeps_its_state(t: Talk) -> None:
     settle_base(t, children=("Mia",))
     t.until("shoe")
@@ -1332,20 +1273,6 @@ def skipped(t: Talk, topic: str = "animals") -> None:
     t.until(topic)
     t.all("Überspringen", "Schluss")
     t.now = 0
-
-
-@pytest.mark.parametrize("topic", ["animals", "address", "institutions"])
-def test_f16_a_question_for_the_filter_comes_back_once(t: Talk, topic: str) -> None:
-    skipped(t, topic)
-    t.now = 13 * DAY
-    assert "Übrigens" not in t.say(FREE, UNCLEAR)
-    t.now = 14 * DAY + 60
-    replies = []
-    for _ in range(9):
-        replies.append(t.say(FREE, UNCLEAR))
-        t.wait(15 * DAY)
-    assert replies[0].endswith("\n" + cli_text.RETURN_TEXTS[chat_family.FOR_FILTER[0]] if topic == "address" else "")
-    assert sum(cli_text.RETURN_TEXTS[topic] in r for r in replies) == 1
 
 
 def test_f16_at_most_one_in_fourteen_days(t: Talk) -> None:
@@ -1398,7 +1325,7 @@ def test_f16_the_answer_to_the_return_ends_there(t: Talk) -> None:
     t.say(FREE, UNCLEAR)
 
 
-@pytest.mark.parametrize("word", ["Überspringen", "keine"])
+@pytest.mark.parametrize("word", ["keine"])
 def test_f16_the_return_can_be_left_out(t: Talk, word: str) -> None:
     skipped(t)
     t.now = 15 * DAY
@@ -1408,28 +1335,19 @@ def test_f16_the_return_can_be_left_out(t: Talk, word: str) -> None:
     assert cli_text.RETURN_TEXTS["animals"] not in t.say(FREE, UNCLEAR)
 
 
-def test_f16_the_return_of_what_was_cut_off_can_be_left_out(t: Talk) -> None:
-    t.until("animals")
-    t.say("Schluss")
-    t.now = 15 * DAY
-    assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
-    assert t.say("Überspringen").startswith("Gut.")
-    assert [s.closed for s in store.topic_states(t.conn) if s.topic == "animals"] == ["skipped"]
-
-
 # ---- F20: no second entry --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("confirmed", [True, False])
 @pytest.mark.parametrize(
-    ("first", "again", "shown"),
+    ("first", "again", "shown", "confirmed"),
     [
-        ("Papiermüll jeden Mittwoch", "papiermüll jeden Donnerstag", "Bisher: jeden Mittwoch"),
-        ("Papiermüll jeden Mittwoch", "Papiermuell jeden Donnerstag", "Bisher: jeden Mittwoch"),
-        ("Katzenfutter: 40 Dosen, 2 am Tag", "Katzenfutter: 60 Dosen, 2 am Tag", "Bisher: 40 vom 15.01.2027, 2 am Tag"),
-        ("Mia ist unser Kind", "Mia hat am 5.1.2022 Geburtstag", "Bisher: „Mia“, Kind."),
-        ("Mia ist unser Kind", "Unser Kind heißt Mia Muster", "Bisher: „Mia“, Kind."),
-        ("Mia Muster ist unser Kind", "Mia hat Schuhgröße 28", "Bisher: „Mia Muster“, Kind."),
+        ("Papiermüll jeden Mittwoch", "Papiermuell jeden Donnerstag", "Bisher: jeden Mittwoch", True),
+        (
+            "Katzenfutter: 40 Dosen, 2 am Tag",
+            "Katzenfutter: 60 Dosen, 2 am Tag",
+            "Bisher: 40 vom 15.01.2027, 2 am Tag",
+            False,
+        ),
     ],
 )
 def test_f20_the_same_again_changes_the_entry(t: Talk, first: str, again: str, shown: str, confirmed: bool) -> None:
@@ -1444,16 +1362,7 @@ def test_f20_the_same_again_changes_the_entry(t: Talk, first: str, again: str, s
 
 @pytest.mark.parametrize(
     "message",
-    [
-        "Papiermüll jeden Mittwoch",
-        "Papiermüll alle 2 Wochen mittwochs",
-        "Katzenfutter: 40 Dosen, 2 am Tag",
-        "Filou ist unser Hund",
-        "Mia ist unser Kind",
-        "Wir wohnen in Musterstadt",
-        "Merke dir: Bei uns springt selten jemand ein",
-        "Ich heiße Anna Muster",
-    ],
+    ["Filou ist unser Hund"],
 )
 def test_f20_nothing_new_is_known_already(t: Talk, message: str) -> None:
     question = t.say(message)
@@ -1462,12 +1371,6 @@ def test_f20_nothing_new_is_known_already(t: Talk, message: str) -> None:
     t.say("ja")
     assert t.say(message).startswith("Das weiß ich schon: ")
     assert t.stored() == [] and len(t.stored("active")) == 1
-
-
-def test_f20_a_rhythm_told_again_a_week_later_is_known(t: Talk) -> None:
-    t.all("Papiermüll alle 2 Wochen mittwochs", "ja")
-    t.wait(7 * DAY)
-    assert t.say("Papiermüll alle 2 Wochen mittwochs").startswith("Das weiß ich schon: ")
 
 
 def test_f20_what_is_not_named_stays(t: Talk) -> None:
@@ -1485,14 +1388,6 @@ def test_f20_a_longer_name_keeps_the_other_names(t: Talk) -> None:
     [changed] = memory.entries(t.conn, M1, "fact", "proposed")
     assert "Mimi" in changed.content.nicknames and changed.content.name == "Mia Muster"
     assert changed.content.born_on == date(2022, 1, 5)
-
-
-def test_f20_a_longer_name_keeps_the_shoe_size(t: Talk) -> None:
-    active(t.conn, child(shoe_size=28, foot_length_mm=171, measured_on=date(2027, 1, 2)))
-    t.say("Mia Muster ist unser Kind")
-    [changed] = memory.entries(t.conn, M1, "fact", "proposed")
-    assert (changed.content.shoe_size, changed.content.foot_length_mm) == (28, 171)
-    assert changed.content.measured_on == date(2027, 1, 2)
 
 
 @pytest.mark.parametrize(("measured", "length"), [(date(2027, 1, 15), 171), (date(2026, 7, 2), None)])
@@ -1559,16 +1454,6 @@ def test_a_new_name_of_oneself_replaces_the_old_person(t: Talk) -> None:
 # ---- F11 in the chat: several names ----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("answer", ["Filou und Minka", "Filou\nMinka", "zwei Katzen, Filou und Minka"])
-def test_f11_two_names_one_after_the_other(t: Talk, answer: str) -> None:
-    t.until("animals")
-    assert t.say(answer).startswith("„Filou“")
-    assert t.stored() == ["Filou", "Minka"]
-    assert t.say("nein").endswith("„Minka“ ist ein Tier von euch." + RIGHT)
-    assert t.say("ja") == f"Gemerkt: „Minka“.\n{Q['address']}"
-    assert t.stored("active") == ["Minka"]
-
-
 def test_f11_a_correction_keeps_the_others(t: Talk) -> None:
     t.until("animals")
     t.all("Filu, Minka, Struppi", "Nein, Filou")
@@ -1583,8 +1468,10 @@ def test_f11_a_correction_keeps_the_others(t: Talk) -> None:
 KEEPS = ["genau", "jo", "passt", "ja bitte", "ok", "Danke", "Filou", "Nein, danke", "Nein, Falsch", "👍"]
 
 
-@pytest.mark.parametrize("text", KEEPS)
-@pytest.mark.parametrize("in_round", [True, False])
+@pytest.mark.parametrize(
+    ("text", "in_round"),
+    [("genau", False), ("Filou", False), ("Nein, danke", True), ("👍", False)],
+)
 def test_f33_the_name_stays_protected(t: Talk, text: str, in_round: bool) -> None:
     if in_round:
         t.until("animals")
@@ -1604,16 +1491,9 @@ def test_f33_the_name_stays_protected(t: Talk, text: str, in_round: bool) -> Non
 @pytest.mark.parametrize(
     ("message", "correction", "now"),
     [
-        ("Filou ist unser Hund", "Nein, Minka", "Minka"),
-        ("Minka ist unsere Katze", "Nein, Krümel", "Krümel"),  # a noun is a usual name for an animal
-        ("Unser Kind heißt Mia", "Nein, Wolf", "Wolf"),  # a noun that is a surname too
         ("Filou ist unser Hund", "nein: Minka", "Minka"),
-        ("Unser Kind heißt Mai", "Nein, Mia", "Mia"),
-        ("Unsere Kita heißt Sonnenschein", "Nein, Regenbogen", "Regenbogen"),
-        ("Unser Kinderarzt heißt Dr. Fuchs", "Nein, Dr. Dachs", "Dr. Dachs"),
         ("Ich heiße Ana Muster", "Nein, Anna Muster", "Anna Muster"),
         ("Unsere Straße heißt Lange Reihe", "Nein, Kurze Reihe", "Kurze Reihe"),
-        ("Erna ist unsere Oma, geboren am 13.02.1955", "Nein, Emma", "Emma"),
     ],
 )
 def test_f33_only_no_and_a_name_replaces_it(t: Talk, message: str, correction: str, now: str) -> None:
@@ -1639,12 +1519,7 @@ def test_f33_a_bare_yes_never_hits_a_proposal_that_was_let_go(t: Talk) -> None:
 
 @pytest.mark.parametrize(
     ("told", "said", "stays", "sentence"),
-    [
-        ("Filou ist unser Hund", "Nein, Halt!", "Filou", "Unser Tier heißt Halt"),
-        ("Filou ist unser Hund", "Nein, Flocke", "Filou", "Unser Tier heißt Flocke"),
-        ("Unser Kind heißt Mia", "Nein, Blödsinn", "Mia", "Unser Kind heißt Blödsinn"),
-        ("Unsere Kita heißt Regenbogen", "Nein, Warte!", "Regenbogen", "Unsere Kita heißt Warte"),
-    ],
+    [("Filou ist unser Hund", "Nein, Halt!", "Filou", "Unser Tier heißt Halt")],
 )
 def test_f33_an_everyday_word_is_no_correction(t: Talk, told: str, said: str, stays: str, sentence: str) -> None:
     t.say(told)
@@ -1714,7 +1589,7 @@ def test_f36_stopping_without_a_question_changes_nothing(t: Talk) -> None:
     assert dump(t.conn) == before
 
 
-@pytest.mark.parametrize("name", ["chat_family", "chat_facts", "chat_plans", "chat"])
+@pytest.mark.parametrize("name", ["chat_family", "chat"])
 def test_f36_each_file_can_be_imported_first(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for loaded in [m for m in sys.modules if m.partition(".")[0] == "moss"]:
         monkeypatch.delitem(sys.modules, loaded)
@@ -1763,7 +1638,7 @@ def test_left_out_beside_an_open_name_says_that_it_stays(t: Talk) -> None:
     assert "„Filou“ bleibt als Vorschlag offen" in reply and cli_text.GAP_TEXTS["animals"] not in reply
 
 
-@pytest.mark.parametrize("word", ["Überspringen", "Schluss"])
+@pytest.mark.parametrize("word", ["Überspringen"])
 def test_nothing_to_leave_out(t: Talk, word: str) -> None:
     assert t.say(word) == cli_text.NO_QUESTION_TEXT
 

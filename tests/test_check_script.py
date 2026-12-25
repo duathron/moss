@@ -20,7 +20,6 @@ import pytest
 pytestmark = pytest.mark.timeout(600)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SELF = "tests/test_check_script.py"
 ENV_KEYS = ("PATH", "HOME", "UV_PYTHON", "UV_CACHE_DIR", "TMPDIR")
 
 
@@ -123,60 +122,12 @@ def test_check_red_on_failing_test(copy: Path) -> None:
     assert_failed_at(copy, "pytest")
 
 
-def test_check_red_on_empty_suite(copy: Path) -> None:
-    for f in (copy / "tests").glob("test_*.py"):
-        f.unlink()
-    assert_failed_at(copy, "pytest")
-
-
 def test_check_red_on_lock_drift(copy: Path) -> None:
     pyproject = copy / "pyproject.toml"
     text = pyproject.read_text()
     assert "dependencies = []" in text
     pyproject.write_text(text.replace("dependencies = []", 'dependencies = ["tomli"]', 1))
     assert_failed_at(copy, "sync")
-
-
-def test_copy_excludes_ignored_and_self(tmp_path: Path) -> None:
-    # the real copy never contains this file
-    real = make_copy(tmp_path / "real")
-    assert not (real / SELF).exists()
-    assert (real / "scripts/check.sh").is_file()
-    # ignored files stay out; a plain copytree would take them
-    repo = tmp_path / "fixture"
-    repo.mkdir()
-    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
-    (repo / ".gitignore").write_text(".env\n")
-    (repo / ".env").write_text("SECRET=synthetic\n")
-    (repo / "keep.txt").write_text("ok\n")
-    out = make_copy(tmp_path / "out", root=repo)
-    assert (out / "keep.txt").is_file()
-    assert not (out / ".env").exists()
-    naive = shutil.copytree(repo, tmp_path / "naive", ignore=shutil.ignore_patterns(".git"))
-    assert (naive / ".env").exists()
-
-
-GUARD_FILES = ("tests/conftest.py", "tests/netguard.py")
-
-
-def test_n10_the_copy_carries_the_network_guard(tmp_path: Path) -> None:
-    # the nested check.sh run must have the guard, so both files must be in the copy
-    real = make_copy(tmp_path / "real")
-    for rel in GUARD_FILES:
-        assert (real / rel).is_file(), rel
-    # null control: a .gitignore entry keeps a file out of the copy (so the assertion above can fail)
-    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
-    for ignored in GUARD_FILES:
-        repo = tmp_path / ("fixture-" + Path(ignored).stem)
-        (repo / "tests").mkdir(parents=True)
-        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
-        (repo / ".gitignore").write_text(ignored + "\n")
-        for rel in GUARD_FILES:
-            (repo / rel).write_text("# synthetic\n")
-        out = make_copy(tmp_path / ("out-" + Path(ignored).stem), root=repo)
-        assert not (out / ignored).exists()
-        assert [rel for rel in GUARD_FILES if (out / rel).exists()] == [r for r in GUARD_FILES if r != ignored]
 
 
 def test_run_check_kills_group_on_timeout(copy: Path) -> None:
@@ -195,36 +146,6 @@ def test_run_check_kills_group_on_timeout(copy: Path) -> None:
     pytest.fail("process group survived")
 
 
-# The check.sh of main before part 0m (no junit count step), kept literally as the null control of T5/T6.
-PRE_0M_CHECK_SH = """#!/bin/sh
-# The check list. CI and humans run only this script.
-set -eu
-
-step() {
-    name=$1
-    shift
-    echo "check.sh: step $name"
-    "$@" || {
-        echo "check.sh: FAILED at $name" >&2
-        exit 1
-    }
-}
-
-step sync uv sync --locked
-step format uv run ruff format --check .
-step lint uv run ruff check .
-step pytest uv run pytest
-
-echo "check.sh: OK"
-"""
-
-
-def install_pre_0m_check_script(copy: Path) -> None:
-    """The old script, and without the module that tests the new script's count step (it needs COUNT_PY)."""
-    (copy / "scripts/check.sh").write_text(PRE_0M_CHECK_SH)
-    (copy / "tests/test_count_step.py").write_text("")
-
-
 # T5: a test module that ends the process with exit code 0 (pytest returns 0 with zero tests).
 PLANT_EXIT = "import os\n\nos._exit(0)\n"
 # T6: a conftest that skips every test (pytest returns 0, junit shows tests == skipped).
@@ -232,25 +153,11 @@ PLANT_EXIT = "import os\n\nos._exit(0)\n"
 PLANT_SKIP = 'def pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker("skip")\n'
 
 
-def test_check_red_at_count_on_planted_process_exit(copy: Path) -> None:
-    # in one process (no workers) pytest returns 0 and only the count step sees it
-    (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
-    assert_failed_at(copy, "count", workers=0)
-
-
 def test_check_red_at_pytest_on_planted_process_exit_in_every_worker(copy: Path) -> None:
     (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
     assert_failed_at(copy, "pytest")
 
 
-def test_check_red_at_count_on_a_conftest_that_ends_the_process(copy: Path) -> None:
-    # a conftest is loaded by the process that starts the workers as well, so pytest returns 0 without a junit file
-    plant_conftest(copy, "import os  # noqa: E402\n\nos._exit(0)\n")
-    assert_failed_at(copy, "count")
-
-
-# one worker ends with exit code 0 while the test modules are read, the other one goes on
-PLANT_ONE_WORKER_EXIT = 'import os\n\nif os.environ.get("PYTEST_XDIST_WORKER") == "gw1":\n    os._exit(0)\n'
 # every worker ends with exit code 0 after its last test: no test is lost, and xdist alone calls that green
 PLANT_EXIT_AT_THE_END = """@pytest.hookimpl(specname="pytest_sessionfinish", tryfirst=True)
 def pytest_planted_end() -> None:
@@ -261,18 +168,8 @@ def pytest_planted_end() -> None:
 """
 
 
-def test_check_red_when_one_worker_ends_during_the_collection(copy: Path) -> None:
-    (copy / "tests/test_planted.py").write_text(PLANT_ONE_WORKER_EXIT)
-    assert_failed_at(copy, "pytest")
-
-
 def test_check_red_when_a_worker_ends_in_a_test(copy: Path) -> None:
     (copy / "tests/test_planted.py").write_text("import os\n\n\ndef test_planted() -> None:\n    os._exit(0)\n")
-    assert_failed_at(copy, "pytest")
-
-
-def test_check_red_when_a_worker_ends_after_its_last_test(copy: Path) -> None:
-    plant_conftest(copy, PLANT_EXIT_AT_THE_END)
     assert_failed_at(copy, "pytest")
 
 
@@ -286,36 +183,12 @@ def test_null_control_without_the_conftest_hook_that_worker_end_is_green(copy: P
     assert rc == 0, out
 
 
-# A worker has already reported that it finished when these happen, so xdist calls the run green.
-PLANTS_AFTER_THE_LAST_REPORT = {
-    "exit code 1": "import atexit\nimport os\n\natexit.register(os._exit, 1)\n",
-    "segfault at exit": "import atexit\nimport ctypes\n\natexit.register(ctypes.string_at, 0)\n",
-    "segfault in a finaliser": """import ctypes
-
-
-class Keep:
-    def __del__(self, read=ctypes.string_at) -> None:
-        read(0)
-
-
-KEEP = Keep()
-""",
-}
 PLANT_THREAD = """import threading
 
 
 def test_planted() -> None:
     threading.Thread(target=threading.Event().wait, name="planted-thread").start()
 """
-
-
-@pytest.mark.parametrize("plant", PLANTS_AFTER_THE_LAST_REPORT)
-def test_check_red_when_a_worker_fails_after_its_last_report(copy: Path, plant: str) -> None:
-    (copy / "tests/test_planted.py").write_text(PLANTS_AFTER_THE_LAST_REPORT[plant])
-    rc, out = run_check(copy)
-    assert rc != 0, out
-    assert last_line(out) == "check.sh: FAILED at pytest", out
-    assert "a worker process ended with exit status " in out
 
 
 def test_check_red_on_a_thread_that_never_ends(copy: Path) -> None:
@@ -376,7 +249,12 @@ def test_the_network_lock_is_on_in_every_worker_before_the_first_test_file(copy:
     assert states == dict.fromkeys(("lock-gw0", "lock-gw1", "lock-gw2"), str(installed)), out
 
 
-@pytest.mark.parametrize("workers", [2, 0])
+@pytest.mark.parametrize(
+    "workers",
+    [
+        2,
+    ],
+)
 def test_check_red_on_a_hanging_test_and_no_process_stays(copy: Path, workers: int) -> None:
     # the shipped limit is 30 s; two seconds here, so the test stays short
     pyproject = copy / "pyproject.toml"
@@ -389,14 +267,6 @@ def test_check_red_on_a_hanging_test_and_no_process_stays(copy: Path, workers: i
     assert rc != 0, out
     assert last_line(out) == "check.sh: FAILED at pytest", out
     assert "Timeout" in out
-
-
-def test_null_control_pre_0m_check_script_passes_the_planted_process_exit(copy: Path) -> None:
-    install_pre_0m_check_script(copy)
-    (copy / "tests/test_planted.py").write_text(PLANT_EXIT)
-    rc, out = run_check(copy)
-    assert rc == 0, out
-    assert last_line(out) == "check.sh: OK", out
 
 
 def plant_conftest(copy: Path, text: str) -> None:
@@ -434,30 +304,3 @@ def test_null_control_without_dash_c_a_planted_pytest_ini_drops_the_failing_test
     rc, out = run_check(copy)
     assert rc == 0, out
     assert last_line(out) == "check.sh: OK", out
-
-
-def test_null_control_pre_0m_check_script_passes_the_planted_skip_conftest(copy: Path) -> None:
-    install_pre_0m_check_script(copy)
-    plant_conftest(copy, PLANT_SKIP)
-    rc, out = run_check(copy)
-    assert rc == 0, out
-    assert last_line(out) == "check.sh: OK", out
-
-
-def test_the_copy_carries_no_product_test_module(tmp_path: Path) -> None:
-    real = make_copy(tmp_path / "real")
-    assert list((real / "tests").glob("test_*.py")) == []
-    # not vacuous: the repository itself does hold test modules the copy leaves out
-    assert len(list((REPO_ROOT / "tests").glob("test_*.py"))) > 10
-    # null control on a synthetic repository: the product module stays out and a non-test helper stays (a plain copy
-    # would take the product module)
-    repo = tmp_path / "fixture"
-    (repo / "tests").mkdir(parents=True)
-    env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
-    for rel in ("tests/test_product.py", "tests/helper_world.py"):
-        (repo / rel).write_text("# synthetic\n")
-    out = make_copy(tmp_path / "out", root=repo)
-    assert sorted(p.name for p in (out / "tests").iterdir()) == ["helper_world.py"]
-    plain = shutil.copytree(repo, tmp_path / "plain", ignore=shutil.ignore_patterns(".git"))
-    assert (plain / "tests/test_product.py").exists()

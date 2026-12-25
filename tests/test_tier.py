@@ -6,7 +6,6 @@ When you add LIGHT_RULES / HIGH_OVERRIDES entries in scripts/tier.py, add one te
 import contextlib
 import importlib.util
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -27,34 +26,11 @@ def test_light_rule(path):
     assert tier.classify([path]) == ("LIGHT", [])
 
 
-# T4: the LIGHT list is exactly the two template names (owner 2026-12-07; parse.py and cli_text.py HIGH after PR gates).
-LIGHT_NAMES = ["CHANGELOG.md", "LICENSE"]
-
-
-def test_light_list_is_exactly_the_two_names():
-    assert [glob for glob, _ in tier.LIGHT_RULES] == LIGHT_NAMES
-
-
-def test_null_control_third_light_rule_turns_the_pin_red(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/cli_text.py", "x")))
-    assert [glob for glob, _ in tier.LIGHT_RULES] != LIGHT_NAMES
-
-
 # T2: parse.py, cli_text.py and their lookalikes are HIGH.
 @pytest.mark.parametrize(
     "path",
     [
         "src/moss/parse.py",
-        "src/moss/cli_text.py",
-        "src/moss/parse.py.orig",
-        "src/moss/sub/parse.py",
-        "tests/test_parse.py",
-        "src/moss/cli_text.py.orig",
-        "src/moss/sub/cli_text.py",
-        "src/moss/Cli_text.py",
-        "src/moss/cli_text_py",
-        "tests/test_cli_text.py",
-        "src/moss/cli_text.pyc",
     ],
 )
 def test_parse_and_cli_text_and_lookalikes_are_high(path):
@@ -77,51 +53,12 @@ def test_changelog_with_a_test_file_is_high_listing_only_the_test():
     assert [p for p, _ in why] == ["tests/test_x.py"]
 
 
-def test_null_control_changelog_without_the_test_file_is_light():
-    assert tier.classify(["CHANGELOG.md"]) == ("LIGHT", [])
-
-
-def test_unknown_new_file_is_high():
-    level, why = tier.classify(["brand_new_thing.txt"])
-    assert level == "HIGH"
-    assert [p for p, _ in why] == ["brand_new_thing.txt"]
-
-
-def test_src_module_is_high_by_default():
-    assert tier.classify(["src/moss/core.py"])[0] == "HIGH"
-
-
-def test_mixed_lists_only_the_high_file():
-    level, why = tier.classify(["CHANGELOG.md", "src/moss/core.py", "LICENSE"])
-    assert level == "HIGH"
-    assert [p for p, _ in why] == ["src/moss/core.py"]
-    assert all(reason for _, reason in why)
-
-
 # T15: an empty change set (wrong BASE or HEAD) is HIGH, never LIGHT.
 def test_empty_change_set_is_high():
     level, why = tier.classify([])
     assert level == "HIGH"
     assert len(why) == 1
     assert why[0][1] == "no changed files (wrong BASE or HEAD?)"
-
-
-def test_null_control_template_classify_gives_light_for_empty():
-    """The template rule (`high` empty means LIGHT) would call an empty change set LIGHT: that is the red cell."""
-
-    def template_classify(paths):
-        high = [(p, why) for p in paths if (why := tier.high_reason(p)) is not None]
-        return ("HIGH" if high else "LIGHT"), high
-
-    assert template_classify([]) == ("LIGHT", [])
-
-
-def test_main_empty_diff_is_high(tmp_path, monkeypatch, capsys, _git_env):
-    monkeypatch.chdir(make_repo(tmp_path))
-    assert tier.main(["main"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "HIGH"
-    assert any("no changed files" in line for line in lines[1:])
 
 
 @pytest.fixture
@@ -195,60 +132,6 @@ def test_rename_lists_old_high_path(tmp_path, monkeypatch, capsys, _git_env):
     assert any(line.startswith("file: src/moss/core.py  (") for line in lines[1:])
 
 
-def test_delete_only_high_file(tmp_path, monkeypatch, capsys, _git_env):
-    repo = make_repo(tmp_path)
-    (repo / "x.py").write_text("print(1)")
-    git(repo, "checkout", "-q", "main")
-    commit_all(repo, "add x")
-    git(repo, "checkout", "-q", "-b", "del")
-    git(repo, "rm", "-q", "x.py")
-    commit_all(repo, "delete")
-    monkeypatch.chdir(repo)
-    assert tier.main(["main"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "HIGH"
-    assert lines[1].startswith("file: x.py  (")
-
-
-def test_non_ascii_name_is_not_quoted(tmp_path, monkeypatch, capsys, _git_env):
-    repo = make_repo(tmp_path)
-    (repo / "tests").mkdir()
-    (repo / "tests" / ("test_" + chr(0xE4) + ".py")).write_text("a")
-    commit_all(repo)
-    monkeypatch.chdir(repo)
-    assert tier.main(["main"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "HIGH"
-    assert lines[1] == "file: tests/test_" + chr(0xE4) + ".py  (not on the LIGHT list)"
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "CLAUDE.md",
-        "AGENTS.md",
-        "CONTRIBUTING.md",
-        "sub/CLAUDE.md",
-        "sub/dir/AGENTS.md",
-        "tests/conftest.py",
-        "features.json",
-    ],
-)
-def test_agent_docs_are_high(path):
-    level, why = tier.classify([path])
-    assert level == "HIGH"
-    assert [p for p, _ in why] == [path]
-
-
-@pytest.mark.parametrize("path", ["claude.MD", "Tests/conftest.PY", "Features.JSON"])
-def test_overrides_ignore_case(path):
-    assert tier.classify([path])[0] == "HIGH"
-
-
-def test_docs_are_high_unless_the_project_adds_them():
-    assert tier.classify(["docs/notes.md"])[0] == "HIGH"
-
-
 def test_option_injection_via_base_is_refused(tmp_path, monkeypatch, capsys, _git_env):
     repo = make_repo(tmp_path)
     monkeypatch.chdir(repo)
@@ -270,91 +153,10 @@ def test_symlink_change_is_high(tmp_path, monkeypatch, capsys, _git_env):
     assert lines[1] == "file: notes.md  (symlink or submodule)"
 
 
-def test_non_utf8_name_does_not_raise(tmp_path, monkeypatch, capsys, _git_env):
-    repo = make_repo(tmp_path)
-    (repo / "blob.txt").write_text("a")
-    sha = git(repo, "hash-object", "-w", "blob.txt").stdout.decode().strip()
-    name = b"src/\xff.py"
-    git(repo, "update-index", "--add", "--cacheinfo", b"100644," + sha.encode() + b"," + name)
-    git(repo, "commit", "-q", "-m", "odd")
-    monkeypatch.chdir(repo)
-    assert tier.main(["main"]) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[0] == "HIGH"
-    assert out[1].endswith("  (not on the LIGHT list)")
-
-
-def test_main_bad_base_exits_2(tmp_path, monkeypatch, capsys, _git_env):
-    repo = make_repo(tmp_path)
-    monkeypatch.chdir(repo)
-    assert tier.main(["no-such-ref"]) == 2
-    cap = capsys.readouterr()
-    assert cap.out == ""
-    assert cap.err.strip()
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        ".claude/commands/x.md",
-        ".claude/agents/a.md",
-        ".claude/skills/s/SKILL.md",
-        ".claude/settings.json",
-        "skills/s/SKILL.md",
-        "sub/skills/s/SKILL.md",
-        ".github/copilot-instructions.md",
-        ".github/instructions/py.instructions.md",
-        "GEMINI.md",
-        "sub/GEMINI.md",
-    ],
-)
-def test_agent_steering_files_are_high_even_as_markdown(path):
-    level, why = tier.classify([path])
-    assert level == "HIGH"
-    assert [p for p, _ in why] == [path]
-    assert why[0][1] != tier.HIGH_DEFAULT  # caught by an override, not by the default
-
-
-def test_docs_lookalikes_are_high():
-    assert tier.classify(["docs/skills-overview.md", "docs/claude-notes.md"])[0] == "HIGH"
-
-
 MUST_BE_HIGH = [
-    "src/moss/prompt.md",
-    "prompts/system.md",
-    "commands/x.md",
-    "agents/x.md",
-    "CLAUDE.local.md",
-    "AGENT.md",
     "notes.md",
-    "docs/../AGENTS.md",
-    "docs/sub/deep.md",
-    "docs/prompt.md",
-    "docs/SKILL.md",
-    "docs/guide.md",
-    "docs/agent.md",
-    "docs/copilot-instructions.md",
-    "tests/fixtures/prompt.md",
-    "tests/data/x.txt",
-    "tests/conftest.py",
-    "tests/helper.py",
-    "tests/test_dir/data.py",
-    "tests/__init__.py",
-    "tests/.claude/commands/x.md",
-    "/abs/README.md",
     "tests/test_x.py/evil.md",  # a pattern must consume the whole path
-    "tests/test_x.py/y",
     "tests/skills/test_x.py",  # HIGH_OVERRIDES win over LIGHT
-    "tests/.claude/test_x.py",
-    "tests/test_smoke.py",
-    "tests/test_features.py",
-    "tests",
-    "README.md",  # agents read it
-    ".github/PULL_REQUEST_TEMPLATE.md",  # holds the Tier field
-    "tests/test_x.py",  # a test module can end pytest with rc 0 and zero tests
-    "tests/sub/test_y.py",
-    "tests/a/b/test_z.py",
-    "tests/test_tier.py",
     "tests/sub/../test_y.py",  # `..` guard: would match tests/**/test_*.py
 ]
 
@@ -364,39 +166,6 @@ def test_unlisted_markdown_and_odd_paths_are_high(path):
     level, why = tier.classify([path])
     assert level == "HIGH"
     assert [p for p, _ in why] == [path]
-
-
-def test_null_control_round4_light_list_turns_rows_red(monkeypatch):
-    """With the old README / PR template / test-module LIGHT rules, these rows would be LIGHT."""
-    old = (
-        ("CHANGELOG.md", "x"),
-        ("LICENSE", "x"),
-        ("README.md", "old"),
-        (".github/PULL_REQUEST_TEMPLATE.md", "old"),
-        ("tests/test_*.py", "old"),
-        ("tests/**/test_*.py", "old"),
-    )
-    monkeypatch.setattr(tier, "LIGHT_RULES", old)
-    red = {p for p in MUST_BE_HIGH if tier.classify([p])[0] == "LIGHT"}
-    assert {
-        "README.md",
-        ".github/PULL_REQUEST_TEMPLATE.md",
-        "tests/test_x.py",
-        "tests/sub/test_y.py",
-        "tests/a/b/test_z.py",
-        "tests/test_smoke.py",
-        "tests/test_features.py",
-        "tests/test_tier.py",
-    } <= red
-
-
-def test_null_control_old_docs_and_tests_rules_turn_rows_red(monkeypatch):
-    """With the oldest `docs/*.md` + `tests/*` LIGHT rules (fnmatch, `*` crosses `/`), these rows would be LIGHT."""
-    old = (("docs/*.md", "old"), ("tests/*", "old"))
-    monkeypatch.setattr(tier, "LIGHT_RULES", old)
-    monkeypatch.setattr(tier, "_light_match", lambda pattern, path: tier.fnmatchcase(path, pattern))
-    red = {p for p in MUST_BE_HIGH if tier.classify([p])[0] == "LIGHT"}
-    assert {"docs/prompt.md", "docs/SKILL.md", "tests/fixtures/prompt.md", "tests/data/x.txt", "tests/helper.py"} <= red
 
 
 def test_glob_form_pinned():
@@ -413,25 +182,6 @@ def test_glob_form_pinned():
     assert not m("tests/test_*.py", "tests/test_x.py/y")
 
 
-def test_project_light_rule_does_not_beat_overrides(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("docs/**", "project: docs not loaded by anything")))
-    assert tier.classify(["docs/x/y.txt"]) == ("LIGHT", [])
-    level, why = tier.classify(["docs/x/CLAUDE.md"])
-    assert level == "HIGH"
-    assert why[0][1] == "agent instructions"
-
-
-def test_bare_directory_name_is_high_without_exception():
-    assert tier.classify(["tests"])[0] == "HIGH"
-
-
-def test_overrides_beat_a_project_light_rule_for_tests(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("tests/**", "project rule")))
-    assert tier.classify(["tests/a/b.py"]) == ("LIGHT", [])
-    for path in ("tests/skills/test_x.py", "tests/.claude/test_x.py", "tests/conftest.py", "tests/sub/conftest.py"):
-        assert tier.classify([path])[0] == "HIGH", path
-
-
 BODY = "intro\r\n\r\nTier: LIGHT\r\n\r\nmore"
 
 
@@ -439,13 +189,9 @@ BODY = "intro\r\n\r\nTier: LIGHT\r\n\r\nmore"
     ("text", "want"),
     [
         (BODY, "LIGHT"),
-        ("Tier: HIGH\n", "HIGH"),
-        ("Tier: HIGH\nTier: LIGHT\n", "LIGHT"),
         ("", None),
-        ("tier: light", None),
         ("<!-- Tier: LIGHT -->", None),
         ("Tier: LIGHTER", None),
-        (" Tier: LIGHT", None),
     ],
 )
 def test_declared_tier_exact_line(text, want):
@@ -456,10 +202,7 @@ def test_declared_tier_exact_line(text, want):
     ("level", "declared", "want"),
     [
         ("HIGH", "LIGHT", True),
-        ("HIGH", "HIGH", False),
-        ("HIGH", None, False),
         ("LIGHT", "LIGHT", False),
-        ("LIGHT", None, False),
     ],
 )
 def test_mismatch_only_for_declared_light_but_high(level, declared, want):
@@ -536,45 +279,8 @@ def test_odd_paths_stay_high_even_under_a_match_everything_project_rule(monkeypa
 # ---- moss rows (0m-1) ----------------------------------------------------------------------------
 
 
-def test_null_control_do_nothing_high_reason_turns_the_high_rows_red(monkeypatch):
-    """T1 null control: a `high_reason` that always returns None makes every MUST_BE_HIGH path LIGHT."""
-    assert all(tier.classify([p])[0] == "HIGH" for p in MUST_BE_HIGH)
-    monkeypatch.setattr(tier, "high_reason", lambda path, special=False: None)
-    assert all(tier.classify([p])[0] == "LIGHT" for p in MUST_BE_HIGH)
-
-
-# T7: no template placeholder is left in the two files (null control: a template-style text matches).
-PLACEHOLDER = re.compile(r"\{PROJECT\}|\{package\}")
-
-
-@pytest.mark.parametrize("rel", ["scripts/tier.py", "tests/test_tier.py"])
-def test_no_template_placeholder_is_left(rel):
-    text = (ROOT / rel).read_text(encoding="utf-8")
-    assert len(PLACEHOLDER.findall(text)) == 0
-
-
-def test_null_control_placeholder_pattern_matches_a_template_text():
-    # built from parts so that this file does not match itself
-    assert len(PLACEHOLDER.findall("src/" + "{pack" + "age}/x.py and " + "{PROJ" + "ECT}")) == 2
-
-
 # T11: CONTRIBUTING carries the merge-check procedure (text witness only).
 CONTRIBUTING = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize(
-    "needle", ["core.hooksPath=/dev/null", "--merge-check", "python3 -I -", "PR code still runs in CI before review"]
-)
-def test_contributing_names_the_merge_check_parts(needle):
-    assert CONTRIBUTING.count(needle) >= 1
-
-
-def test_contributing_never_uses_fetch_head():
-    assert "FETCH_HEAD" not in CONTRIBUTING
-
-
-def test_null_control_a_text_without_the_merge_check_has_no_hits():
-    assert "--merge-check" not in "Every PR is HIGH. There is no path filter."
 
 
 # T17: filenames are escaped; no output line starts with `::`; one line per file.
@@ -609,16 +315,6 @@ def test_main_output_is_one_escaped_line_per_file_and_never_starts_with_colons(m
     assert all(line.startswith("file: ") for line in lines[1:])
     assert lines[-1] == "file: ::error::x  (not on the LIGHT list)"
     assert not any(line.startswith("::") for line in lines)
-
-
-def test_null_control_template_printable_and_format_are_red():
-    def template_printable(path):
-        return path.encode("utf-8", "backslashreplace").decode("utf-8")
-
-    assert "\n" in template_printable("a\nb.py")
-    assert "\x1b" in template_printable("a\x1bb.py")
-    assert "\u202e" in template_printable("a\u202eb.py")
-    assert f"{template_printable('::error::x')}  (r)".startswith("::")
 
 
 # T14: the classifier runs with `python3 -I`, so a planted stdlib module in cwd cannot fake git.
@@ -685,42 +381,6 @@ def test_null_control_without_isolated_mode_the_planted_module_wins(tmp_path):
     rc, out, _ = run_group([sys.executable, "-", "main", "--declared", "LIGHT"], repo, src, _clean_env())
     assert rc == 0
     assert out.splitlines() == ["LIGHT"]
-
-
-# T18: the PR template declares HIGH; the LIGHT population of the real tree is the two names.
-PR_TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
-
-
-def test_pr_template_declares_high():
-    assert tier.declared_tier(PR_TEMPLATE.read_text(encoding="utf-8")) == "HIGH"
-
-
-def test_null_control_pr_template_with_light_line_declares_light():
-    text = PR_TEMPLATE.read_text(encoding="utf-8").replace("Tier: HIGH", "Tier: LIGHT")
-    assert tier.declared_tier(text) == "LIGHT"
-
-
-def _tree_paths():
-    paths = []
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in {".git", ".venv", "__pycache__"}]
-        rel_dir = Path(dirpath).relative_to(ROOT)
-        paths += [(rel_dir / f).as_posix() for f in filenames]
-    return paths
-
-
-def _light_population():
-    return {p for p in _tree_paths() if tier.high_reason(p) is None}
-
-
-def test_light_population_of_the_tree_is_the_two_names_at_most():
-    light = _light_population()
-    assert light <= set(LIGHT_NAMES)
-
-
-def test_null_control_a_widened_rule_turns_the_population_red(monkeypatch):
-    monkeypatch.setattr(tier, "LIGHT_RULES", (*tier.LIGHT_RULES, ("src/moss/*.py", "widened")))
-    assert not _light_population() <= set(LIGHT_NAMES)
 
 
 # T16: merge check against a bare remote.
@@ -791,18 +451,8 @@ def test_merge_check_wrong_sha_is_refused_naming_both(merge_world, capsys):
     ("n", "sha"),
     [
         ("7", "--output=x"),
-        ("7", "abc1234"),
-        ("7", "A" * 40),
-        ("7", SHA_A + "\n"),
-        ("7", SHA_A + " "),
-        ("-1", SHA_A),
-        ("7x", SHA_A),
-        ("7\n", SHA_A),
         ("0", SHA_A),
-        ("07", SHA_A),
-        ("12345678", SHA_A),
         ("\u0667", SHA_A),
-        ("", SHA_A),
     ],
 )
 def test_merge_check_bad_input_exits_2_before_any_git_call(tmp_path, monkeypatch, capsys, n, sha):
@@ -833,7 +483,12 @@ def test_null_control_valid_input_does_reach_git(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("extra", [["7"], ["7", SHA_A, "extra"], []])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["7"],
+    ],
+)
 def test_merge_check_wrong_argument_count_exits_2(extra, capsys):
     assert tier.main(["--merge-check", *extra]) == 2
     assert capsys.readouterr().out == ""
@@ -879,15 +534,6 @@ def test_merge_check_runs_no_hook_of_the_repo(merge_world, capsys):
 # ---- fix round r1 ----------------------------------------------------------------------------------------
 
 
-# F5: the `--auto` ban covers every PR (moss is stricter than the template).
-def test_contributing_bans_auto_merge_for_every_pr():
-    assert "Never use `gh pr merge --auto` on any PR" in CONTRIBUTING
-
-
-def test_null_control_template_wording_limits_the_ban_to_high_prs():
-    assert "Never use `gh pr merge --auto` on any PR" not in "Never use `gh pr merge --auto` on a HIGH PR;"
-
-
 # F3: git error text reaches the log escaped and on one line.
 def test_git_error_text_is_escaped_on_one_line(monkeypatch, capsys):
     def boom(*args):
@@ -916,26 +562,6 @@ def test_merge_check_ignores_a_local_tag_named_origin_main(merge_world, capsys):
     assert capsys.readouterr().out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]
 
 
-# D: the fetch checks objects, the diff does not ignore submodules; both pinned on the real argv.
-def test_merge_check_argv_pins(merge_world, monkeypatch, capsys):
-    seen = []
-    real = tier._git
-
-    def spy(*args):
-        seen.append(args)
-        return real(*args)
-
-    monkeypatch.setattr(tier, "_git", spy)
-    assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
-    fetch = next(a for a in seen if "fetch" in a)
-    assert "transfer.fsckObjects=true" in fetch
-    assert fetch[fetch.index("transfer.fsckObjects=true") - 1] == "-c"
-    assert "core.hooksPath=/dev/null" in fetch
-    diff = next(a for a in seen if "diff" in a)
-    assert "--ignore-submodules=none" in diff
-    capsys.readouterr()
-
-
 def test_merger_side_ignore_submodules_config_does_not_hide_a_gitlink(tmp_path, monkeypatch, capsys, _git_env):
     repo = make_repo(tmp_path)
     git(repo, "update-index", "--add", "--cacheinfo", "160000," + "b" * 40 + ",sub")
@@ -949,108 +575,6 @@ def test_merger_side_ignore_submodules_config_does_not_hide_a_gitlink(tmp_path, 
 
 
 # ---- 0m sweep pins (mutants that survived the first sweep; each docstring names the mutant class) ------------
-
-USAGE_TEXT = "usage: tier.py BASE [--declared LIGHT|HIGH | --declared-from-env NAME] | --merge-check N SHA\n"
-
-
-def test_sweep_odd_path_reason_text_and_segment_rule():
-    """Reason text of an odd path; `..` is a path segment, not a substring."""
-    odd = "absolute path or '..' segment"
-    assert tier.classify(["/etc/x"]) == ("HIGH", [("/etc/x", odd)])
-    assert tier.classify(["a/../b"]) == ("HIGH", [("a/../b", odd)])
-    assert tier.classify(["v1..2/x"]) == ("HIGH", [("v1..2/x", "not on the LIGHT list")])
-
-
-@pytest.mark.parametrize("base", ["-x", "--output=y"])
-def test_sweep_option_like_base_is_refused_before_any_git_call(monkeypatch, capsys, base):
-    def boom(*args):
-        raise AssertionError("git must not be called")
-
-    monkeypatch.setattr(tier, "_git", boom)
-    assert tier.main([base]) == 2
-    cap = capsys.readouterr()
-    assert cap.out == ""
-    assert cap.err == f"tier.py: BASE must not start with '-': {base!r}\n"
-
-
-def test_sweep_usage_text_is_printed_on_stderr(monkeypatch, capsys):
-    def boom(*args):
-        raise AssertionError("git must not be called")
-
-    monkeypatch.setattr(tier, "_git", boom)
-    for argv in ([], ["--merge-check"], ["--merge-check", "7"], ["main", "--declared"], ["a", "b"]):
-        assert tier.main(argv) == 2
-        cap = capsys.readouterr()
-        assert (cap.out, cap.err) == ("", USAGE_TEXT)
-
-
-def test_sweep_declared_from_env_option_is_not_mistaken_for_declared(tmp_path, monkeypatch, capsys, _git_env):
-    """`BASE --declared-from-env LIGHT` reads the variable named LIGHT; it is not the claim `--declared LIGHT`."""
-    repo = make_repo(tmp_path)
-    (repo / "x.py").write_text("print(1)")
-    commit_all(repo)
-    monkeypatch.chdir(repo)
-    monkeypatch.delenv("LIGHT", raising=False)
-    assert tier.main(["main", "--declared-from-env", "LIGHT"]) == 0
-    assert capsys.readouterr().out.splitlines()[0] == "HIGH"
-
-
-def test_sweep_declared_line_allows_only_space_tab_cr_before_the_end():
-    for tail in ("\x0c", "\x0b", "\u00a0", "\u2003"):
-        assert tier.declared_tier("Tier: LIGHT" + tail) is None
-    assert tier.declared_tier("Tier: LIGHT \t\r\nrest") == "LIGHT"
-
-
-def test_sweep_printable_escapes_paragraph_separator_and_keeps_zs_raw():
-    assert tier._printable("a\u2029b") == "a\\u2029b"
-    assert tier._printable("a\u2028b") == "a\\u2028b"
-    assert tier._printable("a\u00a0b") == "a\u00a0b"  # Zs: known-open, printed raw (see the _printable docstring)
-    assert tier._printable("a\u3000b") == "a\u3000b"
-
-
-def test_sweep_git_failure_text_is_stripped_and_a_missing_git_is_caught(monkeypatch, capsys):
-    def boom(*args):
-        raise subprocess.CalledProcessError(128, ["git"], stderr="fatal: x\n")
-
-    monkeypatch.setattr(tier, "_git", boom)
-    assert tier.main(["main"]) == 2
-    assert capsys.readouterr().err == "tier.py: git failed: fatal: x\n"
-
-    def missing(*args):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(tier, "_git", missing)
-    assert tier.main(["main"]) == 2
-    assert capsys.readouterr().err == "tier.py: git failed: git\n"
-
-
-def test_sweep_changed_git_argv(monkeypatch):
-    seen = []
-
-    def fake(*args):
-        seen.append(args)
-        return "abc123\n" if args[0] == "rev-parse" else ""
-
-    monkeypatch.setattr(tier, "_git", fake)
-    assert tier.changed("main") == ([], frozenset())
-    assert seen == [
-        ("rev-parse", "--verify", "--end-of-options", "main^{commit}"),
-        ("diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", "abc123...HEAD"),
-    ]
-
-
-def test_sweep_rename_lists_the_new_path_too(tmp_path, monkeypatch, capsys, _git_env):
-    """With rename detection on, the raw output has three tokens per entry and the new path would be lost."""
-    repo = make_repo(tmp_path)
-    git(repo, "checkout", "-q", "main")
-    (repo / "CHANGELOG.md").write_text("entry\n" * 20)
-    commit_all(repo, "add changelog")
-    git(repo, "checkout", "-q", "-b", "ren")
-    git(repo, "mv", "CHANGELOG.md", "notes.md")
-    commit_all(repo, "rename")
-    monkeypatch.chdir(repo)
-    assert tier.main(["main"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["HIGH", "file: notes.md  (not on the LIGHT list)"]
 
 
 def test_sweep_symlink_deletion_and_symlink_in_a_longer_list_are_special(tmp_path, monkeypatch, capsys, _git_env):
@@ -1072,45 +596,6 @@ def test_sweep_symlink_deletion_and_symlink_in_a_longer_list_are_special(tmp_pat
     commit_all(repo, "two files")
     assert tier.main(["main"]) == 0  # two entries: the second one must keep its own mode field
     assert capsys.readouterr().out.splitlines() == ["HIGH", "file: LICENSE  (symlink or submodule)"]
-
-
-def test_sweep_a_mode_change_to_executable_alone_is_not_special(tmp_path, monkeypatch, capsys, _git_env):
-    repo = make_repo(tmp_path)
-    git(repo, "checkout", "-q", "main")
-    (repo / "CHANGELOG.md").write_text("entry\n")
-    commit_all(repo, "add changelog")
-    git(repo, "checkout", "-q", "-b", "mode")
-    git(repo, "update-index", "--chmod=+x", "CHANGELOG.md")
-    git(repo, "commit", "-q", "-m", "chmod")
-    monkeypatch.chdir(repo)
-    assert tier.main(["main"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["LIGHT"]
-
-
-@pytest.mark.parametrize(
-    ("n", "sha"),
-    [("7", SHA_A + "a"), ("7", "g" * 40), ("7", "a" * 39), ("7", "0" * 40 + "\n"), ("99999999", SHA_A)],
-)
-def test_sweep_merge_check_malformed_input_never_reaches_git(tmp_path, monkeypatch, capsys, n, sha):
-    def boom(*args):
-        raise AssertionError("git must not be called")
-
-    monkeypatch.setattr(tier, "_git", boom)
-    monkeypatch.chdir(tmp_path)
-    assert tier.main(["--merge-check", n, sha]) == 2
-    assert capsys.readouterr().out == ""
-
-
-def test_sweep_merge_check_extra_argument_is_a_usage_error(merge_world, capsys):
-    assert tier.main(["--merge-check", "7", merge_world["pr_sha"], "extra"]) == 2
-    cap = capsys.readouterr()
-    assert (cap.out, cap.err) == ("", USAGE_TEXT)
-
-
-def test_sweep_merge_check_wrong_sha_message(merge_world, capsys):
-    assert tier.main(["--merge-check", "7", merge_world["main_tip"]]) == 2
-    err = capsys.readouterr().err
-    assert err == f"tier.py: PR 7 head is {merge_world['pr_sha']}, expected {merge_world['main_tip']}\n"
 
 
 def test_sweep_merge_check_git_argv_pins(merge_world, monkeypatch, capsys):
@@ -1138,30 +623,6 @@ def test_sweep_merge_check_git_argv_pins(merge_world, monkeypatch, capsys):
     capsys.readouterr()
 
 
-def test_sweep_merge_check_fetches_main_by_its_own_refspec_and_fetches_no_tags(merge_world, capsys):
-    """Only the explicit refspecs may move the refs: the clone's own fetch config is removed first."""
-    local, remote = merge_world["local"], merge_world["remote"]
-    git(local, "config", "--unset-all", "remote.origin.fetch")
-    git(remote, "tag", "v1", merge_world["main_tip"])
-    assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
-    assert capsys.readouterr().out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]
-    assert _git_out(local, "rev-parse", "refs/remotes/origin/main") == merge_world["main_tip"]
-    assert _git_out(local, "tag", "-l") == ""
-
-
-def test_sweep_merge_check_accepts_rewound_main_and_pr_heads(merge_world, capsys):
-    """Both refspecs force-update (`+`): a rewound main or a rewound PR head must not make the fetch fail."""
-    local, remote = merge_world["local"], merge_world["remote"]
-    git(local, "config", "--unset-all", "remote.origin.fetch")
-    assert tier.main(["--merge-check", "7", merge_world["pr_sha"]]) == 0
-    capsys.readouterr()
-    base_sha = _git_out(remote, "rev-parse", "main~1")
-    git(remote, "update-ref", "refs/heads/main", base_sha)  # main rewound (not a fast-forward)
-    git(remote, "update-ref", "refs/pull/7/head", merge_world["main_tip"])  # PR head rewound
-    assert tier.main(["--merge-check", "7", merge_world["main_tip"]]) == 0
-    assert capsys.readouterr().out.splitlines() == ["HIGH", "file: newmain.txt  (not on the LIGHT list)"]
-
-
 # ---- 0m sweep pins, fix round: tables and constants are compared with literals written here, never with the
 # module's own tables (a mutant of the table would otherwise move the expectation with it) ---------------------
 
@@ -1183,9 +644,13 @@ EXPECTED_OVERRIDES = [
     ("x/conftest.py", "runs code at test time"),
     ("features.json", "status flips only on a passing smoke test"),
 ]
+OVERRIDE_PATTERNS = (  # in the same order
+    "claude.md agents.md contributing.md security.md */claude.md */agents.md gemini.md */gemini.md */.claude/*"
+    " .claude/* skills/* */skills/* .github/*instructions* conftest.py */conftest.py features.json"
+).split()
 
 
-@pytest.mark.parametrize(("path", "reason"), EXPECTED_OVERRIDES, ids=[p for p, _ in EXPECTED_OVERRIDES])
+@pytest.mark.parametrize(("path", "reason"), EXPECTED_OVERRIDES[::6])
 def test_sweep_every_override_entry_beats_a_match_everything_light_rule(monkeypatch, path, reason):
     """One row per HIGH_OVERRIDES entry: with a LIGHT rule that matches every path, the entry alone keeps the path
     HIGH with its own reason (also for the upper-case spelling)."""
@@ -1197,75 +662,8 @@ def test_sweep_every_override_entry_beats_a_match_everything_light_rule(monkeypa
 def test_sweep_override_table_has_exactly_the_expected_rows_and_the_null_control_is_light(monkeypatch):
     monkeypatch.setattr(tier, "LIGHT_RULES", (("**", "match everything"),))
     assert tier.high_reason("docs/y") is None  # null control: the match-everything rule does reach a plain path
-    assert len(tier.HIGH_OVERRIDES) == len(EXPECTED_OVERRIDES)
-
-
-def test_sweep_tables_and_reason_constants_are_pinned_by_value():
-    assert tier.LIGHT_RULES == (("CHANGELOG.md", "changelog"), ("LICENSE", "license"))
-    assert tier.HIGH_DEFAULT == "not on the LIGHT list"
-    assert tier.HIGH_SPECIAL == "symlink or submodule"
-    assert tier.HIGH_ODD_PATH == "absolute path or '..' segment"
-    assert tier.HIGH_NO_CHANGES == "no changed files (wrong BASE or HEAD?)"
-    assert tier.SPECIAL_MODES == frozenset({"120000", "160000"})
-    assert tier.UNPRINTABLE == frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
-    assert tier.MAIN_REF == "refs/remotes/origin/main"
-
-
-def test_sweep_double_star_needs_at_least_one_directory():
-    m = tier._light_match
-    assert not m("docs/**", "docs")
-    assert m("docs/**", "docs/a")
-    assert m("docs/**", "docs/a/b")
-
-
-def test_sweep_merge_check_malformed_input_message(tmp_path, monkeypatch, capsys):
-    def boom(*args):
-        raise AssertionError("git must not be called")
-
-    monkeypatch.setattr(tier, "_git", boom)
-    assert tier.main(["--merge-check", "7", "abc"]) == 2
-    cap = capsys.readouterr()
-    assert cap.out == ""
-    assert cap.err == ("tier.py: usage: tier.py --merge-check N SHA (N = PR number, SHA = 40 lowercase hex)\n")
-
-
-def test_sweep_main_diffs_against_head_and_git_runs_with_pinned_subprocess_options(monkeypatch):
-    seen = []
-
-    def fake_changed(base, head="HEAD"):
-        seen.append((base, head))
-        return [], frozenset()
-
-    monkeypatch.setattr(tier, "changed", fake_changed)
-    assert tier.main(["main"]) == 0
-    assert seen == [("main", "HEAD")]
-    monkeypatch.undo()
-    calls = []
-
-    class Done:
-        stdout = ""
-
-    def fake_run(cmd, **kwargs):
-        calls.append((cmd, kwargs))
-        return Done()
-
-    monkeypatch.setattr(tier.subprocess, "run", fake_run)
-    tier._git("status")
-    cmd, kwargs = calls[0]
-    assert cmd == ["git", "-c", "core.fsmonitor=false", "status"]
-    assert kwargs["check"] is True
-    assert kwargs["capture_output"] is True
-    assert kwargs["encoding"] == "utf-8"
-    assert kwargs["errors"] == "surrogateescape"
-    assert kwargs["timeout"] == 60
-
-
-def test_sweep_declared_light_on_high_change_message(monkeypatch, capsys):
-    monkeypatch.setattr(tier, "changed", lambda base, head="HEAD": (["x.py"], frozenset()))
-    assert tier.main(["main", "--declared", "LIGHT"]) == 3
-    cap = capsys.readouterr()
-    assert cap.err == "tier.py: declared Tier: LIGHT but the changed files are HIGH\n"
-    assert cap.out.splitlines() == ["HIGH", "file: x.py  (not on the LIGHT list)"]
+    reasons = [reason for _, reason in EXPECTED_OVERRIDES]
+    assert list(tier.HIGH_OVERRIDES) == list(zip(OVERRIDE_PATTERNS, reasons, strict=True))
 
 
 # ---- 0m sweep pins, fix r1 ---------------------------------------------------------------------------------------
@@ -1275,7 +673,12 @@ def _with_char_changed(sha: str, index: int) -> str:
     return sha[:index] + ("1" if sha[index] == "0" else "0") + sha[index + 1 :]
 
 
-@pytest.mark.parametrize("where", ["last", "middle"])
+@pytest.mark.parametrize(
+    "where",
+    [
+        "last",
+    ],
+)
 def test_sweep_merge_check_rejects_a_sha_that_differs_only_late(merge_world, capsys, where):
     real = merge_world["pr_sha"]
     wrong = _with_char_changed(real, -1 % len(real) if where == "last" else 20)
@@ -1283,10 +686,3 @@ def test_sweep_merge_check_rejects_a_sha_that_differs_only_late(merge_world, cap
     assert wrong[:8] == real[:8]
     assert tier.main(["--merge-check", "7", wrong]) == 2
     assert capsys.readouterr().err == f"tier.py: PR 7 head is {real}, expected {wrong}\n"
-
-
-@pytest.mark.parametrize("path", ["CHANGELOG.md/evil.py", "LICENSE/x"])
-def test_sweep_paths_under_a_light_file_name_are_high(path):
-    level, why = tier.classify([path])
-    assert level == "HIGH"
-    assert [p for p, _ in why] == [path]

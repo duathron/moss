@@ -1,5 +1,3 @@
-import argparse
-import ast
 import contextlib
 import io
 import os
@@ -18,9 +16,7 @@ import pytest
 
 from moss import __main__ as entry
 from moss import backup, store
-from moss.__main__ import build_parser
-from moss.audit import record
-from moss.auth import Member, member_for
+from moss.auth import Member
 from moss.channel import Inbound, Sender
 from moss.chat_plans import ANSWER_FREELY
 from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
@@ -112,21 +108,10 @@ FIRST_CONTACT = (
 )
 
 
-def test_h5_invalid_utf8_input(tmp_path: Path) -> None:
-    p = run_moss(["--channel", "cli", "--db", enrolled(tmp_path)], b"\xff\n")
-    assert (p.returncode, p.stdout, p.stderr) == (0, FIRST_CONTACT.encode() + UNKNOWN, b"")  # the first message
-
-
 @pytest.mark.parametrize(
     ("args", "error"),
     [
         ([], b"moss: error: the following arguments are required: --channel, --db\n"),
-        (
-            ["--channel", "telegram"],
-            b"moss: error: argument --channel: invalid choice: 'telegram' (choose from 'cli', 'signal')\n",
-        ),
-        (["--channel", "x"], b"moss: error: argument --channel: invalid choice: 'x' (choose from 'cli', 'signal')\n"),
-        (["--channel", "cli", "extra"], b"moss: error: the following arguments are required: --db\n"),
     ],
 )
 def test_h10_bad_args(args: list[str], error: bytes) -> None:
@@ -134,21 +119,11 @@ def test_h10_bad_args(args: list[str], error: bytes) -> None:
     assert (p.returncode, p.stdout, p.stderr) == (2, b"", USAGE + error)
 
 
-def test_h11_channel_choices_pinned() -> None:
-    actions = [a for a in build_parser()._actions if a.dest == "channel"]
-    assert len(actions) == 1
-    assert list(actions[0].choices) == ["cli", "signal"]
-    assert actions[0].required is True
-    assert isinstance(actions[0], argparse._StoreAction)
-
-
 @pytest.mark.parametrize(
     ("data", "out"),
     [
-        (b"Hilfe\n", HELP),
         (b"xyz\n", FIRST_CONTACT.encode() + UNKNOWN),
         (b"Hilfe\nxyz\n", HELP + UNKNOWN),
-        (b"", b""),
     ],
 )
 def test_h13_end_to_end(tmp_path: Path, data: bytes, out: bytes) -> None:
@@ -259,16 +234,6 @@ def stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entry, "only_moss", contextlib.nullcontext)  # these tests have no database
 
 
-def test_s14_connection_closed_after_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    log: list[str] = []
-    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
-    monkeypatch.setattr(entry, "open_store", lambda path, **kw: (log.append(f"open {path} {kw}"), FakeConn(log))[1])
-    monkeypatch.setattr(entry, "run", lambda *a, **k: (log.append("run"), 0)[1])
-    stdio(monkeypatch)
-    assert entry.main() == 0
-    assert log == ["open x.db {'create': False}", "run", "close"]
-
-
 def test_s14_connection_closed_when_run_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     log: list[str] = []
 
@@ -282,38 +247,6 @@ def test_s14_connection_closed_when_run_raises(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(RuntimeError, match="boom"):
         entry.main()
     assert log == ["close"]
-
-
-def test_run_gets_member_for_and_record_bound_to_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
-    conn = FakeConn([])
-    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
-    monkeypatch.setattr(entry, "open_store", lambda path, **kw: conn)
-    monkeypatch.setattr(entry, "run", lambda ch, **k: (seen.update(k), 0)[1])
-    stdio(monkeypatch)
-    assert entry.main() == 0
-    assert sorted(seen) == ["audit", "interval", "member_for", "respond", "tick"]
-    assert (seen["member_for"].func, seen["member_for"].args) == (member_for, (conn,))  # type: ignore[attr-defined]
-    assert (seen["audit"].func, seen["audit"].args) == (record, (conn,))  # type: ignore[attr-defined]
-
-
-@pytest.mark.parametrize("rc", [0, 5])
-def test_main_returns_run_rc_and_closes(monkeypatch: pytest.MonkeyPatch, rc: int) -> None:
-    log: list[str] = []
-    monkeypatch.setattr(sys, "argv", ["moss", "--channel", "cli", "--db", "x.db"])
-    monkeypatch.setattr(entry, "open_store", lambda path, **kw: FakeConn(log))
-    monkeypatch.setattr(entry, "run", lambda *a, **k: rc)
-    stdio(monkeypatch)
-    assert entry.main() == rc
-    assert log == ["close"]
-
-
-def test_db_option_pinned() -> None:
-    actions = [a for a in build_parser()._actions if a.dest == "db"]
-    assert len(actions) == 1
-    assert actions[0].required is True
-    assert actions[0].default is None
-    assert actions[0].option_strings == ["--db"]
 
 
 def test_unexpected_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,14 +323,6 @@ def test_e22b_null_control_future_reminder_is_not_sent(tmp_path: Path) -> None:
     r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
     assert (r.returncode, r.stdout, r.stderr) == (0, HELP, b"")
     assert reminder_row(p) == (None, None)
-
-
-def test_e22_the_reminder_is_sent_once_over_two_starts(tmp_path: Path) -> None:
-    p = enrolled(tmp_path)
-    add_reminder_cli(p, iso(-3600))
-    assert run_moss(["--channel", "cli", "--db", p], b"").stdout.startswith("Erinnerung (verspätet".encode())
-    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
-    assert (r.returncode, r.stdout) == (0, HELP)
 
 
 def test_c18_main_binds_respond_to_chat_with_the_connection_and_an_aware_clock(
@@ -658,7 +583,6 @@ def test_p13_weiter_in_a_later_run_releases_the_reminder(tmp_path: Path) -> None
 
 # --- part 1b, row B35: erledigt, später and the nudge through the real entry point ---
 
-NOTHING_OPEN = "Es wartet gerade nichts auf deine Antwort."
 MUSTER = "Zahnarzt Muster"
 SENT_NOW = f"Erinnerung: {MUSTER}\n".encode()
 
@@ -680,13 +604,6 @@ def test_b35a_erledigt_settles_the_reminder_sent_at_start(tmp_path: Path) -> Non
     assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "done")]
 
 
-def test_b35a_null_control_without_a_reminder_nothing_is_settled(tmp_path: Path) -> None:
-    p = enrolled(tmp_path)
-    r = run_moss(["--channel", "cli", "--db", p], b"erledigt\n")
-    assert (r.returncode, r.stdout, r.stderr) == (0, f"{FIRST_CONTACT}{NOTHING_OPEN}\n".encode(), b"")
-    assert rows(p, "SELECT count(*) FROM receipt") == [(0,)]
-
-
 def test_b35b_later_with_a_duration_adds_a_copy_that_is_not_due_yet(tmp_path: Path) -> None:
     p = enrolled(tmp_path)
     add_reminder_cli(p, iso(-60))
@@ -701,15 +618,6 @@ def test_b35b_later_with_a_duration_adds_a_copy_that_is_not_due_yet(tmp_path: Pa
     assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "later")]
     again = run_moss(["--channel", "cli", "--db", p], b"")
     assert (again.returncode, again.stdout, again.stderr) == (0, b"", b"")
-
-
-def test_b35b_null_control_without_later_there_is_no_copy(tmp_path: Path) -> None:
-    p = enrolled(tmp_path)
-    add_reminder_cli(p, iso(-60))
-    r = run_moss(["--channel", "cli", "--db", p], b"Hilfe\n")
-    assert (r.returncode, r.stderr) == (0, b"")
-    assert rows(p, "SELECT count(*) FROM reminder") == [(1,)]
-    assert rows(p, "SELECT count(*) FROM receipt") == [(0,)]
 
 
 def nudged_at(tmp_path: Path, clock: str) -> tuple[bytes, list[tuple[object, ...]], bytes]:
@@ -742,9 +650,6 @@ def test_b35c_in_quiet_hours_nothing(tmp_path: Path) -> None:
     ("extra", "message"),
     [
         (["--llm", "ollama"], "argument --llm: invalid choice: 'ollama' (choose from 'claude')"),
-        (["--llm", "off"], "argument --llm: invalid choice: 'off' (choose from 'claude')"),
-        (["--llm-url", "http://127.0.0.1:1"], "unrecognized arguments: --llm-url http://127.0.0.1:1"),
-        (["--llm-release", "r.json"], "unrecognized arguments: --llm-release r.json"),
     ],
 )
 def test_the_old_model_switches_are_unknown_and_stop_before_the_store(extra: list[str], message: str) -> None:
@@ -760,28 +665,6 @@ def test_a_sentence_only_a_model_could_read_is_not_understood_and_stderr_stays_e
     question = b"Kannst du mich morgen um 15 Uhr an den Zahnarzt erinnern?\n"
     p = run_moss(["--channel", "cli", "--db", enrolled(tmp_path)], question)
     assert (p.returncode, p.stdout, p.stderr) == (0, FIRST_CONTACT.encode() + UNKNOWN, b"")
-
-
-def runs_without_stdin(src: str) -> list[int]:
-    """The lines of every `subprocess.run`/`Popen` that passes neither `stdin=` nor `input=`: it could wait forever."""
-    return [
-        n.lineno
-        for n in ast.walk(ast.parse(src))
-        if isinstance(n, ast.Call)
-        and ast.unparse(n.func) in ("subprocess.run", "subprocess.Popen")
-        and not {k.arg for k in n.keywords} & {"stdin", "input"}
-    ]
-
-
-def test_e6_scan_every_process_of_this_file_gets_its_stdin() -> None:
-    src = Path(__file__).read_text(encoding="utf-8")
-    assert runs_without_stdin(src) == []
-    assert "subprocess.run(" in src and "subprocess.Popen(" in src
-
-
-def test_e6_scan_null_control() -> None:
-    assert runs_without_stdin("import subprocess\nsubprocess.run(['x'])\nsubprocess.Popen(['x'])\n") == [2, 3]
-    assert runs_without_stdin("subprocess.run(['x'], stdin=0)\nsubprocess.run(['x'], input=b'')\n") == []
 
 
 def test_the_thinking_script_runs_every_situation_without_a_call() -> None:

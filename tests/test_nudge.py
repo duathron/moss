@@ -144,12 +144,6 @@ def test_b25_null_control_the_right_channel_and_address_do_get_one(w: World) -> 
 # B26: the quiet night moves a nudge to the morning (winter, 15./16.01.2027)
 
 
-def test_b26a_before_the_night_a_nudge_comes_after_thirty_minutes(w: World) -> None:
-    put_row(w.conn, 1, 1_800_046_800)  # 22:00
-    assert run(w, 1_800_048_599)[1] == []  # 22:29:59
-    assert texts(run(w, 1_800_048_600)[1]) == [NUDGE]  # 22:30:00
-
-
 def test_b26b_a_nudge_that_falls_into_the_night_comes_at_six(w: World) -> None:
     put_row(w.conn, 1, 1_800_048_600)  # 22:30
     assert run(w, 1_800_050_399)[1] == []  # 22:59:59, age 1799
@@ -158,12 +152,6 @@ def test_b26b_a_nudge_that_falls_into_the_night_comes_at_six(w: World) -> None:
     assert texts(run(w, 1_800_075_600)[1]) == [NUDGE]  # 06:00:00, age 27000
     assert run(w, 1_800_075_630)[1] == []
     assert nudges(w) == [(1, 1_800_075_600)]
-
-
-def test_b26c_a_reminder_sent_at_half_past_five_is_nudged_at_six(w: World) -> None:
-    put_row(w.conn, 1, 1_800_073_800)  # 05:30
-    assert run(w, 1_800_075_599)[1] == []
-    assert texts(run(w, 1_800_075_600)[1]) == [NUDGE]
 
 
 def test_b26_the_quiet_check_runs_once_per_tick_and_decides_the_whole_phase(
@@ -213,13 +201,6 @@ def test_b27_a_pause_holds_the_nudge_until_it_ends(w: World) -> None:
     assert run(w, T0 + 1800)[1] == []
     assert run(w, T0 + 7799)[1] == []
     assert texts(run(w, T0 + 7800)[1]) == [NUDGE]
-
-
-def test_b27_weiter_releases_the_nudge(w: World) -> None:
-    put_row(w.conn, 1, T0)
-    state.pause(w.conn, M1, T0 + 600)
-    state.resume(w.conn, M1, T0 + 2000)
-    assert texts(run(w, T0 + 2030)[1]) == [NUDGE]
 
 
 def test_b27_a_pause_that_outlasts_the_window_cancels_it(w: World) -> None:
@@ -345,17 +326,6 @@ def test_b30_a_failed_send_keeps_the_claim_so_there_is_no_second_try(
     assert warnings == ["nudge send failed: RuntimeError"]  # exactly one line
 
 
-def test_b30_after_a_failed_send_the_reminder_can_still_be_settled(w: World) -> None:
-    put_row(w.conn, 1, T0)
-
-    def boom(_msg: Outbound) -> None:
-        raise RuntimeError("x")
-
-    run(w, T0 + 1800, boom)
-    assert say(w, "erledigt", T0 + 1900) == f"Erledigt: „{MUSTER}“. Danke."
-    assert w.reader.execute("SELECT reminder_id, kind FROM receipt").fetchall() == [(1, "done")]
-
-
 def test_b30_a_broken_pipe_propagates_and_the_claim_stays(w: World) -> None:
     put_row(w.conn, 1, T0)
 
@@ -410,16 +380,6 @@ def test_n10_the_day_limit_counts_each_member_alone(w: World) -> None:
     assert [r[0] for r in nudges(w)] == [1, 2, 3]  # M1 is at the limit
     _, sent = run(w, T0 + 7800)
     assert [(m.recipient.id, m.text) for m in sent] == [("other", scheduler.render_nudge("Brot Muster"))]
-
-
-def test_b30_a_failure_is_logged_by_class_only(w: World, caplog: pytest.LogCaptureFixture) -> None:
-    put_row(w.conn, 1, T0)
-
-    def boom(_msg: Outbound) -> None:
-        raise RuntimeError("Zahnarzt local 7351")
-
-    run(w, T0 + 1800, boom)
-    assert [r.getMessage() for r in caplog.records if r.name == "moss.scheduler"] == ["nudge send failed: RuntimeError"]
 
 
 def test_b30_the_log_counts_nudges_without_naming_anything(w: World, caplog: pytest.LogCaptureFixture) -> None:

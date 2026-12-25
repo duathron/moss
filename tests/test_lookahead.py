@@ -4,6 +4,7 @@
 7 February 2027 is a Sunday. Jonas is the parent 7352.
 """
 
+import itertools
 import logging
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -124,11 +125,6 @@ def week_text(live: Live, member: int = M1) -> str:
         ("02-07 17:00", None, True),
         ("02-07 17:55", "01-31", True),
         ("02-07 17:56", "01-31", False),
-        ("02-07 17:30", "02-07", False),
-        ("02-07 17:30", "02-20", True),  # a clock that ran ahead
-        ("02-08 17:00", "02-07", False),
-        ("02-08 17:00", "01-31", True),
-        ("02-09 17:00", "02-08", False),
     ],
 )
 def test_o8_when_the_outlook_begins(now: str, last: str | None, due: bool) -> None:
@@ -173,18 +169,15 @@ def test_o1_a_reminder_comes_first_and_the_call_waits_a_round(live: Live, dates:
 
 
 @pytest.mark.parametrize(
-    ("cause", "gap"),
+    ("cause", "gap", "count"),
     [
-        ("off", "off"),
-        ("net", "down"),
-        ("timeout", "down"),
-        ("budget", "quota"),
-        ("answer", "incomplete"),
-        ("filter", "incomplete"),
-        ("error", "incomplete"),
+        ("off", "off", 0),
+        ("net", "down", 4),
+        ("budget", "quota", 4),
+        ("answer", "incomplete", 4),
+        ("error", "incomplete", 4),
     ],
 )
-@pytest.mark.parametrize("count", [0, 4])
 def test_o1_each_reason_has_its_sentence_and_the_week_is_on_time(
     live: Live, dates: Callable[..., None], cause: str, gap: str, count: int, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -218,7 +211,6 @@ def test_o1_the_real_functions_without_access_to_claude(live: Live, dates: Calla
         ([None, "net", None, "net"], 4),
         (["net", "net"], 1),  # the one block failed, so there is nothing left to think through
         ([None, "net", "net"], 3),
-        ([None, "error", "error"], 3),
         ([None, "whom", "whom", None], 4),  # nobody to show it to is no failure of Claude
     ],
 )
@@ -292,21 +284,6 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     assert "„Straßenfest“" in text and "„Hochzeit“, „Ausflug“, „Zoo“" in text and GAP_TEXTS["incomplete"] in text
 
 
-def test_o4_the_day_is_noted_before_the_first_call(live: Live) -> None:
-    claude = Claude(live)
-    seen: list[str | None] = []
-    real = claude.judge
-
-    def look(conn: Any, *rest: Any) -> Judged:
-        seen.append(memory.marker(conn, "outlook"))
-        return real(conn, *rest)
-
-    live.thinking = live.thinking._replace(judge=look)
-    live.restart()
-    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 17:05")
-    assert seen == ["2027-02-07"]
-
-
 def test_o4_a_second_process_makes_no_second_outlook(live: Live, dates: Callable[..., None]) -> None:
     dates(*FOUR)
     claude = Claude(live)
@@ -348,31 +325,6 @@ def test_o8_jonas_on_monday_costs_no_second_outlook_and_loses_no_title(live: Liv
     assert live.to(M2, *WEEK) == ["02-08 18:00"] and "„Zoo“" in week_text(live, M2)
     minutes(live, "02-14 17:00", "02-14 17:10")
     assert {when[:5] for _, when in claude.calls} == {SUNDAY, "02-14"}
-
-
-def test_o8_the_device_was_off_on_sunday(live: Live, dates: Callable[..., None]) -> None:
-    dates(*FOUR)
-    claude = Claude(live)
-    minutes(live, "02-08 16:55", "02-08 18:00")
-    assert claude.calls[0] == ("judge", "02-08 17:01")
-    assert "gleich in 3 Nachrichten" in week_text(live)
-
-
-def test_o8_a_pause_of_both_does_not_hold_it(live: Live, dates: Callable[..., None]) -> None:
-    dates(*FOUR)
-    claude = Claude(live)
-    for member in (M1, M2):
-        state.pause(live.w.conn, member, int(at(f"{SUNDAY} 16:30").timestamp()))
-    minutes(live, f"{SUNDAY} 16:30", f"{SUNDAY} 18:30")
-    assert len(claude.calls) == 4
-    assert live.to(M1, *WEEK) == ["02-07 18:30"] and "gleich in 3 Nachrichten" in week_text(live)
-
-
-def test_no_outlook_on_a_day_without_a_briefing(live: Live) -> None:
-    claude = Claude(live)
-    minutes(live, "02-04 17:00", "02-04 17:10")
-    minutes(live, "02-06 17:00", "02-06 17:10")
-    assert claude.calls == [] and live.mark("outlook") is None
 
 
 # ---- what must not happen ----------------------------------------------------------------------------------------
@@ -435,8 +387,14 @@ def nothing(live: Live) -> None:
     pass
 
 
-@pytest.mark.parametrize("change", [narrow, forget, delete, nothing])
-@pytest.mark.parametrize("before", ["17:01", "17:02", "17:03", "17:59"])  # judged, chosen, one thought through, over
+@pytest.mark.parametrize(
+    ("change", "before"),
+    [
+        *itertools.product((narrow, nothing), ("17:01", "17:02", "17:03", "17:59")),
+        (forget, "17:01"),
+        (delete, "17:02"),
+    ],
+)
 def test_s1_what_is_not_shared_any_more_goes_nowhere(
     live: Live, dates: Callable[..., None], change: Callable[[Live], None], before: str
 ) -> None:

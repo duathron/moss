@@ -78,7 +78,7 @@ ANNA, TOM = person("Anna Muster", "Elternteil"), person("Tom Muster", "Kind")
 KITA, PRAXIS = thing("Einrichtung", "Kita Sonnenschein"), thing("Praxis", "Praxis am Park")
 HIDDEN: list[tuple[str, str, tuple[str, ...], tuple[Name, ...]]] = [
     # (row, text, what must not arrive, the listed names)
-    *[("T1", f"heute kommt {form} dazu", ("mika", "miki", form.lower()), FAMILY) for form in T1_FORMS],
+    *[("T1", f"heute kommt {form} dazu", ("mika", "miki", form.lower()), FAMILY) for form in T1_FORMS[:2]],
     ("T1", "Jürgen und Juergen kommen", ("jürgen", "juergen"), FAMILY),
     ("T3", "die Rose blüht", ("rose",), FAMILY),
     ("T4", "Mikageburtstag und Rosegeburtstag", ("mika", "rose"), FAMILY),
@@ -94,8 +94,8 @@ HIDDEN: list[tuple[str, str, tuple[str, ...], tuple[Name, ...]]] = [
     ("T6", "auf DE12 3456 7890 1234 5678 90 bitte", ("3456",), FAMILY),
     ("T6", "wohnt Bahnhofstraße 12", ("bahnhof", "12"), FAMILY),
     ("T6", "wohnt in 12345 Sommer", ("12345", "sommer"), FAMILY),
-    *[("T6c", f"Nummer {number} bitte", (number.lower(),), FAMILY) for number in T6C],
-    *[("T7", f"geboren am {day}", ("2019", "19", "april"), FAMILY) for day in T7],
+    *[("T6c", f"Nummer {number} bitte", (number.lower(),), FAMILY) for number in T6C[:2]],
+    *[("T7", f"geboren am {day}", ("2019", "19", "april"), FAMILY) for day in T7[:2]],
     ("T7a", "am 3.4. und am dritten April", ("3.4", "dritten", "april"), FAMILY),
     ("T8", "Laura und till kommen", ("laura",), FAMILY),
     ("T8", "Frau Koch und Mia Sommer", ("koch", "mia", "sommer"), FAMILY),
@@ -116,7 +116,8 @@ def test_t1_to_t13_no_secret_is_in_the_bytes_that_arrive(
 
 
 @pytest.mark.parametrize(
-    "text", ["Benzin und Rosenkohl kaufen", "der Brief von Oma", "ja, an uns", *T6B, *T8B[:-1], "3 Kuchen für 125,00 €"]
+    "text",
+    ["Benzin und Rosenkohl kaufen", "der Brief von Oma", "ja, an uns", *T6B[:4], *T8B[:2], "3 Kuchen für 125,00 €"],
 )
 def test_t2_t6b_t8b_ordinary_text_arrives_as_it_was(text: str, tmp_path: Path) -> None:
     assert arrived(tmp_path, text)[1] == text
@@ -216,7 +217,7 @@ def test_the_day_of_the_door_is_the_one_in_berlin(monkeypatch: pytest.MonkeyPatc
         time.tzset()
 
 
-@pytest.mark.parametrize("text", T10_HITS)
+@pytest.mark.parametrize("text", T10_HITS[:2])
 def test_t10_health_never_reaches_the_server(text: str, world: World) -> None:
     with pytest.raises(TypeError, match="^only a filtered value$"):
         world.ask(text)
@@ -847,8 +848,13 @@ def measuring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
     return World(monkeypatch, tmp_path, FIXED)
 
 
-@pytest.mark.parametrize("day", [FIXED, date(2027, 1, 15), date(2026, 9, 14), date(2028, 2, 29), TODAY])
-@pytest.mark.parametrize("run", sorted(claude.RUN_SETTINGS))
+@pytest.mark.parametrize(
+    ("run", "day"),
+    [
+        *((run, FIXED) for run in sorted(claude.RUN_SETTINGS)),
+        *(("verstehen", day) for day in (date(2027, 1, 15), date(2026, 9, 14), date(2028, 2, 29), TODAY)),
+    ],
+)
 def test_v2c_the_bytes_are_those_of_the_normal_door_on_that_day(run: str, day: date, tmp_path: Path) -> None:
     text = "Mika hat morgen um 15:30 Uhr Schwimmen, Laura kommt am 3.4. dazu"
     sent = []

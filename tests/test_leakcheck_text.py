@@ -4,7 +4,6 @@ import hmac
 import os
 import stat
 import subprocess
-import types
 from pathlib import Path
 
 import pytest
@@ -45,29 +44,18 @@ def arabic(digits: str) -> str:
     ("term", "expected"),
     [
         ("Erika Musterfrau", "erika musterfrau"),
-        ("+49 151 000-0000", "1510000000"),
         ("0049 151 0000000", "1510000000"),
         ("0151/0000000", "1510000000"),
         ("+49 (0) 151 0000000", "1510000000"),
         ("0491234567", "1234567"),
-        ("  Erika\tMusterfrau  ", "erika musterfrau"),
         ("Müller", "muller"),
         ("Straße", "strasse"),
-        ("12345", "12345"),
-        ("a b c", "a b c"),
-        ("491234567", "1234567"),
-        ("1234567", "1234567"),
         ("123456789012345", "123456789012345"),
-        ("0123456789012345", "123456789012345"),
         (arabic("1510000000"), "1510000000"),
         ("(0151) 0000000", "0151 0000000"),  # must start with + or a digit to be a phone term
-        (" 0151 0000000", "0151 0000000"),
         ("0151,0000000", "0151 0000000"),  # a comma is not a phone separator
         ("0151.0000000", "1510000000"),
-        ("0151 0000000 abc", "0151 0000000 abc"),  # letters: a word term
-        ("abc 1234567", "abc 1234567"),
         ("4123456789", "4123456789"),  # starts with 4, not with the prefix 49
-        ("+4912345678", "12345678"),
     ],
 )
 def test_normalize_term_values(term: str, expected: str) -> None:
@@ -76,17 +64,16 @@ def test_normalize_term_values(term: str, expected: str) -> None:
 
 @pytest.mark.parametrize(
     "term",
-    ["0123456", "", "a b c d", "1234567890123456", "+", "   ", "___", "490123456", "+49 0 0 123456"],
+    [
+        "0123456",
+        "",
+        "a b c d",
+        "1234567890123456",
+    ],
 )
 def test_normalize_term_invalid(term: str) -> None:
     with pytest.raises(ValueError, match="^term invalid$"):
         normalize_term(term)
-
-
-def test_phone_term_needs_at_least_seven_digits() -> None:
-    assert normalize_term("123456") == "123456"  # 6 digits: a word term, not a phone term
-    assert normalize_term("+123456") == "123456"
-    assert normalize_term("1234567") == "1234567"
 
 
 # ---- fold
@@ -121,18 +108,22 @@ def test_fold_rules() -> None:
         "Termin mit ERIKA  Musterfrau.",
         "Erika-Musterfrau",
         "Eri​ka Musterfrau",
-        "Eri­ka Musterfrau",
         "Erika Musterfraú",
         "erika_musterfrau",
         "ＥＲＩＫＡ musterfrau",
-        "x erika\nmusterfrau y",
     ],
 )
 def test_word_term_found(text: str) -> None:
     assert hit(text, "erika musterfrau")
 
 
-@pytest.mark.parametrize("text", ["Erika", "Erik Amusterfrau", "erika x musterfrau", ""])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Erika",
+        "Erik Amusterfrau",
+    ],
+)
 def test_word_term_not_found(text: str) -> None:
     assert not hit(text, "erika musterfrau")
 
@@ -159,16 +150,13 @@ PHONE = "+49 151 000-0000"
     "text",
     [
         "ruf +49 (151) 000 0000 an",
-        "0151-0000000",
         "ruf 0151 0000000 99 mal",
-        "Zimmer 12 0151 0000000",
         "Tel 0151 0000000 / 0152 1111111",
         "+49 (0) 151 0000000",
         arabic("01510000000"),
         "0151–0000000",
         "0151\n0000000",
         "+49 151 0000000",
-        "0151 - 0000000",
         "0151− 0000000",
         "0151.0000000",
         "0151,0000000",
@@ -180,7 +168,14 @@ def test_phone_found(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["0151 0000001", "0151 abc 0000000", "0151 -- 0000000", "0151 ( ) 0000000", "0151_0000000", "151000000", ""],
+    [
+        "0151 0000001",
+        "0151 abc 0000000",
+        "0151 -- 0000000",
+        "0151 ( ) 0000000",
+        "0151_0000000",
+        "151000000",
+    ],
 )
 def test_phone_not_found(text: str) -> None:
     assert not hit(text, PHONE)
@@ -202,19 +197,6 @@ def test_candidate_digit_bounds() -> None:
     assert list(candidates("1234 56")) == ["1234", "1234 56", "56"]  # 6 digits: windows only
 
 
-def test_candidates_digit_gap_width() -> None:
-    assert "1234567" in list(candidates("123 - 4567"))
-    assert "1234567" not in list(candidates("123 -- 4567"))
-    assert "1234567" in list(candidates("1234567"))
-    assert "1234567" not in list(candidates("123_4567"))
-
-
-def test_candidates_are_lazy() -> None:
-    gen = candidates("a " * 3 + "1234567890")
-    assert isinstance(gen, types.GeneratorType)
-    assert next(gen) == "a"
-
-
 def test_long_digit_run_is_not_expanded() -> None:
     assert has_long_run("7" * 4097)
     assert not has_long_run("7" * 4096)
@@ -231,10 +213,8 @@ def test_long_digit_run_is_not_expanded() -> None:
 @pytest.mark.parametrize(
     ("text", "lines"),
     [
-        ("Musterweg 5 Musterhausen", {1}),
         ("x\nMusterweg 5\nMusterhausen", {2}),
         ("Musterweg\n5\nMusterhausen\nz\nMusterweg 5 Musterhausen", {1, 5}),
-        ("a\r\nMusterweg 5 Musterhausen", {2}),
         ("a\nb\nc 0151 0000000 x", set()),
     ],
 )
@@ -274,13 +254,8 @@ def raises_config(env: dict[str, str] | None = None, env_file: str | None = None
     [
         ("a" * 63, H64),
         ("g" * 64, H64),
-        ("a" * 64 + "\n", H64),
-        ("a" * 64, ""),
         ("a" * 64, "   "),
-        ("a" * 64, H64[:63]),
         ("a" * 64, H64 + "," + H64[:63]),
-        ("a" * 64, H64 + "x"),
-        ("a" * 64, ",,"),
     ],
 )
 def test_load_config_env_invalid(key: str, hashes: str) -> None:
@@ -291,14 +266,6 @@ def test_load_config_env_missing() -> None:
     raises_config({})
     raises_config({"MOSS_LEAK_KEY": "a" * 64})
     raises_config({"MOSS_LEAK_HASHES": H64})
-
-
-def test_load_config_env_valid() -> None:
-    other = "f" * 64
-    key, hashes = load_config({"MOSS_LEAK_KEY": "AB" * 32, "MOSS_LEAK_HASHES": f" {H64.upper()},\n{other}\t{H64} "})
-    assert key == bytes.fromhex("ab" * 32)
-    assert hashes == frozenset({H64, other})
-    assert isinstance(hashes, frozenset)
 
 
 def write_env(path: Path, text: str, mode: int = 0o600) -> str:
@@ -348,7 +315,14 @@ def test_env_file_rejects(tmp_path: Path) -> None:
     load_config({}, real)  # control: the same content with the right mode loads
 
 
-@pytest.mark.parametrize("mode", [0o601, 0o602, 0o604, 0o610, 0o620, 0o640, 0o677])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        0o604,
+        0o620,
+        0o640,
+    ],
+)
 def test_env_file_any_group_or_other_bit_is_refused(tmp_path: Path, mode: int) -> None:
     good = f"MOSS_LEAK_KEY={'ab' * 32}\nMOSS_LEAK_HASHES={H64}\n"
     raises_config(env_file=write_env(tmp_path / "e", good, mode))

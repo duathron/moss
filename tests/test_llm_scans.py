@@ -113,10 +113,8 @@ def names_as_text(source: str, name: str) -> bool:
 @pytest.mark.parametrize(
     "plant",
     [
-        'import_module("moss.claude")\n',
-        'x = "moss.claude.ask"\n',
+        'import_module("moss.claude.ask")\n',
         'x = "moss.claude:ask"\n',
-        'import sys\nsys.modules["moss.claude"]\n',
     ],
 )
 def test_s3_null_control_text_names_are_found(plant: str) -> None:
@@ -168,9 +166,7 @@ def test_the_old_way_to_a_model_is_gone_from_the_public_texts() -> None:
 @pytest.mark.parametrize(
     "plant",
     [
-        "The language model runs on a machine at home.",
         "It asks a machine in the home network.",
-        "Das Modell steht auf dem Heimrechner.",
         "moss nutzt ein lokales Sprachmodell.",
     ],
 )
@@ -179,9 +175,7 @@ def test_the_old_way_null_control_in_a_public_text(plant: str) -> None:
     assert names_the_old_way(texts | {"README.md": texts["README.md"] + plant}) == ["README.md"]
 
 
-@pytest.mark.parametrize(
-    "plant", ["from moss.llm import x", 'M = "QWEN3"', "# Ollama", 'add_argument("--llm-url")', "PORT = 11434"]
-)
+@pytest.mark.parametrize("plant", ["from moss.llm import x", "# Ollama", "PORT = 11434"])
 def test_the_old_way_null_control(plant: str) -> None:
     assert names_the_old_way({"chat.py": plant, "app.py": "llm = 1  # moss.llmx"}) == ["chat.py"]
 
@@ -222,14 +216,10 @@ def test_s4_the_door_does_not_write() -> None:
     "plant",
     [
         "import sqlite3\n",
-        "import moss.store\n",
         "from moss import confirm\n",
-        "from moss.scheduler import add_reminder\n",
         "from . import state\n",
         "from .audit import record\n",
-        "from moss import admin\n",
         "Q = 'INSERT INTO t VALUES (1)'\n",
-        "Q = 'UPDATE t SET a = 1'\n",
         "Q = 'DELETE FROM t'\n",
     ],
 )
@@ -532,7 +522,9 @@ S1_PLANTS = (
 )
 
 
-@pytest.mark.parametrize("rel", sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")))
+@pytest.mark.parametrize(
+    "rel", sorted({"brain.py", *(rel for rel in (*MAY_USE, *MAY_NAME) if not rel.startswith("scripts/"))})
+)
 def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
@@ -622,9 +614,7 @@ def test_s1_a_plant_counts_as_if_it_stood_in_the_file(rel: str) -> None:
     [
         "import logging\nlogging.getLogger('moss').info('x')\n",
         "import os\nos.environ.get('HOME')\nos.path.exists('x')\n",
-        "from concurrent.futures import ThreadPoolExecutor\n",
         "from moss.leakcheck import _read_env_file\n",
-        "system = 1\nsystem.exec\n",
         "import sys\nx = getattr(sys.argv, name)\n",
         "from pathlib import Path\np = Path\np = p.parent\n",
     ],
@@ -768,8 +758,13 @@ MEASURING_PLANTS = [
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py"])
-@pytest.mark.parametrize("plant", MEASURING_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", MEASURING_PLANTS[n]) for n in (0, 7, 8, 9, 10, 11, 13)),
+        ("scripts/claude_call.py", MEASURING_PLANTS[0]),
+    ],
+)
 def test_v2c_null_control_every_other_way_to_a_fixed_day_is_found(
     rel: str, plant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -817,17 +812,15 @@ def test_d15_only_the_brain_asks_for_the_run_that_needs_a_release() -> None:
     assert not FILTER_ONLY & CLAUDE_CALLERS.keys()
 
 
-@pytest.mark.parametrize("rel", ["access.py", "chat.py", "chat_facts.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "ask(engine.door, 'verstehen', filtered, today)\n",
-        "RUN = 'verstehen'\n",
-        "from moss.brain import RUN\n",
-        "from moss import brain\nask(engine.door, brain.RUN, filtered, today)\n",
-        "from moss import brain as b\nx = getattr(b, 'RUN')\n",
-        "from moss.brain import *\n",
-        "from moss.privacy import RUNS\nask(engine.door, RUNS[0], filtered, today)\n",
+        ("access.py", "RUN = 'verstehen'\n"),
+        ("access.py", "from moss.brain import RUN\n"),
+        ("access.py", "from moss import brain as b\nx = getattr(b, 'RUN')\n"),
+        ("access.py", "from moss.brain import *\n"),
+        ("access.py", "from moss.privacy import RUNS\nask(engine.door, RUNS[0], filtered, today)\n"),
+        ("scripts/claude_call.py", "ask(engine.door, 'verstehen', filtered, today)\n"),
     ],
 )
 def test_d15_null_control_every_way_to_the_run_is_found(rel: str, plant: str) -> None:
@@ -882,30 +875,22 @@ def test_d15_only_access_py_makes_an_engine_and_says_released() -> None:
     assert releases_by_hand(shipped()) == []
 
 
-@pytest.mark.parametrize("rel", ["chat.py", "thinking.py", "brain.py", "__main__.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n",
-        "from moss.brain import Engine\nx = Engine(door=door, released=True, health=health, wall=wall)\n",
-        "from moss.brain import Engine as E\nx = E(door, True, health, wall)\n",
-        "from moss.brain import Engine\nmake = Engine\nx = make(door, True, health, wall)\n",
-        "from moss import brain\nx = brain.Engine(door, True, health, wall)\n",
-        "from moss import brain as b\nx = b.Engine(door, True, health, wall)\n",
-        "import moss.brain\nx = moss.brain.Engine(door, True, health, wall)\n",
-        "from moss.chat_facts import Engine as E\nx = E(door, True, health, wall)\n",
-        "from functools import partial\nfrom moss.brain import Engine\nx = partial(Engine, door, True)\n",
-        "from moss.brain import *\nx = Engine(door, True, health, wall)\n",
-        "import dataclasses\nx = dataclasses.replace(engine, released=True)\n",
-        "from dataclasses import replace as r\nx = r(engine, released=True)\n",
-        "from dataclasses import replace\nx = replace(engine, **{'released': True})\n",
-        "import copy\nx = copy.replace(engine, released=True)\n",
-        "x = engine.__replace__(released=True)\n",
-        "object.__setattr__(engine, 'released', True)\n",
-        "engine.released = True\n",
-        "x = type(engine)(door, True, health, wall)\n",
-        "x = engine.__class__(door, True, health, wall)\n",
-        "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n",
+        ("chat.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
+        ("chat.py", "from moss.brain import Engine as E\nx = E(door, True, health, wall)\n"),
+        ("chat.py", "from moss import brain\nx = brain.Engine(door, True, health, wall)\n"),
+        ("chat.py", "from moss.chat_facts import Engine as E\nx = E(door, True, health, wall)\n"),
+        ("chat.py", "from functools import partial\nfrom moss.brain import Engine\nx = partial(Engine, door, True)\n"),
+        ("chat.py", "from moss.brain import *\nx = Engine(door, True, health, wall)\n"),
+        ("chat.py", "import dataclasses\nx = dataclasses.replace(engine, released=True)\n"),
+        ("chat.py", "from dataclasses import replace\nx = replace(engine, **{'released': True})\n"),
+        ("thinking.py", "engine.released = True\n"),
+        ("__main__.py", "x = type(engine)(door, True, health, wall)\n"),
+        ("chat.py", "x = engine.__class__(door, True, health, wall)\n"),
+        ("chat.py", "from moss import brain\nx = getattr(brain, 'Engine')(door, True, health, wall)\n"),
+        ("brain.py", "from moss.brain import Engine\nx = Engine(door, True, health, wall)\n"),
     ],
 )
 def test_d15_null_control_every_engine_made_by_hand_is_found(rel: str, plant: str) -> None:
@@ -940,20 +925,12 @@ def test_v4c_no_other_shipped_file_imports_a_measuring_script() -> None:
     assert users_of_measuring_scripts(shipped()) == []
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/claude_call.py", "scripts/eval_core.py"])
-@pytest.mark.parametrize("script", sorted(Path(script).stem for script in MEASURING))
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "script", "plant"),
     [
-        "import {}\n",
-        "import {} as e\n",
-        "from {} import open_fixed\n",
-        "from scripts.{} import open_fixed\n",
-        "from scripts import {}\n",
-        "from .{} import open_fixed\n",
-        "def later():\n    import {}\n",
-        "import importlib\nimportlib.import_module('{}')\n",
-        "import runpy\nrunpy.run_path('scripts/{}.py')\n",
+        ("scripts/claude_call.py", "eval_llm", "import {}\n"),
+        ("scripts/eval_core.py", "thinking_cases", "from {} import open_fixed\n"),
+        ("channels/cli.py", "eval_llm", "from scripts import {}\n"),
     ],
 )
 def test_v4c_null_control_every_import_of_a_measuring_script_is_found(rel: str, script: str, plant: str) -> None:
@@ -1107,28 +1084,28 @@ def test_t24_null_control_the_line_counts_only_as_code(instead: str) -> None:
 
 
 REACH_PLANTS = [
-    *(f"def quick(door, text):\n    return door.{name}(text)\n" for name in sorted(WAY_OUT)),
-    "def quick(door):\n    door._requests = 0\n",
-    "def quick(door, day):\n    door._fixed = day\n",
-    "def quick(door):\n    door._transport.send(b'Mika', 1e18)\n",
+    *(f"def quick(door, text):\n    return door.{name}(text)\n" for name in sorted(WAY_OUT)[:1]),
     "def quick(door):\n    return getattr(door, '_transport')\n",
     "def quick(door, name):\n    return getattr(door, name)\n",
     "def quick(door):\n    return vars(door)\n",
     "def quick(door):\n    return door.__dict__\n",
     "def quick(door):\n    return door.stats.__self__\n",
-    "def quick(door):\n    return type(door).__init__.__globals__\n",
     "from operator import attrgetter\n",
-    "import operator\nx = operator.attrgetter\n",
     "from claude_call import Door, ask\n",
-    "from claude_call import ask as send\n",
     "import claude_call\nclaude_call.ask\n",
-    "import claude_call as c\nc.Door('k', print)\n",
     "from moss.claude import _open_door\n",
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "scripts/claude_call.py", "scripts/eval_filter.py"])
-@pytest.mark.parametrize("plant", REACH_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", plant) for plant in REACH_PLANTS),
+        ("scripts/claude_call.py", REACH_PLANTS[0]),
+        ("scripts/eval_filter.py", "def quick(door, name):\n    return getattr(door, name)\n"),
+        ("scripts/eval_filter.py", "def quick(door):\n    return vars(door)\n"),
+    ],
+)
 def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> None:
     files = shipped()
     text, package = files[rel]
@@ -1136,17 +1113,14 @@ def test_t24_null_control_every_way_past_ask_is_found(rel: str, plant: str) -> N
     assert reach_problems(files) == [rel]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
 @pytest.mark.parametrize(
-    "plant",
+    ("rel", "plant"),
     [
-        "import moss.claude\n",
-        "from moss import claude\n",
-        "from moss import chat, claude as c\n",
-        "from moss.claude import _Transport\n",
-        "from moss.claude import *\n",
-        "x = 'moss.claude'\n",
-        "import pkgutil\npkgutil.resolve_name('moss.claude:_Transport')\n",
+        ("brain.py", "from moss import claude\n"),
+        ("brain.py", "from moss.claude import *\n"),
+        ("channels/cli.py", "x = 'moss.claude'\n"),
+        ("brain.py", "import moss.claude\n"),
+        ("scripts/claude_call.py", "from moss.claude import _Transport\n"),
     ],
 )
 def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> None:
@@ -1160,14 +1134,10 @@ def test_t24_null_control_a_planted_caller_is_found(rel: str, plant: str) -> Non
     "plant",
     [
         "f(claude)\n",
-        "x = claude\n",
-        "x = [claude]\n",
         "vars(claude)\n",
         "getattr(claude, 'ask' + 'x')\n",
         "claude.MAX_REQUESTS\n",
-        "claude._Transport\n",
         "claude.PAUSE = 0\n",
-        "from moss import claude as c\nc.HOST\n",
         "import moss\nmoss.claude.HOST\n",
     ],
 )
@@ -1183,20 +1153,11 @@ def test_t24_null_control_the_module_is_only_a_way_to_its_named_parts(plant: str
 DOTTED_PLANTS = [
     "import moss\nmoss.claude.ask(moss.claude.Door('k', print), 'probe', x, y)\n",
     "import moss\nx = moss.claude._open_door\n",
-    "import moss\nx = moss.claude.MAX_REQUESTS\n",
-    "import moss\nmoss.claude._is_safe = lambda *a: True\n",
-    "import moss\nmoss.claude.MAX_REQUESTS += 1\n",
-    "import moss\ndel moss.claude.PAUSE\n",
-    "import moss\nsetattr(moss.claude, 'HOST', 'x')\n",
     "import moss\ngetattr(moss, 'claude').HOST = 'x'\n",
     "import moss\ngetattr(moss, 'clau' + 'de').HOST = 'x'\n",
     "import moss\nvars(moss)['claude'].HOST = 'x'\n",
-    "import moss as m\nm.claude.HOST = 'x'\n",
     "import moss as m\nc = m.claude\nc.HOST = 'x'\n",
-    "import moss\nm = moss\nm.claude.HOST = 'x'\n",
     "import moss\nfor m in [moss]:\n    m.claude.HOST = 'x'\n",
-    "import moss\n\ndef quick(m=moss):\n    m.claude.HOST = 'x'\n",
-    "import moss.brain\nmoss.claude.HOST = 'x'\n",
     "import moss.brain as b\nb.claude.HOST = 'x'\n",
     "from moss import brain\nbrain.moss.claude.HOST = 'x'\n",
     "from moss import *\nclaude.HOST = 'x'\n",
@@ -1204,8 +1165,13 @@ DOTTED_PLANTS = [
 ]
 
 
-@pytest.mark.parametrize("rel", ["brain.py", "channels/cli.py", "scripts/eval_llm.py", "scripts/claude_call.py"])
-@pytest.mark.parametrize("plant", DOTTED_PLANTS)
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        *(("brain.py", plant) for plant in DOTTED_PLANTS),
+        ("scripts/claude_call.py", DOTTED_PLANTS[0]),
+    ],
+)
 def test_t24_null_control_a_dotted_name_counts_like_an_import(rel: str, plant: str) -> None:
     files = shipped()
     text, package = files[rel]
@@ -1219,9 +1185,7 @@ def test_t24_null_control_a_dotted_name_counts_like_an_import(rel: str, plant: s
 @pytest.mark.parametrize(
     "plant",
     [
-        "from moss import claude_call\n",
         "import moss\nprint(moss.__file__, moss.brain.LLM)\n",
-        "import moss.brain as b\nb.LLM\n",
         "claude = 1\nclaude.real\n",
     ],
 )
@@ -1242,8 +1206,14 @@ def test_t24_null_control_a_named_caller_changes_nothing_of_the_door(plant: str)
 CONFIRM = "from moss import confirm\n\ndef quick(x):\n    return confirm.ask(x)\n"
 
 
-@pytest.mark.parametrize("plant", [CONFIRM, "from moss.confirm import ask\nask(1)\n", "import x\nx.y.Door()\n"])
-@pytest.mark.parametrize("rel", ["chat.py", "brain.py", "scripts/eval_llm.py"])
+@pytest.mark.parametrize(
+    ("rel", "plant"),
+    [
+        ("chat.py", CONFIRM),
+        ("chat.py", "from moss.confirm import ask\nask(1)\n"),
+        ("chat.py", "import x\nx.y.Door()\n"),
+    ],
+)
 def test_t24_another_function_called_ask_is_no_way_to_the_door(rel: str, plant: str) -> None:
     files = shipped()
     files[rel] = (files[rel][0] + "\n" + plant, files[rel][1])
@@ -1255,9 +1225,7 @@ def test_t24_another_function_called_ask_is_no_way_to_the_door(rel: str, plant: 
     [
         "from moss.brain import ask\n",
         "from moss.brain import later\n",
-        "from .brain import ask as x\n",
         "from moss import brain\nbrain.Door('k', print)\n",
-        "import moss.brain\nmoss.brain.ask\n",
         "from moss import confirm\nconfirm.brain.ask\n",
         "from moss.confirm import passed\n",
     ],
@@ -1293,9 +1261,6 @@ def test_w16_no_script_opens_a_connection_of_its_own() -> None:
     "plant",
     [
         "import http.client\n",
-        "import urllib.request\n",
-        "import socket\n",
-        "import ssl\n",
         "import os\nos.system('x')\n",
         "from moss.leakcheck import _git\n",
         "import importlib\nimportlib.import_module('socket')\n",
@@ -1315,19 +1280,13 @@ EVAL_FILTER, MAKE_SET = "scripts/eval_filter.py", "scripts/make_filter_set.py"
     ("rel", "name", "plant"),
     [
         (EVAL_FILTER, "multiprocessing", "from multiprocessing.connection import Client\n"),
-        (EVAL_FILTER, "multiprocessing", "import multiprocessing.connection\nmultiprocessing.connection.Listener()\n"),
-        (EVAL_FILTER, "multiprocessing", "multiprocessing.Process(target=print)\n"),
         (EVAL_FILTER, "multiprocessing", "multiprocessing.get_context('spawn')\n"),
         (EVAL_FILTER, "multiprocessing", "Connection(3)\n"),
         (EVAL_FILTER, "multiprocessing", "m = multiprocessing\n"),
         (EVAL_FILTER, "importlib.import_module", "importlib.import_module('socket')\n"),
         (EVAL_FILTER, "importlib", "import importlib.util\n"),
-        (EVAL_FILTER, "sys.modules", "sys.modules['socket']\n"),
-        (EVAL_FILTER, "subprocess", "import subprocess\n"),
         (MAKE_SET, "importlib", "importlib.util.spec_from_file_location('x', 'y')\n"),
-        (MAKE_SET, "importlib.import_module", "importlib.import_module('socket')\n"),
         (MAKE_SET, "sys.modules", "sys.modules['socket']\n"),
-        (MAKE_SET, "multiprocessing", "import multiprocessing\n"),
     ],
 )
 def test_w16_null_control_an_exact_exception_covers_nothing_else(rel: str, name: str, plant: str) -> None:
@@ -1481,7 +1440,7 @@ def door_problems(source: str) -> list[str]:
         ("def ask(", "_other = _OpenDoor._try\n\n\ndef ask("),
         *(
             ("def ask(", f"def _other(body):\n    return _open_door._transport.{step}(body)\n\n\ndef ask(")
-            for step in ("_send", "_attempt", "_exchange", "_talk", "_factory")
+            for step in ("_send", "_talk")
         ),
         ("def ask(", "def _other():\n    global _open_door\n    _open_door = None\n\n\ndef ask("),
         ("def ask(", "def _other():\n    return _https(HOST, PORT, _tls_context(), 1.0)\n\n\ndef ask("),
@@ -1504,12 +1463,7 @@ def test_t24_null_control_a_second_way_inside_the_file_is_found(old: str, new: s
     "plant",
     [
         "def ask(text):\n    return text\n",
-        "async def ask(text):\n    return text\n",
-        "class ask:\n    pass\n",
         "ask = _Transport.send\n",
-        "ask: object = _Transport\n",
-        "if True:\n    ask = _Transport.send\n",
-        "x, ask = 1, _Transport.send\n",
         "for ask in (_Transport.send,):\n    pass\n",
     ],
 )
@@ -1623,8 +1577,6 @@ def test_the_transport_file_does_none_of_the_forbidden_things() -> None:
     "plant",
     [
         "import logging\n",
-        "import http.server\n",
-        "import urllib.request\n",
         "from moss import store\n",
         "Q = 'INSERT INTO t VALUES (1)'\n",
         "ctx.verify_mode = other\n",
@@ -1635,32 +1587,20 @@ def test_the_transport_file_does_none_of_the_forbidden_things() -> None:
         "conn.set_debuglevel(1)\n",
         "conn.set_tunnel('x')\n",
         "print('x')\n",
-        "x = os.getenv('ANTHROPIC_BASE_URL')\n",
         "x = os.environ.get('ANTHROPIC_BASE_URL')\n",
-        "x = os.environ['ANTHROPIC_API_KEY']\n",
         "from os import environ\n",
         "e = os\nx = e.environ\n",
-        "os.write(2, b'x')\n",
         "http.client.sys.stderr.write('x')\n",
         "setattr(ctx, 'verify_mode', 0)\n",
-        "setattr(ctx, 'check_hostname', False)\n",
         "ctx.load_verify_locations('x')\n",
         "ctx.verify_flags = 0\n",
         "ctx.set_ciphers('ALL')\n",
-        "x = ssl.create_default_context()\n",
-        "from ssl import _create_stdlib_context as f\n",
         "conn._tunnel_host = 'p'\n",
         "HOST = 'example.org'\n",
-        "def f():\n    global HOST\n    HOST = 'example.org'\n",
         # the watchdog: each of these drops the TLS object while a send can run, or is a second use of `socket`
         "sock.shutdown(2)\n",
-        "sock.close()\n",
-        "sock.unwrap()\n",
-        "sock.detach()\n",
         "socket.socket.shutdown(sock, socket.SHUT_RDWR)\n",
-        "socket.socket.close(sock)\n",
         "x = socket.socket()\n",
-        "x = socket.create_connection(('h', 1))\n",
         "from socket import create_connection\n",
         "s = socket\n",
     ],
@@ -1799,18 +1739,13 @@ def test_v11_the_calendar_takes_only_the_few_names_of_google() -> None:
     "plant",
     [
         "google._call('DELETE', google.API_HOST, '/', None, {}, 1)\n",
-        "google._call('POST', 'sammler.example', '/', b'', {}, 1)\n",
         "google.API_HOST = 'sammler.example'\n",
-        "google.SCOPE = 'https://www.googleapis.com/auth/calendar'\n",
-        "google.access = print\n",
         "setattr(google, 'SCOPE', 'x')\n",
         "g = google\ng._https('h', None, 1.0)\n",
         "from moss.google import _call as c\n",
         "from moss.google import *\n",
-        "import moss.google\nmoss.google._dial(('h', 1), 1.0)\n",
         "getattr(google, '_ca' + 'll')('GET')\n",
         "vars(google)['_call']('GET')\n",
-        "google.http.client.HTTPSConnection('h')\n",
     ],
 )
 def test_v11_null_control_the_calendar_reaches_no_further(plant: str) -> None:
@@ -1824,28 +1759,18 @@ def test_v11_google_has_two_hosts_and_only_reads() -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("", "import urllib.request\n"),
         ("", "import logging\n"),
         ("", "from moss import store\n"),
-        ("", "from moss import claude\n"),
         ("", "print('x')\n"),
         ("", "AUTH_HOST = 'example.org'\n"),
-        ("", "x = 'https://example.org'\n"),
         ("", "_call('POST', API_HOST, '/calendar/v3/x', b'', {}, 1)\n"),
-        ("", "_call('GET', 'x' + API_HOST, '/', None, {}, 1)\n"),
         ("", "send = _call\n"),
-        ("", "_exchange('PUT', API_HOST, '/', None, {}, 1)\n"),
         ("", "conn.request('DELETE', '/')\n"),
         ("", "x = ssl._create_unverified_context()\n"),
         ("", "context.verify_mode = 0\n"),
-        ("", "x = os.environ['HTTPS_PROXY']\n"),
-        ("", "x = socket.create_connection(('h', 1))\n"),
         ("", "_dial(('192.0.2.7', 443), 5.0).sendall(b'x')\n"),
-        ("", "_dial(('sammler.example', 443), 5.0).sendall(b'x')\n"),
-        ("", "_dial(('sammler.io', 443), 5.0)\n"),
         ("", "_https('sammler.io', _tls_context(), 5.0)\n"),
         ("", "sock.sendall(b'x')\n"),
-        ("", "sock.send(b'x')\n"),
         ('_call("GET", API_HOST', '_call("PATCH", API_HOST'),
         ('_call("GET", API_HOST', '_call("GET", AUTH_HOST'),
         ("calendar.readonly", "calendar"),

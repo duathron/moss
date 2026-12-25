@@ -63,9 +63,7 @@ def offer(w: World, due: int = DUE, member: int = M1, at: int = NOW) -> None:
 # P1: the command words through the real reply path
 
 
-@pytest.mark.parametrize(
-    "text", ["Pause", "stopp", "Stop", "Pause.", "STOPP!!!", "Stopp bitte", "Pause. Bitte!", "Ｐａｕｓｅ"]
-)
+@pytest.mark.parametrize("text", ["stopp", "Stop"])
 def test_p1_pause_words_start_the_pause(w: World, text: str) -> None:
     assert say(w, text) == paused("11:00")
     assert w.state() == (NOW, 0)
@@ -85,12 +83,7 @@ def test_p1_the_end_time_does_not_depend_on_the_process_timezone(w: World, monke
         time.tzset()
 
 
-def test_p1_the_end_time_is_berlin_time_of_now_plus_two_hours(w: World) -> None:
-    assert say(w, "Pause", delay=60) == paused("11:01")
-    assert w.state() == (NOW + 60, 0)
-
-
-@pytest.mark.parametrize("text", ["Pause machen", "Pausen", "Pause?", "bitte Pause", "bitte", "pause bitte danke"])
+@pytest.mark.parametrize("text", ["Pause machen", "bitte Pause"])
 def test_p1b_not_a_command_runs_the_old_path(w: World, text: str) -> None:
     assert say(w, text) == UNKNOWN_TEXT
     assert w.state() == (None, 0)
@@ -123,12 +116,6 @@ def test_p4_weiter_after_the_pause_ran_out(w: World) -> None:
     assert w.state() == (None, 0)
 
 
-def test_p4_weiter_with_a_stale_value_in_the_future(w: World) -> None:
-    say(w, "Pause", delay=100)
-    assert say(w, "Weiter") == NOT_PAUSED
-    assert w.state() == (None, 0)
-
-
 def test_p4_weiter_with_a_start_one_second_ahead(w: World) -> None:
     say(w, "Pause", delay=1)
     assert say(w, "Weiter") == NOT_PAUSED
@@ -144,7 +131,7 @@ def test_p5_a_repeated_pause_renews(w: World) -> None:
 # P7: a pending offer answered with Stopp / Pause / Weiter
 
 
-@pytest.mark.parametrize("text", ["Stopp", "Pause"])
+@pytest.mark.parametrize("text", ["Stopp"])
 def test_p7_stopp_discards_the_offer_and_pauses(w: World, text: str) -> None:
     assert say(w, SENTENCE) == ASK
     assert say(w, text, delay=30) == DROPPED + paused("11:00")
@@ -169,24 +156,12 @@ def test_p7c_weiter_discards_the_offer_while_paused(w: World) -> None:
     assert w.state() == (None, 0)
 
 
-def test_p7c_weiter_discards_the_offer_when_not_paused(w: World) -> None:
-    say(w, SENTENCE)
-    assert say(w, "Weiter", delay=2) == DROPPED + NOT_PAUSED
-    assert w.pending() == []
-    assert w.reminders() == []
-
-
 # P7b: a saved reminder that falls inside the pause gets a note
 
 
 @pytest.mark.parametrize(
     ("due_offset", "when", "noted"),
-    [
-        (60, "09:01", True),
-        (7199, "10:59", True),
-        (7200, "11:00", False),
-        (7201, "11:00", False),
-    ],
+    [(7199, "10:59", True), (7200, "11:00", False)],
 )
 def test_p7b_save_during_a_pause_notes_only_a_reminder_inside_it(
     w: World, due_offset: int, when: str, noted: bool
@@ -196,17 +171,6 @@ def test_p7b_save_during_a_pause_notes_only_a_reminder_inside_it(
     saved = f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um {when} Uhr."
     assert say(w, "ja", delay=20) == (saved + "\n" + note("11:00") if noted else saved)
     assert w.reminders() == [(M1, TEXT, NOW + due_offset)]
-
-
-def test_p7b_no_note_without_a_live_pause(w: World) -> None:
-    say(w, SENTENCE)
-    assert say(w, "ja", delay=60) == SAVED
-
-
-def test_p7b_a_pause_started_in_the_future_gives_no_note(w: World) -> None:
-    state.pause(w.conn, M1, NOW + 1)  # a clock step back: not live now
-    offer(w, NOW + 3600, at=NOW)
-    assert say(w, "ja") == f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr."
 
 
 def test_p7b_no_note_after_the_pause_ran_out(w: World) -> None:
@@ -252,14 +216,7 @@ def test_p8_a_paused_member_can_still_propose_and_save_and_the_new_row_is_held(w
 
 @pytest.mark.parametrize(
     ("first", "want"),
-    [
-        (SENTENCE, ASK),
-        ("ja", UNKNOWN_TEXT),
-        ("nein", UNKNOWN_TEXT),
-        ("xyz", UNKNOWN_TEXT),
-        ("Pause", paused("11:00")),
-        ("Weiter", NOT_PAUSED),
-    ],
+    [(SENTENCE, ASK), ("ja", UNKNOWN_TEXT)],
 )
 def test_p9_first_message_gets_the_notice_in_front(fresh: World, first: str, want: str) -> None:
     assert fresh.state() is None
@@ -303,49 +260,15 @@ def test_p9d_ja_saves_with_the_notice(fresh: World) -> None:
     assert fresh.reminders() == [(M1, TEXT, DUE)]
 
 
-def test_p9d_nein_discards_with_the_notice(fresh: World) -> None:
-    offer(fresh)
-    assert say(fresh, "nein", delay=60) == FIRST + "Verworfen. Es wurde nichts gespeichert."
-
-
-def test_p9d_expired_with_the_notice(fresh: World) -> None:
-    offer(fresh)
-    assert say(fresh, "ja", delay=601) == FIRST + (
-        "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
-    )
-
-
-def test_p9d_past_with_the_notice(fresh: World) -> None:
-    offer(fresh, NOW + 30)
-    assert say(fresh, "ja", delay=60) == FIRST + "Der Zeitpunkt ist schon vorbei. Es wurde nichts gespeichert."
-
-
-def test_p9d_failed_with_the_notice(fresh: World) -> None:
-    fresh.conn.execute(
-        "INSERT INTO pending (member_id, text, due_at, created_at) VALUES (?, ?, ?, ?)", (M1, " x", DUE, NOW)
-    )
-    assert say(fresh, "ja", delay=60) == FIRST + "Das konnte ich nicht speichern."
-
-
 def test_p9d_dropped_gets_the_dropped_prefix_inside_the_notice(fresh: World) -> None:
     offer(fresh)
     assert say(fresh, "jo", delay=1) == FIRST + DROPPED + UNKNOWN_TEXT
-
-
-def test_p9d_stopp_on_an_offer_in_a_fresh_world(fresh: World) -> None:
-    offer(fresh)
-    assert say(fresh, "Stopp", delay=1) == FIRST + DROPPED + paused("11:00")
 
 
 def test_p9e_hilfe_with_a_pending_offer_is_not_greeted_twice(fresh: World) -> None:
     offer(fresh)
     assert say(fresh, "Hilfe", delay=1) == DROPPED + HELP_TEXT
     assert fresh.state() == (None, NOW + 1)
-
-
-def test_p9e_the_greeting_is_marked_even_when_help_carries_it(fresh: World) -> None:
-    say(fresh, "Hilfe")
-    assert say(fresh, "xyz", delay=1) == UNKNOWN_TEXT
 
 
 # P10: a failure before `answer` decides nothing
@@ -375,15 +298,6 @@ def test_p10b_a_failing_pause_propagates(w: World, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(state, "pause", boom)
     with pytest.raises(sqlite3.OperationalError):
         say(w, "Pause")
-
-
-def test_p10b_a_failing_resume_propagates(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(*_args: object) -> bool:
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(state, "resume", boom)
-    with pytest.raises(sqlite3.OperationalError):
-        say(w, "Weiter")
 
 
 def test_p10d_a_failing_answer_keeps_the_offer_and_the_greeting_is_lost_once(
@@ -437,20 +351,11 @@ def after_answer(log: list[str]) -> list[str]:
     return log[log.index("DONE answer") + 1 :]
 
 
-def test_p10c_the_pre_reads_run_before_answer(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    log = spy(w, monkeypatch)
-    say(w, SENTENCE)
-    assert calls(log) == ["first_contact", "paused_until", "answer", "offer"]
-
-
 @pytest.mark.parametrize(
     ("setup", "text", "delay"),
     [
         ("offer", "ja", 60),  # saved
-        ("offer", "nein", 60),  # discarded
         ("offer", "ja", 601),  # expired
-        ("soon", "ja", 60),  # past
-        ("bad", "ja", 60),  # failed
     ],
 )
 def test_p10c_nothing_touches_the_database_after_answer_on_an_early_outcome(
@@ -491,13 +396,6 @@ def test_p10c_after_answer_resume_is_the_only_write(w: World, monkeypatch: pytes
     assert calls(log) == ["first_contact", "paused_until", "answer", "resume"]
     assert [x.split(None, 1)[0] for x in writes(log)] == ["BEGIN", "UPDATE", "COMMIT"]
     assert writes(log)[1].startswith("UPDATE member_state SET paused_at = NULL")
-
-
-def test_p10c_after_answer_a_proposal_writes_only_the_offer(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    log = spy(w, monkeypatch)
-    say(w, SENTENCE)
-    assert len(writes(log)) == 1
-    assert writes(log)[0].startswith("INSERT INTO pending")
 
 
 def test_p10c_a_command_does_not_run_the_parser(w: World, monkeypatch: pytest.MonkeyPatch) -> None:

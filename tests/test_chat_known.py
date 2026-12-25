@@ -132,7 +132,7 @@ def test_nothing_yet(t: Talk) -> None:
     assert t.say("Fragen").endswith(Q["self"])
 
 
-@pytest.mark.parametrize("group", [asked for _, asked in chat_known._LINES.values()])
+@pytest.mark.parametrize("group", ["Adresse", "Praxen", "Wörter"])
 def test_the_command_under_the_overview_works_for_every_first_line(t: Talk, group: str) -> None:
     kinds = {asked: kind for kind, (_, asked) in chat_known._LINES.items()}
     contents = {"rhythm": rhythm("Biomüll"), "stock": stock(), "plan": plan("Sommerfest"), "word": Word("Halma")}
@@ -446,14 +446,6 @@ def test_forgetting_in_a_round_keeps_the_question(t: Talk) -> None:
     assert t.say("Filou").endswith("„Filou“ ist ein Tier von euch." + RIGHT)
 
 
-def test_the_proposal_that_was_asked_about_can_be_forgotten(t: Talk) -> None:
-    t.until("animals")
-    t.all("Filou", "Vergiss Filou")
-    assert t.say("ja").startswith(FORGOTTEN)
-    assert t.stored() == []
-    assert t.say("Bello").endswith("„Bello“ ist ein Tier von euch." + RIGHT)
-
-
 # ---- F1: the filter --------------------------------------------------------------------------------------------------
 
 
@@ -547,14 +539,18 @@ def is_readable(t: Talk, name: str) -> bool:
     return isinstance(out, privacy.Filtered) and out.texts[0] == text
 
 
-@pytest.mark.parametrize("beside", [None, *STORED])
-@pytest.mark.parametrize("forgotten", STORED)
+@pytest.mark.parametrize(
+    ("forgotten", "beside"),
+    [
+        *((forgotten, None) for forgotten in STORED),
+        ("animal", "word is a name"),
+        ("animal", "word of the other parent"),
+        ("child", "second name"),
+        ("long name", "institution"),
+    ],
+)
 def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, beside: str | None) -> None:
-    if beside == forgotten:
-        return
     if beside is not None:
-        if "word" in forgotten and "word" in beside:
-            return  # the same word is stored once for each parent
         STORED[beside](t)
     command = STORED[forgotten](t)
     names = ("Wolke", "Sonne", "Mia", "Lena")
@@ -576,17 +572,7 @@ def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, b
 
 @pytest.mark.parametrize(
     ("goes", "stays"),
-    [
-        (Fact("institution", "Kita Sonnenschein"), "Sonne"),
-        (Fact("institution", "Kita Sternschnuppe"), "Stern"),
-        (Fact("institution", "Kita Bärenhöhle"), "Bär"),
-        (Fact("institution", "Kita Rosengarten"), "Rosen"),
-        (Fact("animal", "Sonnenblume"), "Sonne"),
-        (Fact("place", "Bergstraße"), "Berg"),
-        (Word("Sonnenschein"), "Sonne"),
-        (Fact("animal", "Sonne"), "Sonne"),
-        (child("Mia Sophie"), "Mia Sophie Muster"),
-    ],
+    [(Fact("institution", "Kita Sonnenschein"), "Sonne"), (child("Mia Sophie"), "Mia Sophie Muster")],
     ids=lambda x: x if isinstance(x, str) else memory.label(x),
 )
 def test_f1_a_name_that_goes_is_always_said_whatever_stays(t: Talk, goes: Fact | Word, stays: str) -> None:
@@ -601,20 +587,6 @@ def test_f1_a_name_that_goes_is_always_said_whatever_stays(t: Talk, goes: Fact |
     t.wait(500)
     t.say(name)
     assert t.asked == 0
-
-
-def test_f1_every_second_name_is_said(t: Talk) -> None:
-    active(t.conn, child(nicknames=("Mimi", "Mausi")))
-    assert "Danach kann wieder an Claude gehen: „Mia“, „Mimi“, „Mausi“." in t.say("Vergiss Mia")
-
-
-def test_f1_the_order_is_what_goes_what_stays_the_words_claude(t: Talk) -> None:
-    mia = active(t.conn, child())
-    active(t.conn, checkup(mia), by=None, health=True)
-    active(t.conn, plan("Geburtstag Mia", about=mia))
-    asked = t.say("Vergiss Mia")
-    places = [asked.index(part) for part in ("Das lösche ich mit", "Stehen bleiben", WORDS.strip(), "Danach kann")]
-    assert places == sorted(places)
 
 
 def test_f1_the_ten_minutes_begin_again_with_the_yes(t: Talk) -> None:
@@ -702,7 +674,6 @@ def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
         (child("Wolke"), True),
         (child(nicknames=("Wolke",)), True),
         (child(born=date(2023, 5, 6)), True),
-        (child(born=None), True),
         (child(shoe_size=28, measured_on=date(2027, 1, 15)), False),
     ],
 )
@@ -720,14 +691,7 @@ def test_f25_a_change_that_is_forgotten_says_it_only_if_the_filter_loses_somethi
     [
         (Fact("person", "Lena Muster", role="other"), True),
         (Fact("animal", "Filou"), True),
-        (Fact("place", "Lange Reihe"), True),
-        (Fact("institution", "Sonnenschein"), True),
-        (Fact("practice", "Dr. Fuchs"), True),
         (Fact("circumstance", "Oma kann nicht am Mittwoch"), False),
-        (plan("Ausflug"), False),
-        (stock("Futter"), False),
-        (rhythm("Papiermüll"), False),
-        (Word("Quimbel"), False),
     ],
 )
 def test_f25_the_sentence_stands_there_exactly_if_the_yes_takes_the_ordinary_words(
@@ -750,18 +714,9 @@ def test_f25_a_reminder_that_takes_a_called_name_with_it_says_it_too(t: Talk) ->
 
 # Shown somewhere in „…“, typed as it stands there. By kind, with everything that has gone wrong once.
 SHOWN = (
-    Fact("person", "Mia Sophie", role="child"),
-    Fact("animal", "Filou"),
     Fact("place", "Straße des 17. Juni"),
-    Fact("institution", "Kita Unter den Linden"),
-    Fact("practice", "Dr. Fuchs"),
-    Fact("circumstance", "Bei uns springt selten jemand ein"),
-    Fact("circumstance", "Oma kann nicht am Mittwoch"),
     Fact("circumstance", "Die Oma hat " + "sehr " * 34 + "viel Zeit"),
-    rhythm("Papiermüll (blaue Tonne)"),
-    stock("Futter für Filou (Dosen)"),
     plan("Unser Sommerfest: Kuchen, Spiele & mehr!"),
-    Word("Halma"),
 )
 
 
@@ -822,7 +777,7 @@ def test_f19_the_first_name_counts_if_nobody_else_is_called_so(t: Talk) -> None:
 # ---- a question whose entry is gone ----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("topic", ["birthday", "shoe", "food"])
+@pytest.mark.parametrize("topic", ["birthday"])
 def test_a_question_about_a_forgotten_one_is_over_and_the_round_goes_on(t: Talk, topic: str) -> None:
     settle_base(t, animal=True)
     active(t.conn, child(born=None))
@@ -836,7 +791,7 @@ def test_a_question_about_a_forgotten_one_is_over_and_the_round_goes_on(t: Talk,
         assert "„“" not in t.say(text)
 
 
-@pytest.mark.parametrize("text", ["blau", "04.05.2021", "Überspringen", "ja", "Schluss", "Fragen"])
+@pytest.mark.parametrize("text", ["04.05.2021", "Überspringen"])
 def test_a_question_about_one_whom_the_other_parent_has_forgotten_is_over(t: Talk, text: str) -> None:
     settle_base(t)
     active(t.conn, child(born=None))

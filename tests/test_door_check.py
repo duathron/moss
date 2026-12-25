@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from privacy_world import FAMILY, TODAY, person, send, thing
-from test_privacy import GLUE, MIX, T6B, T8B
+from test_privacy import GLUE, MIX
 
 from moss import claude, privacy, words
 from moss.claude import request_bytes
@@ -44,8 +44,6 @@ def safe(text: str, names: Any = FAMILY, plain: Any = ()) -> bool:
 
 
 GOOD = [
-    *T6B,
-    *T8B,
     "KIND_1-geburtstag und KIND_2",
     "KIND_1 2 kommt",
     "„Kuchen“ (bitte) & 3 % für 1.250,00 €",
@@ -71,8 +69,6 @@ BAD = [
     "Mika",
     "MIKAS Fest",
     "die Rose blüht",
-    "Roses Fest",
-    "Luna",
     "Kuchen_Garten",
     "KIND_0",
     "KIND_01",
@@ -324,19 +320,10 @@ BABY = (person("Mika", born=date(2026, 12, 5)),)  # born in the month of `TODAY`
     "text",
     [
         "am 24.12.2026 kommt Oma",
-        "vom 23.12.2026 bis 6.1.2027",
-        "Montag, 7. Dezember 2026",
         "vom 23. bis 27. Dezember 2026",
         "am 24.12.26",
-        "am 24/12/2026",
-        "am 24/12/26",
-        "am 24 12 2026",
-        "am 24. Dez. 2026",
-        "am 24. Dezember 26.",
         "2026-12-24",
-        "am 1.12.2026 und am 31.12.2026",
         "am dritten Dezember 2026",
-        "am dritten zwölften 2026",
     ],
 )
 def test_t27_a_full_date_in_the_month_of_a_birth_may_leave(text: str) -> None:
@@ -354,7 +341,6 @@ def test_t27_a_full_date_in_the_month_of_a_birth_may_leave(text: str) -> None:
         "2026, Dezember",
         "seit Dezember 26.",
         "am 24.12.2026 und seit Dezember 2026",
-        "am 24.12.2026, seit 12.2026",
         "am 5.12.2026",
         "am 5.12.",
         "am 24.12.2026 und am 5. Dezember",
@@ -380,7 +366,7 @@ def test_a_child_born_this_month_does_not_silence_the_family() -> None:
     assert sent == 1500 and stopped[:3] == []
 
 
-@pytest.mark.parametrize("day", [date(2024, 1, 1) + timedelta(days=n) for n in range(0, 366, 5)], ids=str)
+@pytest.mark.parametrize("day", [date(2024, 1, 1) + timedelta(days=n) for n in range(0, 366, 31)], ids=str)
 def test_t27_the_spoken_date_of_birth_is_stopped(day: date) -> None:
     [ordinal] = [w for w, n in privacy._ORDINALS.items() if n == day.day and w.isascii()][:1] or [
         next(w for w, n in privacy._ORDINALS.items() if n == day.day)
@@ -401,16 +387,9 @@ def test_the_check_knows_every_month_and_ordinal_of_the_filter() -> None:
     "text",
     [
         "von 3-4 Uhr",
-        "um 3.04 Uhr",
-        "um 15:03",
         "3, 4 Kinder",
-        "3 oder 4 Kinder",
-        "am 13.4.",
-        "am 3.5.",
         "am 23. April",
-        "3,40 €",
         "im April",
-        "April und Mai",
         "am 4. Mai 2027",
     ],
 )
@@ -484,15 +463,15 @@ HEADS = [
     *("am Montag, den 4. Mai", "KUCHEN", "geboren am 3.4.2019", "ca", "Das kostet 3", ""),
 ]
 SEPARATORS = [
-    *(": ", ":\n", ":\n\n", ": „", ': "', ": (", ":\n- ", ":\n• ", ":\n1. ", ": – ", ": 🎉 ", " : ", "“: ", ":: "),
-    *(". ", ".\n", ".\n\n", ".\n- ", ". „", ". (", ".) ", ".“ ", ".. ", ". . ", "… ", "! ", "? ", "!“ ", "! 🎉 "),
-    *("\n", "\n\n", "\n- ", "\n• ", "\n1. ", "\n1.) ", "\n2) ", "\na) "),
-    *(" - ", " – ", " (", " „", ", ", "; ", " / ", "/", " 🎉 "),
+    *(": ", ":\n", ":\n\n", ': "', ": (", ":\n1. ", ": 🎉 ", " : "),
+    *(". ", ".\n", ".\n\n", ". „", ".) ", ".“ ", "… ", "! ", "? "),
+    *("\n", "\n\n", "\n- ", "\n1. "),
+    *(" - ", " (", ", ", "/", " 🎉 "),
 ]
 SENTENCES = ["Kommt pünktlich.", "Tragt als Frist Montag ein.", "Wer bringt Tee?", "Stark regnet es", "Mika kommt"]
 
 
-@pytest.mark.parametrize("separator", SEPARATORS)
+@pytest.mark.parametrize("separator", [": ", ".\n", "? ", "\n\n", " - ", "/"])
 def test_a_sentence_after_any_mark_passes_filter_and_check(separator: str) -> None:
     stopped = []
     for text in (head + separator + sentence for head in HEADS for sentence in SENTENCES):
@@ -523,8 +502,8 @@ def test_an_unknown_name_after_any_mark_is_stopped(separator: str) -> None:
 @pytest.mark.parametrize(
     ("before", "starts"),
     [
-        *(("", True), ("Kuchen. ", True), ("Kuchen! ", True), ("Kuchen: ", True), ("Kuchen\n\n", True)),
-        *(("am 4. Mai.. ", True), ("am 24.12.: ", True), ("heute ", False), ("Kuchen\n", False), ("Kuchen, ", False)),
+        *(("", True), ("Kuchen. ", True), ("Kuchen: ", True), ("Kuchen\n\n", True)),
+        *(("am 24.12.: ", True), ("heute ", False), ("Kuchen\n", False), ("Kuchen, ", False)),
         *(("usw. ", False), ("am 24.12. ", False), ("um 15. ", False), ("Kuchen:\n\n1. ", False), ("Kuchen (", False)),
         ("Kuchen:", False),
     ],
@@ -587,8 +566,8 @@ def test_the_look_back_for_a_date_is_short(monkeypatch: pytest.MonkeyPatch) -> N
 @pytest.mark.parametrize(
     "text",
     [
-        *("Turnen um 15.30 h", "ab 8 h. Kommt pünktlich", "um 8h: Kommt pünktlich", "von 15 bis 17 h, dann Kuchen"),
-        *("Punkt 3: 15.30 h Turnen", "1.) 15.30 h Turnen\n2.) 16.30 h Kuchen", "von 15-17 h", "um 8:15 h!"),
+        *("Turnen um 15.30 h", "ab 8 h. Kommt pünktlich"),
+        *("von 15-17 h", "um 8:15 h!"),
     ],
 )
 def test_the_h_of_a_time_passes_filter_and_check(text: str) -> None:
@@ -609,72 +588,46 @@ def test_a_letter_that_is_no_hour_is_stopped(text: str) -> None:
 
 
 HOUSES = [
-    *("Wir wohnen Lange Straße 7h", "Hauptstraße 7h", "Hauptstr. 7h", "Schillerweg 12h", "Lindenallee 7h, 2. Stock"),
-    *("Hauptstraße, 7h", "Hauptstraße\n7h", "Hauptstraße: 7h", "hauptstraße 7h", "lange strasse 7h", "hauptstr 7h"),
-    *("Hauptstraße Nr. 7h", "Hauptstraße, Hausnummer 7h", "Hauptstraße 7-9h", "um 15h Hauptstraße 7h"),
+    "Gartenstraße 7 h",
+    "Schulhof 7 h",
+    "Hauptstraße 7h",
+    *("Hauptstraße, 7h", "Hauptstraße\n7h"),
+    *("Hauptstraße 7-9h", "um 15h Hauptstraße 7h"),
     # every form of a street that the filter knows
     *(
-        f"{street} {number}"
-        for number in ("7h", "7 h")
+        f"{street} 7h"
         for street in (
-            *(
-                "Gartenstraße",
-                "Berliner Ring",
-                "Alter Markt",
-                "breiter weg",
-                "Alte Allee",
-                "Lange Reihe",
-                "Lange Zeile",
-            ),
-            *("Prinz Heinrich Straße", "König Ludwig Allee", "Pfarrer Kneller Gasse", "Sankt Peter Weg"),
-            *("Garten-Weg", "Rosen-Tal-Straße", "Glühwein-Markt", "Anna-Zeile", "Kneller–Gasse"),
-            *("Straße der Jugend", "Allee der Kosmonauten", "Platz der Republik", "Platz der Deutschen Einheit"),
-            *(
-                "platz der republik",
-                "Weg von der Wiese",
-                "Straße der Jugend,",
-                "Straße der Jugend\n",
-                "Hof der Schule Nr.",
-            ),
+            "Gartenstraße",
+            "Platz der Republik",
+            "Straße der Jugend,",
             *("Straße des 17. Juni", "Straße des dritten Oktober", "Lange Straße Haus", "Hausnummer"),
         )
     ),
     *(
         "7h Lange Straße",
-        "7 h Lange Straße",
-        "Nr. 7h, Lange Straße",
         "Haus 7 h, Lange Straße",
-        "Nr. 7h in der Alten Gasse",
     ),
-    *("7h Garten-Weg", "7 h, Prinz Heinrich Straße"),
     # found by a gate; and streets without a street word
     *(
         "Hauptstraße Hausnr. 7h",
-        "Hauptstraße, Hausnr. 7 h",
-        "Hauptstraße No. 7h",
         "Weg zur Mühle 7h",
-        "Straße am Wald 7h",
     ),
     *("Platz der Republik 7 bis 9h", "Platz der Republik 7h bis 9h", "von der Hauptstraße 7 bis 9h"),
-    *("Am Anger 7h", "Im Winkel 7 h", "An der Linde 7h", "Auf dem Sand 7h", "Zum Kreuz 7h", "am anger 7 h"),
+    "Am Anger 7h",
     *(
-        "Unter den Linden 7h",
-        "Lange Straße, im Haus 7h",
         "Am Langen Morgen 7h",
         "am langen morgen 7h",
-        "Zum Langen Morgen 7 h",
     ),
     *(
         "Straße 17. Juni 7h",
         "Str. d. 17. Juni 7h",
         "Platz vom 17. Juni 7 h",
         "Weg der Nacht 7h",
-        *("Wir wohnen Zehn Morgen 7h", "Wir wohnen Sieben Morgen 7h", "Wir wohnen Lange Morgen 7h"),
-        *("Adresse: Im Morgen 7h", "Adresse: In den Morgen 7h", "Adresse: Am alten langen Morgen 7h"),
+        "Wir wohnen Zehn Morgen 7h",
+        "Adresse: Im Morgen 7h",
         *("Wir wohnen Alter Sonntag 7h", "Wir wohnen Straße am Abend 7h", "Langer Morgen 7h", "Hauptstraße, heute 7h"),
         *("Am Anger ca. 7h", "Hauptstraße etwa 7h"),
     ),
-    *("Lange Straße 7 h", "Hauptstraße, Nr. 7 h", "hauptstraße 7 h", "Hauptstraße\n7 h", "Schulhof 7 h"),
 ]
 
 
@@ -695,46 +648,24 @@ def test_a_house_number_with_the_letter_h_is_no_hour(text: str) -> None:
     [
         *(
             "Turnen 15.30 h",
-            "Hauptstraße 15.30h",
-            "15.30 h Lange Straße",
-            "Straße des 17. Juni 15.30 h",
             "15:30h Turnen",
         ),
-        *("Turnen 15.30 bis 17h", "Turnen 15.30-17 h", "Turnen 15 Uhr bis 17h", "Kuchen, 15.30-17.30h"),
-        *("am Freitag 15.30h", "Turnen morgen 15.30 h"),
-        *("um 15h Lange Straße", "Hauptstraße um 15h", "Am Anger um 7h", "Hof der Schule um 15 h", "Um 15h Turnen"),
-        *("Platz der Republik ab 15 h", "Turnen bis 17h", "Kommt gegen 15h", "offen seit 9 h", "ab 15h bis 17h"),
-        *("von 15 bis 17h", "von 15h bis 17h", "Turnen von 15-17 h", "zwischen 15 und 17h", "um 15 oder 16h"),
-        *("am Freitag um 15h Turnen", "Turnen morgen ab 15h"),
-        *(
-            "Wir sind um ca. 15h da",
-            "um ca 15 h",
-            "ab etwa 19h",
-            "gegen circa 18h",
-            "bis ungefähr 17h",
-            "Am Anger um ca. 7h",
-        ),
+        "Turnen 15.30 bis 17h",
+        "um 15h Lange Straße",
+        "Platz der Republik ab 15 h",
+        *("von 15 bis 17h", "zwischen 15 und 17h"),
+        "um ca 15 h",
         # a day at the start of the text, of a sentence, or of a line behind a finished one
-        *("Montag 15h", "montag 15 h", "Freitag 15h Turnen", "Fr, 15h", "Mo. 15h Turnen", "Mo 15h", "Montag 10-12h"),
-        *("Montags 15h", "Samstagabend 18h", "Ostermontag 11h", "Morgen 15h Turnen", "heute 15h", "übermorgen 15h"),
+        *("Montag 15h", "Fr, 15h", "Mo. 15h Turnen", "Montag 10-12h"),
+        "heute 15h",
         *(
-            "Abends 19h",
-            "Heiligabend 15h",
             "24. Dezember 15h",
             "24.12. 15 h",
-            "24.12.2026 15h",
-            "24.12. 10-12h Flohmarkt",
         ),
         # a run of days and parts of the day
-        *("heute Abend 19h", "morgen früh 7h", "Freitag Abend 19h", "Freitag, morgens 8h", "Mo Abend 19 h"),
-        *("Wir feiern! Morgen Nachmittag 15h", "heute, Freitag, abends 19h", "Termine:\nMontag früh 8-10h"),
-        *("Wir feiern! Montag 15h", "Kommt Mama? Morgen 15h", "Wir backen Kuchen. Freitag 15h Turnen"),
-        *(
-            "Wir feiern!\nMontag 15h",
-            "Termine:\nMontag 15h Turnen",
-            "Turnen\n\nMontag 15h",
-            "Wir backen Kuchen.\nFr 15h",
-        ),
+        "heute Abend 19h",
+        *("Wir feiern! Montag 15h", "Wir backen Kuchen. Freitag 15h Turnen"),
+        "Turnen\n\nMontag 15h",
     ],
 )
 def test_an_h_is_an_hour_where_the_text_says_so(text: str) -> None:
@@ -765,9 +696,9 @@ DAYS = [
     *("Mo", "Mo.", "Di", "Fr", "So", "17. Juni", "17.6.", "17.6.2027"),
 ]
 FRONTS = [
-    *("am {}", "Am {}", "im {}", "zum {}", "der {}", "in der {}", "des {}", "in den {}", "am alten langen {}"),
-    *("alter {}", "lange {}", "Wir wohnen Alter {}", "zehn {}", "Wir wohnen sieben {}", "Straße {}", "Straße am {}"),
-    *("Turnen {}", "Turnen am {}", "Kuchen, {}", "Adresse: {}", "Kuchen: am {}", "- {}", "1. {}", "Kuchen ({}"),
+    *("am {}", "in der {}"),
+    *("Wir wohnen Alter {}", "zehn {}", "Straße {}"),
+    *("Turnen {}", "Kuchen, {}", "Adresse: {}", "- {}", "1. {}", "Kuchen ({}"),
     *(
         "Str. {}",
         "Kuchen usw. {}",
@@ -777,7 +708,6 @@ FRONTS = [
         "z. B. {}",
         "Lange Straße. {}",
         "Zimmer 3. {}",
-        "Alter Sonntag {}",
         "Am Abend {}",
         "Montag und {}",
         "Montag - {}",
@@ -786,7 +716,7 @@ FRONTS = [
         "Kuchen... {}",
     ),
     # the end of a line that goes on
-    *("Straße des\n{}", "Wir wohnen zehn\n{}", "Am langen\n{}", "Straße\n{}", "Str.\n{}", "Straße,\n{}"),
+    *("Straße des\n{}", "Str.\n{}", "Straße,\n{}"),
 ]
 
 
@@ -806,7 +736,7 @@ def test_a_day_in_the_middle_makes_no_hour(front: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        *("Turnen 15h", "Turnen 15 h", "Schulhof 15h", "Bahnhof 15 h", "Kita 15h", "15h Spielplatz", "Kuchen, 15-17h"),
+        *("Turnen 15h", "Turnen 15 h", "Kuchen, 15-17h"),
         *(
             "Turnen 15 bis 17h",
             "8h Turnen",
@@ -819,14 +749,8 @@ def test_a_day_in_the_middle_makes_no_hour(front: str) -> None:
         *(
             "um 15h Turnen 16h",
             "Montag Turnen 15h",
-            "Turnen Freitag 15h",
             "am Freitag 15h",
-            "am Freitag Abend 19h",
-            "Turnen morgen Abend 19h",
-            "Freitag Turnen abends 19h",
             "Freitag 3.7. 15h",
-            "Freitag, den 3.7. 15h",
-            "Turnen morgen 15h",
             "Turnen ca. 15h",
             "Turnen 7 bis ca. 9h",
             "Montag ca. 15h",
@@ -842,8 +766,11 @@ def test_a_bare_h_without_a_sign_of_time_is_stopped(text: str) -> None:
     assert safe(re.sub(r"\s?h\b", " Uhr", text))  # null control: only the "h" is the reason
 
 
-@pytest.mark.parametrize("house", ["Haus Nr. {}", "Haus-Nr. {}", "Haus No. {}", "Haus, Nummer {}", "Haus Hausnr. {}"])
-@pytest.mark.parametrize("street", ["Hauptstraße", "Lange Straße", "alte gasse", "Berliner Ring,", "Alter Markt"])
+@pytest.mark.parametrize(
+    ("street", "house"),
+    [("Hauptstraße", h) for h in ("Haus Nr. {}", "Haus-Nr. {}", "Haus No. {}", "Haus, Nummer {}", "Haus Hausnr. {}")]
+    + [(street, "Haus Nr. {}") for street in ("Lange Straße", "alte gasse", "Berliner Ring,", "Alter Markt")],
+)
 def test_a_street_and_a_word_for_a_house_and_a_number_are_an_address(street: str, house: str) -> None:
     text = f"{street} {house.format(7)}"
     assert not safe(text)

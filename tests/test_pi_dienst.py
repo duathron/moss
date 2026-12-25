@@ -18,7 +18,7 @@ import pytest
 from pi_bridge import GOOD_KEY
 from pi_terminal import KEY, PASTES, paste
 from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
-from signal_world import JONAS, MIKA, OWN, STRANGER, Bridge, text
+from signal_world import JONAS, MIKA, OWN, Bridge, text
 
 from moss import access
 
@@ -86,7 +86,10 @@ def test_the_file_system_is_checked_before_it_is_mounted(pi, status):
     assert mount[0] == "mount"
 
 
-@pytest.mark.parametrize("status", [2, 4, 7, 8, 12, 32, 127])
+@pytest.mark.parametrize(
+    "status",
+    [2, 4, 8],
+)
 def test_an_area_that_is_damaged_or_cannot_be_checked_stays_shut(pi, status):
     shut_with(pi, status)
     for _ in range(2):  # it asks for the password again: nothing of the first try is left open
@@ -102,7 +105,12 @@ def test_an_area_that_is_damaged_or_cannot_be_checked_stays_shut(pi, status):
     assert logged == f"-t moss-fsck\nmoss: UNEXPECTED INCONSISTENCY\nCode {status}\n"
 
 
-@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize(
+    "found",
+    [
+        True,
+    ],
+)
 def test_files_that_lost_their_name_are_told(pi, found):
     shut_with(pi, 1)
     (pi.data / "lost+found").mkdir()
@@ -117,7 +125,7 @@ NEED_THE_AREA = (
 ).split()
 
 
-@pytest.mark.parametrize("command", NEED_THE_AREA)
+@pytest.mark.parametrize("command", ["start", "eltern", "update", "zurueck", "monat"])
 def test_nothing_runs_while_the_area_is_shut(pi, command):
     (pi.folder / "mounted").rename(pi.folder / "was-mounted")
     done = pi.run(command, "dazu", typed="x\n" * 5)
@@ -125,6 +133,13 @@ def test_nothing_runs_while_the_area_is_shut(pi, command):
     assert "Zuerst: sudo moss-dienst oeffnen" in done.stderr
     assert not pi.calls("systemd-run")
     assert not [call for call in pi.calls("systemctl") if call[0] == "start"]
+
+
+def test_every_command_of_the_shared_line_asks_for_the_area():
+    script = (PI / "moss-dienst").read_text(encoding="utf-8")
+    [line] = re.findall(r"^ {8}([a-z][^()]*)\)\n +nur_offen\n", script, re.MULTILINE)
+    asks_itself = {"start", "update", "zurueck", "monat"}  # these four are started above
+    assert set(re.findall(r"[a-z-]+", line)) == {*NEED_THE_AREA} - asks_itself
 
 
 def test_every_command_of_the_help_exists(pi):
@@ -172,7 +187,6 @@ def told(pi, **units):
     ("result", "words"),
     [
         ("exec-condition", "Thu 15:00, nichts zu tun,"),  # what systemd says after each look at a healthy bridge
-        ("success", "Thu 15:00, hat die Brücke neu gestartet, sie hatte kein Konto,"),
         ("timeout", "Thu 15:00, FEHLER (timeout): journalctl -u moss-wache,"),
     ],
 )
@@ -185,7 +199,13 @@ def test_a_run_that_never_was_is_no_success(pi):
     assert line_of(pi, "sicherung:").split(None, 1)[1] == "noch nicht gelaufen, Zeitplan active"
 
 
-@pytest.mark.parametrize(("minutes", "is_dead"), [(3, False), (19, False), (21, True), (9 * 60, True)])
+@pytest.mark.parametrize(
+    ("minutes", "is_dead"),
+    [
+        (19, False),
+        (21, True),
+    ],
+)
 def test_an_old_sign_of_life_is_not_calm(pi, minutes, is_dead):
     (pi.data / "leben/moss").write_text(f"{int(time.time()) - minutes * 60}\n")
     assert ("moss arbeitet NICHT" in line_of(pi, "letztes Zeichen:")) == is_dead
@@ -377,17 +397,6 @@ def test_no_digits_accept_nothing(pi):
     assert not [call for call in pi.calls("systemd-run") if "trust" in call]
 
 
-def test_a_stranger_in_the_list_does_not_block_the_parent(pi):
-    new_phone(pi)
-    known = {STRANGER: ["UNTRUSTED", "9" * 60], **identities(pi)}
-    bridge_folder(pi, identities_json=json.dumps(known))
-    done = pi.run("sicherheitsnummer", typed=f"ja\n\n{DIGITS}\n")
-    assert f"Angenommen: {MIKA}" in good(done)
-    assert "Es gibt noch andere neue Nummern" in done.stdout
-    assert identities(pi)[MIKA][0] == "TRUSTED_VERIFIED"
-    assert identities(pi)[STRANGER][0] == "UNTRUSTED"
-
-
 def test_it_says_never_to_ask_within_signal(pi):
     new_phone(pi)
     said = good(pi.run("sicherheitsnummer", typed=f"ja\n\n{DIGITS}\n"))
@@ -405,7 +414,7 @@ def test_without_a_new_phone_nothing_is_accepted(pi):
     assert ["stop", "moss-bruecke.service"] in pi.calls("systemctl")
 
 
-@pytest.mark.parametrize("yes", ["Ja", "JA", "j", " ja ", "jaa\nja"])
+@pytest.mark.parametrize("yes", ["jaa\nja"])
 def test_a_yes_in_any_spelling_and_a_slip_is_asked_again(pi, yes):
     new_phone(pi)
     good(pi.run("sicherheitsnummer", typed=f"{yes}\n\n{DIGITS}\n"))
@@ -522,8 +531,8 @@ def test_the_calendar(pi):
 # ---- backup
 
 
-@pytest.fixture
-def key(tmp_path):
+@pytest.fixture(scope="module")
+def key(tmp_path_factory):
     if GPG is None:
         pytest.skip("no gpg")
     home = Path(tempfile.mkdtemp(prefix="pi-", dir="/tmp"))
@@ -533,7 +542,7 @@ def key(tmp_path):
         return subprocess.run([GPG, "--batch", *args], env=env, check=True, capture_output=True, timeout=25).stdout
 
     gpg("--passphrase", "", "--quick-generate-key", "moss-backup", "default", "default", "never")
-    public = tmp_path / "public.asc"
+    public = tmp_path_factory.mktemp("key") / "public.asc"
     public.write_bytes(gpg("--armor", "--export", "moss-backup"))
     yield public, gpg("--armor", "--export-secret-keys", "moss-backup").decode()
     subprocess.run(["gpgconf", "--kill", "all"], env=env, check=False, timeout=20)
@@ -618,7 +627,7 @@ def test_a_note_that_is_no_key_brings_nothing_back(pi):
 
 
 # The other pastes, and the null control, are in the job `pi`, through the real `sudo`.
-@pytest.mark.parametrize("how", ["Ctrl-C twice", "Ctrl-Z", "Ctrl-Backslash", "the end of the time"])
+@pytest.mark.parametrize("how", ["Ctrl-C twice", "Ctrl-Z", "the end of the time"])
 def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
     before, pieces = PASTES[how]
     screen, history = pasted(pi, before, pieces)

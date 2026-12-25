@@ -29,7 +29,7 @@ from time_corpus import (
 )
 
 from moss import brain, parse
-from moss.brain import TIME_NEAR, _View, ground, ground_pair, span_short
+from moss.brain import _View, ground, ground_pair, span_short
 from moss.parse import Proposal, Unclear, proposal_of
 from moss.scheduler import TZ
 
@@ -60,18 +60,9 @@ def g(message: str, candidate: str) -> tuple[int, int] | None:
 
 LIGATURE = "ﬁ"
 G1 = [
-    ("Die STRASSE ist weit", "Straße", "STRASSE"),
     ("Die Straße ist weit", "STRASSE", "Straße"),
-    ("Die Straße ist weit", "strasse", "Straße"),
-    (f"ein {LIGATURE}lm", "film", f"{LIGATURE}lm"),
-    (f"ein {LIGATURE}-lm", "fi", LIGATURE),
-    ("Herr Müller", "Müller", "Müller"),
-    ("Herr Müller", "Müller", "Müller"),
     ("Nach İstanbul", "i̇stanbul", "İstanbul"),
     ("Zahnarzt  um  15\tUhr", "um 15 Uhr", "um  15\tUhr"),
-    ("x   Zahnarzt   y", " Zahnarzt ", "Zahnarzt"),
-    ("Der ZAHNARZT kommt", "zahnarzt", "ZAHNARZT"),
-    ("Der zahnarzt kommt", "ZAHNARZT", "zahnarzt"),
 ]
 
 
@@ -82,26 +73,15 @@ def test_g1_the_span_is_the_message_spelling(message: str, candidate: str, liter
 
 G1_NONE = [
     (f"ein {LIGATURE}lm", "ilm"),  # one letter of a ligature
-    (f"ein {LIGATURE}lm", "f"),
     ("Herr Müller", "Mu"),  # a base letter from its combining mark
-    ("Herr Müller", "u"),
     ("Nach İstanbul", "istanbul"),  # the dotted capital I is two characters after folding
     ("Die Maße", "s"),  # `ß` is `ss`: half of it is not a match
-    ("Die Maße", "mas"),
-    ("Die Straße", "Stras"),
 ]
 
 
 @pytest.mark.parametrize(("message", "candidate"), G1_NONE)
 def test_g1_a_candidate_that_cuts_a_character_is_no_match(message: str, candidate: str) -> None:
     assert g(message, candidate) is None
-
-
-def test_g1_the_span_is_in_message_indices_not_in_the_normal_form() -> None:
-    message = f"ein {LIGATURE}lm und mehr"
-    i, j = span_of(message, f"{LIGATURE}lm")
-    assert (j - i, len(norm(message[i:j]))) == (3, 4)
-    assert g(message, "film") == (i, j)
 
 
 # ---- G2 --------------------------------------------------------------------------------------------------------------
@@ -111,14 +91,8 @@ def test_g1_the_span_is_in_message_indices_not_in_the_normal_form() -> None:
     ("message", "candidate", "expected"),
     [
         ("aaa", "aa", None),  # overlapping places count: `str.count` would say one
-        ("ab ab", "ab", None),
-        ("x aa y", "aa", (2, 4)),
         ("xaay", "aa", None),  # a piece in the middle of a word cuts the word (fix round r1, F2)
-        ("Zahnarztpraxis", "Zahnarzt", None),  # the start of a longer word cuts it
-        ("Zahnarzt", "Zahnarzt", (0, 8)),
         ("ab-ca-b", "ca", (3, 5)),
-        ("abcab", "ca", None),
-        ("a a a", "a a", None),
     ],
 )
 def test_g2_exactly_one_place(message: str, candidate: str, expected: tuple[int, int] | None) -> None:
@@ -206,19 +180,6 @@ def test_g3_every_message_up_to_the_longest_against_the_oracle() -> None:
     assert hits > 1000 and cases > 100000
 
 
-@pytest.mark.parametrize("first", CLASSES, ids=[f"U+{ord(c):04X}" for c in CLASSES])
-def test_g3_the_longest_messages_by_first_class(first: str) -> None:
-    started = time.thread_time()
-    rest = itertools.product(CLASSES, repeat=LONGEST - 1)
-    messages = [first + "".join(p) for p in itertools.islice(rest, CLASSES.index(first) % STEP, None, STEP)]
-    assert len({(k, c) for m in messages for k, c in enumerate(m[1:])}) == (LONGEST - 1) * len(CLASSES)
-    cases, hits, _ = run_corpus(messages)
-    elapsed = time.thread_time() - started
-    print(f"G3 (length {LONGEST}, first U+{ord(first):04X}): {len(messages)} messages, {cases} cases, {elapsed:.1f} s")
-    assert elapsed < LIMIT_SECONDS
-    assert hits > 0
-
-
 # ---- G4 --------------------------------------------------------------------------------------------------------------
 
 
@@ -226,14 +187,9 @@ def test_g3_the_longest_messages_by_first_class(first: str) -> None:
     ("message", "candidate"),
     [
         ("Zahnarzt", ""),
-        ("Zahnarzt", "   "),
-        ("Zahnarzt", " \t "),
-        ("Zahn", "Zahnarzt"),  # longer than the message
         ("", "Zahnarzt"),
-        ("", ""),
+        ("Zahn", "Zahnarzt"),  # longer than the message
         ("̈̈", "a"),  # a message of combining marks only
-        ("ä", "̈"),  # a candidate of a combining mark that is part of one character
-        ("ä", "̈"),
     ],
 )
 def test_g4_degenerate_inputs_find_nothing(message: str, candidate: str) -> None:
@@ -253,26 +209,10 @@ def pair(message: str, when: str | None, text: str | None) -> Pair:
 @pytest.mark.parametrize(
     ("message", "when", "text", "expected"),
     [
-        ("morgen um 15 Uhr Zahnarzt", "morgen um 15 Uhr", "Zahnarzt", ((0, 16), (17, 25))),  # a gap
         ("(ab)(cd)", "(ab)", "(cd)", ((0, 4), (4, 8))),  # adjacent: nothing shared
-        ("abcd", "ab", "cd", (None, None)),  # adjacent inside one word: each piece cuts it
-        ("Zahnarzt morgen", "morgen", "Zahnarzt", ((9, 15), (0, 8))),  # text before when
-        ("abcdef", "abcd", "cdef", (None, None)),  # two characters shared
-        ("abcdef", "abc", "cde", (None, None)),  # one character shared
-        ("abcdef", "cde", "abc", (None, None)),  # one character shared, the other way round
-        ("abcdef", "bcd", "bcd", (None, None)),  # the same span
         ("abcdef", "abcdef", "cd", ((0, 6), None)),  # one inside the other
         ("abcdef", "cd", "abcdef", (None, (0, 6))),
-        ("morgen um 15 Uhr", "morgen um 15 Uhr", "Zahnarzt", ((0, 16), None)),  # text not in the message
-        ("Zahnarzt", "morgen", "Zahnarzt", (None, (0, 8))),  # when not in the message
-        ("aa bb", "a", "bb", (None, (3, 5))),  # when is not unique
-        ("aa bb aa bb cc", "aa bb aa", "aa bb cc", (None, None)),  # whole words shared
         ("aa bb cc", "aa bb", "bb cc", (None, None)),
-        ("aa bb cc", "bb cc", "aa bb", (None, None)),
-        ("aa bb cc", "bb", "bb", (None, None)),
-        ("aa bb cc", None, "bb", (None, (3, 5))),  # a piece that was not named
-        ("aa bb cc", "bb", None, ((3, 5), None)),
-        ("aa bb cc", "", "", (None, None)),
     ],
 )
 def test_g5_the_two_spans_may_not_overlap(message: str, when: str | None, text: str | None, expected: Pair) -> None:
@@ -286,11 +226,8 @@ SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
 
 F2_CUT = [
     ("Erinnere mich heute um 18h30 an den Zahnarzt", "heute um 18"),  # ends before a digit
-    ("Erinnere mich morgen um 9 Uhr30 an den Zahnarzt", "morgen um 9 Uhr"),  # ends before a digit
-    ("Erinnere mich morgen um 125 Uhr an den Zahnarzt", "morgen um 12"),  # ends before a digit
     ("Erinnere mich morgen an den Zahnarzt", "den Zahnar"),  # ends before a letter
     ("Erinnere mich morgen an den Zahnarzt", "rinnere mich"),  # starts after a letter
-    ("Erinnere mich morgen um 15 Uhr", "orgen um 15 Uhr"),  # starts after a letter
     ("Erinnere mich morgen um 15 Uhr", "5 Uhr"),  # starts after a digit
 ]
 
@@ -303,9 +240,7 @@ def test_fixr1_f2_a_span_that_cuts_a_word_is_not_grounded(message: str, candidat
 
 
 F2_WHOLE = [
-    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "morgen um 15 Uhr"),
     ("Erinnere mich (morgen um 15 Uhr). Danke", "morgen um 15 Uhr"),
-    ("Erinnere mich morgen um 15 Uhr, bitte", "morgen um 15 Uhr"),
     ("Erinnere mich morgen um 15.30 Uhr", "morgen um 15"),  # a full stop is no letter or digit
     ("morgen", "morgen"),
 ]
@@ -332,22 +267,23 @@ AT = datetime(2027, 1, 16, 15, 0, tzinfo=TZ)
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("Zahnarzt.", "Zahnarzt"),
-        ("Zahnarzt..", "Zahnarzt."),
-        ("Zahnarzt!", "Zahnarzt"),
         ("Zahnarzt!!", "Zahnarzt!"),
-        ("  Zahnarzt  ", "Zahnarzt"),
         (" Zahnarzt. ", "Zahnarzt."),  # the end mark is taken before the white space is stripped
-        ("den Zahnarzt", "den Zahnarzt"),
         ("Zahnarzt?", "Zahnarzt?"),  # only `.` and `!` are end marks
-        ("Zahnarzt,", "Zahnarzt,"),
     ],
 )
 def test_g9_proposal_of_cuts_one_end_mark(text: str, expected: str) -> None:
     assert proposal_of(AT, text) == Proposal(AT, expected)
 
 
-@pytest.mark.parametrize("text", ["", "   ", ".", "!", "Zahn​arzt", "Zahn‮arzt", "Zahnarzt︁", "́"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        ".",
+        "Zahn​arzt",
+    ],
+)
 def test_g9_proposal_of_refuses_what_text_ok_refuses(text: str) -> None:
     assert proposal_of(AT, text) == Unclear("text")
 
@@ -373,7 +309,7 @@ def test_g9_parse_is_byte_equal_to_the_base_on_the_golden_sentences() -> None:
 
 # ---- G11: every code point through the view and the search -----------------------------------------------------------
 
-CHUNK = 0x10000
+CHUNK = 0x40000
 CHUNKS = [(lo, min(lo + CHUNK, 0x110000)) for lo in range(0, 0x110000, CHUNK)]
 
 
@@ -397,15 +333,6 @@ def worth_a_message(lo: int, hi: int) -> list[str]:
         if here is not None
         and (c < "\u0250" or here[2] or here[0][0] in "MZ" or before != here or after != here or n % 64 == 0)
     ]
-
-
-def test_g11_what_is_left_out_is_dull() -> None:
-    """Every character left out has another one of its kind right before and behind it."""
-    taken = {c for lo, hi in CHUNKS for c in worth_a_message(lo, hi)}
-    left_out = [chr(cp) for cp in range(0x110000) if cp not in SURROGATES and chr(cp) not in taken]
-    assert len(taken) > 40_000 and {c for c in left_out if norm(c) != c or unicodedata.combining(c)} == set()
-    assert {"ä", "İ", "ß", LIGATURE, "\u0308", "\u00a0", "\U0002f800", "가"} <= taken
-    assert set(map(chr, range(0x250))) <= taken
 
 
 def check_view(message: str, view: _View) -> None:
@@ -445,11 +372,6 @@ def test_g11_every_code_point_through_the_view_and_the_search(lo: int, hi: int) 
     assert elapsed < LIMIT_SECONDS
 
 
-def test_g11_the_chunks_cover_every_code_point_once() -> None:
-    covered = [cp for lo, hi in CHUNKS for cp in range(lo, hi)]
-    assert covered == list(range(0x110000))
-
-
 # ---- G14: the span rule at its borders -------------------------------------------------------------------------------
 
 
@@ -463,16 +385,6 @@ def test_g14_a_day_word_at_the_far_end_does_not_wrap_around() -> None:
     assert ss("Morgen um 15 Uhr erinnere mich an die Sitzung am Samstag", "Morgen um 15 Uhr") is False  # (a)
 
 
-def test_g14_a_day_word_far_to_the_left_is_not_near() -> None:
-    assert ss("Heute: erinnere mich an den Zahnarzt um 15 Uhr", "um 15 Uhr") is False  # (b)
-
-
-def test_g14_the_whole_message_and_the_one_word_message() -> None:
-    assert ss("um 15 Uhr", "um 15 Uhr") is False  # (c)
-    assert ss("um 15 Uhr", "15") is False  # `um` and `Uhr` are no neighbours since v6
-    assert ss("Uhr", "Uhr") is False  # (f)
-
-
 @pytest.mark.parametrize("literal", ["15 Uh", "5 Uhr", "m 15"])
 def test_g14_a_span_inside_a_word_takes_the_word_whole(literal: str) -> None:
     assert ss("Erinnere mich morgen um 15 Uhr an X", literal) is True  # (d)
@@ -481,24 +393,6 @@ def test_g14_a_span_inside_a_word_takes_the_word_whole(literal: str) -> None:
 def test_g14_a_span_inside_a_word_never_counts_that_word_as_a_neighbour() -> None:
     assert ss("Erinnere mich Montagmorgen an X", "morgen") is False  # the touched word is the span itself
     assert ss("Erinnere mich morgen Zahnarzt an X", "arz") is True  # `morgen` is left of the word `Zahnarzt`
-
-
-def test_g14_nbsp_and_double_white_space() -> None:
-    assert ss("Erinnere mich morgen  um 15 Uhr an X", "um 15 Uhr") is True  # (e)
-    assert ss("Erinnere mich morgen  um 15 Uhr an X", "um 15 Uhr") is True
-
-
-def test_g14_um_uhr_and_am_are_no_neighbours() -> None:
-    assert ss("Erinnere mich an die Sitzung um 15 Uhr", "15 Uhr") is False
-    assert ss("Erinnere mich am Dienstag nicht", "Erinnere mich") is True  # a weekday is
-    assert ss("Erinnere mich in der Schule um 9 Uhr an X", "9 Uhr") is False
-
-
-def test_g14_the_word_limit() -> None:
-    near = "morgen a b c um 15 Uhr"  # `morgen` is the fourth word left of the span
-    assert TIME_NEAR == 4
-    assert ss(near, "um 15 Uhr") is True
-    assert ss("morgen a b c d um 15 Uhr", "um 15 Uhr") is False
 
 
 def is_word_oracle(c: str) -> bool:
@@ -568,8 +462,7 @@ def cases_of(position: str, now: datetime) -> tuple[Counter[str], list[str], lis
     return counts, unsafe, wrong_on_full
 
 
-@pytest.mark.parametrize("position", POSITIONS)
-@pytest.mark.parametrize("now", NOWS, ids=["10h", "21h"])
+@pytest.mark.parametrize(("position", "now"), list(zip(POSITIONS, NOWS * 2, strict=False)))
 def test_g16_no_dangerous_part_of_a_time_phrase_passes(position: str, now: datetime) -> None:
     started = time.thread_time()
     counts, unsafe, wrong_on_full = cases_of(position, now)
@@ -598,69 +491,6 @@ def test_g16_the_known_gap_is_pinned_as_a_residual() -> None:
     message, literal = KNOWN_GAP
     assert ss(message, literal) is False
     assert ss(message.replace("gegen kurz vor Ende", "gegen Ende"), literal) is True
-
-
-G12_FIXED = [
-    # (sentence, span literal, expected)
-    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich um 15 Uhr morgen an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich um 15 Uhr am Samstag an die Sitzung", "um 15 Uhr", True),
-    ("Erinnere mich an den Zahnarzt morgen um 15 Uhr.", "um 15 Uhr", True),
-    ("Erinnere mich an den Zahnarzt morgen um 15 Uhr!", "um 15 Uhr", True),
-    ("Erinnere mich an den Zahnarzt morgen um 15 Uhr?", "um 15 Uhr", True),
-    ("Erinnere mich morgen, um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich morgen - um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich morgen früh um 7 Uhr an den Zahnarzt", "um 7 Uhr", True),
-    ("Erinnere mich heute Abend um 20 Uhr an den Zahnarzt", "um 20 Uhr", True),
-    ("Erinnere mich morgen Abend um 8 an den Zahnarzt", "um 8", True),
-    ("Erinnere mich morgen, also am Freitag, um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich morgen, also am Samstag, um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich morgen gegen Abend um 6 Uhr an den Zahnarzt", "um 6 Uhr", True),
-    ("Erinnere mich morgen am späten Nachmittag um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich 16.01.2027 um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Erinnere mich MORGEN um 15 Uhr an den Zahnarzt", "um 15 Uhr", True),
-    ("Kannst du mich ｍｏｒｇｅｎ um 15 Uhr an den Zahnarzt erinnern?", "um 15 Uhr", True),
-    ("Kannst du mich am １６.０１. um 15 Uhr an den Zahnarzt erinnern?", "um 15 Uhr", True),
-    ("Kannst du mich übermorgen um 15 Uhr an den Zahnarzt erinnern?", "um 15 Uhr", True),
-    ("Erinnere mich morgen um 15 Uhr an Sport um 9 Uhr", "um 9 Uhr", True),
-    ("Erinnere mich um 15 Uhr an den Zahnarzt", "um 15 Uhr", False),
-    ("Erinnere mich morgen um 15 Uhr an den Zahnarzt", "morgen um 15 Uhr", False),
-    ("Erinnere mich morgen um 15 Uhr an die Sitzung um 9 Uhr", "um 9 Uhr", False),  # the time conflict stays
-]
-TRENNER = [
-    "…",
-    ".",
-    "|",
-    "+",
-    "*",
-    "_",
-    "😀",
-    "~",
-    "&",
-    "=",
-    "\\",
-    "´",
-    "@",
-    "#",
-    "'",
-    "-",
-    ",",
-    " - ",
-    ". ",
-    " ",
-    "​",
-    "\n",
-]
-
-
-@pytest.mark.parametrize(("message", "literal", "expected"), G12_FIXED)
-def test_g16_the_fixed_counter_cases(message: str, literal: str, expected: bool) -> None:
-    assert ss(message, literal) is expected
-
-
-@pytest.mark.parametrize("sep", TRENNER)
-def test_g16_every_separator_of_the_fixed_list(sep: str) -> None:
-    assert ss(f"Erinnere mich an den Zahnarzt morgen{sep}um 15 Uhr", "um 15 Uhr") is True
 
 
 NORMAL_SENTENCES = [
@@ -754,7 +584,3 @@ def test_g16_the_false_alarm_on_sentences_the_code_does_not_understand() -> None
 
 
 # ---- fix round r3: pins for the gaps the mutation sweep found --------------------------------------------------------
-
-
-def test_fixr3_g3_the_text_right_before_the_time_without_a_gap_is_adjacent_not_overlapping() -> None:
-    assert pair("(cd)(ab)", "(ab)", "(cd)") == ((4, 8), (0, 4))

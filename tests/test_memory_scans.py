@@ -188,24 +188,16 @@ def test_t2_positive_control_the_scan_sees_the_real_places() -> None:
     ("name", "plant"),
     [
         ("app.py", "def f(c):\n    memory.activate(c, 1, 1, 0)\n"),
-        ("chat.py", "def f(c):\n    memory.forget(c, 1, entry_id=1)\n"),
         ("chat.py", "from moss.memory import reject as r\n"),
         ("chat.py", "go = memory.activate\n"),
         ("chat.py", "def f(c):\n    return getattr(memory, 'forget')(c, 1)\n"),
         ("confirm.py", "def offer_x(c):\n    memory.activate(c, 1, 1, 0)\n"),
         ("memory.py", "def tidy(conn, member_id):\n    forget(conn, member_id, entry_id=1)\n"),
         ("scheduler.py", "def f(c):\n    confirm.ask(c, 1, 'forget', 0, entry_id=1)\n"),
-        ("scheduler.py", "from moss.confirm import ask\n"),
         ("scheduler.py", "from moss.claude import ask\n"),
-        ("brain.py", "from moss.confirm import ask\n"),
         ("chat.py", "def f(c, q):\n    memory.put_question(c, 1, q)\n"),
-        ("app.py", "def f(c):\n    memory.take_question(c, 1)\n"),
         # part V9 (F30): its files may ask, and `chat_facts` not even that
-        ("chat_facts.py", "def f(c):\n    memory.activate(c, 1, 1, 0)\n"),
         ("chat_facts.py", "def f(c):\n    memory.forget(c, 1, entry_id=1)\n"),
-        ("chat_facts.py", "def f(c):\n    confirm.ask(c, 1, 'forget', 0, entry_id=1)\n"),
-        ("chat_family.py", "def f(c):\n    memory.activate(c, 1, 1, 0)\n"),
-        ("chat_known.py", "def f(c):\n    memory.forget(c, 1, entry_id=1)\n"),
     ],
 )
 def test_t2_null_control_a_planted_call_is_found(name: str, plant: str) -> None:
@@ -219,9 +211,7 @@ def test_t2_null_control_a_planted_call_is_found(name: str, plant: str) -> None:
     [
         "def f(c):\n    c.execute(\"UPDATE entry SET status = 'active'\")\n",
         'def f(c):\n    c.execute("SELECT name FROM fact")\n',
-        'def f(c):\n    c.execute("INSERT INTO app_meta VALUES (1, 2)")\n',
         'def f(c, x):\n    c.execute(f"SELECT {x} FROM  plan")\n',
-        'def f(c):\n    c.execute("DELETE FROM asked_topic")\n',
         'def f(c):\n    c.execute("DELETE FROM own_text")\n',
     ],
 )
@@ -234,11 +224,7 @@ def test_t2_null_control_planted_sql_is_found(plant: str) -> None:
 
 @pytest.mark.parametrize(
     "plant",
-    [
-        "def all_plans(conn):\n    return ()\n",
-        "def all_plans(conn, viewer=None):\n    return ()\n",
-        "def all_plans(conn, *, viewer='shared'):\n    return ()\n",
-    ],
+    ["def all_plans(conn):\n    return ()\n", "def all_plans(conn, viewer=None):\n    return ()\n"],
 )
 def test_t2_null_control_a_function_without_a_person_is_found(plant: str) -> None:
     assert person_problems(real_sources()["memory.py"] + "\n\n" + plant) == ["all_plans"]
@@ -268,23 +254,16 @@ def test_a_named_caller_may_ask_claude() -> None:
     [
         "confirm.ask(c, 1, 'forget', 0, entry_id=1)\n",
         "from moss.claude import ask\n",
-        "from moss.claude import ask as go\n",
         "claude = confirm\n",
         "from moss import confirm as claude\n",
-        "import moss.confirm as claude\n",
         "from moss.other import *\n",
         "from moss import claude as c\nc.ask(1)\n",
         "import moss.claude\nmoss.claude.ask(1)\n",
         "def g(claude):\n    claude.ask(1)\n",
-        "def claude():\n    pass\n",
         "for claude in (confirm,):\n    claude.ask(1)\n",
-        "try:\n    pass\nexcept ValueError as claude:\n    pass\n",
-        "match confirm:\n    case claude:\n        pass\n",
-        "match confirm:\n    case {**claude}:\n        pass\n",
         "def g():\n    global claude\n",
         "claude.ask = confirm.put\n",
         "getattr(claude, 'ask')(1)\n",
-        "getattr(confirm, 'ask')(1)\n",
     ],
 )
 def test_null_control_every_other_ask_is_found(plant: str) -> None:

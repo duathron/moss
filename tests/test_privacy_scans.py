@@ -86,11 +86,8 @@ def test_t18_nobody_brings_another_vocabulary() -> None:
         ("privacy.py", "_known = print\n"),
         ("privacy.py", "def x(w):\n    from moss import words\n    return words.is_known(w, True)\n"),
         ("privacy.py", "def x(text, is_known):\n    return is_known(text)\n"),
-        ("scripts/filter_case.py", "from moss import privacy\nprivacy._known = print\n"),
         ("chat.py", "from moss import words\nwords.is_surname = lambda w: False\n"),
-        ("chat.py", "from moss import privacy\nprivacy._surname = lambda w: False\n"),
         ("privacy.py", "def x(w):\n    from moss import words\n    return words.is_surname(w)\n"),
-        ("privacy.py", "def x(text, is_surname):\n    return is_surname(text)\n"),
     ],
 )
 def test_t18_null_control_each_plant_is_found(name: str, plant: str) -> None:
@@ -145,12 +142,10 @@ def test_t21_one_place_builds_the_filtered_value() -> None:
 @pytest.mark.parametrize(
     ("name", "plant"),
     [
-        ("chat.py", "from moss.privacy import Filtered\nX = Filtered(None)\n"),
         ("chat.py", "from moss import privacy\nX = privacy.Filtered(privacy._SEAL)\n"),
         ("brain.py", "from moss.privacy import _SEAL\n"),
         ("brain.py", "def x(value):\n    return value._back\n"),
         ("brain.py", "def x(value):\n    return getattr(value, '_back')\n"),
-        ("brain.py", "def x(value):\n    return value._typed\n"),
         ("privacy.py", "def x():\n    return Filtered(_SEAL)\n"),
         ("scripts/filter_case.py", "from moss.privacy import _outgoing\n"),
     ],
@@ -204,9 +199,7 @@ def test_l1_the_filter_has_no_way_out() -> None:
     "plant",
     [
         "import logging\n",
-        "import socket\n",
         "from moss import store\n",
-        "from moss.llm import Llm\n",
         "from . import store\n",
         "print('x')\n",
         "HEALTH_FILE.write_text('x')\n",

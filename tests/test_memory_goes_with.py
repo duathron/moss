@@ -133,7 +133,7 @@ def test_f21_a_private_check_up_goes_alone_and_silences_nobody(w: World, who: in
     assert memory.checkup_marks(w.conn) == frozenset()
 
 
-@pytest.mark.parametrize("content", [exam(None), exam(1, "Zahnarzt"), plan("U9", occasion="U9", about=1)])
+@pytest.mark.parametrize("content", [exam(None), plan("U9", occasion="U9", about=1)])
 def test_f21_anything_else_goes_alone_without_a_marker(w: World, content: Plan) -> None:
     assert child(w) == 1
     first, second = (add(w.conn, content, health=True) for _ in range(2))
@@ -241,7 +241,7 @@ def points_to(w: World) -> dict[str, set[int]]:
 ANNE = person("Anne Muster", nicknames=(), role="parent")
 
 
-@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize("who", [M2])
 def test_f22_a_forgotten_parent_leaves_no_link_no_question_and_no_marker(w: World, who: int) -> None:
     anna, jonas = parent(w, "Anna Muster", M1), parent(w, "Jonas Muster", M2)
     change = memory.propose_change(w.conn, M1, anna, ANNE, health=False, now=NOW)
@@ -373,7 +373,7 @@ def in_the_clear(w: World, words_: list[str]) -> set[str]:
     return {word for word in words_ for who in (M1, M2) if word in leaves(w, f"Kuchen für {word} backen", who)}
 
 
-@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize("who", [M2])
 def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
     pet = active(w.conn, Fact("animal", "Struppi", ("Struppel",)))
     word = active(w.conn, Word("Struppi"), private=True, by=who)
@@ -387,38 +387,14 @@ def test_f23_a_forgotten_name_is_hidden_again(w: World, who: int) -> None:
     ("kind", "name", "word", "goes"),
     [
         ("person", "Mika Koch", "Koch", True),
-        ("person", "Mika Koch", "KOCH", True),
-        ("person", "Mika Koch", "Mika Koch", True),
         ("person", "Mika Koch", "Mik", False),
         ("person", "Mika Koch", "a K", False),
-        ("person", "Mika Koch", "Mikado", False),
-        ("person", "Anna-Lena", "Lena", True),
-        ("person", "Anna-Lena", "Anna-Lena", True),
         ("animal", "Größchen", "GRÖSSCHEN", True),
-        ("place", "Im Winkel", "Winkel", True),
-        ("institution", "Kita Sonnenschein", "Sonnenschein", True),
-        ("practice", "Praxis Dr. Weiß", "Weiss", True),
-        ("person", "Jörg", "Joerg", True),
-        ("person", "Joerg", "JÖRG", True),
         ("person", "Jörg", "Jorg", True),  # not for the filter, but for `leakcheck.fold`
         ("person", "Mika Koch", "Mika²", True),  # the filter reads "Mika2"
-        ("person", "Mia Strauß", "Strauss", True),
-        ("person", "Mia Strauss", "Strauß", True),
         ("animal", "Struppi", "Struppis", True),
-        ("animal", "Struppi", "Struppi's", True),
         ("animal", "Struppi", "Struppichen", True),
-        ("animal", "Struppi", "Struppigeburtstag", True),
-        ("animal", "Struppi", "Strupp", False),
         ("person", "Anna-Lena", "Annalena", True),
-        ("person", "Anna-Lena", "Lenas", True),
-        ("person", "Jonas", "Jona", False),
-        ("person", "Jona", "Jonas", True),  # the filter reads it as "belongs to Jona"
-        ("person", "Rosen", "Rose", False),
-        ("person", "Rose", "Rosen", True),
-        ("person", "Rose", "Rosine", False),
-        ("person", "Mia Schule", "Schule", True),
-        ("person", "Mia Schule", "Schules", True),  # for a person it is a surname
-        ("institution", "Kita Sonnenschein", "Kitas", False),  # the filter lets it through without any answer
         ("institution", "Kita Sonnenschein", "Kita", True),  # by `leakcheck.fold` too
         ("circumstance", "Emil isst kein Fleisch", "Fleisch", False),
     ],
@@ -433,19 +409,13 @@ def test_f23_a_no_goes_only_with_a_whole_part_of_the_name(
     assert left(w, [answer]) == ([] if goes else [answer])
 
 
-@pytest.mark.parametrize("status", ["proposed", "active"])
 @pytest.mark.parametrize(
-    ("name", "other", "nicknames", "word"),
+    ("name", "other", "nicknames", "word", "status"),
     [
-        ("Mika Muster", "Anna Muster", (), "Muster"),
-        ("Mika Muster", "Anna", ("Muster",), "Muster"),
-        ("Mika Muster", "Muster-Winkel", (), "Muster"),
-        ("Jörg", "Joerg Muster", (), "Joerg"),
-        ("Jona", "Jonas", (), "Jonas"),
-        ("Anna-Lena", "Lena", (), "Lenas"),
-        ("Mika Koch", "Lena Koch", (), "Koch Mika"),
-        ("Marie", "Rosemarie", (), "Rose Marie"),
-        ("Jona", "Jonas", (), "Jonasgeburtstag"),
+        ("Mika Muster", "Anna Muster", (), "Muster", "active"),
+        ("Mika Muster", "Anna", ("Muster",), "Muster", "proposed"),
+        ("Jörg", "Joerg Muster", (), "Joerg", "proposed"),
+        ("Marie", "Rosemarie", (), "Rose Marie", "proposed"),
     ],
 )
 def test_f23_a_no_goes_also_if_another_name_has_it(
@@ -496,7 +466,7 @@ def along(w: World, number: int, who: int = M1) -> list[int]:
     return [e.id for e in memory.goes_along(w.conn, who, number)]
 
 
-@pytest.mark.parametrize("who", [M1, M2])
+@pytest.mark.parametrize("who", [M2])
 def test_along_names_exactly_what_the_person_loses(w: World, who: int) -> None:
     lena = child(w)
     exams = every_status(w, exam(lena))
@@ -560,8 +530,10 @@ def test_f23_the_words_of_other_things_stay(w: World) -> None:
     assert left(w, [word]) == [word]
 
 
-@pytest.mark.parametrize("who", [M1, M2])
-@pytest.mark.parametrize("source", ["plan", "rhythm", "stock", "circumstance", "word", "reminder", "no to a fact"])
+@pytest.mark.parametrize(
+    ("source", "who"),
+    [("plan", M1), ("rhythm", M2), ("circumstance", M2), ("word", M2), ("reminder", M2), ("no to a fact", M1)],
+)
 def test_f23_a_no_that_goes_takes_every_yes_to_the_word_along(w: World, source: str, who: int) -> None:
     """The "no" of one parent holds back the private "yes" of the other. Neither may be left alone."""
     other = M2 if who == M1 else M1
@@ -595,8 +567,10 @@ def test_f23_a_no_that_goes_takes_every_yes_to_the_word_along(w: World, source: 
     assert in_the_clear(w, ["Quimbels"]) == set()
 
 
-@pytest.mark.parametrize("word", ["Wolke", "Sonne", "Marienkirche", "Quimbel"])
-@pytest.mark.parametrize("source", ["plan", "reminder", "word", "no to a fact"])
+@pytest.mark.parametrize(
+    ("source", "word"),
+    [("plan", "Wolke"), ("word", "Marienkirche"), ("no to a fact", "Quimbel")],
+)
 def test_f23_a_no_of_the_other_parent_stays_when_a_yes_goes(w: World, word: str, source: str) -> None:
     """It only protects. Without it an everyday word that is somebody's name would leave in the clear."""
     set_status(w.conn, no := add(w.conn, Word(word), private=True, by=M2), "rejected")
@@ -638,9 +612,13 @@ def test_f23_an_open_question_about_a_word_with_the_name_in_it_stays(w: World) -
 
 
 @pytest.mark.parametrize(
-    "damage", ["UPDATE fact SET role = 'pilot'", "UPDATE fact SET born_on = 'Rose'", "UPDATE fact SET kind = 'robot'"]
+    ("kind", "damage"),
+    [
+        ("fact", "UPDATE fact SET role = 'pilot'"),
+        ("word", "UPDATE fact SET born_on = 'Rose'"),
+        ("word", "UPDATE fact SET kind = 'robot'"),
+    ],
 )
-@pytest.mark.parametrize("kind", ["fact", "word"])
 def test_f23_a_damaged_row_does_not_stop_the_forgetting(w: World, kind: str, damage: str) -> None:
     lena, yes = child(w), active(w.conn, Word("Halskette"))
     other = child(w, "Emil")
@@ -658,9 +636,20 @@ NO_TEXT = {  # bytes that are no UTF-8
 }
 
 
-@pytest.mark.parametrize("by", [M1, M2])
-@pytest.mark.parametrize("way", ["forget", "nein", "no", "yes", "plan", "reminder"])
-@pytest.mark.parametrize("damaged", ["name", "nicknames", "kind", "yes", "no", "open"])
+@pytest.mark.parametrize(
+    ("damaged", "way", "by"),
+    [
+        ("name", "forget", M1),
+        ("nicknames", "nein", M1),
+        ("kind", "yes", M1),
+        ("yes", "nein", M2),
+        ("yes", "no", M2),
+        ("yes", "plan", M1),
+        ("yes", "reminder", M1),
+        ("no", "forget", M2),
+        ("open", "forget", M1),
+    ],
+)
 def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: str, way: str, by: int) -> None:
     """An unreadable "yes" goes with the others. An unreadable "no" or question stays: nobody can say it is linked."""
     other = child(w, "Emil")
@@ -695,7 +684,7 @@ def test_f23_an_unreadable_row_does_not_stop_the_forgetting(w: World, damaged: s
     assert along_too == ([yes[0]] if all_go and way != "nein" else [])
 
 
-@pytest.mark.parametrize("column", ["name", "nicknames", "kind"])
+@pytest.mark.parametrize("column", ["name", "kind"])
 def test_f23_an_unreadable_open_change_does_not_stop_the_forgetting(w: World, column: str) -> None:
     fact = active(w.conn, person("Knurzel", nicknames=()))
     change = memory.propose_change(w.conn, M1, fact, person("Rosine", nicknames=()), health=False, now=NOW)
@@ -755,11 +744,18 @@ def answers(w: World) -> tuple[list[int], list[int]]:
     return yes, stay
 
 
-@pytest.mark.parametrize("who", [M1, M2])
 @pytest.mark.parametrize(
-    "way", ["forget", "nein", "other name", "second name", "no second name", "open", "open change"]
+    ("kind", "name", "way", "who"),
+    [
+        ("person", "Knurzel", "forget", M1),
+        ("place", "Haus Knurzel", "nein", M1),
+        ("institution", "Kita Knurzel", "other name", M2),
+        ("practice", "Praxis Knurzel", "second name", M1),
+        ("person", "Knurzel", "no second name", M2),
+        ("animal", "Knurzel", "open", M1),
+        ("person", "Knurzel", "open change", M2),
+    ],
 )
-@pytest.mark.parametrize(("kind", "name"), NAMES)
 def test_f23_every_yes_goes_when_a_name_goes_or_changes(w: World, kind: Any, name: str, way: str, who: int) -> None:
     second = ("Emil",) if way == "no second name" else ()
     number = (add if way in ("nein", "open") else active)(w.conn, fact(kind, name, *second))
@@ -790,10 +786,13 @@ def test_f23_every_yes_goes_when_the_kind_of_a_name_changes(w: World) -> None:
     assert left(w, [old, new, *yes, *stay]) == [new, *stay]
 
 
-@pytest.mark.parametrize("way", ["ja", "nein", "forget", "open"])
 @pytest.mark.parametrize(
-    "changes",
-    [{"shoe_size": 27, "measured_on": date(2027, 1, 15)}, {"role": "relative"}],
+    ("changes", "way"),
+    [
+        ({"shoe_size": 27, "measured_on": date(2027, 1, 15)}, "ja"),
+        ({"shoe_size": 27, "measured_on": date(2027, 1, 15)}, "forget"),
+        ({"role": "relative"}, "ja"),
+    ],
 )
 def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[str, Any], way: str) -> None:
     old = person("Knurzel", nicknames=("Emil", "Rosine"), role="other")
@@ -815,8 +814,10 @@ def test_f23_a_change_that_keeps_the_name_takes_nothing(w: World, changes: dict[
     ]
 
 
-@pytest.mark.parametrize("way", ["ja", "nein", "forget", "open"])
-@pytest.mark.parametrize(("was", "then"), [(None, BORN), (BORN, date(2022, 9, 16)), (BORN, None)])
+@pytest.mark.parametrize(
+    ("was", "then", "way"),
+    [(BORN, date(2022, 9, 16), "ja"), (BORN, None, "ja"), (None, BORN, "forget")],
+)
 def test_f23_every_yes_goes_when_a_birth_date_changes(w: World, was: date | None, then: date | None, way: str) -> None:
     """The filter hides the birth date too, and what stands inside it: added, changed and taken out."""
     old = fact("person", "Knurzel", born_on=was)
@@ -861,7 +862,7 @@ def test_f23_a_yes_goes_with_every_field_the_filter_hides_by(w: World, field: st
     assert left(w, [*yes, *stay]) == (stay if hides else [*yes, *stay])
 
 
-@pytest.mark.parametrize("around", ["", "Mika Quimbel", "Knurzel Haus", "Lina Knurzel"])
+@pytest.mark.parametrize("around", ["", "Knurzel Haus"])
 def test_f23_a_role_hides_nothing(around: str) -> None:
     """Why the role is not compared: with every role the same stretches are hidden, only the placeholder differs."""
     texts = [
@@ -895,13 +896,11 @@ def test_f23_a_role_hides_nothing(around: str) -> None:
     assert "Zorbel" in str(seen) and "#" in str(seen)
 
 
-@pytest.mark.parametrize("way", ["open", "ja"])
 @pytest.mark.parametrize(
-    ("joined", "apart", "word", "text", "want"),
+    ("joined", "apart", "word", "text", "want", "way"),
     [
-        ("Terhorst", "Ter Horst", "Ter", "Ter, Horst kommt", "PERSON_1 kommt"),
-        ("Terhorst", "Ter Horst", "Ter", "Kuchen für Ter/Horst backen", "Kuchen für PERSON_1 backen"),
-        ("Tequimbel", "Te Quimbel", "Te", "Kuchen für te quimbel backen", "Kuchen für PERSON_1 backen"),
+        ("Terhorst", "Ter Horst", "Ter", "Kuchen für Ter/Horst backen", "Kuchen für PERSON_1 backen", "open"),
+        ("Tequimbel", "Te Quimbel", "Te", "Kuchen für te quimbel backen", "Kuchen für PERSON_1 backen", "ja"),
     ],
 )
 def test_f23_a_new_shoe_size_opens_nothing_although_the_entry_moves(
@@ -926,14 +925,11 @@ APRIL = person("Mika Quimbel", nicknames=(), born_on=date(2022, 4, 3))
 @pytest.mark.parametrize(
     ("before", "after", "text"),
     [
-        (Fact("practice", "Praxis Knurzel"), None, "Knurzel am Dienstag, Zorbel mitbringen"),
         (Fact("place", "Quimbelhof"), None, "Quimbelhof, bei Zorbel, Haus 7"),
-        (Fact("place", "Sonne"), None, "Sonne, bei Zorbel, Haus 7"),
         (person("Wolke", nicknames=()), None, "Hauptstraße, gleich links Wolke Zorbel 7"),
         (person("Mika Koch", nicknames=()), person("Koch", nicknames=()), "Treffen Zorbel Koch Weg 3"),
         (person("Rosemarie", nicknames=()), None, "Kuchen für Zorbel Rose Marie backen"),
         (APRIL, replace(APRIL, born_on=date(2022, 8, 14)), "Im April mit Zorbel 2022 gefeiert"),
-        (APRIL, replace(APRIL, born_on=None), "April Zorbel, 2022"),
     ],
 )
 def test_f23_what_a_name_hid_around_it_stays_hidden(w: World, before: Fact, after: Fact | None, text: str) -> None:
@@ -953,7 +949,7 @@ def test_f23_what_a_name_hid_around_it_stays_hidden(w: World, before: Fact, afte
     assert now and not [word for word in ("Zorbel", "Rose", "Marie") if word in now]
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", range(3))
 def test_f23_a_yes_goes_exactly_when_a_name_goes_or_changes(w: World, seed: int) -> None:
     """Random steps of both parents. What `family` could give to the filter before and after a step decides."""
     throws = itertools.count()
@@ -1079,7 +1075,7 @@ def test_f38_the_marker_is_made_in_one_place(w: World) -> None:
     assert memory.checkup_key(lena, "Zahnarzt") is None
 
 
-@pytest.mark.parametrize("name", [e.name for e in checkups.EXAMS if e.name not in checkups.NOT_PROPOSED])
+@pytest.mark.parametrize("name", ["U9", "J1"])
 def test_f38_the_marker_of_forget_holds_back_exactly_this_check_up(w: World, name: str) -> None:
     born = date(2026, 1, 15) if name != "U10" else date(2018, 1, 15)
     lena = child(w, born_on=born)

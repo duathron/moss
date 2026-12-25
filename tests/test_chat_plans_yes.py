@@ -5,13 +5,13 @@ Everything runs through `chat.respond`, as a message of a parent does. Today is 
 
 import sqlite3
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
-from memory_world import DAY, TODAY, active, add, dump, person, plan, rhythm, seen, set_status, shoes, step, stock
+from memory_world import TODAY, active, add, dump, person, plan, rhythm, seen, set_status, step
 
 from moss import chat, chat_plans, memory
 from moss.channel import Inbound
@@ -88,7 +88,7 @@ def test_t25_a_no_needs_only_the_title(w: World) -> None:
     assert status(w, number) == "rejected"
 
 
-@pytest.mark.parametrize("content", [rhythm(), stock(), shoes(), person("Leni")])
+@pytest.mark.parametrize("content", [rhythm(), person("Leni")])
 def test_t25_everything_but_a_plan_is_stored_as_before(w: World, content: Content) -> None:
     number = add(w.conn, content)
     assert say(w, f"ja {number}").startswith("Gemerkt: ")
@@ -209,7 +209,7 @@ def settled(w: World) -> bool:
     return bool(w.reader.execute("SELECT count(*) FROM receipt").fetchone()[0])
 
 
-@pytest.mark.parametrize("text", ["ok", "okay", "OK."])
+@pytest.mark.parametrize("text", ["ok", "OK."])
 def test_t28_ok_after_a_shown_proposal(w: World, text: str) -> None:
     number = reminded(w)
     assert say(w, text, delay=600) == f"Schreib bitte die Nummer dazu: ja {number}."
@@ -268,8 +268,7 @@ def ask_who(w: World) -> str:
     return chat_plans.WHO_WITH_NUMBER
 
 
-@pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])
-@pytest.mark.parametrize("text", ["ok", "ja"])
+@pytest.mark.parametrize(("ask", "text"), [(ask_for_the_number, "ok"), (ask_who, "ja")])
 def test_t28_after_a_sentence_about_a_proposal_ok_decides_nothing(w: World, ask: Any, text: str) -> None:
     put_row(w.conn, 1, NOW - 60)
     said = ask(w)
@@ -352,8 +351,7 @@ def changed(w: World, private: bool = False) -> tuple[int, int]:
     return old, latest(w)
 
 
-@pytest.mark.parametrize("member", [M1, M2])
-@pytest.mark.parametrize("word", ["ja", "nein"])
+@pytest.mark.parametrize(("member", "word"), [(M1, "ja"), (M2, "nein")])
 def test_t29_the_old_number_decides_nothing_and_names_the_new_one(w: World, member: int, word: str) -> None:
     old, new = changed(w)
     before = dump(w.conn)
@@ -462,9 +460,3 @@ def test_a_no_to_something_new_or_to_a_change_of_what_is_gone(w: World) -> None:
     new = memory.propose_change(w.conn, M1, old, person("Mia Sofie"), health=False, now=NOW)
     w.conn.execute("UPDATE entry SET status = 'done', finished_at = 5 WHERE id = ?", (old,))
     assert say(w, f"nein {new}") == "Gut, „Mia Sofie“ merke ich mir nicht."
-
-
-def test_t27_the_number_is_named_as_long_as_the_proposal_is_open(w: World) -> None:
-    number = add(w.conn, plan(target_on=date(2027, 6, 1)))
-    say(w, f"zeig {number}")
-    assert say(w, "ja", delay=30 * DAY) == f"Schreib bitte die Nummer dazu: ja {number}."

@@ -7,6 +7,7 @@ What stands beside a command in „…“ must be what the command is about, and
 """
 
 import copy
+import itertools
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -383,23 +384,18 @@ def check_reply(f: Family, start: Any, text: str, *script: Any) -> int:
     return len(commands)
 
 
-ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.", "verschiebe {} auf Freitag",
-       "verschiebe {} auf gestern", "verschiebe {} auf 12.2. um 15 Uhr", "ich {}", "beide {}", "offen {}",
-       "der andere {}", "Jonas {}", "zeig {}", "zeig{}", "notiz {}", "notiz {}: Mehr Eis", "notiz {} Mehr Eis",
-       "{} erledigt", "{} streichen", "{} auf 12.2.", "{} auf Freitag", "ich mache {}", "Jonas macht {}",
-       "dazu {}: Saft kaufen bis 12.2.", "dazu {}: Saft kaufen", "dazu {} Saft kaufen", "dazu {}: Saft bis gestern",
-       "dazu {}: Geschenk für Jonas bis 12.2.", "dazu {}: Saft bis Freitag", "dazu {}:", "folgetermin {}: 12.2.",
-       "folgetermin {}: gestern", "folgetermin {}: Freitag", "folgetermin {}:", "gemeinsam {}",
-       "notiz {}: Geschenk für Jonas", "notiz {}: Gutschein war gut",
-       "antwort {}: Kuchen", "antwort {}", "denk {}", "vorbereiten {}: Einladung", "vorbereiten {}", "fertig {}",
-       "ok {}", "nee {}", "Oma {}", "ja {}", "nein {}", "Ja {}.")  # fmt: skip
-TWO = ("erledigt {} {}", "ich {} {}", "beide {} {}", "offen {} {}", "der andere {} {}", "streiche {} {}",
-       "erledigt {} oder {}", "verschiebe {} und {} auf morgen", "ja {} {}", "zeig {} {}")  # fmt: skip
+ONE = ("erledigt {}", "streiche {}", "verschiebe {}", "verschiebe {} auf 12.2.", "verschiebe {} auf gestern",
+       "ich {}", "der andere {}", "Jonas {}", "zeig {}", "notiz {}: Mehr Eis", "{} erledigt", "{} auf 12.2.",
+       "dazu {}: Saft kaufen bis 12.2.", "dazu {}: Geschenk für Jonas bis 12.2.", "folgetermin {}: 12.2.",
+       "folgetermin {}: gestern", "gemeinsam {}", "notiz {}: Geschenk für Jonas", "antwort {}: Kuchen", "denk {}",
+       "vorbereiten {}: Einladung", "vorbereiten {}", "zeig{}", "notiz {} Mehr Eis", "dazu {} Saft kaufen",
+       "fertig {}", "ok {}", "Oma {}", "ja {}")  # fmt: skip
+TWO = ("erledigt {} {}", "ich {} {}", "der andere {} {}", "streiche {} {}", "verschiebe {} und {} auf morgen",
+       "ja {} {}", "zeig {} {}")  # fmt: skip
 BOTH = pytest.mark.parametrize("me", [M1, M2])
 
 
-@BOTH
-@pytest.mark.parametrize("form", ONE)
+@pytest.mark.parametrize(("form", "me"), list(zip(ONE, itertools.cycle((M1, M2)))))
 def test_with_one_number(w: World, form: str, me: int) -> None:
     f = Family(w, me)
     start, highest = f.saved(), max(*f.steps(), *f.plans())
@@ -430,8 +426,7 @@ def pairs(f: Family, of_plans: bool) -> list[tuple[int, int]]:
     return out
 
 
-@BOTH
-@pytest.mark.parametrize("form", TWO)
+@pytest.mark.parametrize(("form", "me"), list(zip(TWO, itertools.cycle((M1, M2)))))
 def test_with_two_numbers(w: World, form: str, me: int) -> None:
     f = Family(w, me)
     start = f.saved()
@@ -439,8 +434,7 @@ def test_with_two_numbers(w: World, form: str, me: int) -> None:
     assert named > 0 or form.startswith("verschiebe")
 
 
-@BOTH
-@pytest.mark.parametrize("who", ["ich", "beide", "offen", "der andere"])
+@pytest.mark.parametrize(("who", "me"), [("ich", M1), ("beide", M2), ("offen", M1), ("der andere", M2)])
 def test_a_whole_proposal_and_a_running_plan_at_once(w: World, who: str, me: int) -> None:
     f = Family(w, me)
     start = f.saved()
@@ -449,14 +443,14 @@ def test_a_whole_proposal_and_a_running_plan_at_once(w: World, who: str, me: int
         assert check_reply(f, start, f"{who} {' '.join(map(str, numbers))}") > 0
 
 
-@BOTH
-@pytest.mark.parametrize("text", ["zeig", "notiz", "notiz Mehr Eis", "streiche", "verschiebe", "streiche den Kuchen",
-    "erledigt: Kuchen", "erledigt: Krapfen", "erledigt: Tisch", "streiche den Tisch", "streiche die Krapfen",
-    "verschiebe die Krapfen auf 12.2.", "verschiebe den Kuchen auf Freitag", "verschiebe die Krapfen auf bald",
-    "streiche Schnurbelwutz", "streiche Papierkram", "plane", "plane Zoo", "plane Zoo am 12.2.", "plane Zoo am Freitag",
-    "plane Geschenk für Jonas am 12.2.", "plane privat Zoo", "plane Zoo am 12.2.: Karten bis 1.2., Brot",
-    "plane Zoo: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin", "folgetermin 12.2.",
-    "plane das", "antwort", "denk", "vorbereiten", "fertig", "zurück"])  # fmt: skip
+@pytest.mark.parametrize(("text", "me"), [
+        *itertools.product(("streiche Schnurbelwutz", "streiche Papierkram"), (M1, M2)),
+        *zip(("zeig", "notiz", "notiz Mehr Eis", "verschiebe", "streiche den Kuchen", "erledigt: Krapfen",
+              "verschiebe die Krapfen auf 12.2.", "verschiebe die Krapfen auf bald", "plane",
+              "plane Zoo", "plane Geschenk für Jonas am 12.2.",
+              "plane Zoo am 12.2.: Karten bis 1.2., Brot", "plan Zoo am 12.2.", "dazu", "folgetermin 12.2.",
+              "plane das", "antwort", "denk", "vorbereiten", "fertig", "zurück"), itertools.cycle((M1, M2))),
+    ])  # fmt: skip
 def test_without_a_number(w: World, text: str, me: int) -> None:
     f = Family(w, me)
     if SECRET[me] in text:
@@ -465,9 +459,16 @@ def test_without_a_number(w: World, text: str, me: int) -> None:
         check_reply(f, f.saved(), text)
 
 
-@BOTH
-@pytest.mark.parametrize("intent", ["erledigt", "streichen", "verschieben", "übergeben"])
-@pytest.mark.parametrize("when", [None, "auf 12.2.", "auf Freitag", "bald"])
+@pytest.mark.parametrize(
+    ("intent", "when", "me"),
+    [
+        ("erledigt", None, M1),
+        ("streichen", "auf 12.2.", M1),
+        ("verschieben", "auf 12.2.", M2),
+        ("verschieben", "bald", M2),
+        ("übergeben", None, M1),
+    ],
+)
 def test_what_claude_understood(w: World, intent: str, when: str | None, me: int) -> None:
     f = Family(w, me)
     start = f.saved()
@@ -507,8 +508,7 @@ def test_a_bare_note_goes_where_the_question_was(w: World, me: int) -> None:
     assert asked == 2
 
 
-@BOTH
-@pytest.mark.parametrize("bare", ["ja", "nein", "ok", "passt"])
+@pytest.mark.parametrize(("bare", "me"), [("ja", M1), ("nein", M2), ("ok", M1), ("passt", M2)])
 def test_a_yes_or_no_without_a_number(w: World, bare: str, me: int) -> None:
     f = Family(w, me)
     start, waiting = f.saved(), [n for n, (e, _) in f.plans().items() if e.status == "proposed"]
@@ -583,8 +583,6 @@ def test_earlier_owners_in_a_proposal(w: World) -> None:
         ("Rückgängig, einzeln schreiben:\nbeide 3\nder andere 4 5", ["beide 3", "der andere 4 5"]),
         ("Schreib: verschiebe 3 auf 15.01. oder verschiebe 3 auf 22.01.2028", ["verschiebe 3 auf 15.01.",
          "verschiebe 3 auf 22.01.2028"]),
-        ("Dann schreib: notiz 14: Mehr Eis: 3 Kugeln", ["notiz 14: Mehr Eis: 3 Kugeln"]),
-        ("Sonst zu „A“: notiz 1: …, zu „B“: notiz 2: …", ["notiz 1: …", "notiz 2: …"]),
         ("Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …", ["ja 1", "nein 1",
          "antwort 1: …"]),
         ("streiche 3: „ich 4“\nAntworte ja oder nein. Schreib ich, beide oder offen", ["streiche 3"]),

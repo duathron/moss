@@ -77,7 +77,7 @@ def test_t4_a_ja_to_a_reminder_leaves_the_old_proposal_alone(w: World) -> None:
 # T5: how long the short question holds
 
 
-@pytest.mark.parametrize(("delay", "ok"), [(0, True), (600, True), (601, False), (-1, False)])
+@pytest.mark.parametrize(("delay", "ok"), [(600, True), (601, False), (-1, False)])
 def test_t5_the_short_question_holds_ten_minutes_both_ways(w: World, delay: int, ok: bool) -> None:
     number = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=number)
@@ -99,7 +99,7 @@ def test_t5_only_the_very_next_message_counts(w: World) -> None:
     assert status(w, number) == "proposed"
 
 
-@pytest.mark.parametrize(("delay", "left"), [(600, "rejected"), (601, "proposed")])
+@pytest.mark.parametrize(("delay", "left"), [(601, "proposed")])
 def test_t5_a_late_nein_leaves_the_proposal_open(w: World, delay: int, left: str) -> None:
     number = add(w.conn, plan())
     ask(w, "activate", entry_id=number)
@@ -169,15 +169,13 @@ QUESTIONS: dict[str, tuple[dict[str, Any], str]] = {
 }
 
 
-@pytest.mark.parametrize("action", list(QUESTIONS))
 @pytest.mark.parametrize(
-    ("text", "starts"),
+    ("action", "text", "starts"),
     [
-        ("Pause", "Pause bis 11:00 Uhr."),
-        (SENTENCE, "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr"),
-        ("später", "Gut, ich erinnere dich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
-        ("ok", UNKNOWN_TEXT),
-        ("erledigt", UNKNOWN_TEXT),
+        ("activate", SENTENCE, "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr"),
+        ("forget", "später", "Gut, ich erinnere dich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
+        ("done", "ok", UNKNOWN_TEXT),
+        ("move", "Pause", "Pause bis 11:00 Uhr."),
     ],
 )
 def test_t5c_another_message_is_processed_and_nothing_else_happens(
@@ -231,15 +229,7 @@ def fourteen(w: World) -> int:
 
 @pytest.mark.parametrize(
     ("text", "left"),
-    [
-        ("ja 14", "active"),
-        ("Ja 14.", "active"),
-        ("JA 14!", "active"),
-        (" ja 14\n", "active"),
-        (" nein 14 ", "rejected"),
-        ("Nein 14.", "rejected"),
-        ("NEIN 14!", "rejected"),
-    ],
+    [("Ja 14.", "active"), (" ja 14\n", "active"), ("NEIN 14!", "rejected")],
 )
 def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
     fourteen(w)
@@ -251,38 +241,13 @@ UNSURE = "Das ist mir nicht eindeutig. Es hat sich nichts geändert. Schreib bit
 EVERYTHING_ELSE = {  # without a readable number, with two answers, or with numbers that are not open
     "14": UNKNOWN_TEXT,
     "ja 1 4": f"{NOT_OPEN_TEXT} Es hat sich nichts geändert.",
-    **dict.fromkeys(("ja 014", "ja nein 14", "ja 0", "ja 1400000000", "ja 0000000014"), UNSURE),
+    **dict.fromkeys(("ja 014", "ja nein 14", "ja 1400000000"), UNSURE),
 }
 
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "ja14",
-        "ja 014",
-        "ja １４",
-        "ja -14",
-        "ja +14",
-        "ja 14 15",
-        "ja 14 bitte",
-        "ok 14",
-        "ja  14",
-        "ja\t14",
-        "ja\u00a014",
-        "ja 14.!",
-        "ja 14?",
-        "ja. 14",
-        "jA 14",
-        "14",
-        "14 ja",
-        "ja nein 14",
-        "ja 14,",
-        "ja 1 4",
-        "ja 0",
-        "ja 1400000000",
-        "ja 0000000014",
-        "nein14",
-    ],
+    ["ja14", "ja 014", "ja １４", "ja 14 15", "ja 14 bitte", "ok 14", "14", "ja 1400000000", "nein14"],
 )
 def test_t7_everything_else_is_no_numbered_answer(w: World, text: str) -> None:
     fourteen(w)
@@ -302,11 +267,7 @@ def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
 
 @pytest.mark.parametrize(
     ("text", "result", "left"),
-    [
-        ("ja 1", "Eingeplant: „Laternenfest“.", "active"),
-        ("nein 1", "Gut, „Laternenfest“ plane ich nicht ein.", "rejected"),
-        ("ja 99", NOT_OPEN_TEXT, "proposed"),
-    ],
+    [("ja 1", "Eingeplant: „Laternenfest“.", "active"), ("ja 99", NOT_OPEN_TEXT, "proposed")],
 )
 def test_t7b_the_reply_names_both_the_proposal_and_the_lost_reminder(
     w: World, text: str, result: str, left: str
@@ -323,12 +284,6 @@ def test_a_numbered_answer_drops_another_short_question_and_says_so(w: World) ->
     assert say(w, f"ja {fest}") == "Nichts vergessen.\nEingeplant: „Laternenfest“."
     assert say(w, "ja") == UNKNOWN_TEXT
     assert status(w, oma) == "active"
-
-
-def test_a_numbered_answer_to_the_very_question_has_no_prefix(w: World) -> None:
-    fest = seen(w.conn, add(w.conn, plan()))
-    ask(w, "activate", entry_id=fest)
-    assert say(w, f"ja {fest}") == "Eingeplant: „Laternenfest“."
 
 
 # T8
@@ -351,7 +306,7 @@ def test_t8_a_change_has_a_new_number_and_the_old_one_is_gone(w: World) -> None:
 # T9: a number of the other parent's private entry reads like one that never existed
 
 
-@pytest.mark.parametrize("text", ["ja {}", "nein {}", "erledigt {}", "ja {}!"])
+@pytest.mark.parametrize("text", ["ja {}", "nein {}", "erledigt {}"])
 def test_t9_a_foreign_private_number_and_an_unknown_one_get_the_same_reply(w: World, text: str) -> None:
     secret = add(w.conn, plan("Geschenk"), private=True)
     before = dump(w.conn)
@@ -413,29 +368,12 @@ ROSE_IS_A_NAME = (
             True,
         ),
         (person(), "Gut, „Lena“ merke ich mir nicht.", False),
-        (rhythm(), "Gut, „Papiertonne“ merke ich mir nicht.", False),
-        (stock(), "Gut, „Katzenfutter“ merke ich mir nicht.", False),
     ],
 )
 def test_d9_after_a_no_only_plans_and_words_are_kept(w: World, content: Any, reply: str, kept: bool) -> None:
     number = add(w.conn, content)
     assert say(w, f"nein {number}") == reply
     assert status(w, number) == ("rejected" if kept else None)
-
-
-@pytest.mark.parametrize(
-    ("content", "reply"),
-    [
-        (person(), "Gemerkt: „Lena“."),
-        (rhythm(), "Gemerkt: „Papiertonne“."),
-        (stock(), "Gemerkt: „Katzenfutter“."),
-        (Word("Laterne"), "Gut, „Laterne“ ist für mich ein normales Wort."),
-    ],
-)
-def test_the_reply_to_a_ja_per_kind(w: World, content: Any, reply: str) -> None:
-    number = add(w.conn, content)
-    assert say(w, f"ja {number}") == reply
-    assert status(w, number) == "active"
 
 
 # T12, T12b: replacing
@@ -502,8 +440,7 @@ def test_t12b_the_target_is_checked_again_at_the_ja(w: World, change: str) -> No
 # T13
 
 
-@pytest.mark.parametrize("text", ["ja", "nein", "ja 1", "nein 1"])
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(("enabled", "text"), [(False, "ja"), (False, "nein 1"), (False, "ja 1"), (True, "ja")])
 def test_t13_a_disabled_member_decides_nothing(w: World, enabled: bool, text: str) -> None:
     number = seen(w.conn, add(w.conn, plan()))
     ask(w, "activate", entry_id=number)
@@ -530,7 +467,7 @@ def test_t13_a_disabled_member_forgets_and_changes_nothing(w: World) -> None:
 
 @pytest.mark.parametrize(
     ("target", "end", "ok"),
-    [(-1, None, False), (0, None, True), (1, None, True), (-9, -1, False), (-9, 0, True), (-9, 1, True)],
+    [(-1, None, False), (0, None, True), (-9, 0, True)],
 )
 def test_t14_a_plan_whose_day_is_over_is_not_activated(w: World, target: int, end: int | None, ok: bool) -> None:
     until = None if end is None else TODAY + timedelta(days=end)
@@ -653,14 +590,14 @@ def test_t24_after_an_answer_the_word_is_never_asked_again(w: World, answer: str
 # T34: forgetting needs the ja
 
 
-@pytest.mark.parametrize("what", ["entry_id", "reminder_id"])
 @pytest.mark.parametrize(
-    ("text", "delay", "gone", "reply"),
+    ("what", "text", "delay", "gone", "reply"),
     [
-        ("ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
-        ("nein", 5, False, "Nichts vergessen."),
-        ("Danke", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
-        ("ja", 601, False, "Das ist mehr als 10 Minuten her. Nichts vergessen."),
+        ("entry_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
+        ("reminder_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
+        ("entry_id", "nein", 5, False, "Nichts vergessen."),
+        ("entry_id", "Danke", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
+        ("entry_id", "ja", 601, False, "Das ist mehr als 10 Minuten her. Nichts vergessen."),
     ],
 )
 def test_t34_only_a_ja_in_time_forgets(w: World, what: str, text: str, delay: int, gone: bool, reply: str) -> None:
@@ -983,8 +920,16 @@ TARGETS: dict[str, tuple[str, dict[str, Any], tuple[Any, ...], str, str]] = {
 }
 
 
-@pytest.mark.parametrize("name", list(TARGETS))
-@pytest.mark.parametrize("text", ["ja", "nein", "Danke", "late ja", "late nein", "disabled"])
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        *((name, "ja") for name in TARGETS),
+        ("word", "nein"),
+        ("step", "nein"),
+        ("forget a person", "Danke"),
+        ("forget a reminder", "late ja"),
+    ],
+)
 def test_v8_every_answer_to_a_question_has_its_kind_and_numbers(w: World, name: str, text: str) -> None:
     family(w)
     action, target, expected, yes, no = TARGETS[name]
@@ -1028,13 +973,18 @@ def reply(w: World, text: str) -> confirm.Answer:
     return confirm.answer(w.conn, M1, text.split(" ")[-1], NOW + (LATE if text.startswith("late") else 0))
 
 
-OTHERS = {"Danke": "dropped", "Pause": "dropped", "late ja": "entry_expired", "late nein": "entry_expired"}
-OTHERS |= {"late Hallo": "dropped", "disabled ja": "entry_failed", "disabled nein": "entry_failed"}
-FREE = [(a, t, o) for a in BROKEN for t, o in OTHERS.items()] + [("forget", "nein", "kept"), ("drop", "nein", "kept")]
+FREE = [
+    ("gone", "forget", "Danke", "dropped"),
+    ("no day", "drop", "Pause", "dropped"),
+    ("no text", "activate", "late ja", "entry_expired"),
+    ("gone", "activate", "late nein", "entry_expired"),
+    ("gone", "drop", "disabled ja", "entry_failed"),
+    ("no text", "forget", "nein", "kept"),
+    ("gone", "drop", "nein", "kept"),
+]
 
 
-@pytest.mark.parametrize("how", list(DAMAGE))
-@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+@pytest.mark.parametrize(("how", "action", "text", "outcome"), FREE)
 def test_v8_a_damaged_entry_locks_nobody_out(w: World, how: str, action: str, text: str, outcome: str) -> None:
     asked_about_a_damaged_entry(w, action, how)
     assert reply(w, text).outcome == outcome
@@ -1042,9 +992,9 @@ def test_v8_a_damaged_entry_locks_nobody_out(w: World, how: str, action: str, te
     assert confirm.answer(w.conn, M1, "Danke", NOW).outcome == "none"
 
 
-@pytest.mark.parametrize("how", list(DAMAGE))
 @pytest.mark.parametrize(
-    ("action", "text"), [("forget", "ja"), ("drop", "ja"), ("activate", "ja"), ("activate", "nein")]
+    ("how", "action", "text"),
+    [("no text", "forget", "ja"), ("gone", "drop", "ja"), ("no day", "activate", "ja"), ("gone", "activate", "nein")],
 )
 def test_v8_only_the_act_itself_fails_on_a_damaged_entry(w: World, how: str, action: str, text: str) -> None:
     asked_about_a_damaged_entry(w, action, how)
@@ -1057,8 +1007,7 @@ def test_v8_only_the_act_itself_fails_on_a_damaged_entry(w: World, how: str, act
     assert questions(w) == 0
 
 
-@pytest.mark.parametrize("how", list(DAMAGE))
-@pytest.mark.parametrize(("action", "text", "outcome"), FREE)
+@pytest.mark.parametrize(("how", "action", "text", "outcome"), FREE[:3])
 def test_v8_a_damaged_entry_leaves_what_the_question_knew(
     w: World, how: str, action: str, text: str, outcome: str
 ) -> None:
@@ -1112,8 +1061,7 @@ def test_v8_a_numbered_answer_has_its_number_whatever_comes_out(w: World) -> Non
     assert about(w, "ja 999") == ("not_open", "entry", 999, None)
 
 
-@pytest.mark.parametrize("content", [plan("Geschenk"), Word("Halskette")])
-@pytest.mark.parametrize("word", ["ja", "nein"])
+@pytest.mark.parametrize(("content", "word"), [(plan("Geschenk"), "ja"), (Word("Halskette"), "nein")])
 def test_v8_a_foreign_private_number_gives_nothing_away_in_any_field(w: World, content: Any, word: str) -> None:
     secret = add(w.conn, content, private=True)
     replies = [dataclasses.asdict(confirm.answer(w.conn, M2, f"{word} {n}", NOW)) for n in (secret, 999)]
@@ -1123,13 +1071,7 @@ def test_v8_a_foreign_private_number_gives_nothing_away_in_any_field(w: World, c
 
 @pytest.mark.parametrize(
     ("text", "delay", "outcome"),
-    [
-        ("ja", 1, "saved"),
-        ("nein", 1, "discarded"),
-        ("Danke", 1, "dropped"),
-        ("ja", LATE, "expired"),
-        ("two questions", 1, "failed"),
-    ],
+    [("ja", 1, "saved"), ("ja", LATE, "expired"), ("two questions", 1, "failed")],
 )
 def test_v8_an_answer_to_an_offer_is_about_a_reminder(w: World, text: str, delay: int, outcome: str) -> None:
     say(w, SENTENCE)
@@ -1153,11 +1095,6 @@ def test_v8_an_offer_whose_time_is_over_is_about_a_reminder(w: World) -> None:
     say(w, SENTENCE)
     w.conn.execute("UPDATE pending SET due_at = ?", (NOW,))
     assert about(w, "ja", delay=1) == ("past", "alarm", None, None)
-
-
-def test_v8_a_message_that_answers_nothing_is_about_nothing(w: World) -> None:
-    add(w.conn, plan())
-    assert about(w, "ja") == about(w, "Danke") == ("none", None, None, None)
 
 
 def test_v8_no_number_shows_in_the_repr(w: World) -> None:

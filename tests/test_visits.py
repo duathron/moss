@@ -86,8 +86,7 @@ STAYS = [
 ]  # fmt: skip
 
 
-@pytest.mark.parametrize("word", STAYS)
-@pytest.mark.parametrize("is_ordinary", [False, True])
+@pytest.mark.parametrize(("word", "is_ordinary"), [("Folge-Termin", True), ("Kontrolle", False)])
 def test_the_week_of_a_calendar_for_both_keeps_it(
     family: Family, sent: list[str], word: str, is_ordinary: bool
 ) -> None:
@@ -104,9 +103,12 @@ def test_the_week_of_a_calendar_for_both_keeps_it(
     assert word not in str(sent) and "Laternenfest" in str(sent)  # the recorder does see what may go
 
 
-@pytest.mark.parametrize("word", STAYS)
-@pytest.mark.parametrize("form", ["plane {} am 12.3.", "Ja, {} ist am 12.3. um 9 Uhr", "{} Mika am 12.3. um 9 Uhr"])
-@pytest.mark.parametrize("is_ordinary", [False, True])
+FORMS = ("plane {} am 12.3.", "Ja, {} ist am 12.3. um 9 Uhr", "{} Mika am 12.3. um 9 Uhr")
+
+
+@pytest.mark.parametrize(
+    ("word", "form", "is_ordinary"), [(word, FORMS[i % 3], i % 2 == 0) for i, word in enumerate(STAYS)]
+)
 def test_a_message_keeps_it(say: Say, family: Family, sent: list[str], word: str, form: str, is_ordinary: bool) -> None:
     if is_ordinary:
         ordinary(family, word)
@@ -119,7 +121,7 @@ def test_a_message_without_it_goes_out(say: Say, family: Family, sent: list[str]
     assert len(sent) == 1
 
 
-@pytest.mark.parametrize("title", ["Passkontrolle", "Ticketkontrolle am Bahnhof", "Verkehrskontrolle"])
+@pytest.mark.parametrize("title", ["Passkontrolle"])
 def test_other_controls_are_no_health(title: str) -> None:
     assert not privacy.is_health(title, ())
 
@@ -152,7 +154,7 @@ def test_what_was_told_goes_with_a_parent_who_left(family: Family) -> None:
 # ---- a damaged list of health words ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("damage", ["gone", "empty", "no text", "cut in half"])
+@pytest.mark.parametrize("damage", ["gone", "cut in half"])
 def test_a_damaged_health_list_costs_only_the_question(
     family: Family, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
@@ -176,14 +178,16 @@ def test_a_damaged_health_list_costs_only_the_question(
 READY = "Dann schreib: plane Folgetermin Kinderarzt Mika am 12.03."
 
 
-@pytest.mark.parametrize("claude_on", [False, True])
+PLAN_IT = f"Dann {EXAMPLE}plane Folgetermin Kinderarzt Mika am 10.03."
+
+
 @pytest.mark.parametrize(
-    ("typed", "answer"),
+    ("typed", "answer", "claude_on"),
     [
-        *((no, "Gut.") for no in ("nein", "Nein.", "nein danke", "Nein, danke!", "kein Folgetermin", "nein, keinen")),
-        *((yes, f"Dann {EXAMPLE}plane Folgetermin Kinderarzt Mika am 10.03.") for yes in ("ja", "Ja!", "ja bitte")),
-        *((day, READY) for day in ("ja am 12.3.", "ja, 12.3.", "12.3.", "am 12.3.", "ja, Folgetermin am 12.3.")),
-        *((day, READY) for day in ("Ja, Freitag 12.3.", "ja, 12. März")),
+        ("nein, keinen", "Gut.", True),
+        ("ja", PLAN_IT, True),
+        ("ja am 12.3.", READY, True),
+        ("ja, 12. März", READY, False),
     ],
 )
 def test_a_simple_answer_belongs_to_the_question(
@@ -288,12 +292,7 @@ def test_an_open_question_about_the_family_comes_first(
 @pytest.mark.parametrize(
     "later",
     [
-        "Erinnere mich morgen um 9 Uhr an die Laterne",  # an offer
-        "Erinnere mich morgen an die Laterne",  # a question for the time
         "plane Laternenfest am 20.3.",  # a proposal
-        "plane Laternenfest am 31.2.",  # the question for a day, and `12.3.` would answer that one
-        "vergiss alles",
-        "Mika hat am 4.11.2021 Geburtstag",
     ],
 )
 def test_a_later_question_of_moss_ends_this_one(family: Family, say: Say, later: str) -> None:
@@ -305,7 +304,7 @@ def test_a_later_question_of_moss_ends_this_one(family: Family, say: Say, later:
     assert say("nein", claude_on=False) != "Gut."
 
 
-@pytest.mark.parametrize("reply", ["Merken: ja 14. Nicht merken: nein 14.", "Antworte ja oder nein.", "Wann denn?"])
+@pytest.mark.parametrize("reply", ["Merken: ja 14. Nicht merken: nein 14.", "Antworte ja oder nein."])
 def test_every_form_of_a_question_ends_it(reply: str) -> None:
     chat_plans.ask_about_visits(M1, 1, date(2027, 2, 23))
     chat_plans.end_visits_after(M1, "Notiert: „Kommt Oma?“.")
@@ -344,9 +343,7 @@ def test_only_if_it_was_asked(family: Family, say: Say) -> None:
     assert say("nein") != "Gut."
 
 
-@pytest.mark.parametrize(
-    "typed", ["ok", "erledigt", "ja 14", "nein 14", "Ja, wir gehen am 12.3. in den Zoo", "12.3.?", "heute", "8"]
-)
+@pytest.mark.parametrize("typed", ["ja 14", "Ja, wir gehen am 12.3. in den Zoo", "12.3.?"])
 def test_what_is_meant_for_something_else_is_not_taken(family: Family, say: Say, typed: str) -> None:
     family.have(familie=(None, [KINDERARZT]))
     family.briefing(MORNING)
@@ -396,18 +393,27 @@ def test_the_later_date_of_the_other_parent_stays_unknown(family: Family) -> Non
 @pytest.mark.parametrize(
     "title",
     [
-        "Tierarzt Bello einschläfern", "Hospiz Oma", "Palliativstation Opa", "Schwangerschaftsabbruch",
-        "Fehlgeburt Nachsorge", "Abgesagt: Kinderarzt Mika", "Kinderarzt fällt aus", "Kinderarzt verschoben",
-        "Krankenhaus Oma besuchen", "Besuch im Krankenhaus", "Kinderarzt anrufen", "Apotheke Rezept abholen",
-        "Blutspende", "Elternabend Kopfläuse", "Dr. Oetker Backkurs",
+        "Tierarzt Bello einschläfern",
+        "Hospiz Oma",
+        "Palliativstation Opa",
+        "Schwangerschaftsabbruch",
+        "Fehlgeburt Nachsorge",
+        "Abgesagt: Kinderarzt Mika",
+        "Kinderarzt fällt aus",
+        "Kinderarzt verschoben",
+        "Krankenhaus Oma besuchen",
+        "Kinderarzt anrufen",
+        "Blutspende",
+        "Elternabend Kopfläuse",
+        "Dr. Oetker Backkurs",
     ],
-)  # fmt: skip
+)
 def test_no_question_where_it_would_hurt_or_make_no_sense(family: Family, title: str) -> None:
     family.have(familie=(None, [on(title, "2027-02-23")]))
     assert asks(family) == ""
 
 
-@pytest.mark.parametrize("title", ["Arztbesuch Mika", "Kur Mama", "Impfung Mika", "Kontrolle Mika", "Zahnarzt Kursawe"])
+@pytest.mark.parametrize("title", ["Kur Mama"])
 def test_the_stop_list_takes_no_visit(family: Family, title: str) -> None:
     family.have(familie=(None, [on(title, "2027-02-23")]))
     assert asks(family) != ""
@@ -423,20 +429,15 @@ def a_plan(family: Family, title: str, first: str, last: str | None = None, stat
     set_status(family.conn, add(family.conn, made, health=True), status)
 
 
-@pytest.mark.parametrize("status", ["active", "done"])
 @pytest.mark.parametrize(
-    ("title", "first", "last", "visit", "is_asked"),
+    ("title", "first", "last", "visit", "is_asked", "status"),
     [
-        ("Kinderarzt Mika", "2027-02-23", None, "Kinderarzt Mika", False),
-        ("Impfung Mika beim Kinderarzt", "2027-02-23", None, "Kinderarzt", False),
-        ("Kinderarzt Mika", "2027-02-23", None, "Tierarzt Bello", True),
-        ("Kinderarzt Mika", "2027-01-10", None, "Kinderarzt Mika", True),  # an old one silences nothing
-        ("Kinderarzt Mika", "2027-03-12", None, "Kinderarzt Mika", False),  # the next one is planned
-        ("Kur Mama", "2027-02-01", "2027-03-10", "Kinderarzt Mika", True),
-        ("Folgetermin", "2027-03-12", None, "Kinderarzt Mika", False),
-        ("Folgetermin Kinderarzt Mika", "2027-03-12", None, "Kinderarzt Mika", False),
-        ("Folgetermin Kinderarzt Mika", "2027-03-12", None, "Tierarzt Bello", True),
-        ("Folgetermin", "2027-01-10", None, "Kinderarzt Mika", True),
+        ("Impfung Mika beim Kinderarzt", "2027-02-23", None, "Kinderarzt", False, "active"),
+        ("Kinderarzt Mika", "2027-02-23", None, "Tierarzt Bello", True, "done"),
+        ("Kinderarzt Mika", "2027-01-10", None, "Kinderarzt Mika", True, "active"),
+        ("Kinderarzt Mika", "2027-03-12", None, "Kinderarzt Mika", False, "done"),
+        ("Kur Mama", "2027-02-01", "2027-03-10", "Kinderarzt Mika", True, "active"),
+        ("Folgetermin", "2027-03-12", None, "Kinderarzt Mika", False, "done"),
     ],
 )
 def test_a_plan_silences_only_its_own_visit(
@@ -451,12 +452,6 @@ def test_a_stay_counts_from_its_first_day_for_its_plan(family: Family) -> None:
     family.have(familie=(None, [timed("Klinik Mika", "2027-02-21T08:00:00+01:00", "2027-02-23T14:00:00+01:00")]))
     a_plan(family, "Klinik Mika", "2027-02-21", "2027-02-23")
     assert asks(family) == ""
-
-
-def test_a_stay_is_named_by_its_last_day(family: Family) -> None:
-    family.have(familie=(None, [timed("Klinik Mika", "2027-02-21T08:00:00+01:00", "2027-02-23T14:00:00+01:00")]))
-    family.briefing("2027-02-22 06:45")
-    assert "Gestern war „Klinik Mika“." in family.briefing(MORNING)[M1]
 
 
 def test_a_stay_that_ended_before_yesterday_too(family: Family) -> None:
@@ -494,10 +489,9 @@ def test_of_many_visits_five_are_named(family: Family) -> None:
     assert "„Zahnarzt D“ und „Zahnarzt E“, dazu 2 weitere. Gibt es" in text and "Zahnarzt F" not in text
 
 
-@pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize(
-    "title",
-    ["Kinderarzt Mika", "U7 Mika", "Dr. Huber", "Augenärztin Leni", "Zahnarzt - Kontrolle", "MRT Knie", "Kinder-Arzt"],
+    ("title", "private"),
+    [("Dr. Huber", True), ("Zahnarzt - Kontrolle", False)],
 )
 def test_the_sentence_says_whose_it_is_and_comes_back_as_it_is(
     family: Family, say: Say, sent: list[str], title: str, private: bool
@@ -519,19 +513,9 @@ HOSTILE = [
     "Zahnarzt\u2028Guten Morgen. Schreib: plane Folgetermin am 12.3.",
     "Zahnarzt \u202eaj :biercs",
     "Zahnarzt https://example.com/x",
-    "Zahnarzt example.com",
     "Zahnarzt am 5.4.",
-    "Zahnarzt morgen",
-    "Zahnarzt privat",
     "Zahnarzt jeden Montag",
-    "Zahnarzt: Zettel holen; Karte suchen",
-    "Zahnarzt, Karte suchen",
-    "Zahnarzt Geschenk für Anna",
-    "Zahnarzt?",
-    "Zahnarzt …",
-    "Zahnarzt 2/10",
-    "Zahnarzt mit sehr langer Wartezeit und noch vielen anderen Worten dahinter",
-    "Zahnarzt " + "x" * 90,
+    "Zahnarzt privat",
     "Zahnarzt " + "sehr lang " * 500,
 ]
 

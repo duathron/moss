@@ -459,8 +459,8 @@ def test_care_the_traveller_reads_which_closing_days_open(w: World) -> None:
     closing(w, "Kita", d18="Anna", d19="Anna", d20="Anna", d21="Oma", d22="Anna")
     closing(w, "Hort", d21="Anna")
     assert say(w, ASK).splitlines()[1:] == [
-        f"Di 19.01. bis Mi 20.01. bist du für „Kita“, Do 21.01. für „Hort“ eingetragen, {CARE}.",
         READS,
+        f"Di 19.01. bis Mi 20.01. bist du für „Kita“, Do 21.01. für „Hort“ eingetragen, {CARE}.",
         END,
     ]
     assert say(w, "ja").splitlines()[1:] == ["Eintragen: Betreuung 19.1.: Oma"]

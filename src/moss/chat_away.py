@@ -232,12 +232,12 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
     ]
     lines += [f"{heading}: {'; '.join(found)}" for heading, found in named_parts if found]
     lines += overdue(sorted_.late)
-    care = chat_care.leaves_open(conn, member_id, Absence(0, member_id, first, last, None, False), today)
-    lines += [] if care is None else [care]
     if other is not None:
         if sorted_.offers:
             lines.append(f"Bis {he} annimmt, bleibt es deins.")
         lines.append(_who_reads(conn, member_id, other, first, last, now))
+    care = chat_care.leaves_open(conn, member_id, Absence(0, member_id, first, last, None, False), today)
+    lines += [] if care is None else [care]
     journey = Journey(first, last, tuple(sorted_.moves), tuple(sorted_.offers))
     if not confirm.gather(conn, member_id, Gathered("away", journey), now):
         raise RuntimeError("nothing to ask about")

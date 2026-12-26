@@ -718,7 +718,7 @@ def respond(
             word = answered.outcome == "dropped" and answered.about == "word"
             # nobody has asked for the offer to keep a thought, so a message moss has understood needs no word about it
             kept = confirm.thoughts_asked_about(conn, member_id)  # with those of before, or only new ones
-            is_kept = bool(turn.was.thoughts) and {*turn.was.thoughts} <= {*kept}
+            is_kept = turn.was.empties_head and {*turn.was.thoughts} <= {*kept}
             is_passed_over = answered.lost == "thoughts" and ((was_offered and not turn.is_unread) or is_kept)
             if not is_passed_over and (answered.lost != "activate" or not (claimed or word)):
                 # the command may have changed something: "Nichts geändert." above its reply would be wrong

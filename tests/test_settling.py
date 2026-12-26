@@ -504,8 +504,9 @@ def test_what_is_on_their_mind_never_goes_to_claude(fresh: Callable[[], Home]) -
     long = f"Turnbeutel flicken, {boss}, Geschenk suchen"
     for minutes in (25, 11, 8 * 60):
         assert "„Geschenk suchen“" in told((minutes, long))
-    assert "„Turnbeutel“, „Streit mit der Chefin klären“, „Müll rausbringen“" in told(
-        (1, "Turnbeutel"), (2, boss), (3, "Müll rausbringen")
+    said = told((1, "Turnbeutel"), (2, boss), (3, "Müll rausbringen"))
+    assert said.startswith(
+        "Das ist alles neu für mich: „Turnbeutel“, „Streit mit der Chefin klären“, „Müll rausbringen“"
     )
     assert new in told((1, "Turnbeutel"), (2, "ja"), (3, boss))
     assert new in told((1, "Turnbeutel"), (2, "nein"), (3, boss))

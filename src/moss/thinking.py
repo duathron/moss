@@ -27,12 +27,12 @@ from datetime import date, datetime, timedelta
 from string import ascii_lowercase
 from typing import Any, Final, Literal
 
-from moss import auth, claude, family, last_time, leakcheck, memory, privacy, scheduler
+from moss import auth, claude, family, keep, last_time, leakcheck, memory, privacy, scheduler
 from moss.memory import Entry, Fact, Plan, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, weitblick, wochenausblick
-from moss.store import person_of
+from moss.store import CALENDAR_AHEAD, person_of
 from moss.visible import is_visible, plain
 from moss.words import is_known
 
@@ -2798,10 +2798,23 @@ def _leftover(conn: sqlite3.Connection, pick: Pick, reason: Reason, names: Seque
 def _views(conn: sqlite3.Connection, now: int) -> dict[Viewer, dict[int, Known]]:
     """What both parents and what each member can read, the plans under numbers no text has."""
     members = [row[0] for row in conn.execute("SELECT id FROM member ORDER BY id")]
-    return {
-        viewer: {-1000 - entry.id: known for entry, known in _plans(conn, viewer, now)}
-        for viewer in (memory.SHARED, *members)
-    }
+    return {viewer: _view(conn, viewer, now) for viewer in (memory.SHARED, *members)}
+
+
+def _view(conn: sqlite3.Connection, viewer: Viewer, now: int) -> dict[int, Known]:
+    """A plan whose date has moved in a calendar of this viewer stands there a second time, on its new day. As long as
+    nobody knows that day, every date with its title counts."""
+    today = _today(now)
+    plans = {entry.id: known for entry, known in _plans(conn, viewer, now)}
+    found = {-1000 - n: known for n, known in plans.items()}
+    for n, moved in keep.moved(conn, viewer, today).items():
+        known = plans[n]
+        if moved.new_on is not None:
+            last = None if known.last_day is None else moved.new_on + (known.last_day - known.day)
+            found[-2_000_000 - n] = replace(known, day=moved.new_on, last_day=last)
+        elif moved.state == "unclear":
+            found[-2_000_000 - n] = replace(known, day=today, last_day=today + CALENDAR_AHEAD)
+    return found
 
 
 def _is_planned(pick: Pick, known: Mapping[int, Known], names: Sequence[Name]) -> bool:

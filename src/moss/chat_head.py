@@ -7,6 +7,7 @@
 - What moss does not have becomes a thought, after a yes to all of it. Nothing here goes to Claude but `plane 57 ...`
   with a day, which is an order like every other `plane`. The thought goes after the yes to a plan with its
   words.
+- A thought that waits for a word ("Beim nächsten Schwimmen: ...") is told by `chat_next`, never in the block here.
 - The commands with a number are only ours if it is a thought that this person may see. Every other number goes on.
 - moss names what it has found and never says that everything is done.
 """
@@ -52,6 +53,7 @@ WHICH_DAY_TEXT: Final = "An welchem Tag? Schreib: plane {n} am …"
 BECOMES_TEXT: Final = "Mit dem Ja wird aus dem Gedanken {n} dieses Vorhaben."
 NOT_ALL_TEXT: Final = "{n} bleibt als Gedanke stehen, weil nicht alles davon im Vorschlag steht."
 STAYS_TEXT: Final = "{n} bleibt als Gedanke bei euch beiden stehen."
+NO_MONTH_TEXT: Final = "{n} wartet auf {word}, nicht auf einen Monat. {nothing}"
 NO_THOUGHTS_TEXT: Final = "Gerade habe ich keinen Gedanken. Neue: Kopf leeren: …"
 SUNDAY_TEXT: Final = "Sonntags stehen höchstens 5 Gedanken im Wochenbriefing, alle zeigt: zeig Gedanken."
 LET_GO_ONE: Final = "Ich spreche es nicht mehr an, es bleibt unter Was weißt du über Gedanken?"
@@ -201,11 +203,23 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
 
 
 def _sleeps(thought: Thought) -> bool:
-    """Let go, or a point of the far view that nobody has kept: it does not come back by itself."""
+    """Let go, or a point of the far view that nobody has kept: it does not come back by itself. One that waits for a
+    word is told once, or each time."""
+    if thought.word is not None:
+        return thought.told > 0 and not thought.is_always
     return thought.state == "offered" or thought.told > TIMES_TOLD
 
 
+def at_word(thought: Thought) -> str:
+    """ "beim nächsten „Schwimmen“", or nothing if it waits for no word."""
+    if thought.word is None:
+        return ""
+    return f"{'jedes Mal bei' if thought.is_always else 'beim nächsten'} {quote(thought.word)}"
+
+
 def _state(thought: Thought) -> str:
+    if thought.word is not None:
+        return ", schon genannt" if _sleeps(thought) else ""
     if thought.state == "offered":
         return ", noch nicht festgehalten"
     return ", losgelassen" if thought.told > TIMES_TOLD else ""
@@ -304,8 +318,9 @@ def _show(thought: Thought, today: date, line: str) -> str:
     n, lines = thought.number, [line]
     if thought.month is not None and thought.month > today:
         lines.append(f"Ich spreche es {_in_month(thought.month, today)} wieder an.")
-    share = "" if thought.is_shared else f" Teilen: gemeinsam {n}."
-    lines.append(f"Aufheben: behalte {n}.{share} Planen: plane {n} am … Weg damit: Vergiss {n}.")
+    keeps = [] if thought.word is not None and not _sleeps(thought) else [f"Aufheben: behalte {n}."]
+    share = [] if thought.is_shared else [f"Teilen: gemeinsam {n}."]
+    lines.append(" ".join([*keeps, *share, f"Planen: plane {n} am … Weg damit: Vergiss {n}."]))
     return "\n".join(lines)
 
 
@@ -314,7 +329,8 @@ def _share(conn: sqlite3.Connection, member_id: int, thoughts: Sequence[Thought]
     for one in thoughts:
         name = f"{one.number} {quote(one.text)}"
         if keep.share_thought(conn, member_id, one.number):
-            lines.append(f"Geteilt: {name}. Das lest ihr jetzt beide.")
+            word = f", {at_word(one)}" if one.word is not None else ""  # the other parent reads it too from now on
+            lines.append(f"Geteilt: {name}{word}. Das lest ihr jetzt beide.")
         else:
             lines.append(f"{name} könnt ihr schon beide lesen.")
     return "\n".join(lines)
@@ -367,13 +383,20 @@ def _keep(conn: sqlite3.Connection, member_id: int, thoughts: Sequence[Thought],
     month = _month(tail, today) if words else None
     if words and month is None:  # "behalte 3 Eier" is a sentence like every other
         is_ours = words[0] in _BEFORE_A_MONTH or words[0] in _MONTHS
-        return WHICH_MONTH_TEXT.format(n=thoughts[0].number) if is_ours else None
+        if not is_ours:
+            return None
+    waiting = next((one for one in thoughts if one.word is not None), None)
+    if words and waiting is not None and waiting.word is not None:
+        return NO_MONTH_TEXT.format(n=waiting.number, word=quote(waiting.word), nothing=chat_plans.NOTHING_CHANGED)
+    if words and month is None:
+        return WHICH_MONTH_TEXT.format(n=thoughts[0].number)
     when = []
     for one in thoughts:
         # a point of the far view brings its own month
         until = month or (one.month if one.month is not None and one.month > today else None)
         keep.keep_thought(conn, member_id, one.number, until)
-        when.append("im nächsten Wochenbriefing" if until is None else _in_month(until, today))
+        soon = at_word(one) or "im nächsten Wochenbriefing"
+        when.append(soon if until is None else _in_month(until, today))
     if len(thoughts) == 1:
         return f"Gut, ich spreche es {when[0]} wieder an."
     said = ", ".join(f"{one.number} {at}" for one, at in zip(thoughts, when, strict=True))
@@ -531,7 +554,9 @@ def claim(
     _settle(conn, member_id, now)  # the yes was a message before this one
     text = chat_plans._start(text)
     if _ALL_THOUGHTS.fullmatch(" ".join(text.split()).rstrip(" .!?")):
-        return "\n".join(_line(one) + _state(one) for one in keep.thoughts(conn, member_id)) or NO_THOUGHTS_TEXT
+        thoughts = keep.thoughts(conn, member_id)
+        named = (", ".join(filter(None, (_line(one), at_word(one)))) + _state(one) for one in thoughts)
+        return "\n".join(named) or NO_THOUGHTS_TEXT
     emptied = _EMPTY_HEAD.fullmatch(text)
     if emptied is not None:
         return _empty_head(conn, member_id, emptied[1], now)
@@ -550,7 +575,8 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     awake = [
         one
         for one in thoughts
-        if one.state == "kept" and one.number not in planned and (one.month is None or one.month <= sunday)
+        if one.state == "kept" and one.word is None and one.number not in planned
+        if one.month is None or one.month <= sunday
     ]
     due, over = [one for one in awake if one.told < TIMES_TOLD], [one for one in awake if one.told == TIMES_TOLD]
     let_go, closing = _closing(over)
@@ -573,11 +599,11 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     return Part(heading, tuple(lines), closing, sent=sent)
 
 
-def _line(thought: Thought) -> str:
+def _line(thought: Thought, most: int = _LONG_TITLE) -> str:
     whose = ", nur für dich" if not thought.is_shared else ""
     if thought.is_shared and not thought.is_own and thought.origin == "parent":
         whose = ", vom anderen Elternteil"
-    return f"{thought.number} {_short(thought.text, _LONG_TITLE)}{whose}"
+    return f"{thought.number} {_short(thought.text, most)}{whose}"
 
 
 def _closing(over: Sequence[Thought]) -> tuple[list[int], str | None]:

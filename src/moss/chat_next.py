@@ -173,9 +173,8 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
     lines = [Line(f"Zu {_title(on.title)} heute: {chat_head._line(one, MOST_CHARS)}", one.number) for on, one in shown]
     if more > 0:
         lines.append(Line(f"und {more} weitere, alle zeigt: zeig Gedanken"))
-    always = {one.number for _, one in hits if one.is_always}
 
     def sent(told: tuple[int, ...]) -> None:
-        keep.told(conn, member_id, (n for n in told if n not in always), today)
+        keep.told(conn, member_id, told, today)
 
     return Part(None, tuple(lines), sends=True, sent=sent)

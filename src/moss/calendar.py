@@ -191,21 +191,13 @@ def _spans(rows: Iterable[AppointmentRow], today: date) -> dict[str, set[Span]]:
 def _plans_of(conn: sqlite3.Connection, one: store.Calendar) -> dict[int, Plan]:
     """The running plans that somebody who reads this calendar may see. A check-up has a time span and no date.
 
-    A plan that extends another one goes with it. Only a private one beside a plan for both has a line of its own: who
-    takes the plan for both along must not learn of it.
+    Also what extends a plan: `keep.moved` leaves it out as long as the plan itself has moved.
     """
     readers = [one.member_id]
     if one.member_id is None:
         readers = [number for (number,) in conn.execute("SELECT id FROM member WHERE active = 1")]
     seen = {e.id: e for reader in readers if reader for e in memory.entries(conn, reader, "plan", "active")}
-    found = {}
-    for number, entry in seen.items():
-        link = memory.marker(conn, f"extends-{number}")
-        first = None if link is None else seen.get(int(link))
-        goes_with_it = first is not None and first.private == entry.private
-        if isinstance(entry.content, Plan) and entry.content.kind != "checkup" and not goes_with_it:
-            found[number] = entry.content
-    return found
+    return {n: e.content for n, e in seen.items() if isinstance(e.content, Plan) and e.content.kind != "checkup"}
 
 
 def _what_happened(

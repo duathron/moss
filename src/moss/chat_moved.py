@@ -20,7 +20,6 @@ from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
 from moss.cli_text import quote
-from moss.keep import Moved
 from moss.memory import Entry, Plan, Step
 from moss.scheduler import TZ
 
@@ -39,11 +38,6 @@ class _Taken(NamedTuple):
     entry: Entry
     plan: Plan
     steps: tuple[Step, ...]
-
-
-def _value(moved: Moved) -> str:
-    """Of the mark that a parent has read this."""
-    return "0" if moved.new_on is None else moved.new_on.isoformat()
 
 
 def _short(text: str, most: int) -> str:
@@ -71,25 +65,12 @@ def _deadlines(group: Sequence[_Taken]) -> list[Step]:
 # ---- what moss says ----------------------------------------------------------------------------------------------
 
 
-def _lines(conn: sqlite3.Connection, member_id: int, number: int, moved: Moved, today: date) -> list[str]:
-    """Each of them is short enough for a weekly briefing, with its command."""
+def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, today: date) -> list[str]:
+    """Each of them is short enough for a weekly briefing, with its command. `text`: from `chat_plans.moved_texts`."""
     group = _group(conn, member_id, number)
-    entry, plan, _ = group[0]
-    old, by_day = day_words(moved.old_on, today), f"nimm {number} mit auf …"
-    # only this parent sees the calendar, and after the command the other one reads the day
-    is_news = not entry.private and keep.moved(conn, memory.SHARED, today).get(number) != moved
-    if moved.new_on is not None:
-        rest = f": Der Termin liegt jetzt am {day_words(moved.new_on, today)} statt am {old.removesuffix('.')}."
-        rest += f"{' Den neuen Tag lest ihr dann beide.' if is_news else ''} Alles mitnehmen: nimm {number} mit"
-    elif moved.state == "gone":
-        rest = f" ({old}) steht nicht mehr im Kalender. Gilt es noch? Wenn nicht: Vergiss {number}. "
-        rest += f"Neuer Tag{', ihr lest ihn dann beide' if is_news else ''}: {by_day}"
-    else:
-        rest = f" steht nicht mehr am {old} im Kalender, den neuen Tag kann ich nicht sicher zuordnen. "
-        rest += f"Schreib ihn{', ihr lest ihn dann beide' if is_news else ''}: {by_day}"
-    room = MOST_CHARS - len(f"{number} „“{rest}")
-    lines = [f"{number} {_short(plan.title, min(_TITLE, room))}{rest}"]
-    if moved.new_on is not None and (fixed := _deadlines(group)):
+    room = MOST_CHARS - len(f"{number} „“: {text}")
+    lines = [f"{number} {_short(group[0].plan.title, min(_TITLE, room))}: {text}"]
+    if text.endswith(" mit") and (fixed := _deadlines(group)):  # the new day is known
         named = [f"{step.id} {_short(step.text, _STEP)} ({day_words(step.due_on, today)})" for step in fixed]
         more = f" und {len(named) - _DEADLINES} weitere" if len(named) > _DEADLINES else ""
         lines.append(f"Fristen bleiben stehen: {', '.join(named[:_DEADLINES])}{more}")
@@ -97,16 +78,17 @@ def _lines(conn: sqlite3.Connection, member_id: int, number: int, moved: Moved, 
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    read = memory.marks(conn, member_id, "moved")
-    news = {n: one for n, one in keep.moved(conn, member_id, today).items() if read.get(n) != _value(one)}
+    read, texts = memory.marks(conn, member_id, "moved"), chat_plans.moved_texts(conn, member_id, today)
+    moved = keep.moved(conn, member_id, today)
+    news = [number for number, (mark, _) in texts.items() if read.get(number) != mark]
     lines = list[Line]()
-    for number in sorted(news, key=lambda n: (news[n].new_on or news[n].old_on, n))[:MOST_PLANS]:
-        *most, last = _lines(conn, member_id, number, news[number], today)
+    for number in sorted(news, key=lambda n: (moved[n].new_on or moved[n].old_on, n))[:MOST_PLANS]:
+        *most, last = _lines(conn, member_id, number, texts[number][1], today)
         lines += [*map(Line, most), Line(last, number)]  # noted as read only if all of it had room
 
     def sent(shown: tuple[int, ...]) -> None:
         for number in shown:
-            memory.set_marker(conn, f"moved-{member_id}-{number}", _value(news[number]))
+            memory.set_marker(conn, f"moved-{member_id}-{number}", texts[number][0])
 
     return Part(None, tuple(lines), sent=sent) if lines else None
 
@@ -157,11 +139,12 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
             return f"Meinst du heute oder in einer Woche? Schreib: {first} oder {second}"
         why = "Diesen Tag kann ich nicht nehmen: Er ist vorbei, oder ich lese ihn nicht."
         return f"{why} Schreib den Tag dahinter: nimm {number} mit auf …"
-    if moved.new_on is not None and memory.marks(conn, member_id, "moved").get(number) == _value(moved):
+    mark, text = chat_plans.moved_texts(conn, member_id, today)[number]
+    if moved.new_on is not None and memory.marks(conn, member_id, "moved").get(number) == mark:
         return _take(conn, member_id, number, moved.new_on, now)
     # this parent has not read that day yet, or there is none: the same command works once they have
-    memory.set_marker(conn, f"moved-{member_id}-{number}", _value(moved))
-    return "\n".join(["Noch hat sich nichts geändert.", *_lines(conn, member_id, number, moved, today)])
+    memory.set_marker(conn, f"moved-{member_id}-{number}", mark)
+    return "\n".join(["Noch hat sich nichts geändert.", *_lines(conn, member_id, number, text, today)])
 
 
 def claim(

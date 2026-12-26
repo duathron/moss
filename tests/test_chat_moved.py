@@ -16,7 +16,7 @@ from llm_world import ScriptedClaude, make_engine
 from memory_world import active, person, plan, step
 from test_calendar import Event, Family, on, whole
 
-from moss import calendar, chat, lookahead, memory, thinking
+from moss import calendar, chat, keep, lookahead, memory, thinking
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.google import CalendarError
@@ -122,20 +122,22 @@ def test_a_week_later_is_no_new_thing_and_stands_once_in_the_week_of_each_parent
     )
     assert MOVED in text[M2]
     assert not any("nimm " in one for one in home.week("2027-02-21 18:00").values())
+    assert f"Alles mitnehmen: nimm {n} mit" in home.say(f"verschiebe {n} auf 27.2.")
     assert home.days(n) == ["02-20", "02-19", "02-16", "02-15"]  # nobody has said yes
 
 
 def test_the_command_takes_suggestions_and_extensions_and_leaves_deadlines(home: Home) -> None:
     n = party(home.conn)
     more, other = extend(home.conn, n), party(home.conn, "Theater", occasion="Theater")
-    home.first(familie=(None, [on(PARTY, OLD)]))
-    home.then(familie=[on(PARTY, NEW)])
+    over = on(PARTY, "2027-02-08")  # by the second reading it is over and counts no more
+    home.first(familie=(None, [over, on(PARTY, OLD)]))
+    home.then(familie=[over, on(PARTY, NEW)])
     assert home.week()[M1].count("nimm ") == 1  # the extension has no line of its own
     cake, letters, hall = (one.id for one in home.plan(n).steps)
     [music] = (one.id for one in home.plan(more).steps)
     assert home.say(f"nimm {n} mit") == (
-        f"„{PARTY}“ ist jetzt am Sa 27.02. Mitgenommen: {letters} (Di 23.02.), {music} (Do 25.02.), {cake} (Fr 26.02.). "
-        f"Fristen stehen noch: {hall} „Halle bezahlen“ (Mo 15.02.). Ändern: verschiebe {hall} auf …"
+        f"„{PARTY}“ ist jetzt am Sa 27.02. Mitgenommen: {letters} (Di 23.02.), {music} (Do 25.02.), "
+        f"{cake} (Fr 26.02.). Fristen stehen noch: {hall} „Halle bezahlen“ (Mo 15.02.). Ändern: verschiebe {hall} auf …"
     )
     assert (home.days(n), home.days(more)) == (["02-27", "02-26", "02-23", "02-15"], ["02-27", "02-25"])
     assert home.days(other) == ["02-20", "02-19", "02-16", "02-15"]
@@ -227,15 +229,18 @@ def test_moved_forward_no_step_lies_before_today(home: Home) -> None:
         ([on(PARTY, OLD), on(PARTY, "2027-02-13"), on(PARTY, NEW)], [on(PARTY, "2027-02-13"), on(PARTY, NEW)]),
         ([on(PARTY, OLD)], [on(PARTY, NEW), on(PARTY, LATER)]),
         ([on(PARTY, OLD)], [whole(PARTY, NEW, "2027-03-01")]),
+        ([whole(PARTY, "2027-02-19", "2027-02-21")], [whole(PARTY, "2027-02-26", "2027-02-28")]),
         ([on(PARTY, OLD)], [on(PARTY, "2028-08-10")]),  # so far moss had never read: it may have been there before
     ],
-    ids=["series", "two", "longer", "far"],
+    ids=["series", "two", "longer", "other first day", "far"],
 )
 def test_without_one_clear_new_day_moss_asks(home: Home, before: list[Event], after: list[Event]) -> None:
     n = party(home.conn)
     home.first(familie=(None, before))
     home.then(familie=after)
-    said = f"{n} „{PARTY}“ steht nicht mehr am Sa 20.02. im Kalender, den neuen Tag kann ich nicht sicher zuordnen. "
+    home.then("2027-02-10 13:00")  # reading the same again makes nothing clearer
+    said = f"{n} „{PARTY}“: Der Termin steht nicht mehr am Sa 20.02. im Kalender, "
+    said += "den neuen Tag kann ich nicht sicher zuordnen. "
     assert f"{said}Schreib ihn: nimm {n} mit auf …" in home.week("2027-02-10 18:00")[M1] + home.week()[M1]
     assert offered(home) == set()  # none of these dates is a new thing
     home.say(f"nimm {n} mit")
@@ -250,7 +255,7 @@ def test_two_calendars_with_two_new_days_are_unclear(home: Home) -> None:
     home.first(anna=(M1, [on(PARTY, OLD)]), familie=(None, [on(PARTY, OLD)]))
     home.then(anna=[on(PARTY, NEW)], familie=[on(PARTY, LATER)])
     week = home.week()
-    assert f"Schreib ihn, ihr lest ihn dann beide: nimm {n} mit auf …" in week[M1]
+    assert f"Schreib ihn: nimm {n} mit auf …" in week[M1]
     assert "liegt jetzt am Sa 06.03. statt" in week[M2]  # who sees only one of them reads that one
 
 
@@ -259,7 +264,8 @@ def test_gone_asks_whether_it_still_counts_and_back_is_silent(home: Home) -> Non
     home.first(familie=(None, [on(PARTY, OLD)]))
     home.then(familie=[])
     text = home.week()[M1]
-    question = f"{n} „{PARTY}“ (Sa 20.02.) steht nicht mehr im Kalender. Gilt es noch? Wenn nicht: Vergiss {n}. "
+    question = f"{n} „{PARTY}“: Der Termin am Sa 20.02. steht nicht mehr im Kalender. Gilt er noch? "
+    question += f"Wenn nicht: Vergiss {n}. "
     assert f"{question}Neuer Tag: nimm {n} mit auf …" in text and "Fristen" not in text
     asked = home.say(f"nimm {n} mit auf Sonntag")
     assert (
@@ -268,9 +274,11 @@ def test_gone_asks_whether_it_still_counts_and_back_is_silent(home: Home) -> Non
     assert home.say(f"nimm {n} mit auf 1.2.2020").endswith(f"Schreib den Tag dahinter: nimm {n} mit auf …")
     home.then("2027-02-15 12:00", familie=[on(PARTY, OLD)])
     assert "keinen verlegten Termin" in home.say(f"nimm {n} mit auf 27.2.")
+    assert keep.moved_in(home.conn, 1) == {}
     home.then("2027-02-16 12:00", familie=[])
-    home.say(f"nimm {n} mit auf 27.2.")
-    assert home.days(n)[0] == "02-27"
+    assert home.say(f"nimm {n} mit auf 20.2.") == f"„{PARTY}“ bleibt am Sa 20.02."
+    assert "keinen verlegten Termin" in home.say(f"nimm {n} mit auf 27.2.")
+    assert home.days(n) == ["02-20", "02-19", "02-16", "02-15"]
 
 
 # ---- what is no move ---------------------------------------------------------------------------------------------
@@ -306,6 +314,7 @@ def test_nothing_has_moved(home: Home, why: str) -> None:
         party(home.conn, kind="checkup", origin="code", about=child, health=True)
     elif why == "begun":
         party(home.conn, target_on=d("2027-02-08"), end_on=d(OLD))
+        before, after = [whole(PARTY, "2027-02-08", "2027-02-21")], [whole(PARTY, "2027-02-22", "2027-03-07")]
     else:
         party(home.conn)
     if why == "first":  # a calendar that was never read before

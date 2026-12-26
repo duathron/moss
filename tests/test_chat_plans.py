@@ -128,8 +128,9 @@ def test_t3_the_largest_plan_is_complete(conn: sqlite3.Connection) -> None:
     assert text is not None and len(text) > 4096
     got = text.split("\n")
     assert got[1:21] == [f"{i + 2} „{s.text}“, etwa bis Mo 01.02." for i, s in enumerate(steps)]
-    assert got[23:38] == [f"{letter}) „{q}“" for letter, q in zip("abcdefghijklmno", questions, strict=True)]
-    assert len(got) == 39 and got[-1].startswith("Einplanen: ja 1.")
+    asked = [f"{letter}) „{q}“" for letter, q in zip("abcdefghijklmno", questions, strict=True)]
+    assert got[23:40] == ["Am wichtigsten:", *asked[:3], "Wenn ihr mögt:", *asked[3:]]
+    assert len(got) == 41 and got[-1].startswith("Einplanen: ja 1.")
 
 
 def checkup(about: int | None, **changes: Any) -> memory.Plan:

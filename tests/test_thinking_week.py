@@ -136,7 +136,7 @@ def test_f38_three_picks_over_everything_the_next_day_first(conn: sqlite3.Connec
     judged = judge(conn, block, *calendar)
     choice = thinking.choose(conn, found, [judged])
     assert titles(choice.picks) == ["Turnfest", "Elternabend", "Geburtstag von Oma Erna"]
-    assert reasons(choice.rest) == [("Winterschuhe", "no_room"), ("Flohmarkt", "no_room")]
+    assert reasons(choice.rest) == [("Flohmarkt", "no_room"), ("Winterschuhe", "no_room")]
 
 
 # ---- F7: birthdays in the weekly run
@@ -157,7 +157,9 @@ def test_f7_the_weekly_run_tells_no_birthday(conn: sqlite3.Connection, fake: Fak
     fake.answers = [verdicts(("Kinder", YES))]
     judge(conn, block, *calendar)
     lines = [t for t in fake.sent[-1].texts if "eburtstag" in t]
-    assert len(lines) == 4 and all(t.endswith(thinking.NO_DAY) for t in lines)
+    assert len(lines) == 4 and [t for t in lines if not t.endswith(thinking.NO_DAY)] == [
+        "Termin: Kindergeburtstag bei UNBEKANNT_2, in etwa 5 Wochen"  # Paul is not on the list
+    ]
     assert fake.sent[-1].birthday is None
     for day in ("13.02", "17.02", "18.02", "20.06", "Februar", "Juni", "in 29", "in 33", "in 34"):
         assert day not in fake.text
@@ -532,7 +534,7 @@ def test_f22_a_present_as_an_idea_goes_to_the_giver_whatever_the_second_answer_s
     fake.answers = [surprise]
     judged = judge(conn, Block((), True))
     choice = thinking.choose(conn, Week((), (), ()), [judged])
-    assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", ()),))
+    assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", (), "Bald wird es kalt."),))
     link(conn, "Erika Muster", "Jonas Muster")
     (found,) = thinking.choose(conn, Week((), (), ()), [judged]).picks
     fake.answers = [answer(step(tag="2027-02-01"))]
@@ -627,7 +629,10 @@ def test_f25_a_plan_is_found_under_the_first_and_under_the_last_number(conn: sql
     assert where[0][0] == where[0][1] > 1 and where[1] == (1, 1)
 
 
-def test_f25_a_birthday_is_planned_only_on_its_day_and_for_its_person() -> None:
+FULL_NAMES = (("Lena Muster", "kind"), ("Paula Muster", "kind"), ("Oma Inge", "verwandte"))
+
+
+def test_f25_a_birthday_is_planned_around_its_day_and_for_its_person() -> None:
     names, day = (MIKA, ERNA), date(2027, 2, 13)
     event = Event(day, None, "Geburtstag von Oma Erna")
 
@@ -636,9 +641,18 @@ def test_f25_a_birthday_is_planned_only_on_its_day_and_for_its_person() -> None:
 
     assert planned("Feier zu Oma Ernas Geburtstag", day)
     assert planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1), day + timedelta(1))
-    assert not planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1))
+    assert planned("Feier zu Oma Ernas Geburtstag", day - timedelta(14))  # the party is rarely on the day itself
+    assert not planned("Feier zu Oma Ernas Geburtstag", day - timedelta(15))
+    assert not planned("Besuch bei Oma Erna", day - timedelta(1))
     assert not planned("Feier zu Mikas Geburtstag", day)
     assert not planned("Feier", day)
+    # moss writes full names, and two of them may share the surname or the "Oma"
+    lena, paula, inge = (Name("person", n, (), r, None) for n, r in FULL_NAMES)
+    names = (MIKA, ERNA, lena, paula, inge)
+    for one, other in ((lena, paula), (ERNA, inge)):
+        event = Event(day, None, f"Geburtstag von {one.name}")
+        assert planned(f"Geburtstag von {one.name}", day - timedelta(7))
+        assert not planned(f"Geburtstag von {other.name}", day - timedelta(7))
 
 
 def test_f22_the_title_of_an_idea_counts_also_if_claude_calls_it_no_present(conn: sqlite3.Connection) -> None:

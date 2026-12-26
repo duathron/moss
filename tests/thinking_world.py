@@ -72,5 +72,8 @@ def idea(titel: str = "Winterschuhe", **more: Any) -> dict[str, Any]:
     } | more
 
 
-def outlook_answer(*ideas: dict[str, Any], urteile: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
-    return {"urteile": list(urteile), "ideen": list(ideas)}
+def outlook_answer(
+    *ideas: dict[str, Any], urteile: Sequence[dict[str, Any]] = (), zusammenhaenge: Sequence[dict[str, Any]] = ()
+) -> dict[str, Any]:
+    said = [{"vorlauf": "bald"} | one for one in urteile]
+    return {"urteile": said, "zusammenhaenge": list(zusammenhaenge), "ideen": list(ideas)}

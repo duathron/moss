@@ -86,7 +86,7 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert "Theater am 20.2." in claude.text and "plane" not in claude.text
     assert reply == (
         f"{chat_plans.plan_text(say.conn, M1, number, NOW)}\n"
-        "In den nächsten 10 Minuten kannst du auch einfach so antworten."
+        "Die Fragen kannst du in den nächsten 10 Minuten auch einfach so beantworten."
     )
     assert "a) „Wo?“" in reply
     assert content(say.conn, number).target_on == date(2027, 2, 20)

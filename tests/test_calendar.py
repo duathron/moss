@@ -220,7 +220,7 @@ def test_7_the_same_in_both_own_calendars_is_shared_and_stands_there_once(family
         jonas=(M2, [same, on("Feier", "2027-02-24"), whole("Reise", "2027-02-25", "2027-02-28")]),
     )
     # another title, or another last day, is another appointment
-    assert shared(family) == [CalendarEntry(date(2027, 2, 23), None, "Konzert")]
+    assert shared(family) == [CalendarEntry(date(2027, 2, 23), None, "Konzert", time(15, 30))]
     for text in family.briefing("2027-02-21 18:00").values():
         assert text.count("Di 23.02. 15:30 „Konzert“") == 1
 
@@ -248,7 +248,7 @@ def ask(family: Family, monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
     def run() -> str:
         fake.sent.clear()
         # without a verdict everything needs work, so the calls about single appointments leave too; they fail
-        fake.answers[:] = [{"urteile": [], "ideen": []}, "net", "net", "net"]
+        fake.answers[:] = [{"urteile": [], "zusammenhaenge": [], "ideen": []}, "net", "net", "net"]
         ahead = Lookahead(thinks, family.now.date())
         ahead.begin(family.conn, now)
         while not ahead.is_over:

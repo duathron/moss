@@ -198,7 +198,7 @@ def test_f12_the_days_a_text_names(text: str, want: list[str]) -> None:
     [
         ("2026-09-13", False),
         ("2026-09-14", True),
-        ("2026-10-11", False),
+        ("2026-10-11", True),  # the day after: something borrowed goes back
         ("2026-02-30", False),
         ("٢٠٢٦-10-01", False),
     ],
@@ -348,14 +348,14 @@ def test_f18_title_occasion_and_step_at_their_limits() -> None:
 
 def test_f18_too_many_questions_are_cut_at_the_end_and_the_plan_stays() -> None:
     thought = good(fragen=[question(f"Frage {n}") for n in range(16)])
-    assert thought.plan.questions == tuple(f"Frage {n}" for n in range(15)) and thought.dropped_questions == 1
+    assert thought.plan.questions == tuple(f"Frage {n}" for n in range(10)) and thought.dropped_questions == 6
 
 
 def test_f18_all_questions_together_have_a_limit() -> None:
-    exact = ["x" * 200] * 14 + ["y" * 186]  # with 14 line ends 3,000
+    exact = [*(f"{n}" + "x" * 299 for n in range(9)), "y" * 291]  # with 9 line ends 3,000
     assert good(fragen=[question(q) for q in exact]).plan.questions == tuple(exact)
-    over = good(fragen=[question(q) for q in [*exact[:14], "y" * 187]])
-    assert over.plan.questions == tuple(exact[:14]) and over.dropped_questions == 1
+    over = good(fragen=[question(q) for q in [*exact[:9], "y" * 292]])
+    assert over.plan.questions == tuple(exact[:9]) and over.dropped_questions == 1
 
 
 def test_f18_more_than_twenty_steps_and_more_than_three_ideas() -> None:
@@ -368,8 +368,8 @@ def test_f18_what_passes_is_taken_by_the_store(store: sqlite3.Connection) -> Non
     thought = good(
         titel="x" * 100,
         anlass="y" * 100,
-        schritte=[step("z" * 200, "2026-10-10") for _ in range(20)],
-        fragen=[question("x" * 199) for _ in range(15)],
+        schritte=[step(f"{n:02}" + "z" * 198, "2026-10-10") for n in range(20)],
+        fragen=[question(f"{n}" + "x" * 298) for n in range(10)],
     )
     assert thinking.valid(thought.plan, TODAY)
     assert memory.propose(store, thought.plan, created_by=None, private=False, health=False, now=0) is not None
@@ -386,7 +386,7 @@ BASE = Plan("Theater", "occasion", "Theater", TARGET, None, True, "person", (Ste
         replace(BASE, occasion="x" * 101),
         replace(BASE, target_on=TODAY - timedelta(1), steps=(Step("Karten", TODAY - timedelta(1), True, "open"),)),
         replace(BASE, steps=BASE.steps * 21),
-        replace(BASE, steps=(*BASE.steps, Step("Karten", TARGET + timedelta(1), False, "open"))),
+        replace(BASE, steps=(*BASE.steps, Step("Karten", TARGET + timedelta(15), False, "open"))),
         replace(BASE, steps=(*BASE.steps, Step("Karten", TODAY - timedelta(1), False, "open"))),
         replace(BASE, steps=(*BASE.steps, Step(" ", TODAY, False, "open"))),
         replace(BASE, questions=("Wer?",) * 16),
@@ -458,20 +458,25 @@ def test_f19_the_plan_can_be_sent_again() -> None:
 
 
 def time_problems(source: str) -> list[str]:
-    """`datetime` may only make a day of the clock out of `now`: `datetime.fromtimestamp(...)`, never read a text."""
+    """`datetime` may only make a day of the clock out of `now`: `datetime.fromtimestamp(...)`, never read a text.
+    `time` is only the type of what the calendar has: never called, and nothing of it is used."""
     bad = []
     tree = ast.parse(source)
     fine = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "fromtimestamp"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "datetime" and id(node) not in fine:
             bad.append("datetime")
+        used = node.value if isinstance(node, ast.Attribute) else node.func if isinstance(node, ast.Call) else None
+        if isinstance(used, ast.Name) and used.id == "time":
+            bad.append("time")
         if isinstance(node, ast.Import):
             bad += [a.name for a in node.names if a.name.split(".")[0] in ("datetime", "time")]
         elif isinstance(node, ast.ImportFrom) and node.module in ("datetime", "time"):
             bad += [
                 a.name
                 for a in node.names
-                if a.name not in ("date", "timedelta") and (a.name, a.asname) != ("datetime", None)
+                if a.name not in ("date", "timedelta")
+                and (a.name, a.asname) not in (("datetime", None), ("time", None))
             ]
         elif isinstance(node, ast.Attribute) and node.attr in ("time", "datetime", "strptime", "combine", "_clock"):
             bad.append(node.attr)
@@ -487,6 +492,7 @@ def test_f20_the_module_never_turns_text_into_a_time() -> None:
     [
         "import datetime\n",
         "x = memory.time.fromisoformat('24:00')\n",
+        "x = time.fromisoformat('24:00')\n",
         "x = datetime.fromisoformat('2026-10-10T17:00')\n",
     ],
 )
@@ -1225,7 +1231,8 @@ def test_f22_the_receiver_is_the_one_of_the_day(day: str, claim: str, want: tupl
 
 def test_f8_f26_the_instruction_asks_for_the_day_and_for_the_number_of_a_moved_step() -> None:
     text = " ".join(durchdenken.SYSTEM.split())
-    assert "Steht nirgends, an welchem Tag das Vorhaben ist, dann ist eine der Fragen die nach dem Tag." in text
+    asked = "Steht nirgends, an welchem Tag das Vorhaben ist, auch nicht ungefähr, dann ist eine der Fragen die "
+    assert asked + "nach dem Tag." in text
     assert "einen anderen Tag, dann nenne ihn mit dem neuen Tag und mit seiner Nummer in ersetzt." in text
 
 

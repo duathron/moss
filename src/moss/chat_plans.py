@@ -169,6 +169,9 @@ def _title(conn: sqlite3.Connection, member_id: int, plan: Plan, today: date) ->
     return f"{quote(plan.title)}{child}, {guess}{days}"
 
 
+FIRST_QUESTIONS: Final = 3  # Claude puts the ones that change the plan in front
+
+
 def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
     """The whole proposal in one message, never shortened.
 
@@ -199,8 +202,14 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if days:
         lines += ["Das kann eine Frist sein, und ich habe keinen Schritt dafür:", *days]
     optional = [f"{letter}) {quote(q)}" for letter, q in questions.items() if not q.startswith(NOT_PLANNED)]
-    if optional:
-        lines += ["Noch offen:" if found.health else "Du musst nichts beantworten. Es hilft mir aber:", *optional]
+    if optional and found.health:
+        lines += ["Noch offen:", *optional]
+    elif optional:
+        # after an answer the old questions stand in front, and nobody has said which are the most important now
+        count = len(optional) if _answer_lines(conn, member_id, found) else FIRST_QUESTIONS
+        first, rest = optional[:count], optional[count:]
+        lines += ["Du musst nichts beantworten. Es hilft mir aber:", *(["Am wichtigsten:"] if rest else []), *first]
+        lines += ["Wenn ihr mögt:", *rest] if rest else []
     answers = f"Einplanen: {_cmd('ja', number)}. Nicht einplanen: {_cmd('nein', number)}."
     if questions and found.health:  # nothing of it goes to Claude, so an answer would lead nowhere
         answers += f" Eigene Schritte: {_cmd('dazu', number, text=GAP)}"
@@ -1158,6 +1167,13 @@ class Visits:
     since: date
 
 
+@dataclass(frozen=True, repr=False)
+class _MovedStep:
+    proposal: int  # with the new day
+    before: Step  # with its number in this proposal, but as it was
+    at: int
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
@@ -1169,7 +1185,8 @@ class _State:
     `unread`: the plan of the talk, if this message was written before its questions were out.
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
     `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
-    `visits`: the question after an appointment about health, until moss asks something else."""
+    `visits`: the question after an appointment about health, until moss asks something else.
+    `moved`: the step of a proposal that was moved last, for `zurück`; a running plan has the table `undo` for it."""
 
     before: _Last = _Last()
     here: _Last = _Last()
@@ -1186,6 +1203,7 @@ class _State:
     letter: str = ""
     waits: list[_Waits] = field(default_factory=list)
     visits: Visits | None = None
+    moved: _MovedStep | None = None
 
 
 _states: dict[int, _State] = {}
@@ -1360,7 +1378,8 @@ def _parents(conn: sqlite3.Connection, viewer: int) -> tuple[_Parent, ...]:
 # Only the question after a visit shows a day, and says that it is an example (`visits`).
 
 GAP: Final = "…"
-ANSWER_FREELY: Final = "In den nächsten 10 Minuten kannst du auch einfach so antworten."
+# Only the questions: a yes to the whole proposal always needs its number, see `_which_proposal`.
+ANSWER_FREELY: Final = "Die Fragen kannst du in den nächsten 10 Minuten auch einfach so beantworten."
 NOTHING_CHANGED: Final = "Es hat sich nichts geändert."
 OK_ALONE: Final = (
     "Ja oder ok allein ändert hier nichts, schreib bitte den Befehl dazu. Eine Erinnerung hakst du mit erledigt ab."
@@ -1664,8 +1683,31 @@ def _reschedule(conn: sqlite3.Connection, member_id: int, targets: list[_Target]
         _change(conn, member_id, target, "move", now, due_on=read.day)
         return " ".join(said)
     changed = replace(step, due_on=read.day, due_fixed=True)
-    _, shown = _new_version(conn, member_id, target.entry, target.plan, {target.number: changed}, now)
+    numbers, shown = _new_version(conn, member_id, target.entry, target.plan, {target.number: changed}, now)
+    if shown:
+        _state(member_id).moved = _MovedStep(
+            _newest(member_id, target.entry.id), replace(step, id=numbers[target.number]), now
+        )
     return " ".join(said) + (f"\n{shown}" if shown else "")
+
+
+def _newest(member_id: int, number: int) -> int:
+    return _state(member_id).renumbered.get(number, number)
+
+
+def _move_back(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """`zurück` after a step of an open proposal was moved. None: there is nothing of this kind to take back."""
+    state = _state(member_id)
+    was, state.moved = state.moved, None
+    if was is None or now - was.at > memory.UNDO_SECONDS or was.before.id is None:
+        return None
+    found = memory.find_step(conn, member_id, was.before.id)
+    if found is None or found[0].id != was.proposal or found[0].status != "proposed":
+        return None  # it was planned, dropped or changed again meanwhile
+    target = _Target(*found)
+    _, shown = _new_version(conn, member_id, target.entry, target.plan, {was.before.id: was.before}, now)
+    said = f"{quote(was.before.text)} liegt wieder auf {_day(was.before.due_on, _today(now))}"
+    return f"{said.removesuffix('.')}.\n{shown}"
 
 
 def _choices(
@@ -2563,6 +2605,10 @@ def _has_health(conn: sqlite3.Connection, member_id: int, plan: Plan) -> bool:
     return any(_is_health(conn, member_id, f"{plan.title}\n{step.text}", step.due_on) for step in plan.steps)
 
 
+PREPARE: Final = "Vorbereiten: "  # begins the one step of a plan nobody has said more about
+LEAD: Final = timedelta(weeks=4)  # so long before the day it lies
+
+
 @dataclass(frozen=True, repr=False)
 class _Made:
     """The plan the code makes of an order. `gift`: moss itself has to keep it private."""
@@ -2593,7 +2639,7 @@ def _made(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _
     if not steps and health:  # a day at the doctor needs no preparation of its own
         steps = [Step(title, target, True, "open")]
     elif not steps:
-        steps = [Step(f"Vorbereiten: {title}", min(today + SOON, target), False, "open")]
+        steps = [Step(f"{PREPARE}{title}", max(target - LEAD, min(today + SOON, target)), False, "open")]
     plan = Plan(title, "occasion", title, target, wish.end, True, "person", tuple(steps))
     late = [line for step in steps for line in _too_late(quote(step.text), step.due_on, plan, today)]
     clocks = [day for day in (wish.day, *(day for _, day in wish.steps)) if day is not None and day.clock]
@@ -2608,7 +2654,11 @@ def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, 
     Claude."""
     made = _made(conn, member_id, got, now)
     shown = _suggest(conn, member_id, made.plan, now, private=made.private, health=made.health, gift=made.gift)
-    return "\n".join([*made.hints, *([] if made.health else [first]), shown])
+    steps, stored = made.plan.steps, _state(member_id).shown
+    ask = []
+    if len(steps) == 1 and steps[0].text.startswith(PREPARE) and stored is not None:
+        ask = [f"Was gehört alles zu {quote(made.plan.title)}? Schreib: {_cmd('dazu', stored.number, text=GAP)}"]
+    return "\n".join([*made.hints, *([] if made.health else [first]), shown, *ask])
 
 
 def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
@@ -3338,7 +3388,7 @@ def _thought(
             conn,
             None if engine is None else engine.door,
             thinking.Order(text, origin, day, private),
-            (),
+            thinking.shared_calendar(conn, _today(now)),
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),
@@ -3616,7 +3666,9 @@ def _without_its_number(conn: sqlite3.Connection, member_id: int, text: str, now
 
 def about_a_letter(text: str) -> str | None:
     """The line below "Das habe ich nicht verstanden" for a text that was only forwarded."""
-    return f"Soll ich aus dem Text einen Plan machen, dann schreib: {_cmd('plane das')}" if _is_long(text) else None
+    if not _is_long(text):
+        return None
+    return f"Das sieht nach einem Brief aus. Soll ich einen Plan daraus machen? Schreib: {_cmd('plane das')}"
 
 
 def _no_letter(cause: thinking.Cause, word: Literal["plane", "plane das"]) -> str:
@@ -3792,6 +3844,10 @@ def _last_answers(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[i
 
 
 def _take_back(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    moved, noted = _state(member_id).moved, answered_at(member_id)
+    if moved is not None and (noted is None or noted <= moved.at):
+        if (said := _move_back(conn, member_id, now)) is not None:
+            return said
     number, replies = _last_answers(conn, member_id, now)
     left = _answers(member_id)[number]
     left.pop()
@@ -3934,7 +3990,7 @@ def _think_again(
             None if engine is None else engine.door,
             entry.id,
             replies,
-            (),
+            thinking.shared_calendar(conn, _today(now)),
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),

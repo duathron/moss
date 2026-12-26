@@ -28,8 +28,9 @@ LOOK_FIRST: Final = (
     "Was du wolltest, ist vielleicht schon gemacht. Schau erst nach, bevor du es noch einmal schickst: "
     "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
-# lines of a dump that every message changes: the audit and the two times of `begin`
-_BESIDE: Final = re.compile(r"""\S+ \S+ "(?:audit(?:_drop)?"|app_meta" VALUES\('(?:last|owed)-)""")
+# lines of a dump that say nothing about the family: the audit, the two times of `begin`, and the mark that the file
+# must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
+_BESIDE: Final = re.compile(r"""\S+ \S+ "(?:audit(?:_drop)?"|app_meta" VALUES\('(?:(?:last|owed)-|scrub_due'))""")
 
 
 def _when(sent: datetime, now: datetime) -> str:
@@ -193,7 +194,7 @@ class Spoken:
 
     def _everything(self, member: int) -> object:
         """All that moss knows, to compare: the whole database, so that a new table counts by itself, and what is
-        only in memory. Without the audit and the two times of this message."""
+        only in memory. Without the lines of `_BESIDE`."""
         stored = [line for line in self._conn.iterdump() if not _BESIDE.match(line)]
         return stored, chat_plans.noted(member)
 

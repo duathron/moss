@@ -30,7 +30,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import Final, Literal
 
-from moss import keep, memory
+from moss import keep, memory, scheduler
 from moss.keep import Wait
 from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
 from moss.scheduler import EVENING, MORNING, TZ
@@ -58,9 +58,9 @@ def _corrected(yes: datetime, today: date) -> datetime:
     return yes if yes.toordinal() <= today.toordinal() else datetime.min.replace(tzinfo=yes.tzinfo)
 
 
-def _first_morning(yes: datetime) -> int:
-    """The day of the first daily briefing that can know about the yes."""
-    return yes.toordinal() + (yes.time() >= MORNING)
+def _first_morning(yes: datetime, morning: time) -> int:
+    """The day of the first daily briefing that can know about the yes. `morning`: its time on the day of the yes."""
+    return yes.toordinal() + (yes.time() >= morning)
 
 
 def week_end(today: date) -> int:
@@ -76,17 +76,24 @@ class Placement:
 
 
 def placement(
-    due_on: date, yes: datetime, today: date, *, last_daily: date | None, responsible: bool, own_yes: bool
+    due_on: date,
+    yes: datetime,
+    today: date,
+    *,
+    last_daily: date | None,
+    responsible: bool,
+    own_yes: bool,
+    morning: time = MORNING,
 ) -> Placement:
     """Where a step or a stock belongs for one person (E21). It counts from the day of the yes if that came later.
 
-    `yes` is Berlin time. `own_yes`: this person said it.
+    `yes` is Berlin time. `own_yes`: this person said it. `morning`: when their daily briefing came on that day.
     """
     yes = _corrected(yes, today)
     due, now = due_on.toordinal(), today.toordinal()
     sunday = today.isoweekday() == 7
     age = now - max(due, yes.toordinal())
-    untold = max(due, _first_morning(yes)) > _last_before(last_daily, today)
+    untold = max(due, _first_morning(yes, morning)) > _last_before(last_daily, today)
     followup = None
     if responsible and age == 0:
         if yes.toordinal() == now and yes.time() >= EVENING:  # too late for the briefings: at once, but not to oneself
@@ -137,15 +144,17 @@ class RhythmDue:
     single: date | None
 
 
-def rhythm_due(rhythm: Rhythm, yes: datetime, today: date, *, last_daily: date | None) -> RhythmDue:
-    """What a rhythm has to say today (E22). `yes` is Berlin time."""
+def rhythm_due(
+    rhythm: Rhythm, yes: datetime, today: date, *, last_daily: date | None, morning: time = MORNING
+) -> RhythmDue:
+    """What a rhythm has to say today (E22). `yes` is Berlin time, `morning` as in `placement`."""
     yes = _corrected(yes, today)
-    now, morning, before = today.toordinal(), _first_morning(yes), _last_before(last_daily, today)
+    now, first, before = today.toordinal(), _first_morning(yes, morning), _last_before(last_daily, today)
 
     def untold(term: int) -> bool:
-        return max(term - rhythm.lead_days, morning) > before
+        return max(term - rhythm.lead_days, first) > before
 
-    upcoming = _terms(rhythm, now, now + rhythm.lead_days) if morning <= now else []
+    upcoming = _terms(rhythm, now, now + rhythm.lead_days) if first <= now else []
     passed = _terms(rhythm, max(yes.toordinal(), before) + 1, now - 1)[-1:]
     single = []
     if rhythm.at is not None and yes.replace(tzinfo=None) < datetime.combine(today, rhythm.at):
@@ -274,6 +283,8 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
         plan = head.content
         if not isinstance(plan, Plan):
             continue
+        yes = _berlin(head.decided_at)
+        morning = scheduler.morning_on(conn, member_id, yes.date())
         for step in plan.steps:
             if step.status != "open" or step.id is None:
                 continue
@@ -281,7 +292,8 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             responsible = owner_id in (None, member_id)
             placed = partial(
                 placement,
-                yes=_berlin(head.decided_at),
+                yes=yes,
+                morning=morning,
                 today=day,
                 last_daily=last_daily,
                 responsible=responsible,
@@ -346,7 +358,11 @@ def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None
             stock, state = counted(head.content, states.get(head.id))
             due = stock_due(stock, day)
             yes = _berlin(head.decided_at)
-            place = placement(due.order_on, yes, day, last_daily=last_daily, responsible=True, own_yes=False)
+            morning = scheduler.morning_on(conn, member_id, yes.date())
+            placed = partial(
+                placement, yes=yes, today=day, last_daily=last_daily, responsible=True, own_yes=False, morning=morning
+            )
+            place = placed(due.order_on)
             item = Item("stock", "stock", head.id, stock.label, day, head.health, on=due.order_on)
             item = replace(item, days_left=due.days_left)
             if state is not None and state[0] == 1:
@@ -355,7 +371,7 @@ def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None
                 place = Placement(is_new, None, "overdue" if asks_on <= day else None)
                 item = replace(item, on=asks_on, ordered=state[1])
             elif state is not None:
-                place = placement(state[1], yes, day, last_daily=last_daily, responsible=True, own_yes=False)
+                place = placed(state[1])
                 item = replace(item, on=state[1], days_left=0, used_up=state[1])
             found.append((place, item))
     return sorted(found, key=lambda pair: _by_day(pair[1]))
@@ -366,7 +382,8 @@ def daily(conn: Connection, member_id: int, day: date, *, last_daily: date | Non
     steps = [item for place, item in _steps(conn, member_id, day, last_daily) if place.daily]
     coming, missed, done = [], [], keep.done_on(conn, member_id)
     for rhythm, yes, item in _rhythms(conn, member_id, day):
-        due = _left(rhythm_due(rhythm, yes, day, last_daily=last_daily), done.get(item.number))
+        morning = scheduler.morning_on(conn, member_id, yes.date())
+        due = _left(rhythm_due(rhythm, yes, day, last_daily=last_daily, morning=morning), done.get(item.number))
         coming += [replace(item, on=term, at=rhythm.at) for term in due.upcoming]
         if due.missed is not None:
             missed.append(replace(item, block="missed", on=due.missed))

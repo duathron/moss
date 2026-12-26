@@ -501,8 +501,9 @@ def _reads_on(conn: sqlite3.Connection, other: int, first: date, last: date, now
     """The first morning briefing of the other parent that can speak of the journey. None: it is over before."""
     at = datetime.fromtimestamp(now, TZ)
     told = memory.marker(conn, f"daily-{other}")
-    is_ahead = at.time() < scheduler.MORNING or scheduler.briefing_due(
-        "daily", at, None if told is None else date.fromisoformat(told)
+    morning = scheduler.morning_on(conn, other, at.date())
+    is_ahead = at.time() < morning or scheduler.briefing_due(
+        "daily", at, None if told is None else date.fromisoformat(told), morning
     )
     day = max(first, at.date() if is_ahead else at.date() + timedelta(days=1))
     return day if day <= last else None

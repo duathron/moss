@@ -257,7 +257,8 @@ def expired(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """A message of its own while `confirm.lapsed` has an offer. Once it is out, the offer is deleted.
 
     Not between the quiet hours and the morning: then it stands in the briefing (`daily`)."""
-    if datetime.fromtimestamp(now, TZ).time() < scheduler.MORNING:
+    at = datetime.fromtimestamp(now, TZ)
+    if at.time() < scheduler.morning_on(conn, member_id, at.date()):
         return None
     return _lapsed_text(conn, member_id, now)
 

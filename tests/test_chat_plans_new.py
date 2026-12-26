@@ -99,10 +99,13 @@ def test_t24_a_plan_with_own_steps(w: World) -> None:
     assert say(w, f"ja {entry.id}").startswith("Eingeplant: ")  # shown in full, so the yes counts
 
 
-@pytest.mark.parametrize(("day", "due"), [("3.7.", date(2027, 1, 22)), ("18.1.", date(2027, 1, 18))])
+@pytest.mark.parametrize(("day", "due"), [("3.7.", date(2027, 6, 5)), ("18.1.", date(2027, 1, 18))])
 def test_t24_without_own_steps_there_is_one(w: World, day: str, due: date) -> None:
-    say(w, f"plane Sommerfest am {day}")
-    assert days(newest(w)[1]) == [("Vorbereiten: Sommerfest", due, False)]
+    reply = say(w, f"plane Sommerfest am {day}")
+    entry, content = newest(w)
+    assert days(content) == [("Vorbereiten: Sommerfest", due, False)]
+    assert reply.endswith(f"\nWas gehört alles zu „Sommerfest“? Schreib: dazu {entry.id}: …")
+    assert "Was gehört alles" not in say(w, "plane Zoo am 3.7.: Karten bis 1.2.")
 
 
 @pytest.mark.parametrize(

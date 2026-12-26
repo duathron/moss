@@ -143,7 +143,7 @@ def test_a_hidden_day_that_is_the_day_of_the_plan(conn: sqlite3.Connection, aske
     assert number is not None
     assert ("DATUM", "20.2.") in memory.hidden_values(conn, SHARED)[number]
     text = again(conn, asked, add(conn, plan("Zoo", target_on=date(2027, 3, 6))))
-    assert "20.02." not in text and "Theater" in text and "Wochen" not in text
+    assert "20.02." not in text and "Theater, in etwa 5 Wochen\nSchritt: Karten holen, offen\n" in text
     assert "DATUM_1" in prepared(conn, asked, number, "Schreib eine Karte")
 
 
@@ -219,7 +219,7 @@ def test_no_old_step_moves_when_the_plan_is_thought_through_again(
     asked.answers.append(reply)
     result = thinking.refine(conn, DOOR, number, ["Karla mag Schokolade"], (), asked_by=M1, now=NOW)
     told = "\n".join(asked.sent[-1].texts)
-    assert "Aufbauen, in etwa 5 Wochen" in told and "Samstag, DATUM" not in told
+    assert "Einladen, offen\n" in told and "Aufbauen, offen\n" in told  # their days would tell the target
     assert result.number is not None
     now = {s.text: s.due_on for s in content(conn, result.number).steps}
     assert now == old | {"Torte": date(2027, 2, 13)}

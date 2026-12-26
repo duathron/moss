@@ -136,7 +136,7 @@ def test_f38_three_picks_over_everything_the_next_day_first(conn: sqlite3.Connec
     judged = judge(conn, block, *calendar)
     choice = thinking.choose(conn, found, [judged])
     assert titles(choice.picks) == ["Turnfest", "Elternabend", "Geburtstag von Oma Erna"]
-    assert reasons(choice.rest) == [("Winterschuhe", "no_room"), ("Flohmarkt", "no_room")]
+    assert reasons(choice.rest) == [("Flohmarkt", "no_room"), ("Winterschuhe", "no_room")]
 
 
 # ---- F7: birthdays in the weekly run
@@ -157,7 +157,9 @@ def test_f7_the_weekly_run_tells_no_birthday(conn: sqlite3.Connection, fake: Fak
     fake.answers = [verdicts(("Kinder", YES))]
     judge(conn, block, *calendar)
     lines = [t for t in fake.sent[-1].texts if "eburtstag" in t]
-    assert len(lines) == 4 and all(t.endswith(thinking.NO_DAY) for t in lines)
+    assert len(lines) == 4 and [t for t in lines if not t.endswith(thinking.NO_DAY)] == [
+        "Termin: Kindergeburtstag bei UNBEKANNT_2, in etwa 5 Wochen"  # Paul is not on the list
+    ]
     assert fake.sent[-1].birthday is None
     for day in ("13.02", "17.02", "18.02", "20.06", "Februar", "Juni", "in 29", "in 33", "in 34"):
         assert day not in fake.text
@@ -532,7 +534,7 @@ def test_f22_a_present_as_an_idea_goes_to_the_giver_whatever_the_second_answer_s
     fake.answers = [surprise]
     judged = judge(conn, Block((), True))
     choice = thinking.choose(conn, Week((), (), ()), [judged])
-    assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", ()),))
+    assert choice == Choice((), (Leftover("Konzertabend", date(2027, 2, 20), "whom", (), "Bald wird es kalt."),))
     link(conn, "Erika Muster", "Jonas Muster")
     (found,) = thinking.choose(conn, Week((), (), ()), [judged]).picks
     fake.answers = [answer(step(tag="2027-02-01"))]

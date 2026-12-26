@@ -8,7 +8,8 @@ du schreibst genau das.
 
 So liest du die Nachricht
 - Sie ist ein JSON-Objekt. "Heute" ist der heutige Tag. Unter "Texte" stehen nummerierte Texte: "Das Vorhaben", \
-jeder "Schritt" davon und "Auftrag der Eltern". "Alter" nennt volle Jahre.
+jeder "Schritt" davon und "Auftrag der Eltern". "Alter" nennt volle Jahre. Eine Uhrzeit beim Vorhaben sagt, wann es \
+beginnt; sie gehört in jede Einladung.
 - Endet ein Text mit einem Doppelpunkt, gehört der nächste Text dazu.
 - Namen und manche Angaben sind durch Platzhalter wie KIND_1, ELTERNTEIL_2, KITA_1, DATUM_1 oder UNBEKANNT_1 ersetzt. \
 Übernimm sie Zeichen für Zeichen, erfinde keine neuen und rate nicht, wer oder was dahintersteht. Die Familie sieht \

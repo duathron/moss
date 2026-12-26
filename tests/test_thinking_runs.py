@@ -1564,7 +1564,7 @@ def text_fields(schema: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]
 THINK_FIELDS = text_fields(durchdenken.SCHEMA)
 
 
-WEEK_FIELDS = text_fields(wochenausblick.SCHEMA)
+WEEK_FIELDS = [path for path in text_fields(wochenausblick.SCHEMA) if path[0] == "ideen"]
 TOO_LONG = ". Bald ist es so weit" * 40  # longer than any text that is stored
 
 
@@ -1636,9 +1636,9 @@ def test_f22_a_reason_that_is_too_long_is_judged_and_then_left_out() -> None:
 @pytest.mark.parametrize(
     ("first", "last", "text"),
     [
-        (-2, 0, "heute"),
+        (-2, 0, "läuft gerade"),
         (-3, -1, ""),
-        (-1, 3, "noch 3 Tage"),
+        (-1, 3, "läuft gerade"),
         (36, 38, "in etwa 5 Wochen, 3 Tage lang"),
     ],
 )
@@ -1770,7 +1770,7 @@ def test_f34_a_day_the_filter_hides(conn: sqlite3.Connection) -> None:
     ):
         assert here.dated("X", title, day(13), last) == want
     assert here.dated("X", "Besuch bei Oma Erna", day(11), day(13)) == "X: Besuch bei Oma Erna"
-    assert here.dated("X", "Feier", day(11), day(13)) == "X: Feier, in 27 bis 29 Tagen"
+    assert here.dated("X", "Feier", day(11), day(13)) == "X: Feier, in etwa 4 Wochen, 3 Tage lang"
     assert here.dated("X", "Feier", day(13), beside="Mit Erna") == "X: Feier"
     for first, last, end in (
         (13, None, "13.02.2027"),
@@ -1834,10 +1834,10 @@ def test_f33_how_the_other_plans_are_told(conn: sqlite3.Connection, fake: Fake) 
     texts = fake.sent[-1].texts
     assert texts[texts.index("Geplant: Umzug, Samstag, 20.02.2027") :] == (
         "Geplant: Umzug, Samstag, 20.02.2027",
-        "Schritt: Sache 1, offen",
+        "Schritt: Sache 1, offen, noch von niemandem übernommen, fällig am Montag, 01.02.2027",
         "Schritt: Sache 2, erledigt",
         "Vorgeschlagen: Ausflug, Sonntag, 21.02.2027 bis Montag, 22.02.2027",
-        "Schritt: Sache 1, offen",
+        "Schritt: Sache 1, offen, fällig am Montag, 01.02.2027",
         "Erledigt: Basteln, Samstag, 20.02.2027",
         "Notiz vom letzten Jahr:",
         "Früher anfangen.",

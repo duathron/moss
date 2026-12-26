@@ -198,7 +198,7 @@ def test_f12_the_days_a_text_names(text: str, want: list[str]) -> None:
     [
         ("2026-09-13", False),
         ("2026-09-14", True),
-        ("2026-10-11", False),
+        ("2026-10-11", True),  # the day after: something borrowed goes back
         ("2026-02-30", False),
         ("٢٠٢٦-10-01", False),
     ],
@@ -386,7 +386,7 @@ BASE = Plan("Theater", "occasion", "Theater", TARGET, None, True, "person", (Ste
         replace(BASE, occasion="x" * 101),
         replace(BASE, target_on=TODAY - timedelta(1), steps=(Step("Karten", TODAY - timedelta(1), True, "open"),)),
         replace(BASE, steps=BASE.steps * 21),
-        replace(BASE, steps=(*BASE.steps, Step("Karten", TARGET + timedelta(1), False, "open"))),
+        replace(BASE, steps=(*BASE.steps, Step("Karten", TARGET + timedelta(15), False, "open"))),
         replace(BASE, steps=(*BASE.steps, Step("Karten", TODAY - timedelta(1), False, "open"))),
         replace(BASE, steps=(*BASE.steps, Step(" ", TODAY, False, "open"))),
         replace(BASE, questions=("Wer?",) * 16),
@@ -458,20 +458,25 @@ def test_f19_the_plan_can_be_sent_again() -> None:
 
 
 def time_problems(source: str) -> list[str]:
-    """`datetime` may only make a day of the clock out of `now`: `datetime.fromtimestamp(...)`, never read a text."""
+    """`datetime` may only make a day of the clock out of `now`: `datetime.fromtimestamp(...)`, never read a text.
+    `time` is only the type of what the calendar has: never called, and nothing of it is used."""
     bad = []
     tree = ast.parse(source)
     fine = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "fromtimestamp"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "datetime" and id(node) not in fine:
             bad.append("datetime")
+        used = node.value if isinstance(node, ast.Attribute) else node.func if isinstance(node, ast.Call) else None
+        if isinstance(used, ast.Name) and used.id == "time":
+            bad.append("time")
         if isinstance(node, ast.Import):
             bad += [a.name for a in node.names if a.name.split(".")[0] in ("datetime", "time")]
         elif isinstance(node, ast.ImportFrom) and node.module in ("datetime", "time"):
             bad += [
                 a.name
                 for a in node.names
-                if a.name not in ("date", "timedelta") and (a.name, a.asname) != ("datetime", None)
+                if a.name not in ("date", "timedelta")
+                and (a.name, a.asname) not in (("datetime", None), ("time", None))
             ]
         elif isinstance(node, ast.Attribute) and node.attr in ("time", "datetime", "strptime", "combine", "_clock"):
             bad.append(node.attr)
@@ -487,6 +492,7 @@ def test_f20_the_module_never_turns_text_into_a_time() -> None:
     [
         "import datetime\n",
         "x = memory.time.fromisoformat('24:00')\n",
+        "x = time.fromisoformat('24:00')\n",
         "x = datetime.fromisoformat('2026-10-10T17:00')\n",
     ],
 )
@@ -1225,7 +1231,8 @@ def test_f22_the_receiver_is_the_one_of_the_day(day: str, claim: str, want: tupl
 
 def test_f8_f26_the_instruction_asks_for_the_day_and_for_the_number_of_a_moved_step() -> None:
     text = " ".join(durchdenken.SYSTEM.split())
-    assert "Steht nirgends, an welchem Tag das Vorhaben ist, dann ist eine der Fragen die nach dem Tag." in text
+    asked = "Steht nirgends, an welchem Tag das Vorhaben ist, auch nicht ungefähr, dann ist eine der Fragen die "
+    assert asked + "nach dem Tag." in text
     assert "einen anderen Tag, dann nenne ihn mit dem neuen Tag und mit seiner Nummer in ersetzt." in text
 
 

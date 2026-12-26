@@ -99,7 +99,10 @@ def test_f16_each_reason_of_the_door(w: World, reason: Any) -> None:
         ("Liebe Eltern,\nam 12.2. feiern wir.\nWer krank ist, bleibt zu Hause.", LETTER),
         ("Wer krank ist, bleibt zu Hause. " + "Bitte bringt einen Kuchen mit. " * 9, LETTER),
         ("👍", UNKNOWN),
-        ("Kuchen " * 600, f"{UNKNOWN}\nSoll ich aus dem Text einen Plan machen, dann schreib: plane das"),
+        (
+            "Kuchen " * 600,
+            f"{UNKNOWN}\nDas sieht nach einem Brief aus. Soll ich einen Plan daraus machen? Schreib: plane das",
+        ),
     ],
 )
 def test_f16_f3_what_the_filter_or_the_length_stops(w: World, message: str, reply: str) -> None:

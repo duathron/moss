@@ -161,11 +161,11 @@ def test_a_deadline_is_told_with_whom_it_waits_for(live: Live) -> None:
     due, rests = one(live.w, "Antrag", "01-20", due_fixed=True, **MINE), one(live.w, "Fliesen", "01-20", **MINE)
     assert "nach. Die Frist am Mi 20.01. melde ich trotzdem. Das lest" in say(live.w, f"{due} {CRAFT} 22.1.")
     say(live.w, f"{rests} {CRAFT} 22.1.")
-    ends = ", wartet auf „den Handwerker“"
+    ends = ", wartet auf „den Handwerker“ bis Fr 22.01."
     assert f"Diese Woche:\nMi 20.01. {due} „Antrag“ („Fest“), du{ends}" in told(live, "01-17 18:00")
     said = told(live, "01-20 06:45")
     assert f"Fällig: {due} „Antrag“ („Fest“), du{ends}" in said and "Fliesen" not in said
-    assert f"Heute noch offen: {due} „Antrag“ („Fest“){ends}. Antworte" in told(live, "01-20 18:00")
+    assert f"Heute noch offen: {due} „Antrag“ („Fest“){ends} Antworte" in told(live, "01-20 18:00")
     assert f"Überfällig: {due} „Antrag“ („Fest“), seit Mi 20.01., du{ends}" in told(live, "01-21 06:45")
     said = told(live, "01-22 06:45")
     assert lines(said, due) == [
@@ -182,7 +182,9 @@ def test_a_deadline_on_the_day_of_the_question_stands_there_once(live: Live) -> 
     [mine] = [text for who, _, text in live.sent if who == M1]
     [his] = [text for who, _, text in live.sent if who == M2]
     assert len(lines(his, due)) == 1 and "ruhen, wartet auf „den Handwerker“. Frist heute. Fertig" in his
-    assert mine.splitlines()[1] == f"Fällig: {due} „Antrag“ („Fest“), „Jonas“, wartet auf „den Handwerker“"
+    assert (
+        mine.splitlines()[1] == f"Fällig: {due} „Antrag“ („Fest“), „Jonas“, wartet auf „den Handwerker“ bis Fr 22.01."
+    )
 
 
 # ---- what a parent types -----------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from test_agenda import at
 from test_signal import home as home  # a fixture
 from test_signal_chat import RECEIPTS, SAVED, SAVED_ROWS, SENTENCE, Chat, J, M
 from test_signal_chat import chat as chat  # a fixture
-from test_signal_crossed import GIFT, parents, proposed, restart, status
+from test_signal_crossed import GIFT, moved_plan, parents, proposed, restart, status
 from test_signal_crossed import fresh as fresh  # a fixture
 from test_smoke import enrolled
 
@@ -422,6 +422,15 @@ def test_23_a_plan_read_before_stays_read(chat: Chat, home: Path) -> None:
     fails(chat, "01-15 09:05", f"zeig {number}", home)
     chat.bridge.away = None
     assert "Eingeplant" in then(chat, "01-15 09:06", f"ja {number}", AGAIN.format("09:05"))
+
+
+def test_23_a_new_day_whose_text_did_not_get_out_is_not_read(chat: Chat, home: Path) -> None:
+    number = moved_plan(chat)
+    fails(chat, "01-15 09:00", f"zeig {number}", home)
+    assert memory.marks(chat.conn, M, "moved") == {}
+    chat.bridge.away = None
+    then(chat, "01-15 09:01", f"zeig {number}", AGAIN.format("09:00"))
+    assert memory.marks(chat.conn, M, "moved") == {number: "2027-04-27"}
 
 
 @pytest.mark.parametrize("question", [SENTENCE, "Vergiss Laterne", "Fragen"])

@@ -13,7 +13,7 @@ from typing import Final
 from moss import agenda, chat_forms, chat_load, chat_plans, keep
 from moss.agenda import Item
 from moss.brain import Engine
-from moss.briefing import Line, Part, waits_for
+from moss.briefing import Line, Part
 from moss.chat_plans import GAP, NOTHING_CHANGED, Command, Day, DayAsk, _No, _Target
 from moss.cli_text import ENTRY_FAILED_TEXT, quote
 
@@ -152,7 +152,7 @@ def _question(conn: sqlite3.Connection, member_id: int, item: Item, today: date)
         raise RuntimeError("only a step that waits is asked about")
     due, name = item.on or today, chat_load._named(conn, member_id, item)
     until, day = (chat_plans.day_words(one, today) for one in (item.wait.until, due))
-    whom = "" if item.wait.reason is None else waits_for(item, today)
+    whom = "" if item.wait.reason is None else f", wartet auf {quote(item.wait.reason)}"
     said = [f"{name} sollte bis {until} ruhen{whom}."]
     if item.fixed and due == today:
         said.append("Frist heute.")

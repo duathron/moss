@@ -27,7 +27,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from moss import brain, chat_facts, chat_plans, confirm, family, receipt, state, visits
+from moss import brain, chat_facts, chat_forms, chat_plans, confirm, family, receipt, state, visits
 from moss import more as parts
 from moss.channel import Inbound, Outbound
 from moss.cli_text import (
@@ -424,6 +424,9 @@ def _crossed_text(
     if is_unread:
         is_bare = typed.strip() in confirm.YES | confirm.NO
         return BEFORE_QUESTION_TEXT if is_bare else CROSSED_QUESTION_TEXT.format(text=_named(text))
+    take = chat_forms.read(text, member_id, now_ts)
+    if take is not None and take.kind == "take" and take.number is not None and take.day is None:
+        return None if knew.moved(take.number) else CROSSED_TEXT.format(text=_named(text))
     number = confirm.yes_to(typed) or chat_plans.speaks_of(conn, member_id, text)
     return None if number is None or knew.plan(number) else CROSSED_TEXT.format(text=_named(text))
 

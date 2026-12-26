@@ -185,22 +185,13 @@ def _who(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> s
     return f"{who}, {to.replace('der andere', 'dem anderen')} angeboten"
 
 
-def waits_for(item: Item, today: date) -> str:
-    """Behind a deadline that waits for somebody, and in the question about a step that rests."""
-    if item.wait is None:
-        return ""
-    if item.wait.reason is None:
-        return f", wartet bis {chat_plans.day_words(item.wait.until, today)}"
-    return f", wartet auf {quote(item.wait.reason)}"
-
-
 def _child(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
     found = None if item.child is None else memory.entry(conn, member_id, item.child)
     return "ohne Kind" if found is None else quote(memory.label(found.content))
 
 
 def _whose(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
-    return _who(conn, member_id, item, today) + waits_for(item, today)
+    return _who(conn, member_id, item, today) + chat_plans.wait_text(item.wait, today)
 
 
 def _step(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
@@ -320,9 +311,9 @@ def followup_text(conn: sqlite3.Connection, member_id: int, items: Sequence[Item
     to = "Montag" if today.isoweekday() == 5 else "Freitag"
     number = items[0].number
     move = f"erledigt {number}. Oder schreib mir einen neuen Tag: verschiebe {number} auf {to}."
-    lines = [_step(conn, member_id, item) + waits_for(item, today) for item in items]
+    lines = [_step(conn, member_id, item) + chat_plans.wait_text(item.wait, today) for item in items]
     if len(lines) == 1:
-        return f"Heute noch offen: {lines[0]}. Antworte: {move}"
+        return f"Heute noch offen: {lines[0].removesuffix('.')}. Antworte: {move}"
     return "\n".join(["Heute noch offen:", *lines, f"Antworte zum Beispiel: {move}"])
 
 
@@ -465,7 +456,8 @@ def weekly_text(
     ]
     still += [f"{step(i)}, heute, {_whose(conn, member_id, i, today)}" for i in of("today")]
     unowned = [
-        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{waits_for(i, today)}" for i in of("unowned")
+        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{chat_plans.wait_text(i.wait, today)}"
+        for i in of("unowned")
     ]
     new = of("new")
     parts = "einer Nachricht" if len(new) == 1 else f"{len(new)} Nachrichten"

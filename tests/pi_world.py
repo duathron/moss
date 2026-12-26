@@ -19,6 +19,8 @@ DAMAGED = (
 UNCHECKED = DAMAGED.replace("ist beschädigt", "ließ sich nicht prüfen")
 MAIN = "https://github.com/duathron/moss.git"
 GIT = "git -c user.name=Muster -c user.email=muster@example.invalid -c core.hooksPath=/dev/null".split()
+# After a commit git may pack the loose objects in the background, and their folders go while a test copies them.
+STILL = ("gc.auto=0", "maintenance.auto=false")
 
 # One program for all stand-ins: it notes its call and plays the part its name says.
 STAND_IN = r"""#!PYTHON -I
@@ -237,10 +239,12 @@ class Pi:
                 self._program(target, self.moved(path.read_text(encoding="utf-8")))
         shutil.copytree(ROOT / "src", up / "src", ignore=shutil.ignore_patterns("__pycache__"))
         subprocess.run(["git", "init", "-q", "-b", "main", up], check=True, timeout=20)
+        for name, value in (one.split("=") for one in STILL):
+            subprocess.run(["git", "-C", up, "config", name, value], check=True, timeout=20)
         first = self.publish("erste Version")
         (self.folder / "opt/moss/aktuell").rename(self.folder / "script")
         repo = self.folder / "opt/moss/repo"
-        subprocess.run(["git", "clone", "-q", up, repo], check=True, timeout=20)
+        subprocess.run(["git", "clone", "-q", *(f"--config={one}" for one in STILL), up, repo], check=True, timeout=20)
         shutil.copytree(repo, self.folder / "opt/moss" / first, ignore=shutil.ignore_patterns(".git"))
         (self.folder / "opt/moss/aktuell").symlink_to(self.folder / "opt/moss" / first)
         shutil.copytree(up / "deploy/pi/units", self.folder / "etc/systemd/system", dirs_exist_ok=True)

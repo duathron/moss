@@ -967,11 +967,12 @@ MAY_IMPORT = {
     "collections.abc",
     "dataclasses",
     "datetime",
+    "functools",
     "pathlib",
     "sqlite3",
     "typing",
 }
-MAY_IMPORT |= {"moss.memory", "moss.scheduler", "moss.store"}
+MAY_IMPORT |= {"moss.keep", "moss.memory", "moss.scheduler", "moss.store"}
 MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
 
 
@@ -983,7 +984,7 @@ def source_problems(source: str) -> list[str]:
         if isinstance(node, ast.ImportFrom):
             names = {f"moss.{a.name}" for a in node.names} if node.module == "moss" else {node.module}
             out += sorted(str(n) for n in names - MAY_IMPORT)
-            if node.module == "moss.memory":
+            if node.module in ("moss.memory", "moss.keep"):
                 out += [a.name for a in node.names if not a.name[0].isupper()]
             if node.module == "moss.store":
                 out += [a.name for a in node.names if a.name in ("open_store", "migrate", "scrub")]
@@ -992,6 +993,8 @@ def source_problems(source: str) -> list[str]:
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "memory":
             if node.attr not in MAY_USE and not node.attr[0].isupper():
                 out.append(node.attr)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "keep":
+            out += [node.attr] if node.attr != "waits" else []
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and "execute" in node.func.attr:
             out.append(node.func.attr)
         if isinstance(node, ast.Name) and node.id in ("getattr", "logging", "__import__"):

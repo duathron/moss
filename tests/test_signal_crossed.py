@@ -21,7 +21,7 @@ from test_smoke import enrolled, run_admin
 from thinking_store import DOOR, answer, put_in_place
 
 from moss import __main__ as entry
-from moss import chat_plans, memory, store
+from moss import chat_plans, keep, memory, store
 from moss.auth import add_member
 from moss.brain import Engine, Health
 from moss.channels.signal import SignalChannel
@@ -78,6 +78,25 @@ def restart(chat: Chat, when: str) -> None:
     chat_plans._states.clear()
     chat.clock = at(when)
     chat.tick, chat.respond = entry.connect(chat.conn, chat.channel, None, "signal", None)
+
+
+def moved_plan(chat: Chat) -> int:
+    """A running plan whose date is on another day in the calendar of both."""
+    number = add(chat.conn, plan("Fest", target_on=d("04-20")), by=M)
+    set_status(chat.conn, number, "active", by=M)
+    chat.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, 5, NULL, NULL)")
+    keep.set_moved(chat.conn, number, 1, keep.Moved(d("04-20"), "moved", d("04-27")))
+    return number
+
+
+def test_a_plan_is_not_taken_along_to_a_day_its_writer_had_not_read(chat: Chat) -> None:
+    number = moved_plan(chat)
+    chat.say("01-15 09:00", f"zeig {number}")
+    keep.set_moved(chat.conn, number, 1, keep.Moved(d("04-20"), "moved", d("04-28")))
+    chat.say("01-15 09:10", f"zeig {number}")
+    assert UNREAD in chat.say("01-15 09:12", f"nimm {number} mit", sent="01-15 09:09")
+    assert UNREAD not in chat.say("01-15 09:13", f"nimm {number} mit auf 28.4.", sent="01-15 09:09")
+    assert UNREAD not in chat.say("01-15 09:14", f"nimm {number} mit", sent="01-15 09:14")
 
 
 # ---- the same message twice, both written before the answer to the first one -------------------------------------

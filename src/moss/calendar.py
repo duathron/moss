@@ -16,7 +16,8 @@ Always with `-m`: started as a file it would stand in front of Python's own `cal
 - An event must have been written in this calendar. An invitation from outside stays out, also an accepted one: who
   invites can set the answer himself. So does what this calendar has declined, and what guests may change. That is
   decided here and kept nowhere.
-- A run replaces everything of a calendar at once, and only if the whole answer could be read.
+- A run replaces everything of a calendar at once, and only if the whole answer could be read. Then it notes which
+  dates of running plans are on another day now, or gone (part W7-2). It changes no plan: that takes a parent.
 - The output of `--read` has numbers and fixed sentences only: the name of a calendar is often an e-mail address.
 
 `Source` is where the answers come from, in the form of Google. Everything behind it is the same for every source.
@@ -28,18 +29,20 @@ import json
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import date, datetime, time, timedelta
 from itertools import count
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from moss import crash, google, memory, store
+from moss import crash, google, keep, memory, store
 from moss.cli_text import quote
 from moss.google import CalendarError
+from moss.keep import Moved
+from moss.memory import Plan
 from moss.scheduler import TZ
 from moss.store import CALENDAR_AHEAD, CALENDAR_BACK, NO_TITLE, AppointmentRow, StoreError, open_store
-from moss.thinking import entry_title
+from moss.thinking import _key, entry_title
 
 MAX_BYTES: Final = 8 * 1024 * 1024  # of one answer
 MAX_ID: Final = 1024
@@ -170,6 +173,97 @@ def _rows(pages: Iterable[object], first: date, last: date) -> tuple[list[Appoin
     return wanted, len(items) - len(own)
 
 
+# ---- the dates of running plans ----------------------------------------------------------------------------------
+
+type Span = tuple[date, date]  # the first and the last day
+
+
+def _spans(rows: Iterable[AppointmentRow], today: date) -> dict[str, set[Span]]:
+    """The days of every title, without what is over. The time of day does not count."""
+    found: dict[str, set[Span]] = {}
+    for day, last_day, _, title in rows:
+        span = date.fromisoformat(day), date.fromisoformat(last_day or day)
+        if span[1] >= today:
+            found.setdefault(title.casefold(), set()).add(span)  # `_row` has put the title through `entry_title`
+    return found
+
+
+def _plans_of(conn: sqlite3.Connection, one: store.Calendar) -> dict[int, Plan]:
+    """The plans that somebody who reads this calendar may see. A check-up has a time span and no date. Of a finished
+    one no parent hears, but its date is no new thing on another day (`thinking._view`).
+
+    Also what extends a plan: `keep.moved` leaves it out as long as the plan itself has moved.
+    """
+    readers = [one.member_id]
+    if one.member_id is None:
+        readers = [number for (number,) in conn.execute("SELECT id FROM member WHERE active = 1")]
+    statuses: tuple[memory.Status, ...] = ("active", "done")
+    seen = {e.id: e for r in readers if r for status in statuses for e in memory.entries(conn, r, "plan", status)}
+    return {n: e.content for n, e in seen.items() if isinstance(e.content, Plan) and e.content.kind != "checkup"}
+
+
+def _what_happened(
+    plan: Plan, was: Moved | None, before: set[Span], after: set[Span], today: date, seen_to: date
+) -> Moved | None:
+    """What this reading says about the date of a plan. None: it is where it was, or the plan does not hang on it.
+
+    `before` and `after`: the days with its title. `was`: what an earlier reading has said; from then on only `after`
+    counts, so a date can move twice or come back. The day it named stays as long as something begins there: the next
+    appointment with the same title changes nothing. `seen_to`: so far the last reading went. What stands behind that
+    day may have been there all the time.
+    """
+    first, last = plan.target_on, memory.last_day(plan)
+    touching = {span for span in before if span[0] <= last and first <= span[1]}
+    if was is None and (first < today or not touching):
+        return None
+    begins = {day for day, _ in after}
+    is_there = first in begins or (was is None and not begins.isdisjoint(day for day, _ in touching))
+    [only, *others] = sorted(before) or [None]
+    length, is_certain = last - first, was is not None
+    if only is not None and not others and (was is None or was.state == "moved"):
+        length, is_certain = only[1] - only[0], is_certain or only[0] == first
+    if is_there:
+        return None
+    if was is not None and (
+        before == after or (was.new_on is not None and (was.new_on < today or was.new_on in begins))
+    ):
+        found = was
+    elif not after:
+        found = Moved(first, "gone")
+    else:
+        [(new, end), *more] = sorted(after)
+        is_clear = is_certain and not more and end - new == length and new <= seen_to
+        found = Moved(first, "moved", new) if is_clear else Moved(first, "unclear")
+    return found if max(found.new_on or first, first) >= today else None
+
+
+def _compare(
+    conn: sqlite3.Connection,
+    one: store.Calendar,
+    today: date,
+    old: Collection[AppointmentRow],
+    new: Collection[AppointmentRow],
+) -> None:
+    """In the transaction that stores the new rows. The first reading of a calendar has nothing to compare."""
+    if one.read_at is None:
+        return
+    before, after = _spans(old, today), _spans(new, today)
+    seen_to = datetime.fromtimestamp(one.read_at, TZ).date() + one.ahead
+    noted, plans = keep.moved_in(conn, one.id), _plans_of(conn, one)
+    for number in noted.keys() - plans.keys():
+        keep.drop_moved(conn, number, one.id)
+    for number, plan in plans.items():
+        names = {_key(plan.title), _key(plan.occasion)}
+        there, here = (set[Span]().union(*(days.get(name, ()) for name in names)) for days in (before, after))
+        was = noted.get(number)
+        valid = was if was is not None and was.old_on == plan.target_on else None
+        found = _what_happened(plan, valid, there, here, today, seen_to)
+        if found is None and was is not None:
+            keep.drop_moved(conn, number, one.id)
+        elif found is not None and found != was:
+            keep.set_moved(conn, number, one.id, found)
+
+
 # ---- the commands ------------------------------------------------------------------------------------------------
 
 
@@ -248,7 +342,8 @@ def read(conn: sqlite3.Connection, source: Source, now: datetime) -> bool:
             print(f"Kalender {one.id}: nicht lesbar, der alte Stand bleibt. {exc}")
             is_good = False
             continue
-        store.replace_appointments(conn, one, rows, int(now.timestamp()))
+        compare = functools.partial(_compare, conn, one, now.date())
+        store.replace_appointments(conn, one, rows, int(now.timestamp()), compare)
         left_out = f", Einladungen weggelassen: {outside}" if outside else ""
         print(f"Kalender {one.id}: {len(set(rows))} Termine{left_out}")
     return is_good

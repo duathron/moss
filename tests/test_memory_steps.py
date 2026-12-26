@@ -419,6 +419,8 @@ WRITES: dict[str, Write] = {
     "judged": lambda c: memory.judged(c, M1, 9, 3, [12], shared=True),
     "settle_questions": lambda c: memory.settle_questions(c, M1, [1], ["Wer kommt?", "Wann?"]),
     "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
+    "keep_answers": lambda c: memory.keep_answers(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
+    "move_plan": lambda c: memory.move_plan(c, M1, 1, 7, NOW),
 }
 
 

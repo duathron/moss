@@ -1,0 +1,182 @@
+"""Plans whose date has moved in the calendar (part W7-2): "nimm 14 mit".
+
+`calendar` notes what a reading has shown, `keep.moved` decides who may know of it. Here a parent reads it, once for
+each new day, and takes the plan along.
+
+- What stands in a calendar is only text: nothing moves without the command of a parent, and the command moves a plan
+  only to a day this parent has read or typed. If the calendar says something else by then, moss says that first.
+- All of it happens in one transaction, and with it goes what the calendars said: nobody moves the same plan twice.
+- A number that is unknown, private to the other parent or not moved gets the same answer.
+"""
+
+import sqlite3
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from typing import Final, NamedTuple
+
+from moss import chat_forms, chat_plans, keep, memory
+from moss.brain import Engine
+from moss.briefing import Line, Part
+from moss.chat_plans import NOTHING_CHANGED, day_words
+from moss.cli_text import quote
+from moss.memory import Entry, Plan, Step
+from moss.scheduler import TZ
+
+MOST_PLANS: Final = 3  # in a weekly briefing
+MOST_CHARS: Final = 199  # `more.MOST_CHARS`: a longer line would lose its end, and that is the command
+_TITLE: Final = 60  # characters of a title in a line, fewer if the line gets too long
+_STEP: Final = 40
+_DEADLINES: Final = 2  # named in a line, then "und 2 weitere"
+
+HOW_TEXT: Final = "Das habe ich nicht verstanden, es hat sich nichts geändert. Schreib es so, jedes Vorhaben einzeln: "
+HOW_TEXT += "nimm {n} mit. Mit einem anderen Tag: nimm {n} mit auf …"
+NOT_MOVED_TEXT: Final = "Unter {n} finde ich keinen verlegten Termin."
+
+
+class _Taken(NamedTuple):
+    """A plan that goes along, with its open steps."""
+
+    entry: Entry
+    plan: Plan
+    steps: tuple[Step, ...]
+
+
+def _short(text: str, most: int) -> str:
+    return quote(text if len(text) <= most else f"{text[: most - 1].rstrip()}…")
+
+
+def _group(conn: sqlite3.Connection, member_id: int, number: int) -> list[_Taken]:
+    """The plan, and what extends it as far as this parent sees it and it is about the same day."""
+    found = list[_Taken]()
+    for entry in (memory.entry(conn, member_id, number), *memory.entries(conn, member_id, "plan", "active")):
+        if entry is None or not isinstance(entry.content, Plan):
+            continue
+        plan = entry.content
+        if not found or (
+            memory.marker(conn, f"extends-{entry.id}") == str(number) and plan.target_on == found[0].plan.target_on
+        ):
+            found.append(_Taken(entry, plan, tuple(step for step in plan.steps if step.status == "open")))
+    return found
+
+
+def _deadlines(group: Sequence[_Taken]) -> list[Step]:
+    return sorted((step for one in group for step in one.steps if step.due_fixed), key=lambda step: step.due_on)
+
+
+# ---- what moss says ----------------------------------------------------------------------------------------------
+
+
+def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, today: date) -> list[str]:
+    """Each of them is short enough for a weekly briefing, with its command. `text`: from `chat_plans.moved_texts`."""
+    group = _group(conn, member_id, number)
+    room = MOST_CHARS - len(f"{number} „“: {text}")
+    lines = [f"{number} {_short(group[0].plan.title, min(_TITLE, room))}: {text}"]
+    if text.endswith(" mit") and (fixed := _deadlines(group)):  # the new day is known
+        named = [f"{step.id} {_short(step.text, _STEP)} ({day_words(step.due_on, today)})" for step in fixed]
+        more = f" und {len(named) - _DEADLINES} weitere" if len(named) > _DEADLINES else ""
+        lines.append(f"Fristen bleiben stehen: {', '.join(named[:_DEADLINES])}{more}")
+    return lines
+
+
+def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    return _news(conn, member_id, today, None)
+
+
+def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """Only what cannot wait: the old or the new day comes before the next weekly briefing. That one leaves it out."""
+    return _news(conn, member_id, today, today + timedelta(days=6 - today.weekday()))
+
+
+def _news(conn: sqlite3.Connection, member_id: int, today: date, until: date | None) -> Part | None:
+    """What this parent has not read yet. `until`: only if one of the two days is not after this one."""
+    read, texts = memory.marks(conn, member_id, "moved"), chat_plans.moved_texts(conn, member_id, today)
+    moved = keep.moved(conn, member_id, today)
+    news = [number for number, (mark, _) in texts.items() if read.get(number) != mark]
+    if until is not None:
+        news = [n for n in news if min(moved[n].new_on or moved[n].old_on, moved[n].old_on) <= until]
+    lines = list[Line]()
+    for number in sorted(news, key=lambda n: (moved[n].new_on or moved[n].old_on, n))[:MOST_PLANS]:
+        *most, last = _lines(conn, member_id, number, texts[number][1], today)
+        lines += [*map(Line, most), Line(last, number)]  # noted as read only if all of it had room
+
+    def sent(shown: tuple[int, ...]) -> None:
+        for number in shown:
+            memory.set_marker(conn, f"moved-{member_id}-{number}", texts[number][0])
+
+    return Part(None, tuple(lines), sends=True, sent=sent) if lines else None
+
+
+# ---- the command -------------------------------------------------------------------------------------------------
+
+
+def _take(conn: sqlite3.Connection, member_id: int, number: int, day: date, now: int) -> str:
+    """Deadlines, and every day a parent has named, stay. What would be over gets today."""
+    today, group = datetime.fromtimestamp(now, TZ).date(), _group(conn, member_id, number)
+    plan, taken = group[0].plan, list[Step]()
+    by = day - plan.target_on
+    for one in group:
+        if not memory.move_plan(conn, member_id, one.entry.id, by.days, now):
+            raise RuntimeError("a plan that was there cannot move")
+        for step in one.steps:
+            if by and not step.due_fixed and step.id is not None:
+                due = max(step.due_on + by, today)
+                memory.change_step(conn, member_id, step.id, "move", now, due_on=due, put_off=True)
+                taken.append(replace(step, due_on=due))
+        keep.drop_moved(conn, one.entry.id)
+    when = f"am {day_words(day, today)}"
+    if not by:
+        return f"{quote(plan.title)} bleibt {when.removesuffix('.')}."
+    if plan.end_on is not None and plan.end_on != plan.target_on:
+        when = f"vom {day_words(day, today)} bis {day_words(plan.end_on + by, today)}"
+    said = [f"{quote(plan.title)} ist jetzt {when.removesuffix('.')}."]
+    if taken:
+        named = (f"{step.id} ({day_words(step.due_on, today)})" for step in sorted(taken, key=lambda s: s.due_on))
+        said.append(f"Mitgenommen: {', '.join(named)}.")
+    if fixed := _deadlines(group):
+        named = (f"{step.id} {quote(step.text)} ({day_words(step.due_on, today)})" for step in fixed)
+        said.append(f"Fristen stehen noch: {', '.join(named)}. Ändern: verschiebe {fixed[0].id} auf …")
+    return " ".join(said)
+
+
+def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | None, now: int) -> str:
+    today = datetime.fromtimestamp(now, TZ).date()
+    moved = keep.moved(conn, member_id, today).get(number)
+    if moved is None:
+        return f"{NOT_MOVED_TEXT.format(n=number)} {NOTHING_CHANGED}"
+    if typed is not None:
+        read = chat_plans.read_day(typed, now)
+        if isinstance(read, chat_plans.Day):
+            return " ".join([_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)])
+        if read.options:
+            first, second = (f"nimm {number} mit auf {chat_plans._typed_day(day, now)}" for day in read.options)
+            return f"Meinst du heute oder in einer Woche? Schreib: {first} oder {second}"
+        why = "Diesen Tag kann ich nicht nehmen: Er ist vorbei, oder ich lese ihn nicht."
+        return f"{why} Schreib den Tag dahinter: nimm {number} mit auf …"
+    mark, text = chat_plans.moved_texts(conn, member_id, today)[number]
+    if (
+        moved.new_on is not None
+        and moved.new_on >= today
+        and memory.marks(conn, member_id, "moved").get(number) == mark
+    ):
+        return _take(conn, member_id, number, moved.new_on, now)
+    # this parent has not read that day yet, or there is none: the same command works once they have
+    memory.set_marker(conn, f"moved-{member_id}-{number}", mark)
+    return "\n".join(["Noch hat sich nichts geändert.", *_lines(conn, member_id, number, text, today)])
+
+
+def claim(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    form = chat_forms.read(text, member_id, now)
+    if form is None or form.kind != "take" or form.number is None:
+        return None
+    if form.is_nearly:
+        return HOW_TEXT.format(n=form.number)
+    with memory._transaction(conn):  # the calendars are read by another process
+        return _answer(conn, member_id, form.number, form.day, now)

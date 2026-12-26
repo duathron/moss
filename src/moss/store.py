@@ -400,6 +400,35 @@ END""",
         "ALTER TABLE calendar ADD COLUMN days_ahead INTEGER "
         "CHECK (days_ahead IS NULL OR days_ahead BETWEEN 1 AND 3660)",
     ),
+    (  # part W7-0: a step that waits for others, the answers of the parents, a date that has moved, a word to look for
+        # `asked_on`: the day on which moss has asked whether it is done
+        f"""CREATE TABLE step_wait (
+  step_id INTEGER PRIMARY KEY REFERENCES step(id) ON DELETE CASCADE,
+  until TEXT NOT NULL CHECK ({_is_day("until")}),
+  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 60),
+  asked_on TEXT CHECK (asked_on IS NULL OR ({_is_day("asked_on")}))
+) STRICT""",
+        f"""CREATE TABLE plan_answer (
+  id INTEGER PRIMARY KEY,
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  question TEXT CHECK (question IS NULL OR length(question) BETWEEN 1 AND 3000),
+  answer TEXT NOT NULL CHECK (length(answer) BETWEEN 1 AND 500),
+  day TEXT NOT NULL CHECK ({_is_day("day")})
+) STRICT""",
+        "CREATE INDEX plan_answer_entry ON plan_answer (entry_id)",
+        # what this calendar says about the date of the plan, which was on `old_on`
+        f"""CREATE TABLE plan_moved (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+  old_on TEXT NOT NULL CHECK ({_is_day("old_on")}),
+  state TEXT NOT NULL CHECK (state IN ('moved', 'unclear', 'gone')),
+  new_on TEXT CHECK (new_on IS NULL OR ({_is_day("new_on")})),
+  PRIMARY KEY (entry_id, calendar_id),
+  CHECK ((state = 'moved') = (new_on IS NOT NULL))
+) STRICT""",
+        "ALTER TABLE thought ADD COLUMN word TEXT CHECK (word IS NULL OR length(word) BETWEEN 1 AND 60)",
+        "ALTER TABLE thought ADD COLUMN always INTEGER NOT NULL DEFAULT 0 CHECK (always IN (0, 1))",
+    ),
 )
 
 
@@ -563,7 +592,7 @@ def open_store(path: Path, *, create: bool = True) -> sqlite3.Connection:
         os.close(fd)
     try:
         migrate(conn)
-        if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None:
+        if scrub_is_due(conn):
             scrub(conn)  # a reader or a crash kept the last one from finishing; moss starts either way
     except sqlite3.Error as exc:
         conn.close()
@@ -596,6 +625,10 @@ def last_reminder(conn: sqlite3.Connection) -> int:
     return 0 if row is None else int(row[0])
 
 
+def scrub_is_due(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None
+
+
 def scrub(conn: sqlite3.Connection) -> bool:
     """Remove deleted content from the files. True when none is left; else the next `open_store` tries again.
 
@@ -612,7 +645,7 @@ def scrub(conn: sqlite3.Connection) -> bool:
         if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
             if mark is not None:
                 conn.execute("DELETE FROM app_meta WHERE key = ? AND value = ?", (SCRUB_DUE, mark[0]))
-            if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is None:
+            if not scrub_is_due(conn):
                 return True
             reason = "newer mark"
         else:
@@ -856,9 +889,17 @@ def _forget_told(conn: sqlite3.Connection) -> None:
 
 
 def replace_appointments(
-    conn: sqlite3.Connection, calendar: Calendar, found: Collection[AppointmentRow], now: int
+    conn: sqlite3.Connection,
+    calendar: Calendar,
+    found: Collection[AppointmentRow],
+    now: int,
+    compare: Callable[[Collection[AppointmentRow], Collection[AppointmentRow]], object] | None = None,
 ) -> None:
-    """What was read takes the place of everything that was there. Nothing happens if it was forgotten meanwhile."""
+    """What was read takes the place of everything that was there. Nothing happens if it was forgotten meanwhile.
+
+    `compare` gets the old and the new rows in the same transaction, once the new ones are stored. If it fails, only
+    what it did is undone, what this calendar has said about moved dates goes, and the log gets the type of the error.
+    """
     with _writing(conn):
         # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
         done = conn.execute(
@@ -868,12 +909,25 @@ def replace_appointments(
         if done.rowcount == 0:
             return
         old = conn.execute("SELECT day, last_day, at, title FROM appointment WHERE calendar_id = ?", (calendar.id,))
-        gone = set(old.fetchall()) - set(found)
+        before = old.fetchall()
+        gone = set(before) - set(found)
         conn.execute("DELETE FROM appointment WHERE calendar_id = ?", (calendar.id,))
         conn.executemany(
             "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)",
             [(calendar.id, *row) for row in dict.fromkeys(found)],
         )
+        if compare is not None:
+            conn.execute("SAVEPOINT compare")
+            try:
+                compare(before, tuple(dict.fromkeys(found)))
+            except Exception as exc:
+                if not conn.in_transaction:  # SQLite has undone everything itself: there are no new rows either
+                    raise
+                log.warning("appointments not compared: %s", type(exc).__name__)
+                conn.execute("ROLLBACK TO compare")
+                # the next run cannot see what this one missed: an older day must not count for the new one
+                conn.execute("DELETE FROM plan_moved WHERE calendar_id = ?", (calendar.id,))
+            conn.execute("RELEASE compare")
         if gone:
             _mark_scrub(conn)
     if gone:
@@ -883,6 +937,10 @@ def replace_appointments(
 def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
     """What is stored from the own calendar of a parent who is no longer active. The calendar itself stays allowed."""
     with _writing(conn):
+        conn.execute(
+            "DELETE FROM plan_moved WHERE calendar_id IN "
+            "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
+        )
         gone = conn.execute(
             "DELETE FROM appointment WHERE calendar_id IN "
             "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"

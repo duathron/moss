@@ -358,7 +358,7 @@ class _Reader:
 
     def steps(self) -> Iterator[_Thing]:
         histories: dict[int, dict[int, date]] = {}
-        offers = keep.offers(self.conn, self.me, self.today)
+        offers, waits = keep.offers(self.conn, self.me, self.today), keep.waits(self.conn, self.me)
         for head, plan, step in agenda.steps(self.conn, self.me):
             if step.id is None or step.status == "dropped":
                 continue
@@ -370,14 +370,17 @@ class _Reader:
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
             of = self._child(plan) if plan.kind == "checkup" else quote(plan.title)
-            offer = offers.get(step.id)
+            offer, wait = offers.get(step.id), waits.get(step.id)
+            whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
                 f"{step.id} {quote(step.text)} ({of})",
                 step.due_on,
                 step.due_on,
                 step.text,
-                f"{plan.title} {self._names_of(plan.about)} {self._owners(step) if is_open else ''}",
-                extra=self._open(step, offer) if is_open else self._done(done_on),
+                f"{plan.title} {self._names_of(plan.about)} {self._owners(step) if is_open else ''} {whom}",
+                extra=self._open(step, offer) + chat_plans.wait_text(wait, self.today)
+                if is_open
+                else self._done(done_on),
                 also=self.today if is_open and step.due_on < self.today else done_on,
                 is_step=True,
                 is_current=is_open,
@@ -745,6 +748,23 @@ def _told(reader: _Reader, query: _Query) -> list[str]:
     return [chat_known._line(reader.conn, reader.me, hit, reader.now) for hit in hits]
 
 
+def _answered(reader: _Reader, query: _Query) -> list[str]:
+    """What the parents have said to a question about a plan, as far as `zeig` shows it."""
+    lines = []
+    for number, answers in keep.answers(reader.conn, reader.me).items():
+        entry = memory.entry(reader.conn, reader.me, number)
+        if entry is None or not isinstance(entry.content, Plan) or not chat_plans._has_text(entry, reader.now):
+            continue
+        title, who = entry.content.title, "hast du" if entry.private else "habt ihr"
+        said = [
+            chat_plans.answer_text(one)
+            for one in answers
+            if _is_about(query, f"{one.question or ''} {one.text}", title, itself=True)
+        ]
+        lines += [f"Zu {number} {quote(title)} {who} gesagt: {one}" for one in said]
+    return lines
+
+
 def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool) -> str | None:
     things = reader.always()
     found = [one for one in things if _is_about(query, one.about, one.beside)]
@@ -752,6 +772,7 @@ def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool)
     lines = [_dated(reader, one, note=True) for one in ahead]
     if not ahead_only:
         lines += _stock_lines(reader, query, counted=False) + _told(reader, query)
+        lines += _answered(reader, query)
         lines += [_dated(reader, one, note=True) for one in over]
     if not lines:
         text = NOTHING_AHEAD_TEXT if ahead_only else NOTHING_ABOUT_TEXT

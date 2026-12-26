@@ -14,8 +14,9 @@
 
 import re
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
+from types import MappingProxyType
 from typing import Final, Literal, get_args
 
 from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, memory, store
@@ -39,6 +40,9 @@ HISTORY_TEXT: Final = (
 # Always the same, whatever the journey has changed: the other parent may ask as well, and a step can be private.
 ABSENCE_GOES_TEXT: Final = "Notiz und Angebote gehen mit. Verschobene Tage bleiben, wie sie sind."
 GONE_TEXT: Final = "Vergessen: {name}."
+ANSWERS_TEXT: Final = "Antworten: Zu {n} Vorhaben habe ich {whose} Antworten aufgehoben. Ansehen: zeig {number}."
+WAITING_TEXT: Final = "Wartet auf andere: {n}."
+ANSWERS_STAY_TEXT: Final = "Antworten dazu bleiben bei {number}."
 OFFERS_END_TEXT: Final = "Nicht mehr angeboten: {numbers}."
 
 # The lines of the overview in their order: what stands in front, and the word that asks for all of it with numbers.
@@ -84,7 +88,8 @@ _NEW_GROUPS: Final = ("rule", "thought", "absence", "closure")
 
 def _words(text: str) -> str:
     """The words of a text with a space around each: a name is found only as whole words, never in "Miau"."""
-    return f" {' '.join(chat_facts._key(word) for word in re.findall(r'\w+', text))} "
+    keys = (chat_facts._key(word) for word in re.findall(r"\w+", text))
+    return f" {' '.join('herr' if key == 'herrn' else key for key in keys)} "
 
 
 def _group(hit: Entry | Kept, rules: Collection[int]) -> str:
@@ -138,7 +143,7 @@ def _spellings(hit: Hit) -> list[str]:
     if isinstance(hit, OwnReminder):
         return [_words(hit.text)]
     if isinstance(hit, Thought):
-        return [_words(hit.text)]
+        return [_words(text) for text in (hit.text, hit.word) if text]
     if isinstance(hit, Closure):
         return [_words(hit.name)]
     if isinstance(hit, Absence):
@@ -151,15 +156,30 @@ def _spellings(hit: Hit) -> list[str]:
     return [_words(name) for name in names]
 
 
-def _texts(hit: Hit) -> str:
-    """Every text of it that can speak of somebody, as `_words` writes it."""
-    if isinstance(hit, OwnReminder | Thought):
+def _texts(hit: Hit, beside: Mapping[int, Sequence[str]] = MappingProxyType({})) -> str:
+    """Every text of it that can speak of somebody, as `_words` writes it. `beside`: `_beside_plans`."""
+    if isinstance(hit, OwnReminder):
         return _words(hit.text)
+    if isinstance(hit, Thought):
+        return " | ".join(map(_words, (hit.text, hit.word or "")))
     if isinstance(hit, Absence):
         return _words(hit.note or "")
     if isinstance(hit, Closure):
         return " | ".join(map(_words, (hit.name, *(one.who for one in hit.covers))))
-    return _words(memory.label(hit.content))
+    return " | ".join(map(_words, (memory.label(hit.content), *beside.get(hit.id, ()))))
+
+
+def _beside_plans(conn: sqlite3.Connection, member_id: int) -> dict[int, list[str]]:
+    """Plan -> the answers to it with their questions, and whom its steps wait for."""
+    found = {
+        number: [f"{one.question or ''} {one.text}" for one in answers]
+        for number, answers in keep.answers(conn, member_id).items()
+    }
+    for step_id, wait in keep.waits(conn, member_id).items():
+        at = memory.find_step(conn, member_id, step_id)
+        if at is not None and wait.reason is not None:
+            found.setdefault(at[0].id, []).append(wait.reason)
+    return found
 
 
 def is_shown(conn: sqlite3.Connection, member_id: int, typed: str) -> bool:
@@ -296,9 +316,23 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         lines.append(f"Deine Erinnerungen: {len(reminders)}")
     if not lines:
         return cli_text.NOTHING_YET_TEXT
+    lines += _beside_lines(conn, member_id, now)
     if keep.has_history(conn, member_id):
         lines.append(HISTORY_TEXT)
     return "\n".join([*lines, cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen")])
+
+
+def _beside_lines(conn: sqlite3.Connection, member_id: int, now: int) -> list[str]:
+    """How many plans have answers, and how many steps rest."""
+    plans = [memory.entry(conn, member_id, number) for number in sorted(keep.answers(conn, member_id))]
+    shown = [e for e in plans if e is not None and chat_plans._has_text(e, now)]
+    today, lines = datetime.fromtimestamp(now, TZ).date(), []
+    if shown:
+        whose = "deine" if all(e.private for e in shown) else "eure"
+        lines.append(ANSWERS_TEXT.format(n=len(shown), whose=whose, number=shown[0].id))
+    if waits := sum(one.until >= today for one in keep.waits(conn, member_id).values()):
+        lines.append(WAITING_TEXT.format(n="1 Schritt" if waits == 1 else f"{waits} Schritte"))
+    return lines
 
 
 def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
@@ -331,6 +365,10 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
 
 def _kept_line(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     text = _short(conn, member_id, kept, 0)
+    if isinstance(kept, Thought) and kept.word is not None:
+        when = f"{'jedes Mal bei' if kept.is_always else 'beim nächsten'} {quote(kept.word)}"
+        told = ", schon genannt" if kept.told and not kept.is_always else ""
+        text = f"{kept.number} {_name(conn, member_id, kept)}, {when}{told}"
     if isinstance(kept, Thought):
         return f"{text}{'.' if kept.is_shared else ', nur für dich.'}"
     if isinstance(kept, Absence):
@@ -377,7 +415,7 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         everything: list[Hit] = [*current, *reminders, *kept]
         called = matching(about, everything)
         named = [hit for hit in called if isinstance(hit, Entry)]
-        speaking = [*called, *_about(named, everything)]
+        speaking = [*called, *_about(named, everything, _beside_plans(conn, member_id))]
         speaking += [one for one in kept if _words(about) in _texts(one)]  # a note, or who is there on a closed day
         found += [hit for n, hit in enumerate(speaking) if hit not in found and hit not in speaking[:n]]
     if not found:  # `zeig` still shows a finished plan with its note
@@ -397,7 +435,7 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
     return "\n".join(lines)
 
 
-def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
+def _about(named: list[Entry], hits: list[Hit], beside: Mapping[int, Sequence[str]]) -> list[Hit]:
     """Those of `hits` that speak of these people, animals or places. What only has the same name is something else.
 
     `hits` is everything this parent may see: a text belongs to the longest name in it, so "Mia Sophie baden" is not
@@ -416,7 +454,7 @@ def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
         others = {name for number, names in listed.items() if number != entry.id for name in names}
         names = set(listed[entry.id])
         first = _words(entry.content.name.split()[0])
-        if entry.content.kind == "person" and first not in others:
+        if entry.content.kind == "person" and first not in {*others, _words("Herr"), _words("Frau")}:
             names.add(first)
         for name in names:
             wanted[name] = {other for other in others if name in other and name != other}
@@ -427,7 +465,7 @@ def _about(named: list[Entry], hits: list[Hit]) -> list[Hit]:
                 return True
             if isinstance(hit.content, Word) or (isinstance(hit.content, Fact) and hit.content.kind != "circumstance"):
                 return False
-        text = _texts(hit)
+        text = _texts(hit, beside)
         for name, longer in wanted.items():
             rest = text
             for other in sorted(longer, key=len, reverse=True):
@@ -481,7 +519,14 @@ def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) 
         lines = [cli_text.FORGET_WORD_TEXT.format(name=name)]
     else:
         steps = " mit allen Schritten" if isinstance(content, Plan) and content.steps else ""
+        if entry.id in keep.answers(conn, member_id):
+            steps += f"{' und' if steps else ''} mit {'deinen' if entry.private else 'euren'} Antworten"
         lines = [cli_text.FORGET_TEXT.format(name=name + steps)]
+    link = memory.marker(conn, f"extends-{entry.id}")
+    if link is not None and isinstance(content, Plan):
+        there = keep.answers(conn, member_id).get(int(link), ())
+        if any(one.question in content.questions for one in there):
+            lines.append(ANSWERS_STAY_TEXT.format(number=link))
     if memory.forget_key(entry) is not None:
         lines.append(cli_text.NEVER_AGAIN_TEXT)
     along = memory.goes_along(conn, member_id, entry.id)
@@ -495,8 +540,10 @@ def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) 
             *_current(conn, member_id, now),
             *_reminders(conn, member_id, done=False),
             *_kept(conn, member_id),
+            *memory.entries(conn, member_id, "plan", "done"),
         ]
-        stays = [hit for hit in _about([entry], everything) if not isinstance(hit, Entry) or hit.id not in going]
+        speaking = _about([entry], everything, _beside_plans(conn, member_id))
+        stays = [hit for hit in speaking if not isinstance(hit, Entry) or hit.id not in going]
     steps_going = {step.id for e in (entry, *along) if isinstance(e.content, Plan) for step in e.content.steps}
     for offer in keep.rule_offers(conn, now):  # a rule that got its yes does not need the plan it comes from
         rule = None if offer.entry is None else memory.entry(conn, member_id, offer.entry)

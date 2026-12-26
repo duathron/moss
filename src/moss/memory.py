@@ -41,6 +41,7 @@ _ENTRY_MARKERS: Final = {
     "rule-{}": True,  # this circumstance is a rule of the family
     "learned-{}": True,  # this proposal was made with the steps of an old plan: its value is the number of that one
     "quiet-*-{}": True,  # this parent wants no questions about the plan
+    "moved-*-{}": False,  # this parent has read that the date moved: the new day, "0" if gone, "1" if unclear
     "thought-{}": True,  # the thought this proposal was made from; the value is its number
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
@@ -80,7 +81,7 @@ StepAction = Literal["done", "move", "drop", "assign"]
 GatheredKind = Literal["thoughts", "later", "away", "care", "forget"]
 Action = Literal["activate", "forget"] | StepAction | GatheredKind
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
-Mark = Literal["shown", "asked", "announced", "told", "quiet"]
+Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved"]
 
 
 class EntryError(Exception):
@@ -209,7 +210,8 @@ class OwnReminder:
 
 @dataclass(frozen=True, repr=False)
 class PutOff:
-    """A step that gets another day and stays a suggestion. `target_on`: `last_day` of its plan."""
+    """A step that gets another day and stays a suggestion. `target_on`: `last_day` of its plan. `until`: the day it
+    waited for somebody when the question was asked."""
 
     step_id: int
     due_on: date
@@ -217,6 +219,7 @@ class PutOff:
     owner: Owner
     member_id: int | None
     target_on: date
+    until: date | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -759,6 +762,13 @@ def _share_word(conn: sqlite3.Connection, member_id: int, number: int) -> None:
 def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     """Delete `old`; whatever points to it points to `new` from now on."""
     _keep_values(conn, old, new)
+    # never from a private plan into one for both: what was answered there, only its writer may read
+    conn.execute(
+        "UPDATE plan_answer SET entry_id = :new WHERE entry_id = :old AND NOT EXISTS (SELECT 1 FROM entry o "
+        "JOIN entry n ON n.id = :new WHERE o.id = :old AND o.private = 1 AND n.private = 0)",
+        {"old": old, "new": new},
+    )
+    _drop_answers(conn, old)
     conn.execute("UPDATE rule_offer SET entry_id = ? WHERE entry_id = ?", (new, old))
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
     conn.execute("UPDATE word SET source_entry = ? WHERE source_entry = ?", (new, old))
@@ -774,6 +784,11 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
     conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     _delete(conn, [old], new)
+
+
+def _drop_answers(conn: sqlite3.Connection, entry_id: int) -> None:
+    if conn.execute("DELETE FROM plan_answer WHERE entry_id = ?", (entry_id,)).rowcount:
+        _mark_scrub(conn)
 
 
 # The count of a stock and the sizes of a person that a new entry changes.
@@ -938,6 +953,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
                 "UPDATE entry SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
                 (member_id, now, entry_id),
             )
+            _drop_answers(conn, entry_id)  # nobody can read them any more
         else:
             _delete(conn, [entry_id])
         if old is not None and old.status == "active":
@@ -1173,6 +1189,10 @@ def change_step(
         conn.execute(
             "DELETE FROM step_offer WHERE step_id = ?", (step_id,)
         )  # whatever happens to it, the offer is over
+        if action in ("done", "drop") or (action == "move" and not put_off):  # it waits for nobody any more
+            waited = conn.execute("DELETE FROM step_wait WHERE step_id = ? RETURNING reason", (step_id,)).fetchall()
+            if any(reason is not None for (reason,) in waited):
+                _mark_scrub(conn)
         if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
             conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
         if action == "move":
@@ -1217,6 +1237,45 @@ def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozense
     if entry(conn, viewer, entry_id) is None:
         return frozenset()
     return frozenset(n for (n,) in conn.execute("SELECT place FROM settled_question WHERE entry_id = ?", (entry_id,)))
+
+
+def keep_answers(
+    conn: sqlite3.Connection, actor: int, entry_id: int, answers: Iterable[tuple[str | None, str]], now: int
+) -> bool:
+    """What this parent has answered, as (question, answer), beside a plan that is open, runs or is done. A new answer
+    to the same question takes the place of the old one. False if there is no such plan for them."""
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.kind != "plan" or not (found.status in ("active", "done") or is_open(found, now)):
+            return False
+        for question, answer in answers:
+            asked = None if question is None else _text(question, 3000)
+            old = "DELETE FROM plan_answer WHERE entry_id = ? AND question = ?"
+            if conn.execute(old, (entry_id, asked)).rowcount:
+                _mark_scrub(conn)
+            conn.execute(
+                "INSERT INTO plan_answer (entry_id, question, answer, day) VALUES (?, ?, ?, ?)",
+                (entry_id, asked, _text(answer, 500), _day(datetime.fromtimestamp(now, scheduler.TZ).date())),
+            )
+        return True
+
+
+def move_plan(conn: sqlite3.Connection, actor: int, entry_id: int, days: int, now: int) -> bool:
+    """A running plan and its last day are so many days later, or earlier. Its steps stay where they are.
+    False if this person has no such plan, or if it would be over then."""
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.status != "active" or not isinstance(found.content, Plan):
+            return False
+        by, plan = timedelta(days=days), found.content
+        if _is_past(last_day(plan) + by, now):
+            return False
+        ends = None if plan.end_on is None else plan.end_on + by
+        conn.execute(
+            "UPDATE plan SET target_on = ?, end_on = ? WHERE entry_id = ?",
+            (_day(plan.target_on + by), _day(ends), entry_id),
+        )
+        return True
 
 
 def rules(conn: sqlite3.Connection, viewer: Viewer) -> frozenset[int]:

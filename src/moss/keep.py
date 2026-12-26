@@ -1,5 +1,6 @@
-"""What moss keeps beside the entries of `memory` (part W6-0): what became of a step, thoughts, journeys, closing times
-and offered rules, and what a yes to several things at once does.
+"""What moss keeps beside the entries of `memory` (parts W6-0 and W7-0): what became of a step, what it waits for, the
+answers of the parents, moved dates, thoughts, journeys, closing times and offered rules, and what a yes to several
+things at once does.
 
 - Everything takes the person who asks. A number that is private to the other parent is like one that does not exist.
 - Only `confirm.answer` calls `carry_out`, inside its transaction. It looks at every target again: what is not as it was
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal
 
-from moss import family, memory, privacy
+from moss import family, memory, privacy, store
 from moss.memory import (
     Care,
     Covering,
@@ -37,7 +38,8 @@ FREE_FROM: Final = 6  # `isoweekday` of the first day of the weekend: a closed S
 @dataclass(frozen=True, repr=False)
 class Thought:
     """`is_own`: this reader wrote it. `month`: its first day, moss is silent until then. `told`: in how many weekly
-    briefings this reader has had it."""
+    briefings this reader has had it. `word`: it is told when the next date with this word comes, and each time if
+    `is_always`."""
 
     number: int
     text: str
@@ -48,6 +50,8 @@ class Thought:
     origin: Literal["parent", "far"]
     state: Literal["offered", "kept"]
     told: int
+    word: str | None = None
+    is_always: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -99,6 +103,33 @@ class StepEvent:
     old_on: date
     new_on: date | None
     day: date
+
+
+@dataclass(frozen=True, repr=False)
+class Wait:
+    """`until`: moss is silent before this day and asks once on it. `asked_on`: when it has asked."""
+
+    until: date
+    reason: str | None
+    asked_on: date | None
+
+
+@dataclass(frozen=True, repr=False)
+class Answer:
+    """`question` is None if nobody knows which one it belongs to."""
+
+    question: str | None
+    text: str
+    day: date
+
+
+@dataclass(frozen=True, repr=False)
+class Moved:
+    """What the calendar says about the date of a plan. `new_on` only if `state` is "moved"."""
+
+    old_on: date
+    state: Literal["moved", "unclear", "gone"]
+    new_on: date | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -155,13 +186,25 @@ def thoughts(conn: sqlite3.Connection, viewer: Viewer) -> tuple[Thought, ...]:
     """In the order of their numbers. Chosen in the database: a damaged private one never reaches the other parent."""
     rows = conn.execute(
         "SELECT id, text, member_id IS :viewer, shared, day, month, origin, state, "
-        "(SELECT count(*) FROM thought_told WHERE thought_id = thought.id AND member_id = :viewer) "
+        "(SELECT count(*) FROM thought_told WHERE thought_id = thought.id AND member_id = :viewer), word, always "
         "FROM thought WHERE shared = 1 OR member_id = :viewer ORDER BY id",
         {"viewer": viewer},
     )
     return tuple(
-        Thought(n, text, bool(own), bool(shared), date.fromisoformat(day), _day(month), origin, state, told)
-        for n, text, own, shared, day, month, origin, state, told in rows
+        Thought(
+            n,
+            text,
+            bool(own),
+            bool(shared),
+            date.fromisoformat(day),
+            _day(month),
+            origin,
+            state,
+            told,
+            word,
+            always > 0,
+        )
+        for n, text, own, shared, day, month, origin, state, told, word, always in rows
     )
 
 
@@ -203,13 +246,27 @@ def offer_points(conn: sqlite3.Connection, points: Sequence[tuple[str, date | No
         return tuple(_add_thought(conn, text, None, now, month) for text, month in points)
 
 
+def note_thought(conn: sqlite3.Connection, member_id: int, text: str, word: str, now: int, *, is_always: bool) -> int:
+    """A thought of this parent alone, for the next date with this word, or for each one. Its number."""
+    with memory._transaction(conn):
+        return _add_thought(conn, text, member_id, now, word=word, is_always=is_always)
+
+
 def _add_thought(
-    conn: sqlite3.Connection, text: str, member_id: int | None, now: int, month: date | None = None
+    conn: sqlite3.Connection,
+    text: str,
+    member_id: int | None,
+    now: int,
+    month: date | None = None,
+    *,
+    word: str | None = None,
+    is_always: bool = False,
 ) -> int:
     number = memory._next_number(conn)
     is_far = member_id is None
     conn.execute(
-        "INSERT INTO thought (id, text, member_id, shared, day, month, origin, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO thought (id, text, member_id, shared, day, month, origin, state, word, always) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             number,
             memory._text(text, 200),
@@ -219,6 +276,8 @@ def _add_thought(
             _iso(month),
             "far" if is_far else "parent",
             "offered" if is_far else "kept",
+            None if word is None else memory._text(word, 60),
+            is_always,
         ),
     )
     return number
@@ -235,7 +294,7 @@ def drop_offered(conn: sqlite3.Connection, before: date) -> None:
 
 
 def told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: date) -> None:
-    """These thoughts stood in the weekly briefing of this parent. The same day counts once."""
+    """These thoughts stood in a briefing of this parent. The same day counts once."""
     with memory._transaction(conn):
         for number in numbers:
             if _sees_thought(conn, member_id, number):
@@ -307,6 +366,171 @@ def closures(conn: sqlite3.Connection, viewer: Viewer, first: date) -> tuple[Clo
     return tuple(
         Closure(n, name, date.fromisoformat(begins), date.fromisoformat(ends), tuple(covers.get(n, ())))
         for n, name, begins, ends in rows
+    )
+
+
+# ---- steps that wait for others ----------------------------------------------------------------------------------
+
+
+def waits(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, Wait]:
+    """Step -> what it waits for, also when that day is over. Only open steps of running plans this person may see."""
+    rows = conn.execute(
+        "SELECT w.step_id, w.until, w.reason, w.asked_on FROM step_wait w JOIN step s ON s.id = w.step_id "
+        "JOIN entry e ON e.id = s.entry_id "
+        "WHERE s.status = 'open' AND e.status = 'active' AND (e.private = 0 OR e.created_by = ?)",
+        (viewer,),
+    )
+    return {step: Wait(date.fromisoformat(until), reason, _day(asked)) for step, until, reason, asked in rows}
+
+
+def set_wait(conn: sqlite3.Connection, actor: int, step_id: int, until: date, reason: str | None, now: int) -> bool:
+    """The step rests until this day, and an offer of it is over. Without a reason the old one stays.
+
+    False if this person has no such open step of a running plan, or if the day is not after today.
+    """
+    with memory._transaction(conn):
+        found = memory.find_step(conn, actor, step_id)
+        if found is None or (found[0].status, found[2].status) != ("active", "open") or until <= _today(now):
+            return False
+        conn.execute("DELETE FROM step_offer WHERE step_id = ?", (step_id,))
+        old = conn.execute("SELECT reason FROM step_wait WHERE step_id = ?", (step_id,)).fetchone()
+        kept = None if old is None else old[0]
+        new = kept if reason is None else memory._text(reason, 60)
+        conn.execute("INSERT OR REPLACE INTO step_wait VALUES (?, ?, ?, NULL)", (step_id, _iso(until), new))
+        if kept is not None and kept != new:
+            _mark_scrub(conn)
+    return True
+
+
+def end_wait(conn: sqlite3.Connection, actor: int, step_id: int, now: int) -> bool:
+    """The step waits no longer and its reason is gone. It is as if the question about it had been asked yesterday: so
+    it comes back into the mornings from today on, however long it is overdue. False if it does not wait."""
+    with memory._transaction(conn):
+        wait = waits(conn, actor).get(step_id)
+        if wait is None:
+            return False
+        before = _iso(_today(now) - timedelta(days=1))
+        conn.execute(
+            "UPDATE step_wait SET until = ?, reason = NULL, asked_on = ? WHERE step_id = ?", (before, before, step_id)
+        )
+        if wait.reason is not None:
+            _mark_scrub(conn)
+    return True
+
+
+def wait_asked(conn: sqlite3.Connection, member_id: int, steps: Iterable[int], day: date) -> None:
+    """The question about these steps stood in the briefing of this parent."""
+    with memory._transaction(conn):
+        for step in waits(conn, member_id).keys() & set(steps):
+            conn.execute("UPDATE step_wait SET asked_on = ? WHERE step_id = ?", (_iso(day), step))
+
+
+# ---- what the parents have answered ------------------------------------------------------------------------------
+
+
+def answers(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[Answer, ...]]:
+    """Plan -> its answers, the oldest first. Only plans this person may see."""
+    rows = conn.execute(
+        "SELECT a.entry_id, a.question, a.answer, a.day FROM plan_answer a JOIN entry e ON e.id = a.entry_id "
+        "WHERE e.private = 0 OR e.created_by = ? ORDER BY a.id",
+        (viewer,),
+    )
+    found: dict[int, tuple[Answer, ...]] = {}
+    for plan, question, text, day in rows:
+        found[plan] = (*found.get(plan, ()), Answer(question, text, date.fromisoformat(day)))
+    return found
+
+
+# ---- dates that have moved ---------------------------------------------------------------------------------------
+
+
+def moved(
+    conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool = True, with_done: bool = False
+) -> dict[int, Moved]:
+    """Plan -> what happened to its date, as this person may know it: from calendars and plans that they see. For
+    `memory.SHARED` from a calendar for both, or if the own calendars of two active parents say the same (not without
+    `by_own`: one parent must not learn what is in the calendar of the other).
+
+    Nothing if the plan has another day by now, if the old day and the new one are over, if a calendar this person sees
+    still has the date on the old day, or while the same is said of the plan that this one extends. A finished plan is
+    left out unless `with_done`.
+    """
+    rows = conn.execute(
+        "SELECT v.entry_id, v.old_on, v.state, v.new_on, c.member_id, m.active FROM plan_moved v "
+        "JOIN calendar c ON c.id = v.calendar_id LEFT JOIN member m ON m.id = c.member_id"
+    ).fetchall()
+    said: dict[int, dict[Moved, set[int | None]]] = {}
+    for number, old_on, state, new_on, reader, active in rows:
+        if reader in (None, viewer) or (viewer == memory.SHARED and active):
+            row = Moved(date.fromisoformat(old_on), state, _day(new_on))
+            said.setdefault(number, {}).setdefault(row, set()).add(reader)
+    found: dict[int, Moved] = {}
+    for number, by in said.items():
+        entry = memory.entry(conn, viewer, number)
+        statuses = ("active", "done") if with_done else ("active",)
+        if entry is None or entry.status not in statuses or not isinstance(entry.content, memory.Plan):
+            continue
+        plan = entry.content
+        valid = [
+            row
+            for row, readers in by.items()
+            if (viewer != memory.SHARED or None in readers or (by_own and len(readers) > 1))
+            and row.old_on == plan.target_on
+            and max(row.new_on or row.old_on, row.old_on) >= today
+        ]
+        if valid and not _still_there(conn, viewer, plan):
+            days = {row.new_on for row in valid if row.new_on is not None}
+            is_clear = len(days) < 2 and all(row.state != "unclear" for row in valid)
+            certain = next((row for row in valid if row.state == "moved"), valid[0])  # one that is gone elsewhere, too
+            found[number] = certain if is_clear else Moved(plan.target_on, "unclear")
+    return {n: one for n, one in found.items() if memory.marker(conn, f"extends-{n}") not in map(str, found)}
+
+
+def _still_there(conn: sqlite3.Connection, viewer: Viewer, plan: memory.Plan) -> bool:
+    day, names = plan.target_on.isoformat(), {plan.title.casefold(), plan.occasion.casefold()}
+    if isinstance(viewer, int):
+        there = store.appointments(conn, viewer, day, day)
+    else:
+        there = store.shared_appointments(conn, day, day)
+    # one that began before and still lasts may be the very one that has moved
+    return any(first == day and title.casefold() in names for first, _, _, title in there)
+
+
+def moved_in(conn: sqlite3.Connection, calendar_id: int) -> dict[int, Moved]:
+    """Plan -> what is stored from this calendar, also what counts no more. Only for the run over the calendars."""
+    rows = conn.execute("SELECT entry_id, old_on, state, new_on FROM plan_moved WHERE calendar_id = ?", (calendar_id,))
+    return {n: Moved(date.fromisoformat(old), state, _day(new)) for n, old, state, new in rows}
+
+
+def set_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int, what: Moved) -> None:
+    """This calendar says so about the plan now. A mark from an earlier move, that is over, does not count for it."""
+    with memory._transaction(conn):
+        _drop_moved_marks(conn, entry_id)
+        conn.execute(
+            "INSERT OR REPLACE INTO plan_moved VALUES (?, ?, ?, ?, ?)",
+            (entry_id, calendar_id, _iso(what.old_on), what.state, _iso(what.new_on)),
+        )
+
+
+def drop_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int | None = None) -> None:
+    """What this calendar, or every calendar (None), says about the date of the plan. With the last one that a
+    parent sees, their mark goes."""
+    with memory._transaction(conn):
+        conn.execute(
+            "DELETE FROM plan_moved WHERE entry_id = :n AND (:calendar IS NULL OR calendar_id = :calendar)",
+            {"n": entry_id, "calendar": calendar_id},
+        )
+        _drop_moved_marks(conn, entry_id)
+
+
+def _drop_moved_marks(conn: sqlite3.Connection, entry_id: int) -> None:
+    """Of every parent for whom no calendar says anything about it. What one in the calendar of the other says does not
+    count: it would show in what this parent reads."""
+    conn.execute(
+        "DELETE FROM app_meta WHERE key IN (SELECT 'moved-' || m.id || '-' || :n FROM member m WHERE NOT EXISTS "
+        "(SELECT 1 FROM plan_moved v JOIN calendar c ON c.id = v.calendar_id "
+        "WHERE v.entry_id = :n AND (c.member_id IS NULL OR c.member_id = m.id)))",
+        {"n": entry_id},
     )
 
 
@@ -425,15 +649,18 @@ type _Moved = tuple[tuple[tuple[int, date], ...], tuple[tuple[int, int], ...], t
 def _put_off(conn: sqlite3.Connection, member_id: int, moves: Sequence[PutOff], now: int) -> _Moved:
     """Only steps that are what they were, and never a deadline."""
     moved, ended, left = [], [], []
-    offered = offers(conn, member_id, _today(now))
+    offered, waiting = offers(conn, member_id, _today(now)), waits(conn, member_id)
     for one in moves:
         found = memory.find_step(conn, member_id, one.step_id)
-        is_same = found is not None and (one.due_on, False, one.owner, one.member_id, one.target_on) == (
+        wait = waiting.get(one.step_id)
+        until = None if wait is None else wait.until
+        is_same = found is not None and (one.due_on, False, one.owner, one.member_id, one.target_on, one.until) == (
             found[2].due_on,
             found[2].due_fixed,
             found[2].owner,
             found[2].member_id,
             memory.last_day(found[1]),
+            until,
         )
         if not is_same or one.new_on > one.target_on:
             left.append(one.step_id)
@@ -442,6 +669,10 @@ def _put_off(conn: sqlite3.Connection, member_id: int, moves: Sequence[PutOff], 
         if result.outcome != "changed":  # done meanwhile, or the new day is over
             left.append(one.step_id)
             continue
+        conn.execute(  # a step that rests and has not been asked about: moss does not ask before its new day
+            "UPDATE step_wait SET until = :new WHERE step_id = :step AND asked_on IS NULL AND until < :new",
+            {"new": _iso(one.new_on), "step": one.step_id},
+        )
         moved.append((one.step_id, one.new_on))
         ended += [(one.step_id, offered[one.step_id].to)] if one.step_id in offered else []
     return tuple(moved), tuple(ended), tuple(left)

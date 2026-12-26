@@ -5,6 +5,9 @@ each new day, and takes the plan along.
 
 - What stands in a calendar is only text: nothing moves without the command of a parent, and the command moves a plan
   only to a day this parent has read or typed. If the calendar says something else by then, moss says that first.
+- With a typed day it moves every running plan this parent sees (part W8-2): the calendar may show the new day later,
+  or never.
+- An appointment that a parent has called moved (`chat_dates`) stands in the briefings of its new day too.
 - All of it happens in one transaction, and with it goes what the calendars said: nobody moves the same plan twice.
 - A number that is unknown, private to the other parent or not moved gets the same answer.
 """
@@ -15,7 +18,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Final, NamedTuple
 
-from moss import chat_forms, chat_plans, keep, memory
+from moss import agenda, briefing, chat_forms, chat_known, chat_plans, keep, memory
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
@@ -80,12 +83,45 @@ def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, tod
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    return _news(conn, member_id, today, None)
+    first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
+    return _with(_news(conn, member_id, today, None), _on_new_days(conn, member_id, first, last, today))
 
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
     """Only what cannot wait: the old or the new day comes before the next weekly briefing. That one leaves it out."""
-    return _news(conn, member_id, today, today + timedelta(days=6 - today.weekday()))
+    news = _news(conn, member_id, today, today + timedelta(days=6 - today.weekday()))
+    return _with(news, _on_new_days(conn, member_id, today, today, today))
+
+
+def _with(news: Part | None, lines: Sequence[Line]) -> Part | None:
+    if not lines:
+        return news
+    return Part(None, tuple(lines), sends=True) if news is None else replace(news, lines=(*lines, *news.lines))
+
+
+def on_new_days(conn: sqlite3.Connection, member_id: int, first: date, last: date) -> list[keep.SaidDate]:
+    """What a parent has said to be on one of these days now, as long as no calendar of this reader shows it there."""
+    there = {(one.title, one.day) for one in briefing.appointments(conn, member_id, first, last)}
+    found = {
+        (one.title, one.old_on, one.new_on): one
+        for one in keep.said_dates(conn, member_id)
+        if one.new_on is not None and one.new_on != one.old_on and first <= one.new_on <= last
+        if (one.title, one.new_on) not in there
+    }
+    return list(found.values())
+
+
+def _on_new_days(conn: sqlite3.Connection, member_id: int, first: date, last: date, today: date) -> list[Line]:
+    """Not if the old day is one of these as well: there it says where the appointment is now."""
+    return [
+        Line(
+            f"Verlegt auf {day_words(one.new_on, today)}{'' if one.new_at is None else f', {one.new_at:%H:%M} Uhr'}: "
+            f"{_short(one.title, _TITLE)}, vorher {day_words(one.old_on, today)}, "
+            f"{chat_known.who_said(conn, member_id, one)}"
+        )
+        for one in on_new_days(conn, member_id, first, last)
+        if one.new_on is not None and not first <= one.old_on <= last
+    ]
 
 
 def _news(conn: sqlite3.Connection, member_id: int, today: date, until: date | None) -> Part | None:
@@ -139,20 +175,35 @@ def _take(conn: sqlite3.Connection, member_id: int, number: int, day: date, now:
     return " ".join(said)
 
 
+def _runs_on(conn: sqlite3.Connection, member_id: int, number: int, today: date) -> date | None:
+    """The day of a running plan that this parent sees. None: there is none, it is over, or it is a check-up."""
+    entry = memory.entry(conn, member_id, number)
+    if entry is None or entry.status != "active" or not isinstance(entry.content, Plan):
+        return None
+    plan = entry.content
+    return None if plan.kind == "checkup" or plan.target_on < today else plan.target_on
+
+
 def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | None, now: int) -> str:
     today = datetime.fromtimestamp(now, TZ).date()
     moved = keep.moved(conn, member_id, today).get(number)
-    if moved is None:
+    old_on = None if typed is None else _runs_on(conn, member_id, number, today)
+    if moved is None and old_on is None:
         return f"{NOT_MOVED_TEXT.format(n=number)} {NOTHING_CHANGED}"
     if typed is not None:
         read = chat_plans.read_day(typed, now)
         if isinstance(read, chat_plans.Day):
-            return " ".join([_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)])
+            said = [_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)]
+            if moved is None and old_on is not None and old_on != read.day:  # `zurück` does not reach it
+                said.append(f"Doch der alte Tag? Schreib: nimm {number} mit auf {chat_plans._typed_day(old_on, now)}")
+            return " ".join(said)
         if read.options:
             first, second = (f"nimm {number} mit auf {chat_plans._typed_day(day, now)}" for day in read.options)
             return f"Meinst du heute oder in einer Woche? Schreib: {first} oder {second}"
         why = "Diesen Tag kann ich nicht nehmen: Er ist vorbei, oder ich lese ihn nicht."
         return f"{why} Schreib den Tag dahinter: nimm {number} mit auf …"
+    if moved is None:
+        raise RuntimeError("only a typed day moves this plan")
     mark, text = chat_plans.moved_texts(conn, member_id, today)[number]
     if (
         moved.new_on is not None

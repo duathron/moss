@@ -115,7 +115,7 @@ _TAKES: Final = re.compile(
 )
 # "ja, nimm 14 mit", "nimm 14 und 15 mit", "kannst du 14 mitnehmen?". Not "nimm 2 Brote mit", "nimm 2 mit in die Kita"
 _NEARLY_TAKES: Final = re.compile(
-    rf"(?:(?:ja|jo|ok|okay|gut|gerne?|bitte|dann|moss|kannst\s+du|kannst|du|wir|ich)\b[\s,.!:]*)*"
+    rf"(?:(?:ja|jo|ok|okay|gut|gerne?|bitte|dann|moss|kannst\s+du|kannst|du)\b[\s,.!:]*)*"
     rf"(?:{_TAKE}\s+{_FILL}{_NUMBER}{_SEVERAL}\s*(?:[„“”\"][^„“”\"\n]*[“”\"]\s*)?{_FILL}(?:{_ON}[^\n]{{1,40}}?\s+)?mit"
     rf"(?=\W*\Z|\s*[,.;:!]|\s+(?:auf|zum|am|an|den|und|bitte|dann|n(?:ä|ae)chste\w*|\d))"
     rf"|{_FILL}{_NUMBER.replace('<n>', '<at>')}{_SEVERAL}\s+{_FILL}mit\s?nehmen\b)",

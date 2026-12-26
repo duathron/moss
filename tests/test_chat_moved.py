@@ -447,10 +447,9 @@ def test_when_the_new_day_is_over_moss_says_that(home: Home) -> None:
     n = party(home.conn)
     home.first(familie=(None, [on(PARTY, OLD)]))
     home.then("2027-02-17 12:00", familie=[on(PARTY, "2027-02-17")])
-    home.then("2027-02-17 20:00", familie=[on(PARTY, "2027-02-17"), on(PARTY, "2027-08-20")])
     line = f"{n} „{PARTY}“: Der Termin war schon am Mi 17.02., nicht erst am Sa 20.02. Alles erledigt? "
     line += f"Dann: Vergiss {n}. Neuer Tag: nimm {n} mit auf …"
-    home.then("2027-02-18 05:00")
+    home.then("2027-02-18 05:00", familie=[on(PARTY, "2027-02-17"), on(PARTY, "2027-08-20")])  # the next one
     assert line in morning(home, "2027-02-18")[M1]
     assert line not in morning(home, "2027-02-19")[M1]
     assert home.say(f"nimm {n} mit") == f"Noch hat sich nichts geändert.\n{line}"
@@ -485,7 +484,7 @@ def test_every_way_to_write_it_gets_an_answer_from_the_code(home: Home) -> None:
     keep.set_moved(home.conn, n, 1, keep.Moved(d(OLD), "moved", d(NEW)))
     home.say(f"zeig {n}")
     assert "ist jetzt am Sa 27.02." in home.say(f"nehme {n} mit")
-    for typed in ("nimm 2 Brote mit", "nimm 2 mit in die Kita", "Wir nehmen 3 Kuchen mit", "nimm die Badekappe mit"):
+    for typed in ("nimm 2 Brote mit", "nimm 2 mit in die Kita", "Ich nehme 2 mit", "nimm die Badekappe mit"):
         assert chat_forms.read(typed, M2, int(home.now.timestamp())) is None, typed
 
 

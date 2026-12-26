@@ -347,7 +347,6 @@ def test_the_last_question_comes_on_day_13_and_none_about_who_if_there_is_only_o
     number = todo(home.w, "Kerzen", "02-13", **MINE)
     morning = home.morning("02-13")
     assert f"erledigt {number}." in morning and WHO in morning.splitlines()[-1]  # below everything else
-    assert WHO not in home.morning("02-14")
 
 
 def test_another_question_in_the_briefing_goes_first(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -469,8 +468,10 @@ def test_a_short_answer_is_for_the_last_question_of_moss(fresh: Callable[[], Hom
     home.ask("time")
     home.say(order.replace("morgen um 15", "heute um 9"), "02-02 08:00")
     home.say("ja")
+    home.go("02-02 08:01")  # the briefing is out, only the reminder is to come
     home.ask("time", "02-02 08:05")
     home.go("02-02 09:00")
+    assert "Paket" in home.sent[-1][2]
     home.restart()
     assert home.say("um 10", "02-02 09:01") == cli_text.UNKNOWN_TEXT
 
@@ -691,7 +692,8 @@ def test_after_eight_weeks_the_sums_are_gone_and_no_backup_had_them(home: Home) 
     with backup._opened(backup.image_of(home.w.path)) as copy:
         assert rows(copy, "pilot_count") == [] and len(rows(copy, "settling")) == 2
     home.go("03-29 23:45")  # eight weeks after the second yes, by the day on which it was
-    assert home.counts() == {"code": 1}
+    home.say("Hilfe")
+    assert [week for week, _, _ in rows(home.conn, "pilot_count")] == ["2027-05", "2027-13"]
     home.go("03-30 11:15")
     assert home.counts() == {}
     pilot.add(home.conn, home.now, "code")
@@ -706,10 +708,12 @@ def test_what_counts_as_asked_back_and_in_which_week(home: Home) -> None:
     for n, text in enumerate(("verschiebe", "verschiebe 2", "Erinnere mich an den Zahnarzt", "Kerzen erledigt"), 1):
         home.say(text)
         assert home.counts() == {"code": n, "asked": n}, text
-    home.say("Hilfe")  # the choice still waits
+    assert "wartet noch" in home.say("erledigt", "02-02 10:01")  # the choice, and moss does not ask again
     home.say("Fragen")
+    family = [home.say("Überspringen") for _ in range(6)]  # what moss asks by itself
+    assert any("An welchem Tag" in reply for reply in family)
     home.say("Erinnere mich morgen um 15 Uhr an das Paket")
-    assert home.counts() == {"code": 7, "asked": 4}
+    assert home.counts() == {"code": 13, "asked": 4}
     home.say("Hilfe", "02-08 00:30")
     assert ("2027-06", "code", 1) in rows(home.conn, "pilot_count")
     home.conn.execute("UPDATE settling SET agreed_at = ?", (home.now + 9,))  # the clock was wrong

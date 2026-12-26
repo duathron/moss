@@ -443,12 +443,12 @@ def before(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None
 
 def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> Reply | None:
     """The reply to a short answer to the open question, and to the commands that change a setting at any time. None:
-    the message is something else, or something else that moss has asked waits for it."""
+    the message is something else, or it is for something else that moss has asked."""
     if was.topic is None and not _may_be_a_command(typed):
         return None
     with memory._transaction(conn):
         command = _command(conn, member_id, typed, now)
-        if command is not None or was.topic is None or _waits(conn, member_id, now):
+        if command is not None or was.topic is None:
             return command
         words = chat_plans._words(typed)
         has_no_opinion = {*words} <= _NO_OPINION and bool({*words} & {"egal", "ahnung", "weiss"})
@@ -502,16 +502,6 @@ def _command(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> 
             if topic in asked and area in chat_plans._words(words) and area not in _AROUND_WHO | {"eure"}:
                 return _take_who(conn, member_id, topic, who, now)
     return None
-
-
-def _waits(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
-    """Has moss asked something else that the next message can answer?"""
-    return bool(
-        confirm.asked_at(conn, member_id, now)
-        or chat_facts.asked_at(conn, member_id, now)
-        or chat_plans.in_talk(member_id, now)
-        or chat_plans.takes_ok(member_id, now, lambda at: True)
-    )
 
 
 def _names(conn: sqlite3.Connection, member_id: int) -> dict[str, Who]:
@@ -691,8 +681,9 @@ def _thought(conn: sqlite3.Connection, member_id: int, text: str, now: int, was:
     return None if was.topic is None else _again(conn, member_id, was.topic, now)
 
 
-def go_on(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> str | None:
-    """The next question of the first day, below the answer to the message that has settled the one before it."""
+def go_on(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before, *, asks: bool) -> str | None:
+    """The next question of the first day, below the answer to the message that has settled the one before it.
+    `asks`: that answer is a question itself."""
     if day_of(conn, member_id, _day(now)) is None:
         return None
     asked, command = _asked(conn, member_id), chat_facts.command(typed)
@@ -711,7 +702,7 @@ def go_on(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: B
         is_settled = was.topic is not None and asked[was.topic].state != "open"
         is_turn = is_over or is_settled or (was.has_thoughts and "head" in asked)
         is_first_day = day_of(conn, member_id, _day(now)) == 1  # later the mornings ask, one question a day
-        if command == "end" or not is_turn or not is_first_day or _waits(conn, member_id, now):
+        if command == "end" or not is_turn or not is_first_day or asks:
             return None
         last = _last_open(conn, member_id)
         is_passed = memory.marker(conn, f"settling-passed-{member_id}") is not None

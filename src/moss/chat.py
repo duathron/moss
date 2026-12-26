@@ -735,9 +735,10 @@ def respond(
         is_own = settled is not None or visit is not None or is_help_text  # nothing in it asks back
         if not is_own and settling.asks_back(f"{core}\n{more or ''}"):
             turn.asks |= now_ts not in chat_facts.asked_at(conn, member_id, now_ts)  # not a question about the family
-        if settled is None and not is_help_text and _asks(conn, member_id, now_ts, turn, f"{core}\n{more or ''}"):
+        asks = settled is None and not is_help_text and _asks(conn, member_id, now_ts, turn, f"{core}\n{more or ''}")
+        if asks:
             _safely(conn, member_id, partial(settling.passed, conn, member_id, now_ts), None)
-        go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, turn.was)
+        go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
         return [Outbound(msg.sender, reply)]

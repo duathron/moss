@@ -370,14 +370,15 @@ class _Reader:
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
             of = self._child(plan) if plan.kind == "checkup" else quote(plan.title)
-            offer = offers.get(step.id)
+            offer, wait = offers.get(step.id), waits.get(step.id)
+            whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
                 f"{step.id} {quote(step.text)} ({of})",
                 step.due_on,
                 step.due_on,
                 step.text,
-                f"{plan.title} {self._names_of(plan.about)} {self._owners(step) if is_open else ''}",
-                extra=self._open(step, offer) + chat_plans.wait_text(waits.get(step.id), self.today)
+                f"{plan.title} {self._names_of(plan.about)} {self._owners(step) if is_open else ''} {whom}",
+                extra=self._open(step, offer) + chat_plans.wait_text(wait, self.today)
                 if is_open
                 else self._done(done_on),
                 also=self.today if is_open and step.due_on < self.today else done_on,

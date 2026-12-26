@@ -48,9 +48,11 @@ from moss.channels.signal import CHANNEL as SIGNAL
 from moss.channels.signal import SOCKET, Refused, SignalChannel, SignalError, open_bridge
 from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
-from moss.store import StoreError, only_moss, open_store
+from moss.store import StoreError, only_moss, open_store, scrub, scrub_is_due
 
 Respond = Callable[[Member, Inbound], Iterable[Outbound]]
+
+SCRUB_AGAIN = 3600  # seconds after a try that another process or a full disk has stopped
 
 ON_SIGNAL = (
     "moss: In dieser Datenbank ist ein Elternteil bei Signal. Starte mit --channel signal, und nimm zum Ausprobieren "
@@ -124,9 +126,11 @@ def connect(
             if (member := member_for(conn, msg.recipient)) is not None:
                 told[member.id] = now()
 
+    scrub_from = 0  # when the next try may be
     round_ = notify.Round(conn, name, only_address, channel.send if spoken is None else send, end_talk, ahead(engine))
 
     def tick() -> None:
+        nonlocal scrub_from
         if back.is_set():
             back.clear()
             round_.back()
@@ -138,6 +142,9 @@ def connect(
             if spoken is not None:
                 for member_id, out in told.items():
                     spoken.said(member_id, begun, out)
+        # what a message has deleted leaves the file soon after the answer, not only at the next start
+        if begun >= scrub_from and scrub_is_due(conn) and not scrub(conn):
+            scrub_from = begun + SCRUB_AGAIN
 
     def respond(member: Member, msg: Inbound) -> Iterable[Outbound]:
         if spoken is not None and msg.sent_at is not None and msg.stamp is not None:

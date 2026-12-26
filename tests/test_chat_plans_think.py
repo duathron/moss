@@ -463,7 +463,8 @@ def test_a_failed_letter_can_be_tried_again_and_a_planned_one_not_twice(say: Cha
 def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -> None:
     number = started(say, claude)
     assert say("b: 8") == (
-        "Notiert für „Theater“: „8“. Mit fertig denke ich neu nach, mit zurück fällt die letzte Antwort weg."
+        "Notiert für „Theater“: „8“. Mit fertig denke ich neu nach, mit zurück fällt die letzte Antwort weg. "
+        "Nach fertig lest ihr das beide."
     )
     assert "„8“, „im Garten“" in say("A) im Garten")
     assert len(claude.sent) == 1  # nothing has left yet

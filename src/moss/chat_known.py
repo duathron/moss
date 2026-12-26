@@ -88,7 +88,8 @@ _NEW_GROUPS: Final = ("rule", "thought", "absence", "closure")
 
 def _words(text: str) -> str:
     """The words of a text with a space around each: a name is found only as whole words, never in "Miau"."""
-    return f" {' '.join(chat_facts._key(word) for word in re.findall(r'\w+', text))} "
+    keys = (chat_facts._key(word) for word in re.findall(r"\w+", text))
+    return f" {' '.join('herr' if key == 'herrn' else key for key in keys)} "
 
 
 def _group(hit: Entry | Kept, rules: Collection[int]) -> str:
@@ -169,8 +170,11 @@ def _texts(hit: Hit, beside: Mapping[int, Sequence[str]] = MappingProxyType({}))
 
 
 def _beside_plans(conn: sqlite3.Connection, member_id: int) -> dict[int, list[str]]:
-    """Plan -> what was answered to it, and whom its steps wait for."""
-    found = {number: [one.text for one in answers] for number, answers in keep.answers(conn, member_id).items()}
+    """Plan -> the answers to it with their questions, and whom its steps wait for."""
+    found = {
+        number: [f"{one.question or ''} {one.text}" for one in answers]
+        for number, answers in keep.answers(conn, member_id).items()
+    }
     for step_id, wait in keep.waits(conn, member_id).items():
         at = memory.find_step(conn, member_id, step_id)
         if at is not None and wait.reason is not None:
@@ -450,7 +454,7 @@ def _about(named: list[Entry], hits: list[Hit], beside: Mapping[int, Sequence[st
         others = {name for number, names in listed.items() if number != entry.id for name in names}
         names = set(listed[entry.id])
         first = _words(entry.content.name.split()[0])
-        if entry.content.kind == "person" and first not in others:
+        if entry.content.kind == "person" and first not in {*others, _words("Herr"), _words("Frau")}:
             names.add(first)
         for name in names:
             wanted[name] = {other for other in others if name in other and name != other}

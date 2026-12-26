@@ -15,12 +15,14 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, World, put_row
+from memory_world import active, plan
 from test_agenda import at, d, idea, propose
 from test_notify import WEEK, Live
 
 from moss import memory, scheduler, state, store, thinking
 from moss.briefing import GAP_TEXTS
 from moss.lookahead import Lookahead, Thinking
+from moss.memory import Step
 from moss.scheduler import TZ, outlook_due
 from moss.thinking import Block, Connection, Event, Judged, Leftover, Result
 
@@ -365,6 +367,27 @@ def test_what_belongs_together_stands_in_the_week_of_both(
     minutes(live, f"{SUNDAY} 17:31", f"{SUNDAY} 18:00")
     said = "Was diese Woche zusammenhängt:\nZwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
     assert [said in week_text(live, member) for member in (M1, M2)] == [not is_changed] * 2
+
+
+def test_what_belongs_together_goes_when_its_plan_has_changed(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
+    conn, day = live.w.conn, date(2027, 3, 20)
+    names = [("Umzug", "Kisten packen"), ("Ausflug", "Brote")]
+    moving, trip = (active(conn, plan(t, target_on=day, steps=(Step(s, day, False, "open"),))) for t, s in names)
+    judge = Claude.judge
+
+    def about(number: int, text: str) -> Connection:
+        return Connection(
+            text, sources=tuple(e for e in memory.entries(conn, memory.SHARED, "plan", "active") if e.id == number)
+        )
+
+    found = (about(moving, "Die Kisten sind offen."), about(trip, "Die Brote sind offen."))
+    monkeypatch.setattr(Claude, "judge", lambda *given: replace(judge(*given), connections=found))
+    Claude(live)
+    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 17:20")
+    [entry] = (e for e in memory.entries(live.w.conn, M1, "plan", "active") if e.id == moving)
+    memory.change_step(live.w.conn, M1, entry.content.steps[0].id, "done", live.now)
+    minutes(live, f"{SUNDAY} 17:21", f"{SUNDAY} 18:00")
+    assert "Die Brote sind offen." in week_text(live, M1) and "Die Kisten" not in week_text(live, M1)
 
 
 def test_p3_what_is_in_the_calendar_of_one_parent_only_is_not_looked_at(live: Live, dates: Callable[..., None]) -> None:

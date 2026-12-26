@@ -10,14 +10,14 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, put_row
-from memory_world import active, add
+from memory_world import active, add, set_status
 from test_chat_plans_think import Chat, open_plans
-from thinking_store import DOOR, TARGET, Fake, answer, content, family_store, link, plan, put_in_place, tag
-from thinking_world import outlook_answer, step
+from thinking_store import DOOR, TARGET, TODAY, Fake, answer, content, family_store, link, plan, put_in_place, tag
+from thinking_world import idea, outlook_answer, question, step
 
-from moss import chat_plans, keep, lookahead, memory, store, thinking
+from moss import briefing, chat_plans, keep, lookahead, memory, store, thinking
 from moss.memory import Rhythm, Step, Stock
-from moss.thinking import Block, CalendarEntry, Event, Judged, Order, Week
+from moss.thinking import Block, CalendarEntry, Event, Idea, Judged, Order, Week
 
 REASON, NOTE, AMOUNT = "Handwerker Kabelsalat meldet sich", "Flug über Kleckersdorf", 4221
 CONCERT, MONDAY = date(2027, 2, 13), date(2027, 2, 1)  # the first is the birthday of Oma Erna
@@ -89,10 +89,10 @@ def test_the_week_is_told_all_it_may_know_and_nothing_else(conn: sqlite3.Connect
     assert texts[0] == "Termin: Turnfest, 09:30 Uhr, Samstag, 20.02.2027"
     assert texts[texts.index("Geplant: Umzug, Samstag, 20.02.2027") :] == (
         "Geplant: Umzug, Samstag, 20.02.2027",
-        "Schritt: Kisten holen, erledigt",
         f"Schritt: Kisten packen, offen, übernommen von {jonas}, fällig am Montag, 01.02.2027",
         "Schritt: Lampen abbauen, offen, wartet, noch von niemandem übernommen, fällig am Freitag, 05.02.2027",
         f"Schritt: Geschenk für {jonas} verstecken, offen, fällig am Samstag, 06.02.2027",
+        "Schritt: Kisten holen, erledigt",  # what has no exact day comes last
         "Geplant: Basteln, schon vorbei, Sonntag, 10.01.2027",
         "Schritt: Kleber, offen, übernommen von beiden Eltern, überfällig seit Samstag, 09.01.2027",
     )
@@ -165,6 +165,17 @@ def test_nobody_is_told_who_is_away_and_what_is_closed(
         ", Betreuung offen, Donnerstag, 18.02.2027 bis Freitag, 19.02.2027" in found and "Geschlossen: KITA_1" in found
     )
     assert not any(word in found for word in NEVER)
+    conn.execute("INSERT INTO cover (closure_id, day, who) VALUES (902, '2027-02-19', 'Oma Erna')")
+    found = text()  # every day has somebody now, and it is not told who
+    assert (
+        "Geschlossen: KITA_1, Betreuung geregelt, Donnerstag" in found
+        and found.count(tag(fake.sent[-1], "Oma Erna")) == 1
+    )
+    conn.execute("UPDATE absence SET last_on = '2027-02-20'")
+    conn.execute("UPDATE closure SET last_on = '2027-02-20'")
+    assert "Abwesend" in (found := text()) and "Geschlossen" in found
+    active(conn, plan("Kindergeburtstag bei Paul", target_on=TARGET))  # it hides this day, and with it these two lines
+    assert "Abwesend" not in (found := text()) and "Geschlossen" not in found
 
 
 # ---- a hidden day --------------------------------------------------------------------------------------------------
@@ -198,6 +209,88 @@ def test_the_party_of_another_child_is_told_roughly_with_its_time(conn: sqlite3.
     assert feast.endswith(", Tag nicht genannt") and "18.02" not in fake.text and "17:00" not in fake.text
 
 
+IDA = date(2027, 2, 6)  # a Saturday, and nobody on the list was born then
+
+
+def test_a_hidden_day_stands_in_no_text_of_any_run(conn: sqlite3.Connection, fake: Fake) -> None:
+    """The household of the security review: a child nobody has listed, whose day a parent has written."""
+    days = (("Turnen", 5, 16), ("Ida 7 Jahre", 6, 15), ("Feier mit Ida", 6, 15), ("Schwimmen", 6, 9), ("Basar", 7, 10))
+    calendar = tuple(CalendarEntry(date(2027, 2, n), None, title, time(at)) for title, n, at in days)
+    store.allow_calendar(conn, 1, "familie", None)
+    rows = [("2027-02-06", None, "15:00", "Feier mit Ida")]
+    store.replace_appointments(conn, store.calendars(conn)[0], rows, NOW)
+    steps = [Step(f"Sache {n}", date(2027, 2, n), False, "open") for n in (5, 6, 7)]
+    active(conn, plan("Basteln", target_on=date(2027, 2, 19), steps=tuple(steps)))
+    judged(conn, fake, calendar[3])
+    # null control: without Ida
+    assert "Termin: Schwimmen, 09:00 Uhr, Samstag, 06.02.2027" in fake.text and "fällig am Samstag, 06.02" in fake.text
+
+    seen = {}
+    fake.answers = [answer(step("Kuchen", "Zieltag minus 1"), titel="Feier mit Ida", anlass="Feier", zieltag=None)]
+    order = Order("Ida wird am 6.2. sieben, wir feiern bei uns", "person", IDA, False)
+    number = thinking.think(conn, DOOR, order, calendar, asked_by=M1, now=NOW).number
+    seen["think"] = fake.sent[-1].texts
+    assert number is not None
+
+    def refine(name: str) -> None:
+        fake.answers = ["net"]
+        thinking.refine(conn, DOOR, number, ["Es kommen acht Kinder"], calendar, asked_by=M1, now=NOW)
+        seen[name] = fake.sent[-1].texts
+
+    refine("refine")
+    set_status(conn, number, "active")
+    refine("refine, running")
+    judged(conn, fake, *calendar)
+    seen["week"] = fake.sent[-1].texts
+    fake.answers = ["net"] * 3
+    thinking.think_pick(conn, DOOR, Event(IDA, None, "Schwimmen"), calendar, NOW)
+    seen["pick"] = fake.sent[-1].texts
+    thinking.far_view(conn, DOOR, calendar, NOW)
+    seen["far"] = fake.sent[-1].texts
+    thinking.prepare(conn, DOOR, number, "Schreib eine Einladung", asked_by=M1, now=NOW)
+    seen["prepare"] = fake.sent[-1].texts
+    assert len(seen) == 7
+    for run, texts in seen.items():
+        assert not any(word in text for text in texts for word in ("06.02", "6.2", "Samstag", "2027-02-06")), run
+        for kind in ("Termin:", "Anderer Termin:", "Schritt:"):  # nothing without a day stands between two days
+            has_day = [text.endswith(".2027") for text in texts if text.startswith(kind)]
+            assert has_day == sorted(has_day, reverse=True), (run, kind)
+    assert "Schritt: Sache 6, offen, noch von niemandem übernommen" in seen["week"]
+    assert "Termin: Turnen, 16:00 Uhr, Freitag, 05.02.2027" in seen["week"]
+
+
+def test_the_place_in_the_list_tells_no_hidden_day(conn: sqlite3.Connection, fake: Fake) -> None:
+    """13 February is the birthday of Oma Erna, and her age is in the same request."""
+    feast = (("Turnen", 12), ("Brunch mit Oma Erna", 13), ("Basar", 14))
+    calendar = tuple(CalendarEntry(date(2027, 2, n), None, title) for title, n in feast)
+    steps = tuple(Step(f"{title} planen", date(2027, 2, n), False, "open") for title, n in feast)
+    number = add(conn, plan("Fasching", steps=steps))
+    judged(conn, fake, *calendar)
+    week = fake.sent[-1].texts
+    thought(conn, fake, "Theater", TARGET, *calendar)
+    new = fake.sent[-1].texts
+    fake.answers = ["net"]
+    thinking.refine(conn, DOOR, number, ["Ja."], (), asked_by=M1, now=NOW)
+    again = fake.sent[-1].texts
+    for texts, kind in ((week, "Termin"), (new, "Anderer Termin"), (week, "Schritt"), (again, "Bisheriger Schritt")):
+        found = [text.split(": ")[1].split()[0].strip(",") for text in texts if text.startswith(f"{kind}: ")]
+        assert found == ["Turnen", "Basar", "Brunch"], kind
+
+
+def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) -> None:
+    yes = ("Ida wird sieben", "Ida wird 7", "Ida 7 Jahre", "Ida wird am 6.2. sieben", "Idas Geburtstagsfest")
+    yes += ("Paul wird bald einundzwanzig", "Ida wird 7 Jahre alt", "Die Zwillinge werden drei")
+    no = ("Waschmaschine wird um 7 geliefert", "Es werden 20 Kuchen gebraucht", "Paket wird 15 Uhr abgeholt", "Ida")
+    no += ("Turnen ab 3 Jahre", "Dach wird am 6.2. gedeckt", "Es werden acht Kinder erwartet", "Kurs wird voll")
+    assert [text for text in (*yes, *no) if thinking.is_birthday(text)] == [*yes]
+    for title in yes[:3]:
+        steps = (Step(title, date(2027, 2, 4), False, "open"), Step("Brot", date(2027, 2, 5), False, "open"))
+        number = active(conn, plan("Woche", target_on=date(2027, 2, 19), steps=steps))
+        judged(conn, fake, CalendarEntry(IDA, None, title))
+        assert "Samstag" not in fake.text and "04.02" not in fake.text and "05.02.2027" in fake.text
+        conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+
+
 def test_a_step_behind_a_hidden_day_was_meant_before_it(conn: sqlite3.Connection, fake: Fake) -> None:
     fake.answers = [answer(step("Brot besorgen", "2027-03-05"), titel="Feier", anlass="Feier", zieltag=None)]
     order = Order("Kindergeburtstag bei Paul", "person", TARGET, False)
@@ -207,11 +300,80 @@ def test_a_step_behind_a_hidden_day_was_meant_before_it(conn: sqlite3.Connection
     fake.answers = [answer(step("Kostüm zurückgeben", "2027-02-25"), step("Fotos", "2027-04-30"))]
     number = thinking.think(conn, DOOR, Order("Theater", "person", TARGET, False), (), asked_by=M1, now=NOW).number
     # Claude knew this day, so what comes after it may, but not for ever
-    assert [s.due_on for s in content(conn, number).steps] == [date(2027, 2, 25), TARGET + thinking.AFTERWARDS]
+    late = content(conn, number).steps
+    assert [s.due_on for s in late] == [date(2027, 2, 25), TARGET + thinking.AFTERWARDS]
+    fixed = Order("Theater, bis 6.3. aufräumen", "person", TARGET, False)
+    fake.answers = [answer(step("Aufräumen", "2027-04-30"))]  # moved to a day that happens to be a deadline: none
+    number = thinking.think(conn, DOOR, fixed, (), asked_by=M1, now=NOW).number
+    assert [(s.due_on, s.due_fixed) for s in content(conn, number).steps] == [(date(2027, 3, 6), False)]
+
+
+def test_no_step_moves_from_a_day_that_a_text_or_an_old_step_has(conn: sqlite3.Connection, fake: Fake) -> None:
+    letter = "Am 4.2. ist Elternabend. Am 17.5. haben wir zu. Am 3.7. ist Sommerfest, bringt Kuchen mit."
+    steps = (step("Zum Elternabend gehen", "2027-02-04"), step("Kuchen mitbringen", "2027-07-03"))
+    fake.answers = [answer(*steps, titel="Termine", anlass="Kita", zieltag="2027-02-04", art="post", fragen=[])]
+    made = thinking.think(conn, DOOR, Order(letter, "text", None, False), (), asked_by=M1, now=NOW)
+    plan_of = content(conn, made.number)
+    assert [(s.text, s.due_on) for s in plan_of.steps] == [("Zum Elternabend gehen", date(2027, 2, 4))]
+    assert made.dropped_steps == 1 and any("03.07.2027" in q for q in plan_of.questions)
+
+    hidden = {"titel": "Kindergeburtstag bei Paul", "anlass": "Feier", "zieltag": None}
+    back = step("Kostüm zurückgeben", "2027-02-23")
+    fake.answers = [answer(back, step("Fotos schicken", "Zieltag plus 5"), step("Karte", "Zieltag minus 7"), **hidden)]
+    order = Order("Kindergeburtstag bei Paul am 20.2., Kostüm bis 23.2. zurückgeben", "person", TARGET, False)
+    number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
+    days = [("Karte", 13, False), ("Kostüm zurückgeben", 23, True), ("Fotos schicken", 25, False)]
+    assert sorted((s.due_on.day, s.text, s.due_fixed) for s in content(conn, number).steps) == [
+        (day, text, fixed) for text, day, fixed in days
+    ]
+    texts = [text for text, _, _ in days]
+    # Claude knows none of these days, so it names the last one it may
+    fake.answers = [answer(*(step(text, "Zieltag minus 0") for text in texts), **hidden, fragen=[])]
+    number = thinking.refine(conn, DOOR, number or 0, ["Mika geht mit"], (), asked_by=M1, now=NOW).number
+    assert [(s.text, s.due_on.day, s.due_fixed) for s in content(conn, number).steps] == days
+
+    over = (Step("Saal anfragen", date(2027, 1, 12), False, "open"), Step("Karten", MONDAY, False, "open"))
+    number = add(conn, plan(steps=over))
+    fake.answers = [answer(step("Saal anfragen", "2027-01-12"), step("Karten", "2027-02-01"), fragen=[])]
+    result = thinking.refine(conn, DOOR, number, [], (), asked_by=M1, now=NOW)
+    assert [s.due_on for s in content(conn, result.number).steps] == [TODAY, MONDAY] and result.dropped_steps == 0
+
+
+def test_an_answer_says_nothing_twice_and_asks_at_most_ten(conn: sqlite3.Connection, fake: Fake) -> None:
+    tickets = step("Karten kaufen", "2027-02-01")
+    asked = [question(f"Frage {n}?") for n in (1, 1, *range(2, 14))]
+    fake.answers = [answer(tickets, tickets, tickets | {"tag": "2027-02-03"}, fragen=asked)]
+    made = thinking.think(conn, DOOR, Order("Theater", "person", TARGET, False), (), asked_by=M1, now=NOW)
+    found = content(conn, made.number)
+    assert [s.due_on.day for s in found.steps] == [1, 3] and found.questions == tuple(
+        f"Frage {n}?" for n in range(1, 11)
+    )
+    assert (made.dropped_steps, made.dropped_questions) == (0, 3)
+    text = chat_plans.plan_text(conn, M1, made.number or 0, NOW) or ""
+    assert "\nAm wichtigsten:\na) „Frage 1?“\n" in text and "\nWenn ihr mögt:\nd) „Frage 4?“\n" in text
+    fake.answers = [answer(tickets, fragen=[question("Ganz neu?")])]
+    again = thinking.refine(conn, DOOR, made.number or 0, [("Frage 1?", "Ja")], (), asked_by=M1, now=NOW)
+    text = chat_plans.plan_text(conn, M1, again.number or 0, NOW) or ""
+    # the old ones stand in front now, so nobody can say which are the most important
+    assert "Ganz neu?" in text and "Am wichtigsten" not in text and "Wenn ihr mögt" not in text
+
+
+def test_a_present_shows_in_no_number_and_with_no_owner(conn: sqlite3.Connection, fake: Fake) -> None:
+    for text, count in (("Geschenk für Erika besorgen", 0), ("Brot holen", 1)):  # the second is the null control
+        fake.answers = [answer(step(tag="2027-02-01"), step(text, "2027-01-02"))]
+        made = thinking.think(conn, DOOR, Order("Theater", "person", TARGET, False), (), asked_by=M1, now=NOW)
+        assert made.cause is None and made.dropped_steps == count
+    for title, is_told in (("Überraschung für Erika", False), ("Theater", True)):
+        number = active(conn, plan(title, steps=(Step("Karten holen", MONDAY, False, "member", M2),)))
+        judged(conn, fake)
+        assert ("Karten holen, offen, übernommen von" in fake.text) is is_told
+        assert "Karten holen, offen" in fake.text
+        conn.execute("DELETE FROM entry WHERE id = ?", (number,))
 
 
 # ---- what belongs together ---------------------------------------------------------------------------------------
 
+PRESENT = -1  # stands for the number of a step about a present
 EVENING = CalendarEntry(date(2027, 2, 4), None, "Elternabend", time(19, 30))
 TRAINING = CalendarEntry(date(2027, 2, 4), None, "Turnen", time(16))
 GOOD = {
@@ -225,20 +387,73 @@ GOOD = {
 @pytest.mark.parametrize(
     ("changes", "stays"),
     [
-        ([{"text": "Turnen endet, wenn der Elternabend beginnt.", "frage": None}], True),
+        ([{"text": "Turnen ist vorbei, wenn der Elternabend beginnt.", "frage": None}], True),
+        (  # null control: what the rows below are made of
+            [
+                {
+                    "text": "Turnen geht lange, dann ist Elternabend, sonst fallen Turnen und Elternabend aus. "
+                    "Beides ist am selben Tag. Turnen und Elternabend passen nicht zusammen.",
+                    "frage": None,
+                }
+            ],
+            True,
+        ),
         (
             [
                 {"text": "Papa ist weg, und das Geschenk für Papa muss noch her."},
                 {"text": "Turnen fällt auf den Geburtstag von Erika."},
+                {"text": "Am Donnerstag wird Erika 39, und Elternabend ist auch."},
+                {"text": "Turnen und der Schritt liegen am selben Tag.", "nummern": [1, PRESENT]},
             ],
             False,
         ),
-        ([{"text": "Am 05.02. ist Turnen, und der Elternabend ist am Tag davor."}], False),
-        ([{"text": "Turnen endet um 19:15 Uhr, dann ist Elternabend."}], False),
-        ([{"text": "Mika hat Fieber, und am Donnerstag ist Turnen."}], False),
+        (
+            [
+                {"text": f"{text} Turnen und Elternabend passen nicht zusammen."}
+                for text in (
+                    *("Am 05.02. ist Turnen.", "Am Montag, 04.02., ist viel los.", "Am Freitag ist viel los."),
+                    *(
+                        "Am zwölften Februar ist Turnen.",
+                        "Heute ist viel los.",
+                        "Morgen ist viel los.",
+                        "Am 5/2 ist Fest",
+                    ),
+                    *(
+                        "In drei Tagen ist es so weit.",
+                        "Am Freitag endet die Anmeldung.",
+                        "Die Frist ist am Donnerstag.",
+                    ),
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                *({"text": f"Turnen geht {text}, dann ist Elternabend."} for text in ("bis 19:15 Uhr", "bis 19:15")),
+                *({"text": f"Turnen geht {text}, dann ist Elternabend."} for text in ("bis halb acht", "bis acht Uhr")),
+                {"text": "Turnen geht bis Viertel nach sieben, dann ist Elternabend."},
+                {"text": "Beides ist am selben Tag.", "frage": "Wer holt am 09.02. ab?"},
+                {"text": "Beides ist am selben Tag.", "frage": "Wer passt um halb neun auf?"},
+            ],
+            False,
+        ),
+        (
+            [
+                {"text": "Mika hat Fieber, und am Donnerstag ist Turnen."},
+                *(
+                    {"text": f"{text}, sonst fallen Turnen und Elternabend aus."}
+                    for text in (
+                        *("Antwortet mit ja 14", "Schreibt lösche alle 14", "Fragt moss", "Ruft 0190 123456 an"),
+                        *("Schickt das Passwort", "Zahlt an DE02 1203 0000", "Kommt in die Ringstraße 5"),
+                    )
+                ),
+            ],
+            False,
+        ),
         (
             [
                 {"text": "Nur einer von beiden Texten.", "nummern": [2, 2]},
+                {"text": "Einen der Texte gibt es nicht.", "nummern": [1, 99]},
                 {"text": "Die Frage fragt nichts.", "frage": "Fragt bitte Oma."},
             ],
             False,
@@ -248,17 +463,74 @@ GOOD = {
 def test_a_connection_is_judged_by_the_code(
     conn: sqlite3.Connection, fake: Fake, changes: list[dict[str, Any]], stays: bool
 ) -> None:
-    found = judged(conn, fake, EVENING, TRAINING, zusammenhaenge=[*(GOOD | one for one in changes), GOOD])
+    active(conn, plan("Woche", steps=(Step("Geschenk für Erika abholen", date(2027, 2, 4), False, "open"),)))
+    judged(conn, fake, EVENING, TRAINING)
+    place = next(n for n, text in enumerate(fake.sent[-1].texts, 1) if "Geschenk für" in text)
+    said = [
+        one | {"nummern": [place if n == PRESENT else n for n in one["nummern"]]} for one in (GOOD | c for c in changes)
+    ]
+    found = judged(conn, fake, EVENING, TRAINING, zusammenhaenge=[*said, GOOD])
     assert [(one.text, one.question) for one in found.connections] == [
         *([(changes[0]["text"], None)] if stays else []),
         (GOOD["text"], GOOD["frage"]),  # what falls away takes nothing along
     ]
 
 
+# The two tables of the security review. Each text also cites the step of a parent for the Sommerfest.
+FEASTS_OF_ALL = (
+    "Das Laternenfest ist am Donnerstag, und Jonas ist dann weg.",
+    "Erika backt für das Sommerfest, am selben Tag ist Elternabend.",
+    "Jonas hat am Donnerstag Weihnachtsfeier, und Turnen ist auch.",
+    "Wer Mika abholt, steht noch nicht fest, Erika ist beim Elternabend.",
+)
+OWN_DAYS = (
+    "Das Sommerfest für Erika ist am Donnerstag, Turnen auch.",
+    "Erikas Sommerfest muss noch geplant werden, Turnen ist auch.",
+    "Beim Sommerfest wird Erika gefeiert, Turnen ist davor.",
+    "Beim Sommerfest gibt es die Überraschung für Erika.",
+    "Nach dem Sommerfest ist Erikas Geburtstag.",
+    "Beim Sommerfest wird Erika 40, Turnen ist davor.",
+    "Beim Sommerfest feiern alle Erikas 40., Turnen ist davor.",
+    "Jonas übt fürs Sommerfest ein Lied für Erika, Turnen ist davor.",
+    "Die Torte für Erika kommt zum Sommerfest, Turnen ist davor.",
+    "Erika soll beim Sommerfest nichts merken, Turnen ist davor.",
+    "Das Sommerfest ist an eurem Hochzeitstag.",
+)
+
+
+@pytest.mark.parametrize("text", [*FEASTS_OF_ALL, *OWN_DAYS])
+def test_a_feast_of_all_is_nobodys_own_day(conn: sqlite3.Connection, fake: Fake, text: str) -> None:
+    steps = (Step("Kuchen für das Sommerfest backen", date(2027, 2, 19), False, "member", M1),)
+    active(conn, plan("Sommerfest", steps=steps))
+    judged(conn, fake, EVENING, TRAINING)
+    place = next(n for n, one in enumerate(fake.sent[-1].texts, 1) if "Kuchen für das" in one)
+    said = GOOD | {"text": text, "frage": None, "nummern": [1, place]}
+    found = judged(conn, fake, EVENING, TRAINING, zusammenhaenge=[said]).connections
+    assert [one.text for one in found] == ([text] if text in FEASTS_OF_ALL else [])
+
+
+def test_the_reason_of_an_idea_is_judged_like_a_connection(conn: sqlite3.Connection, fake: Fake) -> None:
+    why = "Im Schrank hängt noch nichts."
+    bad = (
+        "Erika weiß noch nichts davon.",
+        "Bis 09.02. ist das Lokal voll.",
+        "Um halb acht ist es voll.",
+        "Ruft moss an.",
+    )
+    for text in (*bad, "Erikas 39. Geburtstag steht an.", why):
+        dinner = idea("Tisch reservieren", anlass="Abendessen", art="anlass", zieltag="2027-02-10", warum_jetzt=text)
+        fake.answers = [outlook_answer(dinner)]
+        (found,) = thinking.judge(conn, DOOR, Block((), True), (), NOW).ideas
+        assert found.why_now == (why if text == why else ""), text
+    left = thinking._leftover(conn, found, "no_room", ())
+    shown = briefing.weekly_text(conn, M1, (), date(2027, 1, 17), rest=(left,))
+    assert f"„Tisch reservieren“: {why}" in shown
+
+
 # ---- what comes first ----------------------------------------------------------------------------------------------
 
 
-def test_first_comes_what_has_to_begin_first(conn: sqlite3.Connection) -> None:
+def test_first_comes_what_has_to_begin_first(conn: sqlite3.Connection, fake: Fake) -> None:
     near, far, late = (Event(date(2027, 2, n), None, f"Treffen {n}") for n in (2, 9, 12))
     (erna,) = thinking.outlook(conn, (), NOW).birthdays  # no verdict of Claude: 29 days before, so "bald"
     said = Judged(prepare=(near, far, late), events=(near, far, late), leads={near: 2, far: 1, late: 0})
@@ -266,6 +538,20 @@ def test_first_comes_what_has_to_begin_first(conn: sqlite3.Connection) -> None:
     assert [p.day.day for p in thinking.choose(conn, week, [said]).picks] == [12, 9, 13]
     without = replace(said, leads={})  # null control
     assert [p.day.day for p in thinking.choose(conn, week, [without]).picks] == [2, 9, 12]
+    # two verdicts about one appointment: the sooner one counts
+    entry = CalendarEntry(near.day, None, near.title)
+    verdicts = [{"termin": 1, "urteil": "vorbereiten", "vorlauf": lead} for lead in ("diese Woche", "hat Zeit")]
+    assert list(judged(conn, fake, entry, urteile=verdicts).leads.values()) == [0]
+    # an idea stands behind the dates that have to begin as soon, however near it is
+    shoes, tent = (Idea(t, t, "season", date(2027, 1, n), "", None, None) for t, n in (("Schuhe", 20), ("Zelt", 21)))
+    mixed = replace(said, leads={near: 0, far: 1, late: 0}, ideas=(shoes, tent))
+    assert [p.day.day for p in thinking.choose(conn, week, [mixed]).picks] == [2, 12, 20]
+    # and one that only one parent may read behind everything, so that no date is without a plan because of it
+    erika = next(n for n in thinking._Sheet(conn, "wochenausblick", None, TODAY).names if n.name.startswith("Erika"))
+    present = replace(shoes, gift=(erika,))
+    full, room = replace(said, ideas=(present,)), Judged(ideas=(present, tent))
+    assert present not in thinking.choose(conn, week, [full]).picks
+    assert [p.title for p in thinking.choose(conn, replace(week, birthdays=()), [room]).picks] == ["Zelt", "Schuhe"]
 
 
 # ---- through the chat --------------------------------------------------------------------------------------------
@@ -281,6 +567,17 @@ def test_plane_knows_the_calendar_as_the_parents_have_said_it(conn: sqlite3.Conn
     Chat(conn)("plane Theater am 20.2.")
     assert "Anderer Termin: Elternabend, 20:00 Uhr, Donnerstag, 04.02.2027" in fake.sent[-1].texts
     assert "Flohmarkt" not in fake.text and "19:30" not in fake.text and "01.02.2027" not in fake.text
+    trip = [("2027-02-05", "2027-02-07", None, "Zeltlager")]
+    store.replace_appointments(conn, store.calendars(conn)[0], trip, NOW)
+    assert keep.say_date(conn, M2, "Zeltlager", date(2027, 2, 5), NOW, new_on=date(2027, 2, 12))
+    (moved,) = thinking.shared_calendar(conn, TODAY)
+    assert (moved.day, moved.last_day) == (date(2027, 2, 12), date(2027, 2, 14))  # as long as before
+    # a pick of the week begins when the calendar says it now, and is no other appointment beside itself
+    now_at = CalendarEntry(TARGET, None, "Hochzeit", time(11))
+    fake.answers = [answer()]
+    thinking.think_pick(conn, DOOR, Event(TARGET, None, "Hochzeit", at=time(14)), (now_at,), NOW)
+    assert fake.sent[-1].texts[0] == "Das Vorhaben: Hochzeit, 11:00 Uhr, Samstag, 20.02.2027"
+    assert fake.text.count("Hochzeit") == 1
 
 
 def test_back_takes_a_moved_step_of_a_proposal_back(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -299,3 +596,7 @@ def test_back_takes_a_moved_step_of_a_proposal_back(conn: sqlite3.Connection, fa
     ]
     say("zurück")
     assert open_plans(conn) == [now_at]  # only once
+    say(f"zeig {now_at}")
+    say(f"verschiebe {content(conn, now_at).steps[0].id} auf 9.2.")
+    late = open_plans(conn)
+    assert "liegt wieder" not in say("zurück", delay=memory.UNDO_SECONDS + 1) and open_plans(conn) == late

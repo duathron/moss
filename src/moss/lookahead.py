@@ -26,6 +26,7 @@ from moss.thinking import (
     Pick,
     Point,
     Result,
+    is_current,
 )
 from moss.thinking import Week as Found
 from moss.thinking import shared_calendar as _calendar
@@ -86,8 +87,10 @@ class Lookahead:
     def _look_again(self, conn: sqlite3.Connection) -> None:
         """The calendar may have changed since the last step. What is no longer shared goes from everything still open.
 
-        What is new waits for next week. An idea goes too, whatever it says: it may carry a title that is gone.
+        What is new waits for next week. An idea goes too, whatever it says: it may carry a title that is gone. And what
+        belongs together goes if a plan it is about has changed.
         """
+        self._connections = [one for one in self._connections if is_current(conn, one)]
         before, self._calendar = self._calendar, _calendar(conn, self.day)
         gone = set(before) - set(self._calendar)
         if self._found is None or not any((one.last_day or one.day) >= self.day for one in gone):

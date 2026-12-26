@@ -205,7 +205,9 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if optional and found.health:
         lines += ["Noch offen:", *optional]
     elif optional:
-        first, rest = optional[:FIRST_QUESTIONS], optional[FIRST_QUESTIONS:]
+        # after an answer the old questions stand in front, and nobody has said which are the most important now
+        count = len(optional) if _answer_lines(conn, member_id, found) else FIRST_QUESTIONS
+        first, rest = optional[:count], optional[count:]
         lines += ["Du musst nichts beantworten. Es hilft mir aber:", *(["Am wichtigsten:"] if rest else []), *first]
         lines += ["Wenn ihr mögt:", *rest] if rest else []
     answers = f"Einplanen: {_cmd('ja', number)}. Nicht einplanen: {_cmd('nein', number)}."

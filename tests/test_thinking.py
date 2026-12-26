@@ -348,14 +348,14 @@ def test_f18_title_occasion_and_step_at_their_limits() -> None:
 
 def test_f18_too_many_questions_are_cut_at_the_end_and_the_plan_stays() -> None:
     thought = good(fragen=[question(f"Frage {n}") for n in range(16)])
-    assert thought.plan.questions == tuple(f"Frage {n}" for n in range(15)) and thought.dropped_questions == 1
+    assert thought.plan.questions == tuple(f"Frage {n}" for n in range(10)) and thought.dropped_questions == 6
 
 
 def test_f18_all_questions_together_have_a_limit() -> None:
-    exact = ["x" * 200] * 14 + ["y" * 186]  # with 14 line ends 3,000
+    exact = [*(f"{n}" + "x" * 299 for n in range(9)), "y" * 291]  # with 9 line ends 3,000
     assert good(fragen=[question(q) for q in exact]).plan.questions == tuple(exact)
-    over = good(fragen=[question(q) for q in [*exact[:14], "y" * 187]])
-    assert over.plan.questions == tuple(exact[:14]) and over.dropped_questions == 1
+    over = good(fragen=[question(q) for q in [*exact[:9], "y" * 292]])
+    assert over.plan.questions == tuple(exact[:9]) and over.dropped_questions == 1
 
 
 def test_f18_more_than_twenty_steps_and_more_than_three_ideas() -> None:
@@ -368,8 +368,8 @@ def test_f18_what_passes_is_taken_by_the_store(store: sqlite3.Connection) -> Non
     thought = good(
         titel="x" * 100,
         anlass="y" * 100,
-        schritte=[step("z" * 200, "2026-10-10") for _ in range(20)],
-        fragen=[question("x" * 199) for _ in range(15)],
+        schritte=[step(f"{n:02}" + "z" * 198, "2026-10-10") for n in range(20)],
+        fragen=[question(f"{n}" + "x" * 298) for n in range(10)],
     )
     assert thinking.valid(thought.plan, TODAY)
     assert memory.propose(store, thought.plan, created_by=None, private=False, health=False, now=0) is not None

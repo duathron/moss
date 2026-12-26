@@ -629,6 +629,9 @@ def test_f25_a_plan_is_found_under_the_first_and_under_the_last_number(conn: sql
     assert where[0][0] == where[0][1] > 1 and where[1] == (1, 1)
 
 
+FULL_NAMES = (("Lena Muster", "kind"), ("Paula Muster", "kind"), ("Oma Inge", "verwandte"))
+
+
 def test_f25_a_birthday_is_planned_around_its_day_and_for_its_person() -> None:
     names, day = (MIKA, ERNA), date(2027, 2, 13)
     event = Event(day, None, "Geburtstag von Oma Erna")
@@ -643,6 +646,13 @@ def test_f25_a_birthday_is_planned_around_its_day_and_for_its_person() -> None:
     assert not planned("Besuch bei Oma Erna", day - timedelta(1))
     assert not planned("Feier zu Mikas Geburtstag", day)
     assert not planned("Feier", day)
+    # moss writes full names, and two of them may share the surname or the "Oma"
+    lena, paula, inge = (Name("person", n, (), r, None) for n, r in FULL_NAMES)
+    names = (MIKA, ERNA, lena, paula, inge)
+    for one, other in ((lena, paula), (ERNA, inge)):
+        event = Event(day, None, f"Geburtstag von {one.name}")
+        assert planned(f"Geburtstag von {one.name}", day - timedelta(7))
+        assert not planned(f"Geburtstag von {other.name}", day - timedelta(7))
 
 
 def test_f22_the_title_of_an_idea_counts_also_if_claude_calls_it_no_present(conn: sqlite3.Connection) -> None:

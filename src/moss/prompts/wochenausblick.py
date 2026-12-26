@@ -63,9 +63,12 @@ Zum Beispiel: "Wer passt am Donnerstag auf?" Sonst null. Frag nichts, was in den
 - nummern: die Nummern der Texte, die du verbindest, mindestens zwei.
 - geschenk_fuer: wie bei den ideen. Ein Geschenk oder eine Überraschung gehört in keinen Zusammenhang, auch nicht der \
 Geburtstag oder Festtag eines Elternteils.
-- Nenne nur Tage und Uhrzeiten, die in den Texten stehen, oder den Wochentag. Rechne nach, ob sich zwei Dinge wirklich \
+- Nenne nur Tage und Uhrzeiten, die in den Texten unter nummern stehen: das Datum in Ziffern oder den Wochentag, die \
+Uhrzeit in Ziffern mit "Uhr". Schreib nie "heute", "morgen" oder "in drei Tagen", denn die Eltern lesen es später. \
+Schreib nur von einer Frist, wenn dort eine steht. Rechne nach, ob sich zwei Dinge wirklich \
 überschneiden: 16:00 Uhr und 19:30 Uhr am selben Tag tun es nicht von selbst.
-- Bewerte nicht, wer wie viel übernimmt, und vergleich die Eltern nicht.
+- Bewerte nicht, wer wie viel übernimmt, und vergleich die Eltern nicht. Bitte sie um keine Antwort und keinen Anruf, \
+und nenne keine Nummern, Adressen oder Passwörter.
 - Lieber keiner als ein banaler. Dass zwei Termine in dieselbe Woche fallen, ist noch keiner. Was schon in den \
 Schritten geregelt ist, auch nicht.
 
@@ -79,7 +82,8 @@ Jahreszeit, "post" bei Papieren und Formularen, sonst "anlass".
 - zieltag: der Tag, bis zu dem es erledigt sein sollte, ab heute, genau in der Form Jahr-Monat-Tag, zum Beispiel \
 2031-05-17.
 - warum_jetzt: ein Satz aus dem, was in den Texten steht, höchstens 150 Zeichen. Die Eltern lesen ihn neben dem Titel, \
-also sag etwas, das der Titel nicht sagt. Behaupte nie eine Frist, die dort nicht steht.
+also sag etwas, das der Titel nicht sagt. Für Tage und Uhrzeiten gilt dasselbe wie oben. \
+Behaupte nie eine Frist, die dort nicht steht.
 - geschenk_fuer: wer ein Geschenk oder eine Überraschung bekommt, genau eines davon: der Platzhalter des Elternteils, \
 also ELTERNTEIL_1 oder ELTERNTEIL_2; "beide"; "jemand anderes" bei Kindern, Verwandten und anderen; "unklar", wenn \
 es ein Elternteil sein kann und du es nicht sicher weißt; "kein Geschenk". Es zählt, was die Person beim Lesen erraten \

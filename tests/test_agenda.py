@@ -1372,7 +1372,7 @@ def test_a_plan_of_moss_comes_when_it_has_to_begin(world: World) -> None:
     for n in range(3):
         begins(f"Ausflug {n}", f"02-2{n}", "02-19")
     begins("Hochzeit", "03-27", "02-09")
-    # the wedding is the last of the four, but its first step the next one: it takes a place, and the third trip has none
+    # the wedding is the last of the four, but its first step is the next one: the third trip has no place
     found = [text for block, text in brief(weekly(world, M1, "02-07")) if block == "new"]
     assert found == ["Hochzeit", "Ausflug 0", "Ausflug 1"]
 

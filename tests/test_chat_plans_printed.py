@@ -305,7 +305,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert SECRET[f.me] not in reply
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
-    bare = re.sub(r"geht an \w+\. \w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
+    bare = re.sub(r"(?:geht an \w+\. )?\w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
     assert [t for t in stored_texts(f) if t in bare] == [], reply
     said = re.search(r"\d+\.\d+\.|Freitag", text)
     assert said is not None or re.search(r"verschiebe \d+ auf \d", reply) is None, reply  # moss makes up no day

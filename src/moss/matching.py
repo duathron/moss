@@ -130,6 +130,7 @@ sign: unterschreiben unterschrieben
 fill: aus|füllen ausgefüllt
 write: schreiben geschrieben
 print: drucken gedruckt; aus|drucken ausgedruckt
+paint: streichen gestrichen
 mend: reparieren repariert; flicken geflickt
 craft: basteln gebastelt (bastle); nähen genäht; bauen gebaut
 invite: ein|laden eingeladen (lädt)
@@ -611,6 +612,8 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
         for part, names in (((*own.core, *own.joined), False), (own.beside, True), (own.title, True))
     )
     best = {n: max(core[n], beside[n], title[n]) for n in rest}
+    if 0 in best.values() and {*best.values()} == {0, 1}:
+        return None  # "Handwerker Küche" is not a "Kuchen": nothing stands there as it is, and one word is foreign
     named = [m for m in said.people if m.role != "doer"]
     here = [m for m in named if any(_is_same_person(m, o) for o in (*own.people, *own.title_people))]
     if any(core[n] or beside[n] for n in rest):

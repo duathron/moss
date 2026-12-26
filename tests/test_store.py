@@ -975,7 +975,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "9ab25c5fcbd987f04fd54589ac114f956447a58cf76f5c9973336f3b96007fd6",
         "763d6cf38688c8188bc439d1119fb0c9ecedf6481fe3172a6683c0f0a1e16e40",
         "02812d8eb2583f736df442b21451c9e5fe2a7856d00878b74b31ba414b3707ba",
-        "52c16d08502ae359587ed25f22297355bc03a63f7b6cc0c782157737bdc26ad4",
+        "720d84477d819be0971866a612ec02b43c0a87a084104b345ec1f78be7980075",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, World, put_row
 from memory_world import active, add, seen
+from test_chat_load import calendar
 
 from moss import agenda, briefing, chat, chat_match, chat_plans, keep, memory, receipt, store
 from moss.brain import Wish
@@ -311,10 +312,11 @@ def test_a_report_does_what_the_table_says(home: Any, name: str) -> None:
 
 # ---- 3.3: what is no report ----------------------------------------------------------------------------------------
 
-NO_REPORT: dict[str, tuple[Said, Said, Said]] = {
+NO_REPORT: dict[str, tuple[Said, ...]] = {
     "announced": (
         ("Kostüm ist morgen fertig", [], "bleibt offen bis Mi 03.02."),
         ("Einladungen hab ich bis Freitag", [], "bleibt offen"),
+        ("Einladungen hab ich bis heute", [], "bleibt offen"),
         ("Kostüm ist heute fertig geworden", ["Kostüm: done"], "Erledigt"),
     ),
     "announced without its own verb": (
@@ -412,6 +414,212 @@ def test_what_is_no_report_changes_nothing(home: Any, name: str) -> None:
         assert part in said, (text, said)
         assert "Erledigt:" not in said
     check(home, ANNA, report)
+
+
+# ---- the one rule for a tick: the sentence has to say that it is done ------------------------------------------------
+
+
+def alarms(*texts: str) -> Callable[[Home], None]:
+    return lambda h: [h.alarm(20 + n, ANNA, text, ts(day(2, 5), 9)) for n, text in enumerate(texts)] and None
+
+
+def evening_at_school(h: Home) -> None:
+    alarms("Elternabend-Zettel unterschreiben")(h)
+    calendar(h.w, ("02-04", None, "19:30", "Elternabend"))
+
+
+ASKS = "erledigt? ja oder nein"
+ALONE = "noch einmal allein: „{}“"
+RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
+    "who stands before hat has done it": (
+        alarms("Klempner anrufen", "Kita absagen", "Trainer schreiben"),
+        (
+            ("der Klempner hat angerufen", [], ASKS),
+            ("die Kita hat Jonas abgesagt", [], ASKS),  # it can be both
+            ("Trainer hat geschrieben", [], ASKS),
+            ("hab den Klempner angerufen", ["Klempner: done"], "Erledigt"),
+            ("Jonas hat den Klempner angerufen", ["Klempner: done"], "Erledigt"),
+            ("den Klempner hat Jonas angerufen", ["Klempner: done"], "Erledigt"),
+            ("Klempner ist angerufen", ["Klempner: done"], "Erledigt"),
+        ),
+    ),
+    "it is ready, and still has to be fetched": (
+        alarms("Brille abholen", "Stiefel vom Schuster holen"),
+        (
+            ("Brille ist da", [], ASKS),
+            ("Brille ist fertig", [], ASKS),
+            ("Stiefel sind fertig", [], ASKS),
+            ("Brille ist abgeholt", ["Brille: done"], "Erledigt"),
+            ("Stiefel hab ich", ["Stiefel: done"], "Erledigt"),
+            ("Schuhe sind da", ["Schuhe: done"], "Erledigt"),  # they were to be bought
+        ),
+    ),
+    "somebody is going to": (
+        alarms("Pizza bestellen"),
+        (
+            ("Mika bestellt die Pizza", [], ASKS),
+            ("Pizza bestellt Oma", [], ASKS),
+            ("Oma hat die Pizza bestellt", ["Pizza: done"], "Erledigt"),
+            ("Pizza bestellt", ["Pizza: done"], "Erledigt"),
+            ("Pizza für Mika bestellt", [], "Meinst du"),
+        ),
+    ),
+    "an appointment has the same name": (
+        evening_at_school,
+        (
+            ("Elternabend ist erledigt", [], ASKS),
+            ("Elternabend-Zettel ist erledigt", ["Elternabend-Zettel: done"], "Erledigt"),
+        ),
+    ),
+    "one cup, and not the stock": (
+        lambda h: h.put(Stock("Kaffee", 1000, day(1, 20), 30, 3, 3)) and None,
+        (
+            ("für mich keinen Kaffee mehr", [], "Ist es bestellt, schreib"),
+            ("heute kein Kaffee mehr", [], "Ist es bestellt, schreib"),
+            ("mein Kaffee ist leer", [], UNKNOWN),
+            ("heute ist der Kaffee leer", [], "aufgebraucht? ja oder nein"),
+            ("der Kaffee ist leer", ["stock: 3-02-02"], "ist aufgebraucht."),
+        ),
+    ),
+    "no part of it is lost without a word": (
+        lambda h: None,
+        (
+            ("Kostüm ist besorgt und morgen um 9 ist Friseur", [], ALONE.format("morgen um 9 ist Friseur")),
+            ("Kostüm besorgt, Leo hat Fieber", [], ALONE.format("Leo hat Fieber")),
+            ("Kostüm ist besorgt und bin morgen weg", [], ALONE.format("bin morgen weg")),
+            ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“.\nStimmt"),
+        ),
+    ),
+    "the word itself, and not one that is nearly it": (
+        alarms("Wand streichen"),
+        (
+            ("Handwerker Küche fällt aus", [], UNKNOWN),  # no "Kuchen"
+            ("Kuhcen ist bestellt", ["Kuchen: done"], "„Kuchen bestellen“"),
+            ("Wand ist gestrichen", ["Wand: done"], "Erledigt"),
+            ("Einladungen sind gestrichen", [], "streichen? ja oder nein"),
+            ("Einladungen brauchen wir keine", [], "streichen? ja oder nein"),
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", RULE)
+def test_a_tick_needs_a_sentence_that_says_it_is_done(home: Any, name: str) -> None:
+    before, rows = RULE[name]
+
+    def made() -> Home:
+        before(h := home())
+        return h
+
+    check(made, ANNA, *rows)
+
+
+def test_after_the_question_a_no_leaves_the_reminder(home: Any) -> None:
+    alarms("Brille abholen")(h := home())
+    h.say("Brille ist da")
+    assert h.changed_by(lambda: h.say("nein")) == ("Nichts geändert.", [])
+    h.say("Brille ist da")
+    assert h.changed_by(lambda: h.say("ja"))[1] == ["Brille: done"]
+
+
+def test_a_step_of_the_other_is_taken_over_and_moved_in_one_receipt(home: Any) -> None:
+    h = home()
+    number = h.step("Turnhalle anfragen")
+    was = h.things()
+    said, changed = h.changed_by(lambda: h.say("Turnhalle mach ich morgen"))
+    assert said.startswith(
+        f"{number} „Turnhalle anfragen“ steht jetzt bei dir und liegt auf Mi 03.02. Jonas liest es im nächsten"
+    )
+    assert "Turnhalle: told assigned" in changed
+    h.say("zurück")
+    assert h.things() == was
+    # only the day: he reads that, and what has not moved is not told
+    said, changed = h.changed_by(lambda: h.say(f"verschiebe {number} auf 16.3."))
+    assert said.endswith("Das ist nach „Kindergeburtstag Mika“ (Sa 13.03.). Jonas liest es im nächsten Briefing.")
+    part = chat_match.daily(h.conn, JONAS, day(2, 3), ts(day(2, 3), 7))
+    assert part is not None and [line.text for line in part.lines] == [
+        f"Anna hat {number} „Turnhalle anfragen“ verschoben, auf Di 16.03."
+    ]
+    assert "Jonas" not in h.say(f"verschiebe {number} auf 16.3.")
+    assert "Das ist nach „Kindergeburtstag Mika“" in h.say("verschieb die Turnhalle auf 17.3.")
+    assert "Das ist nach" not in h.say("verschieb die Turnhalle auf 10.3.")
+    assert "Jonas" not in h.say("verschieb die Einladungen auf 1.3.")  # her own
+    said, changed = h.changed_by(lambda: h.say("verschieb die Einladungen auf 1.2.2027"))
+    assert ("Auf wann?" in said, changed) == (True, [])  # that day is over
+
+
+def test_a_parent_says_that_it_is_wrong(home: Any) -> None:
+    for text in ("nein, falsch", "ne das stimmt nicht", "nein das stimmt nicht"):
+        h = home()
+        was = h.things()
+        h.say("Kostüm ist besorgt")
+        assert h.say(text).startswith("Zurückgenommen.") and h.things() == was, text
+        assert h.changed_by(lambda h=h, text=text: h.say(text))[1] == []  # there is nothing left to take back
+    h = home()
+    assert "bleibt offen" in h.say("Kostüm ist noch nicht besorgt")
+    h.say("Kostüm ist besorgt")
+    h.say("Müll ist draußen")
+    assert h.changed_by(lambda: h.say("Kuchen ist noch nicht gebacken"))[1] == []
+    said, changed = h.changed_by(lambda: h.say("Kostüm ist noch nicht besorgt"))
+    assert ("ist wieder offen" in said, "Kostüm: open" in changed) == (True, True)
+
+
+def test_what_is_private_or_a_gift_goes_to_the_other_only_after_a_clear_yes(home: Any) -> None:
+    h = home()
+    steps = [Step(text, day(2, 20), False, "open") for text in ("Kuchen kaufen", "Kerzen kaufen")]
+    h.plan("Überraschung", day(3, 1), *steps, private=True, by=ANNA)
+    unknown = [h.say("Jonas macht die Steuer") for _ in range(2)][1]
+    for text in ("Jonas macht den Kuchen", "Kuchen kauft Jonas"):  # two others are for both: no word about it
+        assert h.changed_by(lambda text=text: h.say(text)) == (unknown, []), text
+    said, changed = h.changed_by(lambda: h.say("Jonas macht die Überraschung"))
+    assert ("Kerzen" in said, changed) == (False, [])
+    assert "Kuchen kaufen" in h.say("Kuchen ist fertig")  # she reads it, of course
+
+    for text, wish, hint in (
+        ("Geschenk für Jonas einpacken", "Geschenk packt Jonas ein", True),
+        ("Gutschein kaufen", "Gutschein kauft Jonas", True),
+        ("Geschenk für Mika kaufen", "Geschenk für Mika kauft Jonas", False),
+    ):
+        alarms(text)(h := home())
+        asked = h.say(wish)
+        assert ("Jonas liest dann diesen Text." in asked) == hint, asked
+        said, changed = h.changed_by(lambda h=h: h.say("ok"))
+        assert (changed == []) == hint, said
+        assert not hint or ("dann schreib ja" in said and h.changed_by(lambda h=h: h.say("ja"))[1] != [])
+
+
+def test_two_matters_are_kept_together_or_not_at_all(home: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = home()
+    with monkeypatch.context() as patch:
+        patch.setattr(keep, "set_stock", lambda *args: False)
+        said, changed = h.changed_by(lambda: h.say("Kostüm ist besorgt und Futter ist bestellt"))
+    assert (said, changed) == (chat_match.ENTRY_FAILED_TEXT, [])
+    said, changed = h.changed_by(lambda: h.say("Kostüm ist besorgt und Futter ist bestellt"))
+    assert changed == ["Kostüm: done", "stock: 1-02-02"]
+    # the report to the other parent belongs to it too
+    h.say("Turnhalle hab ich")
+    with monkeypatch.context() as patch:
+        patch.setattr(keep, "report", lambda *args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            h.say("ja")
+    assert h.changed_by(lambda: h.say("ja"))[1] == ["Turnhalle: done", "Turnhalle: told done"]
+
+
+def test_a_damaged_mark_or_entry_does_not_stop_the_answers(home: Any) -> None:
+    h = home()
+    [(stock,)] = h.conn.execute("SELECT entry_id FROM stock").fetchall()
+    for key, value in ((f"stock-{stock}", "9-gestern"), (f"did-{h.bin}", "2027-02-31")):
+        h.conn.execute("INSERT INTO app_meta (key, value) VALUES (?, ?)", (key, value))
+    assert keep.stock_states(h.conn, ANNA) == {} and keep.done_on(h.conn, ANNA) == {}
+    assert h.changed_by(lambda: h.say("Futter ist bestellt"))[1] == ["stock: 1-02-02"]
+
+    for table, text, wanted in (("fact", "Turnen fällt aus", []), ("plan", "erledigt", DONE)):
+        h = home()
+        h.conn.execute("PRAGMA foreign_keys = OFF")
+        h.conn.execute("DROP TRIGGER IF EXISTS fact_frozen")
+        h.conn.execute(f"DELETE FROM {table} WHERE entry_id = (SELECT max(entry_id) FROM {table})")  # noqa: S608
+        said, changed = h.changed_by(lambda h=h, text=text: h.say(text))
+        assert (UNKNOWN in said, changed) == (not wanted, wanted), text
 
 
 # ---- 3.6: a sentence without a thing -------------------------------------------------------------------------------
@@ -526,6 +734,11 @@ def test_a_message_that_crossed_a_text_ticks_only_what_it_names(home: Any) -> No
     said, changed = named.changed_by(lambda: named.say("Kostüm ist fertig", knew=early))
     assert (said.endswith("Meine Frage ist noch offen."), changed) == (True, ["Kostüm: done"])
     assert "Gespeichert" in named.say("ja")
+    unclear = home()
+    unclear.say("Erinnere mich morgen um 8 Uhr an Brot")
+    said, changed = unclear.changed_by(lambda: unclear.say("Kuchen ist fertig", knew=early))
+    assert ("Was meinst du?" in said, changed) == (False, [])  # one question at a time: the other one stays
+    assert "Gespeichert" in unclear.say("ja")
     replied = home()
     replied.last("rhythm", replied.bin)
     replied.now += timedelta(seconds=5)
@@ -572,10 +785,10 @@ def test_nothing_private_of_the_other_can_be_heard(home: Any) -> None:
         receipt.begin(0)  # both are the same parents, and moss remembers its last answers by them
         heard.append([one.say(text) for text in texts])
     assert heard[0] == heard[1]
-    # Jonas has them, and giving his own away is refused without a report
+    # Jonas has them, and giving his own away is as if there were none: the answer would show it on her side
     assert secret.changed_by(lambda: secret.say("Kette ist bestellt", JONAS))[1] == ["Kette: done"]
     said, changed = secret.changed_by(lambda: secret.say("Anna macht das Geschenk", JONAS))
-    assert ("nur für dich" in said, changed) == (True, [])
+    assert (said, changed) == (plain.say("Anna macht das Geschenk", JONAS), [])
 
 
 def test_the_other_reads_a_report_once_and_can_open_the_step_again(home: Any) -> None:
@@ -590,6 +803,8 @@ def test_the_other_reads_a_report_once_and_can_open_the_step_again(home: Any) ->
         f"Anna hat gemeldet: {number} „Turnhalle anfragen“ ist erledigt. Stimmt nicht? Schreib: {number} ist noch offen"
     )
     assert chat_match.daily(h.conn, ANNA, today, now) is None
+    part.sent((number,))
+    assert chat_match.daily(h.conn, JONAS, day(2, 4), ts(day(2, 4), 7)) is None  # once
     said, changed = h.changed_by(lambda: h.say(f"{number} ist noch offen", JONAS))
     assert "Turnhalle: open" in changed, said
     assert [(one.step_id, one.what) for one in keep.reports(h.conn, ANNA)] == [(number, "reopened")]

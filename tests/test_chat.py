@@ -325,7 +325,9 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
 
 OWNERS = {("confirm.py", "_save"), ("receipt.py", "settle"), ("keep.py", "remind_other")}
 SETTLES = {("chat.py", "_new_text"), ("chat.py", "_crossed_text"), ("chat.py", "_done_while_asked")}
-SETTLES |= {("keep.py", "_reminder_option")}
+SETTLES |= {("keep.py", "_reminder_option"), ("chat_match.py", "_one"), ("chat_match.py", "answer")}
+# "Soll ich Jonas erinnern?" and "Soll ich dich erinnern?": moss offers a reminder, and only a yes saves it
+OFFERS = {("chat.py", "_understood_text"), ("chat_match.py", "_offer"), ("chat_match.py", "_remind_other")}
 # the hooks of these files have the same names, and are no way to a yes or to an offer
 OTHERS = {"chat_match", "chat_choice", "chat_over"}
 
@@ -380,7 +382,7 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
         )
-        if settles and (name, _enclosing(tree, line)) not in SETTLES and name != "chat_match.py":
+        if settles and (name, _enclosing(tree, line)) not in SETTLES:
             bad.append(f"{name}:{line}: receipt.settle used outside its callers")
         answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
@@ -390,9 +392,8 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
         )
-        by_match = name == "chat_match.py"  # from W8-1 on: a reminder for the other parent
-        if offers and not by_match and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
-            bad.append(f"{name}:{line}: confirm.offer used outside chat._understood_text")
+        if offers and (name, _enclosing(tree, line)) not in OFFERS:
+            bad.append(f"{name}:{line}: confirm.offer used outside its callers")
     return tuple(bad)
 
 
@@ -411,20 +412,16 @@ def test_c14_the_scan_sees_the_real_owners() -> None:
     assert "confirm.offer(" in (SRC / "chat.py").read_text()
 
 
-def test_c14_offer_has_exactly_one_call_site() -> None:
-    """Row S4: `confirm.offer` is called once in the whole tree, in `chat.respond`."""
+def test_c14_offer_has_exactly_these_call_sites() -> None:
+    """Row S4: `confirm.offer` is called once in each of these functions, and nowhere else."""
     calls = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             called = node.func if isinstance(node, ast.Call) else None
-            if (
-                isinstance(called, ast.Attribute)
-                and ast.unparse(called) == "confirm.offer"
-                and path.stem != "chat_match"
-            ):
+            if isinstance(called, ast.Attribute) and ast.unparse(called) == "confirm.offer":
                 calls.append((path.relative_to(SRC).as_posix(), _enclosing(tree, node.lineno)))
-    assert calls == [("chat.py", "_understood_text")]
+    assert sorted(calls) == sorted(OFFERS)
 
 
 PLANTS = {
@@ -438,6 +435,14 @@ PLANTS = {
     "answer elsewhere": ("app.py", "\nfrom moss.confirm import answer\n"),
     "offer in brain": ("brain.py", "\nimport moss.confirm\nmoss.confirm.offer(None, 1, None, 0)\n"),
     "offer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.offer(c, 1, None, 0)\n"),
+    "offer elsewhere in the matching": (
+        "chat_match.py",
+        "\n\ndef other(c):\n    return confirm.offer(c, 1, None, 0)\n",
+    ),
+    "settle elsewhere in the matching": (
+        "chat_match.py",
+        "\n\ndef other(c):\n    return receipt.settle(c, 1, 'done', 0)\n",
+    ),
     "answer in another chat function": ("chat.py", "\n\ndef other(c):\n    return confirm.answer(c, 1, 'ja', 0)\n"),
     "second add_reminder in receipt": (
         "receipt.py",

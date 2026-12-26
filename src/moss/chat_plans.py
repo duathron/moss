@@ -1662,6 +1662,11 @@ def _reschedule(conn: sqlite3.Connection, member_id: int, targets: list[_Target]
     said += [*_too_late("Das", read.day, plan, today), *_no_clock(read, now)]
     if target.entry.status == "active":
         _change(conn, member_id, target, "move", now, due_on=read.day)
+        other = keep.other_parent(conn, member_id)
+        if other is not None and (step.owner, step.member_id) == ("member", other):
+            if read.day != step.due_on and keep.report(conn, member_id, target.number, "moved", now):
+                who = _first_name(conn, member_id, other) or "Der andere Elternteil"
+                said.append(f"{who} liest es im nächsten Briefing.")
         return " ".join(said)
     changed = replace(step, due_on=read.day, due_fixed=True)
     _, shown = _new_version(conn, member_id, target.entry, target.plan, {target.number: changed}, now)

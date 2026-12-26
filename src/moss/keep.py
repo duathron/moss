@@ -9,6 +9,7 @@ things at once does.
 - `memory` never imports this file. No value here shows its content in `repr`, and nothing here logs.
 """
 
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -208,6 +209,9 @@ class SaidDate:
     new_on: date | None
     new_at: time | None
     member_id: int
+
+
+type Reported = Literal["done", "assigned", "moved", "reopened"]
 
 
 @dataclass(frozen=True, repr=False)
@@ -1011,12 +1015,21 @@ def done_on(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, date]:
 
 
 def _entry_marks(conn: sqlite3.Connection, viewer: Viewer, kind: Literal["stock", "did"]) -> dict[int, str]:
+    """A mark that cannot be read is as none: it must not keep moss from every other answer."""
     rows = conn.execute(
         "SELECT e.id, m.value FROM app_meta m JOIN entry e ON m.key = ? || '-' || e.id "
         "WHERE e.status = 'active' AND (e.private = 0 OR e.created_by = ?)",
         (kind, viewer),
     )
-    return dict(rows.fetchall())
+    form = re.compile(r"[123]-\d{4}-\d\d-\d\d" if kind == "stock" else r"\d{4}-\d\d-\d\d")
+    return {n: value for n, value in rows if form.fullmatch(str(value)) and _is_day(str(value)[-10:])}
+
+
+def _is_day(text: str) -> bool:
+    try:
+        return bool(date.fromisoformat(text))
+    except ValueError:
+        return False
 
 
 def set_stock(conn: sqlite3.Connection, actor: int, entry_id: int, state: int, now: int) -> bool:
@@ -1036,7 +1049,7 @@ def _set_entry_mark(
         found = memory.entry(conn, actor, entry_id)
         if found is None or (found.status, found.kind) != ("active", "stock" if kind == "stock" else "rhythm"):
             return False
-        old = memory.marker(conn, f"{kind}-{entry_id}")
+        old = _entry_marks(conn, actor, kind).get(entry_id)
         memory.set_marker(conn, f"{kind}-{entry_id}", value)
         conn.execute("UPDATE undo SET is_changed = 1 WHERE entry_id = ? AND member_id <> ?", (entry_id, actor))
         memory.note_undo(conn, actor, Undo(kind, entry_id=entry_id, old_value=old), now)
@@ -1121,17 +1134,18 @@ def forget_said(conn: sqlite3.Connection, actor: int, number: int) -> bool:
 # ---- what one parent has told moss for the other -----------------------------------------------------------------
 
 
-def report(
-    conn: sqlite3.Connection, actor: int, step_id: int, what: Literal["done", "assigned", "reopened"], now: int
-) -> bool:
+def report(conn: sqlite3.Connection, actor: int, step_id: int, what: Reported, now: int) -> bool:
     """The other parent reads it in the next briefing, and then it is deleted. A newer report of the step takes the
-    place of the one before. False for a private step, or if there is no other parent. Call it after the change, in the
-    same message: taking that back takes this back too."""
+    place of the one before, but "moved" none that says whose it is. False for a private step, or if there is no other
+    parent. Call it after the change, in the same message: taking that back takes this back too."""
     who = other_parent(conn, actor)
     with memory._transaction(conn):
         found = memory.find_step(conn, actor, step_id)
         if who is None or found is None or found[0].private:
             return False
+        waiting = {one.step_id for one in reports(conn, who) if one.what == "assigned"}
+        if what == "moved" and step_id in waiting:
+            return True
         conn.execute("INSERT OR REPLACE INTO report VALUES (?, ?, ?, ?, ?)", (who, step_id, actor, what, now))
         conn.execute("UPDATE undo SET reported_to = ? WHERE member_id = ? AND step_id = ?", (who, actor, step_id))
     return True
@@ -1236,8 +1250,8 @@ def _step_back(conn: sqlite3.Connection, member_id: int, was: Undo, step_id: int
         ).rowcount
         if not unread:  # the other parent has read it, so they must read this too
             conn.execute(
-                "INSERT OR REPLACE INTO report VALUES (?, ?, ?, 'reopened', ?)",
-                (was.reported_to, step_id, member_id, now),
+                "INSERT OR REPLACE INTO report VALUES (?, ?, ?, ?, ?)",
+                (was.reported_to, step_id, member_id, "moved" if was.action == "move" else "reopened", now),
             )
     waits_again = not is_closing and was.old_until is not None
     return TakenBack(

@@ -61,6 +61,8 @@ _MOVED: Final = (
     _form(r"(?P<a>.+?) verschiebt sich(?P<b>| .+?) auf (?P<new>.+)"),
     _form(r"(?:wir |ich )?(?:verschieben|verschiebe?|verlegen|verlege?) (?P<a>.+?) auf (?P<new>.+)"),
     _form(rf"(?:wir haben|ich habe?) (?P<a>.+?) auf (?P<new>.+?) {_PUT}"),
+    _form(rf"(?P<a>.+?) {_PUT} auf (?P<new>.+)"),  # "Zahnarzt verschoben auf Donnerstag"
+    _form(rf"(?P<a>.+?) auf (?P<new>.+?) {_PUT}"),
 )
 # These need a word that says that it was another day before.
 _ELSEWHERE: Final = (
@@ -81,6 +83,7 @@ _FILL: Final = chat_plans._set(
     """der die das den dem unser unsere unseren unserem mein meine meinen leider ja auch jetzt nun doch erst mal wieder
     diesmal uebrigens termin"""
 )
+_WHOSE: Final = chat_plans._set("von vom fuer")  # "Zahnarzt von Mia"
 _BEFORE_DAY: Final = _form(r"(?:(?:am|an|vom|von|auf|zum|f(?:ü|ue)r|de[nmr])\s+)+")
 _DAY_OF_MONTH: Final = _form(r"(?:am|vom|zum|auf|de[nm])(?: de[nm])? (\d{1,2})\.")
 _WEEK: Final = _form(r"(?:in der )?(?:(diese)|n(?:ä|ae)chste|kommende)[nr]? woche")
@@ -194,7 +197,7 @@ def _meant(words: Sequence[str], titles: Sequence[str], people: list[tuple[str, 
     said = matching.read(typed, people)
     if said.done:
         return []
-    names = {key(name) for one in people for whole in one for name in whole.split()}
+    names = {key(name) for one in people for whole in one for name in whole.split()} | _WHOSE
     read = {*map(key, (*said.things, *(one.typed for one in said.people)))} | names
     if said.things:
         hits = matching.pick(matching.look(said, [matching.Candidate(title) for title in titles]))
@@ -571,7 +574,7 @@ def claim(
 ) -> str | None:
     """In `more.first`, right before `chat_match.claim`."""
     bare = said(text)
-    if bare is None or _is_somebody_elses(chat_plans._one_form(text), now):
+    if bare is None or _is_somebody_elses(chat_plans._one_form(text), now) or not memory.lists_intact(conn):
         return None
     return next((answer for answer in _answers(conn, member_id, bare, now) if answer is not None), None)
 

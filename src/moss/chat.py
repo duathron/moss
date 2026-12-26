@@ -379,7 +379,7 @@ def _unclear(
     text: str,
     now: int,
     engine: brain.Engine | None,
-    understood: brain.Understood,
+    understood: brain.Understanding,
 ) -> str | None:
     with confirm.undone_on_error(conn, member_id):
         return chat_match.unclear(conn, member_id, text, now, engine, understood)

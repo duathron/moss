@@ -317,6 +317,13 @@ def _surname(word: str) -> bool:
     return words.is_surname(word) is True
 
 
+def _in_supplement(word: str) -> bool:
+    """The one place that asks whether a word stands in our own supplement to the list (`words.is_in_supplement`)."""
+    from moss import words
+
+    return words.is_in_supplement(word) is True
+
+
 def _name_form(word: str) -> bool:
     """The one place that asks for small words whose noun is a name in our lists (`words.is_name_form`, part V1a)."""
     from moss import words
@@ -726,6 +733,9 @@ _OTHER_BREAK: Final = re.compile(r"|-\s{0,3}")  # inside a name that is listed a
 _POSSESSIVE: Final = re.compile(r"['’](?:s(?!\w)|(?!\w))", re.IGNORECASE)
 
 
+_PLACE_KINDS: Final = frozenset({"KITA", "SCHULE", "EINRICHTUNG", "ORT"})
+
+
 class _Entity(NamedTuple):
     key: str
     kind: str
@@ -870,12 +880,17 @@ class _Index:
             return form
         return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
 
-    def is_inside(self, word: str) -> bool:
+    def is_inside(self, word: str, *, generic: bool = True) -> bool:
         """Does a listed spelling stand anywhere in this word? However short it is: "Mikafest", but also "Chinafest"
-        beside an Ina. Then no yes of a parent makes it an ordinary word."""
+        beside an Ina. Then no yes of a parent makes it an ordinary word. Without `generic` a place that is listed only
+        as what it is ("Kita") does not count."""
         letters = "".join(filter(str.isalnum, _fold(_normalize(word))))
         # "Lindenstr" is read as "Lindenstraße", so the short form counts for both
-        return any(re.sub(r"strasse\Z", "str", form) in letters for form in self.forms)
+        return any(
+            re.sub(r"strasse\Z", "str", form) in letters
+            for form, found in self.forms.items()
+            if generic or found.entity.kind not in _PLACE_KINDS or not _is_generic(form)
+        )
 
 
 def _without_diminutive(letters: str) -> list[str]:
@@ -2699,6 +2714,15 @@ def _allowed_word(word: str, sentence_start: bool) -> bool:
     return word.isupper() and _known(word[0] + word[1:].lower(), False)
 
 
+def _tells_a_name(word: str, index: _Index) -> bool:
+    """True for a word of our own supplement with a listed name in it: "Laternenbasteln" beside the cat "Laterne".
+
+    It is an everyday word, but not for this family. The words of the big list are not asked ("Keksdose"). A place
+    listed only as what it is ("Kita") tells nothing: "Kitafest" stays.
+    """
+    return _in_supplement(word) and index.is_inside(word, generic=False)
+
+
 def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
     """(name, its length) for a word made of a listed name and a known rest, like "Mikageburtstag".
 
@@ -2711,7 +2735,9 @@ def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
         if not rest.islower():
             continue
         form = index.find_word(word[:cut])
-        if form is not None and index.find(_fold(rest)) is None and _known(rest, False):
+        if form is None or index.find(_fold(rest)) is not None or _tells_a_name(rest, index):
+            continue
+        if _known(rest, False):
             return form.entity, cut
     return None
 
@@ -2784,7 +2810,7 @@ def _items(
         start = _starts_sentence(s, previous, token.start, claim_end)
         if not start and _AFTER_COLON.fullmatch(s, max(previous.end if previous else 0, claim_end), token.start):
             start = not _surname(word)  # "Frage: Wer kommt?", but "Kontakt: Stark" is a name
-        if token.folded in plain or _allowed_word(word, start):
+        if token.folded in plain or (_allowed_word(word, start) and not _tells_a_name(word, index)):
             # "KIND" typed in capitals leaves as "Kind": in capitals it is always a placeholder
             items.append(_Item(token.start, token.end, None, "", word.capitalize() if word in _KINDS else word))
             before = ""

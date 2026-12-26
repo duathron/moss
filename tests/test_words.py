@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 
@@ -21,7 +22,7 @@ import pytest
 from leak_world import Repo
 from test_leakcheck_git import LEAKCHECK, git_out
 
-from moss import leakcheck, words
+from moss import leakcheck, privacy, words
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = "src/moss/wordlists/"
@@ -489,9 +490,93 @@ def test_a_name_stands_once_in_the_two_removal_files() -> None:
 def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
     extra = lines("extra.txt")
     base = {word for name in PARTS for word in lines(name)}
-    assert len(extra) <= 500, "extra.txt"
+    assert len(extra) <= 800, "extra.txt"
     assert sum(word in base for word in extra) == 0, "extra.txt"
     assert sum(not words.is_known(word, False) for word in extra) == 0, "extra.txt"  # none is a removed name
+
+
+# ---------------------------------------------------------------- the supplement and the filter (W8-6)
+
+
+def sent(text: str, *names: tuple[str, str]) -> str:
+    """The text as it leaves for Claude, beside a family that lists these (kind, name)."""
+    listed = [privacy.Name(art=art, name=name, spitznamen=(), rolle="", geburtsdatum=None) for art, name in names]
+    piece = privacy.Piece(text=text, private=False, health=False, creator=1)
+    day = date(2026, 12, 26)
+    got = privacy.outgoing("verstehen", [piece], names=listed, plain_words=(), asked_by=1, today=day, birthday=None)
+    return got.texts[0] if isinstance(got, privacy.Filtered) else ""
+
+
+def in_the_clear(pairs: list[tuple[str, str]]) -> int:
+    """How many of the (name, word) leave with the word readable, although the family has listed the name."""
+    return sum(word in sent(f"wir brauchen {word} bis Freitag", ("tier", name)) for name, word in pairs)
+
+
+def fronts() -> list[tuple[str, str]]:
+    """Each supplement word with every front of it that a family may have listed: the rest is a word."""
+    return [
+        (word[:cut], word)
+        for word in lines("extra.txt")
+        for cut in range(3, len(word) - 2)
+        if words.is_in_supplement(word)  # not "Mitbringen": "mitbringen" is a word of the big list
+        if words.is_known(word[cut:], True) and words.is_known(word[:cut], True)
+    ]
+
+
+def test_a_listed_name_is_hidden_also_if_it_is_or_begins_a_supplement_word() -> None:
+    whole = [(word, word) for word in lines("extra.txt") if len(word) > 2]
+    assert len(whole) > 700 and len(fronts()) > 500
+    assert in_the_clear(whole) == 0, "extra.txt"
+    assert in_the_clear(fronts()) == 0, "extra.txt"
+
+
+def test_null_control_without_the_rule_a_front_gets_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "_tells_a_name", lambda word, index: False)
+    missed = in_the_clear(fronts())
+    assert missed > 500
+
+
+def test_a_second_listed_name_behind_the_first_is_hidden_too() -> None:
+    mika, cat = ("person", "Mika"), ("tier", "Laterne")
+    assert sent("Mikalaternenbasteln am Freitag", mika) == "PERSON_1-laternenbasteln am Freitag"
+    assert "laterne" not in sent("Mikalaternenbasteln am Freitag", mika, cat)
+    assert sent("Laternenbasteln am Freitag", mika, cat) == "TIER_1-basteln am Freitag"
+
+
+def test_a_place_listed_only_as_what_it_is_hides_no_supplement_word() -> None:
+    about = [word for word in lines("extra.txt") if word.startswith("Kita")]
+    assert len(about) > 15
+    assert [word for word in about if sent(f"das {word} planen", ("einrichtung", "Kita")) != f"das {word} planen"] == []
+    whole = ("einrichtung", "Kita Sonnenschein")
+    assert sent("Kitafest am Freitag", whole) == "Kitafest am Freitag"
+    for text in ("Kita Sonnenschein", "Sonnenschein", "Sonnenscheins", "Sonnenscheinkitafest", "Sonnenscheinbasar"):
+        assert "sonnenschein" not in sent(f"{text} am Freitag", whole).lower(), text
+    assert "laterne" not in sent("Laternenbasteln", ("einrichtung", "Kita Laterne")).lower()
+
+
+def test_supplement_words_hold_no_usual_name() -> None:
+    """The numbers count words read by hand: a front that is on a list of names but means the thing ("Elternbrief",
+    "Kinderturnen"), and a pet name that is only the thing or chance ("Ladesäule", "Wichtelgeschenk").
+    Another number means: decide for each word that is new, in doubt it stays out."""
+    pets = """Keks Motte Krümel Pusteblume Maus Hase Bär Schnecke Käfer Flocke Biene Schatz Spatz Zwerg Wichtel Wolke
+    Stern Sonne Mond Kugel Socke Pünktchen Muffin Cookie Zimt Kiwi Mango Bohne Erbse Pudding Simba Luna Balu Rocky Bella
+    Minka Felix Tiger Schnuppe Waffel Nudel Schoko Brezel Floh Struppi Murmel Hexe Prinz Engel Frosch Fuchs Igel Eule
+    Mucki Purzel Räuber Drache Löwe Panda Kater Honig Knirps Perle Rosine Kürbis Kastanie""".split()
+    extra = lines("extra.txt")
+    listed = {word for front, word in fronts() if words.is_listed(front)}
+    named = {word for word in extra if any(words._fold(pet) in words._fold(word) for pet in pets)}
+    assert (len(listed), len(named)) == (76, 7), "extra.txt"
+
+
+def test_ordinary_titles_are_readable_and_no_health_word_is() -> None:
+    titles = """Theaterfest in der Kita am Freitag|Laternenbasteln am Montag um 16 Uhr|Bastelgeld mitgeben
+    Elternbeitrag überweisen|Konzeptionstag, Kita zu|Bastelmaterial für das Sommerfest kaufen
+    Handyvertrag kündigen bis Ende Januar|Reifenwechseltermin ausmachen|Geburtstagseinladungen schreiben
+    Sperrmülltermin bestellen""".replace("\n    ", "|").split("|")
+    assert [title for title in titles if sent(title) != title] == []
+    assert sent("Theaterkrempel mitgeben") == "UNBEKANNT_1 mitgeben"  # null control
+    # "Krankmeldung", "Zahnen" and five more stand there for longer: known, but such a text is never sent
+    assert sum(privacy.is_health(word, ()) for word in lines("extra.txt")) == 7, "extra.txt"
 
 
 # ---------------------------------------------------------------- is_surname (D5)

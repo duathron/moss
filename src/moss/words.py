@@ -8,7 +8,8 @@ The lists stand in `wordlists/`:
   below says how rare is measured. One name per line, behind it the forms that stay allowed because they
   are words of their own ("Frank frank"). "^" in front: only at the start of a sentence ("^Groß"). "+" in front:
   a word, but behind a first name it is the surname ("+jünger").
-- `extra.txt`: abbreviations and household words the list does not have.
+- `extra.txt`: abbreviations and household words the list does not have, each read by hand. No word with a usual name,
+  pet name or anything about health in it. The filter hides one that has a name in it which this family has listed.
 - `surnames.txt`: surnames that are in the list, ordinary words ("Koch") and removed ones ("Huber") alike. Rare
   surnames that are everyday words ("Fest") are left out. Behind a name stand the spellings that are another word, also
   if only an ending ties them to the name ("Mach mach", "Hau Haus").
@@ -35,7 +36,7 @@ _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
-    "extra.txt": "22de88679fd5e034e68ff3ce60c5620af7f2f4d36b0f909d8f8adf5317ad99d6",
+    "extra.txt": "cf62e6ca44048afa26d787f7df6f20334fdbf8586fef61891daac49e4c2a53d4",
     "gesundheit-paare.txt": "9eb8fd5c92186495a59afd9a77ce40a6466b3395661107e3997fcffc1c481874",  # and this one
     "gesundheit.txt": "763d2b925da197f7c3f5473f9d9e59fce7311b3f958eb9e8ec59f4958a9ea3fc",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
@@ -66,6 +67,7 @@ class Vocabulary:
     removed: Mapping[str, Set[str]]  # folded name -> the forms of it that stay allowed, as written
     surnames: Set[str]  # folded
     no_surnames: Set[str]  # the spellings that are another word, as written
+    supplement: Set[str]  # the words of `extra.txt`, small, without those the big list has as a small word
 
 
 def _read(name: str) -> bytes:
@@ -93,13 +95,15 @@ def _load() -> Vocabulary:
     known: set[str] = set()
     for name in _PARTS:  # one part at a time: a second full copy as text would double the peak
         known.update(_lines(name))
-    for word in _lines("extra.txt"):
-        known |= {word, word.lower()}  # "TÜV" is typed "tüv"
+    extra = _lines("extra.txt")
+    small = {word.lower() for word in extra}
+    supplement = frozenset(small - known)  # "Kochen" is there only as a noun: "kochen" is a word of the big list
+    known |= {*extra, *small}  # "TÜV" is typed "tüv"
     for name in ("gesundheit.txt", "gesundheit-paare.txt"):
         _lines(name)  # only checked here, `moss.privacy` reads it
     surnames = _entries("surnames.txt")
     no_surnames = frozenset().union(*surnames.values())
-    return Vocabulary(known, _entries("removed.txt", "cities.txt"), frozenset(surnames), no_surnames)
+    return Vocabulary(known, _entries("removed.txt", "cities.txt"), frozenset(surnames), no_surnames, supplement)
 
 
 def load() -> Vocabulary:
@@ -138,6 +142,13 @@ def is_known(word: str, sentence_start: bool) -> bool:
     # The removal check above saw the word as written. A letter whose other case is another letter (dotless i) would
     # turn an unremoved spelling into a removed name here.
     return other in vocabulary.known and _fold(other) == _fold(word)
+
+
+def is_in_supplement(word: str) -> bool:
+    """True for a word that stands in `extra.txt`, in any case, and not as a small word in the big list.
+
+    The filter hides it if a listed name is in it: "Laternenbasteln", but not "kochen" beside a Koch."""
+    return unicodedata.normalize("NFC", word).lower() in load().supplement
 
 
 def is_verb(word: str) -> bool:

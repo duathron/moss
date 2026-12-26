@@ -595,7 +595,7 @@ def test_no_yes_releases_a_word_with_a_listed_name_in_it(word: str, name: Name) 
     assert out(text, names=[name], plain=(word,)) == out(text, names=[name]) != text
     # null control: without the name the yes counts, and with it another word still does
     assert out(text, names=[], plain=(word,)) == text
-    assert out("Theaterfest planen", names=[name], plain=(word, "Theaterfest")) == "Theaterfest planen"
+    assert out("Theaterkrempel planen", names=[name], plain=(word, "Theaterkrempel")) == "Theaterkrempel planen"
 
 
 @pytest.mark.usefixtures("real_words")

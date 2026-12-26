@@ -3,7 +3,8 @@ about answers, about steps that wait and about dates that have moved. Every answ
 
 import sqlite3
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,13 +14,15 @@ from test_chat_plans_think import Chat, Fake, content, open_plans, started, stor
 from test_chat_plans_think import claude as claude  # fixtures
 from test_chat_plans_think import conn as conn
 from test_chat_plans_think import say as say
-from thinking_store import answer, tag
+from thinking_store import answer, family_store, link, tag
 from thinking_world import question
 from thinking_world import step as new_step
 
+from moss import __main__ as main
 from moss import chat_forms, chat_plans, keep, memory, store
 from moss.keep import Moved
 from moss.memory import SHARED
+from moss.scheduler import TZ
 
 TODAY = date(2027, 1, 15)
 HALL = "Turnhalle"
@@ -48,6 +51,13 @@ def calendar(conn: sqlite3.Connection, number: int = 1, member: int | None = Non
     conn.execute("INSERT INTO calendar VALUES (?, ?, ?, 5, NULL, NULL)", (number, f"kalender-{number}", member))
 
 
+class Silent:
+    """A channel that nothing is read from."""
+
+    def send(self, msg: Any) -> None:
+        pass
+
+
 def unmark(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM app_meta WHERE key = 'scrub_due'")
 
@@ -68,7 +78,8 @@ def first_step(conn: sqlite3.Connection, number: int, viewer: int = M1) -> int:
 
 def test_an_answer_stands_beside_the_plan_for_both(say: Chat, claude: Fake) -> None:
     number = started(say, claude)
-    say(f"a: {HALL}")
+    both = "Nach fertig lest ihr das beide."
+    assert say(f"a: {HALL}").endswith(both) and both not in say(f"a: {HALL}")  # once is enough
     assert "Beantwortet" not in say(f"zeig {number}") and keep.answers(say.conn, M1) == {}
     assert f"\nBeantwortet:\n„Wo?“ {HALL}\n" in finish(say, claude)
     [new] = open_plans(say.conn)
@@ -112,7 +123,7 @@ def test_a_new_answer_to_the_same_question_takes_the_place(say: Chat, claude: Fa
 def test_answers_do_not_go_along_when_a_plan_is_shared(say: Chat, claude: Fake) -> None:
     claude.answers.append(answer(fragen=[question("Wo?")]))
     say("plane Theater für Papa heimlich am 20.2.")
-    say(f"a: {HALL}")
+    assert "lest ihr" not in say(f"a: {HALL}")
     finish(say, claude)
     [number] = open_plans(say.conn)
     assert told(say.conn, number) == [("Wo?", HALL)]
@@ -147,19 +158,45 @@ def test_a_silent_claude_and_an_unknown_word_keep_the_answer_out_of_a_shared_pla
     assert "Dazu gesagt: Zu dritt" in say(f"zeig {number}", me=M2)
 
 
-def test_an_answer_never_goes_to_a_present_that_the_other_parent_plans(say: Chat, claude: Fake) -> None:
-    number = running(say.conn, "Weihnachten", questions=("Wer geht mit?", "Wer kocht?"))
-    say(f"antwort {number}: Zu dritt")
-    claude.answers.append(
-        lambda sent: answer(
-            new_step("Ring holen", "2027-02-03", geschenk_fuer=tag(sent, "Erika Muster")),
-            fragen=[],
-            geschenk_fuer=tag(sent, "Erika Muster"),
-        )
-    )
-    reply = say("fertig")
-    assert "Ring" not in reply and [n for n in open_plans(say.conn, M2) if n != number]  # it is there, only for them
-    assert keep.answers(say.conn, M2) == {} and "Zu dritt" not in say(KNOWN, me=M2)
+def ring(sent: Any, whole: bool) -> dict[str, Any]:
+    """Claude plans a present for the one who writes. With `whole` it says so of the plan too."""
+    who = tag(sent, "Erika Muster")
+    return {
+        "schritte": [new_step("Ring holen", "2027-02-03", geschenk_fuer=who)],
+        **({"geschenk_fuer": who} if whole else {}),
+    }
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("is_active", [False, True])
+def test_the_one_who_gets_a_present_cannot_notice(tmp_path: Path, claude: Fake, is_active: bool, whole: bool) -> None:
+    """Every reply is the same, letter by letter, whether Claude has planned a present for this parent or not."""
+    heard = []
+    for has_gift in (False, True):
+        folder = tmp_path / str(has_gift)
+        folder.mkdir()
+        for conn in family_store(folder):
+            link(conn, "Erika Muster", "Jonas Muster")
+            say, made = Chat(conn), plan("Weihnachten", questions=("Wer geht mit?", "Wer kocht?"))
+            number = running(conn, questions=made.questions, title="Weihnachten") if is_active else add(conn, made)
+            old = [new_step(one.text, one.due_on.isoformat()) for one in made.steps]
+
+            def reply(sent: Any, gift: bool = has_gift, old: Any = old) -> dict[str, Any]:
+                base = answer(fragen=[], titel="Weihnachten", anlass="Weihnachten")
+                own = ring(sent, whole) if gift else {"schritte": []}
+                # a proposal that Claude calls a present as a whole stays as it is, also its questions
+                settled = [sent.texts.index("Wer geht mit?") + 1] if is_active or not whole else []
+                return base | own | {"schritte": [*old, *own["schritte"]], "geklaert": settled}
+
+            claude.answers.append(reply)
+            texts = [say(f"antwort {number}: Zu dritt"), say("fertig"), say(KNOWN)]
+            heard.append([*texts, *(say(f"zeig {n}") for n in range(number, number + 9))])
+            others = say(KNOWN, me=M2) + "".join(say(f"zeig {n}", me=M2) for n in open_plans(conn, M2))
+            assert ("Ring holen" in others) is has_gift
+            [(home, _)] = keep.answers(conn, M2).items()  # both may read it, and not beside the present
+            assert not stored(conn, home, M1).private
+        chat_plans._states.clear()
+    assert heard[0] == heard[1] and any("Zu dritt" in text for text in heard[0][3:])
 
 
 def test_an_answer_to_a_private_extension_stays_with_its_writer(say: Chat, claude: Fake) -> None:
@@ -180,6 +217,7 @@ def test_a_private_plan_with_answers_shows_only_to_its_owner(say: Chat) -> None:
     asked = f"Was ist mit der {HALL}?"
     assert f"„Wo feiert ihr?“ {HALL}" in say(f"zeig {number}")
     assert f"Zu {number} „Turnfest“ hast du gesagt: „Wo feiert ihr?“ {HALL}" in say(asked)
+    assert [keep.answers(say.conn, who) for who in (M2, SHARED)] == [{}, {}]
     known = f"Antworten: Zu 1 Vorhaben habe ich deine Antworten aufgehoben. Ansehen: zeig {number}."
     assert known in say(KNOWN)
     assert say(f"zeig {number}", me=M2) == say("zeig 999", me=M2).replace("999", str(number))
@@ -195,6 +233,31 @@ def test_a_question_about_a_thing_finds_the_answer(say: Chat) -> None:
     line = f"Zu {number} „Kindergeburtstag“ habt ihr gesagt: „Wo feiert ihr?“ In der Halle"
     assert line in say("Was ist mit der Halle?", me=M2)
     assert say("Wann ist die Halle?") == before
+
+
+def test_an_answer_that_only_settles_a_question_of_a_running_plan_is_stored(say: Chat, claude: Fake) -> None:
+    number = running(say.conn, questions=("Wer kocht?",))
+    old = new_step(content(say.conn, number).steps[0].text, "2027-02-01")
+
+    def settles(sent: Any) -> dict[str, Any]:
+        return answer(old, fragen=[], geklaert=[sent.texts.index("Wer kocht?") + 1])
+
+    claude.answers.append(settles)
+    say(f"antwort {number}: Oma")
+    say("fertig")
+    assert open_plans(say.conn) == [] and memory.settled(say.conn, M1, number) == {0}
+    assert told(say.conn, number) == [("Wer kocht?", "Oma")]
+
+
+def test_an_answer_that_goes_when_moss_knows_a_word_is_said_to_be_gone(say: Chat, claude: Fake) -> None:
+    say("plane Zwirbelfest am 20.2.")
+    [number] = open_plans(say.conn)
+    [word] = [one.id for one in memory.waiting_words(say.conn, M1)]
+    claude.answers += [answer(schritte=[], fragen=[]), answer(fragen=[])]
+    say(f"antwort {number}: 8 Kinder kommen")
+    say("fertig")
+    assert told(say.conn, number) == [(None, "8 Kinder kommen")]
+    assert chat_plans.ANSWERS_GONE in say(f"ja {word}") and keep.answers(say.conn, M1) == {}
 
 
 def test_health_is_never_stored(say: Chat, claude: Fake) -> None:
@@ -249,11 +312,14 @@ def test_to_forget_a_person_names_what_still_speaks_of_them(say: Chat) -> None:
     done = running(say.conn, "Zeltlager", ("Wer hilft?", "Herr Huber"))
     memory.change_step(say.conn, M1, first_step(say.conn, done), "done", NOW)
     say.conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (NOW, done))
-    other = running(say.conn, "Flohmarkt", ("Wer hilft?", "Oma"))
+    asked = running(say.conn, "Basar", ("Hilft Herr Huber?", "Ja"))
+    waits = running(say.conn, "Fliesen")
+    assert keep.set_wait(say.conn, M1, first_step(say.conn, waits), TODAY + timedelta(9), "Herrn Huber", NOW)
+    other = running(say.conn, "Flohmarkt", ("Wer hilft?", "Herrn Lampe"))
     note = keep.note_thought(say.conn, M1, "Rezept mitnehmen", "Herr Huber", NOW, is_always=False)
     reply = say(f"Vergiss {person}")
     stays = reply.partition("„Herr Huber“")[2]
-    assert all(str(n) in stays for n in (runs, done, note)) and f"{other} „Flohmarkt" not in reply
+    assert all(str(n) in stays for n in (runs, done, note, asked, waits)) and f"{other} „Flohmarkt" not in reply
 
 
 def test_a_rejected_proposal_keeps_no_answers(say: Chat, claude: Fake) -> None:
@@ -261,8 +327,39 @@ def test_a_rejected_proposal_keeps_no_answers(say: Chat, claude: Fake) -> None:
     say(f"a: {HALL}")
     finish(say, claude)
     [number] = open_plans(say.conn)
+    unmark(say.conn)
     say(f"nein {number}")
-    assert say.conn.execute("SELECT count(*) FROM plan_answer").fetchone() == (0,)
+    assert say.conn.execute("SELECT count(*) FROM plan_answer").fetchone() == (0,) and is_marked(say.conn)
+
+
+def test_what_a_message_has_deleted_leaves_the_file_in_the_next_round(
+    say: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = add(say.conn, plan("Turnfest"))
+    memory.keep_answers(say.conn, M1, number, [("Wo?", "Zwirbelhalle")], NOW)
+    path = Path(say.conn.execute("PRAGMA database_list").fetchone()[2])
+
+    def in_file() -> bool:
+        return any(b"Zwirbelhalle" in one.read_bytes() for one in path.parent.glob(f"{path.name}*"))
+
+    clock, tries, real = [NOW], [], main.scrub
+    monkeypatch.setattr(main, "wall_clock", lambda: datetime.fromtimestamp(clock[0], TZ))
+    tick, _ = main.connect(say.conn, Silent(), None, "cli", "local")
+    say(f"nein {number}")
+    assert in_file()
+
+    def fails(conn: sqlite3.Connection) -> bool:
+        tries.append(clock[0])
+        return False
+
+    monkeypatch.setattr(main, "scrub", fails)
+    for clock[0] in (NOW, NOW + 30, NOW + main.SCRUB_AGAIN):  # it does not try again every 30 seconds
+        tick()
+    assert tries == [NOW, NOW + main.SCRUB_AGAIN] and in_file()
+    monkeypatch.setattr(main, "scrub", real)
+    clock[0] += main.SCRUB_AGAIN
+    tick()
+    assert not in_file() and not is_marked(say.conn)
 
 
 def test_to_forget_an_extension_says_where_its_answers_are(say: Chat) -> None:
@@ -285,6 +382,10 @@ def test_a_waiting_step_says_so_until_it_is_done(say: Chat) -> None:
     waits = first_step(say.conn, number)
     assert keep.set_wait(say.conn, M1, waits, date(2027, 1, 29), "den Handwerker", NOW)
     line = "wartet auf „den Handwerker“ bis Fr 29.01."
+    assert line in say("Was ist mit dem Handwerker?")
+    unmark(say.conn)
+    assert keep.set_wait(say.conn, M1, waits, date(2027, 1, 29), "den Maurer", NOW) and is_marked(say.conn)
+    assert keep.set_wait(say.conn, M1, waits, date(2027, 1, 29), "den Handwerker", NOW)
     for me in (M1, M2):
         assert say(f"zeig {number}", me=me).count(line) == 1 and line in say("Was ist mit den Fugen?", me=me)
         assert "Wartet auf andere: 1 Schritt." in say(KNOWN, me=me)
@@ -320,8 +421,11 @@ def test_zeig_names_the_new_day_to_the_one_who_may_know_it(say: Chat) -> None:
         "Der Termin liegt jetzt am Do 18.02. statt am Do 11.02. Den neuen Tag lest ihr dann beide. "
         f"Alles mitnehmen: nimm {number} mit"
     )
-    assert line in say(f"zeig {number}") and memory.marks(say.conn, M1, "moved") == {number: "2027-02-18"}
     assert say(f"verschiebe {number} auf 20.2.") == f"{refused}\n{line}"
+    assert memory.marks(say.conn, M1, "moved") == {number: "2027-02-18"}  # this parent has read it
+    unmark_moved = f"DELETE FROM app_meta WHERE key = 'moved-{M1}-{number}'"
+    say.conn.execute(unmark_moved)
+    assert line in say(f"zeig {number}") and memory.marks(say.conn, M1, "moved") == {number: "2027-02-18"}
     for text in (f"zeig {number}", f"verschiebe {number} auf 20.2."):
         assert "nimm" not in say(text, me=M2)
     assert memory.marks(say.conn, M2, "moved") == {}
@@ -367,6 +471,10 @@ def test_a_moved_date_is_known_only_from_calendars_that_one_sees(say: Chat) -> N
     assert known() == [Moved(old, "moved", new), Moved(old, "moved", other), None]
     keep.set_moved(say.conn, number, 2, Moved(old, "moved", new))
     assert known() == [Moved(old, "moved", new)] * 3  # both calendars say the same
+    # but neither parent learns that it is in the calendar of the other
+    assert "Den neuen Tag lest ihr dann beide." in say(f"zeig {number}")
+    say.conn.execute("INSERT INTO appointment VALUES (1, '2027-02-10', '2027-02-12', NULL, 'Turnfest')")
+    assert known()[0] is not None  # it began before the old day: this is the one that has moved
     calendar(say.conn, 3)
     keep.set_moved(say.conn, number, 3, Moved(old, "moved", other))
     assert known()[:2] == [Moved(old, "unclear")] * 2
@@ -445,17 +553,71 @@ NEARLY_WAITS = (
 )
 
 
+NEARLY_NEXT = (
+    "Beim nächsten Schwimmen Badekappe einpacken",
+    "Beim nächsten mal Schwimmen Badekappe einpacken",
+    "Beim nächten Schwimmen: Badekappe",
+    "Beim nächtsen Schwimmen: Badekappe",
+    "Bem nächsten Schwimmen: Badekappe",
+    "Zur nächsten Probe: Noten mitnehmen",
+    "Zum nächsten Schwimmen: Badekappe",
+    "Nächstes Schwimmen: Badekappe",
+    "Nächstes Mal Schwimmen: Badekappe",
+    "Nächstes Mal: Badekappe einpacken",
+    "Nächstes Mal: Beim nächsten Schwimmen: Badekappe einpacken",
+    "Das nächste Mal beim Schwimmen: Badekappe",
+    "Wenn wieder Schwimmen: Badekappe",
+    "Wenn der Kita-Fotograf wieder kommt: Haare kämmen",
+    "Immer beim Schwimmen: Badekappe",
+)
+ORDINARY = (
+    "3 Kinder warten auf den Bus",
+    "warte 5 Minuten",
+    "Beim nächsten Mal bringe ich Kuchen mit",
+    "Beim nächsten Mal: Kuchen",
+    "Nächstes Mal bringe ich Kuchen mit",
+    "Nächste Woche kommen alle",
+    "Nächstes Jahr wird sie 6",
+    "Nächste Woche: 8 Kinder",
+    "Zum nächsten Wochenende",
+    "Oma bringt wieder Kuchen: Käsekuchen",
+    "Immer draußen: Garten",
+    "Wir feiern wieder im Garten",
+)
+
+
+def test_the_words_of_the_next_time_are_read_exactly(say: Chat, claude: Fake) -> None:
+    started(say, claude)  # so that nearly the same would count too
+
+    def read(text: str) -> tuple[Any, ...] | None:
+        form = chat_forms.read(text, M1, NOW)
+        return None if form is None else (form.kind, form.what, form.text, form.is_always, form.is_nearly)
+
+    for text in ("Jedes Mal beim Schwimmen: Kappe", "Beim Schwimmen jedes Mal: Kappe"):
+        assert read(text) == ("next", "Schwimmen", "Kappe", True, False), text
+    assert read("Beim nächsten Schwimmen: Kappe") == ("next", "Schwimmen", "Kappe", False, False)
+    assert read("Wenn wieder Kita-Fotograf da ist: Kamm") == ("next", "Kita-Fotograf", "Kamm", False, False)
+    assert read("Beim nächsten Schwimmen: Erinnere mich morgen um 15 Uhr an das Paket") is None
+
+
+def test_a_letter_that_begins_like_it_stays_for_plane_das(say: Chat, claude: Fake) -> None:
+    claude.answers.append(answer(fragen=[]))
+    say("Beim nächsten Elternabend: " + "Wir gehen am 20.2. ins Theater, und alle kommen mit. " * 9)
+    assert say("plane das").startswith("Vorschlag ") and len(claude.sent) == 1
+
+
 def test_what_is_nearly_a_command_is_no_answer_to_a_plan(say: Chat, claude: Fake) -> None:
     started(say, claude)
     for text in NEARLY_WAITS:
         assert "wartet auf …, bis …" in say(text), text
-    assert "Doppelpunkt" in say("Beim nächsten Schwimmen Badekappe einpacken")
+    for text in NEARLY_NEXT:
+        assert "Doppelpunkt" in say(text), text
     assert chat_plans._answers(M1) == {} and len(claude.sent) == 1
 
 
 def test_what_only_sounds_like_a_command_is_answered_as_before(say: Chat, claude: Fake) -> None:
     started(say, claude)
-    for text in ("3 Kinder warten auf den Bus", "warte 5 Minuten", "Beim nächsten Mal bringe ich Kuchen mit"):
+    for text in ORDINARY:
         assert say(text).startswith("Notiert für „Theater“"), text
     say.engine = None  # and once the ten minutes are over, a sentence without its colon is no command
     late = say("Beim nächsten Schwimmen Badekappe einpacken", delay=1200)

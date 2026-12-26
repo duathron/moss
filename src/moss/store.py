@@ -592,7 +592,7 @@ def open_store(path: Path, *, create: bool = True) -> sqlite3.Connection:
         os.close(fd)
     try:
         migrate(conn)
-        if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None:
+        if scrub_is_due(conn):
             scrub(conn)  # a reader or a crash kept the last one from finishing; moss starts either way
     except sqlite3.Error as exc:
         conn.close()
@@ -625,6 +625,10 @@ def last_reminder(conn: sqlite3.Connection) -> int:
     return 0 if row is None else int(row[0])
 
 
+def scrub_is_due(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is not None
+
+
 def scrub(conn: sqlite3.Connection) -> bool:
     """Remove deleted content from the files. True when none is left; else the next `open_store` tries again.
 
@@ -641,7 +645,7 @@ def scrub(conn: sqlite3.Connection) -> bool:
         if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
             if mark is not None:
                 conn.execute("DELETE FROM app_meta WHERE key = ? AND value = ?", (SCRUB_DUE, mark[0]))
-            if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (SCRUB_DUE,)).fetchone() is None:
+            if not scrub_is_due(conn):
                 return True
             reason = "newer mark"
         else:

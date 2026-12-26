@@ -428,9 +428,10 @@ def answers(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[Answer,
 # ---- dates that have moved ---------------------------------------------------------------------------------------
 
 
-def moved(conn: sqlite3.Connection, viewer: Viewer, today: date) -> dict[int, Moved]:
+def moved(conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool = True) -> dict[int, Moved]:
     """Plan -> what happened to its date, as this person may know it: from calendars and plans that they see. For
-    `memory.SHARED` from a calendar for both, or if the own calendars of two active parents say the same.
+    `memory.SHARED` from a calendar for both, or if the own calendars of two active parents say the same (not without
+    `by_own`: one parent must not learn what is in the calendar of the other).
 
     Nothing if the plan has another day by now, if the day is over (the new one, if there is one), if a calendar this
     person sees still has the date on the old day, or while the same is said of the plan that this one extends.
@@ -453,7 +454,7 @@ def moved(conn: sqlite3.Connection, viewer: Viewer, today: date) -> dict[int, Mo
         valid = [
             row
             for row, readers in by.items()
-            if (viewer != memory.SHARED or None in readers or len(readers) > 1)
+            if (viewer != memory.SHARED or None in readers or (by_own and len(readers) > 1))
             and row.old_on == plan.target_on
             and (row.new_on or row.old_on) >= today
         ]
@@ -471,7 +472,8 @@ def _still_there(conn: sqlite3.Connection, viewer: Viewer, plan: memory.Plan) ->
         there = store.appointments(conn, viewer, day, day)
     else:
         there = store.shared_appointments(conn, day, day)
-    return any(title.casefold() in names for _, _, _, title in there)
+    # one that began before and still lasts may be the very one that has moved
+    return any(first == day and title.casefold() in names for first, _, _, title in there)
 
 
 def moved_in(conn: sqlite3.Connection, calendar_id: int) -> dict[int, Moved]:

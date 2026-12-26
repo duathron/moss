@@ -163,6 +163,7 @@ class Thought:
     why_private: Why | None  # only with `gift`, and only for the one who wrote
     missing: tuple[date, ...]  # named in the texts and in no step; after `read_plan` each is a question of `plan` too
     is_secret: bool = False  # something in the answer is about a present between the parents, also if it was left out
+    secret_for: tuple[Receivers, ...] = ()  # who gets these presents, also of those left out
 
 
 # ---- cleaning --------------------------------------------------------------------------------------------------------
@@ -985,6 +986,7 @@ def read_plan(back: Mapping[str, Any], subject: Subject, names: Sequence[Name], 
         why_private,
         missing,
         whole is not None or any(mark is not None for mark in marks),
+        tuple({mark for mark in (whole, *marks) if mark is not None}),
     )
 
 
@@ -2358,7 +2360,7 @@ def refine(
         words = ()
         counts = replace(counts, missing=thought.missing)
         if not settled:
-            is_shared = not entry.private and _may_both_know(thought, answers, sheet.names)
+            is_shared = not entry.private and _may_both_know(conn, asked_by, thought, answers, sheet.names)
             return _keep_answers(conn, asked_by, entry, running, said, counts, entry.private, is_shared, now)
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
@@ -2368,8 +2370,8 @@ def refine(
     # an answer about a present must leave no trace in what the other parent reads
     if not private and gift_for(answers, sheet.names) is not None:
         settled = set()
-    is_told_to_both = not private and not thought.is_secret
-    for_both = not private and _may_both_know(thought, answers, sheet.names)
+    is_told_to_both = not private and _is_no_secret_of(conn, asked_by, thought, sheet.names)
+    for_both = not private and _may_both_know(conn, asked_by, thought, answers, sheet.names)
     if thought.gift is not None and not private:  # the shared plan stays, only what is new is about the present
         old = None
         thought = _only_new(thought, replaced, public)
@@ -2497,8 +2499,17 @@ def _settle(
     memory.settle_questions(conn, writer, numbers, settled)
 
 
-def _may_both_know(thought: Thought, answers: Sequence[str], names: Sequence[Name]) -> bool:
-    return not thought.is_secret and thought.gift is None and gift_for(answers, names) is None
+def _is_no_secret_of(conn: sqlite3.Connection, writer: int, thought: Thought, names: Sequence[Name]) -> bool:
+    """Nothing in this run has to be kept from the other parent. If all that is secret is a present for the writer, the
+    writer must not notice: the answers go where they would go without it."""
+    givers = [_givers(conn, receivers, names) for receivers in thought.secret_for]
+    return not thought.is_secret or (bool(givers) and all(to and writer not in to for to in givers))
+
+
+def _may_both_know(
+    conn: sqlite3.Connection, writer: int, thought: Thought, answers: Sequence[str], names: Sequence[Name]
+) -> bool:
+    return _is_no_secret_of(conn, writer, thought, names) and gift_for(answers, names) is None
 
 
 def _to_keep(

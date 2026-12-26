@@ -429,7 +429,8 @@ def test_amounts_reasons_and_ages_stay_here(home: Any) -> None:
 
 
 def test_an_age_stands_neither_in_a_text_nor_in_a_title(home: Any) -> None:
-    ages = ("Oma wird siebzig", "Feier für 6 Jahre", "Mika ist sechs geworden", "Mikas 6. Geburtstag")
+    in_a_word = "Mikas sechster Geburtstag"  # with a number the filter would keep it out as well
+    ages = ("Oma wird siebzig", "Feier für 6 Jahre", "Mika ist sechs geworden", "Mikas 6. Geburtstag", in_a_word)
     for text in (*ages, "Oma wird abgeholt", "6 Kisten holen"):
         h = home()
         h.alarm(9, ANNA, text, ts(day(2, 11), 9))

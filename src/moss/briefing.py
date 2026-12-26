@@ -211,6 +211,11 @@ def _since(conn: sqlite3.Connection, member_id: int, item: Item, today: date) ->
 
 
 def _stock(item: Item, today: date) -> str:
+    """Others cut this at its last comma, or put a full stop behind it."""
+    if item.ordered is not None:
+        return f"{quote(item.text)} ist bestellt, seit {chat_plans.day_words(item.ordered, today)}"
+    if item.used_up is not None:
+        return f"{quote(item.text)} ist aufgebraucht, noch nicht bestellt"
     if item.days_left:
         left = f"reicht noch etwa {item.days_left} {'Tag' if item.days_left == 1 else 'Tage'}"
     else:
@@ -219,6 +224,13 @@ def _stock(item: Item, today: date) -> str:
     return f"{quote(item.text)} {left}, " + (
         "heute bestellen" if on <= today else f"bestellen bis {chat_plans.day_words(on, today)}"
     )
+
+
+def _stock_line(item: Item, today: date) -> str:
+    said = _stock(item, today)
+    if item.ordered is None:
+        return said
+    return f"{said.removesuffix('.')}. Ist es da? Schreib: {item.text} ist da"
 
 
 def _own_first(items: Sequence[Item], member_id: int) -> int | None:
@@ -296,7 +308,8 @@ def daily_text(
         elif item.block == "missed":
             lines.append(f"Verpasst: {quote(item.text)}, war am {chat_plans.day_words(item.on or today, today)}")
         elif item.block == "stock":
-            lines.append(f"Vorrat: {_stock(item, today)}.")
+            end = "" if item.ordered is not None else "."  # a command can be copied as it stands
+            lines.append(f"Vorrat: {_stock_line(item, today)}{end}")
     lines += extra
     if unread:
         lines.append(unread)
@@ -489,7 +502,7 @@ def weekly_text(
         ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today, beside)),
         ("", _monday_lines(conn, member_id, of("monday"), today)),
         ("Wer übernimmt das?", unowned),
-        ("Vorrat:", [_stock(i, today) for i in of("stock")]),
+        ("Vorrat:", [_stock_line(i, today) for i in of("stock")]),
         ("", connection_lines(connections)),
         *(("", [block]) for block in extra),
         ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),

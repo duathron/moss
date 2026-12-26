@@ -974,6 +974,7 @@ MAY_IMPORT = {
 }
 MAY_IMPORT |= {"moss.keep", "moss.memory", "moss.scheduler", "moss.store"}
 MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
+MAY_READ = {"waits", "stock_states", "done_on"}  # of `keep`
 
 
 def source_problems(source: str) -> list[str]:
@@ -994,7 +995,7 @@ def source_problems(source: str) -> list[str]:
             if node.attr not in MAY_USE and not node.attr[0].isupper():
                 out.append(node.attr)
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "keep":
-            out += [node.attr] if node.attr != "waits" else []
+            out += [node.attr] if node.attr not in MAY_READ else []
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and "execute" in node.func.attr:
             out.append(node.func.attr)
         if isinstance(node, ast.Name) and node.id in ("getattr", "logging", "__import__"):
@@ -1020,6 +1021,7 @@ def test_l10_the_source_reads_only() -> None:
         "memory.claim_notice(c, 1, 'daily', 0, d, counts=False, now=0)",
         "conn.execute('DELETE FROM entry')",
         "getattr(memory, 'forget')",
+        "keep.set_stock(conn, 1, 2, 1, 0)",
     ],
 )
 def test_l10_null_control_each_plant_is_found(plant: str) -> None:

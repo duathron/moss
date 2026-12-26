@@ -15,6 +15,7 @@ from test_chat_family import FREE, RIGHT, UNCLEAR, Q, Talk, child, settle_base
 
 from moss import chat_known, chat_plans, cli_text, family, memory, privacy, store
 from moss.brain import Reading
+from moss.chat_over import KEEP_TEXT
 from moss.memory import Fact, Plan, Word
 
 NOTHING = "Dazu weiß ich nichts."
@@ -393,7 +394,8 @@ def test_a_word_that_was_answered_as_a_name(t: Talk) -> None:
 
 def test_f24_through_the_chat(t: Talk) -> None:
     active(t.conn, Fact("animal", "Filou"))
-    t.say("Vergiss nicht die Laterne", UNCLEAR)
+    assert t.say("Vergiss nicht die Laterne", UNCLEAR).endswith(KEEP_TEXT)
+    t.say("nein")
     assert t.say("vergiss bitte Filou").startswith("Soll ich „Filou“ vergessen?")
     assert t.say("Vergiss").endswith(cli_text.FORGET_HINT)
     assert t.say("Vergiss alles") == cli_text.FORGET_HINT
@@ -604,7 +606,7 @@ def test_f1_the_ten_minutes_begin_again_with_the_yes(t: Talk) -> None:
 def test_f1_nothing_is_held_after_forgetting_what_is_no_name(t: Talk) -> None:
     active(t.conn, rhythm("Papiermüll"))
     assert t.all("Vergiss Papiermüll", "ja") == FORGOTTEN
-    assert t.say("Wolke", UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert t.say("Wolke", UNCLEAR) == f"{cli_text.UNKNOWN_TEXT}\n{KEEP_TEXT}"
 
 
 def test_f1_a_private_no_of_the_other_parent_is_not_given_away(tmp_path: Path) -> None:

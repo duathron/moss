@@ -9,13 +9,14 @@ things at once does.
 - `memory` never imports this file. No value here shows its content in `repr`, and nothing here logs.
 """
 
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
 
-from moss import family, memory, privacy, store
+from moss import family, memory, privacy, receipt, scheduler, store
 from moss.memory import (
     Care,
     Covering,
@@ -26,7 +27,9 @@ from moss.memory import (
     Give,
     Gone,
     Journey,
+    Option,
     PutOff,
+    Undo,
     Viewer,
 )
 from moss.scheduler import TZ
@@ -56,7 +59,8 @@ class Thought:
 
 @dataclass(frozen=True, repr=False)
 class Absence:
-    """`is_told`: the other parent has had all of it in a briefing, with the note as it is now."""
+    """`is_told`: the other parent has had all of it in a briefing, with the note as it is now. `from_member`: the
+    parent who entered it for the one who is away; then it is that one who reads it."""
 
     number: int
     member_id: int
@@ -64,6 +68,7 @@ class Absence:
     last_on: date
     note: str | None
     is_told: bool
+    from_member: int | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -161,6 +166,66 @@ class Done:
     label: str | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class TakenBack:
+    """One thing of the message that was taken back. `back`: it is as it was. `changed`: somebody has changed it since,
+    so it stays. `gone`: there is nothing left to take back, a copy has been sent already. `maybe`: a reminder for the
+    other parent, and nobody says whether it was out.
+
+    `text`: of the step, the reminder, the stock, the rhythm or the appointment. `had_wait`: the step waited for
+    somebody before it was done, and that does not come back. `lost_reason`: it waits again,
+    and nobody knows for what."""
+
+    was: Undo
+    outcome: Literal["back", "changed", "gone", "maybe"]
+    text: str | None = None
+    had_wait: bool = False
+    lost_reason: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class Chosen:
+    """What became of one thing of a choice. `already`: it was done before. `changed`: it is not any more what it was,
+    or the day is over. `title`: the plan of a step. `due_at`: of a reminder that was moved or handed over.
+    `is_dropped`: with `already`, the step was struck and not done."""
+
+    option: Option
+    outcome: Literal["done", "already", "changed"]
+    text: str | None = None
+    title: str | None = None
+    due_at: int | None = None
+    is_dropped: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class SaidDate:
+    """What a parent has said of an appointment. moss does not change the calendar."""
+
+    number: int
+    calendar_id: int
+    title: str
+    old_on: date
+    state: Literal["off", "moved"]
+    new_on: date | None
+    new_at: time | None
+    member_id: int
+
+
+type Reported = Literal["done", "assigned", "moved", "reopened"]
+
+
+@dataclass(frozen=True, repr=False)
+class Report:
+    """What the other parent, `by`, has told moss about a step."""
+
+    step_id: int
+    by: int
+    what: Literal["done", "assigned", "reopened"]
+
+
+type StockState = Literal[1, 2, 3]  # ordered, there again, used up
+
+
 def _today(now: int) -> date:
     return datetime.fromtimestamp(now, TZ).date()
 
@@ -216,6 +281,8 @@ def _sees_thought(conn: sqlite3.Connection, actor: int, number: int) -> bool:
 def share_thought(conn: sqlite3.Connection, actor: int, number: int) -> bool:
     """From now on both parents read it. False for one that is not a private thought of this person."""
     done = conn.execute("UPDATE thought SET shared = 1 WHERE id = ? AND member_id = ? AND shared = 0", (number, actor))
+    if done.rowcount:
+        memory.end_undo(conn, actor)
     return done.rowcount == 1
 
 
@@ -226,6 +293,7 @@ def keep_thought(conn: sqlite3.Connection, actor: int, number: int, month: date 
             return False
         conn.execute("UPDATE thought SET state = 'kept', month = ? WHERE id = ?", (_iso(month), number))
         conn.execute("DELETE FROM thought_told WHERE thought_id = ?", (number,))
+        memory.end_undo(conn, actor)
     return True
 
 
@@ -235,6 +303,7 @@ def thought_became_plan(conn: sqlite3.Connection, actor: int, number: int) -> bo
         if not _sees_thought(conn, actor, number):
             return False
         conn.execute("DELETE FROM thought WHERE id = ?", (number,))
+        memory.end_undo(conn, actor)
         _mark_scrub(conn)
     _scrub(conn)
     return True
@@ -280,6 +349,7 @@ def _add_thought(
             is_always,
         ),
     )
+    memory.end_undo(conn, member_id)
     return number
 
 
@@ -307,13 +377,13 @@ def told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: 
 def absences(conn: sqlite3.Connection, viewer: Viewer, first: date, last: date) -> tuple[Absence, ...]:
     """Everybody who is away on one of these days, the earliest first. Both parents read all of them."""
     rows = conn.execute(
-        "SELECT id, member_id, first_on, last_on, note, told_on IS NOT NULL FROM absence "
+        "SELECT id, member_id, first_on, last_on, note, told_on IS NOT NULL, from_member FROM absence "
         "WHERE first_on <= ? AND last_on >= ? ORDER BY first_on, id",
         (_iso(last), _iso(first)),
     )
     return tuple(
-        Absence(n, who, date.fromisoformat(begins), date.fromisoformat(ends), note, bool(is_told))
-        for n, who, begins, ends, note, is_told in rows
+        Absence(n, who, date.fromisoformat(begins), date.fromisoformat(ends), note, bool(is_told), by)
+        for n, who, begins, ends, note, is_told, by in rows
     )
 
 
@@ -324,6 +394,7 @@ def set_absence_note(conn: sqlite3.Connection, actor: int, number: int, note: st
         if row is None:
             return False
         conn.execute("UPDATE absence SET note = ?, told_on = NULL WHERE id = ?", (memory._text(note, 500), number))
+        memory.end_undo(conn, actor)
         if row[0] is not None:
             _mark_scrub(conn)
     if row[0] is not None:
@@ -332,11 +403,12 @@ def set_absence_note(conn: sqlite3.Connection, actor: int, number: int, note: st
 
 
 def absence_told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: date) -> None:
-    """All of it stood in the briefing of this parent, who is not the one who travels."""
+    """All of it stood in the briefing of this parent, who is not the one who has entered it."""
     with memory._transaction(conn):
         for number in numbers:
             conn.execute(
-                "UPDATE absence SET told_on = ? WHERE id = ? AND member_id <> ?", (_iso(day), number, member_id)
+                "UPDATE absence SET told_on = ? WHERE id = ? AND ifnull(from_member, member_id) <> ?",
+                (_iso(day), number, member_id),
             )
 
 
@@ -393,12 +465,16 @@ def set_wait(conn: sqlite3.Connection, actor: int, step_id: int, until: date, re
         if found is None or (found[0].status, found[2].status) != ("active", "open") or until <= _today(now):
             return False
         conn.execute("DELETE FROM step_offer WHERE step_id = ?", (step_id,))
-        old = conn.execute("SELECT reason FROM step_wait WHERE step_id = ?", (step_id,)).fetchone()
+        old = conn.execute("SELECT reason, until FROM step_wait WHERE step_id = ?", (step_id,)).fetchone()
         kept = None if old is None else old[0]
         new = kept if reason is None else memory._text(reason, 60)
         conn.execute("INSERT OR REPLACE INTO step_wait VALUES (?, ?, ?, NULL)", (step_id, _iso(until), new))
         if kept is not None and kept != new:
             _mark_scrub(conn)
+        # "1": the reason of the wait before is gone
+        was = Undo("wait", step_id, old_until=None if old is None else _day(old[1]))
+        memory.note_undo(conn, actor, replace(was, old_value=None if kept == new else "1"), now)
+        memory._note_changed(conn, actor, step_id)
     return True
 
 
@@ -415,6 +491,8 @@ def end_wait(conn: sqlite3.Connection, actor: int, step_id: int, now: int) -> bo
         )
         if wait.reason is not None:
             _mark_scrub(conn)
+        memory._note_changed(conn, actor, step_id)
+        memory.end_undo(conn, actor)
     return True
 
 
@@ -630,6 +708,7 @@ def carry_out(conn: sqlite3.Connection, member_id: int, gathered: Gathered, now:
     """All of it or nothing. Only `confirm.answer` calls this, inside its transaction (a scan holds that)."""
     content: Any = gathered.content
     with memory._transaction(conn):
+        memory.end_undo(conn, member_id)
         if gathered.kind == "thoughts":
             numbers = tuple(_add_thought(conn, text, member_id, now) for text in content)
             return Done("thoughts", numbers, content)
@@ -679,20 +758,23 @@ def _put_off(conn: sqlite3.Connection, member_id: int, moves: Sequence[PutOff], 
 
 
 def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: int) -> Done:
-    number = memory._next_number(conn)
-    conn.execute(
-        "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (?, ?, ?, ?)",
-        (number, member_id, _iso(journey.first_on), _iso(journey.last_on)),
-    )
+    numbers = []
+    for who in journey.who or (member_id,):
+        number = memory._next_number(conn)
+        numbers.append(number)
+        conn.execute(
+            "INSERT INTO absence (id, member_id, first_on, last_on, from_member) VALUES (?, ?, ?, ?, ?)",
+            (number, who, _iso(journey.first_on), _iso(journey.last_on), None if who == member_id else member_id),
+        )
     moved, ended, left = _put_off(conn, member_id, journey.moves, now)
     offered, not_offered = [], []
     for one in journey.offers:
-        if not _can_give(conn, member_id, one):
+        if journey.who or not _can_give(conn, member_id, one):
             not_offered.append(one.step_id)
             continue
-        conn.execute("INSERT OR REPLACE INTO step_offer VALUES (?, ?, ?)", (one.step_id, one.to, number))
+        conn.execute("INSERT OR REPLACE INTO step_offer VALUES (?, ?, ?)", (one.step_id, one.to, numbers[0]))
         offered.append((one.step_id, one.to))
-    return Done("away", (number,), moved=moved, offered=tuple(offered), ended=ended, left=(*left, *not_offered))
+    return Done("away", tuple(numbers), moved=moved, offered=tuple(offered), ended=ended, left=(*left, *not_offered))
 
 
 def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
@@ -814,3 +896,427 @@ def _let_go(conn: sqlite3.Connection, member_id: int, gone: Gone, now: int) -> D
         return Done("forget", left=(gone.number,))
     _mark_scrub(conn)
     return Done("forget", (gone.number,), ended=ended, label=row[0][0])
+
+
+# ---- several things to choose from -------------------------------------------------------------------------------
+
+
+def carry_out_options(conn: sqlite3.Connection, member_id: int, options: Sequence[Option], now: int) -> list[Chosen]:
+    """Each one is looked at again: what was done or changed meanwhile stays and is named. Only `confirm.choose` calls
+    this, inside its transaction. The caller calls `memory.scrub` afterwards."""
+    with memory._transaction(conn):
+        return [_carry_out_option(conn, member_id, one, now) for one in options]
+
+
+def _carry_out_option(conn: sqlite3.Connection, member_id: int, one: Option, now: int) -> Chosen:
+    if one.reminder_id is not None:
+        return _reminder_option(conn, member_id, one, one.reminder_id, now)
+    if one.step_id is not None:
+        return _step_option(conn, member_id, one, one.step_id, now)
+    assert one.entry_id is not None  # noqa: S101 - `memory.put_question` stores only one of the three
+    entry = memory.entry(conn, member_id, one.entry_id)
+    if entry is None or entry.status != "active":
+        return Chosen(one, "changed")
+    text = memory.label(entry.content)
+    if one.action == "forget":
+        is_done = memory.forget(conn, member_id, entry_id=one.entry_id)
+    elif one.action == "stock":
+        assert one.state is not None  # noqa: S101 - as above
+        is_done = set_stock(conn, member_id, one.entry_id, one.state, now)
+    else:
+        assert one.due_on is not None  # noqa: S101 - as above
+        if (done_on(conn, member_id).get(one.entry_id) or date.min) >= one.due_on:
+            return Chosen(one, "already", text)
+        is_done = set_done_on(conn, member_id, one.entry_id, one.due_on, now)
+    return Chosen(one, "done" if is_done else "changed", text)
+
+
+def _step_option(conn: sqlite3.Connection, member_id: int, one: Option, step_id: int, now: int) -> Chosen:
+    found = memory.find_step(conn, member_id, step_id)
+    if found is None:
+        return Chosen(one, "changed")
+    _, plan, step = found
+    if step.status != "open":
+        return Chosen(one, "already", step.text, plan.title, is_dropped=step.status == "dropped")
+    if one.action == "wait":
+        assert one.due_on is not None  # noqa: S101 - `memory.put_question` has looked
+        is_done = set_wait(conn, member_id, step_id, one.due_on, None, now)
+    elif one.action in ("take", "give"):
+        who = member_id if one.action == "take" else other_parent(conn, member_id)
+        if (step.owner, step.member_id) == ("member", who):
+            return Chosen(one, "already", step.text, plan.title)
+        given = (
+            None
+            if who is None
+            else memory.change_step(conn, member_id, step_id, "assign", now, owner="member", assignee=who)
+        )
+        is_done = given is not None and given.outcome == "changed"
+    else:
+        action: Literal["done", "drop", "move"] = "done"
+        if one.action != "done":
+            action = "drop" if one.action == "drop" else "move"
+        result = memory.change_step(conn, member_id, step_id, action, now, due_on=one.due_on)
+        is_done = result.outcome in ("changed", "finished")
+    return Chosen(one, "done" if is_done else "changed", step.text, plan.title)
+
+
+def _reminder_option(conn: sqlite3.Connection, member_id: int, one: Option, number: int, now: int) -> Chosen:
+    mine = next((r for r in memory.own_reminders(conn, member_id) if r.id == number), None)
+    if mine is None:
+        return Chosen(one, "changed")
+    if one.action == "forget":
+        return Chosen(one, "done" if memory.forget(conn, member_id, reminder_id=number) else "changed", mine.text)
+    if conn.execute("SELECT 1 FROM receipt WHERE reminder_id = ?", (number,)).fetchone() is not None:
+        return Chosen(one, "already", mine.text)
+    until = mine.due_at
+    if one.due_on is not None:
+        at = one.at or datetime.fromtimestamp(mine.due_at, TZ).time()
+        until = int(datetime.combine(one.due_on, at, TZ).timestamp())
+    if one.action == "move":
+        moved = receipt.settle(conn, member_id, "later", now, until, only=number)
+        return Chosen(one, "done" if moved.outcome == "later" else "changed", mine.text, due_at=until)
+    if one.action == "give" and not remind_other(conn, member_id, mine.text, until, now):
+        return Chosen(one, "changed", mine.text)
+    settled = receipt.settle(conn, member_id, "done", now, only=number)
+    return Chosen(one, "done" if settled.outcome == "done" else "changed", mine.text, due_at=until)
+
+
+def other_parent(conn: sqlite3.Connection, member_id: int) -> int | None:
+    """The one other active parent, None if there is none or more than one."""
+    rows = conn.execute("SELECT id FROM member WHERE active = 1 AND id <> ?", (member_id,)).fetchall()
+    return rows[0][0] if len(rows) == 1 else None
+
+
+def remind_other(conn: sqlite3.Connection, member_id: int, text: str, due_at: int, now: int) -> bool:
+    """A reminder of this parent for the other one, who reads whom it is from. False if there is nobody, or the time is
+    over. `ReminderError` for a text that cannot be stored."""
+    who = other_parent(conn, member_id)
+    if who is None or due_at <= now:
+        return False
+    with memory._transaction(conn):
+        copy = scheduler.add_reminder(conn, who, text, datetime.fromtimestamp(due_at, TZ), member_id)
+        memory.note_undo(conn, member_id, Undo("remind", copy_id=copy), now)
+    return True
+
+
+# ---- stocks and rhythms ------------------------------------------------------------------------------------------
+
+
+def stock_states(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[StockState, date]]:
+    """Stock -> what a parent said of it last, and when: 1 ordered, 2 there again, 3 used up. Only what is visible."""
+    states: tuple[StockState, ...] = (1, 2, 3)
+    found = {n: value.split("-", 1) for n, value in _entry_marks(conn, viewer, "stock").items()}
+    return {n: (states[int(state) - 1], date.fromisoformat(day)) for n, (state, day) in found.items()}
+
+
+def done_on(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, date]:
+    """Rhythm -> its last day that is done. Only what is visible."""
+    return {n: date.fromisoformat(day) for n, day in _entry_marks(conn, viewer, "did").items()}
+
+
+def _entry_marks(conn: sqlite3.Connection, viewer: Viewer, kind: Literal["stock", "did"]) -> dict[int, str]:
+    """A mark that cannot be read is as none: it must not keep moss from every other answer."""
+    rows = conn.execute(
+        "SELECT e.id, m.value FROM app_meta m JOIN entry e ON m.key = ? || '-' || e.id "
+        "WHERE e.status = 'active' AND (e.private = 0 OR e.created_by = ?)",
+        (kind, viewer),
+    )
+    form = re.compile(r"[123]-\d{4}-\d\d-\d\d" if kind == "stock" else r"\d{4}-\d\d-\d\d")
+    return {n: value for n, value in rows if form.fullmatch(str(value)) and _is_day(str(value)[-10:])}
+
+
+def _is_day(text: str) -> bool:
+    try:
+        return bool(date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
+def set_stock(conn: sqlite3.Connection, actor: int, entry_id: int, state: int, now: int) -> bool:
+    """False if this person has no such stock."""
+    return state in (1, 2, 3) and _set_entry_mark(conn, actor, entry_id, "stock", f"{state}-{_iso(_today(now))}", now)
+
+
+def set_done_on(conn: sqlite3.Connection, actor: int, entry_id: int, day: date, now: int) -> bool:
+    """This day of the rhythm is done, and what was before it. False if this person has no such rhythm."""
+    return _set_entry_mark(conn, actor, entry_id, "did", day.isoformat(), now)
+
+
+def _set_entry_mark(
+    conn: sqlite3.Connection, actor: int, entry_id: int, kind: Literal["stock", "did"], value: str, now: int
+) -> bool:
+    with memory._transaction(conn):
+        found = memory.entry(conn, actor, entry_id)
+        if found is None or (found.status, found.kind) != ("active", "stock" if kind == "stock" else "rhythm"):
+            return False
+        old = _entry_marks(conn, actor, kind).get(entry_id)
+        memory.set_marker(conn, f"{kind}-{entry_id}", value)
+        conn.execute("UPDATE undo SET is_changed = 1 WHERE entry_id = ? AND member_id <> ?", (entry_id, actor))
+        memory.note_undo(conn, actor, Undo(kind, entry_id=entry_id, old_value=old), now)
+    return True
+
+
+# ---- what a parent said of an appointment ------------------------------------------------------------------------
+
+
+def said_dates(conn: sqlite3.Connection, viewer: Viewer) -> tuple[SaidDate, ...]:
+    """Only of calendars that this person sees."""
+    rows = conn.execute(
+        "SELECT d.id, d.calendar_id, d.title, d.old_on, d.state, d.new_on, d.new_at, d.member_id FROM said_date d "
+        "JOIN calendar c ON c.id = d.calendar_id WHERE c.member_id IS NULL OR c.member_id = ? ORDER BY d.old_on, d.id",
+        (viewer,),
+    )
+    return tuple(
+        SaidDate(n, calendar, title, date.fromisoformat(old), state, _day(new), _time(at), who)
+        for n, calendar, title, old, state, new, at, who in rows
+    )
+
+
+def _time(value: str | None) -> time | None:
+    return None if value is None else time.fromisoformat(value)
+
+
+def say_date(
+    conn: sqlite3.Connection,
+    actor: int,
+    title: str,
+    old_on: date,
+    now: int,
+    *,
+    new_on: date | None = None,
+    new_at: time | None = None,
+) -> bool:
+    """The appointment is off, or moved to `new_on`: in every calendar with it that this person sees. What was said
+    before is replaced. False if there is no such appointment."""
+    with memory._transaction(conn):
+        calendars = conn.execute(
+            "SELECT DISTINCT c.id FROM appointment a JOIN calendar c ON c.id = a.calendar_id "
+            "WHERE a.day = ? AND a.title = ? AND (c.member_id IS NULL OR c.member_id = ?) ORDER BY c.id",
+            (_iso(old_on), title, actor),
+        ).fetchall()
+        before = {(one.calendar_id, one.title, one.old_on): one for one in said_dates(conn, actor)}
+        for (calendar,) in calendars:
+            new = ("off" if new_on is None else "moved", _iso(new_on), memory._clock(new_at), actor)
+            [(number,)] = conn.execute(
+                "INSERT INTO said_date (calendar_id, title, old_on, state, new_on, new_at, member_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (calendar_id, title, old_on) DO UPDATE SET "
+                "state = excluded.state, new_on = excluded.new_on, new_at = excluded.new_at, "
+                "member_id = excluded.member_id RETURNING id",
+                (calendar, title, _iso(old_on), *new),
+            ).fetchall()
+            old = before.get((calendar, title, old_on))
+            conn.execute("UPDATE undo SET is_changed = 1 WHERE said_id = ? AND member_id <> ?", (number, actor))
+            memory.note_undo(conn, actor, _said_before(number, old), now)
+    return bool(calendars)
+
+
+def _said_before(number: int, old: SaidDate | None) -> Undo:
+    """`old_value`: "0" for off, "1" for moved, "1-16-30" with a time."""
+    if old is None:
+        return Undo("said", said_id=number)
+    clock = "" if old.new_at is None else old.new_at.strftime("-%H-%M")
+    value = "0" if old.new_on is None else "1" + clock
+    return Undo("said", said_id=number, old_on=old.new_on, old_value=value, old_member=old.member_id)
+
+
+def forget_said(conn: sqlite3.Connection, actor: int, number: int) -> bool:
+    """What was said of this appointment goes. False if this person does not see it."""
+    with memory._transaction(conn):
+        if number not in {one.number for one in said_dates(conn, actor)}:
+            return False
+        conn.execute("DELETE FROM said_date WHERE id = ?", (number,))
+        memory.end_undo(conn, actor)
+        _mark_scrub(conn)
+    _scrub(conn)
+    return True
+
+
+# ---- what one parent has told moss for the other -----------------------------------------------------------------
+
+
+def report(conn: sqlite3.Connection, actor: int, step_id: int, what: Reported, now: int) -> bool:
+    """The other parent reads it in the next briefing, and then it is deleted. A newer report of the step takes the
+    place of the one before, but "moved" none that says whose it is. False for a private step, or if there is no other
+    parent. Call it after the change, in the same message: taking that back takes this back too."""
+    who = other_parent(conn, actor)
+    with memory._transaction(conn):
+        found = memory.find_step(conn, actor, step_id)
+        if who is None or found is None or found[0].private:
+            return False
+        waiting = {one.step_id for one in reports(conn, who) if one.what == "assigned"}
+        if what == "moved" and step_id in waiting:
+            return True
+        conn.execute("INSERT OR REPLACE INTO report VALUES (?, ?, ?, ?, ?)", (who, step_id, actor, what, now))
+        conn.execute("UPDATE undo SET reported_to = ? WHERE member_id = ? AND step_id = ?", (who, actor, step_id))
+    return True
+
+
+def reports(conn: sqlite3.Connection, member_id: int) -> tuple[Report, ...]:
+    """What this parent has not read yet, the oldest first."""
+    rows = conn.execute(
+        "SELECT r.step_id, r.by_member, r.what FROM report r JOIN step s ON s.id = r.step_id "
+        "JOIN entry e ON e.id = s.entry_id WHERE r.for_member = ? AND e.private = 0 ORDER BY r.at, r.step_id",
+        (member_id,),
+    )
+    return tuple(Report(*row) for row in rows)
+
+
+def reports_told(conn: sqlite3.Connection, member_id: int, steps: Iterable[int]) -> None:
+    """These stood in the briefing of this parent."""
+    with memory._transaction(conn):
+        for step in steps:
+            conn.execute("DELETE FROM report WHERE for_member = ? AND step_id = ?", (member_id, step))
+
+
+# ---- taking back -------------------------------------------------------------------------------------------------
+
+
+def changed_at(conn: sqlite3.Connection, member_id: int, now: int) -> int | None:
+    """When this parent has changed what `take_back` would take back. None: nothing."""
+    return max((one.at for one in memory.undos(conn, member_id, now)), default=None)
+
+
+def take_back(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[TakenBack, ...]:
+    """Everything that the last message of this parent has changed, in the order in which it was changed. Only once, and
+    nothing that somebody has changed since. Not inside a transaction of the caller."""
+    with memory._transaction(conn):
+        was = memory.undos(conn, member_id, now)
+        found = [_take_back(conn, member_id, one, now) for one in was]
+        conn.execute("DELETE FROM undo WHERE member_id = ?", (member_id,))
+    _scrub(conn)
+    return tuple(reversed(found))
+
+
+def _take_back(conn: sqlite3.Connection, member_id: int, was: Undo, now: int) -> TakenBack:
+    if was.step_id is not None:
+        return _step_back(conn, member_id, was, was.step_id, now)
+    if was.reminder_id is not None:
+        return _receipt_back(conn, was, was.reminder_id)
+    if was.said_id is not None:
+        return _said_back(conn, was, was.said_id)
+    if was.entry_id is not None:
+        entry = memory.entry(conn, member_id, was.entry_id)
+        text = None if entry is None else memory.label(entry.content)
+        if text is None or was.is_changed:
+            return TakenBack(was, "changed", text)
+        key = f"{'stock' if was.action == 'stock' else 'did'}-{was.entry_id}"
+        if was.old_value is None:
+            memory.clear_marker(conn, key)
+        else:
+            memory.set_marker(conn, key, was.old_value)
+        return TakenBack(was, "back", text)
+    if was.copy_id is not None and _is_unsent(conn, was.copy_id):
+        memory._delete_reminder(conn, was.copy_id)
+    return TakenBack(was, "maybe")
+
+
+def _is_unsent(conn: sqlite3.Connection, number: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM reminder WHERE id = ? AND claimed_at IS NULL AND done_at IS NULL", (number,)
+    ).fetchone()
+    return row is not None
+
+
+def _step_back(conn: sqlite3.Connection, member_id: int, was: Undo, step_id: int, now: int) -> TakenBack:
+    found = memory.find_step(conn, member_id, step_id)
+    if found is None:
+        return TakenBack(was, "changed")
+    head, _, step = found
+    is_closing = was.action in ("done", "drop")
+    fits = {"done": "done", "drop": "dropped"}.get(was.action, "open")
+    if was.is_changed or step.status != fits or head.status not in (("active", "done") if is_closing else ("active",)):
+        return TakenBack(was, "changed", step.text)
+    if is_closing:
+        memory._open_again(conn, head, step_id, was.event_id)
+    elif was.action == "wait":
+        _wait_back(conn, was, step_id)
+    else:
+        conn.execute("DELETE FROM step_offer WHERE step_id = ?", (step_id,))
+        conn.execute(
+            "UPDATE step SET due_on = ?, due_fixed = ?, owner = ?, member_id = ? WHERE id = ?",
+            (_iso(was.old_on), was.old_fixed, was.old_owner, was.old_member, step_id),
+        )
+        if was.action == "move":
+            conn.execute("DELETE FROM step_event WHERE id = ?", (was.event_id,))
+            if was.old_until is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO step_wait VALUES (?, ?, NULL, NULL)", (step_id, _iso(was.old_until))
+                )
+    memory._note_changed(conn, member_id, step_id)
+    if was.reported_to is not None:
+        unread = conn.execute(
+            "DELETE FROM report WHERE for_member = ? AND step_id = ? AND by_member = ?",
+            (was.reported_to, step_id, member_id),
+        ).rowcount
+        if not unread:  # the other parent has read it, so they must read this too
+            conn.execute(
+                "INSERT OR REPLACE INTO report VALUES (?, ?, ?, ?, ?)",
+                (was.reported_to, step_id, member_id, "moved" if was.action == "move" else "reopened", now),
+            )
+    waits_again = not is_closing and was.old_until is not None
+    return TakenBack(
+        was,
+        "back",
+        step.text,
+        had_wait=is_closing and was.old_until is not None,
+        lost_reason=waits_again and was.old_value is not None,
+    )
+
+
+def _wait_back(conn: sqlite3.Connection, was: Undo, step_id: int) -> None:
+    if was.old_until is None:
+        conn.execute("DELETE FROM step_wait WHERE step_id = ?", (step_id,))
+        _mark_scrub(conn)
+        return
+    conn.execute("UPDATE step_wait SET until = ?, asked_on = NULL WHERE step_id = ?", (_iso(was.old_until), step_id))
+    if was.old_value is not None:  # the reason is that of the wait that is taken back
+        conn.execute("UPDATE step_wait SET reason = NULL WHERE step_id = ?", (step_id,))
+        _mark_scrub(conn)
+
+
+def _receipt_back(conn: sqlite3.Connection, was: Undo, number: int) -> TakenBack:
+    [(text, outcome, sent)] = conn.execute(
+        "SELECT text, outcome, done_at FROM reminder WHERE id = ?", (number,)
+    ).fetchall()
+    if was.action == "later" and was.copy_id is not None:
+        if not _is_unsent(conn, was.copy_id):
+            return TakenBack(was, "gone", text)
+        memory._delete_reminder(conn, was.copy_id)
+    conn.execute("DELETE FROM receipt WHERE reminder_id = ?", (number,))
+    if outcome == "sent":  # as if moss had asked about it already, or it would do so at once
+        conn.execute("INSERT OR IGNORE INTO nudge (reminder_id, at) VALUES (?, ?)", (number, sent))
+    return TakenBack(was, "back", text)
+
+
+def _said_back(conn: sqlite3.Connection, was: Undo, number: int) -> TakenBack:
+    [(title,)] = conn.execute("SELECT title FROM said_date WHERE id = ?", (number,)).fetchall()
+    if was.is_changed:
+        return TakenBack(was, "changed", title)
+    if was.old_value is None:
+        conn.execute("DELETE FROM said_date WHERE id = ?", (number,))
+        _mark_scrub(conn)
+    else:
+        state, _, clock = was.old_value.partition("-")
+        conn.execute(
+            "UPDATE said_date SET state = ?, new_on = ?, new_at = ?, member_id = ? WHERE id = ?",
+            ("moved" if state == "1" else "off", _iso(was.old_on), clock.replace("-", ":") or None)
+            + (was.old_member, number),
+        )
+    return TakenBack(was, "back", title)
+
+
+def reopen(conn: sqlite3.Connection, actor: int, step_id: int, now: int) -> memory.StepResult:
+    """A step that was done or dropped is open after all, whoever has done it. "refused" if it is open, or if the day of
+    the plan is over."""
+    with memory._transaction(conn):
+        found = memory.find_step(conn, actor, step_id)
+        if found is None:
+            return memory.StepResult("unknown")
+        head, plan, step = found
+        is_over = memory.last_day(plan) < _today(now)
+        if step.status == "open" or head.status not in ("active", "done") or is_over:
+            return memory.StepResult("refused", step.text, plan.title)
+        memory._open_again(conn, head, step_id, None)
+        memory._note_changed(conn, actor, step_id)
+        memory.end_undo(conn, actor)
+        return memory.StepResult("changed", step.text, plan.title)

@@ -17,6 +17,7 @@ from moss import brain, chat, claude, cli_text, memory, scheduler
 from moss.brain import REASONS, Offer, Reading, by_code
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
+from moss.chat_over import KEEP_TEXT
 from moss.claude import Failed
 from moss.memory import Fact
 from moss.privacy import NotSent
@@ -98,7 +99,7 @@ def test_f16_each_reason_of_the_door(w: World, reason: Any) -> None:
         ("Erinnere mich heut um 20 Uhr an die Tabletten", WHEN),
         ("Liebe Eltern,\nam 12.2. feiern wir.\nWer krank ist, bleibt zu Hause.", LETTER),
         ("Wer krank ist, bleibt zu Hause. " + "Bitte bringt einen Kuchen mit. " * 9, LETTER),
-        ("👍", UNKNOWN),
+        ("👍", "Gut."),
         ("Kuchen " * 600, f"{UNKNOWN}\nSoll ich aus dem Text einen Plan machen, dann schreib: plane das"),
     ],
 )
@@ -228,12 +229,12 @@ def test_h_a_refused_message_with_an_h_behind_a_number_says_why(w: World, messag
     if expected is None:
         assert out.text.startswith("Wann soll ich dich ")
     else:
-        assert out.text == expected
+        assert out.text.removesuffix(f"\n{KEEP_TEXT}") == expected
     assert world.health.counts["blocked"] == 1 and sum(world.health.counts.values()) == 1
 
 
 def test_h_any_other_reason_keeps_its_own_text(w: World) -> None:
-    assert say(w, "Die Impfung von Mia ist 15h") == HEALTH
+    assert say(w, "Die Impfung von Mia ist 15h") == f"{HEALTH}\n{KEEP_TEXT}"
     for reason in set(REASONS) - {"blocked"}:
         assert chat.why_text(reason, "Elternabend 19h") == chat.WHY_TEXTS[reason]
 

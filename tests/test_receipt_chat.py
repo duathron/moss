@@ -31,7 +31,8 @@ FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
     "Mit Fragen lerne ich eure Familie kennen.\n"
 )
-RECEIPT = f"Erledigt: „{MUSTER}“. Danke."
+BACK = "\nStimmt das nicht? Schreib: zurück"
+RECEIPT = f"Erledigt: „{MUSTER}“.{BACK}"
 NOTHING = "Es wartet gerade nichts auf deine Antwort."
 FAILED = "Das konnte ich nicht verschieben. Die Erinnerung bleibt offen."
 UNCLEAR = (
@@ -373,8 +374,10 @@ def test_b13c_unclear_asks_back_and_touches_nothing(
 def test_b9_the_reply_names_what_is_still_open(w: World) -> None:
     put_row(w.conn, 1, NOW - 100, text="Brot Muster")
     put_row(w.conn, 2, NOW - 50)
-    assert say(w, "erledigt") == RECEIPT + " Noch offen: 1."
-    assert say(w, "ok", delay=1) == "Erledigt: „Brot Muster“. Danke."
+    assert say(w, "erledigt") == RECEIPT
+    assert say(w, "erledigt", delay=1) == "Ist „Brot Muster“ erledigt? ja oder nein"  # no longer the last text
+    assert receipts(w) == [(2, "done", NOW)]
+    assert say(w, "ja", delay=2) == f"Erledigt: „Brot Muster“.{BACK}"
 
 
 @pytest.mark.parametrize("text", ["erledigt", "später"])
@@ -394,7 +397,8 @@ def test_b14_a_copy_that_cannot_be_added_leaves_the_reminder_open(w: World) -> N
     assert say(w, "später") == FAILED
     assert receipts(w) == []
     assert all_reminders(w) == 1
-    assert say(w, "erledigt", delay=1) == "Erledigt: „Zahnarzt\nMuster“. Danke."
+    assert say(w, "erledigt", delay=1) == "Ist „Zahnarzt\nMuster“ erledigt? ja oder nein"
+    assert say(w, "ja", delay=2) == f"Erledigt: „Zahnarzt\nMuster“.{BACK}"
 
 
 def test_b14_a_failing_settle_propagates_without_a_reply(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,7 +456,7 @@ def test_b18_null_control_the_other_member_gets_the_copy_on_time(w: World) -> No
 # B19: an open offer is never answered by a receipt word
 
 
-@pytest.mark.parametrize("text", ["ok", "später 2 h"])
+@pytest.mark.parametrize("text", ["später 2 h"])
 def test_b19_a_receipt_word_after_an_offer_drops_it_and_does_nothing_else(w: World, text: str) -> None:
     put_row(w.conn, 1, NOW - 10)
     assert say(w, SENTENCE, delay=1).startswith("Erinnerung am")
@@ -462,12 +466,20 @@ def test_b19_a_receipt_word_after_an_offer_drops_it_and_does_nothing_else(w: Wor
     assert all_reminders(w) == 1
 
 
+def test_b19_ok_is_the_yes_to_the_offer_and_leaves_the_reminder(w: World) -> None:
+    put_row(w.conn, 1, NOW - 10)
+    say(w, SENTENCE, delay=1)
+    assert say(w, "ok", delay=2).startswith("Gespeichert: ")
+    assert receipts(w) == []
+
+
 def test_b19_an_old_offer_is_dropped_the_same_way(w: World) -> None:
     put_row(w.conn, 1, NOW - 10)
     say(w, SENTENCE)
     assert say(w, "erledigt", delay=601) == DROPPED + UNKNOWN_TEXT
     assert receipts(w) == []
-    assert say(w, "erledigt", delay=602) == RECEIPT  # only the second one works (R-1b-16)
+    assert say(w, "erledigt", delay=602) == f"Ist „{MUSTER}“ erledigt? ja oder nein" and receipts(w) == []
+    assert say(w, "ja", delay=603) == RECEIPT
 
 
 def test_b19_null_control_the_same_word_without_an_offer_settles(w: World) -> None:
@@ -494,7 +506,8 @@ def test_b20_the_order_of_the_calls_and_the_only_writes_after_answer(w: World, m
     verbs = [
         s.split(None, 3)[0:3] for s in after if s.split(None, 1)[0] in ("BEGIN", "INSERT", "UPDATE", "DELETE", "COMMIT")
     ]
-    assert verbs == [["BEGIN", "IMMEDIATE"], ["INSERT", "INTO", "receipt"], ["COMMIT"]]
+    noted = [["DELETE", "FROM", "undo"], ["INSERT", "INTO", "undo"]]
+    assert verbs == [["BEGIN", "IMMEDIATE"], ["INSERT", "INTO", "receipt"], *noted, ["COMMIT"]]
 
 
 @pytest.mark.parametrize("setup", ["saved", "expired"])
@@ -611,7 +624,7 @@ def fstring_names(source: str) -> list[str]:
 
 def test_b37_receipt_formats_only_the_shared_condition_into_sql() -> None:
     names = fstring_names((SRC / "receipt.py").read_text())
-    assert set(names) <= {"UNRECEIPTED"}
+    assert set(names) <= {"UNRECEIPTED", "NAMED_SECONDS"}
     assert "UNRECEIPTED" in names  # positive control: the scan sees the real f-string
 
 

@@ -23,6 +23,7 @@ from moss.thinking import (
     CalendarEntry,
     Cause,
     Choice,
+    Connection,
     Event,
     Judged,
     Leftover,
@@ -76,6 +77,7 @@ class Lookahead:
         self._judged: list[Judged] = []
         self._picks: list[Pick] | None = None  # None: not chosen yet
         self._rest: list[Leftover] = []
+        self._connections: list[Connection] = []
         self._not_thought: list[Pick] = []
         self._in_a_row = 0
         self._has_worked = False  # one call at least
@@ -115,6 +117,7 @@ class Lookahead:
             self._picks = list(kept(pick for pick in self._picks if isinstance(pick, Event)))
         self._not_thought = list(kept(pick for pick in self._not_thought if isinstance(pick, Event)))
         self._rest = list(kept(self._rest))
+        self._connections = []  # like an idea
 
     def step(self, conn: sqlite3.Connection, now: int) -> None:
         self._look_again(conn)
@@ -130,19 +133,20 @@ class Lookahead:
             if not self._picks:
                 self._end(conn)
 
-    def result(self, conn: sqlite3.Connection) -> tuple[tuple[Leftover, ...], Gap | None]:
-        """The titles without a plan, and why something is missing. Each title says who may read it."""
+    def result(self, conn: sqlite3.Connection) -> tuple[tuple[Leftover, ...], Gap | None, tuple[Connection, ...]]:
+        """The titles without a plan, why something is missing, and what belongs together. Each title says who may read
+        it."""
         self._look_again(conn)
         if not self.is_over:
             self._end(conn)
         if not self._is_missing:
-            return tuple(self._rest), None
+            return tuple(self._rest), None, tuple(self._connections)
         if not self._thinking.is_on:
-            return tuple(self._rest), "off"
+            return tuple(self._rest), "off", tuple(self._connections)
         gap: Gap = "incomplete"
         if self._cause is not None and not self._has_worked:
             gap = _GAPS.get(self._cause, "incomplete")
-        return tuple(self._rest), gap
+        return tuple(self._rest), gap, tuple(self._connections)
 
     def _count(self, cause: Cause | None) -> bool:
         """Has this call failed?"""

@@ -2,35 +2,46 @@
 
 `answer` reads the member's pending proposal, consumes it and acts, all in ONE transaction and ONE function. The
 proposal is consumed by the member's very next message whatever it says, so no offer lingers and no old `ja` can
-save a later offer. A `ja` is a strict literal: no case folding beyond the listed forms, no Unicode normalisation.
+save a later offer. `read_answer` is the one place that knows what a yes and a no look like: the whole message, from a
+closed list. For what cannot be taken back, and once moss has sent something else since, only a `ja` counts.
 
 The memory (part V3) adds two ways to answer. A bare `ja` or `nein` answers the one short question that `ask` stored,
 under the same rules: ten minutes, the very next message. `ja 14` answers proposal 14 for as long as that one is open.
 A bare `ja` without a question never activates anything, even if only one proposal is open. No yes activates a plan that
 this person has not been shown in full (part V8): the marker `shown-<member>-<number>` says who has seen what.
 
-One question can be about several things at once (`gather`, part W6-0). It is answered like every short question.
+One question can be about several things at once (`gather`, part W6-0). It is answered like every short question. With
+`ask_choice` (part W8-0) the member picks some of up to five things; `chat` gives that answer to `choose`.
 """
 
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
 
-from moss import keep, memory, scheduler
+from moss import keep, memory, receipt, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
+from moss.store import _mark_scrub
+from moss.visible import one_form
 
 TTL_SECONDS: Final = 600
+MOST_OPTIONS: Final = 5
 YES: Final = frozenset({"ja", "Ja", "JA", "ja.", "Ja.", "JA.", "ja!", "Ja!", "JA!"})
 NO: Final = frozenset({"nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein!", "NEIN!"})
+_YES_WORDS: Final = frozenset("ja jo jep jup passt genau richtig stimmt ok okay 👍 ✅".split())
+_NO_WORDS: Final = frozenset(("nein", "nee", "ne", "nö", "doch nicht", "lieber nicht", "👎", "❌"))
+_BESIDE_JA: Final = frozenset("bitte gern gerne genau klar passt danke".split())
+_BESIDE_NO: Final = frozenset(("danke",))
+_LOOKS: Final = re.compile("[\ufe0f\U0001f3fb-\U0001f3ff]")  # the coloured picture and the tone of the skin
+_AROUND: Final = re.compile(r"[\s.!,]+")
 # `ja 14`: the word, one space, 1 to 9 ASCII digits without a leading zero, at most one closing mark
 _NUMBERED: Final = re.compile(r"(ja|Ja|JA|nein|Nein|NEIN) ([1-9][0-9]{0,8})[.!]?")
 
-Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none"]
+Outcome = Literal["saved", "discarded", "expired", "past", "failed", "dropped", "none", "unsure"]
 # About an entry, a step or something to forget. `kept` is the no to a question that is not about a proposal.
 # `unseen`: the yes to a plan this person has not been shown in full. `carried_out`: the yes to several things.
 EntryOutcome = Literal[
@@ -81,6 +92,10 @@ class Answer:
 
     `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
     of it.
+
+    `unsure`: an "ok" where only a `ja` counts. Nothing is done and the question still waits. `for_member`: the other
+    parent, who gets what was saved. `chosen`: what became of the things that were picked, see `choose`. `saved_id`: the
+    number of what was saved.
     """
 
     outcome: Outcome | EntryOutcome
@@ -96,6 +111,30 @@ class Answer:
     entry_id: int | None = field(default=None, compare=False, repr=False)
     step_id: int | None = field(default=None, compare=False, repr=False)
     done: keep.Done | None = field(default=None, compare=False, repr=False)
+    for_member: int | None = field(default=None, compare=False)
+    chosen: tuple[keep.Chosen, ...] = field(default=(), compare=False, repr=False)
+    saved_id: int | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Said:
+    """`is_plain`: "ja" or "nein" stands in it."""
+
+    yes: bool
+    is_plain: bool
+
+
+def read_answer(text: str) -> Said | None:
+    """Is the whole message a yes or a no? Everything around it but `.`, `!` and `,` makes it something else."""
+    words = _AROUND.sub(" ", _LOOKS.sub("", one_form(text)).casefold()).split()
+    if not words:
+        return None
+    first, rest = words[0], {*words[1:]}
+    if first == "ja" and rest <= _BESIDE_JA or (first in _YES_WORDS and not rest):
+        return Said(True, first == "ja")
+    if first in _NO_WORDS and rest <= _BESIDE_NO or " ".join(words) in _NO_WORDS:
+        return Said(False, first == "nein")
+    return None
 
 
 def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -> tuple[About, int | None, int | None]:
@@ -105,7 +144,7 @@ def _subject(conn: sqlite3.Connection, member_id: int, asked: memory.Question) -
     """
     if asked.reminder_id is not None:
         return "alarm", None, None
-    if asked.gathered is not None:
+    if asked.gathered is not None or asked.options:
         return "gathered", None, None
     head: memory.Entry | None = None
     try:
@@ -142,13 +181,20 @@ def _is_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) 
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
+    has_lapsed = False
     conn.execute("BEGIN IMMEDIATE")  # outside the try: a busy database raises before any transaction exists
     try:
         result = Answer("none", None)
-        row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
-        question = memory.take_question(conn, member_id)  # consumed whatever comes next, like the offer
-        reply = text.strip()
-        yes, no = reply in YES, reply in NO
+        reply, said = text.strip(), read_answer(text)
+        yes, no = said is not None and said.yes, said is not None and not said.yes
+        if said is not None and not said.is_plain:
+            if _was_sent_since(conn, member_id, now):  # then an "ok" does not mean what was asked long ago
+                has_lapsed = _drop_old(conn, member_id, now)
+            if (unsure := _unsure(conn, member_id, said, now)) is not None:
+                conn.execute("COMMIT")
+                return unsure
+        row, question = _open(conn, member_id)
+        memory.take_question(conn, member_id)  # consumed whatever comes next, like the offer
         asked, lost = question, None if question is None or yes or no else question.action
         numbered = _NUMBERED.fullmatch(reply)
         if numbered is not None:  # the number itself is the question, asked just now
@@ -158,7 +204,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             if question is not None and (question.action, question.entry_id) == ("activate", asked.entry_id):
                 lost = None
         if row is not None:
-            conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))  # consumed whatever comes next
+            _drop_offer(conn, member_id)  # consumed whatever comes next
         if asked is not None and (row is None or numbered is not None):
             about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
@@ -184,6 +230,8 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     result = replace(result, stays=True, refused=decision.refused)
             elif no:
                 result = Answer("kept", None, asked.action)
+            elif asked.options:  # `choose` is the way to a yes
+                result = Answer("entry_failed", None, asked.action)
             elif asked.gathered is not None:
                 done = keep.carry_out(conn, member_id, asked.gathered, now)
                 result = Answer("carried_out", None, asked.action, done=done)
@@ -206,21 +254,17 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             if numbered is not None:
                 result = replace(result, lost="save" if row is not None else lost)
         elif row is not None:
-            pending_text, due_at, created_at = row
-            if reply in YES:
+            pending_text, due_at, created_at, for_member = row
+            if yes:
                 if question is not None:
                     result = Answer("failed", None)  # two questions at once: nobody knows which one the `ja` means
                 elif not 0 <= now - created_at <= TTL_SECONDS:
-                    result = Answer("expired", None)
+                    result, has_lapsed = Answer("expired", None), True
                 elif due_at <= now:
                     result = Answer("past", None)
                 else:
-                    try:
-                        scheduler.add_reminder(conn, member_id, pending_text, datetime.fromtimestamp(due_at, TZ))
-                        result = Answer("saved", due_at, text=pending_text)  # stored exactly like this
-                    except ReminderError, ValueError, OverflowError:
-                        result = Answer("failed", None)
-            elif reply in NO:
+                    result = _save(conn, member_id, pending_text, due_at, for_member, now)
+            elif no:
                 result = Answer("discarded", None)
             else:
                 result = Answer("dropped", None)
@@ -230,18 +274,156 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
         if conn.in_transaction:  # a stop can come right after the COMMIT
             conn.execute("ROLLBACK")
         raise
-    if result.outcome == "forgotten" or (result.done is not None and result.done.kind in ("forget", "care")):
+    if (
+        has_lapsed
+        or result.outcome == "forgotten"
+        or (result.done is not None and result.done.kind in ("forget", "care"))
+    ):
         memory.scrub(conn)  # not possible inside the transaction; an incomplete one is repeated at the next start
     return result
 
 
-def offer(conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int) -> None:
+def _save(conn: sqlite3.Connection, member_id: int, text: str, due_at: int, for_member: int | None, now: int) -> Answer:
+    """What was offered. Only the one for the other parent can be taken back: the own one can be
+    forgotten."""
+    if for_member is not None and not memory.is_active_member(conn, for_member):
+        return Answer("failed", None)
+    by = None if for_member is None else member_id
+    try:
+        number = scheduler.add_reminder(conn, for_member or member_id, text, datetime.fromtimestamp(due_at, TZ), by)
+    except ReminderError, ValueError, OverflowError:
+        return Answer("failed", None)
+    memory.end_undo(conn, member_id)
+    if for_member is not None:
+        memory.note_undo(conn, member_id, memory.Undo("remind", copy_id=number), now)
+    return Answer("saved", due_at, text=text, for_member=for_member, saved_id=number)  # stored exactly like this
+
+
+def _is_alive(asked_at: int, now: int) -> bool:
+    return 0 <= now - asked_at <= TTL_SECONDS
+
+
+def _drop_offer(conn: sqlite3.Connection, member_id: int) -> None:
+    """The one place where an offer goes, saved or not. Its text must leave the file."""
+    if conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,)).rowcount:
+        _mark_scrub(conn)
+
+
+def _was_sent_since(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """Has moss written something by itself since it asked what still waits?"""
+    offered, question = _open(conn, member_id)
+    asked = max((at for at in (offered and offered[2], question and question.asked_at) if at is not None), default=now)
+    last = receipt.last_text(conn, member_id, now, unasked=True)
+    return last is not None and last.at > asked
+
+
+def _drop_old(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """What waits for longer than ten minutes. True if there was a text in it."""
+    offered, question = _open(conn, member_id)
+    if question is not None and not _is_alive(question.asked_at, now):
+        memory.take_question(conn, member_id)
+    if offered is None or _is_alive(offered[2], now):
+        return False
+    _drop_offer(conn, member_id)
+    return True
+
+
+def _unsure(conn: sqlite3.Connection, member_id: int, said: Said, now: int) -> Answer | None:
+    """Is a yes or no without "ja" or "nein" too little for what waits?"""
+    offered, question = _open(conn, member_id)
+    if question is not None:
+        gathered = None if question.gathered is None else question.gathered.kind
+        if said.yes and "forget" in (question.action, gathered) and _is_alive(question.asked_at, now):
+            about, entry_id, step_id = _subject(conn, member_id, question)
+            return Answer("unsure", None, "forget", about=about, entry_id=entry_id, step_id=step_id)
+    elif offered is not None and receipt.came_between(conn, member_id, offered[2], now):
+        return Answer("unsure", None, text=offered[0], about="alarm")
+    return None
+
+
+def lapse(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """The offer goes if its ten minutes are over, and its text with it. True if it did."""
+    with memory._transaction(conn):
+        offered = _open(conn, member_id)[0]
+        if offered is None or _is_alive(offered[2], now):
+            return False
+        _drop_offer(conn, member_id)
+    if not conn.in_transaction:
+        memory.scrub(conn)
+    return True
+
+
+def lapsed(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[str, int, int | None] | None:
+    """Text, due time and other parent of an offer whose ten minutes are over. Changes nothing."""
+    offered = _open(conn, member_id)[0]
+    return None if offered is None or _is_alive(offered[2], now) else (offered[0], offered[1], offered[3])
+
+
+def offer(
+    conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int, for_member: int | None = None
+) -> None:
+    """`for_member`: it is for the other parent. It takes the place of an older offer."""
+    _drop_offer(conn, member_id)
     conn.execute(
-        "INSERT INTO pending (member_id, text, due_at, created_at) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT(member_id) DO UPDATE SET text = excluded.text, due_at = excluded.due_at, "
-        "created_at = excluded.created_at",
-        (member_id, proposal.text, int(proposal.at.timestamp()), now),
+        "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
+        (member_id, proposal.text, int(proposal.at.timestamp()), now, for_member),
     )
+
+
+def ask_choice(conn: sqlite3.Connection, member_id: int, options: Sequence[memory.Option], now: int) -> bool:
+    """moss is about to show these things, one to five, numbered from 1. They wait for the very next message, for ten
+    minutes. False, and nothing noted, if one of them is not there for this member or does not fit its action."""
+    options = tuple(replace(one, place=n) for n, one in enumerate(options, 1))
+    if not 1 <= len(options) <= MOST_OPTIONS:
+        return False
+    question = memory.Question("choice", now, options=options, size=len(options))
+    return memory.put_question(conn, member_id, question)
+
+
+def asked_choice(conn: sqlite3.Connection, member_id: int) -> memory.Question | None:
+    """The choice that waits, also if its ten minutes are over. Changes nothing."""
+    question = _open(conn, member_id)[1]
+    return question if question is not None and question.options else None
+
+
+def asks_about_a_word(conn: sqlite3.Connection, member_id: int) -> bool:
+    """Is the short question whether a word is an ordinary one? Changes nothing."""
+    question = _open(conn, member_id)[1]
+    return question is not None and _subject(conn, member_id, question)[0] == "word"
+
+
+def choice(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[tuple[memory.Option, ...], int] | None:
+    """What waits to be chosen from, and how many things were shown: one that was deleted since is missing. Changes
+    nothing. None: nothing, or not any more."""
+    question = asked_choice(conn, member_id)
+    if question is None or not _is_alive(question.asked_at, now):
+        return None
+    return question.options, question.size
+
+
+def choose(
+    conn: sqlite3.Connection,
+    member_id: int,
+    places: Collection[int],
+    now: int,
+    then: Callable[[Sequence[keep.Chosen]], None] | None = None,
+) -> Answer:
+    """These places of the choice are carried out, all in one transaction, and the choice is over. Without a place
+    nothing is changed: `kept`. `carried_out` has what became of each in `chosen`. `then` runs in the same transaction:
+    if it fails, nothing is changed either."""
+    with memory._transaction(conn):
+        waiting = choice(conn, member_id, now)
+        memory.take_question(conn, member_id)
+        if waiting is None or not memory.is_active_member(conn, member_id):
+            return Answer("entry_expired" if waiting is None else "entry_failed", None, "choice", about="gathered")
+        if not places:
+            return Answer("kept", None, "choice", about="gathered")
+        picked = [one for one in waiting[0] if one.place in places]
+        chosen = tuple(keep.carry_out_options(conn, member_id, picked, now))
+        if then is not None:
+            then(chosen)
+    memory.scrub(conn)
+    return Answer("carried_out", None, "choice", about="gathered", chosen=chosen)
 
 
 def ask(
@@ -282,23 +464,31 @@ def gathers(conn: sqlite3.Connection, member_id: int) -> bool:
     return question is not None and question.gathered is not None
 
 
-def _open(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[str, int, int] | None, memory.Question | None]:
+type _Offered = tuple[
+    str, int, int, int | None
+]  # text, due time, when it was offered, and the other parent if for them
+
+
+def _open(conn: sqlite3.Connection, member_id: int) -> tuple[_Offered | None, memory.Question | None]:
     """The offer and the short question of this member, only read: every message comes by here."""
-    row = conn.execute("SELECT text, due_at, created_at FROM pending WHERE member_id = ?", (member_id,)).fetchone()
+    row = conn.execute(
+        "SELECT text, due_at, created_at, for_member FROM pending WHERE member_id = ?", (member_id,)
+    ).fetchone()
     return row, memory.waiting_question(conn, member_id)
 
 
 def _replace(
-    conn: sqlite3.Connection, member_id: int, offered: tuple[str, int, int] | None, question: memory.Question | None
+    conn: sqlite3.Connection, member_id: int, offered: _Offered | None, question: memory.Question | None
 ) -> None:
     """Exactly this waits for the member afterwards, with the times it had. All of it or an error."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         memory.take_question(conn, member_id)
-        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+        _drop_offer(conn, member_id)
         if offered is not None:
             conn.execute(
-                "INSERT INTO pending (member_id, text, due_at, created_at) VALUES (?, ?, ?, ?)", (member_id, *offered)
+                "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
+                (member_id, *offered),
             )
         if question is not None and not memory.put_question(conn, member_id, question):
             raise RuntimeError("the question fits no more")
@@ -361,7 +551,7 @@ def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
     """What moss has asked from `begun` on stood in an answer that did not get out: no `ja` may reach it."""
     offered, question = _open(conn, member_id)
     if offered is not None and offered[2] >= begun:
-        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+        _drop_offer(conn, member_id)
     if question is not None and question.asked_at >= begun:
         memory.take_question(conn, member_id)
 

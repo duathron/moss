@@ -394,7 +394,14 @@ class Failing:
 
 Write = Callable[[Any], object]
 FLAGS: dict[str, Any] = {"created_by": M1, "private": False, "health": False, "now": NOW}
+
+
 # the numbers of the store below: a plan and its steps, one after the other
+def said_something_else(conn: Any) -> None:
+    with memory.one_operation(conn, M1):
+        memory.end_undo(conn, M1)
+
+
 WRITES: dict[str, Write] = {
     "propose": lambda c: memory.propose(c, plan("Neu"), **FLAGS),
     "propose_change (edit)": lambda c: memory.propose_change(c, M1, 3, plan("Neu"), health=True, now=NOW),
@@ -421,6 +428,9 @@ WRITES: dict[str, Write] = {
     "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
     "keep_answers": lambda c: memory.keep_answers(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
     "move_plan": lambda c: memory.move_plan(c, M1, 1, 7, NOW),
+    "note_undo": lambda c: memory.note_undo(c, M1, memory.Undo("receipt", reminder_id=1), NOW),
+    "end_undo": lambda c: said_something_else(c),
+    "clear_passing": lambda c: memory.clear_passing(c, NOW + memory.UNDO_SECONDS + 1),
 }
 
 
@@ -438,6 +448,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))
     confirm.ask(w.conn, M1, "done", NOW, step_id=2)
     confirm.gather(w.conn, M2, memory.Gathered("thoughts", ("Turnbeutel",)), NOW)
+    memory.note_undo(w.conn, M1, memory.Undo("receipt", reminder_id=1), NOW)
     n = 1
     while True:
         if joined:

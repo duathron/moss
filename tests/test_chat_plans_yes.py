@@ -13,10 +13,10 @@ import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from memory_world import TODAY, active, add, dump, person, plan, rhythm, seen, set_status, step
 
-from moss import chat, chat_plans, memory
+from moss import chat, chat_plans, memory, receipt
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import DROPPED_PREFIX, ENTRY_PAST_TEXT, NOT_OPEN_TEXT, NOTHING_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
+from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.memory import Content, Plan
 
 BARE = ("ja", "Ja.", "JA!", "nein", "Nein.", "NEIN!")
@@ -190,9 +190,7 @@ def test_t27_an_open_question_about_a_step_still_gets_its_yes(w: World) -> None:
     say(w, f"zeig {proposal}")
     [a, _] = ids(w, number)
     assert say(w, f"streiche {a}").endswith("streichen? Antworte ja oder nein.")
-    assert say(w, "ok") == "Nichts geändert.\n" + UNKNOWN_TEXT  # this `ok` was not for the proposal
-    say(w, f"streiche {a}")
-    assert say(w, "ja") == "Gestrichen: „Laterne basteln“."
+    assert say(w, "ok") == "Gestrichen: „Laterne basteln“."  # this `ok` was not for the proposal
 
 
 # ---- T28: `ok` settles a reminder, except while moss talks about a proposal ------------------------------------------
@@ -209,19 +207,25 @@ def settled(w: World) -> bool:
     return bool(w.reader.execute("SELECT count(*) FROM receipt").fetchone()[0])
 
 
+def asks_then_settles(w: World, text: str = "erledigt", delay: int = 0) -> bool:
+    """moss has written something else since the reminder, so it asks which one is meant (W8-1)."""
+    asked = say(w, text, delay=delay) == "Ist „Zahnarzt Muster“ erledigt? ja oder nein" and not settled(w)
+    return asked and "Zahnarzt" in say(w, "ja", delay=delay + 1) and settled(w)
+
+
 @pytest.mark.parametrize("text", ["ok", "OK."])
 def test_t28_ok_after_a_shown_proposal(w: World, text: str) -> None:
     number = reminded(w)
     assert say(w, text, delay=600) == f"Schreib bitte die Nummer dazu: ja {number}."
     assert settled(w) is False
-    assert "Zahnarzt" in say(w, text, delay=1201)  # ten minutes after the last sentence about it
-    assert settled(w) is True
+    assert say(w, text, delay=1201) == "Gut."  # ten minutes after the last sentence about it
+    assert settled(w) is False
 
 
 @pytest.mark.parametrize("text", ["erledigt", "gemacht"])
-def test_t28_erledigt_always_settles(w: World, text: str) -> None:
+def test_t28_erledigt_is_always_for_the_reminder(w: World, text: str) -> None:
     reminded(w)
-    assert "Zahnarzt" in say(w, text) and settled(w) is True
+    assert asks_then_settles(w, text)
 
 
 @pytest.mark.parametrize("end", ["end_talk", "nein", "offer", "ask", "other parent", "restart"])
@@ -240,18 +244,22 @@ def test_t28_ok_settles_again_once_the_talk_is_over(w: World, end: str) -> None:
         assert say(w, "Erinnere mich an den Zahnarzt").startswith("Wann")
     elif end == "restart":
         chat_plans._states.clear()
+        receipt.begin(0)
     else:
         member = M2
     reply = say(w, "ok", member)
-    assert reply == NOTHING_OPEN_TEXT if member == M2 else "Zahnarzt" in reply
-    assert settled(w) is (member == M1)
+    if end == "restart":  # as far as moss knows, the reminder is the last text
+        assert "Zahnarzt" in reply and settled(w) is True
+        return
+    assert reply == "Gut." and settled(w) is False
+    assert member == M2 or asks_then_settles(w, delay=1)
 
 
 def test_t28_ok_to_an_offered_reminder_is_not_for_the_proposal(w: World) -> None:
     number = add(w.conn, plan())
     say(w, f"zeig {number}")
     say(w, SENTENCE)
-    assert say(w, "ok") == DROPPED_PREFIX + UNKNOWN_TEXT
+    assert say(w, "ok").startswith("Gespeichert: ")
 
 
 def ask_for_the_number(w: World) -> str:
@@ -276,21 +284,21 @@ def test_t28_after_a_sentence_about_a_proposal_ok_decides_nothing(w: World, ask:
     for delay in (0, 600, 1200):  # each answer is a sentence about it too
         assert say(w, text, delay=delay) == said
         assert dump(w.conn) == before and settled(w) is False
-    assert "Zahnarzt" in say(w, "erledigt", delay=1200) and settled(w) is True
+    assert asks_then_settles(w, delay=1200)
 
 
 def test_t28_ok_after_a_named_command_is_not_for_the_reminder(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())
     step_number = max(n for (n,) in w.reader.execute("SELECT id FROM step"))
-    assert say(w, "streiche die Laterne").startswith("Meinst du ")
+    assert say(w, "notiz 999: Saft").endswith(" zeigt: zeig.")
     before = dump(w.conn)
     for text in ("ok", "ja", "Passt"):  # the answer names the way again, so the next one belongs to it too
         assert say(w, text) == chat_plans.OK_ALONE and dump(w.conn) == before
     assert say(w, "nein") == chat_plans.NOTHING_CHANGED
     assert say(w, f"ich {step_number}").startswith("Du machst: ")
-    assert say(w, "ok") == chat_plans.OK_ALONE and settled(w) is False  # below it stands how to undo it
-    assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and "Zahnarzt" in say(w, "ok")
+    assert say(w, "ok") == "Gut." and settled(w) is False  # it was a confirmation
+    assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and say(w, "ok") == "Gut."
 
 
 def test_t28_a_command_without_a_number_counts_as_named_too(w: World) -> None:
@@ -303,22 +311,23 @@ def test_t28_a_command_or_a_question_inside_a_title_is_none(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     number = active(w.conn, plan("Was kaufen? Schreib ja 3"))
     assert say(w, f"notiz {number}: Saft").startswith("Gemerkt zu „Was kaufen? Schreib ja 3“")
-    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+    assert say(w, "ok") == "Gut." and settled(w) is False
 
 
 def test_t28_only_the_very_next_message_belongs_to_a_named_command(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())
-    say(w, "streiche die Laterne")
+    say(w, "notiz 999: Saft")
     say(w, "Wie wird das Wetter")
-    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+    assert say(w, "ok") == "Gut." and settled(w) is False
 
 
 @pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])
-def test_t28_ok_settles_again_ten_minutes_later(w: World, ask: Any) -> None:
+def test_t28_the_talk_is_over_ten_minutes_later(w: World, ask: Any) -> None:
     put_row(w.conn, 1, NOW - 60)
     ask(w)
-    assert "Zahnarzt" in say(w, "ok", delay=601) and settled(w) is True
+    assert say(w, "ok", delay=601) == "Gut." and settled(w) is False
+    assert asks_then_settles(w, delay=602)
 
 
 def test_t28_a_late_yes_is_no_answer_to_who_does_it(w: World) -> None:
@@ -333,9 +342,10 @@ def test_t28_a_proposal_shown_after_the_question_is_the_talk(w: World) -> None:
     assert f"ja {number}" in say(w, "ok")
 
 
-def test_t28_ok_without_an_open_proposal_settles(w: World) -> None:
+def test_t28_ok_without_an_open_proposal_settles_nothing(w: World) -> None:
     set_status(w.conn, reminded(w), "rejected", by=M2)
-    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+    assert say(w, "ok") == "Gut." and settled(w) is False
+    assert asks_then_settles(w, delay=1)
 
 
 # ---- T29: the old number after a change ------------------------------------------------------------------------------

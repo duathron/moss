@@ -82,7 +82,7 @@ def test_waiting_and_a_block_without_an_error_only_read(w: World, asked: bool) -
     w.reader.execute("BEGIN IMMEDIATE")
     seen = statements(w, act)
     w.reader.execute("ROLLBACK")
-    assert len(seen) == 6 and all(sql.startswith("SELECT ") for sql in seen)
+    assert len(seen) == 8 and all(sql.startswith("SELECT ") for sql in seen)
 
 
 def test_waiting_question_reads_every_field_as_take_question_does(w: World) -> None:
@@ -148,6 +148,9 @@ def test_undo_takes_back_what_was_asked_in_the_call(w: World, what: str, error: 
     number = add(w.conn, plan())
     before = dump(w.conn)
 
+    def left() -> list[str]:  # the text of an offer that is gone must leave the file, and that is noted
+        return [line for line in dump(w.conn) if "'scrub_due'" not in line]
+
     def act() -> None:
         if what != "offer":
             ask(w, number)
@@ -156,7 +159,7 @@ def test_undo_takes_back_what_was_asked_in_the_call(w: World, what: str, error: 
         assert rows(w) != ([], [])
 
     fail_after(w, act, error)
-    assert rows(w) == ([], []) and dump(w.conn) == before
+    assert rows(w) == ([], []) and left() == before
     assert confirm.answer(w.conn, M1, "ja", NOW + 1).outcome == "none"
 
 

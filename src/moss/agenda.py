@@ -40,6 +40,7 @@ OVERDUE_DAYS: Final = 3
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
 MAX_NEW: Final = 3  # new proposals of moss per person and weekly briefing, and as many from the chat of the other
+ORDERED_DAYS: Final = 7  # so long an ordered stock is silent, then moss asks whether it is there
 URGENT_DAYS: Final = 28  # a check-up this close to its latest day comes before every other new proposal
 
 
@@ -164,6 +165,14 @@ class StockDue:
     days_left: int
 
 
+def counted(stock: Stock, state: tuple[int, date] | None) -> tuple[Stock, tuple[int, date] | None]:
+    """The stock with what a parent has said of it since the last count: 1 ordered, 2 there again, 3 used up. There
+    again is a count of the same amount on that day."""
+    if state is None or state[1] < stock.counted_on:
+        return stock, None
+    return (replace(stock, counted_on=state[1]), None) if state[0] == 2 else (stock, state)
+
+
 def stock_due(stock: Stock, today: date) -> StockDue:
     """When to order (E23). The day of the count is the first day of use; only whole days count."""
     empty = stock.counted_on.toordinal() + stock.amount // stock.per_day
@@ -201,6 +210,7 @@ class Item:
     `number` is the step of a `kind` "step", else the entry. `shows_on` is the day of the list, `on` the day it is
     about (with `until` a period). A check-up whose child was forgotten has `checkup` without `child`.
     `wait`: the step rests, until moss has asked about it. `asks`: moss asks this person today.
+    `ordered` and `used_up`: since when a stock is. An ordered one has in `on` the day to ask whether it is there.
     """
 
     block: Block
@@ -221,6 +231,8 @@ class Item:
     child: int | None = None
     wait: Wait | None = None
     asks: bool = False
+    ordered: date | None = None
+    used_up: date | None = None
 
 
 def _read(conn: Connection, member_id: int, kind: Kind, status: Status) -> tuple[Entry, ...]:
@@ -308,6 +320,14 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
     return found
 
 
+def _left(due: RhythmDue, done: date | None) -> RhythmDue:
+    """Without what a parent has reported as done: that day and all before it."""
+    if done is None:
+        return due
+    missed, single = (None if one is None or one <= done else one for one in (due.missed, due.single))
+    return RhythmDue(tuple(term for term in due.upcoming if term > done), missed, single)
+
+
 def _rhythms(conn: Connection, member_id: int, day: date) -> list[tuple[Rhythm, datetime, Item]]:
     return [
         (head.content, _berlin(head.decided_at), Item("rhythm", "rhythm", head.id, head.content.text, day, head.health))
@@ -317,15 +337,26 @@ def _rhythms(conn: Connection, member_id: int, day: date) -> list[tuple[Rhythm, 
 
 
 def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None) -> list[tuple[Placement, Item]]:
-    """In the order of the day to order. A stock is for both parents and gets no follow-up."""
+    """In the order of the day to order. A stock is for both parents and gets no follow-up. An ordered one is asked
+    about in one daily briefing, and from then on in every weekly one."""
     found = []
+    states = keep.stock_states(conn, member_id)
     for head in _read(conn, member_id, "stock", "active"):
         if isinstance(head.content, Stock):
-            due = stock_due(head.content, day)
+            stock, state = counted(head.content, states.get(head.id))
+            due = stock_due(stock, day)
             yes = _berlin(head.decided_at)
             place = placement(due.order_on, yes, day, last_daily=last_daily, responsible=True, own_yes=False)
-            item = Item("stock", "stock", head.id, head.content.label, day, head.health, on=due.order_on)
+            item = Item("stock", "stock", head.id, stock.label, day, head.health, on=due.order_on)
             item = replace(item, days_left=due.days_left)
+            if state is not None and state[0] == 1:
+                asks_on = state[1] + timedelta(days=ORDERED_DAYS)
+                is_new = _last_before(last_daily, day) < asks_on.toordinal() <= day.toordinal()
+                place = Placement(is_new, None, "overdue" if asks_on <= day else None)
+                item = replace(item, on=asks_on, ordered=state[1])
+            elif state is not None:
+                place = placement(state[1], yes, day, last_daily=last_daily, responsible=True, own_yes=False)
+                item = replace(item, on=state[1], days_left=0, used_up=state[1])
             found.append((place, item))
     return sorted(found, key=lambda pair: _by_day(pair[1]))
 
@@ -333,9 +364,9 @@ def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None
 def daily(conn: Connection, member_id: int, day: date, *, last_daily: date | None) -> tuple[Item, ...]:
     """The daily briefing; empty means: send nothing. `last_daily`: the day it was last calculated for this person."""
     steps = [item for place, item in _steps(conn, member_id, day, last_daily) if place.daily]
-    coming, missed = [], []
+    coming, missed, done = [], [], keep.done_on(conn, member_id)
     for rhythm, yes, item in _rhythms(conn, member_id, day):
-        due = rhythm_due(rhythm, yes, day, last_daily=last_daily)
+        due = _left(rhythm_due(rhythm, yes, day, last_daily=last_daily), done.get(item.number))
         coming += [replace(item, on=term, at=rhythm.at) for term in due.upcoming]
         if due.missed is not None:
             missed.append(replace(item, block="missed", on=due.missed))
@@ -350,9 +381,9 @@ def singles(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
         for place, item in _steps(conn, member_id, day, None)
         if place.followup is not None
     ]
-    rhythms = []
+    rhythms, done = [], keep.done_on(conn, member_id)
     for rhythm, yes, item in _rhythms(conn, member_id, day):
-        term = rhythm_due(rhythm, yes, day, last_daily=None).single
+        term = _left(rhythm_due(rhythm, yes, day, last_daily=None), done.get(item.number)).single
         if term is not None:
             rhythms.append(replace(item, on=term, at=rhythm.at))
     return (*sorted(followups, key=_by_clock), *sorted(rhythms, key=_by_clock))
@@ -378,14 +409,15 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
             unowned.append(replace(item, block="unowned"))
         elif item.on.toordinal() == end + 1:
             monday.append(replace(item, block="monday"))
+    done = keep.done_on(conn, member_id)
     for rhythm, _, item in _rhythms(conn, member_id, day):
-        for term in _terms(rhythm, now + 1, end):
+        for term in _terms(rhythm, max(now, done.get(item.number, date.min).toordinal()) + 1, end):
             week.append(replace(item, block="week", on=date.fromordinal(term), at=rhythm.at))
     stocks = []
     for place, item in _stocks(conn, member_id, day, None):
         if place.weekly is not None:
             stocks.append(item)
-        elif item.on is not None and item.on.toordinal() == end + 1:
+        elif item.on is not None and item.on.toordinal() == end + 1 and item.ordered is None:
             monday.append(replace(item, block="monday"))
     monday.sort(key=lambda item: (item.kind != "step", _by_day(item)))
     blocks = (sorted(open_now, key=_by_day), sorted(week, key=_by_day), monday, sorted(unowned, key=_by_day), stocks)
@@ -460,6 +492,17 @@ def terms(conn: Connection, member_id: int, first: date, last: date) -> tuple[tu
         for rhythm, _, _ in _rhythms(conn, member_id, first)
         for term in _terms(rhythm, first.toordinal(), last.toordinal())
     )
+
+
+def next_terms(conn: Connection, member_id: int, today: date, *, days: int = 1) -> tuple[tuple[int, Rhythm, date], ...]:
+    """Number, rhythm and the date a parent may report on now: the first one from yesterday on that is not done, if it
+    is tomorrow at the latest (or in so many `days`) or already announced (part W8-1)."""
+    found, done = [], keep.done_on(conn, member_id)
+    for rhythm, _, item in _rhythms(conn, member_id, today):
+        first = max(today.toordinal() - 1, done.get(item.number, date.min).toordinal() + 1)
+        for term in _terms(rhythm, first, today.toordinal() + max(days, rhythm.lead_days))[:1]:
+            found.append((item.number, rhythm, date.fromordinal(term)))
+    return tuple(found)
 
 
 def stocks(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:

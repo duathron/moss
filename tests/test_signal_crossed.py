@@ -25,6 +25,7 @@ from moss import chat_plans, keep, memory, store
 from moss.auth import add_member
 from moss.brain import Engine, Health
 from moss.channels.signal import SignalChannel
+from moss.chat_over import GREETING_TEXT
 from moss.cli_text import BEFORE_ALARM_TEXT, BEFORE_ANSWER_TEXT, BEFORE_QUESTION_TEXT, NOTHING_OPEN_TEXT
 from moss.memory import Fact
 from moss.store import open_store
@@ -166,7 +167,8 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
     second = chat.say("01-15 09:14", "erledigt", sent=f"01-15 {sent}")
     counts = sent == "09:13"
     assert counts or second == BEFORE_ANSWER_TEXT.format(text="„Laterne“")
-    assert chat.rows(RECEIPTS) == [("Kerzen", "done"), *([("Laterne", "done")] if counts else [])]
+    assert chat.rows(RECEIPTS) == [("Kerzen", "done")]
+    assert not counts or second == "Ist „Laterne“ erledigt? ja oder nein"
 
 
 def test_a_plan_shown_by_a_briefing_counts_like_one_shown_by_an_answer(chat: Chat) -> None:
@@ -374,7 +376,8 @@ def test_a_receipt_settles_the_last_reminder_its_writer_could_know(chat: Chat, w
     two_reminders(chat)
     assert "„Herd aus“" in chat.say("01-15 09:06", word, sent="01-15 09:04")
     assert [text for text, _ in chat.rows(RECEIPTS)] == ["Herd aus"]
-    assert chat.say("01-15 09:07", "erledigt").startswith("Erledigt: „Tabletten“.")
+    assert chat.say("01-15 09:07", "erledigt") == "Ist „Tabletten“ erledigt? ja oder nein"
+    assert chat.say("01-15 09:08", "ja").startswith("Erledigt: „Tabletten“.")
 
 
 def test_a_receipt_from_the_second_of_the_newer_reminder_settles_nothing(chat: Chat) -> None:
@@ -501,7 +504,8 @@ def test_12_the_real_start_reaches_both_parents(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(entry, "SignalChannel", partial(SignalChannel, sleep=bridge.sleep))
     with pytest.raises(Done):
         entry.main()
-    assert sorted(bridge.sent) == sorted([([MIKA], "Erinnerung: Laterne"), ([JONAS], "Erinnerung: Laterne")])
+    said = ("Erinnerung: Laterne", GREETING_TEXT)  # neither of them has ever written
+    assert sorted(bridge.sent) == sorted(([who], text) for who in (MIKA, JONAS) for text in said)
 
 
 def test_nothing_is_open_after_all_receipts(chat: Chat) -> None:

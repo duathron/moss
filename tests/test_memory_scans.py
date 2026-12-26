@@ -16,11 +16,23 @@ SRC = Path(moss.__file__).parent
 HOMES: dict[str, set[tuple[str, str]]] = {
     "activate": {("confirm.py", "answer")},
     "reject": {("confirm.py", "answer")},
-    "forget": {("confirm.py", "answer")},
+    "forget": {
+        ("confirm.py", "answer"),
+        ("keep.py", "_carry_out_option"),
+        ("keep.py", "_reminder_option"),
+    },
     "carry_out": {("confirm.py", "answer")},
-    "put_question": {("confirm.py", "ask"), ("confirm.py", "gather"), ("confirm.py", "_replace")},
+    "carry_out_options": {("confirm.py", "choose")},
+    "put_question": {
+        ("confirm.py", "ask"),
+        ("confirm.py", "ask_choice"),
+        ("confirm.py", "gather"),
+        ("confirm.py", "_replace"),
+    },
     "take_question": {
         ("confirm.py", "answer"),
+        ("confirm.py", "choose"),
+        ("confirm.py", "_drop_old"),
         ("confirm.py", "drop_question"),
         ("confirm.py", "drop_since"),
         ("confirm.py", "_replace"),
@@ -29,10 +41,12 @@ HOMES: dict[str, set[tuple[str, str]]] = {
     "drop_question": {("scheduler.py", "_drop_question"), ("notify.py", "deliver")},
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
+CHAT_MODULES |= {"chat_match.py", "chat_dates.py"}
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic", "calendar", "appointment", "own_text", "hidden_value")
 TABLES += ("step_event", "past_value", "settled_question", "thought", "thought_told", "absence", "step_offer")
 TABLES += ("closure", "cover", "rule_offer", "gathered", "step_wait", "plan_answer", "plan_moved")
+TABLES += ("undo", "choice", "said_date", "report")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
 SQL_HOMES = {"store.py", "memory.py", "keep.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}
@@ -47,6 +61,7 @@ WITHOUT_PERSON = {
     "clear_marker",
     "checkup_marks",
     "clear_gathered",
+    "clear_passing",
 }
 # The same in `keep.py`: what moss offers to both parents.
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}
@@ -309,6 +324,12 @@ CALLED_BY_CHAT = (
     "chat_wait.py",
     "chat_moved.py",
     "chat_next.py",
+    "chat_dates.py",
+    "chat_match.py",
+    "chat_back.py",
+    "chat_choice.py",
+    "chat_over.py",
+    "matching.py",
 )  # `chat.py` calls them inside `confirm.undone_on_error`
 
 
@@ -317,7 +338,7 @@ def answer_problems(source: str) -> list[int]:
     return [
         node.lineno
         for node in ast.walk(ast.parse(source))
-        if (isinstance(node, ast.Attribute) and node.attr == "answer")
+        if (isinstance(node, ast.Attribute) and node.attr == "answer")  # `chat_match.answer` is only defined there
         or (isinstance(node, ast.ImportFrom) and any(a.name in ("answer", "*") for a in node.names))
         or (isinstance(node, ast.Constant) and node.value == "answer")
     ]

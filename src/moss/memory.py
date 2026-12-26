@@ -12,7 +12,8 @@ import re
 import sqlite3
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import astuple, dataclass, field, fields, is_dataclass, replace
+from contextvars import ContextVar
+from dataclasses import asdict, astuple, dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -43,6 +44,10 @@ _ENTRY_MARKERS: Final = {
     "quiet-*-{}": True,  # this parent wants no questions about the plan
     "moved-*-{}": False,  # this parent has read that the date moved: the new day, "0" if gone, "1" if unclear
     "thought-{}": True,  # the thought this proposal was made from; the value is its number
+    # what became of a stock, "<state>-<day>": 1 ordered, 2 there again, 3 used up. A new count of it begins anew
+    "stock-{}": False,
+    "did-{}": False,  # the last day of this rhythm that is done
+    "over-*-{}": True,  # this parent was asked what is still open after the day of the plan
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
@@ -79,9 +84,11 @@ Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
 GatheredKind = Literal["thoughts", "later", "away", "care", "forget"]
-Action = Literal["activate", "forget"] | StepAction | GatheredKind
+Action = Literal["activate", "forget", "choice"] | StepAction | GatheredKind
+OptionAction = Literal["done", "drop", "move", "wait", "take", "give", "forget", "stock", "did"]
+UndoAction = Literal["done", "drop", "move", "assign", "wait", "receipt", "later", "remind", "stock", "did", "said"]
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
-Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved"]
+Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved", "over"]
 
 
 class EntryError(Exception):
@@ -197,10 +204,13 @@ class Name:
 
 @dataclass(frozen=True, repr=False)
 class OwnReminder:
+    """`done`: it has gone out, or it has its receipt already. `from_member`: the other parent has made it."""
+
     id: int
     text: str
     due_at: int
     done: bool
+    from_member: int | None = None
 
 
 # ---- one yes for several things (part W6-0) ----
@@ -235,10 +245,13 @@ class Give:
 
 @dataclass(frozen=True, repr=False)
 class Journey:
+    """`who`: everybody who is away, empty for the one who says yes. Only that one can have `offers`."""
+
     first_on: date
     last_on: date
     moves: tuple[PutOff, ...] = ()
     offers: tuple[Give, ...] = ()
+    who: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -302,9 +315,52 @@ _GATHERED: Final[dict[str, Any]] = {
 
 
 @dataclass(frozen=True, repr=False)
+class Option:
+    """One thing of a choice, and what happens to it if it is chosen. Exactly one of the three numbers is set.
+
+    `done`, `drop`: a step or an own reminder. `move`: to `due_on`, a reminder at `at` too. `wait`: a step, until
+    `due_on`. `take`, `give`: a step goes to the one who answers, or to the other parent; a reminder that is given may
+    have a new `due_on` and `at`, and needs them if its time is over. `forget`: an entry or a
+    reminder. `stock`: `state` as in the marker. `did`: the day `due_on` of a rhythm. `place`: the number that was
+    shown, given by `put_question`.
+    """
+
+    action: OptionAction
+    step_id: int | None = None
+    reminder_id: int | None = None
+    entry_id: int | None = None
+    due_on: date | None = None
+    at: time | None = None
+    state: int | None = None
+    place: int = 0
+
+
+@dataclass(frozen=True, repr=False)
+class Undo:
+    """How one thing was before the last message that changed it. The fields are those of the table `undo`."""
+
+    action: UndoAction
+    step_id: int | None = None
+    reminder_id: int | None = None
+    entry_id: int | None = None
+    said_id: int | None = None
+    old_on: date | None = None
+    old_fixed: bool | None = None
+    old_owner: Owner | None = None
+    old_member: int | None = None
+    old_value: str | None = None
+    old_until: date | None = None
+    copy_id: int | None = None
+    event_id: int | None = None
+    reported_to: int | None = None
+    is_changed: bool = False
+    at: int = 0
+
+
+@dataclass(frozen=True, repr=False)
 class Question:
     """The one short question a member can answer with a bare `ja` or `nein`. With `gathered` it has no other target,
-    and `action` is its kind."""
+    and `action` is its kind. With `options` it is a choice, `action` is "choice" and `size` how many were offered."""
 
     action: Action
     asked_at: int
@@ -315,6 +371,8 @@ class Question:
     owner: Owner | None = None
     assignee: int | None = None
     gathered: Gathered | None = None
+    options: tuple[Option, ...] = ()
+    size: int = 0
 
 
 @dataclass(frozen=True, repr=False)
@@ -380,6 +438,81 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
         if isinstance(exc, sqlite3.IntegrityError | OverflowError):
             raise EntryError from None
         raise
+
+
+UNDO_SECONDS: Final = 24 * 3600
+REPORT_SECONDS: Final = 7 * 24 * 3600
+_operation: ContextVar[tuple[int, int] | None] = ContextVar("operation", default=None)  # who, and its number
+
+
+@contextmanager
+def one_operation(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
+    """Everything this parent changes in the block belongs to one message, and `zurück` takes all of it back. The number
+    is above every one that is stored, so two messages in one second are two, and after a restart too."""
+    [(highest,)] = conn.execute("SELECT ifnull(max(operation), 0) FROM undo").fetchall()
+    token = _operation.set((member_id, highest + 1))
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+
+
+def note_undo(conn: sqlite3.Connection, actor: int, was: Undo, now: int) -> None:
+    """How it was, in the transaction of the change. What an older message has changed cannot be taken back any more.
+    Outside `one_operation` each call is a message of its own."""
+    here = _operation.get()
+    if here is not None and here[0] == actor:
+        number = here[1]
+    else:
+        [(number,)] = conn.execute("SELECT ifnull(max(operation), 0) + 1 FROM undo").fetchall()
+    with _transaction(conn):
+        conn.execute("DELETE FROM undo WHERE member_id = ? AND operation <> ?", (actor, number))
+        conn.execute(
+            "INSERT INTO undo SELECT :who, ifnull(max(place), 0) + 1, :operation, :now, :action, :step_id, "
+            ":reminder_id, :entry_id, :said_id, :old_on, :old_fixed, :old_owner, :old_member, :old_value, "
+            ":old_until, :copy_id, "
+            ":event_id, :reported_to, 0 FROM undo WHERE member_id = :who",
+            asdict(was)
+            | {"who": actor, "operation": number, "now": now}
+            | {"old_on": _day(was.old_on), "old_until": _day(was.old_until)},
+        )
+
+
+def end_undo(conn: sqlite3.Connection, actor: Viewer | None) -> None:
+    """This parent has changed something else, so `zurück` must not reach behind it. Only for their own message: what
+    moss does by itself ends nothing."""
+    here = _operation.get()
+    if here is not None and here[0] == actor:
+        conn.execute("DELETE FROM undo WHERE member_id = ? AND operation <> ?", here)
+
+
+def undos(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Undo, ...]:
+    """What the last message of this parent that changed something has changed, the last thing first."""
+    rows = conn.execute(
+        "SELECT action, step_id, reminder_id, entry_id, said_id, old_on, old_fixed, old_owner, old_member, old_value, "
+        "old_until, copy_id, event_id, reported_to, is_changed, at FROM undo WHERE member_id = ? AND at >= ? "
+        "ORDER BY place DESC",
+        (member_id, now - UNDO_SECONDS),
+    )
+    return tuple(
+        replace(
+            Undo(*row),
+            old_on=_to_day(row[5]),
+            old_fixed=None if row[6] is None else bool(row[6]),
+            old_until=_to_day(row[10]),
+            is_changed=bool(row[14]),
+        )
+        for row in rows
+    )
+
+
+def clear_passing(conn: sqlite3.Connection, now: int) -> None:
+    """Who did something is never kept longer: a day for `zurück`, a week for what the other parent has not read."""
+    with _transaction(conn):
+        gone = conn.execute("DELETE FROM undo WHERE at < ?", (now - UNDO_SECONDS,)).rowcount
+        gone += conn.execute("DELETE FROM report WHERE at < ?", (now - REPORT_SECONDS,)).rowcount
+        if gone:
+            _mark_scrub(conn)
 
 
 def _fits(value: object, hint: Any) -> bool:
@@ -627,6 +760,8 @@ def propose(
             asker = created_by if private and created_by is not None else SHARED
             if _known_word(conn, content, asker):
                 return None
+        else:  # moss asks about a word by itself
+            end_undo(conn, created_by)
         return _insert(conn, content, created_by, private, health, now, None)
 
 
@@ -671,6 +806,7 @@ def propose_change(
         if editing:
             _keep_marks(conn, old.id, number, content)
             _supersede(conn, old.id, number)
+        end_undo(conn, actor)
         return number
 
 
@@ -690,6 +826,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         _keep_marks(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
+        end_undo(conn, actor)
         return number
 
 
@@ -938,6 +1075,7 @@ def activate(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) 
         if found.replaces is not None:
             _supersede(conn, found.replaces, entry_id)
         conn.execute("UPDATE rule_offer SET accepted = 1 WHERE entry_id = ?", (entry_id,))
+        end_undo(conn, member_id)
         return Decision("activated", found.kind, label(content))
 
 
@@ -947,6 +1085,7 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
         found = entry(conn, member_id, entry_id)
         if found is None or not is_open(found, now):
             return Decision("not_open")
+        end_undo(conn, member_id)
         old = None if found.replaces is None else entry(conn, member_id, found.replaces)
         if found.kind in ("plan", "word"):
             conn.execute(
@@ -1101,25 +1240,24 @@ def forget(
             ).fetchone()
             if row is None:
                 return False
-            who = (member_id, row[0])
-            words = conn.execute(
-                "SELECT w.entry_id FROM word w JOIN reminder r ON r.id = w.source_reminder "
-                "WHERE r.member_id = ? AND r.text = ?",
-                who,
-            )
-            _delete(conn, [number for (number,) in words.fetchall()])
-            conn.execute(
-                "DELETE FROM receipt WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)",
-                who,
-            )
-            conn.execute(
-                "DELETE FROM nudge WHERE reminder_id IN (SELECT id FROM reminder WHERE member_id = ? AND text = ?)", who
-            )
-            [(highest,)] = conn.execute("SELECT max(id) FROM reminder").fetchall()
-            set_marker(conn, LAST_REMINDER, str(max(highest, last_reminder(conn))))
-            conn.execute("DELETE FROM reminder WHERE member_id = ? AND text = ?", who)
+            same = conn.execute("SELECT id FROM reminder WHERE member_id = ? AND text = ?", (member_id, row[0]))
+            for (number,) in same.fetchall():
+                _delete_reminder(conn, number)
+        end_undo(conn, member_id)
         _mark_scrub(conn)
         return True
+
+
+def _delete_reminder(conn: sqlite3.Connection, number: int) -> None:
+    """With the words that came from it. Its number is never given again."""
+    words = conn.execute("SELECT entry_id FROM word WHERE source_reminder = ?", (number,)).fetchall()
+    _delete(conn, [word for (word,) in words])
+    conn.execute("DELETE FROM receipt WHERE reminder_id = ?", (number,))
+    conn.execute("DELETE FROM nudge WHERE reminder_id = ?", (number,))
+    [(highest,)] = conn.execute("SELECT max(id) FROM reminder").fetchall()
+    set_marker(conn, LAST_REMINDER, str(max(highest, last_reminder(conn))))
+    conn.execute("DELETE FROM reminder WHERE id = ?", (number,))
+    _mark_scrub(conn)
 
 
 def find_step(conn: sqlite3.Connection, actor: int, step_id: int) -> tuple[Entry, Plan, Step] | None:
@@ -1172,7 +1310,8 @@ def change_step(
     assignee: int | None = None,
     put_off: bool = False,
 ) -> StepResult:
-    """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept.
+    """Change an open step of an active plan. The plan is finished once no step is open. Who did it is not kept, but for
+    a day in `undo` (never for `put_off`).
 
     `put_off`, only with "move": nobody has named the new day, so a suggestion stays one and a deadline stays one.
     """
@@ -1189,9 +1328,14 @@ def change_step(
         conn.execute(
             "DELETE FROM step_offer WHERE step_id = ?", (step_id,)
         )  # whatever happens to it, the offer is over
+        until, event, had_reason = None, None, False
         if action in ("done", "drop") or (action == "move" and not put_off):  # it waits for nobody any more
-            waited = conn.execute("DELETE FROM step_wait WHERE step_id = ? RETURNING reason", (step_id,)).fetchall()
-            if any(reason is not None for (reason,) in waited):
+            waited = conn.execute(
+                "DELETE FROM step_wait WHERE step_id = ? RETURNING until, reason", (step_id,)
+            ).fetchall()
+            until = _to_day(waited[0][0]) if waited else None
+            had_reason = any(reason is not None for _, reason in waited)
+            if had_reason:
                 _mark_scrub(conn)
         if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
             conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
@@ -1199,25 +1343,49 @@ def change_step(
             fixed = step.due_fixed if put_off else True  # a person named the day
             conn.execute("UPDATE step SET due_on = ?, due_fixed = ? WHERE id = ?", (new_day, fixed, step_id))
             if due_on != step.due_on:
-                _note_event(conn, step, "put_off" if put_off else "moved", new_day, now)
+                event = _note_event(conn, step, "put_off" if put_off else "moved", new_day, now)
         elif action == "assign":
             conn.execute("UPDATE step SET owner = ?, member_id = ? WHERE id = ?", (owner, assignee, step_id))
         else:
             status = "done" if action == "done" else "dropped"
             conn.execute("UPDATE step SET status = ? WHERE id = ?", (status, step_id))
-            _note_event(conn, step, status, None, now)
-            if not any(s.status == "open" for s in plan.steps if s.id != step_id):
-                conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (now, head.id))
-                return StepResult("finished", step.text, plan.title)
+            event = _note_event(conn, step, status, None, now)
+        if not put_off:
+            was = Undo(action, step_id, None, None, None, step.due_on, step.due_fixed, step.owner, step.member_id)
+            reason_is_gone = "1" if had_reason else None
+            note_undo(conn, actor, replace(was, old_until=until, event_id=event, old_value=reason_is_gone), now)
+        _note_changed(conn, actor, step_id)
+        if action in ("done", "drop") and not any(s.status == "open" for s in plan.steps if s.id != step_id):
+            conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (now, head.id))
+            return StepResult("finished", step.text, plan.title)
         return StepResult("changed", step.text, plan.title)
 
 
-def _note_event(conn: sqlite3.Connection, step: Step, kind: str, new_day: str | None, now: int) -> None:
+def _note_changed(conn: sqlite3.Connection, actor: int, step_id: int) -> None:
+    """The other parent must not take back over this what they have done with the step before."""
+    conn.execute("UPDATE undo SET is_changed = 1 WHERE step_id = ? AND member_id <> ?", (step_id, actor))
+
+
+def _note_event(conn: sqlite3.Connection, step: Step, kind: str, new_day: str | None, now: int) -> int:
     today = datetime.fromtimestamp(now, scheduler.TZ).date()
-    conn.execute(
-        "INSERT INTO step_event (step_id, kind, old_on, new_on, day) VALUES (?, ?, ?, ?, ?)",
+    [(number,)] = conn.execute(
+        "INSERT INTO step_event (step_id, kind, old_on, new_on, day) VALUES (?, ?, ?, ?, ?) RETURNING id",
         (step.id, kind, _day(step.due_on), new_day, _day(today)),
+    ).fetchall()
+    return int(number)
+
+
+def _open_again(conn: sqlite3.Connection, head: Entry, step_id: int, event_id: int | None) -> None:
+    """A step that was done or dropped, and its plan with it. `event_id`: None for the last thing that happened to
+    it."""
+    conn.execute("UPDATE step SET status = 'open' WHERE id = ?", (step_id,))
+    conn.execute(
+        "DELETE FROM step_event WHERE id = ifnull(:event, (SELECT max(id) FROM step_event WHERE step_id = :step)) "
+        "AND kind IN ('done', 'dropped')",
+        {"event": event_id, "step": step_id},
     )
+    if head.status == "done":
+        conn.execute("UPDATE entry SET status = 'active', finished_at = NULL WHERE id = ?", (head.id,))
 
 
 def settle_questions(conn: sqlite3.Connection, actor: int, entry_ids: Iterable[int], texts: Collection[str]) -> None:
@@ -1230,6 +1398,7 @@ def settle_questions(conn: sqlite3.Connection, actor: int, entry_ids: Iterable[i
             for place, text in enumerate(found.content.questions):
                 if text in texts:
                     conn.execute("INSERT OR IGNORE INTO settled_question VALUES (?, ?)", (number, place))
+                    end_undo(conn, actor)
 
 
 def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozenset[int]:
@@ -1257,6 +1426,7 @@ def keep_answers(
                 "INSERT INTO plan_answer (entry_id, question, answer, day) VALUES (?, ?, ?, ?)",
                 (entry_id, asked, _text(answer, 500), _day(datetime.fromtimestamp(now, scheduler.TZ).date())),
             )
+        end_undo(conn, actor)
         return True
 
 
@@ -1275,6 +1445,9 @@ def move_plan(conn: sqlite3.Connection, actor: int, entry_id: int, days: int, no
             "UPDATE plan SET target_on = ?, end_on = ? WHERE entry_id = ?",
             (_day(plan.target_on + by), _day(ends), entry_id),
         )
+        for step in plan.steps:  # its caller takes them along
+            _note_changed(conn, actor, step.id)
+        end_undo(conn, actor)
         return True
 
 
@@ -1295,6 +1468,7 @@ def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, 
             return False
         conn.execute("UPDATE plan SET note = ? WHERE entry_id = ?", (_text(note, 500), entry_id))
         conn.execute("UPDATE entry SET health = ? WHERE id = ?", (found.health or health, entry_id))
+        end_undo(conn, actor)
         return True
 
 
@@ -1318,8 +1492,11 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
     What is gathered is checked for its form only: `keep.carry_out` looks at each target when the yes comes.
     """
     q = question
-    if not _fits(q, Question) or [q.entry_id, q.step_id, q.reminder_id, q.gathered].count(None) != 3:
+    targets = [q.entry_id, q.step_id, q.reminder_id, q.gathered, q.options or None]
+    if not _fits(q, Question) or targets.count(None) != 4:
         return False
+    if q.options:
+        return _put_options(conn, member_id, q)
     if q.gathered is not None:
         return _put_gathered(conn, member_id, q, q.gathered)
     with _transaction(conn):
@@ -1359,6 +1536,66 @@ def put_question(conn: sqlite3.Connection, member_id: int, question: Question) -
 def _drop_questions(conn: sqlite3.Connection, member_id: int) -> None:
     conn.execute("DELETE FROM question WHERE member_id = ?", (member_id,))
     conn.execute("DELETE FROM gathered WHERE member_id = ?", (member_id,))
+    conn.execute("DELETE FROM choice WHERE member_id = ?", (member_id,))
+
+
+def _put_options(conn: sqlite3.Connection, member_id: int, question: Question) -> bool:
+    """A choice of up to five things. False if one of them is not there for this parent, or does not fit its action.
+    One that was stored before keeps its places."""
+    options, size = question.options, question.size or len(question.options)
+    if question.action != "choice" or (question.due_on, question.owner, question.assignee) != (None, None, None):
+        return False
+    if not all(_option_fits(conn, member_id, one) for one in options):
+        return False
+    try:
+        with _transaction(conn):
+            _drop_questions(conn, member_id)
+            for n, one in enumerate(options, 1):
+                conn.execute(
+                    "INSERT INTO choice (member_id, place, size, asked_at, action, step_id, reminder_id, entry_id, "
+                    "new_on, new_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (member_id, one.place or n, size, question.asked_at, one.action)
+                    + (one.step_id, one.reminder_id, one.entry_id, _day(one.due_on), _clock(one.at), one.state),
+                )
+    except EntryError:  # more than five
+        return False
+    return True
+
+
+def _option_fits(conn: sqlite3.Connection, member_id: int, one: Option) -> bool:
+    """Only the form, and whether this parent may see it: `keep.carry_out_options` looks at each again."""
+    if [one.step_id, one.reminder_id, one.entry_id].count(None) != 2:
+        return False
+    if one.step_id is not None:
+        allowed, is_there = ("done", "drop", "move", "wait", "take", "give"), find_step(conn, member_id, one.step_id)
+    elif one.reminder_id is not None:
+        allowed = ("done", "drop", "move", "give", "forget")
+        is_there = next((r for r in own_reminders(conn, member_id) if r.id == one.reminder_id), None)
+    else:
+        assert one.entry_id is not None  # noqa: S101 - exactly one is set
+        allowed, is_there = ("forget", "stock", "did"), entry(conn, member_id, one.entry_id)
+    has_day = one.due_on is not None
+    needs_day = one.action in ("move", "wait", "did")
+    may_have_day = needs_day or (one.action == "give" and one.reminder_id is not None)
+    is_right = (may_have_day if has_day else not needs_day) and (one.state is not None) == (one.action == "stock")
+    time_fits = one.at is None or (has_day and one.reminder_id is not None)
+    return one.action in allowed and is_there is not None and is_right and time_fits
+
+
+_OPTIONS: Final = (
+    "SELECT action, step_id, reminder_id, entry_id, new_on, new_at, state, place, size, asked_at FROM choice "
+    "WHERE member_id = ? ORDER BY place"
+)
+
+
+def _to_choice(rows: list[tuple[Any, ...]]) -> Question:
+    options = tuple(
+        Option(
+            action, step, reminder, number, _to_day(on), None if at is None else time.fromisoformat(at), state, place
+        )
+        for action, step, reminder, number, on, at, state, place, _, _ in rows
+    )
+    return Question("choice", rows[0][9], options=options, size=rows[0][8])
 
 
 def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, gathered: Gathered) -> bool:
@@ -1440,6 +1677,9 @@ def clear_gathered(conn: sqlite3.Connection, before: int) -> None:
 
 def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
     """Read and consume the member's question."""
+    if options := conn.execute(_OPTIONS, (member_id,)).fetchall():
+        conn.execute("DELETE FROM choice WHERE member_id = ?", (member_id,))
+        return _to_choice(options)
     several = conn.execute(
         "DELETE FROM gathered WHERE member_id = ? RETURNING kind, asked_at, content", (member_id,)
     ).fetchall()
@@ -1455,6 +1695,8 @@ def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
 
 def waiting_question(conn: sqlite3.Connection, member_id: int) -> Question | None:
     """Read the member's question and leave it where it is."""
+    if options := conn.execute(_OPTIONS, (member_id,)).fetchall():
+        return _to_choice(options)
     several = conn.execute("SELECT kind, asked_at, content FROM gathered WHERE member_id = ?", (member_id,)).fetchone()
     if several is not None:
         return _to_gathered(several)
@@ -1706,9 +1948,11 @@ def _keep_marks(conn: sqlite3.Connection, old: int, new: int, content: Content) 
 
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:
     rows = conn.execute(
-        "SELECT id, text, due_at, done_at IS NOT NULL FROM reminder WHERE member_id = ? ORDER BY id", (member_id,)
+        "SELECT id, text, due_at, done_at IS NOT NULL OR EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id), "
+        "from_member FROM reminder r WHERE member_id = ? ORDER BY id",
+        (member_id,),
     )
-    return tuple(OwnReminder(number, text, due_at, bool(done)) for number, text, due_at, done in rows)
+    return tuple(OwnReminder(number, text, due_at, bool(done), by) for number, text, due_at, done, by in rows)
 
 
 # ---- what moss sent on its own, and its markers ------------------------------------------------------------------

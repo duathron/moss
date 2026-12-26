@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, World
 from memory_world import DAY, active, add, dump, person, plan, shoes, step, stock
-from test_chat_family import UNCLEAR, Talk
+from test_chat_family import Talk
 from test_store import v7_store
 from test_thinking_runs import all_for_erika
 from thinking_store import DOOR, Fake, answer, family_store, link, put_in_place
@@ -134,6 +134,7 @@ def test_01_a_full_store_of_version_11_keeps_every_row(tmp_path: Path, monkeypat
         before = {name: rows(c, name) for name in tables}
         c.close()
     before["calendar"] = [(*row, None) for row in before["calendar"]]  # the new column: nobody knows how far
+    before |= {name: [(*row, None) for row in before[name]] for name in ("reminder", "pending")}
     c = store.open_store(path)
     assert {name: rows(c, name) for name in tables} == before
     assert (
@@ -182,6 +183,7 @@ def test_a_full_store_of_version_12_keeps_every_row(tmp_path: Path, monkeypatch:
     other = tmp_path / "other"
     other.mkdir()
     before["thought"] = [(*row, None, 0) for row in before["thought"]]  # it waits for no word
+    before |= {name: [(*row, None) for row in before[name]] for name in ("reminder", "pending", "absence")}
     c, fresh = store.open_store(path), World(other)
     assert {name: rows(c, name) for name in before} == before
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -1005,7 +1007,7 @@ def test_25_rather_not_is_no_answer_to_a_plan(t: Talk, monkeypatch: pytest.Monke
     monkeypatch.setattr(chat_head, "claim", claim)
     assert t.say("Kopf leeren") == "Festhalten?"
     assert not chat_plans.in_talk(M1, NOW + t.now)
-    said = t.say("lieber nicht", UNCLEAR)
+    said = t.say("lieber nicht")
     assert "Davon ist nichts festgehalten." in said and "Notiert" not in said
 
 
@@ -1087,7 +1089,7 @@ def test_no_type_shows_its_content_and_nothing_logs(w: World) -> None:
     assert "Quastenflosser" not in repr(shown)
     source = Path(keep.__file__).read_text(encoding="utf-8")
     kinds = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert len(kinds) == 11 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
+    assert len(kinds) == 15 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
     assert "logging" not in source
 
 

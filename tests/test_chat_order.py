@@ -12,7 +12,7 @@ from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
 from llm_world import ScriptedClaude, make_engine
 from memory_world import DAY, add, dump, person, plan, seen, step
 
-from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory
+from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory, receipt
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -159,7 +159,7 @@ def test_f12_no_intent_changes_anything_without_a_yes(w: World, intent: str, tex
 
 @pytest.mark.parametrize(
     ("message", "asked"),
-    [(OPEN, [PLANS, FACTS]), ("ja", [PLANS, FACTS]), ("ok", [PLANS]), ("erledigt", [])],
+    [(OPEN, [PLANS, FACTS]), ("ja", [PLANS, FACTS]), ("ok", []), ("erledigt", [])],
 )
 def test_f36_each_file_gets_every_message_that_is_not_answered(
     w: World, seams: Seams, message: str, asked: list[str]
@@ -182,7 +182,7 @@ def test_f36_a_yes_to_an_offer_or_a_numbered_yes_is_nobody_elses(w: World, seams
 def test_f36_a_message_that_is_taken_goes_no_further(w: World, seams: Seams, owner: str) -> None:
     seams.answers[owner] = "Übernommen."
     assert say(w, OPEN) == "Übernommen."  # no script: Claude is not asked
-    assert seams.called() == ([PLANS] if owner == PLANS else [PLANS, FACTS])
+    assert seams.called(PLANS, FACTS) == ([PLANS] if owner == PLANS else [PLANS, FACTS])
     assert w.pending() == []
 
 
@@ -197,10 +197,11 @@ def test_f36_ok_goes_to_the_plans_first_and_settles_a_reminder_only_if_they_leav
     w: World, seams: Seams, word: str
 ) -> None:
     put_row(w.conn, 1, NOW - 10)
-    seams.answers[PLANS] = "Welche Nummer?"
+    seams.answers[PLANS], seams.answers["chat_plans.in_talk"] = "Welche Nummer?", True
     assert say(w, word) == "Welche Nummer?"
     assert w.reader.execute("SELECT count(*) FROM receipt").fetchone() == (0,)
-    seams.answers[PLANS] = None
+    seams.answers[PLANS] = seams.answers["chat_plans.in_talk"] = None
+    receipt.begin(0)  # the reminder is the last text again
     assert say(w, word, delay=1).startswith("Erledigt: ")
     assert w.reader.execute("SELECT count(*) FROM receipt").fetchone() == (1,)
 
@@ -215,8 +216,7 @@ def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) 
 
 @pytest.mark.parametrize(
     ("message", "asked"),
-    # `ok` and `erledigt` can be the reply to "Ist das richtig?" about a name (plan V9, F33)
-    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", [])],
+    [("später", [])],  # `ok` is a yes and `erledigt` lets the offer stand (part W8-0)
 )
 def test_f36_after_a_dropped_offer_nothing_is_settled(w: World, seams: Seams, message: str, asked: list[str]) -> None:
     put_row(w.conn, 1, NOW - 10)

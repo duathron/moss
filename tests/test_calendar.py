@@ -23,6 +23,7 @@ from moss import briefing, calendar, chat, lookahead, memory, notify, store, thi
 from moss.brain import Engine, Health
 from moss.briefing import Appointment
 from moss.channel import Inbound, Sender
+from moss.chat_over import GREETING_TEXT
 from moss.chat_plans import HEALTH_STAYS
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Fact
@@ -552,7 +553,7 @@ def test_24_a_week_of_the_family_over_the_real_start(tmp_path: Path) -> None:
         week[day] = says(f"2027-02-{day} 06:45")
     question = AFTER.removeprefix("Guten Morgen. ")
     assert week == {
-        "22": "Guten Morgen. Heute, Mo 22.02.:\nTermin: 15:30 „Elterngespräch“\n",
+        "22": f"{GREETING_TEXT}\nGuten Morgen. Heute, Mo 22.02.:\nTermin: 15:30 „Elterngespräch“\n",
         "23": "Guten Morgen. Heute, Di 23.02.:\nTermin: 09:00 „Kinderarzt Mika“\n",
         "24": f"Guten Morgen. Heute, Mi 24.02.:\nTermin: „Kita zu“, bis Fr 26.02.\n{question}\n",
         "27": "",

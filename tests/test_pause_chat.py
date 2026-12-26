@@ -262,7 +262,7 @@ def test_p9d_ja_saves_with_the_notice(fresh: World) -> None:
 
 def test_p9d_dropped_gets_the_dropped_prefix_inside_the_notice(fresh: World) -> None:
     offer(fresh)
-    assert say(fresh, "jo", delay=1) == FIRST + DROPPED + UNKNOWN_TEXT
+    assert say(fresh, "xyz", delay=1) == FIRST + DROPPED + UNKNOWN_TEXT
 
 
 def test_p9e_hilfe_with_a_pending_offer_is_not_greeted_twice(fresh: World) -> None:
@@ -358,7 +358,7 @@ def after_answer(log: list[str]) -> list[str]:
         ("offer", "ja", 601),  # expired
     ],
 )
-def test_p10c_nothing_touches_the_database_after_answer_on_an_early_outcome(
+def test_p10c_nothing_is_written_after_answer_on_an_early_outcome(
     w: World, monkeypatch: pytest.MonkeyPatch, setup: str, text: str, delay: int
 ) -> None:
     if setup == "offer":
@@ -372,7 +372,7 @@ def test_p10c_nothing_touches_the_database_after_answer_on_an_early_outcome(
     log = spy(w, monkeypatch)
     say(w, text, delay=delay)
     assert calls(log) == ["first_contact", "paused_until", "answer"]
-    assert after_answer(log) == []  # no statement of any kind, not even a read
+    assert writes(log) == []
 
 
 def writes(log: list[str]) -> list[str]:

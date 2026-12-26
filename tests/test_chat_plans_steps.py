@@ -61,6 +61,7 @@ def party(*steps: Step, **changes: Any) -> Plan:
 
 
 CAKE = date(2027, 3, 12)
+BACK = "\nStimmt das nicht? Schreib: zurück"
 
 
 def steps(w: World, number: int, viewer: int = M1) -> tuple[Step, ...]:
@@ -542,7 +543,8 @@ def test_t12_only_the_parents_can_do_it(w: World) -> None:
     assert say(w, f"Oma {a}") == "Übergeben kann ich nur an euch beide. Schreib ich, beide oder offen vor die Nummer."
     assert say(w, f"Oma {a}.").startswith("Übergeben kann ich nur an euch beide.")
     for text in ("Gleis 99", f"Größe {a} und mehr", f"Nummer {a}", f"Oma {a} Kuchen"):
-        assert say(w, text) == UNKNOWN_TEXT
+        assert say(w, text).startswith(UNKNOWN_TEXT)
+        say(w, "nein")  # to the thought that may be offered
     assert dump(w.conn) == before
 
 
@@ -1112,55 +1114,57 @@ def invitations(w: World) -> tuple[int, int]:
 
 
 @pytest.mark.parametrize(
-    ("text", "command"),
+    ("text", "reply", "left"),
     [
-        ("streiche die Einladungen", "streiche {}"),
-        ("verschiebe die Einladungen auf 12.2.", "verschiebe {} auf 12.02."),
+        ("streiche die Einladungen", "{} „Einladungen verteilen“ streichen? ja oder nein", ("open", CAKE.isoformat())),
+        (
+            "verschiebe die Einladungen auf 12.2.",
+            "{} „Einladungen verteilen“ liegt jetzt auf Fr 12.02." + BACK,
+            ("open", "2027-02-12"),
+        ),
     ],
 )
-def test_g9_a_command_without_a_number_names_the_step_without_claude(w: World, text: str, command: str) -> None:
+def test_g9_a_command_without_a_number_finds_the_step_without_claude(
+    w: World, text: str, reply: str, left: tuple[str, str]
+) -> None:
+    """Since W8-1 a sentence that names one step is carried out, or asked about if it would lose something."""
     _, a = invitations(w)
-    before = dump(w.conn)
-    said = command.format(a).rstrip(".")
-    assert say(w, text) == f"Meinst du {a} „Einladungen verteilen“ („Geburtstag Mika“)? Dann schreib: {said}."
-    assert dump(w.conn) == before
+    assert say(w, text) == reply.format(a)
+    assert w.reader.execute("SELECT status, due_on FROM step WHERE id = ?", (a,)).fetchone() == left
 
 
 @pytest.mark.parametrize(
-    ("intent", "when", "piece", "text", "command"),
+    ("text", "reply"),
     [
-        ("erledigt", None, None, "Die Einladungen sind raus", "schreib: erledigt {}."),
-        ("verschieben", "auf 12.2.", "die Einladungen", "Einladungen auf 12.2.", "schreib: verschiebe {} auf 12.02."),
-        ("verschieben", None, "die Einladungen", "Einladung später", "schreib den Tag dahinter: verschiebe {} auf …"),
-        ("übergeben", None, None, "Die Einladungen macht Jonas", "schreib: Jonas {}."),
+        ("Die Einladungen sind raus", "Erledigt: {} „Einladungen verteilen“." + BACK),
+        ("Einladungen auf 12.2.", "Soll ich {} „Einladungen verteilen“ auf Fr 12.02. verschieben? ja oder nein"),
+        ("Einladung später", "Gut, {} „Einladungen verteilen“ bleibt offen bis Fr 12.03."),
+        (
+            "Die Einladungen macht Jonas",
+            "{} „Einladungen verteilen“ geht an Jonas. Jonas liest es im nächsten Briefing." + BACK,
+        ),
     ],
-)  # fmt: skip
-def test_g9_what_claude_understood_only_names_the_command(
-    w: World, intent: str, when: str | None, piece: str | None, text: str, command: str
-) -> None:
+)
+def test_g9_what_the_code_understands_is_not_sent_to_claude(w: World, text: str, reply: str) -> None:
     family(w)
     _, a = invitations(w)
-    before = dump(w.conn)
-    reply = say(w, text, Reading(intent, when, piece))
-    assert reply == f"Meinst du {a} „Einladungen verteilen“ („Geburtstag Mika“)? Dann {command.format(a)}"
-    assert dump(w.conn) == before
+    assert say(w, text) == reply.format(a)  # no script: Claude is not asked
 
 
 def test_g9_the_named_command_acts_at_once_and_only_once(w: World) -> None:
     number, a = invitations(w)
-    say(w, "Die Einladungen sind raus", Reading("erledigt", None, None))
-    assert say(w, f"erledigt {a}", delay=1) == "Erledigt: „Einladungen verteilen“."
+    assert say(w, "Die Einladungen sind raus").startswith(f"Erledigt: {a} „Einladungen verteilen“.")
+    assert say(w, f"erledigt {a}", delay=1) == "„Einladungen verteilen“ ist schon erledigt."
 
 
 def test_g9_several_steps_are_a_list_with_commands(w: World) -> None:
     number = active(w.conn, party(*(step(f"Kita-Beitrag {i}") for i in "ABCDEF")))
     a = ids(w, number)
-    reply = say(w, "streiche das mit dem Kita-Beitrag").split("\n")
-    assert reply == [
-        "Was davon?",
-        *(f"streiche {n}: „Kita-Beitrag {i}“" for n, i in zip(a[:5], "ABCDE", strict=True)),
-        f"Es gibt noch mehr. {ALL}",
-    ]
+    before = dump(w.conn)
+    said = say(w, "streiche das mit dem Kita-Beitrag")
+    assert said == "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
+    assert dump(w.conn) == before
+    assert say(w, f"streiche {a[0]}", delay=1).startswith("„Kita-Beitrag A“")
 
 
 @pytest.mark.parametrize("secret", [False, True])
@@ -1176,11 +1180,11 @@ def test_g9_words_find_a_step_of_a_proposal_too(w: World) -> None:
     number = add(w.conn, party(step("Krapfen bestellen"), step("Kostüm nähen")))
     a, _ = ids(w, number)
     before = dump(w.conn)
-    found = f"Meinst du {a} „Krapfen bestellen“ („Geburtstag Mika“)? Dann schreib: "
-    assert say(w, "verschiebe die Krapfen auf 12.2.") == f"{found}verschiebe {a} auf 12.02."
-    assert say(w, "streiche die Krapfen") == f"{found}streiche {a}."
-    not_yet = f"„Krapfen bestellen“ gehört zu Vorschlag {number}, der noch nicht eingeplant ist. "
-    assert say(w, "erledigt: Krapfen").startswith(not_yet)
+    not_yet = f"{a} gehört zu einem Vorschlag, den ihr noch nicht bestätigt habt. Schreib: ja {number}"
+    named = f"Meinst du {a} „Krapfen bestellen“ („Geburtstag Mika“)? Dann schreib: "
+    assert say(w, "verschiebe die Krapfen auf 12.2.") == f"{named}verschiebe {a} auf 12.02."
+    for text in ("erledigt: Krapfen", "Krapfen sind bestellt"):
+        assert say(w, text) == not_yet
     assert dump(w.conn) == before
     active(w.conn, party(step("Krapfen abholen")))
     assert "„Krapfen abholen“" in say(w, "erledigt: Krapfen") and "bestellen" not in say(w, "erledigt: Krapfen")
@@ -1209,9 +1213,16 @@ def test_g9_a_parent_with_the_name_of_a_command(w: World, name: str) -> None:
     spaced(w)
     [number] = ids(w, active(w.conn, party(step("Kuchen backen"))))
     for member, who in ((M1, "der andere"), (M2, "ich")):
-        reply = say(w, f"Den Kuchen macht {name}", Reading("übergeben", None, None), member=member)
+        reply = say(
+            w,
+            f"Den Kuchen macht {name}",
+            *([Reading("übergeben", None, None)] if name == "🎂" or member == M2 else []),
+            member=member,
+        )
         if name == "🎂":  # nothing a message can name
             assert reply.endswith(f"schreib ich, beide oder offen und dahinter {number}.")
+        elif member == M1:
+            assert reply.startswith(f"{number} „Kuchen backen“ geht an {name}. ") and f"{name} {number}" not in reply
         else:
             assert reply == f"Meinst du {number} „Kuchen backen“ („Geburtstag Mika“)? Dann schreib: {who} {number}."
     assert say(w, f"{number} macht {name}") == UNKNOWN_TEXT

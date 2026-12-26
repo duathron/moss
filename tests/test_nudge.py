@@ -188,7 +188,7 @@ def test_b17_a_receipt_after_a_nudge_settles_the_nudged_reminder(w: World) -> No
     put_row(w.conn, 2, T0 + 600, text="Brot Muster")
     _, sent = run(w, T0 + 1800)
     assert texts(sent) == [NUDGE]  # R1 only; R2 is not old enough
-    assert say(w, "erledigt", T0 + 1900) == f"Erledigt: „{MUSTER}“. Danke. Noch offen: 1."
+    assert say(w, "erledigt", T0 + 1900) == f"Erledigt: „{MUSTER}“.\nStimmt das nicht? Schreib: zurück"
     assert w.reader.execute("SELECT reminder_id FROM receipt").fetchall() == [(1,)]
 
 

@@ -12,7 +12,7 @@ each new day, and takes the plan along.
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Final, NamedTuple
 
 from moss import chat_forms, chat_plans, keep, memory
@@ -29,6 +29,8 @@ _TITLE: Final = 60  # characters of a title in a line, fewer if the line gets to
 _STEP: Final = 40
 _DEADLINES: Final = 2  # named in a line, then "und 2 weitere"
 
+HOW_TEXT: Final = "Das habe ich nicht verstanden, es hat sich nichts geändert. Schreib es so, jedes Vorhaben einzeln: "
+HOW_TEXT += "nimm {n} mit. Mit einem anderen Tag: nimm {n} mit auf …"
 NOT_MOVED_TEXT: Final = "Unter {n} finde ich keinen verlegten Termin."
 
 
@@ -78,9 +80,21 @@ def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, tod
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    return _news(conn, member_id, today, None)
+
+
+def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """Only what cannot wait: the old or the new day comes before the next weekly briefing. That one leaves it out."""
+    return _news(conn, member_id, today, today + timedelta(days=6 - today.weekday()))
+
+
+def _news(conn: sqlite3.Connection, member_id: int, today: date, until: date | None) -> Part | None:
+    """What this parent has not read yet. `until`: only if one of the two days is not after this one."""
     read, texts = memory.marks(conn, member_id, "moved"), chat_plans.moved_texts(conn, member_id, today)
     moved = keep.moved(conn, member_id, today)
     news = [number for number, (mark, _) in texts.items() if read.get(number) != mark]
+    if until is not None:
+        news = [n for n in news if min(moved[n].new_on or moved[n].old_on, moved[n].old_on) <= until]
     lines = list[Line]()
     for number in sorted(news, key=lambda n: (moved[n].new_on or moved[n].old_on, n))[:MOST_PLANS]:
         *most, last = _lines(conn, member_id, number, texts[number][1], today)
@@ -90,7 +104,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
         for number in shown:
             memory.set_marker(conn, f"moved-{member_id}-{number}", texts[number][0])
 
-    return Part(None, tuple(lines), sent=sent) if lines else None
+    return Part(None, tuple(lines), sends=True, sent=sent) if lines else None
 
 
 # ---- the command -------------------------------------------------------------------------------------------------
@@ -140,7 +154,11 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
         why = "Diesen Tag kann ich nicht nehmen: Er ist vorbei, oder ich lese ihn nicht."
         return f"{why} Schreib den Tag dahinter: nimm {number} mit auf …"
     mark, text = chat_plans.moved_texts(conn, member_id, today)[number]
-    if moved.new_on is not None and memory.marks(conn, member_id, "moved").get(number) == mark:
+    if (
+        moved.new_on is not None
+        and moved.new_on >= today
+        and memory.marks(conn, member_id, "moved").get(number) == mark
+    ):
         return _take(conn, member_id, number, moved.new_on, now)
     # this parent has not read that day yet, or there is none: the same command works once they have
     memory.set_marker(conn, f"moved-{member_id}-{number}", mark)
@@ -158,5 +176,7 @@ def claim(
     form = chat_forms.read(text, member_id, now)
     if form is None or form.kind != "take" or form.number is None:
         return None
+    if form.is_nearly:
+        return HOW_TEXT.format(n=form.number)
     with memory._transaction(conn):  # the calendars are read by another process
         return _answer(conn, member_id, form.number, form.day, now)

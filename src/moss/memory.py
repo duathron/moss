@@ -41,7 +41,7 @@ _ENTRY_MARKERS: Final = {
     "rule-{}": True,  # this circumstance is a rule of the family
     "learned-{}": True,  # this proposal was made with the steps of an old plan: its value is the number of that one
     "quiet-*-{}": True,  # this parent wants no questions about the plan
-    "moved-*-{}": False,  # this parent has read that the date moved: the new day of that text, "0" without one
+    "moved-*-{}": False,  # this parent has read that the date moved: the new day, "0" if gone, "1" if unclear
     "thought-{}": True,  # the thought this proposal was made from; the value is its number
 }
 WAITS: Final = "2"  # private only until Claude has judged the order

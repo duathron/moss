@@ -2881,7 +2881,7 @@ def _view(conn: sqlite3.Connection, viewer: Viewer, now: int) -> dict[int, Known
     today = _today(now)
     plans = {entry.id: known for entry, known in _plans(conn, viewer, now)}
     found = {-1000 - n: known for n, known in plans.items()}
-    for n, moved in keep.moved(conn, viewer, today).items():
+    for n, moved in keep.moved(conn, viewer, today, with_done=True).items():
         known = plans[n]
         if moved.new_on is not None:
             last = None if known.last_day is None else moved.new_on + (known.last_day - known.day)

@@ -143,7 +143,7 @@ def _spellings(hit: Hit) -> list[str]:
     if isinstance(hit, OwnReminder):
         return [_words(hit.text)]
     if isinstance(hit, Thought):
-        return [_words(hit.text)]
+        return [_words(text) for text in (hit.text, hit.word) if text]
     if isinstance(hit, Closure):
         return [_words(hit.name)]
     if isinstance(hit, Absence):

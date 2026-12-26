@@ -898,7 +898,7 @@ def replace_appointments(
     """What was read takes the place of everything that was there. Nothing happens if it was forgotten meanwhile.
 
     `compare` gets the old and the new rows in the same transaction, once the new ones are stored. If it fails, only
-    what it did is undone, and the log gets the type of the error.
+    what it did is undone, what this calendar has said about moved dates goes, and the log gets the type of the error.
     """
     with _writing(conn):
         # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
@@ -925,6 +925,8 @@ def replace_appointments(
                     raise
                 log.warning("appointments not compared: %s", type(exc).__name__)
                 conn.execute("ROLLBACK TO compare")
+                # the next run cannot see what this one missed: an older day must not count for the new one
+                conn.execute("DELETE FROM plan_moved WHERE calendar_id = ?", (calendar.id,))
             conn.execute("RELEASE compare")
         if gone:
             _mark_scrub(conn)

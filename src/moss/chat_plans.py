@@ -90,8 +90,13 @@ def moved_texts(conn: sqlite3.Connection, member_id: int, today: date) -> dict[i
         entry, old = memory.entry(conn, member_id, number), _day(one.old_on, today)
         # what both may know is something else: this day is only in a calendar of this parent
         tells = " Den neuen Tag lest ihr dann beide." if entry and not entry.private and both.get(number) != one else ""
-        if one.new_on is not None:
-            end = "" if old.endswith(".") else "."
+        end = "" if old.endswith(".") else "."
+        if one.new_on is not None and one.new_on < today:
+            text = (
+                f"Der Termin war schon am {_day(one.new_on, today)}, nicht erst am {old}{end} "
+                f"Alles erledigt? Dann: Vergiss {number}.{tells} Neuer Tag: nimm {number} mit auf {GAP}"
+            )
+        elif one.new_on is not None:
             text = (
                 f"Der Termin liegt jetzt am {_day(one.new_on, today)} statt am {old}{end}{tells} "
                 f"Alles mitnehmen: nimm {number} mit"
@@ -106,7 +111,9 @@ def moved_texts(conn: sqlite3.Connection, member_id: int, today: date) -> dict[i
                 f"Der Termin am {old} steht nicht mehr im Kalender. Gilt er noch? Wenn nicht: Vergiss {number}."
                 f"{tells} Neuer Tag: nimm {number} mit auf {GAP}"
             )
-        texts[number] = ("0" if one.new_on is None else one.new_on.isoformat(), text)
+        # "gone" and "unclear" are two different things to read
+        mark = {"gone": "0", "unclear": "1"}.get(one.state) or f"{one.new_on}"
+        texts[number] = (mark, text)
     return texts
 
 

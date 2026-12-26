@@ -42,9 +42,14 @@ class _Date(NamedTuple):
 
 
 def _has(query: chat_ask._Query, there: Sequence[str]) -> bool:
-    """As `chat_ask._is_about`, for a title that is cut into its words already."""
+    """As `chat_ask._is_about`, for a title that is cut into its words already. "Arzt" finds "Zahnarzt", but
+    "Elternabend" not "Eltern kommen": the thought would be told there and rest on the evening it is meant for."""
     return all(
-        any((chat_ask._is_name if n in query.names else chat_plans._alike)(form, w) for form in forms for w in there)
+        any(
+            chat_ask._is_name(form, w) if n in query.names else len(form) <= len(w) and chat_plans._alike(form, w)
+            for form in forms
+            for w in there
+        )
         for n, forms in enumerate(query.words)
     )
 
@@ -160,7 +165,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
         for on, one in shown
     ]
     if len(shown) < len(hits):
-        lines.append(Line(f"und {len(hits) - len(shown)} weitere, jeder kommt am Morgen seines Tages"))
+        lines.append(Line(f"und {len(hits) - len(shown)} weitere, alle zeigt: zeig Gedanken"))
     return Part(None, tuple(lines))
 
 

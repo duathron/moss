@@ -1,7 +1,7 @@
 """The three new forms of a message, read in one place (part W7-0): "37 wartet auf ..., bis ...", "Beim nächsten
 Schwimmen: ..." and "nimm 14 mit".
 
-`chat_wait`, `chat_next` and `chat_moved` only call `read`. A message that nearly has one of the first two forms comes
+`chat_wait`, `chat_next` and `chat_moved` only call `read`. A message that nearly has one of these forms comes
 back as such: moss then says how it is written, and nothing of it is stored or goes to Claude.
 """
 
@@ -107,7 +107,20 @@ _A_TIME: Final = chat_plans._set("wochenende fruehling fruehjahr sommer herbst w
 _COLON: Final = re.compile(r":(?!\d\d(?!\d))")  # not the one of a clock time
 
 _FILL: Final = r"(?:(?:den|die|das|vorhaben|schritte|alle|alles|bitte|doch|mal|dann)\s+)*"
-_TAKES: Final = re.compile(rf"nimm\s+{_FILL}{_NUMBER}\s+{_FILL}mit(?:\s+auf\s+(?P<day>\S.*))?", re.IGNORECASE)
+_TAKE: Final = r"(?:nimm|nim|nehme?|nehmen)"
+_ON: Final = r"(?:auf|zum|am|an)\s+(?:(?:den|dem)\s+)?"
+_TAKES: Final = re.compile(
+    rf"{_TAKE}\s+{_FILL}{_NUMBER}\s+{_FILL}(?:mit(?:\s+{_ON}(?P<day>\S.*))?|{_ON}(?P<before>\S.*?)\s+mit)",
+    re.IGNORECASE,
+)
+# "ja, nimm 14 mit", "nimm 14 und 15 mit", "kannst du 14 mitnehmen?". Not "nimm 2 Brote mit", "nimm 2 mit in die Kita"
+_NEARLY_TAKES: Final = re.compile(
+    rf"(?:(?:ja|jo|ok|okay|gut|gerne?|bitte|dann|moss|kannst\s+du|kannst|du|wir|ich)\b[\s,.!:]*)*"
+    rf"(?:{_TAKE}\s+{_FILL}{_NUMBER}{_SEVERAL}\s*(?:[„“”\"][^„“”\"\n]*[“”\"]\s*)?{_FILL}(?:{_ON}[^\n]{{1,40}}?\s+)?mit"
+    rf"(?=\W*\Z|\s*[,.;:!]|\s+(?:auf|zum|am|an|den|und|bitte|dann|n(?:ä|ae)chste\w*|\d))"
+    rf"|{_FILL}{_NUMBER.replace('<n>', '<at>')}{_SEVERAL}\s+{_FILL}mit\s?nehmen\b)",
+    re.IGNORECASE,
+)
 
 
 def read(text: str, member_id: int, now_ts: int) -> Form | None:
@@ -127,7 +140,9 @@ def _read(text: str, member_id: int, now: datetime) -> Form | None:
     if found is not None and not (is_long and found.kind == "next"):  # a letter can begin "Beim nächsten Elternabend: "
         return Form(found.kind, found.number, is_nearly=True) if is_long else found
     if not is_long and (m := _TAKES.fullmatch(_PLEASE.sub("", text).rstrip(" .!"))) is not None:
-        return Form("take", int(m["n"]), day=m["day"])
+        return Form("take", int(m["n"]), day=m["day"] or m["before"])
+    if (m := _NEARLY_TAKES.match(text[:_NEAR])) is not None:
+        return Form("take", int(m["n"] or m["at"]), is_nearly=True)
     head = text[:_NEAR]
     is_next = not is_long and "?" not in text and _nearly_next(text, now)
     if is_next and chat_plans.in_talk(member_id, int(now.timestamp())):

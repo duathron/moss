@@ -444,13 +444,16 @@ def answers(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[Answer,
 # ---- dates that have moved ---------------------------------------------------------------------------------------
 
 
-def moved(conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool = True) -> dict[int, Moved]:
+def moved(
+    conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool = True, with_done: bool = False
+) -> dict[int, Moved]:
     """Plan -> what happened to its date, as this person may know it: from calendars and plans that they see. For
     `memory.SHARED` from a calendar for both, or if the own calendars of two active parents say the same (not without
     `by_own`: one parent must not learn what is in the calendar of the other).
 
-    Nothing if the plan has another day by now, if the day is over (the new one, if there is one), if a calendar this
-    person sees still has the date on the old day, or while the same is said of the plan that this one extends.
+    Nothing if the plan has another day by now, if the old day and the new one are over, if a calendar this person sees
+    still has the date on the old day, or while the same is said of the plan that this one extends. A finished plan is
+    left out unless `with_done`.
     """
     rows = conn.execute(
         "SELECT v.entry_id, v.old_on, v.state, v.new_on, c.member_id, m.active FROM plan_moved v "
@@ -464,7 +467,8 @@ def moved(conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool
     found: dict[int, Moved] = {}
     for number, by in said.items():
         entry = memory.entry(conn, viewer, number)
-        if entry is None or entry.status != "active" or not isinstance(entry.content, memory.Plan):
+        statuses = ("active", "done") if with_done else ("active",)
+        if entry is None or entry.status not in statuses or not isinstance(entry.content, memory.Plan):
             continue
         plan = entry.content
         valid = [
@@ -472,7 +476,7 @@ def moved(conn: sqlite3.Connection, viewer: Viewer, today: date, *, by_own: bool
             for row, readers in by.items()
             if (viewer != memory.SHARED or None in readers or (by_own and len(readers) > 1))
             and row.old_on == plan.target_on
-            and (row.new_on or row.old_on) >= today
+            and max(row.new_on or row.old_on, row.old_on) >= today
         ]
         if valid and not _still_there(conn, viewer, plan):
             days = {row.new_on for row in valid if row.new_on is not None}
@@ -509,8 +513,8 @@ def set_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int, what: M
 
 
 def drop_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int | None = None) -> None:
-    """What this calendar, or every calendar (None), says about the date of the plan. With the last one the marks of
-    both parents go."""
+    """What this calendar, or every calendar (None), says about the date of the plan. With the last one that a
+    parent sees, their mark goes."""
     with memory._transaction(conn):
         conn.execute(
             "DELETE FROM plan_moved WHERE entry_id = :n AND (:calendar IS NULL OR calendar_id = :calendar)",
@@ -520,8 +524,14 @@ def drop_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int | None 
 
 
 def _drop_moved_marks(conn: sqlite3.Connection, entry_id: int) -> None:
-    if conn.execute("SELECT 1 FROM plan_moved WHERE entry_id = ?", (entry_id,)).fetchone() is None:
-        conn.execute("DELETE FROM app_meta WHERE key GLOB ?", (f"moved-*-{entry_id}",))
+    """Of every parent for whom no calendar says anything about it. What one in the calendar of the other says does not
+    count: it would show in what this parent reads."""
+    conn.execute(
+        "DELETE FROM app_meta WHERE key IN (SELECT 'moved-' || m.id || '-' || :n FROM member m WHERE NOT EXISTS "
+        "(SELECT 1 FROM plan_moved v JOIN calendar c ON c.id = v.calendar_id "
+        "WHERE v.entry_id = :n AND (c.member_id IS NULL OR c.member_id = m.id)))",
+        {"n": entry_id},
+    )
 
 
 # ---- what became of the steps ------------------------------------------------------------------------------------

@@ -451,7 +451,7 @@ def test_zeig_says_when_the_new_day_is_not_known(say: Chat, state: Any, line: st
     keep.set_moved(say.conn, number, 1, Moved(date(2027, 2, 11), state))
     for me in (M1, M2):
         assert line.format(n=number) in say(f"zeig {number}", me=me)
-        assert memory.marks(say.conn, me, "moved") == {number: "0"}
+        assert memory.marks(say.conn, me, "moved") == {number: "1" if state == "unclear" else "0"}
 
 
 def test_a_moved_date_is_known_only_from_calendars_that_one_sees(say: Chat) -> None:

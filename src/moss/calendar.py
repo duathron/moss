@@ -189,14 +189,16 @@ def _spans(rows: Iterable[AppointmentRow], today: date) -> dict[str, set[Span]]:
 
 
 def _plans_of(conn: sqlite3.Connection, one: store.Calendar) -> dict[int, Plan]:
-    """The running plans that somebody who reads this calendar may see. A check-up has a time span and no date.
+    """The plans that somebody who reads this calendar may see. A check-up has a time span and no date. Of a finished
+    one no parent hears, but its date is no new thing on another day (`thinking._view`).
 
     Also what extends a plan: `keep.moved` leaves it out as long as the plan itself has moved.
     """
     readers = [one.member_id]
     if one.member_id is None:
         readers = [number for (number,) in conn.execute("SELECT id FROM member WHERE active = 1")]
-    seen = {e.id: e for reader in readers if reader for e in memory.entries(conn, reader, "plan", "active")}
+    statuses: tuple[memory.Status, ...] = ("active", "done")
+    seen = {e.id: e for r in readers if r for status in statuses for e in memory.entries(conn, r, "plan", status)}
     return {n: e.content for n, e in seen.items() if isinstance(e.content, Plan) and e.content.kind != "checkup"}
 
 
@@ -206,34 +208,33 @@ def _what_happened(
     """What this reading says about the date of a plan. None: it is where it was, or the plan does not hang on it.
 
     `before` and `after`: the days with its title. `was`: what an earlier reading has said; from then on only `after`
-    counts, so a date can move twice or come back. `seen_to`: so far the last reading went. What stands behind that day
-    may have been there all the time.
+    counts, so a date can move twice or come back. The day it named stays as long as something begins there: the next
+    appointment with the same title changes nothing. `seen_to`: so far the last reading went. What stands behind that
+    day may have been there all the time.
     """
     first, last = plan.target_on, memory.last_day(plan)
     touching = {span for span in before if span[0] <= last and first <= span[1]}
     if was is None and (first < today or not touching):
         return None
-    is_there = any(
-        a <= first <= b
-        or (was is None and a in {day for day, _ in touching})
-        or (was is not None and was.state != "moved" and a <= last and first <= b)
-        for a, b in after
-    )
+    begins = {day for day, _ in after}
+    is_there = first in begins or (was is None and not begins.isdisjoint(day for day, _ in touching))
     [only, *others] = sorted(before) or [None]
     length, is_certain = last - first, was is not None
     if only is not None and not others and (was is None or was.state == "moved"):
         length, is_certain = only[1] - only[0], is_certain or only[0] == first
-    if was is not None and before == after:
-        found = was
-    elif is_there:
+    if is_there:
         return None
+    if was is not None and (
+        before == after or (was.new_on is not None and (was.new_on < today or was.new_on in begins))
+    ):
+        found = was
     elif not after:
         found = Moved(first, "gone")
     else:
         [(new, end), *more] = sorted(after)
         is_clear = is_certain and not more and end - new == length and new <= seen_to
         found = Moved(first, "moved", new) if is_clear else Moved(first, "unclear")
-    return found if (found.new_on or found.old_on) >= today else None
+    return found if max(found.new_on or first, first) >= today else None
 
 
 def _compare(

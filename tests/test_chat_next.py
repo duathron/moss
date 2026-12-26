@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 from confirm_world import M1, M2
-from memory_world import active, rhythm
-from test_calendar import on
+from memory_world import active, person, rhythm, set_status
+from test_calendar import on, whole
 from test_chat_moved import Home
 
 from moss import chat, chat_next, keep, memory
@@ -104,9 +104,28 @@ def test_a_rhythm_that_was_told_the_day_before_sends_a_morning(home: Home, is_no
     assert text.startswith("Guten Morgen. Zu „Schwimmen Mika“ heute: ") if is_noted else text == ""
 
 
+@pytest.mark.parametrize(
+    ("word", "wrong", "right"),
+    [
+        ("Elternabend", "Eltern kommen zu Besuch", "Elternabend Kita"),
+        ("Musikschule", "Schule zu", "Musikschule Jona"),
+        ("Zahnarzt Jona", "Zahnarzt Ben", "Kinderzahnarzt Jona"),
+        ("Zahnarzt Jona", "Zahnarzt Jonathan", "Zahnarzt Jona"),
+    ],
+)
+def test_a_date_that_is_not_meant_does_not_use_it_up(home: Home, word: str, wrong: str, right: str) -> None:
+    active(home.conn, person("Jona", nicknames=()))
+    home.first(familie=(None, [on(right, "2027-02-24")]))
+    home.say(f"Beim nächsten {word}: Heft mitnehmen")
+    home.then("2027-02-08 12:00", familie=[on(wrong, "2027-02-10"), on(right, "2027-02-24")])
+    assert lines(home.briefing(MORNING)[M1]) == []
+    assert len(lines(home.briefing("2027-02-24 06:45")[M1])) == 1
+
+
 def test_of_a_rhythm_and_an_appointment_the_earlier_day_counts(home: Home) -> None:
     active(home.conn, rhythm("Schwimmen", first_on=date(2027, 2, 12)), now=int(home.now.timestamp()))
-    home.first(familie=(None, [on("Schwimmen", "2027-02-16")]))
+    begun = whole("Schwimmen", "2027-02-06", "2027-02-10")
+    home.first(familie=(None, [begun, on("Schwimmen", "2027-02-16")]))
     assert "das nächste Mal am Fr 12.02." in home.say(CAP)
     home.then("2027-02-07 13:00", familie=[on("Schwimmen", "2027-02-11")])
     assert "das nächste Mal am Do 11.02." in home.say(CAP)
@@ -121,7 +140,7 @@ def test_many_thoughts_and_many_appointments_are_quick(home: Home) -> None:
     part = chat_next.weekly(home.conn, M1, date(2027, 2, 7), now)
     assert clock.monotonic() - began < 8
     assert part is not None
-    assert [line.text for line in part.lines][3] == "und 197 weitere, jeder kommt am Morgen seines Tages"
+    assert [line.text for line in part.lines][3] == "und 197 weitere, alle zeigt: zeig Gedanken"
     morning = chat_next.daily(home.conn, M1, date(2027, 2, 10), now)
     assert morning is not None and [line.number for line in morning.lines].count(None) == 1  # "und 190 weitere"
     assert len(morning.lines) == 11
@@ -191,6 +210,13 @@ def test_the_commands_for_such_a_thought(home: Home) -> None:
     assert len(lines(home.briefing("2027-02-17 06:45")[M1])) == 1
     [planned] = chat.respond(home.conn, M1, Inbound(CLI_LOCAL, f"plane {n} am 1.3."), home.now)  # without Claude
     assert "aus dem Gedanken" in planned.text
-    assert "vergessen" in home.say(f"Vergiss {n}").lower()
-    home.say("ja")
+    keep.keep_thought(home.conn, M1, n, None)
+    [plan] = memory.entries(home.conn, M1, "plan", "proposed")
+    set_status(home.conn, plan.id, "active")
+    assert lines(home.briefing("2027-02-24 06:45")[M1]) == []  # its words stand in a plan now
+    home.say("Beim nächsten Egon Huber: Salbe mitbringen")
+    home.say("Beim nächsten Fotografen: Hemd")
+    for typed in (f"Vergiss {number(home)}", "Vergiss Egon Huber"):
+        assert "vergessen" in home.say(typed).lower()
+        home.say("ja")
     assert keep.thoughts(home.conn, M1) == ()

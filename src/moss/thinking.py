@@ -28,7 +28,7 @@ from string import ascii_lowercase
 from typing import Any, Final, Literal
 
 from moss import agenda, auth, claude, family, keep, last_time, leakcheck, memory, privacy, scheduler, store
-from moss.memory import Entry, Fact, Plan, Rhythm, Step, Stock, Viewer, Word
+from moss.memory import Entry, Fact, Plan, Rhythm, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, weitblick, wochenausblick
@@ -75,7 +75,6 @@ DONE: Final = "Erledigt"
 REJECTED: Final = "Abgelehnt"
 STEP: Final = "Schritt"  # of the plan in the text before
 ROUTINE: Final = "Regelmäßig"
-SUPPLY: Final = "Vorrat"
 AWAY: Final = "Abwesend"
 CLOSED: Final = "Geschlossen"
 NO_DAY: Final = "Tag nicht genannt"
@@ -93,20 +92,18 @@ Extra = Literal[
     "owners",  # who does an open step, never who has done one
     "waits",  # that an open step waits, never for what
     "over",  # that the day of a plan has passed
-    "routines",  # what comes again and again
-    "supplies",  # what has to be ordered by when, never how much there is
+    "routines",  # what comes again and again, only together with the absences
     "absences",  # which parent is away on which days, never why
     "closures",  # when the Kita is closed and whether every day has care, never whose
 ]
 _EXTRAS: Final[Mapping[str, tuple[Extra, ...]]] = {
-    "durchdenken": (  # the last four only for the days of the plan
+    "durchdenken": (  # the last three only for the days of the plan
         "times",
         "distances",
         "days",
         "owners",
         "waits",
         "routines",
-        "supplies",
         "absences",
         "closures",
     ),
@@ -118,7 +115,6 @@ _EXTRAS: Final[Mapping[str, tuple[Extra, ...]]] = {
         "waits",
         "over",
         "routines",
-        "supplies",
         "absences",
         "closures",
     ),
@@ -126,6 +122,8 @@ _EXTRAS: Final[Mapping[str, tuple[Extra, ...]]] = {
     "weitblick": (),
 }
 # Built, but the owner has not said yes to them. To let a kind out, strike its line here: that is all.
+# With "absences" the routines go out too, and without it they stay: Claude has a use for what comes again only if
+# it knows who is away then.
 _NOT_YET: Final[tuple[Extra, ...]] = (
     "absences",
     "closures",
@@ -1576,6 +1574,8 @@ class _Sheet:
 
     def tells(self, kind: Extra) -> bool:
         """May this run be told this? The lists stand at the top of this file."""
+        if kind == "routines" and not self.tells("absences"):
+            return False
         return kind in _EXTRAS[self.run] and kind not in _NOT_YET
 
     def dated(
@@ -1947,9 +1947,8 @@ def _due(sheet: _Sheet, text: str, day: date, is_told: bool, hidden: tuple[priva
 
 
 def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: date) -> None:
-    """What comes again, runs out, is closed, and who is away, from the first to the last of these days."""
-    today, soon = sheet.today, sheet.today + AHEAD
-    done, states = keep.done_on(conn, sheet.viewer), keep.stock_states(conn, sheet.viewer)
+    """What comes again, what is closed, and who is away, from the first to the last of these days."""
+    today, done = sheet.today, keep.done_on(conn, sheet.viewer)
     for entry in _entries(conn, sheet.viewer, "rhythm", "active") if sheet.tells("routines") else ():
         if isinstance(rhythm := entry.content, Rhythm):
             begin = max(first, done.get(entry.id, date.min) + timedelta(days=1))
@@ -1958,18 +1957,6 @@ def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: d
                 head = f"{ROUTINE}: {rhythm.text}, {_how_often(rhythm)}"
                 text = sheet.placed(head, rhythm.text, date.fromordinal(terms[0]), before=("wieder am ", "wieder "))
                 sheet.add_known(text, entry=entry)
-    for entry in _entries(conn, sheet.viewer, "stock", "active") if sheet.tells("supplies") and last <= soon else ():
-        if isinstance(stock := entry.content, Stock):
-            state, by = states.get(entry.id, (0, today))[0], agenda.stock_due(stock, today).order_on
-            if state == 2 or (state == 0 and by > last):  # it is there again, or lasts longer than these days
-                continue
-            head = f"{SUPPLY}: {stock.label}"
-            if state == 0:
-                late = "noch nicht bestellt, überfällig seit " if by < today else "bestellen bis "
-                text = sheet.placed(head, stock.label, by, before=(late, "bestellen "))
-            else:
-                text = f"{head}, {'schon bestellt' if state == 1 else 'aufgebraucht, noch nicht bestellt'}"
-            sheet.add_known(text, entry=entry)
     owners = _owners(conn, sheet.names)
     for away in keep.absences(conn, sheet.viewer, first, last) if sheet.tells("absences") else ():
         if name := owners.get(away.member_id):

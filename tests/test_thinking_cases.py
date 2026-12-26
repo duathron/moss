@@ -34,7 +34,6 @@ EXPLAINED = {
         "REJECTED",
         "STEP",
         "ROUTINE",
-        "SUPPLY",
         "AWAY",
         "CLOSED",
     },
@@ -53,7 +52,7 @@ def leaves_unchanged(text: str, run: str) -> bool:
 
 
 def test_f2_the_labels_are_found() -> None:
-    assert len(LABELS) == 26 and LABELS["SUBJECT"] == "Das Vorhaben"
+    assert len(LABELS) == 25 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
 @pytest.mark.parametrize(("name", "run"), list(zip(sorted(LABELS), itertools.cycle(RUNS))))

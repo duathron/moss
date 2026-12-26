@@ -50,7 +50,7 @@ def everything(conn: sqlite3.Connection) -> None:
     memory.change_step(conn, M1, done, "done", NOW)
     assert keep.set_wait(conn, M1, waits, date(2027, 1, 25), REASON, NOW)
     active(conn, plan("Basteln", target_on=date(2027, 1, 10), steps=(Step("Kleber", date(2027, 1, 9), False, "both"),)))
-    active(conn, Rhythm("Blumen gießen", date(2027, 1, 9), 1, "week", 1, time(9)))
+    active(conn, Rhythm("Blumen gießen", date(2027, 1, 8), 1, "week", 1, time(9)))
     active(conn, Stock("Katzenfutter", AMOUNT, date(2027, 1, 15), 100, 3, 3))
     put_row(conn, M1, None, text="Paket abholen")
     conn.execute(
@@ -61,7 +61,9 @@ def everything(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO cover (closure_id, day, who) VALUES (902, '2027-02-18', 'Oma Erna')")
 
 
-NEVER = (REASON, "Kabelsalat", NOTE, "Kleckersdorf", str(AMOUNT), "Paket")
+NEVER = (REASON, "Kabelsalat", NOTE, "Kleckersdorf", str(AMOUNT), "Paket", "Vorrat", "Katzenfutter")
+# all three wait for the yes of the owner, the last one goes with the absences
+NOT_YET = ("Abwesend", "Geschlossen", "Regelmäßig", "Blumen")
 
 
 def judged(conn: sqlite3.Connection, fake: Fake, *calendar: CalendarEntry, **more: Any) -> Judged:
@@ -93,13 +95,13 @@ def test_the_week_is_told_all_it_may_know_and_nothing_else(conn: sqlite3.Connect
         f"Schritt: Geschenk für {jonas} verstecken, offen, fällig am Samstag, 06.02.2027",
         "Geplant: Basteln, schon vorbei, Sonntag, 10.01.2027",
         "Schritt: Kleber, offen, übernommen von beiden Eltern, überfällig seit Samstag, 09.01.2027",
-        "Regelmäßig: Blumen gießen, jede Woche, wieder am Samstag, 16.01.2027",
-        "Vorrat: Katzenfutter, bestellen bis Samstag, 20.02.2027",
     )
-    assert erika != jonas and not any(word in fake.text for word in (*NEVER, "Abwesend", "Geschlossen"))
+    assert erika != jonas and not any(word in fake.text for word in (*NEVER, *NOT_YET))
 
 
-def test_a_plan_is_told_only_what_falls_into_its_days(conn: sqlite3.Connection, fake: Fake) -> None:
+def test_a_plan_is_told_only_what_falls_into_its_days(
+    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
     everything(conn)
     entries = CalendarEntry(TARGET, None, "Theater", time(16)), CalendarEntry(MONDAY, None, "Elternabend", time(19, 30))
     text = thought(conn, fake, "Theater am 20.2.", TARGET, *entries)
@@ -107,11 +109,11 @@ def test_a_plan_is_told_only_what_falls_into_its_days(conn: sqlite3.Connection, 
     assert (
         "Anderer Termin: Elternabend, 19:30 Uhr, Montag, 01.02.2027" in text and "Anderer Termin: Theater" not in text
     )
-    assert "Regelmäßig: Blumen gießen, jede Woche, wieder am Samstag, 20.02.2027" in text
-    assert "Vorrat: Katzenfutter, bestellen bis Samstag, 20.02.2027" in text
-    assert not any(word in text for word in (*NEVER, "Abwesend", "Geschlossen", "schon vorbei"))
-    text = thought(conn, fake, "Zoo am 19.2.", date(2027, 2, 19), *entries)  # the day before: neither of the two
-    assert "Regelmäßig" not in text and "Vorrat" not in text
+    assert not any(word in text for word in (*NEVER, *NOT_YET, "schon vorbei"))
+    monkeypatch.setattr(thinking, "_NOT_YET", ())
+    text = thought(conn, fake, "Zoo am 20.2.", TARGET, *entries)
+    # Jonas is away then, the Kita was closed until the day before, and the flowers were due then
+    assert "Abwesend" in text and "Geschlossen" not in text and "Regelmäßig" not in text
 
 
 @pytest.mark.parametrize("run", ["weitblick", "vorbereiten"])
@@ -128,7 +130,7 @@ def test_the_other_runs_get_nothing_new(conn: sqlite3.Connection, fake: Fake, ru
         number = active(conn, plan())
         thinking.prepare(conn, DOOR, number, "Schreib eine Einladung", asked_by=M1, now=NOW)
         assert "16:00 Uhr" in fake.text and "19:30" not in fake.text and "Umzug" not in fake.text
-    kinds = ("Regelmäßig", "Vorrat", "Abwesend", "Geschlossen", "übernommen", "fällig", "wartet")
+    kinds = (*NOT_YET, "übernommen", "fällig", "wartet")
     assert fake.sent[-1].run == run and not any(word in fake.text for word in (*NEVER, *kinds))
 
 
@@ -148,10 +150,17 @@ def test_nobody_is_told_who_is_away_and_what_is_closed(
         return "\n".join(fake.sent[-1].texts)
 
     before = text().replace("Das Vorhaben: Auftrag der Eltern, Freitag, 19.02.2027", "")
-    assert not any(word in before for word in ("Abwesend", "Geschlossen", "18.02", "19.02", "21.02", "Betreuung offen"))
-    monkeypatch.setattr(thinking, "_NOT_YET", ())  # null control, and what the owner would switch on
+    assert not any(word in before for word in (*NOT_YET, "18.02", "19.02", "21.02", "Betreuung offen"))
+    monkeypatch.setattr(thinking, "_NOT_YET", ("absences",))  # the routines do not go out alone
+    assert "Geschlossen" in (found := text()) and "Regelmäßig" not in found and "Abwesend" not in found
+    monkeypatch.setattr(thinking, "_NOT_YET", ("closures",))  # one switch for both
     found = text()
     assert f"Abwesend: {tag(fake.sent[-1], 'Jonas Muster')}, Freitag, 19.02.2027 bis Sonntag, 21.02.2027" in found
+    first = "15.01" if run == "wochenausblick" else "19.02"
+    assert f"Regelmäßig: Blumen gießen, jede Woche, wieder am Freitag, {first}.2027" in found
+    assert "Geschlossen" not in found
+    monkeypatch.setattr(thinking, "_NOT_YET", ())
+    found = text()
     assert (
         ", Betreuung offen, Donnerstag, 18.02.2027 bis Freitag, 19.02.2027" in found and "Geschlossen: KITA_1" in found
     )

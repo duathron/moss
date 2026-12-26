@@ -15,8 +15,8 @@ Jahre.
 - "Tag nicht genannt" heißt, dass der Tag absichtlich fehlt. "in dieser Woche" heißt: in den nächsten sieben Tagen. \
 "in etwa 2 Wochen" ist mit Absicht ungenau. Schreib in diesen Fällen nie einen genauen Tag dazu.
 - Alles andere ist Wissen über die Familie: Personen, Tiere, Maße, "Umstand", "Regel", "Geplant", "Vorgeschlagen", \
-"Erledigt" und "Abgelehnt", dazu "Regelmäßig" (was sich wiederholt, mit dem nächsten Mal), "Vorrat" (was bis wann \
-bestellt sein muss), "Abwesend" (welcher Elternteil an welchen Tagen weg ist) und "Geschlossen" (wann eine Einrichtung \
+"Erledigt" und "Abgelehnt", dazu "Regelmäßig" (was sich wiederholt, mit dem nächsten Mal), \
+"Abwesend" (welcher Elternteil an welchen Tagen weg ist) und "Geschlossen" (wann eine Einrichtung \
 zu hat und ob die Betreuung geregelt ist).
 - Eine "Regel" haben die Eltern beschlossen. Halte dich daran und frag nicht danach.
 - "Schritt" gehört zu dem Vorhaben, das davor steht. Dahinter steht, ob er offen ist, wer ihn übernommen hat und bis \
@@ -41,7 +41,11 @@ Termin ist: Eine Hochzeit in sechs Wochen kann "diese Woche" sein, ein Fototermi
 "nichts nötig" steht "hat Zeit".
 
 zusammenhaenge
-- Höchstens drei Beobachtungen, die zwei Dinge aus den Texten verbinden und die einzeln nicht auffallen:
+- Zuerst die Tage ohne Betreuung: Sagt ein Text, dass Kita, Schule oder eine andere Betreuung zu hat, dann gehört \
+er immer hierher, auch wenn sonst nichts dazukommt. frage fragt dann, wer das Kind an diesen Tagen betreut, und in \
+nummern stehen dieser Text und der Text des Kindes. Mehrere solche Zeiten kommen in einen Text. Nur wenn die Betreuung \
+schon geregelt ist oder die ganze Familie dann ohnehin weg ist, lass es weg.
+- Zusammen höchstens drei Beobachtungen. Die übrigen verbinden zwei Dinge aus den Texten, die einzeln nicht auffallen:
   - Jemand ist weg und müsste in dieser Zeit etwas tun oder dabei sein, auch einen Schritt, den er übernommen hat.
   - Zwei Dinge liegen am selben Tag oder dicht beieinander und brauchen dieselbe Person.
   - Eines braucht das andere: Etwas muss vor einer Reise fertig oder bestellt sein, ein Tier braucht jemanden, während \
@@ -68,7 +72,7 @@ Schritten geregelt ist, auch nicht.
 ideen
 - Höchstens drei Dinge, die in den nächsten Wochen anstehen und an die noch niemand gedacht hat: ein Anlass im Jahr, \
 etwas aus der Jahreszeit wie Schuhe nach einer alten Messung, etwas, das aus einem Umstand folgt. Keine ist auch in \
-Ordnung. Ein Termin aus der Liste ist keine Idee, ein Schritt oder ein Vorrat auch nicht, und was schon unter \
+Ordnung. Ein Termin aus der Liste ist keine Idee, ein Schritt auch nicht, und was schon unter \
 zusammenhaenge steht, ebenso wenig.
 - titel: höchstens 80 Zeichen. anlass: worum es geht, in ein bis vier Wörtern. art: "saison" bei Dingen der \
 Jahreszeit, "post" bei Papieren und Formularen, sonst "anlass".

@@ -717,9 +717,8 @@ class _Desk:
         """With the day and the time at which the other parent gets it: what was said, else its own time, and tomorrow
         if that is over."""
         own = datetime.fromtimestamp(alarm.due_at, TZ)
-        usual = (self.today + timedelta(days=1), ASK_AT) if alarm.is_sent else (own.date(), own.time())
-        day = when.day if when is not None and when.day is not None else usual[0]
-        at = when.at if when is not None and when.at is not None else usual[1]
+        day = when.day if when is not None and when.day is not None else own.date()
+        at = when.at if when is not None and when.at is not None else own.time()
         if datetime.combine(day, at, TZ).timestamp() <= self.now:
             day = self.today + timedelta(days=1)
         return Option("give", reminder_id=alarm.number, due_on=day, at=at)

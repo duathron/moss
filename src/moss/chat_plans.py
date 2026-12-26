@@ -88,8 +88,8 @@ def moved_texts(conn: sqlite3.Connection, member_id: int, today: date) -> dict[i
     texts = {}
     for number, one in found.items():
         entry, old = memory.entry(conn, member_id, number), _day(one.old_on, today)
-        # the other parent has not read of it: the date is only in a calendar of this one
-        tells = " Den neuen Tag lest ihr dann beide." if entry and not entry.private and number not in both else ""
+        # what both may know is something else: this day is only in a calendar of this parent
+        tells = " Den neuen Tag lest ihr dann beide." if entry and not entry.private and both.get(number) != one else ""
         if one.new_on is not None:
             end = "" if old.endswith(".") else "."
             text = (

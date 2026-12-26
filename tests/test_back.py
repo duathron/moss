@@ -1,6 +1,6 @@
 """Part W8-0: `zurück`, a choice of several things, the receipt before the time, yes without "ja", and migration 14.
 
-Every row goes through `chat.respond` and compares the whole store; the null control stands beside it.
+The answers go through `chat.respond`. What only a later part will start is started here by its function.
 """
 
 import re

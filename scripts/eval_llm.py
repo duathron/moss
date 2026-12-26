@@ -2,6 +2,7 @@
 
     uv run --locked python -I scripts/eval_llm.py --key KEYFILE --out ARTIFACT [--set PATH] [--show-text]
     uv run --locked python -I scripts/eval_llm.py --code-only --out ARTIFACT [--set PATH] [--show-text]
+    uv run --locked python -I scripts/eval_llm.py --key KEYFILE --assign ARTIFACT --out NEW_ARTIFACT [--show-text]
 
 With `--key` every sentence the code does not understand alone goes through the filter and the door to Claude, for the
 invented family of `filter_case.py`. Only the set named in `release.py` is sent: the filter does not know the names in
@@ -13,6 +14,11 @@ today, whatever the calendar says.
 A finished run is final: the same command shows its result again and asks nobody. After a change of the code, the set
 or the judge it stops with "abort other_state"; a new measurement takes another ARTIFACT, and no artifact is ever
 replaced. "abort running": another run works in the same folder.
+
+`--assign` measures the second look at a message ("zuordnen") with the 30 invented sentences of `assign_case.py`. It
+needs the finished ARTIFACT of a good run over the same state ("abort other_state", "abort verdict"), which stays as it
+is, and writes NEW_ARTIFACT: the same with one part more. Only that file releases the second look too. The first line
+says what it can cost at most; up to 90 requests go out, so it may need a second start after "abort limit".
 
 Without `--set` the set is `evals/synthetic.jsonl`, read once through the set lock (it must equal `HEAD` and
 `origin/main`). A set that is not the one in `release.py` counts as private with `--set`, and it releases nothing.
@@ -62,9 +68,9 @@ def _load(name: str, folder: Path = HERE) -> ModuleType:
 
 
 def judge_sha256() -> str:
-    """The hash of what judges: the core, the git reader, this file and the family."""
+    """The hash of what judges: the core, the git reader, this file, the family and the sentences of the second look."""
     digest = hashlib.sha256()
-    for name in ("eval_core", "eval_git", "eval_llm", "filter_case"):
+    for name in ("eval_core", "eval_git", "eval_llm", "filter_case", "assign_case"):
         digest.update((HERE / f"{name}.py").read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -81,6 +87,7 @@ from moss.claude import MODEL, measuring_door
 core = _load("eval_core")
 eg = _load("eval_git")
 fc = _load("filter_case")
+ac = _load("assign_case")
 
 
 @dataclass(frozen=True)
@@ -135,7 +142,9 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="eval_llm", add_help=False)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--set", dest="set_path")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--set", dest="set_path")
+    choice.add_argument("--assign", dest="done_path")
     way = parser.add_mutually_exclusive_group(required=True)
     way.add_argument("--key")
     way.add_argument("--code-only", action="store_true")
@@ -171,6 +180,8 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     ns = build_parser().parse_args(argv)
     out = core.check_out(Path(ns.out), d.repo, d.home)
     ledger_path = out.with_name(out.name + ".ledger")
+    if ns.done_path is not None:
+        return _run_assign(ns, d, out, ledger_path)
     if ns.set_path is not None:
         core.check_not_set(ns.set_path, out, ledger_path)
     stored = core.stored_artifact(out)
@@ -214,6 +225,53 @@ def _run(argv: Sequence[str] | None, d: Deps) -> int:
     print("\n".join(lines))
     if not shipped:  # `release.check` refuses it, however good its verdict
         print("eval: this set releases nothing")
+    return 0
+
+
+def _run_assign(ns: argparse.Namespace, d: Deps, out: Path, ledger_path: Path) -> int:
+    """The second look, for the artifact of a finished run. The old file stays, the new one holds both."""
+    if ns.code_only:
+        raise core.OutError
+    core.check_not_set(ns.done_path, out, ledger_path)
+    done, stored = core.stored_artifact(Path(ns.done_path)), core.stored_artifact(out)
+    if done is None or release.ASSIGN in done:
+        raise core.OutError
+    state = {
+        "set_sha256": d.set_sha256,
+        "prompt_hash": request_hash(),
+        "src_sha256": d.src_at_import,
+        "judge_sha256": d.judge_at_import,
+        "code_only": False,
+        "model": MODEL,
+    }
+    if any(done[name] != value for name, value in state.items()):
+        raise core.EvalAbort("other_state")
+    if done["verdict"] != "pass":
+        raise core.EvalAbort("verdict")
+    bound_to = ac.bound_to()
+    if stored is not None:
+        part = stored.pop(release.ASSIGN, None)
+        if stored != done or not isinstance(part, dict) or part.get("household") != bound_to:
+            raise core.EvalAbort("other_state")
+        print("\n".join([*ac.summary(part), "eval: finished before, nobody was asked"]))
+        return 0
+    print(f"eval: assign costs at most usd={ac.most_usd():.2f}", flush=True)
+    with core.one_run(out.parent):
+        ledger = core.Ledger.open(ledger_path, core.ledger_bind(**{**state, "set_sha256": bound_to}))
+        resumed = len(ledger.done)
+        try:
+            results = ac.run(core, d.open_door(ns.key, ac.NOW.date()), d.clock, ledger)
+        except core.EvalAbort:
+            print(f"eval: kept {len(ledger.done)} of {len(ac.CASES)}", file=sys.stderr)
+            raise
+        finally:
+            ledger.close()
+        if (d.src_hash(), d.judge_hash(), ac.bound_to()) != (d.src_at_import, d.judge_at_import, bound_to):
+            raise core.EvalAbort("source_changed")
+        part = ac.section(core, results, bound_to)
+        core.write_new(out, json.dumps({**done, release.ASSIGN: part}, indent=2).encode("ascii") + b"\n")
+    lines = [*ac.summary(part), f"eval: resumed {resumed} of {len(results)}", *ac.rows(results, ns.show_text)]
+    print("\n".join(lines))
     return 0
 
 

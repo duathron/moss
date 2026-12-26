@@ -49,6 +49,7 @@ Babybrei
 Babyflasche
 Babyparty
 Babyschwimmen
+Babysitterin
 Babytrage
 Badesachen
 Bahnticket
@@ -650,12 +651,14 @@ Trainingszeit
 Trainingszeiten
 Transportbox
 Trauerkarte
+Treppenschutz
 Trikotwäsche
 Trinken
 Trinkflasche
 Trinkflaschen
 Tshirt
 TÜV
+Tupperdosen
 Turnieranmeldung
 Turnkurs
 Turnsachen
@@ -669,6 +672,7 @@ TV
 Übungsleiter
 Umziehen
 Umzugshelfer
+Umzugskisten
 Unterrichtsbeginn
 Unterschriftenliste
 Urlaubspackliste
@@ -717,6 +721,7 @@ Whatsapp
 Wichtelgeschenk
 Wickeltasche
 Wickeltisch
+Winterräder
 Winterschuhe
 Winterstiefel
 WLAN

@@ -36,8 +36,8 @@ _DIR: Final = Path(__file__).parent / "wordlists"
 _PARTS: Final = tuple(f"words-{n}.txt" for n in range(1, 10))
 _SHA256: Final = {
     "cities.txt": "d530429cc2aae48cde8de66f5bd4d1aa36a4fb7edf3edfad3118887b6094fba1",
-    "extra.txt": "cf62e6ca44048afa26d787f7df6f20334fdbf8586fef61891daac49e4c2a53d4",
-    "gesundheit-paare.txt": "9eb8fd5c92186495a59afd9a77ce40a6466b3395661107e3997fcffc1c481874",  # and this one
+    "extra.txt": "b6c47b79ca9d17379cd6cce0235257fc5eac040ab387ec3c249d9c8982c5790d",
+    "gesundheit-paare.txt": "648ab6383eb68a2760e87c1cbbf02d6f03486a2d21842cf32c29fd7685755b87",  # and this one
     "gesundheit.txt": "763d2b925da197f7c3f5473f9d9e59fce7311b3f958eb9e8ec59f4958a9ea3fc",  # read by `moss.privacy`
     "removed.txt": "7e63a1903f5c45793acad049beffb3e8d9a66c5a7d0ca42d28e7e99ab065b18c",
     "surnames.txt": "2fc9224511f77131a02cbf447df1dd8dfbe05e4946223016dc90cb5a1f81f03d",

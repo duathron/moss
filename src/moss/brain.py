@@ -323,6 +323,17 @@ def _holds_time_word(own: str) -> bool:
     return any(is_time_word(own[a:b]) or names_time(own[a:b]) for a, b in _words(own))
 
 
+_NO_DAY: Final = re.compile(r"\w*geburtstag\w*", re.IGNORECASE)  # the day it is on is hidden, and it does not say it
+_SEASON: Final = re.compile(r"(?:frühling|sommer|herbst|winter)s?(?:anfang|beginn|ende)", re.IGNORECASE)
+
+
+def _tells_a_day(own: str) -> bool:
+    """May this text tell the day it is about? More than `_holds_time_word`: "am vierzehnten", "für Sa", "am Vortag"."""
+    text = _NO_DAY.sub(" ", own)
+    words = [text[a:b] for a, b in _words(text)]
+    return any(is_time_word(w) or holds_time(w) or _SEASON.search(w) for w in words) or bool(short_days(text))
+
+
 # ---- what the sentence path returns -----------------------------------------------------------------------------
 # The parent's words are in no `repr`.
 
@@ -534,6 +545,9 @@ class Health:
         self._say = say
         self.fails = 0
         self.last_fail = 0.0
+        self.looks = 0  # lost second looks in a row
+        self.last_look = 0.0
+        self.look = ""  # how the last second look ended, for a measurement: "asked", "late" or one of `REASONS`
         self.counts: dict[str, int] = dict.fromkeys(REASONS, 0)
 
     def clock(self) -> float:
@@ -555,6 +569,23 @@ class Health:
                 self._tell("breaker closed")
             self.fails = 0
 
+    def looks_paused(self) -> bool:
+        """The same for the second look alone: the first one gets its answer each time, so it would never pause."""
+        return self.looks >= BREAKER_FAILS and self._clock() < self.last_look + BREAKER_OPEN_SECONDS
+
+    def looked(self, reason: str) -> None:
+        """What became of a second look. A lost one says nothing about the first."""
+        self.look = reason
+        if reason in LOST:
+            self.looks += 1
+            self.last_look = self._clock()
+            if self.looks >= BREAKER_FAILS:
+                self._tell(f"second look off fails={self.looks}")
+        elif reason in _ANSWERED:
+            if self.looks >= BREAKER_FAILS:
+                self._tell("second look on")
+            self.looks = 0
+
     def count(self, reason: str) -> None:
         self.counts[reason] += 1
         if reason in _FAULTS and self.counts[reason] == 1:
@@ -575,16 +606,18 @@ class Health:
 class Engine:
     """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
-    Without the release `understand` stays with the code. The door itself stays open to the other runs.
+    Without the release `understand` stays with the code. The door itself stays open to the other runs. `assigns`: was
+    the second look (`assign`) measured too? A release for the first one says nothing about it.
     """
 
     door: Door
     released: bool
     health: Health
     wall: Callable[[], datetime]
+    assigns: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.released) is not bool:  # a `Refused` would count as true
+        if type(self.released) is not bool or type(self.assigns) is not bool:  # a `Refused` would count as true
             raise TypeError("released must be a bool")
         if not isinstance(self.health, Health):
             raise TypeError("health must be a Health")
@@ -662,14 +695,14 @@ _ANY: Final = frozenset[Kind](("step", "alarm", "stock", "rhythm"))
 ARTS: Final[dict[str, frozenset[Kind]]] = {
     "erledigt": _ANY,
     "bestellt": frozenset(("step", "alarm", "stock")),
-    "aufgefüllt": frozenset(("stock",)),
+    "aufgefüllt": frozenset(("alarm", "stock")),
     "aufgebraucht": frozenset(("stock",)),
     "später": _ANY,
-    "übernehmen": frozenset(("step", "alarm")),
-    "abgeben": frozenset(("step", "alarm", "rhythm")),
-    "wartet": frozenset(("step",)),
+    "übernehmen": _ANY,
+    "abgeben": _ANY,
+    "wartet": frozenset(("step", "alarm")),
     "fällt weg": _ANY,
-    "andere zeit": frozenset(("step", "alarm")),
+    "andere zeit": _ANY,
     "fällt aus": frozenset(("rhythm",)),
     "abwesend": frozenset(),
     "neu": frozenset(),
@@ -707,7 +740,7 @@ class Listed:
 @dataclass(frozen=True, repr=False)
 class Part:
     """One matter of a message. `places`: the entries of the list it may be about. `text` and `when` are the parent's
-    own words."""
+    own words. A part that is of no use is "unklar", and its `text` is empty if not even that stands in the message."""
 
     art: str
     places: tuple[int, ...]
@@ -724,7 +757,7 @@ class Assigned:
 
 def may_assign(understood: Understanding, engine: Engine | None) -> bool:
     """Is a second look allowed? Only right after an answer of Claude that leaves room for one."""
-    if engine is None or not engine.released or engine.health.paused():
+    if engine is None or not (engine.released and engine.assigns) or engine.health.looks_paused():
         return False
     return understood.intent in LOOK_AGAIN  # None without an answer
 
@@ -748,6 +781,7 @@ def assign(
         return _ask_which(text, things, hidden, understood, engine, family)
     except Exception:
         engine.health.count("own")
+        engine.health.looked("own")
         return None
 
 
@@ -762,16 +796,18 @@ def _ask_which(
     try:
         names, plain_words = family()
     except Damaged:
+        engine.health.looked("family")
         return None
     today = understood.now.astimezone(TZ).date()
     made = _with_list(text, things, hidden, names, plain_words, today)
     left = TOGETHER - (engine.health.clock() - understood.began)
     if made is None or left < SHORTEST:
+        engine.health.looked("empty" if made is None else "late")
         return None
     filtered, places = made
     result = ask(engine.door, MATCH_RUN, filtered, today, left)
     parts = None if isinstance(result, Failed) else read_parts(result.text, filtered, [things[n].kind for n in places])
-    engine.health.heard(result.reason if isinstance(result, Failed) else "schema" if parts is None else "asked")
+    engine.health.looked(result.reason if isinstance(result, Failed) else "schema" if parts is None else "asked")
     if parts is None:
         return None
     return Assigned(tuple(replace(p, places=tuple(places[n] for n in p.places)) for p in parts), engine.wall())
@@ -827,9 +863,9 @@ def _line(one: Listed, seen: Callable[[str, Listed], str | None]) -> str | None:
         full = _joined(one, title, one.named, day)
         if _shows_its_day(one, seen) and (seen(full, one) or "").endswith(day):
             return full
-        if _holds_time_word(one.text):
+        if _tells_a_day(one.text):
             return None
-        title = "" if _holds_time_word(title) else title
+        title = "" if _tells_a_day(title) else title
     return _joined(one, title, "" if one.day is not None else one.named, "")
 
 
@@ -852,10 +888,11 @@ def _day_text(day: date) -> str:
 
 
 def read_parts(answer: str, filtered: Filtered, kinds: Sequence[Kind]) -> tuple[Part, ...] | None:
-    """The parts Claude has named; None if one of them is of no use: then nothing of the answer counts.
+    """The parts Claude has named; None if none of them is of use.
 
-    An entry has to be one of the list and of a kind that fits, and every piece has to stand in the message. `places`
-    count from 0. That more than one may be meant is for the caller to find out too.
+    An entry has to be one of the list and of a kind that fits, and every piece has to stand in the message. A part
+    that breaks this is "unklar" and takes nothing else along: the caller names it to the parent. `places` count from
+    0. That more than one may be meant is for the caller to find out too.
     """
     try:
         data = json.loads(answer)
@@ -867,7 +904,14 @@ def read_parts(answer: str, filtered: Filtered, kinds: Sequence[Kind]) -> tuple[
         return None
     view = _View(filtered.texts[0])
     parts = [_part(one, filtered, view, kinds) for one in data["teile"]]
-    return None if None in parts else tuple(part for part in parts if part is not None)
+    if not any(parts):
+        return None
+    return tuple(part or _unread(one, filtered, view) for part, one in zip(parts, data["teile"], strict=True))
+
+
+def _unread(data: object, filtered: Filtered, view: _View) -> Part:
+    text = _copied(data.get("stelle"), filtered, view) if isinstance(data, dict) else None
+    return Part("unklar", (), text or "", None, None)
 
 
 def _part(data: object, filtered: Filtered, view: _View, kinds: Sequence[Kind]) -> Part | None:
@@ -894,6 +938,16 @@ def _copied(piece: object, filtered: Filtered, view: _View) -> str | None:
     if not isinstance(piece, str) or _clean(piece, MAX_INPUT_CHARS) is None:
         return None
     return _own_words(filtered, ground(view, piece))
+
+
+def match_bytes(
+    text: str, things: Sequence[Listed], hidden: tuple[Hidden, ...], names: Sequence[Name], today: date
+) -> bytes:
+    """The finished request of `assign` for this message and this list. Nothing is sent (`assign_probe`)."""
+    made = _with_list(text, things, hidden, names, (), today)
+    if made is None:
+        raise RuntimeError("a probe was held back")
+    return request_bytes(MATCH_RUN, made[0], today)
 
 
 PROBE_THINGS: Final = (

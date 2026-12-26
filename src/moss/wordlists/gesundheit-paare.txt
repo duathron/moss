@@ -24,6 +24,7 @@
 !pflaster + verlegen einfahrt terrasse
 !kontrolle + heizung werkstatt fahrkarten schornsteinfeger
 !verbandskasten + auto tüv
+!hauptuntersuchung + auto wagen tüv + nur @only an am beim zum zur vom muss bringen termin fällig bestanden erledigt
 !gebrochen + brett bretter griff henkel schraube latte ast stift *lehne *rad *stuhl *tisch *schrank *zaun *griff *deckel + nur @only
 !gips + löcher loch wand wände spachtel spachteln + nur @only füllen stopfen zumachen
 !läuse blattläuse + rose rosen blumen tomaten basilikum *pflanze *pflanzen *rosen *strauch + nur @only an auf hat haben gegen was hilft

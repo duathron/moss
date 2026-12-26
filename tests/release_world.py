@@ -13,6 +13,23 @@ MODEL = "claude-sonnet-5-6"
 PROMPT_HASH = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 
+def assign_part(**over: Any) -> dict[str, Any]:
+    """The part of a good measurement of the second look."""
+    part: dict[str, Any] = {
+        "household": "e" * 64,
+        "n": 30,
+        "n_none": 10,
+        "right": 17,
+        "wrong": 1,
+        "none_wrong": 0,
+        "none_asked": 10,
+        "late": 1,
+        "p95_ms": 9000,
+        "max_ms": 20001,
+    }
+    return part | over
+
+
 def valid_artifact(src: str | None = None, **over: Any) -> dict[str, Any]:
     """The artifact of a synthetic run that passes every rule, bound to this model, `PROMPT_HASH` and this source."""
     art: dict[str, Any] = {

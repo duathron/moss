@@ -601,14 +601,15 @@ def test_supplement_words_hold_no_usual_name() -> None:
     extra = lines("extra.txt")
     named_first = {word for front, word in fronts() if words.is_listed(front)}
     named = {word for word in extra if any(words._fold(pet) in words._fold(word) for pet in pets)}
-    assert (len(named_first), len(named)) == (76, 7), "extra.txt"
+    assert (len(named_first), len(named)) == (77, 7), "extra.txt"
 
 
 def test_ordinary_titles_are_readable_and_no_health_word_is() -> None:
     titles = """Theaterfest in der Kita am Freitag|Laternenbasteln am Montag um 16 Uhr|Bastelgeld mitgeben
     Elternbeitrag überweisen|Konzeptionstag, Kita zu|Bastelmaterial für das Sommerfest kaufen
     Handyvertrag kündigen bis Ende Januar|Reifenwechseltermin ausmachen|Geburtstagseinladungen schreiben
-    Sperrmülltermin bestellen""".replace("\n    ", "|").split("|")
+    Sperrmülltermin bestellen|Winterräder und Treppenschutz abholen|Babysitterin fragen
+    Umzugskisten und Tupperdosen""".replace("\n    ", "|").split("|")
     assert [title for title in titles if sent(title) != title] == []
     assert sent("Theaterkrempel mitgeben") == "UNBEKANNT_1 mitgeben"  # null control
     # "Krankmeldung", "Zahnen" and five more stand there for longer: known, but such a text is never sent

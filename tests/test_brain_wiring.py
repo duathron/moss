@@ -244,8 +244,15 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
 
 def test_d6_another_intent_changes_nothing(w: World) -> None:
     before = w.reminders()
-    reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading("verschieben", "morgen um 15 Uhr", "den Kuchen"))))
-    assert reply == "Dazu finde ich keinen offenen Schritt." and w.pending() == [] and w.reminders() == before
+    for intent, example in (
+        ("verschieben", "verschiebe 7 auf Freitag"),
+        ("streichen", "streiche 7"),
+        ("übergeben", "der andere 7"),
+    ):
+        when = "morgen um 15 Uhr" if intent == "verschieben" else None
+        reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, when, "den Kuchen"))))
+        assert reply == f"Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {example}"
+        assert w.pending() == [] and w.reminders() == before
 
 
 # ---- E3, E4, E4b ----

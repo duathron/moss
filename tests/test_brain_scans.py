@@ -339,6 +339,7 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "understand": {("chat.py", "_understood_text")},
 }
 S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
+S3_HOMES["outgoing"] |= {("assign_probe.py", "_hiding")}  # of invented words, for a hash: nothing is sent
 
 
 def s3_problems(files: dict[str, str]) -> list[str]:
@@ -407,8 +408,8 @@ WITHOUT_HOLD: dict[tuple[str, str], str] = {
     "the hold, but a name moss does not know yet can stand in a note that is a minute old (V9-R8)",
     (
         "chat_match.py",
-        "unclear",
-    ): "the second look at one message: only `chat._understood_text` calls it, after the hold for the same text",
+        "look_again",
+    ): "the second look at one message: `chat._understood_text` calls it by `unclear`, after the hold for this text",
 }
 
 

@@ -113,6 +113,8 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
 - With `--llm claude`: Claude over the API for messages the rules do not understand, behind a filter that runs on the
   device and replaces names before anything is sent. For that a measured run must have released this model, these
   requests and the files that understand a message; otherwise it says so at the start and goes on with its own rules.
+  A second request, which lets Claude say which open thing a message is about, needs a measurement of its own in the
+  same file (`scripts/eval_llm.py --assign`); without it, or with one from before, only the first one is switched on.
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.

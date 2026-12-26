@@ -1388,6 +1388,7 @@ WHO_WITH_NUMBER: Final = f"{NOTHING_CHANGED} Schreib ich, beide oder der andere 
 SHOW_ALL: Final = "Alle Vorhaben mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Laufende Vorhaben mit Nummer zeigt: zeig."  # a note is also for a finished one
 NO_MATCH_TEXT: Final = "Dazu finde ich keinen offenen Schritt."
+NOT_ASSIGNED_TEXT: Final = "Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {}"
 ONLY_YOU_TWO: Final = "Übergeben kann ich nur an euch beide."
 ONLY_FOR_YOU: Final = "Dieser Schritt ist nur für dich."
 UNSURE_TEXT: Final = f"Das ist mir nicht eindeutig. {NOTHING_CHANGED} Schreib bitte nur das Wort und die Nummer."
@@ -4224,6 +4225,14 @@ def claim(
     return _said(member_id, now, _claimed(conn, member_id, text, now, engine, send_now))
 
 
+def _with_number(intent: str) -> str:
+    if intent == "verschieben":
+        return _cmd("verschiebe", 7, text="Freitag")
+    if intent == "übergeben":
+        return _cmd("wer", 7, who="der andere")
+    return _cmd("streiche" if intent == "streichen" else "erledigt", 7)
+
+
 def handle(
     conn: sqlite3.Connection,
     member_id: int,
@@ -4245,6 +4254,8 @@ def handle(
             return _said(member_id, now, no.reply)
     parents = _parents(conn, member_id)
     said = _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, parents)
+    if said == NO_MATCH_TEXT:  # that nothing is open there would be untrue: Claude may not see everything
+        said = NOT_ASSIGNED_TEXT.format(_with_number(wish.intent))
     return _said(member_id, now, said)
 
 

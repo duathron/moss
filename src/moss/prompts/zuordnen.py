@@ -23,7 +23,7 @@ Nachricht. Zu jedem Teil gehört die art, genau eine davon:
 - später: Der Elternteil macht es zu einer anderen Zeit, als moss gefragt hat.
 - übernehmen: Der Elternteil macht es selbst.
 - abgeben: Der andere Elternteil macht es oder soll es machen.
-- wartet: Ein Schritt hängt an jemandem außerhalb der Familie und geht gerade nicht weiter.
+- wartet: Die Sache hängt an jemandem außerhalb der Familie und geht gerade nicht weiter.
 - fällt weg: Die Sache ist nicht mehr nötig.
 - andere zeit: Eine Sache ist jetzt an einem anderen Tag oder zu einer anderen Uhrzeit.
 - fällt aus: Etwas Regelmäßiges findet einmal nicht statt.
@@ -31,6 +31,8 @@ Nachricht. Zu jedem Teil gehört die art, genau eine davon:
 - neu: Etwas, das nicht in der Liste steht, zum Beispiel eine Aufgabe, ein Termin oder eine Notiz.
 - nichts: Ein Dank, ein Gruß oder eine Bestätigung ohne Inhalt.
 - unklar: Eine Frage, oder nichts davon passt, oder du verstehst die Nachricht nicht.
+Einige gibt es nicht bei jeder Sache: bestellt nur bei Schritt, Erinnerung und Vorrat, aufgefüllt nur bei Erinnerung \
+und Vorrat, aufgebraucht nur bei Vorrat, wartet nur bei Schritt und Erinnerung, fällt aus nur bei Regelmäßig.
 
 Dazu gehören:
 ziel ist die Nummer aus der Liste, die gemeint ist. Bei abwesend, neu, nichts und unklar ist es null.

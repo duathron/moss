@@ -809,8 +809,12 @@ def test_some_things_stay_harmless_beside_a_person() -> None:
         "Opa will das Pflaster in der Einfahrt verlegen",
         "Papa ist bei der Kontrolle der Heizung da",
         "Papa kauft den Verbandskasten für das Auto",
+        "Das Auto muss zur Hauptuntersuchung",
+        "Hauptuntersuchung beim TÜV",
     ):
         assert not privacy.is_health(text, [LENA]), text
+    for text in ("Hauptuntersuchung", "Lena mit dem Auto zur Hauptuntersuchung", "Auto zur Untersuchung"):
+        assert privacy.is_health(text, [LENA]), text
 
 
 def test_an_everyday_word_is_no_name_with_an_ending() -> None:

@@ -17,7 +17,7 @@ from llm_world import EngineWorld, ScriptedClaude, make_engine
 from privacy_world import person, thing
 from test_chat_match import ANNA, BACK, EVENING, JONAS, UNKNOWN, WHO, Home, day, ts
 
-from moss import brain, chat, claude, privacy, receipt, store, words
+from moss import assign_probe, brain, chat, chat_match, claude, memory, privacy, receipt, store, words
 from moss.__main__ import ahead
 from moss.brain import Reading
 from moss.channel import Inbound
@@ -152,15 +152,36 @@ KINDS: dict[str, tuple[Any, ...]] = {
     ),
     "later": ("später", "Kostüm", "das Outfit wird Donnerstag was", "ich", "Do 04.02.", ["Kostüm: 02-04"]),
     "take": ("übernehmen", "Turnhalle", "um den Raum kümmere ich mich", "ich", "", ["Turnhalle: -> Anna"]),
+    "ordered, a step": (
+        "bestellt",
+        "Kostüm",
+        "das Outfit kommt mit der Post",
+        None,
+        "bestellt? Dann frage ich erst am",
+        ["Kostüm: 02-04", "Kostüm: 02-04"],
+    ),
+    "over, a stock": (
+        "fällt weg",
+        "Vorrat: Katzenfutter",
+        "die Dosen brauchen wir nie mehr",
+        None,
+        "ganz vergessen? Zurückholen kann ich ihn dann nicht.",
+        ["stock: gone"],
+    ),
+    # what Claude may say of more kinds of things than before
+    "another time, a rhythm": ("andere zeit", "Papiertonne", "das Altpapier erst Donnerstag", None, "Do 04.02.", []),
+    "waits, a reminder": ("wartet", "Elternbeitrag", "beim Geld hängt es bis Freitag", None, "Fr 05.02.", []),
+    "there, a reminder": ("aufgefüllt", "Handschuhe", "für die Finger ist was da", None, "", ["Handschuhe: done"]),
+    "to the other, no first name": ("abgeben", "Kostüm", "das Outfit macht Papa", "anderer Elternteil", "Jonas", []),
 }
+WHEN = {"later": "Donnerstag", "another time, a rhythm": "Donnerstag", "waits, a reminder": "Freitag"}
 
 
 @pytest.mark.parametrize("name", KINDS)
 def test_each_kind_is_a_question_and_a_yes_does_it(home: Any, name: str) -> None:
     art, words, message, who, part, wanted = KINDS[name]
     first = Reading("erledigt", None, message.split()[1])
-    when = "Donnerstag" if art == "später" else None
-    t = talk(home(), first, art, words, {"when": when, "who": who})
+    t = talk(home(), first, art, words, {"when": WHEN.get(name), "who": who})
     said, changed = t.heard(message)
     assert t.runs == ["verstehen", "zuordnen"]
     assert changed == [] and part in said and BACK not in said, said
@@ -169,10 +190,21 @@ def test_each_kind_is_a_question_and_a_yes_does_it(home: Any, name: str) -> None
     assert set(wanted) <= set(changed), (said, changed)
 
 
-def test_handing_over_needs_the_name_of_the_other_parent_in_the_sentence(home: Any) -> None:
+def test_no_answer_does_anything_without_a_yes(home: Any) -> None:
+    """Every kind Claude can name, for every kind of thing it may be said of."""
+    entries = {"step": "Kostüm", "alarm": "Elternbeitrag", "stock": "Vorrat: ", "rhythm": "Papiertonne"}
+    for art, kinds in brain.ARTS.items():
+        for kind in sorted(kinds):
+            t = talk(home(), FED, art, entries[kind], {"who": "anderer Elternteil" if art == "abgeben" else None})
+            said, changed = t.heard(FOOD)
+            assert changed == [] and len(t.runs) == 2, (art, kind, said)
+
+
+def test_handing_over_to_somebody_else_is_not_for_moss(home: Any) -> None:
     first = Reading("übergeben", None, "das Outfit")
-    for text, is_asked in (("das Outfit soll Jonas holen", True), ("um das Outfit kümmert sich jemand", False)):
-        t = talk(home(), first, "abgeben", "Kostüm", {"who": "anderer Elternteil"})
+    for who, is_asked in (("anderer Elternteil", True), ("jemand anderes", False)):
+        text = "um das Outfit kümmert sich jemand"
+        t = talk(home(), first, "abgeben", "Kostüm", {"who": who})
         said, changed = t.heard(text)
         assert changed == [] and ("Kostüm für Mika besorgen" in said) is is_asked, said
 
@@ -221,7 +253,68 @@ def test_the_second_matter_of_a_message_is_named(home: Any) -> None:
 
     t.claude.script.append(both)
     said, changed = t.heard(text)
-    assert changed == [] and "Kostüm" in said and "noch einmal allein: „der Raum ist angefragt“" in said, said
+    assert changed == [] and "Kostüm" in said
+    assert said.endswith("ja oder nein\nDas schreib mir bitte danach noch einmal allein: „der Raum ist angefragt“"), (
+        said
+    )
+
+
+def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
+    good, last = "das Outfit hängt im Schrank", "der Raum ist angefragt"
+    for piece, named in ((last, f"noch einmal allein: „{last}“"), ("etwas anderes", chat_match.NOT_READ_TEXT)):
+        t = Talk(home(), Reading("erledigt", None, "das Outfit"))
+
+        def answer(_: str, t: Talk = t, piece: str = piece) -> str:
+            [at] = [n for n, one in enumerate(t.texts, 1) if "Kostüm für" in one]
+            return parts(("erledigt", at, [], good, None, None), ("bestellt", 99, [], piece, None, None))
+
+        t.claude.script.append(answer)
+        said, changed = t.heard(f"{good} und {last}")
+        assert changed == [] and "Kostüm für Mika besorgen“ erledigt? ja oder nein\n" in said, said
+        assert said.endswith(named), said
+        assert t.heard("ja")[1] == ["Kostüm: done"]
+
+
+def test_what_was_done_while_claude_was_reading_is_not_asked(home: Any) -> None:
+    t = Talk(home(), Reading("erledigt", None, "das Outfit"))
+
+    def answer(text: str) -> str:
+        said = t.answer("erledigt", "Kostüm")(text)
+        assert "Erledigt" in t.h.say("Kostüm für Mika ist besorgt", JONAS)
+        return str(said)
+
+    t.claude.script.append(answer)
+    said = t.say("das Outfit hängt im Schrank")
+    assert said.endswith("„Kostüm für Mika besorgen“ ist schon erledigt.") and "ja oder nein" not in said
+
+
+def test_a_day_is_counted_from_the_time_after_the_answer(home: Any) -> None:
+    for seconds, shown in ((5, "Do 04.02."), (20, "Fr 05.02.")):
+        h = home()
+        h.now = h.now.replace(day=2, hour=23, minute=59, second=45)
+        t = Talk(h, Reading("verschieben", None, "das Geld"))
+
+        def answer(text: str, t: Talk = t, seconds: int = seconds) -> str:
+            t.world.wall.now += timedelta(seconds=seconds)
+            return str(t.answer("später", "Elternbeitrag", when="übermorgen")(text))
+
+        t.claude.script.append(answer)
+        assert shown in t.say("das Geld für die Kita schicke ich übermorgen")
+
+
+def test_a_step_and_a_reminder_about_the_same_are_one_matter(home: Any) -> None:
+    for entry, art, changes in (
+        ("Erinnerung: Kostüm", "erledigt", ["Kostüm: done", "Kostüm: done"]),
+        ("Schritt: Kostüm", "erledigt", ["Kostüm: done", "Kostüm: done"]),
+        ("Erinnerung: Kostüm", "fällt weg", ["Kostüm: done"]),
+    ):
+        h = home()
+        h.alarm(9, ANNA, "Kostüm für Mika besorgen", ts(day(2, 6), 9))
+        t = talk(h, Reading("erledigt", None, "das Outfit"), art, entry)
+        said, changed = t.heard("das Outfit hängt im Schrank")
+        assert changed == [] and "\n2 „" not in said, said
+        said, changed = t.heard("ja")
+        assert changed == changes, (entry, art, said)
 
 
 # ---- an answer that is of no use ---------------------------------------------------------------------------------
@@ -234,11 +327,12 @@ BAD: dict[str, str] = {
     "an art that is not in the table": parts(("gelöscht", 2, [], FOOD, None, None)),
     "a piece that is not in the message": parts(("erledigt", 2, [], "das Futter ist da", None, None)),
     "a time that is not in the message": parts(("erledigt", 2, [], FOOD, "morgen", None)),
+    "a taker who contradicts": parts(("übernehmen", 2, [], FOOD, None, "anderer Elternteil")),
+    "a giver who contradicts": parts(("abgeben", 2, [], FOOD, None, "ich")),
+    "too many parts": parts(*[("erledigt", 2, [], FOOD, None, None)] * 7),
     "somebody who is not in the table": parts(("erledigt", 2, [], FOOD, None, "Jonas")),
     "no part": '{"teile": []}',
-    "one bad part of two": parts(
-        ("erledigt", 2, [], "die Dosen", None, None), ("erledigt", 99, [], "besorgt", None, None)
-    ),
+    "two bad parts": parts(("erledigt", 98, [], "die Dosen", None, None), ("erledigt", 99, [], "besorgt", None, None)),
     "another field": parts(("erledigt", 2, [], FOOD, None, None))[:-1] + ', "sql": "x"}',
     "no JSON": "das Katzenfutter",
 }
@@ -246,7 +340,8 @@ BAD: dict[str, str] = {
 
 def test_an_answer_of_no_use_is_refused() -> None:
     sent = request(FOOD, "Katzenfutter")
-    assert brain.read_parts(parts(("erledigt", 2, [], FOOD, None, None)), sent, ["alarm"]) is not None
+    for good in (("erledigt", 2, [], FOOD, None, None), ("abgeben", 2, [], FOOD, None, "anderer Elternteil")):
+        assert brain.read_parts(parts(*[good] * brain.MOST_PARTS), sent, ["alarm"]) is not None
     for name, answer in BAD.items():
         assert brain.read_parts(answer, sent, ["alarm"]) is None, name
 
@@ -254,6 +349,7 @@ def test_an_answer_of_no_use_is_refused() -> None:
 def test_a_kind_of_thing_that_does_not_fit_is_not_understood(home: Any) -> None:
     for art, entry, is_used in (
         ("aufgefüllt", "Kostüm", False),
+        ("aufgebraucht", "Papiertonne", False),
         ("fällt aus", "Kostüm", False),
         ("fällt aus", "Papiertonne", True),
     ):
@@ -297,6 +393,35 @@ def test_a_silent_claude_leaves_the_answer_of_today_and_is_not_asked_a_third_tim
         assert (said, changed) == (today(home(), FED, FOOD), []) and t.claude.reads == 2
 
 
+def test_after_two_lost_second_looks_only_the_first_one_goes_on(home: Any) -> None:
+    lost, more = Failed("net"), (FED, FED)
+    t = Talk(home(), FED, lost, FED, "kein JSON", FED, lost, FED, lost, *more, "kein JSON", FED, "kein JSON")
+    for _ in range(4):
+        t.say(FOOD)
+    assert t.runs == ["verstehen", "zuordnen"] * 4 and t.world.said[-1] == "moss: claude second look off fails=2"
+    assert t.world.health.fails == 0
+    t.say(FOOD)
+    t.world.mono.advance(59)
+    assert t.world.health.looks_paused() and t.runs[8:] == ["verstehen"]
+    t.world.mono.advance(2)
+    t.say(FOOD)
+    assert t.runs[8:] == ["verstehen"] * 2 + ["zuordnen"] and t.world.said[-1] == "moss: claude second look on"
+
+
+def test_a_damaged_list_is_not_sent(home: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    for is_intact, runs in ((True, 2), (False, 1)):
+        t = Talk(home(), FED, Failed("net"))
+        seen: list[int] = []  # damaged only after the first look: else not even that goes out
+
+        def lists_intact(_: Any, t: Talk = t, is_intact: bool = is_intact, seen: list[int] = seen) -> bool:
+            seen.append(len(t.runs))
+            return is_intact or not t.runs
+
+        monkeypatch.setattr(memory, "lists_intact", lists_intact)
+        t.say(FOOD)
+        assert len(t.runs) == runs and 1 in seen
+
+
 def test_a_bare_number_and_a_letter_are_not_sent_again(home: Any) -> None:
     letter = "die Dosen sind besorgt\nder Schrank wackelt"
     for text, runs in (("die 2", 1), ("2", 1), ("die 2 Dosen sind besorgt", 2), (letter, 1)):
@@ -314,11 +439,12 @@ def test_only_five_intents_are_looked_at_again_and_nothing_without_the_release(h
     first_fails = Talk(home(), Failed("net"))
     first_fails.say(FOOD)
     good = brain.Understanding(brain.NoReminder(), EVENING, "asked", intent="unklar", began=100.0)
-    for released in (True, False):
-        engine = make_engine(ScriptedClaude(), released=released).engine
-        assert brain.may_assign(good, engine) is released
+    for released, assigns in ((True, True), (True, False), (False, True)):  # one release does not stand for the other
+        engine = make_engine(ScriptedClaude(), released=released, assigns=assigns).engine
+        both = released and assigns
+        assert brain.may_assign(good, engine) is both
         again = [i for i in (*INTENTS, None) if brain.may_assign(replace(good, intent=i), engine)]
-        assert again == (["erledigt", "streichen", "übergeben", "verschieben", "unklar"] if released else [])
+        assert again == (["erledigt", "streichen", "übergeben", "verschieben", "unklar"] if both else [])
     assert first_fails.claude.reads == 1  # no list after a first look without an answer
 
 
@@ -384,6 +510,62 @@ def listed(h: Home, who: int = ANNA, text: str = FOOD) -> list[str]:
     return t.texts[1:]
 
 
+HERS = """
+Erinnerung: Fotos abholen
+Erinnerung: Zeitung abbestellen
+Schritt: Blumen bestellen (Geburtstag von VERWANDTE_1), offen, von niemandem übernommen
+Schritt: Einladungen verteilen (Kindergeburtstag KIND_1), offen, übernommen von dir
+Schritt: Kuchen bestellen (Kindergeburtstag KIND_1), offen, von niemandem übernommen
+Schritt: Turnhalle anfragen (Kindergeburtstag KIND_1), offen, übernommen von ELTERNTEIL_1
+Vorrat: Katzenfutter
+Schritt: Bücher zurückgeben (Ausflug in die Bücherei), überfällig, von beiden Eltern übernommen, Montag, 01.02.2027
+Erinnerung: Schuhe für KIND_1 kaufen, zuletzt genannt um 17:00 Uhr, Dienstag, 02.02.2027
+Regelmäßig: Papiertonne rausstellen, zuletzt genannt, Mittwoch, 03.02.2027
+Schritt: Kostüm für KIND_1 besorgen (Fasching in der Kita), offen, übernommen von dir, Mittwoch, 03.02.2027
+Erinnerung: Elternbeitrag überweisen, Donnerstag, 04.02.2027
+Erinnerung: Handschuhe für KIND_2 kaufen, Donnerstag, 04.02.2027
+Schritt: Kuchen für das Buffet backen (Fasching in der Kita), offen, von niemandem übernommen, Donnerstag, 04.02.2027
+Schritt: Reisepass beantragen (Urlaub am Meer), wartet, von niemandem übernommen, Donnerstag, 25.02.2027
+Schritt: Geschenk für Oma kaufen (Besuch bei Oma), offen, Montag, 22.03.2027
+Schritt: UNBEKANNT_1 planen (Ausflug an den See), offen, von niemandem übernommen, Donnerstag, 08.04.2027
+Schritt: Tischdecke waschen, offen, von niemandem übernommen, Montag, 03.05.2027
+"""
+HIS = """
+Schritt: Kostüm für KIND_1 besorgen (Fasching in der Kita), offen, übernommen von ELTERNTEIL_1, Mittwoch, 03.02.2027
+Schritt: Turnhalle anfragen (Kindergeburtstag KIND_1), offen, übernommen von dir
+"""
+
+
+def test_what_claude_reads_of_the_household_of_the_release() -> None:
+    """Line by line: nothing private, about health or with an age, and no day that is hidden, not even the second day of
+    a birthday. The release is bound to this."""
+    with assign_probe.household() as made:
+        sent = []
+        for member in (made.writer, made.other):
+            _, (names, _), some, hidden = chat_match.for_claude(made.conn, member, made.now)
+            body = brain.match_bytes(assign_probe.MESSAGE, some, hidden, names, assign_probe.NOW.date())
+            sent.append(list(json.loads(json.loads(body)["messages"][0]["content"])["Texte"].values()))
+    assert sent[0] == ["das UNBEKANNT_1 für KIND_1 sitzt und Katzenfutter ist da", *HERS.strip().splitlines()]
+    assert set(HIS.strip().splitlines()) <= {*sent[1]} and not any("Elternbeitrag" in one for one in sent[1])
+
+
+def test_the_hash_of_the_release_follows_the_rules_of_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = assign_probe.request_hash()
+    assert assign_probe.request_hash() == before
+    for where, name, other in (
+        (chat_match, "_tells_an_age", lambda text: False),
+        (chat_match, "_who_has", lambda desk, step: ""),
+        (chat_match, "_hidden", lambda *a: ()),
+        (chat_match.thinking, "birthday_days", lambda *a: []),
+        (chat_match.thinking, "is_about_a_present", lambda read: False),
+        (brain, "MOST_LISTED", 5),
+        (brain, "mended", lambda sent: sent),
+    ):
+        with monkeypatch.context() as m:
+            m.setattr(where, name, other)
+            assert assign_probe.request_hash() != before, name
+
+
 def test_the_reminders_of_the_other_parent_are_not_in_it(home: Any) -> None:
     assert any("Elternbeitrag" in one for one in listed(home()))
     assert not any("TÜV" in one or "Auto" in one for one in listed(home()))
@@ -428,10 +610,21 @@ def test_amounts_reasons_and_ages_stay_here(home: Any) -> None:
         assert word not in sent, word
 
 
+def test_a_reminder_that_is_left_out_moves_no_number(home: Any) -> None:
+    """The places of the list and the things of moss are counted apart: one left out may not shift the others."""
+    for text in ("Kerzen kaufen, Mika wird sechs", "Kerzen kaufen"):
+        h = home()
+        h.alarm(0, ANNA, text, ts(day(2, 3), 9))
+        t = talk(h, FED, "aufgefüllt", "Vorrat: Katzenfutter")
+        assert "Katzenfutter" in t.say(FOOD)
+        assert t.heard("ja")[1] == ["stock: 2-02-02"]
+
+
 def test_an_age_stands_neither_in_a_text_nor_in_a_title(home: Any) -> None:
     in_a_word = "Mikas sechster Geburtstag"  # with a number the filter would keep it out as well
     ages = ("Oma wird siebzig", "Feier für 6 Jahre", "Mika ist sechs geworden", "Mikas 6. Geburtstag", in_a_word)
-    for text in (*ages, "Oma wird abgeholt", "6 Kisten holen"):
+    ages += ("Kurs für 5-jährige", "Mika ist jetzt fünf", "Zum 6. von Mika singen")
+    for text in (*ages, "Oma wird abgeholt", "6 Kisten holen", "Es sind 5 Kisten"):
         h = home()
         h.alarm(9, ANNA, text, ts(day(2, 11), 9))
         h.plan(text, day(2, 12), Step("Girlande aufhängen", day(2, 11), False, "open"))
@@ -480,7 +673,11 @@ def test_a_hidden_day_is_not_told_by_weekday_distance_or_place(home: Any) -> Non
 
 
 def test_a_word_for_a_day_in_a_step_with_a_hidden_day_keeps_it_out(home: Any) -> None:
-    for text, is_there in (("Samstag Girlande aufhängen", False), ("Bunte Girlande aufhängen", True)):
+    telling = ("Samstag", "Am vierzehnten", "Am Vortag", "Für Sa", "Zum Sommeranfang")
+    for text, is_there in (
+        *((f"{one} Girlande aufhängen", False) for one in telling),
+        ("Bunte Girlande aufhängen", True),
+    ):
         h = home()
         h.plan("Geburtstag Mika", day(3, 14), Step(text, day(3, 13), False, "open"))
         assert any("Girlande" in one for one in listed(h)) is is_there
@@ -504,6 +701,9 @@ def test_what_was_hidden_when_a_plan_was_made_stays_hidden(home: Any) -> None:
             )
         sent = listed(h, text="das Picknick sitzt schon")
         assert any("Picknick" in one for one in sent) is not is_marked
+        t = Talk(h, FED, parts(("unklar", None, [], "sitzt schon", None, None)))
+        t.say("das Picknick sitzt schon")
+        assert ("Picknick" in t.texts[0]) is not is_marked  # nor in the message
 
 
 BORN = person("Mika", "Kind", born=date(2021, 3, 14))
@@ -544,6 +744,16 @@ def test_what_moss_has_named_last_is_marked(home: Any) -> None:
     h.conn.execute("DELETE FROM receipt")
     h.conn.execute("DELETE FROM reminder WHERE id = 1")
     assert not any("Uhr" in one for one in listed(h))
+
+
+def test_the_time_of_a_text_is_told_only_on_its_day(home: Any) -> None:
+    for minutes, is_told in ((5, True), (20, False)):
+        h = home()
+        h.now = h.now.replace(hour=23, minute=45)
+        h.last("reminder", 1)
+        h.now += timedelta(minutes=minutes)
+        [line] = [one for one in listed(h) if "Schuhe" in one]
+        assert "zuletzt genannt" in line and ("Uhr" in line) is is_told, line
 
 
 def test_the_list_ends_after_thirty(home: Any) -> None:
@@ -676,6 +886,16 @@ def test_the_instruction_the_schema_and_the_code_name_the_same() -> None:
     row = zuordnen.SCHEMA["properties"]["teile"]["items"]["properties"]  # type: ignore[index]
     assert set(row["art"]["enum"]) == set(brain.ARTS) == set(re.findall(r"^- ([^:\n]+): ", zuordnen.SYSTEM, re.M))
     assert row["wer"]["enum"] == [*brain.WHO, None] and len(brain.ARTS) == 15
+
+
+def test_the_instruction_names_the_things_a_word_does_not_fit() -> None:
+    labels = {"Schritt": "step", "Erinnerung": "alarm", "Vorrat": "stock", "Regelmäßig": "rhythm"}
+    [sentence] = re.findall(r"^Einige gibt es nicht bei jeder Sache: (.+)\.$", zuordnen.SYSTEM, re.M)
+    told = {
+        art.strip(): {kind for label, kind in labels.items() if label in things}
+        for art, things in re.findall(r"([\w ]+?) nur bei (.+?)(?=, [\w ]+ nur bei |$)", sentence)
+    }
+    assert told == {art: set(kinds) for art, kinds in brain.ARTS.items() if kinds and len(kinds) < 4}
 
 
 def test_every_example_is_an_answer_the_code_can_use() -> None:

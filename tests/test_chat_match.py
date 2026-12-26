@@ -223,7 +223,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
     ),
     "ordered, with the day it comes": (
         ("Kostüm ist bestellt, kommt Freitag", ["Kostüm: 02-05"], "Am Fr 05.02. frage ich nach."),
-        ("Kostüm ist bestellt, Größe war falsch", [], "Wartest du bei"),
+        ("Kostüm ist bestellt, Größe war falsch", [], "bestellt? Dann frage ich erst am Do 04.02. nach."),
     ),
     "ordered, reminder to buy": (
         ("Schuhe sind bestellt", ["Schuhe: done"], "am Di 09.02. um 17:00 Uhr fragen, ob es da ist? ja oder nein"),
@@ -290,7 +290,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("Papiertonne brauchen wir morgen nicht", [], ""),
     ),
     "dropped, stock": (
-        ("Katzenfutter brauchen wir nicht mehr", [], "ganz vergessen? ja oder nein"),
+        ("Katzenfutter brauchen wir nicht mehr", [], "ganz vergessen? Zurückholen kann ich ihn dann nicht."),
         ("wir haben kein Katzenfutter mehr", ["stock: 3-02-02"], "ist aufgebraucht."),
     ),
     "two matters": (
@@ -463,7 +463,14 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         "ok",
         [],
     ),
-    "a change, tomorrow": (after("changed"), "mach ich morgen", [], "auf Mi 03.02. verschieben?", "danke dir", []),
+    "a change, tomorrow": (
+        after("changed"),
+        "mach ich morgen",
+        [],
+        "auf Mi 03.02. um 17:00 Uhr verschieben?",
+        "danke dir",
+        [],
+    ),
     "nothing waits": (nobody, "erledigt", [], "Es wartet gerade nichts", "ok", []),
     "a time was asked": (after("time"), "mach ich morgen", [], "", "danke", []),
 }

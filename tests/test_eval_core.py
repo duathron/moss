@@ -24,9 +24,10 @@ from typing import Any
 
 import netguard
 import pytest
-from llm_world import ScriptedClaude, door_for, filtered
+from llm_world import FakeClock, ScriptedClaude, door_for, filtered
+from release_world import assign_part, valid_artifact
 
-from moss import claude, release
+from moss import assign_probe, claude, release
 from moss.brain import Ask, Help, NoReminder, Offer, PauseHint, Reading, request_hash
 from moss.claude import Failed
 from moss.scheduler import TZ
@@ -1557,7 +1558,7 @@ def test_r8_5_the_judge_hash_covers_the_git_reader_too(
     expected = hashlib.sha256(
         b"".join(
             (SCRIPTS / f"{name}.py").read_bytes() + b"\0"
-            for name in ("eval_core", "eval_git", "eval_llm", "filter_case")
+            for name in ("eval_core", "eval_git", "eval_llm", "filter_case", "assign_case")
         )
     ).hexdigest()
     assert runner.judge_sha256() == expected
@@ -1688,3 +1689,108 @@ def test_r10_7_a_short_write_of_the_head_leaves_no_file_no_temp_and_no_open_desc
         with pytest.raises(core.OutError):
             core.Ledger.open(private / "a.ledger", bind(core))
     assert list(private.iterdir()) == [] and open_fds() - before == set()
+
+
+# ---- the second look: `--assign` -------------------------------------------------------------------------------------
+
+
+class SecondLook(ScriptedClaude):
+    """A Claude that answers both looks at the sentences from `start` on as they should be, but for `odd`: the number
+    of a sentence and what comes instead of an answer to its second look."""
+
+    def __init__(self, start: int = 0, odd: dict[int, Any] | None = None, cost: float = 0.0) -> None:
+        super().__init__(cost=cost, mono=FakeClock(0.0))
+        self.at = start - 1
+        self.odd = odd or {}
+
+    def send(self, body: bytes, deadline: float, most: int = 2) -> Any:
+        texts = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]
+        if len(texts) == 1:
+            self.at += 1
+            self.script = [Reading("erledigt", None, texts["1"].split()[1])]
+        else:
+            case = sys.modules["assign_case"].CASES[self.at]
+            keys = [one.replace("Mika", "KIND_").replace("Ben", "KIND_").split("KIND_")[0] for one in case.things]
+            places = [int(n) for n, one in texts.items() if n != "1" and any(f": {key}" in one for key in keys)]
+            part = {"art": case.arts[0], "ziel": None, "auswahl": []} if places else {"art": "unklar", "ziel": None}
+            part |= {"auswahl": places} if len(places) != 1 else {"ziel": places[0]}
+            who = "anderer Elternteil" if part["art"] == "abgeben" else None
+            part |= {"stelle": texts["1"], "zeit": case.when, "wer": who}
+            self.script = [self.odd.get(self.at, json.dumps({"teile": [part]}, ensure_ascii=False))]
+        return super().send(body, deadline, most)
+
+
+def assign(runner: ModuleType, tmp: Path, fake: Any, *extra: str, **over: Any) -> tuple[int, Path]:
+    """One run over a finished artifact beside it."""
+    d = deps(runner, tmp)
+    fake_door = lambda key_file, day: door_for(fake, fake.mono, lambda: day)  # noqa: E731
+    old, new = tmp / "out" / "old.json", tmp / "out" / "new.json"
+    new.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    good = {"prompt_hash": request_hash(), "judge_sha256": d.judge_at_import, "set_sha256": d.set_sha256}
+    old.write_text(json.dumps(valid_artifact("b" * 64, **(good | over))))
+    argv = ["--key", "no key file", "--assign", str(old), "--out", str(new), *extra]
+    clock = fake.mono if fake.cost else Clock()
+    return runner.main(argv, deps(runner, tmp, open_door=fake_door, clock=clock)), new
+
+
+def test_the_second_look_is_measured_and_only_its_new_artifact_releases_it(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(claude, "MAX_REQUESTS", 100)
+    wrong = json.dumps(
+        {"teile": [{"art": "erledigt", "ziel": 2, "auswahl": [], "stelle": "der", "zeit": None, "wer": None}]}
+    )
+    monkeypatch.setattr(release, "SET_SHA256", deps(runner, tmp_path).set_sha256)
+    for name, odd, right, bound in (
+        ("good", {}, 20, True),
+        ("one of the last ten has a target", {20: wrong}, 20, False),
+        ("one of the last ten was lost", {21: Failed("net")}, 20, False),
+        ("one of the others has another target", {13: wrong.replace("der", "beim")}, 19, True),
+    ):
+        folder = tmp_path / name.replace(" ", "-")
+        fake = SecondLook(odd=odd)
+        code, new = assign(runner, folder, fake)
+        said = capsys.readouterr().out
+        assert code == 0 and said.startswith("eval: assign costs at most usd=5.05\n"), said
+        art = json.loads(new.read_bytes())
+        assert (art["zuordnen"]["right"], fake.reads) == (right, 60), (name, art["zuordnen"], said)
+        got = release.check(new.read_bytes(), claude.MODEL, request_hash(), "b" * 64)
+        assert isinstance(got, release.Release) and (got.household == assign_probe.request_hash()) is bound, name
+        assert "Schrank" not in said and ("verdict pass" in said) is bound
+        assert assign(runner, folder, SecondLook())[0] == 0 and "nobody was asked" in capsys.readouterr().out
+
+
+def test_the_second_look_goes_on_after_the_limit_of_a_day_and_counts_what_took_too_long(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(claude, "MAX_REQUESTS", 21)
+    code, new = assign(runner, tmp_path, SecondLook())
+    assert code == 2 and not new.exists()
+    assert "kept 10 of 30\neval: abort limit" in capsys.readouterr().err
+    monkeypatch.setattr(claude, "MAX_REQUESTS", 60)
+    slow = SecondLook(start=10, cost=9.0)
+    code, new = assign(runner, tmp_path, slow)
+    part = json.loads(new.read_bytes())["zuordnen"]
+    assert code == 0 and slow.reads == 40 and "resumed 10 of 30" in capsys.readouterr().out
+    assert (part["right"], part["late"], part["none_asked"]) == (20, 0, 10) and part["max_ms"] >= 18_000
+    late = SecondLook(cost=17.5)
+    part = json.loads(assign(runner, tmp_path / "late", late)[1].read_bytes())["zuordnen"]
+    assert (part["late"], part["none_asked"], late.reads) == (30, 0, 30) and not release.assign_ok(part)
+
+
+def test_the_second_look_needs_a_good_run_over_the_same_state(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for n, (over, extra, word) in enumerate(
+        (
+            ({"src_sha256": "f" * 64}, (), "abort other_state"),
+            ({"set_sha256": "f" * 64}, (), "abort other_state"),
+            ({"verdict": "fail"}, (), "abort verdict"),
+            ({"zuordnen": assign_part()}, (), "output refused"),
+            ({}, ("--set", "x"), "bad arguments"),
+        )
+    ):
+        fake = SecondLook()
+        code, new = assign(runner, tmp_path / str(n), fake, *extra, **over)
+        assert code == 2 and not new.exists() and fake.reads == 0
+        assert word in capsys.readouterr().err, over

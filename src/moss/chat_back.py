@@ -7,7 +7,7 @@ import sqlite3
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
-from moss import chat_facts, chat_plans, confirm, keep, memory, state, store
+from moss import chat_facts, chat_plans, confirm, keep, memory, receipt, state, store
 from moss.cli_text import CROSSED_TEXT, NOTHING_BACK_TEXT, quote
 from moss.scheduler import TZ
 
@@ -27,7 +27,11 @@ def claim(
     if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
         noted = chat_plans.answered_at(member_id)
         if changed is None:
-            return None if noted is not None or chat_plans.has_plan(member_id) else NOTHING_BACK_TEXT
+            if noted is not None:
+                return None
+            last = receipt.last_text(conn, member_id, now, knew)
+            is_again = last is not None and last.kind == "back"  # "zurück" a second time is not about the plan
+            return NOTHING_BACK_TEXT if is_again or not chat_plans.has_plan(member_id) else None
         if noted is not None and noted > changed:
             return None
     elif changed is None or not is_free or state.normalize(text) not in _WRONG | _WRONG_TOO:
@@ -62,19 +66,24 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: 
         return f"{what} hat sich inzwischen geändert, ich lasse es so."
     if was.action == "move" and was.old_on is not None:
         waits = "" if was.old_until is None else f" und wartet bis {chat_plans.day_words(was.old_until, today)}"
-        return f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}."
+        return ended(f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}")
     if was.action == "assign":
-        return f"{name} {_whose(conn, member_id, was)}."
+        return ended(f"{name} {_whose(conn, member_id, was)}")
     if was.action == "wait":
         if was.old_until is None:
             return f"{name} wartet nicht mehr."
-        return f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}."
+        return ended(f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}")
     if was.action == "later":
         return f"{name} ist wieder offen, die neue Erinnerung entfällt."
     if was.action in ("stock", "said"):
         return f"Bei {name} gilt wieder, was vorher da war."
     waited = " Dass es auf etwas gewartet hat, weiß ich nicht mehr." if one.had_wait else ""
     return f"{name} ist wieder offen.{waited}"
+
+
+def ended(sentence: str) -> str:
+    """With one full stop: a day may bring its own ("auf Mo 01.02.")."""
+    return sentence if sentence.endswith(".") else f"{sentence}."
 
 
 def _whose(conn: sqlite3.Connection, member_id: int, was: memory.Undo) -> str:

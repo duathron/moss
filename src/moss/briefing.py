@@ -185,9 +185,22 @@ def _who(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> s
     return f"{who}, {to.replace('der andere', 'dem anderen')} angeboten"
 
 
+def waits_for(item: Item, today: date) -> str:
+    """Behind a deadline that waits for somebody, and in the question about a step that rests."""
+    if item.wait is None:
+        return ""
+    if item.wait.reason is None:
+        return f", wartet bis {chat_plans.day_words(item.wait.until, today)}"
+    return f", wartet auf {quote(item.wait.reason)}"
+
+
 def _child(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
     found = None if item.child is None else memory.entry(conn, member_id, item.child)
     return "ohne Kind" if found is None else quote(memory.label(found.content))
+
+
+def _whose(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
+    return _who(conn, member_id, item, today) + waits_for(item, today)
 
 
 def _step(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
@@ -277,9 +290,9 @@ def daily_text(
     for item in items:
         if item.block == "overdue":
             since = _since(conn, member_id, item, today)
-            lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_who(conn, member_id, item, today)}")
+            lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_whose(conn, member_id, item, today)}")
         elif item.block == "today":
-            lines.append(f"Fällig: {_step(conn, member_id, item)}, {_who(conn, member_id, item, today)}")
+            lines.append(f"Fällig: {_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}")
     lines += [f"Termin: {_of_the_morning(found, today)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
@@ -307,7 +320,7 @@ def followup_text(conn: sqlite3.Connection, member_id: int, items: Sequence[Item
     to = "Montag" if today.isoweekday() == 5 else "Freitag"
     number = items[0].number
     move = f"erledigt {number}. Oder schreib mir einen neuen Tag: verschiebe {number} auf {to}."
-    lines = [_step(conn, member_id, item) for item in items]
+    lines = [_step(conn, member_id, item) + waits_for(item, today) for item in items]
     if len(lines) == 1:
         return f"Heute noch offen: {lines[0]}. Antworte: {move}"
     return "\n".join(["Heute noch offen:", *lines, f"Antworte zum Beispiel: {move}"])
@@ -348,12 +361,26 @@ def _week_lines(
     lines: list[tuple[date, time, str]] = []
     for item in items:
         if item.block == "week" and item.kind == "step":
-            text = f"{_step(conn, member_id, item)}, {_who(conn, member_id, item, today)}"
+            text = f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
             lines.append((item.on or today, time.min, text))
         elif item.block == "week":
             lines.append((item.on or today, time.min, quote(item.text)))
     lines += [(*_by_time(entry), _clock(entry, today)) for entry in found]
     return [f"{chat_plans.day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
+
+
+def _monday_lines(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date) -> list[str]:
+    """What is due on the day after this week: one line, or one for each under a heading."""
+    if not items:
+        return []
+    lines = [
+        f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
+        if item.kind == "step"
+        else f"{quote(item.text)} bestellen"
+        for item in items
+    ]
+    heading = f"Schon für Montag, {items[0].on:%d.%m.}:"
+    return [f"{heading} {lines[0]}"] if len(lines) == 1 else [heading, *lines]
 
 
 def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, today: date) -> tuple[list[str], str]:
@@ -434,9 +461,12 @@ def weekly_text(
         return _proposal_line(conn, member_id, item, today)
 
     still = [
-        f"{step(i)}, {_since(conn, member_id, i, today)}, {_who(conn, member_id, i, today)}" for i in of("overdue")
+        f"{step(i)}, {_since(conn, member_id, i, today)}, {_whose(conn, member_id, i, today)}" for i in of("overdue")
     ]
-    still += [f"{step(i)}, heute, {_who(conn, member_id, i, today)}" for i in of("today")]
+    still += [f"{step(i)}, heute, {_whose(conn, member_id, i, today)}" for i in of("today")]
+    unowned = [
+        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{waits_for(i, today)}" for i in of("unowned")
+    ]
     new = of("new")
     parts = "einer Nachricht" if len(new) == 1 else f"{len(new)} Nachrichten"
     more = [f"{i.number} {quote(i.text)}" for i in of("more")]
@@ -447,7 +477,8 @@ def weekly_text(
     named = [
         ("Noch offen:", still),
         ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today)),
-        ("Wer übernimmt das?", [f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}" for i in of("unowned")]),
+        ("", _monday_lines(conn, member_id, of("monday"), today)),
+        ("Wer übernimmt das?", unowned),
         ("Vorrat:", [_stock(i, today) for i in of("stock")]),
         *(("", [block]) for block in extra),
         ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),

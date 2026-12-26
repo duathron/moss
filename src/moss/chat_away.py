@@ -252,7 +252,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
     reads = None if other is None else _reads_on(conn, other, first, last, now)
     late = 0
     for item, plan, put_off in open_steps(conn, member_id, today, last):
-        due, name = put_off.due_on, briefing._step(conn, member_id, item)
+        due, name = item.on or put_off.due_on, briefing._step(conn, member_id, item)
         dated = _dated(name, item, today)
         is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
         is_own = other is None or item.owner == "member" or is_private
@@ -262,7 +262,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
         if not is_own:
             found.shared.append(dated)
             continue
-        after = day_at_home(conn, member_id, last + timedelta(days=1), due, latest_day(plan, due))
+        after = day_at_home(conn, member_id, last + timedelta(days=1), due, latest_day(plan, put_off.due_on))
         if not item.fixed and after is not None:
             found.waits.setdefault(after, []).append(name)
             found.moves.append(replace(put_off, new_on=after))
@@ -276,7 +276,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
             found.not_read.append(dated)
         else:
             (found.deadlines if item.fixed else found.too_late).append(dated)
-            found.offers.append(Give(item.number, due, bool(item.fixed), put_off.target_on, other))
+            found.offers.append(Give(item.number, put_off.due_on, bool(item.fixed), put_off.target_on, other))
     return replace(found, late=late)
 
 

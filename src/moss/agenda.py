@@ -376,7 +376,7 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
             continue
         elif item.owner == "open" and now < item.on.toordinal() <= now + UNOWNED_DAYS:
             unowned.append(replace(item, block="unowned"))
-        elif item.owner != "open" and item.on.toordinal() == end + 1:
+        elif item.on.toordinal() == end + 1:
             monday.append(replace(item, block="monday"))
     for rhythm, _, item in _rhythms(conn, member_id, day):
         for term in _terms(rhythm, now + 1, end):

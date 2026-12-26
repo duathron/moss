@@ -52,7 +52,7 @@ def thoughts(live: Live, member: int) -> list[str]:
 @pytest.mark.parametrize(
     ("text", "answers", "hint", "not_this"),
     [
-        ("Turnbeutel flicken", None, "", "ok danke"),
+        ("Turnbeutel flicken", None, "", "ok danke|haha|wie schön"),
         ("Zeckenimpfung für Mika", (), "", "ist die Zeckenimpfung für Mika"),  # health: Claude is not asked
         ("der Kühlschrank macht komische Geräusche", (Failed("limit"),), "", "der Kühlschrank und die"),
         ("meine Schwester heiratet im Juni", (UNCLEAR,), "plane Hochzeit am …\n", "meine Schwester hat geheiratet"),
@@ -66,7 +66,8 @@ def test_what_nobody_understood_becomes_a_thought_of_its_writer(
         return None if answers is None else ScriptedClaude(*answers)
 
     before = dump(live.w.conn)
-    assert KEEP_TEXT not in say(live, not_this, claude=claude())
+    for other in not_this.split("|"):
+        assert KEEP_TEXT not in say(live, other, claude=claude())
     assert dump(live.w.conn) == before
 
     asked = claude()
@@ -118,6 +119,18 @@ def test_a_lapsed_offer_is_told_once(live: Live, asked: str, rounds: tuple[str, 
     assert dump(live.w.conn) == before
 
 
+def test_an_ok_that_comes_too_late_has_had_its_answer(live: Live) -> None:
+    live.go("02-09 06:45")
+    say(live, "Erinnere mich am Freitag um 8 Uhr an das Bastelgeld", "02-09 12:00")
+    assert "Gespeichert" not in say(live, "ok", "02-09 12:11")
+    live.go("02-09 12:12", "02-10 06:45")
+    assert not any("Bastelgeld" in text for _, _, text in live.sent) and live.w.reminders() == []
+
+    say(live, "Erinnere mich am Freitag um 8 Uhr an das Bastelgeld", "02-10 12:00")  # nobody has answered this one
+    live.go("02-10 12:11")
+    assert live.to(M1, LAPSED) == ["02-10 12:11"]
+
+
 def test_a_lapsed_offer_waits_for_a_pause_and_for_another_question(live: Live) -> None:
     live.go("02-09 06:45")
     say(live, "Pause", "02-09 12:00")  # two hours
@@ -145,6 +158,8 @@ def test_what_is_open_after_the_day_of_a_plan_is_told_once_to_each_parent(live: 
     number = active(conn, plan("Fasching in der Kita", target_on=d("02-09"), steps=steps))
     active(conn, plan("Umzug im Dorf", target_on=d("02-10"), steps=steps))  # its day is not over
     conn.execute("UPDATE step SET status = 'done' WHERE entry_id = ? AND text = 'Kostüm nähen'", (number,))
+    secret = plan("Abend zu zweit", target_on=d("02-07"), steps=(step("Tisch bestellen", due_on=d("02-07")),))
+    active(conn, secret, private=True)
     guessed = plan("Sommerfest im Garten", target_on=d("02-09"), target_fixed=False, steps=steps)
     active(conn, guessed)
     for when in ("02-09 06:45", "02-10 06:45", "02-10 06:46"):
@@ -153,9 +168,13 @@ def test_what_is_open_after_the_day_of_a_plan_is_told_once_to_each_parent(live: 
     first = conn_step(live, number)
     said = f"{PARTY} gestern. Offen ist noch: {first} „Bastelgeld mitgeben“. Ist alles erledigt, schreib: Fasching ist"
     for member in (M1, M2):
-        [text] = [text for who, _, text in live.sent if who == member and "Offen ist noch" in text]
+        [text] = [text for who, _, text in live.sent if who == member and PARTY in text]
         assert said in text and f"Nicht mehr nötig: streiche {first}" in text
         assert "Umzug im Dorf“ war" not in text and "Sommerfest im Garten“ war" not in text
+    # its first morning is the one of the 9th, and only its own parent hears of it
+    found = [(who, when, text) for who, when, text in live.sent if "Tisch bestellen" in text and "war am" in text]
+    assert [(who, when) for who, when, _ in found] == [(M1, "02-09 06:45")]
+    assert "„Abend zu zweit“ war am So 07.02. Offen ist noch: " in found[0][2]
     live.go("02-11 06:45")
     assert [when for _, when, text in live.sent if PARTY in text] == ["02-10 06:45"] * 2
 
@@ -187,5 +206,5 @@ def test_the_other_parent_is_greeted_once_and_again_after_a_failed_send(live: Li
     live.restart()
     live.go("02-10 08:00", "02-11 06:45", "02-12 06:45")
     assert len(live.to(M2, "Hallo!")) == 1 and live.to(M1, "Hallo!") == []
-    assert [text for who, _, text in live.sent if who == M2][0] == chat_over.WELCOME_TEXT + chat_over.GREETING_TEXT
+    assert [text for who, _, text in live.sent if who == M2][0] == chat_over.GREETING_TEXT
     assert not chat_plans.has_asked(M2)

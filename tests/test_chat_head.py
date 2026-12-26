@@ -18,7 +18,7 @@ from test_chat_plans_think import HEALTHY, Chat, open_plans, started
 from test_notify import Live
 from thinking_store import Fake, answer, content, family_store, link, put_in_place, stored
 
-from moss import chat, chat_head, chat_plans, keep, memory, scheduler, store
+from moss import chat, chat_head, chat_over, chat_plans, keep, memory, scheduler, store
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -357,7 +357,8 @@ def test_the_commands_for_a_thought(w: World) -> None:
 
 def test_a_number_that_only_counts_something_is_no_thought(w: World) -> None:
     assert thought(w.conn) == 1
-    say_unknown(w, "behalte 1 Stück Kuchen")
+    assert say_plain(w, "behalte 1 Stück Kuchen").endswith(chat_over.KEEP_TEXT)
+    say(w, "nein")
     assert say_plain(w, "plane 1 Woche Ostsee am 3.7.").startswith(chat_plans.BY_MYSELF)
     for tail in (
         "nächste Woche",

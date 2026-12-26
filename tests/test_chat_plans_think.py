@@ -525,6 +525,8 @@ def test_zurueck_takes_the_last_answer_away(say: Chat, claude: Fake) -> None:
 def test_t30_free_answers_end_after_ten_minutes(say: Chat, claude: Fake, delay: int, is_answer: bool) -> None:
     number = started(say, claude)
     assert say("Zu Hause mit acht Kindern", delay=delay).startswith("Notiert für") is is_answer
+    if not is_answer:
+        say("nein", delay=delay)  # to the thought that is offered now
     assert say(f"antwort {number}: Zu Hause", delay=delay).startswith("Notiert für")
     assert say("b: 8", delay=delay).startswith("Notiert für")
 

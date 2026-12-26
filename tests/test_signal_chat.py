@@ -380,8 +380,9 @@ def test_the_real_start_a_reminder_from_the_sentence_to_the_receipt(home: Path, 
         return bridge.sent
 
     first = chat("02-02 12:00", (STRANGER, SENTENCE, 1), (MIKA, SENTENCE, 1), (MIKA, "ja", 60))
-    assert [to for to, _ in first] == [[MIKA], [MIKA]]
-    assert "Richtig? Antworte ja oder nein." in first[0][1] and SAVED in first[1][1]
+    assert [to for to, _ in first] == [[MIKA]] * 3
+    assert first[0][1].startswith("Hallo!") and "Richtig? Antworte ja oder nein." in first[1][1]
+    assert SAVED in first[2][1]
     second = chat("02-03 15:00", (MIKA, "erledigt", 60))
     assert second == [([MIKA], "Erinnerung: den Zahnarzt"), ([MIKA], "Erledigt: „den Zahnarzt“. Danke.")]
     conn = sqlite3.connect(path)

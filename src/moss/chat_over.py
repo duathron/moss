@@ -15,7 +15,7 @@ from moss import chat_back, chat_facts, chat_plans, confirm, keep, matching, mem
 from moss.briefing import Line, Part
 from moss.chat_plans import day_words, key
 from moss.cli_text import WELCOME_TEXT, quote
-from moss.memory import Gathered, Plan
+from moss.memory import Fact, Gathered, Plan
 from moss.scheduler import TZ
 
 MOST_CHARS: Final = 200  # of a thought
@@ -30,11 +30,11 @@ LAPSED_TEXT: Final = "{what} ({when}) habe ich nicht gespeichert, dein Ja fehlte
 AGAIN_TEXT: Final = "Soll ich doch, schreib es mir noch einmal."
 TOO_LATE_TEXT: Final = "Der Zeitpunkt ist inzwischen vorbei."
 OVER_TEXT: Final = (
-    "{title} war {when}. Offen ist noch: {steps}. Ist alles erledigt, schreib: {name} ist erledigt. "
+    "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {name} ist erledigt. "
     "Nicht mehr nötig: streiche {number}"
 )
 GREETING_TEXT: Final = (
-    "Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen Blick auf die Woche. "
+    f"{WELCOME_TEXT}Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen Blick auf die Woche. "
     "Schreib mir einfach, woran ich denken soll. Neues gilt erst nach deinem Ja. Mehr zeigt: Hilfe"
 )
 
@@ -51,10 +51,11 @@ def _day(at: int) -> date:
 
 # Nouns of small talk. Alone they are nothing to remember.
 _SMALL_TALK: Final = _set(
-    """ahnung wetter lust mal stress quatsch mist unsinn problem probleme idee ideen spaß glück zeit weg gruß grüße
+    """frage fragen
+    ahnung wetter lust mal stress quatsch mist unsinn problem probleme idee ideen spaß glück zeit weg gruß grüße
     dank gott ruhe tag tage abend nacht morgen mittag wochenende gute guten gut gutes super laut schatz mensch leute
     witz ernst fall sinn art stimmung laune feierabend pech himmel hilfe test moment sekunde minute stunde liebe lieb
-    recht schuld scherz blödsinn kram zeug hause wahnsinn hammer klasse spitze beste besten bester"""
+    recht schuld scherz blödsinn kram zeug hause pause wahnsinn hammer klasse spitze beste besten bester"""
 )
 _HELPERS: Final = _set("haben sein werden können müssen sollen wollen dürfen mögen sagen meinen wissen vergessen")
 # With one of them at its end a sentence has only begun.
@@ -69,7 +70,9 @@ _VERB_FIRST: Final = re.compile(  # a question without its mark, in the form of 
     r" (?:ich|wir|er|sie|es|man|die|der|das|euch)\b)"
 )
 _IS_DONE: Final = _set("ist sind hab habe haben")
-_WAS: Final = _set("geheiratet umgezogen")
+# "das Essen war lecker", "danke für das Bild": said to be said. It is over by Sunday.
+_PASSING: Final = _set("war waren hatte hatten danke gerade gleich jetzt geheiratet umgezogen")
+_NEWS_FIRST: Final = _set("bin komme stehe sitze fahre so")  # "stehe im Stau", "so viel Arbeit"
 _NOT_DONE: Final = _set("muss müssen soll sollen sollte sollten noch nicht will wollen")
 _NEEDS: Final = _set("muss müssen müssten sollte sollten brauche brauchen braucht")
 _TENS: Final = "zwanzig|dreissig|vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig|hundert"
@@ -94,15 +97,18 @@ def _is_question(typed: Sequence[str], text: str) -> bool:
 
 
 def _is_half(typed: Sequence[str], text: str) -> bool:
-    return typed[-1] in _GOES_ON or (typed[0] in _CLAUSE and "," not in text)
+    is_open = typed[-1] in _GOES_ON or text.endswith((",", ":", "-", "…", "..."))
+    return is_open or (typed[0] in _CLAUSE and "," not in text)
 
 
 def _is_report(said: matching.Said, typed: Sequence[str]) -> bool:
-    """ "Die Schuhe sind gekauft": it is over, and there is nothing to come back to. An invitation is not."""
+    """Only told, and nothing to come back to: "Die Schuhe sind gekauft". An invitation is not."""
     if _NOT_DONE & {*typed}:
         return False
     is_done = any(one.kind in ("participle", "state") and "invite" not in one.groups for one in said.doings)
-    return said.done or bool(_WAS & {*typed}) or (is_done and bool(_IS_DONE & {*typed}))
+    if typed[0] in _NEWS_FIRST or _PASSING & {*typed}:
+        return True
+    return said.done or (is_done and bool(_IS_DONE & {*typed}))
 
 
 def _is_noun(word: str) -> bool:
@@ -122,7 +128,7 @@ def _has_a_thing(text: str, said: matching.Said) -> bool:
     things = [w for w in said.things if len(w) > 2 and key(w) not in _SMALL_TALK]
     verbs = {d.typed for d in said.doings if d.kind == "infinitive"}
     verbs |= {w for w in written if w.islower() and key(w) not in _HELPERS | _SMALL_TALK and words.is_verb(w)}
-    if written[-1] in verbs and (said.people or any(w not in verbs for w in things)):
+    if written[-1] in verbs and written[-1].endswith("n") and (said.people or any(w not in verbs for w in things)):
         return True  # "Reifen wechseln", "Oma anrufen"
     for word in things:
         if _is_noun(word):
@@ -136,11 +142,20 @@ def _has_a_thing(text: str, said: matching.Said) -> bool:
     return False
 
 
-def _is_worth_it(text: str, occasion: str | None) -> bool:
+def _people(conn: sqlite3.Connection, member_id: int) -> list[tuple[str, ...]]:
+    """Whom this parent knows here. A name alone is nothing to remember. A name that only the other parent has stored
+    changes nothing."""
+    facts = [one.content for one in memory.entries(conn, member_id, "fact", "active")]
+    return [(f.name, *f.nicknames) for f in facts if isinstance(f, Fact) and f.kind in ("person", "animal")]
+
+
+def _is_worth_it(text: str, occasion: str | None, people: Sequence[tuple[str, ...]]) -> bool:
     typed = chat_plans._words(text)
     if not typed or typed[0] in chat_plans._SAY_YES | chat_plans._SAY_NO or _is_question(typed, text):
         return False
-    said = matching.read(text)
+    if typed[0].isdigit():  # "37 wartet noch": of a thing with a number, and nearly a command
+        return False
+    said = matching.read(text, people)
     if _is_half(typed, text) or _is_report(said, typed):
         return False
     return occasion is not None or _has_a_thing(text, said)
@@ -161,12 +176,13 @@ def _is_asked(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
 def offer(conn: sqlite3.Connection, member_id: int, text: str, now: int, reason: str) -> str | None:
     """Below the answer to a message that nobody understood. `reason`: as in `chat.WHY_TEXTS`. It may store a
     question."""
+    is_letter = chat_plans._is_long(text)  # `plane das` is for those
     text = " ".join(chat_plans._one_form(text).split())
-    if not text or len(text) > MOST_CHARS or _is_asked(conn, member_id, now):
+    if is_letter or not text or len(text) > MOST_CHARS or _is_asked(conn, member_id, now):
         return None
     plain = " ".join(chat_plans._words(text))
     occasion = next((what for form, what in _OCCASIONS if form.search(plain)), None)
-    if not _is_worth_it(text, occasion):
+    if not _is_worth_it(text, occasion, _people(conn, member_id)):
         return None
     try:
         thought = memory._text(text, MOST_CHARS)  # as it is stored
@@ -245,9 +261,9 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[L
             continue
         steps = [one for one in plan.steps if one.status == "open" and one.due_on <= last]
         if steps:
+            when = "gestern" if last == today - timedelta(days=1) else f"am {day_words(last, today)}"
             text = OVER_TEXT.format(
-                title=quote(plan.title),
-                when="gestern" if last == today - timedelta(days=1) else f"am {day_words(last, today)}",
+                was=chat_back.ended(f"{quote(plan.title)} war {when}"),
                 steps=", ".join(f"{one.id} {quote(one.text)}" for one in steps),
                 name=_name(plan, [one for _, one in entries]),
                 number=steps[0].id,
@@ -277,4 +293,4 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
 def greeting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """A message of its own before the first morning briefing, for a parent who has never written. It counts as greeted
     then."""
-    return None if state.is_greeted(conn, member_id) else WELCOME_TEXT + GREETING_TEXT
+    return None if state.is_greeted(conn, member_id) else GREETING_TEXT

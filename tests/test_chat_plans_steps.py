@@ -542,7 +542,8 @@ def test_t12_only_the_parents_can_do_it(w: World) -> None:
     assert say(w, f"Oma {a}") == "Übergeben kann ich nur an euch beide. Schreib ich, beide oder offen vor die Nummer."
     assert say(w, f"Oma {a}.").startswith("Übergeben kann ich nur an euch beide.")
     for text in ("Gleis 99", f"Größe {a} und mehr", f"Nummer {a}", f"Oma {a} Kuchen"):
-        assert say(w, text) == UNKNOWN_TEXT
+        assert say(w, text).startswith(UNKNOWN_TEXT)
+        say(w, "nein")  # to the thought that may be offered
     assert dump(w.conn) == before
 
 

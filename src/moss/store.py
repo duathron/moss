@@ -14,9 +14,11 @@ import stat
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal
+
+from moss.parse import TZ
 
 log = logging.getLogger(__name__)
 
@@ -428,6 +430,91 @@ END""",
 ) STRICT""",
         "ALTER TABLE thought ADD COLUMN word TEXT CHECK (word IS NULL OR length(word) BETWEEN 1 AND 60)",
         "ALTER TABLE thought ADD COLUMN always INTEGER NOT NULL DEFAULT 0 CHECK (always IN (0, 1))",
+    ),
+    (  # part W8-0: what `zurück` takes back, a choice of several things, what a parent said of a date, and what one
+        # parent has told moss for the other. No text of a parent in `undo`, `choice` and `report`
+        # The last message of a parent that changed something: `operation` is that message. `old_*` is how it was.
+        # `event_id`: the row of `step_event` that goes. `is_changed`: somebody else has changed it since. `copy_id`:
+        # the reminder that was made. For `remind`, one for the other parent, it is the only target and may be gone: the
+        # answer must not tell what became of it
+        f"""CREATE TABLE undo (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  place INTEGER NOT NULL CHECK (place BETWEEN 1 AND 99),
+  operation INTEGER NOT NULL CHECK (operation >= 1),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  action TEXT NOT NULL CHECK (action IN ('done', 'drop', 'move', 'assign', 'wait', 'receipt', 'later', 'remind',
+    'stock', 'did', 'said')),
+  step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
+  reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
+  entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  said_id INTEGER REFERENCES said_date(id) ON DELETE CASCADE,
+  old_on TEXT CHECK (old_on IS NULL OR ({_is_day("old_on")})),
+  old_fixed INTEGER CHECK (old_fixed IN (0, 1)),
+  old_owner TEXT CHECK (old_owner IN ('open', 'both', 'member')),
+  old_member INTEGER REFERENCES member(id),
+  old_value TEXT CHECK (length(old_value) BETWEEN 1 AND 32 AND old_value NOT GLOB '*[^0-9-]*'),
+  old_until TEXT CHECK (old_until IS NULL OR ({_is_day("old_until")})),
+  copy_id INTEGER REFERENCES reminder(id) ON DELETE SET NULL,
+  event_id INTEGER REFERENCES step_event(id) ON DELETE SET NULL,
+  reported_to INTEGER REFERENCES member(id),
+  is_changed INTEGER NOT NULL CHECK (is_changed IN (0, 1)),
+  PRIMARY KEY (member_id, place),
+  CHECK ((step_id IS NOT NULL) + (reminder_id IS NOT NULL) + (entry_id IS NOT NULL) + (said_id IS NOT NULL)
+    = (action <> 'remind'))
+) STRICT""",
+        # `size`: so many were offered, also if one is gone since. `state` of a stock: 1 ordered, 2 there again, 3 used
+        # up
+        f"""CREATE TABLE choice (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  place INTEGER NOT NULL CHECK (place BETWEEN 1 AND size),
+  size INTEGER NOT NULL CHECK (size BETWEEN 1 AND 5),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  action TEXT NOT NULL CHECK (action IN ('done', 'drop', 'move', 'wait', 'take', 'give', 'forget', 'stock', 'did')),
+  step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
+  reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
+  entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  new_on TEXT CHECK (new_on IS NULL OR ({_is_day("new_on")})),
+  new_at TEXT CHECK (new_at IS NULL OR (octet_length(new_at) = 5 AND new_at GLOB '[0-2][0-9]:[0-5][0-9]'
+    AND new_at < '24')),
+  state INTEGER CHECK (state BETWEEN 1 AND 3),
+  PRIMARY KEY (member_id, place),
+  CHECK ((step_id IS NOT NULL) + (reminder_id IS NOT NULL) + (entry_id IS NOT NULL) = 1)
+) STRICT""",
+        # `member_id`: who has said it. It holds until the calendar shows it (`replace_appointments`)
+        f"""CREATE TABLE said_date (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
+  old_on TEXT NOT NULL CHECK ({_is_day("old_on")}),
+  state TEXT NOT NULL CHECK (state IN ('off', 'moved')),
+  new_on TEXT CHECK (new_on IS NULL OR ({_is_day("new_on")})),
+  new_at TEXT CHECK (new_at IS NULL OR (octet_length(new_at) = 5 AND new_at GLOB '[0-2][0-9]:[0-5][0-9]'
+    AND new_at < '24')),
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  UNIQUE (calendar_id, title, old_on),
+  CHECK ((state = 'moved') = (new_on IS NOT NULL)),
+  CHECK (new_on IS NOT NULL OR new_at IS NULL)
+) STRICT""",
+        """CREATE TABLE report (
+  for_member INTEGER NOT NULL REFERENCES member(id),
+  step_id INTEGER NOT NULL REFERENCES step(id) ON DELETE CASCADE,
+  by_member INTEGER NOT NULL REFERENCES member(id),
+  what TEXT NOT NULL CHECK (what IN ('done', 'assigned', 'reopened')),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  PRIMARY KEY (for_member, step_id),
+  CHECK (for_member <> by_member)
+) STRICT""",
+        # NULL: from this person themselves
+        "ALTER TABLE reminder ADD COLUMN from_member INTEGER REFERENCES member(id)",
+        "ALTER TABLE pending ADD COLUMN for_member INTEGER REFERENCES member(id)",
+        "ALTER TABLE absence ADD COLUMN from_member INTEGER REFERENCES member(id)",
+        # as before, and a finished plan can run again: one of its steps is open after all
+        "DROP TRIGGER entry_status_path",
+        """CREATE TRIGGER entry_status_path BEFORE UPDATE OF status ON entry
+WHEN NOT ((OLD.status = 'proposed' AND NEW.status IN ('active', 'rejected'))
+  OR (OLD.status = 'active' AND NEW.status = 'done')
+  OR (OLD.status = 'done' AND NEW.status = 'active' AND OLD.kind = 'plan'))
+BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
     ),
 )
 
@@ -916,6 +1003,7 @@ def replace_appointments(
             "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)",
             [(calendar.id, *row) for row in dict.fromkeys(found)],
         )
+        has_caught_up = _drop_said(conn, calendar.id, now)
         if compare is not None:
             conn.execute("SAVEPOINT compare")
             try:
@@ -928,10 +1016,23 @@ def replace_appointments(
                 # the next run cannot see what this one missed: an older day must not count for the new one
                 conn.execute("DELETE FROM plan_moved WHERE calendar_id = ?", (calendar.id,))
             conn.execute("RELEASE compare")
-        if gone:
+        if gone or has_caught_up:
             _mark_scrub(conn)
-    if gone:
+    if gone or has_caught_up:
         scrub(conn)
+
+
+def _drop_said(conn: sqlite3.Connection, calendar_id: int, now: int) -> bool:
+    """What a parent has said of a date of this calendar, once the date is gone from its old day, or a day after the
+    later one of the two."""
+    today = datetime.fromtimestamp(now, TZ).date().isoformat()
+    gone = conn.execute(
+        "DELETE FROM said_date WHERE calendar_id = ? AND (max(old_on, ifnull(new_on, old_on)) < ? OR NOT EXISTS "
+        "(SELECT 1 FROM appointment a WHERE a.calendar_id = said_date.calendar_id AND a.title = said_date.title "
+        "AND a.day = said_date.old_on))",
+        (calendar_id, today),
+    )
+    return gone.rowcount > 0
 
 
 def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
@@ -943,6 +1044,10 @@ def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
         )
         gone = conn.execute(
             "DELETE FROM appointment WHERE calendar_id IN "
+            "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
+        ).rowcount
+        gone += conn.execute(
+            "DELETE FROM said_date WHERE calendar_id IN "
             "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
         ).rowcount
         if gone:

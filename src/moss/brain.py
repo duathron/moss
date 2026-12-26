@@ -399,6 +399,22 @@ def by_code(text: str, now: datetime) -> Outcome:
     return NoReminder()
 
 
+_ME: Final = re.compile(r"\bmich\b")
+
+
+def with_time(when: str, message: str, thing: str | None, now: datetime) -> str | None:
+    """The message that had no time, with this one in it, if `when` is nothing but a time and the code reads the
+    sentence then. `thing`: what it wants to be reminded of, if that was understood."""
+    when = when.strip(" .!,")
+    if len(when) > MAX_WHEN or isinstance(parse_when(when, now), Unclear):
+        return None
+    # right behind "mich": further back `parse` does not read it
+    tries = [_ME.sub(lambda me: f"{me[0]} {when}", message, count=1)]
+    if thing is not None:
+        tries.append(f"Erinnere mich {when} an {thing}")
+    return next((one for one in tries if isinstance(by_code(one, now), Offer)), None)
+
+
 def route(code: Outcome) -> Route:
     """The one decision whether a message leaves the house: only if the code found nothing, or not the time."""
     return "claude" if code in (NoReminder(), Ask("time")) else "code"
@@ -482,7 +498,7 @@ def _shaped(text: str | None, now: datetime) -> str | None:
 
 
 def _time(filtered: Filtered, span: Span | None, text: Span | None, now: datetime) -> datetime | None:
-    """The time in the parent's words, worked out by the code (the only caller of `parse_when`)."""
+    """The time in the parent's words, worked out by the code (only `with_time` calls `parse_when` too)."""
     typed = _own_words(filtered, span)
     if span is None or typed is None:
         return None

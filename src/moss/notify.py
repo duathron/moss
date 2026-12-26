@@ -28,6 +28,8 @@ from typing import Final, Literal, get_args
 from moss import (
     agenda,
     briefing,
+    chat_dates,
+    chat_over,
     chat_plans,
     checkups,
     confirm,
@@ -46,7 +48,7 @@ from moss.channel import NotSent, Outbound, Sender
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Word
 from moss.scheduler import AWAITING_SECONDS, BEFORE_WEEK, EVENING, LAST_CALL, TZ
-from moss.thinking import Leftover
+from moss.thinking import Connection, Leftover
 
 log = logging.getLogger(__name__)
 
@@ -62,10 +64,17 @@ STUCK_TEXT: Final = (
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`
     *("daily", "weekly", "followup", "rhythm", "proposal", "failed"),
-    "stuck",
+    *("stuck", "expired", "greeting"),
 )
+_LAST: Final[dict[str, receipt.Unasked]] = {
+    "daily": "daily",
+    "weekly": "weekly",
+    "followup": "followup",
+    "rhythm": "rhythm",
+    "proposal": "proposal",
+}
 
-Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck"]
+Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck", "expired", "greeting"]
 Send = Callable[[Outbound], None]
 
 
@@ -142,6 +151,7 @@ class Round:
         self._thinking = thinking
         self._lookahead: Lookahead | None = None
         self._has_sent = False  # in this round
+        self._has_begun = False
 
     # ---- one round -----------------------------------------------------------------------------------------------
 
@@ -150,11 +160,16 @@ class Round:
 
         At most one call to Claude, last and only if the round had nothing to send: it can take a minute.
         """
+        if not self._has_begun:
+            receipt.begin(now)
+            self._has_begun = True
         self._has_sent = False
         self._asked, self._turn = {}, {}
         self._remind(now)
         with _caught("end of a question"):
             memory.clear_gathered(self._conn, now - confirm.TTL_SECONDS)
+        with _caught("end of what is kept for a day"):
+            memory.clear_passing(self._conn, now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         self._briefings(now, at)
@@ -176,6 +191,8 @@ class Round:
             return
         members = self._members()
         for member in members:
+            with _caught("greeting"):
+                self._greet(member, at)
             with _caught("daily briefing"):
                 self._daily(member, at)
             with _caught("weekly briefing"):
@@ -187,6 +204,8 @@ class Round:
                 self._singles(member, at)
             with _caught("word about a stuck message"):
                 self._tell_stuck(member, at)
+            with _caught("word about a lapsed offer"):
+                self._tell_expired(member, at)
 
     def before_message(self, now: int) -> None:
         """Before a message of a parent is answered: a yes must not meet a check-up of a birthday that has changed."""
@@ -379,6 +398,31 @@ class Round:
                 self.deliver(member, "stuck", 0, STUCK_TEXT.format(when=when), at, done)
                 return
 
+    def _greet(self, member: int, at: datetime) -> None:
+        now = int(at.timestamp())
+        if not scheduler.briefing_due("daily", at, self._day_of(f"daily-{member}")):
+            return
+        text = chat_over.greeting(self._conn, member, now)
+
+        def done(sent: bool) -> None:
+            state.first_contact(self._conn, member, now)
+
+        if text is not None:
+            self.deliver(member, "greeting", 0, text, at, done)
+
+    def _tell_expired(self, member: int, at: datetime) -> None:
+        now = int(at.timestamp())
+        if confirm.lapsed(self._conn, member, now) is None:
+            return
+        text = chat_over.expired(self._conn, member, now)
+
+        def done(sent: bool) -> None:
+            confirm.lapse(self._conn, member, now)
+
+        if text is not None:
+            self.deliver(member, "expired", 0, text, at, done)
+            memory.scrub(self._conn)
+
     # ---- the one way out -----------------------------------------------------------------------------------------
 
     def deliver(
@@ -409,6 +453,8 @@ class Round:
                 log.warning("message not sent: %s", type(exc).__name__)
                 memory.set_marker(self._conn, "sending", _NOTHING)
                 return
+            thing = number if kind in ("followup", "rhythm", "proposal") else None
+            receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing))
             self._not_noted[message] = tried + 1
             self._note(message, done, sent=True)
         else:
@@ -461,6 +507,7 @@ class Round:
                 unread=unread,
                 visits=question,
                 extra=extra.blocks,
+                beside=self._beside(member),
             )
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)
@@ -501,9 +548,10 @@ class Round:
             words = self._words(member, int(at.timestamp()), asked)
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
-            rest, gap = self._outlook(today, int(at.timestamp()))
+            rest, gap, connections = self._outlook(today, int(at.timestamp()))
             unread = briefing.calendar_text(self._conn, member, at)
-            extra = more.weekly(self._conn, member, today, int(at.timestamp()))
+            taken = len(briefing.connection_lines(connections))
+            extra = more.weekly(self._conn, member, today, int(at.timestamp()), taken)
             text = briefing.weekly_text(
                 self._conn,
                 member,
@@ -515,6 +563,8 @@ class Round:
                 gap=gap,
                 unread=unread,
                 extra=extra.blocks,
+                connections=connections,
+                beside=self._beside(member),
             )
         except Exception as exc:
             self._say_failed(member, at, exc, over)
@@ -532,6 +582,14 @@ class Round:
             extra.sent()
 
         self.deliver(member, "weekly", 0, text, at, done)
+
+    def _beside(self, member: int) -> Callable[[briefing.Appointment], str]:
+        def beside(found: briefing.Appointment) -> str:
+            with _caught("word beside an appointment"):  # the appointment itself must never be missing
+                return chat_dates.beside(self._conn, member, found)
+            return ""
+
+        return beside
 
     def _say_failed(self, member: int, at: datetime, exc: Exception, over: Callable[[], None]) -> None:
         """Instead of a briefing that cannot be calculated: one sentence, once a day."""
@@ -682,15 +740,17 @@ class Round:
     def _is_far_due(self, at: datetime) -> bool:
         return scheduler.far_due(at, self._day_of("far-tried"), self._day_of("far"))
 
-    def _outlook(self, today: date, now: int) -> tuple[tuple[Leftover, ...], briefing.Gap | None]:
-        """For the weekly briefing: titles without a plan, and why something is missing."""
+    def _outlook(
+        self, today: date, now: int
+    ) -> tuple[tuple[Leftover, ...], briefing.Gap | None, tuple[Connection, ...]]:
+        """For the weekly briefing: titles without a plan, why something is missing, and what belongs together."""
         with _caught("result of the outlook"):
             ahead = self._lookahead
             if ahead is None or not scheduler.is_of_this_week(ahead.day, today):
                 ahead = Lookahead(self._thinking, today)  # after a restart: only the titles, never a call
                 ahead.begin(self._conn, now)
             return ahead.result(self._conn)
-        return (), "incomplete"
+        return (), "incomplete", ()
 
     def _note_asked_by_all(self, now: int) -> None:
         """A proposal closes seven days after the last parent who may see it was asked for the second time.

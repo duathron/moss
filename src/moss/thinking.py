@@ -1234,12 +1234,22 @@ class Leftover:
     """Something of the calendar, or an idea, that got no plan.
 
     `only_for` has the members who may read the title: None is both, and with an empty one nobody may, it only counts.
+    `why`: the reason of an idea, one sentence that stands beside its title.
     """
 
     title: str
     day: date
     reason: Reason
     only_for: tuple[int, ...] | None
+    why: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Connection:
+    """What belongs together in this week, for both parents. It is shown as it is and nobody can say yes to it."""
+
+    text: str
+    question: str | None = None
 
 
 @dataclass(frozen=True, repr=False)

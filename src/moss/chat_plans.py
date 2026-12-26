@@ -1030,8 +1030,9 @@ def _is_running(talk: Talk | None, now: int) -> bool:
 
 def _yes_or_no(text: str, is_asked: bool) -> Bare | None:
     """`ja` and `nein` always, `ok` and the like only after something this file has said."""
-    if text in confirm.YES | confirm.NO:
-        return Bare(text in confirm.YES)
+    said = confirm.read_answer(text)
+    if said is not None and (said.is_plain or is_asked):
+        return Bare(said.yes)
     return _bare(text) if is_asked else None
 
 
@@ -1163,7 +1164,8 @@ class _State:
     `asked`: what moss has asked last. About a proposal or its steps it stays for `TALK_SECONDS`, anything else
     (`other`) only for the very next message. `was`: the same before this message, `kept`: what of it stays.
     `renumbered`: as in `_newer`, but not stored yet. `shown`: the plan of the talk. `answers`: for each plan what waits
-    for `fertig`, the one answered last at the end. `text`: this message, `earlier`: the one that `plane das` means.
+    for `fertig`, the one answered last at the end. `noted_at`: when each answer was noted. `text`: this message,
+    `earlier`: the one that `plane das` means.
     `unread`: the plan of the talk, if this message was written before its questions were out.
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
     `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
@@ -1178,6 +1180,7 @@ class _State:
     shown: _Shown | None = None
     unread: _Shown | None = None
     answers: dict[int, list[thinking.Reply]] = field(default_factory=dict)
+    noted_at: list[int] = field(default_factory=list)
     text: str = ""
     earlier: str = ""
     letter: str = ""
@@ -3792,6 +3795,7 @@ def _take_back(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     number, replies = _last_answers(conn, member_id, now)
     left = _answers(member_id)[number]
     left.pop()
+    del _state(member_id).noted_at[-1:]
     if not left:
         del _answers(member_id)[number]
     rest = f"Es bleiben: {_quoted(map(_short_reply, left))}." if left else "Jetzt ist keine Antwort mehr notiert."
@@ -3883,6 +3887,7 @@ def _note_answer(
     if not kept:
         return f"{refused}{' Deine anderen Antworten bleiben.' if before else ''}"
     answers.pop(entry.id, None)
+    _state(member_id).noted_at += [now] * len(kept)
     answers[entry.id] = noted = [*before, *kept]  # behind the others: `fertig` means the plan answered last
     said = f"Notiert für {quote(plan.title)}: {_quoted(map(_short_reply, noted))}."
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
@@ -4258,6 +4263,29 @@ def go_on(
     except _No as no:
         said = no.reply
     return _said(member_id, now, _not_by_itself(conn, member_id, number, now) if said is None else said)
+
+
+def answered_at(member_id: int) -> int | None:
+    """When this parent has noted the answer that `zurück` would strike. None: none waits for `fertig`."""
+    state = _state(member_id)
+    return state.noted_at[-1] if _answers(member_id) and state.noted_at else None
+
+
+def tick(conn: sqlite3.Connection, member_id: int, numbers: Sequence[int], now: int) -> str | None:
+    """Ticks off these open steps as `erledigt 8` does, but without the question about one that is due much later. None,
+    and nothing changed, if one of them is not open for this parent or its plan does not run."""
+    got = Command("erledigt", tuple(numbers))
+    try:
+        with memory._transaction(conn):
+            targets = _checked(conn, member_id, got, now, _parents(conn, member_id))
+            return _said(member_id, now, _done(conn, member_id, targets, got, now, frozenset({typed(got)})))
+    except _No:
+        return None
+
+
+def has_plan(member_id: int) -> bool:
+    """Has moss shown this parent a plan that an answer could be about?"""
+    return _state(member_id).shown is not None
 
 
 def in_talk(member_id: int, now: int) -> bool:

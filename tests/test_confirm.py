@@ -82,7 +82,7 @@ def test_c3_every_yes_literal_saves(w: World, literal: str, pad: tuple[str, str]
 
 LOOKALIKES = [
     "jaa",
-    "ja bitte",
+    "ja genug",
     "ｊａ",
     "jа",  # Cyrillic a
     "j​a",  # zero-width space inside
@@ -101,7 +101,7 @@ def test_c3b_everything_else_is_dropped(w: World, text: str) -> None:
     assert w.conn.in_transaction is False
 
 
-@pytest.mark.parametrize("text", ["nEin"])
+@pytest.mark.parametrize("text", ["neiin"])
 def test_c3b_near_misses_of_nein_are_dropped_not_discarded(w: World, text: str) -> None:
     offered(w)
     assert confirm.answer(w.conn, M1, text, NOW + 1).outcome == "dropped"
@@ -197,8 +197,8 @@ def test_c15_add_reminder_is_called_once_with_the_stored_values(w: World, monkey
     offered(w)
     calls: list[tuple[object, ...]] = []
 
-    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object) -> int:
-        calls.append((conn is w.conn, member_id, text, at))
+    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None) -> int:
+        calls.append((conn is w.conn and by is None, member_id, text, at))
         return 1
 
     monkeypatch.setattr(moss.scheduler, "add_reminder", spy)
@@ -314,7 +314,7 @@ def test_the_pending_row_is_deleted_before_add_reminder_runs(w: World, monkeypat
     offered(w)
     seen: list[int] = []
 
-    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object) -> int:
+    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None) -> int:
         seen.append(conn.execute("SELECT count(*) FROM pending").fetchone()[0])
         return 1
 

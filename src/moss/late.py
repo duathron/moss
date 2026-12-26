@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Final, Literal
 
-from moss import chat_facts, chat_plans, confirm, memory
+from moss import chat_facts, chat_plans, confirm, memory, receipt
 from moss.auth import parents
 from moss.channels.signal import SEND_SECONDS
 from moss.scheduler import AWAITING_SECONDS, TZ
@@ -202,6 +202,7 @@ class Spoken:
         greeting comes again. `may_repeat`: the message is asked for again if it has surely changed nothing."""
         before = self._before[member]
         chat_plans.unsaid(member, begun)
+        receipt.unsaid(member, begun)
         told = self._receipts(member, begun) - before.receipts
         self._lost[member] = self._lost.get(member, set()) | {number for number, _ in told}
         self._conn.execute(

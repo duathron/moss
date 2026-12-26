@@ -324,7 +324,7 @@ def test_f27_done_goes_to_the_reminder_and_not_to_the_word(t: Talk, text: str) -
 def test_f27_ok_belongs_to_the_last_thing_moss_asked(t: Talk) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
     t.say(PLAY, UNCLEAR)
-    assert not t.say("ok", UNCLEAR).startswith("Erledigt")
+    assert not t.say("ok").startswith("Erledigt")
 
 
 def test_f31_the_marker_holds_no_word_and_an_error_logs_none(

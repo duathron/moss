@@ -331,7 +331,7 @@ def calls_in(source: str) -> frozenset[tuple[str, str]]:
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
-    "parse_when": {("brain.py", "_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
+    "parse_when": {("brain.py", "_time"), ("brain.py", "with_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     # those of `family` send nothing
     "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary"), ("family.py", "_unknown")},

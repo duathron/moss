@@ -1,0 +1,96 @@
+"""`zurück` for what a parent has changed (part W8-0). `keep.take_back` does it, here are the words.
+
+An answer to a plan that is only noted belongs to `chat_plans`: whichever is younger is taken back.
+"""
+
+import sqlite3
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Final
+
+from moss import chat_facts, chat_plans, confirm, keep, memory, state, store
+from moss.cli_text import CROSSED_TEXT, NOTHING_BACK_TEXT, quote
+from moss.scheduler import TZ
+
+if TYPE_CHECKING:
+    from moss.late import Knew
+
+# For ten minutes after a change, as long as nothing is asked.
+_WRONG: Final = frozenset({"falsch", "ja falsch", "ja, falsch", "das ist falsch", "stimmt nicht", "das stimmt nicht"})
+_WRONG_TOO: Final = frozenset({"doch nicht"})
+
+
+def claim(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, is_free: bool
+) -> str | None:
+    """`is_free`: no question of yes or no was waiting for this message."""
+    changed = keep.changed_at(conn, member_id, now)
+    if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
+        noted = chat_plans.answered_at(member_id)
+        if changed is None:
+            return None if noted is not None or chat_plans.has_plan(member_id) else NOTHING_BACK_TEXT
+        if noted is not None and noted > changed:
+            return None
+    elif changed is None or not is_free or state.normalize(text) not in _WRONG | _WRONG_TOO:
+        return None
+    elif now - changed > confirm.TTL_SECONDS or chat_facts.asked_at(conn, member_id, now):
+        return None
+    if knew is not None and not knew.text(changed):
+        return CROSSED_TEXT.format(text=quote(text.strip()))
+    today = datetime.fromtimestamp(now, TZ).date()
+    chat_plans.end_talk(member_id)
+    done = keep.take_back(conn, member_id, now)
+    lines = [_said(conn, member_id, one, today) for one in done]
+    if any(one.outcome == "back" for one in done):
+        lines.insert(0, "Zurückgenommen.")
+    return " ".join(lines)
+
+
+def thing(number: int | None, text: str | None) -> str:
+    """A step with its number, anything else without: only a step can be named by it."""
+    said = quote(text or "")
+    return said if number is None else f"{number} {said}"
+
+
+def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: date) -> str:
+    was, name = one.was, thing(one.was.step_id, one.text)
+    if one.outcome == "maybe":
+        return "Zurückgenommen, falls sie noch nicht draußen war."
+    if one.outcome == "gone":
+        return f"Die neue Erinnerung an {name} war schon draußen, ich lasse es so."
+    if one.outcome == "changed":
+        what = "Etwas davon" if one.text is None else name
+        return f"{what} hat sich inzwischen geändert, ich lasse es so."
+    if was.action == "move" and was.old_on is not None:
+        waits = "" if was.old_until is None else f" und wartet bis {chat_plans.day_words(was.old_until, today)}"
+        return f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}."
+    if was.action == "assign":
+        return f"{name} {_whose(conn, member_id, was)}."
+    if was.action == "wait":
+        if was.old_until is None:
+            return f"{name} wartet nicht mehr."
+        return f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}."
+    if was.action == "later":
+        return f"{name} ist wieder offen, die neue Erinnerung entfällt."
+    if was.action in ("stock", "said"):
+        return f"Bei {name} gilt wieder, was vorher da war."
+    waited = " Dass es auf etwas gewartet hat, weiß ich nicht mehr." if one.had_wait else ""
+    return f"{name} ist wieder offen.{waited}"
+
+
+def _whose(conn: sqlite3.Connection, member_id: int, was: memory.Undo) -> str:
+    if was.old_owner == "both":
+        return "ist wieder bei euch beiden"
+    if was.old_owner != "member":
+        return "ist wieder frei"
+    return (
+        "ist wieder bei dir"
+        if was.old_member == member_id
+        else f"ist wieder bei {name_of(conn, member_id, was.old_member)}"
+    )
+
+
+def name_of(conn: sqlite3.Connection, member_id: int, other: int | None) -> str:
+    """The first name of the other parent, as this one may read it."""
+    number = None if other is None else store.person_of(conn, other)
+    found = None if number is None else memory.entry(conn, member_id, number)
+    return "dem anderen Elternteil" if found is None else memory.label(found.content).split()[0]

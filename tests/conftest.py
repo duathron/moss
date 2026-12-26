@@ -29,6 +29,14 @@ def _close_door() -> Iterator[None]:
         world.PATCH.undo()
 
 
+@pytest.fixture(autouse=True)
+def _nothing_said() -> Iterator[None]:
+    """What moss has written lately is only in memory, by the number of the parent. The tests share these numbers."""
+    yield
+    if (receipt := sys.modules.get("moss.receipt")) is not None:
+        receipt.begin(0)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _folded_once() -> None:
     """A text always folds the same, and the suite folds the same few words millions of times: keep the results. The

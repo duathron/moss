@@ -80,12 +80,21 @@ DAMAGED_TEXT = (
 
 ASK_TEXT = "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
 SAVED_TEXT = "Gespeichert: „{text}“. Ich erinnere dich am {when}."
+SAVED_FOR_TEXT = "Gespeichert: „{text}“. Ich erinnere {name} am {when}."
+BACK_HINT = "Stimmt das nicht? Schreib: zurück"
+NOTHING_BACK_TEXT = "Mehr kann ich nicht zurücknehmen."
 # To an answer that was sent before the question (Signal): nothing happens, the question stays open.
 BEFORE_QUESTION_TEXT = "Das kam vor meiner Frage. Bitte antworte noch einmal."
 BEFORE_ALARM_TEXT = "Das kam vor meiner Erinnerung {text}. Meinst du die, antworte noch einmal."
 CROSSED_QUESTION_TEXT = "{text} kam vor meiner Frage. Beantworte bitte erst die, dann schick das noch einmal."
 CROSSED_TEXT = "{text} kam vor meiner letzten Nachricht. Lies sie bitte erst, dann schick das noch einmal."
 STILL_ASKED_TEXT = "Meine Frage ist noch offen."
+# to `erledigt` while a question waits for yes or no
+ASKED_ABOVE_TEXT = "Die Frage oben wartet noch."
+ASKED_ABOVE_HINT = " Meinst du {text}, schreib: {word} erledigt."
+# to an `ok` where only a `ja` counts
+UNSURE_ALARM_TEXT = "Meinst du die neue Erinnerung „{text}“? Dann schreib ja."
+UNSURE_FORGET_TEXT = "Das lässt sich nicht zurücknehmen. Soll ich es vergessen, dann schreib ja."
 BEFORE_ANSWER_TEXT = "Das kam vor meiner letzten Antwort. Offen ist noch {text}: Meinst du die, antworte noch einmal."
 ALREADY_LATER_TEXT = "„{text}“ habe ich schon auf später verschoben."
 ALREADY_LATER_AT_TEXT = "„{text}“ habe ich schon verschoben. Ich erinnere dich am {when} noch einmal."
@@ -148,6 +157,7 @@ UNDONE_TEXTS = {
     "save": "Die Erinnerung von eben habe ich nicht gespeichert.",
     "activate": "Der Vorschlag bleibt offen.",
     "forget": "Nichts vergessen.",
+    "choice": "Nichts geändert.",
     "done": "Nichts geändert.",
     "move": "Nichts geändert.",
     "drop": "Nichts geändert.",

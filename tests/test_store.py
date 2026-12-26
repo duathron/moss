@@ -975,6 +975,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "9ab25c5fcbd987f04fd54589ac114f956447a58cf76f5c9973336f3b96007fd6",
         "763d6cf38688c8188bc439d1119fb0c9ecedf6481fe3172a6683c0f0a1e16e40",
         "02812d8eb2583f736df442b21451c9e5fe2a7856d00878b74b31ba414b3707ba",
+        "52c16d08502ae359587ed25f22297355bc03a63f7b6cc0c782157737bdc26ad4",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1544,6 +1545,11 @@ def inserts(c: sqlite3.Connection) -> list[str]:
     return sorted(line for line in c.iterdump() if line.startswith("INSERT"))
 
 
+def with_new_columns(rows: list[str]) -> list[str]:
+    """Migration 14 has added a last column to these two, and nobody is in it."""
+    return [re.sub(r'^(INSERT INTO "(?:reminder|pending)" .*)\);$', r"\1,NULL);", row) for row in rows]
+
+
 def test_t1_the_error_text_carries_no_value(memo: sqlite3.Connection) -> None:
     for sql, args in ((ENTRY, ("Geheimwort", "proposed", 7351, 0, 0)), (PLAN, put(OK_PLAN, p5="Geheimwort"))):
         with pytest.raises(sqlite3.IntegrityError) as info:
@@ -1555,7 +1561,7 @@ def test_u1_a_v6_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.Monke
     p, rows = v6_store(tmp_path, monkeypatch)
     c = open_store(p)
     assert scalar(c, "PRAGMA user_version") == N
-    assert inserts(c) == rows
+    assert inserts(c) == with_new_columns(rows)
     c.close()
 
 
@@ -1575,7 +1581,7 @@ def test_u3_a_failing_last_statement_leaves_version_6_and_it_starts_again(
         c.close()
     c = open_store(p)
     assert scalar(c, "PRAGMA user_version") == N
-    assert inserts(c) == rows
+    assert inserts(c) == with_new_columns(rows)
     c.close()
 
 
@@ -1648,7 +1654,7 @@ def test_f8_a_v7_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.Monke
     p, rows = v7_store(tmp_path, monkeypatch)
     c = open_store(p)
     assert scalar(c, "PRAGMA user_version") == N >= 8
-    assert inserts(c) == rows
+    assert inserts(c) == with_new_columns(rows)
     assert [rows_in(c, t) for t in sorted(V8_TABLES)] == [0, 0, 0]
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     accepts(c, ACTIVATE, 6)  # a change that was proposed before the upgrade still works
@@ -1681,7 +1687,7 @@ def test_v11_a_v8_store_keeps_every_row(tmp_path: Path, monkeypatch: pytest.Monk
         c.close()
     c = open_store(p)
     assert scalar(c, "PRAGMA user_version") == N >= 9
-    assert inserts(c) == rows
+    assert inserts(c) == with_new_columns(rows)
     assert [rows_in(c, t) for t in ("calendar", "appointment")] == [0, 0]
     c.close()
 

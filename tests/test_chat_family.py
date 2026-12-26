@@ -169,7 +169,7 @@ def test_g5_the_other_questions_come_with_fragen_only(t: Talk) -> None:
 def test_g3_a_name_corrected_and_refused(t: Talk) -> None:
     t.until("animals")
     t.say("Filu")
-    assert t.say("genau") == (
+    assert t.say("Danke") == (
         "Antworte bitte mit ja oder nein: „Filu“ ist ein Tier von euch. Richtig? "
         "Stimmt der Name nicht, schreib den richtigen dahinter: Nein, …"
     )
@@ -569,7 +569,7 @@ def test_one_parent_as_the_other_is_shown(t: Talk) -> None:
     t.all("Ich heiße Anna Muster", "ja")
     asked = "„Jonas Muster“, das bist du. Bisher: „Anna Muster“, das bist du."
     assert t.say("Ich heiße Jonas Muster") == asked + RIGHT
-    assert asked in t.say("genau")
+    assert asked in t.say("Danke")
 
 
 # ---- two parents ---------------------------------------------------------------------------------------------------
@@ -578,7 +578,7 @@ def test_one_parent_as_the_other_is_shown(t: Talk) -> None:
 def test_two_parents_a_no_never_reaches_what_the_other_one_told(t: Talk) -> None:
     t.say("Unser Hund heißt Bello")
     t.say("Unser Hund heißt Struppi", member=M2)
-    t.say("genau")
+    t.say("Danke")
     assert t.say("nein") == "Gut, „Bello“ merke ich mir nicht."
     assert t.stored() == ["Struppi"]
     assert t.say("ja", member=M2) == "Gemerkt: „Struppi“."
@@ -589,7 +589,7 @@ def test_two_parents_the_row_of_one_message_survives_a_no(t: Talk) -> None:
     t.say("Unser Hund heißt Struppi", member=M2)
     t.conn.close()
     t.conn = t.w.conn = store.open_store(t.w.path)
-    t.say("genau")
+    t.say("Danke")
     assert "„Minka“ ist ein Tier von euch." in t.say("nein")
     assert "„Papiermüll“" in t.say("nein")
     assert "Struppi" not in t.say("nein")
@@ -741,8 +741,8 @@ def test_f9_asking_for_the_question_does_not_count(t: Talk, word: str) -> None:
 
 def test_f9_something_in_between_never_counts(t: Talk) -> None:
     t.until("animals")
-    t.all("Erna ist unsere Oma", "nein", "Emma ist unsere Oma", "nein", "Berta ist unsere Oma", "genau")
-    assert t.say("jo").endswith(Q["animals"])
+    t.all("Erna ist unsere Oma", "nein", "Emma ist unsere Oma", "nein", "Berta ist unsere Oma", "Danke")
+    assert t.say("Danke").endswith(Q["animals"])
 
 
 @pytest.mark.parametrize("text", ["keine Kinder"])
@@ -1137,11 +1137,11 @@ def test_an_answer_to_a_proposal_that_is_gone_does_not_count_for_the_question(t:
     t.until("animals")
     t.say("Papiermüll jeden Mittwoch" if between else "Filou")
     if not between:
-        t.say("genau")  # no answer to the proposal: it does not count for the question behind it
+        t.say("Danke")  # no answer to the proposal: it does not count for the question behind it
     [number] = [e.id for kind in ("fact", "rhythm") for e in memory.entries(t.conn, M1, kind, "proposed")]
     t.say(f"nein {number}", member=M2)
-    assert "lasse ich aus" not in t.say("genau")
-    assert "lasse ich aus" in t.say("genau")
+    assert "lasse ich aus" not in t.say("Danke")
+    assert "lasse ich aus" in t.say("Danke")
 
 
 # ---- F4: another message is no answer --------------------------------------------------------------------------------
@@ -1174,7 +1174,7 @@ def test_f4_a_command_about_a_plan_goes_to_its_owner(t: Talk) -> None:
 def test_f4_another_name_in_the_round_comes_back_to_the_question(t: Talk) -> None:
     t.until("animals")
     assert t.say("Erna ist unsere Oma") == "„Erna“, Oma." + RIGHT
-    assert t.say("genau").startswith("Antworte bitte mit ja oder nein: „Erna“, Oma.")
+    assert t.say("Danke").startswith("Antworte bitte mit ja oder nein: „Erna“, Oma.")
     assert t.say("ja") == f"Gemerkt: „Erna“.\n{Q['animals']}"
 
 
@@ -1465,12 +1465,12 @@ def test_f11_a_correction_keeps_the_others(t: Talk) -> None:
 
 # ---- F33: a wrong answer keeps the name ------------------------------------------------------------------------------
 
-KEEPS = ["genau", "jo", "passt", "ja bitte", "ok", "Danke", "Filou", "Nein, danke", "Nein, Falsch", "👍"]
+KEEPS = ["Danke", "ach so", "ja aber", "Filou", "Nein, Falsch"]
 
 
 @pytest.mark.parametrize(
     ("text", "in_round"),
-    [("genau", False), ("Filou", False), ("Nein, danke", True), ("👍", False)],
+    [("Danke", False), ("Filou", False), ("Danke", True), ("ach so", False)],
 )
 def test_f33_the_name_stays_protected(t: Talk, text: str, in_round: bool) -> None:
     if in_round:

@@ -16,12 +16,15 @@ from moss import (
     chat_ask,
     chat_away,
     chat_care,
+    chat_dates,
     chat_head,
     chat_known,
     chat_load,
+    chat_match,
     chat_moved,
     chat_next,
     chat_open,
+    chat_over,
     chat_plans,
     chat_rules,
     chat_wait,
@@ -41,7 +44,10 @@ MOST_LINES: Final = 14  # new ones in a weekly briefing, all blocks with their h
 MOST_CHARS: Final = 199  # in one of these lines
 FAILED_TEXT: Final = "Einen Teil konnte ich nicht lesen."
 
-_FRONT: Final = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next)
+_FRONT: Final = (
+    *(chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next),
+    *(chat_dates, chat_match),
+)
 _ANSWERS: Final = {
     "thoughts": chat_head,
     "later": chat_load,
@@ -128,7 +134,8 @@ class _Blocks:
         return True
 
 
-def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Extra:
+def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int, taken: int = 0) -> Extra:
+    """`taken`: so many of the new lines another block has already."""
     blocks = _Blocks()
     blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
     blocks.read(lambda: chat_care.weekly(conn, member_id, today, now))
@@ -137,7 +144,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
     if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else these two wait for a week
         blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
         blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now))
-    room = MOST_LINES - blocks.has_failed
+    room = MOST_LINES - blocks.has_failed - taken
     fitting = []
     for part in blocks.parts:
         around = (part.heading is not None) + (part.closing is not None)
@@ -159,6 +166,8 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
     blocks = _Blocks()
+    blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
+    blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_moved.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))

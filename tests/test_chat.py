@@ -155,9 +155,9 @@ def test_c6_second_ja_is_the_unknown_text(w: World) -> None:
 # C7
 
 
-def test_c7_jo_drops_the_offer(w: World) -> None:
+def test_c7_another_word_drops_the_offer(w: World) -> None:
     say(w, SENTENCE)
-    assert say(w, "jo", delay=1) == DROPPED + UNKNOWN_TEXT
+    assert say(w, "jein", delay=1) == DROPPED + UNKNOWN_TEXT
     assert w.pending() == []
     assert w.reminders() == []
     assert say(w, "ja", delay=2) == UNKNOWN_TEXT
@@ -323,6 +323,13 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
     return None
 
 
+OWNERS = {("confirm.py", "_save"), ("receipt.py", "settle"), ("keep.py", "remind_other")}
+SETTLES = {("chat.py", "_new_text"), ("chat.py", "_crossed_text"), ("chat.py", "_done_while_asked")}
+SETTLES |= {("keep.py", "_reminder_option")}
+# the hooks of these files have the same names, and are no way to a yes or to an offer
+OTHERS = {"chat_match", "chat_choice", "chat_over"}
+
+
 def scan(root: Path) -> list[str]:
     bad: list[str] = []
     for path in sorted(root.rglob("*.py")):
@@ -344,7 +351,7 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         )
         if uses_add and name not in ("scheduler.py", "admin.py"):
             owner = _enclosing(tree, line)
-            if not ((name == "confirm.py" and owner == "answer") or (name == "receipt.py" and owner == "settle")):
+            if (name, owner) not in OWNERS:
                 bad.append(f"{name}:{line}: add_reminder outside its owners")
         if isinstance(node, ast.alias) and node.name == "add_reminder" and name in ("confirm.py", "receipt.py"):
             bad.append(f"{name}:{line}: add_reminder imported into {name}")
@@ -368,11 +375,13 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
             and name != "receipt.py"
         ):
             bad.append(f"{name}:{line}: star import of receipt")
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in OTHERS:
+            continue
         settles = (isinstance(node, ast.Attribute) and node.attr == "settle") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "settle" for a in node.names)
         )
-        if settles and not (name == "chat.py" and _enclosing(tree, line) in ("_new_text", "_crossed_text")):
-            bad.append(f"{name}:{line}: receipt.settle used outside chat._new_text and chat._crossed_text")
+        if settles and (name, _enclosing(tree, line)) not in SETTLES and name != "chat_match.py":
+            bad.append(f"{name}:{line}: receipt.settle used outside its callers")
         answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
         )
@@ -381,7 +390,8 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
         )
-        if offers and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
+        by_match = name == "chat_match.py"  # from W8-1 on: a reminder for the other parent
+        if offers and not by_match and not (name == "chat.py" and _enclosing(tree, line) == "_understood_text"):
             bad.append(f"{name}:{line}: confirm.offer used outside chat._understood_text")
     return tuple(bad)
 
@@ -407,7 +417,12 @@ def test_c14_offer_has_exactly_one_call_site() -> None:
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "offer":
+            called = node.func if isinstance(node, ast.Call) else None
+            if (
+                isinstance(called, ast.Attribute)
+                and ast.unparse(called) == "confirm.offer"
+                and path.stem != "chat_match"
+            ):
                 calls.append((path.relative_to(SRC).as_posix(), _enclosing(tree, node.lineno)))
     assert calls == [("chat.py", "_understood_text")]
 

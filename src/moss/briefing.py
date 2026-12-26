@@ -19,8 +19,9 @@ from moss.agenda import Item
 from moss.cli_text import quote
 from moss.memory import Fact, Plan, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
-from moss.thinking import Leftover
+from moss.thinking import Connection, Leftover
 
+MAX_CONNECTIONS: Final = 3
 MAX_TITLES: Final = 5  # in a line that names only titles
 HEALTH_DAYS: Final = 14  # how far ahead the week names an appointment about health
 UNREAD_SECONDS: Final = 24 * 3600  # that long a calendar may stay unread before the parents are told
@@ -243,17 +244,20 @@ def _rhythm_line(conn: sqlite3.Connection, member_id: int, item: Item, today: da
     return f"{when}: {quote(item.text)}"
 
 
-def _clock(found: Appointment, today: date) -> str:
+type Beside = Callable[[Appointment], str]  # what a parent has said of it, with its own blank before it, or ""
+
+
+def _clock(found: Appointment, today: date, beside: Beside = lambda found: "") -> str:
     until = "" if found.last_day is None else f", bis {chat_plans.day_words(found.last_day, today)}"
-    return ("" if found.at is None else f"{found.at:%H:%M} ") + quote(found.title) + until
+    return ("" if found.at is None else f"{found.at:%H:%M} ") + quote(found.title) + until + beside(found)
 
 
-def _of_the_morning(found: Appointment, today: date) -> str:
+def _of_the_morning(found: Appointment, today: date, beside: Beside) -> str:
     """One that is told only after its first morning says since when it runs."""
     if found.day == today:
-        return _clock(found, today)
+        return _clock(found, today, beside)
     until = chat_plans.day_words(found.last_day or today, today)
-    return f"{quote(found.title)}, seit {chat_plans.day_words(found.day, today)}, bis {until}"
+    return f"{quote(found.title)}, seit {chat_plans.day_words(found.day, today)}, bis {until}{beside(found)}"
 
 
 def _by_time(found: Appointment) -> tuple[date, time]:
@@ -270,6 +274,7 @@ def daily_text(
     unread: str = "",
     visits: str = "",
     extra: Sequence[str] = (),
+    beside: Beside = lambda found: "",
 ) -> str:
     """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`.
 
@@ -284,7 +289,7 @@ def daily_text(
             lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_whose(conn, member_id, item, today)}")
         elif item.block == "today":
             lines.append(f"Fällig: {_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}")
-    lines += [f"Termin: {_of_the_morning(found, today)}" for found in sorted(appointments, key=_by_time)]
+    lines += [f"Termin: {_of_the_morning(found, today, beside)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
             lines.append(_rhythm_line(conn, member_id, item, today))
@@ -347,7 +352,12 @@ def _proposal_line(conn: sqlite3.Connection, member_id: int, item: Item, today: 
 
 
 def _week_lines(
-    conn: sqlite3.Connection, member_id: int, items: Sequence[Item], found: Sequence[Appointment], today: date
+    conn: sqlite3.Connection,
+    member_id: int,
+    items: Sequence[Item],
+    found: Sequence[Appointment],
+    today: date,
+    beside: Beside,
 ) -> list[str]:
     lines: list[tuple[date, time, str]] = []
     for item in items:
@@ -356,7 +366,7 @@ def _week_lines(
             lines.append((item.on or today, time.min, text))
         elif item.block == "week":
             lines.append((item.on or today, time.min, quote(item.text)))
-    lines += [(*_by_time(entry), _clock(entry, today)) for entry in found]
+    lines += [(*_by_time(entry), _clock(entry, today, beside)) for entry in found]
     return [f"{chat_plans.day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
 
 
@@ -384,14 +394,20 @@ def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, toda
         dated = [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in others]
         why += f" Bitte denkt selbst daran: {_titles(dated)}"
     elif others:
-        blocks.append(
-            "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n"
-            + _titles([quote(one.title) for one in others])
-        )
+        heading = "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:"
+        reasons = [f"{quote(one.title)}: {one.why}" for one in others if one.why is not None]
+        bare = [quote(one.title) for one in others if one.why is None]
+        blocks.append("\n".join([heading, *reasons[:MAX_TITLES], *([_titles(bare)] if bare else [])]))
     if ill:
         lines = [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in ill]
         blocks.append("\n".join(["Gesundheit schicke ich nie an Claude, denkt bitte auch daran:", *lines]))
     return blocks, why
+
+
+def connection_lines(found: Sequence[Connection]) -> list[str]:
+    """With their heading, or nothing. The code has checked every one, see `thinking.Connection`."""
+    lines = [" ".join(filter(None, (one.text, one.question))) for one in found[:MAX_CONNECTIONS]]
+    return ["Was diese Woche zusammenhängt:", *lines] if lines else []
 
 
 def _commands(
@@ -435,9 +451,11 @@ def weekly_text(
     gap: Gap | None = None,
     unread: str = "",
     extra: Sequence[str] = (),
+    connections: Sequence[Connection] = (),
+    beside: Beside = lambda found: "",
 ) -> str:
     """The week from tomorrow to Sunday. `words`: number and word, for the question whether they are ordinary ones.
-    `extra`: the new blocks (`more.weekly`)."""
+    `extra`: the new blocks (`more.weekly`). `connections`: only what both parents may read."""
     first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
     head = "Eure Woche" if today.isoweekday() == 7 else "Nachgeholt, die Woche ab morgen"
     head += f", {chat_plans.day_words(first, today)} bis {chat_plans.day_words(last, today)}"
@@ -468,10 +486,11 @@ def weekly_text(
         asks = f"Sind das normale Wörter? Mit ja {n} merke ich mir: normales Wort. Mit nein {n}: ein Name."
     named = [
         ("Noch offen:", still),
-        ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today)),
+        ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today, beside)),
         ("", _monday_lines(conn, member_id, of("monday"), today)),
         ("Wer übernimmt das?", unowned),
         ("Vorrat:", [_stock(i, today) for i in of("stock")]),
+        ("", connection_lines(connections)),
         *(("", [block]) for block in extra),
         ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),
         (f"Neu, die Einzelheiten kommen gleich in {parts}:", [proposal(i) for i in new]),

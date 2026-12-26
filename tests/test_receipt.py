@@ -3,12 +3,14 @@
 import sqlite3
 import threading
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from confirm_world import M1, M2, MUSTER, NOW, World, put_row
 
 from moss import receipt, scheduler
+from moss.parse import TZ
 from moss.receipt import Settled
 
 
@@ -48,13 +50,15 @@ def test_b9_equal_send_times_settle_the_higher_id_first(w: World) -> None:
 
 # B10: what counts as waiting for an answer
 
+YESTERDAY = int(datetime.fromtimestamp(NOW, TZ).replace(hour=0, minute=0, second=0).timestamp()) - 24 * 3600
+
 
 @pytest.mark.parametrize(
     "setup",
     [
         pytest.param(lambda c: put_row(c, 1, None), id="only a future one"),
         pytest.param(lambda c: put_row(c, 1, NOW - 10, outcome="member_inactive"), id="member_inactive"),
-        pytest.param(lambda c: put_row(c, 1, NOW - 43201), id="sent 43201 s ago"),
+        pytest.param(lambda c: put_row(c, 1, YESTERDAY - 1), id="sent before yesterday"),
     ],
 )
 def test_b10_nothing_waits(w: World, setup: object) -> None:
@@ -63,17 +67,17 @@ def test_b10_nothing_waits(w: World, setup: object) -> None:
     assert receipts(w) == []
 
 
-@pytest.mark.parametrize("sent", [NOW - 43200, NOW + 100])
+@pytest.mark.parametrize("sent", [YESTERDAY, NOW + 100])
 def test_b10_the_window_edge_and_a_clock_step_back_still_settle(w: World, sent: int) -> None:
     put_row(w.conn, 1, sent)
     assert receipt.settle(w.conn, M1, "done", NOW) == Settled("done", MUSTER, 0, None)
     assert receipts(w) == [(1, "done", NOW)]
 
 
-def test_b10_the_window_is_the_awaiting_constant(w: World) -> None:
-    assert scheduler.AWAITING_SECONDS == 43200
-    put_row(w.conn, 1, NOW - scheduler.AWAITING_SECONDS - 1)
-    assert receipt.settle(w.conn, M1, "done", NOW).outcome == "none"
+def test_b10_one_of_yesterday_waits_until_six_in_the_evening(w: World) -> None:
+    put_row(w.conn, 1, YESTERDAY + 20 * 3600)
+    six = YESTERDAY + (24 + 18) * 3600
+    assert receipt.waiting(w.conn, M1, six) and not receipt.waiting(w.conn, M1, six + 1)
 
 
 # B11: once
@@ -145,6 +149,7 @@ def test_later_writes_the_receipt_and_a_copy_in_one_transaction(w: World) -> Non
         ["BEGIN", "IMMEDIATE"],
         ["INSERT", "INTO", "receipt"],
         ["INSERT", "INTO", "reminder"],
+        ["INSERT", "INTO", "undo"],
         ["COMMIT"],
     ]
 
@@ -246,7 +251,7 @@ def test_b29_settle_selects_through_the_shared_unreceipted_condition(w: World) -
     w.conn.set_trace_callback(seen.append)
     receipt.settle(w.conn, M1, "done", NOW)
     w.conn.set_trace_callback(None)
-    selects = [s for s in seen if s.lstrip().startswith("SELECT")]
+    selects = [s for s in seen if s.startswith("SELECT") and "FROM reminder" in s]
     assert len(selects) == 1  # F-11: one query finds the target and counts the rest
     assert selects[0].count(scheduler.UNRECEIPTED) == 1
 

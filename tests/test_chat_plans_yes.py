@@ -16,7 +16,7 @@ from memory_world import TODAY, active, add, dump, person, plan, rhythm, seen, s
 from moss import chat, chat_plans, memory
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import DROPPED_PREFIX, ENTRY_PAST_TEXT, NOT_OPEN_TEXT, NOTHING_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
+from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, NOTHING_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.memory import Content, Plan
 
 BARE = ("ja", "Ja.", "JA!", "nein", "Nein.", "NEIN!")
@@ -190,9 +190,7 @@ def test_t27_an_open_question_about_a_step_still_gets_its_yes(w: World) -> None:
     say(w, f"zeig {proposal}")
     [a, _] = ids(w, number)
     assert say(w, f"streiche {a}").endswith("streichen? Antworte ja oder nein.")
-    assert say(w, "ok") == "Nichts geändert.\n" + UNKNOWN_TEXT  # this `ok` was not for the proposal
-    say(w, f"streiche {a}")
-    assert say(w, "ja") == "Gestrichen: „Laterne basteln“."
+    assert say(w, "ok") == "Gestrichen: „Laterne basteln“."  # this `ok` was not for the proposal
 
 
 # ---- T28: `ok` settles a reminder, except while moss talks about a proposal ------------------------------------------
@@ -251,7 +249,7 @@ def test_t28_ok_to_an_offered_reminder_is_not_for_the_proposal(w: World) -> None
     number = add(w.conn, plan())
     say(w, f"zeig {number}")
     say(w, SENTENCE)
-    assert say(w, "ok") == DROPPED_PREFIX + UNKNOWN_TEXT
+    assert say(w, "ok").startswith("Gespeichert: ")
 
 
 def ask_for_the_number(w: World) -> str:

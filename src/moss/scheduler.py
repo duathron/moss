@@ -7,6 +7,7 @@ gives one duplicate after the lease; a lost reminder is worse than a duplicate. 
 
 import logging
 import math
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -59,16 +60,20 @@ _NOT_PAUSED: Final = (
     "AND s.paused_at <= :now AND :now < s.paused_at + :pause)"
 )
 
-# The one definition of "no receipt exists for this reminder `r`": used by `receipt.settle` (and by the nudge).
+# The one definition of "no receipt exists for this reminder `r`": used by `receipt.settle`, by the nudge, and by the
+# reminder itself, which does not go out once a parent has said that it is done.
 UNRECEIPTED: Final = "NOT EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id)"
 
 _DUE_ROWS: Final = (
     "SELECT r.id FROM reminder r JOIN member m ON m.id = r.member_id "  # noqa: S608 - only constants
-    f"WHERE r.due_at <= :now AND {_OPEN} AND {_NOT_PAUSED} AND m.channel = :channel "
+    f"WHERE r.due_at <= :now AND {_OPEN} AND {UNRECEIPTED} AND {_NOT_PAUSED} AND m.channel = :channel "
     "AND (:only IS NULL OR m.address = :only) "
     "ORDER BY r.due_at, r.id"
 )
-_CLAIM: Final = f"UPDATE reminder AS r SET claimed_at = :now WHERE r.id = :id AND {_OPEN} AND {_NOT_PAUSED}"  # noqa: S608
+_CLAIM: Final = (
+    f"UPDATE reminder AS r SET claimed_at = :now WHERE r.id = :id AND {_OPEN} "  # noqa: S608 - only constants
+    f"AND {UNRECEIPTED} AND {_NOT_PAUSED}"
+)
 
 # A sent reminder that gets its one nudge: old enough, not too old, no receipt, no nudge yet, no pause, and the member
 # was not nudged within the gap nor `NUDGE_MAX_PER_DAY` times in 24 hours. The same text sits in the selection and in
@@ -94,7 +99,7 @@ _NUDGE_CLAIM: Final = (
     f"WHERE r.id = :id AND {_NUDGE_ELIGIBLE}"
 )
 _FRESH: Final = (
-    "SELECT r.text, r.due_at, m.channel, m.address, m.active FROM reminder r "
+    "SELECT r.text, r.due_at, m.channel, m.address, m.active, r.from_member FROM reminder r "
     "JOIN member m ON m.id = r.member_id WHERE r.id = ?"
 )
 
@@ -119,12 +124,14 @@ def due(due_at: int, now: int) -> Due:
     return "now"
 
 
-def render(text: str, due_at: int, kind: Due) -> str:
+def render(text: str, due_at: int, kind: Due, by: str = "") -> str:
+    """`by`: who has made it, if that was the other parent: "von Anna"."""
+    head = f"Erinnerung {by}".rstrip()
     if kind == "now":
-        return f"Erinnerung: {text}"
+        return f"{head}: {text}"
     if kind == "late":
         when = datetime.fromtimestamp(due_at, TZ).strftime("%d.%m. %H:%M")
-        return f"Erinnerung (verspätet, fällig {when}): {text}"
+        return f"{head} (verspätet, fällig {when}): {text}"
     raise ValueError("a waiting reminder is never rendered")
 
 
@@ -177,8 +184,24 @@ def far_due(at: datetime, tried: date | None, last: date | None) -> bool:
     return tried != today and not has_worked
 
 
-def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: datetime) -> int:
-    """The only write path for reminders (admin now, chat in 1c). Returns the new id."""
+def sender_words(conn: sqlite3.Connection, member_id: int, from_member: int | None) -> str:
+    """ "von Anna" for a reminder that the other parent has made, else nothing."""
+    from moss import memory  # here, not above: `memory` itself imports this module
+
+    if from_member is None:
+        return ""
+    number = store.person_of(conn, from_member)
+    found = None if number is None else memory.entry(conn, member_id, number)
+    # one word without a sign of its own, so that `receipt` finds the end of the head
+    name = "" if found is None else re.sub(r"[\s:()].*", "", memory.label(found.content), flags=re.DOTALL)
+    return f"von {name}" if name else "vom anderen Elternteil"
+
+
+def add_reminder(
+    conn: sqlite3.Connection, member_id: int, text: str, at: datetime, from_member: int | None = None
+) -> int:
+    """The only write path for reminders (admin now, chat in 1c). Returns the new id. `from_member`: the other parent,
+    if they have made it."""
     if not 1 <= member_id <= MAX_MEMBER_ID:
         raise ReminderError from None
     if at.utcoffset() is None:
@@ -193,14 +216,19 @@ def add_reminder(conn: sqlite3.Connection, member_id: int, text: str, at: dateti
         if conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is None:
             raise ReminderError from None
         cur = conn.execute(  # a number is never given twice: what moss counts in memory (`notify`, `late`) goes by it
-            "INSERT INTO reminder (id, member_id, text, due_at) SELECT 1 + max(ifnull(max(id), 0), ?), ?, ?, ? "
-            "FROM reminder",
-            (store.last_reminder(conn), member_id, text, due_at),
+            "INSERT INTO reminder (id, member_id, text, due_at, from_member) "
+            "SELECT 1 + max(ifnull(max(id), 0), ?), ?, ?, ?, ? FROM reminder",
+            (store.last_reminder(conn), member_id, text, due_at, from_member),
         )
     except sqlite3.IntegrityError:
         raise ReminderError from None
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT that succeeded always has a rowid
     return cur.lastrowid
+
+
+def _sender(conn: sqlite3.Connection, reminder_id: int, by: int | None) -> str:
+    [(member_id,)] = conn.execute("SELECT member_id FROM reminder WHERE id = ?", (reminder_id,)).fetchall()
+    return sender_words(conn, member_id, by)
 
 
 def _due_rows(conn: sqlite3.Connection, now: int, channel: str, only_address: str | None) -> list[int]:
@@ -274,7 +302,7 @@ def _nudge(
         row = conn.execute(_FRESH, (reminder_id,)).fetchone()
         if row is None:  # forgotten since the claim
             continue
-        text, _due_at, member_channel, address, active = row
+        text, _due_at, member_channel, address, active, _by = row
         if not active:
             continue
         try:
@@ -309,7 +337,7 @@ def tick(
         row = conn.execute(_FRESH, (reminder_id,)).fetchone()
         if row is None:  # forgotten since the claim
             continue
-        text, due_at, member_channel, address, active = row
+        text, due_at, member_channel, address, active, by = row
         if not active:
             conn.execute(
                 "UPDATE reminder SET done_at = ?, outcome = 'member_inactive' WHERE id = ?", (now, reminder_id)
@@ -317,7 +345,8 @@ def tick(
             done += 1
             continue
         try:
-            send(Outbound(Sender(member_channel, address), render(text, due_at, due(due_at, now))))
+            said = render(text, due_at, due(due_at, now), _sender(conn, reminder_id, by))
+            send(Outbound(Sender(member_channel, address), said))
         except BrokenPipeError:
             raise
         except Exception as exc:

@@ -215,8 +215,7 @@ def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) 
 
 @pytest.mark.parametrize(
     ("message", "asked"),
-    # `ok` and `erledigt` can be the reply to "Ist das richtig?" about a name (plan V9, F33)
-    [("ok", [PLANS, FACTS]), ("erledigt", [FACTS]), ("später", [])],
+    [("später", [])],  # `ok` is a yes and `erledigt` lets the offer stand (part W8-0)
 )
 def test_f36_after_a_dropped_offer_nothing_is_settled(w: World, seams: Seams, message: str, asked: list[str]) -> None:
     put_row(w.conn, 1, NOW - 10)

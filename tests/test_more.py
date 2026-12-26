@@ -23,9 +23,11 @@ from moss import (
     chat_ask,
     chat_away,
     chat_care,
+    chat_dates,
     chat_facts,
     chat_head,
     chat_load,
+    chat_match,
     chat_moved,
     chat_next,
     chat_open,
@@ -43,6 +45,7 @@ from moss.channel import NotSent
 from moss.memory import Fact, Gathered, Give, Journey
 
 FIRST = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next)
+FIRST += (chat_dates, chat_match)
 WEEKLY = (chat_open, chat_care, chat_moved, chat_next, far_view, chat_head, chat_rules)
 FAILED = "Einen Teil konnte ich nicht lesen."
 

@@ -185,7 +185,7 @@ def test_e2b_with_an_offer_of_the_same_member_no_read_but_another_member_without
     assert script.reads == 1
 
 
-@pytest.mark.parametrize("word", ["erledigt", "später 5 Minuten"])
+@pytest.mark.parametrize("word", ["später 5 Minuten"])
 def test_e2c_dropped_a_done_word_goes_to_the_model_and_is_not_executed(w: World, word: str) -> None:
     put_row(w.conn, 1, NOW - 10)  # something a done word could settle
     script = ScriptedClaude(READ_UNCLEAR)
@@ -445,7 +445,7 @@ def test_e15_a_grounded_yes_in_the_message_is_only_an_offer(w: World) -> None:
     assert w.reminders() == []
     assert say(w, "ja", eng, delay=1, member=M2) == UNKNOWN_TEXT  # another member's ja saves nothing
     assert w.reminders() == []
-    assert say(w, "Ja, bitte", eng, delay=2).startswith(DROPPED_PREFIX)  # not an exact ja: dropped
+    assert say(w, "Ja, aber", eng, delay=2).startswith(DROPPED_PREFIX)  # more than a yes: dropped
     assert w.reminders() == []
     assert say(w, "ja", eng, delay=3) == UNKNOWN_TEXT  # a ja after another message saves nothing
     assert w.reminders() == []

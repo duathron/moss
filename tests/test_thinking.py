@@ -1495,6 +1495,7 @@ def test_no_value_shows_its_content() -> None:
     values = [good(), THEATER, known("Theater"), an_idea(), Event(TARGET, None, "Theater"), *on("Theater", 0)]
     values += [thinking.Order("Theater", "person", TARGET, False), thinking.Result(why_now="Theater")]
     event, left = Event(TARGET, None, "Theater"), thinking.Leftover("Theater", TARGET, "health", None)
+    values += [thinking.Connection("Theater", "Theater?")]
     block = thinking.Block((event,), True)
     values += [left, block, thinking.Week((block,), (event,), (left,)), thinking.Judged(None, (event,), rest=(left,))]
     values += [thinking.Choice((event,), (left,)), thinking.Prepared(text="Theater", gaps=("Theater",))]

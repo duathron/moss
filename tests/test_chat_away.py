@@ -11,7 +11,7 @@ from test_agenda import MINE, YOURS, at, d
 from test_chat_load import one, parents, say, stored
 from test_notify import Live
 
-from moss import keep, memory
+from moss import confirm, keep, memory
 
 ASK = "Ich bin Dienstag bis Donnerstag weg"
 READS = "„Jonas“ liest ab Di 19.01. im Morgenbriefing, dass du weg bist."
@@ -161,6 +161,7 @@ def test_2_7_everything_else_is_not_ours(w: World, monkeypatch: pytest.MonkeyPat
     said = say(w, text)
     monkeypatch.setattr("moss.chat_away.claim", lambda *args: None)
     w.conn.execute("DELETE FROM asking")
+    confirm.drop_question(w.conn, M1)
     assert "weg von" not in said and "Schreib: Ich bin" not in said and days(w) == []
     assert say(w, text) == said
 

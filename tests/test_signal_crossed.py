@@ -25,6 +25,7 @@ from moss import chat_plans, keep, memory, store
 from moss.auth import add_member
 from moss.brain import Engine, Health
 from moss.channels.signal import SignalChannel
+from moss.chat_over import GREETING_TEXT
 from moss.cli_text import BEFORE_ALARM_TEXT, BEFORE_ANSWER_TEXT, BEFORE_QUESTION_TEXT, NOTHING_OPEN_TEXT
 from moss.memory import Fact
 from moss.store import open_store
@@ -503,7 +504,8 @@ def test_12_the_real_start_reaches_both_parents(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(entry, "SignalChannel", partial(SignalChannel, sleep=bridge.sleep))
     with pytest.raises(Done):
         entry.main()
-    assert sorted(bridge.sent) == sorted([([MIKA], "Erinnerung: Laterne"), ([JONAS], "Erinnerung: Laterne")])
+    said = ("Erinnerung: Laterne", GREETING_TEXT)  # neither of them has ever written
+    assert sorted(bridge.sent) == sorted(([who], text) for who in (MIKA, JONAS) for text in said)
 
 
 def test_nothing_is_open_after_all_receipts(chat: Chat) -> None:

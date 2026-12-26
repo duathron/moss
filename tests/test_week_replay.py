@@ -31,9 +31,12 @@ SRC = ROOT / "src" / "moss"
 
 MORNING, WEEK, NEW = "Guten Morgen.", "Eure Woche,", "Vorschlag "
 BIN, OPEN = "„Papiertonne rausstellen“, morgen", "Heute noch offen: "
+HELLO = "Hallo! Ich bin moss"
 BOTH_BEFORE = [
+    *[("Anna", "02-01 06:45", HELLO), ("Jonas", "02-01 06:45", HELLO)],
     *[("Anna", "02-02 06:45", MORNING), ("Jonas", "02-02 06:45", MORNING), ("Anna", "02-02 18:00", OPEN)],
     *[("Anna", "02-02 19:00", BIN), ("Jonas", "02-02 19:00", BIN), ("Anna", "02-03 06:45", MORNING)],
+    ("Jonas", "02-03 06:45", MORNING),  # what is still open after yesterday
     *[(who, f"02-0{day} 06:45", MORNING) for day in (4, 5, 6, 7) for who in ("Anna", "Jonas")],
 ]
 
@@ -52,7 +55,7 @@ def played(tmp_path: Path, *, is_dead: bool) -> list[tuple[str, str, str]]:
 # ---- Z1 --------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("is_dead", "anna", "jonas", "total"), [(False, 4, 2, 22), (True, 1, 0, 17)])
+@pytest.mark.parametrize(("is_dead", "anna", "jonas", "total"), [(False, 4, 2, 25), (True, 1, 0, 20)])
 def test_z1_the_week_message_by_message(tmp_path: Path, is_dead: bool, anna: int, jonas: int, total: int) -> None:
     sent = played(tmp_path, is_dead=is_dead)
     expected = [*BOTH_BEFORE, *week_of("Anna", anna), *week_of("Jonas", jonas)]
@@ -89,7 +92,7 @@ def test_z2_the_script_takes_no_database_and_leaves_a_real_one_alone(tmp_path: P
     assert done.stdout.decode().startswith(
         "Eine erfundene Woche. Auch die Ideen von Claude sind erfunden, niemand wird "
     )
-    assert done.stdout.decode().endswith("\n17 Nachrichten: Anna 10, Jonas 7\n")
+    assert done.stdout.decode().endswith("\n20 Nachrichten: Anna 11, Jonas 9\n")
     assert real.read_bytes() == before
     assert [p.name for p in real.parent.iterdir()] == [real.name]
 
@@ -178,7 +181,7 @@ def test_z4_a_morning_and_a_sunday_through_the_real_entry(tmp_path: Path) -> Non
 
 def test_z4_the_sunday_evening_comes_without_a_door_and_without_a_release(tmp_path: Path) -> None:
     path = family(tmp_path)
-    assert start(path, "2027-02-07 17:59") == ""
+    assert start(path, "2027-02-07 17:59").startswith(HELLO)
     week = start(path, "2027-02-07 18:30")
     assert week.startswith("Eure Woche, Mo 08.02. bis So 14.02.")
     assert week.count("Eure Woche") == 1  # Jonas is not at this terminal: nothing for him is printed here

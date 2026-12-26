@@ -17,7 +17,8 @@ from llm_world import EngineWorld, ScriptedClaude, make_engine
 from privacy_world import person, thing
 from test_chat_match import ANNA, BACK, EVENING, JONAS, UNKNOWN, WHO, Home, day, ts
 
-from moss import brain, chat, claude, privacy, receipt, words
+from moss import brain, chat, claude, privacy, receipt, store, words
+from moss.__main__ import ahead
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.claude import Failed
@@ -321,6 +322,51 @@ def test_only_five_intents_are_looked_at_again_and_nothing_without_the_release(h
     assert first_fails.claude.reads == 1  # no list after a first look without an answer
 
 
+# ---- beside the other parts of wave 8 -----------------------------------------------------------------------------
+
+
+def test_the_half_the_code_could_not_read_is_looked_at_when_it_comes_alone(home: Any) -> None:
+    t = talk(home(), FED, "bestellt", "Katzenfutter")
+    said, changed = t.heard(f"Kostüm ist fertig und {FOOD}")
+    assert changed == ["Kostüm: done"] and f"noch einmal allein: „{FOOD}“" in said and t.claude.reads == 0
+    said, changed = t.heard(FOOD)
+    assert changed == [] and "Katzenfutter" in said and t.claude.reads == 2
+
+
+def test_the_offer_to_keep_a_thought_comes_only_after_a_second_look_without_a_find(home: Any) -> None:
+    unclear, text = Reading("unklar", None, None), "der Wasserhahn im Bad tropft"
+    for answer, is_offered in ((("neu",), True), (("erledigt", "Papiertonne"), False)):
+        t = talk(home(), unclear, *answer)
+        said = t.say(text)
+        assert ("als Gedanken merken" in said, "Papiertonne" in said) == (is_offered, not is_offered)
+        assert t.claude.reads == 2
+        assert ("Festgehalten" in t.say("ja")) is is_offered
+
+
+def test_an_appointment_beside_what_claude_has_found_is_not_lost(home: Any) -> None:
+    for text, is_named in (("Turnen fällt am 4.2. aus", True), ("das Wetter ist schön", False)):
+        h = home()
+        store.allow_calendar(h.conn, 1, "calendar-1", None)
+        h.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-02-04', 'Turnen Mika')")
+        t = talk(h, FED, "bestellt", "Katzenfutter", {"piece": FOOD})
+        said, changed = t.heard(f"{text} und {FOOD}")
+        assert changed == [] and "Katzenfutter" in said
+        assert (f"noch einmal allein: „{text}“" in said) is is_named, said
+
+
+def test_the_run_of_the_week_and_a_sentence_share_the_limit_of_a_day(home: Any, monkeypatch: Any) -> None:
+    for most, is_found in ((3, True), (2, False)):
+        monkeypatch.setattr(claude, "MAX_REQUESTS", most)
+        t = Talk(home(), '{"urteile": [], "zusammenhaenge": [], "ideen": []}', FED)
+        t.claude.script.append(t.answer("bestellt", "Katzenfutter"))
+        now, week = int(t.h.now.timestamp()), ahead(t.world.engine)
+        judged = week.judge(t.h.conn, week.outlook(t.h.conn, (), now).blocks[0], (), now)
+        assert judged.cause is None
+        said, changed = t.heard(FOOD)
+        assert changed == [] and t.runs == ["wochenausblick", "verstehen", "zuordnen"][:most]
+        assert said == today(home(), FED, FOOD) if not is_found else "Katzenfutter" in said
+
+
 # ---- what is in the list, and what never is ----------------------------------------------------------------------
 
 
@@ -382,14 +428,37 @@ def test_amounts_reasons_and_ages_stay_here(home: Any) -> None:
         assert word not in sent, word
 
 
-def test_an_age_stands_neither_in_a_text_nor_in_a_title() -> None:
-    on = day(2, 11)
-    ages = ("Oma wird siebzig", "Feier für 6 Jahre", "das Kind ist sechs geworden", "Fest für 5-jährige Kinder")
-    for text in (*ages, "Oma wird abgeholt", "6 Kuchen backen"):
-        alarm, step = brain.Listed("alarm", text, on), brain.Listed("step", "Kuchen holen", on, text, (on, on), "offen")
-        sent = listing(alarm, step)
-        wanted = (1, 0) if text in ages else (2, 2)
-        assert (len(sent), sum(text in one for one in sent)) == wanted, sent
+def test_an_age_stands_neither_in_a_text_nor_in_a_title(home: Any) -> None:
+    ages = ("Oma wird siebzig", "Feier für 6 Jahre", "Mika ist sechs geworden", "Mikas 6. Geburtstag")
+    for text in (*ages, "Oma wird abgeholt", "6 Kisten holen"):
+        h = home()
+        h.alarm(9, ANNA, text, ts(day(2, 11), 9))
+        h.plan(text, day(2, 12), Step("Girlande aufhängen", day(2, 11), False, "open"))
+        sent, last = listed(h), text.split()[-1]
+        assert sum("Girlande" in one for one in sent) == 1
+        assert sum(last in one for one in sent) == (0 if text in ages else 2), sent
+
+
+def test_the_day_of_a_birthday_is_told_by_nothing_else_on_that_day(home: Any) -> None:
+    """The same rule as for the runs that think: in the calendar, a plan, a step or a reminder."""
+    on = day(3, 20)
+    for text, is_shown in (("Ida wird sieben", False), ("Ida wird abgeholt", True)):
+        for place in ("calendar", "plan", "step", "reminder"):
+            h = home()
+            h.alarm(9, ANNA, "Blumen holen", ts(on, 9))
+            h.plan("Ausflug", on, Step("Picknick planen", on, False, "open"))
+            if place == "calendar":
+                store.allow_calendar(h.conn, 1, "calendar-1", None)
+                h.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, ?, ?)", (str(on), text))
+            elif place == "plan":
+                h.plan(text, on, Step("Tisch decken", day(3, 10), False, "open"))
+            elif place == "step":
+                h.plan("Besuch", day(3, 27), Step(text, on, False, "open"))
+            else:
+                h.alarm(10, ANNA, text, ts(on, 10))
+            lines = [one for one in listed(h) if "Blumen" in one or "Picknick" in one]
+            assert [one.endswith("Samstag, 20.03.2027") for one in lines] == [is_shown] * 2, (place, lines)
+            assert is_shown or not any("Samstag" in one for one in lines)
 
 
 def with_birthday(h: Home, on: date, due: date) -> Home:

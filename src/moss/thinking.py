@@ -545,6 +545,7 @@ _TURNS: Final = (
     rf"{_AGE}(?! (?:[.:/]|, [0-9]|(?:{_UNITS}|mal|leute|gaeste|stueck)\b))|{_AGE} jahre?\b"
 )
 _TURNING: Final = re.compile(_TURNS)
+_TURNED: Final = re.compile(rf"{_AGE} geworden\b|(?:\b[0-9]{{1,3}} \.|\b\w+te[rnsm]?) (?:kinder)?geburtstag")
 _DAY_OF_ONE: Final = re.compile(  # with a parent in the same text
     r"(?<!kinder)geburtstag|namenstag|ehrentag|party|feier(?!tag)|fest(?:e[sn]?|s)?\b|jubilaeum|\bgeb \."
     r"|\b(?:wird|werde\w*|wurde\w*) [0-9]|(?<!\bbi)s [1-9][0-9] \.(?! [0-9])"  # "wird 40", "Erikas 40."
@@ -588,10 +589,16 @@ _ERRAND: Final = re.compile(  # "Kuchen zu Idas Geburtstag backen" is due on ano
 
 def is_birthday(text: str) -> bool:
     """The one rule for what moss takes for a birthday, whose day is never told exactly: the word itself, or somebody
-    gets an age. "Es werden 5 Kuchen gebraucht" is none: what is counted stands right behind the number."""
+    gets an age."""
+    return "geburtstag" in _fold(text) or tells_an_age(text)
+
+
+def tells_an_age(text: str) -> bool:
+    """ "wird sieben", "7 Jahre", "ist sechs geworden", "6. Geburtstag". "Es werden 5 Kuchen gebraucht" is none: what is
+    counted stands right behind the number."""
     tokens = _tokens(text)
     folded = " ".join(map(_fold, tokens))
-    if "geburtstag" in folded:
+    if _TURNED.search(folded) is not None:
         return True
     for found in _TURNING.finditer(folded):
         behind = tokens[folded.count(" ", 0, found.end()) + 1 :][:1]
@@ -684,7 +691,7 @@ class _Text:
         return {"G", "F"} <= set(self.kinds) and bool(self.parents())
 
 
-class _Reader:
+class Reader:
     """Knows the names of the family. With a parent missing on the list any unknown word may be that parent."""
 
     def __init__(self, names: Sequence[Name]) -> None:
@@ -780,7 +787,7 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     somebody else on the list, no parent anywhere, and after it no name, unknown word or second present. What Claude has
     answered belongs into `claimed_gift`.
     """
-    reader = _Reader(names)
+    reader = Reader(names)
     text = reader.read(*texts, strict=True)
     if "G" in text.kinds:
         shared = re.fullmatch(r"[^FPU]*FN[^FPUNG]*", text.kinds) and _whose_day(reader, [text]) is None
@@ -797,20 +804,20 @@ def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name], others:
     if the new text has no word for a present, names nobody who may be a parent and asks for no secret: then it tells
     nothing that the others do not.
     """
-    reader = _Reader(names)
+    reader = Reader(names)
     new = reader.read(text, strict=True)
-    if not _is_about_a_present(new) and not new.parents():
+    if not is_about_a_present(new) and not new.parents():
         return None
     found = gift_for((*beside, text), names)
     if found is not None:
         return found
     for other in (reader.read(one, strict=True) for one in others):
-        if any(_is_about_a_present(a) and _names_a_receiver(b) for a, b in ((new, other), (other, new))):
+        if any(is_about_a_present(a) and _names_a_receiver(b) for a, b in ((new, other), (other, new))):
             return UNCLEAR
     return None
 
 
-def _is_about_a_present(text: _Text) -> bool:
+def is_about_a_present(text: _Text) -> bool:
     return "G" in text.kinds or _SECRET.search(text.folded) is not None
 
 
@@ -833,12 +840,12 @@ def claimed_gift(texts: Sequence[str], names: Sequence[Name], claim: str, day: S
     somebody else stands right behind "für". Any other claim beside such a word keeps it private. `day` are the texts
     that may name a parent's own day: there no present is shared.
     """
-    reader = _Reader(names)
+    reader = Reader(names)
     text = reader.read(*texts)
     return _on_the_day(_whose_day(reader, [reader.read(*day)]), text, _judged(reader, text, claim))
 
 
-def _judged(reader: _Reader, text: _Text, claim: str) -> Receivers:
+def _judged(reader: Reader, text: _Text, claim: str) -> Receivers:
     if claim in (_NO_PRESENT, _SOMEBODY_ELSE) and "G" not in text.kinds:
         return None
     if claim == _SOMEBODY_ELSE and not _PARENTS_DAY.search(text.folded):
@@ -847,7 +854,7 @@ def _judged(reader: _Reader, text: _Text, claim: str) -> Receivers:
     return _named(text, claim, reader.parents)
 
 
-def _whose_day(reader: _Reader, texts: Iterable[_Text]) -> frozenset[Name] | None:
+def _whose_day(reader: Reader, texts: Iterable[_Text]) -> frozenset[Name] | None:
     """The parents whose own day one of these texts names; empty if moss cannot say whose, None if there is no such day.
 
     A parent and a birthday or a feast in one text are enough: then only the giver may know. Only a feast that clearly
@@ -889,7 +896,7 @@ def _part_gifts(whose: frozenset[Name] | None, parts: Sequence[tuple[_Text, Rece
 
 
 def _whole_gift(
-    reader: _Reader, title: _Text, order: Sequence[_Text], letter: _Text, claim: str, whose: frozenset[Name] | None
+    reader: Reader, title: _Text, order: Sequence[_Text], letter: _Text, claim: str, whose: frozenset[Name] | None
 ) -> tuple[Receivers, Why | None]:
     """Is the whole plan a present, and what says so? If not, its parts are judged one by one.
 
@@ -1037,7 +1044,7 @@ def read_plan(
     if _is_health(names, *head, why_now):
         why_now = ""
     given = given_days(subject, today)
-    reader = _Reader(names)
+    reader = Reader(names)
     # the occasion of Claude is judged also if the subject has its own
     headline = reader.read(*dict.fromkeys((title, occasion, back["anlass"])))
     order = [reader.read(text) for text in (subject.order, *subject.answers, subject.occasion or "", subject.title)]
@@ -1514,7 +1521,7 @@ def _givers(conn: sqlite3.Connection, receivers: Receivers, names: Sequence[Name
     So both parents have to be linked, not only the giver. Two entries can be one person (a change that waits for a yes,
     a second entry): beside a receiver nobody is linked to, "the other parent" may be the receiver under an old name.
     """
-    members = {p: _member_of(conn, p) for p in _Reader(names).parents}
+    members = {p: _member_of(conn, p) for p in Reader(names).parents}
     if not receivers or not members.keys() >= set(receivers) or None in members.values():
         return ()
     return tuple(member for p, member in members.items() if p not in receivers and member is not None)
@@ -1613,8 +1620,8 @@ class _Sheet:
         self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
 
     @functools.cached_property
-    def reader(self) -> _Reader:
-        return _Reader(self.names)
+    def reader(self) -> Reader:
+        return Reader(self.names)
 
     def hide(self, text: str, *days: date | None) -> None:
         """From now on these days, which belong to this text, are told nowhere in the request."""
@@ -1844,15 +1851,27 @@ def _open_sheet(
     """The empty request of any run. It knows already which days no text of it may tell: those once hidden in a plan,
     and those of everything called a birthday, in the calendar, among the plans or among their steps."""
     sheet = _Sheet(conn, run, asked_by, _today(now), answered)
+    for text, first, last in birthday_days(conn, sheet.viewer, calendar, now):
+        sheet.hide(text, first, last)
+    return sheet
+
+
+def birthday_days(
+    conn: sqlite3.Connection, viewer: Viewer, calendar: Iterable[CalendarEntry], now: int
+) -> list[tuple[str, date, date | None]]:
+    """Everything called a birthday, in the calendar, among the plans or among their steps, with its first and last day.
+    No text of a request may tell one of these days, whatever else is on it."""
     known: list[tuple[str, date, date | None]] = [(one.title, one.day, one.last_day) for one in calendar]
-    for entry, plan in _plans(conn, sheet.viewer, now):
+    for entry, plan in _plans(conn, viewer, now):
         known.append((plan.title, plan.day, plan.last_day))
         steps = entry.content.steps if isinstance(entry.content, Plan) else ()
-        known += [(step.text, step.due_on, None) for step in steps if not _ERRAND.search(_folded(step.text))]
-    for text, first, last in known:
-        if is_birthday(text):
-            sheet.hide(text, first, last)
-    return sheet
+        known += [(step.text, step.due_on, None) for step in steps if not is_errand(step.text)]
+    return [one for one in known if is_birthday(one[0])]
+
+
+def is_errand(text: str) -> bool:
+    """Something to do for a birthday, on another day than the birthday."""
+    return _ERRAND.search(_folded(text)) is not None
 
 
 def _ask_claude(door: claude.Door, run: str, filtered: Filtered, today: date) -> claude.Answer | claude.Failed:
@@ -2188,7 +2207,7 @@ class _Said:
     """What a parent wrote. Whom it names is not the one who wrote it: of oneself one says "ich"."""
 
     def __init__(self, texts: Sequence[str], names: Sequence[Name]) -> None:
-        self.reader = _Reader(names)
+        self.reader = Reader(names)
         self.texts = [self.reader.read(text) for text in texts]
         self.parents = [who for text in self.texts for who in text.parents()]
         self.named = frozenset[Name]().union(*(who for who in self.parents if len(who) == 1))
@@ -3666,7 +3685,7 @@ def read_connections(
 def _tells_a_secret(texts: Sequence[str], names: Sequence[Name]) -> bool:
     """Is it about a present that a parent may get, or about a parent's own day? Only for the second a feast that
     belongs to nobody, such as the Sommerfest, does not count."""
-    reader = _Reader(names)
+    reader = Reader(names)
     read = reader.read(*texts).without_common_feasts()
     return gift_for(texts, names) is not None or _whose_day(reader, [read]) is not None
 
@@ -3719,7 +3738,7 @@ def _needs_giver(conn: sqlite3.Connection, pick: Pick, names: Sequence[Name]) ->
     """A present for a parent, or a parent's birthday, and moss does not know which member the other parent is."""
     if isinstance(pick, Idea):
         return pick.gift is not None and not _givers(conn, pick.gift, names)
-    whose = [n for n in _Reader(names).parents if _has_birthday(pick.title, n)]
+    whose = [n for n in Reader(names).parents if _has_birthday(pick.title, n)]
     return any(not _givers(conn, (n,), names) for n in whose)
 
 
@@ -3918,7 +3937,7 @@ def _is_for_a_parent(text: str, names: Sequence[Name], claim: str) -> bool:
     """Can it be about a present or a surprise for a parent? Whatever names a parent or a parent's own day can."""
     if claimed_gift([text], names, claim) is not None or gift_for([text], names) is not None:
         return True
-    reader = _Reader(names)
+    reader = Reader(names)
     read = reader.read(text, letter=True)  # as in a letter "bei euch" is no parent
     return "P" in read.kinds or _whose_day(reader, [read]) is not None
 

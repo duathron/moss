@@ -1858,14 +1858,15 @@ def unclear(
         things = _Desk(conn, member_id, now).open_things
         names = _names(conn, member_id)
         listed = _listed(conn, member_id, now, things, names[0])
-        hidden = tuple(sorted({one for some in memory.hidden_values(conn, member_id).values() for one in some}))
+        hidden = _hidden(conn, member_id, now, things)
     except ValueError, TypeError, brain.Damaged:  # a damaged row
         return None
     found = brain.assign(text, listed, hidden, understood, engine, lambda: names)
     if found is None:
         return None
     desk = _Desk(conn, member_id, int(found.now.timestamp()))
-    return _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
+    said = _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
+    return _with_lost_appointment(desk, text, said)
 
 
 def _names(conn: sqlite3.Connection, member_id: int) -> tuple[Sequence[privacy.Name], Sequence[str]]:
@@ -1880,19 +1881,31 @@ def _is_a_number(text: str) -> bool:
     return re.search(r"\d", text) is not None and re.search(r"[^\W\d_]{4,}", text) is None
 
 
+def _hidden(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing]) -> tuple[privacy.Hidden, ...]:
+    """What no text of the request may tell: what was hidden when a plan was made, and the day of every birthday, in the
+    calendar, a plan, a step or a reminder. Else the day of another thing on it would tell it."""
+    hidden = {one for some in memory.hidden_values(conn, member_id).values() for one in some}
+    days = thinking.birthday_days(conn, member_id, thinking.shared_calendar(conn, _day_of(now)), now)
+    for one in things:
+        if one.kind in ("alarm", "rhythm") and thinking.is_birthday(one.text) and not thinking.is_errand(one.text):
+            days.append((one.text, one.day, None))
+    hidden |= {("DATUM", f"{day.day}.{day.month}.") for _, *both in days for day in both if day is not None}
+    return tuple(sorted(hidden))
+
+
 def _listed(
     conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing], names: Sequence[privacy.Name]
 ) -> list[brain.Listed]:
-    """What Claude may read of these things, before the filter: no amount, no reason for waiting, no private plan, and
-    of a present not who takes care of it."""
+    """What Claude may read of these things, before the filter: no amount, no reason for waiting, no private plan, no
+    age, and of a present not who takes care of it."""
     desk = _Desk(conn, member_id, now)
     last = receipt.last_text(conn, member_id, now, unasked=True)
     waiting = {(one.kind, one.number) for one in _waiting(desk, last)}
-    reader = thinking._Reader(names)
+    reader = thinking.Reader(names)
     found = []
     for one in things:
         entry = None if one.kind == "alarm" else memory.entry(conn, member_id, one.plan or one.number)
-        if one.kind != "alarm" and entry is None:
+        if (one.kind != "alarm" and entry is None) or thinking.tells_an_age(one.text):
             continue
         named = ""
         if last is not None and (one.kind, one.number) in waiting:
@@ -1903,14 +1916,14 @@ def _listed(
         if one.kind == "step" and entry is not None and isinstance(entry.content, Plan):
             state_of = "wartet" if one.is_waiting else "überfällig" if one.day < desk.today else "offen"
             span = (entry.content.target_on, entry.content.end_on or entry.content.target_on)
-            if not thinking._is_about_a_present(reader.read(one.title, one.text, strict=True)):
+            if not thinking.is_about_a_present(reader.read(one.title, one.text, strict=True)):
                 who = _who_has(desk, one)
         found.append(
             brain.Listed(
                 one.kind,
                 one.text,
                 None if one.kind == "stock" else one.day,
-                one.title,
+                "" if thinking.tells_an_age(one.title) else one.title,
                 span,
                 state_of,
                 named,

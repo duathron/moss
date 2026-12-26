@@ -19,8 +19,9 @@ from memory_world import active, plan
 from test_agenda import at, d, idea, propose
 from test_notify import WEEK, Live
 
-from moss import memory, scheduler, state, store, thinking
+from moss import chat, memory, scheduler, state, store, thinking
 from moss.briefing import GAP_TEXTS
+from moss.channel import Inbound, Sender
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Step
 from moss.scheduler import TZ, outlook_due
@@ -367,6 +368,8 @@ def test_what_belongs_together_stands_in_the_week_of_both(
     minutes(live, f"{SUNDAY} 17:31", f"{SUNDAY} 18:00")
     said = "Was diese Woche zusammenhängt:\nZwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
     assert [said in week_text(live, member) for member in (M1, M2)] == [not is_changed] * 2
+    now = datetime.fromtimestamp(live.now + 60, TZ)  # an "ok" to the question in it is no answer to anything stored
+    assert [one.text for one in chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), "ok"), now)] == ["Gut."]
 
 
 def test_what_belongs_together_goes_when_its_plan_has_changed(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:

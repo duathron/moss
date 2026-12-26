@@ -937,7 +937,7 @@ def test_f22_an_unknown_name_near_a_feast_may_be_the_missing_parent() -> None:
 )
 def test_f22_which_words_of_a_title_tell_a_private_part(title: str, part: str, tells: bool) -> None:
     names = (*NAMES, Name("person", "Opa Hans", (), "verwandte", None))
-    reader = thinking._Reader(names)
+    reader = thinking.Reader(names)
     assert thinking._tells_it(reader.read(title), [reader.read(part)], set(), names) is tells
 
 
@@ -1491,7 +1491,7 @@ def test_f22_an_idea_is_judged_whole_and_told_to_nobody_when_unclear() -> None:
 
 
 INSIDE = (
-    *(thinking._Text, thinking._Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
+    *(thinking._Text, thinking.Reader, thinking._Part, thinking._Sheet, thinking._Said, thinking._Asked),
     thinking._Running,
     thinking._DamagedError,
     thinking._Written,

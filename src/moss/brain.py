@@ -684,17 +684,13 @@ _LABELS: Final[dict[Kind, str]] = {
     "rhythm": "Regelmäßig",
 }
 _WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
-_NUMBER: Final = r"(?:[0-9]+|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|elf|zwölf|\w*zehn|\w+zig)"
-_AGE: Final = re.compile(
-    rf"\b(?:wird|ist|wurde)\s+(?:\w+\s+)?{_NUMBER}\b(?!\.[0-9]|\s+uhr)|\b{_NUMBER}\s+jahre?\b|(?:[0-9]\.|\w+(?:te|ste)[rns]?)\s+\w*geburtstag|jährig",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True, repr=False)
 class Listed:
     """One open thing for the list. `title` and `span` are those of its plan, `state` is "offen", "überfällig" or
-    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present."""
+    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. The caller leaves out
+    what tells an age."""
 
     kind: Kind
     text: str
@@ -743,8 +739,8 @@ def assign(
 ) -> Assigned | None:
     """Which of these things does the message mean? One request at most; None if there is no answer the code can use.
 
-    `hidden`: what the filter hid when the plans of this parent were made. It stays hidden in the whole request. Nothing
-    is changed here, and nothing may be changed for it without a yes of the parent.
+    `hidden`: what the filter hid when the plans of this parent were made, and the day of every birthday. It stays
+    hidden in the whole request. Nothing is changed here, and nothing may be changed for it without a yes of the parent.
     """
     if not may_assign(understood, engine):
         return None
@@ -823,11 +819,9 @@ def _line(one: Listed, seen: Callable[[str, Listed], str | None]) -> str | None:
     """What the list says of one thing; None if it cannot stand there.
 
     If the filter hides its day or that of its plan, nothing that tells a day goes along: not when moss has named it,
-    and no word of time or number in its texts. An age stands nowhere.
+    and no word of time or number in its texts.
     """
-    title = "" if _AGE.search(one.title) else one.title
-    if _AGE.search(one.text):
-        return None
+    title = one.title
     if one.day is not None:
         day = _day_text(one.day)
         full = _joined(one, title, one.named, day)

@@ -629,7 +629,7 @@ def test_f25_a_plan_is_found_under_the_first_and_under_the_last_number(conn: sql
     assert where[0][0] == where[0][1] > 1 and where[1] == (1, 1)
 
 
-def test_f25_a_birthday_is_planned_only_on_its_day_and_for_its_person() -> None:
+def test_f25_a_birthday_is_planned_around_its_day_and_for_its_person() -> None:
     names, day = (MIKA, ERNA), date(2027, 2, 13)
     event = Event(day, None, "Geburtstag von Oma Erna")
 
@@ -638,7 +638,9 @@ def test_f25_a_birthday_is_planned_only_on_its_day_and_for_its_person() -> None:
 
     assert planned("Feier zu Oma Ernas Geburtstag", day)
     assert planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1), day + timedelta(1))
-    assert not planned("Feier zu Oma Ernas Geburtstag", day - timedelta(1))
+    assert planned("Feier zu Oma Ernas Geburtstag", day - timedelta(14))  # the party is rarely on the day itself
+    assert not planned("Feier zu Oma Ernas Geburtstag", day - timedelta(15))
+    assert not planned("Besuch bei Oma Erna", day - timedelta(1))
     assert not planned("Feier zu Mikas Geburtstag", day)
     assert not planned("Feier", day)
 

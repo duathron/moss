@@ -1657,13 +1657,13 @@ class _Sheet:
         else on that day may begin then too.
         """
         day, clock = day_text(first, last), self._starts(at)
-        is_birthday = "geburtstag" in head.casefold()
+        is_birthday = "geburtstag" in f"{head} {named}".casefold()
         shown = f"{head}{clock}, {before[0]}{day}"
         if not is_birthday and self.shows(shown, day, hidden):
             return shown
         distance = "" if self._is_of_family(named, first, last, bool(hidden)) else _distance(first, last, self.today)
         if is_birthday and not (distance and self.tells("distances")):
-            return f"{head}, {NO_DAY}"
+            return f"{head}, {NO_DAY}" if "geburtstag" in head.casefold() else head
         return f"{head}{clock}, {before[1]}{distance}" if distance else head
 
     def _is_of_family(self, text: str, first: date, last: date | None, is_noted: bool) -> bool:
@@ -3221,12 +3221,16 @@ def _view(conn: sqlite3.Connection, viewer: Viewer, now: int) -> dict[int, Known
 
 
 def _is_planned(pick: Pick, known: Mapping[int, Known], names: Sequence[Name]) -> bool:
-    """A repeat, or the birthday of a person whom a plan for this day names in other words ("Omas Feier")."""
+    """A repeat, or the birthday of a person whom a plan for this day names in other words ("Omas Feier"), or whose
+    birthday a plan keeps up to two weeks before or after: the party of a child is rarely on the day itself."""
     if is_repeat(pick, known):
         return True
     whose = [n for n in names if pick.title == _birthday_title(n)]
     same_day = [k for k in known.values() if k.day <= pick.day <= (k.last_day or k.day)]
-    return any(_has_birthday(text, n) for n in whose for k in same_day for text in (k.title, k.occasion))
+    if any(_has_birthday(text, n) for n in whose for k in same_day for text in (k.title, k.occasion)):
+        return True
+    near = [k.title for k in known.values() if abs(k.day - pick.day) <= AFTERWARDS and "geburtstag" in _fold(k.title)]
+    return any(_is_named(title, n) for n in whose for title in near)
 
 
 def _is_there(

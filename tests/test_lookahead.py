@@ -8,6 +8,7 @@ import itertools
 import logging
 import re
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from moss import memory, scheduler, state, store, thinking
 from moss.briefing import GAP_TEXTS
 from moss.lookahead import Lookahead, Thinking
 from moss.scheduler import TZ, outlook_due
-from moss.thinking import Block, Event, Judged, Leftover, Result
+from moss.thinking import Block, Connection, Event, Judged, Leftover, Result
 
 SUNDAY = "02-07"
 MADE_UP = "Quastenflosser"
@@ -347,6 +348,23 @@ def test_p3_a_present_that_failed_tells_the_other_nothing(live: Live, dates: Cal
     assert not any("Überraschung" in text or "7 " in text for who, _, text in live.sent if who == M2)
     sentences = [[s in week_text(live, m) for s in GAP_TEXTS.values()] for m in (M1, M2)]
     assert sentences[0] == sentences[1]
+
+
+@pytest.mark.parametrize("is_changed", [False, True])
+def test_what_belongs_together_stands_in_the_week_of_both(
+    live: Live, dates: Callable[..., None], monkeypatch: pytest.MonkeyPatch, is_changed: bool
+) -> None:
+    dates(*FOUR[:1])
+    judge = Claude.judge
+    found = (Connection("Zwei Dinge liegen auf einem Tag.", "Wer geht wohin?"),)
+    monkeypatch.setattr(Claude, "judge", lambda *given: replace(judge(*given), connections=found))
+    Claude(live)
+    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 17:30")
+    if is_changed:  # what was said about the old calendar may be wrong by now
+        live.w.conn.execute("UPDATE appointment SET day = '2027-03-02'")
+    minutes(live, f"{SUNDAY} 17:31", f"{SUNDAY} 18:00")
+    said = "Was diese Woche zusammenhängt:\nZwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
+    assert [said in week_text(live, member) for member in (M1, M2)] == [not is_changed] * 2
 
 
 def test_p3_what_is_in_the_calendar_of_one_parent_only_is_not_looked_at(live: Live, dates: Callable[..., None]) -> None:

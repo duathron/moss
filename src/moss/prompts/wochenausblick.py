@@ -48,7 +48,10 @@ zusammenhaenge
 alle weg sind.
   - Eine Gelegenheit: Jemand ist ohnehin da und könnte etwas übernehmen, das sonst offen ist.
 - Geh dafür jeden Zeitraum durch, in dem jemand weg ist, alle weg sind oder die Einrichtung zu hat, und such, was \
-hineinfällt. Nimm dann die drei mit den größten Folgen. Dringendes geht vor.
+hineinfällt. Geh auch die offenen Schritte durch, die jemand übernommen hat, der bald weg ist, auch die ohne Tag: \
+Verträgt einer keinen Aufschub, weil etwas anzufragen, zu reservieren oder zu bestellen ist, dann ist er vor der \
+Abreise dran. Nimm dann die drei mit den größten Folgen. Dringendes geht vor, und zwei Folgen derselben Abwesenheit \
+passen in einen Text.
 - text: ein bis zwei Sätze an die Eltern, höchstens 200 Zeichen. Sie nennen, was zusammentrifft, den Tag und was \
 daraus folgt. Zum Beispiel: "Die Winterreifen müssen bis Freitag drauf sein, und ELTERNTEIL_1 ist ab Mittwoch weg."
 - frage: die eine Entscheidung, die die Eltern dazu treffen müssen, höchstens 110 Zeichen, mit Fragezeichen am Ende. \

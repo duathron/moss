@@ -982,7 +982,8 @@ def test_filter_and_door_judge_a_word_with_a_name_in_it_alike() -> None:
 def test_the_instruction_the_schema_and_the_code_name_the_same() -> None:
     row = zuordnen.SCHEMA["properties"]["teile"]["items"]["properties"]  # type: ignore[index]
     assert set(row["art"]["enum"]) == set(brain.ARTS) == set(re.findall(r"^- ([^:\n]+): ", zuordnen.SYSTEM, re.M))
-    assert row["wer"]["enum"] == [*brain.WHO, None] and len(brain.ARTS) == 15
+    assert row["wer"] == {"anyOf": [{"type": "string", "enum": [*brain.WHO]}, {"type": "null"}]}
+    assert len(brain.ARTS) == 15
 
 
 def test_the_instruction_names_the_things_a_word_does_not_fit() -> None:

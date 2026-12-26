@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -667,7 +668,7 @@ def test_t26_no_repr_shows_a_content(w: World) -> None:
     covered = {type(x) for x in seen}
     classes = {c for c in vars(memory).values() if dataclasses.is_dataclass(c)} | {confirm.Answer}
     assert covered >= classes  # a new type must be added here
-    assert all("2027" not in repr(x) for x in seen)
+    assert all("2027" not in re.sub(r"0x[0-9a-f]+", "", repr(x)) for x in seen)  # an address may hold these digits
 
 
 def test_t26_no_error_shows_a_content(w: World) -> None:

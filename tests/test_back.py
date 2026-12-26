@@ -163,7 +163,7 @@ def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t
     first, *_ = a_plan(t)
     for between in ("Hilfe", SENTENCE):  # then it is about that
         t.all(f"erledigt {first}", between)
-        t.say("stimmt nicht", *UNREAD)
+        t.say("stimmt nicht", *UNREAD, NO_MATCH)
         assert steps_of(t.conn, 1)[0].status == "done"
         t.say("zurück")
     t.say(f"erledigt {first}")

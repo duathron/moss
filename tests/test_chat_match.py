@@ -599,6 +599,9 @@ def test_in_the_talk_about_a_plan_only_a_clear_tick_counts(home: Any) -> None:
     assert changed == ["Einladungen: done"]
     assert f"schreib: antwort {number}: Einladungen sind verteilt" in said
     assert "Was meinst du?" not in h.changed_by(lambda: h.say("Kuchen ist fertig"))[0]
+    chat_plans._state(ANNA).shown = chat_plans._Shown(number, (), now, now)
+    h.say(f"antwort {number}: Kostüm ist besorgt")  # a command stays one
+    assert h.things()[("step", h.step("Kostüm für Mika besorgen"))][1].startswith("open")
 
 
 def test_an_ordered_stock_is_asked_about_after_a_week(home: Any) -> None:
@@ -615,6 +618,14 @@ def test_an_ordered_stock_is_asked_about_after_a_week(home: Any) -> None:
     assert "ist bestellt, seit Di 02.02. Ist es da? Schreib: Katzenfutter ist da" in lines(day(2, 9))
     h.say("Katzenfutter ist da")
     assert lines(day(2, 9)) == ""
+    # the reminder of the same name: ordered is not yet there
+    for text, state in (("Katzenfutter bestellen", "1-02-02"), ("Katzenfutter kaufen", "2-02-02")):
+        twin = home()
+        put_row(twin.conn, 9, int(twin.now.timestamp()), text=text)
+        assert sorted(twin.changed_by(lambda twin=twin: twin.say("erledigt"))[1]) == [
+            "Katzenfutter: done",
+            f"stock: {state}",
+        ]  # type: ignore[misc]
 
 
 def test_what_claude_has_understood_is_only_asked(home: Any) -> None:

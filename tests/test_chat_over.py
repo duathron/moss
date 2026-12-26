@@ -4,6 +4,7 @@ Every case looks at the whole store, and has beside it a nearly equal one that m
 from `chat.respond`, what moss says by itself from whole rounds. 2027: 14 February is a Sunday. All names are made up.
 """
 
+import re
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -14,9 +15,10 @@ from confirm_world import M1, M2, World
 from llm_world import ScriptedClaude, make_engine
 from memory_world import active, dump, plan, step
 from test_agenda import YOURS, at, d
+from test_chat_load import calendar
 from test_notify import Live
 
-from moss import chat, chat_over, chat_plans, confirm, keep, state
+from moss import chat, chat_over, chat_plans, confirm, keep, memory, state, store
 from moss.brain import Reading
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
@@ -201,6 +203,26 @@ def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_o
     assert "Überfällig: " in live.sent[-1][2] and "Kuchen für Fasching backen" in live.sent[-1][2]  # asked only once
 
 
+def test_a_plan_that_was_called_off_is_not_asked_about_and_the_named_sentence_works(live: Live) -> None:
+    conn, day = live.w.conn, d("02-09")
+    for title, kind in (("Geburtstag Mika", "backen"), ("Geburtstag Oma", "holen"), ("Mika", "essen")):
+        number = active(conn, plan(title, target_on=day, steps=(step(f"Torte {kind}", due_on=day),)))
+    calendar(live.w, ("02-09", None, None, "Geburtstag Mika"), ("02-09", None, None, "Geburtstag Oma"))
+    say(live, "Geburtstag Oma fällt aus", "02-08 12:00")
+    say(live, "keins", "02-08 12:01")
+    live.go("02-09 06:45")
+    [familie] = store.calendars(conn)
+    store.replace_appointments(conn, familie, [], int(at("02-10 05:00").timestamp()))  # it reads from today on
+    live.go("02-10 06:45")
+    *_, text = [text for who, _, text in live.sent if who == M1]
+    assert "„Geburtstag Mika“ war gestern" in text and "„Geburtstag Oma“ war" not in text
+    [last] = [one.id for one in memory.entry(conn, M1, number).content.steps]  # type: ignore[union-attr]
+    named = re.findall(r"Ist alles erledigt, schreib: (.+?)\.", text)
+    assert named == ["Geburtstag Mika ist erledigt", f"erledigt {last}"]
+    for one in named:
+        assert "nicht verstanden" not in say(live, one, "02-10 07:00"), one
+
+
 def test_what_is_only_about_today_is_no_thought(live: Live) -> None:
     before = dump(live.w.conn)
     for text in (
@@ -217,6 +239,7 @@ def test_what_is_only_about_today_is_no_thought(live: Live) -> None:
         ),
         *("Milch, Brot, Butter", "Mika braucht neue Gummistiefel", "im Mai heiratet meine Schwester"),
         "heute hat Mika die Mütze in der Kita vergessen",
+        "Elternbeitrag wird im März teurer",  # a noun of `extra.txt`
     ):
         assert say(live, text).endswith(KEEP_TEXT), text
         say(live, "nein")

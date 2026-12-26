@@ -85,7 +85,7 @@ _GROUP_OF: Final = {
 }
 
 _DATES: Final = ("termin", "termine", "geaenderte termine", "termin aenderungen", "terminaenderungen")
-_ONE_DATE: Final = re.compile(r"termin #?(\d{1,9})", re.IGNORECASE)
+_ONE_DATE: Final = re.compile(r"termin (.+?)(?: am (\d{1,2})\.(\d{1,2})\.?(\d{4})?)?", re.IGNORECASE)
 DATE_GONE_TEXT: Final = "Vergessen, was zu {name} gesagt war. Es gilt wieder, was im Kalender steht."
 
 # Since wave 6. A plan can have been called like one of them before, so these words are looked up as a name too.
@@ -180,13 +180,22 @@ def _said_name(conn: sqlite3.Connection, member_id: int, one: SaidDate, today: d
 
 
 def _dates_called(conn: sqlite3.Connection, member_id: int, name: str) -> list[SaidDate]:
-    """By its number, else by the title, or a part of it."""
-    said, wanted = _said_dates(conn, member_id), _words(name)
+    """By the title, or a part of it, and "Termin Turnen am 21.01." by its day too. Never by the number: it would tell
+    how many the other parent has in a calendar of their own."""
+    said = _said_dates(conn, member_id)
     if (m := _ONE_DATE.fullmatch(name.strip())) is not None:
-        return [one for one in said if one.number == int(m[1])]
+        name = m[1]
+        if m[2] is not None:
+            said = [one for one in said if (one.old_on.day, one.old_on.month) == (int(m[2]), int(m[3]))]
+            said = [one for one in said if m[4] is None or one.old_on.year == int(m[4])]
+    wanted = _words(name)
     if not wanted.strip():
         return []
     return [one for one in said if _words(one.title) == wanted] or [one for one in said if wanted in _words(one.title)]
+
+
+def _forget_command(one: SaidDate) -> str:
+    return f"Vergiss Termin {one.title} am {one.old_on:%d.%m.%Y}"
 
 
 def _forget_date(conn: sqlite3.Connection, member_id: int, name: str, now: int) -> str | None:
@@ -196,8 +205,8 @@ def _forget_date(conn: sqlite3.Connection, member_id: int, name: str, now: int) 
         return None
     names = [_said_name(conn, member_id, one, today) for one in found]
     if len(found) > 1:
-        listed = _some([f"Termin {one.number} {text}" for one, text in zip(found, names, strict=True)], MOST_LINES)
-        return cli_text.WHICH_TO_FORGET_TEXT.format(names=listed, command=f"Vergiss Termin {found[0].number}")
+        listed = _some(names, MOST_LINES)
+        return f"Das passt auf mehrere: {listed}. Schreib den Tag dazu, zum Beispiel: {_forget_command(found[0])}"
     for one in keep.said_dates(conn, member_id):
         if (one.title, one.old_on) == (found[0].title, found[0].old_on):
             keep.forget_said(conn, member_id, one.number)
@@ -492,7 +501,7 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         found += [hit for n, hit in enumerate(speaking) if hit not in found and hit not in speaking[:n]]
     today = datetime.fromtimestamp(now, TZ).date()
     dates = _said_dates(conn, member_id) if asked in _DATES else _dates_called(conn, member_id, about)
-    said = [f"{_said_name(conn, member_id, one, today)}. Löschen: Vergiss Termin {one.number}" for one in dates]
+    said = [f"{_said_name(conn, member_id, one, today)}. Löschen: {_forget_command(one)}" for one in dates]
     if not found and not said:  # `zeig` still shows a finished plan with its note
         done: list[Hit] = [e for e in memory.entries(conn, member_id, "plan", "done")]
         found = [hit for hit in done if str(_number(hit)) == asked] or matching(about, done)

@@ -410,9 +410,8 @@ def _done_while_asked(conn: sqlite3.Connection, member_id: int, typed: str, now:
         or confirm.asks_about_a_word(conn, member_id)
     ):
         return None
-    last = receipt.last_text(conn, member_id, now, knew, unasked=True)
-    if last is not None and last.is_alarm and last.at > max(asked):
-        settled = receipt.settle(conn, member_id, "done", now, only=last.number)
+    if (rang := chat_match.rang_since(conn, member_id, now, knew)) is not None:
+        settled = receipt.settle(conn, member_id, "done", now, only=rang)
         if settled.outcome == "done":
             return f"{settled_text(settled)}\n{STILL_ASKED_TEXT}"
     return chat_choice.asked_above_text(conn, member_id, now)
@@ -491,11 +490,11 @@ def _new_text(
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 
-def _chosen_text(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> str | None:
+def _chosen_text(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:
     """The answer to a choice: in the words of one of the things, or with its number."""
     waiting = confirm.choice(conn, member_id, now)
     if waiting is not None:  # not in `undone_on_error`: a choice that was carried out must not come back
-        if (said := chat_match.answer(conn, member_id, one_form(typed), now, *waiting)) is not None:
+        if (said := chat_match.answer(conn, member_id, one_form(typed), now, *waiting, knew)) is not None:
             return said
     return chat_choice.answer(conn, member_id, typed, now)
 
@@ -638,7 +637,7 @@ def respond(
         visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
         if done is None:
-            done = _chosen_text(conn, member_id, msg.text, now_ts)
+            done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             done = _done_while_asked(conn, member_id, msg.text, now_ts, knew)
         answered = (

@@ -499,7 +499,7 @@ END""",
   for_member INTEGER NOT NULL REFERENCES member(id),
   step_id INTEGER NOT NULL REFERENCES step(id) ON DELETE CASCADE,
   by_member INTEGER NOT NULL REFERENCES member(id),
-  what TEXT NOT NULL CHECK (what IN ('done', 'assigned', 'reopened')),
+  what TEXT NOT NULL CHECK (what IN ('done', 'assigned', 'moved', 'reopened')),
   at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
   PRIMARY KEY (for_member, step_id),
   CHECK (for_member <> by_member)
@@ -1022,15 +1022,19 @@ def replace_appointments(
         scrub(conn)
 
 
+SAID_DAYS: Final = timedelta(days=7)  # and so long `chat_over` asks about a plan that is over
+
+
 def _drop_said(conn: sqlite3.Connection, calendar_id: int, now: int) -> bool:
-    """What a parent has said of a date of this calendar, once the date is gone from its old day, or a day after the
-    later one of the two."""
-    today = datetime.fromtimestamp(now, TZ).date().isoformat()
+    """What a parent has said of a date of this calendar, once the date is gone from its old day, or `SAID_DAYS` after
+    the later one of the two: so long moss would ask what is left of a plan of that day, and must know better."""
+    today = datetime.fromtimestamp(now, TZ).date()
     gone = conn.execute(
-        "DELETE FROM said_date WHERE calendar_id = ? AND (max(old_on, ifnull(new_on, old_on)) < ? OR NOT EXISTS "
+        "DELETE FROM said_date WHERE calendar_id = ? AND (max(old_on, ifnull(new_on, old_on)) < ? "
+        "OR old_on >= ? AND NOT EXISTS "
         "(SELECT 1 FROM appointment a WHERE a.calendar_id = said_date.calendar_id AND a.title = said_date.title "
         "AND a.day = said_date.old_on))",
-        (calendar_id, today),
+        (calendar_id, (today - SAID_DAYS).isoformat(), today.isoformat()),
     )
     return gone.rowcount > 0
 

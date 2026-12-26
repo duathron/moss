@@ -151,6 +151,14 @@ def is_in_supplement(word: str) -> bool:
     return unicodedata.normalize("NFC", word).lower() in load().supplement
 
 
+def is_small_word(word: str) -> bool:
+    """True if it is a word in small letters too: "turnen", but not "elternbeitrag". The nouns of `extra.txt` are known
+    in small letters only because people type them so."""
+    vocabulary = load()
+    small = unicodedata.normalize("NFC", word).lower()
+    return small in vocabulary.known and small not in vocabulary.supplement
+
+
 def is_verb(word: str) -> bool:
     """True for an infinitive: "klingeln" has "klingelt" beside it, "Blumen" has nothing."""
     small = word.lower()

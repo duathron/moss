@@ -261,7 +261,12 @@ def test_the_second_matter_of_a_message_is_named(home: Any) -> None:
 
 def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
     good, last = "das Outfit hängt im Schrank", "der Raum ist angefragt"
-    for piece, named in ((last, f"noch einmal allein: „{last}“"), ("etwas anderes", chat_match.NOT_READ_TEXT)):
+    once_more = f"danach noch einmal allein: „{last}“"
+    for text, piece, named in (
+        (f"{good} und {last}", last, once_more),
+        (f"{good} und {last}", "etwas anderes", once_more),  # Claude has not copied it, but it stands in the message
+        (good, "etwas anderes", chat_match.NOT_READ_TEXT),
+    ):
         t = Talk(home(), Reading("erledigt", None, "das Outfit"))
 
         def answer(_: str, t: Talk = t, piece: str = piece) -> str:
@@ -269,9 +274,9 @@ def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
             return parts(("erledigt", at, [], good, None, None), ("bestellt", 99, [], piece, None, None))
 
         t.claude.script.append(answer)
-        said, changed = t.heard(f"{good} und {last}")
+        said, changed = t.heard(text)
         assert changed == [] and "Kostüm für Mika besorgen“ erledigt? ja oder nein\n" in said, said
-        assert said.endswith(named), said
+        assert said.endswith(named) and said.count("noch einmal allein") == 1, said
         assert t.heard("ja")[1] == ["Kostüm: done"]
 
 
@@ -469,15 +474,81 @@ def test_the_offer_to_keep_a_thought_comes_only_after_a_second_look_without_a_fi
         assert ("Festgehalten" in t.say("ja")) is is_offered
 
 
-def test_an_appointment_beside_what_claude_has_found_is_not_lost(home: Any) -> None:
-    for text, is_named in (("Turnen fällt am 4.2. aus", True), ("das Wetter ist schön", False)):
-        h = home()
-        store.allow_calendar(h.conn, 1, "calendar-1", None)
-        h.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-02-04', 'Turnen Mika')")
-        t = talk(h, FED, "bestellt", "Katzenfutter", {"piece": FOOD})
-        said, changed = t.heard(f"{text} und {FOOD}")
-        assert changed == [] and "Katzenfutter" in said
-        assert (f"noch einmal allein: „{text}“" in said) is is_named, said
+def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
+    for text, is_named in (
+        ("Turnen fällt am 4.2. aus", True),
+        ("morgen um 9 ist Friseur", True),
+        ("bin morgen weg", True),
+        ("danke dir", False),
+    ):
+        for greeting in ((), (("nichts", None, [], text, None, None),)):  # not named at all, or taken for a greeting
+            h = home()
+            store.allow_calendar(h.conn, 1, "calendar-1", None)
+            h.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-02-04', 'Turnen Mika')")
+            t = Talk(h, FED)
+
+            def answer(_: str, t: Talk = t, greeting: Any = greeting) -> str:
+                [at] = [n for n, one in enumerate(t.texts, 1) if "Katzenfutter" in one]
+                return parts(("bestellt", at, [], FOOD, None, None), *greeting)
+
+            t.claude.script.append(answer)
+            said, changed = t.heard(f"{FOOD} und {text}")
+            assert changed == [] and "Katzenfutter" in said
+            assert (f"\nDas schreib mir bitte danach noch einmal allein: „{text}“" in said) is is_named, said
+    # the first look of Claude was enough
+    for text, when, end in (
+        ("Kostüm hängt endlich im Schrank und morgen um 9 ist Friseur", None, "allein: „morgen um 9 ist Friseur“"),
+        ("Kostüm hängt endlich im Schrank, sagen wir Donnerstag", "Donnerstag", "verschieben? ja oder nein"),
+    ):
+        t = Talk(home(), Reading("verschieben" if when else "erledigt", when, "Kostüm"))
+        said, changed = t.heard(text)
+        assert changed == [] and "Kostüm für Mika" in said and said.endswith(end), said
+
+
+def test_what_claude_has_read_is_not_named_once_more(home: Any) -> None:
+    """Its day behind a comma, and two things with one verb. A part without a thing is read, and the one behind not."""
+    for text, piece, when, rest in (
+        ("das Outfit wird noch nichts, sagen wir Donnerstag", "das Outfit wird noch nichts", "Donnerstag", ""),
+        ("Outfit und Hut hängen im Schrank", "Outfit und Hut hängen im Schrank", None, ""),
+        ("das ist endlich da und bin morgen weg", "das ist endlich da", None, "bin morgen weg"),
+    ):
+        first = Reading("erledigt", None, piece.split()[0])
+        t = talk(home(), first, "später" if when else "erledigt", "Kostüm", {"piece": piece, "when": when})
+        said, changed = t.heard(text)
+        assert changed == [] and "Kostüm für Mika besorgen" in said, said
+        assert said.partition("noch einmal allein: ")[2] == (f"„{rest}“" if rest else ""), said
+
+
+def test_the_rules_for_a_question_hold_for_what_claude_has_found(home: Any) -> None:
+    """The questions are those of the code: whether it is done, on which day, and who will read a present."""
+    text = "das ist endlich da"
+    first = Reading("erledigt", None, "das")
+    h = home()
+    h.alarm(20, ANNA, "Paket abholen", ts(day(2, 5), 9))
+    said, changed = talk(h, first, "erledigt", "Paket", {"piece": text}).heard(text)
+    assert (said, changed) == ("Ist „Paket abholen“ erledigt? ja oder nein", [])
+    assert h.changed_by(lambda: h.say("hab ich"))[1] == ["Paket: done"]
+
+    h = home()
+    h.alarm(20, ANNA, "Paket abholen", ts(day(2, 5), 9))
+    said, changed = talk(h, first, "später", "Paket", {"piece": text}).heard(text)
+    assert changed == [] and said.endswith("Auf wann? Schreib zum Beispiel: verschieb Paket abholen auf Freitag"), said
+
+    h = home()
+    h.alarm(20, ANNA, "Gutschein kaufen", ts(day(2, 5), 9))
+    said, changed = talk(h, first, "abgeben", "Gutschein", {"piece": text, "who": brain.WHO[1]}).heard(text)
+    assert changed == [] and "Jonas liest dann diesen Text. ja oder nein" in said, said
+    assert h.changed_by(lambda: h.say("ok"))[1] == [] and h.changed_by(lambda: h.say("ja"))[1] != []
+
+    h = home()
+    for n, thing_ in enumerate(("Gutschein kaufen", "Überraschung einpacken")):
+        h.alarm(20 + n, ANNA, thing_, ts(day(2, 5), 9))
+    said = talk(h, first, "abgeben", "Gutschein", "Überraschung", {"piece": text, "who": brain.WHO[1]}).say(text)
+    assert said.startswith("Jonas liest dann diesen Text.\n") and "\n2 „" in said, said
+
+    more = {"piece": "der Raum erst am 17.3.", "when": "17.3."}
+    said = talk(home(), Reading("erledigt", None, "der Raum"), "später", "Turnhalle", more).say(more["piece"])
+    assert "verschieben? Das ist nach „Kindergeburtstag Mika“" in said and said.endswith("ja oder nein"), said
 
 
 def test_the_run_of_the_week_and_a_sentence_share_the_limit_of_a_day(home: Any, monkeypatch: Any) -> None:

@@ -130,6 +130,7 @@ sign: unterschreiben unterschrieben
 fill: aus|füllen ausgefüllt
 write: schreiben geschrieben
 print: drucken gedruckt; aus|drucken ausgedruckt
+paint: streichen gestrichen
 mend: reparieren repariert; flicken geflickt
 craft: basteln gebastelt (bastle); nähen genäht; bauen gebaut
 invite: ein|laden eingeladen (lädt)
@@ -228,6 +229,16 @@ def doing_of(word: str) -> Doing | None:
         return None
     [one] = meant.values()
     return Doing(word, "participle", one.verb, one.groups, one.also_present, slip=True)
+
+
+def is_being_done(words: Sequence[str]) -> bool:
+    """ "ich bring den Müll raus", "back den Kuchen fertig": beside what somebody does now, "raus" and "fertig" are
+    a part of the verb and no result. "Ich hab den Müll raus" is one."""
+    keys = {key(word) for word in words}
+    if keys & (_HAS_VERB - {"fertig"} | {"bin", "war"}):
+        return False
+    kinds = {doing.kind for word in words if (doing := doing_of(word)) is not None}
+    return "present" in kinds or ("infinitive" in kinds and "wir" in keys)  # "wir backen es fertig"
 
 
 def is_done_word(word: str) -> bool:
@@ -611,6 +622,8 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
         for part, names in (((*own.core, *own.joined), False), (own.beside, True), (own.title, True))
     )
     best = {n: max(core[n], beside[n], title[n]) for n in rest}
+    if 0 in best.values() and {*best.values()} == {0, 1}:
+        return None  # "Handwerker Küche" is not a "Kuchen": nothing stands there as it is, and one word is foreign
     named = [m for m in said.people if m.role != "doer"]
     here = [m for m in named if any(_is_same_person(m, o) for o in (*own.people, *own.title_people))]
     if any(core[n] or beside[n] for n in rest):

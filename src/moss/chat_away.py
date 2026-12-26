@@ -80,6 +80,13 @@ _AWAY_WORDS: Final = (
     r"(?:weg|verreist|unterwegs|nicht da|nicht zu ?hause|(?:im|in den) urlaub|auf reisen|auf montage|auf fortbildung"
     r"|auf (?:einer |der )?(?:dienst|gesch(?:ä|ae)fts)?reise)"
 )
+# "an der Ostsee", "in den Bergen", "auf Sylt", "in Berlin". A place alone says too little, so only with a first and a
+# last day. Never a house for the ill, a school or the work: these are no journey, or nobody's business.
+_PLACE: Final = (
+    r"(?:(?:an der|am|an die|ans) (?:\w*see|\w*k(?:ü|ue)ste|meer|strand)|(?:in den|in die) (?:bergen?|alpen|\w*bergen)"
+    r"|(?:auf|in|nach) (?!der |den |dem |die |das |einer |reha\b|behandlung|quarant|elternzeit|schule|arbeit"
+    r"|hause|therapie|haft|ordnung|montage)[^\W\d]{4,})"
+)
 _VERB: Final = r"(?:ist|sind|bin|f(?:ä|ae)hrt|fahren|fahre|fliegt|fliegen|fliege)"
 _WHO: Final = r"(?P<who>[^\W\d]+(?: und [^\W\d]+)?)"
 _SENTENCES: Final = tuple(
@@ -88,8 +95,11 @@ _SENTENCES: Final = tuple(
         rf"{_WHO} {_VERB} (?P<when>.+?) {_AWAY_WORDS}",
         rf"{_WHO} {_VERB} {_AWAY_WORDS},? (?P<when>.+?)",
         rf"(?P<when>.+?) {_VERB} {_WHO} {_AWAY_WORDS}",
+        rf"{_WHO} {_VERB} (?P<when>.+? bis .+?) {_PLACE}",
+        rf"{_WHO} {_VERB} {_PLACE} (?P<when>.+? bis .+?)",
     )
 )
+_NO_SUBJECT: Final = re.compile(r"(?:bin|fahre|fliege)\s(?!ich\b)", re.IGNORECASE)  # "bin bis Mittwoch auf Dienstreise"
 _BESIDE_WHEN: Final = re.compile(r"\A(?:beide|alle|zusammen|dann)\s+|\s+(?:beide|alle|zusammen)\Z", re.IGNORECASE)
 _WEEK: Final = re.compile(
     r"(?:in der |die )?(?:(?P<this>diese)|(?P<after>(?:ü|ue)bern(?:ä|ae)chste)|n(?:ä|ae)chste|kommende)[nr]? woche",
@@ -123,6 +133,8 @@ def claim(
 
 def _somebody_away(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
     """Only a sentence about parents, with days that can be read. Everything else is not ours."""
+    if _NO_SUBJECT.match(text) is not None:
+        text = f"ich {text}"
     for form in _SENTENCES:
         m = form.fullmatch(text)
         who = None if m is None else _who_is_meant(conn, member_id, m["who"])

@@ -3,6 +3,7 @@
 An answer to a plan that is only noted belongs to `chat_plans`: whichever is younger is taken back.
 """
 
+import re
 import sqlite3
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
@@ -15,8 +16,10 @@ if TYPE_CHECKING:
     from moss.late import Knew
 
 # For ten minutes after a change, as long as nothing is asked and moss has written nothing else since.
-_WRONG: Final = frozenset({"falsch", "ja falsch", "ja, falsch", "das ist falsch", "stimmt nicht", "das stimmt nicht"})
-_WRONG_TOO: Final = frozenset({"doch nicht"})
+_WRONG: Final = re.compile(
+    r"(?:(?:ja|nein|nee?|n(?:ö|oe))[, ]+)*(?:(?:das (?:ist|war) )?falsch|(?:das )?stimmt (?:so |doch |gar )*nicht)"
+    r"|doch nicht"
+)
 
 
 def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> str | None:
@@ -36,7 +39,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
             return NOT_BACK_TEXT + ("" if way_out is None else WAY_OUT_TEXT.format(how=way_out))
         if noted is not None and noted > changed:
             return None
-    elif changed is None or state.normalize(text) not in _WRONG | _WRONG_TOO:
+    elif changed is None or _WRONG.fullmatch(state.normalize(text)) is None:
         return None
     elif now - changed > confirm.TTL_SECONDS or chat_facts.asked_at(conn, member_id, now):
         return None
@@ -56,7 +59,19 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                 )
                 lines[n] = f"Die Erinnerung für {other} entfällt, falls sie noch nicht draußen war."
         lines.insert(0, "Zurückgenommen.")
-    return " ".join(lines)
+    return " ".join([*lines, *_still_off(conn, member_id, done)])
+
+
+def _still_off(conn: sqlite3.Connection, member_id: int, done: tuple[keep.TakenBack, ...]) -> list[str]:
+    """The steps that fell away with an appointment are back, but it is still called off: that was another message."""
+    steps = [one.was.step_id for one in done if one.outcome == "back" and one.was.action == "drop"]
+    plans = [found[1] for number in steps if (found := memory.find_step(conn, member_id, number or 0)) is not None]
+    off = {(one.title, one.old_on) for one in keep.said_dates(conn, member_id) if one.new_on is None}
+    named = dict.fromkeys(plan.title for plan in plans if (plan.title, plan.target_on) in off)
+    return [
+        f"{quote(title)} fällt weiter aus. Findet es doch statt, schreib: {title} fällt doch nicht aus"
+        for title in named
+    ]
 
 
 def thing(number: int | None, text: str | None) -> str:

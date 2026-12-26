@@ -15,6 +15,7 @@ from moss import (
     chat_back,
     chat_dates,
     chat_facts,
+    chat_match,
     chat_plans,
     confirm,
     keep,
@@ -23,16 +24,17 @@ from moss import (
     parse,
     scheduler,
     state,
+    store,
     words,
 )
 from moss.briefing import Line, Part
 from moss.chat_plans import day_words, key
 from moss.cli_text import WELCOME_TEXT, quote
-from moss.memory import Fact, Gathered, Plan
+from moss.memory import Fact, Gathered, Plan, Step
 from moss.scheduler import TZ
 
 MOST_CHARS: Final = 200  # of a thought
-LATEST: Final = timedelta(days=7)  # what is over for longer nobody is asked about, however long moss was off
+LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
 
 KEEP_TEXT: Final = (
     "Soll ich es mir als Gedanken merken? Dann spreche ich es am Sonntag wieder an. Antworte ja oder nein."
@@ -43,8 +45,7 @@ LAPSED_TEXT: Final = "{what} ({when}) habe ich nicht gespeichert, dein Ja fehlte
 AGAIN_TEXT: Final = "Soll ich doch, schreib es mir noch einmal."
 TOO_LATE_TEXT: Final = "Der Zeitpunkt ist inzwischen vorbei."
 OVER_TEXT: Final = (
-    "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {name} ist erledigt. "
-    "Nicht mehr nötig: streiche {number}"
+    "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {done}. Nicht mehr nötig: streiche {number}"
 )
 GREETING_TEXT: Final = (
     f"{WELCOME_TEXT}Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen Blick auf die Woche. "
@@ -147,8 +148,8 @@ def _is_noun(word: str) -> bool:
     """Only a noun, or a long word that ends with one ("Laternenbasteln")."""
     known, noun = words.load().known, word[:1].upper() + word[1:].lower()
     if noun in known:
-        return word.lower() not in known
-    if len(word) < 7 or word.lower() in known or words.is_listed(word):
+        return not words.is_small_word(word)
+    if len(word) < 7 or words.is_small_word(word) or words.is_listed(word):
         return False
     return any(word[n:].capitalize() in known for n in range(3, len(word) - 3))
 
@@ -264,17 +265,17 @@ def expired(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
 # ---- the morning -------------------------------------------------------------------------------------------------
 
 
-def _name(plan: Plan, everything: Sequence[Plan]) -> str:
-    """The first word of the title that means this plan alone, else the whole title."""
-    titles = [matching.Candidate("", one.title) for one in everything]
-    for word in matching.read(plan.title).things:
-        hits = matching.pick(matching.look(matching.read(f"{word} ist erledigt"), titles))
-        if word[0].isupper() and [everything[hit.place] for hit in hits] == [plan]:
-            return word
-    return plan.title
+def _all_done(conn: sqlite3.Connection, member_id: int, number: int, plan: Plan, steps: list[Step], now: int) -> str:
+    """A sentence that moss understands: the first word of the title with which `chat_match` finds this plan alone, or
+    the whole title, else the numbers."""
+    names = [*(word for word in matching.read(plan.title).things if word[0].isupper()), plan.title]
+    for name in names:
+        if chat_match.names_past_plan(conn, member_id, name, now) == number:
+            return f"{name} ist erledigt"
+    return "erledigt " + " ".join(str(one.id) for one in steps)
 
 
-def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> tuple[list[Line], frozenset[int]]:
+def _over_lines(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> tuple[list[Line], frozenset[int]]:
     """The plans whose day is over and that this parent was not asked about, and the steps named there. Not a guessed
     day, not a check-up, and not a date that has moved or was called off."""
     entries = [
@@ -297,7 +298,7 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> tuple[
             text = OVER_TEXT.format(
                 was=chat_back.ended(f"{quote(plan.title)} war {when}"),
                 steps=", ".join(f"{one.id} {quote(one.text)}{chat_dates.whose(conn, member_id, one)}" for one in steps),
-                name=_name(plan, [one for _, one in entries]),
+                done=_all_done(conn, member_id, number, plan, steps, now),
                 number=steps[0].id,
             )
             lines.append(Line(text, number))
@@ -307,7 +308,7 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> tuple[
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
     """What is still open after the day of a plan, and the offer that lapsed in the night."""
-    lines, steps = _over_lines(conn, member_id, today)
+    lines, steps = _over_lines(conn, member_id, today, now)
     lapsed = _lapsed_text(conn, member_id, now)
     if lapsed is not None:
         lines.append(Line(lapsed))

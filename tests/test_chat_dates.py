@@ -104,7 +104,24 @@ def told(live: Live, member: int, when: str) -> str:
                 "Jonas sagt, Turnen fällt am 21.1. aus",
                 "Kuchen fällt am 21.1. aus",
                 "Der Kuchen für Fasching fällt aus",
+                "Turnen ist leider nicht",  # what is not there needs a day
             ],
+        ),
+        (
+            "Turnen von Mika fällt am 21.1. aus",
+            f"„Turnen Mika“ am Do 21.01. fällt aus. {SELF}",
+            ("Turnen Mika", d("01-21"), "off", None, None),
+            [
+                "Turnen von Jonas fällt am 21.1. aus",
+                "Schuhe von Mika fallen am 21.1. aus",
+                "Turnen anmelden fällt am 21.1. aus",
+            ],
+        ),
+        (
+            "Elternabend Kita verschoben auf den 26.1. um 18 Uhr",
+            f"„Elternabend Kita“ jetzt Di 26.01. um 18:00 Uhr statt Mo 25.01. {SELF}",
+            ("Elternabend Kita", d("01-25"), "moved", d("01-26"), time(18)),
+            ["Elternabend Kita vielleicht verschoben auf 26.1.", "Zahnarzt verschoben auf 26.1."],
         ),
         (
             "Turnen fällt aus",
@@ -151,9 +168,14 @@ def test_both_read_who_said_it_until_the_calendar_shows_it(live: Live, w: World)
     assert "(fällt aus, hast du gesagt)" in "\n".join(text for who, _, text in live.sent if who == M1)
     assert "Verlegt auf Di 26.01.: „Elternabend Kita“, vorher Mo 25.01., sagt Anna" in told(live, M2, "01-26 06:45")
     assert say(w, "Vergiss Elternabend", member=M2, when=at("01-26 07:00")).startswith("Vergessen, was zu ")
-    assert [one.title for one in keep.said_dates(w.conn, M1)] == ["Turnen Mika"]
+    say(w, "Turnen am 28.1. fällt aus")
+    assert [one.old_on.day for one in keep.said_dates(w.conn, M1)] == [21, 28]
     [familie] = store.calendars(w.conn)
-    store.replace_appointments(w.conn, familie, [("2027-01-28", None, "16:00", "Turnen Mika")], live.now)
+    rows = [("2027-01-29", None, "16:00", "Turnen Mika")]
+    store.replace_appointments(w.conn, familie, rows, live.now)
+    # what is over stays as long as moss could still ask about a plan of that day
+    assert [one.old_on.day for one in keep.said_dates(w.conn, M1)] == [21]
+    store.replace_appointments(w.conn, familie, rows, live.now + 3 * 86_400)
     assert keep.said_dates(w.conn, M1) == ()
 
 
@@ -255,6 +277,47 @@ def test_a_plan_loses_steps_only_by_choice(w: World) -> None:
     assert {one.status for one in stored_plan(w, number).steps} == {"open"}
     assert say(w, "1 und 3").count("Gestrichen") == 2
     assert [one.status for one in stored_plan(w, number).steps if one.id in ids] == ["dropped", "open", "dropped"]
+    # taking it back is only about the steps, and says so
+    assert say(w, "zurück").endswith(
+        "„Fasching in der Kita“ fällt weiter aus. "
+        "Findet es doch statt, schreib: Fasching in der Kita fällt doch nicht aus"
+    )
+    assert say(w, "Fasching in der Kita fällt doch nicht aus").startswith("Gut, „Fasching in der Kita“")
+
+
+def test_a_report_while_moss_asks_what_falls_away_strikes_nothing(w: World) -> None:
+    number, _ = fasching(w)
+    other = active(w.conn, plan("Elternabend Kita", target_on=d("02-20"), steps=(step("Saft", due_on=d("02-19")),)))
+    assert "Saft" not in say(w, "Elternabend fällt aus")  # a plan of the same name for another day
+    say(w, "Fasching fällt aus")
+    say(w, "Kuchen ist gebacken")
+    assert [one.status for one in stored_plan(w, number).steps] == ["open", "done", "open"]
+    say(w, "Fasching fällt aus")
+    say(w, "Kostüm")  # its name alone is an answer
+    assert [one.status for one in stored_plan(w, number).steps] == ["dropped", "done", "open"]
+    assert {one.status for one in stored_plan(w, other).steps} == {"open"}
+
+
+def test_who_is_away_on_the_new_day_is_said(w: World) -> None:
+    say(w, "Jonas ist vom 26.1. bis 28.1. auf Dienstreise")
+    say(w, "ja")
+    assert "Jonas ist bis Do 28.01. weg. Wer geht hin?" in say(w, "Elternabend ist jetzt am 26.1.").replace("„", "")
+    assert "weg" not in say(w, "Elternabend ist jetzt am 29.1.")
+
+
+def test_what_was_said_of_a_date_is_forgotten_by_title_and_day(w: World) -> None:
+    for text in ("Turnen am 21.1. fällt aus", "Turnen am 28.1. fällt aus", "Elternabend ist jetzt am 26.1."):
+        say(w, text)
+    shown = say(w, "Was weißt du über Turnen?")
+    assert "Löschen: Vergiss Termin Turnen Mika am 21.01.2027" in shown and "Vergiss Termin 1" not in shown
+    asked = say(w, "Vergiss Termin Turnen")
+    assert asked.endswith("Schreib den Tag dazu, zum Beispiel: Vergiss Termin Turnen Mika am 21.01.2027")
+    for text in ("Vergiss Termin 1", "Vergiss Termin Turnen am 22.1.", "Vergiss Termin Turnen am 21.01.2028"):
+        say(w, text)
+        assert len(keep.said_dates(w.conn, M1)) == 3, text
+    assert say(w, asked.rpartition(": ")[2]).startswith("Vergessen, was zu „Turnen Mika“ am Do 21.01.")
+    assert say(w, "Vergiss Termin Turnen am 28.1.").startswith("Vergessen, was zu „Turnen Mika“ am Do 28.01.")
+    assert say(w, "Vergiss Termin Elternabend").startswith("Vergessen, was zu „Elternabend Kita“")
 
 
 def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
@@ -289,6 +352,21 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
                 "wir sind im urlaub",
                 "wir sind nicht vom 24.3. bis 6.4. im urlaub",
                 "wir sind vielleicht vom 24.3. bis 6.4. im urlaub",
+            ],
+        ),
+        (
+            "wir sind vom 24. bis 26. märz an der Ostsee",
+            ["Ihr seid weg von Mi 24.03. bis Fr 26.03.", "In die Zeit fällt: „Papiertonne“ (Mi 24.03.)."],
+            [(M1, None), (M2, M1)],
+            [
+                "wir waren an der Ostsee",
+                "wir sind an der Ostsee",  # a place alone is not a journey
+                "Mika ist vom 24. bis 26. März an der Ostsee",
+                "Oma ist bis Mittwoch da",
+                "Zahnarzt war von Montag bis Mittwoch zu",
+                "wir sind von Montag bis Mittwoch in der Klinik",
+                "wir sind von Montag bis Mittwoch in Reha",
+                "wir sind am Samstag an der Ostsee",
             ],
         ),
         (

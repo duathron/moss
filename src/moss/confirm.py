@@ -16,7 +16,7 @@ One question can be about several things at once (`gather`, part W6-0). It is an
 
 import re
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -401,9 +401,16 @@ def choice(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[tuple[me
     return question.options, question.size
 
 
-def choose(conn: sqlite3.Connection, member_id: int, places: Collection[int], now: int) -> Answer:
+def choose(
+    conn: sqlite3.Connection,
+    member_id: int,
+    places: Collection[int],
+    now: int,
+    then: Callable[[Sequence[keep.Chosen]], None] | None = None,
+) -> Answer:
     """These places of the choice are carried out, all in one transaction, and the choice is over. Without a place
-    nothing is changed: `kept`. `carried_out` has what became of each in `chosen`."""
+    nothing is changed: `kept`. `carried_out` has what became of each in `chosen`. `then` runs in the same transaction:
+    if it fails, nothing is changed either."""
     with memory._transaction(conn):
         waiting = choice(conn, member_id, now)
         memory.take_question(conn, member_id)
@@ -413,6 +420,8 @@ def choose(conn: sqlite3.Connection, member_id: int, places: Collection[int], no
             return Answer("kept", None, "choice", about="gathered")
         picked = [one for one in waiting[0] if one.place in places]
         chosen = tuple(keep.carry_out_options(conn, member_id, picked, now))
+        if then is not None:
+            then(chosen)
     memory.scrub(conn)
     return Answer("carried_out", None, "choice", about="gathered", chosen=chosen)
 

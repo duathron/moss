@@ -42,6 +42,7 @@ from moss import (
     receipt,
     state,
     thinking,
+    words,
 )
 from moss.agenda import Item
 from moss.briefing import Line, Part
@@ -68,18 +69,25 @@ ASK_AT: Final = time(17, 0)  # of a reminder that moss offers by itself
 EVENING: Final = time(20, 0)  # "heute Abend"
 
 OK_TEXT: Final = "Gut."
+ONLY_YES_TEXT: Final = "Soll ich, dann schreib ja, sonst nein."
 TOO_MANY_TEXT: Final = "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
 YES_NO: Final = "ja oder nein"
 ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
 THEN_ONCE_MORE_TEXT: Final = "Das schreib mir bitte danach noch einmal allein: {pieces}"  # below a question
 NOT_READ_TEXT: Final = "Einen Teil habe ich nicht verstanden. Schreib ihn mir bitte danach noch einmal allein."
-_ONCE_MORE: Final = "noch einmal allein"
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
 CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
 
 type Form = Literal["done", "got", "ordered", "there", "used", "asked", "later", "take", "give", "drop", "over"]
 type No = Literal["question", "wish", "denial", "part", "announced", "hearsay", "intent", "other"]
 _REPORTS: Final = frozenset({"done", "got", "ordered", "there", "asked"})
+# What the other parent reads after an answer to a choice.
+_TOLD: Final[dict[str, Literal["done", "assigned", "moved"]]] = {
+    "done": "done",
+    "take": "assigned",
+    "give": "assigned",
+    "move": "moved",
+}
 
 
 # ---- the words of a sentence -------------------------------------------------------------------------------------
@@ -98,6 +106,7 @@ _WHEN: Final = re.compile(
     r"(?:\s+(?:um\s+)?(?P<h>\d{1,2})(?::(?P<m>\d\d))?\s*(?:uhr|h)\b|\s+um\s+(?P<h2>\d{1,2})(?::(?P<m2>\d\d))?)?",
     re.IGNORECASE,
 )
+_BESIDE_DAY: Final = _set("nur erst schon aber noch")  # "nur bis Freitag" is still about the part before
 _SOON: Final = _set("gleich bald nachher demnaechst spaeter sofort")
 _CLOCKS: Final = {
     **dict.fromkeys(("frueh", "morgens"), time(8)),
@@ -125,6 +134,10 @@ _INTENTS: Final = _set(
 )
 _ORDERS: Final = _set("mach macht denk denkt vergiss vergesst kauf kauft hol holt besorg sag sagt schau frag gib nimm")
 _HAS: Final = _set("ist sind is war waren hab habe haben hat hatte habs wurde wurden")
+_THEY_HAVE: Final = _set("hat hatte haben hatten")
+_SOMEBODY: Final = _set("ich wir er sie")  # beside "hat" or a verb, instead of a name
+_TO_PEOPLE: Final = frozenset({"call", "ask", "write", "invite", "cancel", "pay"})  # one does it to a person
+_GIFT: Final = re.compile(r"schenk|ueberrasch|gutschein|praesent")
 _BY_ME: Final = r"(?:mache?|uebernehme?|erledige?|uebernimm|kuemmere?)"
 _ASKS_FIRST: Final = re.compile(
     r"(?:und |sag mal |du |moss )*(?:ist|sind|is|hat|haben|hast|habt|wurde|wurden|war|waren)\b"
@@ -133,12 +146,14 @@ _USED: Final = re.compile(r"(?!.*\b(?:hab|habe|haben|hat)\b).*\b(?:alle|leer|auf
 _NONE_LEFT: Final = re.compile(
     r"(?!.*\bbrauch).*\bkein(?:e|en|er|s)? (?P<x>.+?) mehr(?: da| im haus| uebrig| zu hause)?"
 )
+_OWN_CUP: Final = _set("mich mir mein meine meinen meiner")  # "mein Kaffee ist leer", "für mich keinen Kaffee mehr"
 _NO_GOODS: Final = _set(
     "lust zeit bock kraft ahnung platz geld nerven fragen termin termine idee ideen hunger bitte erinnerung"
     " erinnerungen nachricht nachrichten briefing briefings vorschlag vorschlaege gedanken"
 )
 _DROPS: Final = re.compile(
     r".*\bbrauch\w*\b.*\b(?:nicht|kein\w*)\b.*\bmehr\b.*|(?:bitte |kannst du )*(?:streich\w*)\b.*"
+    r"|.*\bbrauch\w*(?: (?:wir|ich))?(?: doch| gar)* (?:nicht|kein\w*)\b.*"
     r"|kannst du .* streichen|.*\b(?:faellt|fallen) (?:weg|flach|aus)|.*\b(?:hat|haben) sich erledigt|.*\bkann weg"
 )
 _OVER: Final = re.compile(r".*\b(?:vorbei|rum)")
@@ -186,7 +201,8 @@ class _When:
 @dataclass(frozen=True, repr=False)
 class _Piece:
     """One matter of a message. `rest`: its words without those of the form and of the time, for `matching`. `form`:
-    what is reported. `no`: why it is no report. `is_loose`: moss may only ask. `doer`: the other parent, if named."""
+    what is reported. `no`: why it is no report. `is_loose`: moss may only ask. `doer`: the other parent, if named.
+    `is_lost`: a part of the message that is about something else, and that nobody has read."""
 
     text: str
     rest: str
@@ -196,6 +212,7 @@ class _Piece:
     is_loose: bool = False
     doer: str | None = None
     waits: bool = False
+    is_lost: bool = False
 
 
 def _keys(text: str) -> list[str]:
@@ -250,8 +267,9 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
     names = {*keys} & {*other}
     doings = [d for w in _WORD.findall(bare) if (d := matching.doing_of(w)) is not None]
     doings += [d for d in matching.read(bare).doings if d.kind == "present"]  # "gibt Jonas ab"
-    told = [d for d in doings if d.kind in ("participle", "state")]
-    is_present = any(d.kind == "present" for d in doings)
+    is_now = matching.is_being_done(_WORD.findall(bare))
+    told = [d for d in doings if d.kind == "participle" or (d.kind == "state" and not is_now)]
+    is_present = is_now or any(d.kind == "present" for d in doings)
     has_verb = bool({*keys} & _HAS)
 
     form: Form | None = None
@@ -273,9 +291,11 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
     elif _OVER.fullmatch(left):
         form = "over"
     elif _NONE_LEFT.fullmatch(left):
-        form = None if {*keys} & _NO_GOODS else "used"
+        form, is_loose = None if {*keys} & (_NO_GOODS | _OWN_CUP) else "used", "heute" in keys
+        if is_loose and not {*keys} & _HAS:
+            form = None  # "heute kein Kaffee mehr"
     elif _USED.fullmatch(left):
-        form = "used"
+        form, is_loose = None if {*keys} & _OWN_CUP else "used", "heute" in keys
     elif _WAITS.fullmatch(left):
         form, waits = "asked", True
     elif any(d.verb in ("bestellen", "nachbestellen") for d in told):
@@ -297,6 +317,8 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
         is_loose = True  # "den Kuchen für Samstag": the day says which one, and moss does not know it
     if no is not None:
         bare = _without(bare, _HEARSAY | _INTENTS | _WISHES | _PARTIAL | _set("hast habt ihr du jemand dass"))
+    if is_now:
+        bare = _without(bare, {"fertig"})
     if "abhaken" in keys:
         bare = _without(bare, _set("kannst du bitte mal"))
     gone = _NOT_SAID | (_FORM_WORDS if form not in _REPORTS or form in ("there", "asked") else frozenset())
@@ -558,10 +580,90 @@ class _Desk:
                 return True
         return False
 
+    def says_done(self, piece: _Piece, things: Sequence[_Thing]) -> bool:
+        """The one rule for every tick, because a reminder falls silent with it: does the sentence say that this is
+        done? If moss has to doubt it, it asks. There is no list of things: who does it, and in which form it is said,
+        decides."""
+        if piece.form not in _REPORTS or not things:
+            return True
+        words = _WORD.findall(piece.text)
+        own = matching._own(matching.Candidate(things[0].text), matching._family(self.people)).doings
+        is_fetched = bool(own) and own[-1].verb in ("holen", "abholen") and all(one.kind != "stock" for one in things)
+        if is_fetched and not self._is_fetched(piece, words):
+            return False
+        return self._has_a_doer(words) and not self._is_going_to(words) and not self._is_an_appointment(piece, things)
+
+    def _is_fetched(self, piece: _Piece, words: Sequence[str]) -> bool:
+        """ "Die Brille ist da", "ist fertig", "ist bestellt": now somebody can fetch it."""
+        if piece.form in ("there", "ordered"):
+            return False
+        return (
+            any(
+                one.kind == "participle"
+                if (one := matching.doing_of(word)) is not None
+                else matching.is_done_word(word)
+                for word in words
+                if not key(word).startswith("fertig")
+            )
+            or piece.form == "got"
+        )
+
+    def _is_person(self, word: str) -> bool:
+        return key(word) in _SOMEBODY or matching._person(key(word), matching._family(self.people)) is not None
+
+    def _has_a_doer(self, words: Sequence[str]) -> bool:
+        """Who or what stands right before "hat" has done it. "Der Klempner hat angerufen" is not "Klempner anrufen"."""
+        keys = [key(word) for word in words]
+        at = next((n for n, word in enumerate(keys) if word in _THEY_HAVE), 0)
+        if at == 0:
+            return True
+        before = matching.read(" ".join(words[:at]), self.people)
+        rest = matching.read(" ".join(words[at + 1 :]), self.people)
+        if self._is_person(words[at - 1]):
+            return bool(rest.things or before.things or [one for one in rest.people if one.role != "doer"])
+        if at + 1 == len(words) or not self._is_person(words[at + 1]):
+            return False
+        # "den Klempner hat Ben angerufen", but "die Kita hat Ben angerufen" can be both
+        is_object = not before.things or "den" in keys[:at]
+        return is_object or not ("der" in keys[:at] or any(one.groups & _TO_PEOPLE for one in rest.doings))
+
+    def _is_going_to(self, words: Sequence[str]) -> bool:
+        """ "Mia bestellt den Kuchen": the same word as in "ist bestellt", but it is still ahead."""
+        keys = [key(word) for word in words]
+        if {*keys} & _HAS:
+            return False
+        for n, word in enumerate(words):
+            doing = matching.doing_of(word)
+            if doing is None or not doing.also_present:
+                continue
+            if n and n + 1 < len(words) and self._is_person(words[n - 1]) and not self._is_for(keys, n - 1):
+                return True
+            if n + 1 < len(words) and self._is_person(words[n + 1]):
+                return True  # "Pizza bestellt Oma"
+        return False
+
+    @staticmethod
+    def _is_for(keys: Sequence[str], n: int) -> bool:
+        return n > 0 and keys[n - 1] in matching._PREPOSITIONS  # "Kuchen für Mia bestellt"
+
+    def _is_an_appointment(self, piece: _Piece, things: Sequence[_Thing]) -> bool:
+        """ "Elternabend ist erledigt" while "Elternabend-Zettel unterschreiben" is open. It is an appointment too."""
+        said = matching.read(piece.rest, self.people)
+        if said.doings or not said.things or things[0].kind not in ("step", "alarm"):
+            return False
+        named = {*_keys(" ".join(said.things))}
+        if named == {*_keys(things[0].text)}:
+            return False
+        near = timedelta(days=DONE_DAYS)
+        them = briefing.appointments(self.conn, self.me, self.today - near, self.today + near)
+        return any(named == {*_keys(one.title)} for one in them)
+
     # ---- one report ----
 
     def result(self, piece: _Piece) -> _Result | None:
         """None: this piece is not ours."""
+        if piece.is_lost or (piece.form == "give" and self._is_secret(piece)):
+            return None
         found = self.look(piece, self.open_things)
         if piece.no is not None:
             return self._no(piece, found)
@@ -589,11 +691,13 @@ class _Desk:
         if len(found) > 1:
             return self._several(piece, [one.things[0] for one in found])
         [one] = found
+        if self._is_struck(piece, one.things[0]):  # "Einladungen sind gestrichen", but not "Wand ist gestrichen"
+            form, piece = "drop", replace(piece, form="drop")
         if form == "done" and (made := self._made(piece, one)) is not None:
             one = made
         acts = [(thing, self._act(form, thing, piece)) for thing in one.things]
         bold = [(thing, act.option) for thing, act in acts if act is not None and act.is_bold and act.option]
-        is_sure = one.is_clean and not piece.is_loose and not self.is_odd(piece)
+        is_sure = one.is_clean and not piece.is_loose and not self.is_odd(piece) and self.says_done(piece, one.things)
         if before and not one.hit.told and one.things[0].kind != "stock":
             is_sure = False  # "Müll ist draußen" was said of the other bin already
         if one.things[0].kind == "rhythm" and one.things[0].day > self.today:
@@ -601,11 +705,21 @@ class _Desk:
                 is_sure = False  # that was the one before
         if one.hit.where == "doing" and {"alles", "alle", "beides"} & {*_keys(piece.text)}:
             is_sure = False  # "alles gepackt"
-        if form == "give" and (one.things[0].is_private or self.other is None):
+        if form == "give" and self.other is None:
             bold = []
         if bold and is_sure and not self._stands(piece, one.things[0]):
             return _Result(piece.text, run=lambda: self._carry(piece, bold))
         return self._ask_one(piece, one.things, is_sure)
+
+    def _is_struck(self, piece: _Piece, thing: _Thing) -> bool:
+        own = matching._own(matching.Candidate(thing.text), matching._family(self.people)).doings
+        said = matching.read(piece.rest, self.people).doings
+        return any(one.verb == "streichen" for one in said) and not (own and own[-1].verb == "streichen")
+
+    def _is_secret(self, piece: _Piece) -> bool:
+        """Is it about something private? Then moss hands nothing over, and says no more than if there were nothing."""
+        mine = [one for one in self.open_things if one.is_private]
+        return any(one.hit.where != "title" for one in self.look(piece, mine))
 
     def _made(self, piece: _Piece, found: _Found) -> _Found | None:
         """ "Kostüm ist fertig genäht" also ends "Kostüm besorgen": it is there, whichever way. Not "verteilen"."""
@@ -649,7 +763,16 @@ class _Desk:
             return thing.owner == self.me
         if piece.form == "give":
             return thing.owner == self.other
+        if self._takes_too(piece, thing):
+            return False
         return piece.form == "later" and piece.when is not None and piece.when.day == thing.day
+
+    def _takes_too(self, piece: _Piece, thing: _Thing) -> bool:
+        """ "Luftballons mach ich morgen", and they are a step of the other parent, or nobody's: it is mine then."""
+        said = " ".join(_keys(piece.text))
+        is_mine = "ich" in said.split() and any(form.fullmatch(said) for form in (_I_DO, _I_MANAGE))
+        is_theirs = thing.is_open or (thing.owner is not None and thing.owner == self.other)
+        return piece.form == "later" and thing.kind == "step" and is_mine and is_theirs
 
     def _act(self, form: Form, thing: _Thing, piece: _Piece) -> _Act | None:
         """The table of the plan (3.2), for one thing. None: this form says nothing about it."""
@@ -707,8 +830,8 @@ class _Desk:
         return max(tomorrow, min(self.today + timedelta(days=7), thing.day + timedelta(days=1)))
 
     def _moved(self, thing: _Thing, when: _When | None) -> Option | None:
-        """None: no day, or one that is over."""
-        if when is None or when.day is None or when.day < self.today:
+        """None: no day. One that is over is never read (`_when`)."""
+        if when is None or when.day is None:
             return None
         if thing.kind == "step":
             return Option("move", step_id=thing.number, due_on=when.day)
@@ -745,17 +868,18 @@ class _Desk:
     def _one(self, piece: _Piece, thing: _Thing, option: Option) -> list[str]:
         name = thing.name
         if thing.kind == "step":
-            return self._one_step(thing, option)
+            return self._one_step(piece, thing, option)
         if thing.kind == "rhythm":
             self._must(keep.set_done_on(self.conn, self.me, thing.number, thing.day, self.now))
             return [ended(f"Erledigt: {name}, {day_words(thing.day, self.today)}")]
         if thing.kind == "stock":
             self._must(keep.set_stock(self.conn, self.me, thing.number, option.state or 0, self.now))
+            is_ = "sind" if "sind" in _keys(piece.text) else "ist"
             if option.state == 1:
                 word = self._word(piece, thing)
-                return [f"{name} ist bestellt. Ich frage nicht mehr danach. Ist es da, schreib: {word} ist da"]
+                return [f"{name} {is_} bestellt. Ich frage nicht mehr danach. Ist es da, schreib: {word} {is_} da"]
             return [
-                f"{name} ist wieder da. Ich rechne mit der Menge vom letzten Mal. "
+                f"{name} {is_} wieder da. Ich rechne mit der Menge vom letzten Mal. "
                 f"Stimmt sie nicht, schreib: {thing.text}: 40 Stück, 2 am Tag"
             ]
         if option.action == "move":
@@ -771,7 +895,7 @@ class _Desk:
     def _falls_away(self, alarm: _Thing) -> str:
         return f"Die Erinnerung am {day_words(alarm.day, self.today)} entfällt."
 
-    def _one_step(self, thing: _Thing, option: Option) -> list[str]:
+    def _one_step(self, piece: _Piece, thing: _Thing, option: Option) -> list[str]:
         name, n, theirs = thing.name, thing.number, thing.owner is not None and thing.owner == self.other
         if option.action == "done":
             said = chat_plans.tick(self.conn, self.me, (n,), self.now)
@@ -793,8 +917,20 @@ class _Desk:
         if option.action == "wait":
             self._must(keep.set_wait(self.conn, self.me, n, option.due_on, None, self.now))
             return [f"{name} wartet. Am {day} frage ich nach. Ist es da, schreib: erledigt {n}"]
-        self._change(n, "move", due_on=option.due_on)
-        return [ended(f"{name} liegt jetzt auf {day}")]
+        takes, told = self._takes_too(piece, thing), False
+        if takes:
+            self._change(n, "assign", owner="member", assignee=self.me)
+            told = theirs and keep.report(self.conn, self.me, n, "assigned", self.now)
+        if option.due_on != thing.day:
+            self._change(n, "move", due_on=option.due_on)
+            told = told or (theirs and keep.report(self.conn, self.me, n, "moved", self.now))
+        said = ended(f"{name} {'steht jetzt bei dir und liegt' if takes else 'liegt jetzt'} auf {day}")
+        return [" ".join([said, *self._after(n, option.due_on), *([self._reads()] if told else [])])]
+
+    def _after(self, number: int, day: date) -> list[str]:
+        """The same hint as after `verschiebe`: this day is behind the one it is for."""
+        found = memory.find_step(self.conn, self.me, number)
+        return [] if found is None else chat_plans._too_late("Das", day, found[1], self.today)
 
     def _reads(self) -> str:
         return f"{_upper(self.who())} liest es im nächsten Briefing."
@@ -808,9 +944,17 @@ class _Desk:
             raise _Failed
 
     def _word(self, piece: _Piece, thing: _Thing) -> str:
-        """What the parent has called it, for a sentence they can send back."""
-        said = matching.read(piece.rest, self.people).things
-        return _upper(" ".join(said)) if said else thing.text
+        """What the parent has called it, for a sentence they can send back, if moss reads it as this very thing."""
+        word = _upper(" ".join(matching.read(piece.rest, self.people).things))
+        found = self.look(_read(f"{word} ist da", self.now, self.other_keys), self.open_things) if word else []
+        is_it = len(found) == 1 and found[0].is_clean and thing in found[0].things
+        return word if is_it else thing.text
+
+    def _is_read_as(self, sentence: str, thing: _Thing) -> bool:
+        """moss proposes only a sentence that it reads as this very thing. It may be a loose hit: then moss asks."""
+        pieces = _pieces(self, sentence)
+        found = self.look(pieces[0], self.open_things) if len(pieces) == 1 else []
+        return len(found) == 1 and [*found[0].things] == [thing]
 
     # ---- asking ----
 
@@ -841,7 +985,22 @@ class _Desk:
             return None
         if len(pairs) == 1:
             return self._ask_one(piece, (pairs[0][0],), False)
-        return _Result(piece.text, ask=self._choice([o for _, o in pairs], _list(heading, pairs, self.today)))
+        said = _list(heading, pairs, self.today)
+        if form == "give" and any(self._may_be_for_them(thing) for thing, _ in pairs):
+            said = f"{self._reads_it_then()}\n{said}"
+        return _Result(piece.text, ask=self._choice([o for _, o in pairs], said))
+
+    def _may_be_for_them(self, thing: _Thing) -> bool:
+        """A reminder that the other parent has not read yet, and that names them or a gift nobody else is named for."""
+        if thing.kind != "alarm":
+            return False
+        if {*_keys(thing.text)} & {*self.other_keys}:
+            return True
+        others = matching.read(thing.text, self.people).people
+        return not others and _GIFT.search(" ".join(_keys(thing.text))) is not None
+
+    def _reads_it_then(self) -> str:
+        return f"{_upper(self.who())} liest dann diesen Text."
 
     def _ask_one(self, piece: _Piece, things: Sequence[_Thing], is_sure: bool) -> _Result | None:
         """One thing, and something does not quite fit, or this form is never done without a question."""
@@ -852,7 +1011,7 @@ class _Desk:
         if form == "give" and self.other is None:
             return None
         if form == "give" and thing.is_private:
-            return _Result(piece.text, lines=(f"{name} ist nur für dich, das gebe ich nicht weiter.",))
+            return None
         if form == "take" and (thing.kind == "alarm" or (is_step and thing.owner == self.me)):
             return _Result(piece.text, lines=(f"{name} steht schon bei dir.",))
         if form == "give" and is_step and thing.owner == self.other:
@@ -873,8 +1032,11 @@ class _Desk:
         if act.option is None:
             if form != "later":
                 return None
-            how = f"verschieb {thing.number} auf Freitag" if is_step else "später 2 Stunden"
-            return _Result(piece.text, lines=(f"{name}: Auf wann? Schreib zum Beispiel: {how}",))
+            called = _upper(" ".join(matching.read(piece.rest, self.people).things))
+            hows = [f"verschieb {one} auf Freitag" for one in ((thing.number,) if is_step else (called, thing.text))]
+            how = next((one for one in hows if is_step or self._is_read_as(one, thing)), None)
+            hint = "Schreib es noch einmal mit dem Tag dazu." if how is None else f"Schreib zum Beispiel: {how}"
+            return _Result(piece.text, lines=(f"{name}: Auf wann? {hint}",))
         if thing.kind == "alarm" and form == "ordered" and is_sure:
             return self._bought(piece, thing, act.option)
         return _Result(piece.text, ask=self._choice([act.option], self._question(piece, thing, act.option, is_sure)))
@@ -891,19 +1053,32 @@ class _Desk:
             return f"Soll {self.who()} {name} übernehmen? {YES_NO}"
         if form == "give" and option.due_on is not None:
             when = f"am {day_words(option.due_on, self.today)} um {option.at:%H:%M} Uhr"
-            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern? {YES_NO}"
+            hint = f" {self._reads_it_then()}" if self._may_be_for_them(thing) else ""
+            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern?{hint} {YES_NO}"
         if form == "take":
             return f"Übernimmst du {name}? {YES_NO}"
         if form == "later" and option.due_on is not None:
             at = "" if option.at is None else f" um {option.at:%H:%M} Uhr"
-            return f"Soll ich {name} auf {day_words(option.due_on, self.today)}{at} verschieben? {YES_NO}"
+            hint = " ".join(["", *self._after(thing.number, option.due_on)]) if is_step else ""
+            return f"Soll ich {name} auf {day_words(option.due_on, self.today)}{at} verschieben?{hint} {YES_NO}"
         if option.action == "wait" and form == "ordered" and option.due_on is not None:
             return f"Ist {name} bestellt? Dann frage ich erst am {day_words(option.due_on, self.today)} nach. {YES_NO}"
         if option.action == "wait":
             return f"Wartest du bei {name} noch auf etwas? {YES_NO}"
         if thing.kind == "stock":
             return f"Ist {name} {'bestellt' if option.state == 1 else 'wieder da'}? {YES_NO}"
-        if form == "over" or piece.no == "hearsay" or is_sure or not piece.text:
+        has_state = any(  # "Müll geht raus": is it out?
+            key(word) == "fertig" or ((one := matching.doing_of(word)) is not None and one.kind == "state")
+            for word in _WORD.findall(piece.text)
+        )
+        if (
+            not piece.text
+            or form == "over"
+            or piece.no == "hearsay"
+            or is_sure
+            or has_state
+            or not self.says_done(piece, (thing,))
+        ):
             return f"Ist {name} erledigt? {YES_NO}"
         return f"Meinst du {name}? {YES_NO}"
 
@@ -924,6 +1099,8 @@ class _Desk:
             text = f"{name}:\n1 ist bestellt\n2 ist wieder da\nAntworte 1 oder 2."
             return _Result(piece.text, ask=self._choice([ordered, replace(ordered, state=2)], text))
         if piece.form == "drop":
+            if "mehr" not in (keys := _keys(piece.text)) and any(word.startswith("brauch") for word in keys):
+                return _Result(piece.text, lines=(self._not_ordered(piece, stock),))
             text = f"Soll ich den Vorrat {name} ganz vergessen? Zurückholen kann ich ihn dann nicht. {YES_NO}"
             return _Result(piece.text, ask=self._choice([Option("forget", entry_id=stock.number)], text))
         return None if piece.form == "over" else self._ask_to_remind(piece, f"{stock.text} bestellen", None)
@@ -953,7 +1130,7 @@ class _Desk:
     def _used(self, piece: _Piece, found: Sequence[_Found]) -> _Result | None:
         """Used up: a stock says so, for everything else moss offers a reminder to buy it."""
         stocks = [t for one in found if one.hit.where == "text" for t in one.things if t.kind == "stock"]
-        is_sure = len(found) == 1 and found[0].is_clean and not self.is_odd(piece)
+        is_sure = len(found) == 1 and found[0].is_clean and not self.is_odd(piece) and not piece.is_loose
         if len(stocks) == 1:
             [stock] = stocks
             ordered = Option("stock", entry_id=stock.number, state=1)
@@ -1050,7 +1227,7 @@ class _Desk:
         well = "" if {*_keys(piece.text)} & {"vergessen", "verloren"} else "Gut, "
         day = day_words(thing.day, self.today)
         if thing.kind == "stock":
-            text = f"Gut. Ist es bestellt, schreib: {self._word(piece, thing)} ist bestellt"
+            text = self._not_ordered(piece, thing)
         elif piece.no == "intent":
             how = f"erledigt {thing.number}" if thing.kind == "step" else f"{self._word(piece, thing)} erledigt"
             text = f"Gut, {thing.name}. Ist es gemacht, schreib: {how}"
@@ -1061,6 +1238,9 @@ class _Desk:
         else:
             text = f"{well}{thing.name} bleibt offen."
         return _Result(piece.text, lines=(text,))
+
+    def _not_ordered(self, piece: _Piece, stock: _Thing) -> str:
+        return f"Gut. Ist es bestellt, schreib: {self._word(piece, stock)} ist bestellt"
 
     def _how_it_is(self, piece: _Piece, found: Sequence[_Found]) -> _Result | None:
         """The answer to "ist der Müll draußen", never a change. A question with its own word is for `chat_ask`."""
@@ -1126,9 +1306,17 @@ def _list(heading: str, pairs: Sequence[tuple[_Thing, Option]], today: date) -> 
     return "\n".join([heading, *lines, how])
 
 
+def names_past_plan(conn: sqlite3.Connection, member_id: int, name: str, now: int) -> int | None:
+    """The plan that is over and that "`name` ist erledigt" is about, for a sentence that moss proposes."""
+    desk = _Desk(conn, member_id, now)
+    piece = _read(f"{name} ist erledigt", now, desk.other_keys)
+    steps = desk._of_past_plan(piece, desk.look(piece, desk.open_things))
+    return steps[0].plan if steps else None
+
+
 # ---- a whole message ---------------------------------------------------------------------------------------------
 
-_CUT: Final = re.compile(r"\s*(?:[,;+&]|\.\s|\b(?:und|aber)\b)\s*", re.IGNORECASE)
+_CUT: Final = re.compile(r"\s*(?:[,;+&]|(?<!\d)\.\s|\b(?:und|aber)\b)\s*", re.IGNORECASE)
 _MOST_PIECES: Final = 6
 
 
@@ -1151,6 +1339,7 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
             piece = replace(piece, no=whole.no)  # "wenn Schuhe und Kostüm da sind", "Jonas sagt, das Kostüm ist da"
         pieces.append(piece)
     kept: list[_Piece] = []
+    lost: list[_Piece] = []
     in_doubt = False
     for piece in pieces:
         said = matching.read(piece.rest, desk.people)
@@ -1170,11 +1359,25 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
             kept[-1] = replace(kept[-1], waits=True)
         elif kept and kept[-1].form == "ordered" and piece.when is not None and _is_delivery(piece):
             kept[-1] = replace(kept[-1], when=piece.when)
-        elif kept:  # "Kuchen ist nichts geworden, hab ich gekauft"
-            kept[-1] = replace(kept[-1], is_loose=True)
-        else:
-            in_doubt = True
-    return kept
+        else:  # "Kuchen ist nichts geworden, hab ich gekauft"
+            if kept:
+                kept[-1] = replace(kept[-1], is_loose=True)
+            else:
+                in_doubt = True
+            if _is_matter(piece.text, said):
+                lost.append(replace(piece, is_lost=True))
+    return [*kept, *lost]
+
+
+def _is_matter(text: str, said: matching.Said) -> bool:
+    """Is this part about something of its own ("morgen um 9 ist Friseur"), and no more about the part before it ("aber
+    zu klein")? A thing, a day or a question."""
+    try:
+        has_noun = any(not words.is_small_word(w) for w in said.things)  # an unknown word may be a name or an illness
+    except words.WordListError:
+        has_noun = bool(said.things)
+    has_day = _WHEN.search(text) is not None and not {*_keys(_WHEN.sub(" ", text))} <= _BESIDE_DAY
+    return has_noun or bool(said.people and said.things) or "?" in text or has_day
 
 
 def _is_delivery(piece: _Piece) -> bool:
@@ -1254,8 +1457,8 @@ def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
             told = [line for one in ours for line in one.lines]
             asked = [one for one in ours if one.ask is not None]
             again = [one.word for one in asked[1:]]
-            if changed:  # what moss did not read must not look as if it were done too
-                again += [p.text for p, one in results if one is None and matching.read(p.rest, desk.people).things]
+            # what moss did not read must not get lost, and must not look as if it were done too
+            again += [p.text for p, one in results if one is None and _is_matter_of_its_own(desk, p)]
             lines = [*changed, *told, *([BACK_HINT] if changed else [])]
             is_asked = bool(asked) and asked[0].ask is not None
             if asked and asked[0].ask is not None:
@@ -1267,6 +1470,25 @@ def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
             return "\n".join(lines)
     except _Failed:
         return ENTRY_FAILED_TEXT
+
+
+def _is_matter_of_its_own(desk: _Desk, piece: _Piece) -> bool:
+    return piece.is_lost or bool(matching.read(piece.rest, desk.people).things)
+
+
+def _left_out(desk: _Desk, text: str, heard: Iterable[str | None]) -> list[str]:
+    """The matters of a message that none of these parts, which Claude has copied from it, is about."""
+    parts = [_keys(one) for one in heard if one]
+
+    def is_heard(piece: _Piece) -> bool:
+        said = _keys(piece.text)  # "Kostüm sind fertig" of "Kostüm und Kuchen sind fertig"
+        return any({*said} <= {*one} or _stands_in(one, said) for one in parts)
+
+    return [one.text for one in _pieces(desk, text) if _is_matter_of_its_own(desk, one) and not is_heard(one)]
+
+
+def _stands_in(some: Sequence[str], words: Sequence[str]) -> bool:
+    return f" {' '.join(some)} " in f" {' '.join(words)} "
 
 
 _JOINTS: Final = re.compile(r"\s*(?:[,;]|(?<!\d)[.!]|\bund\b)(?:\s+und\b)?\s+", re.IGNORECASE)
@@ -1300,23 +1522,6 @@ def _with_appointment(desk: _Desk, text: str) -> str | None:
                 said = said.replace(f" {chat_plans.NOTHING_CHANGED}", "")
             return f"{done}\n{said}"
     return None
-
-
-def _with_lost_appointment(desk: _Desk, text: str, said: str | None) -> str | None:
-    """ "Jonas sagt, Turnen fällt am 4.2. aus und Schuhe sind gekauft": moss asks about the shoes, and the appointment
-    must not get lost without a word."""
-    if said is None or _ONCE_MORE in said:
-        return said
-    for part in _JOINTS.split(_one_form(text).strip(" .!"))[:_MOST_PIECES]:
-        if chat_dates.said(part) is None:
-            continue
-        try:
-            with memory._transaction(desk.conn):
-                _appointment_said(desk, part, keeps=False)
-        except _Failed:
-            continue
-        return f"{said}\n{THEN_ONCE_MORE_TEXT.format(pieces=quote(part))}"
-    return said
 
 
 def _appointment_said(desk: _Desk, text: str, *, keeps: bool) -> str:
@@ -1529,8 +1734,27 @@ _OPEN_AGAIN: Final = re.compile(
 def _open_again(desk: _Desk, text: str) -> str | None:
     m = _OPEN_AGAIN.fullmatch(_one_form(text).strip())
     if m is None:
+        return _not_yet(desk, text)
+    return _reopened(desk, int(m["n"]))
+
+
+def _not_yet(desk: _Desk, text: str) -> str | None:
+    """ "Anmeldung ist noch nicht abgegeben" of something that was reported as done, by whoever."""
+    if not {"noch", "nicht"} <= {*_keys(text)} or _is_letter(text) or _is_for_others(desk, text):
         return None
-    number = int(m["n"])
+    piece = _read(text, desk.now, desk.other_keys)
+    if piece.no != "denial" or piece.form not in _REPORTS or desk.look(piece, desk.open_things):
+        return None
+    found = [one for one in desk.look(piece, desk.done_things) if one.is_clean and one.hit.where != "title"]
+    if len(found) != 1 or desk.is_odd(replace(piece, rest=_without(piece.rest, _set("noch nicht")))):
+        return None
+    thing = found[0].things[0]
+    if thing.kind == "step":
+        return _reopened(desk, thing.number)
+    return _say(desk, desk._ask_to_remind(piece, thing.text, None)) if thing.kind == "alarm" else None
+
+
+def _reopened(desk: _Desk, number: int) -> str:
     found = memory.find_step(desk.conn, desk.me, number)
     if found is None:
         return f"Unter {number} finde ich keinen Schritt."
@@ -1644,8 +1868,38 @@ def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None
     return _settled(desk, piece, found[0]) if len(found) == 1 else _say(desk, desk._several(piece, found))
 
 
+# After "Ist … erledigt?", besides the plain yes and no and `_BARE_DONE`.
+_IT_IS: Final = re.compile(r"(?:ja )?(?:das )?(?:hab|habe|haben) (?:ich|wir)(?: schon)?|ja (?:schon|(?:das )?ist es)")
+_IT_IS_NOT: Final = re.compile(
+    r"(?:(?:nein|nee|ne|noe) )?(?:(?:ist|is|es|das|hab|habe|haben|ich|wir|leider) )*"
+    r"(?:(?:noch )?nicht|noch offen)(?: (?:erledigt|fertig|gemacht|geschafft))?"
+)
+
+
+def rang_since(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> int | None:
+    """The reminder that moss has sent after its question. A bare "erledigt" means that one."""
+    last = receipt.last_text(conn, member_id, now, knew, unasked=True)
+    asked = confirm.asked_at(conn, member_id, now)
+    return last.number if last is not None and last.is_alarm and asked and last.at > max(asked) else None
+
+
+def _is_it_done(text: str) -> bool | None:
+    said = " ".join(_keys(text))
+    if "?" in text:
+        return None
+    if _BARE_DONE.fullmatch(said) or _IT_IS.fullmatch(said):
+        return True
+    return False if _IT_IS_NOT.fullmatch(said) else None
+
+
 def answer(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, options: Sequence[Option], size: int
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    options: Sequence[Option],
+    size: int,
+    knew: Knew | None = None,
 ) -> str | None:
     """Only while a choice waits, before `chat_choice` reads its numbers. None: that one reads the message."""
     if not memory.lists_intact(conn):
@@ -1656,7 +1910,17 @@ def answer(
     if places is None and said is not None and size == 1:
         if said.yes and not said.is_plain and options[0].action == "forget":
             return None
+        given = next(
+            (one for one in desk.open_things if ("alarm", options[0].reminder_id) == (one.kind, one.number)), None
+        )
+        if said.yes and not said.is_plain and options[0].action == "give" and given and desk._may_be_for_them(given):
+            return f"{desk._reads_it_then()} {ONLY_YES_TEXT}" if confirm.choice(conn, member_id, now) else None
         places = (1,) if said.yes else ()
+    if places is None and said is None and size == 1 and options[0].action in ("done", "did"):
+        is_it = None if rang_since(conn, member_id, now, knew) is not None else _is_it_done(text)
+        if is_it is False:
+            return chat_choice.chosen_text(conn, member_id, confirm.choose(conn, member_id, (), now), now)
+        places = (1,) if is_it else None
     if places is None:
         places = _by_words(desk, text, options, size)
     if places is None:
@@ -1667,18 +1931,21 @@ def answer(
             return "Gut. Es steht im Briefing, bis es bestellt ist."
         return None
     before = {one.number: one for one in desk.open_things if one.kind == "step"}
-    answered = confirm.choose(conn, member_id, places, now)
-    lines = chat_choice.chosen_text(conn, member_id, answered, now).split("\n")
     is_told = False
-    for one in answered.chosen:
-        option, step = one.option, before.get(one.option.step_id or 0)
-        if one.outcome != "done" or step is None:
-            continue
-        theirs = step.owner is not None and step.owner == desk.other
-        if option.action == "give" or (option.action == "take" and theirs):
-            is_told |= keep.report(conn, member_id, step.number, "assigned", now)
-        elif option.action == "done" and theirs:
-            is_told |= keep.report(conn, member_id, step.number, "done", now)
+
+    def report(chosen: Sequence[keep.Chosen]) -> None:
+        nonlocal is_told
+        for one in chosen:
+            step = before.get(one.option.step_id or 0)
+            if one.outcome != "done" or step is None:
+                continue
+            theirs = step.owner is not None and step.owner == desk.other
+            what = _TOLD.get(one.option.action)
+            if what is not None and (theirs or one.option.action == "give"):
+                is_told |= keep.report(conn, member_id, step.number, what, now)
+
+    answered = confirm.choose(conn, member_id, places, now, report)
+    lines = chat_choice.chosen_text(conn, member_id, answered, now).split("\n")
     stocks = {one.option.entry_id for one in answered.chosen if one.outcome == "done" and one.option.state in (1, 2)}
     for alarm in [one for one in desk.open_things if one.kind == "alarm"] if stocks else []:
         for stock in desk.open_things:
@@ -1711,7 +1978,8 @@ def _by_words(desk: _Desk, text: str, options: Sequence[Option], size: int) -> t
     hits = matching.pick(matching.look(said, [matching.Candidate(one) for one in texts]))
     if len(hits) != 1 or hits[0].left or hits[0].left_people:
         return None
-    return (options[hits[0].place].place,)
+    named = _Thing("step", 0, texts[hits[0].place], desk.today)
+    return (options[hits[0].place].place,) if desk.says_done(piece, (named,)) else None
 
 
 def _text_of(desk: _Desk, option: Option) -> str:
@@ -1795,7 +2063,7 @@ def claim(
         return _answer_short(desk, short, last)
     if in_talk:
         return _in_talk(desk, text)
-    return _with_appointment(desk, text) or _with_lost_appointment(desk, text, _sentence(desk, text))
+    return _with_appointment(desk, text) or _sentence(desk, text)
 
 
 def _in_talk(desk: _Desk, text: str) -> str | None:
@@ -1817,8 +2085,12 @@ def before_receipt(conn: sqlite3.Connection, member_id: int, text: str, now: int
     if state.command(text) != "done" or not memory.lists_intact(conn) or chat_facts.asked_at(conn, member_id, now):
         return None
     desk = _Desk(conn, member_id, now)
-    short = _short(desk, text)
-    if short is None:
+    try:
+        short = _short(desk, text)
+        if short is None:
+            return None
+        desk.open_things  # noqa: B018 - read here, and only once
+    except memory.EntryError, TypeError, ValueError:  # a damaged entry: a reminder is settled as ever
         return None
     return _answer_short(desk, short, receipt.last_text(conn, member_id, now, knew), is_free=True)
 
@@ -1847,7 +2119,8 @@ def handle(
     if form == "later" and (piece.when is None or piece.when.day is None):
         return None
     hits = [one for one in desk.look(piece, desk.open_things) if one.hit.where != "title" and not one.hit.left]
-    return _say(desk, _of(desk, piece, [one.things[0] for one in hits])) if hits else None
+    result = _of(desk, piece, [one.things[0] for one in hits]) if hits else None
+    return None if result is None else _with_the_rest(desk, result, _left_out(desk, text, (wish.text, wish.when)))
 
 
 def unclear(
@@ -1868,8 +2141,7 @@ def unclear(
         return None
     found, things = looked
     desk = _Desk(conn, member_id, int(found.now.timestamp()))
-    said = _asked_about(desk, [(part, [things[place] for place in part.places]) for part in found.parts])
-    return _with_lost_appointment(desk, text, said)
+    return _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
 
 
 def look_again(
@@ -2022,19 +2294,27 @@ _WHICH: Final[dict[Form, str]] = {
 }
 
 
-def _asked_about(desk: _Desk, parts: Sequence[tuple[brain.Part, Sequence[_Thing]]]) -> str | None:
-    """The question about the first part that is about something stored. The others are named, so that none is lost."""
+def _asked_about(desk: _Desk, text: str, parts: Sequence[tuple[brain.Part, Sequence[_Thing]]]) -> str | None:
+    """The question about the first part that is about something stored. The others are named, so that none is lost,
+    and so is what Claude has left out or taken for a greeting."""
     parts = [(part, things) for part, things in parts if part.art != "nichts"]
     for n, (part, things) in enumerate(parts):
         result = _meant(desk, part, things) if things else None
         if result is None:
             continue
-        rest = [one.text for one, _ in (*parts[:n], *parts[n + 1 :])]
-        more = THEN_ONCE_MORE_TEXT if result.ask is not None else ONCE_MORE_TEXT
-        named = more.format(pieces=", ".join(quote(text) for text in rest if text)) if any(rest) else None
-        lines = [_say(desk, result), named, None if all(rest) else NOT_READ_TEXT]
-        return "\n".join(line for line in lines if line is not None)
+        others = [one.text for one, _ in (*parts[:n], *parts[n + 1 :])]
+        left_out = _left_out(desk, text, [said for one, _ in parts for said in (one.text, one.when)])
+        named = [*filter(None, others), *left_out]
+        return _with_the_rest(desk, result, named, is_all=others.count("") <= len(left_out))
     return None
+
+
+def _with_the_rest(desk: _Desk, result: _Result, rest: Sequence[str], *, is_all: bool = True) -> str | None:
+    """The answer, and below it the parts of the message that it is not about. `is_all`: moss can name each of them."""
+    more = THEN_ONCE_MORE_TEXT if result.ask is not None else ONCE_MORE_TEXT
+    named = more.format(pieces=", ".join(map(quote, rest))) if rest else None
+    lines = [_say(desk, result), named, None if is_all else NOT_READ_TEXT]
+    return "\n".join(line for line in lines if line is not None)
 
 
 def _meant(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> _Result | None:
@@ -2099,6 +2379,8 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
             text = f"{_upper(who)} sagt: {name} ist noch offen."
         elif one.what == "done":
             text = f"{name} ist wieder offen."
+        elif one.what == "moved" and step.owner == "member" and step.member_id == member_id:
+            text = ended(f"{_upper(who)} hat {name} verschoben, auf {day_words(step.due_on, today)}")
         elif step.owner == "member" and step.member_id == member_id:
             text = f"{name} liegt jetzt bei dir, von {whom}. Passt es nicht, schreib: der andere {n}"
         elif step.owner == "member":

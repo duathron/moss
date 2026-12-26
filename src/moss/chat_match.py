@@ -1924,7 +1924,7 @@ def _hidden(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence
     calendar, a plan, a step or a reminder. Else the day of another thing on it would tell it."""
     hidden = {one for some in memory.hidden_values(conn, member_id).values() for one in some}
     days = thinking.birthday_days(conn, member_id, thinking.shared_calendar(conn, _day_of(now)), now)
-    for one in things:
+    for one in things:  # a rhythm too: that of yesterday still stands in the list, and `birthday_days` begins today
         if one.kind in ("alarm", "rhythm") and thinking.is_birthday(one.text) and not thinking.is_errand(one.text):
             days.append((one.text, one.day, None))
     hidden |= {("DATUM", f"{day.day}.{day.month}.") for _, *both in days for day in both if day is not None}

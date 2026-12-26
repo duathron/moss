@@ -411,8 +411,9 @@ def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, toda
         why += f" Bitte denkt selbst daran: {_titles(dated)}"
     elif others:
         heading = "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:"
-        reasons = [f"{quote(one.title)}: {one.why}" for one in others if one.why is not None]
-        bare = [quote(one.title) for one in others if one.why is None]
+        on = {one: f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in others}
+        reasons = [f"{on[one]}: {one.why}" for one in others if one.why is not None]
+        bare = [on[one] for one in others if one.why is None]
         blocks.append("\n".join([heading, *reasons[:MAX_TITLES], *([_titles(bare)] if bare else [])]))
     if ill:
         lines = [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in ill]

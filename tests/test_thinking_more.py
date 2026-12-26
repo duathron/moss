@@ -62,8 +62,7 @@ def everything(conn: sqlite3.Connection) -> None:
 
 
 NEVER = (REASON, "Kabelsalat", NOTE, "Kleckersdorf", str(AMOUNT), "Paket", "Vorrat", "Katzenfutter")
-# all three wait for the yes of the owner, the last one goes with the absences
-NOT_YET = ("Abwesend", "Geschlossen", "Regelmäßig", "Blumen")
+HOUSEHOLD = ("Abwesend", "Geschlossen", "Regelmäßig", "Blumen")
 
 
 def judged(conn: sqlite3.Connection, fake: Fake, *calendar: CalendarEntry, **more: Any) -> Judged:
@@ -95,13 +94,14 @@ def test_the_week_is_told_all_it_may_know_and_nothing_else(conn: sqlite3.Connect
         "Schritt: Kisten holen, erledigt",  # what has no exact day comes last
         "Geplant: Basteln, schon vorbei, Sonntag, 10.01.2027",
         "Schritt: Kleber, offen, übernommen von beiden Eltern, überfällig seit Samstag, 09.01.2027",
+        "Regelmäßig: Blumen gießen, jede Woche, wieder am Freitag, 15.01.2027",
+        f"Abwesend: {jonas}, Freitag, 19.02.2027 bis Sonntag, 21.02.2027",
+        "Geschlossen: KITA_1, Betreuung offen, Donnerstag, 18.02.2027 bis Freitag, 19.02.2027",
     )
-    assert erika != jonas and not any(word in fake.text for word in (*NEVER, *NOT_YET))
+    assert erika != jonas and not any(word in fake.text for word in NEVER)
 
 
-def test_a_plan_is_told_only_what_falls_into_its_days(
-    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_plan_is_told_only_what_falls_into_its_days(conn: sqlite3.Connection, fake: Fake) -> None:
     everything(conn)
     entries = CalendarEntry(TARGET, None, "Theater", time(16)), CalendarEntry(MONDAY, None, "Elternabend", time(19, 30))
     text = thought(conn, fake, "Theater am 20.2.", TARGET, *entries)
@@ -109,14 +109,12 @@ def test_a_plan_is_told_only_what_falls_into_its_days(
     assert (
         "Anderer Termin: Elternabend, 19:30 Uhr, Montag, 01.02.2027" in text and "Anderer Termin: Theater" not in text
     )
-    assert not any(word in text for word in (*NEVER, *NOT_YET, "schon vorbei"))
-    monkeypatch.setattr(thinking, "_NOT_YET", ())
-    text = thought(conn, fake, "Zoo am 20.2.", TARGET, *entries)
+    assert not any(word in text for word in (*NEVER, "schon vorbei"))
     # Jonas is away then, the Kita was closed until the day before, and the flowers were due then
     assert "Abwesend" in text and "Geschlossen" not in text and "Regelmäßig" not in text
     # which lines are there would tell a hidden day: then there is none
     text = thought(conn, fake, "Kindergeburtstag bei Paul am 20.2.", TARGET, *entries)
-    assert "20.02.2027" not in text and not any(word in text for word in NOT_YET)
+    assert "20.02.2027" not in text and not any(word in text for word in HOUSEHOLD)
     # an owner whom the filter does not know would leave with the real name
     assert (
         set(thinking._owners(conn, ()).values()) == {""}
@@ -138,17 +136,15 @@ def test_the_other_runs_get_nothing_new(conn: sqlite3.Connection, fake: Fake, ru
         number = active(conn, plan())
         thinking.prepare(conn, DOOR, number, "Schreib eine Einladung", asked_by=M1, now=NOW)
         assert "16:00 Uhr" in fake.text and "19:30" not in fake.text and "Umzug" not in fake.text
-    kinds = (*NOT_YET, "übernommen", "fällig", "wartet")
+    kinds = (*HOUSEHOLD, "übernommen", "fällig", "wartet")
     assert fake.sent[-1].run == run and not any(word in fake.text for word in (*NEVER, *kinds))
 
 
-# ---- kinds that the owner has not confirmed yet ------------------------------------------------------------------
+# ---- who is away and what is closed: the owner has said yes on 26 December 2026 ------------------------------------
 
 
 @pytest.mark.parametrize("run", ["wochenausblick", "durchdenken"])
-def test_nobody_is_told_who_is_away_and_what_is_closed(
-    conn: sqlite3.Connection, fake: Fake, monkeypatch: pytest.MonkeyPatch, run: str
-) -> None:
+def test_who_is_away_and_what_is_closed_without_why_and_whose(conn: sqlite3.Connection, fake: Fake, run: str) -> None:
     everything(conn)
 
     def text() -> str:
@@ -157,18 +153,10 @@ def test_nobody_is_told_who_is_away_and_what_is_closed(
         judged(conn, fake)
         return "\n".join(fake.sent[-1].texts)
 
-    before = text().replace("Das Vorhaben: Auftrag der Eltern, Freitag, 19.02.2027", "")
-    assert not any(word in before for word in (*NOT_YET, "18.02", "19.02", "21.02", "Betreuung offen"))
-    monkeypatch.setattr(thinking, "_NOT_YET", ("absences",))  # the routines do not go out alone
-    assert "Geschlossen" in (found := text()) and "Regelmäßig" not in found and "Abwesend" not in found
-    monkeypatch.setattr(thinking, "_NOT_YET", ("closures",))  # one switch for both
     found = text()
     assert f"Abwesend: {tag(fake.sent[-1], 'Jonas Muster')}, Freitag, 19.02.2027 bis Sonntag, 21.02.2027" in found
     first = "15.01" if run == "wochenausblick" else "19.02"
     assert f"Regelmäßig: Blumen gießen, jede Woche, wieder am Freitag, {first}.2027" in found
-    assert "Geschlossen" not in found
-    monkeypatch.setattr(thinking, "_NOT_YET", ())
-    found = text()
     assert (
         ", Betreuung offen, Donnerstag, 18.02.2027 bis Freitag, 19.02.2027" in found and "Geschlossen: KITA_1" in found
     )
@@ -184,6 +172,28 @@ def test_nobody_is_told_who_is_away_and_what_is_closed(
     assert "Abwesend" in (found := text()) and "Geschlossen" in found
     active(conn, plan("Kindergeburtstag bei Paul", target_on=TARGET))  # it hides this day, and with it these two lines
     assert "Abwesend" not in (found := text()) and "Geschlossen" not in found
+
+
+def test_what_is_about_an_absence_goes_when_the_absence_changes(conn: sqlite3.Connection, fake: Fake) -> None:
+    everything(conn)
+    judged(conn, fake)
+    texts = fake.sent[-1].texts
+    away, closed = (next(n for n, t in enumerate(texts, 1) if t.startswith(word)) for word in HOUSEHOLD[:2])
+    said = {"text": "Am Freitag, 19.02., ist die Kita zu, und Jonas ist weg.", "frage": "Wer betreut Mika?"}
+    said |= {"nummern": [away, closed], "geschenk_fuer": "kein Geschenk"}
+    (found,) = judged(conn, fake, zusammenhaenge=[said]).connections
+    conn.execute("UPDATE absence SET told_on = '2027-01-15'")  # the other parent has read of it: nothing is different
+    assert thinking.is_current(conn, found)
+    for change in (
+        "UPDATE absence SET last_on = '2027-02-20'",
+        "INSERT INTO cover (closure_id, day, who) VALUES (902, '2027-02-19', 'Oma Erna')",
+    ):
+        conn.execute("SAVEPOINT before")
+        conn.execute(change)
+        assert not thinking.is_current(conn, found), change
+        conn.execute("ROLLBACK TO before")
+        conn.execute("RELEASE before")
+    assert thinking.is_current(conn, found)
 
 
 # ---- a hidden day --------------------------------------------------------------------------------------------------
@@ -229,8 +239,17 @@ def test_a_hidden_day_stands_in_no_text_of_any_run(conn: sqlite3.Connection, fak
     store.replace_appointments(conn, store.calendars(conn)[0], rows, NOW)
     steps = [Step(f"Sache {n}", date(2027, 2, n), False, "open") for n in (5, 6, 7)]
     active(conn, plan("Basteln", target_on=date(2027, 2, 19), steps=tuple(steps)))
+    active(conn, Rhythm("Blumen gießen", IDA, 1, "week", 1, time(9)))
+    conn.execute(
+        "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (901, ?, '2027-02-05', ?)", (M2, "2027-02-06")
+    )
+    conn.execute(
+        "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (902, ?, '2027-02-06', ?)", (M1, "2027-02-08")
+    )
+    conn.execute("INSERT INTO closure VALUES (903, 'Kita Sonnenschein', '2027-02-06', '2027-02-06')")
     judged(conn, fake, calendar[3])
     # null control: without Ida
+    assert fake.text.count("Abwesend") == 2 and "Geschlossen" in fake.text and "wieder am Samstag, 06.02" in fake.text
     assert "Termin: Schwimmen, 09:00 Uhr, Samstag, 06.02.2027" in fake.text and "fällig am Samstag, 06.02" in fake.text
 
     seen = {}
@@ -260,6 +279,7 @@ def test_a_hidden_day_stands_in_no_text_of_any_run(conn: sqlite3.Connection, fak
     assert len(seen) == 7
     for run, texts in seen.items():
         assert not any(word in text for text in texts for word in ("06.02", "6.2", "Samstag", "2027-02-06")), run
+        assert not any(text.startswith(HOUSEHOLD[:2]) for text in texts), run
         for kind in ("Termin:", "Anderer Termin:", "Schritt:"):  # nothing without a day stands between two days
             has_day = [text.endswith(".2027") for text in texts if text.startswith(kind)]
             assert has_day == sorted(has_day, reverse=True), (run, kind)
@@ -290,8 +310,10 @@ def test_the_place_in_the_list_tells_no_hidden_day(conn: sqlite3.Connection, fak
 def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) -> None:
     yes = ("Ida wird sieben", "Ida wird 7", "Ida 7 Jahre", "Ida wird am 6.2. sieben", "Idas Geburtstagsfest")
     yes += ("Paul wird bald einundzwanzig", "Ida wird 7 Jahre alt", "Die Zwillinge werden drei")
+    yes += ("Idas Ehrentag", "B-Day Ida", "Idas Bday", "Geb. Ida")  # the words of the filter
     no = ("Waschmaschine wird um 7 geliefert", "Es werden 20 Kuchen gebraucht", "Paket wird 15 Uhr abgeholt", "Ida")
     no += ("Turnen ab 3 Jahre", "Dach wird am 6.2. gedeckt", "Es werden acht Kinder erwartet", "Kurs wird voll")
+    no += ("Kurs für 5-jährige", "Gebühr überweisen")
     assert [text for text in (*yes, *no) if thinking.is_birthday(text)] == [*yes]
     for title in yes[:3]:
         steps = (Step(title, date(2027, 2, 4), False, "open"), Step("Brot", date(2027, 2, 5), False, "open"))
@@ -307,6 +329,10 @@ def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) 
         judged(conn, fake, CalendarEntry(IDA, None, "Feier"))
         assert ("Termin: Feier, Samstag, 06.02.2027" in fake.text) is shows and "fällig am Samstag" not in fake.text
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+    for text, shows in (("Papiertonne", True), ("Idas Geburtstag", False)):  # what comes again hides its day as well
+        active(conn, Rhythm(text, IDA, 12, "month", 0, None))
+        judged(conn, fake, CalendarEntry(IDA, None, "Feier"))
+        assert ("Termin: Feier, Samstag, 06.02.2027" in fake.text) is shows and "Regelmäßig" in fake.text
 
 
 def test_a_step_behind_a_hidden_day_was_meant_before_it(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -500,6 +526,8 @@ FEASTS_OF_ALL = (
     "Erika backt für das Sommerfest, am selben Tag ist Elternabend.",
     "Jonas hat am Donnerstag Weihnachtsfeier, und Turnen ist auch.",
     "Wer Mika abholt, steht noch nicht fest, Erika ist beim Elternabend.",
+    "Das Herbstfest der Kita ist am Donnerstag, und Jonas ist dann weg.",
+    "Jonas ist am Donnerstag weg, da ist auch das Fest in der Kita.",
 )
 OWN_DAYS = (
     "Das Sommerfest für Erika ist am Donnerstag, Turnen auch.",
@@ -513,6 +541,9 @@ OWN_DAYS = (
     "Die Torte für Erika kommt zum Sommerfest, Turnen ist davor.",
     "Erika soll beim Sommerfest nichts merken, Turnen ist davor.",
     "Das Sommerfest ist an eurem Hochzeitstag.",
+    "Jonas’ Sommerfest ist am Donnerstag, Turnen auch.",
+    "Jonas' großes Herbstfest ist am Donnerstag, Turnen auch.",
+    "Das Fest der Kita für Erika ist am Donnerstag, Turnen auch.",
 )
 
 
@@ -540,9 +571,15 @@ def test_the_reason_of_an_idea_is_judged_like_a_connection(conn: sqlite3.Connect
         fake.answers = [outlook_answer(dinner)]
         (found,) = thinking.judge(conn, DOOR, Block((), True), (), NOW).ideas
         assert found.why_now == (why if text == why else ""), text
+    # of a present only the giver reads the reason, but it says no other time either
+    gift = {"art": "anlass", "zieltag": "2027-02-10", "geschenk_fuer": "ELTERNTEIL_1"}
+    for text, kept in ((why, why), ("Bis 09.02. ist sie noch da.", ""), ("Ruft moss an.", "")):
+        fake.answers = [outlook_answer(idea("Kette", anlass="Schmuck", warum_jetzt=text, **gift))]
+        (present,) = thinking.judge(conn, DOOR, Block((), True), (), NOW).ideas
+        assert present.gift is not None and present.why_now == kept, text
     left = thinking._leftover(conn, found, "no_room", ())
     shown = briefing.weekly_text(conn, M1, (), date(2027, 1, 17), rest=(left,))
-    assert f"„Tisch reservieren“: {why}" in shown
+    assert f"„Tisch reservieren“, Mi 10.02.: {why}" in shown
 
 
 # ---- what comes first ----------------------------------------------------------------------------------------------

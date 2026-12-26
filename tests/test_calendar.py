@@ -310,7 +310,8 @@ def test_8_a_journey_of_every_week_stands_once_and_hides_nothing(family: Family)
     dates = [on("Taufe", "2027-04-10"), on("Einschulung", "2027-04-12")]
     family.have(familie=(None, [*trips, *dates]))
     text = family.briefing("2027-02-21 18:00")[M1]
-    assert "bitte denkt selbst daran:\n„Papa auf Dienstreise“, „Taufe“, „Einschulung“\n" in text
+    left = "„Papa auf Dienstreise“, Di 23.02., „Taufe“, Sa 10.04., „Einschulung“, Mo 12.04."
+    assert f"bitte denkt selbst daran:\n{left}\n" in text
 
 
 def test_8_a_morning_that_was_missed_is_made_up_for(family: Family) -> None:

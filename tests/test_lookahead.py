@@ -145,7 +145,7 @@ def test_o2_one_call_in_a_round_and_the_plans_are_in_the_week(live: Live, dates:
     assert claude.calls == [("judge", "02-07 17:01")] + [("think", f"02-07 17:0{n}") for n in (2, 3, 4)]
     text = week_text(live)
     assert "Neu, die Einzelheiten kommen gleich in 3 Nachrichten:" in text
-    assert "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n„Zoo“\n" in text
+    assert "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n„Zoo“, Do 25.03.\n" in text
     assert not any(sentence in text for sentence in GAP_TEXTS.values())
     assert len(live.to(M1, "Vorschlag ")) == 3
 
@@ -156,7 +156,7 @@ def test_o2_nothing_begins_after_five_to_six(live: Live, dates: Callable[..., No
     minutes(live, f"{SUNDAY} 17:53", f"{SUNDAY} 18:10")
     assert claude.calls == [("judge", "02-07 17:54"), ("think", "02-07 17:55")]
     text = week_text(live)
-    assert "„Hochzeit“, „Ausflug“" in text and "„Zoo“" in text and GAP_TEXTS["incomplete"] in text
+    assert "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03." in text and "„Zoo“" in text and GAP_TEXTS["incomplete"] in text
 
 
 def test_o1_a_reminder_comes_first_and_the_call_waits_a_round(live: Live, dates: Callable[..., None]) -> None:
@@ -285,7 +285,11 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     assert len(claude.calls) == 2
     text = week_text(live)
     # the dates come back without a call, so each one without a plan is named, and the health date too
-    assert "„Straßenfest“" in text and "„Hochzeit“, „Ausflug“, „Zoo“" in text and GAP_TEXTS["incomplete"] in text
+    assert (
+        "„Straßenfest“" in text
+        and "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03., „Zoo“" in text
+        and GAP_TEXTS["incomplete"] in text
+    )
 
 
 def test_o4_a_second_process_makes_no_second_outlook(live: Live, dates: Callable[..., None]) -> None:

@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,7 @@ from moss.__main__ import ahead
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.claude import Failed
-from moss.memory import Step
+from moss.memory import Rhythm, Step
 from moss.privacy import Filtered, Name
 from moss.prompts import zuordnen
 
@@ -655,6 +655,16 @@ def test_the_day_of_a_birthday_is_told_by_nothing_else_on_that_day(home: Any) ->
             assert is_shown or not any("Samstag" in one for one in lines)
 
 
+def test_the_day_of_a_birthday_that_comes_again_is_hidden_yesterday_too(home: Any) -> None:
+    for text, is_shown in (("Geburtstag von Oma Hilde", False), ("Papier rausstellen", True)):
+        for on in (day(2, 1), day(2, 2), day(3, 1)):
+            h = home()
+            h.put(Rhythm(text, day(2, on.day), 1, "week", 1, time(19)))  # a date of next year would hide it as well
+            h.plan("Ausflug", day(4, 9), Step("Tisch decken", on, False, "open"))
+            lines = [one for one in listed(h) if "Tisch" in one]
+            assert [f"{on:%d.%m.%Y}" in one for one in lines] == [is_shown], (text, on, lines)
+
+
 def with_birthday(h: Home, on: date, due: date) -> Home:
     h.plan("Geburtstag Mika", on, Step("Girlande aufhängen", due, False, "open"))
     return h
@@ -674,10 +684,9 @@ def test_a_hidden_day_is_not_told_by_weekday_distance_or_place(home: Any) -> Non
 
 def test_a_word_for_a_day_in_a_step_with_a_hidden_day_keeps_it_out(home: Any) -> None:
     telling = ("Samstag", "Am vierzehnten", "Am Vortag", "Für Sa", "Zum Sommeranfang")
-    for text, is_there in (
-        *((f"{one} Girlande aufhängen", False) for one in telling),
-        ("Bunte Girlande aufhängen", True),
-    ):
+    harmless = ("Bunte", "Zum Geburtstag", "Zum Ehrentag")  # the word for the feast tells no day
+    for one in (*telling, *harmless):
+        text, is_there = f"{one} Girlande aufhängen", one in harmless
         h = home()
         h.plan("Geburtstag Mika", day(3, 14), Step(text, day(3, 13), False, "open"))
         assert any("Girlande" in one for one in listed(h)) is is_there

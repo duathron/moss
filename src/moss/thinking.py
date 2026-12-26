@@ -92,9 +92,9 @@ Extra = Literal[
     "owners",  # who does an open step, never who has done one
     "waits",  # that an open step waits, never for what
     "over",  # that the day of a plan has passed
-    "routines",  # what comes again and again, only together with the absences
-    "absences",  # which parent is away on which days, never why
-    "closures",  # when the Kita is closed and whether every day has care, never whose
+    "routines",  # what comes again and again; of use only beside the absences: strike both or none
+    "absences",  # which parent is away on which days, never why. The owner has said yes on 26 December 2026
+    "closures",  # when the Kita is closed and whether every day has care, never whose. The same yes
 ]
 _EXTRAS: Final[Mapping[str, tuple[Extra, ...]]] = {
     "durchdenken": (  # the last three only for the days of the plan
@@ -121,13 +121,6 @@ _EXTRAS: Final[Mapping[str, tuple[Extra, ...]]] = {
     "vorbereiten": ("times",),  # only of the plan itself
     "weitblick": (),
 }
-# Built, but the owner has not said yes to them. To let a kind out, strike its line here: that is all.
-# With "absences" the routines go out too, and without it they stay: Claude has a use for what comes again only if
-# it knows who is away then.
-_NOT_YET: Final[tuple[Extra, ...]] = (
-    "absences",
-    "closures",
-)
 
 # ---- the values ------------------------------------------------------------------------------------------------------
 
@@ -552,9 +545,11 @@ _DAY_OF_ONE: Final = re.compile(  # with a parent in the same text
     rf"|{_TURNS}"  # "wird Erika 39"
 )
 _COMMON_FEAST: Final = re.compile(  # belongs to nobody, unless somebody is named right beside it
-    r"\b(?P<feast>(?:laternen|sommer|kita|schul|weihnachts|advents|strassen|dorf)(?:fest(?:e[sn]?|s)?|feiern?))\b"
+    r"\b(?P<feast>(?:laternen|herbst|sommer|(?:kita|schul)(?: - | )?|weihnachts|advents|strassen|dorf)"
+    r"(?:fest(?:e[sn]?|s)?|feiern?)|(?:fest(?:e[sn]?|s)?|feiern?) (?:in |an |von )?der (?:kita|schule))\b"
     r"(?P<to> (?:fuer|vo[nm]|zu ehren)\b)?"
 )
+_APOSTROPHES: Final = ("'", "’", "‘", "`", "´")
 _FIXED: Final = re.compile(  # "steht noch nicht fest"
     r"\b(?:steht|stehen|stand|standen) (?:(?:noch|nicht|schon|bereits|aber|jetzt|nun|bisher|leider|endgueltig) )*fest\b"
 )
@@ -587,10 +582,13 @@ _ERRAND: Final = re.compile(  # "Kuchen zu Idas Geburtstag backen" is due on ano
 )
 
 
+_PURCHASE: Final = re.compile(r" (?:(?:ein)?kaufen|besorgen|bestellen|backen|basteln|(?:ein|ver)packen|aussuchen)\Z")
+
+
 def is_birthday(text: str) -> bool:
-    """The one rule for what moss takes for a birthday, whose day is never told exactly: the word itself, or somebody
-    gets an age."""
-    return "geburtstag" in _fold(text) or tells_an_age(text)
+    """The one rule for what moss takes for a birthday, whose day is never told exactly: one of the words the filter
+    knows for it, or somebody gets an age."""
+    return privacy._BIRTH_WORD.search(_fold(text)) is not None or tells_an_age(text)
 
 
 def tells_an_age(text: str) -> bool:
@@ -666,6 +664,8 @@ class _Text:
                 before = text[: feast.start()]
                 if first > 1 and _ADJECTIVE.search(before):  # "Erikas großes Sommerfest"
                     first -= 1
+                if first > 1 and self._word(self.starts[first - 1], self.starts[first]) in _APOSTROPHES:
+                    first -= 1  # "Jonas’ Sommerfest"
                 is_owned = self.kinds[max(0, first - 1) : first] in ("P", "U") or _OWN.search(before)
                 if not is_owned and not feast["to"]:
                     text = text[: feast.start()] + "x" * len(feast["feast"]) + text[feast.end("feast") :]
@@ -1448,6 +1448,9 @@ class Leftover:
     why: str | None = None
 
 
+type Source = Entry | keep.Absence | keep.Closure
+
+
 @dataclass(frozen=True, repr=False)
 class Connection:
     """What belongs together in this week, for both parents. It is shown as it is and nobody can say yes to it.
@@ -1459,7 +1462,7 @@ class Connection:
     text: str
     question: str | None = None
     numbers: tuple[int, ...] = ()
-    sources: tuple[Entry, ...] = ()
+    sources: tuple[Source, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -1616,7 +1619,7 @@ class _Sheet:
         self.own = {at: tuple(word for word in words if word in free) for at, words in marks.items()}
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
-        self.sources: dict[int, Entry] = {}  # position of a piece -> the entry it comes from
+        self.sources: dict[int, Source] = {}  # position of a piece -> what it comes from
         self.typed: set[int] = set()  # positions of what the parents wrote for this run, or into the shared calendar
 
     @functools.cached_property
@@ -1666,9 +1669,15 @@ class _Sheet:
             )
 
     def add_known(
-        self, *texts: str | _Written, entry: Entry | None = None, means: Any = None, typed: bool = False
+        self,
+        *texts: str | _Written,
+        entry: Entry | None = None,
+        source: Source | None = None,
+        means: Any = None,
+        typed: bool = False,
     ) -> bool:
-        """What belongs to one entry, or to an appointment, as a whole or not at all. `means` is for the first text."""
+        """What belongs to one entry, or to an appointment, as a whole or not at all. `means` is for the first text,
+        `source` is what it comes from if that is no entry."""
         private, health = (entry.private, entry.health) if entry else (False, False)
         creator = entry.created_by if entry and entry.created_by is not None else NOBODY
         parts = [_Written(t) if isinstance(t, str) else t for t in texts]
@@ -1684,15 +1693,15 @@ class _Sheet:
         if typed:
             self.typed.add(len(self.pieces))
         if entry is not None:
-            self.sources |= dict.fromkeys(range(len(self.pieces), len(self.pieces) + len(group)), entry)
+            source = entry
+        if source is not None:
+            self.sources |= dict.fromkeys(range(len(self.pieces), len(self.pieces) + len(group)), source)
         self.pieces += group
         return True
 
     def tells(self, kind: Extra) -> bool:
         """May this run be told this? The lists stand at the top of this file."""
-        if kind == "routines" and not self.tells("absences"):
-            return False
-        return kind in _EXTRAS[self.run] and kind not in _NOT_YET
+        return kind in _EXTRAS[self.run]
 
     def dated(
         self,
@@ -1820,8 +1829,8 @@ class _Sheet:
             return None
         return self.meaning.get(sent.kept[number - 1])
 
-    def source(self, sent: Filtered, number: int) -> Entry | None:
-        """The entry the text with this number comes from."""
+    def source(self, sent: Filtered, number: int) -> Source | None:
+        """The entry, absence or closure the text with this number comes from."""
         return self.sources.get(sent.kept[number - 1])
 
     def new_words(self, sent: Filtered) -> tuple[str, ...]:
@@ -1859,13 +1868,19 @@ def _open_sheet(
 def birthday_days(
     conn: sqlite3.Connection, viewer: Viewer, calendar: Iterable[CalendarEntry], now: int
 ) -> list[tuple[str, date, date | None]]:
-    """Everything called a birthday, in the calendar, among the plans or among their steps, with its first and last day.
-    No text of a request may tell one of these days, whatever else is on it."""
+    """Everything called a birthday, in the calendar, among the plans, their steps or what comes again, with its first
+    and last day. No text of a request may tell one of these days, whatever else is on it."""
     known: list[tuple[str, date, date | None]] = [(one.title, one.day, one.last_day) for one in calendar]
     for entry, plan in _plans(conn, viewer, now):
         known.append((plan.title, plan.day, plan.last_day))
         steps = entry.content.steps if isinstance(entry.content, Plan) else ()
         known += [(step.text, step.due_on, None) for step in steps if not is_errand(step.text)]
+    first = _today(now)
+    for entry in _entries(conn, viewer, "rhythm", "active"):
+        rhythm = entry.content
+        if isinstance(rhythm, Rhythm) and is_birthday(rhythm.text) and not is_errand(rhythm.text):
+            terms = agenda._terms(rhythm, first.toordinal(), (first + CALENDAR_AHEAD).toordinal())
+            known += [(rhythm.text, date.fromordinal(term), None) for term in terms]
     return [one for one in known if is_birthday(one[0])]
 
 
@@ -2118,9 +2133,9 @@ def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: d
     something is on one of them.
     """
 
-    def add(text: str, first_on: date, last_on: date) -> None:
-        if text.endswith(day_text(first_on, last_on)):
-            sheet.add_known(text)
+    def add(text: str, one: keep.Absence | keep.Closure) -> None:
+        if text.endswith(day_text(one.first_on, one.last_on)):
+            sheet.add_known(text, source=one)
 
     today, done = sheet.today, keep.done_on(conn, sheet.viewer)
     for entry in _entries(conn, sheet.viewer, "rhythm", "active") if sheet.tells("routines") else ():
@@ -2135,14 +2150,14 @@ def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: d
     for away in keep.absences(conn, sheet.viewer, first, last) if sheet.tells("absences") else ():
         if name := owners.get(away.member_id):
             text = sheet.placed(f"{AWAY}: {name}", name, away.first_on, away.last_on)
-            add(text, away.first_on, away.last_on)
+            add(text, away)
     for one in keep.closures(conn, sheet.viewer, first) if sheet.tells("closures") else ():
         if one.first_on <= last:
             length = (one.last_on - one.first_on).days + 1
             work = {d for n in range(length) if (d := one.first_on + timedelta(days=n)).weekday() < 5 and d >= today}
             care = "Betreuung geregelt" if work <= {cover.day for cover in one.covers} else "Betreuung offen"
             text = sheet.placed(f"{CLOSED}: {one.name}, {care}", one.name, one.first_on, one.last_on)
-            add(text, one.first_on, one.last_on)
+            add(text, one)
 
 
 def _how_often(rhythm: Rhythm) -> str:
@@ -2480,12 +2495,14 @@ def _next_age(person: Name, today: date) -> int | None:
 
 
 def _has_birthday(text: str, name: Name) -> bool:
-    """ "Mikas 5. Geburtstag", "Geburtstag von Oma Erna": the name stands right beside the word."""
+    """ "Mikas 5. Geburtstag", "Geburtstag von Oma Erna": the name stands right beside the word. "Mika zu Bens
+    Geburtstag fahren" is not that of Mika."""
     text = " ".join(_fold(w) for w in _tokens(text))
     for form in (name.name, *name.spitznamen):
         words = [_fold(w) for w in _tokens(form)]
         who = re.escape(" ".join(words if words[0] in _KIN else words[:1]))
-        if re.search(rf"\b{who}s? (?:\S+ ){{0,2}}\w*geburtstag|geburtstag\w* (?:von |fuer )?{who}\b", text):
+        between = r"(?:(?!(?:zu|bei|mit|fuer|auf) )\S+ ){0,2}"
+        if re.search(rf"\b{who}s? {between}\w*geburtstag|geburtstag\w* (?:von |fuer )?{who}\b", text):
             return True
     return False
 
@@ -3402,6 +3419,7 @@ def _is_planned(pick: Pick, known: Mapping[int, Known], names: Sequence[Name]) -
     if is_repeat(pick, known):
         return True
     whose = [n for n in names if pick.title == _birthday_title(n)]
+    known = {n: k for n, k in known.items() if not _PURCHASE.search(_folded(k.title))}  # a present is no party
     same_day = [k for k in known.values() if k.day <= pick.day <= (k.last_day or k.day)]
     if any(_has_birthday(text, n) for n in whose for k in same_day for text in (k.title, k.occasion)):
         return True
@@ -3503,7 +3521,7 @@ def judge(
     if block.with_ideas:
         told = {number: sheet.pieces[position].text for number, position in enumerate(sent.kept, 1)}
         connections = tuple(
-            replace(one, sources=tuple({e.id: e for n in one.numbers if (e := sheet.source(sent, n))}.values()))
+            replace(one, sources=tuple(dict.fromkeys(filter(None, (sheet.source(sent, n) for n in one.numbers)))))
             for one in read_connections(answer, told, names, today)
         )
         views = _views(conn, now)
@@ -3646,9 +3664,19 @@ def _may_stand_there(idea: Idea, given: Collection[str], names: Sequence[Name], 
 
 
 def is_current(conn: sqlite3.Connection, connection: Connection) -> bool:
-    """Does everything it is about still stand there as it did? A step that is done since then is enough for a no."""
+    """Does everything it is about still stand there as it did? A step that is done since then is enough for a no, and
+    so are other days of an absence or somebody who takes care now."""
+
+    def stands(one: Source) -> bool:
+        if isinstance(one, keep.Absence):  # not whether the other parent has read of it
+            now = keep.absences(conn, memory.SHARED, one.first_on, one.last_on)
+            return any((a.number, a.first_on, a.last_on) == (one.number, one.first_on, one.last_on) for a in now)
+        if isinstance(one, keep.Closure):
+            return one in keep.closures(conn, memory.SHARED, one.last_on)
+        return memory.entry(conn, memory.SHARED, one.id) == one
+
     try:
-        return all(memory.entry(conn, memory.SHARED, one.id) == one for one in connection.sources)
+        return all(map(stands, connection.sources))
     except ValueError, TypeError:
         return False
 

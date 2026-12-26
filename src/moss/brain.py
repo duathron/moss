@@ -323,7 +323,9 @@ def _holds_time_word(own: str) -> bool:
     return any(is_time_word(own[a:b]) or names_time(own[a:b]) for a, b in _words(own))
 
 
-_NO_DAY: Final = re.compile(r"\w*geburtstag\w*", re.IGNORECASE)  # the day it is on is hidden, and it does not say it
+_NO_DAY: Final = re.compile(
+    r"\w*(?:geburts|ehren)tag\w*", re.IGNORECASE
+)  # the day it is on is hidden, and it does not say it
 _SEASON: Final = re.compile(r"(?:frühling|sommer|herbst|winter)s?(?:anfang|beginn|ende)", re.IGNORECASE)
 
 

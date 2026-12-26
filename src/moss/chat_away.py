@@ -16,7 +16,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from typing import Final
+from typing import Final, Literal
 
 from moss import (
     agenda,
@@ -437,7 +437,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
     today = _today(now)
     found = _Sorted({}, [], [], [], [], [], [], [], [], [], 0)
     away = [one for one in keep.absences(conn, member_id, first, last) if one.member_id == other]
-    reads = None if other is None else _reads_on(conn, other, first, last, now)
+    reads = None if other is None else _reads_on(first, last, now)
     late = 0
     for item, plan, put_off in open_steps(conn, member_id, today, last):
         due, name = item.on or put_off.due_on, briefing._step(conn, member_id, item)
@@ -497,24 +497,29 @@ def _other(conn: sqlite3.Connection, member_id: int) -> int | None:
     return next((one for one, is_active in auth.parents(conn).items() if is_active and one != member_id), None)
 
 
-def _reads_on(conn: sqlite3.Connection, other: int, first: date, last: date, now: int) -> date | None:
-    """The first morning briefing of the other parent that can speak of the journey. None: it is over before."""
+def _reads_on(first: date, last: date, now: int) -> date | None:
+    """The first morning briefing of the other parent that can surely speak of the journey. None: it is over before.
+
+    Their own time is theirs: nothing here may depend on it, or this parent could read it from the answer."""
     at = datetime.fromtimestamp(now, TZ)
-    told = memory.marker(conn, f"daily-{other}")
-    morning = scheduler.morning_on(conn, other, at.date())
-    is_ahead = at.time() < morning or scheduler.briefing_due(
-        "daily", at, None if told is None else date.fromisoformat(told), morning
-    )
+    is_ahead = at.time() < scheduler.EARLIEST_MORNING
     day = max(first, at.date() if is_ahead else at.date() + timedelta(days=1))
     return day if day <= last else None
 
 
+def _in_briefing(word: Literal["ab", "am"], day: date, first: date, now: int) -> str:
+    """ "ab Di 19.01. im Morgenbriefing". Of a journey that has begun the next one tells, and nobody knows its day."""
+    if first <= _today(now):
+        return "im nächsten Morgenbriefing"
+    return f"{word} {chat_plans.day_words(day, _today(now))} im Morgenbriefing"
+
+
 def _who_reads(conn: sqlite3.Connection, member_id: int, other: int, first: date, last: date, now: int) -> str:
-    day, he = _reads_on(conn, other, first, last, now), _start(called(conn, member_id, other))
+    day, he = _reads_on(first, last, now), _start(called(conn, member_id, other))
     if day is None:
         him = called(conn, member_id, other, "dem")
         return f"{he} kann bei mir lesen, dass du weg bist. {TOO_LATE_TEXT.format(him=him)}"
-    return f"{he} liest ab {chat_plans.day_words(day, _today(now))} im Morgenbriefing, dass du weg bist."
+    return f"{he} liest {_in_briefing('ab', day, first, now)}, dass du weg bist."
 
 
 def _start(text: str) -> str:
@@ -562,13 +567,11 @@ def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, jo
         steps += f"{' und ' if steps else ''}{done.offered[-1][0]}"
         said.append(f"{steps} {'ist' if len(done.offered) == 1 else 'sind'} {him} angeboten.")
     other = _other(conn, member_id)
-    day = None if other is None or journey is None else _reads_on(conn, other, journey.first_on, journey.last_on, now)
-    if other is None or day is None:
+    day = None if other is None or journey is None else _reads_on(journey.first_on, journey.last_on, now)
+    if other is None or journey is None or day is None:
         return " ".join([*said, f"Ändert sich etwas, schreib: Vergiss {number}."])
-    he, on = called(conn, member_id, other), chat_plans.day_words(day, _today(now))
-    said.append(
-        f"Gibt es etwas, das nur du weißt? Schreib: Notiz {number}: {GAP}, {he} liest es am {on} im Morgenbriefing."
-    )
+    he, when = called(conn, member_id, other), _in_briefing("am", day, journey.first_on, now)
+    said.append(f"Gibt es etwas, das nur du weißt? Schreib: Notiz {number}: {GAP}, {he} liest es {when}.")
     return " ".join(said)
 
 
@@ -611,12 +614,12 @@ def _about_a_journey(conn: sqlite3.Connection, member_id: int, text: str, now: i
     said, other = f"Gemerkt: {quote(kept.note)}.", _other(conn, member_id)
     if other is None:
         return said
-    day = _reads_on(conn, other, kept.first_on, kept.last_on, now)
+    day = _reads_on(kept.first_on, kept.last_on, now)
     if day is None:
         him = called(conn, member_id, other, "dem")
         return f"{said} {TOO_LATE_TEXT.format(him=him)}"
     he = _start(called(conn, member_id, other))
-    return f"{said} {he} liest es am {chat_plans.day_words(day, _today(now))} im Morgenbriefing."
+    return f"{said} {he} liest es {_in_briefing('am', day, kept.first_on, now)}."
 
 
 def _shown(conn: sqlite3.Connection, member_id: int, journey: Absence, now: int) -> str:

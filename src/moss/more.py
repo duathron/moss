@@ -177,8 +177,11 @@ def daily(
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
-    blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=is_asked))
-    return _extra(conn, blocks.parts, blocks.has_failed)
+    n, is_last = len(blocks.parts), blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=is_asked))
+    extra = _extra(conn, blocks.parts, blocks.has_failed)
+    if not is_last:
+        return extra
+    return replace(extra, blocks=(*extra.blocks[:n], *extra.blocks[n + 1 :]), last=extra.blocks[n])
 
 
 def _short(text: str) -> str:

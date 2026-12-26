@@ -31,7 +31,8 @@ LOOK_FIRST: Final = (
 # lines of a dump that say nothing about the family: the audit, the sums of the pilot, the two times of `begin`, and the
 # mark that the file must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
 _BESIDE: Final = re.compile(
-    r"""\S+ \S+ "(?:audit(?:_drop)?"|pilot_count"|app_meta" VALUES\('(?:(?:last|owed)-|scrub_due'))"""
+    r"""\S+ \S+ "(?:audit(?:_drop)?"|pilot_count"|"""
+    r"""app_meta" VALUES\('(?:(?:last|owed|settling-(?:passed|head))-|scrub_due'))"""
 )
 
 

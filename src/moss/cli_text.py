@@ -89,6 +89,7 @@ BACK_HINT = "Stimmt das nicht? Schreib: zurück"
 NOTHING_BACK_TEXT = "Mehr kann ich nicht zurücknehmen."
 NOT_BACK_TEXT = "Das kann ich nicht zurücknehmen."
 WAY_OUT_TEXT = " Wenn es weg soll, schreib: {how}"
+CHANGE_TEXT = " Ändern kannst du es so: {how}"
 # To an answer that was sent before the question (Signal): nothing happens, the question stays open.
 BEFORE_QUESTION_TEXT = "Das kam vor meiner Frage. Bitte antworte noch einmal."
 BEFORE_ALARM_TEXT = "Das kam vor meiner Erinnerung {text}. Meinst du die, antworte noch einmal."

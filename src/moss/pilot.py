@@ -31,13 +31,18 @@ def _began(conn: sqlite3.Connection) -> int | None:
     return max(agreed.values()) if len(active) > 1 and all(member in agreed for member in active) else None
 
 
+def state(conn: sqlite3.Connection, now: int) -> Literal["waits", "counts", "over"]:
+    """A yes from the future is no yes: the clock was wrong, and nobody knows when the eight weeks end."""
+    began = _began(conn)
+    return "waits" if began is None else "counts" if began <= now < began + SECONDS else "over"
+
+
 def add(conn: sqlite3.Connection, now: int, what: What, n: int = 1) -> None:
     """Counting must never cost an answer: an error here is only logged, by its kind."""
     if n < 1:
         return
     try:
-        began = _began(conn)
-        if began is None or now >= began + SECONDS:
+        if state(conn, now) != "counts":
             return
         year, week, _ = datetime.fromtimestamp(now, TZ).isocalendar()
         conn.execute(
@@ -50,5 +55,13 @@ def add(conn: sqlite3.Connection, now: int, what: What, n: int = 1) -> None:
 
 
 def end(conn: sqlite3.Connection, now: int) -> None:
-    """Eight weeks after the second yes nothing is left of it."""
-    conn.execute("DELETE FROM pilot_count WHERE (SELECT max(agreed_at) FROM settling) <= ?", (now - SECONDS,))
+    """Eight weeks after the second yes nothing is left of it, and nothing if that yes is in the future."""
+    conn.execute(
+        "DELETE FROM pilot_count WHERE (SELECT max(agreed_at) FROM settling) NOT BETWEEN ? AND ?",
+        (now - SECONDS + 1, now),
+    )
+
+
+def wipe(conn: sqlite3.Connection) -> None:
+    """A parent has said no."""
+    conn.execute("DELETE FROM pilot_count")

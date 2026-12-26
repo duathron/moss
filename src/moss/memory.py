@@ -54,6 +54,8 @@ WAITS_ALONE: Final = "3"  # the parent has said "privat"
 _OTHER_MARKERS: Final = (
     *("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*"),
     *("visits-*", "told-*-*", "last-*", "owed-*", LAST_REMINDER),
+    # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
+    *("settling-passed-*", "settling-later-*", "settling-head-*"),
     *("far-tried", "far"),  # the last try of the far view, and the last one that worked
 )
 _NUMBER: Final = "[1-9][0-9]*"

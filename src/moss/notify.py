@@ -175,6 +175,8 @@ class Round:
             memory.clear_passing(self._conn, now)
         with _caught("end of the pilot"):
             pilot.end(self._conn, now)
+        with _caught("end of the first two weeks"):
+            settling.forget_times(self._conn, now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         self._briefings(now, at)
@@ -260,7 +262,10 @@ class Round:
                     "UPDATE nudge SET at = (SELECT done_at FROM reminder WHERE id = reminder_id) WHERE reminder_id = ?",
                     (number,),
                 )
+            if not isinstance(exc, NotSent):
+                settling.passed(self._conn, member, now)
             raise
+        settling.passed(self._conn, member, now)
 
     def unclear(self, member: int, now: int) -> dict[int, list[int]]:
         """The reminders that may have arrived although their send has failed, by themselves or as a nudge, and when."""
@@ -302,6 +307,8 @@ class Round:
             log.warning("message not sent: %s", type(exc).__name__)
             return
         late.settle_owed(self._conn, member)
+        if is_unasked:
+            settling.passed(self._conn, member, now)
 
     # ---- sending and failing -------------------------------------------------------------------------------------
 
@@ -461,6 +468,7 @@ class Round:
                 return
             thing = number if kind in ("followup", "rhythm", "proposal") else None
             receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing))
+            settling.passed(self._conn, member, now)  # a question in this very message is noted by `done`
             self._not_noted[message] = tried + 1
             self._note(message, done, sent=True)
         else:
@@ -517,6 +525,7 @@ class Round:
                 unread=unread,
                 visits=question,
                 extra=extra.blocks,
+                last=extra.last,
                 beside=self._beside(member),
             )
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
@@ -535,7 +544,7 @@ class Round:
 
         has_news = bool(items or dates or unread or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
-            text = text if has_news or extra.blocks else settling.NOTHING_DUE_TEXT
+            text = text if has_news or extra.blocks or extra.last else settling.NOTHING_DUE_TEXT
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):

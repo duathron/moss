@@ -392,10 +392,16 @@ def asks_about_a_word(conn: sqlite3.Connection, member_id: int) -> bool:
     return question is not None and _subject(conn, member_id, question)[0] == "word"
 
 
-def asks_about_thoughts(conn: sqlite3.Connection, member_id: int) -> bool:
-    """Is the short question whether moss shall keep what was on their mind? Changes nothing."""
+def thoughts_asked_about(conn: sqlite3.Connection, member_id: int) -> tuple[str, ...]:
+    """What was on their mind, if the short question is whether moss shall keep it. Changes nothing."""
     question = _open(conn, member_id)[1]
-    return question is not None and question.gathered is not None and question.gathered.kind == "thoughts"
+    if question is None or question.gathered is None or question.gathered.kind != "thoughts":
+        return ()
+    return tuple(map(str, question.gathered.content or ()))
+
+
+def asks_about_thoughts(conn: sqlite3.Connection, member_id: int) -> bool:
+    return bool(thoughts_asked_about(conn, member_id))
 
 
 def choice(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[tuple[memory.Option, ...], int] | None:

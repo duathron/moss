@@ -94,6 +94,7 @@ class Extra:
     sends: bool
     sent: Callable[[], None]
     steps: frozenset[int] = frozenset()  # see `Part.steps`
+    last: str = ""  # the question of the first two weeks: it stands at the end of the briefing
 
 
 @dataclass(frozen=True, repr=False)
@@ -289,14 +290,16 @@ def daily_text(
     unread: str = "",
     visits: str = "",
     extra: Sequence[str] = (),
+    last: str = "",
     beside: Beside = lambda found: "",
 ) -> str:
     """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`.
 
     `extra`: the new blocks (`more.daily`). The caller knows whether they are worth a message.
+    `last`: a question that stands below everything else.
     """
-    if (unread or visits or extra) and not items and not appointments:
-        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, visits)))
+    if (unread or visits or extra or last) and not items and not appointments:
+        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, visits, last)))
     lines = [f"Guten Morgen. Heute, {chat_plans.day_words(today, today)}:"]
     for item in items:
         if item.block == "overdue":
@@ -319,8 +322,7 @@ def daily_text(
     example = _own_first(items, member_id)
     if example is not None:
         lines.append(f"Antworte zum Beispiel: erledigt {example}.")
-    if visits:
-        lines.append(visits)
+    lines += filter(None, (visits, last))
     return "\n".join(lines)
 
 

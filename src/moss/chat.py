@@ -44,7 +44,6 @@ from moss import (
     confirm,
     family,
     keep,
-    matching,
     memory,
     receipt,
     state,
@@ -57,8 +56,6 @@ from moss.cli_text import (
     ALREADY_LATER_AT_TEXT,
     ALREADY_LATER_TEXT,
     ASK_TEXT,
-    ASKED_ABOVE_HINT,
-    ASKED_ABOVE_TEXT,
     BEFORE_ALARM_TEXT,
     BEFORE_ANSWER_TEXT,
     BEFORE_QUESTION_TEXT,
@@ -418,17 +415,7 @@ def _done_while_asked(conn: sqlite3.Connection, member_id: int, typed: str, now:
         settled = receipt.settle(conn, member_id, "done", now, only=last.number)
         if settled.outcome == "done":
             return f"{settled_text(settled)}\n{STILL_ASKED_TEXT}"
-    waiting = receipt.waiting(conn, member_id, now)
-    thing = waiting[0][1] if len(waiting) == 1 else ""
-    if not thing or len(thing) > NAMED or not _finds_itself(thing):
-        return ASKED_ABOVE_TEXT
-    return ASKED_ABOVE_TEXT + ASKED_ABOVE_HINT.format(text=quote(thing), thing=thing)
-
-
-def _finds_itself(thing: str) -> bool:
-    """Would "… erledigt" with the whole text be read as this very thing? Else moss must not propose it."""
-    hits = matching.look(matching.read(f"{thing} erledigt"), [matching.Candidate(thing)])
-    return any(hit.is_clean for hit in hits)
+    return chat_choice.asked_above_text(conn, member_id, now)
 
 
 def _way_out(answered: confirm.Answer) -> str | None:

@@ -93,7 +93,7 @@ CROSSED_TEXT = "{text} kam vor meiner letzten Nachricht. Lies sie bitte erst, da
 STILL_ASKED_TEXT = "Meine Frage ist noch offen."
 # to `erledigt` while a question waits for yes or no
 ASKED_ABOVE_TEXT = "Die Frage oben wartet noch."
-ASKED_ABOVE_HINT = " Meinst du {text}, schreib: {thing} erledigt"
+ASKED_ABOVE_HINT = " Meinst du {text}, schreib: {word} erledigt"
 # to an `ok` where only a `ja` counts
 UNSURE_ALARM_TEXT = "Meinst du die neue Erinnerung „{text}“? Dann schreib ja."
 UNSURE_FORGET_TEXT = "Das lässt sich nicht zurücknehmen. Soll ich es vergessen, dann schreib ja."

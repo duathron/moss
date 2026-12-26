@@ -10,14 +10,17 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Final
 
-from moss import chat_plans, confirm, keep
+from moss import chat_plans, confirm, keep, matching, receipt
 from moss.chat_back import ended, name_of, thing
 from moss.cli_text import (
+    ASKED_ABOVE_HINT,
+    ASKED_ABOVE_TEXT,
     BACK_HINT,
     ENTRY_EXPIRED_PREFIX,
     ENTRY_FAILED_TEXT,
     UNDONE_TEXTS,
     UNSURE_FORGET_TEXT,
+    quote,
 )
 from moss.memory import Option
 from moss.scheduler import TZ
@@ -92,6 +95,17 @@ def _ask_again(text: str, options: Sequence[Option], size: int) -> str | None:
     if size == 1:
         return ONLY_ONE_TEXT
     return RANGE_TEXT.format(numbers=" und ".join(filter(None, (", ".join(map(str, range(1, size))), str(size)))))
+
+
+def asked_above_text(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    """To "erledigt" while a question waits for yes or no. If one reminder waits too: how to say that it is meant."""
+    waiting = receipt.waiting(conn, member_id, now)
+    text = waiting[0][1] if len(waiting) == 1 else ""
+    # moss proposes only a sentence that it reads as this very thing
+    hits = matching.look(matching.read(f"{text} erledigt"), [matching.Candidate(text)]) if 0 < len(text) <= 60 else ()
+    if not any(hit.is_clean for hit in hits):
+        return ASKED_ABOVE_TEXT
+    return ASKED_ABOVE_TEXT + ASKED_ABOVE_HINT.format(text=quote(text), word=text)
 
 
 def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:

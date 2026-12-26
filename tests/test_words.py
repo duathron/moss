@@ -498,12 +498,16 @@ def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
 # ---------------------------------------------------------------- the supplement and the filter (W8-6)
 
 
-def sent(text: str, *names: tuple[str, str]) -> str:
-    """The text as it leaves for Claude, beside a family that lists these (kind, name)."""
-    listed = [privacy.Name(art=art, name=name, spitznamen=(), rolle="", geburtsdatum=None) for art, name in names]
+def listed(art: str, name: str, *nicknames: str) -> privacy.Name:
+    return privacy.Name(art=art, name=name, spitznamen=nicknames, rolle="", geburtsdatum=None)
+
+
+def sent(text: str, *names: tuple[str, ...]) -> str:
+    """The text as it leaves for Claude, beside a family that lists these (kind, name, nicknames)."""
+    family = [listed(*name) for name in names]
     piece = privacy.Piece(text=text, private=False, health=False, creator=1)
     day = date(2026, 12, 26)
-    got = privacy.outgoing("verstehen", [piece], names=listed, plain_words=(), asked_by=1, today=day, birthday=None)
+    got = privacy.outgoing("verstehen", [piece], names=family, plain_words=(), asked_by=1, today=day, birthday=None)
     return got.texts[0] if isinstance(got, privacy.Filtered) else ""
 
 
@@ -530,8 +534,40 @@ def test_a_listed_name_is_hidden_also_if_it_is_or_begins_a_supplement_word() -> 
     assert in_the_clear(fronts()) == 0, "extra.txt"
 
 
+def test_a_listed_name_is_hidden_also_in_the_middle_and_at_the_end() -> None:
+    """Every word of five letters and more, wherever it stands; a shorter one between words."""
+    inside = [
+        (word[start:end].capitalize(), word)
+        for word in lines("extra.txt")
+        if words.is_in_supplement(word)
+        for start in range(3, len(word) - 2)
+        for end in range(start + 3, len(word) + 1)
+        if words.is_known(word[start:end].capitalize(), False)
+        if end - start > 4
+        or (
+            words.is_known(word[:start], False) and (end == len(word) or words.is_known(word[end:].capitalize(), False))
+        )
+    ]
+    assert len(inside) > 1000
+    assert sum(not privacy.tells_a_name(word, privacy._Index([listed("tier", name)])) for name, word in inside) == 0
+    assert sent("Picknickkorb packen", ("tier", "Korb")) == "UNBEKANNT_1 packen"
+    for name in (("person", "Laterne"), ("person", "Mika", "Laterne")):
+        assert "laterne" not in sent("Laternenbasteln am Freitag", name).lower()
+
+
+def test_a_short_name_that_stands_in_a_word_only_by_chance_hides_nothing() -> None:
+    for name, word in (("Ben", "Grillabend"), ("Lars", "Klarspüler"), ("Tom", "Bankautomat"), ("Oma", "Tomaten")):
+        assert sent(f"{word} am Freitag", ("person", name)) == f"{word} am Freitag", word
+
+
+def test_forgetting_finds_a_name_typed_in_front_of_a_word_that_begins_like_it() -> None:
+    texts = ["Benhausaufgabenheft", "Theatheaterprobe", "Matsmatschhose", "Grillabend"]
+    names = [listed("person", name) for name in ("Ben", "Thea", "Mats")]
+    assert privacy.mentions(texts, names) == [True, True, True, False]
+
+
 def test_null_control_without_the_rule_a_front_gets_through(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(privacy, "_tells_a_name", lambda word, index: False)
+    monkeypatch.setattr(privacy, "tells_a_name", lambda word, index: False)
     missed = in_the_clear(fronts())
     assert missed > 500
 
@@ -563,9 +599,9 @@ def test_supplement_words_hold_no_usual_name() -> None:
     Minka Felix Tiger Schnuppe Waffel Nudel Schoko Brezel Floh Struppi Murmel Hexe Prinz Engel Frosch Fuchs Igel Eule
     Mucki Purzel Räuber Drache Löwe Panda Kater Honig Knirps Perle Rosine Kürbis Kastanie""".split()
     extra = lines("extra.txt")
-    listed = {word for front, word in fronts() if words.is_listed(front)}
+    named_first = {word for front, word in fronts() if words.is_listed(front)}
     named = {word for word in extra if any(words._fold(pet) in words._fold(word) for pet in pets)}
-    assert (len(listed), len(named)) == (76, 7), "extra.txt"
+    assert (len(named_first), len(named)) == (76, 7), "extra.txt"
 
 
 def test_ordinary_titles_are_readable_and_no_health_word_is() -> None:

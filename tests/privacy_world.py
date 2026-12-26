@@ -66,6 +66,7 @@ def install(monkeypatch: pytest.MonkeyPatch, known: object = is_known, surname: 
     module.is_surname = surname  # type: ignore[attr-defined]
     module.is_name_form = lambda word: False  # type: ignore[attr-defined]
     module.is_listed = lambda word: False  # type: ignore[attr-defined]
+    module.is_in_supplement = lambda word: False  # type: ignore[attr-defined]
     module.is_verb = lambda word: is_verb(word, known)  # type: ignore[attr-defined]
     module.everyday_endings = lambda written: {}  # type: ignore[attr-defined]
     module._lines = words._lines  # type: ignore[attr-defined]  # the health lists are read once per process, also here

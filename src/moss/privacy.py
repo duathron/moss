@@ -317,6 +317,13 @@ def _surname(word: str) -> bool:
     return words.is_surname(word) is True
 
 
+def _in_supplement(word: str) -> bool:
+    """The one place that asks whether a word stands in our own supplement to the list (`words.is_in_supplement`)."""
+    from moss import words
+
+    return words.is_in_supplement(word) is True
+
+
 def _name_form(word: str) -> bool:
     """The one place that asks for small words whose noun is a name in our lists (`words.is_name_form`, part V1a)."""
     from moss import words
@@ -726,6 +733,9 @@ _OTHER_BREAK: Final = re.compile(r"|-\s{0,3}")  # inside a name that is listed a
 _POSSESSIVE: Final = re.compile(r"['’](?:s(?!\w)|(?!\w))", re.IGNORECASE)
 
 
+_PLACE_KINDS: Final = frozenset({"KITA", "SCHULE", "EINRICHTUNG", "ORT"})
+
+
 class _Entity(NamedTuple):
     key: str
     kind: str
@@ -870,12 +880,17 @@ class _Index:
             return form
         return next((self.forms[base] for base in _without_diminutive(letters) if base in self.forms), None)
 
-    def is_inside(self, word: str) -> bool:
+    def is_inside(self, word: str, *, generic: bool = True) -> bool:
         """Does a listed spelling stand anywhere in this word? However short it is: "Mikafest", but also "Chinafest"
-        beside an Ina. Then no yes of a parent makes it an ordinary word."""
+        beside an Ina. Then no yes of a parent makes it an ordinary word. Without `generic` a place that is listed only
+        as what it is ("Kita") does not count."""
         letters = "".join(filter(str.isalnum, _fold(_normalize(word))))
         # "Lindenstr" is read as "Lindenstraße", so the short form counts for both
-        return any(re.sub(r"strasse\Z", "str", form) in letters for form in self.forms)
+        return any(
+            re.sub(r"strasse\Z", "str", form) in letters
+            for form, found in self.forms.items()
+            if generic or found.entity.kind not in _PLACE_KINDS or not _is_generic(form)
+        )
 
 
 def _without_diminutive(letters: str) -> list[str]:
@@ -1023,7 +1038,7 @@ def mentions(texts: Iterable[str], names: Sequence[Name]) -> list[bool]:
         tokens = _tokens(text, ())
         try:
             return any(
-                _match_name(text, tokens, i, index) or _compound(text[token.start : token.end], index)
+                _match_name(text, tokens, i, index) or _compound(text[token.start : token.end], index, forgetting=True)
                 for i, token in enumerate(tokens)
             )
         except words.WordListError:
@@ -2699,10 +2714,61 @@ def _allowed_word(word: str, sentence_start: bool) -> bool:
     return word.isupper() and _known(word[0] + word[1:].lower(), False)
 
 
-def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
+# What may stand between two parts of a word: "Laterne-n-basteln", "Geburtstag-s-torte"
+_JOINTS: Final = ("", "s", "es", "n", "en", "ens", "e", "er")
+_NO_CHANCE: Final = 5  # letters: so long a name is in a word on purpose, a shorter one also by chance ("Grillabend")
+
+
+def _is_part(small: str) -> bool:
+    """True for an everyday word, or what a compound keeps of one: "Bastel" of "basteln", "Schul" of "Schule"."""
+    if len(small) < 3:
+        return small in ("ab", "an", "um")  # "Schneeanzug"
+    return any(_known(noun.capitalize(), False) for noun in (small, small + "e")) or any(
+        _known(verb, False) for verb in (small, small + "n", small + "en")
+    )
+
+
+def _is_made_of_words(small: str) -> bool:
+    """True for nothing, for one part of a word and for several: "aufgabenheft", but not "d" or "hausaufga"."""
+    if small == "" or _is_part(small):
+        return True
+    return any(
+        _is_part(small[:cut]) and any(_is_made_of_words(small[cut:].removeprefix(joint)) for joint in _JOINTS)
+        for cut in range(2, len(small) - 1)
+    )
+
+
+def tells_a_name(word: str, index: _Index) -> bool:
+    """True for a word of our own supplement with a listed name in it, wherever it stands: "Laternenbasteln" beside the
+    cat "Laterne", "Picknickkorb" beside the cat "Korb". The one rule for the filter and the last door.
+
+    It is an everyday word, but not for this family. A short name counts only as a part of the word, with words or
+    nothing in front and behind: "Grillabend" tells nothing of a Ben. The words of the big list are not asked
+    ("Keksdose"). A place listed only as what it is ("Kita") tells nothing: "Kitafest" stays.
+    """
+    if not _in_supplement(word) or not index.is_inside(word, generic=False):
+        return False
+    small = _normalize(word).lower()
+    for start in range(len(small)):
+        for end in range(start + 1, len(small) + 1):
+            letters = _fold(small[start:end])
+            form = index.forms.get(letters)
+            if form is None or (form.entity.kind in _PLACE_KINDS and _is_generic(letters)):
+                continue
+            if len(letters) >= _NO_CHANCE:
+                return True
+            if any(_is_made_of_words(small[:start].removesuffix(joint)) for joint in _JOINTS) and any(
+                _is_made_of_words(small[end:].removeprefix(joint)) for joint in _JOINTS
+            ):
+                return True
+    return False
+
+
+def _compound(word: str, index: _Index, *, forgetting: bool = False) -> tuple[_Entity, int] | None:
     """(name, its length) for a word made of a listed name and a known rest, like "Mikageburtstag".
 
-    A short rest does not count: "Rosenberg" and "Benecke" are surnames of other people.
+    A short rest does not count: "Rosenberg" and "Benecke" are surnames of other people. A rest that tells a name itself
+    must not stay readable; for `forgetting` the name in front is enough ("Theatheaterprobe").
     """
     if len(word) > 60:
         return None
@@ -2711,7 +2777,9 @@ def _compound(word: str, index: _Index) -> tuple[_Entity, int] | None:
         if not rest.islower():
             continue
         form = index.find_word(word[:cut])
-        if form is not None and index.find(_fold(rest)) is None and _known(rest, False):
+        if form is None or index.find(_fold(rest)) is not None or (not forgetting and tells_a_name(rest, index)):
+            continue
+        if _known(rest, False):
             return form.entity, cut
     return None
 
@@ -2784,7 +2852,7 @@ def _items(
         start = _starts_sentence(s, previous, token.start, claim_end)
         if not start and _AFTER_COLON.fullmatch(s, max(previous.end if previous else 0, claim_end), token.start):
             start = not _surname(word)  # "Frage: Wer kommt?", but "Kontakt: Stark" is a name
-        if token.folded in plain or _allowed_word(word, start):
+        if token.folded in plain or (_allowed_word(word, start) and not tells_a_name(word, index)):
             # "KIND" typed in capitals leaves as "Kind": in capitals it is always a placeholder
             items.append(_Item(token.start, token.end, None, "", word.capitalize() if word in _KINDS else word))
             before = ""

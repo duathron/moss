@@ -33,9 +33,9 @@ from moss.memory import SHARED, Fact, Plan, Step, Word
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.thinking import CalendarEntry, Order
 
-TEXT = "Bastelmaterial besorgen"  # the filter does not know the first word
+TEXT = "Bastelkrempel besorgen"  # the filter does not know the first word
 ASKS = "Welches Glitzerpapier?"
-BOTH = {"titel": "Theaterfest", "fragen": [question(ASKS)]}
+BOTH = {"titel": "Theaterkrempel", "fragen": [question(ASKS)]}
 
 
 def step(text: str, tag: str = "2027-02-01") -> dict[str, Any]:
@@ -79,7 +79,7 @@ def marks(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 
 
 def in_clear(text: str) -> set[str]:
-    return {word for word in ("Bastelmaterial", "Glitzerpapier", "Theaterfest") if word in text}
+    return {word for word in ("Bastelkrempel", "Glitzerpapier", "Theaterkrempel") if word in text}
 
 
 # ---- it goes back ----
@@ -87,7 +87,7 @@ def in_clear(text: str) -> set[str]:
 
 def test_title_step_and_question_of_claude_go_back(conn: sqlite3.Connection, asked: Fake) -> None:
     text = again(conn, asked, think(conn, asked))
-    assert in_clear(text) == {"Bastelmaterial", "Glitzerpapier", "Theaterfest"} and "UNBEKANNT" not in text
+    assert in_clear(text) == {"Bastelkrempel", "Glitzerpapier", "Theaterkrempel"} and "UNBEKANNT" not in text
 
 
 def test_without_a_mark_all_three_are_blocked(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -100,37 +100,37 @@ def test_without_a_mark_all_three_are_blocked(conn: sqlite3.Connection, asked: F
 def test_beside_another_plan_and_in_the_week_it_goes_back_too(conn: sqlite3.Connection, asked: Fake) -> None:
     think(conn, asked)
     other = add(conn, plan("Zoo"))
-    assert in_clear(again(conn, asked, other)) == {"Bastelmaterial", "Theaterfest"}  # questions do not go along there
+    assert in_clear(again(conn, asked, other)) == {"Bastelkrempel", "Theaterkrempel"}  # questions do not go along there
     asked.answers.append(outlook_answer())
     week = thinking.outlook(conn, (), NOW)
     thinking.judge(conn, DOOR, week.blocks[0], (), NOW)
-    assert in_clear(asked.text) == {"Bastelmaterial", "Theaterfest"}
+    assert in_clear(asked.text) == {"Bastelkrempel", "Theaterkrempel"}
 
 
 def test_a_plan_of_the_week_has_its_marks_too(conn: sqlite3.Connection, asked: Fake) -> None:
     """Only its steps and questions: the word of the calendar was blocked, and Claude gives it back as it came."""
-    event = thinking.Event(TARGET, None, "Theaterfest")
-    asked.answers.append(lambda sent: answer(step(TEXT), **(BOTH | {"titel": tag(sent, "Theaterfest")})))
+    event = thinking.Event(TARGET, None, "Theaterkrempel")
+    asked.answers.append(lambda sent: answer(step(TEXT), **(BOTH | {"titel": tag(sent, "Theaterkrempel")})))
     number = thinking.think_pick(conn, DOOR, event, (), NOW).number
-    assert number is not None and content(conn, number).title == "Theaterfest"
-    assert in_clear(again(conn, asked, number)) == {"Bastelmaterial", "Glitzerpapier"}
+    assert number is not None and content(conn, number).title == "Theaterkrempel"
+    assert in_clear(again(conn, asked, number)) == {"Bastelkrempel", "Glitzerpapier"}
 
 
 def test_a_text_to_prepare_gets_title_and_steps(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked)
     asked.answers.append("net")
     thinking.prepare(conn, DOOR, number, "Schreib eine Liste mit Glitzerpapier", asked_by=M1, now=NOW)
-    assert in_clear(asked.text) == {"Bastelmaterial", "Theaterfest"}
+    assert in_clear(asked.text) == {"Bastelkrempel", "Theaterkrempel"}
 
 
 def test_a_running_plan_and_its_extension(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked)
     set_status(conn, number, "active")
-    asked.answers.append(answer(step("Turntrainerin fragen", tag="2027-02-10"), titel="Theaterfest", fragen=[]))
+    asked.answers.append(answer(step("Turntrainerin fragen", tag="2027-02-10"), titel="Theaterkrempel", fragen=[]))
     result = thinking.refine(conn, DOOR, number, ["Mehr Ideen bitte"], (), asked_by=M1, now=NOW)
     assert result.number not in (None, number)
     text = again(conn, asked, number)
-    assert "Schon bestätigt: Bastelmaterial besorgen" in text and "Schon vorgeschlagen: Turntrainerin fragen" in text
+    assert "Schon bestätigt: Bastelkrempel besorgen" in text and "Schon vorgeschlagen: Turntrainerin fragen" in text
 
 
 def test_the_question_beside_its_answer(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -154,55 +154,55 @@ def test_a_second_run_keeps_the_marks_of_what_claude_does_not_repeat(conn: sqlit
     new = thinking.refine(conn, DOOR, number, ["Mehr Ideen bitte"], (), asked_by=M1, now=NOW).number
     assert new is not None and TEXT in [s.text for s in content(conn, new).steps]
     text = again(conn, asked, new)
-    assert "Bastelmaterial" in text and "Turntrainerin" in text
+    assert "Bastelkrempel" in text and "Turntrainerin" in text
 
 
 # ---- never what a parent types ----
 
 
 def test_the_same_word_typed_by_a_parent_is_blocked_everywhere(conn: sqlite3.Connection, asked: Fake) -> None:
-    text = again(conn, asked, think(conn, asked), "Bastelmaterial habe ich schon")
-    assert in_clear(text) == {"Glitzerpapier", "Theaterfest"}
+    text = again(conn, asked, think(conn, asked), "Bastelkrempel habe ich schon")
+    assert in_clear(text) == {"Glitzerpapier", "Theaterkrempel"}
     assert "UNBEKANNT_1 habe ich schon" in text and "UNBEKANNT_1 besorgen" in text
 
 
 @pytest.mark.parametrize(
     "typed",
     [
-        plan("Bastelmaterial kaufen"),
-        plan("Zoo", steps=(Step("Bastelmaterial abholen", date(2027, 2, 1), True, "open"),)),
-        plan("Zoo", questions=("Reicht das Bastelmaterial?",)),
+        plan("Bastelkrempel kaufen"),
+        plan("Zoo", steps=(Step("Bastelkrempel abholen", date(2027, 2, 1), True, "open"),)),
+        plan("Zoo", questions=("Reicht das Bastelkrempel?",)),
     ],
 )
 def test_a_plan_of_a_parent_with_the_word_has_no_mark(conn: sqlite3.Connection, asked: Fake, typed: Plan) -> None:
     think(conn, asked)
     number = add(conn, typed)
-    assert "Bastelmaterial" not in again(conn, asked, number)
+    assert "Bastelkrempel" not in again(conn, asked, number)
 
 
 def test_a_step_a_parent_adds_beside_the_one_of_claude(conn: sqlite3.Connection, asked: Fake) -> None:
     """The mark is for that one text, not for its plan."""
     say, number = Chat(conn), think(conn, asked)
-    say(f"dazu {number}: Bastelmaterial vom Nachbarn holen bis 3.2.")
+    say(f"dazu {number}: Bastelkrempel vom Nachbarn holen bis 3.2.")
     [new] = [e.id for e in memory.entries(conn, M1, "plan", "proposed")]
     text = again(conn, asked, new)
-    assert "UNBEKANNT_1 vom Nachbarn holen" in text and "Bastelmaterial" not in text
+    assert "UNBEKANNT_1 vom Nachbarn holen" in text and "Bastelkrempel" not in text
 
 
 def test_the_same_text_typed_in_another_plan(conn: sqlite3.Connection, asked: Fake) -> None:
     think(conn, asked)
     other = add(conn, plan("Zoo", steps=(Step(TEXT, date(2027, 2, 1), True, "open"),)))
-    assert "Bastelmaterial" not in again(conn, asked, other)
+    assert "Bastelkrempel" not in again(conn, asked, other)
 
 
 def test_a_step_changed_by_a_parent_loses_its_mark(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked, answer(step(TEXT), step("Turntrainerin fragen"), **BOTH))
     old = content(conn, number)
-    steps = (replace(old.steps[0], id=None, text="Bastelmaterial vom Rosengarten"), replace(old.steps[1], id=None))
+    steps = (replace(old.steps[0], id=None, text="Bastelkrempel vom Rosengarten"), replace(old.steps[1], id=None))
     new = memory.propose_change(conn, M1, number, replace(old, steps=steps), health=False, now=NOW)
     text = again(conn, asked, new)
-    assert "Bastelmaterial" not in text and "Rosengarten" not in text
-    assert "Turntrainerin" in text and "Theaterfest" in text  # these are still the texts of Claude
+    assert "Bastelkrempel" not in text and "Rosengarten" not in text
+    assert "Turntrainerin" in text and "Theaterkrempel" in text  # these are still the texts of Claude
 
 
 def test_a_text_that_was_away_has_no_mark_when_it_is_typed_again(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -212,14 +212,14 @@ def test_a_text_that_was_away_has_no_mark_when_it_is_typed_again(conn: sqlite3.C
     number = memory.propose_change(conn, M1, number, away, health=False, now=NOW)
     back = replace(away, steps=(Step(TEXT, TARGET, True, "open"),))
     number = memory.propose_change(conn, M1, number, back, health=False, now=NOW)
-    assert "Bastelmaterial" not in again(conn, asked, number)
+    assert "Bastelkrempel" not in again(conn, asked, number)
 
 
 def test_a_text_of_claude_that_is_no_text_of_the_plan_has_none(conn: sqlite3.Connection, asked: Fake) -> None:
     """Else a parent who types the very same later would find a mark there."""
     past = step("Glitzerpapier kaufen", tag="2026-12-01")
-    think(conn, asked, answer(step(TEXT), past, anlass="Theaterfest", fragen=[]))
-    assert marks(conn) == [(TEXT, "bastelmaterial")]
+    think(conn, asked, answer(step(TEXT), past, anlass="Theaterkrempel", fragen=[]))
+    assert marks(conn) == [(TEXT, "bastelkrempel")]
 
 
 def test_another_day_or_person_in_the_chat_keeps_the_mark(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -228,7 +228,7 @@ def test_another_day_or_person_in_the_chat_keeps_the_mark(conn: sqlite3.Connecti
     say(f"verschiebe {one.id} auf 5.2.")
     [new] = [e.id for e in memory.entries(conn, M1, "plan", "proposed")]
     assert new != number and content(conn, new).steps[0].due_on == date(2027, 2, 5)
-    assert "Bastelmaterial besorgen" in again(conn, asked, new)
+    assert "Bastelkrempel besorgen" in again(conn, asked, new)
 
 
 def test_the_note_of_a_parent_never_has_one(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -236,7 +236,7 @@ def test_the_note_of_a_parent_never_has_one(conn: sqlite3.Connection, asked: Fak
     set_status(conn, number, "active")
     memory.set_note(conn, M1, number, TEXT, health=False)
     text = again(conn, asked, add(conn, plan("Zoo")))
-    assert "Notiz vom letzten Jahr:\nUNBEKANNT_1 besorgen" in text and "Bastelmaterial" not in text
+    assert "Notiz vom letzten Jahr:\nUNBEKANNT_1 besorgen" in text and "Bastelkrempel" not in text
 
 
 # ---- what came in with the request is not Claude's own ----
@@ -245,17 +245,17 @@ def test_the_note_of_a_parent_never_has_one(conn: sqlite3.Connection, asked: Fak
 @pytest.mark.parametrize("source", ["order", "letter", "calendar"])
 def test_a_word_that_was_blocked_in_the_request(conn: sqlite3.Connection, asked: Fake, source: str) -> None:
     """Claude gives it back as a placeholder, or writes the very same word by chance: neither counts."""
-    typed = "Theater am 20.2. mit Bastelmaterial"
-    calendar = [CalendarEntry(date(2027, 2, 3), None, "Bastelmaterial")] if source == "calendar" else []
+    typed = "Theater am 20.2. mit Bastelkrempel"
+    calendar = [CalendarEntry(date(2027, 2, 3), None, "Bastelkrempel")] if source == "calendar" else []
 
     def reply(sent: Filtered) -> dict[str, Any]:
-        return answer(step(f"{tag(sent, 'Bastelmaterial')} holen"), step("Bastelmaterial sortieren"), fragen=[])
+        return answer(step(f"{tag(sent, 'Bastelkrempel')} holen"), step("Bastelkrempel sortieren"), fragen=[])
 
     more: dict[str, Any] = {"calendar": calendar, "origin": "text" if source == "letter" else "person"}
     number = think(conn, asked, reply, "Theater am 20.2." if calendar else typed, **more)
-    assert [s.text for s in content(conn, number).steps] == ["Bastelmaterial holen", "Bastelmaterial sortieren"]
+    assert [s.text for s in content(conn, number).steps] == ["Bastelkrempel holen", "Bastelkrempel sortieren"]
     assert marks(conn) == []
-    assert "Bastelmaterial" not in again(conn, asked, number)
+    assert "Bastelkrempel" not in again(conn, asked, number)
 
 
 @pytest.mark.parametrize(
@@ -267,27 +267,27 @@ def test_the_word_with_another_ending_of_a_name(
 ) -> None:
     reply = answer(step(f"{written} anrufen"), step(TEXT), fragen=[])
     number = think(conn, asked, reply, f"Theater am 20.2. mit {typed} Freundin")
-    assert marks(conn) == [(TEXT, "bastelmaterial")]
+    assert marks(conn) == [(TEXT, "bastelkrempel")]
     memory.forget(conn, M1, entry_id=number)  # beside it, its unmarked step would block the word
     number = think(conn, asked, reply)
     assert written in again(conn, asked, number)  # nobody has typed it here
     text = again(conn, asked, number, f"{typed} Freundin kommt mit")
-    assert "Quimbelhausen" not in text and "Bastelmaterial" in text
+    assert "Quimbelhausen" not in text and "Bastelkrempel" in text
 
 
 def test_an_entry_of_the_calendar_with_the_text_of_claude(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked)
     text = again(conn, asked, number, calendar=[CalendarEntry(date(2027, 2, 3), None, TEXT)])
-    assert "Anderer Termin: UNBEKANNT_1 besorgen" in text and "Bastelmaterial" not in text
+    assert "Anderer Termin: UNBEKANNT_1 besorgen" in text and "Bastelkrempel" not in text
 
 
 def test_a_word_that_a_later_request_blocks_loses_its_mark(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked, answer(step(TEXT, tag="2027-02-20"), fragen=[]))
     asked.answers.append(answer(step("Karten kaufen", tag="2027-02-10"), fragen=[]))
-    replies = ["Bastelmaterial habe ich"]
+    replies = ["Bastelkrempel habe ich"]
     new = thinking.refine(conn, DOOR, number, replies, (), asked_by=M1, now=NOW).number
     assert new is not None and TEXT in [s.text for s in content(conn, new).steps]
-    assert "Bastelmaterial" not in again(conn, asked, new)
+    assert "Bastelkrempel" not in again(conn, asked, new)
 
 
 def test_a_word_that_touches_a_placeholder(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -295,9 +295,9 @@ def test_a_word_that_touches_a_placeholder(conn: sqlite3.Connection, asked: Fake
         return answer(step(f"{tag(sent, 'Mika Muster')}-Glitzerpapier holen"), step(TEXT), fragen=[])
 
     number = think(conn, asked, reply, "Theater mit Mika am 20.2.")
-    assert marks(conn) == [(TEXT, "bastelmaterial")]
+    assert marks(conn) == [(TEXT, "bastelkrempel")]
     text = again(conn, asked, number)
-    assert "Glitzerpapier" not in text and "Bastelmaterial" in text
+    assert "Glitzerpapier" not in text and "Bastelkrempel" in text
 
 
 def test_the_word_beside_one_that_goes_back_stays_hidden(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -319,18 +319,18 @@ def test_the_word_beside_one_that_goes_back_stays_hidden(conn: sqlite3.Connectio
 def test_a_word_on_a_list_of_names_stays_blocked(conn: sqlite3.Connection, asked: Fake, word: str) -> None:
     number = think(conn, asked, answer(step(f"Karten bei {word} kaufen"), step(TEXT), fragen=[]))
     text = again(conn, asked, number)
-    assert word not in text and "Bastelmaterial" in text
+    assert word not in text and "Bastelkrempel" in text
 
 
 @pytest.mark.parametrize(
     "name",
-    ["Bastelmaterial", "Basti Bastelmaterial", "Aster", "Astel"],  # the last one stands inside the word
+    ["Bastelkrempel", "Basti Bastelkrempel", "Aster", "Astel"],  # the last one stands inside the word
 )
 def test_a_name_added_later(conn: sqlite3.Connection, asked: Fake, name: str) -> None:
     number = think(conn, asked)
     add(conn, Fact("person", name, role="other"))
     text = again(conn, asked, number)
-    assert ("Bastelmaterial" in text) == (name == "Aster")
+    assert ("Bastelkrempel" in text) == (name == "Aster")
     assert "Glitzerpapier" in text
 
 
@@ -339,20 +339,20 @@ def test_a_small_form_of_a_name_added_later(conn: sqlite3.Connection, asked: Fak
     assert "Lieblingsröschenfest" in again(conn, asked, number)
     add(conn, Fact("person", "Rose", role="other"))
     text = again(conn, asked, number)
-    assert "Lieblingsröschenfest" not in text and "Bastelmaterial" in text
+    assert "Lieblingsröschenfest" not in text and "Bastelkrempel" in text
 
 
 def test_a_word_the_other_parent_calls_a_name_in_private(conn: sqlite3.Connection, asked: Fake) -> None:
     number = think(conn, asked)
-    word = add(conn, Word("Bastelmaterial"), by=M2, private=True)
+    word = add(conn, Word("Bastelkrempel"), by=M2, private=True)
     set_status(conn, word, "rejected", by=M2)
-    assert in_clear(again(conn, asked, number)) == {"Glitzerpapier", "Theaterfest"}
+    assert in_clear(again(conn, asked, number)) == {"Glitzerpapier", "Theaterkrempel"}
     memory.forget(conn, M2, entry_id=word)
     assert marks(conn) == [] and in_clear(again(conn, asked, number)) == set()
 
 
 def test_a_forgotten_name_takes_every_mark_along(conn: sqlite3.Connection, asked: Fake) -> None:
-    name = active(conn, Fact("person", "Bastelmaterial", role="other"))
+    name = active(conn, Fact("person", "Bastelkrempel", role="other"))
     number = think(conn, asked)
     memory.forget(conn, M1, entry_id=name)
     assert marks(conn) == [] and in_clear(again(conn, asked, number)) == set()
@@ -379,7 +379,7 @@ def test_a_changed_name_does_so_too(conn: sqlite3.Connection, asked: Fake, chang
 
 
 def test_a_name_forgotten_while_claude_thinks(conn: sqlite3.Connection, asked: Fake) -> None:
-    name = active(conn, Fact("person", "Bastelmaterial", role="other"))
+    name = active(conn, Fact("person", "Bastelkrempel", role="other"))
 
     def reply(sent: Filtered) -> dict[str, Any]:
         memory.forget(conn, M1, entry_id=name)
@@ -396,10 +396,10 @@ def test_a_private_plan_opens_nothing_in_a_run_of_both(conn: sqlite3.Connection,
     private = think(conn, asked, private=True)
     shared = add(conn, plan("Zoo", steps=(Step(TEXT, date(2027, 2, 1), True, "open"),)))
     text = again(conn, asked, shared)
-    assert in_clear(text) == set() and "Theaterfest" not in text
+    assert in_clear(text) == set() and "Theaterkrempel" not in text
     assert memory.own_texts(conn, SHARED) == {} == memory.own_texts(conn, M2) and memory.own_texts(conn, M1)
     conn.execute("DELETE FROM entry WHERE id = ?", (shared,))
-    assert in_clear(again(conn, asked, private)) == {"Bastelmaterial", "Glitzerpapier", "Theaterfest"}
+    assert in_clear(again(conn, asked, private)) == {"Bastelkrempel", "Glitzerpapier", "Theaterkrempel"}
 
 
 def test_a_word_with_a_private_yes_is_not_claudes_own(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -409,7 +409,7 @@ def test_a_word_with_a_private_yes_is_not_claudes_own(conn: sqlite3.Connection, 
     memory.set_marker(conn, f"guessed-{number}", "1")
     shared = memory.share(conn, M1, number, NOW)
     text = again(conn, asked, shared)
-    assert "Glitzerpapier" not in text and "Bastelmaterial" in text
+    assert "Glitzerpapier" not in text and "Bastelkrempel" in text
 
 
 def test_a_forgotten_plan_leaves_no_copy_of_its_texts(conn: sqlite3.Connection, asked: Fake) -> None:
@@ -427,7 +427,7 @@ def test_a_damaged_mark_is_a_cause_and_no_error(conn: sqlite3.Connection, asked:
     assert result.cause == "memory" and len(asked.sent) == calls
     # a change by a parent does not read the mark
     new = memory.propose_change(conn, M1, number, content(conn, number), health=False, now=NOW)
-    assert content(conn, new).title == "Theaterfest"
+    assert content(conn, new).title == "Theaterkrempel"
 
 
 # ---- the filter and the door ----
@@ -446,10 +446,10 @@ def piece(text: str, *own: str) -> Piece:
 
 
 def test_the_mark_counts_for_its_piece_only() -> None:
-    sent = outgoing(piece("Bastelmaterial besorgen", "bastelmaterial"), piece("Glitzerpapier kaufen", "bastelmaterial"))
+    sent = outgoing(piece("Bastelkrempel besorgen", "bastelkrempel"), piece("Glitzerpapier kaufen", "bastelkrempel"))
     assert isinstance(sent, Filtered)
-    assert sent.texts == ("Bastelmaterial besorgen", "UNBEKANNT_1 kaufen")
-    assert sent.own == (("Bastelmaterial",), ()) and sent.unknown_words == ((1, "Glitzerpapier"),)
+    assert sent.texts == ("Bastelkrempel besorgen", "UNBEKANNT_1 kaufen")
+    assert sent.own == (("Bastelkrempel",), ()) and sent.unknown_words == ((1, "Glitzerpapier"),)
 
 
 @pytest.mark.parametrize("text", ["Lenafest vorbereiten", "Lenas Quimbelfest", "Lena anrufen"])
@@ -467,7 +467,7 @@ def is_safe(sent: Filtered, own: Any, names: Any = (LENA,)) -> bool:
 
 
 def test_the_door_knows_the_same_rule() -> None:
-    sent = outgoing(piece("Bastelmaterial besorgen", "bastelmaterial"), piece("Karten kaufen"))
+    sent = outgoing(piece("Bastelkrempel besorgen", "bastelkrempel"), piece("Karten kaufen"))
     assert isinstance(sent, Filtered) and is_safe(sent, sent.own)
     assert not is_safe(sent, ())
     assert not is_safe(sent, sent.own[::-1])  # the mark of another text
@@ -478,7 +478,7 @@ def test_the_door_knows_the_same_rule() -> None:
 def test_the_real_door_sends_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     world = World(monkeypatch, tmp_path)
     world.day = TODAY
-    sent = outgoing(piece("Bastelmaterial besorgen", "bastelmaterial"))
+    sent = outgoing(piece("Bastelkrempel besorgen", "bastelkrempel"))
     assert isinstance(sent, Filtered)
     assert isinstance(claude.ask(world.door, "durchdenken", sent, TODAY), claude.Answer)
 

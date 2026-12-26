@@ -506,7 +506,7 @@ def piece(text: str, *hidden: tuple[str, str], own: tuple[str, ...] = ()) -> Pie
 
 
 def test_hidden_wins_over_claudes_own_word() -> None:
-    sent = outgoing(piece("Bastelmaterial besorgen", ("UNBEKANNT", "Bastelmaterial"), own=("bastelmaterial",)))
+    sent = outgoing(piece("Bastelkrempel besorgen", ("UNBEKANNT", "Bastelkrempel"), own=("bastelkrempel",)))
     assert sent.texts == ("UNBEKANNT_1 besorgen",) and sent.own == ((),)
 
 
@@ -617,7 +617,7 @@ def test_moss_does_not_ask_about_it(conn: sqlite3.Connection) -> None:
     from moss import family
 
     assert family.askable(conn, M1, "Fibersaft holen") == ()
-    assert family.askable(conn, M1, "Bastelmaterial holen") == ("Bastelmaterial",)
+    assert family.askable(conn, M1, "Bastelkrempel holen") == ("Bastelkrempel",)
 
 
 @pytest.mark.parametrize(

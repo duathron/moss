@@ -13,7 +13,7 @@ import pytest
 from confirm_world import M1, M2, World
 from llm_world import ScriptedClaude, make_engine
 from memory_world import active, dump, plan, step
-from test_agenda import at, d
+from test_agenda import YOURS, at, d
 from test_notify import Live
 
 from moss import chat, chat_over, chat_plans, confirm, keep, state
@@ -177,6 +177,49 @@ def test_what_is_open_after_the_day_of_a_plan_is_told_once_to_each_parent(live: 
     assert "„Abend zu zweit“ war am So 07.02. Offen ist noch: " in found[0][2]
     live.go("02-11 06:45")
     assert [when for _, when, text in live.sent if PARTY in text] == ["02-10 06:45"] * 2
+
+
+def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_offers_all(live: Live) -> None:
+    conn = live.w.conn
+    steps = (
+        step("Kuchen für Fasching backen", due_on=d("02-08")),  # the sentence names this one too
+        step("Bastelgeld mitgeben", due_on=d("02-09"), **YOURS),
+        step("Fotos bestellen", due_on=d("02-20")),
+    )
+    active(conn, plan("Fasching in der Kita", target_on=d("02-09"), steps=steps))
+    active(conn, plan("Umzug im Dorf", target_on=d("02-14"), steps=(step("Laterne holen", due_on=d("02-08")),)))
+    assert "Bastelgeld" not in say(live, "Fasching ist erledigt", "02-08 12:00")  # the day is still ahead
+    live.go("02-09 06:45", "02-10 06:45")
+    for member in (M1, M2):
+        *_, text = [text for who, _, text in live.sent if who == member]
+        assert text.count("Kuchen für Fasching backen") == 1 and text.count("Bastelgeld mitgeben") == 1
+        assert "Überfällig: " in text and text.count("Laterne holen") == 1  # its day is not over
+    asked = say(live, "Fasching ist erledigt", "02-10 07:00")
+    assert all(one.text in asked for one in steps) and "Laterne" not in asked
+    assert not conn.execute("SELECT 1 FROM step WHERE status = 'done'").fetchall()
+    live.go("02-11 06:45")
+    assert "Überfällig: " in live.sent[-1][2] and "Kuchen für Fasching backen" in live.sent[-1][2]  # asked only once
+
+
+def test_what_is_only_about_today_is_no_thought(live: Live) -> None:
+    before = dump(live.w.conn)
+    for text in (
+        *("wir essen heute Pizza", "heute kommt der Schornsteinfeger", "gestern gab es Nudeln mit Soße"),
+        *("der Zug hat Verspätung", "Mika geht heute schwimmen"),
+    ):
+        assert KEEP_TEXT not in say(live, text), text
+    assert dump(live.w.conn) == before
+    for text in (
+        *(
+            "wir backen heute und am Freitag Kuchen",
+            "heute Schornsteinfeger anrufen",
+            "Mika braucht heute neue Gummistiefel",
+        ),
+        *("Milch, Brot, Butter", "Mika braucht neue Gummistiefel", "im Mai heiratet meine Schwester"),
+        "heute hat Mika die Mütze in der Kita vergessen",
+    ):
+        assert say(live, text).endswith(KEEP_TEXT), text
+        say(live, "nein")
 
 
 def conn_step(live: Live, number: int) -> int:

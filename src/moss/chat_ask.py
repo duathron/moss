@@ -14,7 +14,7 @@ lasts, and what there is about a person or a thing.
 
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
@@ -745,11 +745,27 @@ def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
 
 
 def _left_text(reader: _Reader, query: _Query) -> str | None:
-    """Is there still some? What a parent has said of it since the last count, else what the count tells."""
+    """Is there still some?"""
+    named = {
+        entry.id
+        for entry in memory.entries(reader.conn, reader.me, "stock", "active")
+        if isinstance(entry.content, Stock) and _is_about(query, entry.content.label)
+    }
+    lines = _left_lines(reader, named)
+    return "\n".join(_cut(lines)) if lines else None
+
+
+def stock_left(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> list[str]:
+    """The same line for one stock, also for a question that `chat_match` reads ("ist Katzenfutter bestellt?")."""
+    return _left_lines(_Reader(conn, member_id, now), {number})
+
+
+def _left_lines(reader: _Reader, numbers: Collection[int]) -> list[str]:
+    """What a parent has said of these stocks since the last count, else what the count tells."""
     lines, states = [], keep.stock_states(reader.conn, reader.me)
     for entry in memory.entries(reader.conn, reader.me, "stock", "active"):
         stock = entry.content
-        if not isinstance(stock, Stock) or not _is_about(query, stock.label):
+        if not isinstance(stock, Stock) or entry.id not in numbers:
             continue
         state, on = states.get(entry.id, (None, reader.today))
         if state is not None and on < stock.counted_on:
@@ -770,7 +786,7 @@ def _left_text(reader: _Reader, query: _Query) -> str | None:
             elif end <= reader.today:
                 text += ", noch nicht bestellt"
         lines.append(f"{text.removesuffix('.')}.")
-    return "\n".join(_cut(lines)) if lines else None
+    return lines
 
 
 def _missing_text(reader: _Reader, query: _Query) -> str | None:

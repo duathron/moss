@@ -194,8 +194,9 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
         read = chat_plans.read_day(typed, now)
         if isinstance(read, chat_plans.Day):
             said = [_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)]
-            if moved is None and old_on is not None and old_on != read.day:  # `zurück` does not reach it
-                said.append(f"Doch der alte Tag? Schreib: nimm {number} mit auf {chat_plans._typed_day(old_on, now)}")
+            if old_on is not None and old_on != read.day:
+                back = f"nimm {number} mit auf {chat_plans._typed_day(old_on, now)}"
+                said.append(f"Mit zurück geht das nicht. Doch der alte Tag? Schreib: {back}")
             return " ".join(said)
         if read.options:
             first, second = (f"nimm {number} mit auf {chat_plans._typed_day(day, now)}" for day in read.options)

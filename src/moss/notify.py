@@ -501,7 +501,7 @@ class Round:
             text = briefing.daily_text(
                 self._conn,
                 member,
-                items,
+                [item for item in items if item.block != "overdue" or item.number not in extra.steps],
                 today,
                 appointments=dates,
                 unread=unread,

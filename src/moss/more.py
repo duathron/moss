@@ -203,5 +203,8 @@ def _extra(conn: sqlite3.Connection, parts: Sequence[Part], has_failed: bool) ->
         for part in parts
     ]
     return Extra(
-        (*texts, *((FAILED_TEXT,) if has_failed else ())), has_failed or any(part.sends for part in parts), sent
+        (*texts, *((FAILED_TEXT,) if has_failed else ())),
+        has_failed or any(part.sends for part in parts),
+        sent,
+        frozenset().union(*(part.steps for part in parts)),
     )

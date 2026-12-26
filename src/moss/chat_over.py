@@ -11,7 +11,20 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import chat_back, chat_facts, chat_plans, confirm, keep, matching, memory, scheduler, state, words
+from moss import (
+    chat_back,
+    chat_dates,
+    chat_facts,
+    chat_plans,
+    confirm,
+    keep,
+    matching,
+    memory,
+    parse,
+    scheduler,
+    state,
+    words,
+)
 from moss.briefing import Line, Part
 from moss.chat_plans import day_words, key
 from moss.cli_text import WELCOME_TEXT, quote
@@ -71,10 +84,20 @@ _VERB_FIRST: Final = re.compile(  # a question without its mark, in the form of 
 )
 _IS_DONE: Final = _set("ist sind hab habe haben")
 # "das Essen war lecker", "danke für das Bild": said to be said. It is over by Sunday.
-_PASSING: Final = _set("war waren hatte hatten danke gerade gleich jetzt geheiratet umgezogen")
+_PASSING: Final = _set("war waren hatte hatten gab gabs danke gerade gleich jetzt geheiratet umgezogen verspätung stau")
+# "wir essen heute Pizza": of today or of a day that is over, and nothing is left to do.
+_TODAY: Final = _set("heute gestern vorgestern vorhin eben soeben")
+_DAYS_AND_MONTHS: Final = "|".join(map(key, (*parse._WEEKDAYS, *parse._MONTH_NUMBER)))
+_AHEAD: Final = re.compile(
+    r"(?<!\bheute )(?<!\bgestern )\bmorgen\b"
+    r"|\b(?:uebermorgen|bald|spaeter|bis|naechste\w*|kommende\w*|wochenende|[0-9]+ [0-9]+"
+    rf"|in \w+ (?:tage?n?|wochen?|monate?n?|jahre?n?)|{_DAYS_AND_MONTHS})\b"
+)
 _NEWS_FIRST: Final = _set("bin komme stehe sitze fahre so")  # "stehe im Stau", "so viel Arbeit"
+_GOES: Final = _set("geht gehe gehen fährt fahre fahren kommt kommen")
 _NOT_DONE: Final = _set("muss müssen soll sollen sollte sollten noch nicht will wollen")
 _NEEDS: Final = _set("muss müssen müssten sollte sollten brauche brauchen braucht")
+_LEFT_OPEN: Final = _NOT_DONE | _NEEDS | _set("vergessen verloren kaputt fehlt fehlen leer alle")
 _TENS: Final = "zwanzig|dreissig|vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig|hundert"
 _AGE: Final = rf"(?:[0-9]{{1,3}}|\w*(?:{_TENS}))"
 _OCCASIONS: Final = tuple(
@@ -101,13 +124,22 @@ def _is_half(typed: Sequence[str], text: str) -> bool:
     return is_open or (typed[0] in _CLAUSE and "," not in text)
 
 
-def _is_report(said: matching.Said, typed: Sequence[str]) -> bool:
+def _is_to_do(written: Sequence[str]) -> bool:
+    """ "heute Zahnarzt anrufen", but not "Mika geht heute schwimmen": the only verb stands at the end."""
+    verbs = [w for w in written if w.islower() and (words.is_verb(w) or key(w) in _GOES)]
+    return verbs == [written[-1]] and written[-1].endswith("n")
+
+
+def _is_report(said: matching.Said, written: Sequence[str]) -> bool:
     """Only told, and nothing to come back to: "Die Schuhe sind gekauft". An invitation is not."""
+    typed = [key(w) for w in written]
     if _NOT_DONE & {*typed}:
         return False
     is_done = any(one.kind in ("participle", "state") and "invite" not in one.groups for one in said.doings)
     if typed[0] in _NEWS_FIRST or _PASSING & {*typed}:
         return True
+    if _TODAY & {*typed} and not _LEFT_OPEN & {*typed} and _AHEAD.search(" ".join(typed)) is None:
+        return not _is_to_do(written)
     return said.done or (is_done and bool(_IS_DONE & {*typed}))
 
 
@@ -156,7 +188,7 @@ def _is_worth_it(text: str, occasion: str | None, people: Sequence[tuple[str, ..
     if typed[0].isdigit():  # "37 wartet noch": of a thing with a number, and nearly a command
         return False
     said = matching.read(text, people)
-    if _is_half(typed, text) or _is_report(said, typed):
+    if _is_half(typed, text) or _is_report(said, chat_plans._WORD.findall(text)):
         return False
     return occasion is not None or _has_a_thing(text, said)
 
@@ -242,9 +274,9 @@ def _name(plan: Plan, everything: Sequence[Plan]) -> str:
     return plan.title
 
 
-def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[Line]:
-    """The plans whose day is over and that this parent was not asked about. Not a guessed day, not a check-up, and not
-    a date that has moved or was called off."""
+def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> tuple[list[Line], frozenset[int]]:
+    """The plans whose day is over and that this parent was not asked about, and the steps named there. Not a guessed
+    day, not a check-up, and not a date that has moved or was called off."""
     entries = [
         (one.id, one.content)
         for one in memory.entries(conn, member_id, "plan", "active")
@@ -252,7 +284,7 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[L
     ]
     told, moved = memory.marks(conn, member_id, "over"), keep.moved(conn, member_id, today)
     said = {(one.old_on, key(one.title)) for one in keep.said_dates(conn, member_id)}
-    lines = []
+    lines, named = [], set[int]()
     for number, plan in sorted(entries, key=lambda one: (memory.last_day(one[1]), one[0])):
         last = memory.last_day(plan)
         if plan.kind == "checkup" or not plan.target_fixed or not today - LATEST <= last < today:
@@ -264,17 +296,19 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[L
             when = "gestern" if last == today - timedelta(days=1) else f"am {day_words(last, today)}"
             text = OVER_TEXT.format(
                 was=chat_back.ended(f"{quote(plan.title)} war {when}"),
-                steps=", ".join(f"{one.id} {quote(one.text)}" for one in steps),
+                steps=", ".join(f"{one.id} {quote(one.text)}{chat_dates.whose(conn, member_id, one)}" for one in steps),
                 name=_name(plan, [one for _, one in entries]),
                 number=steps[0].id,
             )
             lines.append(Line(text, number))
-    return lines
+            named |= {one.id for one in steps if one.id is not None}
+    return lines, frozenset(named)
 
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
     """What is still open after the day of a plan, and the offer that lapsed in the night."""
-    lines, lapsed = _over_lines(conn, member_id, today), _lapsed_text(conn, member_id, now)
+    lines, steps = _over_lines(conn, member_id, today)
+    lapsed = _lapsed_text(conn, member_id, now)
     if lapsed is not None:
         lines.append(Line(lapsed))
 
@@ -284,7 +318,7 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
         if lapsed is not None:
             confirm.lapse(conn, member_id, now)
 
-    return Part(None, tuple(lines), sends=True, sent=sent) if lines else None
+    return Part(None, tuple(lines), sends=True, sent=sent, steps=steps) if lines else None
 
 
 # ---- the parent who has never written ----------------------------------------------------------------------------

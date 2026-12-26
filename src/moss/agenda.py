@@ -494,13 +494,13 @@ def terms(conn: Connection, member_id: int, first: date, last: date) -> tuple[tu
     )
 
 
-def next_terms(conn: Connection, member_id: int, today: date) -> tuple[tuple[int, Rhythm, date], ...]:
+def next_terms(conn: Connection, member_id: int, today: date, *, days: int = 1) -> tuple[tuple[int, Rhythm, date], ...]:
     """Number, rhythm and the date a parent may report on now: the first one from yesterday on that is not done, if it
-    is tomorrow at the latest or already announced (part W8-1)."""
+    is tomorrow at the latest (or in so many `days`) or already announced (part W8-1)."""
     found, done = [], keep.done_on(conn, member_id)
     for rhythm, _, item in _rhythms(conn, member_id, today):
         first = max(today.toordinal() - 1, done.get(item.number, date.min).toordinal() + 1)
-        for term in _terms(rhythm, first, today.toordinal() + max(1, rhythm.lead_days))[:1]:
+        for term in _terms(rhythm, first, today.toordinal() + max(days, rhythm.lead_days))[:1]:
             found.append((item.number, rhythm, date.fromordinal(term)))
     return tuple(found)
 

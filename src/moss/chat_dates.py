@@ -43,6 +43,15 @@ _OFF: Final = (
     _form(r"(?P<a>.+?) entf(?:ä|ae)llt(?P<b>| .+)"),
     _form(r"(?P<a>.+?) findet(?P<b>| .+?) nicht statt"),
 )
+# What was said is not true any more: "Turnen fällt doch nicht aus".
+_ON: Final = (
+    _form(r"(?P<a>.+?) f(?:ä|ae)llt(?P<b>| .+?) doch nicht aus(?P<c>| .+)"),
+    _form(r"(?P<a>.+?) fallen(?P<b>| .+?) doch nicht aus(?P<c>| .+)"),
+    _form(r"(?P<a>.+?) findet(?P<b>| .+?) doch statt"),
+    _form(rf"(?P<a>.+?) {_IS}(?P<b>| .+?) doch nicht (?:ausgefallen|abgesagt)(?: worden)?"),
+)
+_COMES_AFTER_ALL: Final = _form(r"(?P<a>.+?) kommt(?P<b>| .+?) doch")
+_NOT_MOVED: Final = _form(rf"(?P<a>.+?) {_IS}(?P<b>| .+?) doch nicht {_PUT}(?: worden)?")
 _NOT_ON: Final = _form(rf"(?P<a>.+?) {_IS}(?P<b> .+?) nicht")  # "Turnen ist morgen nicht": only with a day
 _STAYS_AWAY: Final = _form(r"(?P<a>.+?) kommt(?P<b>| .+?)(?: doch)? nicht(?P<c>| .+)")
 _MOVED: Final = (
@@ -62,6 +71,10 @@ _ELSEWHERE: Final = (
 _COMES: Final = _form(r"(?P<a>.+?) kommt (?P<new>.+)")
 _NOW: Final = _form(r"\b(?:jetzt|nun|doch|erst|schon|stattdessen)\b")
 _INSTEAD: Final = _form(r"\s+(?:statt|anstatt)\s+")
+_FORMS: Final = (
+    *(*_ON, _NOT_MOVED, _COMES_AFTER_ALL, *_OFF, _NOT_ON, _STAYS_AWAY),
+    *(*_MOVED, *_ELSEWHERE, _COMES),
+)
 _VISIT: Final = _form(r"\b(?:kommt|kommen|besuch|zu besuch)\b")
 
 _FILL: Final = chat_plans._set(
@@ -74,6 +87,9 @@ _WEEK: Final = _form(r"(?:in der )?(?:(diese)|n(?:ä|ae)chste|kommende)[nr]? woc
 
 
 _TIME: Final = _form(r"(?:(?:um|ab) )?(?P<h>\d{1,2})(?:[:.](?P<m>\d\d))?(?: ?uhr)?")
+_HOURS: Final = "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf".split()
+_HALF: Final = _form(rf"(?:(?:um|ab) )?halb (?P<h>1[0-2]|[1-9]|{'|'.join(_HOURS)})(?: uhr)?")
+NEAR: Final = timedelta(hours=4)  # "halb acht" is the one near the old time
 
 type Days = tuple[date, ...]
 
@@ -117,7 +133,10 @@ def _cut_day(text: str, now: int) -> tuple[list[str], Days]:
 
 
 def _clock(words: str) -> time | None:
-    """Only in digits. "halb acht" is seen by `_has_clock` and not read: then the sentence is not ours."""
+    """In digits, or "halb acht" as the one in the morning: `_half` finds out which one is meant."""
+    if (half := _HALF.fullmatch(words)) is not None:
+        hour = int(half["h"]) if half["h"].isdecimal() else _HOURS.index(half["h"].lower()) + 1
+        return time((hour - 1) % 12, 30)
     m = _TIME.fullmatch(words)
     if m is None or int(m["h"]) > 23 or int(m["m"] or 0) > 59:
         return None
@@ -136,6 +155,16 @@ def _new_day(text: str, now: int) -> tuple[Days, time | None] | None:
             if bool(days) == bool(day) and (at is not None) == bool(clock) and (days or at):
                 return days, at
     return None
+
+
+def _half(at: time, old: time | None) -> time | None:
+    """Half past in the morning or in the evening: the one that is near the old time. None: moss has to ask."""
+    if old is None:
+        return None
+    day = date(2000, 1, 1)
+    both = (at, at.replace(hour=at.hour + 12))
+    near = [one for one in both if abs(datetime.combine(day, one) - datetime.combine(day, old)) <= NEAR]
+    return near[0] if len(near) == 1 else None
 
 
 def _has_clock(text: str) -> bool:
@@ -324,13 +353,13 @@ def _steps_too(conn: sqlite3.Connection, member_id: int, number: int, now: int) 
     return "\n".join(
         [
             "Welche Schritte fallen weg?",
-            *(f"{n} {quote(step.text)}{_whose(conn, member_id, step)}" for n, step in enumerate(steps, 1)),
+            *(f"{n} {quote(step.text)}{whose(conn, member_id, step)}" for n, step in enumerate(steps, 1)),
             "Schreib die Nummern, alle oder keins.",
         ]
     )
 
 
-def _whose(conn: sqlite3.Connection, member_id: int, step: Step) -> str:
+def whose(conn: sqlite3.Connection, member_id: int, step: Step) -> str:
     """Only of the other parent: nobody strikes that without having read whose it is."""
     if step.owner != "member" or step.member_id in (None, member_id):
         return ""
@@ -365,6 +394,7 @@ def _moved(
             return None
         return f"Auf welchen Tag? {NOTHING_CHANGED} Schreib den Tag dazu: {name} ist jetzt am …"
     days, at = read
+    half = None if new is None else _HALF.search(new)
     if len(days) > 1:
         typed = " oder ".join(f"{name} ist jetzt am {chat_plans._typed_day(day, now)}" for day in days[:2])
         return f"Welcher Tag genau? {NOTHING_CHANGED} Schreib zum Beispiel: {typed}"
@@ -379,22 +409,26 @@ def _moved(
         found: Appointment | str = on_new_day[0]
     else:
         when = "…" if not days else chat_plans._typed_day(days[0], now)
-        end = f"ist jetzt am {when}" if days or at is None else f"ist jetzt um {at:%H:%M} Uhr"
+        clock = "" if at is None else f"um {at:%H:%M} Uhr" if half is None else half[0]
+        end = f"ist jetzt am {when}" if days or at is None else f"ist jetzt {clock}"
         found = _one_of(things, old, name, now, end)
     if isinstance(found, str):
         return found
     day = days[0] if days else found.day
+    if at is not None and half is not None:
+        early, at = at, _half(at, found.at)
+        if at is None:
+            late = early.replace(hour=early.hour + 12)
+            begins = f"{name} am {chat_plans._typed_day(found.day, now)} ist jetzt"
+            begins += "" if day == found.day else f" am {chat_plans._typed_day(day, now)}"
+            return (
+                f"Um {early:%H:%M} oder um {late:%H:%M} Uhr? {NOTHING_CHANGED} "
+                f"Schreib zum Beispiel: {begins} um {late:%H:%M} Uhr"
+            )
     if day == found.day and at in (None, found.at):
         said_before = [one for one in keep.said_dates(conn, member_id) if _is_about(one, found)]
         if said_before:
-            for one in said_before:
-                keep.forget_said(conn, member_id, one.number)
-            back = f"Gut, {quote(found.title)} {_span(found, today)} gilt wieder wie im Kalender."
-            went = (
-                _plan_for(conn, member_id, found.title, said_before[0].new_on, today) if said_before[0].new_on else None
-            )
-            is_elsewhere = went is not None and went[1].target_on != found.day
-            return f"{back}\n{_take_along(went[0], found.day, now)}" if went and is_elsewhere else back
+            return _as_before(conn, member_id, found, said_before, now)
         return f"{quote(found.title)} steht {_span(found, today)} schon so im Kalender. {NOTHING_CHANGED}"
     if not keep.say_date(conn, member_id, found.title, found.day, now, new_on=day, new_at=at):
         raise RuntimeError("an appointment that was there is gone")
@@ -412,6 +446,57 @@ def _moved(
     if plan is not None:
         extra.append(_take_along(plan[0], day, now))
     return "\n".join([said, *extra])
+
+
+def _as_before(
+    conn: sqlite3.Connection, member_id: int, found: Appointment, said_before: Sequence[SaidDate], now: int
+) -> str:
+    """What was said of it is forgotten. Its plan may have gone along, and steps may have fallen away."""
+    for one in said_before:
+        keep.forget_said(conn, member_id, one.number)
+    today, new_on = _today(now), said_before[0].new_on
+    lines = [f"Gut, {quote(found.title)} {_span(found, today)} gilt wieder wie im Kalender."]
+    went = _plan_for(conn, member_id, found.title, new_on, today) if new_on else None
+    if went is not None and went[1].target_on != found.day:
+        lines.append(_take_along(went[0], found.day, now))
+    plans = [  # if all of its steps fell away, the plan is done
+        one.content
+        for one in (
+            *memory.entries(conn, member_id, "plan", "active"),
+            *memory.entries(conn, member_id, "plan", "done"),
+        )
+        if isinstance(one.content, Plan) and one.content.target_on == found.day
+        if found.title.casefold() in (one.content.title.casefold(), one.content.occasion.casefold())
+    ]
+    if new_on is None and any(step.status == "dropped" for plan in plans for step in plan.steps):
+        lines.append("Schritte, die weggefallen sind, bleiben gestrichen.")
+    return "\n".join(lines)
+
+
+def _on(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, end: str, *, moved: bool = False, visit: bool = False
+) -> str | None:
+    """It takes place as the calendar says. `moved`: not what was said to be off, but what was said to be moved."""
+    words, days = _cut_day(text, now)
+    things, today = _find(conn, member_id, words, now, visit=visit), _today(now)
+    if not things or not things[0].dates:
+        return None
+    there = [replace(thing, dates=tuple(found)) for thing in things if (found := _on_these(thing, days))]
+    if not there:
+        return _not_there(things, days, now)
+    said = [one for one in keep.said_dates(conn, member_id) if (one.new_on is not None) == moved]
+    called = [
+        replace(thing, dates=found)
+        for thing in there
+        if (found := tuple(one for one in thing.dates if any(_is_about(s, one) for s in said)))
+    ]
+    if not called:
+        first = min((one for thing in there for one in thing.dates), key=lambda one: one.day)
+        return f"{quote(first.title)} steht {_span(first, today)} schon so im Kalender. {NOTHING_CHANGED}"
+    if len(called) > 1 or len(called[0].dates) > 1:
+        return _which(called, called[0].title if visit else _name(words), now, end)
+    [found_one] = called[0].dates
+    return _as_before(conn, member_id, found_one, [one for one in said if _is_about(one, found_one)], now)
 
 
 def _take_along(number: int, day: date, now: int) -> str:
@@ -446,6 +531,13 @@ def _is_somebody_elses(text: str, now: int) -> bool:
 
 
 def _answers(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Iterator[str | None]:
+    for form in _ON:
+        if (m := form.fullmatch(text)) is not None:
+            yield _on(conn, member_id, _appointment_text(m), now, "fällt doch nicht aus")
+    if (m := _NOT_MOVED.fullmatch(text)) is not None:
+        yield _on(conn, member_id, _appointment_text(m), now, "ist doch nicht verlegt", moved=True)
+    if (m := _COMES_AFTER_ALL.fullmatch(text)) is not None:
+        yield _on(conn, member_id, _appointment_text(m), now, "fällt doch nicht aus", visit=True)
     for form in _OFF:
         if (m := form.fullmatch(text)) is not None:
             yield _off(conn, member_id, _appointment_text(m), now)
@@ -459,6 +551,16 @@ def _answers(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> I
             yield _moved(conn, member_id, _appointment_text(m), new, now, sure=form in _MOVED, visit=is_visit)
 
 
+def said(text: str) -> str | None:
+    """The sentence without a greeting, if it has one of the forms above. None: it is about no appointment."""
+    typed = chat_plans._one_form(text)
+    if len(typed) > MOST_CHARS or len(typed.splitlines()) != 1 or chat_plans._is_question(typed):
+        return None
+    bare = _HELLO.sub("", " ".join(typed.split()), count=1).rstrip(" !,")
+    bare = re.sub(r"(?<=[^\W\d])\.\Z", "", bare)  # not the one of "am 12."
+    return bare if any(form.fullmatch(bare) for form in _FORMS) else None
+
+
 def claim(
     conn: sqlite3.Connection,
     member_id: int,
@@ -468,16 +570,10 @@ def claim(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     """In `more.first`, right before `chat_match.claim`."""
-    typed = chat_plans._one_form(text)
-    if len(typed) > MOST_CHARS or len(typed.splitlines()) != 1 or chat_plans._is_question(typed):
+    bare = said(text)
+    if bare is None or _is_somebody_elses(chat_plans._one_form(text), now):
         return None
-    said = _HELLO.sub("", " ".join(typed.split()), count=1).rstrip(" !,")
-    said = re.sub(r"(?<=[^\W\d])\.\Z", "", said)  # not the one of "am 12."
-    if not any(form.fullmatch(said) for form in (*_OFF, _NOT_ON, _STAYS_AWAY, *_MOVED, *_ELSEWHERE, _COMES)):
-        return None
-    if _is_somebody_elses(typed, now):
-        return None
-    return next((answer for answer in _answers(conn, member_id, said, now) if answer is not None), None)
+    return next((answer for answer in _answers(conn, member_id, bare, now) if answer is not None), None)
 
 
 # ---- beside the appointment --------------------------------------------------------------------------------------

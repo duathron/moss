@@ -16,6 +16,7 @@ from test_chat_load import calendar, parents, say
 from test_notify import Live
 
 from moss import keep, memory, store
+from moss.chat_over import KEEP_TEXT
 
 NOT_MINE = "Das habe ich nicht verstanden."
 SELF = "Im Kalender bitte selbst ändern. Stimmt das nicht? Schreib: zurück"
@@ -63,10 +64,21 @@ def stored_plan(w: World, number: int) -> memory.Plan:
 
 
 def changes_nothing(w: World, *sentences: str, member: int = M1) -> None:
+    """Nobody understands them. At most moss offers to keep exactly this sentence as a thought (part W8-4), and a no
+    leaves the whole store as it was."""
+
+    def stored() -> list[str]:
+        return [row for row in dump(w.conn) if "audit" not in row]
+
     for text in sentences:
-        before = [row for row in dump(w.conn) if "audit" not in row]
-        assert say(w, text, member=member).startswith(NOT_MINE), text
-        assert before == [row for row in dump(w.conn) if "audit" not in row], text
+        before = stored()
+        said = say(w, text, member=member)
+        assert said.startswith(NOT_MINE), text
+        if said.endswith(KEEP_TEXT):
+            [offer] = [row for row in stored() if row not in before]
+            assert offer.startswith(f"INSERT INTO \"gathered\" VALUES({member},'thoughts',") and text in offer, text
+            say(w, "nein", member=member)
+        assert before == stored(), text
 
 
 def told(live: Live, member: int, when: str) -> str:
@@ -89,7 +101,6 @@ def told(live: Live, member: int, when: str) -> str:
             [
                 "Fällt Turnen nächste Woche aus?",
                 "Vielleicht fällt Turnen am 21.1. aus",
-                "Turnen fällt am 21.1. doch nicht aus",
                 "Jonas sagt, Turnen fällt am 21.1. aus",
                 "Kuchen fällt am 21.1. aus",
                 "Der Kuchen für Fasching fällt aus",
@@ -151,7 +162,7 @@ def test_the_own_calendar_of_one_parent_shows_nowhere_else(live: Live) -> None:
     calendar(w, ("01-21", None, "16:00", "Töpfern"), member=M1)
     calendar(w, ("01-22", None, "16:00", "Chor"), member=M2)
     assert say(w, "Töpfern ist jetzt am 22.1.").startswith("„Töpfern“ jetzt Fr 22.01.")
-    changes_nothing(w, "Töpfern fällt am 21.1. aus", member=M2)
+    changes_nothing(w, "Töpfern fällt am 21.1. aus", "Töpfern fällt doch nicht aus", member=M2)
     for text in ("Was weißt du?", "Was weißt du über Termine?", "Was ist am 22.1.?", "Vergiss Termin 1"):
         answer = say(w, text, member=M2)
         assert "Töpfern" not in answer and "Geänderte" not in answer, text
@@ -160,6 +171,74 @@ def test_the_own_calendar_of_one_parent_shows_nowhere_else(live: Live) -> None:
     assert "Geänderte Termine: „Töpfern“ am Do 21.01. jetzt Fr 22.01., hast du gesagt" in say(w, "Was weißt du?")
     assert store.forget_calendar(w.conn, M1)
     assert w.conn.execute("SELECT count(*) FROM said_date").fetchone() == (0,)
+
+
+def test_it_takes_place_after_all(w: World) -> None:
+    fasching(w)
+    say(w, "Turnen am 21.1. fällt aus")
+    say(w, "der Elternabend ist jetzt am 26.")
+    changes_nothing(w, "Turnen fällt vielleicht doch nicht aus", "Basar fällt doch nicht aus")
+    say(w, "Fällt Turnen doch nicht aus?")
+    assert say(w, "der Elternabend fällt doch nicht aus").endswith(f"Mo 25.01. schon so im Kalender. {SAME}")
+    assert [one.title for one in keep.said_dates(w.conn, M1)] == ["Turnen Mika", "Elternabend Kita"]
+    assert say(w, "Turnen fällt doch nicht aus") == "Gut, „Turnen Mika“ am Do 21.01. gilt wieder wie im Kalender."
+    assert say(w, "der Elternabend ist doch nicht verlegt").startswith("Gut, „Elternabend Kita“ am Mo 25.01. gilt")
+    assert keep.said_dates(w.conn, M1) == ()
+
+    say(w, "Turnen am 21.1. fällt aus")
+    say(w, "Turnen am 28.1. fällt aus")
+    asked = f"Welcher Tag? {SAME} Schreib zum Beispiel: Turnen am 21.01. fällt doch nicht aus"
+    assert say(w, "Turnen fällt doch nicht aus") == asked
+    assert say(w, asked.rpartition(": ")[2]).startswith("Gut, „Turnen Mika“ am Do 21.01.")
+    assert [one.old_on for one in keep.said_dates(w.conn, M1)] == [d("01-28")]
+
+    say(w, "Fasching fällt aus")
+    say(w, "alle")
+    assert say(w, "Fasching findet doch statt").endswith("Schritte, die weggefallen sind, bleiben gestrichen.")
+
+
+def test_half_past_is_near_the_old_time_or_moss_asks(w: World) -> None:
+    more = [("2027-01-26", None, "08:30", "Fotograf"), ("2027-01-27", None, "14:00", "Schwimmen")]
+    [familie] = store.calendars(w.conn)
+    rows = [("2027-01-25", None, "19:30", "Elternabend Kita"), *more]
+    store.replace_appointments(w.conn, familie, rows, int(at("01-15 08:00").timestamp()))
+    changes_nothing(w, "Elternabend ist jetzt um halb", "Elternabend ist jetzt um halb dreizehn")
+    assert say(w, "Elternabend ist jetzt um halb neun").startswith(
+        "„Elternabend Kita“ am Mo 25.01. jetzt um 20:30 Uhr statt 19:30 Uhr."
+    )
+    assert say(w, "Fotograf ist jetzt um halb 10").startswith("„Fotograf“ am Di 26.01. jetzt um 09:30 Uhr")
+    before = keep.said_dates(w.conn, M1)
+    asked = say(w, "Schwimmen ist jetzt um halb neun")
+    assert asked.startswith(f"Um 08:30 oder um 20:30 Uhr? {SAME}") and keep.said_dates(w.conn, M1) == before
+    assert say(w, asked.rpartition(": ")[2]).startswith("„Schwimmen“ am Mi 27.01. jetzt um 20:30 Uhr statt 14:00")
+
+
+def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
+    _, ids = fasching(w)
+    both = "Erledigt: {} „Kostüm nähen“.\n„Turnen Mika“ am Do 21.01. fällt aus. " + SELF
+
+    def is_done() -> bool:
+        return stored_plan(w, plan_of(w)).steps[0].status == "done"
+
+    for text in ("Turnen am 21.1. fällt aus und Kostüm ist genäht", "Kostüm ist genäht. Turnen fällt am 21.1. aus."):
+        assert say(w, text) == both.format(ids[0])
+        assert is_done() and len(keep.said_dates(w.conn, M1)) == 1
+        said = say(w, "zurück")
+        assert "„Kostüm nähen“ ist wieder offen" in said and "„Turnen Mika“ gilt wieder" in said
+        assert not is_done() and keep.said_dates(w.conn, M1) == ()
+
+    assert "bleibt offen" in say(w, "Turnen am 21.1. fällt aus, Kostüm ist noch nicht genäht")
+    assert not is_done() and len(keep.said_dates(w.conn, M1)) == 1
+    say(w, "zurück")
+
+    asked = say(w, "Turnen am 21.1. fällt aus und Kostüm ist gekauft")  # one question at a time
+    assert asked.startswith("Das schreib mir bitte noch einmal allein: „Turnen am 21.1. fällt aus“\n")
+    assert asked.endswith("ja oder nein") and not is_done() and keep.said_dates(w.conn, M1) == ()
+
+
+def plan_of(w: World) -> int:
+    [(number,)] = w.conn.execute("SELECT entry_id FROM plan WHERE occasion = 'Fasching'").fetchall()
+    return int(number)
 
 
 def test_a_plan_loses_steps_only_by_choice(w: World) -> None:
@@ -180,7 +259,9 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
     assert text.endswith(f"mitnehmen: {command}") and stored_plan(w, number).target_on == d("02-04")
     unknown = say(w, "nimm 999 mit auf 08.02.")
     assert say(w, f"nimm {hidden} mit auf 08.02.") == unknown.replace("999", str(hidden))
-    assert say(w, command).endswith(f"Schreib: nimm {number} mit auf 04.02.")
+    assert say(w, command).endswith(
+        f"Mit zurück geht das nicht. Doch der alte Tag? Schreib: nimm {number} mit auf 04.02."
+    )
     assert stored_plan(w, number).target_on == d("02-08")
     assert say(w, "Fasching ist jetzt am 4.2.").endswith(f"mitnehmen: nimm {number} mit auf 04.02.")
     say(w, f"nimm {number} mit auf 04.02.")
@@ -255,5 +336,13 @@ def test_two_questions(w: World) -> None:
     changes_nothing(w, "haben wir noch milch?", "haben wir noch zeit?", "was fehlt noch für ostern?")
     left = "„Katzenfutter“ ist rechnerisch seit Fr 08.01. aufgebraucht, noch nicht bestellt."
     assert say(w, "haben wir noch katzenfutter?") == left
+    for report, answer in (
+        ("Katzenfutter ist bestellt", "rechnerisch seit Fr 08.01. aufgebraucht, bestellt am Fr 15.01."),
+        ("Katzenfutter ist da", "seit Fr 15.01. wieder da, wie viel, weiß ich nicht."),
+        ("Katzenfutter ist alle", "seit Fr 15.01. aufgebraucht, noch nicht bestellt."),
+    ):
+        say(w, report)
+        for text in ("haben wir noch katzenfutter?", "ist Katzenfutter bestellt?"):  # one stock, one answer
+            assert say(w, text).endswith(f"„Katzenfutter“ ist {answer}"), text
     for text in ("was fehlt noch für fasching?", "was ist noch zu tun für fasching?"):
         assert [int(line.split()[0]) for line in say(w, text).split("\n")] == [ids[2], ids[0], ids[1]]

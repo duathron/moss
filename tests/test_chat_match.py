@@ -640,3 +640,19 @@ def test_what_claude_has_understood_is_only_asked(home: Any) -> None:
         chat_match.handle(h.conn, ANNA, "das mit der Steuer", now, None, Wish("erledigt", None, "der Steuer")) is None
     )
     assert h.changed_by(lambda: h.say("ja"))[1] == ["Kostüm: done"]
+
+
+def test_finished_by_hand_and_done_before_its_day(home: Any) -> None:
+    here = home()
+    for text in ("Kostüm ist genäht", "Einladungen sind fertig gebastelt", "Kostüm ist fast fertig genäht"):
+        assert here.changed_by(lambda text=text: here.say(text))[1] == [], text
+    here.say("nein")
+    assert here.changed_by(lambda: here.say("Kostüm ist fertig genäht"))[1] == ["Kostüm: done"]
+
+    bath = here.put(Rhythm("Bad putzen", day(1, 9), 1, "week", 0, None))
+    for text in ("Küche geputzt", "Bad ist fertig", "Bad noch nicht geputzt"):
+        assert "Bad putzen" not in here.say(text), text
+    asked, news = here.changed_by(lambda: here.say("Bad geputzt"))
+    assert asked == "„Bad putzen“ für Sa 06.02. erledigt? ja oder nein" and news == []
+    here.say("ja")
+    assert keep.done_on(here.conn, ANNA)[bath] == day(2, 6)

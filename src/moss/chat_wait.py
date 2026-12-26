@@ -21,7 +21,7 @@ def claim(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     form = chat_forms.read(text, member_id, now)
-    if form is None or form.kind != "wait" or not form.is_nearly:
+    if form is None or form.kind != "wait":
         return None
     return HOW_TEXT.format(n=form.number)
 

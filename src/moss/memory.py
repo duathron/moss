@@ -1240,11 +1240,11 @@ def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozense
 def keep_answers(
     conn: sqlite3.Connection, actor: int, entry_id: int, answers: Iterable[tuple[str | None, str]], now: int
 ) -> bool:
-    """What this parent has answered, as (question, answer), beside a plan that is open or runs. A new answer to the
-    same question takes the place of the old one. False if there is no such plan for them."""
+    """What this parent has answered, as (question, answer), beside a plan that is open, runs or is done. A new answer
+    to the same question takes the place of the old one. False if there is no such plan for them."""
     with _transaction(conn):
         found = entry(conn, actor, entry_id)
-        if found is None or found.kind != "plan" or not (found.status == "active" or is_open(found, now)):
+        if found is None or found.kind != "plan" or not (found.status in ("active", "done") or is_open(found, now)):
             return False
         for question, answer in answers:
             asked = None if question is None else _text(question, 3000)

@@ -1407,7 +1407,9 @@ def by_hand(source: str) -> list[str]:
 
 # No messages: the texts of the two steps of a check-up are only compared, and two notes become one before it is stored.
 # What a parent has typed just now goes back into a command, and texts are put together to be judged or stored.
+# An answer stands bare behind its question in quotation marks.
 NO_MESSAGE = [
+    "answer_text: text",
     *["_question_after: occasion"] * 3,
     "asks_by_itself: occasion",
     "_note: text",

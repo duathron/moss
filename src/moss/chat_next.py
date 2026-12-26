@@ -22,7 +22,7 @@ def claim(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     form = chat_forms.read(text, member_id, now)
-    return HOW_TEXT if form is not None and form.kind == "next" and form.is_nearly else None
+    return HOW_TEXT if form is not None and form.kind == "next" else None
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:

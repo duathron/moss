@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from functools import partial
-from typing import Final
+from typing import Final, Literal
 
 from moss import chat_facts, chat_plans, confirm, memory
 from moss.auth import parents
@@ -57,6 +57,9 @@ def other_day(sent_at: int, now: datetime, *, is_answer: bool) -> str | None:
     return OTHER_DAY.format(when=_when(sent, now))
 
 
+_READ: Final[tuple[Literal["shown", "moved"], ...]] = ("shown", "moved")  # the marks of what a parent has read
+
+
 @dataclass(frozen=True)
 class Owed:
     """So many messages of one parent have no answer. The first one: when Signal had it, and when moss began with it.
@@ -96,6 +99,7 @@ class Knew:
     plan_out: Callable[[int], int | None]
     lost: Set[int] = frozenset()  # the reminders whose receipt stood in an answer that did not get out
     unclear: Mapping[int, Sequence[int]] = field(default_factory=dict)  # `Round.unclear`
+    moved_out: Callable[[int], int | None] = lambda number: None
     named: set[int] = field(default_factory=set)  # of these the answer to this message asks whether they are meant
 
     def text(self, at: int) -> bool:
@@ -107,12 +111,18 @@ class Knew:
         out = self.plan_out(number)
         return out is None or out < self.sent_at
 
+    def moved(self, number: int) -> bool:
+        """The new day of this plan, as moss has named it last?"""
+        out = self.moved_out(number)
+        return out is None or out < self.sent_at
+
 
 @dataclass(frozen=True)
 class _Before:
-    """How it was before moss began with a message: the plans shown, the receipts of this very second, and all of it."""
+    """How it was before moss began with a message: the plans shown and the new days named, the receipts of this very
+    second, and all of it."""
 
-    shown: Mapping[int, str]
+    marks: Mapping[Literal["shown", "moved"], Mapping[int, str]]
     receipts: Set[tuple[int, int]] = frozenset()
     everything: object = None
 
@@ -133,17 +143,20 @@ class Spoken:
         self._conn, self._start = conn, start
         self._slow: dict[int, list[tuple[int, int]]] = {}  # from the begin of a turn to its last text; else both agree
         self._plans: dict[int, dict[int, int]] = {}
+        self._moved: dict[int, dict[int, tuple[str, int]]] = {}  # plan -> the new day moss has named, and when
         self._lost: dict[int, set[int]] = {}  # the reminders whose receipt nobody was told
         self._before: dict[int, _Before] = {}
         for member in parents(conn):
-            if (left := owed(conn, member)) is not None:  # nobody knows any more which plans of that day were read
+            if (left := owed(conn, member)) is not None:
+                # nobody knows any more which plans of that day were read, and no day stands at a moved date
                 day = datetime.fromtimestamp(left.begun, TZ).date().isoformat()
                 shown = memory.marks(conn, member, "shown")
-                self._before[member] = _Before({n: on for n, on in shown.items() if on < day})
+                self._before[member] = _Before({"shown": {n: on for n, on in shown.items() if on < day}, "moved": {}})
                 self.lost(member, left.begun, max(start, left.begun))
             self._plans[member] = {
                 number: min(start, self._end_of(day)) for number, day in memory.marks(conn, member, "shown").items()
             }
+            self._moved[member] = {n: (day, start) for n, day in memory.marks(conn, member, "moved").items()}
 
     @staticmethod
     def _end_of(day: str) -> int:
@@ -155,8 +168,8 @@ class Spoken:
             return False
         datetime.fromtimestamp(sent_at, TZ)  # a time that does not exist ends here, before it is stored
         first = owed(self._conn, member) or Owed(max(sent_at, 0), begun, 0, 0)
-        shown, receipts = memory.marks(self._conn, member, "shown"), self._receipts(member, begun)
-        self._before[member] = _Before(shown, receipts, self._everything(member))
+        marks = {kind: memory.marks(self._conn, member, kind) for kind in _READ}
+        self._before[member] = _Before(marks, self._receipts(member, begun), self._everything(member))
         with memory._transaction(self._conn):
             memory.set_marker(self._conn, f"last-{member}", str(stamp))
             settle_owed(self._conn, member, replace(first, count=first.count + 1, doubts=first.doubts + 1))
@@ -200,11 +213,13 @@ class Spoken:
         confirm.drop_since(self._conn, member, begun)
         if any(at >= begun for at in chat_facts.asked_at(self._conn, member, end)):
             chat_facts.stop_asking(self._conn, member, end)
-        for number, day in memory.marks(self._conn, member, "shown").items():
-            if number not in before.shown:
-                memory.clear_marker(self._conn, f"shown-{member}-{number}")
-            elif before.shown[number] != day:
-                memory.set_marker(self._conn, f"shown-{member}-{number}", before.shown[number])
+        for kind in _READ:
+            was = before.marks[kind]
+            for number, day in memory.marks(self._conn, member, kind).items():
+                if number not in was:
+                    memory.clear_marker(self._conn, f"{kind}-{member}-{number}")
+                elif was[number] != day:
+                    memory.set_marker(self._conn, f"{kind}-{member}-{number}", was[number])
         left = owed(self._conn, member)
         if may_repeat and left is not None and before.everything == self._everything(member):
             settle_owed(self._conn, member, replace(left, doubts=left.doubts - 1))
@@ -218,6 +233,11 @@ class Spoken:
         plans = self._plans.setdefault(member, {})
         for number in memory.marks(self._conn, member, "shown").keys() - plans.keys():
             plans[number] = out
+        moved = self._moved.get(member, {})
+        self._moved[member] = {
+            n: moved[n] if n in moved and moved[n][0] == day else (day, out)
+            for n, day in memory.marks(self._conn, member, "moved").items()
+        }
 
     def _out(self, member: int, at: int) -> int:
         if at < self._start:
@@ -226,4 +246,5 @@ class Spoken:
 
     def knew(self, member: int, sent_at: int, unclear: Mapping[int, Sequence[int]]) -> Knew:
         out, plan_out = partial(self._out, member), self._plans.get(member, {}).get
-        return Knew(sent_at, out, plan_out, self._lost.get(member, set()), unclear)
+        moved = {n: at for n, (_, at) in self._moved.get(member, {}).items()}
+        return Knew(sent_at, out, plan_out, self._lost.get(member, set()), unclear, moved.get)

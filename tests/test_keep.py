@@ -143,6 +143,113 @@ def test_01_a_full_store_of_version_11_keeps_every_row(tmp_path: Path, monkeypat
     c.close()
 
 
+def v12_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, list[Any]]]:
+    """A file from before part W7-0 with a row in every table, and these rows."""
+    path, _ = v7_store(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:12])
+        c = store.open_store(path)
+        for sql in (
+            "INSERT INTO person_member VALUES (6, 7351)",
+            "INSERT INTO asking VALUES (7351, 'single', 'children', 4, 6, 5, 0)",
+            "INSERT INTO asked_topic VALUES ('address', NULL, NULL, 'answered', 1, 5, NULL)",
+            "INSERT INTO calendar VALUES (1, 'familie', NULL, 5, NULL, 100)",
+            "INSERT INTO appointment VALUES (1, '2027-02-22', NULL, '15:30', 'Zoo')",
+            "INSERT INTO own_text VALUES (1, 'Laternenfest', 'laterne')",
+            "INSERT INTO hidden_value VALUES (1, 'person', 'Lena')",
+            "INSERT INTO step_event SELECT 1, id, 'done', '2027-02-01', NULL, '2027-01-15' FROM step LIMIT 1",
+            "INSERT INTO past_value VALUES (3, 'stock', 500, '2027-01-05')",
+            "INSERT INTO settled_question VALUES (1, 0)",
+            "INSERT INTO thought VALUES (1, 'Turnbeutel', 7351, 0, '2027-01-15', NULL, 'parent', 'kept')",
+            "INSERT INTO thought_told VALUES (1, 7351, '2027-01-17')",
+            "INSERT INTO absence VALUES (1, 7351, '2027-02-01', '2027-02-05', NULL, NULL)",
+            "INSERT INTO step_offer SELECT id, 7352, 1 FROM step LIMIT 1",
+            "INSERT INTO closure VALUES (1, 'Kita Sonne', '2027-05-07', '2027-05-10')",
+            "INSERT INTO cover VALUES (1, 1, '2027-05-07', 'Oma Erna')",
+            "INSERT INTO rule_offer SELECT id, '2027-01-15', NULL, 0 FROM step LIMIT 1",
+            "INSERT INTO gathered VALUES (7351, 'thoughts', 5, NULL)",
+        ):
+            c.execute(sql)
+        tables = [name for (name,) in c.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")]
+        assert [name for name in tables if not rows(c, name)] == []
+        before = {name: rows(c, name) for name in tables}
+        c.close()
+    return path, before
+
+
+def test_a_full_store_of_version_12_keeps_every_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, before = v12_store(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    before["thought"] = [(*row, None, 0) for row in before["thought"]]  # it waits for no word
+    c, fresh = store.open_store(path), World(other)
+    assert {name: rows(c, name) for name in before} == before
+    assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+    schema = "SELECT type, name, sql FROM sqlite_schema ORDER BY type, name"
+    assert c.execute(schema).fetchall() == fresh.conn.execute(schema).fetchall()
+    c.close()
+    fresh.close()
+
+
+def test_a_migration_that_breaks_off_leaves_version_12(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, before = v12_store(tmp_path, monkeypatch)
+    for last in range(1, len(store.MIGRATIONS[12]) + 1):
+        with monkeypatch.context() as m:
+            broken = (*store.MIGRATIONS[12][:last], "BOGUS STATEMENT")
+            m.setattr(store, "MIGRATIONS", (*store.MIGRATIONS[:12], broken))
+            with pytest.raises(store.StoreError):
+                store.open_store(path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:12])
+        c = store.open_store(path)
+        tables = [name for (name,) in c.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")]
+        assert {name: rows(c, name) for name in tables} == before
+        c.close()
+    store.open_store(path).close()
+
+
+def test_the_limits_of_the_new_tables(w: World) -> None:
+    w.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, 5, NULL, NULL)")
+    number = active(w.conn, plan())
+    one = steps_of(w.conn, number)[0].id
+    wait = "INSERT OR REPLACE INTO step_wait VALUES (?, '2027-02-12', ?, NULL)"
+    said = "INSERT INTO plan_answer VALUES (NULL, ?, NULL, ?, '2027-01-15')"
+    moves = "INSERT OR REPLACE INTO plan_moved VALUES (?, 1, '2027-02-11', ?, ?)"
+    word = "INSERT INTO thought VALUES (NULL, 'x', 7351, 0, '2027-01-15', NULL, 'parent', 'kept', ?, ?)"
+    for sql, good, bad in (
+        (wait, (one, "x" * 60), (one, "x" * 61)),
+        (said, (number, "x" * 500), (number, "x" * 501)),
+        (moves, (number, "moved", "2027-02-18"), (number, "moved", None)),
+        (moves, (number, "gone", None), (number, "gone", "2027-02-18")),
+        (word, ("x" * 60, 1), ("x" * 61, 1)),
+        (word, (None, 0), (None, 2)),
+    ):
+        w.conn.execute(sql, good)
+        with pytest.raises(sqlite3.IntegrityError):
+            w.conn.execute(sql, bad)
+
+
+def test_appointments_are_stored_although_the_comparison_fails(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    w.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, 5, NULL, NULL)")
+    number, seen = active(w.conn, plan()), list[Any]()
+
+    def compare(old: Any, new: Any) -> None:
+        seen.append((list(old), list(new)))
+        keep.set_moved(w.conn, number, 1, keep.Moved(d("02-11"), "gone"))
+        if len(seen) == 2:
+            raise ValueError("Zahnarzt Muster")
+
+    first, second = [("2027-02-22", None, None, "Zoo")], [("2027-02-23", None, None, "Zoo")]
+    for found in (first, second):
+        [calendar] = store.calendars(w.conn)
+        store.replace_appointments(w.conn, calendar, found, NOW, compare)
+        keep.drop_moved(w.conn, number) if len(seen) == 1 else None
+    assert seen == [([], first), (first, second)]
+    assert rows(w.conn, "appointment") == [(1, "2027-02-23", None, None, "Zoo")]
+    assert keep.moved_in(w.conn, 1) == {}  # what it had done is undone
+    assert "ValueError" in caplog.text and "Muster" not in caplog.text
+
+
 # ---- 0-2 to 0-5: what became of a step and of a value ------------------------------------------------------------
 
 

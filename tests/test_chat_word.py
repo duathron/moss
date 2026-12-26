@@ -14,7 +14,7 @@ from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
-from moss import chat_facts, chat_plans, cli_text, confirm, memory
+from moss import chat_facts, chat_next, chat_plans, chat_wait, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.claude import Failed
 from moss.memory import Fact, Word
@@ -412,6 +412,7 @@ COMMANDS = {
     "erledigt 37": "Unter 37 finde ich keinen offenen Schritt.",
     "verschiebe 37 auf Freitag": "Unter 37 finde ich keinen offenen Schritt.",
     "ich 37": "Unter 37 finde ich keinen offenen Schritt.",
+    "37 wartet": chat_wait.HOW_TEXT.format(n=37),
     "vorbereiten 14: Einladung": "Unter 14 finde ich kein offenes Vorhaben.",
     "Erinnere mich morgen um 15 Uhr an das Paket": "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
@@ -422,6 +423,7 @@ COMMANDS = {
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
+    "Beim nächsten Schwimmen: Badekappe einpacken": chat_next.HOW_TEXT,
     "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
@@ -453,15 +455,15 @@ def test_f32_the_help_names_nothing_else() -> None:
         "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
         "Vorausdenken: \n"
         "Ansehen, antworten: , \n"
-        "Schritte: , , \n"
+        "Schritte: , , , \n"
         "Schreiben: \n"
         "Erinnern: \n"
         "Danach: , oder  (nach 30 Minuten noch einmal)\n"
         "Merken: . Für immer: \n"
         "Wissen: , , \n"
         "Alles loswerden: \n"
-        "Voller Tag: \n"
-        "Verreist: \n"
+        "Nächstes Mal: \n"
+        "Voller Tag: . Verreist: \n"
         "Nachfragen:  \n"
         "Betreuung: \n"
         "Ruhe:  (2 Stunden),  beendet sie\n"

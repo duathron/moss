@@ -214,24 +214,34 @@ GOOD = {
 
 
 @pytest.mark.parametrize(
-    ("change", "stays"),
+    ("changes", "stays"),
     [
-        ({"text": "Turnen endet, wenn der Elternabend beginnt.", "frage": None}, True),
-        ({"text": "Papa ist weg, und das Geschenk für Papa muss noch her."}, False),
-        ({"text": "Am 05.02. ist Turnen, und der Elternabend ist am Tag davor."}, False),
-        ({"text": "Turnen endet um 19:15 Uhr, dann ist Elternabend."}, False),
-        ({"text": "Turnen fällt auf den Geburtstag von Erika."}, False),
-        ({"text": "Mika hat Fieber, und am Donnerstag ist Turnen."}, False),
-        ({"text": "Nur einer von beiden Texten.", "nummern": [2, 2]}, False),
-        ({"text": "Die Frage fragt nichts.", "frage": "Fragt bitte Oma."}, False),
+        ([{"text": "Turnen endet, wenn der Elternabend beginnt.", "frage": None}], True),
+        (
+            [
+                {"text": "Papa ist weg, und das Geschenk für Papa muss noch her."},
+                {"text": "Turnen fällt auf den Geburtstag von Erika."},
+            ],
+            False,
+        ),
+        ([{"text": "Am 05.02. ist Turnen, und der Elternabend ist am Tag davor."}], False),
+        ([{"text": "Turnen endet um 19:15 Uhr, dann ist Elternabend."}], False),
+        ([{"text": "Mika hat Fieber, und am Donnerstag ist Turnen."}], False),
+        (
+            [
+                {"text": "Nur einer von beiden Texten.", "nummern": [2, 2]},
+                {"text": "Die Frage fragt nichts.", "frage": "Fragt bitte Oma."},
+            ],
+            False,
+        ),
     ],
 )
 def test_a_connection_is_judged_by_the_code(
-    conn: sqlite3.Connection, fake: Fake, change: dict[str, Any], stays: bool
+    conn: sqlite3.Connection, fake: Fake, changes: list[dict[str, Any]], stays: bool
 ) -> None:
-    found = judged(conn, fake, EVENING, TRAINING, zusammenhaenge=[GOOD | change, GOOD])
+    found = judged(conn, fake, EVENING, TRAINING, zusammenhaenge=[*(GOOD | one for one in changes), GOOD])
     assert [(one.text, one.question) for one in found.connections] == [
-        *([(change["text"], None)] if stays else []),
+        *([(changes[0]["text"], None)] if stays else []),
         (GOOD["text"], GOOD["frage"]),  # what falls away takes nothing along
     ]
 

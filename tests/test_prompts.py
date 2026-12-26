@@ -62,6 +62,27 @@ def schema_problems(schema: Any) -> list[str]:
     return bad + schema_problems(schema.get("items")) + schema_problems(schema.get("anyOf"))
 
 
+def enum_problems(schema: Any) -> list[Any]:
+    """The API answers 400 unless an enum stands beside one single type that every value of it has."""
+    if isinstance(schema, list):
+        return [p for item in schema for p in enum_problems(item)]
+    if not isinstance(schema, dict):
+        return []
+    bad = [p for item in schema.values() for p in enum_problems(item)]
+    if "enum" in schema:
+        kind = {"string": str, "integer": int}.get(str(schema.get("type")))
+        bad += [value for value in schema["enum"] if type(value) is not kind]
+    return bad
+
+
+def test_an_enum_stands_beside_one_type_that_fits_every_value() -> None:
+    schemas = {run: json.loads(settings.schema) for run, settings in claude.RUN_SETTINGS.items()}
+    assert {run: enum_problems(schema) for run, schema in schemas.items()} == {run: [] for run in schemas}
+    refused = {"type": ["string", "null"], "enum": ["ich", None]}  # what the API refused on 26 December 2026
+    assert enum_problems({"properties": {"wer": refused}}) == ["ich", None]
+    assert enum_problems({"anyOf": [{"type": "string", "enum": ["ich", None]}, {"enum": ["du"]}]}) == [None, "du"]
+
+
 def test_there_is_one_file_per_run_and_nothing_else() -> None:
     names = [p.relative_to(FOLDER).as_posix() for p in FILES]
     assert names == sorted(["__init__.py", *(f"{run}.py" for run in claude.RUN_SETTINGS)])

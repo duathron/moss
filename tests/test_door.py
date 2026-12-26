@@ -420,7 +420,7 @@ GOLD = {
     "verstehen": ("low", 4096),
     "zuordnen": ("low", 4096),
     "durchdenken": ("medium", 16000),
-    "wochenausblick": ("high", 16000),
+    "wochenausblick": ("medium", 16000),
     "vorbereiten": ("medium", 16000),
     "weitblick": ("high", 16000),
     "probe": ("low", 4096),

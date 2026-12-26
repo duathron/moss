@@ -972,8 +972,8 @@ RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
         "durchdenken": RunSettings(
             durchdenken.SYSTEM, _compact(durchdenken.SCHEMA), "medium", 16000, 30.0, "durchdenken"
         ),
-        "wochenausblick": RunSettings(
-            wochenausblick.SYSTEM, _compact(wochenausblick.SCHEMA), "high", 16000, 30.0, "wochenausblick"
+        "wochenausblick": RunSettings(  # "high" took 32 to 36 seconds in real runs, "medium" 17 to 18
+            wochenausblick.SYSTEM, _compact(wochenausblick.SCHEMA), "medium", 16000, 30.0, "wochenausblick"
         ),
         "vorbereiten": RunSettings(
             vorbereiten.SYSTEM, _compact(vorbereiten.SCHEMA), "medium", 16000, 30.0, "vorbereiten"

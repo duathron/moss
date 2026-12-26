@@ -109,9 +109,11 @@ SCHEMA: Final = {
                     "auswahl": {"type": "array", "items": {"type": "integer"}},
                     "stelle": {"type": "string"},
                     "zeit": {"type": ["string", "null"]},
-                    "wer": {
-                        "type": ["string", "null"],
-                        "enum": ["ich", "anderer Elternteil", "jemand anderes", None],
+                    "wer": {  # the API refuses an enum beside a list of types
+                        "anyOf": [
+                            {"type": "string", "enum": ["ich", "anderer Elternteil", "jemand anderes"]},
+                            {"type": "null"},
+                        ],
                     },
                 },
                 "required": ["art", "ziel", "auswahl", "stelle", "zeit", "wer"],

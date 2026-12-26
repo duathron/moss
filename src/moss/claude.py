@@ -15,7 +15,8 @@ filtered value has them. "Heute" does not go through the filter: a stored birthd
 takes only the day of its own clock or the day before.
 
 Right before the send `_is_safe` reads the finished bytes: the fixed part must be the one built when this file was
-loaded, the rest is judged text by text. It does not use the filter, it changes nothing, it only stops.
+loaded, the rest is judged text by text. It has rules of its own but for `privacy.tells_a_name`, the one rule for a
+word of our own supplement with a listed name in it. It changes nothing, it only stops.
 `request_bytes` builds the same bytes without any way to send them.
 
 `measuring_door` opens the same door with a fixed day, for the two scripts that measure with invented texts of that day:
@@ -63,10 +64,12 @@ from moss.privacy import (
     _TITLES,
     Filtered,
     Name,
+    _Index,
     _starts_sentence,
     _Token,
+    tells_a_name,
 )
-from moss.prompts import durchdenken, probe, verstehen, vorbereiten, weitblick, wochenausblick
+from moss.prompts import durchdenken, probe, verstehen, vorbereiten, weitblick, wochenausblick, zuordnen
 from moss.words import everyday_endings, is_known, is_listed, is_surname
 
 HOST: Final = "api.anthropic.com"
@@ -828,9 +831,17 @@ def _hours(text: str) -> set[int]:
 
 
 def _is_safe_text(
-    text: str, listed: re.Pattern[str] | None, births: _Births | None, confirmed: frozenset[str], now: date
+    text: str,
+    listed: re.Pattern[str] | None,
+    births: _Births | None,
+    confirmed: frozenset[str],
+    now: date,
+    index: _Index,
 ) -> bool:
-    """True if a text holds only known words, valid placeholders, short numbers and the allowed marks."""
+    """True if a text holds only known words, valid placeholders, short numbers and the allowed marks.
+
+    `index`: the names of this text once more, for the known words that tell one ("Laternenbasteln" beside a "Laterne").
+    """
     if not all(c.isalpha() or c in "0123456789" or c in _MARKS for c in text):
         return False
     marked = _PLACEHOLDER.sub(lambda m: {"DATUM": "§", "UNBEKANNT": "¤"}.get(m.group().partition("_")[0], "#"), text)
@@ -847,9 +858,11 @@ def _is_safe_text(
         starts = _may_start(rest, before, found.start(), word)
         kind = "number" if word.isdigit() else "word"
         before = _Token(found.start(), found.end(), kind, "name" if word == "#" else _plain(word))
-        if not word.isalpha() or is_known(word, starts) or _plain(word) in confirmed:
+        if not word.isalpha() or _plain(word) in confirmed:
             continue
-        if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)):
+        if is_known(word, starts) and not tells_a_name(word, index):
+            continue
+        if not (word.isupper() and is_known(word[0] + word[1:].lower(), False)) or tells_a_name(word, index):
             return False
     if _HOUSE_NUMBER.search(_TIME.sub("#", marked)):
         return False
@@ -903,6 +916,7 @@ def _is_safe(
         placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
         here = [(*names, *more) for more in hidden or [()] * len(texts)]
         forms = {all_here: _name_forms(all_here) for all_here in here}
+        index = {all_here: _Index(all_here) for all_here in forms}
         births = {all_here: _births([n.geburtsdatum for n in all_here if n.geburtsdatum]) for all_here in here}
         mine = [
             _confirmed([w for w in one if not is_listed(w)], all_here)
@@ -913,7 +927,7 @@ def _is_safe(
             and today in {_day_text(day) for day in _todays(now)}
             and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
             and all(
-                _is_safe_text(text, forms[all_here], births[all_here], confirmed | free, now)
+                _is_safe_text(text, forms[all_here], births[all_here], confirmed | free, now, index[all_here])
                 for text, all_here, free in zip(texts.values(), here, mine, strict=True)
             )
             and _are_numbered(placeholders)
@@ -947,11 +961,14 @@ class RunSettings(NamedTuple):
     max_tokens: int  # with the thinking
     seconds: float  # for the call with its retry
     filtered_as: str  # the run the text was filtered for: what may leave depends on it
+    most: int = 2  # requests of one call: the first and its retry
 
 
 RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
     {
         "verstehen": RunSettings(verstehen.SYSTEM, _compact(verstehen.SCHEMA), "low", 4096, 20.0, "verstehen"),
+        # the second look at one message: it goes out once, and only in the time the first one has left
+        "zuordnen": RunSettings(zuordnen.SYSTEM, _compact(zuordnen.SCHEMA), "low", 4096, 20.0, "verstehen", 1),
         "durchdenken": RunSettings(
             durchdenken.SYSTEM, _compact(durchdenken.SCHEMA), "medium", 16000, 30.0, "durchdenken"
         ),
@@ -1048,10 +1065,10 @@ class _OpenDoor:
             self._told = True
             self._say(f"off until restart: {reason}")
 
-    def _call(self, run: str, filtered: Filtered, today: date) -> Answer | Failed:
+    def _call(self, run: str, filtered: Filtered, today: date, within: float) -> Answer | Failed:
         body = request_bytes(run, filtered, today)  # refuses whatever the filter did not build
         before, start = self.stats(), _monotonic()
-        result = self._try(run, body, filtered, today)
+        result = self._try(run, body, filtered, today, within)
         after, seconds = self.stats(), _monotonic() - start
         word = result.reason if isinstance(result, Failed) else "ok"
         self._results[word] += 1
@@ -1066,7 +1083,7 @@ class _OpenDoor:
         self._tell()
         return result
 
-    def _try(self, run: str, body: bytes, filtered: Filtered, today: date) -> Answer | Failed:
+    def _try(self, run: str, body: bytes, filtered: Filtered, today: date, within: float) -> Answer | Failed:
         if self._transport is None:
             return Failed("key")
         if (off := self._off()) is not None:
@@ -1086,7 +1103,8 @@ class _OpenDoor:
         names, plain_words = filtered.names, filtered.plain_words
         if not _is_safe(body, run, names, plain_words, self._fixed or now, filtered.own, filtered.hidden):
             return Failed("blocked")
-        answer = self._transport.send(body, _monotonic() + RUN_SETTINGS[run].seconds, min(left, 2))
+        settings = RUN_SETTINGS[run]
+        answer = self._transport.send(body, _monotonic() + min(settings.seconds, within), min(left, settings.most))
         if isinstance(answer, Failed):
             if answer.reason == "budget":
                 self._paused_until = _monotonic() + PAUSE
@@ -1153,12 +1171,13 @@ def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
     return _body(settings, _compact(user))
 
 
-def ask(door: Door, run: str, filtered: Filtered, today: date) -> Answer | Failed:
+def ask(door: Door, run: str, filtered: Filtered, today: date, within: float = MAX_TOTAL) -> Answer | Failed:
     """Send one filtered request and return its answer. The only way to the Claude API.
 
     The last check takes the names and the confirmed words from the filtered value, so no caller can open it. A wrong
     call raises and sends nothing. The placeholders stay in the answer: `privacy.restore` puts the names back.
+    `within`: seconds, for a caller that has less time left than the run may take.
     """
     if type(door) is not Door or _open_door is None:
         raise TypeError("a door is needed")
-    return _open_door._call(run, filtered, today)
+    return _open_door._call(run, filtered, today, within)

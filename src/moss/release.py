@@ -332,7 +332,7 @@ WORD_LISTS: Final = "wordlists"
 # The one rule by hand: the door imports the instruction of every run. Without this rule each change to the text of
 # another run would switch understanding off. The files hold constants only.
 PROMPTS: Final = "prompts/"
-BOUND_PROMPTS: Final = ("prompts/__init__.py", "prompts/verstehen.py")
+BOUND_PROMPTS: Final = ("prompts/__init__.py", "prompts/verstehen.py", "prompts/zuordnen.py")
 
 
 def src_sha256(root: Path | None = None) -> str:

@@ -3298,6 +3298,112 @@ def own_words(filtered: Filtered, reply: str) -> frozenset[str]:
     )
 
 
+# ---- a slip of the pen in a message (part W8-5) -----------------------------------------------------------------
+
+_SHORTEST_MENDED: Final = 5  # letters: a shorter word is one letter away from too many others
+_CALLS: Final = _TITLES | _KIN | _NEIGHBOURS
+_BETWEEN_NAMES: Final = _NOBLE | _NOBLE_MORE  # "Herr von Karsten": what stands behind it is beside the title
+_ONE_PLACEHOLDER: Final = re.compile(rf"(?<!\w){_ANY_KIND}_[1-9][0-9]*(?!\w)")
+_SENT_WORD: Final = re.compile(rf"{_ONE_PLACEHOLDER.pattern}|[^\W_]+")
+_MAY_TOUCH: Final = frozenset(" \n.,;:!?")
+
+
+def mended(filtered: Filtered) -> Filtered:
+    """A request of one message and a list, with one unknown word of the message read as the word of the list it was
+    meant as: "Katzenfuter" as "Katzenfutter", "Streu" as "Katzenstreu". Only for the run that finds a stored thing.
+
+    The filter has judged what was typed, and nothing it hid comes back here: the word that takes its place stands in
+    the list already, readable, and exactly one there may fit. Never for a word that is on any list of names, has a
+    listed name in it, stands beside a title, a name or a second unknown word, or is hidden in the list too. `as_typed`
+    still gives what the parent has written.
+    """
+    if type(filtered) is not Filtered:
+        raise TypeError("not a filtered value")
+    message, listed = filtered.texts[0], filtered.texts[1:]
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    index = _Index((*filtered.names, *(name for names in filtered.hidden for name in names)))
+    readable = {word for text in listed for word in _LETTERS.findall(_ONE_PLACEHOLDER.sub(" ", text))}
+    words = list(_SENT_WORD.finditer(message))
+    new: dict[str, str] = {}
+    for n, found in enumerate(words):
+        placeholder = found.group()
+        if not placeholder.startswith("UNBEKANNT_") or sum(one.group() == placeholder for one in words) > 1:
+            continue
+        around = message[max(found.start() - 1, 0) : found.start()] + message[found.end() : found.end() + 1]
+        if not _MAY_TOUCH.issuperset(around) or any(placeholder in _ONE_PLACEHOLDER.findall(text) for text in listed):
+            continue
+        typed = back[placeholder]
+        if not typed.isalpha() or _on_a_list(typed) or index.is_inside(typed):
+            continue
+        if _is_beside_a_name(reversed(words[:n])) or _is_beside_a_name(words[n + 1 :]):
+            continue
+        fits = {word for word in readable if _is_meant(typed.casefold(), word.casefold())}
+        if len({word.casefold() for word in fits}) == 1:
+            new[placeholder] = min(fits)  # with its capital, if the list has both
+    return _with_words(filtered, new) if len(new) == 1 else filtered
+
+
+def _is_beside_a_name(words: Iterable[re.Match[str]]) -> bool:
+    """Is the next word, but for "von" and the like, a title or a placeholder, whatever it stands for?"""
+    near = next((one.group() for one in words if one.group() not in _BETWEEN_NAMES), None)
+    return near is not None and (_ONE_PLACEHOLDER.fullmatch(near) is not None or _fold(near) in _CALLS)
+
+
+def _is_meant(typed: str, word: str) -> bool:
+    """One letter wrong, missing or too much, or the end of the word."""
+    if len(typed) < _SHORTEST_MENDED or typed == word:
+        return False
+    if word.endswith(typed):
+        return True
+    short, long = sorted((typed, word), key=len)
+    same = next((n for n, (a, b) in enumerate(zip(short, long, strict=False)) if a != b), len(short))
+    if len(short) == len(long):
+        return short[same + 1 :] == long[same + 1 :]
+    return len(long) == len(short) + 1 and short[same:] == long[same + 1 :]
+
+
+def _with_words(filtered: Filtered, new: Mapping[str, str]) -> Filtered:
+    """The same request with these placeholders as words, and the others numbered without a gap, as the door wants."""
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    kept = {old: value for old, value in back.items() if old not in new}
+    counted: Counter[str] = Counter()
+    names: dict[str, str] = {}
+    for old in kept:  # in the order they were given
+        kind = old.rpartition("_")[0]
+        counted[kind] += 1
+        names[old] = f"{kind}_{counted[kind]}"
+    texts: list[str] = []
+    typed: list[tuple[str, tuple[_Spot, ...]]] = []
+    for text, (source, spots) in zip(filtered.texts, filtered._typed, strict=True):  # type: ignore[attr-defined]
+        out: list[str] = []
+        moved: list[_Spot] = []
+        end = at = 0  # `at`: how many visible characters stand before `end`
+        for found in _ONE_PLACEHOLDER.finditer(text):
+            before = text[end : found.start()]
+            seen = at + sum(not c.isspace() for c in before)
+            word = new.get(found.group()) or names[found.group()]
+            out += [before, word]
+            moved += [*spots[at:seen], *[spots[seen]] * len(word)]
+            end, at = found.end(), seen + len(found.group())
+        texts.append("".join(out) + text[end:])
+        typed.append((source, (*moved, *spots[at:])))
+    return Filtered(
+        _SEAL,
+        filtered.run,
+        tuple(texts),
+        filtered.kept,
+        filtered.birthday,
+        filtered.ages,
+        filtered.unknown_words,
+        {names[old]: value for old, value in kept.items()},
+        tuple(typed),
+        filtered.names,
+        filtered.plain_words,
+        filtered.own,
+        filtered.hidden,
+    )
+
+
 def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:
     """The parent's own words behind `filtered.texts[text][start:end]`: "KIND_1 Laterne" is "Mia's Laterne" again.
 

@@ -866,7 +866,10 @@ def test_what_the_filter_lets_out_passes_the_last_door(form: str) -> None:
             "durchdenken", [piece(text)], names=listed, plain_words=(), asked_by=None, today=TODAY, birthday=None
         )
         assert isinstance(sent, Filtered) and "_1" in sent.texts[0], name
-        assert claude._is_safe_text(sent.texts[0], pattern, None, frozenset(), TODAY), (name, sent.texts[0])
+        assert claude._is_safe_text(sent.texts[0], pattern, None, frozenset(), TODAY, privacy._Index(listed)), (
+            name,
+            sent.texts[0],
+        )
 
 
 def test_every_part_that_may_be_a_surname_is_one() -> None:

@@ -7,8 +7,9 @@ bestellt", "Kostüm hab ich", "Jonas macht die Einladungen", and what "erledigt"
 - Everything is read as the parent who writes. What is private to the other one is not there for it: no count, no
   choice and no "not found" may tell of it, so moss says nothing at all if it finds nothing.
 - One message is one transaction, and `zurück` takes all of it back.
-- The sentence is read here by its words, `matching` compares it with what is stored. Nothing goes to Claude, and what
-  Claude has understood (`handle`) is always asked.
+- The sentence is read here by its words, `matching` compares it with what is stored. Only if that finds nothing, and
+  Claude could not name it either, the filtered list of what is open goes to Claude (`unclear`). What Claude has
+  understood is always asked.
 """
 
 import re
@@ -29,13 +30,16 @@ from moss import (
     chat_forms,
     chat_plans,
     confirm,
+    family,
     keep,
     late,
     matching,
     memory,
     parse,
+    privacy,
     receipt,
     state,
+    thinking,
 )
 from moss.agenda import Item
 from moss.briefing import Line, Part
@@ -1679,11 +1683,156 @@ def unclear(
     text: str,
     now: int,
     engine: brain.Engine | None,
-    understood: brain.Understood,
+    understood: brain.Understanding,
 ) -> str | None:
     """After the run "verstehen": for one of the four intents that `handle` left alone, and for what nobody
-    understood."""
+    understood. Claude gets the message once more, beside what is open for this parent, and says what it is about.
+
+    None if that helps nothing: then the parent gets the same answer as without it. Nothing changes without a yes.
+    """
+    if engine is None or not brain.may_assign(understood, engine) or _is_letter(text):
+        return None
+    if not memory.lists_intact(conn):
+        return None
+    try:
+        things = _Desk(conn, member_id, now).open_things
+        listed = _listed(conn, member_id, now, things)
+        hidden = tuple(sorted({one for some in memory.hidden_values(conn, member_id).values() for one in some}))
+    except ValueError, TypeError, brain.Damaged:  # a damaged row
+        return None
+    found = brain.assign(text, listed, hidden, understood, engine, lambda: _names(conn, member_id))
+    if found is None:
+        return None
+    desk = _Desk(conn, member_id, int(found.now.timestamp()))
+    return _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
+
+
+def _names(conn: sqlite3.Connection, member_id: int) -> tuple[Sequence[privacy.Name], Sequence[str]]:
+    try:
+        return family.for_filter(conn, member_id)
+    except family.Damaged:
+        raise brain.Damaged from None
+
+
+def _listed(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing]) -> list[brain.Listed]:
+    """What Claude may read of these things, before the filter: no amount, no reason for waiting, no private plan, and
+    of a present not who takes care of it."""
+    desk = _Desk(conn, member_id, now)
+    last = receipt.last_text(conn, member_id, now, unasked=True)
+    waiting = {(one.kind, one.number) for one in _waiting(desk, last)}
+    reader = thinking._Reader(_names(conn, member_id)[0])
+    found = []
+    for one in things:
+        entry = None if one.kind == "alarm" else memory.entry(conn, member_id, one.plan or one.number)
+        if one.kind != "alarm" and entry is None:
+            continue
+        named = ""
+        if last is not None and (one.kind, one.number) in waiting:
+            is_last = last.number == one.number if last.is_alarm or last.kind == "rhythm" else one.kind == "step"
+            at = datetime.fromtimestamp(last.at, TZ)
+            named = f"zuletzt genannt um {at:%H:%M} Uhr" if is_last and at.date() == desk.today else "zuletzt genannt"
+        state_of, who, span = "", "", None
+        if one.kind == "step" and entry is not None and isinstance(entry.content, Plan):
+            state_of = "wartet" if one.is_waiting else "überfällig" if one.day < desk.today else "offen"
+            span = (entry.content.target_on, entry.content.end_on or entry.content.target_on)
+            if not thinking._is_about_a_present(reader.read(one.title, one.text, strict=True)):
+                who = _who_has(desk, one)
+        found.append(
+            brain.Listed(
+                one.kind,
+                one.text,
+                None if one.kind == "stock" else one.day,
+                one.title,
+                span,
+                state_of,
+                named,
+                who,
+                entry is not None and entry.private,
+                entry is not None and entry.health,
+            )
+        )
+    return found
+
+
+def _who_has(desk: _Desk, step: _Thing) -> str:
+    if step.is_open:
+        return "von niemandem übernommen"
+    if step.owner is None:
+        return "von beiden Eltern übernommen"
+    if step.owner == desk.me:
+        return "übernommen von dir"
+    return f"übernommen von {desk.other_name}" if desk.other_keys else "vom anderen Elternteil übernommen"
+
+
+_BY_ART: Final[dict[str, Form]] = {
+    "erledigt": "done",
+    "bestellt": "ordered",
+    "aufgefüllt": "there",
+    "aufgebraucht": "used",
+    "später": "later",
+    "andere zeit": "later",
+    "übernehmen": "take",
+    "abgeben": "give",
+    "wartet": "asked",
+    "fällt weg": "drop",
+    "fällt aus": "drop",
+}
+_WHICH: Final[dict[Form, str]] = {
+    "done": "Was davon ist erledigt?",
+    "ordered": "Was davon ist bestellt?",
+    "there": "Was davon ist wieder da?",
+    "used": "Was davon ist aufgebraucht?",
+    "later": "Was davon soll ich verschieben?",
+    "take": "Was davon übernimmst du?",
+    "give": "Was davon gibst du ab?",
+    "asked": "Worauf wartest du noch?",
+    "drop": "Was davon fällt weg?",
+}
+
+
+def _asked_about(desk: _Desk, text: str, parts: Sequence[tuple[brain.Part, Sequence[_Thing]]]) -> str | None:
+    """The question about the first part that is about something stored. The others are named, so that none is lost."""
+    parts = [(part, things) for part, things in parts if part.art != "nichts"]
+    for n, (part, things) in enumerate(parts):
+        result = _meant(desk, text, part, things) if things else None
+        if result is None or result.run is not None:  # never at once
+            continue
+        rest = [quote(one.text) for one, _ in (*parts[:n], *parts[n + 1 :])]
+        more = (ONCE_MORE_TEXT.format(pieces=", ".join(rest)),) if rest else ()
+        return _say(desk, replace(result, lines=(*result.lines, *more)))
     return None
+
+
+def _meant(desk: _Desk, text: str, part: brain.Part, things: Sequence[_Thing]) -> _Result | None:
+    """The question for one part. Whether only one thing can be meant is counted here, not by Claude: another one with
+    the same matter is named beside it. The day is read from the parent's own words."""
+    form = _BY_ART[part.art]
+    if form == "give" and not {*_keys(text)} & {*desk.other_keys}:
+        return None
+    wanted = {(one.kind, one.number) for one in things}
+    found = [one for one in desk.open_things if (one.kind, one.number) in wanted]
+    if len(found) != len(wanted):
+        return None
+    if len(found) == 1:
+        [only] = found
+        found += [
+            one
+            for one in desk.open_things
+            if one.kind == only.kind and one.number != only.number
+            if matching.is_same_thing(one.text, only.text, desk.people)
+        ]
+    when = _WHEN.search(part.when or "")
+    piece = _Piece(
+        "", "", form, when=None if when is None else _when(when, desk.now), is_loose=True, waits=form == "asked"
+    )
+    if form == "used":
+        options = [(one, Option("stock", entry_id=one.number, state=3)) for one in found]
+        if len(options) == 1:
+            return _Result("", ask=desk._choice([options[0][1]], f"Ist {found[0].name} aufgebraucht? {YES_NO}"))
+        if len(options) > confirm.MOST_OPTIONS:
+            return _Result("", lines=(TOO_MANY_TEXT,))
+        return _Result("", ask=desk._choice([o for _, o in options], _list(_WHICH[form], options, desk.today)))
+    return desk._ask_one(piece, found, False) if len(found) == 1 else desk._several(piece, found, _WHICH[form])
 
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:

@@ -19,7 +19,7 @@ ALLOWED_MOSS = {
     "moss.parse": None,
     "moss.visible": {"is_help", "is_mark", "is_visible"},
     # the filter and the door by their public entries only
-    "moss.privacy": {"REASONS", "Filtered", "Name", "NotSent", "Piece", "as_typed", "outgoing"},
+    "moss.privacy": {"REASONS", "Filtered", "Hidden", "Name", "NotSent", "Piece", "as_typed", "mended", "outgoing"},
     "moss.claude": {"REASONS", "Door", "Failed", "ask", "request_bytes"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
@@ -335,7 +335,7 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     # those of `family` send nothing
     "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary"), ("family.py", "_unknown")},
-    "ask": {("brain.py", "_ask_claude"), ("thinking.py", "_ask_claude")},
+    "ask": {("brain.py", "_ask_claude"), ("brain.py", "_ask_which"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }
 S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
@@ -405,6 +405,10 @@ WITHOUT_HOLD: dict[tuple[str, str], str] = {
         "ahead",
     ): "the outlook of the week reads the calendar and stored entries; what may be stored has passed "
     "the hold, but a name moss does not know yet can stand in a note that is a minute old (V9-R8)",
+    (
+        "chat_match.py",
+        "unclear",
+    ): "the second look at one message: only `chat._understood_text` calls it, after the hold for the same text",
 }
 
 

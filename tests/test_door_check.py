@@ -523,7 +523,11 @@ def test_after_a_colon_no_name_of_the_lists_passes_that_the_filter_hides() -> No
     names = sorted({word.capitalize() for found in lists for word in found if word.isalpha()})
     unknown = [name for name in names if not words.is_known(name, False)]
     assert len(unknown) > 1000 and "Stark" in unknown
-    passed = [n for n in unknown if claude._is_safe_text(f"Hinweis: {n} kommt", None, None, frozenset(), TODAY)]
+    passed = [
+        n
+        for n in unknown
+        if claude._is_safe_text(f"Hinweis: {n} kommt", None, None, frozenset(), TODAY, privacy._Index(()))
+    ]
     for name in passed:  # "Gern", "Raus": the lists count them as ordinary words
         value = send(f"Hinweis: {name} kommt")
         assert isinstance(value, Filtered) and name in value.texts[0], name
@@ -559,7 +563,7 @@ def test_the_look_back_for_a_date_is_short(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(claude, "_DATE_BEFORE", Counted())
     text = "1.1. " * 800
-    claude._is_safe_text(text, None, None, frozenset(), TODAY)
+    claude._is_safe_text(text, None, None, frozenset(), TODAY, privacy._Index(()))
     assert 0 < len(looks) <= 1600 and max(looks) <= 6
 
 

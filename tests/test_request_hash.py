@@ -41,7 +41,7 @@ def test_f22_the_hash_covers_the_length_and_the_bytes_of_every_request(monkeypat
     built = requests(monkeypatch)
     for _, _, body in built:
         digest.update(str(len(body)).encode() + b"\0" + body)
-    assert brain.request_hash() == digest.hexdigest() and len(built) == len(brain.PROBES) == 2
+    assert brain.request_hash() == digest.hexdigest() and len(built) == len(brain.PROBES) + 1 == 3
 
 
 def test_f22_the_requests_are_filtered_and_hold_what_a_real_one_holds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,8 +61,11 @@ def test_f22_instruction_schema_effort_and_limit_change_the_hash(
     monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
 ) -> None:
     before = brain.request_hash()
-    settings(monkeypatch, "verstehen", **change)
-    assert brain.request_hash() != before
+    for run in ("verstehen", "zuordnen"):
+        with monkeypatch.context() as patch:
+            settings(patch, run, **change)
+            assert brain.request_hash() != before, run
+    assert brain.request_hash() == before
 
 
 def test_f22_the_model_changes_the_hash(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,7 +83,7 @@ def test_f43_the_settings_of_another_run_change_nothing(monkeypatch: pytest.Monk
 def test_f45_the_day_is_fixed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The day in the request is not the day of the clock, so the hash is the same tomorrow."""
     built = requests(monkeypatch)
-    assert {(run, day) for run, day, _ in built} == {("verstehen", DAY)}
+    assert {(run, day) for run, day, _ in built} == {("verstehen", DAY), ("zuordnen", DAY)}
     assert all(b"Freitag, 15.01.2027" in body for _, _, body in built)
 
 

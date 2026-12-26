@@ -8,20 +8,24 @@ import itertools
 import logging
 import re
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from confirm_world import M1, M2, World, put_row
+from memory_world import active, plan
 from test_agenda import at, d, idea, propose
 from test_notify import WEEK, Live
 
-from moss import memory, scheduler, state, store, thinking
+from moss import chat, memory, scheduler, state, store, thinking
 from moss.briefing import GAP_TEXTS
+from moss.channel import Inbound, Sender
 from moss.lookahead import Lookahead, Thinking
+from moss.memory import Step
 from moss.scheduler import TZ, outlook_due
-from moss.thinking import Block, Event, Judged, Leftover, Result
+from moss.thinking import Block, Connection, Event, Judged, Leftover, Result
 
 SUNDAY = "02-07"
 MADE_UP = "Quastenflosser"
@@ -141,7 +145,7 @@ def test_o2_one_call_in_a_round_and_the_plans_are_in_the_week(live: Live, dates:
     assert claude.calls == [("judge", "02-07 17:01")] + [("think", f"02-07 17:0{n}") for n in (2, 3, 4)]
     text = week_text(live)
     assert "Neu, die Einzelheiten kommen gleich in 3 Nachrichten:" in text
-    assert "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n„Zoo“\n" in text
+    assert "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n„Zoo“, Do 25.03.\n" in text
     assert not any(sentence in text for sentence in GAP_TEXTS.values())
     assert len(live.to(M1, "Vorschlag ")) == 3
 
@@ -152,7 +156,7 @@ def test_o2_nothing_begins_after_five_to_six(live: Live, dates: Callable[..., No
     minutes(live, f"{SUNDAY} 17:53", f"{SUNDAY} 18:10")
     assert claude.calls == [("judge", "02-07 17:54"), ("think", "02-07 17:55")]
     text = week_text(live)
-    assert "„Hochzeit“, „Ausflug“" in text and "„Zoo“" in text and GAP_TEXTS["incomplete"] in text
+    assert "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03." in text and "„Zoo“" in text and GAP_TEXTS["incomplete"] in text
 
 
 def test_o1_a_reminder_comes_first_and_the_call_waits_a_round(live: Live, dates: Callable[..., None]) -> None:
@@ -281,7 +285,11 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     assert len(claude.calls) == 2
     text = week_text(live)
     # the dates come back without a call, so each one without a plan is named, and the health date too
-    assert "„Straßenfest“" in text and "„Hochzeit“, „Ausflug“, „Zoo“" in text and GAP_TEXTS["incomplete"] in text
+    assert (
+        "„Straßenfest“" in text
+        and "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03., „Zoo“" in text
+        and GAP_TEXTS["incomplete"] in text
+    )
 
 
 def test_o4_a_second_process_makes_no_second_outlook(live: Live, dates: Callable[..., None]) -> None:
@@ -347,6 +355,46 @@ def test_p3_a_present_that_failed_tells_the_other_nothing(live: Live, dates: Cal
     assert not any("Überraschung" in text or "7 " in text for who, _, text in live.sent if who == M2)
     sentences = [[s in week_text(live, m) for s in GAP_TEXTS.values()] for m in (M1, M2)]
     assert sentences[0] == sentences[1]
+
+
+@pytest.mark.parametrize("is_changed", [False, True])
+def test_what_belongs_together_stands_in_the_week_of_both(
+    live: Live, dates: Callable[..., None], monkeypatch: pytest.MonkeyPatch, is_changed: bool
+) -> None:
+    dates(*FOUR[:1])
+    judge = Claude.judge
+    found = (Connection("Zwei Dinge liegen auf einem Tag.", "Wer geht wohin?"),)
+    monkeypatch.setattr(Claude, "judge", lambda *given: replace(judge(*given), connections=found))
+    Claude(live)
+    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 17:30")
+    if is_changed:  # what was said about the old calendar may be wrong by now
+        live.w.conn.execute("UPDATE appointment SET day = '2027-03-02'")
+    minutes(live, f"{SUNDAY} 17:31", f"{SUNDAY} 18:00")
+    said = "Was diese Woche zusammenhängt:\nZwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
+    assert [said in week_text(live, member) for member in (M1, M2)] == [not is_changed] * 2
+    now = datetime.fromtimestamp(live.now + 60, TZ)  # an "ok" to the question in it is no answer to anything stored
+    assert [one.text for one in chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), "ok"), now)] == ["Gut."]
+
+
+def test_what_belongs_together_goes_when_its_plan_has_changed(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
+    conn, day = live.w.conn, date(2027, 3, 20)
+    names = [("Umzug", "Kisten packen"), ("Ausflug", "Brote")]
+    moving, trip = (active(conn, plan(t, target_on=day, steps=(Step(s, day, False, "open"),))) for t, s in names)
+    judge = Claude.judge
+
+    def about(number: int, text: str) -> Connection:
+        return Connection(
+            text, sources=tuple(e for e in memory.entries(conn, memory.SHARED, "plan", "active") if e.id == number)
+        )
+
+    found = (about(moving, "Die Kisten sind offen."), about(trip, "Die Brote sind offen."))
+    monkeypatch.setattr(Claude, "judge", lambda *given: replace(judge(*given), connections=found))
+    Claude(live)
+    minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 17:20")
+    [entry] = (e for e in memory.entries(live.w.conn, M1, "plan", "active") if e.id == moving)
+    memory.change_step(live.w.conn, M1, entry.content.steps[0].id, "done", live.now)
+    minutes(live, f"{SUNDAY} 17:21", f"{SUNDAY} 18:00")
+    assert "Die Brote sind offen." in week_text(live, M1) and "Die Kisten" not in week_text(live, M1)
 
 
 def test_p3_what_is_in_the_calendar_of_one_parent_only_is_not_looked_at(live: Live, dates: Callable[..., None]) -> None:

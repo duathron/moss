@@ -13,12 +13,8 @@ from dataclasses import replace
 from datetime import date
 from typing import Final, NamedTuple
 
-from moss import briefing
 from moss.briefing import Gap
-from moss.store import NO_TITLE
 from moss.thinking import (
-    AHEAD,
-    HALF_YEAR,
     Block,
     CalendarEntry,
     Cause,
@@ -30,8 +26,10 @@ from moss.thinking import (
     Pick,
     Point,
     Result,
+    is_current,
 )
 from moss.thinking import Week as Found
+from moss.thinking import shared_calendar as _calendar
 
 log = logging.getLogger(__name__)
 
@@ -54,14 +52,9 @@ class Thinking(NamedTuple):
     far_view: Callable[[sqlite3.Connection, Calendar, int], Sequence[Point] | Cause] = lambda conn, calendar, now: ()
 
 
-def _calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
-    """Only what both parents know of: what one of them has alone never goes to Claude. Nor does an appointment without
-    a title: it can be a private one whose mark Google has not sent."""
-    found = briefing.shared_appointments(conn, today - HALF_YEAR, today + AHEAD)
-    return tuple(CalendarEntry(one.day, one.last_day, one.title) for one in found if one.title != NO_TITLE)
-
-
-shared_calendar: Final = _calendar  # for the far view: it gets the calendar only from here
+def shared_calendar(conn: sqlite3.Connection, today: date) -> tuple[CalendarEntry, ...]:
+    """For the far view, which gets the calendar only from here: as it stands there. Times help it nothing."""
+    return tuple(replace(one, at=None) for one in _calendar(conn, today, as_said=False))
 
 
 class Lookahead:
@@ -94,8 +87,10 @@ class Lookahead:
     def _look_again(self, conn: sqlite3.Connection) -> None:
         """The calendar may have changed since the last step. What is no longer shared goes from everything still open.
 
-        What is new waits for next week. An idea goes too, whatever it says: it may carry a title that is gone.
+        What is new waits for next week. An idea goes too, whatever it says: it may carry a title that is gone. And what
+        belongs together goes if a plan it is about has changed.
         """
+        self._connections = [one for one in self._connections if is_current(conn, one)]
         before, self._calendar = self._calendar, _calendar(conn, self.day)
         gone = set(before) - set(self._calendar)
         if self._found is None or not any((one.last_day or one.day) >= self.day for one in gone):
@@ -112,7 +107,9 @@ class Lookahead:
 
         self._found = replace(self._found, blocks=blocks(self._found.blocks), rest=kept(self._found.rest))
         self._blocks = list(blocks(self._blocks))
-        self._judged = [replace(j, prepare=kept(j.prepare), ideas=(), rest=kept(j.rest)) for j in self._judged]
+        self._judged = [
+            replace(j, prepare=kept(j.prepare), ideas=(), rest=kept(j.rest), connections=()) for j in self._judged
+        ]
         if self._picks is not None:
             self._picks = list(kept(pick for pick in self._picks if isinstance(pick, Event)))
         self._not_thought = list(kept(pick for pick in self._not_thought if isinstance(pick, Event)))
@@ -170,6 +167,7 @@ class Lookahead:
             self._blocks[:0] = judged.halves
             return
         self._judged.append(judged)
+        self._connections += judged.connections
         self._is_missing |= failed
 
     def _think(self, conn: sqlite3.Connection, now: int) -> None:

@@ -239,6 +239,7 @@ def test_what_is_only_about_today_is_no_thought(live: Live) -> None:
         ),
         *("Milch, Brot, Butter", "Mika braucht neue Gummistiefel", "im Mai heiratet meine Schwester"),
         "heute hat Mika die Mütze in der Kita vergessen",
+        "Elternbeitrag wird im März teurer",  # a noun of `extra.txt`
     ):
         assert say(live, text).endswith(KEEP_TEXT), text
         say(live, "nein")

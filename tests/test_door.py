@@ -46,7 +46,7 @@ class World:
 
     def ask(self, text: str = "Mika hat morgen Schwimmen", run: str = "verstehen", **more: Any) -> Any:
         today = self.fixed or self.day
-        value = filtered(text, today=today, run="verstehen" if run == "probe" else run, **more)
+        value = filtered(text, today=today, run=claude.RUN_SETTINGS[run].filtered_as, **more)
         return ask(self.door, run, value, today)  # type: ignore[arg-type]
 
 
@@ -345,7 +345,7 @@ def test_t20_an_unknown_run_is_an_error_without_its_name(run: Any, world: World)
 
 
 def test_t20_the_caller_hands_in_no_name_no_word_and_no_text(world: World) -> None:
-    assert list(inspect.signature(ask).parameters) == ["door", "run", "filtered", "today"]
+    assert list(inspect.signature(ask).parameters) == ["door", "run", "filtered", "today", "within"]
     assert list(inspect.signature(request_bytes).parameters) == ["run", "filtered", "today"]
     with pytest.raises(TypeError, match="^a door is needed$"):
         ask(world.transport, "verstehen", filtered("Mika"), TODAY)  # type: ignore[arg-type]
@@ -418,6 +418,7 @@ def test_t27_a_changed_fixed_part_is_stopped_by_the_last_check(
 
 GOLD = {
     "verstehen": ("low", 4096),
+    "zuordnen": ("low", 4096),
     "durchdenken": ("medium", 16000),
     "wochenausblick": ("high", 16000),
     "vorbereiten": ("medium", 16000),
@@ -460,6 +461,7 @@ def test_t23_the_whole_request_of_every_run(world: World) -> None:
 def test_the_deadlines_are_those_of_the_plan(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     assert {run: s.seconds for run, s in claude.RUN_SETTINGS.items()} == {
         "verstehen": 20.0,
+        "zuordnen": 20.0,
         "durchdenken": 30.0,
         "wochenausblick": 30.0,
         "vorbereiten": 30.0,
@@ -494,7 +496,7 @@ def test_a_changed_text_in_one_run_leaves_the_other_runs_as_they_are(monkeypatch
     changed = claude.RUN_SETTINGS["verstehen"]._replace(system="Etwas anderes.")
     monkeypatch.setattr(claude, "RUN_SETTINGS", dict(claude.RUN_SETTINGS) | {"verstehen": changed})
     after = hashes()
-    assert len(set(before.values())) == 6 and [run for run in before if before[run] != after[run]] == ["verstehen"]
+    assert len(set(before.values())) == 7 and [run for run in before if before[run] != after[run]] == ["verstehen"]
 
 
 # ---- W10: the retry sends the same filtered bytes --------------------------------------------------------------------
@@ -866,7 +868,7 @@ def test_v2c_the_bytes_are_those_of_the_normal_door_on_that_day(run: str, day: d
             world.day = real
             assert isinstance(world.ask(text, run), Answer)
             sent += [r[2] for r in world.factory.requests]
-    value = filtered(text, today=day, run="verstehen" if run == "probe" else run)
+    value = filtered(text, today=day, run=claude.RUN_SETTINGS[run].filtered_as)
     built = request_bytes(run, value, day)  # type: ignore[arg-type]
     assert sent == [built, built]
 
@@ -893,7 +895,7 @@ def test_v2c_the_requests_are_counted_by_the_real_day(measuring: World) -> None:
 def test_v2c_the_last_check_judges_dates_from_the_fixed_day(measuring: World) -> None:
     near = filtered("Kuchen am 12.5.2032", today=FIXED)
     body = request_bytes("verstehen", near, FIXED)  # type: ignore[arg-type]
-    near_today = claude._is_safe_text("Kuchen am 12.5.2032", None, None, frozenset(), TODAY)
+    near_today = claude._is_safe_text("Kuchen am 12.5.2032", None, None, frozenset(), TODAY, privacy._Index(()))
     assert not near_today  # the year alone is too far from the real day
     assert isinstance(ask(measuring.door, "verstehen", near, FIXED), Answer)  # type: ignore[arg-type]
     past = filtered("Kuchen am 12.5.2027", today=TODAY)  # good on the real day, long past on the fixed one

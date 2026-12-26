@@ -148,8 +148,8 @@ def _is_noun(word: str) -> bool:
     """Only a noun, or a long word that ends with one ("Laternenbasteln")."""
     known, noun = words.load().known, word[:1].upper() + word[1:].lower()
     if noun in known:
-        return word.lower() not in known
-    if len(word) < 7 or word.lower() in known or words.is_listed(word):
+        return not words.is_small_word(word)
+    if len(word) < 7 or words.is_small_word(word) or words.is_listed(word):
         return False
     return any(word[n:].capitalize() in known for n in range(3, len(word) - 3))
 

@@ -7,8 +7,9 @@ bestellt", "Kostüm hab ich", "Jonas macht die Einladungen", and what "erledigt"
 - Everything is read as the parent who writes. What is private to the other one is not there for it: no count, no
   choice and no "not found" may tell of it, so moss says nothing at all if it finds nothing.
 - One message is one transaction, and `zurück` takes all of it back.
-- The sentence is read here by its words, `matching` compares it with what is stored. Nothing goes to Claude, and what
-  Claude has understood (`handle`) is always asked.
+- The sentence is read here by its words, `matching` compares it with what is stored. Only if that finds nothing, and
+  Claude could not name it either, the filtered list of what is open goes to Claude (`unclear`). What Claude has
+  understood is always asked.
 """
 
 import re
@@ -31,13 +32,16 @@ from moss import (
     chat_forms,
     chat_plans,
     confirm,
+    family,
     keep,
     late,
     matching,
     memory,
     parse,
+    privacy,
     receipt,
     state,
+    thinking,
     words,
 )
 from moss.agenda import Item
@@ -69,6 +73,8 @@ ONLY_YES_TEXT: Final = "Soll ich, dann schreib ja, sonst nein."
 TOO_MANY_TEXT: Final = "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
 YES_NO: Final = "ja oder nein"
 ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
+THEN_ONCE_MORE_TEXT: Final = "Das schreib mir bitte danach noch einmal allein: {pieces}"  # below a question
+NOT_READ_TEXT: Final = "Einen Teil habe ich nicht verstanden. Schreib ihn mir bitte danach noch einmal allein."
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
 CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
 
@@ -1052,8 +1058,11 @@ class _Desk:
         if form == "take":
             return f"Übernimmst du {name}? {YES_NO}"
         if form == "later" and option.due_on is not None:
+            at = "" if option.at is None else f" um {option.at:%H:%M} Uhr"
             hint = " ".join(["", *self._after(thing.number, option.due_on)]) if is_step else ""
-            return f"Soll ich {name} auf {day_words(option.due_on, self.today)} verschieben?{hint} {YES_NO}"
+            return f"Soll ich {name} auf {day_words(option.due_on, self.today)}{at} verschieben?{hint} {YES_NO}"
+        if option.action == "wait" and form == "ordered" and option.due_on is not None:
+            return f"Ist {name} bestellt? Dann frage ich erst am {day_words(option.due_on, self.today)} nach. {YES_NO}"
         if option.action == "wait":
             return f"Wartest du bei {name} noch auf etwas? {YES_NO}"
         if thing.kind == "stock":
@@ -1092,7 +1101,7 @@ class _Desk:
         if piece.form == "drop":
             if "mehr" not in (keys := _keys(piece.text)) and any(word.startswith("brauch") for word in keys):
                 return _Result(piece.text, lines=(self._not_ordered(piece, stock),))
-            text = f"Soll ich den Vorrat {name} ganz vergessen? {YES_NO}"
+            text = f"Soll ich den Vorrat {name} ganz vergessen? Zurückholen kann ich ihn dann nicht. {YES_NO}"
             return _Result(piece.text, ask=self._choice([Option("forget", entry_id=stock.number)], text))
         return None if piece.form == "over" else self._ask_to_remind(piece, f"{stock.text} bestellen", None)
 
@@ -1357,15 +1366,16 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
                 in_doubt = True
             if _is_matter(piece.text, said):
                 lost.append(replace(piece, is_lost=True))
-    return [*kept, *lost] if kept else []
+    return [*kept, *lost]
 
 
 def _is_matter(text: str, said: matching.Said) -> bool:
     """Is this part about something of its own ("morgen um 9 ist Friseur"), and no more about the part before it ("aber
-    zu klein")? A thing, a day or a question."""
+    zu klein")? A thing, a day, a question or an appointment."""
+    if chat_dates.said(text) is not None:
+        return True
     try:
-        known = words.load().known
-        has_noun = any(w.lower() not in known for w in said.things)  # an unknown word may be a name or an illness
+        has_noun = any(not words.is_small_word(w) for w in said.things)  # an unknown word may be a name or an illness
     except words.WordListError:
         has_noun = bool(said.things)
     has_day = _WHEN.search(text) is not None and not {*_keys(_WHEN.sub(" ", text))} <= _BESIDE_DAY
@@ -1450,18 +1460,43 @@ def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
             asked = [one for one in ours if one.ask is not None]
             again = [one.word for one in asked[1:]]
             # what moss did not read must not get lost, and must not look as if it were done too
-            again += [
-                p.text for p, one in results if one is None and (p.is_lost or matching.read(p.rest, desk.people).things)
-            ]
+            again += [p.text for p, one in results if one is None and _is_matter_of_its_own(desk, p)]
             lines = [*changed, *told, *([BACK_HINT] if changed else [])]
-            if again:
-                lines.append(ONCE_MORE_TEXT.format(pieces=", ".join(map(quote, again))))
+            is_asked = bool(asked) and asked[0].ask is not None
             if asked and asked[0].ask is not None:
                 lines.append(asked[0].ask())
                 chat_plans.end_talk(desk.me)
+            if again:
+                more = THEN_ONCE_MORE_TEXT if is_asked else ONCE_MORE_TEXT
+                lines.append(more.format(pieces=", ".join(map(quote, again))))
             return "\n".join(lines)
     except _Failed:
         return ENTRY_FAILED_TEXT
+
+
+def _is_matter_of_its_own(desk: _Desk, piece: _Piece) -> bool:
+    return piece.is_lost or bool(matching.read(piece.rest, desk.people).things)
+
+
+def _left_out(desk: _Desk, text: str, heard: Iterable[str | None]) -> list[str]:
+    """The matters of a message that none of these parts, which Claude has copied from it, is about."""
+    parts = [_keys(one) for one in heard if one]
+
+    def is_heard(piece: _Piece) -> bool:
+        said = _keys(piece.text)
+        if any(_stands_in(one, said) for one in parts):
+            return True
+        # Claude may have copied the whole message as one part: that does not say it has read an appointment in it
+        is_apart = piece.is_lost or _WHEN.search(piece.text) is not None or chat_dates.said(piece.text) is not None
+        if is_apart and _stands_in(said, _keys(text)):
+            return False
+        return any({*said} <= {*one} for one in parts)  # "Kostüm sind fertig" of "Kostüm und Kuchen sind fertig"
+
+    return [one.text for one in _pieces(desk, text) if _is_matter_of_its_own(desk, one) and not is_heard(one)]
+
+
+def _stands_in(some: Sequence[str], words: Sequence[str]) -> bool:
+    return f" {' '.join(some)} " in f" {' '.join(words)} "
 
 
 _JOINTS: Final = re.compile(r"\s*(?:[,;]|(?<!\d)[.!]|\bund\b)(?:\s+und\b)?\s+", re.IGNORECASE)
@@ -1488,7 +1523,7 @@ def _with_appointment(desk: _Desk, text: str) -> str | None:
             except _Failed:
                 continue
             if is_asked:
-                return f"{ONCE_MORE_TEXT.format(pieces=quote(appointment))}\n{done}"
+                return f"{done}\n{THEN_ONCE_MORE_TEXT.format(pieces=quote(appointment))}"
             if BACK_HINT in said:  # once is enough
                 done = done.removesuffix(BACK_HINT).rstrip()
             if BACK_HINT in f"{done}{said}":  # one half has changed something
@@ -1926,6 +1961,12 @@ def answer(
                 if matching.is_same_thing(stock.text, alarm.text, desk.people):
                     if receipt.settle(conn, member_id, "done", now, only=alarm.number).outcome == "done":
                         lines.insert(1, f"Erledigt: {alarm.name}.")
+    done = {one.option.step_id for one in answered.chosen if (one.outcome, one.option.action) == ("done", "done")}
+    for alarm in [one for one in desk.open_things if one.kind == "alarm"] if done else []:
+        if any(matching.is_same_thing(before[n].text, alarm.text, desk.people) for n in done if n in before):
+            settled = receipt.settle(conn, member_id, "done", now, only=alarm.number)
+            if settled.outcome == "done" and not alarm.is_sent:
+                lines.insert(1, desk._falls_away(alarm))
     if is_told:
         lines.insert(max(len(lines) - 1, 1), desk._reads())
     return "\n".join(lines)
@@ -2086,7 +2127,8 @@ def handle(
     if form == "later" and (piece.when is None or piece.when.day is None):
         return None
     hits = [one for one in desk.look(piece, desk.open_things) if one.hit.where != "title" and not one.hit.left]
-    return _say(desk, _of(desk, piece, [one.things[0] for one in hits])) if hits else None
+    result = _of(desk, piece, [one.things[0] for one in hits]) if hits else None
+    return None if result is None else _with_the_rest(desk, result, _left_out(desk, text, (wish.text, wish.when)))
 
 
 def unclear(
@@ -2095,11 +2137,233 @@ def unclear(
     text: str,
     now: int,
     engine: brain.Engine | None,
-    understood: brain.Understood,
+    understood: brain.Understanding,
 ) -> str | None:
     """After the run "verstehen": for one of the four intents that `handle` left alone, and for what nobody
-    understood."""
+    understood. Claude gets the message once more, beside what is open for this parent, and says what it is about.
+
+    None if that helps nothing: then the parent gets the same answer as without it. Nothing changes without a yes.
+    """
+    looked = None if engine is None else look_again(conn, member_id, text, now, engine, understood)
+    if looked is None:
+        return None
+    found, things = looked
+    desk = _Desk(conn, member_id, int(found.now.timestamp()))
+    return _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
+
+
+def look_again(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine,
+    understood: brain.Understanding,
+) -> tuple[brain.Assigned, tuple[_Thing, ...]] | None:
+    """What Claude says about the message beside the list, and the things its places count. The measurement of the
+    release (`scripts/assign_case.py`) asks here too."""
+    if not brain.may_assign(understood, engine) or _is_letter(text) or _is_a_number(text):
+        return None
+    try:
+        things, names, listed, hidden = for_claude(conn, member_id, now)
+    except ValueError, TypeError, brain.Damaged:  # a damaged row, or a damaged list of the family (`_names`)
+        return None
+    found = brain.assign(text, listed, hidden, understood, engine, lambda: names)
+    return None if found is None else (found, things)
+
+
+type _Family = tuple[Sequence[privacy.Name], Sequence[str]]
+
+
+def for_claude(
+    conn: sqlite3.Connection, member_id: int, now: int
+) -> tuple[tuple[_Thing, ...], _Family, list[brain.Listed], tuple[privacy.Hidden, ...]]:
+    """All that decides what the list tells, in one place: the things Claude may know of, the family, an entry for each
+    of the things in the same order, and what stays hidden. A release is bound to what comes out (`assign_probe`)."""
+    things = _Desk(conn, member_id, now).open_things
+    names = _names(conn, member_id)
+    listed = _listed(conn, member_id, now, things, names[0])
+    hidden = _hidden(conn, member_id, now, things)
+    return tuple(thing for thing, _ in listed), names, [entry for _, entry in listed], hidden
+
+
+def _names(conn: sqlite3.Connection, member_id: int) -> _Family:
+    try:
+        return family.for_filter(conn, member_id)
+    except family.Damaged:
+        raise brain.Damaged from None
+
+
+def _is_a_number(text: str) -> bool:
+    """ "1", "die 2": an answer to a list that is not open any more. Beside a new list it would mean its entry."""
+    return re.search(r"\d", text) is not None and re.search(r"[^\W\d_]{4,}", text) is None
+
+
+def _hidden(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing]) -> tuple[privacy.Hidden, ...]:
+    """What no text of the request may tell: what was hidden when a plan was made, and the day of every birthday, in the
+    calendar, a plan, a step or a reminder. Else the day of another thing on it would tell it."""
+    hidden = {one for some in memory.hidden_values(conn, member_id).values() for one in some}
+    days = thinking.birthday_days(conn, member_id, thinking.shared_calendar(conn, _day_of(now)), now)
+    for one in things:  # a rhythm too: that of yesterday still stands in the list, and `birthday_days` begins today
+        if one.kind in ("alarm", "rhythm") and thinking.is_birthday(one.text) and not thinking.is_errand(one.text):
+            days.append((one.text, one.day, None))
+    hidden |= {("DATUM", f"{day.day}.{day.month}.") for _, *both in days for day in both if day is not None}
+    return tuple(sorted(hidden))
+
+
+_COUNT: Final = r"(?:\d{1,3}|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|\w*zehn|elf|zwölf|\w*[zß]ig|hundert)"
+_AGE: Final = re.compile(
+    rf"(?i:{_COUNT}[ -]?jährig|\b(?:ist|sind) (?:(?:jetzt|nun|bald|dann|schon|fast) )*(?!ein\b){_COUNT}\b)(?! [A-ZÄÖÜ])"
+)
+_FOR_AGE: Final = re.compile(r"\b(?i:zum|nach dem|vor dem) (\d{1,3}\.|\w+) von [A-ZÄÖÜ]")  # "Torte zum 6. von Mika"
+
+
+def _tells_an_age(text: str) -> bool:
+    """Stricter than for the runs that think, which need the day of a "Kurs für 5-jährige"."""
+    counted = [found[1] for found in _FOR_AGE.finditer(text)]
+    is_for_age = any(one.endswith(".") or parse.is_ordinal(one) for one in counted)
+    return is_for_age or thinking.tells_an_age(text) or _AGE.search(text) is not None
+
+
+def _listed(
+    conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing], names: Sequence[privacy.Name]
+) -> list[tuple[_Thing, brain.Listed]]:
+    """What Claude may read of these things, each beside it, before the filter: no amount, no reason for
+    waiting, no private plan, no age, and of a present not who takes care of it."""
+    desk = _Desk(conn, member_id, now)
+    last = receipt.last_text(conn, member_id, now, unasked=True)
+    waiting = {(one.kind, one.number) for one in _waiting(desk, last)}
+    reader = thinking.Reader(names)
+    found = []
+    for one in things:
+        entry = None if one.kind == "alarm" else memory.entry(conn, member_id, one.plan or one.number)
+        if (one.kind != "alarm" and entry is None) or _tells_an_age(one.text):
+            continue
+        named = ""
+        if last is not None and (one.kind, one.number) in waiting:
+            is_last = last.number == one.number if last.is_alarm or last.kind == "rhythm" else one.kind == "step"
+            at = datetime.fromtimestamp(last.at, TZ)
+            named = f"zuletzt genannt um {at:%H:%M} Uhr" if is_last and at.date() == desk.today else "zuletzt genannt"
+        state_of, who, span = "", "", None
+        if one.kind == "step" and entry is not None and isinstance(entry.content, Plan):
+            state_of = "wartet" if one.is_waiting else "überfällig" if one.day < desk.today else "offen"
+            span = (entry.content.target_on, entry.content.end_on or entry.content.target_on)
+            if not thinking.is_about_a_present(reader.read(one.title, one.text, strict=True)):
+                who = _who_has(desk, one)
+        told = brain.Listed(
+            one.kind,
+            one.text,
+            None if one.kind == "stock" else one.day,
+            "" if _tells_an_age(one.title) else one.title,
+            span,
+            state_of,
+            named,
+            who,
+            entry is not None and entry.private,
+            entry is not None and entry.health,
+        )
+        found.append((one, told))
+    return found
+
+
+def _who_has(desk: _Desk, step: _Thing) -> str:
+    if step.is_open:
+        return "von niemandem übernommen"
+    if step.owner is None:
+        return "von beiden Eltern übernommen"
+    if step.owner == desk.me:
+        return "übernommen von dir"
+    return f"übernommen von {desk.other_name}" if desk.other_keys else "vom anderen Elternteil übernommen"
+
+
+_BY_ART: Final[dict[str, Form]] = {
+    "erledigt": "done",
+    "bestellt": "ordered",
+    "aufgefüllt": "there",
+    "aufgebraucht": "used",
+    "später": "later",
+    "andere zeit": "later",
+    "übernehmen": "take",
+    "abgeben": "give",
+    "wartet": "asked",
+    "fällt weg": "drop",
+    "fällt aus": "drop",
+}
+_WHICH: Final[dict[Form, str]] = {
+    "done": "Was davon ist erledigt?",
+    "ordered": "Was davon ist bestellt?",
+    "there": "Was davon ist wieder da?",
+    "used": "Was davon ist aufgebraucht?",
+    "later": "Was davon soll ich verschieben?",
+    "take": "Was davon übernimmst du?",
+    "give": "Was davon gibst du ab?",
+    "asked": "Worauf wartest du noch?",
+    "drop": "Was davon fällt weg?",
+}
+
+
+def _asked_about(desk: _Desk, text: str, parts: Sequence[tuple[brain.Part, Sequence[_Thing]]]) -> str | None:
+    """The question about the first part that is about something stored. The others are named, so that none is lost,
+    and so is what Claude has left out or taken for a greeting."""
+    parts = [(part, things) for part, things in parts if part.art != "nichts"]
+    for n, (part, things) in enumerate(parts):
+        result = _meant(desk, part, things) if things else None
+        if result is None:
+            continue
+        others = [one.text for one, _ in (*parts[:n], *parts[n + 1 :])]
+        left_out = _left_out(desk, text, [said for one, _ in parts for said in (one.text, one.when)])
+        named = [*filter(None, others), *left_out]
+        return _with_the_rest(desk, result, named, is_all=others.count("") <= len(left_out))
     return None
+
+
+def _with_the_rest(desk: _Desk, result: _Result, rest: Sequence[str], *, is_all: bool = True) -> str | None:
+    """The answer, and below it the parts of the message that it is not about. `is_all`: moss can name each of them."""
+    more = THEN_ONCE_MORE_TEXT if result.ask is not None else ONCE_MORE_TEXT
+    named = more.format(pieces=", ".join(map(quote, rest))) if rest else None
+    lines = [_say(desk, result), named, None if is_all else NOT_READ_TEXT]
+    return "\n".join(line for line in lines if line is not None)
+
+
+def _meant(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> _Result | None:
+    """The question for one part, never something done at once. Whether only one thing can be meant is counted here, not
+    by Claude: another one with the same matter is named beside it. The day is read from the parent's own words."""
+    form = _BY_ART[part.art]
+    if form == "give" and part.who == brain.WHO[2]:
+        return None  # somebody else, and moss knows only the two of you
+    wanted = {(one.kind, one.number) for one in things}
+    found = [one for one in desk.open_things if (one.kind, one.number) in wanted]
+    if not found:  # done while Claude was reading
+        names = [one.name for one in desk.done_things if (one.kind, one.number) in wanted]
+        text = f"{' und '.join(names)} {'ist' if len(names) == 1 else 'sind'} schon erledigt."
+        return _Result("", lines=(text,)) if names else None
+    if form == "asked":  # only a step can wait, a reminder comes later
+        steps = [one for one in found if one.kind == "step"]
+        found, form = (steps, form) if steps else (found, "later")
+    same = []
+    if len(found) == 1:
+        [only] = found
+        same = [
+            one for one in desk.open_things if one != only and matching.is_same_thing(one.text, only.text, desk.people)
+        ]
+        found += [one for one in same if one.kind == only.kind]
+    when = _WHEN.search(part.when or "")
+    piece = _Piece(
+        "", "", form, when=None if when is None else _when(when, desk.now), is_loose=True, waits=form == "asked"
+    )
+    if form == "used":
+        options = [(one, Option("stock", entry_id=one.number, state=3)) for one in found]
+        if len(options) == 1:
+            return _Result("", ask=desk._choice([options[0][1]], f"Ist {found[0].name} aufgebraucht? {YES_NO}"))
+        if len(options) > confirm.MOST_OPTIONS:
+            return _Result("", lines=(TOO_MANY_TEXT,))
+        return _Result("", ask=desk._choice([o for _, o in options], _list(_WHICH[form], options, desk.today)))
+    if len(found) > 1:
+        return desk._several(piece, found, _WHICH[form])
+    if form in _REPORTS:  # a yes to the step or the stock settles the reminder about the same too, not vice versa
+        steps = [one for one in same if one.kind == "step"]
+        found = [*(steps if len(steps) == 1 else ()), *found, *(one for one in same if one.kind == "stock")]
+    return desk._ask_one(piece, found, False)
 
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:

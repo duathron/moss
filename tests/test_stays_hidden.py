@@ -143,7 +143,7 @@ def test_a_hidden_day_that_is_the_day_of_the_plan(conn: sqlite3.Connection, aske
     assert number is not None
     assert ("DATUM", "20.2.") in memory.hidden_values(conn, SHARED)[number]
     text = again(conn, asked, add(conn, plan("Zoo", target_on=date(2027, 3, 6))))
-    assert "20.02." not in text and "Theater" in text and "Wochen" not in text
+    assert "20.02." not in text and "Theater, in etwa 5 Wochen\nSchritt: Karten holen, offen\n" in text
     assert "DATUM_1" in prepared(conn, asked, number, "Schreib eine Karte")
 
 
@@ -219,7 +219,7 @@ def test_no_old_step_moves_when_the_plan_is_thought_through_again(
     asked.answers.append(reply)
     result = thinking.refine(conn, DOOR, number, ["Karla mag Schokolade"], (), asked_by=M1, now=NOW)
     told = "\n".join(asked.sent[-1].texts)
-    assert "Aufbauen, in etwa 5 Wochen" in told and "Samstag, DATUM" not in told
+    assert "Einladen, offen\n" in told and "Aufbauen, offen\n" in told  # their days would tell the target
     assert result.number is not None
     now = {s.text: s.due_on for s in content(conn, result.number).steps}
     assert now == old | {"Torte": date(2027, 2, 13)}
@@ -506,7 +506,7 @@ def piece(text: str, *hidden: tuple[str, str], own: tuple[str, ...] = ()) -> Pie
 
 
 def test_hidden_wins_over_claudes_own_word() -> None:
-    sent = outgoing(piece("Bastelmaterial besorgen", ("UNBEKANNT", "Bastelmaterial"), own=("bastelmaterial",)))
+    sent = outgoing(piece("Bastelkrempel besorgen", ("UNBEKANNT", "Bastelkrempel"), own=("bastelkrempel",)))
     assert sent.texts == ("UNBEKANNT_1 besorgen",) and sent.own == ((),)
 
 
@@ -617,7 +617,7 @@ def test_moss_does_not_ask_about_it(conn: sqlite3.Connection) -> None:
     from moss import family
 
     assert family.askable(conn, M1, "Fibersaft holen") == ()
-    assert family.askable(conn, M1, "Bastelmaterial holen") == ("Bastelmaterial",)
+    assert family.askable(conn, M1, "Bastelkrempel holen") == ("Bastelkrempel",)
 
 
 @pytest.mark.parametrize(
@@ -809,8 +809,12 @@ def test_some_things_stay_harmless_beside_a_person() -> None:
         "Opa will das Pflaster in der Einfahrt verlegen",
         "Papa ist bei der Kontrolle der Heizung da",
         "Papa kauft den Verbandskasten für das Auto",
+        "Das Auto muss zur Hauptuntersuchung",
+        "Hauptuntersuchung beim TÜV",
     ):
         assert not privacy.is_health(text, [LENA]), text
+    for text in ("Hauptuntersuchung", "Lena mit dem Auto zur Hauptuntersuchung", "Auto zur Untersuchung"):
+        assert privacy.is_health(text, [LENA]), text
 
 
 def test_an_everyday_word_is_no_name_with_an_ending() -> None:
@@ -866,7 +870,10 @@ def test_what_the_filter_lets_out_passes_the_last_door(form: str) -> None:
             "durchdenken", [piece(text)], names=listed, plain_words=(), asked_by=None, today=TODAY, birthday=None
         )
         assert isinstance(sent, Filtered) and "_1" in sent.texts[0], name
-        assert claude._is_safe_text(sent.texts[0], pattern, None, frozenset(), TODAY), (name, sent.texts[0])
+        assert claude._is_safe_text(sent.texts[0], pattern, None, frozenset(), TODAY, privacy._Index(listed)), (
+            name,
+            sent.texts[0],
+        )
 
 
 def test_every_part_that_may_be_a_surname_is_one() -> None:

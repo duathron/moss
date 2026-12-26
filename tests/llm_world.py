@@ -110,6 +110,10 @@ class ScriptedClaude:
         return item if isinstance(item, Failed) else Answer(answer_text(item), 1, 1)
 
 
+# The second look at a message (part W8-5) that finds nothing: the parent gets the answer of the first one.
+NO_MATCH = '{"teile": []}'
+
+
 def answer_text(item: Reading | str) -> str:
     """The JSON Claude would write for a reading."""
     if isinstance(item, str):
@@ -152,6 +156,7 @@ def make_engine(
     transport: ScriptedClaude,
     *,
     released: bool = True,
+    assigns: bool | None = None,
     say: Callable[[str], None] | None = None,
     mono: FakeClock | None = None,
     wall_start: datetime = WALL_START,
@@ -168,7 +173,8 @@ def make_engine(
 
     health = Health(mono, record)
     door = door_for(transport, mono, lambda: wall().astimezone(TZ).date())
-    return EngineWorld(Engine(door, released, health, wall), health, mono, wall, transport, said)
+    engine = Engine(door, released, health, wall, released if assigns is None else assigns)
+    return EngineWorld(engine, health, mono, wall, transport, said)
 
 
 def filtered(message: str, names: Sequence[Name] = (), now: datetime = WALL_START) -> Filtered:

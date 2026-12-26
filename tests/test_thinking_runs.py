@@ -247,10 +247,10 @@ def test_f35_a_hidden_deadline_stays_one_or_is_told_as_missing(conn: sqlite3.Con
 
 def test_a_missing_day_takes_the_place_of_the_last_question_of_claude(conn: sqlite3.Connection, fake: Fake) -> None:
     fake.answers = [answer(fragen=[question(f"Frage {n}?") for n in range(15)])]
-    result = think(conn, order("Theater, Karten bis 28.1. abholen"))
+    result = think(conn, order("Theater, Karten am 25.1., 26.1., 27.1., 28.1., 29.1. oder 30.1. abholen"))
     questions = content(conn, result.number).questions
-    assert len(questions) == 15 and questions[-2] == "Frage 13?" and "28.01.2027" in questions[-1]
-    assert result.dropped_questions == 1
+    assert len(questions) == 15 and questions[8] == "Frage 8?" and "25.01.2027" in questions[9]
+    assert result.dropped_questions == 6
 
 
 # ---- F9, F11, F33: what the run knows --------------------------------------------------------------------------------
@@ -1564,12 +1564,29 @@ def text_fields(schema: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]
 THINK_FIELDS = text_fields(durchdenken.SCHEMA)
 
 
-WEEK_FIELDS = text_fields(wochenausblick.SCHEMA)
+WEEK_FIELDS = [path for path in text_fields(wochenausblick.SCHEMA) if path[0] == "ideen"]
 TOO_LONG = ". Bald ist es so weit" * 40  # longer than any text that is stored
 
 
 def test_the_free_texts_of_the_schemas_are_found() -> None:
     assert [path[2] for path in WEEK_FIELDS] == ["titel", "anlass", "warum_jetzt"]
+    rest = [path for path in text_fields(wochenausblick.SCHEMA) if path not in WEEK_FIELDS]
+    assert [path[::2] for path in rest] == [("zusammenhaenge", "text"), ("zusammenhaenge", "frage")]
+    good = {"text": "Turnen passt.", "frage": "Wer geht?", "nummern": [1, 2], "geschenk_fuer": "kein Geschenk"}
+    for *_, name in rest:  # each of them is judged
+        for text, stays in (
+            ("Passt das?", True),
+            ("Geschenk für Erika?", False),
+            ("Passt das" + TOO_LONG + "?", False),
+        ):
+            back = {"zusammenhaenge": [good | {name: text}]}
+            assert bool(thinking.read_connections(back, {1: "Turnen", 2: "Zoo"}, NAMES, TODAY)) is stays, (name, text)
+    dated = {1: "Turnen, Donnerstag, 04.02.2027", 2: "Zoo, Freitag, 05.02.2027"}
+    for text, stays in (("Am Freitag, 05.02., ist Zoo.", True), ("Am Freitag, 04.02., ist Turnen.", False)):
+        back = {"zusammenhaenge": [good | {"text": text}]}  # both weekdays are there, but each has its own date
+        assert bool(thinking.read_connections(back, dated, NAMES, TODAY)) is stays, text
+    many = {"zusammenhaenge": [good | {"text": f"{word} passt."} for word in ("Eins", "Turnen", "Zoo", "Alles")]}
+    assert len(thinking.read_connections(many, {1: "Turnen", 2: "Zoo"}, NAMES, TODAY)) == thinking.MAX_CONNECTIONS
     assert (
         len(THINK_FIELDS) == 5 and ("warum_jetzt", "text") in THINK_FIELDS and ("schritte", 0, "text") in THINK_FIELDS
     )
@@ -1636,9 +1653,9 @@ def test_f22_a_reason_that_is_too_long_is_judged_and_then_left_out() -> None:
 @pytest.mark.parametrize(
     ("first", "last", "text"),
     [
-        (-2, 0, "heute"),
+        (-2, 0, "läuft gerade"),
         (-3, -1, ""),
-        (-1, 3, "noch 3 Tage"),
+        (-1, 3, "läuft gerade"),
         (36, 38, "in etwa 5 Wochen, 3 Tage lang"),
     ],
 )
@@ -1652,7 +1669,8 @@ def test_f34_a_series_is_told_in_one_line(conn: sqlite3.Connection, fake: Fake) 
     mixed = [date(2027, 2, 1) + timedelta(days=n) for n in (0, 2, 7, 9, 14, 16)]  # Mondays and Wednesdays
     weekly = [date(2027, 2, 2) + timedelta(days=7 * n) for n in range(4)]
     # the first of these Saturdays is the birthday of Erna
-    days = {"Basteln": saturdays, "Schwimmen": mixed, "Turnen": weekly, "Geburtstag": weekly}
+    fridays = [day + timedelta(days=3) for day in weekly]  # none of the others: a birthday hides its day for all
+    days = {"Basteln": saturdays, "Schwimmen": mixed, "Turnen": weekly, "Geburtstag": fridays}
     fake.answers = [answer()]
     think(conn, calendar=[CalendarEntry(day, None, title) for title, some in days.items() for day in some])
     lines = {t for t in fake.sent[-1].texts if t.startswith(thinking.OTHER_EVENT)}
@@ -1770,7 +1788,7 @@ def test_f34_a_day_the_filter_hides(conn: sqlite3.Connection) -> None:
     ):
         assert here.dated("X", title, day(13), last) == want
     assert here.dated("X", "Besuch bei Oma Erna", day(11), day(13)) == "X: Besuch bei Oma Erna"
-    assert here.dated("X", "Feier", day(11), day(13)) == "X: Feier, in 27 bis 29 Tagen"
+    assert here.dated("X", "Feier", day(11), day(13)) == "X: Feier, in etwa 4 Wochen, 3 Tage lang"
     assert here.dated("X", "Feier", day(13), beside="Mit Erna") == "X: Feier"
     for first, last, end in (
         (13, None, "13.02.2027"),
@@ -1834,10 +1852,10 @@ def test_f33_how_the_other_plans_are_told(conn: sqlite3.Connection, fake: Fake) 
     texts = fake.sent[-1].texts
     assert texts[texts.index("Geplant: Umzug, Samstag, 20.02.2027") :] == (
         "Geplant: Umzug, Samstag, 20.02.2027",
-        "Schritt: Sache 1, offen",
+        "Schritt: Sache 1, offen, noch von niemandem übernommen, fällig am Montag, 01.02.2027",
         "Schritt: Sache 2, erledigt",
         "Vorgeschlagen: Ausflug, Sonntag, 21.02.2027 bis Montag, 22.02.2027",
-        "Schritt: Sache 1, offen",
+        "Schritt: Sache 1, offen, fällig am Montag, 01.02.2027",
         "Erledigt: Basteln, Samstag, 20.02.2027",
         "Notiz vom letzten Jahr:",
         "Früher anfangen.",

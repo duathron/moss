@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from release_world import valid_artifact
+from release_world import assign_part, valid_artifact
 
-from moss import access, brain, claude, release
+from moss import access, assign_probe, brain, claude, release
 
 LIVE = release.src_sha256()
 
@@ -67,11 +67,13 @@ def test_the_release_counts_only_for_modules_that_were_loaded_without_the_cache(
 ) -> None:
     path = tmp_path / ".config" / "moss" / "claude-release.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(valid_artifact(prompt_hash=brain.request_hash())))
+    good = valid_artifact(prompt_hash=brain.request_hash(), zuordnen=assign_part(household=assign_probe.request_hash()))
+    path.write_text(json.dumps(good))
     path.chmod(0o600)
     monkeypatch.setattr(access, "sys", modules())
     engine, said = engine_of(tmp_path, monkeypatch)
     assert engine is not None and engine.released is True and said == ["moss: claude off until restart: key"]
+    assert engine.assigns is True
     old = [SimpleNamespace(cached=cached) for cached in (None, "/moss/__pycache__/x.pyc", "/dev/nullx/x.pyc")]
     for spec in (None, *old):
         monkeypatch.setattr(access, "sys", modules(**{"moss.parse": spec}))
@@ -90,6 +92,23 @@ def test_without_the_same_hash_from_before_the_loading_there_is_no_release(
     assert engine_of(tmp_path, monkeypatch, early)[0].released is False  # type: ignore[union-attr]
 
 
+def test_only_a_measured_second_look_with_this_very_list_is_switched_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> str:
+        raise ValueError("geheim")
+
+    monkeypatch.setattr(access, "sys", modules())
+    monkeypatch.setattr(release, "read_artifact", lambda path, private: b"")
+    for measured, now, assigns in ((None, "h", False), ("old", "h", False), ("h", broken, False), ("h", "h", True)):
+        found = release.Release("m", "p", "s", "synthetic", 142, measured)
+        monkeypatch.setattr(release, "check", lambda *a, found=found: found)
+        monkeypatch.setattr(assign_probe, "request_hash", now if callable(now) else lambda now=now: now)
+        engine, said = engine_of(tmp_path, monkeypatch)
+        assert engine is not None and (engine.released, engine.assigns) == (True, assigns)
+        assert (access.NO_ASSIGNING in said) is not assigns and "geheim" not in " ".join(said)
+
+
 def test_the_fixed_lines_carry_nothing_but_words() -> None:
-    for line in (access.NO_RELEASE, access.NO_DOOR):
+    for line in (access.NO_RELEASE, access.NO_ASSIGNING, access.NO_DOOR):
         assert line.startswith("moss: Claude ") and not set(line[5:]) & set("0123456789/_~{}:")

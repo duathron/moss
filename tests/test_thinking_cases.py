@@ -17,7 +17,7 @@ LABELS = {
     name: value
     for name, value in vars(thinking).items()
     if name.isupper() and name[0] != "_" and isinstance(value, str)
-    if name not in ("NOT_PLANNED", "UNUSABLE")  # the first begins a question, the second is a cause
+    if name not in ("NOT_PLANNED", "UNUSABLE", "NO_TITLE")  # begins a question, is a cause, never leaves
 }
 # which labels the instruction of a run has to explain
 EXPLAINED = {
@@ -33,6 +33,9 @@ EXPLAINED = {
         "DONE",
         "REJECTED",
         "STEP",
+        "ROUTINE",
+        "AWAY",
+        "CLOSED",
     },
     "vorbereiten": {"SUBJECT", "STEP", "ORDER"},
 }
@@ -49,7 +52,7 @@ def leaves_unchanged(text: str, run: str) -> bool:
 
 
 def test_f2_the_labels_are_found() -> None:
-    assert len(LABELS) == 22 and LABELS["SUBJECT"] == "Das Vorhaben"
+    assert len(LABELS) == 25 and LABELS["SUBJECT"] == "Das Vorhaben"
 
 
 @pytest.mark.parametrize(("name", "run"), list(zip(sorted(LABELS), itertools.cycle(RUNS))))
@@ -91,7 +94,7 @@ def test_the_instruction_for_a_second_run_explains_questions_and_answers() -> No
 def test_the_instruction_asks_to_think_further_when_little_is_known() -> None:
     system = claude.RUN_SETTINGS["durchdenken"].system
     little = system[system.index(thinking.LITTLE_KNOWN) : system.index(thinking.MORE_KNOWN)]
-    for part in ("8 bis 15 Fragen", "mindestens vier", "Schritten", "nicht erwähnt", "Vorschlag"):
+    for part in ("6 bis 10 Fragen", "verschiedenen", "Schritten", "nicht erwähnt"):
         assert part in little, part
 
 
@@ -125,7 +128,7 @@ def test_every_list_of_objects_ends_with_a_short_required_field() -> None:
         for item in lists_of_objects(json.loads(claude.RUN_SETTINGS[run].schema)):
             assert item["required"] == list(item["properties"])
             last[run, len(last)] = list(item["properties"])[-1]
-    assert list(last.values()) == ["geschenk_fuer", "geschenk_fuer", "urteil", "gleich_wie"]
+    assert list(last.values()) == ["geschenk_fuer", "geschenk_fuer", "vorlauf", "geschenk_fuer", "gleich_wie"]
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -136,7 +139,7 @@ def test_no_schema_offers_a_check_up_a_time_or_an_underscore_in_a_fixed_word(run
     # `privacy.restore` would refuse the whole answer; only the receiver of a present is brought back on its own
     receivers = '"ELTERNTEIL_1","ELTERNTEIL_2","beide","jemand anderes","unklar","kein Geschenk"'
     assert all("_" not in words for words in fixed if words != receivers)
-    assert fixed.count(receivers) == {"durchdenken": 4, "wochenausblick": 1}.get(run, 0)
+    assert fixed.count(receivers) == {"durchdenken": 4, "wochenausblick": 2}.get(run, 0)
 
 
 def test_the_instructions_explain_the_receiver_of_a_present() -> None:

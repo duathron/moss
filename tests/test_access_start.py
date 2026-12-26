@@ -21,13 +21,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from release_world import valid_artifact
+from release_world import assign_part, valid_artifact
 
 from moss import memory, store
 from moss.release import src_sha256
 
 SRC = Path(__file__).parent.parent / "src"
 KEY = "sk-ant-" + "made-up-key-0123456789"
+NO_ASSIGNING = (
+    "moss: Claude ordnet gerade keine Sätze zu, weil das nicht eigens gemessen und freigegeben ist. Alles andere läuft."
+)
 NO_RELEASE = (
     "moss: Claude hilft gerade nicht beim Verstehen, weil dafür eine gültige Freigabe fehlt. Alles andere läuft."
 )
@@ -131,12 +134,13 @@ class World:
     def artifact(self, **over: Any) -> dict[str, Any]:
         source = src_sha256(self.package)
         if source not in HASHES:  # the same files give the same hash of the requests: asked once
-            asked = self.python("-B", "-c", "from moss import brain; print(brain.request_hash())")
-            HASHES[source] = asked.stdout.strip()
-        return valid_artifact(source, prompt_hash=HASHES[source]) | over
+            hashes = "from moss import assign_probe as a, brain; print(brain.request_hash(), a.request_hash())"
+            HASHES[source] = self.python("-B", "-c", hashes).stdout.split()
+        prompt, household = HASHES[source]
+        return valid_artifact(source, prompt_hash=prompt, zuordnen=assign_part(household=household)) | over
 
 
-HASHES: dict[str, str] = {}
+HASHES: dict[str, list[str]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -194,6 +198,14 @@ def test_a_fitting_release_and_a_key_let_claude_understand(world: World) -> None
     assert set(world.seen()) == {"file claude.env", "file claude-release.json", f"request {SENTENCE}"}
     assert done.stderr.startswith("moss: claude verstehen ok status=200 ") and done.stderr.count("\n") == 1
     assert KEY not in done.stdout + done.stderr
+
+
+def test_a_release_for_understanding_alone_says_that_nothing_is_assigned(world: World) -> None:
+    world.with_key()
+    for part, says in ((None, True), (assign_part(), True), (world.artifact()["zuordnen"], False)):
+        world.with_release(zuordnen=part)
+        done = world.moss("--llm", "claude", data=f"{SENTENCE}\n")
+        assert understands(done) and (NO_ASSIGNING in done.stderr.splitlines()) is says
 
 
 def test_without_a_key_moss_starts_and_the_door_says_so(world: World) -> None:

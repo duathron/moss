@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, put_row
+from llm_world import NO_MATCH
 from memory_world import DAY, active, add, dump, plan, seen, set_status
 from test_chat_family import RIGHT, UNCLEAR, Q, Talk, child
 
@@ -252,9 +253,9 @@ def test_no_question_about_a_word_below_an_answer_that_names_a_command(t: Talk) 
     """It would end what the plans remember of this answer. Alone, or below any other answer, the question comes."""
     active(t.conn, plan())
     text = "Können wir das mit den Kerzen wegen Schnurbel verschieben?"
-    reply = t.say(text, Reading("verschieben", None, "Kerzen kaufen"))
+    reply = t.say(text, Reading("verschieben", None, "Kerzen kaufen"), NO_MATCH)
     assert "verschiebe" in reply and "Eine Frage noch" not in reply
-    assert "Eine Frage noch: „Schnurbel“" in t.say("Schnurbel ist heute wieder dran", UNCLEAR)
+    assert "Eine Frage noch: „Schnurbel“" in t.say("Schnurbel ist heute wieder dran", UNCLEAR, NO_MATCH)
 
 
 def test_a_finished_plan_is_known_by_its_name_and_its_number(t: Talk) -> None:

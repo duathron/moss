@@ -431,8 +431,8 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     now_day = day.toordinal()
     sunday = now_day - day.isoweekday() % 7  # of this weekly briefing, also when it is caught up later
     again: list[Item] = []
-    new: list[tuple[tuple[bool, date, int], Item]] = []
-    told: list[tuple[tuple[bool, date, int], Item]] = []  # by the other parent, in the chat
+    new: list[tuple[tuple[bool, date, date, int], Item]] = []
+    told: list[tuple[tuple[bool, date, date, int], Item]] = []  # by the other parent, in the chat
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
         # a new version takes the marker of the second question along: that counts only for who has read this version
@@ -440,7 +440,7 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
         if not memory.is_open(head, now) or (seen is not None and asked.get((member_id, head.id), day) < day):
             continue
         item = Item("again", head.kind, head.id, memory.label(head.content), day, head.health)
-        rank, chat = (True, day, head.id), True
+        rank, chat = (True, day, day, head.id), True
         if isinstance(head.content, Plan):
             plan, checkup = head.content, head.content.kind == "checkup"
             latest = plan.target_on if plan.end_on is None else plan.end_on
@@ -452,9 +452,11 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             chat = plan.origin in ("person", "text")
             on = max(plan.target_on, day)
             if not chat:
-                rank = (not urgent, latest if urgent else on, head.id)
+                # what has to begin first comes first, not what takes place first
+                begins = min((step.due_on for step in plan.steps if step.status == "open"), default=on)
+                rank = (not urgent, latest if urgent else max(min(begins, on), day), on, head.id)
             elif on.toordinal() <= week_end(day):  # all else from the chat takes its turn by number
-                rank = (False, on, head.id)
+                rank = (False, on, on, head.id)
         if chat and sunday <= _berlin(head.created_at).toordinal() <= now_day:  # said since this Sunday: still fresh
             continue
         # only the marker says who has seen it, never the creator: the other parent may have written the open version

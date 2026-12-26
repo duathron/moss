@@ -1,8 +1,9 @@
 """The access to Claude behind the switch `--llm claude` (part V4c, D15): the one place that opens the door of moss.
 
 Thinking runs need only the door. Understanding also needs a valid release: a measured run with this model, these
-requests and these source files. Without it moss understands with the code alone. Nothing here stops moss: reminders
-never depend on Claude.
+requests and these source files. Without it moss understands with the code alone. The second look at a message needs a
+measurement of its own in the same file; an old or incomplete one switches on understanding alone. Nothing here stops
+moss: reminders never depend on Claude.
 
 Everything is read once, at the start. The source is hashed before the rest of moss is loaded and again afterwards, and
 both must be what was measured. A file that changes under a running moss changes nothing for it, neither its code nor
@@ -17,7 +18,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Final
 
-from moss import brain, release
+from moss import assign_probe, brain, release
 from moss.brain import Engine, Health
 from moss.claude import MODEL, Door
 
@@ -27,6 +28,9 @@ RELEASE_FILE: Final = "claude-release.json"
 
 NO_RELEASE: Final = (
     "moss: Claude hilft gerade nicht beim Verstehen, weil dafür eine gültige Freigabe fehlt. Alles andere läuft."
+)
+NO_ASSIGNING: Final = (
+    "moss: Claude ordnet gerade keine Sätze zu, weil das nicht eigens gemessen und freigegeben ist. Alles andere läuft."
 )
 NO_DOOR: Final = "moss: Claude lässt sich nicht einrichten. Alles andere läuft."
 
@@ -40,23 +44,33 @@ def open_engine(say: Callable[[str], None], wall: Callable[[], datetime], hashed
     try:
         folder = Path(FOLDER).expanduser()
         door = Door(str(folder / KEY_FILE), lambda line: say(f"moss: {line}"))
-        released = _is_released(folder / RELEASE_FILE, hashed)
-        if not released:
-            say(NO_RELEASE)
-        return Engine(door, released, Health(monotonic, say), wall)
+        found = _release(folder / RELEASE_FILE, hashed)
+        assigns = found is not None and _may_assign(found)
+        if not assigns:
+            say(NO_RELEASE if found is None else NO_ASSIGNING)
+        return Engine(door, found is not None, Health(monotonic, say), wall, assigns)
     except Exception:
         say(NO_DOOR)
         return None
 
 
-def _is_released(path: Path, hashed: str | None) -> bool:
+def _release(path: Path, hashed: str | None) -> release.Release | None:
     """Does the artifact at `path` allow understanding with the code that runs? Every doubt and every error is a no."""
     try:
         raw = release.read_artifact(path, private=True)
         requests = brain.request_hash()  # reads the list of health words, which is measured too
         source = release.src_sha256()  # last: by now everything it covers is loaded
         found = release.check(raw, MODEL, requests, source)
-        return isinstance(found, release.Release) and source == hashed and _runs_from_source()
+        is_good = source == hashed and _runs_from_source()
+        return found if isinstance(found, release.Release) and is_good else None
+    except Exception:
+        return None
+
+
+def _may_assign(found: release.Release) -> bool:
+    """Was the second look measured with the list as the code that runs makes it?"""
+    try:
+        return found.household is not None and found.household == assign_probe.request_hash()
     except Exception:
         return False
 

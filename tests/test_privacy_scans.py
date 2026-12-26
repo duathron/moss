@@ -41,6 +41,7 @@ def _defined(node: ast.AST) -> set[str]:
 SEAMS = {
     "_known": "is_known",
     "_surname": "is_surname",
+    "_in_supplement": "is_in_supplement",
     "_name_form": "is_name_form",
     "_on_a_list": "is_listed",
     "_word_stems": "name_stems",
@@ -117,8 +118,11 @@ def seal_problems(files: dict[str, str]) -> list[str]:
         tree = parsed(source)
         builders = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _called(n.func) == "Filtered"]
         if name == "privacy.py":
-            if len(builders) != 1:
-                bad.append(f"{name}: {len(builders)} places build the value")
+            homes = [
+                f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) for n in ast.walk(f) if n in builders
+            ]
+            if sorted(homes) != ["_outgoing", "_with_words"] or len(builders) != 2:
+                bad.append(f"{name}: {homes} build the value")
             continue
         if builders:
             bad.append(f"{name}: builds the value")
@@ -135,7 +139,8 @@ def _called(func: ast.expr) -> str:
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
 
 
-def test_t21_one_place_builds_the_filtered_value() -> None:
+def test_t21_only_the_filter_and_its_repair_build_the_filtered_value() -> None:
+    """`_with_words` only puts words of the sent list for placeholders of a value the filter has built (part W8-5)."""
     assert seal_problems(sources()) == []
 
 

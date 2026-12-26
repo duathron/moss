@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from release_world import assign_part
 
 import moss
 from moss import claude  # the parity corpus compares the strict reader with the one of the door
@@ -88,6 +89,23 @@ def test_r1_the_valid_artifact_gives_a_release(rel: Any) -> None:
         "synthetic",
         100,
     )
+
+
+def test_the_second_look_is_released_only_by_a_good_measurement_of_its_own(rel: Any) -> None:
+    part = assign_part()
+    assert set(part) == set(rel.ASSIGN_KEYS)
+    bad: tuple[Any, ...] = (
+        *(None, [], {}, part | {"more": 1}, {k: v for k, v in part.items() if k != "late"}),
+        *(part | {"household": "e" * 63}, part | {"n": True}, part | {"max_ms": 8999}, part | {"p95_ms": "9000"}),
+        *(part | {"none_wrong": 1}, part | {"none_asked": 9}, part | {"right": 20}, part | {"late": 31}),
+        *(part | {"n_none": 9, "none_asked": 9}, part | {"right": 11}, part | {"wrong": 4, "right": 16}),
+    )
+    enough = (part, part | {"right": 12}, part | {"wrong": 3})
+    for one, bound in (*((one, part["household"]) for one in enough), *((one, None) for one in bad)):
+        got = check(rel, dump(good() | {rel.ASSIGN: one}))
+        assert isinstance(got, rel.Release) and got.household == bound, one
+    assert check(rel, dump(good())).household is None  # a file from before
+    assert check(rel, dump(good() | {rel.ASSIGN: part, "n_claude": 61})) == rel.Refused("inconsistent")
 
 
 def test_r1_the_constants_are_the_owner_values(rel: Any) -> None:

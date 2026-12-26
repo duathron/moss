@@ -65,7 +65,7 @@ def schema_problems(schema: Any) -> list[str]:
 def test_there_is_one_file_per_run_and_nothing_else() -> None:
     names = [p.relative_to(FOLDER).as_posix() for p in FILES]
     assert names == sorted(["__init__.py", *(f"{run}.py" for run in claude.RUN_SETTINGS)])
-    assert set(claude.RUN_SETTINGS) == {*RUNS, "probe"}
+    assert set(claude.RUN_SETTINGS) == {*RUNS, brain.MATCH_RUN, "probe"}
     assert ast.unparse(ast.parse((FOLDER / "__init__.py").read_text())).count("\n") == 0  # only its docstring
 
 

@@ -224,7 +224,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
     ),
     "ordered, with the day it comes": (
         ("Kostüm ist bestellt, kommt Freitag", ["Kostüm: 02-05"], "Am Fr 05.02. frage ich nach."),
-        ("Kostüm ist bestellt, Größe war falsch", [], "Wartest du bei"),
+        ("Kostüm ist bestellt, Größe war falsch", [], "bestellt? Dann frage ich erst am Do 04.02. nach."),
     ),
     "ordered, reminder to buy": (
         ("Schuhe sind bestellt", ["Schuhe: done"], "am Di 09.02. um 17:00 Uhr fragen, ob es da ist? ja oder nein"),
@@ -291,7 +291,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("Papiertonne brauchen wir morgen nicht", [], ""),
     ),
     "dropped, stock": (
-        ("Katzenfutter brauchen wir nicht mehr", [], "ganz vergessen? ja oder nein"),
+        ("Katzenfutter brauchen wir nicht mehr", [], "ganz vergessen? Zurückholen kann ich ihn dann nicht."),
         ("wir haben kein Katzenfutter mehr", ["stock: 3-02-02"], "ist aufgebraucht."),
     ),
     "two matters": (
@@ -506,6 +506,7 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("Kostüm ist besorgt und morgen um 9 ist Friseur", [], ALONE.format("morgen um 9 ist Friseur")),
             ("Kostüm besorgt, Leo hat Fieber", [], ALONE.format("Leo hat Fieber")),
             ("Kostüm ist besorgt und bin morgen weg", [], ALONE.format("bin morgen weg")),
+            ("Kostüm ist besorgt und der Ausflugszettel ist rosa", [], ALONE.format("der Ausflugszettel ist rosa")),
             ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“.\nStimmt"),
         ),
     ),
@@ -584,7 +585,7 @@ def test_a_day_is_asked_for_with_a_sentence_that_means_this_very_thing(home: Any
         alarms(text, "Herd ausschalten")(h := home())
         said = h.say(f"verschieb {word}")
         assert said.endswith(f"Auf wann? Schreib zum Beispiel: verschieb {word} auf Freitag"), said
-        assert f"„{text}“ auf Fr 05.02. verschieben?" in h.say(said.partition("Beispiel: ")[2])
+        assert f"„{text}“ auf Fr 05.02. um 09:00 Uhr verschieben?" in h.say(said.partition("Beispiel: ")[2])
         assert h.changed_by(lambda h=h: h.say("ja"))[1] == [
             f"{text.split()[0]}: later",
             f"{text.split()[0]}: new Anna 02-05 09:00",
@@ -744,7 +745,14 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         "ok",
         [],
     ),
-    "a change, tomorrow": (after("changed"), "mach ich morgen", [], "auf Mi 03.02. verschieben?", "danke dir", []),
+    "a change, tomorrow": (
+        after("changed"),
+        "mach ich morgen",
+        [],
+        "auf Mi 03.02. um 17:00 Uhr verschieben?",
+        "danke dir",
+        [],
+    ),
     "nothing waits": (nobody, "erledigt", [], "Es wartet gerade nichts", "ok", []),
     "a time was asked": (after("time"), "mach ich morgen", [], "", "danke", []),
 }

@@ -6,6 +6,9 @@ copies two pieces out of the filtered text. `read_answer` checks the form of the
 what was sent, and from the place found `privacy.as_typed` gives the parent's own words. The code works out the time
 from those; no word of Claude is ever shown, saved or handed on.
 
+`assign` is the second look at a message that named nothing the code could find (part W8-5): Claude gets it once more,
+beside the filtered list of what is open for this parent, and says which entry is meant. The caller asks the parent.
+
 Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
 
@@ -14,7 +17,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
 
@@ -38,7 +41,7 @@ from moss.parse import (
     short_days,
 )
 from moss.privacy import REASONS as FILTER_REASONS
-from moss.privacy import Filtered, Name, NotSent, Piece, as_typed, outgoing
+from moss.privacy import Filtered, Hidden, Name, NotSent, Piece, as_typed, mended, outgoing
 from moss.visible import is_help, is_mark, is_visible
 
 RUN: Final = "verstehen"
@@ -320,6 +323,19 @@ def _holds_time_word(own: str) -> bool:
     return any(is_time_word(own[a:b]) or names_time(own[a:b]) for a, b in _words(own))
 
 
+_NO_DAY: Final = re.compile(
+    r"\w*(?:geburts|ehren)tag\w*", re.IGNORECASE
+)  # the day it is on is hidden, and it does not say it
+_SEASON: Final = re.compile(r"(?:frühling|sommer|herbst|winter)s?(?:anfang|beginn|ende)", re.IGNORECASE)
+
+
+def _tells_a_day(own: str) -> bool:
+    """May this text tell the day it is about? More than `_holds_time_word`: "am vierzehnten", "für Sa", "am Vortag"."""
+    text = _NO_DAY.sub(" ", own)
+    words = [text[a:b] for a, b in _words(text)]
+    return any(is_time_word(w) or holds_time(w) or _SEASON.search(w) for w in words) or bool(short_days(text))
+
+
 # ---- what the sentence path returns -----------------------------------------------------------------------------
 # The parent's words are in no `repr`.
 
@@ -372,12 +388,16 @@ class Understanding:
     """The outcome, the time it was worked out against, and the one reason (of `REASONS`).
 
     `unknown`: the words the filter did not know, as typed, each once; None if the message did not get past the filter.
+    `intent`: what Claude has said, one of `INTENTS`: the outcome is the same for "frage" and for "unklar". `began`:
+    when the request went out, by the clock of `Health`.
     """
 
     outcome: Outcome
     now: datetime
     reason: str
     unknown: tuple[str, ...] | None = field(default=None, repr=False)
+    intent: str | None = field(default=None, compare=False)
+    began: float = field(default=0.0, compare=False)
 
     def __post_init__(self) -> None:
         if self.reason not in REASONS:
@@ -527,7 +547,13 @@ class Health:
         self._say = say
         self.fails = 0
         self.last_fail = 0.0
+        self.looks = 0  # lost second looks in a row
+        self.last_look = 0.0
+        self.look = ""  # how the last second look ended, for a measurement: "asked", "late" or one of `REASONS`
         self.counts: dict[str, int] = dict.fromkeys(REASONS, 0)
+
+    def clock(self) -> float:
+        return self._clock()
 
     def paused(self) -> bool:
         """True after `BREAKER_FAILS` lost answers in a row, until the last one is `BREAKER_OPEN_SECONDS` old."""
@@ -544,6 +570,23 @@ class Health:
             if self.fails >= BREAKER_FAILS:
                 self._tell("breaker closed")
             self.fails = 0
+
+    def looks_paused(self) -> bool:
+        """The same for the second look alone: the first one gets its answer each time, so it would never pause."""
+        return self.looks >= BREAKER_FAILS and self._clock() < self.last_look + BREAKER_OPEN_SECONDS
+
+    def looked(self, reason: str) -> None:
+        """What became of a second look. A lost one says nothing about the first."""
+        self.look = reason
+        if reason in LOST:
+            self.looks += 1
+            self.last_look = self._clock()
+            if self.looks >= BREAKER_FAILS:
+                self._tell(f"second look off fails={self.looks}")
+        elif reason in _ANSWERED:
+            if self.looks >= BREAKER_FAILS:
+                self._tell("second look on")
+            self.looks = 0
 
     def count(self, reason: str) -> None:
         self.counts[reason] += 1
@@ -565,16 +608,18 @@ class Health:
 class Engine:
     """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
-    Without the release `understand` stays with the code. The door itself stays open to the other runs.
+    Without the release `understand` stays with the code. The door itself stays open to the other runs. `assigns`: was
+    the second look (`assign`) measured too? A release for the first one says nothing about it.
     """
 
     door: Door
     released: bool
     health: Health
     wall: Callable[[], datetime]
+    assigns: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.released) is not bool:  # a `Refused` would count as true
+        if type(self.released) is not bool or type(self.assigns) is not bool:  # a `Refused` would count as true
             raise TypeError("released must be a bool")
         if not isinstance(self.health, Health):
             raise TypeError("health must be a Health")
@@ -610,8 +655,8 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
         names, plain_words = family()
     except Damaged:  # asking again would not help. Any other error of the list is "own": it may pass by itself
         return Understanding(code, now, "family")
-    today = now.astimezone(TZ).date()
-    filtered = _filter(text, names, plain_words, today)
+    today, began = now.astimezone(TZ).date(), engine.health.clock()
+    filtered = _filter([_message(text)], names, plain_words, today)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
     unknown = tuple(word for _, word in filtered.unknown_words)
@@ -622,24 +667,316 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     fresh = engine.wall()  # the wait may have been long: a time is worked out against the clock after it
     if reading is None:
         return Understanding(code, fresh, reason, unknown)
-    return Understanding(outcome_of(code, reading, filtered, fresh), fresh, reason, unknown)
+    return Understanding(
+        outcome_of(code, reading, filtered, fresh), fresh, reason, unknown, intent=reading.intent, began=began
+    )
 
 
-def _filter(text: str, names: Sequence[Name], plain_words: Sequence[str], today: date) -> Filtered | NotSent:
-    piece = Piece(text=text, private=False, health=False, creator=0)  # nobody has called the message private yet
-    return outgoing(RUN, [piece], names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
+def _message(text: str, hidden: tuple[Hidden, ...] = ()) -> Piece:
+    return Piece(text=text, private=False, health=False, creator=0, hidden=hidden)  # nobody has called it private yet
+
+
+def _filter(
+    pieces: Sequence[Piece], names: Sequence[Name], plain_words: Sequence[str], today: date
+) -> Filtered | NotSent:
+    return outgoing(RUN, pieces, names=names, plain_words=plain_words, asked_by=None, today=today, birthday=None)
+
+
+# ---- which stored thing is meant (part W8-5) ---------------------------------------------------------------------
+
+MATCH_RUN: Final = "zuordnen"
+TOGETHER: Final = 20.0  # seconds for both looks at a message: as long as the first one alone may take
+SHORTEST: Final = 3.0  # with less time left no answer comes
+MOST_LISTED: Final = 30
+MOST_PARTS: Final = 6
+LOOK_AGAIN: Final = ("erledigt", "streichen", "übergeben", "verschieben", "unklar")
+
+Kind = Literal["step", "alarm", "stock", "rhythm"]
+_ANY: Final = frozenset[Kind](("step", "alarm", "stock", "rhythm"))
+# What Claude may say of a part (the schema of the run says the same), and of which kinds of things.
+ARTS: Final[dict[str, frozenset[Kind]]] = {
+    "erledigt": _ANY,
+    "bestellt": frozenset(("step", "alarm", "stock")),
+    "aufgefüllt": frozenset(("alarm", "stock")),
+    "aufgebraucht": frozenset(("stock",)),
+    "später": _ANY,
+    "übernehmen": _ANY,
+    "abgeben": _ANY,
+    "wartet": frozenset(("step", "alarm")),
+    "fällt weg": _ANY,
+    "andere zeit": _ANY,
+    "fällt aus": frozenset(("rhythm",)),
+    "abwesend": frozenset(),
+    "neu": frozenset(),
+    "nichts": frozenset(),
+    "unklar": frozenset(),
+}
+WHO: Final = ("ich", "anderer Elternteil", "jemand anderes")
+_LABELS: Final[dict[Kind, str]] = {
+    "step": "Schritt",
+    "alarm": "Erinnerung",
+    "stock": "Vorrat",
+    "rhythm": "Regelmäßig",
+}
+_WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
+
+
+@dataclass(frozen=True, repr=False)
+class Listed:
+    """One open thing for the list. `title` and `span` are those of its plan, `state` is "offen", "überfällig" or
+    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. The caller leaves out
+    what tells an age."""
+
+    kind: Kind
+    text: str
+    day: date | None = None
+    title: str = ""
+    span: tuple[date, date] | None = None
+    state: str = ""
+    named: str = ""
+    who: str = ""
+    private: bool = False
+    health: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class Part:
+    """One matter of a message. `places`: the entries of the list it may be about. `text` and `when` are the parent's
+    own words. A part that is of no use is "unklar", and its `text` is empty if not even that stands in the message."""
+
+    art: str
+    places: tuple[int, ...]
+    text: str
+    when: str | None
+    who: str | None
+
+
+@dataclass(frozen=True, repr=False)
+class Assigned:
+    parts: tuple[Part, ...]
+    now: datetime
+
+
+def may_assign(understood: Understanding, engine: Engine | None) -> bool:
+    """Is a second look allowed? Only right after an answer of Claude that leaves room for one."""
+    if engine is None or not (engine.released and engine.assigns) or engine.health.looks_paused():
+        return False
+    return understood.intent in LOOK_AGAIN  # None without an answer
+
+
+def assign(
+    text: str,
+    things: Sequence[Listed],
+    hidden: tuple[Hidden, ...],
+    understood: Understanding,
+    engine: Engine,
+    family: Family,
+) -> Assigned | None:
+    """Which of these things does the message mean? One request at most; None if there is no answer the code can use.
+
+    `hidden`: what the filter hid when the plans of this parent were made, and the day of every birthday. It stays
+    hidden in the whole request. Nothing is changed here, and nothing may be changed for it without a yes of the parent.
+    """
+    if not may_assign(understood, engine):
+        return None
+    try:
+        return _ask_which(text, things, hidden, understood, engine, family)
+    except Exception:
+        engine.health.count("own")
+        engine.health.looked("own")
+        return None
+
+
+def _ask_which(
+    text: str,
+    things: Sequence[Listed],
+    hidden: tuple[Hidden, ...],
+    understood: Understanding,
+    engine: Engine,
+    family: Family,
+) -> Assigned | None:
+    try:
+        names, plain_words = family()
+    except Damaged:
+        engine.health.looked("family")
+        return None
+    today = understood.now.astimezone(TZ).date()
+    made = _with_list(text, things, hidden, names, plain_words, today)
+    left = TOGETHER - (engine.health.clock() - understood.began)
+    if made is None or left < SHORTEST:
+        engine.health.looked("empty" if made is None else "late")
+        return None
+    filtered, places = made
+    result = ask(engine.door, MATCH_RUN, filtered, today, left)
+    parts = None if isinstance(result, Failed) else read_parts(result.text, filtered, [things[n].kind for n in places])
+    engine.health.looked(result.reason if isinstance(result, Failed) else "schema" if parts is None else "asked")
+    if parts is None:
+        return None
+    return Assigned(tuple(replace(p, places=tuple(places[n] for n in p.places)) for p in parts), engine.wall())
+
+
+def _with_list(
+    text: str,
+    things: Sequence[Listed],
+    hidden: tuple[Hidden, ...],
+    names: Sequence[Name],
+    plain_words: Sequence[str],
+    today: date,
+) -> tuple[Filtered, tuple[int, ...]] | None:
+    """The request, and which thing each entry of its list is. None if the message may not leave or nothing is listed.
+
+    Every thing goes through the filter on its own, so one that has to stay here is missing and the rest goes. Those
+    without a day come first, by their filtered words: no place in the list tells anything of a day that is hidden.
+    """
+
+    def entry(line: str, one: Listed) -> Piece:
+        return Piece(text=line, private=one.private, health=one.health, creator=0, hidden=hidden)
+
+    def seen(line: str, one: Listed) -> str | None:
+        sent = _filter([entry(line, one)], names, plain_words, today)
+        return None if isinstance(sent, NotSent) else sent.texts[0]
+
+    found: list[tuple[date, str, int, Piece]] = []
+    for place, one in enumerate(things):
+        line = _line(one, seen)
+        shown = None if line is None else seen(line, one)
+        if line is None or shown is None:
+            continue
+        is_dated = one.day is not None and shown.endswith(_day_text(one.day))
+        found.append((one.day if is_dated and one.day else date.min, shown, place, entry(line, one)))
+    if not found:
+        return None
+    listed = sorted(found, key=lambda one: one[:3])[:MOST_LISTED]
+    sent = _filter([_message(text, hidden), *(piece for *_, piece in listed)], names, plain_words, today)
+    if isinstance(sent, NotSent) or len(sent.texts) != len(listed) + 1:
+        return None
+    return mended(sent), tuple(place for _, _, place, _ in listed)
+
+
+def _line(one: Listed, seen: Callable[[str, Listed], str | None]) -> str | None:
+    """What the list says of one thing; None if it cannot stand there.
+
+    If the filter hides its day or that of its plan, nothing that tells a day goes along: not when moss has named it,
+    and no word of time or number in its texts.
+    """
+    title = one.title
+    if one.day is not None:
+        day = _day_text(one.day)
+        full = _joined(one, title, one.named, day)
+        if _shows_its_day(one, seen) and (seen(full, one) or "").endswith(day):
+            return full
+        if _tells_a_day(one.text):
+            return None
+        title = "" if _tells_a_day(title) else title
+    return _joined(one, title, "" if one.day is not None else one.named, "")
+
+
+def _joined(one: Listed, title: str, named: str, day: str) -> str:
+    about = f"{_LABELS[one.kind]}: {one.text}" + (f" ({title})" if title else "")
+    return ", ".join(filter(None, (about, one.state, one.who, named, day)))
+
+
+def _shows_its_day(one: Listed, seen: Callable[[str, Listed], str | None]) -> bool:
+    """May the day of its plan be seen? The filter hides that of a birthday, and then no step may tell it either."""
+    if one.span is None:
+        return True
+    first, last = one.span
+    days = _day_text(first) if first == last else f"{_day_text(first)} bis {_day_text(last)}"
+    return (seen(f"{one.title}, {days}", one) or "").endswith(days)
+
+
+def _day_text(day: date) -> str:
+    return f"{_WEEKDAYS[day.weekday()]}, {day:%d.%m.%Y}"
+
+
+def read_parts(answer: str, filtered: Filtered, kinds: Sequence[Kind]) -> tuple[Part, ...] | None:
+    """The parts Claude has named; None if none of them is of use.
+
+    An entry has to be one of the list and of a kind that fits, and every piece has to stand in the message. A part
+    that breaks this is "unklar" and takes nothing else along: the caller names it to the parent. `places` count from
+    0. That more than one may be meant is for the caller to find out too.
+    """
+    try:
+        data = json.loads(answer)
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict) or set(data) != {"teile"} or not isinstance(data["teile"], list):
+        return None
+    if not 1 <= len(data["teile"]) <= MOST_PARTS:
+        return None
+    view = _View(filtered.texts[0])
+    parts = [_part(one, filtered, view, kinds) for one in data["teile"]]
+    if not any(parts):
+        return None
+    return tuple(part or _unread(one, filtered, view) for part, one in zip(parts, data["teile"], strict=True))
+
+
+def _unread(data: object, filtered: Filtered, view: _View) -> Part:
+    text = _copied(data.get("stelle"), filtered, view) if isinstance(data, dict) else None
+    return Part("unklar", (), text or "", None, None)
+
+
+def _part(data: object, filtered: Filtered, view: _View, kinds: Sequence[Kind]) -> Part | None:
+    if not isinstance(data, dict) or set(data) != {"art", "ziel", "auswahl", "stelle", "zeit", "wer"}:
+        return None
+    art, aim, choice, who = data["art"], data["ziel"], data["auswahl"], data["wer"]
+    if not isinstance(art, str) or art not in ARTS or not isinstance(choice, list) or who not in (*WHO, None):
+        return None
+    numbers = choice if aim is None else [aim, *choice]
+    if any(type(n) is not int or not 2 <= n < len(kinds) + 2 or kinds[n - 2] not in ARTS[art] for n in numbers):
+        return None
+    if bool(numbers) != bool(ARTS[art]):
+        return None
+    if (art, who) in (("übernehmen", WHO[1]), ("abgeben", WHO[0])):
+        return None
+    text, when = _copied(data["stelle"], filtered, view), _copied(data["zeit"], filtered, view)
+    if text is None or (when is None and data["zeit"] is not None):
+        return None
+    return Part(art, tuple(dict.fromkeys(n - 2 for n in numbers)), text, when, who)
+
+
+def _copied(piece: object, filtered: Filtered, view: _View) -> str | None:
+    """The parent's own words for a piece Claude has copied; None if it does not stand in the message once and whole."""
+    if not isinstance(piece, str) or _clean(piece, MAX_INPUT_CHARS) is None:
+        return None
+    return _own_words(filtered, ground(view, piece))
+
+
+def match_bytes(
+    text: str, things: Sequence[Listed], hidden: tuple[Hidden, ...], names: Sequence[Name], today: date
+) -> bytes:
+    """The finished request of `assign` for this message and this list. Nothing is sent (`assign_probe`)."""
+    made = _with_list(text, things, hidden, names, (), today)
+    if made is None:
+        raise RuntimeError("a probe was held back")
+    return request_bytes(MATCH_RUN, made[0], today)
+
+
+PROBE_THINGS: Final = (
+    Listed(
+        "step", "Laterne basteln", date(2027, 1, 20), "Lichterfest", (date(2027, 1, 22), date(2027, 1, 22)), "offen"
+    ),
+    Listed("alarm", "Kerzen für Mika kaufen", date(2027, 4, 3)),
+    Listed("stock", "Katzenfutter"),
+)
 
 
 def request_hash() -> str:
-    """SHA-256 over the finished requests for `PROBES`: model, instruction, schema, effort and limits are in them.
+    """SHA-256 over the finished requests for `PROBES`, and for one of them with a list.
+
+    Model, instruction, schema, effort and limits are in them.
 
     A release is bound to it (`release.check`). Nothing is sent.
     """
     digest = hashlib.sha256()
-    for text in PROBES:
-        filtered = _filter(text, PROBE_NAMES, (), PROBE_DAY)
+    made: list[tuple[str, Filtered | NotSent]] = [
+        (RUN, _filter([_message(text)], PROBE_NAMES, (), PROBE_DAY)) for text in PROBES
+    ]
+    listed = _with_list(PROBES[0], PROBE_THINGS, (), PROBE_NAMES, (), PROBE_DAY)
+    made.append((MATCH_RUN, NotSent("empty") if listed is None else listed[0]))
+    for run, filtered in made:
         if isinstance(filtered, NotSent):
             raise RuntimeError("a probe was held back")
-        body = request_bytes(RUN, filtered, PROBE_DAY)
+        body = request_bytes(run, filtered, PROBE_DAY)
         digest.update(str(len(body)).encode("ascii") + b"\0" + body)
     return digest.hexdigest()

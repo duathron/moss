@@ -200,7 +200,7 @@ def test_the_week_with_every_block(world: World) -> None:
         f"{new} „U7“ („Lena“), 15.11.2026 bis spätestens 14.06.2027\n"
         f"{zoo} „Zoo“, etwa Sa 03.04.\n\n"
         "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n"
-        "„Straßenfest“, „Besuch bei Tante Rosa“\n\n"
+        "„Straßenfest“, Do 01.04., „Besuch bei Tante Rosa“, Fr 02.04.\n\n"
         "Gesundheit schicke ich nie an Claude, denkt bitte auch daran:\n"
         "„Zahnarzt Lena“, Do 04.03.\n\n"
         "Sind das normale Wörter? Mit ja 81 merke ich mir: normales Wort. Mit nein 81: ein Name.\n"
@@ -255,8 +255,8 @@ def test_w1_three_of_each_group_and_the_rest_by_title(world: World, count: int) 
 @pytest.mark.parametrize(
     ("count", "end"),
     [
-        (5, "„T4“"),
-        (6, "„T4“ und 1 weitere"),
+        (5, "„T4“, Do 01.04."),
+        (6, "„T4“, Do 01.04. und 1 weitere"),
     ],
 )
 def test_w1_at_most_five_titles_without_a_plan(world: World, count: int, end: str) -> None:
@@ -377,7 +377,7 @@ def test_x1_a_mark_inside_a_text_does_not_end_the_quote(world: World) -> None:
     """The memory takes marks out itself; a title from the calendar was never in there."""
     title = f"Fest“ {FALSE_VOICE} „bald"
     text = weekly(world, M1, "02-21", rest=(leftover(title, "04-01"),))
-    assert f"\n„Fest {FALSE_VOICE} bald“\n" in text
+    assert f"\n„Fest {FALSE_VOICE} bald“, Do 01.04.\n" in text
     text = daily(world, M1, "02-21", appointments=(Appointment(d("02-21"), title, None),))
     assert text.endswith(f"Termin: „Fest {FALSE_VOICE} bald“")
 

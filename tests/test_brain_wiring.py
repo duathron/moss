@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
-from llm_world import FakeClock, ScriptedClaude, make_engine
+from llm_world import NO_MATCH, FakeClock, ScriptedClaude, make_engine
 from memory_world import active
 from wiring_world import SCENARIOS, SENTENCES, golden, replay
 
@@ -234,18 +234,25 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
     read: list[object] = []
     real = family.for_filter
     monkeypatch.setattr(family, "for_filter", lambda conn, viewer: (read.append(conn), real(conn, viewer))[1])
-    eng = engine_for(ScriptedClaude(READ_UNCLEAR))
+    eng = engine_for(ScriptedClaude(READ_UNCLEAR, NO_MATCH))
     for i, text in enumerate((SENTENCE, "nein", "Hilfe", "Pause")):
         say(w, text, eng, delay=i)
     assert read == []
     say(w, QUESTION, eng, delay=9)
-    assert read == [w.conn]
+    assert read == [w.conn] * 2  # anew for each of the two requests
 
 
 def test_d6_another_intent_changes_nothing(w: World) -> None:
     before = w.reminders()
-    reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading("verschieben", "morgen um 15 Uhr", "den Kuchen"))))
-    assert reply == "Dazu finde ich keinen offenen Schritt." and w.pending() == [] and w.reminders() == before
+    for intent, example in (
+        ("verschieben", "verschiebe 7 auf Freitag"),
+        ("streichen", "streiche 7"),
+        ("übergeben", "der andere 7"),
+    ):
+        when = "morgen um 15 Uhr" if intent == "verschieben" else None
+        reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, when, "den Kuchen"))))
+        assert reply == f"Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {example}"
+        assert w.pending() == [] and w.reminders() == before
 
 
 # ---- E3, E4, E4b ----

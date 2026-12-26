@@ -324,6 +324,8 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
 
 
 OWNERS = {("confirm.py", "_save"), ("receipt.py", "settle"), ("keep.py", "remind_other")}
+# an invented household in memory, for the release of a run of Claude: its store is never the one of the family
+PROBE = {("assign_probe.py", "_filled")}
 SETTLES = {("chat.py", "_new_text"), ("chat.py", "_crossed_text"), ("chat.py", "_done_while_asked")}
 SETTLES |= {("keep.py", "_reminder_option"), ("chat_match.py", "_one"), ("chat_match.py", "answer")}
 # "Soll ich Jonas erinnern?" and "Soll ich dich erinnern?": moss offers a reminder, and only a yes saves it
@@ -353,7 +355,7 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         )
         if uses_add and name not in ("scheduler.py", "admin.py"):
             owner = _enclosing(tree, line)
-            if (name, owner) not in OWNERS:
+            if (name, owner) not in OWNERS | PROBE:
                 bad.append(f"{name}:{line}: add_reminder outside its owners")
         if isinstance(node, ast.alias) and node.name == "add_reminder" and name in ("confirm.py", "receipt.py"):
             bad.append(f"{name}:{line}: add_reminder imported into {name}")
@@ -387,7 +389,7 @@ def scan_file(name: str, source: str) -> tuple[str, ...]:
         answers = (isinstance(node, ast.Attribute) and node.attr == "answer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "answer" for a in node.names)
         )
-        if answers and not (name == "chat.py" and _enclosing(tree, line) == "respond"):
+        if answers and (name, _enclosing(tree, line)) not in {("chat.py", "respond")} | PROBE:
             bad.append(f"{name}:{line}: confirm.answer used outside chat.respond")
         offers = (isinstance(node, ast.Attribute) and node.attr == "offer") or (
             isinstance(node, ast.ImportFrom) and any(a.name == "offer" for a in node.names)
@@ -408,6 +410,8 @@ def test_c14_the_scan_sees_the_real_owners() -> None:
     assert "add_reminder" in (SRC / "admin.py").read_text()
     assert "INSERT INTO reminder" in (SRC / "scheduler.py").read_text()
     assert "scheduler.add_reminder(" in (SRC / "receipt.py").read_text()
+    probe = (SRC / "assign_probe.py").read_text()  # `PROBE` opens its own store and takes none
+    assert "def _filled() ->" in probe and probe.count("connect(") == probe.count('connect(":memory:"') == 1
     assert "receipt.settle(" in (SRC / "chat.py").read_text()
     assert "confirm.offer(" in (SRC / "chat.py").read_text()
 

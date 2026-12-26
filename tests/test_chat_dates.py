@@ -254,12 +254,12 @@ def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
     say(w, "zurück")
 
     asked = say(w, "Turnen am 21.1. fällt aus und Kostüm ist gekauft")  # one question at a time
-    assert asked.startswith("Das schreib mir bitte noch einmal allein: „Turnen am 21.1. fällt aus“\n")
-    assert asked.endswith("ja oder nein") and not is_done() and keep.said_dates(w.conn, M1) == ()
+    assert asked.endswith("ja oder nein\nDas schreib mir bitte danach noch einmal allein: „Turnen am 21.1. fällt aus“")
+    assert not is_done() and keep.said_dates(w.conn, M1) == ()
 
     for text, is_told in (("Turnen", True), ("Kuchen", False)):  # only a real appointment can get lost
         asked = say(w, f"Jonas sagt, {text} fällt am 21.1. aus und Kostüm ist genäht")
-        assert asked.endswith("„Kostüm nähen“ erledigt? ja oder nein")
+        assert "„Kostüm nähen“ erledigt? ja oder nein" in asked
         assert ("noch einmal allein: " in asked) == is_told
         assert not is_done() and keep.said_dates(w.conn, M1) == ()
 

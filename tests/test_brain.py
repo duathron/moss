@@ -779,6 +779,9 @@ def _cases() -> dict[str, Any]:
         "Understanding": lambda: Understanding(NoReminder(), NOW, "off"),
         "Engine": lambda: make_engine(ScriptedClaude()).engine,
         "Reading": lambda: Reading("unklar", None, None),
+        "Listed": lambda: brain.Listed("stock", "Katzenfutter"),
+        "Part": lambda: brain.Part("neu", (), "Mütze", None, None),
+        "Assigned": lambda: brain.Assigned((), NOW),
     }
 
 

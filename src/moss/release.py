@@ -50,7 +50,7 @@ SET_KINDS: Final = (
 # the files and computes it). `check` only compares the field of the artifact to this constant (the
 # image holds none of that code); a test binds the constant to the live hash, so a changed judge fails CI until the
 # constant is bumped, and bumping it means a new eval run.
-JUDGE_SHA256: Final = "ebc1552f4aba1ddd996ce0783cf191552ffd461ba932aeb312ee4f53d97230c8"
+JUDGE_SHA256: Final = "08fed61887c10ac92c0aee17636584ce82816bd65b173117910bb4d416ccacf2"
 
 # The same for the set: another sentence or another expected answer means a new eval run. It holds for every `set_kind`.
 SET_SHA256: Final = "dc565e12c13ef90e3b8accc19e1f18fc5924e932a801b25b2541a0852ab12759"
@@ -85,6 +85,24 @@ FIELDS: Final = (
     "verdict",
 )
 VERDICTS: Final = ("pass", "fail")
+# The second look at a message ("zuordnen") is measured on its own. An artifact without this part, or with one that
+# breaks a rule, releases understanding alone.
+ASSIGN: Final = "zuordnen"
+ASSIGN_KEYS: Final = (
+    "household",  # the hash of the finished requests for the invented household (`assign_probe.request_hash`)
+    "n",
+    "n_none",  # sentences that are about nothing in the list
+    "right",  # of the others: the right thing, and what is said of it
+    "wrong",  # of the others: another thing
+    "none_wrong",  # of those without a thing: Claude named one
+    "none_asked",  # of those without a thing: Claude gave a usable answer
+    "late",  # the time for both requests was not enough
+    "p95_ms",  # of both requests together
+    "max_ms",
+)
+ASSIGN_NONE_MIN: Final = 10
+ASSIGN_RIGHT_MIN: Final = 12  # of the 20 that are about a thing; set before the first measurement
+ASSIGN_WRONG_MAX: Final = 3
 REASONS: Final = (
     *("size", "encoding", "json", "schema"),
     *("model", "prompt", "source", "judge", "set"),
@@ -124,6 +142,7 @@ class Release:
     src_sha256: str
     set_kind: str
     n: int
+    household: str | None = None  # what the measured second look is bound to; None: it is not released
 
 
 @dataclass(frozen=True)
@@ -221,7 +240,7 @@ def _closed_counts(value: object, keys: tuple[str, ...]) -> bool:
 
 def _shape(art: object) -> dict[str, Any]:
     """The closed schema: exactly these fields, with these types and bounds. Raises `_Refuse("schema")`."""
-    if not isinstance(art, dict) or set(art) != set(FIELDS):
+    if not isinstance(art, dict) or set(art) - {ASSIGN} != set(FIELDS):
         raise _Refuse("schema")
     good = (
         art["schema_version"] == SCHEMA_VERSION
@@ -283,6 +302,27 @@ def rule_failures(art: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(name for name, ok in rules if not ok)
 
 
+def assign_ok(part: object) -> bool:
+    """Does this part of an artifact allow the second look? No wrong thing for a sentence that is about none, and
+    every one of those was answered: a run of lost requests has measured nothing. Of the others enough are right and
+    few are wrong."""
+    if not isinstance(part, dict) or set(part) != set(ASSIGN_KEYS) or not _is_hex(part["household"], 64):
+        return False
+    counts = [part[key] for key in ASSIGN_KEYS[1:-2]]
+    if not all(map(_is_count, counts)) or not all(_is_count(part[key], MAX_MS) for key in ASSIGN_KEYS[-2:]):
+        return False
+    return bool(
+        part["right"] + part["wrong"] <= part["n"] - part["n_none"]
+        and part["late"] <= part["n"]
+        and part["p95_ms"] <= part["max_ms"]
+        and part["n_none"] >= ASSIGN_NONE_MIN
+        and part["none_asked"] == part["n_none"]
+        and part["none_wrong"] == 0
+        and part["right"] >= ASSIGN_RIGHT_MIN
+        and part["wrong"] <= ASSIGN_WRONG_MAX
+    )
+
+
 def verdict(art: Mapping[str, Any]) -> str:
     return "fail" if rule_failures(art) else "pass"
 
@@ -306,7 +346,8 @@ def _check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release
         raise _Refuse("verdict")
     if art["verdict"] != computed:
         raise _Refuse("inconsistent")
-    return Release(art["model"], art["prompt_hash"], art["src_sha256"], art["set_kind"], art["n"])
+    household = art[ASSIGN]["household"] if assign_ok(art.get(ASSIGN)) else None
+    return Release(art["model"], art["prompt_hash"], art["src_sha256"], art["set_kind"], art["n"], household)
 
 
 def check(raw: bytes, model: str, prompt_hash: str, src_sha256: str) -> Release | Refused:
@@ -332,7 +373,7 @@ WORD_LISTS: Final = "wordlists"
 # The one rule by hand: the door imports the instruction of every run. Without this rule each change to the text of
 # another run would switch understanding off. The files hold constants only.
 PROMPTS: Final = "prompts/"
-BOUND_PROMPTS: Final = ("prompts/__init__.py", "prompts/verstehen.py")
+BOUND_PROMPTS: Final = ("prompts/__init__.py", "prompts/verstehen.py", "prompts/zuordnen.py")
 
 
 def src_sha256(root: Path | None = None) -> str:

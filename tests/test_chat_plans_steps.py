@@ -1172,7 +1172,8 @@ def test_g9_nothing_found_says_nothing_about_the_other_parent(w: World, secret: 
     if secret:
         active(w.conn, party(step("Geschenk kaufen")), by=M2, private=True)
     assert say(w, "Schieb das Geschenk auf Freitag") == "Dazu finde ich keinen offenen Schritt."
-    assert say(w, "Das Geschenk ist da", Reading("erledigt", None, None)) == "Dazu finde ich keinen offenen Schritt."
+    said = say(w, "Das Geschenk ist da", Reading("erledigt", None, None))  # not "nothing is open": that may be untrue
+    assert said == "Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: erledigt 7"
 
 
 def test_g9_words_find_a_step_of_a_proposal_too(w: World) -> None:
@@ -1337,6 +1338,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.days_in",
         "thinking.day_text",
         "thinking.spans_in",
+        "thinking.shared_calendar",
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()

@@ -88,6 +88,10 @@ PUBLIC_BLOBS: Final[tuple[str, ...]] = (
     "ba6d44932d1f47a9b95abc989dc8cb32ec138515d7fbeb0eb6962f5a259be53b",  # src/moss/wordlists/gesundheit-paare.txt
     "763d2b925da197f7c3f5473f9d9e59fce7311b3f958eb9e8ec59f4958a9ea3fc",  # src/moss/wordlists/gesundheit.txt
     "9eb8fd5c92186495a59afd9a77ce40a6466b3395661107e3997fcffc1c481874",  # src/moss/wordlists/gesundheit-paare.txt
+    "648ab6383eb68a2760e87c1cbbf02d6f03486a2d21842cf32c29fd7685755b87",  # src/moss/wordlists/gesundheit-paare.txt
+    "cbcd848af5198bb48697dfda3bc8b05bb258449e8697372cd5dfd30bee00476b",  # src/moss/wordlists/extra.txt
+    "cf62e6ca44048afa26d787f7df6f20334fdbf8586fef61891daac49e4c2a53d4",  # src/moss/wordlists/extra.txt
+    "b6c47b79ca9d17379cd6cce0235257fc5eac040ab387ec3c249d9c8982c5790d",  # src/moss/wordlists/extra.txt
 )
 
 _TOKEN: Final = re.compile(r"[^\W_]+")

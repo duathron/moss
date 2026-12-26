@@ -25,6 +25,7 @@ MODULES = {
     "privacy.py",
     "prompts/__init__.py",
     "prompts/verstehen.py",
+    "prompts/zuordnen.py",
     "state.py",
     "visible.py",
     "words.py",

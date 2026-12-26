@@ -17,6 +17,7 @@ from test_chat_known import reminder
 
 from moss import chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
+from moss.chat_over import KEEP_TEXT
 from moss.claude import Failed
 from moss.memory import Fact, Word
 
@@ -245,17 +246,17 @@ def test_a_word_with_a_name_in_it_gets_no_question_and_no_yes(t: Talk, word: str
     set_status(t.conn, add(t.conn, Word("Struppi"), private=True), "rejected")
     text = f"Wir planen das {word}"
     before = words(t)
-    assert t.say(text, UNCLEAR) == cli_text.UNKNOWN_TEXT and words(t) == before
+    assert t.say(text, UNCLEAR) == cli_text.UNKNOWN_TEXT + "\n" + KEEP_TEXT and words(t) == before
     active(t.conn, Word(word))  # a yes from before, or by a number
     assert word not in t.sent(text)
     # null control: another word is asked about, and its yes counts
-    assert t.say("Wir planen das Halmafest", UNCLEAR).endswith(ASKED.format("Halmafest"))
+    assert t.say("Ist heute das Halmafest", UNCLEAR).endswith(ASKED.format("Halmafest"))
     t.say("ja")
     assert t.sent("Wir planen das Halmafest") == "Wir planen das Halmafest"
 
 
 def test_a_name_added_later_beats_the_yes_and_forgetting_it_takes_the_yes_along(t: Talk) -> None:
-    text = "Wir planen das Struppifest"
+    text = "Ist heute das Struppifest"
     t.say(text, UNCLEAR)
     t.say("ja")
     assert t.sent(text) == text
@@ -276,7 +277,7 @@ def test_f27_the_words_of_the_other_parent_are_not_given_away(t: Talk) -> None:
     assert len(words(t)) == 1
 
 
-@pytest.mark.parametrize("text", ["Struppis Napf und Schnurbel", "Ina?"])
+@pytest.mark.parametrize("text", ["Hat Struppi Schnurbel", "Ina?"])
 def test_f27_a_private_name_of_the_other_parent_is_asked_about_as_any_word(tmp_path: Path, text: str) -> None:
     """The filter knows the word and does not report it. Without the question M1 could tell what M2 has answered."""
     told = []
@@ -295,7 +296,7 @@ def test_f27_a_private_name_of_the_other_parent_is_asked_about_as_any_word(tmp_p
 
 def test_f27_a_word_this_parent_has_called_a_name_gets_no_question_in_another_form(t: Talk) -> None:
     set_status(t.conn, add(t.conn, Word("Struppi"), private=True), "rejected")
-    assert t.say("Struppis Napf ist leer", UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert t.say("Ist Struppis Napf leer", UNCLEAR) == cli_text.UNKNOWN_TEXT
 
 
 @pytest.mark.parametrize("text", ["Die Marinade ist fertig", "Mia Struppi kommt", "Kommt Mia mit?"])

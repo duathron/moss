@@ -172,24 +172,28 @@ class TakenBack:
     other parent, and nobody says whether it was out.
 
     `text`: of the step, the reminder, the stock, the rhythm or the appointment. `had_wait`: the step waited for
-    somebody before it was done, and that does not come back."""
+    somebody before it was done, and that does not come back. `lost_reason`: it waits again,
+    and nobody knows for what."""
 
     was: Undo
     outcome: Literal["back", "changed", "gone", "maybe"]
     text: str | None = None
     had_wait: bool = False
+    lost_reason: bool = False
 
 
 @dataclass(frozen=True, repr=False)
 class Chosen:
     """What became of one thing of a choice. `already`: it was done before. `changed`: it is not any more what it was,
-    or the day is over. `title`: the plan of a step. `due_at`: of a reminder that was moved or handed over."""
+    or the day is over. `title`: the plan of a step. `due_at`: of a reminder that was moved or handed over.
+    `is_dropped`: with `already`, the step was struck and not done."""
 
     option: Option
     outcome: Literal["done", "already", "changed"]
     text: str | None = None
     title: str | None = None
     due_at: int | None = None
+    is_dropped: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -928,8 +932,8 @@ def _step_option(conn: sqlite3.Connection, member_id: int, one: Option, step_id:
     if found is None:
         return Chosen(one, "changed")
     _, plan, step = found
-    if step.status == "done" or (one.action == "drop" and step.status == "dropped"):
-        return Chosen(one, "already", step.text, plan.title)
+    if step.status != "open":
+        return Chosen(one, "already", step.text, plan.title, is_dropped=step.status == "dropped")
     if one.action == "wait":
         assert one.due_on is not None  # noqa: S101 - `memory.put_question` has looked
         is_done = set_wait(conn, member_id, step_id, one.due_on, None, now)
@@ -960,16 +964,17 @@ def _reminder_option(conn: sqlite3.Connection, member_id: int, one: Option, numb
         return Chosen(one, "done" if memory.forget(conn, member_id, reminder_id=number) else "changed", mine.text)
     if conn.execute("SELECT 1 FROM receipt WHERE reminder_id = ?", (number,)).fetchone() is not None:
         return Chosen(one, "already", mine.text)
-    if one.action == "move":
-        assert one.due_on is not None  # noqa: S101 - `memory.put_question` has looked
+    until = mine.due_at
+    if one.due_on is not None:
         at = one.at or datetime.fromtimestamp(mine.due_at, TZ).time()
         until = int(datetime.combine(one.due_on, at, TZ).timestamp())
+    if one.action == "move":
         moved = receipt.settle(conn, member_id, "later", now, until, only=number)
         return Chosen(one, "done" if moved.outcome == "later" else "changed", mine.text, due_at=until)
-    if one.action == "give" and not remind_other(conn, member_id, mine.text, mine.due_at, now):
+    if one.action == "give" and not remind_other(conn, member_id, mine.text, until, now):
         return Chosen(one, "changed", mine.text)
     settled = receipt.settle(conn, member_id, "done", now, only=number)
-    return Chosen(one, "done" if settled.outcome == "done" else "changed", mine.text, due_at=mine.due_at)
+    return Chosen(one, "done" if settled.outcome == "done" else "changed", mine.text, due_at=until)
 
 
 def other_parent(conn: sqlite3.Connection, member_id: int) -> int | None:
@@ -1234,7 +1239,14 @@ def _step_back(conn: sqlite3.Connection, member_id: int, was: Undo, step_id: int
                 "INSERT OR REPLACE INTO report VALUES (?, ?, ?, 'reopened', ?)",
                 (was.reported_to, step_id, member_id, now),
             )
-    return TakenBack(was, "back", step.text, had_wait=is_closing and was.old_until is not None)
+    waits_again = not is_closing and was.old_until is not None
+    return TakenBack(
+        was,
+        "back",
+        step.text,
+        had_wait=is_closing and was.old_until is not None,
+        lost_reason=waits_again and was.old_value is not None,
+    )
 
 
 def _wait_back(conn: sqlite3.Connection, was: Undo, step_id: int) -> None:

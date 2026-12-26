@@ -196,7 +196,7 @@ def arrived(conn: sqlite3.Connection, reminder_id: int, at: int) -> None:
 @dataclass(frozen=True)
 class Settled:
     outcome: Outcome
-    text: str | None
+    text: str | None = field(repr=False)
     open_left: int
     due_at: int | None
 
@@ -256,10 +256,12 @@ _KEPT: Final = 6  # texts of one parent
 class LastText:
     """What moss wrote to a parent. `number`: the reminder, or for `followup` and `rhythm` the first thing in it.
 
-    Unasked are all of `Unasked`. A reply is a yes-or-no question or an offer (`question`), a `choice`, "Wann soll ich
-    dich erinnern?" (`time`; `about` is the message it is about and `thing` what it wants to be reminded of, if known),
+    Unasked are all of `Unasked`. A reply is a yes-or-no question or an offer (`question`; with `about` only the offer
+    to keep as a thought what nobody has understood), a `choice`, "Wann soll ich dich erinnern?"
+    (`time`; `about` is the message it is about and `thing` what it wants to be reminded of, if known),
     a question or a command about a plan (`plan`), one of the family round (`facts`), a change that `zurück` takes back
-    (`changed`), the answer to `zurück` (`back`), or anything else (`info`).
+    (`changed`), the answer to `zurück` (`back`), or anything else (`info`; `thing` is the command that removes what
+    was stored, if there is one).
     """
 
     kind: Unasked | Reply
@@ -296,6 +298,12 @@ def has_asked_for_a_time(member_id: int) -> bool:
     """Was that the last thing noted here? `last_text` knows whether something was sent since."""
     texts = _texts.get(member_id)
     return bool(texts) and texts[-1].kind == "time"
+
+
+def has_offered_to_keep(member_id: int) -> bool:
+    """Was the last answer a message nobody understood, with the offer to keep it as a thought?"""
+    replies = [one for one in _texts.get(member_id, []) if not one.is_unasked]
+    return bool(replies) and replies[-1].kind == "question" and bool(replies[-1].about)
 
 
 def unsaid(member_id: int, begun: int) -> None:

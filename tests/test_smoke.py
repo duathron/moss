@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from moss import __main__ as entry
-from moss import backup, store
+from moss import backup, memory, store
 from moss.auth import Member
 from moss.channel import Inbound, Sender
 from moss.chat_plans import ANSWER_FREELY
@@ -93,10 +93,14 @@ def db_path(tmp_path: Path) -> Path:
 
 
 def enrolled(tmp_path: Path) -> str:
-    """A real store with the CLI user `local` enrolled, made through the real admin entry."""
+    """A real store with the CLI user `local` enrolled, made through the real admin entry. At `NOON` they have had the
+    briefing of the day, and with it the greeting."""
     p = db_path(tmp_path)
     r = run_admin(["--db", str(p), "add-member", "--channel", "cli", "--role", "parent"], b"local\n")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"member 1\n", b"")
+    conn = store.open_store(p, create=False)
+    memory.set_marker(conn, "daily-1", NOON.split()[0])
+    conn.close()
     return str(p)
 
 

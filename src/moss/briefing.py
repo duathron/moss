@@ -75,6 +75,7 @@ class Part:
 
     `sends`: a daily briefing goes out for this alone. `sent` gets the numbers of the lines that were shown, once they
     are out, in the transaction that notes the briefing. A week can leave out the last lines, see `more.weekly`.
+    `steps`: those it names. A daily briefing does not list them once more as overdue.
     """
 
     heading: str | None
@@ -82,6 +83,7 @@ class Part:
     closing: str | None = None
     sends: bool = False
     sent: Callable[[tuple[int, ...]], None] = lambda shown: None
+    steps: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, repr=False)
@@ -91,6 +93,7 @@ class Extra:
     blocks: tuple[str, ...]
     sends: bool
     sent: Callable[[], None]
+    steps: frozenset[int] = frozenset()  # see `Part.steps`
 
 
 @dataclass(frozen=True, repr=False)

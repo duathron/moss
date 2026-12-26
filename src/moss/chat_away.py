@@ -7,16 +7,31 @@ it.
 - A private step is never offered and stands in no text for the other parent, also not as a number.
 - Before the yes the traveller reads that the other parent will read of the journey. moss never asks why.
 - The other parent reads of it in the morning briefing, never in a message of its own.
+- "Wir sind ... im Urlaub" and "Jonas ist ... auf Dienstreise" (part W8-2) are entered for both or for the other one.
+  Nothing is put off or offered then, and the other one reads who has entered it. Why somebody is away is not kept.
 """
 
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import agenda, auth, briefing, chat_care, chat_plans, confirm, keep, memory, parse, scheduler, thinking
+from moss import (
+    agenda,
+    auth,
+    briefing,
+    chat_care,
+    chat_dates,
+    chat_plans,
+    confirm,
+    keep,
+    memory,
+    parse,
+    scheduler,
+    thinking,
+)
 from moss.agenda import Item
 from moss.brain import Engine
 from moss.briefing import Line, Part
@@ -60,6 +75,28 @@ _BESIDE: Final = (
 _VAGUE: Final = re.compile(
     rf"(?:(?:{_BESIDE})[\s,]+)*(?:{_DAY_WORD})(?:[\s,]+(?:{_BESIDE}|{_DAY_WORD}))*", re.IGNORECASE
 )
+# Also in a sentence about both or about the other parent. "Klinik" or "Kur" is not in it: that is health.
+_AWAY_WORDS: Final = (
+    r"(?:weg|verreist|unterwegs|nicht da|nicht zu ?hause|(?:im|in den) urlaub|auf reisen|auf montage|auf fortbildung"
+    r"|auf (?:einer |der )?(?:dienst|gesch(?:ä|ae)fts)?reise)"
+)
+_VERB: Final = r"(?:ist|sind|bin|f(?:ä|ae)hrt|fahren|fahre|fliegt|fliegen|fliege)"
+_WHO: Final = r"(?P<who>[^\W\d]+(?: und [^\W\d]+)?)"
+_SENTENCES: Final = tuple(
+    re.compile(rf"{form}\s*[.!]*", re.IGNORECASE)
+    for form in (
+        rf"{_WHO} {_VERB} (?P<when>.+?) {_AWAY_WORDS}",
+        rf"{_WHO} {_VERB} {_AWAY_WORDS},? (?P<when>.+?)",
+        rf"(?P<when>.+?) {_VERB} {_WHO} {_AWAY_WORDS}",
+    )
+)
+_BESIDE_WHEN: Final = re.compile(r"\A(?:beide|alle|zusammen|dann)\s+|\s+(?:beide|alle|zusammen)\Z", re.IGNORECASE)
+_WEEK: Final = re.compile(
+    r"(?:in der |die )?(?:(?P<this>diese)|(?P<after>(?:ü|ue)bern(?:ä|ae)chste)|n(?:ä|ae)chste|kommende)[nr]? woche",
+    re.IGNORECASE,
+)
+_WEEKEND: Final = re.compile(r"(?:am |dieses |das )*wochenende", re.IGNORECASE)
+_MOST_INSIDE: Final = 6
 _NOTE: Final = re.compile(r"notiz\s+#?(\d{1,9})\b", re.IGNORECASE)
 
 
@@ -76,9 +113,148 @@ def claim(
         return said
     away = _AWAY.fullmatch(" ".join(text.split()))
     if away is None:
-        return None
+        return _somebody_away(conn, member_id, " ".join(text.split()), now)
     found = _days(away[1], now) or (WHICH_DAYS_TEXT if _VAGUE.fullmatch(away[1]) else None)
     return _ask(conn, member_id, *found, now) if isinstance(found, tuple) else found
+
+
+# ---- both, or the other one --------------------------------------------------------------------------------------
+
+
+def _somebody_away(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """Only a sentence about parents, with days that can be read. Everything else is not ours."""
+    for form in _SENTENCES:
+        m = form.fullmatch(text)
+        who = None if m is None else _who_is_meant(conn, member_id, m["who"])
+        if m is None or not who:
+            continue
+        when = _BESIDE_WHEN.sub("", m["when"])
+        found = _week(when, now)
+        is_week = found is not None
+        found = found or _days(when, now)
+        if found is None:
+            continue
+        if who == (member_id,):
+            return (
+                _ask(conn, member_id, *found, now)
+                if isinstance(found, tuple) and not is_week
+                else (WHICH_DAYS_TEXT if isinstance(found, tuple) else found)
+            )
+        subject = _subject(conn, member_id, who)
+        if isinstance(found, str):
+            return found.replace("Ich bin", subject)  # the examples in it
+        return _ask_for(conn, member_id, who, subject, *found, now, is_week=is_week)
+    return None
+
+
+def _who_is_meant(conn: sqlite3.Connection, member_id: int, typed: str) -> tuple[int, ...]:
+    """The parents these words name, () if one of them is somebody else."""
+    other, who = _other(conn, member_id), set[int]()
+    for word in typed.casefold().split(" und "):
+        if word == "wir":
+            who |= {member_id, *([] if other is None else [other])}
+        elif word == "ich":
+            who.add(member_id)
+        elif other is not None and word in chat_care._names_of(conn, member_id, other):
+            who.add(other)
+        else:
+            return ()
+    return tuple(sorted(who, key=lambda one: one != member_id))
+
+
+def _subject(conn: sqlite3.Connection, member_id: int, who: Sequence[int]) -> str:
+    if len(who) > 1:
+        return "Wir sind"
+    return f"{_start(_he(conn, member_id, who[0]))} ist"
+
+
+def _he(conn: sqlite3.Connection, member_id: int, other: int) -> str:
+    return chat_plans._first_name(conn, member_id, other) or "der andere Elternteil"
+
+
+def _week(when: str, now: int) -> tuple[date, date] | None:
+    """A whole week or weekend, of the one that runs only what is ahead."""
+    today = _today(now)
+    monday = today - timedelta(days=today.weekday())
+    if _WEEKEND.fullmatch(when) is not None:
+        return max(monday + timedelta(days=5), today), monday + timedelta(days=6)
+    m = _WEEK.fullmatch(when)
+    if m is None:
+        return None
+    monday += timedelta(weeks=0 if m["this"] else 2 if m["after"] else 1)
+    return max(monday, today), monday + timedelta(days=6)
+
+
+def _ask_for(
+    conn: sqlite3.Connection,
+    member_id: int,
+    who: tuple[int, ...],
+    subject: str,
+    first: date,
+    last: date,
+    now: int,
+    *,
+    is_week: bool,
+) -> str:
+    today = _today(now)
+    said = "Ihr seid" if len(who) > 1 else subject
+    for one in keep.absences(conn, member_id, first, last):
+        if one.member_id in who:
+            them = "Du bist" if one.member_id == member_id else _subject(conn, member_id, (one.member_id,))
+            known = f"{them} bei mir schon weg {_end_of(_span_words(one.first_on, one.last_on, today))}"
+            return f"{known} Wenn sich das geändert hat, schreib zuerst: Vergiss {one.number}."
+    if not confirm.gather(conn, member_id, Gathered("away", Journey(first, last, who=who)), now):
+        raise RuntimeError("nothing to ask about")
+    lines = [f"{said} weg {_end_of(_span_words(first, last, today))}"]
+    if inside := _inside(conn, member_id, who, first, last, today):
+        more = len(inside) - _MOST_INSIDE
+        named = "; ".join(inside[:_MOST_INSIDE]) + (f" und {more} weitere" if more > 0 else "")
+        lines.append(_end_of(f"In die Zeit fällt: {named}"))
+    other = next(one for one in who if one != member_id)
+    lines.append(f"{_start(_he(conn, member_id, other))} liest im Morgenbriefing, dass du das eingetragen hast.")
+    lines.append(f"Richtig? {YES_NO_TEXT}")
+    if is_week:
+        lines.append(f"Genauer: {_exact(conn, member_id, who, subject, first, last, now)}")
+    return "\n".join(lines)
+
+
+def _exact(
+    conn: sqlite3.Connection, member_id: int, who: tuple[int, ...], subject: str, first: date, last: date, now: int
+) -> str:
+    """The sentence with days: those of a journey in the calendar that names this parent, else gaps."""
+    names = chat_care._names_of(conn, member_id, who[0]) if len(who) == 1 else set()
+    for one in briefing.appointments(conn, member_id, first, last):
+        if _is_journey_of(one, names) and one.last_day is not None and one.day >= _today(now):
+            days = (chat_plans._typed_day(day, now) for day in (one.day, one.last_day))
+            return f"{subject} vom {' bis '.join(days)} weg"
+    return f"{subject} vom {GAP} bis {GAP} weg"
+
+
+def _is_journey_of(one: briefing.Appointment, names: set[str]) -> bool:
+    return one.last_day is not None and bool(names & {*chat_care._form(one.title).split()})
+
+
+def _inside(
+    conn: sqlite3.Connection, member_id: int, who: tuple[int, ...], first: date, last: date, today: date
+) -> list[str]:
+    """What this parent knows of these days: appointments, the steps of who is away, and of both also the rhythms. The
+    journey itself, as it stands in the calendar, is not in the way of anything."""
+    names = {name for one in who for name in chat_care._names_of(conn, member_id, one)}
+    found = [
+        (one.day, f"{quote(one.title)}{chat_dates.beside(conn, member_id, one)}", one.end)
+        for one in briefing.appointments(conn, member_id, first, last)
+        if not _is_journey_of(one, names)
+    ]
+    for _, item in agenda._steps(conn, member_id, today, None):
+        if item.on is not None and first <= item.on <= last and (len(who) > 1 or item.member_id in who):
+            found.append((item.on, briefing._step(conn, member_id, item), item.on))
+    if len(who) > 1:
+        found += [(day, quote(rhythm.text), day) for rhythm, day in agenda.terms(conn, member_id, first, last)]
+    days = dict[str, list[str]]()
+    for day, name, end in sorted(found):
+        until = "" if end == day else f" bis {chat_plans.day_words(end, today)}"
+        days.setdefault(name, []).append(f"{chat_plans.day_words(day, today)}{until}")
+    return [f"{name} ({', '.join(when)})" for name, when in days.items()]
 
 
 # ---- the days ----------------------------------------------------------------------------------------------------
@@ -341,11 +517,28 @@ def _today(now: int) -> date:
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
+    entered = [one for number in done.numbers if (one := _journey(conn, member_id, number)) is not None]
+    if any(one.from_member is not None for one in entered):
+        return _entered(conn, member_id, entered, _today(now))
     [number] = done.numbers
     journey = _journey(conn, member_id, number)
     care = None if journey is None else chat_care.how_to_fill(conn, member_id, journey, _today(now))
     said = _noted(conn, member_id, done, number, journey, now)
     return said if care is None else f"{said}\n{care}"
+
+
+def _entered(conn: sqlite3.Connection, member_id: int, entered: Sequence[Absence], today: date) -> str:
+    """After the yes for both or for the other one."""
+    who = tuple(one.member_id for one in entered)
+    said = "Ihr seid" if len(who) > 1 else _subject(conn, member_id, who)
+    lines = [f"Notiert: {said} weg {_end_of(_span_words(entered[0].first_on, entered[0].last_on, today))}"]
+    if len(entered) == 1:
+        return f"{lines[0]} Ändert sich etwas, schreib: Vergiss {entered[0].number}"
+    names = [
+        f"Vergiss {one.number} ({'du' if one.member_id == member_id else _he(conn, member_id, one.member_id)})"
+        for one in entered
+    ]
+    return f"{lines[0]} Ändert sich etwas, schreib: {' und '.join(names)}"
 
 
 def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, journey: Absence | None, now: int) -> str:
@@ -417,9 +610,18 @@ def _shown(conn: sqlite3.Connection, member_id: int, journey: Absence, now: int)
     today = _today(now)
     who = "Du bist" if journey.member_id == member_id else f"{_start(called(conn, member_id, journey.member_id))} ist"
     said = [f"{journey.number}: {who} weg {_end_of(_span_words(journey.first_on, journey.last_on, today))}"]
+    if (by := entered_by(conn, member_id, journey)) is not None:
+        said.append(f"Von {by} eingetragen.")
     if journey.note is not None:
         said.append(f"Notiz: {quote(journey.note)}.")
     return " ".join([*said, *_offered(conn, member_id, journey, today)])
+
+
+def entered_by(conn: sqlite3.Connection, member_id: int, journey: Absence) -> str | None:
+    """The parent who has entered it for somebody else, as this one may read it."""
+    if journey.from_member is None:
+        return None
+    return "dir" if journey.from_member == member_id else called(conn, member_id, journey.from_member, "dem")
 
 
 def _offered(conn: sqlite3.Connection, member_id: int, journey: Absence, today: date) -> list[str]:
@@ -440,15 +642,23 @@ def _offered(conn: sqlite3.Connection, member_id: int, journey: Absence, today: 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Part | None:
     """The block of the morning. `last`: the day of the last one. None: nothing to say.
 
-    All of it once, and again after a new note; that alone is worth a briefing. On the other days one short line.
+    All of it once, and again after a new note; that alone is worth a briefing. On the other days one short line. What
+    the other parent has entered for this one stands in the next briefing, once, and not only when the journey begins.
     """
     lines, is_new = [], False
+    for one in keep.absences(conn, member_id, today, date.max):
+        by = entered_by(conn, member_id, one)
+        if one.member_id == member_id and by is not None and not one.is_told and one.note is None:
+            days = _end_of(_span_words(one.first_on, one.last_on, today))
+            text = f"Du bist weg {days} Von {by} eingetragen. Stimmt das nicht, schreib: Vergiss {one.number}"
+            lines.append(Line(text, one.number))
+            is_new = True
     for one in keep.absences(conn, member_id, today, today):
         if one.member_id == member_id:
             continue
         until = "heute" if one.first_on == one.last_on else f"bis {chat_plans.day_words(one.last_on, today)}"
         said = [f"{_start(called(conn, member_id, one.member_id))} ist {until} weg."]
-        if one.is_told:
+        if one.is_told or one.from_member == member_id:  # who has entered it knows it
             said += [] if one.note is None else [f"Notiz: zeig {one.number}."]
             lines.append(Line(" ".join(said)))
             continue

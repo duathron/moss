@@ -56,7 +56,8 @@ def _check(conn: sqlite3.Connection) -> None:
 
 
 def image_of(db: Path) -> bytes:
-    """The whole database as the bytes of one file. Reads only: no migration, no change, moss may run."""
+    """The whole database as the bytes of one file. Reads only: no migration, no change, moss may run. Without what says
+    who has done something: moss keeps that for a week at most, and a backup longer."""
     store._check_dir(db.parent)
     fd = store._open_file(db, create=False)
     try:
@@ -69,6 +70,10 @@ def image_of(db: Path) -> bytes:
         source.execute("SELECT count(*) FROM sqlite_schema").fetchone()  # holds one state; `backup` alone waits forever
         source.backup(copy)
         _check(copy)
+        there = {name for (name,) in copy.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+        for name in ("undo", "report", "choice"):
+            if name in there:  # not before version 14
+                copy.execute(f"DELETE FROM {name}")  # noqa: S608 - only these three
         copy.execute("VACUUM")  # writes every page anew: nothing forgotten is left between the rows
         image = copy.serialize()
     return image[:18] + b"\x01\x01" + image[20:]  # "not in WAL mode": whole without a `-wal` beside it

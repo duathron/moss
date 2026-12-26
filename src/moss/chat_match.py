@@ -24,8 +24,10 @@ from moss import (
     agenda,
     brain,
     briefing,
+    chat_ask,
     chat_back,
     chat_choice,
+    chat_dates,
     chat_facts,
     chat_forms,
     chat_plans,
@@ -47,8 +49,6 @@ from moss.chat_back import ended
 from moss.chat_load import called
 from moss.chat_plans import _WORD, _one_form, _set, day_words, key
 from moss.cli_text import (
-    ASKED_ABOVE_HINT,
-    ASKED_ABOVE_TEXT,
     BACK_HINT,
     ENTRY_FAILED_TEXT,
     LATER_FAILED_TEXT,
@@ -71,6 +71,7 @@ OK_TEXT: Final = "Gut."
 TOO_MANY_TEXT: Final = "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
 YES_NO: Final = "ja oder nein"
 ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
+_ONCE_MORE: Final = ONCE_MORE_TEXT.partition("{")[0]
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
 CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
 
@@ -570,6 +571,8 @@ class _Desk:
         form: Form = piece.form or "done"
         if form == "used":
             return self._used(piece, found)
+        if form in ("done", "over") and (steps := self._of_past_plan(piece, found)):
+            return self._several(piece, steps, f"{quote(steps[0].title)}: Was davon?")
         titles = [one for one in found if one.hit.where == "title"]
         if titles:
             return self._plan(piece, titles)
@@ -584,6 +587,8 @@ class _Desk:
         if len(found) > 1:
             return self._several(piece, [one.things[0] for one in found])
         [one] = found
+        if form == "done" and (made := self._made(piece, one)) is not None:
+            one = made
         acts = [(thing, self._act(form, thing, piece)) for thing in one.things]
         bold = [(thing, act.option) for thing, act in acts if act is not None and act.is_bold and act.option]
         is_sure = one.is_clean and not piece.is_loose and not self.is_odd(piece)
@@ -599,6 +604,40 @@ class _Desk:
         if bold and is_sure and not self._stands(piece, one.things[0]):
             return _Result(piece.text, run=lambda: self._carry(piece, bold))
         return self._ask_one(piece, one.things, is_sure)
+
+    def _made(self, piece: _Piece, found: _Found) -> _Found | None:
+        """ "Kostüm ist fertig genäht" also ends "Kostüm besorgen": it is there, whichever way. Not "verteilen"."""
+        thing = found.things[0]
+        own = matching._own(matching.Candidate(thing.text), matching._family(self.people)).doings
+        made = {
+            key(d.typed)
+            for d in matching.read(piece.rest).doings
+            if d.kind == "participle" and d.groups & {"craft", "bake"}
+        }
+        if found.is_clean or not own or own[-1].verb != "besorgen" or not made or not _is_done(piece.rest):
+            return None
+        bare = self.look(replace(piece, rest=_without(piece.rest, made)), found.things)
+        return bare[0] if len(bare) == 1 and bare[0].is_clean else None
+
+    def _of_past_plan(self, piece: _Piece, found: Sequence[_Found]) -> list[_Thing]:
+        """ "Fasching ist erledigt" on the day after: all that is open there, also if the sentence fits one step better
+        ("Kuchen für Fasching"). The briefing proposes that sentence (`chat_over`)."""
+        said, things = matching.read(piece.rest, self.people), [t for one in found for t in one.things]
+        if said.doings or len({one.plan for one in things}) > 1:
+            return []
+        over = {
+            head.id: plan
+            for head, plan, step in self._steps
+            if head.status == "active" and step.status == "open" and memory.last_day(plan) < self.today
+        }
+        numbers = [*over]
+        hits = matching.pick(matching.look(said, [matching.Candidate("", over[n].title) for n in numbers]))
+        if len(hits) != 1 or hits[0].left or hits[0].left_people:
+            return []
+        number = numbers[hits[0].place]
+        if any(one.plan != number for one in things):
+            return []
+        return [one for one in self.open_things if one.plan == number]
 
     def _stands(self, piece: _Piece, thing: _Thing) -> bool:
         """Is it as the message wants it already?"""
@@ -625,8 +664,7 @@ class _Desk:
             if form == "take":
                 return _Act(None)
             if form == "give":
-                # one that has gone out has no time left at which the other could get it
-                return _Act(None if thing.is_sent else Option("give", reminder_id=thing.number))
+                return _Act(self._handed_over(thing, piece.when))
             has_come = form in ("there", "got") and thing.text.endswith(_COME)
             return _Act(done, has_come or (form not in ("drop", "over") and _fits(form, groups, verb)))
         if thing.kind == "stock":
@@ -678,6 +716,16 @@ class _Desk:
         if datetime.combine(when.day, at, TZ).timestamp() <= self.now:
             return None
         return Option("move", reminder_id=thing.number, due_on=when.day, at=at)
+
+    def _handed_over(self, alarm: _Thing, when: _When | None) -> Option:
+        """With the day and the time at which the other parent gets it: what was said, else its own time, and tomorrow
+        if that is over."""
+        own = datetime.fromtimestamp(alarm.due_at, TZ)
+        day = when.day if when is not None and when.day is not None else own.date()
+        at = when.at if when is not None and when.at is not None else own.time()
+        if datetime.combine(day, at, TZ).timestamp() <= self.now:
+            day = self.today + timedelta(days=1)
+        return Option("give", reminder_id=alarm.number, due_on=day, at=at)
 
     # ---- at once ----
 
@@ -815,10 +863,6 @@ class _Desk:
             return self._ask_stock(piece, thing)
         if thing.kind == "rhythm" and form == "take":
             return _Result(piece.text, lines=(OK_TEXT,))
-        if form == "give" and thing.is_sent:
-            # Until W8-0 lets `give` carry a day and a time, like `move`: then this is a choice of one `Option` that
-            # also settles the own reminder, and `_act` offers it for sent ones too.
-            return self._ask_to_remind(piece, thing.text, None, "Deine eigene Erinnerung bleibt dabei offen.")
         if thing.kind == "rhythm" and form in ("drop", "later", "give"):
             return self._ask_rhythm(piece, thing)
         act = self._act(form, thing, piece)
@@ -843,8 +887,9 @@ class _Desk:
             )
         if form == "give" and is_step:
             return f"Soll {self.who()} {name} übernehmen? {YES_NO}"
-        if form == "give":
-            return f"Soll ich {self.who('den')} statt dir an {name} erinnern? {YES_NO}"
+        if form == "give" and option.due_on is not None:
+            when = f"am {day_words(option.due_on, self.today)} um {option.at:%H:%M} Uhr"
+            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern? {YES_NO}"
         if form == "take":
             return f"Übernimmst du {name}? {YES_NO}"
         if form == "later" and option.due_on is not None:
@@ -886,8 +931,8 @@ class _Desk:
         text = f"{rhythm.name}:\n1 nur am {on} auslassen\n2 ganz vergessen\nAntworte 1 oder 2."
         return _Result(piece.text, ask=self._choice([only, Option("forget", entry_id=rhythm.number)], text))
 
-    def _ask_to_remind(self, piece: _Piece, text: str, usual: date | None, beside: str = "") -> _Result:
-        """On the day that was said, else on the usual one, else tomorrow. `beside`: to be known before the yes."""
+    def _ask_to_remind(self, piece: _Piece, text: str, usual: date | None) -> _Result:
+        """On the day that was said, else on the usual one, else tomorrow."""
         day = piece.when.day if piece.when is not None and piece.when.day is not None else usual
         if day is None or datetime.combine(day, ASK_AT, TZ).timestamp() <= self.now:
             day = self.today + timedelta(days=1)
@@ -896,7 +941,6 @@ class _Desk:
         said = (
             f"Soll ich {whom} am {day_words(day, self.today)} um {ASK_AT:%H:%M} Uhr an {quote(text)} erinnern? {YES_NO}"
         )
-        said = f"{beside} {said}".strip()
         return _Result(piece.text, ask=self._offer(text, day, said, self.other if is_other else None))
 
     # ---- the other rows ----
@@ -968,7 +1012,14 @@ class _Desk:
                 f"{step.number} gehört zu einem Vorschlag, den ihr noch nicht bestätigt habt. Schreib: ja {step.plan}"
             )
             return _Result(piece.text, lines=(text,))
-        return self._appointment(piece)
+        return self._ahead_of_time(piece) or self._appointment(piece)
+
+    def _ahead_of_time(self, piece: _Piece) -> _Result | None:
+        """ "Bad geputzt" on a Tuesday, and it is for Saturday: that may count for it, or not."""
+        terms = agenda.next_terms(self.conn, self.me, self.today, days=DONE_DAYS)
+        rhythms = [_Thing("rhythm", number, rhythm.text, day) for number, rhythm, day in terms]
+        found = [one for one in self.look(piece, rhythms) if one.is_clean and one.hit.told]
+        return self._ask_one(piece, found[0].things, False) if len(found) == 1 else None
 
     def _appointment(self, piece: _Piece) -> _Result | None:
         """About an appointment there is nothing to tick."""
@@ -1012,10 +1063,10 @@ class _Desk:
             return None
         lines = []
         for one in found:
+            for stock in [t for t in one.things if t.kind == "stock"]:
+                lines += chat_ask.stock_left(self.conn, self.me, stock.number, self.now)
             thing = one.things[0]
             if thing.kind == "stock":
-                item = next(i for i in agenda.stocks(self.conn, self.me, self.today) if i.number == thing.number)
-                lines.append(ended(briefing._stock(item, self.today)))
                 continue
             whose = ""
             if thing.kind == "step":
@@ -1160,11 +1211,31 @@ def _is_for_others(desk: _Desk, text: str) -> bool:
     return chat_facts.is_command(text) and _read(text, desk.now, desk.other_keys).form != "used"
 
 
+def _once(desk: _Desk, results: list[tuple[_Piece, _Result | None]]) -> list[tuple[_Piece, _Result | None]]:
+    """ "Schuhe und Handschuhe sind gekauft", and moss knows only the shoes: they are done, so it does not ask whether
+    the gloves were them."""
+
+    def about(piece: _Piece) -> set[tuple[str, int]]:
+        return {(t.kind, t.number) for one in desk.look(piece, desk.open_things) for t in one.things}
+
+    done = {
+        thing
+        for piece, one in results
+        if one is not None and one.run is not None and one.ask is None
+        for thing in about(piece)
+    }
+
+    def is_doubled(piece: _Piece, one: _Result | None) -> bool:
+        return one is not None and one.run is None and one.ask is not None and set() < about(piece) <= done
+
+    return [(piece, None if is_doubled(piece, one) else one) for piece, one in results]
+
+
 def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
     """The answer to a message that names something. `only_now`: only if everything in it can be done at once."""
     if _is_letter(text):
         return None
-    results = [(piece, desk.result(piece)) for piece in _pieces(desk, text)]
+    results = _once(desk, [(piece, desk.result(piece)) for piece in _pieces(desk, text)])
     ours = [result for _, result in results if result is not None]
     if (
         not ours
@@ -1189,6 +1260,71 @@ def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
             return "\n".join(lines)
     except _Failed:
         return ENTRY_FAILED_TEXT
+
+
+_JOINTS: Final = re.compile(r"\s*(?:[,;]|(?<!\d)[.!]|\bund\b)(?:\s+und\b)?\s+", re.IGNORECASE)
+
+
+def _with_appointment(desk: _Desk, text: str) -> str | None:
+    """ "Turnen fällt am 4.2. aus und die Schuhe sind gekauft": one half is for `chat_dates`. There is only one question
+    at a time, so if the other half asks one, the appointment has to be said once more."""
+    typed = _one_form(text).strip()
+    if _is_letter(typed) or "?" in typed:
+        return None
+    for cut in [*_JOINTS.finditer(typed)][:_MOST_PIECES]:
+        halves = typed[: cut.start()], typed[cut.end() :]
+        for appointment, rest in (halves, halves[::-1]):
+            if chat_dates.said(appointment) is None:
+                continue
+            try:
+                with memory._transaction(desk.conn):
+                    done = _sentence(desk, rest)
+                    if done is None or done == ENTRY_FAILED_TEXT:
+                        raise _Failed
+                    is_asked = bool(confirm.asked_at(desk.conn, desk.me, desk.now))
+                    said = _appointment_said(desk, appointment, keeps=not is_asked)
+            except _Failed:
+                continue
+            if is_asked:
+                return f"{ONCE_MORE_TEXT.format(pieces=quote(appointment))}\n{done}"
+            if BACK_HINT in said:  # once is enough
+                done = done.removesuffix(BACK_HINT).rstrip()
+            if BACK_HINT in f"{done}{said}":  # one half has changed something
+                said = said.replace(f" {chat_plans.NOTHING_CHANGED}", "")
+            return f"{done}\n{said}"
+    return None
+
+
+def _with_lost_appointment(desk: _Desk, text: str, said: str | None) -> str | None:
+    """ "Jonas sagt, Turnen fällt am 4.2. aus und Schuhe sind gekauft": moss asks about the shoes, and the appointment
+    must not get lost without a word."""
+    if said is None or said.startswith(_ONCE_MORE) or f"\n{_ONCE_MORE}" in said:
+        return said
+    for part in _JOINTS.split(_one_form(text).strip(" .!"))[:_MOST_PIECES]:
+        if chat_dates.said(part) is None:
+            continue
+        try:
+            with memory._transaction(desk.conn):
+                _appointment_said(desk, part, keeps=False)
+        except _Failed:
+            continue
+        return f"{ONCE_MORE_TEXT.format(pieces=quote(part))}\n{said}"
+    return said
+
+
+def _appointment_said(desk: _Desk, text: str, *, keeps: bool) -> str:
+    """The answer of `chat_dates`. `keeps`: else nothing of it stays, and only its answer tells that it is one."""
+    desk.conn.execute("SAVEPOINT appointment")
+    said = None
+    try:
+        said = chat_dates.claim(desk.conn, desk.me, text, desk.now, None, None)
+    finally:
+        if not keeps or said is None:
+            desk.conn.execute("ROLLBACK TO appointment")
+        desk.conn.execute("RELEASE appointment")
+    if said is None:
+        raise _Failed
+    return said
 
 
 def _say(desk: _Desk, result: _Result | None) -> str | None:
@@ -1581,14 +1717,44 @@ def while_asked(conn: sqlite3.Connection, member_id: int, text: str, now: int, k
     "erledigt": it answers nothing, and the question stays."""
     if state.command(text) is not None or confirm.read_answer(text) is not None or not memory.lists_intact(conn):
         return None
-    desk = _Desk(conn, member_id, now)
-    short = _short(desk, text)
-    if short is None or short.kind != "done" or confirm.asks_about_a_word(conn, member_id):
+    if confirm.asks_about_a_word(conn, member_id):
         return None
-    waiting = receipt.waiting(conn, member_id, now)
-    things = [w for w in matching.read(waiting[0][1]).things if w[0].isupper()] if len(waiting) == 1 else []
-    hint = ASKED_ABOVE_HINT.format(text=quote(waiting[0][1]), word=things[0]) if things else ""
-    return ASKED_ABOVE_TEXT + hint
+    desk = _Desk(conn, member_id, now)
+    if (short := _short(desk, text)) is None:
+        return _beside_the_question(desk, text)
+    return chat_choice.asked_above_text(conn, member_id, now) if short.kind == "done" else None
+
+
+def _beside_the_question(desk: _Desk, text: str) -> str | None:
+    """ "Oma anrufen erledigt" while moss waits for a yes to something else: done, and the question stays."""
+    if (ticked := _one_tick(desk, text)) is None:
+        return None
+    result, found = ticked
+    offered, question = confirm._open(desk.conn, desk.me)
+    if offered is not None and matching.look(matching.read(text, desk.people), [matching.Candidate(offered[0])]):
+        return None
+    if question is not None:
+        if question.options or (question.gathered is not None and question.gathered.kind in ("thoughts", "later")):
+            return None  # these are only for the next message, or about many things
+        asked = {("step", question.step_id), ("alarm", question.reminder_id)}
+        if any((one.kind, one.number) in asked for one in found.things):
+            return None
+    said = _say(desk, result)
+    return None if said is None else f"{said}\n{STILL_ASKED_TEXT}"
+
+
+def _one_tick(desk: _Desk, text: str) -> tuple[_Result, _Found] | None:
+    """A sentence that ticks exactly one thing, and nothing is left to ask."""
+    if _is_letter(text) or _is_for_others(desk, text):
+        return None
+    pieces = _pieces(desk, text)
+    if len(pieces) != 1 or pieces[0].form not in (*_REPORTS, None) or pieces[0].no is not None:
+        return None
+    result = desk.result(pieces[0])
+    found = desk.look(pieces[0], desk.open_things)
+    if result is None or result.run is None or result.ask is not None or len(found) != 1:
+        return None
+    return result, found[0]
 
 
 def claim(
@@ -1614,23 +1780,17 @@ def claim(
         if key(text.strip(" .!")) == "morgen" and is_early and (last is None or last.kind != "time"):
             return "Guten Morgen!"
         return _answer_short(desk, short, last)
-    return _in_talk(desk, text) if in_talk else _sentence(desk, text)
+    if in_talk:
+        return _in_talk(desk, text)
+    return _with_appointment(desk, text) or _with_lost_appointment(desk, text, _sentence(desk, text))
 
 
 def _in_talk(desk: _Desk, text: str) -> str | None:
     """While moss waits for answers to a plan, a sentence is one, unless it ticks exactly one open step."""
-    if _is_letter(text) or _is_for_others(desk, text):
+    ticked, shown = _one_tick(desk, text), chat_plans._state(desk.me).shown
+    if ticked is None or shown is None or ticked[1].things[0].kind != "step":
         return None
-    pieces = _pieces(desk, text)
-    if len(pieces) != 1 or pieces[0].form not in (*_REPORTS, None) or pieces[0].no is not None:
-        return None
-    result = desk.result(pieces[0])
-    found = desk.look(pieces[0], desk.open_things)
-    shown = chat_plans._state(desk.me).shown
-    if result is None or result.run is None or result.ask is not None or len(found) != 1 or shown is None:
-        return None
-    if found[0].things[0].kind != "step":
-        return None
+    result = ticked[0]
     plan = memory.entry(desk.conn, desk.me, shown.number)
     said = _say(desk, result)
     if plan is None or said is None:

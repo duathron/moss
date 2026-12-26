@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import briefing, chat_facts, chat_plans, confirm, keep, memory, parse
+from moss import briefing, chat_dates, chat_facts, chat_plans, confirm, keep, memory, parse
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import UNDONE_TEXTS, quote
@@ -85,6 +85,16 @@ _CLOSED: Final = re.compile(
     rf"\s*(?P<name>{'|'.join(_NAMES)})(?:\s+(?:zu|geschlossen)|[\s-]\s*{_CLOSING_DAYS})\b"
     r"(?:\s+(?P<year>20\d\d)\b)?\s*(?P<colon>:)?(?P<days>.*)",
     re.IGNORECASE | re.DOTALL,
+)
+# In a sentence: "Kita ist am Freitag zu", "am Freitag hat die Kita geschlossen".
+_IN_A_SENTENCE: Final = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"(?:(?:die|der|unsere?)\s+)?(?P<name>{'|'.join(_NAMES)})\s+(?:ist|hat|bleibt|macht)\s+(?P<days>.+?)"
+        r"\s+(?:zu|geschlossen)[.!\s]*",
+        rf"(?P<days>.+?)\s+(?:ist|hat|bleibt|macht)\s+(?:(?:die|der|unsere?)\s+)?(?P<name>{'|'.join(_NAMES)})"
+        r"\s+(?:zu|geschlossen)[.!\s]*",
+    )
 )
 # The beginning of a letter: "Unsere Schließtage 2027: 7.5." says when, and not where.
 _LETTER: Final = re.compile(
@@ -332,6 +342,13 @@ def _forms(person: Fact) -> set[str]:
     return {_form(name) for name in (person.name, person.name.split()[0], *person.nicknames)}
 
 
+def _names_of(conn: sqlite3.Connection, member_id: int, parent: int) -> set[str]:
+    """Everything this parent is called, as far as the reader knows it."""
+    number = person_of(conn, parent)
+    person = None if number is None else memory.entry(conn, member_id, number)
+    return _forms(person.content) if person is not None and isinstance(person.content, Fact) else set()
+
+
 def _each(who: str) -> list[str]:
     return [form for part in _TOGETHER.split(who) if (form := _form(part))]
 
@@ -405,10 +422,9 @@ def _away(conn: sqlite3.Connection, member_id: int, journeys: Iterable[Absence])
     """Who is on these journeys: the first name, everything the parent is called, and the journey."""
     found = []
     for journey in journeys:
-        number = person_of(conn, journey.member_id)
-        person = None if number is None else memory.entry(conn, member_id, number)
-        if person is not None and isinstance(person.content, Fact):
-            found.append((person.content.name.split()[0], _forms(person.content), journey))
+        name = chat_plans._first_name(conn, member_id, journey.member_id)
+        if name is not None:
+            found.append((name, _names_of(conn, member_id, journey.member_id), journey))
     return found
 
 
@@ -604,7 +620,8 @@ def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date) ->
 def _dates(conn: sqlite3.Connection, member_id: int, days: Sequence[date], today: date) -> list[str]:
     """What this parent has on the open days. Of the other one's own calendar nothing, and no word that there is one."""
     found = [
-        f"{chat_plans.day_words(one.day, today)} {briefing._clock(one, today)}"
+        f"{chat_plans.day_words(one.day, today)} "
+        f"{briefing._clock(one, today, lambda found: chat_dates.beside(conn, member_id, found))}"
         for one in briefing.appointments(conn, member_id, days[0], days[-1])
         if any(one.day <= day <= one.end for day in days)
     ]
@@ -637,6 +654,8 @@ def claim(
             return WHEN_TEXT if name is None else _close(conn, member_id, name, closed["days"], now, year)
         if closed is not None and re.search(rf":(?!\d\d).*{_ANY_DATE}", closed["days"], re.DOTALL):  # "2027/28: 7.5."
             return WHEN_TEXT
+        if (said := _in_a_sentence(conn, member_id, text, now)) is not None:
+            return said
         covered = _COVERED.fullmatch(text)
         if covered is not None and _names_a_day(covered[1], now):
             return _cover(conn, member_id, covered[1], covered[2], now)
@@ -650,6 +669,22 @@ def claim(
     except _No as no:
         return no.text
     return None
+
+
+def _in_a_sentence(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """The same as "Kita zu 5.2.", but only if all the words beside are days: not with "nicht" or "vielleicht"."""
+    m = next((m for form in _IN_A_SENTENCE if (m := form.fullmatch(text)) is not None), None)
+    name = None if m is None else _NAMES.get(m["name"].casefold())
+    if m is None or name is None or name == "Betreuung":
+        return None
+    pieces = _pieces(m["days"])
+    if pieces and all(_days_in(piece, now) is not None for piece in pieces):
+        return _close(conn, member_id, name, m["days"], now, None)
+    read = chat_plans.read_day(_BEFORE.sub("", m["days"], count=1), now)
+    if not isinstance(read, chat_plans.DayAsk) or not read.options:
+        return None
+    first, second = (f"{name} zu {chat_plans._typed_day(day, now)}" for day in read.options)
+    return f"Meinst du heute oder in einer Woche? Schreib: {first} oder {second}"
 
 
 def _show(conn: sqlite3.Connection, member_id: int, now: int) -> str:

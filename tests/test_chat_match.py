@@ -382,6 +382,11 @@ NO_REPORT: dict[str, tuple[Said, Said, Said]] = {
         ("Kostüm ist fertig, sagt Jonas", [], "erledigt? ja oder nein"),
         ("Kostüm ist fertig, bitte abhaken", ["Kostüm: done"], "Erledigt"),
     ),
+    "it is there, but is it done": (
+        ("Mika hat neue Schuhe", [], ""),
+        ("Einladungen sind da", [], "erledigt? ja oder nein"),
+        ("Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
+    ),
     "a story": (
         ("Kostüm ist fertig.\nDie Kita schreibt noch etwas.", [], ""),
         ("Kostüm ist fertig " + "und wir freuen uns sehr " * 5, [], ""),
@@ -443,10 +448,11 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         reminded,
         "kann Jonas?",
         [],
-        "Deine eigene Erinnerung bleibt dabei offen.",
+        "Soll ich Jonas statt dir am Mi 03.02. um 17:00 Uhr an „Schuhe für Mika kaufen“ erinnern?",
         "kann Lena?",
         [],
     ),
+    "the week, ok": (after("weekly"), "ok", [], "Gut.", "erledigt Schuhe", DONE),
     "rhythm, done": (alone, "erledigt", ["did: 02-03"], "Papiertonne", "ok", []),
     "rhythm and shoes, done": (after("rhythm"), "erledigt", [], "1 „Schuhe für Mika kaufen“ (Erinnerung)", "ok", []),
     "a change, done": (
@@ -561,8 +567,11 @@ def test_nothing_private_of_the_other_can_be_heard(home: Any) -> None:
         "Geburtstag Anna", day(4, 2), *steps, Step("Kuchen kaufen", day(2, 4), False, "open"), private=True, by=JONAS
     )
     plain.conn.execute("DELETE FROM reminder WHERE id = ?", (CAR,))
-    for text in texts:
-        assert plain.say(text) == secret.say(text), text
+    heard = []
+    for one in (plain, secret):
+        receipt.begin(0)  # both are the same parents, and moss remembers its last answers by them
+        heard.append([one.say(text) for text in texts])
+    assert heard[0] == heard[1]
     # Jonas has them, and giving his own away is refused without a report
     assert secret.changed_by(lambda: secret.say("Kette ist bestellt", JONAS))[1] == ["Kette: done"]
     said, changed = secret.changed_by(lambda: secret.say("Anna macht das Geschenk", JONAS))
@@ -640,3 +649,77 @@ def test_what_claude_has_understood_is_only_asked(home: Any) -> None:
         chat_match.handle(h.conn, ANNA, "das mit der Steuer", now, None, Wish("erledigt", None, "der Steuer")) is None
     )
     assert h.changed_by(lambda: h.say("ja"))[1] == ["Kostüm: done"]
+
+
+def test_finished_by_hand_and_done_before_its_day(home: Any) -> None:
+    here = home()
+    for text in ("Kostüm ist genäht", "Einladungen sind fertig gebastelt", "Kostüm ist fast fertig genäht"):
+        assert here.changed_by(lambda text=text: here.say(text))[1] == [], text
+    here.say("nein")
+    assert here.changed_by(lambda: here.say("Kostüm ist fertig genäht"))[1] == ["Kostüm: done"]
+
+    bath = here.put(Rhythm("Bad putzen", day(1, 9), 1, "week", 0, None))
+    for text in ("Küche geputzt", "Bad ist fertig", "Bad noch nicht geputzt"):
+        assert "Bad putzen" not in here.say(text), text
+    asked, news = here.changed_by(lambda: here.say("Bad geputzt"))
+    assert asked == "„Bad putzen“ für Sa 06.02. erledigt? ja oder nein" and news == []
+    here.say("ja")
+    assert keep.done_on(here.conn, ANNA)[bath] == day(2, 6)
+
+
+def test_a_reminder_goes_to_the_other_at_the_time_that_was_asked(home: Any) -> None:
+    for text, when, new in (
+        ("Schuhe kauft Jonas", "Mi 03.02. um 17:00", "Schuhe: new Jonas 02-03 17:00"),  # it has gone out: tomorrow
+        ("Elternbeitrag überweist Jonas", "Do 04.02. um 09:00", "Elternbeitrag: new Jonas 02-04 09:00"),
+        (
+            "Elternbeitrag überweist Jonas am Freitag um 8 Uhr",
+            "Fr 05.02. um 08:00",
+            "Elternbeitrag: new Jonas 02-05 08:00",
+        ),
+    ):
+        h = home()
+        asked, news = h.changed_by(lambda h=h, text=text: h.say(text))
+        assert f"Jonas statt dir am {when} Uhr an" in asked and news == []
+        assert h.changed_by(lambda h=h: h.say("nein"))[1] == []
+        h.say(text)
+        said, news = h.changed_by(lambda h=h: h.say("ja"))
+        assert f"{when} Uhr. Dich erinnere ich nicht mehr." in said
+        assert news == sorted([new, f"{new.split(':')[0]}: done"])
+        back = h.say("zurück")
+        assert back.count("Zurückgenommen") == 1 and "ist wieder offen" in back
+        assert "Die Erinnerung für Jonas entfällt, falls" in back
+
+
+def test_what_is_done_is_not_asked_about_for_another_word(home: Any) -> None:
+    h = home()
+    h.conn.execute("DELETE FROM reminder WHERE id = ?", (GLOVES,))
+    said, news = h.changed_by(lambda: h.say("Kostüm, Schuhe und Handschuhe sind gekauft"))
+    assert news == ["Kostüm: done", "Schuhe: done"] and "Meinst du" not in said
+    assert said.endswith("noch einmal allein: „Handschuhe sind gekauft“")
+    h.say("zurück")
+    said, news = h.changed_by(lambda: h.say("Kostüm und Handschuhe sind gekauft"))
+    assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“? ja oder nein")
+
+
+def test_a_report_about_something_else_leaves_the_question_open(home: Any) -> None:
+    ask = "Erinnere mich morgen um 9 Uhr an die Regenjacke"
+    for question, text, is_open in (
+        (ask, "Schuhe erledigt", True),
+        (ask, "Regenjacke erledigt", False),
+        (ask, "Kuchen ist fertig", False),  # moss has to ask itself
+        ("Erinnere mich morgen um 9 Uhr an Schuhe für Mika", "Schuhe sind gekauft", False),
+        ("Turnbeutel flicken", "Schuhe erledigt", False),  # nobody has asked for that offer
+    ):
+        h = home()
+        h.say(question)
+        said, news = h.changed_by(lambda h=h, text=text: h.say(text))
+        assert said.endswith("zurück\nMeine Frage ist noch offen.") == is_open, said
+        assert news == (["Schuhe: done"] if "Schuhe" in text else [])
+        assert h.changed_by(lambda h=h: h.say("ja"))[1] == (["die: new Anna 02-03 09:00"] if is_open else [])
+    h = home()
+    number = h.step("Kostüm für Mika besorgen")
+    for text, left in (("Schuhe erledigt", ["Kostüm: dropped"]), ("Kostüm ist besorgt", [])):
+        h.say(f"streiche {number}")
+        assert ("noch offen" in h.say(text)) == bool(left)
+        assert h.changed_by(lambda h=h: h.say("ja"))[1] == left
+        h.say("zurück")

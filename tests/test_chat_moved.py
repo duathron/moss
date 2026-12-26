@@ -287,11 +287,11 @@ def test_gone_asks_whether_it_still_counts_and_back_is_silent(home: Home) -> Non
     home.then("2027-02-14 19:00", familie=[on(PARTY, NEW), on(PARTY, LATER)])
     assert "Schreib ihn" in home.briefing("2027-02-15 06:45")[M1]  # another thing to read
     home.then("2027-02-15 12:00", familie=[on(PARTY, OLD)])
-    assert "keinen verlegten Termin" in home.say(f"nimm {n} mit auf 27.2.")
+    assert "keinen verlegten Termin" in home.say(f"nimm {n} mit")
     assert keep.moved_in(home.conn, 1) == {}
     home.then("2027-02-16 12:00", familie=[])
     assert home.say(f"nimm {n} mit auf 20.2.") == f"„{PARTY}“ bleibt am Sa 20.02."
-    assert "keinen verlegten Termin" in home.say(f"nimm {n} mit auf 27.2.")
+    assert "keinen verlegten Termin" in home.say(f"nimm {n} mit")
     assert home.days(n) == ["02-20", "02-19", "02-16", "02-15"]
 
 

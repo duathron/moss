@@ -227,7 +227,7 @@ def test_what_is_open_again_is_not_asked_at_once_and_a_copy_that_was_sent_stays(
     assert [one.outcome for one in keep.take_back(live.w.conn, M1, at + 660)] == ["gone"]
     assert rows(live.w.conn, "reminder") == before and len(before) == 3
     live.sent.clear()
-    live.go("01-15 13:00")
+    live.go("01-15 09:35")  # only now, before the gap after the question about the copy hides it
     assert "Milch" not in str(live.sent)
 
 

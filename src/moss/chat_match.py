@@ -1713,11 +1713,44 @@ def while_asked(conn: sqlite3.Connection, member_id: int, text: str, now: int, k
     "erledigt": it answers nothing, and the question stays."""
     if state.command(text) is not None or confirm.read_answer(text) is not None or not memory.lists_intact(conn):
         return None
-    desk = _Desk(conn, member_id, now)
-    short = _short(desk, text)
-    if short is None or short.kind != "done" or confirm.asks_about_a_word(conn, member_id):
+    if confirm.asks_about_a_word(conn, member_id):
         return None
-    return chat_choice.asked_above_text(conn, member_id, now)
+    desk = _Desk(conn, member_id, now)
+    if (short := _short(desk, text)) is None:
+        return _beside_the_question(desk, text)
+    return chat_choice.asked_above_text(conn, member_id, now) if short.kind == "done" else None
+
+
+def _beside_the_question(desk: _Desk, text: str) -> str | None:
+    """ "Oma anrufen erledigt" while moss waits for a yes to something else: done, and the question stays."""
+    if (ticked := _one_tick(desk, text)) is None:
+        return None
+    result, found = ticked
+    offered, question = confirm._open(desk.conn, desk.me)
+    if offered is not None and matching.look(matching.read(text, desk.people), [matching.Candidate(offered[0])]):
+        return None
+    if question is not None:
+        if question.options or (question.gathered is not None and question.gathered.kind in ("thoughts", "later")):
+            return None  # these are only for the next message, or about many things
+        asked = {("step", question.step_id), ("alarm", question.reminder_id)}
+        if any((one.kind, one.number) in asked for one in found.things):
+            return None
+    said = _say(desk, result)
+    return None if said is None else f"{said}\n{STILL_ASKED_TEXT}"
+
+
+def _one_tick(desk: _Desk, text: str) -> tuple[_Result, _Found] | None:
+    """A sentence that ticks exactly one thing, and nothing is left to ask."""
+    if _is_letter(text) or _is_for_others(desk, text):
+        return None
+    pieces = _pieces(desk, text)
+    if len(pieces) != 1 or pieces[0].form not in (*_REPORTS, None) or pieces[0].no is not None:
+        return None
+    result = desk.result(pieces[0])
+    found = desk.look(pieces[0], desk.open_things)
+    if result is None or result.run is None or result.ask is not None or len(found) != 1:
+        return None
+    return result, found[0]
 
 
 def claim(
@@ -1750,18 +1783,10 @@ def claim(
 
 def _in_talk(desk: _Desk, text: str) -> str | None:
     """While moss waits for answers to a plan, a sentence is one, unless it ticks exactly one open step."""
-    if _is_letter(text) or _is_for_others(desk, text):
+    ticked, shown = _one_tick(desk, text), chat_plans._state(desk.me).shown
+    if ticked is None or shown is None or ticked[1].things[0].kind != "step":
         return None
-    pieces = _pieces(desk, text)
-    if len(pieces) != 1 or pieces[0].form not in (*_REPORTS, None) or pieces[0].no is not None:
-        return None
-    result = desk.result(pieces[0])
-    found = desk.look(pieces[0], desk.open_things)
-    shown = chat_plans._state(desk.me).shown
-    if result is None or result.run is None or result.ask is not None or len(found) != 1 or shown is None:
-        return None
-    if found[0].things[0].kind != "step":
-        return None
+    result = ticked[0]
     plan = memory.entry(desk.conn, desk.me, shown.number)
     said = _say(desk, result)
     if plan is None or said is None:

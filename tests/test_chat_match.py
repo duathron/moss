@@ -382,6 +382,11 @@ NO_REPORT: dict[str, tuple[Said, Said, Said]] = {
         ("Kostüm ist fertig, sagt Jonas", [], "erledigt? ja oder nein"),
         ("Kostüm ist fertig, bitte abhaken", ["Kostüm: done"], "Erledigt"),
     ),
+    "it is there, but is it done": (
+        ("Mika hat neue Schuhe", [], ""),
+        ("Einladungen sind da", [], "erledigt? ja oder nein"),
+        ("Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
+    ),
     "a story": (
         ("Kostüm ist fertig.\nDie Kita schreibt noch etwas.", [], ""),
         ("Kostüm ist fertig " + "und wir freuen uns sehr " * 5, [], ""),
@@ -447,6 +452,7 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         "kann Lena?",
         [],
     ),
+    "the week, ok": (after("weekly"), "ok", [], "Gut.", "erledigt Schuhe", DONE),
     "rhythm, done": (alone, "erledigt", ["did: 02-03"], "Papiertonne", "ok", []),
     "rhythm and shoes, done": (after("rhythm"), "erledigt", [], "1 „Schuhe für Mika kaufen“ (Erinnerung)", "ok", []),
     "a change, done": (
@@ -693,3 +699,27 @@ def test_what_is_done_is_not_asked_about_for_another_word(home: Any) -> None:
     h.say("zurück")
     said, news = h.changed_by(lambda: h.say("Kostüm und Handschuhe sind gekauft"))
     assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“? ja oder nein")
+
+
+def test_a_report_about_something_else_leaves_the_question_open(home: Any) -> None:
+    ask = "Erinnere mich morgen um 9 Uhr an die Regenjacke"
+    for question, text, is_open in (
+        (ask, "Schuhe erledigt", True),
+        (ask, "Regenjacke erledigt", False),
+        (ask, "Kuchen ist fertig", False),  # moss has to ask itself
+        ("Erinnere mich morgen um 9 Uhr an Schuhe für Mika", "Schuhe sind gekauft", False),
+        ("Turnbeutel flicken", "Schuhe erledigt", False),  # nobody has asked for that offer
+    ):
+        h = home()
+        h.say(question)
+        said, news = h.changed_by(lambda h=h, text=text: h.say(text))
+        assert said.endswith("zurück\nMeine Frage ist noch offen.") == is_open, said
+        assert news == (["Schuhe: done"] if "Schuhe" in text else [])
+        assert h.changed_by(lambda h=h: h.say("ja"))[1] == (["die: new Anna 02-03 09:00"] if is_open else [])
+    h = home()
+    number = h.step("Kostüm für Mika besorgen")
+    for text, left in (("Schuhe erledigt", ["Kostüm: dropped"]), ("Kostüm ist besorgt", [])):
+        h.say(f"streiche {number}")
+        assert ("noch offen" in h.say(text)) == bool(left)
+        assert h.changed_by(lambda h=h: h.say("ja"))[1] == left
+        h.say("zurück")

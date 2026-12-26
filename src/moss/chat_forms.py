@@ -20,8 +20,9 @@ _NEAR: Final = 120  # so far into a message a form that is only nearly one is lo
 @dataclass(frozen=True, repr=False)
 class Form:
     """`number`: the step that waits, or the plan to take along. `what`: whom it waits for, or the word of the next
-    date. `day`: the words that name it, for `chat_plans.read_day`. `text`: what to say at the next date. Pieces that
-    were not typed are None. With `is_nearly` only `kind` and perhaps `number` are filled."""
+    date. `day`: the words that name it, for `chat_plans.read_day`. `text`: what to say at the next date. `name`: the
+    words in quotes between the number and "wartet". `is_over`: "37 wartet nicht mehr". Pieces that were not typed are
+    None. With `is_nearly` only `kind` and perhaps `number` are filled."""
 
     kind: Literal["wait", "next", "take"]
     number: int | None = None
@@ -30,21 +31,56 @@ class Form:
     text: str | None = None
     is_always: bool = False
     is_nearly: bool = False
+    name: str | None = None
+    is_over: bool = False
 
 
 _NUMBER: Final = r"#?(?P<n>[1-9]\d{0,8})(?![\w/&+-]|[.,:]\d)"
-_WAITS: Final = re.compile(rf"(?:schritt\s+)?{_NUMBER}\s+wartet\b(?P<rest>.*)", re.IGNORECASE | re.DOTALL)
+_WARTET: Final = r"(?:warte?t+|warted|waret|watet|wratet)"  # also mistyped
+_QUOTED: Final = r"[„“”\"](?P<name>[^„“”\"\n]{1,200})[“”\"]"
+_WAITS: Final = re.compile(
+    rf"(?:schritt\s+)?{_NUMBER}\s+(?:{_QUOTED}\s+)?wartet\b(?P<rest>.*)", re.IGNORECASE | re.DOTALL
+)
 _UNTIL: Final = re.compile(r"\bbis\b", re.IGNORECASE)
 _FOR: Final = re.compile(r"auf\s+(?P<what>\S.*)", re.IGNORECASE | re.DOTALL)
+_WHOM_LAST: Final = re.compile(r"(?P<day>\S+(?: \S+){0,3}?),? auf (?P<what>\S.*)", re.IGNORECASE)
+_NO_MORE: Final = re.compile(
+    r"nicht\s+(?:mehr|länger|laenger)(?:\s+auf\s+(?!.*\b(?:sondern|aber|und|bis)\b)[^,;.\d\n]+)?", re.IGNORECASE
+)
+# In a reason or a day: this message is about a second step, or names a second day.
+_ANOTHER: Final = re.compile(rf"\b(?:{_WARTET}|warten|bis)\b|\b\d+\s+(?:auf|auch|ebenso|genauso)\b", re.IGNORECASE)
 _PLEASE: Final = re.compile(r"[\s,]+bitte\W*\Z", re.IGNORECASE)
 
 _SEVERAL: Final = r"(?:(?:\s*,\s*|\s+)(?:(?:und|u\.)\s+)?#?\d{1,9}(?![\w/&+-]|[.,:]\d))*"
 _NUMBER_FIRST: Final = re.compile(
-    rf"(?:(?:der|die|den|das|nr|nummer|schritte?)\b\.?\s*){{0,3}}{_NUMBER}{_SEVERAL}", re.IGNORECASE
+    rf"(?:(?:der|die|den|das|nr|nummer|schritte?)\b\.?\s*){{0,3}}{_NUMBER}(?P<more>{_SEVERAL})", re.IGNORECASE
 )
-_WAITS_FIRST: Final = re.compile(rf"wartet\s+(?:(?:der|die|das)\s+)?(?:schritt\s+)?{_NUMBER}\s+auf\b", re.IGNORECASE)
-_WAITING: Final = chat_plans._set("warte wartet warten wart wartete")
-_MUST: Final = chat_plans._set("muss muessen")
+_WAITS_FIRST: Final = re.compile(
+    rf"(?:warten?|{_WARTET})\s+(?:(?:bei|mit|der|die|das|schritt|nummer|aufgabe)\s+){{0,3}}{_NUMBER}\s+auf\b",
+    re.IGNORECASE,
+)
+_WRITTEN_ODDLY: Final = re.compile(r"\A#?0*([1-9]\d*)\s*(?=wa)|\A#?0+(?=[1-9])", re.IGNORECASE)  # "037", "37wartet"
+# The name of the step beside its number: "4 „Kette“ wartet auf", "4 Kette fürs Rad wartet noch auf", "Fliesen 4 wartet
+# auf". Only "wartet" right before its "auf" or "bis": "3 Kinder warten auf den Bus", "um 4 wartet Oma auf uns".
+_STILL: Final = r"(?:\s+(?:immer|noch|nur|jetzt|leider|schon|weiter|weiterhin)){0,3}"
+_WAITS_FOR: Final = rf"{_WARTET}{_STILL}\s+(?:auf|bis|nicht\s+mehr)\b"
+_NAMED: Final = re.compile(
+    rf"[\s.:()-]*(?:[„“”\"][^„“”\"\n]*[“”\"]\W*|(?:[^\s,;.!?]+\s+){{1,6}}?){_WAITS_FOR}", re.IGNORECASE
+)
+_NAME_FIRST: Final = re.compile(
+    rf"(?!(?:die\s+)?(?:klasse|gruppe)\b)(?:[^\s,;.!?]+\s+){{1,6}}?\(?{_NUMBER}\)?:?\s+{_WAITS_FOR}", re.IGNORECASE
+)
+# "Bei 4 warten wir auf", "Wir warten bei 4 auf"; not "wir warten bei 4 Grad", "wir warten seit 4 Wochen"
+_WE_WAIT: Final = re.compile(
+    rf"bei\s+(?:(?:schritt|nummer|nr\.?)\s+)?{_NUMBER}\s+(?:warten?|{_WARTET})\b"
+    rf"|(?:wir|ich)\s+warten?{_STILL}\s+bei\s+(?:(?:schritt|nummer|nr\.?)\s+)?"
+    rf"{_NUMBER.replace('<n>', '<at>')}(?:{_STILL}\s+(?:auf|bis)\b|\W*\Z)",
+    re.IGNORECASE,
+)
+# One step "wartet" or "muss warten", several "warten": "3 freunde warten auf uns", "8 warten schon" count something.
+# Only "4 warten auf" is taken for a mistyped "wartet", or whom it waits for would go to Claude.
+_ONE_WAITS: Final = re.compile(rf"warte|wart|wartete|{_WARTET}")
+_ALL_WAIT: Final = re.compile(rf"warten|{_ONE_WAITS.pattern}")
 
 _AT: Final = r"(?:beim|bei(?:\s+(?:der|dem|den))?)"
 _EACH: Final = r"jedes\s*mal"
@@ -87,39 +123,64 @@ def _read(text: str, member_id: int, now: datetime) -> Form | None:
     is_next = "?" not in text and _COLON.search(text) is None and _NEXT_FIRST.match(head) is not None
     if is_next and chat_plans.in_talk(member_id, int(now.timestamp())):
         return Form("next", is_nearly=True)
-    return _nearly_waits(head)
+    head = chat_plans._PRIVATE_FIRST.sub("", head)
+    return _nearly_waits(_WRITTEN_ODDLY.sub(lambda m: f"{m[1]} " if m[1] else "", head))
 
 
 def _wait(text: str) -> Form | None:
     m = _WAITS.fullmatch(text)
     if m is None or "?" in text:
         return None
+    number, name = int(m["n"]), m["name"]
     rest, day = _PLEASE.sub("", m["rest"]).strip(" ,.!\n"), None
-    if (cuts := [cut.span() for cut in _UNTIL.finditer(rest)]) and rest[cuts[-1][1] :].strip():
-        day = rest[cuts[-1][1] :].strip()
-        rest = rest[: cuts[-1][0]].strip(" ,\n")
+    if _NO_MORE.fullmatch(rest) is not None:
+        return Form("wait", number, name=name, is_over=True)
+    if (cut := _UNTIL.search(rest)) is not None:
+        day = _said(rest[cut.end() :].strip())
+        rest = rest[: cut.start()].strip(" ,\n")
     whom = _FOR.fullmatch(rest)
-    if rest and whom is None:  # "37 wartet noch auf ..."
+    if rest not in ("", "auf") and whom is None:  # "37 wartet noch auf ..."
         return None
-    return Form("wait", int(m["n"]), None if whom is None else whom["what"], day)
+    what = None if whom is None else _said(whom["what"])
+    if what is None and day is not None and (last := _WHOM_LAST.fullmatch(" ".join(day.split()))) is not None:
+        what, day = _said(last["what"]), last["day"]  # "37 wartet bis Freitag auf den Handwerker"
+    if any(_ANOTHER.search(part) is not None for part in (what or "", day or "")):
+        return Form("wait", number, is_nearly=True)  # several steps at once: nothing of it is stored
+    return Form("wait", number, what, day, name=name)
+
+
+def _said(words: str) -> str | None:
+    """None if they say nothing, like the "…" of the form itself."""
+    return words if any(sign.isalnum() for sign in words) else None
 
 
 def _nearly_waits(head: str) -> Form | None:
     if (m := _WAITS_FIRST.match(head)) is not None:
         return Form("wait", int(m["n"]), is_nearly=True)
+    if (m := _WE_WAIT.match(head)) is not None:
+        return Form("wait", int(m["n"] or m["at"]), is_nearly=True)
     m = _NUMBER_FIRST.match(head)
     if m is None:
-        return None
+        m = _NAME_FIRST.match(head)
+        return None if m is None else Form("wait", int(m["n"]), is_nearly=True)
     words = chat_plans._WORD.findall(head[m.end() :])
     keys = [chat_plans.key(word) for word in words]
-    if keys and keys[0] in _MUST:
+    waiting = _ALL_WAIT if m["more"] else _ONE_WAITS
+    if not keys:
+        is_near = False
+    elif keys[0] not in chat_plans._COUNTED and _NAMED.match(head, m.end()) is not None:
+        is_near = True
+    elif keys[0] in ("muss", "kann") or (m["more"] and keys[0] == "muessen"):
         is_near = "warten" in keys
     else:
-        before = next((n for n, word in enumerate(keys[:3]) if word in _WAITING), None)
-        # "3 Kinder warten", "3 Handwerker warten": the number counts something
-        is_near = before is not None and not any(
-            word[0].isupper() or known in chat_plans._COUNTED
-            for word, known in zip(words[:before], keys[:before], strict=True)
+        before = next((n for n, word in enumerate(keys[:3]) if waiting.fullmatch(word) is not None), None)
+        # "3 und 4 Kinder warten": the numbers count something
+        is_near = keys[:2] == ["warten", "auf"] or (
+            before is not None
+            and not any(
+                word[0].isupper() or known in chat_plans._COUNTED
+                for word, known in zip(words[:before], keys[:before], strict=True)
+            )
         )
     return Form("wait", int(m["n"]), is_nearly=True) if is_near else None
 

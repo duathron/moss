@@ -132,7 +132,7 @@ def open_steps(conn: sqlite3.Connection, member_id: int, today: date, last: date
     The `PutOff` holds the step as it is stored now; `new_on` is still its old day. A suggestion that waits for somebody
     beyond the last day is left out. Else it counts on the day moss asks about it, and moves together with it.
     """
-    found = []
+    found, waits = [], keep.waits(conn, member_id)
     for _, item in agenda._steps(conn, member_id, today, None):
         if item.on is not None and item.wait is not None and not item.fixed:
             item = replace(item, on=max(item.on, item.wait.until))
@@ -141,8 +141,9 @@ def open_steps(conn: sqlite3.Connection, member_id: int, today: date, last: date
         at = memory.find_step(conn, member_id, item.number)
         if at is not None:
             _, plan, step = at
-            due = step.due_on
-            off = PutOff(item.number, due, due, step.owner, step.member_id, memory.last_day(plan))
+            due, wait = step.due_on, waits.get(item.number)
+            until = None if wait is None else wait.until
+            off = PutOff(item.number, due, due, step.owner, step.member_id, memory.last_day(plan), until)
             found.append((item, plan, off))
     return sorted(found, key=lambda one: agenda._by_day(one[0]))
 

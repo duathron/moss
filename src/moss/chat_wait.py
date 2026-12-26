@@ -4,10 +4,9 @@ The step rests until that day, then moss asks once in the morning briefing. `age
 deadline is told all the same. The reason never leaves this device, and moss writes to nobody.
 """
 
-import re
 import sqlite3
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from typing import Final
 
 from moss import agenda, chat_forms, chat_load, chat_plans, keep
@@ -20,7 +19,7 @@ from moss.cli_text import ENTRY_FAILED_TEXT, quote
 MAX_REASON: Final = 60
 HOW_TEXT: Final = "Das habe ich nicht verstanden. Schreib es so, jeden Schritt einzeln: {n} wartet auf …, bis …"
 AFTER_TODAY_TEXT: Final = "Der Tag muss nach heute liegen."
-_WHOM_LAST: Final = re.compile(r"(?P<day>\S+(?: \S+){0,3}?),? auf (?P<what>\S.*)", re.IGNORECASE)
+UNREAD_DAY_TEXT: Final = "Den Tag habe ich nicht verstanden, oder er ist schon vorbei."
 
 
 def claim(
@@ -37,11 +36,15 @@ def claim(
         return None
     if form.is_nearly:
         return chat_plans._said(member_id, now, HOW_TEXT.format(n=form.number))
-    what, day = form.what, form.day
-    if what is None and day is not None and (m := _WHOM_LAST.fullmatch(" ".join(day.split()))) is not None:
-        what, day = m["what"], m["day"]  # "37 wartet bis Freitag auf den Handwerker"
     try:
-        said = _wait(conn, member_id, form.number, what, day, now)
+        # a step that is done, unknown or of a proposal gets the same answer as for `erledigt`
+        [target] = chat_plans._checked(conn, member_id, Command("erledigt", (form.number,)), now, ())
+        if form.name is not None and chat_plans._words(form.name) != chat_plans._words(target.step.text):
+            raise _No(HOW_TEXT.format(n=form.number))
+        if form.is_over:
+            said = _no_more(conn, member_id, target, now)
+        else:
+            said = _wait(conn, member_id, target, form.what, form.day, now)
     except _No as no:
         said = no.reply
     return chat_plans._said(member_id, now, said)
@@ -52,9 +55,21 @@ def _command(number: int, reason: str | None, day: str) -> str:
     return f"{number} wartet bis {day}" if reason is None else f"{number} wartet auf {reason}, bis {day}"
 
 
-def _wait(conn: sqlite3.Connection, member_id: int, number: int, what: str | None, words: str | None, now: int) -> str:
-    # a step that is done, unknown or of a proposal gets the same answer as for `erledigt`
-    [target] = chat_plans._checked(conn, member_id, Command("erledigt", (number,)), now, ())
+def _no_more(conn: sqlite3.Connection, member_id: int, target: _Target, now: int) -> str:
+    name = f"{target.number} {quote(target.step.text)}"
+    if target.number not in keep.waits(conn, member_id):
+        return f"{name} wartet auf niemanden. {NOTHING_CHANGED}"
+    if not keep.end_wait(conn, member_id, target.number, now):
+        raise _No(ENTRY_FAILED_TEXT)
+    today, due = chat_plans._today(now), target.step.due_on
+    said = f"{name} wartet nicht mehr und ist wieder offen."
+    return f"{said} Dran ist er am {_end_of(chat_plans.day_words(due, today))}" if due > today else said
+
+
+def _wait(
+    conn: sqlite3.Connection, member_id: int, target: _Target, what: str | None, words: str | None, now: int
+) -> str:
+    number = target.number
     reason = None if what is None else chat_plans._storable(" ".join(what.split()))
     if reason is not None and len(reason) > MAX_REASON:
         raise _No(f"Bitte kürzer, höchstens {MAX_REASON} Zeichen. {NOTHING_CHANGED}")
@@ -84,6 +99,9 @@ def _until(read: Day | DayAsk, number: int, reason: str | None, now: int) -> dat
     elif read.options:  # "bis Freitag" on a Friday
         in_a_week = _command(number, reason, chat_plans._typed_day(read.options[-1], now))
         raise _No(f"{AFTER_TODAY_TEXT} Meinst du in einer Woche? Schreib: {in_a_week}")
+    else:  # not understood, or a day that is over: the reader does not say which
+        in_a_week = _command(number, reason, chat_plans._typed_day(today + timedelta(days=7), now))
+        raise _No(f"{UNREAD_DAY_TEXT} Schreib ihn zum Beispiel so: {in_a_week}")
     raise _No(f"Bis wann? {AFTER_TODAY_TEXT} Schreib: {_command(number, reason, GAP)}")
 
 
@@ -160,7 +178,8 @@ def _question(conn: sqlite3.Connection, member_id: int, item: Item, today: date)
     elif item.fixed:
         said.append(_end_of(f"Frist {'war' if due < today else 'ist'} am {day}"))
     said.append(f"Fertig: erledigt {item.number}. Weiter warten: {item.number} wartet bis {GAP}")
-    if not item.fixed:
-        is_soon = (due - today).days <= 1
-        said.append("Sonst steht es ab morgen wieder bei den offenen." if is_soon else f"Sonst ist es am {day} dran.")
+    if (due - today).days <= 1:
+        said.append("Sonst steht es ab morgen wieder bei den offenen.")
+    elif not item.fixed:  # the day of a deadline stands there already
+        said.append(f"Sonst ist es am {day} dran.")
     return " ".join(said)

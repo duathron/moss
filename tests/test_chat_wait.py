@@ -16,11 +16,13 @@ from test_chat_away import END, away
 from test_chat_load import one, parents, say, stored
 from test_notify import Live
 
-from moss import chat, keep, last_time, memory
+from moss import chat, chat_forms, keep, last_time, memory
 from moss.channel import Inbound, NotSent
 from moss.channels.cli import CLI_LOCAL
 
 CRAFT = "wartet auf den Handwerker, bis"
+UNREAD = "Den Tag habe ich nicht verstanden, oder er ist schon vorbei. Schreib ihn zum Beispiel so:"
+HOW = "Das habe ich nicht verstanden. Schreib es so, jeden Schritt einzeln: {n} wartet auf …, bis …"
 
 
 @pytest.fixture
@@ -169,9 +171,30 @@ def test_a_deadline_is_told_with_whom_it_waits_for(live: Live) -> None:
     assert f"Überfällig: {due} „Antrag“ („Fest“), seit Mi 20.01., du{ends}" in told(live, "01-21 06:45")
     said = told(live, "01-22 06:45")
     assert lines(said, due) == [
-        question(due, "Antrag", "Fr 22.01.", "").replace("Fertig:", "Frist war am Mi 20.01. Fertig:")
+        question(due, "Antrag", "Fr 22.01.").replace("Fertig:", "Frist war am Mi 20.01. Fertig:")
     ]
     assert lines(told(live, "01-23 06:45"), due) == [f"Überfällig: {due} „Antrag“ („Fest“), seit Mi 20.01., du"]
+
+
+def test_a_deadline_long_over_comes_back_after_its_question(live: Live) -> None:
+    due, plain = (one(live.w, text, "01-14", due_fixed=True, **MINE) for text in ("Antrag", "Beitrag"))
+    say(live.w, f"{due} {CRAFT} 22.1.")
+    found = [told(live, f"01-{day} 06:45") for day in (18, 22, 23, 26, 27)]
+    assert [bool(lines(said, due)) for said in found] == [False, True, True, True, False]
+    assert not any(lines(said, plain) for said in found)  # null control: silent since the 17th
+
+
+def test_the_week_says_whom_a_deadline_waits_for_wherever_it_stands(live: Live) -> None:
+    late, today, monday = (one(live.w, "Antrag", day, due_fixed=True, **MINE) for day in ("01-15", "01-17", "01-25"))
+    for number in (late, today, monday):
+        say(live.w, f"{number} {CRAFT} 29.1.")
+    ends = ", wartet auf „den Handwerker“ bis Fr 29.01."
+    week = told(live, "01-17 18:00")
+    still_open = week.split("Noch offen:\n")[1].split("\n\n")[0].splitlines()
+    assert [line.split(" „")[0] for line in still_open] == [str(late), str(today)]
+    assert all(line.endswith(ends) for line in still_open)
+    [line] = lines(week, monday)
+    assert line.startswith("Schon für Montag, 25.01.: ") and line.endswith(ends)
 
 
 def test_a_deadline_on_the_day_of_the_question_stands_there_once(live: Live) -> None:
@@ -199,7 +222,9 @@ def test_a_new_day_keeps_the_reason_and_a_new_reason_takes_its_place(live: Live)
     said = say(live.w, f"{tiles} wartet bis 25.01.", when=at("01-18 09:00"))
     assert said == f"{tiles} „Fliesen“ ruht bis Mo 25.01., wartet auf „den Handwerker“. Dann frage ich einmal nach."
     assert "sollte bis Mo 25.01. ruhen" in told(live, "01-25 06:45")  # it asks again
+    live.w.conn.execute("DELETE FROM app_meta WHERE key = 'scrub_due'")
     said = say(live.w, f"{tiles} wartet bis Mittwoch auf die Lieferung", when=at("01-25 09:00"))
+    assert live.w.conn.execute("SELECT count(*) FROM app_meta WHERE key = 'scrub_due'").fetchone() == (1,)
     assert "ruht bis Mi 27.01., wartet auf „die Lieferung“." in said
 
 
@@ -213,6 +238,8 @@ def test_a_present_is_no_reason_that_both_may_read(w: World) -> None:
     said = say(w, f"{own} {reason}")
     assert "wartet auf „das Geschenk für Jonas“" in said and "beide" not in said
     assert own not in keep.waits(w.conn, M2)
+    [mine, his] = [say(w, "Was weißt du?", member=who) for who in (M1, M2)]
+    assert "Wartet auf andere: 1 Schritt" in mine and "Wartet auf andere" not in his
 
 
 def test_when_moss_is_not_sure_about_a_present_the_same_words_again_count(w: World) -> None:
@@ -228,8 +255,10 @@ def test_when_moss_is_not_sure_about_a_present_the_same_words_again_count(w: Wor
     [
         ("", "Bis wann? Schreib: {n} wartet auf …, bis …"),
         ("auf den Handwerker", "Bis wann? Schreib: {n} wartet auf den Handwerker, bis …"),
-        ("auf Post, bis irgendwann", "Bis wann? Der Tag muss nach heute liegen. Schreib: {n} wartet auf Post, bis …"),
-        ("auf Post, bis 14.1.", "Bis wann? Der Tag muss nach heute liegen. Schreib: {n} wartet auf Post, bis …"),
+        ("auf Post, bis irgendwann", f"{UNREAD} {{n}} wartet auf Post, bis 22.01."),
+        ("auf Post, bis 14.1.", f"{UNREAD} {{n}} wartet auf Post, bis 22.01."),
+        ("auf …, bis …", "Bis wann? Schreib: {n} wartet auf …, bis …"),
+        ("auf …, bis irgendwann", f"{UNREAD} {{n}} wartet bis 22.01."),
         ("bis heute", "Bis wann? Der Tag muss nach heute liegen. Schreib: {n} wartet bis …"),
         (
             "auf Post, bis Freitag",
@@ -281,6 +310,98 @@ def test_no_such_sentence_goes_to_claude(w: World, text: str) -> None:
         engine=make_engine(claude, wall_start=at("01-15 09:00")).engine,
     )
     assert claude.reads == 0 and "4711" in out.text
+
+
+NEARLY = (
+    "{n} Kette wartet auf Quastenflosser, bis Dienstag",
+    "{n} „Kette“ wartet noch auf Quastenflosser",
+    "{n} „Farbe“ wartet auf Quastenflosser, bis Dienstag",  # another step than the number says
+    "{n} Kette fürs neue Rad wartet auf Quastenflosser",
+    "Privat: {n} wartet auf Quastenflosser, bis Dienstag",
+    "Nur für mich: {n} Kette wartet auf Quastenflosser",
+    "Bei {n} warten wir auf Quastenflosser",
+    "Fliesen {n} wartet auf Quastenflosser",
+    "Aufgabe {n} wartet auf Quastenflosser, bis Dienstag",
+    "Wir warten bei {n} auf Quastenflosser",
+    "warte {n} auf Quastenflosser",
+    "warten bei {n} auf Quastenflosser",
+    "{n}wartet auf Quastenflosser",
+    "0{n} wartet auf Quastenflosser",
+    "{n} kann bis Freitag warten",
+    "{n} wartet nicht mehr auf Post sondern auf Quastenflosser",
+    "{n} wartett auf Quastenflosser",
+    "{n} Kette warted auf Quastenflosser",
+    "{n} warten auf Quastenflosser",
+)
+SEVERAL = (
+    "{n} wartet auf Post und 5 auf Quastenflosser, bis Dienstag",
+    "{n} wartet auf Post, bis Dienstag, 5 wartet auf Quastenflosser, bis Mittwoch",
+    "{n} wartet auf Post, bis Dienstag\n5 wartet auf Quastenflosser, bis Mittwoch",
+    "{n} wartet auf Post, 5 auch, bis Dienstag",
+    "{n} wartet bis Dienstag auf Post und 5 auf Quastenflosser",
+    "{n} wartet auf Post, bis sie da ist, bis Dienstag",
+    "{n} wartet auf Post, bis Dienstag und 5 auf Quastenflosser",
+)
+
+
+@pytest.mark.parametrize("texts", [NEARLY, SEVERAL])
+def test_what_is_nearly_the_form_stores_nothing_and_stays_here(w: World, texts: tuple[str, ...]) -> None:
+    number, claude = one(w, "Kette", "01-20", **MINE), ScriptedClaude()
+    engine = make_engine(claude, wall_start=at("01-15 09:00")).engine
+    for text in texts:
+        message = Inbound(CLI_LOCAL, text.format(n=number))
+        [out] = chat.respond(w.conn, M1, message, at("01-15 09:00"), engine=engine)
+        assert out.text == HOW.format(n=number), text
+    assert claude.reads == 0 and keep.waits(w.conn, M1) == {}
+
+
+def test_an_ordinary_sentence_is_not_nearly_the_form() -> None:
+    for text in (
+        "3 Kinder warten auf den Bus",
+        "3 freunde warten auf uns",
+        "die 2 großen warten draußen",
+        "8 warten schon",
+        "2 müssen noch auf ihre Eltern warten",
+        "Den 14. warten wir ab",
+        "warte 5 Minuten",
+        "wir warten seit 4 Wochen auf den Handwerker",
+        "Wir warten bei 4 Grad auf den Bus",
+        "Um 4 wartet Oma auf uns",
+        "4 Uhr wartet Oma auf uns",
+        "3 Wochen wartet Jonas schon auf den Brief",
+        "1 Kind wartet auf uns",
+        "3 Kinder kommen, Oma wartet auf uns",
+        "Klasse 4 wartet auf die Zeugnisse",
+    ):
+        assert chat_forms.read(text, M1, int(at("01-15 09:00").timestamp())) is None, text
+
+
+def test_the_name_of_the_step_may_stand_beside_its_number(w: World) -> None:
+    number = one(w, "Kette kaufen", "01-20", **MINE)
+    assert f"{number} „Kette kaufen“ ruht bis Fr 22.01." in say(w, f"{number} „Kette kaufen“ {CRAFT} 22.1.")
+    assert keep.waits(w.conn, M1)[number].reason == "den Handwerker"
+
+
+def test_it_waits_no_longer(live: Live) -> None:
+    w = live.w
+    tiles, later = one(w, "Fliesen", "01-10", **MINE), one(w, "Farbe", "01-27")
+    private = one(w, "Kette", "01-20", private=True)
+    for number in (tiles, later, private):
+        say(w, f"{number} {CRAFT} 29.1.")
+    marked = "SELECT count(*) FROM app_meta WHERE key = 'scrub_due'"
+    w.conn.execute("DELETE FROM app_meta WHERE key = 'scrub_due'")
+    [his, nobody] = [say(w, f"{n} wartet nicht mehr", member=M2).replace(str(n), "N") for n in (private, 4711)]
+    assert not keep.end_wait(w.conn, M2, private, int(at("01-15 09:00").timestamp()))
+    assert his == nobody and keep.waits(w.conn, M1)[private].reason == "den Handwerker"
+    assert w.conn.execute(marked).fetchone() == (0,)
+    assert say(w, f"{tiles} wartet nicht mehr") == f"{tiles} „Fliesen“ wartet nicht mehr und ist wieder offen."
+    assert w.conn.execute(marked).fetchone() == (1,)
+    assert say(w, f"{later} wartet nicht mehr auf den Handwerker").endswith("wieder offen. Dran ist er am Mi 27.01.")
+    assert w.conn.execute("SELECT count(*) FROM step_wait WHERE reason IS NOT NULL").fetchone() == (1,)
+    said = told(live, "01-16 06:45")  # overdue for long, and still it is back
+    assert lines(said, tiles) == [f"Überfällig: {tiles} „Fliesen“ („Fest“), seit So 10.01., du"]
+    free = one(w, "Regal", "01-20", **MINE)
+    assert "wartet auf niemanden. Es hat sich nichts geändert." in say(w, f"{free} wartet nicht mehr")
 
 
 # ---- together with the other commands ----------------------------------------------------------------------------
@@ -348,7 +469,26 @@ def test_a_journey_takes_the_waiting_along(live: Live) -> None:
     assert set(keep.offers(w.conn, M2, d("01-15"))) == {late}
     assert (stored(w, inside).due_on, stored(w, plain).due_on) == (d("01-22"), d("01-14"))
     assert "Fliesen" not in told(live, "01-19 06:45", "01-20 06:45", "01-21 06:45")
+    assert "ruht bis" in say(w, f"{late} {CRAFT} 26.1.")
+    assert keep.offers(w.conn, M2, d("01-15")) == {}  # what waits for somebody is offered no longer
     assert question(inside, "Fliesen", "Fr 22.01.") in told(live, "01-22 06:45")
+
+
+@pytest.mark.parametrize("ask", ["Land unter", "Ich bin heute bis Donnerstag weg"])
+def test_a_yes_moves_no_waiting_that_has_changed_since_the_question(w: World, ask: str) -> None:
+    changed, begun, ended, same = (one(w, text, "01-15", **MINE) for text in ("Fliesen", "Farbe", "Regal", "Kabel"))
+    for number in (changed, ended, same):
+        say(w, f"{number} {CRAFT} 16.1.")
+    listed = say(w, ask)
+    assert all(f"{n} „" in listed for n in (changed, begun, ended, same))
+    for number, day in ((changed, "19.1."), (begun, "18.1.")):  # Jonas, before the yes
+        assert "ruht bis" in say(w, f"{number} {CRAFT} {day}", member=M2)
+    assert "wieder offen" in say(w, f"{ended} wartet nicht mehr", member=M2)
+    say(w, "ja")
+    waits = keep.waits(w.conn, M1)
+    assert (waits[changed].until, waits[begun].until) == (d("01-19"), d("01-18"))
+    assert [stored(w, n).due_on for n in (changed, begun, ended)] == [d("01-15")] * 3
+    assert waits[same].until == stored(w, same).due_on > d("01-16")  # null control
 
 
 def test_waiting_does_not_count_as_moved(w: World) -> None:

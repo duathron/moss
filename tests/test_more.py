@@ -182,6 +182,14 @@ def test_14_an_error_costs_only_its_block(
     assert "ValueError" in caplog.text and "Quastenflosser" not in caplog.text
 
 
+def test_14_a_failed_part_of_the_morning_is_said_even_alone(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
+    live.go("02-02 06:45")
+    assert live.sent == []  # null control: nothing to say
+    monkeypatch.setattr(chat_wait, "daily", fails)
+    live.go("02-03 06:45")
+    assert [(who, text) for who, _, text in live.sent] == [(who, f"Guten Morgen. {FAILED}") for who in (M1, M2)]
+
+
 def test_15_nothing_is_noted_unless_it_was_sent(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
     noted: list[Any] = []
     monkeypatch.setattr(chat_away, "daily", part("Unterwegs", 90, noted=noted, sends=True))

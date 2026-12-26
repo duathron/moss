@@ -254,8 +254,8 @@ def _is_asked(wait: Wait, day: date) -> bool:
 
 def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None) -> list[tuple[Placement, Item]]:
     """A suggestion that waits for somebody has no place before its day, and on it only the question. The mornings then
-    count from the day after, or an old step would never come back. A deadline keeps its places, but in the morning of
-    the question it stands there and not a second time."""
+    count from the day after, or an old step would never come back. A deadline keeps its places and comes back as well,
+    but in the morning of the question it stands there and not a second time."""
     found = []
     waits = keep.waits(conn, member_id)
     for head in _read(conn, member_id, "plan", "active"):
@@ -277,14 +277,14 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             )
             place, wait = placed(step.due_on), waits.get(step.id)
             is_asked = wait is not None and _is_asked(wait, day)
-            if wait is not None and not step.due_fixed:
-                if day < wait.until:
-                    place = Placement(daily=False, followup=None, weekly=None)
-                elif is_asked:
+            if wait is not None and day >= wait.until and not is_asked:
+                again = placed(max(step.due_on, max(wait.until, wait.asked_on or wait.until) + timedelta(days=1)))
+                place = replace(place, daily=again.daily)
+            elif wait is not None and not step.due_fixed:
+                if is_asked:
                     place = replace(place, daily=False, followup=None)
                 else:
-                    again = max(wait.until, wait.asked_on or wait.until) + timedelta(days=1)
-                    place = replace(place, daily=placed(max(step.due_on, again)).daily)
+                    place = Placement(daily=False, followup=None, weekly=None)
             elif is_asked and responsible:
                 place = replace(place, daily=False)
             item = Item(

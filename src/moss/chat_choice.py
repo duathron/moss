@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Final
 
 from moss import chat_plans, confirm, keep
-from moss.chat_back import name_of, thing
+from moss.chat_back import ended, name_of, thing
 from moss.cli_text import (
     BACK_HINT,
     ENTRY_EXPIRED_PREFIX,
@@ -96,14 +96,16 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.Chosen, today: dat
     if option.action == "give" and option.reminder_id is not None:
         return f"{name} geht an {other}, dich erinnere ich nicht mehr."
     stock = {1: "ist bestellt", 2: "ist wieder da", 3: "ist aufgebraucht"}.get(option.state or 0, "")
-    return {
-        "done": f"Erledigt: {name}.",
-        "drop": f"Gestrichen: {name}.",
-        "move": f"{name} liegt jetzt auf {day}.",
-        "wait": f"{name} wartet. Am {day} frage ich nach.",
-        "take": f"{name} steht jetzt bei dir.",
-        "give": f"{name} geht an {other}.",
-        "forget": f"Vergessen: {name}.",
-        "stock": f"{name} {stock}.",
-        "did": f"Erledigt: {name}, {day}.",
-    }[option.action].replace("..", ".")
+    return ended(
+        {
+            "done": f"Erledigt: {name}",
+            "drop": f"Gestrichen: {name}",
+            "move": f"{name} liegt jetzt auf {day}",
+            "wait": f"{name} wartet. Am {day} frage ich nach",
+            "take": f"{name} steht jetzt bei dir",
+            "give": f"{name} geht an {other}",
+            "forget": f"Vergessen: {name}",
+            "stock": f"{name} {stock}",
+            "did": f"Erledigt: {name}, {day}",
+        }[option.action]
+    )

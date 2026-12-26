@@ -324,6 +324,8 @@ def _understood_text(
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
     held = chat_facts.hold(conn, member_id, text, int(now.timestamp()), is_message=True)
     if held is not None:
+        if held == NO_TIME_TEXT:
+            turn.said = receipt.LastText("time", int(now.timestamp()), about=text)
         return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
     outcome, fresh = understood.outcome, int(understood.now.timestamp())

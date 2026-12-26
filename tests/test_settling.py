@@ -18,6 +18,7 @@ from test_notify import DAY, Live
 
 from moss import __main__ as entry
 from moss import (
+    agenda,
     auth,
     backup,
     brain,
@@ -175,6 +176,9 @@ def test_a_yes_is_told_in_the_first_briefing_after_it_whatever_its_time(home: Ho
         (M1, "02-04 06:00", ["Tonne", "Kerzen"]),
         (M2, "02-04 09:00", ["Kerzen"]),
     ]
+    # moss was off for weeks: a step that no briefing of this parent has told of yet is not too old
+    told_late = [[item.text for item in agenda.daily(home.conn, m, d("02-20"), last_daily=d("02-03"))] for m in (M1, M2)]
+    assert ["Kerzen" in found for found in told_late] == [True, False]
 
 
 def test_one_briefing_a_day_and_nothing_lost_when_the_time_changes(home: Home) -> None:
@@ -197,9 +201,10 @@ def test_what_lapsed_in_the_night_and_who_reads_of_a_journey_go_by_the_same_time
     home.conn.execute("INSERT INTO pending VALUES (?, 'Kerzen', ?, ?, NULL)", (M2, now + 9999, now - 9999))
     home.through("02-03 08:00", "02-03 09:00")
     assert [(when, text.startswith(DAY)) for who, when, text in home.sent if who == M2] == [("02-03 09:00", True)]
-    home.conn.execute("DELETE FROM app_meta WHERE key = ?", (f"daily-{M2}",))
-    said = home.say("Ich bin heute bis Freitag weg", "02-03 08:30")
-    assert "ab Mi 03.02." in f"{said} {home.say('ja')}"
+    home.set_time(M2, "06:00", "02-03 12:00")
+    home.go("02-04 06:00")  # the briefing of Jonas is out, so he reads of it tomorrow
+    said = home.say("Ich bin heute bis Samstag weg", "02-04 06:30")
+    assert "ab Fr 05.02." in f"{said} {home.say('ja')}"
 
 
 # ---- the first day -----------------------------------------------------------------------------------------------
@@ -389,7 +394,7 @@ def test_the_sums_are_for_both_and_only_with_both(home: Home, monkeypatch: pytes
 
     talk()
     settling.begin(home.conn, M2, 0)
-    home.conn.execute("UPDATE settling SET agreed_at = 5 WHERE member_id = ?", (M1,))
+    home.conn.execute("UPDATE settling SET agreed_at = ? WHERE member_id = ?", (home.now, M1))
     talk()
     assert home.counts() == {}
     home.agree()

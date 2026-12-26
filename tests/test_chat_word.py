@@ -14,7 +14,7 @@ from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
-from moss import chat_facts, chat_plans, chat_wait, cli_text, confirm, memory
+from moss import chat_facts, chat_plans, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.claude import Failed
 from moss.memory import Fact, Word
@@ -412,7 +412,7 @@ COMMANDS = {
     "erledigt 37": "Unter 37 finde ich keinen offenen Schritt.",
     "verschiebe 37 auf Freitag": "Unter 37 finde ich keinen offenen Schritt.",
     "ich 37": "Unter 37 finde ich keinen offenen Schritt.",
-    "37 wartet": chat_wait.HOW_TEXT.format(n=37),
+    "37 wartet": "Unter 37 finde ich keinen offenen Schritt.",
     "vorbereiten 14: Einladung": "Unter 14 finde ich kein offenes Vorhaben.",
     "Erinnere mich morgen um 15 Uhr an das Paket": "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
     "erledigt": cli_text.NOTHING_OPEN_TEXT,

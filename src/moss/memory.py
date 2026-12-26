@@ -210,7 +210,8 @@ class OwnReminder:
 
 @dataclass(frozen=True, repr=False)
 class PutOff:
-    """A step that gets another day and stays a suggestion. `target_on`: `last_day` of its plan."""
+    """A step that gets another day and stays a suggestion. `target_on`: `last_day` of its plan. `until`: the day it
+    waited for somebody when the question was asked."""
 
     step_id: int
     due_on: date
@@ -218,6 +219,7 @@ class PutOff:
     owner: Owner
     member_id: int | None
     target_on: date
+    until: date | None = None
 
 
 @dataclass(frozen=True, repr=False)

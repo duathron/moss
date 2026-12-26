@@ -52,7 +52,7 @@ def claim(
             late += 1
             continue
         when = _when(item.on, today)
-        whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, item.on)
+        whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, put_off.due_on)
         new = min(item.on + WEEK, latest)
         at_home = None if new <= tomorrow else day_at_home(conn, member_id, new, item.on, latest)
         if item.fixed or at_home is None:
@@ -129,17 +129,21 @@ def _appointment(one: Appointment, today: date) -> str:
 def open_steps(conn: sqlite3.Connection, member_id: int, today: date, last: date) -> list[tuple[Item, Plan, PutOff]]:
     """The open steps up to this day that wait for this parent, for both or for nobody, by day. Only what they may see.
 
-    The `PutOff` holds the step as it is stored now; `new_on` is still its old day.
+    The `PutOff` holds the step as it is stored now; `new_on` is still its old day. A suggestion that waits for somebody
+    beyond the last day is left out. Else it counts on the day moss asks about it, and moves together with it.
     """
-    found = []
+    found, waits = [], keep.waits(conn, member_id)
     for _, item in agenda._steps(conn, member_id, today, None):
+        if item.on is not None and item.wait is not None and not item.fixed:
+            item = replace(item, on=max(item.on, item.wait.until))
         if item.on is None or item.on > last or (item.owner == "member" and item.member_id != member_id):
             continue
         at = memory.find_step(conn, member_id, item.number)
         if at is not None:
             _, plan, step = at
-            due = step.due_on
-            off = PutOff(item.number, due, due, step.owner, step.member_id, memory.last_day(plan))
+            due, wait = step.due_on, waits.get(item.number)
+            until = None if wait is None else wait.until
+            off = PutOff(item.number, due, due, step.owner, step.member_id, memory.last_day(plan), until)
             found.append((item, plan, off))
     return sorted(found, key=lambda one: agenda._by_day(one[0]))
 

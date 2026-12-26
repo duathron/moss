@@ -402,6 +402,22 @@ def set_wait(conn: sqlite3.Connection, actor: int, step_id: int, until: date, re
     return True
 
 
+def end_wait(conn: sqlite3.Connection, actor: int, step_id: int, now: int) -> bool:
+    """The step waits no longer and its reason is gone. It is as if the question about it had been asked yesterday: so
+    it comes back into the mornings from today on, however long it is overdue. False if it does not wait."""
+    with memory._transaction(conn):
+        wait = waits(conn, actor).get(step_id)
+        if wait is None:
+            return False
+        before = _iso(_today(now) - timedelta(days=1))
+        conn.execute(
+            "UPDATE step_wait SET until = ?, reason = NULL, asked_on = ? WHERE step_id = ?", (before, before, step_id)
+        )
+        if wait.reason is not None:
+            _mark_scrub(conn)
+    return True
+
+
 def wait_asked(conn: sqlite3.Connection, member_id: int, steps: Iterable[int], day: date) -> None:
     """The question about these steps stood in the briefing of this parent."""
     with memory._transaction(conn):
@@ -621,15 +637,18 @@ type _Moved = tuple[tuple[tuple[int, date], ...], tuple[tuple[int, int], ...], t
 def _put_off(conn: sqlite3.Connection, member_id: int, moves: Sequence[PutOff], now: int) -> _Moved:
     """Only steps that are what they were, and never a deadline."""
     moved, ended, left = [], [], []
-    offered = offers(conn, member_id, _today(now))
+    offered, waiting = offers(conn, member_id, _today(now)), waits(conn, member_id)
     for one in moves:
         found = memory.find_step(conn, member_id, one.step_id)
-        is_same = found is not None and (one.due_on, False, one.owner, one.member_id, one.target_on) == (
+        wait = waiting.get(one.step_id)
+        until = None if wait is None else wait.until
+        is_same = found is not None and (one.due_on, False, one.owner, one.member_id, one.target_on, one.until) == (
             found[2].due_on,
             found[2].due_fixed,
             found[2].owner,
             found[2].member_id,
             memory.last_day(found[1]),
+            until,
         )
         if not is_same or one.new_on > one.target_on:
             left.append(one.step_id)

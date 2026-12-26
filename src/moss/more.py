@@ -176,6 +176,8 @@ def _short(text: str) -> str:
 
 
 def _extra(conn: sqlite3.Connection, parts: Sequence[Part], has_failed: bool) -> Extra:
+    """If a part has failed, the briefing goes out even without anything else: a deadline could have stood in it."""
+
     def sent() -> None:
         for part in parts:
             try:
@@ -190,4 +192,6 @@ def _extra(conn: sqlite3.Connection, parts: Sequence[Part], has_failed: bool) ->
         "\n".join([*filter(None, (part.heading,)), *(line.text for line in part.lines), *filter(None, (part.closing,))])
         for part in parts
     ]
-    return Extra((*texts, *((FAILED_TEXT,) if has_failed else ())), any(part.sends for part in parts), sent)
+    return Extra(
+        (*texts, *((FAILED_TEXT,) if has_failed else ())), has_failed or any(part.sends for part in parts), sent
+    )

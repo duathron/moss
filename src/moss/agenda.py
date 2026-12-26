@@ -24,12 +24,14 @@ import sys
 from calendar import monthrange
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from sqlite3 import Connection
 from typing import Final, Literal
 
-from moss import memory
+from moss import keep, memory
+from moss.keep import Wait
 from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
 from moss.scheduler import EVENING, MORNING, TZ
 from moss.store import MIGRATIONS, StoreError, _check_dir, _check_header, _check_owner, _open_file
@@ -182,6 +184,7 @@ Block = Literal[
     "rhythm",
     "missed",
     "week",
+    "monday",  # the day after this week
     "unowned",
     "stock",
     "again",  # asked a second time: afterwards V10 notes the day as `asked`
@@ -197,6 +200,7 @@ class Item:
 
     `number` is the step of a `kind` "step", else the entry. `shows_on` is the day of the list, `on` the day it is
     about (with `until` a period). A check-up whose child was forgotten has `checkup` without `child`.
+    `wait`: the step rests, until moss has asked about it. `asks`: moss asks this person today.
     """
 
     block: Block
@@ -215,6 +219,8 @@ class Item:
     days_left: int | None = None
     checkup: bool = False
     child: int | None = None
+    wait: Wait | None = None
+    asks: bool = False
 
 
 def _read(conn: Connection, member_id: int, kind: Kind, status: Status) -> tuple[Entry, ...]:
@@ -241,8 +247,17 @@ def _owner(conn: Connection, step: Step) -> tuple[Owner, int | None]:
     return step.owner, step.member_id
 
 
+def _is_asked(wait: Wait, day: date) -> bool:
+    """Is it time for the one question? Also on a later day if no briefing got out; two parents get it on one day."""
+    return wait.until <= day and (wait.asked_on is None or wait.asked_on >= day)
+
+
 def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None) -> list[tuple[Placement, Item]]:
+    """A suggestion that waits for somebody has no place before its day, and on it only the question. The mornings then
+    count from the day after, or an old step would never come back. A deadline keeps its places and comes back as well,
+    but in the morning of the question it stands there and not a second time."""
     found = []
+    waits = keep.waits(conn, member_id)
     for head in _read(conn, member_id, "plan", "active"):
         plan = head.content
         if not isinstance(plan, Plan):
@@ -251,14 +266,27 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             if step.status != "open" or step.id is None:
                 continue
             owner, owner_id = _owner(conn, step)
-            place = placement(
-                step.due_on,
-                _berlin(head.decided_at),
-                day,
+            responsible = owner_id in (None, member_id)
+            placed = partial(
+                placement,
+                yes=_berlin(head.decided_at),
+                today=day,
                 last_daily=last_daily,
-                responsible=owner_id in (None, member_id),
+                responsible=responsible,
                 own_yes=head.decided_by == member_id,
             )
+            place, wait = placed(step.due_on), waits.get(step.id)
+            is_asked = wait is not None and _is_asked(wait, day)
+            if wait is not None and day >= wait.until and not is_asked:
+                again = placed(max(step.due_on, max(wait.until, wait.asked_on or wait.until) + timedelta(days=1)))
+                place = replace(place, daily=again.daily)
+            elif wait is not None and not step.due_fixed:
+                if is_asked:
+                    place = replace(place, daily=False, followup=None)
+                else:
+                    place = Placement(daily=False, followup=None, weekly=None)
+            elif is_asked and responsible:
+                place = replace(place, daily=False)
             item = Item(
                 "overdue" if step.due_on < day else "today",
                 "step",
@@ -273,6 +301,8 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 fixed=step.due_fixed,
                 checkup=plan.kind == "checkup",
                 child=plan.about if plan.kind == "checkup" else None,
+                wait=wait if wait is not None and (day < wait.until or is_asked) else None,
+                asks=is_asked and responsible,
             )
             found.append((place, item))
     return found
@@ -329,25 +359,36 @@ def singles(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
 
 
 def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: Marks) -> tuple[Item, ...]:
-    """The weekly briefing: from tomorrow to the next Sunday, on a Sunday also what is still open today.
+    """The weekly briefing: from tomorrow to the next Sunday, on a Sunday also what is still open today. What is due on
+    the Monday after is told too: the next weekly briefing comes on the evening before it.
 
     `shown` and `asked`: the day a proposal was first shown in full and the day it was asked again. Only this member's
     days count: when the other parent was asked can depend on what is private to them.
     """
-    open_now, week, unowned = [], [], []
+    open_now, week, monday, unowned = [], [], [], []
     now, end = day.toordinal(), week_end(day)
     for place, item in _steps(conn, member_id, day, None):
         if place.weekly == "week":
             week.append(replace(item, block="week"))
         elif place.weekly is not None:
             open_now.append(item)
-        elif item.owner == "open" and item.on is not None and now < item.on.toordinal() <= now + UNOWNED_DAYS:
+        elif item.on is None or (item.wait is not None and not item.fixed and day < item.wait.until):
+            continue
+        elif item.owner == "open" and now < item.on.toordinal() <= now + UNOWNED_DAYS:
             unowned.append(replace(item, block="unowned"))
+        elif item.on.toordinal() == end + 1:
+            monday.append(replace(item, block="monday"))
     for rhythm, _, item in _rhythms(conn, member_id, day):
         for term in _terms(rhythm, now + 1, end):
             week.append(replace(item, block="week", on=date.fromordinal(term), at=rhythm.at))
-    stocks = [item for place, item in _stocks(conn, member_id, day, None) if place.weekly is not None]
-    blocks = (sorted(open_now, key=_by_day), sorted(week, key=_by_day), sorted(unowned, key=_by_day), stocks)
+    stocks = []
+    for place, item in _stocks(conn, member_id, day, None):
+        if place.weekly is not None:
+            stocks.append(item)
+        elif item.on is not None and item.on.toordinal() == end + 1:
+            monday.append(replace(item, block="monday"))
+    monday.sort(key=lambda item: (item.kind != "step", _by_day(item)))
+    blocks = (sorted(open_now, key=_by_day), sorted(week, key=_by_day), monday, sorted(unowned, key=_by_day), stocks)
     return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown, asked))
 
 
@@ -434,6 +475,7 @@ BLOCK_NAMES: Final[dict[Block, str]] = {
     "rhythm": "Rhythmus",
     "missed": "verpasst",
     "week": "diese Woche",
+    "monday": "Montag danach",
     "unowned": "wer macht es?",
     "stock": "Vorrat",
     "again": "Nachfrage",

@@ -298,8 +298,9 @@ def test_18_a_receipt_from_the_second_of_the_newest_reminder_does_nothing(chat: 
     assert chat.say("01-15 09:11", word, sent="01-15 09:10") == BEFORE_ALARM_TEXT.format(text="„Kerzen“")
     assert chat.rows(RECEIPTS) == []
     assert chat.say("01-15 09:12", "erledigt").startswith("Erledigt: „Kerzen“.")
-    assert chat.say("01-15 09:13", "erledigt").startswith("Erledigt: „Laterne“.")
-    assert chat.say("01-15 09:14", "erledigt") == NOTHING_OPEN_TEXT
+    assert chat.say("01-15 09:13", "erledigt") == "Ist „Laterne“ erledigt? ja oder nein"
+    assert chat.say("01-15 09:14", "ja").startswith("Erledigt: „Laterne“.")
+    assert chat.say("01-15 09:15", "erledigt") == NOTHING_OPEN_TEXT
 
 
 def test_18_a_receipt_from_before_the_only_reminder_does_nothing(chat: Chat) -> None:
@@ -383,7 +384,8 @@ def test_the_real_start_a_reminder_from_the_sentence_to_the_receipt(home: Path, 
     assert [to for to, _ in first] == [[MIKA], [MIKA]]
     assert "Richtig? Antworte ja oder nein." in first[0][1] and SAVED in first[1][1]
     second = chat("02-03 15:00", (MIKA, "erledigt", 60))
-    assert second == [([MIKA], "Erinnerung: den Zahnarzt"), ([MIKA], "Erledigt: „den Zahnarzt“. Danke.")]
+    receipt = "Erledigt: „den Zahnarzt“.\nStimmt das nicht? Schreib: zurück"
+    assert second == [([MIKA], "Erinnerung: den Zahnarzt"), ([MIKA], receipt)]
     conn = sqlite3.connect(path)
     assert conn.execute(RECEIPTS).fetchall() == [("den Zahnarzt", "done")]
     conn.close()

@@ -174,7 +174,7 @@ QUESTIONS: dict[str, tuple[dict[str, Any], str]] = {
     [
         ("activate", SENTENCE, "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr"),
         ("forget", "später", "Gut, ich erinnere dich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
-        ("done", "Danke", UNKNOWN_TEXT),
+        ("done", "Wie wird das Wetter", UNKNOWN_TEXT),
         ("move", "Pause", "Pause bis 11:00 Uhr."),
     ],
 )

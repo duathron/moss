@@ -1008,6 +1008,7 @@ SOURCE = Path(agenda.__file__).read_text(encoding="utf-8")
 
 def test_l10_the_source_reads_only() -> None:
     assert source_problems(SOURCE) == []
+    assert source_problems("keep.set_stock(conn, 1, 2, 1, 0)") == ["set_stock"]
     assert "memory.entries(" in SOURCE
 
 
@@ -1021,7 +1022,6 @@ def test_l10_the_source_reads_only() -> None:
         "memory.claim_notice(c, 1, 'daily', 0, d, counts=False, now=0)",
         "conn.execute('DELETE FROM entry')",
         "getattr(memory, 'forget')",
-        "keep.set_stock(conn, 1, 2, 1, 0)",
     ],
 )
 def test_l10_null_control_each_plant_is_found(plant: str) -> None:

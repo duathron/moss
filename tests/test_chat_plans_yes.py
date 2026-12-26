@@ -16,7 +16,7 @@ from memory_world import TODAY, active, add, dump, person, plan, rhythm, seen, s
 from moss import chat, chat_plans, memory
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, NOTHING_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
+from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.memory import Content, Plan
 
 BARE = ("ja", "Ja.", "JA!", "nein", "Nein.", "NEIN!")
@@ -241,7 +241,10 @@ def test_t28_ok_settles_again_once_the_talk_is_over(w: World, end: str) -> None:
     else:
         member = M2
     reply = say(w, "ok", member)
-    assert reply == NOTHING_OPEN_TEXT if member == M2 else "Zahnarzt" in reply
+    if end in ("nein", "offer", "ask"):  # moss has written something else since
+        assert reply == "Gut." and settled(w) is False
+        reply = say(w, "erledigt", delay=1) + say(w, "ja", delay=2)
+    assert reply == "Gut." if member == M2 else "Zahnarzt" in reply
     assert settled(w) is (member == M1)
 
 
@@ -281,14 +284,14 @@ def test_t28_ok_after_a_named_command_is_not_for_the_reminder(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())
     step_number = max(n for (n,) in w.reader.execute("SELECT id FROM step"))
-    assert say(w, "streiche die Laterne").startswith("Meinst du ")
+    assert say(w, "notiz 999: Saft").endswith(" zeigt: zeig.")
     before = dump(w.conn)
     for text in ("ok", "ja", "Passt"):  # the answer names the way again, so the next one belongs to it too
         assert say(w, text) == chat_plans.OK_ALONE and dump(w.conn) == before
     assert say(w, "nein") == chat_plans.NOTHING_CHANGED
     assert say(w, f"ich {step_number}").startswith("Du machst: ")
-    assert say(w, "ok") == chat_plans.OK_ALONE and settled(w) is False  # below it stands how to undo it
-    assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and "Zahnarzt" in say(w, "ok")
+    assert say(w, "ok") == "Gut." and settled(w) is False  # it was a confirmation
+    assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and say(w, "ok") == "Gut."
 
 
 def test_t28_a_command_without_a_number_counts_as_named_too(w: World) -> None:
@@ -301,15 +304,15 @@ def test_t28_a_command_or_a_question_inside_a_title_is_none(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     number = active(w.conn, plan("Was kaufen? Schreib ja 3"))
     assert say(w, f"notiz {number}: Saft").startswith("Gemerkt zu „Was kaufen? Schreib ja 3“")
-    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+    assert say(w, "ok") == "Gut." and settled(w) is False
 
 
 def test_t28_only_the_very_next_message_belongs_to_a_named_command(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())
-    say(w, "streiche die Laterne")
+    say(w, "notiz 999: Saft")
     say(w, "Wie wird das Wetter")
-    assert "Zahnarzt" in say(w, "ok") and settled(w) is True
+    assert say(w, "ok") == "Gut." and settled(w) is False
 
 
 @pytest.mark.parametrize("ask", [ask_for_the_number, ask_who])

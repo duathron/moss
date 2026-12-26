@@ -166,7 +166,8 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
     second = chat.say("01-15 09:14", "erledigt", sent=f"01-15 {sent}")
     counts = sent == "09:13"
     assert counts or second == BEFORE_ANSWER_TEXT.format(text="„Laterne“")
-    assert chat.rows(RECEIPTS) == [("Kerzen", "done"), *([("Laterne", "done")] if counts else [])]
+    assert chat.rows(RECEIPTS) == [("Kerzen", "done")]
+    assert not counts or second == "Ist „Laterne“ erledigt? ja oder nein"
 
 
 def test_a_plan_shown_by_a_briefing_counts_like_one_shown_by_an_answer(chat: Chat) -> None:
@@ -374,7 +375,8 @@ def test_a_receipt_settles_the_last_reminder_its_writer_could_know(chat: Chat, w
     two_reminders(chat)
     assert "„Herd aus“" in chat.say("01-15 09:06", word, sent="01-15 09:04")
     assert [text for text, _ in chat.rows(RECEIPTS)] == ["Herd aus"]
-    assert chat.say("01-15 09:07", "erledigt").startswith("Erledigt: „Tabletten“.")
+    assert chat.say("01-15 09:07", "erledigt") == "Ist „Tabletten“ erledigt? ja oder nein"
+    assert chat.say("01-15 09:08", "ja").startswith("Erledigt: „Tabletten“.")
 
 
 def test_a_receipt_from_the_second_of_the_newer_reminder_settles_nothing(chat: Chat) -> None:

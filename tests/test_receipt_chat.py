@@ -31,7 +31,8 @@ FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
     "Mit Fragen lerne ich eure Familie kennen.\n"
 )
-RECEIPT = f"Erledigt: „{MUSTER}“. Danke."
+BACK = "\nStimmt das nicht? Schreib: zurück"
+RECEIPT = f"Erledigt: „{MUSTER}“.{BACK}"
 NOTHING = "Es wartet gerade nichts auf deine Antwort."
 FAILED = "Das konnte ich nicht verschieben. Die Erinnerung bleibt offen."
 UNCLEAR = (
@@ -373,8 +374,10 @@ def test_b13c_unclear_asks_back_and_touches_nothing(
 def test_b9_the_reply_names_what_is_still_open(w: World) -> None:
     put_row(w.conn, 1, NOW - 100, text="Brot Muster")
     put_row(w.conn, 2, NOW - 50)
-    assert say(w, "erledigt") == RECEIPT + " Noch offen: 1."
-    assert say(w, "ok", delay=1) == "Erledigt: „Brot Muster“. Danke."
+    assert say(w, "erledigt") == RECEIPT
+    assert say(w, "erledigt", delay=1) == "Ist „Brot Muster“ erledigt? ja oder nein"  # no longer the last text
+    assert receipts(w) == [(2, "done", NOW)]
+    assert say(w, "ja", delay=2) == f"Erledigt: „Brot Muster“.{BACK}"
 
 
 @pytest.mark.parametrize("text", ["erledigt", "später"])
@@ -394,7 +397,8 @@ def test_b14_a_copy_that_cannot_be_added_leaves_the_reminder_open(w: World) -> N
     assert say(w, "später") == FAILED
     assert receipts(w) == []
     assert all_reminders(w) == 1
-    assert say(w, "erledigt", delay=1) == "Erledigt: „Zahnarzt\nMuster“. Danke."
+    assert say(w, "erledigt", delay=1) == "Ist „Zahnarzt\nMuster“ erledigt? ja oder nein"
+    assert say(w, "ja", delay=2) == f"Erledigt: „Zahnarzt\nMuster“.{BACK}"
 
 
 def test_b14_a_failing_settle_propagates_without_a_reply(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -474,7 +478,8 @@ def test_b19_an_old_offer_is_dropped_the_same_way(w: World) -> None:
     say(w, SENTENCE)
     assert say(w, "erledigt", delay=601) == DROPPED + UNKNOWN_TEXT
     assert receipts(w) == []
-    assert say(w, "erledigt", delay=602) == RECEIPT  # only the second one works (R-1b-16)
+    assert say(w, "erledigt", delay=602) == f"Ist „{MUSTER}“ erledigt? ja oder nein" and receipts(w) == []
+    assert say(w, "ja", delay=603) == RECEIPT
 
 
 def test_b19_null_control_the_same_word_without_an_offer_settles(w: World) -> None:

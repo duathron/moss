@@ -22,7 +22,7 @@ from confirm_world import M1, M2, NOW, NOW_DT, World, put_row
 from llm_world import ScriptedClaude, make_engine
 from memory_world import TODAY, active, add, dump, person, plan, set_status, step
 
-from moss import chat, chat_plans, memory
+from moss import chat, chat_plans, memory, receipt
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -107,17 +107,19 @@ class Family:
             "offen": ("open", None),
         }
 
-    def saved(self) -> tuple[sqlite3.Connection, Any, Any]:
+    def saved(self) -> tuple[sqlite3.Connection, Any, Any, Any]:
         store = sqlite3.connect(":memory:")
         self.conn.backup(store)
-        return store, copy.deepcopy(chat_plans._states), dict(chat_plans._newer)
+        return store, copy.deepcopy(chat_plans._states), dict(chat_plans._newer), dict(receipt._texts)
 
-    def back(self, to: tuple[sqlite3.Connection, Any, Any]) -> None:
+    def back(self, to: tuple[sqlite3.Connection, Any, Any, Any]) -> None:
         to[0].backup(self.conn)
         chat_plans._states.clear()
         chat_plans._states.update(copy.deepcopy(to[1]))
         chat_plans._newer.clear()
         chat_plans._newer.update(to[2])
+        receipt._texts.clear()  # else a text from a branch that is given up counts as the last one
+        receipt._texts.update(to[3])
 
     def say(self, text: str, *script: Any, delay: int = 0) -> str:
         engine = make_engine(ScriptedClaude(*script), wall_start=NOW_DT).engine if script else None
@@ -303,6 +305,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert SECRET[f.me] not in reply
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
+    bare = re.sub(r"geht an \w+\. \w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
     assert [t for t in stored_texts(f) if t in bare] == [], reply
     said = re.search(r"\d+\.\d+\.|Freitag", text)
     assert said is not None or re.search(r"verschiebe \d+ auf \d", reply) is None, reply  # moss makes up no day
@@ -357,15 +360,20 @@ def settled(f: Family) -> int:
 
 
 def check_ok(f: Family, here: Any, reply: str) -> None:
-    """A reminder waits. `ok` right after a question or a command is not for it, `erledigt` always is."""
+    """A reminder waits. `ok` right after a question or a command is not for it, and `erledigt` below another text of
+    moss asks for it first."""
     asks = printed(reply) or "?" in re.sub("„[^“]*“", "", reply)
     for word in ("ok", "ja"):
         f.back(here)
         f.say(word, delay=1)
         assert not (asks or word == "ja") or settled(f) == 0, (reply, word)
     f.back(here)
-    f.say("erledigt", delay=1)
-    assert settled(f) == (0 if reply.endswith("Antworte ja oder nein.") else 1), reply
+    said = f.say("erledigt", delay=1)
+    assert settled(f) == 0, reply
+    if not reply.endswith(("ja oder nein", "Antworte ja oder nein.", "Antworte 1, 2 oder beide.")):
+        assert said.startswith("Ist „") and said.endswith("erledigt? ja oder nein"), (reply, said)
+        f.say("ja", delay=2)
+        assert settled(f) == 1, reply
 
 
 def check_reply(f: Family, start: Any, text: str, *script: Any) -> int:

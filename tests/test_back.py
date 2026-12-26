@@ -196,6 +196,7 @@ def test_who_did_it_is_gone_after_a_day_and_after_a_week(world: World) -> None:
     began = int(datetime(2027, 1, 15, 12, tzinfo=scheduler.TZ).timestamp())
     memory.change_step(world.conn, M1, first, "done", began)
     assert keep.report(world.conn, M1, first, "done", began)
+    world.conn.execute("UPDATE step SET status = 'dropped' WHERE id = ?", (first,))  # no briefing tells it
     live.go("01-16 11:59")
     assert [len(rows(live.w.conn, name)) for name in ("undo", "report")] == [1, 1]
     live.go("01-16 12:01")
@@ -329,7 +330,7 @@ def test_the_other_parent_reads_whose_reminder_it_is_and_can_answer_it(t: Talk) 
     scheduler.tick(t.conn, NOW + t.now, "cli", None, sent.append)
     [msg] = sent
     assert (msg.recipient.id, msg.text) == ("other", "Erinnerung vom anderen Elternteil: Schuhe")
-    assert t.say("erledigt", member=M2) == "Erledigt: „Schuhe“. Danke."
+    assert t.say("erledigt", member=M2) == "Erledigt: „Schuhe“.\nStimmt das nicht? Schreib: zurück"
 
 
 # ---- nothing is left in the file ---------------------------------------------------------------------------------

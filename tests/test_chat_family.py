@@ -142,7 +142,7 @@ def test_g1_g2_g5_a_whole_round(t: Talk) -> None:
     )
     assert t.stored() == [] and t.asked == 0
     assert store.person_of(t.conn, M1) == 1
-    assert t.say("ok") == cli_text.NOTHING_OPEN_TEXT
+    assert t.say("ok") == "Gut."
     t.say(FREE)  # the round is over, the ten minutes are not
     t.wait(601)
     t.say(FREE, UNCLEAR)

@@ -599,7 +599,7 @@ def test_b35a_erledigt_settles_the_reminder_sent_at_start(tmp_path: Path) -> Non
     p = enrolled(tmp_path)
     add_reminder_cli(p, iso(-60))
     r = run_moss(["--channel", "cli", "--db", p], b"erledigt\n")
-    reply = f"{FIRST_CONTACT}Erledigt: „{MUSTER}“. Danke.\n"
+    reply = f"{FIRST_CONTACT}Erledigt: „{MUSTER}“.\nStimmt das nicht? Schreib: zurück\n"
     assert (r.returncode, r.stdout, r.stderr) == (0, SENT_NOW + reply.encode(), b"")
     assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "done")]
 

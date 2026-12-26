@@ -562,6 +562,10 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
         and not (own.every and any(max((_same_word(s, o) for s in said._things), default=0) < 2 for o in own.core))
         and not (mine and any(not any(_is_same_person(a, b) for a in mine) for b in theirs))
         and not (fit != "open" and any(not _says(said, d) for d in own.doings))
+        # "Auto ist weggebracht" and "Auto ist fertig" say not where to, so they are only maybe "Auto zum TÜV bringen"
+        and not (
+            fit != "same" and own.beside and not any(beside.values()) and any("bring" in d.groups for d in own.doings)
+        )
         # "Oma hat angerufen" is not "Oma anrufen"
         and not (where == "doing" and any(_is_same_person(m, o) for m in said.people for o in theirs if m not in named))
     )

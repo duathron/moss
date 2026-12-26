@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW
+from llm_world import NO_MATCH
 from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
@@ -316,14 +317,14 @@ def test_f27_a_private_name_of_the_other_parent_adds_no_question(tmp_path: Path,
 @pytest.mark.parametrize("text", ["gemacht"])
 def test_f27_done_goes_to_the_reminder_and_not_to_the_word(t: Talk, text: str) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
-    assert "kenne ich nicht" in t.say(PLAY, UNCLEAR)
+    assert "kenne ich nicht" in t.say(PLAY, UNCLEAR, NO_MATCH)
     assert t.say(text).startswith("Erledigt")
     assert [status for *_, status in words(t)] == ["proposed"]
 
 
 def test_f27_ok_belongs_to_the_last_thing_moss_asked(t: Talk) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
-    t.say(PLAY, UNCLEAR)
+    t.say(PLAY, UNCLEAR, NO_MATCH)
     assert not t.say("ok").startswith("Erledigt")
 
 

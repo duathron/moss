@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, World
-from llm_world import ScriptedClaude, make_engine
+from llm_world import NO_MATCH, ScriptedClaude, make_engine
 from memory_world import TODAY, active, add, dump, person, plan, rhythm, set_status, step, stock
 
-from moss import chat, chat_ask, chat_plans, cli_text, keep, memory, store
+from moss import chat, chat_ask, chat_match, chat_plans, cli_text, keep, memory, store
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -158,9 +158,11 @@ def test_3_1_every_form_is_answered_and_nothing_is_stored(family: Family, questi
 def test_3_1_a_sentence_like_it_goes_on_as_before(
     family: Family, message: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    said = family.say(message, UNCLEAR)
+    is_once = chat_match._is_letter(message) or chat_match._is_a_number(message)
+    script = (UNCLEAR,) if is_once else (UNCLEAR, NO_MATCH)
+    said = family.say(message, *script)
     monkeypatch.setattr(chat_ask, "claim", lambda *_: None)
-    assert family.say(message, UNCLEAR) == said
+    assert family.say(message, *script) == said
 
 
 def test_3_1_the_days_a_question_can_name() -> None:

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, SENTENCE, World, put_row
-from llm_world import ScriptedClaude, make_engine
+from llm_world import NO_MATCH, ScriptedClaude, make_engine
 from memory_world import DAY, add, dump, person, plan, seen, step
 
 from moss import brain, chat, chat_facts, chat_plans, cli_text, confirm, memory, receipt
@@ -590,7 +590,7 @@ def test_a_call_that_fails_leaves_no_question_and_no_transaction(
     assert w.conn.in_transaction is False
     assert w.reader.execute("SELECT count(*) FROM question").fetchone() == (0,)
     seams.effects.clear()
-    say(w, "ja", UNCLEAR, delay=1)
+    say(w, "ja", UNCLEAR, NO_MATCH, delay=1)
     assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (second,)).fetchone() == ("proposed",)
 
 

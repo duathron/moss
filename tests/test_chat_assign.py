@@ -327,6 +327,14 @@ def test_a_silent_claude_leaves_the_answer_of_today_and_is_not_asked_a_third_tim
         assert (said, changed) == (today(home(), FED, FOOD), []) and t.claude.reads == 2
 
 
+def test_a_bare_number_and_a_letter_are_not_sent_again(home: Any) -> None:
+    letter = "die Dosen sind besorgt\nder Schrank wackelt"
+    for text, runs in (("die 2", 1), ("2", 1), ("die 2 Dosen sind besorgt", 2), (letter, 1)):
+        t = Talk(home(), Reading("unklar", None, None), Failed("net"))
+        t.say(text)
+        assert len(t.runs) == runs, text
+
+
 def test_without_the_release_nothing_is_sent(home: Any) -> None:
     t = Talk(home(), released=False)
     assert UNKNOWN in t.say(FOOD) and t.claude.reads == 0

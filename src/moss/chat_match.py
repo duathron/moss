@@ -1690,17 +1690,18 @@ def unclear(
 
     None if that helps nothing: then the parent gets the same answer as without it. Nothing changes without a yes.
     """
-    if engine is None or not brain.may_assign(understood, engine) or _is_letter(text):
+    if engine is None or not brain.may_assign(understood, engine) or _is_letter(text) or _is_a_number(text):
         return None
     if not memory.lists_intact(conn):
         return None
     try:
         things = _Desk(conn, member_id, now).open_things
-        listed = _listed(conn, member_id, now, things)
+        names = _names(conn, member_id)
+        listed = _listed(conn, member_id, now, things, names[0])
         hidden = tuple(sorted({one for some in memory.hidden_values(conn, member_id).values() for one in some}))
     except ValueError, TypeError, brain.Damaged:  # a damaged row
         return None
-    found = brain.assign(text, listed, hidden, understood, engine, lambda: _names(conn, member_id))
+    found = brain.assign(text, listed, hidden, understood, engine, lambda: names)
     if found is None:
         return None
     desk = _Desk(conn, member_id, int(found.now.timestamp()))
@@ -1714,13 +1715,20 @@ def _names(conn: sqlite3.Connection, member_id: int) -> tuple[Sequence[privacy.N
         raise brain.Damaged from None
 
 
-def _listed(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing]) -> list[brain.Listed]:
+def _is_a_number(text: str) -> bool:
+    """ "1", "die 2": an answer to a list that is not open any more. Beside a new list it would mean its entry."""
+    return re.search(r"\d", text) is not None and re.search(r"[^\W\d_]{4,}", text) is None
+
+
+def _listed(
+    conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing], names: Sequence[privacy.Name]
+) -> list[brain.Listed]:
     """What Claude may read of these things, before the filter: no amount, no reason for waiting, no private plan, and
     of a present not who takes care of it."""
     desk = _Desk(conn, member_id, now)
     last = receipt.last_text(conn, member_id, now, unasked=True)
     waiting = {(one.kind, one.number) for one in _waiting(desk, last)}
-    reader = thinking._Reader(_names(conn, member_id)[0])
+    reader = thinking._Reader(names)
     found = []
     for one in things:
         entry = None if one.kind == "alarm" else memory.entry(conn, member_id, one.plan or one.number)

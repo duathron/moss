@@ -197,7 +197,7 @@ def answers(core: ModuleType, runner: ModuleType) -> dict[str, tuple[Any, Readin
     back = {core.intent_name(i): i for i in brain.INTENTS}
     found = {}
     for row in es.rows:
-        out = brain._filter(row.text, *family(runner), es.now.date())
+        out = brain._filter([brain._message(row.text)], *family(runner), es.now.date())
         if brain.route(brain.by_code(row.text, es.now)) == "code" or isinstance(out, privacy.NotSent):
             continue
         if row.expect.kind == "intent":
@@ -692,7 +692,7 @@ def test_the_real_command_measures_the_142_sentences_in_two_starts_and_releases(
     es = core.parse_set(SYNTHETIC.read_bytes())
     day = date(2027, 1, 15)
     ours = [row.text for row in es.rows if brain.route(brain.by_code(row.text, es.now)) != "code"]
-    built = [brain._filter(text, *family(runner), day) for text in ours]
+    built = [brain._filter([brain._message(text)], *family(runner), day) for text in ours]
     assert sent == [claude.request_bytes("verstehen", f, day) for f in built if not isinstance(f, privacy.NotSent)]
 
     words = [line.split()[4] for line in lines]

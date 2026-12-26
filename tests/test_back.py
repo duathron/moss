@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, SENTENCE, World, put_row
+from llm_world import NO_MATCH
 from memory_world import active, dump, plan, rhythm, step, stock
 from test_chat_family import Talk
 from test_keep import in_file, rows, steps_of, v12_store
@@ -159,7 +160,7 @@ def test_wrong_is_the_way_back_for_ten_minutes_only(t: Talk) -> None:
     first, *_ = a_plan(t)
     t.say(f"erledigt {first}")
     t.wait(601)
-    t.say("stimmt nicht", *UNREAD)
+    t.say("stimmt nicht", *UNREAD, NO_MATCH)
     assert steps_of(t.conn, 1)[0].status == "done"
     t.all("zurück", f"erledigt {first}")
     assert t.say("stimmt nicht").startswith("Zurückgenommen.")

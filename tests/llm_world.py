@@ -110,6 +110,10 @@ class ScriptedClaude:
         return item if isinstance(item, Failed) else Answer(answer_text(item), 1, 1)
 
 
+# The second look at a message (part W8-5) that finds nothing: the parent gets the answer of the first one.
+NO_MATCH = '{"teile": []}'
+
+
 def answer_text(item: Reading | str) -> str:
     """The JSON Claude would write for a reading."""
     if isinstance(item, str):

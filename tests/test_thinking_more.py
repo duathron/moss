@@ -114,6 +114,14 @@ def test_a_plan_is_told_only_what_falls_into_its_days(
     text = thought(conn, fake, "Zoo am 20.2.", TARGET, *entries)
     # Jonas is away then, the Kita was closed until the day before, and the flowers were due then
     assert "Abwesend" in text and "Geschlossen" not in text and "Regelmäßig" not in text
+    # which lines are there would tell a hidden day: then there is none
+    text = thought(conn, fake, "Kindergeburtstag bei Paul am 20.2.", TARGET, *entries)
+    assert "20.02.2027" not in text and not any(word in text for word in NOT_YET)
+    # an owner whom the filter does not know would leave with the real name
+    assert (
+        set(thinking._owners(conn, ()).values()) == {""}
+        and "" not in thinking._owners(conn, thinking._Sheet(conn, "durchdenken", None, TODAY).names).values()
+    )
 
 
 @pytest.mark.parametrize("run", ["weitblick", "vorbereiten"])
@@ -262,7 +270,7 @@ def test_a_hidden_day_stands_in_no_text_of_any_run(conn: sqlite3.Connection, fak
 def test_the_place_in_the_list_tells_no_hidden_day(conn: sqlite3.Connection, fake: Fake) -> None:
     """13 February is the birthday of Oma Erna, and her age is in the same request."""
     feast = (("Turnen", 12), ("Brunch mit Oma Erna", 13), ("Basar", 14))
-    calendar = tuple(CalendarEntry(date(2027, 2, n), None, title) for title, n in feast)
+    calendar = tuple(CalendarEntry(date(2027, 2, n), None, title, time(11)) for title, n in feast)
     steps = tuple(Step(f"{title} planen", date(2027, 2, n), False, "open") for title, n in feast)
     number = add(conn, plan("Fasching", steps=steps))
     judged(conn, fake, *calendar)
@@ -275,6 +283,8 @@ def test_the_place_in_the_list_tells_no_hidden_day(conn: sqlite3.Connection, fak
     for texts, kind in ((week, "Termin"), (new, "Anderer Termin"), (week, "Schritt"), (again, "Bisheriger Schritt")):
         found = [text.split(": ")[1].split()[0].strip(",") for text in texts if text.startswith(f"{kind}: ")]
         assert found == ["Turnen", "Basar", "Brunch"], kind
+        assert not any("Brunch" in text and "Uhr" in text for text in texts)  # the time alone would say: a hidden day
+    assert "Termin: Turnen, 11:00 Uhr, Freitag, 12.02.2027" in week  # null control
 
 
 def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -290,7 +300,8 @@ def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) 
         assert "Samstag" not in fake.text and "04.02" not in fake.text and "05.02.2027" in fake.text
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
     # a step that is the birthday hides its day for the feast too, a step before it does not
-    for text, shows in (("Zu Idas Geburtstag gehen", False), ("Kuchen für Idas Geburtstag backen", True)):
+    errands = (("Kuchen für Idas Geburtstag backen", True), ("Ida wird sieben, Kuchen backen", True))
+    for text, shows in (("Zu Idas Geburtstag gehen", False), *errands):
         steps = (Step(text, IDA, False, "open"),)
         number = active(conn, plan("Woche", target_on=date(2027, 2, 19), steps=steps))
         judged(conn, fake, CalendarEntry(IDA, None, "Feier"))

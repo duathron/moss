@@ -653,6 +653,12 @@ def test_f25_a_birthday_is_planned_around_its_day_and_for_its_person() -> None:
         event = Event(day, None, f"Geburtstag von {one.name}")
         assert planned(f"Geburtstag von {one.name}", day - timedelta(7))
         assert not planned(f"Geburtstag von {other.name}", day - timedelta(7))
+    event = Event(day, None, "Geburtstag von Paula Muster")
+    # a trip to the birthday of somebody else, or a present, is not the birthday itself
+    for title in ("Paula zu Bens Geburtstag fahren", "Paula bei Bens Geburtstag abholen"):
+        assert not planned(title, day) and not planned(title, day - timedelta(7))
+    assert not planned("Geschenk für Paulas Geburtstag kaufen", day - timedelta(7))
+    assert planned("Paulas 5. Geburtstag planen", day) and planned("Paula zum Geburtstag gratulieren", day)
 
 
 def test_f22_the_title_of_an_idea_counts_also_if_claude_calls_it_no_present(conn: sqlite3.Connection) -> None:

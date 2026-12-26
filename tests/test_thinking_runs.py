@@ -1581,6 +1581,10 @@ def test_the_free_texts_of_the_schemas_are_found() -> None:
         ):
             back = {"zusammenhaenge": [good | {name: text}]}
             assert bool(thinking.read_connections(back, {1: "Turnen", 2: "Zoo"}, NAMES, TODAY)) is stays, (name, text)
+    dated = {1: "Turnen, Donnerstag, 04.02.2027", 2: "Zoo, Freitag, 05.02.2027"}
+    for text, stays in (("Am Freitag, 05.02., ist Zoo.", True), ("Am Freitag, 04.02., ist Turnen.", False)):
+        back = {"zusammenhaenge": [good | {"text": text}]}  # both weekdays are there, but each has its own date
+        assert bool(thinking.read_connections(back, dated, NAMES, TODAY)) is stays, text
     many = {"zusammenhaenge": [good | {"text": f"{word} passt."} for word in ("Eins", "Turnen", "Zoo", "Alles")]}
     assert len(thinking.read_connections(many, {1: "Turnen", 2: "Zoo"}, NAMES, TODAY)) == thinking.MAX_CONNECTIONS
     assert (

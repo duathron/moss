@@ -477,24 +477,32 @@ def test_the_offer_to_keep_a_thought_comes_only_after_a_second_look_without_a_fi
 def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
     for text, is_named in (
         ("Turnen fällt am 4.2. aus", True),
+        ("Turnen fällt aus", True),
         ("morgen um 9 ist Friseur", True),
         ("bin morgen weg", True),
+        ("der Friseur hat Freitag zu", True),
         ("danke dir", False),
     ):
-        for greeting in ((), (("nichts", None, [], text, None, None),)):  # not named at all, or taken for a greeting
-            h = home()
-            store.allow_calendar(h.conn, 1, "calendar-1", None)
-            h.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-02-04', 'Turnen Mika')")
-            t = Talk(h, FED)
+        for whole in (f"{FOOD} und {text}", f"{text} und {FOOD}"):
+            greeting = ("nichts", None, [], text, None, None)
+            # not named at all, taken for a greeting, or copied with the rest as one part
+            for piece, more in ((FOOD, ()), (FOOD, (greeting,)), (whole, ())):
+                h = home()
+                store.allow_calendar(h.conn, 1, "calendar-1", None)
+                h.conn.execute(
+                    "INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-02-04', 'Turnen Mika')"
+                )
+                t = Talk(h, FED)
 
-            def answer(_: str, t: Talk = t, greeting: Any = greeting) -> str:
-                [at] = [n for n, one in enumerate(t.texts, 1) if "Katzenfutter" in one]
-                return parts(("bestellt", at, [], FOOD, None, None), *greeting)
+                def answer(_: str, t: Talk = t, piece: str = piece, more: Any = more) -> str:
+                    [at] = [n for n, one in enumerate(t.texts, 1) if "Katzenfutter" in one]
+                    return parts(("bestellt", at, [], piece, None, None), *more)
 
-            t.claude.script.append(answer)
-            said, changed = t.heard(f"{FOOD} und {text}")
-            assert changed == [] and "Katzenfutter" in said
-            assert (f"\nDas schreib mir bitte danach noch einmal allein: „{text}“" in said) is is_named, said
+                t.claude.script.append(answer)
+                said, changed = t.heard(whole)
+                assert changed == [] and "Katzenfutter" in said, (whole, said)
+                named = f"\nDas schreib mir bitte danach noch einmal allein: „{text}“"
+                assert (named in said) is is_named, (whole, piece, said)
     # the first look of Claude was enough
     for text, when, end in (
         ("Kostüm hängt endlich im Schrank und morgen um 9 ist Friseur", None, "allein: „morgen um 9 ist Friseur“"),
@@ -506,11 +514,17 @@ def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
 
 
 def test_what_claude_has_read_is_not_named_once_more(home: Any) -> None:
-    """Its day behind a comma, and two things with one verb. A part without a thing is read, and the one behind not."""
+    """Its day behind a comma, and the first of two things with one verb. What nothing is stored about is named."""
     for text, piece, when, rest in (
         ("das Outfit wird noch nichts, sagen wir Donnerstag", "das Outfit wird noch nichts", "Donnerstag", ""),
-        ("Outfit und Hut hängen im Schrank", "Outfit und Hut hängen im Schrank", None, ""),
+        ("Outfit und Hut hängen im Schrank", "Outfit und Hut hängen im Schrank", None, "Hut hängen im Schrank"),
         ("das ist endlich da und bin morgen weg", "das ist endlich da", None, "bin morgen weg"),
+        (
+            "das Outfit hängt im Schrank und morgen um 9 ist Friseur",
+            "das Outfit hängt im Schrank und morgen um 9 ist Friseur",
+            None,
+            "morgen um 9 ist Friseur",
+        ),
     ):
         first = Reading("erledigt", None, piece.split()[0])
         t = talk(home(), first, "später" if when else "erledigt", "Kostüm", {"piece": piece, "when": when})

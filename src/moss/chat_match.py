@@ -1371,7 +1371,9 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
 
 def _is_matter(text: str, said: matching.Said) -> bool:
     """Is this part about something of its own ("morgen um 9 ist Friseur"), and no more about the part before it ("aber
-    zu klein")? A thing, a day or a question."""
+    zu klein")? A thing, a day, a question or an appointment."""
+    if chat_dates.said(text) is not None:
+        return True
     try:
         has_noun = any(not words.is_small_word(w) for w in said.things)  # an unknown word may be a name or an illness
     except words.WordListError:
@@ -1481,8 +1483,14 @@ def _left_out(desk: _Desk, text: str, heard: Iterable[str | None]) -> list[str]:
     parts = [_keys(one) for one in heard if one]
 
     def is_heard(piece: _Piece) -> bool:
-        said = _keys(piece.text)  # "Kostüm sind fertig" of "Kostüm und Kuchen sind fertig"
-        return any({*said} <= {*one} or _stands_in(one, said) for one in parts)
+        said = _keys(piece.text)
+        if any(_stands_in(one, said) for one in parts):
+            return True
+        # Claude may have copied the whole message as one part: that does not say it has read an appointment in it
+        is_apart = piece.is_lost or _WHEN.search(piece.text) is not None or chat_dates.said(piece.text) is not None
+        if is_apart and _stands_in(said, _keys(text)):
+            return False
+        return any({*said} <= {*one} for one in parts)  # "Kostüm sind fertig" of "Kostüm und Kuchen sind fertig"
 
     return [one.text for one in _pieces(desk, text) if _is_matter_of_its_own(desk, one) and not is_heard(one)]
 

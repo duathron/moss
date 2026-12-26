@@ -374,6 +374,21 @@ def test_a_moved_date_is_known_only_from_calendars_that_one_sees(say: Chat) -> N
     assert known()[1] is None and known()[0] is not None  # this parent still sees it on the old day
 
 
+def test_a_new_day_that_only_the_own_calendar_has_is_called_so(say: Chat) -> None:
+    """The calendar of both only says that the date is gone. Once it has the same day, there is nothing to tell."""
+    calendar(say.conn, 1, M1)
+    calendar(say.conn, 2)
+    number = running(say.conn)
+    moves, tells = Moved(date(2027, 2, 11), "moved", date(2027, 2, 18)), "Den neuen Tag lest ihr dann beide."
+    keep.set_moved(say.conn, number, 1, moves)
+    keep.set_moved(say.conn, number, 2, Moved(date(2027, 2, 11), "gone"))
+    assert tells in say(f"zeig {number}")
+    other = say(f"zeig {number}", me=M2)
+    assert "steht nicht mehr im Kalender" in other and "18.02." not in other and tells not in other
+    keep.set_moved(say.conn, number, 2, moves)
+    assert "18.02." in (both := say(f"zeig {number}")) and tells not in both
+
+
 def test_an_extension_is_silent_while_its_plan_has_a_new_day(say: Chat) -> None:
     calendar(say.conn, member=M2)
     number = running(say.conn)

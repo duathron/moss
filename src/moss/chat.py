@@ -44,6 +44,7 @@ from moss import (
     confirm,
     family,
     keep,
+    matching,
     memory,
     receipt,
     state,
@@ -141,7 +142,6 @@ ALARM_TEXTS: Final = {
     "failed": FAILED_TEXT,
 }
 _BY_MATCH: Final = frozenset({"erledigt", "streichen", "übergeben", "verschieben"})  # intents that name a thing
-_THING: Final = re.compile(r"\b[A-ZÄÖÜ][\w-]{2,}")
 NAMED: Final = 60  # so many characters of a message stand in a reply that names it
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
@@ -171,6 +171,7 @@ class _Turn:
     knew: Knew | None
     first: bool = False
     said: receipt.LastText | None = None
+    is_unread: bool = False  # nobody has understood the message
 
 
 def when_text(at: datetime) -> str:
@@ -355,6 +356,7 @@ def _understood_text(
     elif (found := _unclear(conn, member_id, text, fresh, engine, understood)) is not None:
         return found, None
     else:
+        turn.is_unread = True
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
         if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
@@ -417,10 +419,28 @@ def _done_while_asked(conn: sqlite3.Connection, member_id: int, typed: str, now:
         if settled.outcome == "done":
             return f"{settled_text(settled)}\n{STILL_ASKED_TEXT}"
     waiting = receipt.waiting(conn, member_id, now)
-    thing = _THING.search(waiting[0][1]) if len(waiting) == 1 else None
-    if thing is None:
+    thing = waiting[0][1] if len(waiting) == 1 else ""
+    if not thing or len(thing) > NAMED or not _finds_itself(thing):
         return ASKED_ABOVE_TEXT
-    return ASKED_ABOVE_TEXT + ASKED_ABOVE_HINT.format(text=quote(waiting[0][1]), word=thing[0])
+    return ASKED_ABOVE_TEXT + ASKED_ABOVE_HINT.format(text=quote(thing), thing=thing)
+
+
+def _finds_itself(thing: str) -> bool:
+    """Would "… erledigt" with the whole text be read as this very thing? Else moss must not propose it."""
+    hits = matching.look(matching.read(f"{thing} erledigt"), [matching.Candidate(thing)])
+    return any(hit.is_clean for hit in hits)
+
+
+def _way_out(answered: confirm.Answer) -> str | None:
+    """The command that removes what this yes has stored, for a `zurück` that cannot do it."""
+    if answered.outcome == "saved" and answered.for_member is None and answered.saved_id is not None:
+        return f"Vergiss Erinnerung {answered.saved_id}"
+    if answered.done is not None and answered.done.kind in ("thoughts", "away", "care"):
+        numbers = answered.done.numbers
+        return ", dann ".join(f"Vergiss {number}" for number in numbers) if 0 < len(numbers) < 4 else None
+    if answered.outcome == "activated" and answered.kind in ("fact", "stock", "rhythm") and answered.entry_id:
+        return f"Vergiss {answered.entry_id}"
+    return None
 
 
 def _new_text(
@@ -451,12 +471,13 @@ def _new_text(
         return settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))), None, False
     is_ok = state.normalize(text) in ("ok", "okay")
     if later is None and command is None:
-        is_free = answered.outcome == "none"
-        back = chat_back.claim(conn, member_id, text, now_ts, turn.knew, is_free=is_free)
+        back = chat_back.claim(conn, member_id, text, now_ts, turn.knew)
         if back is not None:
             chat_plans.forget_text(member_id)
             turn.said = receipt.LastText("back", now_ts)
             return back, None, True
+        if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
+            turn.said = receipt.LastText("plan", now_ts)  # a second one is about the plan too
     if later is None and (command is None or is_ok):
         with confirm.undone_on_error(conn, member_id):
             claimed = parts.first(conn, member_id, text, now_ts, engine, send_now)
@@ -579,7 +600,9 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
         if confirm.choice(conn, member_id, now) is not None:
             kind = "choice"
         elif confirm.asked_at(conn, member_id, now):
-            kind = "question"
+            # `about`: the question is only the offer to keep what nobody has understood
+            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if turn.is_unread else ""))
+            return
         elif turn.said is not None:
             receipt.note_text(member_id, turn.said)
             return
@@ -615,6 +638,7 @@ def respond(
 ) -> list[Outbound]:
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
+    was_offered = receipt.has_offered_to_keep(member_id)
     with _one_message(conn, member_id, now_ts, knew) as turn:
         if (
             knew is not None
@@ -640,6 +664,8 @@ def respond(
             core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, turn)
         else:
             core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
+            if (how := _way_out(answered)) is not None:
+                turn.said = receipt.LastText("info", now_ts, thing=how)
         # decided on the bare core, before any prefix; the help says itself who is speaking
         is_help_text = core == HELP_TEXT
         if visit is None and not is_help_text:
@@ -652,7 +678,9 @@ def respond(
         if answered.lost is not None:
             # "Der Vorschlag bleibt offen." is no answer to a message that was taken up, and a word is no proposal
             word = answered.outcome == "dropped" and answered.about == "word"
-            if answered.lost != "activate" or not (claimed or word):
+            # nobody has asked for the offer to keep a thought, so a message moss has understood needs no word about it
+            is_passed_over = answered.lost == "thoughts" and was_offered and not turn.is_unread
+            if not is_passed_over and (answered.lost != "activate" or not (claimed or word)):
                 # the command may have changed something: "Nichts geändert." above its reply would be wrong
                 said = UNDONE_TEXTS[answered.lost]
                 if claimed and said == UNDONE_TEXTS["done"]:

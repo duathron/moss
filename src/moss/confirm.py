@@ -94,7 +94,8 @@ class Answer:
     of it.
 
     `unsure`: an "ok" where only a `ja` counts. Nothing is done and the question still waits. `for_member`: the other
-    parent, who gets what was saved. `chosen`: what became of the things that were picked, see `choose`.
+    parent, who gets what was saved. `chosen`: what became of the things that were picked, see `choose`. `saved_id`: the
+    number of what was saved.
     """
 
     outcome: Outcome | EntryOutcome
@@ -112,6 +113,7 @@ class Answer:
     done: keep.Done | None = field(default=None, compare=False, repr=False)
     for_member: int | None = field(default=None, compare=False)
     chosen: tuple[keep.Chosen, ...] = field(default=(), compare=False, repr=False)
+    saved_id: int | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -186,7 +188,8 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
         reply, said = text.strip(), read_answer(text)
         yes, no = said is not None and said.yes, said is not None and not said.yes
         if said is not None and not said.is_plain:
-            has_lapsed = _drop_old(conn, member_id, now)  # an "ok" does not mean what was asked long ago
+            if _was_sent_since(conn, member_id, now):  # then an "ok" does not mean what was asked long ago
+                has_lapsed = _drop_old(conn, member_id, now)
             if (unsure := _unsure(conn, member_id, said, now)) is not None:
                 conn.execute("COMMIT")
                 return unsure
@@ -201,7 +204,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             if question is not None and (question.action, question.entry_id) == ("activate", asked.entry_id):
                 lost = None
         if row is not None:
-            conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))  # consumed whatever comes next
+            _drop_offer(conn, member_id)  # consumed whatever comes next
         if asked is not None and (row is None or numbered is not None):
             about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
@@ -257,7 +260,6 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                     result = Answer("failed", None)  # two questions at once: nobody knows which one the `ja` means
                 elif not 0 <= now - created_at <= TTL_SECONDS:
                     result, has_lapsed = Answer("expired", None), True
-                    _mark_scrub(conn)
                 elif due_at <= now:
                     result = Answer("past", None)
                 else:
@@ -294,11 +296,25 @@ def _save(conn: sqlite3.Connection, member_id: int, text: str, due_at: int, for_
     memory.end_undo(conn, member_id)
     if for_member is not None:
         memory.note_undo(conn, member_id, memory.Undo("remind", copy_id=number), now)
-    return Answer("saved", due_at, text=text, for_member=for_member)  # stored exactly like this
+    return Answer("saved", due_at, text=text, for_member=for_member, saved_id=number)  # stored exactly like this
 
 
 def _is_alive(asked_at: int, now: int) -> bool:
     return 0 <= now - asked_at <= TTL_SECONDS
+
+
+def _drop_offer(conn: sqlite3.Connection, member_id: int) -> None:
+    """The one place where an offer goes, saved or not. Its text must leave the file."""
+    if conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,)).rowcount:
+        _mark_scrub(conn)
+
+
+def _was_sent_since(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """Has moss written something by itself since it asked what still waits?"""
+    offered, question = _open(conn, member_id)
+    asked = max((at for at in (offered and offered[2], question and question.asked_at) if at is not None), default=now)
+    last = receipt.last_text(conn, member_id, now, unasked=True)
+    return last is not None and last.at > asked
 
 
 def _drop_old(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
@@ -308,8 +324,7 @@ def _drop_old(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         memory.take_question(conn, member_id)
     if offered is None or _is_alive(offered[2], now):
         return False
-    conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
-    _mark_scrub(conn)
+    _drop_offer(conn, member_id)
     return True
 
 
@@ -318,7 +333,7 @@ def _unsure(conn: sqlite3.Connection, member_id: int, said: Said, now: int) -> A
     offered, question = _open(conn, member_id)
     if question is not None:
         gathered = None if question.gathered is None else question.gathered.kind
-        if said.yes and "forget" in (question.action, gathered):
+        if said.yes and "forget" in (question.action, gathered) and _is_alive(question.asked_at, now):
             about, entry_id, step_id = _subject(conn, member_id, question)
             return Answer("unsure", None, "forget", about=about, entry_id=entry_id, step_id=step_id)
     elif offered is not None and receipt.came_between(conn, member_id, offered[2], now):
@@ -332,8 +347,7 @@ def lapse(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         offered = _open(conn, member_id)[0]
         if offered is None or _is_alive(offered[2], now):
             return False
-        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
-        _mark_scrub(conn)
+        _drop_offer(conn, member_id)
     if not conn.in_transaction:
         memory.scrub(conn)
     return True
@@ -348,11 +362,10 @@ def lapsed(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[str, int
 def offer(
     conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int, for_member: int | None = None
 ) -> None:
-    """`for_member`: it is for the other parent."""
+    """`for_member`: it is for the other parent. It takes the place of an older offer."""
+    _drop_offer(conn, member_id)
     conn.execute(
-        "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?) "
-        "ON CONFLICT(member_id) DO UPDATE SET text = excluded.text, due_at = excluded.due_at, "
-        "created_at = excluded.created_at, for_member = excluded.for_member",
+        "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
         (member_id, proposal.text, int(proposal.at.timestamp()), now, for_member),
     )
 
@@ -462,7 +475,7 @@ def _replace(
     conn.execute("BEGIN IMMEDIATE")
     try:
         memory.take_question(conn, member_id)
-        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+        _drop_offer(conn, member_id)
         if offered is not None:
             conn.execute(
                 "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
@@ -529,7 +542,7 @@ def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
     """What moss has asked from `begun` on stood in an answer that did not get out: no `ja` may reach it."""
     offered, question = _open(conn, member_id)
     if offered is not None and offered[2] >= begun:
-        conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,))
+        _drop_offer(conn, member_id)
     if question is not None and question.asked_at >= begun:
         memory.take_question(conn, member_id)
 

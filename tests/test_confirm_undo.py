@@ -148,6 +148,9 @@ def test_undo_takes_back_what_was_asked_in_the_call(w: World, what: str, error: 
     number = add(w.conn, plan())
     before = dump(w.conn)
 
+    def left() -> list[str]:  # the text of an offer that is gone must leave the file, and that is noted
+        return [line for line in dump(w.conn) if "'scrub_due'" not in line]
+
     def act() -> None:
         if what != "offer":
             ask(w, number)
@@ -156,7 +159,7 @@ def test_undo_takes_back_what_was_asked_in_the_call(w: World, what: str, error: 
         assert rows(w) != ([], [])
 
     fail_after(w, act, error)
-    assert rows(w) == ([], []) and dump(w.conn) == before
+    assert rows(w) == ([], []) and left() == before
     assert confirm.answer(w.conn, M1, "ja", NOW + 1).outcome == "none"
 
 

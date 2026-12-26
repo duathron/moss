@@ -8,21 +8,19 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
 from moss import chat_facts, chat_plans, confirm, keep, memory, receipt, state, store
-from moss.cli_text import CROSSED_TEXT, NOTHING_BACK_TEXT, quote
+from moss.cli_text import CROSSED_TEXT, NOT_BACK_TEXT, NOTHING_BACK_TEXT, WAY_OUT_TEXT, quote
 from moss.scheduler import TZ
 
 if TYPE_CHECKING:
     from moss.late import Knew
 
-# For ten minutes after a change, as long as nothing is asked.
+# For ten minutes after a change, as long as nothing is asked and moss has written nothing else since.
 _WRONG: Final = frozenset({"falsch", "ja falsch", "ja, falsch", "das ist falsch", "stimmt nicht", "das stimmt nicht"})
 _WRONG_TOO: Final = frozenset({"doch nicht"})
 
 
-def claim(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, is_free: bool
-) -> str | None:
-    """`is_free`: no question of yes or no was waiting for this message."""
+def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> str | None:
+    """None: this is not about taking back."""
     changed = keep.changed_at(conn, member_id, now)
     if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
         noted = chat_plans.answered_at(member_id)
@@ -30,13 +28,19 @@ def claim(
             if noted is not None:
                 return None
             last = receipt.last_text(conn, member_id, now, knew)
-            is_again = last is not None and last.kind == "back"  # "zurück" a second time is not about the plan
-            return NOTHING_BACK_TEXT if is_again or not chat_plans.has_plan(member_id) else None
+            if last is not None and last.kind == "back":
+                return NOTHING_BACK_TEXT
+            if chat_plans.has_plan(member_id) and (last is None or last.kind in ("plan", "proposal")):
+                return None
+            way_out = None if last is None or last.kind != "info" else last.thing
+            return NOT_BACK_TEXT + ("" if way_out is None else WAY_OUT_TEXT.format(how=way_out))
         if noted is not None and noted > changed:
             return None
-    elif changed is None or not is_free or state.normalize(text) not in _WRONG | _WRONG_TOO:
+    elif changed is None or state.normalize(text) not in _WRONG | _WRONG_TOO:
         return None
     elif now - changed > confirm.TTL_SECONDS or chat_facts.asked_at(conn, member_id, now):
+        return None
+    elif (last := receipt.last_text(conn, member_id, now, knew)) is None or last.kind != "changed":
         return None
     if knew is not None and not knew.text(changed):
         return CROSSED_TEXT.format(text=quote(text.strip()))
@@ -64,15 +68,16 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: 
     if one.outcome == "changed":
         what = "Etwas davon" if one.text is None else name
         return f"{what} hat sich inzwischen geändert, ich lasse es so."
+    reason = " Worauf, weiß ich nicht mehr." if one.lost_reason else ""
     if was.action == "move" and was.old_on is not None:
         waits = "" if was.old_until is None else f" und wartet bis {chat_plans.day_words(was.old_until, today)}"
-        return ended(f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}")
+        return ended(f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}") + reason
     if was.action == "assign":
         return ended(f"{name} {_whose(conn, member_id, was)}")
     if was.action == "wait":
         if was.old_until is None:
             return f"{name} wartet nicht mehr."
-        return ended(f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}")
+        return ended(f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}") + reason
     if was.action == "later":
         return f"{name} ist wieder offen, die neue Erinnerung entfällt."
     if was.action in ("stock", "said"):

@@ -8,6 +8,7 @@ a question. Do not import it from `chat_plans` or from anything that `chat_plans
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from itertools import pairwise
 from typing import Final, Literal
 
@@ -59,6 +60,7 @@ class Said:
     people: tuple[Mention, ...]
     _things: tuple[_Thing, ...]
     _family: tuple[tuple[str, ...], ...]
+    _numbers: tuple[str, ...]
 
 
 @dataclass(frozen=True, repr=False)
@@ -71,11 +73,11 @@ class Candidate:
 
 @dataclass(frozen=True, repr=False)
 class Hit:
-    """`place`: in the candidates. `left`: words of the sentence that the candidate does not explain. `left_people`: the
-    same for persons that may be the doer ("den Kuchen macht Jonas"). `fit`: what is said to be done against what the
-    candidate is about; "open" if one of them names nothing. `told`: the sentence has the participle of exactly this
-    activity. `doing`: the activity of the candidate. `where`: "title" if only its plan is named, "doing" if only its
-    activity is ("überwiesen")."""
+    """`place`: in the candidates. `left`: words and numbers of the sentence that the candidate does not explain.
+    `left_people`: the same for persons that may be the doer ("den Kuchen macht Jonas"). `fit`: what is said to be done
+    against what the candidate is about; "open" if one of them names nothing. `told`: the sentence
+    has the participle of exactly this activity. `doing`: the activity of the candidate. `where`: "title" if only its
+    plan is named, "doing" if only its activity is ("überwiesen")."""
 
     place: int
     exact: bool
@@ -85,6 +87,10 @@ class Hit:
     told: bool
     doing: Doing | None
     where: Literal["text", "title", "doing"]
+    # Words of the sentence, for `pick`: they stand in the candidate as they are, or only as the end of a longer one.
+    _literal: frozenset[str] = frozenset()
+    _longer: frozenset[str] = frozenset()
+    _is_all: bool = False  # the candidate names nothing beside the sentence
 
     @property
     def is_clean(self) -> bool:
@@ -131,7 +137,7 @@ prepare: vor|bereiten vorbereitet
 read: lesen gelesen (liest lies); vor|lesen vorgelesen (liest lies)
 water: gießen gegossen
 swap: wechseln gewechselt (wechsle); aus|tauschen ausgetauscht
-lend: aus|leihen ausgeliehen
+lend: leihen geliehen; aus|leihen ausgeliehen
 measure: messen gemessen (misst)
 cut: schneiden geschnitten; mähen gemäht
 come: kommen gekommen
@@ -306,13 +312,35 @@ def _related(said: str, own: str) -> int:
     return 0
 
 
-def _is_kind_of(long: _Thing, short: _Thing) -> bool:
-    """ "Katzenfutter" is a kind of "Futter": the end of a German word says what it is."""
+@cache
+def _is_front(front: str) -> bool:
+    """Is this, in the form of `key`, a word that others are made with: "Butter" of "Buttermilch", "Geburtstags"? Not
+    "sch" of "Schwein". Without the lists: no, so the longer word is only a maybe."""
+    written = {front, front.replace("ae", "ä").replace("oe", "ö").replace("ue", "ü")}
+    forms = {
+        form for w in written for form in (w, w + "e", w + "en", *(w.removesuffix(end) for end in ("s", "n", "en")))
+    }
+    try:
+        return any(words.is_known(form, True) for form in forms if len(form) >= 3)
+    except words.WordListError:
+        return False
+
+
+def _is_kind_of(long: _Thing, short: _Thing) -> int:
+    """ "Katzenfutter" is a kind of "Futter": the end of a German word says what it is. 1: nobody knows the word in
+    front. 0: no, as "Kompost" is no "Post"."""
+    best = 0
     for whole, end in ((long.key, short.key), (long.stem, short.stem)):
         front = whole.removesuffix(end)
         if len(end) >= 4 and front != whole and len(front) >= 3 and front not in _NO_KIND_OF:
-            return True
-    return False
+            best = max(best, 2 if _is_front(front) else int(len(front) >= 4))
+    return best
+
+
+def _is_literal(said: _Thing, own: _Thing) -> bool:
+    """The same word, not only a part of a longer one."""
+    is_one = said.stem == own.stem or any(said.key in same and own.key in same for same in _SAME)
+    return is_one and _same_word(said, own) == 2
 
 
 def _same_word(said: _Thing, own: _Thing) -> int:
@@ -324,8 +352,8 @@ def _same_word(said: _Thing, own: _Thing) -> int:
         return 1 if ends == {"e", "er"} else 2  # "Messe" and "Messer"
     if (related := _related(said.key, own.key)) == 2:
         return 2
-    if _is_kind_of(own, said):
-        return 1 if own.stem.endswith(_OTHER_THINGS) else 2
+    if kind := _is_kind_of(own, said):
+        return 1 if own.stem.endswith(_OTHER_THINGS) else kind
     if len(said.key) >= 4 and own.key.startswith(said.key) and len(own.key) - len(said.key) >= 3:
         # "Papier" is the "Papiertonne", but "Geschenk" is not the "Geschenkpapier"
         return 2 if own.key.removeprefix(said.key) in (*_BINS, *_SACKS) else 1
@@ -343,6 +371,14 @@ def _slipped(said: _Thing, own: _Thing) -> int:
         return 2 if len(said.key) > 5 and len(own.key) > 5 and not _is_real(said.typed) else 1
     ends = (own.key[-n:] for n in range(len(said.key) - 1, len(said.key) + 2) if 5 <= n <= len(own.key) - 3)
     return 1 if any(_is_slip(said.key, end) for end in ends) and not _is_real(said.typed) else 0
+
+
+def _is_ordinary(word: str) -> bool:
+    """No name: "Karina" may be another child than "Marina", and not a typing mistake."""
+    try:
+        return words.is_known(word, True)
+    except words.WordListError:
+        return False
 
 
 # ---- reading -----------------------------------------------------------------------------------------------------
@@ -365,7 +401,7 @@ def _person(word: str, family: Sequence[Sequence[str]]) -> tuple[int, str, bool]
     return None
 
 
-def _role(before: Sequence[str], behind: Sequence[str]) -> Role:
+def _role(before: Sequence[str], behind: Sequence[str], *, has_doer: bool) -> Role:
     """Who does it stands beside "hat" or behind "mit" and "von"; for whom it is stands behind "für"."""
     near = list(before)
     while near and near[-1] in _ARTICLES:
@@ -375,9 +411,25 @@ def _role(before: Sequence[str], behind: Sequence[str]) -> Role:
         return "for"
     if last == "mit" and "telefoniert" in behind:
         return "named"
+    if last in ("hat", "hatte") and (has_doer or {"er", "sie", "wer"} & {*near}):
+        return "named"  # "Jonas hat Mika abgeholt"
+    if last in ("von", "vom") and len(near) > 1 and _is_thing(near[-2]):
+        return "named"  # "die Schuhe von Lena"
     if last in ("mit", "von", "vom", "durch", "hat", "hatte") or (behind and behind[0] in ("hat", "hatte")):
         return "doer"
     return "named"
+
+
+def _is_thing(word: str) -> bool:
+    return word not in _LITTLE and not word.isdecimal() and word not in _KIN and doing_of(word) is None
+
+
+# Not a price, a clock or a date ("12,99", "15:30", "5.3."), and none that says when or how long.
+_NUMBER: Final = re.compile(
+    r"(?<![\w.,:/-])(?<!\bum )(?<!\bam )(?<!\bvom )(?<!\bbis )(\d+)(?![\w]|[.,:/-]\d)"
+    r"(?!\.?\s*(?:uhr|h\b|tag|stunde|minute|woche|monat|jahr))",
+    re.IGNORECASE,
+)
 
 
 def read(text: str, people: Iterable[Iterable[str]] = ()) -> Said:
@@ -403,7 +455,9 @@ def read(text: str, people: Iterable[Iterable[str]] = ()) -> Said:
         same = bool(mentions) and n - 1 in used and mentions[-1].typed == typed[n - 1]
         if same and who >= 0 and mentions[-1].who == who:
             continue  # "Oma Hilde"
-        role: Role = "for" if whose else _role(keys[:n], keys[n + 1 :])
+        role: Role = (
+            "for" if whose else _role(keys[:n], keys[n + 1 :], has_doer=any(m.role == "doer" for m in mentions))
+        )
         if role == "named" and n > 1 and keys[n - 1] == "und" and mentions and mentions[-1].typed == typed[n - 2]:
             role = mentions[-1].role  # "für Mika und Ben"
         mentions.append(Mention(typed[n], role, who, name))
@@ -420,14 +474,16 @@ def read(text: str, people: Iterable[Iterable[str]] = ()) -> Said:
         for n, word in enumerate(keys)
         if n not in used and word not in _LITTLE and len(word) > 1 and not word.isdecimal()
     )
-    return Said(tuple(t.typed for t in things), tuple(doings), bool(done), tuple(mentions), things, family)
+    numbers = tuple(dict.fromkeys(str(int(found[1])) for found in _NUMBER.finditer(_one_form(text))))
+    return Said(tuple(t.typed for t in things), tuple(doings), bool(done), tuple(mentions), things, family, numbers)
 
 
 @dataclass(frozen=True, repr=False)
 class _Own:
     """A candidate, read. `core`: what it is about; `head`: the words of it that name it alone ("Anmeldung" of
     "Anmeldung Schwimmkurs"). `beside`: what it is for ("Kuchen" | "Buffet"). `every`: it is about several things, and
-    one of them is not all."""
+    one of them is not all. `joined`: "Kita-Beitrag" as one word. `numbers`: of its text, `title_numbers`: of its
+    plan."""
 
     core: tuple[_Thing, ...]
     head: tuple[_Thing, ...]
@@ -438,6 +494,9 @@ class _Own:
     every: bool
     people: tuple[Mention, ...]
     title_people: tuple[Mention, ...]
+    joined: tuple[_Thing, ...]
+    numbers: tuple[str, ...]
+    title_numbers: tuple[str, ...]
 
 
 def _with_joined(things: Sequence[_Thing]) -> tuple[_Thing, ...]:
@@ -478,6 +537,7 @@ def _own(candidate: Candidate, family: tuple[tuple[str, ...], ...]) -> _Own:
             (core if cut == len(text) else beside).append(left.pop(0))
     every = len(core) > 1 and _JOINED.search(text[:cut]) is not None
     places = [t for t in core if t.key in _PLACES]
+    joined = [one for one, first in zip(_with_joined(core)[len(core) :], core, strict=False) if first in places]
     if len(places) < len(core):
         core, beside = [t for t in core if t not in places], [*places, *beside]
     return _Own(
@@ -490,22 +550,41 @@ def _own(candidate: Candidate, family: tuple[tuple[str, ...], ...]) -> _Own:
         every,
         said.people,
         title.people,
+        tuple(joined),
+        said._numbers,
+        title._numbers,
     )
 
 
 # ---- finding -----------------------------------------------------------------------------------------------------
 
 
-def _level(n: int, said: Sequence[_Thing], own: Sequence[_Thing], *, slips: bool) -> int:
-    """How well the word at `n` is found in these words, alone or as one with its neighbour ("Papier Tonne")."""
+def _level(n: int, said: Sequence[_Thing], own: Sequence[_Thing], *, slips: bool, names: bool = False) -> int:
+    """How well the word at `n` is found in these words, alone or as one with its neighbour ("Papier Tonne", "Futter für
+    die Katze"). `names`: these words may be names, and one that is nearly the same is somebody else."""
     own = _with_joined(own)
-    best = max((max(_same_word(said[n], o), _slipped(said[n], o) if slips else 0) for o in own), default=0)
+    best = 0
+    for o in own:
+        slipped = _slipped(said[n], o) if slips else 0
+        if slipped == 2 and names and not _is_ordinary(o.typed):
+            slipped = 1
+        best = max(best, slipped, _same_word(said[n], o))
     if best < 2:
         for a, b in pairwise(range(max(n - 1, 0), min(n + 2, len(said)))):
             whole = said[a].key + said[b].key
-            if any(whole == o.key or _stem(whole) == o.stem for o in own):
+            if any(whole == o.key or _stem(whole) == o.stem or _is_turned(said[a], said[b], o) for o in own):
                 return 2
     return best
+
+
+def _is_turned(kind: _Thing, what: _Thing, own: _Thing) -> bool:
+    """ "Futter", "Katze" and "Katzenfutter"."""
+    return (
+        len(kind.key) >= 4
+        and len(what.stem) >= 4
+        and own.key.endswith(kind.key)
+        and own.key.removesuffix(kind.key) in {what.key + end for end in ("", "n", "en", "s", "es")} | {what.stem}
+    )
 
 
 def _is_same_person(a: Mention, b: Mention) -> bool:
@@ -528,8 +607,8 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
     fit = _fit(said, own, told)
     rest = [n for n in range(len(said._things)) if n not in regular]
     core, beside, title = (
-        {n: _level(n, said._things, part, slips=n in slipped) for n in rest}
-        for part in (own.core, own.beside, own.title)
+        {n: _level(n, said._things, part, slips=n in slipped, names=names) for n in rest}
+        for part, names in (((*own.core, *own.joined), False), (own.beside, True), (own.title, True))
     )
     best = {n: max(core[n], beside[n], title[n]) for n in rest}
     named = [m for m in said.people if m.role != "doer"]
@@ -552,10 +631,11 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
     mine = [m for m in named if m.role == "for"]
     if mine and theirs and not any(_is_same_person(a, b) for a in mine for b in theirs):
         return None  # "Schuhe für Ben" are not "Schuhe für Mika"
-    heads = [_level(n, said._things, own.head, slips=n in slipped) for n in rest]
+    heads = [_level(n, said._things, (*own.head, *own.joined), slips=n in slipped) for n in rest]
     only_common = all(said._things[n].stem in _COMMON for n in rest if best[n])
     exact = (
         fit != "other"
+        and not (own.numbers and said._numbers and {*own.numbers}.isdisjoint(said._numbers))  # "2. Rate", "3. Rate"
         and all(level != 1 for level in best.values())
         and (where == "doing" or (2 in heads and (fit == "same" or not only_common)))
         # one of two things, persons or activities is not all of it
@@ -564,19 +644,26 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
         and not (fit != "open" and any(not _says(said, d) for d in own.doings))
         # "Oma hat angerufen" is not "Oma anrufen"
         and not (where == "doing" and any(_is_same_person(m, o) for m in said.people for o in theirs if m not in named))
+        and not (where == "doing" and len(named) < len(said.people) and not here)
     )
+    literal = {n for n in rest if any(_is_literal(said._things[n], o) for o in (*own.core, *own.joined, *own.beside))}
     return Hit(
         place,
         exact,
         (
             *(said._things[n].typed for n in rest if not best[n]),
             *(m.typed for m in named if m.role == "for" and m not in here),
+            *(n for n in said._numbers if n not in (*own.numbers, *own.title_numbers)),
         ),
         tuple(m.typed for m in named if m.role == "named" and m not in here),
         fit,
         told,
         own.doings[-1] if own.doings else None,
         where,
+        frozenset(said._things[n].stem for n in literal),
+        frozenset(said._things[n].stem for n in rest if core[n] and n not in literal),
+        all(any(_is_literal(s, o) for s in said._things) for o in (*own.core, *own.beside))
+        and all(any(_is_same_person(m, o) for m in here) for o in theirs),
     )
 
 
@@ -597,8 +684,11 @@ def look(said: Said, candidates: Sequence[Candidate]) -> tuple[Hit, ...]:
 
 
 def pick(hits: Sequence[Hit]) -> tuple[Hit, ...]:
-    """The best ones: what explains the whole sentence before what explains a part of it, and of those the ones with
-    the activity that was said. More than one: the sentence does not tell them apart."""
+    """The best ones: what explains the whole sentence before what explains a part of it, and of those not the ones with
+    another activity than was said. More than one: the sentence does not tell them apart.
+
+    "Milch" is the "Milch" and not the "Buttermilch". But where the word as it was said stands only in something looser
+    ("Hose und Jacke"), that comes with the longer one ("Badehose")."""
 
     def rank(hit: Hit) -> tuple[bool, bool, bool, int]:
         return not hit.is_clean, not hit.exact, hit.where == "title", len(hit.left) + len(hit.left_people)
@@ -606,8 +696,22 @@ def pick(hits: Sequence[Hit]) -> tuple[Hit, ...]:
     best = min(map(rank, hits), default=None)
     left = [hit for hit in hits if rank(hit) == best]
     if any(hit.fit == "same" for hit in left):
-        left = [hit for hit in left if hit.fit in ("same", "open")]
-    return tuple(left)
+        left = [hit for hit in left if hit.fit != "other"]
+    longer = frozenset().union(*(hit._longer for hit in left))
+    whole = frozenset().union(*(hit._literal for hit in left if hit._is_all))
+    if longer & whole:
+        return tuple(hit for hit in left if not hit._longer & whole)
+    literal = frozenset().union(*(hit._literal for hit in left))
+    return tuple(
+        hit
+        for hit in hits
+        if hit in left
+        or (
+            hit._literal & (longer - literal)
+            and hit.fit != "other"
+            and len(hit.left) + len(hit.left_people) <= rank(left[0])[3]
+        )
+    )
 
 
 def is_same_thing(a: str, b: str, people: Iterable[Iterable[str]] = ()) -> bool:
@@ -615,5 +719,7 @@ def is_same_thing(a: str, b: str, people: Iterable[Iterable[str]] = ()) -> bool:
     "Kuchen backen" and "Kuchen bestellen"."""
     one, other = (_own(Candidate(text), _family(people)) for text in (a, b))
     words_of = [{t.stem for t in (*own.core, *own.beside)} | {m.name for m in own.people} for own in (one, other)]
+    if one.numbers and other.numbers and {*one.numbers} != {*other.numbers}:
+        return False  # the second and the third "Rate"
     groups = [frozenset().union(*(d.groups for d in own.doings)) for own in (one, other)]
     return bool(words_of[0]) and words_of[0] == words_of[1] and (not all(groups) or bool(groups[0] & groups[1]))

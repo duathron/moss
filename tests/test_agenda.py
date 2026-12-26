@@ -1364,6 +1364,19 @@ def test_m4_unanswered_chat_items_leave_the_ideas_of_moss_their_places(world: Wo
     assert brief(weekly(world, M1, "02-07")) == [*(("again", f"Tonne {n}") for n in range(3)), *ideas]
 
 
+def test_a_plan_of_moss_comes_when_it_has_to_begin(world: World) -> None:
+    def begins(title: str, target: str, first: str) -> None:
+        steps = (memory.Step("Saal anfragen", d(first), False, "open"), memory.Step("Karte", d(target), False, "open"))
+        propose(world, idea(title, target, steps=steps), by=None)
+
+    for n in range(3):
+        begins(f"Ausflug {n}", f"02-2{n}", "02-19")
+    begins("Hochzeit", "03-27", "02-09")
+    # the wedding is the last of the four, but its first step the next one: it takes a place, and the third trip has none
+    found = [text for block, text in brief(weekly(world, M1, "02-07")) if block == "new"]
+    assert found == ["Hochzeit", "Ausflug 0", "Ausflug 1"]
+
+
 def test_m4_three_chat_items_every_week_do_not_hold_back_an_idea_of_moss(world: World) -> None:
     propose(world, idea("Idee", "03-09"), by=None)
     sundays, seen = Sundays(world), []

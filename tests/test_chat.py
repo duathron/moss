@@ -410,6 +410,8 @@ def test_c14_the_scan_sees_the_real_owners() -> None:
     assert "add_reminder" in (SRC / "admin.py").read_text()
     assert "INSERT INTO reminder" in (SRC / "scheduler.py").read_text()
     assert "scheduler.add_reminder(" in (SRC / "receipt.py").read_text()
+    probe = (SRC / "assign_probe.py").read_text()  # `PROBE` opens its own store and takes none
+    assert "def _filled() ->" in probe and probe.count("connect(") == probe.count('connect(":memory:"') == 1
     assert "receipt.settle(" in (SRC / "chat.py").read_text()
     assert "confirm.offer(" in (SRC / "chat.py").read_text()
 

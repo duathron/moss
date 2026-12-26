@@ -98,9 +98,10 @@ def test_the_second_look_is_released_only_by_a_good_measurement_of_its_own(rel: 
         *(None, [], {}, part | {"more": 1}, {k: v for k, v in part.items() if k != "late"}),
         *(part | {"household": "e" * 63}, part | {"n": True}, part | {"max_ms": 8999}, part | {"p95_ms": "9000"}),
         *(part | {"none_wrong": 1}, part | {"none_asked": 9}, part | {"right": 20}, part | {"late": 31}),
-        part | {"n_none": 9, "none_asked": 9},
+        *(part | {"n_none": 9, "none_asked": 9}, part | {"right": 11}, part | {"wrong": 4, "right": 16}),
     )
-    for one, bound in ((part, part["household"]), *((one, None) for one in bad)):
+    enough = (part, part | {"right": 12}, part | {"wrong": 3})
+    for one, bound in (*((one, part["household"]) for one in enough), *((one, None) for one in bad)):
         got = check(rel, dump(good() | {rel.ASSIGN: one}))
         assert isinstance(got, rel.Release) and got.household == bound, one
     assert check(rel, dump(good())).household is None  # a file from before

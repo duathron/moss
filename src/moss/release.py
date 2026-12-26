@@ -93,7 +93,7 @@ ASSIGN_KEYS: Final = (
     "n",
     "n_none",  # sentences that are about nothing in the list
     "right",  # of the others: the right thing, and what is said of it
-    "wrong",  # of the others: another thing. Told, no rule
+    "wrong",  # of the others: another thing
     "none_wrong",  # of those without a thing: Claude named one
     "none_asked",  # of those without a thing: Claude gave a usable answer
     "late",  # the time for both requests was not enough
@@ -101,6 +101,8 @@ ASSIGN_KEYS: Final = (
     "max_ms",
 )
 ASSIGN_NONE_MIN: Final = 10
+ASSIGN_RIGHT_MIN: Final = 12  # of the 20 that are about a thing; set before the first measurement
+ASSIGN_WRONG_MAX: Final = 3
 REASONS: Final = (
     *("size", "encoding", "json", "schema"),
     *("model", "prompt", "source", "judge", "set"),
@@ -302,7 +304,8 @@ def rule_failures(art: Mapping[str, Any]) -> tuple[str, ...]:
 
 def assign_ok(part: object) -> bool:
     """Does this part of an artifact allow the second look? No wrong thing for a sentence that is about none, and
-    every one of those was answered: a run of lost requests has measured nothing."""
+    every one of those was answered: a run of lost requests has measured nothing. Of the others enough are right and
+    few are wrong."""
     if not isinstance(part, dict) or set(part) != set(ASSIGN_KEYS) or not _is_hex(part["household"], 64):
         return False
     counts = [part[key] for key in ASSIGN_KEYS[1:-2]]
@@ -315,6 +318,8 @@ def assign_ok(part: object) -> bool:
         and part["n_none"] >= ASSIGN_NONE_MIN
         and part["none_asked"] == part["n_none"]
         and part["none_wrong"] == 0
+        and part["right"] >= ASSIGN_RIGHT_MIN
+        and part["wrong"] <= ASSIGN_WRONG_MAX
     )
 
 

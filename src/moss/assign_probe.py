@@ -42,16 +42,18 @@ def _on(month: int, day: int) -> date:
 @contextmanager
 def household() -> Iterator[Household]:
     """The store of family Muster on a Tuesday evening, for as long as the block runs."""
-    conn = sqlite3.connect(":memory:", autocommit=True)
+    home = _filled()
     try:
-        conn.execute("PRAGMA foreign_keys=ON")
-        store.migrate(conn)
-        yield _filled(conn)
+        yield home
     finally:
-        conn.close()
+        home.conn.close()
 
 
-def _filled(conn: sqlite3.Connection) -> Household:
+def _filled() -> Household:
+    """It takes no store: it says yes to its own proposals, and that must never happen in the store of the family."""
+    conn = sqlite3.connect(":memory:", autocommit=True)
+    conn.execute("PRAGMA foreign_keys=ON")
+    store.migrate(conn)
     anna, jonas = (auth.add_member(conn, "cli", name, "parent").id for name in ("anna", "jonas"))
     then = int(datetime(2027, 1, 20, 12, 0, tzinfo=TZ).timestamp())
     now = int(NOW.timestamp())
@@ -104,8 +106,8 @@ def _filled(conn: sqlite3.Connection) -> Household:
     plan("Urlaub am Meer", _on(6, 20), Step("Reisepass beantragen", _on(2, 25), False, "open"))
     plan("Besuch bei Oma", _on(3, 27), Step("Geschenk für Oma kaufen", _on(3, 22), False, "member", jonas))
     plan("Überraschung", _on(4, 24), Step("Konzertkarten kaufen", _on(3, 1), False, "open"), private=True)
-    put(
-        Plan("Kontrolle", "occasion", "Kontrolle", _on(4, 12), None, True, "person", (_open("Mappe suchen", 4, 5),)),
+    put(  # no word of health in it: only the mark keeps it out of the list
+        Plan("Dienstag", "occasion", "Dienstag", _on(4, 12), None, True, "person", (_open("Mappe suchen", 4, 5),)),
         health=True,
     )
     plan("Fest für 5-jährige", _on(5, 8), _open("Tischdecke waschen", 5, 3))

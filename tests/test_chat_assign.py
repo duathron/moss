@@ -637,7 +637,10 @@ def test_what_claude_reads_of_the_household_of_the_release() -> None:
 def test_the_hash_of_the_release_follows_the_rules_of_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
     before = assign_probe.request_hash()
     assert assign_probe.request_hash() == before
+    real = chat_match._listed
     for where, name, other in (
+        (chat_match, "_listed", lambda *a: [(one, replace(told, health=False)) for one, told in real(*a)]),
+        (chat_match, "_listed", lambda *a: [(one, replace(told, private=False)) for one, told in real(*a)]),
         (chat_match, "_tells_an_age", lambda text: False),
         (chat_match, "_who_has", lambda desk, step: ""),
         (chat_match, "_hidden", lambda *a: ()),

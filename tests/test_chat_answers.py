@@ -17,8 +17,9 @@ from thinking_store import answer, tag
 from thinking_world import question
 from thinking_world import step as new_step
 
-from moss import chat_forms, chat_plans, keep, memory
+from moss import chat_forms, chat_plans, keep, memory, store
 from moss.keep import Moved
+from moss.memory import SHARED
 
 TODAY = date(2027, 1, 15)
 HALL = "Turnhalle"
@@ -348,6 +349,52 @@ def test_zeig_says_when_the_new_day_is_not_known(say: Chat, state: Any, line: st
     for me in (M1, M2):
         assert line.format(n=number) in say(f"zeig {number}", me=me)
         assert memory.marks(say.conn, me, "moved") == {number: "0"}
+
+
+def test_a_moved_date_is_known_only_from_calendars_that_one_sees(say: Chat) -> None:
+    old, new, other = date(2027, 2, 11), date(2027, 2, 18), date(2027, 2, 19)
+    calendar(say.conn, 1, M1)
+    calendar(say.conn, 2, M2)
+    number = running(say.conn)
+    keep.set_moved(say.conn, number, 1, Moved(old, "moved", new))
+
+    def known(today: date = TODAY) -> list[Moved | None]:
+        return [keep.moved(say.conn, viewer, today).get(number) for viewer in (M1, M2, SHARED)]
+
+    assert known() == [Moved(old, "moved", new), None, None]
+    assert known(new)[0] is not None and known(new + timedelta(1))[0] is None  # until the new day is over
+    keep.set_moved(say.conn, number, 2, Moved(old, "moved", other))
+    assert known() == [Moved(old, "moved", new), Moved(old, "moved", other), None]
+    keep.set_moved(say.conn, number, 2, Moved(old, "moved", new))
+    assert known() == [Moved(old, "moved", new)] * 3  # both calendars say the same
+    calendar(say.conn, 3)
+    keep.set_moved(say.conn, number, 3, Moved(old, "moved", other))
+    assert known()[:2] == [Moved(old, "unclear")] * 2
+    say.conn.execute("INSERT INTO appointment VALUES (2, '2027-02-11', NULL, NULL, 'Turnfest')")
+    assert known()[1] is None and known()[0] is not None  # this parent still sees it on the old day
+
+
+def test_an_extension_is_silent_while_its_plan_has_a_new_day(say: Chat) -> None:
+    calendar(say.conn, member=M2)
+    number = running(say.conn)
+    extra = running(say.conn, private=True, by=M2)
+    memory.set_marker(say.conn, f"extends-{extra}", str(number))
+    for one in (number, extra):
+        keep.set_moved(say.conn, one, 1, Moved(date(2027, 2, 11), "gone"))
+    assert set(keep.moved(say.conn, M2, TODAY)) == {number} and keep.moved(say.conn, M1, TODAY) == {}
+    keep.drop_moved(say.conn, number)
+    assert set(keep.moved(say.conn, M2, TODAY)) == {extra} and keep.moved(say.conn, M1, TODAY) == {}
+
+
+def test_the_calendar_of_a_parent_who_is_gone_says_nothing_more(say: Chat) -> None:
+    calendar(say.conn, 1, M1)
+    calendar(say.conn, 2, M2)
+    number = running(say.conn)
+    for one in (1, 2):
+        keep.set_moved(say.conn, number, one, Moved(date(2027, 2, 11), "gone"))
+    say.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    store.drop_appointments_of_inactive(say.conn)
+    assert set(keep.moved_in(say.conn, 1)) == {number} and keep.moved_in(say.conn, 2) == {}
 
 
 # ---- `plane das`, and the forms of W7 --------------------------------------------------------------------------------

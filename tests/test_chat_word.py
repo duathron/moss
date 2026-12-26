@@ -14,7 +14,7 @@ from memory_world import DAY, active, add, dump, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
-from moss import chat_facts, chat_next, chat_plans, chat_wait, cli_text, confirm, memory
+from moss import chat_facts, chat_plans, chat_wait, cli_text, confirm, memory
 from moss.brain import Reading
 from moss.claude import Failed
 from moss.memory import Fact, Word
@@ -423,7 +423,7 @@ COMMANDS = {
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
-    "Beim nächsten Schwimmen: Badekappe einpacken": chat_next.HOW_TEXT,
+    "Beim nächsten Schwimmen: Badekappe einpacken": "Gemerkt, nur für dich: ",
     "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",

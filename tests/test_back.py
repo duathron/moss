@@ -5,7 +5,7 @@ The answers go through `chat.respond`. What only a later part will start is star
 
 import re
 from collections.abc import Callable, Iterator
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,10 @@ from test_chat_family import Talk
 from test_keep import in_file, rows, steps_of, v12_store
 from test_notify import Live
 
-from moss import chat, cli_text, confirm, keep, memory, receipt, scheduler, store
+from moss import backup, chat, chat_choice, cli_text, confirm, keep, memory, receipt, scheduler, store
+from moss.channel import Inbound
+from moss.channels.cli import CLI_LOCAL
+from moss.late import Knew
 from moss.memory import Option
 
 SOON = NOW + 3 * 3600
@@ -121,7 +124,7 @@ def test_zurueck_brings_back_everything_as_it_was(t: Talk, way: str) -> None:
     changed = without_undo(t)
     assert changed != before
     t.say("Hilfe")  # changes nothing, so it does not stand in the way
-    assert t.say("zurück", member=M2) == cli_text.NOTHING_BACK_TEXT  # only the one who did it
+    assert t.say("zurück", member=M2) == cli_text.NOT_BACK_TEXT  # only the one who did it
     assert without_undo(t) == changed
     assert said in t.say("zurück")
     assert without_undo(t) == before
@@ -155,15 +158,77 @@ def test_what_the_other_one_changed_since_stays(t: Talk) -> None:
     assert without_undo(t) == before
 
 
-def test_wrong_is_the_way_back_for_ten_minutes_only(t: Talk) -> None:
+def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t: Talk) -> None:
     first, *_ = a_plan(t)
+    for between in ("Hilfe", SENTENCE):  # then it is about that
+        t.all(f"erledigt {first}", between)
+        t.say("stimmt nicht", *UNREAD)
+        assert steps_of(t.conn, 1)[0].status == "done"
+        t.say("zurück")
     t.say(f"erledigt {first}")
     t.wait(601)
     t.say("stimmt nicht", *UNREAD)
     assert steps_of(t.conn, 1)[0].status == "done"
-    t.all("zurück", f"erledigt {first}")
-    assert t.say("stimmt nicht").startswith("Zurückgenommen.")
-    assert steps_of(t.conn, 1)[0].status == "open"
+    for wrong in ("stimmt nicht", "doch nicht"):
+        t.all("zurück", f"erledigt {first}")
+        assert t.say(wrong).startswith("Zurückgenommen.")
+        assert steps_of(t.conn, 1)[0].status == "open"
+
+
+def crossed(talk: Talk, text: str, sent_at: int) -> str:
+    """It was written in this second, and every text of moss is out in the second in which it was made."""
+    talk.now += 1
+    knew = Knew(NOW + sent_at, lambda at: at, lambda number: None)
+    at = datetime.fromtimestamp(NOW + talk.now, scheduler.TZ)
+    [out] = chat.respond(talk.conn, M1, Inbound(CLI_LOCAL, text), at, knew=knew)
+    return out.text
+
+
+def test_what_its_writer_had_not_read_is_not_taken_back_and_does_not_count(t: Talk) -> None:
+    first, *_ = a_plan(t)
+    t.say(f"erledigt {first}")
+    done_at = t.now
+    assert crossed(t, "zurück", done_at) == cli_text.CROSSED_TEXT.format(text="„zurück“")
+    assert steps_of(t.conn, 1)[0].status == "done"
+    receipt.note_text(M1, receipt.LastText("daily", NOW + t.now))  # out after "stimmt nicht" was written
+    receipt._texts[M1] = [one for one in receipt._texts[M1] if one.kind != "info"]
+    assert crossed(t, "stimmt nicht", t.now).startswith("Zurückgenommen.")
+
+
+def test_zurueck_names_the_way_out_where_it_cannot_help(t: Talk) -> None:
+    t.all(SENTENCE, "ja")
+    said = t.say("zurück")
+    assert said == f"{cli_text.NOT_BACK_TEXT} Wenn es weg soll, schreib: Vergiss Erinnerung 1"
+    t.all(said.partition("schreib: ")[2], "ja")
+    assert t.w.reminders() == []
+
+
+def test_a_moved_step_waits_again_and_moss_says_what_it_has_lost(t: Talk) -> None:
+    first, *_ = a_plan(t)
+    assert keep.set_wait(t.conn, M1, first, date(2027, 1, 20), "Quastenflosser", NOW)
+    t.say(f"verschiebe {first} auf 05.02.2027")
+    assert t.say("zurück").endswith("und wartet bis Mi 20.01. Worauf, weiß ich nicht mehr.")
+    assert keep.waits(t.conn, M1)[first].until == date(2027, 1, 20)
+
+
+def test_what_is_open_again_is_not_asked_at_once_and_a_copy_that_was_sent_stays(world: World) -> None:
+    live = Live(world)
+    at = int(datetime(2027, 1, 15, 9, tzinfo=scheduler.TZ).timestamp())
+    for number, text in ((1, "Milch"), (2, "Brot")):
+        live.w.conn.execute(
+            "INSERT INTO reminder (id, member_id, text, due_at) VALUES (?, ?, ?, ?)", (number, M1, text, at)
+        )
+    live.go("01-15 09:00")
+    receipt.settle(live.w.conn, M1, "done", at + 60, only=1)
+    keep.take_back(live.w.conn, M1, at + 120)
+    receipt.settle(live.w.conn, M1, "later", at + 180, at + 600, only=2)
+    live.go("01-15 09:10")
+    before = rows(live.w.conn, "reminder")
+    assert [one.outcome for one in keep.take_back(live.w.conn, M1, at + 660)] == ["gone"]
+    assert rows(live.w.conn, "reminder") == before and len(before) == 3
+    live.sent.clear()
+    live.go("01-15 09:35")  # only now, before the gap after the question about the copy hides it
+    assert "Milch" not in str(live.sent)
 
 
 def test_an_answer_to_a_plan_that_is_younger_goes_first(t: Talk) -> None:
@@ -199,7 +264,9 @@ def test_who_did_it_is_gone_after_a_day_and_after_a_week(world: World) -> None:
     world.conn.execute("UPDATE step SET status = 'dropped' WHERE id = ?", (first,))  # no briefing tells it
     live.go("01-16 11:59")
     assert [len(rows(live.w.conn, name)) for name in ("undo", "report")] == [1, 1]
+    assert not store.scrub_is_due(live.w.conn)
     live.go("01-16 12:01")
+    assert store.scrub_is_due(live.w.conn)  # not a byte of it stays in the file
     assert [len(rows(live.w.conn, name)) for name in ("undo", "report")] == [0, 1]
     live.go("01-22 12:01")
     assert [len(rows(live.w.conn, name)) for name in ("undo", "report")] == [0, 0]
@@ -219,7 +286,7 @@ UNREAD = (chat.brain.Reading("unklar", None, None),)
 
 @pytest.mark.parametrize(
     ("text", "done"),
-    [("die 2", [1]), ("1 und 3", [0, 2]), ("alle", [0, 1, 2]), ("keins", [])],
+    [("die 2", [1]), ("die erste und 3\ufe0f\u20e3", [0, 2]), ("1-3", [0, 1, 2]), ("keins", [])],
 )
 def test_the_number_shown_wins_and_only_what_is_named_is_done(t: Talk, text: str, done: list[int]) -> None:
     steps = a_plan(t)
@@ -230,6 +297,41 @@ def test_the_number_shown_wins_and_only_what_is_named_is_done(t: Talk, text: str
     if done:
         t.say("zurück")  # all of it together
         assert {one.status for one in steps_of(t.conn, 1)} == {"open"}
+
+
+def test_what_does_not_name_one_of_them_clearly_is_asked_again(t: Talk) -> None:
+    steps = a_plan(t)
+    ask(t, Option("done", step_id=steps[0]), *(Option("drop", step_id=n) for n in steps[1:]))
+    before = dump(t.conn)
+    for text, said in (
+        ("ja", chat_choice.WHICH_TEXT),
+        ("2 erledigt", chat_choice.WHICH_TEXT),
+        ("4", chat_choice.RANGE_TEXT.format(numbers="1, 2 und 3")),
+    ):
+        assert t.say(text) == said and dump(t.conn) == before
+    t.say("alle")
+    assert [one.status for one in steps_of(t.conn, 1)] == ["done", "dropped", "dropped"]
+
+
+def test_only_ja_forgets_in_a_choice_of_one(t: Talk) -> None:
+    number = active(t.conn, stock())
+    ask(t, Option("forget", entry_id=number))
+    for text in ("ok", "1", "die 1", "alle"):
+        assert t.say(text) == cli_text.UNSURE_FORGET_TEXT
+        assert memory.entry(t.conn, M1, number) is not None
+    t.say("ja")
+    assert memory.entry(t.conn, M1, number) is None
+
+
+def test_a_reminder_that_was_sent_goes_to_the_other_one_at_the_time_that_was_asked(t: Talk) -> None:
+    put_row(t.conn, 1, NOW - 60, text="Milch")
+    ask(t, Option("give", reminder_id=1, due_on=date(2027, 1, 16), at=time(8)))
+    assert "Sa 16.01. um 08:00 Uhr. Dich erinnere ich nicht mehr." in t.say("ja")
+    due = int(datetime(2027, 1, 16, 8, tzinfo=scheduler.TZ).timestamp())
+    assert t.conn.execute("SELECT member_id, due_at FROM reminder WHERE from_member = ?", (M1,)).fetchall() == [
+        (M2, due)
+    ]
+    assert receipt.waiting(t.conn, M1, NOW + t.now) == ()
 
 
 @pytest.mark.parametrize("between", ["ten minutes", "a reminder", "another message", "it never arrived"])
@@ -252,10 +354,11 @@ def test_a_number_after_that_strikes_nothing(t: Talk, between: str) -> None:
 
 
 def test_a_thing_of_the_choice_that_is_done_meanwhile_is_named(t: Talk) -> None:
-    first, second, _ = a_plan(t)
-    ask(t, Option("done", step_id=first), Option("done", step_id=second))
-    t.say(f"erledigt {first}", member=M2)
-    said = t.say("beide")
+    first, second, third = a_plan(t)
+    ask(t, *(Option("done", step_id=n) for n in (first, second, third)))
+    t.all(f"erledigt {first}", f"streiche {third}", "ja", member=M2)
+    said = t.say("alle 3")
+    assert f"{third} „Zelt leihen“ ist schon gestrichen." in said
     assert f"{first} „Buffet planen“ ist schon erledigt." in said and f"Erledigt: {second} „Kuchen backen“." in said
 
 
@@ -270,14 +373,47 @@ def test_a_thumb_of_any_colour_is_a_yes_and_with_more_it_is_none(t: Talk) -> Non
     assert len(t.w.reminders()) == 1
 
 
-def test_ok_after_something_moss_sent_by_itself_is_asked_about(t: Talk) -> None:
+@pytest.mark.parametrize("what", ["a briefing", "a restart"])
+def test_ok_after_something_moss_sent_by_itself_is_asked_about(t: Talk, what: str) -> None:
     t.say(SENTENCE)
     t.now += 1
-    receipt.note_text(M1, receipt.LastText("daily", NOW + t.now))
+    if what == "a restart":  # nobody knows what was sent
+        receipt.begin(NOW + t.now)
+    else:
+        receipt.note_text(M1, receipt.LastText("daily", NOW + t.now))
     before = dump(t.conn)
     assert t.say("ok") == cli_text.UNSURE_ALARM_TEXT.format(text="den Zahnarzt")
     assert dump(t.conn) == before
     assert t.say("ja").startswith("Gespeichert: ")
+
+
+def test_a_late_ok_settles_nothing_else_but_what_came_since(t: Talk) -> None:
+    first, *_ = a_plan(t)
+    active(t.conn, stock())
+    put_row(t.conn, 1, NOW - 60, text="Milch")
+    for asked in (SENTENCE, f"streiche {first}", "vergiss Katzenfutter"):
+        t.say(asked)
+        t.wait(601)
+        assert t.say("ok").startswith("Das ist mehr als 10 Minuten her.")
+    assert not rows(t.conn, "receipt")
+    t.say(SENTENCE)
+    t.wait(601)
+    put_row(t.conn, 2, NOW + t.now, text="Brot")
+    assert t.say("ok").startswith("Erledigt: „Brot“.")
+
+
+def test_who_passes_over_the_offer_to_keep_a_thought_reads_nothing_about_it(
+    t: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def offer(conn: Any, member_id: int, text: str, now: int, reason: str) -> str:
+        assert confirm.gather(conn, member_id, memory.Gathered("thoughts", (text,)), now)
+        return "Als Gedanken festhalten?"
+
+    monkeypatch.setattr(chat.chat_over, "offer", offer)
+    t.say("Gartenzwerg", *UNREAD)
+    assert t.say(SENTENCE).startswith("Erinnerung am")
+    t.say("Kopf leeren: Quastenflosser")  # this list the parent wanted to have kept
+    assert t.say(SENTENCE).startswith(cli_text.UNDONE_TEXTS["thoughts"])
 
 
 def test_ok_forgets_nothing(t: Talk) -> None:
@@ -290,10 +426,11 @@ def test_ok_forgets_nothing(t: Talk) -> None:
 
 
 def test_done_is_no_answer_to_an_offer_and_lets_it_stand(t: Talk) -> None:
-    put_row(t.conn, 1, NOW - 60, text="Milch")
+    put_row(t.conn, 1, NOW - 60, text="Oma anrufen")
     t.say(SENTENCE)
     before = dump(t.conn)
-    assert t.say("erledigt").startswith(cli_text.ASKED_ABOVE_TEXT)
+    # the whole text: "Oma erledigt" would find nothing
+    assert t.say("erledigt").endswith(" Meinst du „Oma anrufen“, schreib: Oma anrufen erledigt")
     assert dump(t.conn) == before
     assert t.say("ja").startswith("Gespeichert: ")
 
@@ -333,7 +470,71 @@ def test_the_other_parent_reads_whose_reminder_it_is_and_can_answer_it(t: Talk) 
     assert t.say("erledigt", member=M2) == "Erledigt: „Schuhe“.\nStimmt das nicht? Schreib: zurück"
 
 
+# ---- the other parent --------------------------------------------------------------------------------------------
+
+
+def test_nothing_private_is_reported_shown_or_offered_to_the_other_one(t: Talk) -> None:
+    number = active(t.conn, BUFFET, private=True, by=M1)
+    first = steps_of(t.conn, number)[0].id
+    assert first is not None
+    # the store has no private stock today; whoever allows one must find it hidden here
+    t.conn.execute("PRAGMA ignore_check_constraints = ON")
+    t.conn.execute(
+        "INSERT INTO entry (id, kind, private, created_by, health, status, created_at) VALUES "
+        "(900, 'stock', 1, ?, 0, 'proposed', 5), (901, 'rhythm', 1, ?, 0, 'proposed', 5)",
+        (M1, M1),
+    )
+    t.conn.execute("UPDATE entry SET status = 'active', decided_by = ?, decided_at = 6 WHERE id >= 900", (M1,))
+    t.conn.execute("PRAGMA ignore_check_constraints = OFF")
+    memory.set_marker(t.conn, "stock-900", "1-2027-01-15")
+    memory.set_marker(t.conn, "did-901", "2027-01-15")
+    assert keep.stock_states(t.conn, M1).keys() == {900} and keep.done_on(t.conn, M1).keys() == {901}
+    assert not keep.stock_states(t.conn, M2) and not keep.done_on(t.conn, M2)
+    assert not keep.report(t.conn, M1, first, "done", NOW) and not rows(t.conn, "report")
+    t.conn.execute("INSERT INTO reminder (id, member_id, text, due_at) VALUES (1, ?, 'Uhr', ?)", (M1, SOON))
+    for one in (Option("done", step_id=first), Option("forget", entry_id=number), Option("done", reminder_id=1)):
+        assert not confirm.ask_choice(t.conn, M2, [one], NOW)
+        assert confirm.ask_choice(t.conn, M1, [one], NOW)
+    assert receipt.settle(t.conn, M2, "done", NOW, only=1).outcome == "none"
+    assert receipt.settle(t.conn, M1, "done", NOW, only=1).outcome == "done"
+
+
+def test_only_who_sees_the_calendar_can_say_that_a_date_is_off(t: Talk) -> None:
+    t.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'own', ?, 5)", (M1,))
+    t.conn.execute("INSERT INTO appointment VALUES (1, '2027-01-22', NULL, '15:30', 'Quastenflosser')")
+    assert not keep.say_date(t.conn, M2, "Quastenflosser", date(2027, 1, 22), NOW)
+    assert keep.say_date(t.conn, M1, "Quastenflosser", date(2027, 1, 22), NOW)
+    [said] = keep.said_dates(t.conn, M1)
+    assert keep.said_dates(t.conn, M2) == () and not keep.forget_said(t.conn, M2, said.number)
+    assert keep.forget_said(t.conn, M1, said.number) and keep.said_dates(t.conn, M1) == ()
+
+
 # ---- nothing is left in the file ---------------------------------------------------------------------------------
+
+
+def test_an_offer_leaves_the_file_however_it_ends(t: Talk) -> None:
+    for end in ("nein", "Hilfe", "late nein", "late Hilfe", "lost", SENTENCE):
+        t.say("Erinnere mich morgen um 15 Uhr an Schlammspringer")
+        assert not store.scrub_is_due(t.conn)
+        if end == "lost":
+            confirm.drop_since(t.conn, M1, NOW)
+        else:
+            t.wait(700 if end.startswith("late") else 0)
+            t.say(end.removeprefix("late "))
+        assert store.scrub_is_due(t.conn) or not in_file(t.w, "Schlammspringer"), end
+        store.scrub(t.conn)
+        assert not in_file(t.w, "Schlammspringer")
+
+
+def test_no_backup_says_who_has_done_something(t: Talk) -> None:
+    first, second, _ = a_plan(t)
+    t.say(f"erledigt {first}")
+    assert keep.report(t.conn, M1, first, "done", NOW)
+    ask(t, Option("done", step_id=second))
+    with backup._opened(backup.image_of(t.w.path)) as copy:
+        assert [rows(copy, name) for name in ("undo", "report", "choice")] == [[]] * 3
+        assert rows(copy, "step") == rows(t.conn, "step")
+    assert all(rows(t.conn, name) for name in ("undo", "report", "choice"))
 
 
 def test_a_text_that_was_let_go_is_not_in_the_file_any_more(t: Talk) -> None:
@@ -354,7 +555,7 @@ def test_forgetting_takes_the_open_undo_and_the_open_choice_with_it(t: Talk) -> 
     assert rows(t.conn, "undo") and rows(t.conn, "choice")
     memory.forget(t.conn, M1, entry_id=1)
     assert not rows(t.conn, "undo") and not rows(t.conn, "choice")
-    assert t.say("zurück") == cli_text.NOTHING_BACK_TEXT
+    assert t.say("zurück") == cli_text.NOT_BACK_TEXT
 
 
 # ---- the migration -----------------------------------------------------------------------------------------------

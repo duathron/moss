@@ -45,8 +45,6 @@ from moss.chat_back import ended
 from moss.chat_load import called
 from moss.chat_plans import _WORD, _one_form, _set, day_words, key
 from moss.cli_text import (
-    ASKED_ABOVE_HINT,
-    ASKED_ABOVE_TEXT,
     BACK_HINT,
     ENTRY_FAILED_TEXT,
     LATER_FAILED_TEXT,
@@ -69,6 +67,7 @@ OK_TEXT: Final = "Gut."
 TOO_MANY_TEXT: Final = "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
 YES_NO: Final = "ja oder nein"
 ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
+_ONCE_MORE: Final = ONCE_MORE_TEXT.partition("{")[0]
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
 CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
 
@@ -661,8 +660,7 @@ class _Desk:
             if form == "take":
                 return _Act(None)
             if form == "give":
-                # one that has gone out has no time left at which the other could get it
-                return _Act(None if thing.is_sent else Option("give", reminder_id=thing.number))
+                return _Act(self._handed_over(thing, piece.when))
             has_come = form in ("there", "got") and thing.text.endswith(_COME)
             return _Act(done, has_come or (form not in ("drop", "over") and _fits(form, groups, verb)))
         if thing.kind == "stock":
@@ -714,6 +712,17 @@ class _Desk:
         if datetime.combine(when.day, at, TZ).timestamp() <= self.now:
             return None
         return Option("move", reminder_id=thing.number, due_on=when.day, at=at)
+
+    def _handed_over(self, alarm: _Thing, when: _When | None) -> Option:
+        """With the day and the time at which the other parent gets it: what was said, else its own time, and tomorrow
+        if that is over."""
+        own = datetime.fromtimestamp(alarm.due_at, TZ)
+        usual = (self.today + timedelta(days=1), ASK_AT) if alarm.is_sent else (own.date(), own.time())
+        day = when.day if when is not None and when.day is not None else usual[0]
+        at = when.at if when is not None and when.at is not None else usual[1]
+        if datetime.combine(day, at, TZ).timestamp() <= self.now:
+            day = self.today + timedelta(days=1)
+        return Option("give", reminder_id=alarm.number, due_on=day, at=at)
 
     # ---- at once ----
 
@@ -851,10 +860,6 @@ class _Desk:
             return self._ask_stock(piece, thing)
         if thing.kind == "rhythm" and form == "take":
             return _Result(piece.text, lines=(OK_TEXT,))
-        if form == "give" and thing.is_sent:
-            # Until W8-0 lets `give` carry a day and a time, like `move`: then this is a choice of one `Option` that
-            # also settles the own reminder, and `_act` offers it for sent ones too.
-            return self._ask_to_remind(piece, thing.text, None, "Deine eigene Erinnerung bleibt dabei offen.")
         if thing.kind == "rhythm" and form in ("drop", "later", "give"):
             return self._ask_rhythm(piece, thing)
         act = self._act(form, thing, piece)
@@ -879,8 +884,9 @@ class _Desk:
             )
         if form == "give" and is_step:
             return f"Soll {self.who()} {name} übernehmen? {YES_NO}"
-        if form == "give":
-            return f"Soll ich {self.who('den')} statt dir an {name} erinnern? {YES_NO}"
+        if form == "give" and option.due_on is not None:
+            when = f"am {day_words(option.due_on, self.today)} um {option.at:%H:%M} Uhr"
+            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern? {YES_NO}"
         if form == "take":
             return f"Übernimmst du {name}? {YES_NO}"
         if form == "later" and option.due_on is not None:
@@ -922,8 +928,8 @@ class _Desk:
         text = f"{rhythm.name}:\n1 nur am {on} auslassen\n2 ganz vergessen\nAntworte 1 oder 2."
         return _Result(piece.text, ask=self._choice([only, Option("forget", entry_id=rhythm.number)], text))
 
-    def _ask_to_remind(self, piece: _Piece, text: str, usual: date | None, beside: str = "") -> _Result:
-        """On the day that was said, else on the usual one, else tomorrow. `beside`: to be known before the yes."""
+    def _ask_to_remind(self, piece: _Piece, text: str, usual: date | None) -> _Result:
+        """On the day that was said, else on the usual one, else tomorrow."""
         day = piece.when.day if piece.when is not None and piece.when.day is not None else usual
         if day is None or datetime.combine(day, ASK_AT, TZ).timestamp() <= self.now:
             day = self.today + timedelta(days=1)
@@ -932,7 +938,6 @@ class _Desk:
         said = (
             f"Soll ich {whom} am {day_words(day, self.today)} um {ASK_AT:%H:%M} Uhr an {quote(text)} erinnern? {YES_NO}"
         )
-        said = f"{beside} {said}".strip()
         return _Result(piece.text, ask=self._offer(text, day, said, self.other if is_other else None))
 
     # ---- the other rows ----
@@ -1203,11 +1208,31 @@ def _is_for_others(desk: _Desk, text: str) -> bool:
     return chat_facts.is_command(text) and _read(text, desk.now, desk.other_keys).form != "used"
 
 
+def _once(desk: _Desk, results: list[tuple[_Piece, _Result | None]]) -> list[tuple[_Piece, _Result | None]]:
+    """ "Schuhe und Handschuhe sind gekauft", and moss knows only the shoes: they are done, so it does not ask whether
+    the gloves were them."""
+
+    def about(piece: _Piece) -> set[tuple[str, int]]:
+        return {(t.kind, t.number) for one in desk.look(piece, desk.open_things) for t in one.things}
+
+    done = {
+        thing
+        for piece, one in results
+        if one is not None and one.run is not None and one.ask is None
+        for thing in about(piece)
+    }
+
+    def is_doubled(piece: _Piece, one: _Result | None) -> bool:
+        return one is not None and one.run is None and one.ask is not None and set() < about(piece) <= done
+
+    return [(piece, None if is_doubled(piece, one) else one) for piece, one in results]
+
+
 def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
     """The answer to a message that names something. `only_now`: only if everything in it can be done at once."""
     if _is_letter(text):
         return None
-    results = [(piece, desk.result(piece)) for piece in _pieces(desk, text)]
+    results = _once(desk, [(piece, desk.result(piece)) for piece in _pieces(desk, text)])
     ours = [result for _, result in results if result is not None]
     if (
         not ours
@@ -1265,6 +1290,23 @@ def _with_appointment(desk: _Desk, text: str) -> str | None:
                 said = said.replace(f" {chat_plans.NOTHING_CHANGED}", "")
             return f"{done}\n{said}"
     return None
+
+
+def _with_lost_appointment(desk: _Desk, text: str, said: str | None) -> str | None:
+    """ "Jonas sagt, Turnen fällt am 4.2. aus und Schuhe sind gekauft": moss asks about the shoes, and the appointment
+    must not get lost without a word."""
+    if said is None or said.startswith(_ONCE_MORE) or f"\n{_ONCE_MORE}" in said:
+        return said
+    for part in _JOINTS.split(_one_form(text).strip(" .!"))[:_MOST_PIECES]:
+        if chat_dates.said(part) is None:
+            continue
+        try:
+            with memory._transaction(desk.conn):
+                _appointment_said(desk, part, keeps=False)
+        except _Failed:
+            continue
+        return f"{ONCE_MORE_TEXT.format(pieces=quote(part))}\n{said}"
+    return said
 
 
 def _appointment_said(desk: _Desk, text: str, *, keeps: bool) -> str:
@@ -1676,10 +1718,7 @@ def while_asked(conn: sqlite3.Connection, member_id: int, text: str, now: int, k
     short = _short(desk, text)
     if short is None or short.kind != "done" or confirm.asks_about_a_word(conn, member_id):
         return None
-    waiting = receipt.waiting(conn, member_id, now)
-    things = [w for w in matching.read(waiting[0][1]).things if w[0].isupper()] if len(waiting) == 1 else []
-    hint = ASKED_ABOVE_HINT.format(text=quote(waiting[0][1]), word=things[0]) if things else ""
-    return ASKED_ABOVE_TEXT + hint
+    return chat_choice.asked_above_text(conn, member_id, now)
 
 
 def claim(
@@ -1705,7 +1744,9 @@ def claim(
         if key(text.strip(" .!")) == "morgen" and is_early and (last is None or last.kind != "time"):
             return "Guten Morgen!"
         return _answer_short(desk, short, last)
-    return _in_talk(desk, text) if in_talk else _with_appointment(desk, text) or _sentence(desk, text)
+    if in_talk:
+        return _in_talk(desk, text)
+    return _with_appointment(desk, text) or _with_lost_appointment(desk, text, _sentence(desk, text))
 
 
 def _in_talk(desk: _Desk, text: str) -> str | None:

@@ -535,7 +535,7 @@ def test_what_a_part_has_taken_is_no_text_for_plane_das(say: Chat, claude: Fake,
     say(text)
     assert "Welchen Text meinst du?" in say("plane das") and claude.sent == []
     say("Wir gehen am 20.2. ins Theater")
-    assert "\nVorschlag " in say("plane das") and len(claude.sent) == 1
+    assert say("plane das").startswith("Vorschlag ") and len(claude.sent) == 1
 
 
 # ---- the forms are read in one place ---------------------------------------------------------------------------------

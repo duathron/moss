@@ -443,7 +443,7 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         reminded,
         "kann Jonas?",
         [],
-        "Deine eigene Erinnerung bleibt dabei offen.",
+        "Soll ich Jonas statt dir am Mi 03.02. um 17:00 Uhr an „Schuhe für Mika kaufen“ erinnern?",
         "kann Lena?",
         [],
     ),
@@ -561,8 +561,11 @@ def test_nothing_private_of_the_other_can_be_heard(home: Any) -> None:
         "Geburtstag Anna", day(4, 2), *steps, Step("Kuchen kaufen", day(2, 4), False, "open"), private=True, by=JONAS
     )
     plain.conn.execute("DELETE FROM reminder WHERE id = ?", (CAR,))
-    for text in texts:
-        assert plain.say(text) == secret.say(text), text
+    heard = []
+    for one in (plain, secret):
+        receipt.begin(0)  # both are the same parents, and moss remembers its last answers by them
+        heard.append([one.say(text) for text in texts])
+    assert heard[0] == heard[1]
     # Jonas has them, and giving his own away is refused without a report
     assert secret.changed_by(lambda: secret.say("Kette ist bestellt", JONAS))[1] == ["Kette: done"]
     said, changed = secret.changed_by(lambda: secret.say("Anna macht das Geschenk", JONAS))
@@ -656,3 +659,37 @@ def test_finished_by_hand_and_done_before_its_day(home: Any) -> None:
     assert asked == "„Bad putzen“ für Sa 06.02. erledigt? ja oder nein" and news == []
     here.say("ja")
     assert keep.done_on(here.conn, ANNA)[bath] == day(2, 6)
+
+
+def test_a_reminder_goes_to_the_other_at_the_time_that_was_asked(home: Any) -> None:
+    for text, when, new in (
+        ("Schuhe kauft Jonas", "Mi 03.02. um 17:00", "Schuhe: new Jonas 02-03 17:00"),  # it has gone out: tomorrow
+        ("Elternbeitrag überweist Jonas", "Do 04.02. um 09:00", "Elternbeitrag: new Jonas 02-04 09:00"),
+        (
+            "Elternbeitrag überweist Jonas am Freitag um 8 Uhr",
+            "Fr 05.02. um 08:00",
+            "Elternbeitrag: new Jonas 02-05 08:00",
+        ),
+    ):
+        h = home()
+        asked, news = h.changed_by(lambda h=h, text=text: h.say(text))
+        assert f"Jonas statt dir am {when} Uhr an" in asked and news == []
+        assert h.changed_by(lambda h=h: h.say("nein"))[1] == []
+        h.say(text)
+        said, news = h.changed_by(lambda h=h: h.say("ja"))
+        assert f"{when} Uhr. Dich erinnere ich nicht mehr." in said
+        assert news == sorted([new, f"{new.split(':')[0]}: done"])
+        back = h.say("zurück")
+        assert back.count("Zurückgenommen") == 1 and "ist wieder offen" in back
+        assert "Die Erinnerung für Jonas entfällt, falls" in back
+
+
+def test_what_is_done_is_not_asked_about_for_another_word(home: Any) -> None:
+    h = home()
+    h.conn.execute("DELETE FROM reminder WHERE id = ?", (GLOVES,))
+    said, news = h.changed_by(lambda: h.say("Kostüm, Schuhe und Handschuhe sind gekauft"))
+    assert news == ["Kostüm: done", "Schuhe: done"] and "Meinst du" not in said
+    assert said.endswith("noch einmal allein: „Handschuhe sind gekauft“")
+    h.say("zurück")
+    said, news = h.changed_by(lambda: h.say("Kostüm und Handschuhe sind gekauft"))
+    assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“? ja oder nein")

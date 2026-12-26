@@ -235,6 +235,12 @@ def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
     assert asked.startswith("Das schreib mir bitte noch einmal allein: „Turnen am 21.1. fällt aus“\n")
     assert asked.endswith("ja oder nein") and not is_done() and keep.said_dates(w.conn, M1) == ()
 
+    for text, is_told in (("Turnen", True), ("Kuchen", False)):  # only a real appointment can get lost
+        asked = say(w, f"Jonas sagt, {text} fällt am 21.1. aus und Kostüm ist genäht")
+        assert asked.endswith("„Kostüm nähen“ erledigt? ja oder nein")
+        assert ("noch einmal allein: „Turnen fällt am 21.1. aus“" in asked) == is_told
+        assert not is_done() and keep.said_dates(w.conn, M1) == ()
+
 
 def plan_of(w: World) -> int:
     [(number,)] = w.conn.execute("SELECT entry_id FROM plan WHERE occasion = 'Fasching'").fetchall()

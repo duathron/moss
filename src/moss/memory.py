@@ -319,7 +319,8 @@ class Option:
     """One thing of a choice, and what happens to it if it is chosen. Exactly one of the three numbers is set.
 
     `done`, `drop`: a step or an own reminder. `move`: to `due_on`, a reminder at `at` too. `wait`: a step, until
-    `due_on`. `take`, `give`: a step goes to the one who answers, or to the other parent. `forget`: an entry or a
+    `due_on`. `take`, `give`: a step goes to the one who answers, or to the other parent; a reminder that is given may
+    have a new `due_on` and `at`, and needs them if its time is over. `forget`: an entry or a
     reminder. `stock`: `state` as in the marker. `did`: the day `due_on` of a rhythm. `place`: the number that was
     shown, given by `put_question`.
     """
@@ -508,8 +509,10 @@ def undos(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Undo, ...
 def clear_passing(conn: sqlite3.Connection, now: int) -> None:
     """Who did something is never kept longer: a day for `zurück`, a week for what the other parent has not read."""
     with _transaction(conn):
-        conn.execute("DELETE FROM undo WHERE at < ?", (now - UNDO_SECONDS,))
-        conn.execute("DELETE FROM report WHERE at < ?", (now - REPORT_SECONDS,))
+        gone = conn.execute("DELETE FROM undo WHERE at < ?", (now - UNDO_SECONDS,)).rowcount
+        gone += conn.execute("DELETE FROM report WHERE at < ?", (now - REPORT_SECONDS,)).rowcount
+        if gone:
+            _mark_scrub(conn)
 
 
 def _fits(value: object, hint: Any) -> bool:
@@ -1325,13 +1328,14 @@ def change_step(
         conn.execute(
             "DELETE FROM step_offer WHERE step_id = ?", (step_id,)
         )  # whatever happens to it, the offer is over
-        until, event = None, None
+        until, event, had_reason = None, None, False
         if action in ("done", "drop") or (action == "move" and not put_off):  # it waits for nobody any more
             waited = conn.execute(
                 "DELETE FROM step_wait WHERE step_id = ? RETURNING until, reason", (step_id,)
             ).fetchall()
             until = _to_day(waited[0][0]) if waited else None
-            if any(reason is not None for _, reason in waited):
+            had_reason = any(reason is not None for _, reason in waited)
+            if had_reason:
                 _mark_scrub(conn)
         if action in ("move", "assign"):  # a question of the other parent about this step named what it was before
             conn.execute("DELETE FROM question WHERE step_id = ?", (step_id,))
@@ -1348,7 +1352,8 @@ def change_step(
             event = _note_event(conn, step, status, None, now)
         if not put_off:
             was = Undo(action, step_id, None, None, None, step.due_on, step.due_fixed, step.owner, step.member_id)
-            note_undo(conn, actor, replace(was, old_until=until, event_id=event), now)
+            reason_is_gone = "1" if had_reason else None
+            note_undo(conn, actor, replace(was, old_until=until, event_id=event, old_value=reason_is_gone), now)
         _note_changed(conn, actor, step_id)
         if action in ("done", "drop") and not any(s.status == "open" for s in plan.steps if s.id != step_id):
             conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (now, head.id))
@@ -1570,9 +1575,11 @@ def _option_fits(conn: sqlite3.Connection, member_id: int, one: Option) -> bool:
         assert one.entry_id is not None  # noqa: S101 - exactly one is set
         allowed, is_there = ("forget", "stock", "did"), entry(conn, member_id, one.entry_id)
     has_day = one.due_on is not None
-    is_right = has_day == (one.action in ("move", "wait", "did")) and (one.state is not None) == (one.action == "stock")
-    has_time = one.at is not None
-    return one.action in allowed and is_there is not None and is_right and (not has_time or one.reminder_id is not None)
+    needs_day = one.action in ("move", "wait", "did")
+    may_have_day = needs_day or (one.action == "give" and one.reminder_id is not None)
+    is_right = (may_have_day if has_day else not needs_day) and (one.state is not None) == (one.action == "stock")
+    time_fits = one.at is None or (has_day and one.reminder_id is not None)
+    return one.action in allowed and is_there is not None and is_right and time_fits
 
 
 _OPTIONS: Final = (

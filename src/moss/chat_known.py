@@ -154,6 +154,10 @@ def _parent(conn: sqlite3.Connection, member_id: int, other: int | None) -> str:
     return (None if other is None else chat_plans._first_name(conn, member_id, other)) or "der andere Elternteil"
 
 
+def who_said(conn: sqlite3.Connection, member_id: int, one: SaidDate) -> str:
+    return "hast du gesagt" if one.member_id == member_id else f"sagt {_parent(conn, member_id, one.member_id)}"
+
+
 def said_of(conn: sqlite3.Connection, member_id: int, found: briefing.Appointment, today: date | None = None) -> str:
     """ "fällt aus, sagt Anna", or "". Only what was said of a calendar that this parent sees."""
     said = (one for one in keep.said_dates(conn, member_id) if (one.title, one.old_on) == (found.title, found.day))
@@ -166,8 +170,7 @@ def said_of(conn: sqlite3.Connection, member_id: int, found: briefing.Appointmen
         clock = "" if one.new_at is None else f" um {one.new_at:%H:%M} Uhr"
         day = "" if one.new_on == one.old_on else f" {chat_plans.day_words(one.new_on, today or one.old_on)}"
         what = f"jetzt{day}{clock}"
-    who = "hast du gesagt" if one.member_id == member_id else f"sagt {_parent(conn, member_id, one.member_id)}"
-    return f"{what}, {who}"
+    return f"{what}, {who_said(conn, member_id, one)}"
 
 
 def _said_name(conn: sqlite3.Connection, member_id: int, one: SaidDate, today: date) -> str:

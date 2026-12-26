@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Final, NamedTuple
 
-from moss import agenda, briefing, chat_forms, chat_plans, keep, memory
+from moss import agenda, briefing, chat_forms, chat_known, chat_plans, keep, memory
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
@@ -116,7 +116,8 @@ def _on_new_days(conn: sqlite3.Connection, member_id: int, first: date, last: da
     return [
         Line(
             f"Verlegt auf {day_words(one.new_on, today)}{'' if one.new_at is None else f', {one.new_at:%H:%M} Uhr'}: "
-            f"{_short(one.title, _TITLE)}, vorher {day_words(one.old_on, today)}"
+            f"{_short(one.title, _TITLE)}, vorher {day_words(one.old_on, today)}, "
+            f"{chat_known.who_said(conn, member_id, one)}"
         )
         for one in on_new_days(conn, member_id, first, last)
         if one.new_on is not None and not first <= one.old_on <= last

@@ -385,7 +385,12 @@ def _moved(
         if said_before:
             for one in said_before:
                 keep.forget_said(conn, member_id, one.number)
-            return f"Gut, {quote(found.title)} {_span(found, today)} gilt wieder wie im Kalender."
+            back = f"Gut, {quote(found.title)} {_span(found, today)} gilt wieder wie im Kalender."
+            went = (
+                _plan_for(conn, member_id, found.title, said_before[0].new_on, today) if said_before[0].new_on else None
+            )
+            is_elsewhere = went is not None and went[1].target_on != found.day
+            return f"{back}\n{_take_along(went[0], found.day, now)}" if went and is_elsewhere else back
         return f"{quote(found.title)} steht {_span(found, today)} schon so im Kalender. {NOTHING_CHANGED}"
     if not keep.say_date(conn, member_id, found.title, found.day, now, new_on=day, new_at=at):
         raise RuntimeError("an appointment that was there is gone")

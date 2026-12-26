@@ -138,7 +138,7 @@ def test_both_read_who_said_it_until_the_calendar_shows_it(live: Live, w: World)
     say(w, "Elternabend ist jetzt am 26.1.")
     assert "Turnen Mika (fällt aus, sagt Anna)" in told(live, M2, "01-17 18:00").replace("„", "").replace("“", "")
     assert "(fällt aus, hast du gesagt)" in "\n".join(text for who, _, text in live.sent if who == M1)
-    assert "Verlegt auf Di 26.01.: „Elternabend Kita“, vorher Mo 25.01." in told(live, M2, "01-26 06:45")
+    assert "Verlegt auf Di 26.01.: „Elternabend Kita“, vorher Mo 25.01., sagt Anna" in told(live, M2, "01-26 06:45")
     assert say(w, "Vergiss Elternabend", member=M2, when=at("01-26 07:00")).startswith("Vergessen, was zu ")
     assert [one.title for one in keep.said_dates(w.conn, M1)] == ["Turnen Mika"]
     [familie] = store.calendars(w.conn)
@@ -182,6 +182,7 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
     assert say(w, f"nimm {hidden} mit auf 08.02.") == unknown.replace("999", str(hidden))
     assert say(w, command).endswith(f"Schreib: nimm {number} mit auf 04.02.")
     assert stored_plan(w, number).target_on == d("02-08")
+    assert say(w, "Fasching ist jetzt am 4.2.").endswith(f"mitnehmen: nimm {number} mit auf 04.02.")
     say(w, f"nimm {number} mit auf 04.02.")
     assert stored_plan(w, number).target_on == d("02-04")
 

@@ -30,11 +30,15 @@ HELP_TEXT = (
     "Ruhe: Pause (2 Stunden), Weiter beendet sie\n"
     "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
 )
+# What moss does and never does, said once: at the first contact.
+INTRO_TEXT = (
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+)
 # Above the reply to the very first message. After a hello `HELLO_TEXT` goes on with the rules and the first question.
-WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
+WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n" + INTRO_TEXT
 FIRST_CONTACT_TEXT = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
-    "Mit Fragen lerne ich eure Familie kennen.\n"
+    WELCOME_TEXT + "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (

@@ -485,17 +485,13 @@ def new(tmp_path: Path) -> Iterator[Talk]:
     talk.w.close()
 
 
-INTRO = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch."
-
-
 def test_g1_another_first_message_gets_its_answer_and_no_question(new: Talk) -> None:
-    more = "Neues gilt erst nach deinem Ja. Mit Fragen lerne ich eure Familie kennen."
     reply = new.say(PLAY, UNCLEAR)
-    assert reply == f"{INTRO} {more}\n{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
+    assert reply == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
     assert words(new) == []
     assert new.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_TEXT}\n{ASKED.format('Struppi')}"
 
 
 def test_g1_the_example_of_the_first_message_is_a_command() -> None:
-    assert "Mit Fragen lerne ich eure Familie kennen." in cli_text.FIRST_CONTACT_TEXT
+    assert "schreib: Fragen" in cli_text.FIRST_CONTACT_TEXT
     assert chat_facts.command("Fragen") == "questions"

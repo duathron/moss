@@ -577,6 +577,7 @@ def test_t12_a_parent_who_was_switched_off(w: World, who: str) -> None:
 
 def test_t12_there_is_no_second_parent(w: World) -> None:
     w.conn.execute("DELETE FROM member_state WHERE member_id = ?", (M2,))
+    w.conn.execute("DELETE FROM settling WHERE member_id = ?", (M2,))
     w.conn.execute("DELETE FROM member WHERE id = ?", (M2,))
     a, _ = ids(w, active(w.conn, party()))
     assert say(w, f"der andere {a}") == f"Ein zweiter Elternteil ist bei mir gerade nicht dabei. {SAME}"

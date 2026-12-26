@@ -167,6 +167,16 @@ def _open_questions(conn: sqlite3.Connection, member_id: int) -> list[Question]:
     ]
 
 
+def has_basic_questions(conn: sqlite3.Connection, member_id: int) -> bool:
+    """Is one of the questions still open with which a parent begins?"""
+    return any(topic in BASE for topic, _ in _open_questions(conn, member_id))
+
+
+def knows_of(conn: sqlite3.Connection, member_id: int, topic: Topic) -> bool:
+    """Is something stored that answers this question, as "institutions" or "children"?"""
+    return bool(_answers(conn, member_id, topic, _active(conn, member_id)))
+
+
 def _close(conn: sqlite3.Connection, member_id: int, question: Question, how: Any, now: int) -> None:
     store.set_topic_state(conn, replace(_state(conn, member_id, question), closed=how, left_at=now))
 

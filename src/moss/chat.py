@@ -5,12 +5,12 @@ Nothing here saves anything new: only `confirm.answer` does, and only for a yes 
 (`erledigt 8`, `chat_match`), and `zurück` takes that back (`chat_back`). One message is one operation for `zurück`.
 No log line carries a text, an address or an id.
 
-Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits; the answer to a
-choice; `erledigt` while something is asked, which lets no question go; the yes or no; `Pause`, `Weiter` and `später
-...`;
-`zurück`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `brain.understand`,
-and
-for another intent its owner. If nobody claims a message, it is as if they were not asked.
+Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits;
+`settling.answer`, the same for a question of the first two weeks; the answer to a choice; `erledigt` while something is
+asked, which lets no question go; the yes or no; `Pause`, `Weiter` and `später ...`; `zurück`; `more.first`;
+`chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `settling.from_the_head`; `brain.understand`,
+and for another intent its owner. If nobody claims a message, it is as if they were not asked. Below the answer stands
+the next question of the first day (`settling.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 from moss import (
     brain,
@@ -45,7 +45,9 @@ from moss import (
     family,
     keep,
     memory,
+    pilot,
     receipt,
+    settling,
     state,
     visits,
 )
@@ -157,6 +159,13 @@ WHY_TEXTS: Final = MappingProxyType(
     }
 )
 
+# For the sums of the pilot: who has understood, by the same reason. Every other one is the code.
+_BY: Final[dict[str, Literal["claude", "nobody", "down"]]] = {
+    "asked": "claude",
+    "health": "nobody",
+    **{reason: "down" for reason, text in WHY_TEXTS.items() if text in (DOWN_TEXT, QUOTA_TEXT)},
+}
+
 # "19h" or "15 h", as the last check of the door may refuse it: a time or a house number. Not the end of "8:30h".
 _AN_H: Final = re.compile(r"(?<![\w.:,])[0-9]{1,2}\s?h(?!\w)")
 
@@ -169,6 +178,8 @@ class _Turn:
     first: bool = False
     said: receipt.LastText | None = None
     is_unread: bool = False  # nobody has understood the message
+    by: Literal["code", "claude", "nobody", "down"] | None = None  # who has. None: moss did not take it up
+    asks: bool = False  # moss asks for a piece that is missing
 
 
 def when_text(at: datetime) -> str:
@@ -323,16 +334,18 @@ def _understood_text(
     held = chat_facts.hold(conn, member_id, text, int(now.timestamp()), is_message=True)
     if held is not None:
         if held == NO_TIME_TEXT:
+            turn.asks = True
             turn.said = receipt.LastText("time", int(now.timestamp()), about=text)
         return held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
     outcome, fresh = understood.outcome, int(understood.now.timestamp())
+    turn.by = _BY.get(understood.reason, "code")
     if isinstance(outcome, brain.Offer):
         confirm.offer(conn, member_id, outcome.proposal, fresh)
         chat_plans.end_talk(member_id)  # the last question of moss counts: an `ok` is not for a proposal any more
         core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
     elif isinstance(outcome, brain.Ask):
-        core = question_text(outcome)
+        core, turn.asks = question_text(outcome), True
         chat_plans.end_talk(member_id)
         if outcome.missing == "time":
             turn.said = receipt.LastText("time", int(now.timestamp()), about=text, thing=outcome.text)
@@ -354,6 +367,7 @@ def _understood_text(
         return found, None
     else:
         turn.is_unread = True
+        turn.by = "down" if turn.by == "down" else "nobody"
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
         if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
@@ -485,6 +499,8 @@ def _new_text(
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
             if known is None:
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
+            if known is None and command is None:
+                known = settling.from_the_head(conn, member_id, text, now_ts, engine, send_now)
         if known is not None:
             return known, None, True
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
@@ -603,6 +619,17 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
     receipt.note_text(member_id, receipt.LastText(kind, now))
 
 
+def _count(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> None:
+    """For the sums of the pilot. A message that was not taken up has none."""
+    if turn.by is None:
+        return None
+    pilot.add(conn, now, turn.by)
+    choice = confirm.asked_choice(conn, member_id)
+    if turn.asks or (choice is not None and choice.asked_at == now):
+        pilot.add(conn, now, "asked")
+    return None
+
+
 @contextmanager
 def _one_message(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> Iterator[_Turn]:
     """All that is changed in here belongs together for `zurück`, and the reply is the last text of moss afterwards."""
@@ -610,6 +637,7 @@ def _one_message(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew 
     with memory.one_operation(conn, member_id):
         yield turn
     _note_reply(conn, member_id, now, turn)
+    _safely(conn, member_id, partial(_count, conn, member_id, now, turn), None)
 
 
 def respond(
@@ -632,10 +660,15 @@ def respond(
         ):
             return [Outbound(msg.sender, crossed)]
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
+        turn.by = "code"  # unless `_understood_text` finds out something else
         turn.first = first = state.first_contact(conn, member_id, now_ts)
+        settling.begin(conn, member_id, now_ts)
+        was = settling.before(conn, member_id, now_ts)
         end = state.paused_until(conn, member_id, now_ts)
         visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
+        if done is None:
+            done = settling.answer(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:
@@ -678,4 +711,7 @@ def respond(
             rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own
             intro = FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT
             reply = intro + (f"{notice}\n" if notice else "") + rest
+        go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, was)
+        if (question := _safely(conn, member_id, go_on, None)) is not None:
+            reply += f"\n{question}"
         return [Outbound(msg.sender, reply)]

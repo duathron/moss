@@ -8,7 +8,7 @@ import sqlite3
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
-from moss import chat_facts, chat_plans, confirm, keep, memory, receipt, state, store
+from moss import chat_facts, chat_plans, confirm, keep, memory, pilot, receipt, state, store
 from moss.cli_text import CROSSED_TEXT, NOT_BACK_TEXT, NOTHING_BACK_TEXT, WAY_OUT_TEXT, quote
 from moss.scheduler import TZ
 
@@ -59,6 +59,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                 )
                 lines[n] = f"Die Erinnerung für {other} entfällt, falls sie noch nicht draußen war."
         lines.insert(0, "Zurückgenommen.")
+        pilot.add(conn, now, "taken_back")
     return " ".join([*lines, *_still_off(conn, member_id, done)])
 
 

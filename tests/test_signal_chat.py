@@ -384,6 +384,10 @@ def test_the_real_start_a_reminder_from_the_sentence_to_the_receipt(home: Path, 
     assert [to for to, _ in first] == [[MIKA]] * 3
     assert first[0][1].startswith("Hallo!") and "Richtig? Antworte ja oder nein." in first[1][1]
     assert SAVED in first[2][1]
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE app_meta SET value = '2027-02-03' WHERE key = 'daily-1'")  # the briefing of that day is out
+    conn.commit()
+    conn.close()
     second = chat("02-03 15:00", (MIKA, "erledigt", 60))
     receipt = "Erledigt: „den Zahnarzt“.\nStimmt das nicht? Schreib: zurück"
     assert second == [([MIKA], "Erinnerung: den Zahnarzt"), ([MIKA], receipt)]

@@ -38,13 +38,16 @@ from moss import (
     late,
     memory,
     more,
+    pilot,
     receipt,
     scheduler,
+    settling,
     state,
     visits,
 )
 from moss.agenda import Item
 from moss.channel import NotSent, Outbound, Sender
+from moss.cli_text import CLAUDE_NOTICE
 from moss.lookahead import Lookahead, Thinking
 from moss.memory import Word
 from moss.scheduler import AWAITING_SECONDS, BEFORE_WEEK, EVENING, LAST_CALL, TZ
@@ -170,6 +173,8 @@ class Round:
             memory.clear_gathered(self._conn, now - confirm.TTL_SECONDS)
         with _caught("end of what is kept for a day"):
             memory.clear_passing(self._conn, now)
+        with _caught("end of the pilot"):
+            pilot.end(self._conn, now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         self._briefings(now, at)
@@ -400,7 +405,7 @@ class Round:
 
     def _greet(self, member: int, at: datetime) -> None:
         now = int(at.timestamp())
-        if not scheduler.briefing_due("daily", at, self._day_of(f"daily-{member}")):
+        if not self._is_daily_due(member, at):
             return
         text = chat_over.greeting(self._conn, member, now)
 
@@ -408,6 +413,7 @@ class Round:
             state.first_contact(self._conn, member, now)
 
         if text is not None:
+            text += f"\n{CLAUDE_NOTICE}" if self._thinking.is_on else ""
             self.deliver(member, "greeting", 0, text, at, done)
 
     def _tell_expired(self, member: int, at: datetime) -> None:
@@ -479,10 +485,14 @@ class Round:
     def _mark(self, key: str, day: date) -> None:
         memory.set_marker(self._conn, key, day.isoformat())
 
+    def _is_daily_due(self, member: int, at: datetime) -> bool:
+        morning = scheduler.morning_on(self._conn, member, at.date())
+        return scheduler.briefing_due("daily", at, self._day_of(f"daily-{member}"), morning)
+
     def _daily(self, member: int, at: datetime) -> None:
         key, today = f"daily-{member}", at.date()
         last = self._day_of(key)
-        if not scheduler.briefing_due("daily", at, last):
+        if not self._is_daily_due(member, at):
             return
         try:
             items = agenda.daily(self._conn, member, today, last_daily=last)
@@ -497,7 +507,7 @@ class Round:
                 question = visits.question(self._conn, member, since, int(at.timestamp()))
                 is_asked = True
             unread = briefing.calendar_text(self._conn, member, at)
-            extra = more.daily(self._conn, member, today, last, int(at.timestamp()))
+            extra = more.daily(self._conn, member, today, last, int(at.timestamp()), is_asked=bool(question))
             text = briefing.daily_text(
                 self._conn,
                 member,
@@ -523,7 +533,9 @@ class Round:
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
                 extra.sent()
 
-        if items or dates or unread or question or extra.sends:
+        has_news = bool(items or dates or unread or question or extra.sends)
+        if has_news or settling.comes_daily(self._conn, member, today):
+            text = text if has_news or extra.blocks else settling.NOTHING_DUE_TEXT
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):

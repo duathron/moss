@@ -4,13 +4,14 @@ With `--channel signal --alive FILE` the file says that moss works (`moss.alive`
 
 import argparse
 import contextlib
+import logging
 import os
 import sqlite3
 import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -36,7 +37,7 @@ if __name__ == "__main__":
     crash.end_on_sigterm()
     crash.hear_a_stop()
 
-from moss import access, chat, chat_facts, chat_plans, late, notify, thinking, words
+from moss import access, chat, chat_facts, chat_plans, late, notify, pilot, thinking, words
 from moss.alive import after, is_taken
 from moss.app import run
 from moss.audit import record
@@ -51,6 +52,10 @@ from moss.scheduler import TICK_SECONDS, TZ
 from moss.store import StoreError, only_moss, open_store, scrub, scrub_is_due
 
 Respond = Callable[[Member, Inbound], Iterable[Outbound]]
+
+_TOKENS: dict[str, pilot.What] = {"input_tokens": "tokens_in", "output_tokens": "tokens_out"}
+
+log = logging.getLogger(__name__)
 
 SCRUB_AGAIN = 3600  # seconds after a try that another process or a full disk has stopped
 
@@ -129,7 +134,38 @@ def connect(
     scrub_from = 0  # when the next try may be
     round_ = notify.Round(conn, name, only_address, channel.send if spoken is None else send, end_talk, ahead(engine))
 
+    paid = {"input_tokens": 0, "output_tokens": 0}  # so much is counted already
+
+    @contextlib.contextmanager
+    def metered(*, is_answer: bool) -> Iterator[None]:
+        """What Claude cost in the block, and whether an answer took long, for the sums of the pilot."""
+        begun = wall_clock()
+        try:
+            yield
+        finally:
+            try:
+                count(is_slow=is_answer and wall_clock() - begun > timedelta(seconds=pilot.SLOW))
+            except Exception as exc:  # the answer matters, not the sum
+                log.warning("not counted: %s", type(exc).__name__)
+
+    def count(*, is_slow: bool) -> None:
+        if is_slow:
+            pilot.add(conn, now(), "slow")
+        used = {} if engine is None else engine.door.stats()
+        for key, what in _TOKENS.items():
+            spent = used.get(key, 0) - paid[key]
+            paid[key] += spent
+            pilot.add(conn, now(), what, spent)
+
     def tick() -> None:
+        with metered(is_answer=False):
+            one_round()
+
+    def respond(member: Member, msg: Inbound) -> Iterable[Outbound]:
+        with metered(is_answer=True):
+            return answer(member, msg)
+
+    def one_round() -> None:
         nonlocal scrub_from
         if back.is_set():
             back.clear()
@@ -146,7 +182,7 @@ def connect(
         if begun >= scrub_from and scrub_is_due(conn) and not scrub(conn):
             scrub_from = begun + SCRUB_AGAIN
 
-    def respond(member: Member, msg: Inbound) -> Iterable[Outbound]:
+    def answer(member: Member, msg: Inbound) -> Iterable[Outbound]:
         if spoken is not None and msg.sent_at is not None and msg.stamp is not None:
             on_signal(spoken, member, msg, msg.sent_at, msg.stamp)
             return ()

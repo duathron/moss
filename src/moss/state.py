@@ -94,3 +94,9 @@ def first_contact(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         (member_id, now),
     )
     return cur.rowcount == 1
+
+
+def is_greeted(conn: sqlite3.Connection, member_id: int) -> bool:
+    """Has this member got the greeting? Changes nothing."""
+    row = conn.execute("SELECT greeted_at FROM member_state WHERE member_id = ?", (member_id,)).fetchone()
+    return row is not None and row[0] is not None

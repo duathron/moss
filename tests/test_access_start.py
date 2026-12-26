@@ -161,9 +161,10 @@ def world(tmp_path: Path, first_world: Path) -> World:
     for part in ("src", "home", "store", "site"):
         shutil.copytree(first_world / part, tmp_path / part)
     w = World(tmp_path, tmp_path / "src" / "moss")
-    # The starts here are the real ones, by the clock on the wall: this parent has had the briefing of the week.
+    # The starts here are the real ones, by the clock on the wall: this parent has had the briefings.
     conn = store.open_store(Path(w.db), create=False)
     memory.set_marker(conn, "weekly-1", str(date.today()))
+    memory.set_marker(conn, "daily-1", str(date.today()))
     conn.close()
     (tmp_path / "site" / "sitecustomize.py").write_text(RECORDER.format(log=str(tmp_path / "log")))
     return w

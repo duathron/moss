@@ -1,0 +1,191 @@
+"""Part W8-4: no sentence is lost, and what is over is asked about once.
+
+Every case looks at the whole store, and has beside it a nearly equal one that must change nothing. The replies come
+from `chat.respond`, what moss says by itself from whole rounds. 2027: 14 February is a Sunday. All names are made up.
+"""
+
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from confirm_world import M1, M2, World
+from llm_world import ScriptedClaude, make_engine
+from memory_world import active, dump, plan, step
+from test_agenda import at, d
+from test_notify import Live
+
+from moss import chat, chat_over, chat_plans, confirm, keep, state
+from moss.brain import Reading
+from moss.channel import Inbound, Outbound
+from moss.channels.cli import CLI_LOCAL
+from moss.chat_over import KEEP_TEXT
+from moss.claude import Failed
+from moss.memory import Gathered
+
+UNCLEAR = Reading("unklar", None, None)
+KEPT, LAPSED, PARTY = "Festgehalten", "„das Bastelgeld“", "„Fasching in der Kita“ war"
+
+
+@pytest.fixture
+def live(tmp_path: Path) -> Iterator[Live]:
+    made = Live(World(tmp_path))
+    yield made
+    made.w.close()
+
+
+def say(live: Live, text: str, when: str = "02-10 12:00", member: int = M1, claude: Any = None) -> str:
+    now = at(when)
+    engine = None if claude is None else make_engine(claude, wall_start=now).engine
+    [out] = chat.respond(live.w.conn, member, Inbound(CLI_LOCAL, text), now, engine=engine)
+    return out.text
+
+
+def thoughts(live: Live, member: int) -> list[str]:
+    return [one.text for one in keep.thoughts(live.w.conn, member)]
+
+
+# ---- a sentence that nobody understood ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "answers", "hint", "not_this"),
+    [
+        ("Turnbeutel flicken", None, "", "ok danke"),
+        ("Zeckenimpfung für Mika", (), "", "ist die Zeckenimpfung für Mika"),  # health: Claude is not asked
+        ("der Kühlschrank macht komische Geräusche", (Failed("limit"),), "", "der Kühlschrank und die"),
+        ("meine Schwester heiratet im Juni", (UNCLEAR,), "plane Hochzeit am …\n", "meine Schwester hat geheiratet"),
+    ],
+    ids=["no_claude", "health", "limit", "occasion"],
+)
+def test_what_nobody_understood_becomes_a_thought_of_its_writer(
+    live: Live, text: str, answers: tuple[Any, ...] | None, hint: str, not_this: str
+) -> None:
+    def claude() -> ScriptedClaude | None:
+        return None if answers is None else ScriptedClaude(*answers)
+
+    before = dump(live.w.conn)
+    assert KEEP_TEXT not in say(live, not_this, claude=claude())
+    assert dump(live.w.conn) == before
+
+    asked = claude()
+    assert say(live, text, claude=asked).endswith(hint + KEEP_TEXT)
+    assert asked is None or asked.reads == len(answers or ())
+    assert thoughts(live, M1) == []  # nothing before the yes
+    assert say(live, "ja", "02-10 12:01").startswith(KEPT)
+    assert (thoughts(live, M1), thoughts(live, M2)) == ([text], [])
+
+    live.go("02-14 18:00")
+    [mine] = [sent for who, _, sent in live.sent if who == M1]
+    assert text in mine
+    assert not any(text in sent or "Gedanke" in sent for who, _, sent in live.sent if who == M2)
+
+
+def test_no_offer_while_something_else_waits(live: Live) -> None:
+    say(live, "plane Laternenfest am 28.02.")
+    before = dump(live.w.conn)
+    assert KEEP_TEXT not in say(live, "Turnbeutel flicken", "02-10 12:01")
+    assert dump(live.w.conn) == before
+    assert KEEP_TEXT in say(live, "Turnbeutel flicken", "02-10 18:00")  # nobody waits for the plan now
+
+
+# ---- an offer without its yes ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("asked", "rounds", "told", "words"),
+    [
+        ("02-09 12:00", ("02-09 12:10", "02-09 12:11", "02-09 12:12"), "02-09 12:11", "(morgen 08:00 Uhr)"),
+        ("02-09 22:55", ("02-09 23:10", "02-10 06:10", "02-10 06:45", "02-10 06:46"), "02-10 06:45", "(heute 08:00"),
+        ("02-09 12:00", ("02-10 09:00", "02-10 09:01"), "02-10 09:00", "Der Zeitpunkt ist inzwischen vorbei."),
+    ],
+    ids=["by_day", "quiet_hours", "too_late"],
+)
+def test_a_lapsed_offer_is_told_once(live: Live, asked: str, rounds: tuple[str, ...], told: str, words: str) -> None:
+    live.go("02-09 06:45")
+    say(live, "Erinnere mich morgen um 8 Uhr an das Bastelgeld", asked)
+    for when in rounds:
+        live.restart()
+        live.go(when)
+    found = [(who, when, text) for who, when, text in live.sent if LAPSED in text]
+    assert [(who, when) for who, when, _ in found] == [(M1, told)]
+    assert words in found[0][2] and "dein Ja fehlte" in found[0][2] and "ja oder nein" not in found[0][2]
+    assert confirm.lapsed(live.w.conn, M1, live.now) is None
+
+    before = dump(live.w.conn)
+    assert KEPT not in say(live, "ja", rounds[-1])  # an old yes stores nothing
+    assert dump(live.w.conn) == before
+
+
+def test_a_lapsed_offer_waits_for_a_pause_and_for_another_question(live: Live) -> None:
+    live.go("02-09 06:45")
+    say(live, "Pause", "02-09 12:00")  # two hours
+    say(live, "Erinnere mich am Freitag um 8 Uhr an das Bastelgeld", "02-09 12:01")
+    live.go("02-09 12:12", "02-09 13:59")
+    assert not live.to(M1, LAPSED)
+    asked = int(at("02-09 13:55").timestamp())
+    assert confirm.gather(live.w.conn, M1, Gathered("thoughts", ("Turnbeutel flicken",)), asked)
+    live.go("02-09 14:01")
+    assert not live.to(M1, LAPSED) and confirm.gathers(live.w.conn, M1)  # its question still waits
+    live.go("02-09 14:06", "02-09 14:07")
+    assert live.to(M1, LAPSED) == ["02-09 14:06"]
+
+
+# ---- the morning after -------------------------------------------------------------------------------------------
+
+
+def test_what_is_open_after_the_day_of_a_plan_is_told_once_to_each_parent(live: Live) -> None:
+    conn = live.w.conn
+    steps = (
+        step("Bastelgeld mitgeben", due_on=d("02-08")),
+        step("Kostüm nähen", due_on=d("02-08")),
+        step("Fotos bestellen", due_on=d("02-20")),
+    )
+    number = active(conn, plan("Fasching in der Kita", target_on=d("02-09"), steps=steps))
+    active(conn, plan("Umzug im Dorf", target_on=d("02-10"), steps=steps))  # its day is not over
+    conn.execute("UPDATE step SET status = 'done' WHERE entry_id = ? AND text = 'Kostüm nähen'", (number,))
+    guessed = plan("Sommerfest im Garten", target_on=d("02-09"), target_fixed=False, steps=steps)
+    active(conn, guessed)
+    for when in ("02-09 06:45", "02-10 06:45", "02-10 06:46"):
+        live.go(when)
+        live.restart()
+    first = conn_step(live, number)
+    said = f"{PARTY} gestern. Offen ist noch: {first} „Bastelgeld mitgeben“. Ist alles erledigt, schreib: Fasching ist"
+    for member in (M1, M2):
+        [text] = [text for who, _, text in live.sent if who == member and "Offen ist noch" in text]
+        assert said in text and f"Nicht mehr nötig: streiche {first}" in text
+        assert "Umzug im Dorf“ war" not in text and "Sommerfest im Garten“ war" not in text
+    live.go("02-11 06:45")
+    assert [when for _, when, text in live.sent if PARTY in text] == ["02-10 06:45"] * 2
+
+
+def conn_step(live: Live, number: int) -> int:
+    [(first,)] = live.w.conn.execute(
+        "SELECT id FROM step WHERE entry_id = ? AND text = 'Bastelgeld mitgeben'", (number,)
+    ).fetchall()
+    return int(first)
+
+
+# ---- the parent who has never written ----------------------------------------------------------------------------
+
+
+def test_the_other_parent_is_greeted_once_and_again_after_a_failed_send(live: Live) -> None:
+    live.w.conn.execute("DELETE FROM member_state WHERE member_id = ?", (M2,))
+    is_down = [True]
+
+    def fail(msg: Outbound) -> None:
+        if is_down[0] and msg.recipient.id == "other":
+            raise OSError
+        Live.send(live, msg)
+
+    live.round._send = fail
+    live.go("02-10 06:45")
+    assert not state.is_greeted(live.w.conn, M2) and live.to(M2) == []
+    is_down[0] = False
+    live.go(*(f"02-10 {(at('02-10 06:45') + timedelta(minutes=n)):%H:%M}" for n in range(1, 60)))
+    live.restart()
+    live.go("02-10 08:00", "02-11 06:45", "02-12 06:45")
+    assert len(live.to(M2, "Hallo!")) == 1 and live.to(M1, "Hallo!") == []
+    assert [text for who, _, text in live.sent if who == M2][0] == chat_over.WELCOME_TEXT + chat_over.GREETING_TEXT
+    assert not chat_plans.has_asked(M2)

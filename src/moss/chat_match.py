@@ -261,8 +261,9 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
     names = {*keys} & {*other}
     doings = [d for w in _WORD.findall(bare) if (d := matching.doing_of(w)) is not None]
     doings += [d for d in matching.read(bare).doings if d.kind == "present"]  # "gibt Jonas ab"
-    told = [d for d in doings if d.kind in ("participle", "state")]
-    is_present = any(d.kind == "present" for d in doings)
+    is_now = matching.is_being_done(_WORD.findall(bare))
+    told = [d for d in doings if d.kind == "participle" or (d.kind == "state" and not is_now)]
+    is_present = is_now or any(d.kind == "present" for d in doings)
     has_verb = bool({*keys} & _HAS)
 
     form: Form | None = None
@@ -310,6 +311,8 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
         is_loose = True  # "den Kuchen für Samstag": the day says which one, and moss does not know it
     if no is not None:
         bare = _without(bare, _HEARSAY | _INTENTS | _WISHES | _PARTIAL | _set("hast habt ihr du jemand dass"))
+    if is_now:
+        bare = _without(bare, {"fertig"})
     if "abhaken" in keys:
         bare = _without(bare, _set("kannst du bitte mal"))
     gone = _NOT_SAID | (_FORM_WORDS if form not in _REPORTS or form in ("there", "asked") else frozenset())
@@ -941,6 +944,12 @@ class _Desk:
         is_it = len(found) == 1 and found[0].is_clean and thing in found[0].things
         return word if is_it else thing.text
 
+    def _is_read_as(self, sentence: str, thing: _Thing) -> bool:
+        """moss proposes only a sentence that it reads as this very thing. It may be a loose hit: then moss asks."""
+        pieces = _pieces(self, sentence)
+        found = self.look(pieces[0], self.open_things) if len(pieces) == 1 else []
+        return len(found) == 1 and [*found[0].things] == [thing]
+
     # ---- asking ----
 
     def _choice(self, options: Sequence[Option], text: str) -> Callable[[], str]:
@@ -1017,8 +1026,11 @@ class _Desk:
         if act.option is None:
             if form != "later":
                 return None
-            how = f"verschieb {thing.number} auf Freitag" if is_step else "später 2 Stunden"
-            return _Result(piece.text, lines=(f"{name}: Auf wann? Schreib zum Beispiel: {how}",))
+            called = _upper(" ".join(matching.read(piece.rest, self.people).things))
+            hows = [f"verschieb {one} auf Freitag" for one in ((thing.number,) if is_step else (called, thing.text))]
+            how = next((one for one in hows if is_step or self._is_read_as(one, thing)), None)
+            hint = "Schreib es noch einmal mit dem Tag dazu." if how is None else f"Schreib zum Beispiel: {how}"
+            return _Result(piece.text, lines=(f"{name}: Auf wann? {hint}",))
         if thing.kind == "alarm" and form == "ordered" and is_sure:
             return self._bought(piece, thing, act.option)
         return _Result(piece.text, ask=self._choice([act.option], self._question(piece, thing, act.option, is_sure)))
@@ -1046,7 +1058,18 @@ class _Desk:
             return f"Wartest du bei {name} noch auf etwas? {YES_NO}"
         if thing.kind == "stock":
             return f"Ist {name} {'bestellt' if option.state == 1 else 'wieder da'}? {YES_NO}"
-        if form == "over" or piece.no == "hearsay" or is_sure or not self.says_done(piece, (thing,)) or not piece.text:
+        has_state = any(  # "Müll geht raus": is it out?
+            key(word) == "fertig" or ((one := matching.doing_of(word)) is not None and one.kind == "state")
+            for word in _WORD.findall(piece.text)
+        )
+        if (
+            not piece.text
+            or form == "over"
+            or piece.no == "hearsay"
+            or is_sure
+            or has_state
+            or not self.says_done(piece, (thing,))
+        ):
             return f"Ist {name} erledigt? {YES_NO}"
         return f"Meinst du {name}? {YES_NO}"
 
@@ -1818,8 +1841,38 @@ def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None
     return _settled(desk, piece, found[0]) if len(found) == 1 else _say(desk, desk._several(piece, found))
 
 
+# After "Ist … erledigt?", besides the plain yes and no and `_BARE_DONE`.
+_IT_IS: Final = re.compile(r"(?:ja )?(?:das )?(?:hab|habe|haben) (?:ich|wir)(?: schon)?|ja (?:schon|(?:das )?ist es)")
+_IT_IS_NOT: Final = re.compile(
+    r"(?:(?:nein|nee|ne|noe) )?(?:(?:ist|is|es|das|hab|habe|haben|ich|wir|leider) )*"
+    r"(?:(?:noch )?nicht|noch offen)(?: (?:erledigt|fertig|gemacht|geschafft))?"
+)
+
+
+def rang_since(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> int | None:
+    """The reminder that moss has sent after its question. A bare "erledigt" means that one."""
+    last = receipt.last_text(conn, member_id, now, knew, unasked=True)
+    asked = confirm.asked_at(conn, member_id, now)
+    return last.number if last is not None and last.is_alarm and asked and last.at > max(asked) else None
+
+
+def _is_it_done(text: str) -> bool | None:
+    said = " ".join(_keys(text))
+    if "?" in text:
+        return None
+    if _BARE_DONE.fullmatch(said) or _IT_IS.fullmatch(said):
+        return True
+    return False if _IT_IS_NOT.fullmatch(said) else None
+
+
 def answer(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, options: Sequence[Option], size: int
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    options: Sequence[Option],
+    size: int,
+    knew: Knew | None = None,
 ) -> str | None:
     """Only while a choice waits, before `chat_choice` reads its numbers. None: that one reads the message."""
     if not memory.lists_intact(conn):
@@ -1836,6 +1889,11 @@ def answer(
         if said.yes and not said.is_plain and options[0].action == "give" and given and desk._may_be_for_them(given):
             return f"{desk._reads_it_then()} {ONLY_YES_TEXT}" if confirm.choice(conn, member_id, now) else None
         places = (1,) if said.yes else ()
+    if places is None and said is None and size == 1 and options[0].action in ("done", "did"):
+        is_it = None if rang_since(conn, member_id, now, knew) is not None else _is_it_done(text)
+        if is_it is False:
+            return chat_choice.chosen_text(conn, member_id, confirm.choose(conn, member_id, (), now), now)
+        places = (1,) if is_it else None
     if places is None:
         places = _by_words(desk, text, options, size)
     if places is None:

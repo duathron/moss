@@ -231,6 +231,16 @@ def doing_of(word: str) -> Doing | None:
     return Doing(word, "participle", one.verb, one.groups, one.also_present, slip=True)
 
 
+def is_being_done(words: Sequence[str]) -> bool:
+    """ "ich bring den Müll raus", "back den Kuchen fertig": beside what somebody does now, "raus" and "fertig" are
+    a part of the verb and no result. "Ich hab den Müll raus" is one."""
+    keys = {key(word) for word in words}
+    if keys & (_HAS_VERB - {"fertig"} | {"bin", "war"}):
+        return False
+    kinds = {doing.kind for word in words if (doing := doing_of(word)) is not None}
+    return "present" in kinds or ("infinitive" in kinds and "wir" in keys)  # "wir backen es fertig"
+
+
 def is_done_word(word: str) -> bool:
     """ "erledigt", "fertig", "gemacht" or one of them with a typing mistake."""
     typed = key(word)

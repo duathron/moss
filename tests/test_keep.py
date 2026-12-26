@@ -137,7 +137,8 @@ def test_01_a_full_store_of_version_11_keeps_every_row(tmp_path: Path, monkeypat
     c = store.open_store(path)
     assert {name: rows(c, name) for name in tables} == before
     assert (
-        c.execute("PRAGMA user_version").fetchone() == (12,) and c.execute("PRAGMA foreign_key_check").fetchall() == []
+        c.execute("PRAGMA user_version").fetchone() == (len(store.MIGRATIONS),)
+        and c.execute("PRAGMA foreign_key_check").fetchall() == []
     )
     c.close()
 
@@ -979,7 +980,7 @@ def test_no_type_shows_its_content_and_nothing_logs(w: World) -> None:
     assert "Quastenflosser" not in repr(shown)
     source = Path(keep.__file__).read_text(encoding="utf-8")
     kinds = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert len(kinds) == 8 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
+    assert len(kinds) == 11 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
     assert "logging" not in source
 
 

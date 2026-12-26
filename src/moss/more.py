@@ -1,4 +1,4 @@
-"""The order in which the parts of wave 6 are asked, and nothing else (part W6-0).
+"""The order in which the parts of waves 6 and 7 are asked, and nothing else (part W6-0).
 
 - `first` and `last` are called by `chat`: before `chat_plans.claim`, and after everything the code knows by itself.
 - `weekly` and `daily` gather the new blocks of a briefing. A block that fails is left out, and the briefing says so. A
@@ -19,9 +19,12 @@ from moss import (
     chat_head,
     chat_known,
     chat_load,
+    chat_moved,
+    chat_next,
     chat_open,
     chat_plans,
     chat_rules,
+    chat_wait,
     confirm,
     far_view,
     memory,
@@ -38,7 +41,7 @@ MOST_LINES: Final = 14  # new ones in a weekly briefing, all blocks with their h
 MOST_CHARS: Final = 199  # in one of these lines
 FAILED_TEXT: Final = "Einen Teil konnte ich nicht lesen."
 
-_FRONT: Final = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open)
+_FRONT: Final = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next)
 _ANSWERS: Final = {
     "thoughts": chat_head,
     "later": chat_load,
@@ -65,6 +68,7 @@ def first(
         if reply is not None:
             if confirm.gathers(conn, member_id):  # else "lieber nicht" would be an answer to a plan
                 chat_plans.end_talk(member_id)
+            chat_plans.forget_text(member_id)
             return reply
     return None
 
@@ -128,6 +132,8 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
     blocks = _Blocks()
     blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
     blocks.read(lambda: chat_care.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_moved.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_next.weekly(conn, member_id, today, now))
     if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else these two wait for a week
         blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
         blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now))
@@ -153,6 +159,8 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
     blocks = _Blocks()
+    blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
+    blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
     return _extra(conn, blocks.parts, blocks.has_failed)

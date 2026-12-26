@@ -32,7 +32,7 @@ CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
 TABLES += ("person_member", "asking", "asked_topic", "calendar", "appointment", "own_text", "hidden_value")
 TABLES += ("step_event", "past_value", "settled_question", "thought", "thought_told", "absence", "step_offer")
-TABLES += ("closure", "cover", "rule_offer", "gathered")
+TABLES += ("closure", "cover", "rule_offer", "gathered", "step_wait", "plan_answer", "plan_moved")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
 SQL_HOMES = {"store.py", "memory.py", "keep.py"}
 PERSON = {"viewer", "actor", "member_id", "created_by"}
@@ -50,6 +50,8 @@ WITHOUT_PERSON = {
 }
 # The same in `keep.py`: what moss offers to both parents.
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}
+# and what the run that reads the calendars writes down
+KEEP_WITHOUT_PERSON |= {"moved_in", "set_moved", "drop_moved"}
 
 
 def real_sources() -> dict[str, str]:
@@ -303,6 +305,10 @@ CALLED_BY_CHAT = (
     "chat_rules.py",
     "chat_care.py",
     "chat_open.py",
+    "chat_forms.py",
+    "chat_wait.py",
+    "chat_moved.py",
+    "chat_next.py",
 )  # `chat.py` calls them inside `confirm.undone_on_error`
 
 

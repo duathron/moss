@@ -26,8 +26,11 @@ from moss import (
     chat_facts,
     chat_head,
     chat_load,
+    chat_moved,
+    chat_next,
     chat_open,
     chat_rules,
+    chat_wait,
     confirm,
     far_view,
     keep,
@@ -39,8 +42,8 @@ from moss.briefing import Line, Part
 from moss.channel import NotSent
 from moss.memory import Fact, Gathered, Give, Journey
 
-FIRST = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open)
-WEEKLY = (chat_open, chat_care, far_view, chat_head, chat_rules)
+FIRST = (chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next)
+WEEKLY = (chat_open, chat_care, chat_moved, chat_next, far_view, chat_head, chat_rules)
 FAILED = "Einen Teil konnte ich nicht lesen."
 
 
@@ -117,10 +120,11 @@ def test_13_the_blocks_stand_in_their_place(live: Live, monkeypatch: pytest.Monk
     for n, module in enumerate(WEEKLY):
         monkeypatch.setattr(module, "weekly", part(module.__name__[5:], n))
     extra = more.weekly(live.w.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert extra.blocks == ("chat_open:\n0 chat_open", "chat_care:\n1 chat_care", "far_view:\n2 far_view")
+    first = ["chat_open", "chat_care", "chat_moved", "chat_next"]
+    assert [text.partition(":")[0] for text in extra.blocks] == [*first, "far_view"]
     monkeypatch.setattr(far_view, "weekly", lambda *args: None)
     extra = more.weekly(live.w.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert [text.partition(":")[0] for text in extra.blocks] == ["chat_open", "chat_care", "chat_head", "chat_rules"]
+    assert [text.partition(":")[0] for text in extra.blocks] == [*first, "chat_head", "chat_rules"]
     assert "Vorrat:" in without and "chat_" not in without
 
 

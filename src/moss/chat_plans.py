@@ -4174,6 +4174,11 @@ def noted(member_id: int) -> object:
     return {number: tuple(replies) for number, replies in state.answers.items()}, tuple(state.waits)
 
 
+def forget_text(member_id: int) -> None:
+    """Another part has taken this message: a later `plane das` does not mean it, and it never goes to Claude."""
+    _state(member_id).text = ""
+
+
 def end_talk(member_id: int) -> None:
     """The next message is no free answer, no `ok` to a proposal and no note without a number any more: moss has said
     something else. What was noted for `fertig` stays, and so does the message for `plane das`."""

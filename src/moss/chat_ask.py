@@ -19,7 +19,20 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from moss import agenda, brain, briefing, chat_care, chat_facts, chat_known, chat_plans, keep, memory, parse, store
+from moss import (
+    agenda,
+    brain,
+    briefing,
+    chat_care,
+    chat_facts,
+    chat_known,
+    chat_moved,
+    chat_plans,
+    keep,
+    memory,
+    parse,
+    store,
+)
 from moss.brain import Engine
 from moss.chat_plans import day_words
 from moss.cli_text import quote
@@ -270,7 +283,15 @@ class _Reader:
 
     def appointments(self, first: date, last: date) -> Iterator[_Thing]:
         for one in briefing.appointments(self.conn, self.me, first, last):
-            yield _Thing(quote(one.title), one.day, one.end, one.title, at=one.at, is_appointment=True)
+            said = chat_known.said_of(self.conn, self.me, one, self.today)
+            yield _Thing(quote(one.title), one.day, one.end, one.title, at=one.at, extra=said, is_appointment=True)
+
+    def moved(self, first: date, last: date) -> Iterator[_Thing]:
+        """On the new day a parent has named, as long as no calendar shows it there."""
+        for one in chat_moved.on_new_days(self.conn, self.me, first, last):
+            if one.new_on is not None:
+                before = f"vorher {self.day(one.old_on)}"
+                yield _Thing(quote(one.title), one.new_on, one.new_on, one.title, at=one.new_at, extra=before)
 
     def reminders(self) -> Iterator[_Thing]:
         """Only this parent's own. `später` makes copies: one for each text and day."""
@@ -413,6 +434,7 @@ class _Reader:
         """Everything that is told for these days."""
         return [
             *self.appointments(first, last),
+            *self.moved(first, last),
             *self.reminders(),
             *self.absences(first, last),
             *self.closures(first, last),
@@ -636,7 +658,8 @@ def _one_each(things: Iterable[_Thing], here: datetime, *, is_past: bool = False
         later = [one for one in coming if one.first > last.first and one.is_appointment]
         if later:
             at = "" if later[0].at is None else f", {later[0].at:%H:%M} Uhr"
-            last = replace(last, extra=f"dann {day_words(later[0].first, here.date())}{at}")
+            then = f"dann {day_words(later[0].first, here.date())}{at}"
+            last = replace(last, extra=", ".join(filter(None, (last.extra, then))))
         ahead += [*same, last]
     ahead.sort(key=_by_day)
     over.sort(key=_by_day, reverse=True)
@@ -719,6 +742,45 @@ def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
             )
         lines.append(line)
     return lines
+
+
+def _left_text(reader: _Reader, query: _Query) -> str | None:
+    """Is there still some? What a parent has said of it since the last count, else what the count tells."""
+    lines, states = [], keep.stock_states(reader.conn, reader.me)
+    for entry in memory.entries(reader.conn, reader.me, "stock", "active"):
+        stock = entry.content
+        if not isinstance(stock, Stock) or not _is_about(query, stock.label):
+            continue
+        state, on = states.get(entry.id, (None, reader.today))
+        if state is not None and on < stock.counted_on:
+            state = None
+        name, days = quote(stock.label), stock.amount // stock.per_day
+        end = date.fromordinal(min(stock.counted_on.toordinal() + days, date.max.toordinal()))
+        if state == 2:
+            text = f"{name} ist seit {reader.day(on)} wieder da, wie viel, weiß ich nicht"
+        elif state == 3:
+            text = f"{name} ist seit {reader.day(on)} aufgebraucht, noch nicht bestellt"
+        else:
+            if end <= reader.today:
+                text = f"{name} ist rechnerisch seit {reader.day(end)} aufgebraucht"
+            else:
+                text = f"{name} reicht rechnerisch bis {reader.day(end)}"
+            if state == 1:
+                text += f", bestellt am {reader.day(on)}"
+            elif end <= reader.today:
+                text += ", noch nicht bestellt"
+        lines.append(f"{text.removesuffix('.')}.")
+    return "\n".join(_cut(lines)) if lines else None
+
+
+def _missing_text(reader: _Reader, query: _Query) -> str | None:
+    """The open steps of what is named. None: nothing here is called so."""
+    steps = [one for one in reader.steps() if _is_about(query, one.about, one.beside)]
+    still = sorted((one for one in steps if one.is_current), key=_by_day)
+    if still:
+        return "\n".join(_cut([_dated(reader, one) for one in still]))
+    is_known = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
+    return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_known else None
 
 
 def _stock_text(reader: _Reader, typed: str, query: _Query, *, counted: bool) -> str | None:
@@ -830,8 +892,19 @@ _WHO: Final = _form(
 _HOW_LONG: Final = _form(rf"wie lange (?:reicht|reichen) (?P<x>.+?){_END}")
 _HOW_MUCH: Final = _form(rf"wie ?viele? (?P<x>.+?) haben wir{_END}")
 _SHOE: Final = _form(rf"welche {chat_facts._SHOE_WORD} hat (?P<x>.+?){_END}")
+_STILL_THERE: Final = _form(
+    r"(?=.*\b(?:noch|genug)\b)(?:haben wir|habe? ich|ist|sind|gibt es|gibts)(?: (?:denn|eigentlich|noch|genug))*"
+    r" (?P<x>(?!was\b|etwas\b).+?)(?: (?:noch|genug|da|(?:ü|ue)brig|im haus|zu ?hause))*"
+)
+_MISSING: Final = _form(
+    r"was (?:fehlt|brauchen wir|ist zu tun|ist noch zu tun|m(?:ü|ue)ssen wir)(?: (?:uns|noch|denn|alles|jetzt))*"
+    r" (?:f(?:ü|ue)rs?|zum|zur|bei|beim) (?P<x>.+?)(?: (?:noch|machen|tun|erledigen))*"
+)
 # In this order: the first one that fits. _AHEAD and _OPEN have no words of their own.
-_FORMS: Final = (_AHEAD, _OPEN, _WITH, _AT, _DAY, _ANYTHING, _MUST, _WHEN, _WHO, _HOW_LONG, _HOW_MUCH, _SHOE)
+_FORMS: Final = (
+    *(_AHEAD, _OPEN, _WITH, _AT, _MISSING, _DAY, _ANYTHING, _MUST, _WHEN, _WHO),
+    *(_HOW_LONG, _HOW_MUCH, _SHOE, _STILL_THERE),
+)
 _IS_PAST: Final = re.compile(r"\b(?:zuletzt|letzte[rnms]?)\b", re.IGNORECASE)
 _IS_END: Final = re.compile(r"\b(?:zu ende|schluss|vorbei)\b", re.IGNORECASE)
 
@@ -915,6 +988,10 @@ def _answer(reader: _Reader, text: str) -> str | None:
         return _when_text(reader, rest, query, is_past=is_past, is_end=_IS_END.search(rest) is not None)
     if form is _WHO:
         return _who_text(reader, rest, query, days)
+    if form is _MISSING:
+        return None if days else _missing_text(reader, query)
+    if form is _STILL_THERE:
+        return None if days else _left_text(reader, query)
     if days or form not in (_HOW_LONG, _HOW_MUCH, _SHOE):
         return None
     return _shoe_text(reader, query) if form is _SHOE else _stock_text(reader, rest, query, counted=form is _HOW_MUCH)

@@ -63,7 +63,8 @@ def _wait(conn: sqlite3.Connection, member_id: int, number: int, what: str | Non
         day = chat_plans._typed_day(read.day, now) if isinstance(read, Day) else GAP
         _refuse_secret(conn, member_id, target, reason, day, now)
     if read is None:
-        raise _No(f"Bis wann? Schreib: {_command(number, reason, GAP)}")
+        # "37 wartet", as the help has it: show all of the form
+        raise _No(f"Bis wann? Schreib: {_command(number, reason or GAP, GAP)}")
     until = _until(read, number, reason, now)
     if not keep.set_wait(conn, member_id, number, until, reason, now):
         raise _No(ENTRY_FAILED_TEXT)

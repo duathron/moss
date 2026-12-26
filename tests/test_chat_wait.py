@@ -226,6 +226,7 @@ def test_when_moss_is_not_sure_about_a_present_the_same_words_again_count(w: Wor
 @pytest.mark.parametrize(
     ("text", "said"),
     [
+        ("", "Bis wann? Schreib: {n} wartet auf …, bis …"),
         ("auf den Handwerker", "Bis wann? Schreib: {n} wartet auf den Handwerker, bis …"),
         ("auf Post, bis irgendwann", "Bis wann? Der Tag muss nach heute liegen. Schreib: {n} wartet auf Post, bis …"),
         ("auf Post, bis 14.1.", "Bis wann? Der Tag muss nach heute liegen. Schreib: {n} wartet auf Post, bis …"),

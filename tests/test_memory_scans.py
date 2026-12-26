@@ -329,6 +329,7 @@ CALLED_BY_CHAT = (
     "chat_back.py",
     "chat_choice.py",
     "chat_over.py",
+    "matching.py",
 )  # `chat.py` calls them inside `confirm.undone_on_error`
 
 

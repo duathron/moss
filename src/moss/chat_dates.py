@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from moss import brain, briefing, chat_facts, chat_known, chat_moved, chat_plans, confirm, keep, matching, memory, parse
+from moss import brain, briefing, chat_facts, chat_known, chat_moved, chat_plans, confirm, keep, matching, memory
 from moss.briefing import Appointment
 from moss.chat_plans import NOTHING_CHANGED, Day, day_words, key
 from moss.cli_text import BACK_HINT, YES_NO_TEXT, quote
@@ -73,6 +73,8 @@ _DAY_OF_MONTH: Final = _form(r"(?:am|vom|zum|auf|de[nm])(?: de[nm])? (\d{1,2})\.
 _WEEK: Final = _form(r"(?:in der )?(?:(diese)|n(?:ä|ae)chste|kommende)[nr]? woche")
 
 
+_TIME: Final = _form(r"(?:(?:um|ab) )?(?P<h>\d{1,2})(?:[:.](?P<m>\d\d))?(?: ?uhr)?")
+
 type Days = tuple[date, ...]
 
 
@@ -114,10 +116,12 @@ def _cut_day(text: str, now: int) -> tuple[list[str], Days]:
     return words, ()
 
 
-def _clock(words: str, now: int) -> time | None:
-    midnight = datetime.combine(_today(now), time(0), TZ)
-    at = parse.parse_when(f"morgen {words}", midnight)
-    return None if isinstance(at, parse.Unclear) else at.time()
+def _clock(words: str) -> time | None:
+    """Only in digits. "halb acht" is seen by `_has_clock` and not read: then the sentence is not ours."""
+    m = _TIME.fullmatch(words)
+    if m is None or int(m["h"]) > 23 or int(m["m"] or 0) > 59:
+        return None
+    return time(int(m["h"]), int(m["m"] or 0))
 
 
 def _new_day(text: str, now: int) -> tuple[Days, time | None] | None:
@@ -128,7 +132,7 @@ def _new_day(text: str, now: int) -> tuple[Days, time | None] | None:
             day, at_words = " ".join(named), " ".join(clock)
             if _has_clock(day) or _has_clock(at_words) != bool(clock):
                 continue
-            days, at = _named(day, now), _clock(at_words, now) if clock else None
+            days, at = _named(day, now), _clock(at_words) if clock else None
             if bool(days) == bool(day) and (at is not None) == bool(clock) and (days or at):
                 return days, at
     return None

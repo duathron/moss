@@ -779,8 +779,8 @@ def _missing_text(reader: _Reader, query: _Query) -> str | None:
     still = sorted((one for one in steps if one.is_current), key=_by_day)
     if still:
         return "\n".join(_cut([_dated(reader, one) for one in still]))
-    is_known = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
-    return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_known else None
+    is_there = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
+    return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_there else None
 
 
 def _stock_text(reader: _Reader, typed: str, query: _Query, *, counted: bool) -> str | None:

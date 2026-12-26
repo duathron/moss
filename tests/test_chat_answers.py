@@ -175,10 +175,10 @@ def test_the_one_who_gets_a_present_cannot_notice(tmp_path: Path, claude: Fake, 
     for has_gift in (False, True):
         folder = tmp_path / str(has_gift)
         folder.mkdir()
-        for conn in family_store(folder):
-            link(conn, "Erika Muster", "Jonas Muster")
-            say, made = Chat(conn), plan("Weihnachten", questions=("Wer geht mit?", "Wer kocht?"))
-            number = running(conn, questions=made.questions, title="Weihnachten") if is_active else add(conn, made)
+        for db in family_store(folder):
+            link(db, "Erika Muster", "Jonas Muster")
+            say, made = Chat(db), plan("Weihnachten", questions=("Wer geht mit?", "Wer kocht?"))
+            number = running(db, questions=made.questions, title="Weihnachten") if is_active else add(db, made)
             old = [new_step(one.text, one.due_on.isoformat()) for one in made.steps]
 
             def reply(sent: Any, gift: bool = has_gift, old: Any = old) -> dict[str, Any]:
@@ -191,10 +191,10 @@ def test_the_one_who_gets_a_present_cannot_notice(tmp_path: Path, claude: Fake, 
             claude.answers.append(reply)
             texts = [say(f"antwort {number}: Zu dritt"), say("fertig"), say(KNOWN)]
             heard.append([*texts, *(say(f"zeig {n}") for n in range(number, number + 9))])
-            others = say(KNOWN, me=M2) + "".join(say(f"zeig {n}", me=M2) for n in open_plans(conn, M2))
+            others = say(KNOWN, me=M2) + "".join(say(f"zeig {n}", me=M2) for n in open_plans(db, M2))
             assert ("Ring holen" in others) is has_gift
-            [(home, _)] = keep.answers(conn, M2).items()  # both may read it, and not beside the present
-            assert not stored(conn, home, M1).private
+            [(home, _)] = keep.answers(db, M2).items()  # both may read it, and not beside the present
+            assert not stored(db, home, M1).private
         chat_plans._states.clear()
     assert heard[0] == heard[1] and any("Zu dritt" in text for text in heard[0][3:])
 
@@ -423,8 +423,7 @@ def test_zeig_names_the_new_day_to_the_one_who_may_know_it(say: Chat) -> None:
     )
     assert say(f"verschiebe {number} auf 20.2.") == f"{refused}\n{line}"
     assert memory.marks(say.conn, M1, "moved") == {number: "2027-02-18"}  # this parent has read it
-    unmark_moved = f"DELETE FROM app_meta WHERE key = 'moved-{M1}-{number}'"
-    say.conn.execute(unmark_moved)
+    say.conn.execute("DELETE FROM app_meta WHERE key = ?", (f"moved-{M1}-{number}",))
     assert line in say(f"zeig {number}") and memory.marks(say.conn, M1, "moved") == {number: "2027-02-18"}
     for text in (f"zeig {number}", f"verschiebe {number} auf 20.2."):
         assert "nimm" not in say(text, me=M2)

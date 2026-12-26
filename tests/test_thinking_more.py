@@ -289,6 +289,13 @@ def test_one_rule_says_what_a_birthday_is(conn: sqlite3.Connection, fake: Fake) 
         judged(conn, fake, CalendarEntry(IDA, None, title))
         assert "Samstag" not in fake.text and "04.02" not in fake.text and "05.02.2027" in fake.text
         conn.execute("DELETE FROM entry WHERE id = ?", (number,))
+    # a step that is the birthday hides its day for the feast too, a step before it does not
+    for text, shows in (("Zu Idas Geburtstag gehen", False), ("Kuchen für Idas Geburtstag backen", True)):
+        steps = (Step(text, IDA, False, "open"),)
+        number = active(conn, plan("Woche", target_on=date(2027, 2, 19), steps=steps))
+        judged(conn, fake, CalendarEntry(IDA, None, "Feier"))
+        assert ("Termin: Feier, Samstag, 06.02.2027" in fake.text) is shows and "fällig am Samstag" not in fake.text
+        conn.execute("DELETE FROM entry WHERE id = ?", (number,))
 
 
 def test_a_step_behind_a_hidden_day_was_meant_before_it(conn: sqlite3.Connection, fake: Fake) -> None:

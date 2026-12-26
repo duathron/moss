@@ -580,6 +580,12 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN.findall("".join(c for c in unicodedata.normalize("NFC", text) if not unicodedata.combining(c)))
 
 
+_ERRAND: Final = re.compile(  # "Kuchen zu Idas Geburtstag backen" is due on another day than the birthday
+    r" (?:(?:ein)?kaufen|besorgen|bestellen|backen|basteln|(?:ein|ver)packen|planen|vorbereiten|schreiben|aussuchen"
+    r"|einladen|ueberlegen|organisieren|reservieren|anfragen|buchen|naehen|malen)\Z"
+)
+
+
 def is_birthday(text: str) -> bool:
     """The one rule for what moss takes for a birthday, whose day is never told exactly: the word itself, or somebody
     gets an age. "Es werden 5 Kuchen gebraucht" is none: what is counted stands right behind the number."""
@@ -1836,12 +1842,16 @@ def _open_sheet(
     answered: Iterable[Entry] = (),
 ) -> _Sheet:
     """The empty request of any run. It knows already which days no text of it may tell: those once hidden in a plan,
-    and those of everything called a birthday, in the calendar or among the plans."""
+    and those of everything called a birthday, in the calendar, among the plans or among their steps."""
     sheet = _Sheet(conn, run, asked_by, _today(now), answered)
-    known: Iterable[CalendarEntry | Known] = [*calendar, *(plan for _, plan in _plans(conn, sheet.viewer, now))]
-    for one in known:
-        if is_birthday(one.title):
-            sheet.hide(one.title, one.day, one.last_day)
+    known: list[tuple[str, date, date | None]] = [(one.title, one.day, one.last_day) for one in calendar]
+    for entry, plan in _plans(conn, sheet.viewer, now):
+        known.append((plan.title, plan.day, plan.last_day))
+        steps = entry.content.steps if isinstance(entry.content, Plan) else ()
+        known += [(step.text, step.due_on, None) for step in steps if not _ERRAND.search(_folded(step.text))]
+    for text, first, last in known:
+        if is_birthday(text):
+            sheet.hide(text, first, last)
     return sheet
 
 

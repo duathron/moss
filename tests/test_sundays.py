@@ -7,7 +7,7 @@ the first Sunday on day 7 and the second one on day 14; who begins on Friday the
 import re
 import runpy
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date, time, timedelta
 from pathlib import Path
 
@@ -22,10 +22,11 @@ from thinking_store import answer as claude_says
 from thinking_store import plan as old_plan
 from thinking_world import step as told_step
 
-from moss import audit, briefing, cli_text, keep, late, memory, pilot, settling, sundays, thinking
+from moss import audit, briefing, cli_text, keep, late, memory, notify, pilot, settling, store, sundays, thinking
 from moss.agenda import Item
 from moss.channel import NotSent
 from moss.memory import Fact, Plan
+from moss.thinking import Connection, Leftover
 
 FIRST = "Bis zu drei kurze Fragen"
 OVERVIEW = "So habe ich euch verstanden"
@@ -577,7 +578,10 @@ def test_the_overview_of_the_second_sunday(home: Home) -> None:
         assert "Bei Geburtstagen seht ihr das verschieden, klärt es kurz." in text
         assert "Haushalt und Tonnen: ihr beide." in text and "Am Sonntag kocht Papa" in text
     assert "Einkauf und Vorräte: meistens du." in anna and "Einkauf und Vorräte: meistens Anna." in jonas
-    assert "Vorschläge am Sonntag: einer." in anna and "Vorschläge am Sonntag: bis zu drei." in jonas
+    assert (
+        "Vorschläge am Sonntag: einer und dazu, was dringend ist." in anna
+        and "Vorschläge am Sonntag: bis zu drei." in jonas
+    )
     assert "um 06:45 Uhr" in anna and "09:00" not in anna and "um 09:00 Uhr" in jonas
     assert "später." in jonas and "wie am Anfang." in anna
     assert "Ferien" in jonas and "Ferien" not in anna
@@ -813,3 +817,122 @@ def test_an_exact_answer_still_counts_after_another_message(fresh: Callable[[], 
     home.go("02-07 18:00", "02-07 19:00")
     home.say("passt", "02-08 08:00")
     assert home.states()["amount"][1] == "open"
+
+
+def test_too_much_is_for_the_question_of_the_sunday_whatever_came_since(fresh: Callable[[], Home]) -> None:
+    def reads(home: Home, number: int) -> None:
+        assert "„Idee 0“" in home.say(f"zeig {number}")
+
+    def agrees(home: Home, number: int) -> None:
+        assert "„Idee 0“" in home.say(f"ja {number}")
+
+    def is_reminded(home: Home, number: int) -> None:
+        home.say("Erinnere mich um 18:30 an den Kuchen")
+        home.say("ja")
+        home.go("02-07 18:30")
+        assert "Kuchen" in texts(home)[-1]
+
+    def has_planned(home: Home, number: int) -> None:
+        home.say(f"ja {number}")
+        assert "Wer macht das?" in home.say(f"ja {number}")
+
+    def is_offered(home: Home, number: int) -> None:
+        home.say("Kopf leeren: Ring, Reise")
+
+    for since in (reads, agrees, is_reminded, has_planned, is_offered):
+        for text, most in (("zu viel", 1), ("Zu wenig", 5), ("das war eher zu viel, danke", 1), ("passt", None)):
+            home = fresh()
+            begin(home, "02-01")
+            ideas(home, 1)
+            home.go("02-07 18:00")
+            number = max(one.id for one in memory.entries(home.conn, M1, "plan", "proposed"))
+            home.now += 60
+            since(home, number)
+            home.now += 60
+            home.say(text)
+            assert setting(home)[0] == most, (since.__name__, text)
+    # the next question is about something else: it comes once more, and nothing is noted for a plan
+    home.say(f"zeig {number}")
+    ask(home, "lead")
+    home.say(f"zeig {number}")
+    assert "zu früh oder zu spät" in home.say("zu viel") and setting(home) == (None, None)
+    assert "zu früh oder zu spät" not in home.say("zu früh") and setting(home) == (None, -1)
+
+
+def test_what_belongs_together_comes_on_sunday_and_the_rest_is_never_lost(
+    fresh: Callable[[], Home], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def outlook(*found: object) -> Callable[..., object]:
+        return lambda self, today, now: found
+
+    rest = (
+        Leftover("Klassenfest", d("04-01"), "limit", None),
+        Leftover("Nestersuche", d("03-27"), "limit", None, "Ostern ist früh."),
+        Leftover("Kette abholen", d("03-20"), "limit", (M1,)),
+    )
+    together = Connection("Zwei Dinge liegen auf einem Tag.", "Wer geht wohin?")
+    line = "Für später habe ich nichts vorbereitet"
+    for restarts in (False, True):
+        home = fresh()
+        home.past_the_first_day(M1, M2)
+        for member in (M1, M2):
+            for topic in AREAS:
+                settling._settle(home.conn, member, topic, 0)
+        with monkeypatch.context() as m:
+            m.setattr(notify.Round, "_outlook", outlook(rest, None, (together,)))
+            home.go("02-07 18:00")
+        for member in (M1, M2):
+            week = next(text for text in texts(home, member) if text.startswith(WEEK))
+            assert "\nZwei Dinge liegen auf einem Tag. Wer geht wohin?" in week and line not in week
+        if restarts:
+            home.restart()
+        monkeypatch.setattr(notify.Round, "_outlook", outlook((), None, ()))  # as after a change in the calendar
+        anna, after = (home.morning(f"02-{day:02}") for day in (8, 9))
+        assert "„Klassenfest“" in anna and "„Nestersuche“, Sa 27.03. (Ostern ist früh)" in anna and "„Kette" in anna
+        assert line not in after and anna.count("?") == 1
+        jonas = "\n".join(texts(home, M2)[-2:])
+        assert "„Klassenfest“" in jonas and "Kette" not in "\n".join(texts(home, M2))
+        assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
+
+
+def test_the_line_for_later_ends_with_its_week_or_its_calendar(home: Home) -> None:
+    keep.set_later(home.conn, M1, d("02-07"), "Etwas")
+    home.go("02-13 05:00")
+    assert keep.later(home.conn, M1, d("02-07")) == "Etwas" and keep.later(home.conn, M2, d("02-07")) == ""
+    home.go("02-14 05:00")
+    assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
+    keep.set_later(home.conn, M1, d("02-14"), "Etwas")
+    store.allow_calendar(home.conn, 1, "c", None)
+    assert store.forget_calendar(home.conn, 1) and keep.later(home.conn, M1, d("02-14")) == ""
+
+
+def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable[[], Home]) -> None:
+    def numbers(text: str) -> set[int]:
+        return {int(one) for one in re.findall(r"(?:^|\s)(\d+) „", text)}
+
+    def days(fixed: bool, *some: str) -> Sequence[memory.Step]:
+        return [step(f"Etwas {day}", due_on=d(day), due_fixed=fixed) for day in some]
+
+    seen = set()
+    for size in (4, 6, 10):
+        home = fresh()
+        home.past_the_first_day(M1)
+        for n in range(size):
+            fixed = days(True, "02-04", "02-06", "02-07", "02-09", "02-12")
+            active(
+                home.conn,
+                plan(f"Plan {n}", target_on=d("02-25"), steps=(*fixed, *days(False, "02-05", "02-10", "02-18"))),
+            )
+        home.go("02-07 18:00")
+        [week] = [text for text in texts(home) if text.startswith(WEEK)]
+        everything = {one.id for e in memory.entries(home.conn, M1, "plan", "active") for one in e.content.steps}  # type: ignore[union-attr]
+        found = set()
+        for block in week.split("\n\n"):
+            left = re.search(r"und (\d+) weitere, alle zeigt: (.*)", block)
+            if left is not None:
+                more = numbers(home.say(left[2])) - numbers(week)
+                assert len(more) >= int(left[1]), left[2]
+                found |= more
+                seen.add(left[2])
+        assert found | numbers(week) >= everything
+    assert seen == {"Was ist offen?", "Was ist überfällig?", "Was steht nächste Woche an?"}

@@ -41,7 +41,6 @@ from moss.briefing import Extra, Line, Part
 from moss.cli_text import GATHERED_TEXT, NOT_TOUCHED_TEXT, quote
 from moss.keep import Done
 from moss.scheduler import TZ
-from moss.sundays import Outlook
 
 log = logging.getLogger(__name__)
 
@@ -177,9 +176,8 @@ def daily(
     now: int,
     *,
     is_asked: bool = False,
-    outlook: Outlook = lambda: ((), None, ()),
 ) -> Extra:
-    """`is_asked`: the briefing has a question already, besides these blocks. `outlook`: see `sundays.after_week`."""
+    """`is_asked`: the briefing has a question already, besides these blocks."""
     blocks = _Blocks()
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
     is_asked |= blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
@@ -190,7 +188,7 @@ def daily(
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
     n = len(blocks.parts)
     is_last = not is_asked and (
-        blocks.read(lambda: sundays.after_week(conn, member_id, today, now, outlook))
+        blocks.read(lambda: sundays.after_week(conn, member_id, today, now))
         or blocks.read(lambda: sundays.about_words(conn, member_id, today, now))
         or blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=False))
     )

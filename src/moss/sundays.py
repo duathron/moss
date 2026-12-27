@@ -14,7 +14,7 @@
 import itertools
 import re
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final, Literal, get_args
@@ -40,7 +40,6 @@ from moss.cli_text import quote
 from moss.memory import Fact, Word
 from moss.scheduler import TZ
 from moss.settling import Before, Reply, Topic, Who
-from moss.thinking import Connection, Leftover
 
 ORDER: Final[tuple[Topic, ...]] = ("amount", "lead", "missing")
 SUNDAYS: Final = range(1, 6)  # the questions on the first one that is not missed, the overview on the next one
@@ -77,7 +76,7 @@ AGAIN_TEXT: Final = (
 )
 
 _NAMED: Final = {
-    1: "nenne ich dir nur einen Vorschlag, von den anderen nur die Zahl",
+    1: "nenne ich dir nur einen Vorschlag und dazu, was dringend ist, von den anderen nur die Zahl",
     3: "nenne ich dir bis zu drei Vorschläge, von den anderen nur die Zahl",
     5: "nenne ich dir bis zu fünf Vorschläge, von den anderen nur die Zahl",
 }
@@ -113,6 +112,10 @@ _STEPS: Final[dict[Topic, dict[int, re.Pattern[str]]]] = {
 _OFFERED: Final = re.compile(
     r"(?:(?:ja|nein|danke|das|es|war|ist|alles|so|eher|viel|etwas) )*(?:passt|gepasst|zu (?:viel|wenig|frueh|spaet))"
     r"(?: (?:so|alles|danke|fuer mich))*"
+)
+# On the evening of the questions nobody means anything else by it, whatever moss has shown or asked since
+_ALONE: Final = re.compile(
+    r"(?:(?:danke|das|es|war|ist|alles|so|eher|viel|etwas) )*zu (?:viel|wenig|frueh|spaet)(?: (?:danke|fuer mich))?"
 )
 _ANSWERS: Final[dict[Topic, dict[int, str]]] = {
     "amount": {-1: "less", 0: "right", 1: "more"},
@@ -167,26 +170,17 @@ def _week_of(conn: sqlite3.Connection, member_id: int, today: date) -> date | No
     return day if day is not None and settling.sunday_of(today) <= day <= today else None
 
 
-# Titles without a plan, why something is missing, and what belongs together (`notify.Round`).
-Outlook = Callable[[], tuple[Sequence[Leftover], object, Sequence[Connection]]]
-
-
-def after_week(conn: sqlite3.Connection, member_id: int, today: date, now: int, outlook: Outlook) -> Part | None:
-    """Once a week, on the first morning that has no other question: what was useful, and above it what the weekly
-    briefing had no room for. `nützlich` counts for the week of that briefing (`chat_family`)."""
+def after_week(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """Once a week, on the first morning that has no other question: what was useful, and above it the line that the
+    weekly briefing has left for it. `nützlich` counts for the week of that briefing (`chat_family`)."""
     day, sunday = _week_of(conn, member_id, today), settling.sunday_of(today)
     if day is None or day == today or memory.noted(conn, member_id, "weekly", 0, sunday):
         return None
-    rest, _, connections = outlook()
-    found = (
-        *briefing.connection_lines(connections),
-        briefing.later_text(member_id, rest, sunday, today),
-        _figures(conn, now, sunday),
-        briefing.USEFUL_TEXT,
-    )
+    found = keep.later(conn, member_id, sunday), _figures(conn, now, sunday), briefing.USEFUL_TEXT
 
     def sent(shown: tuple[int, ...]) -> None:
         memory.claim_notice(conn, member_id, "weekly", 0, sunday, counts=False, now=now)
+        keep.clear_later(conn, member_id)
 
     return Part(None, tuple(Line(text) for text in found if text), sends=True, sent=sent)
 
@@ -295,11 +289,16 @@ def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: 
     """`settling.take`, with the questions of a Sunday and the commands of this file before it."""
     text = " ".join(chat_plans._words(typed))
     is_command = missed(typed) is not None or any(form.match(text) for form in (_OVERVIEW, _TURNED, _SETTING))
+    is_alone = _ALONE.fullmatch(text) is not None and "?" not in typed
     if was.evening in _STEPS and not is_command:  # only the words that the question has offered, nothing around them
-        step = _step(was.evening, typed) if _OFFERED.fullmatch(text) else None
+        may_count = is_alone or (not was.has_other and _OFFERED.fullmatch(text) is not None)
+        step = _step(was.evening, typed) if may_count else None
         if step is not None:
             with memory._transaction(conn):
                 return _take(conn, member_id, was.evening, step, now)
+    open_one = was.evening or was.topic
+    if is_alone and open_one in _STEPS and _step(open_one, typed) is None:  # "zu viel" to "zu früh oder zu spät?"
+        return Reply(settling._again(conn, member_id, open_one, now))
     if was.topic not in ORDER and not is_command:
         return settling.take(conn, member_id, typed, now, was)
     with memory._transaction(conn):
@@ -645,7 +644,7 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         lines += ["", "Für euch beide:", *shared]
     morning = scheduler.morning_on(conn, member_id, today + timedelta(days=1))
     amount, lead = agenda.most_new(conn, member_id), _own_lead(conn, member_id)
-    full = {1: "einer", 3: "bis zu drei", 5: "bis zu fünf"}[amount]
+    full = {1: "einer und dazu, was dringend ist", 3: "bis zu drei", 5: "bis zu fünf"}[amount]
     lines += [
         "",
         "Nur für dich:",

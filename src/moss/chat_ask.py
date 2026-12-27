@@ -581,8 +581,8 @@ def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
     return text + (f", {thing.extra}" if thing.extra else "")
 
 
-def _days_text(reader: _Reader, days: Days, query: _Query | None) -> str:
-    """Appointments and the like in the line of their day, every step in a line of its own."""
+def _days_text(reader: _Reader, days: Days, query: _Query | None, *, is_whole: bool = False) -> str:
+    """Appointments and the like in the line of their day, every step in a line of its own. `is_whole`: uncut."""
     first, last = days
     placed: dict[date, list[_Thing]] = {}
     for thing in reader.on_days(first, last):
@@ -614,7 +614,7 @@ def _days_text(reader: _Reader, days: Days, query: _Query | None) -> str:
         said = [text]
     else:
         head = [] if first == last else [f"{reader.day(first)} bis {reader.day(last)}:"]
-        most = MOST_LINES - len(head)
+        most = len(lines) if is_whole else MOST_LINES - len(head)
         more = sum(n for n, _ in lines[most:])
         said = [*head, *(text for _, text in lines[:most]), MORE_TEXT.format(n=more) if more else NO_MORE_TEXT]
     return "\n".join([*said, *reader.calendar(days)])
@@ -719,11 +719,10 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
 
 
 def _open_text(reader: _Reader, *, overdue: bool) -> str:
+    """All of them: a briefing that has left some out says so."""
     steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
     steps = [one for one in steps if not overdue or one.first < reader.today]
-    return "\n".join(
-        _cut([_dated(reader, one) for one in steps]) or [NOTHING_OVERDUE_TEXT if overdue else NOTHING_OPEN_TEXT]
-    )
+    return "\n".join([_dated(reader, one) for one in steps] or [NOTHING_OVERDUE_TEXT if overdue else NOTHING_OPEN_TEXT])
 
 
 def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
@@ -921,6 +920,7 @@ _FORMS: Final = (
     *(_AHEAD, _OPEN, _WITH, _AT, _MISSING, _DAY, _ANYTHING, _MUST, _WHEN, _WHO),
     *(_HOW_LONG, _HOW_MUCH, _SHOE, _STILL_THERE),
 )
+_WEEKS: Final = re.compile(r"\bwochen?\b", re.IGNORECASE)
 _IS_PAST: Final = re.compile(r"\b(?:zuletzt|letzte[rnms]?)\b", re.IGNORECASE)
 _IS_END: Final = re.compile(r"\b(?:zu ende|schluss|vorbei)\b", re.IGNORECASE)
 
@@ -991,7 +991,9 @@ def _answer(reader: _Reader, text: str) -> str | None:
     if form in (_WITH, _AT, _DAY, _ANYTHING, _MUST) and days:
         if query is not None and len(query.words) > 1 and _is_odd(reader, query, strict=True):
             return None
-        return "\n".join(_days_text(reader, one, query) for one in days)
+        # a briefing that has left something out says that the question about these weeks shows everything
+        is_whole = query is None and _WEEKS.search(m["x"]) is not None
+        return "\n".join(_days_text(reader, one, query, is_whole=is_whole) for one in days)
     if query is None:
         return None
     if form in (_WITH, _AT):

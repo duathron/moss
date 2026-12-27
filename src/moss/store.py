@@ -566,6 +566,13 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
   PRIMARY KEY (week, what)
 ) STRICT""",
     ),
+    (  # part W9-6: what has no plan yet, as this parent reads it on a morning after the week that went out for `sunday`
+        f"""CREATE TABLE week_later (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  sunday TEXT NOT NULL CHECK ({_is_day("sunday")}),
+  text TEXT NOT NULL CHECK (length(text) > 0)
+) STRICT""",
+    ),
 )
 
 
@@ -1013,6 +1020,7 @@ def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:
     with _writing(conn):
         if conn.execute("DELETE FROM calendar WHERE id = ?", (number,)).rowcount == 0:
             return False
+        conn.execute("DELETE FROM week_later")  # it may name an appointment of this calendar
         _forget_told(conn)
         _mark_scrub(conn)
     scrub(conn)

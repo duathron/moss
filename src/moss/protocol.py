@@ -93,7 +93,8 @@ NO_TEXT_LEFT_TEXT: Final = (
 WITHOUT_TEXT: Final = "nicht verstanden, ohne Text"
 ALREADY_TEXT: Final = "Nummer {n} ist schon gemeldet."
 QUESTION_TEXT: Final = (
-    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet:\n{entry}\nSoll ich "
+    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du den Satz später als "
+    "Gedanken aufhebst:\n{entry}\nSoll ich "
     "Nummer {n} melden? Antworte ja oder nein."
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
@@ -483,6 +484,9 @@ def _filtered(
     if is_for_one[1]:
         return None
     people = after.people
+    # a word that a parent has called a name may be one of moss's own as well: in the file it is a name
+    called = {key for word in memory.called_names(conn) for key in chat_plans._words(word)}
+    not_own = people | called | {f"{key}s" for key in called}
     if _tells(both, _recent(member_id, now), people):
         return None
     if not heard.is_unread and _THOUGHTS.search(folded[1]):
@@ -500,8 +504,8 @@ def _filtered(
         for text, is_fixed in pieces
         for part in (
             ((text, True),)
-            if is_fixed and (text in _SHOWN or people.isdisjoint(chat_plans._words(text)))
-            else _own_and_others(text, people)
+            if is_fixed and (text in _SHOWN or not_own.isdisjoint(chat_plans._words(text)))
+            else _own_and_others(text, not_own)
         )
         if part[0]
     ]

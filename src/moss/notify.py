@@ -173,6 +173,7 @@ class Round:
             memory.clear_gathered(self._conn, now - confirm.TTL_SECONDS)
         with _caught("end of what is kept for a day"):
             memory.clear_passing(self._conn, now)
+            keep.end_later(self._conn, settling.sunday_of(datetime.fromtimestamp(now, TZ).date()))
         with _caught("end of the pilot"):
             pilot.end(self._conn, now)
         with _caught("end of what the protocol keeps"):
@@ -519,16 +520,7 @@ class Round:
                 question = visits.question(self._conn, member, since, int(at.timestamp()))
                 is_asked = True
             unread = briefing.calendar_text(self._conn, member, at)
-            now = int(at.timestamp())
-            extra = more.daily(
-                self._conn,
-                member,
-                today,
-                last,
-                now,
-                is_asked=bool(question),
-                outlook=lambda: self._outlook(today, now),
-            )
+            extra = more.daily(self._conn, member, today, last, int(at.timestamp()), is_asked=bool(question))
             text = briefing.daily_text(
                 self._conn,
                 member,
@@ -574,8 +566,11 @@ class Round:
         if last is None:  # the very first one is caught up too, if it does not get out today
             self._mark(key, today - timedelta(days=1))
 
+        later = ""
+
         def over() -> None:
             self._mark(key, today)
+            keep.set_later(self._conn, member, settling.sunday_of(today), later)
             self._pass_due = True
 
         try:
@@ -583,7 +578,8 @@ class Round:
             items = self._week_items(member, today, asked)
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
-            rest, gap, _ = self._outlook(today, int(at.timestamp()))
+            rest, gap, connections = self._outlook(today, int(at.timestamp()))
+            later = briefing.later_text(self._conn, member, rest, settling.sunday_of(today))
             unread = briefing.calendar_text(self._conn, member, at)
             extra = more.weekly(self._conn, member, today, int(at.timestamp()))
             text = briefing.weekly_text(
@@ -593,6 +589,7 @@ class Round:
                 today,
                 appointments=dates,
                 rest=rest,
+                connections=connections,
                 gap=gap,
                 unread=unread,
                 extra=extra.blocks,
@@ -766,8 +763,7 @@ class Round:
     def _outlook(
         self, today: date, now: int
     ) -> tuple[tuple[Leftover, ...], briefing.Gap | None, tuple[Connection, ...]]:
-        """Titles without a plan and why something is missing, for the weekly briefing. What belongs together is for the
-        morning after it."""
+        """Titles without a plan, why something is missing and what belongs together, for the weekly briefing."""
         with _caught("result of the outlook"):
             ahead = self._lookahead
             if ahead is None or not scheduler.is_of_this_week(ahead.day, today):

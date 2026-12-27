@@ -693,3 +693,15 @@ def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:
         assert "UNBEKANNT" not in on.noted(text)[3], text
     note = on.noted("Kuchen für Mika backen am 20.2. und Dattelpalme gießen")
     assert "Mika" not in f"{note[2]}{note[3]}"
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["Schick", "Kind", "Mensch", "Gut", "Morgen", "Voller", "Kurzes", "Rückgängig", "Papiermüll", "Sonntag"],
+)
+def test_a_word_of_moss_that_a_parent_calls_a_name_is_one_in_the_file(on: Desk, word: str) -> None:
+    number = memory.propose(on.conn, memory.Word(word), created_by=None, private=False, health=False, now=on.now)
+    said = on.say(f"nein {number}")
+    assert f"Unser Tier heißt {word}" in said  # null control: moss itself says it
+    reply = on.notes()[-1][3]
+    assert reply is not None and "Unser Tier heißt PERSON_" in reply and word not in reply

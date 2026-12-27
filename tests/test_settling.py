@@ -156,7 +156,8 @@ def test_a_store_of_version_14_keeps_every_row_also_after_a_break(
                 store.open_store(path)
             m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:14])
             assert everything() == before
-    assert everything() == before | {name: [] for name in NEW_TABLES}  # so nobody has begun
+    # so nobody has begun, and no week has left anything
+    assert everything() == before | {name: [] for name in (*NEW_TABLES, "week_later")}
 
 
 NEW_15 = store.MIGRATIONS[14]

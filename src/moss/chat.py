@@ -692,15 +692,22 @@ def _new_text(
 def _where_it_belongs(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn
 ) -> tuple[str, str | None] | None:
-    """The yes or no to "Gehört das zu 32?", if that was the answer right before. After a no it may be a thought."""
+    """The yes or no to "Gehört das zu 32?", or the number out of several, if that was the answer right before. After a
+    no it may be a thought."""
     asked, said = chat_plans.asked_where(member_id, now), confirm.read_answer(text)
-    if asked is None or said is None:
+    if asked is None:
         return None
-    number, message, at = asked
+    numbers, message, at = asked
+    picked = chat_choice.one_of(text, len(numbers)) if len(numbers) > 1 else None
+    if said is None and picked is None:
+        return None
     last = receipt.last_text(conn, member_id, now, turn.knew, unasked=True)
-    if said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
+    if said is not None and said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
         return None  # an "ok" right after a reminder is for that one
-    if said.yes:
+    if picked == "which":
+        return chat_plans.ask_which_one(member_id, numbers, message, now), None
+    if picked or (picked is None and said is not None and said.yes):
+        number = numbers[picked[0] - 1 if picked else 0]
         with confirm.undone_on_error(conn, member_id):
             return chat_plans.answer_to(conn, member_id, number, message, now), None
     offered = _safely(conn, member_id, partial(chat_over.offer, conn, member_id, message, now, "asked"), None)

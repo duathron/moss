@@ -296,12 +296,23 @@ def test_w9_8_a_running_plan_keeps_no_kind_word_and_no_question_as_an_answer(
         assert family.say("Zu Hause").startswith("Notiert für „Laternenfest“")  # and the talk goes on
 
 
-def test_51_a_name_both_can_read_is_not_asked_about_twice(make: Make) -> None:
+def test_51_a_name_both_can_read_is_not_asked_about(make: Make) -> None:
     family = make()
-    family.say("spielt emil gern halma?", UNCLEAR, NO_MATCH)
+    for who in (M1, M2):
+        assert "kenne ich nicht" not in family.say("spielt emil gern halma?", UNCLEAR, NO_MATCH, me=who)
+    told = []  # and whether the other parent has privately called it a name makes no difference
+    for is_called in (True, False):
+        family = make()
+        if is_called:
+            family.say("spielt quimbel gern halma?", UNCLEAR, NO_MATCH)
+            assert "behandle ich als Namen" in family.say("nein")
+        active(family.conn, plan("Ausflug mit Quimbel", target_on=date(2027, 1, 30)))
+        told.append(family.say("spielt quimbel gern halma?", UNCLEAR, NO_MATCH, me=M2))
+    assert told[0] == told[1] and "kenne ich nicht" not in told[0]
+    family = make()
+    family.say("spielt quimbel gern halma?", UNCLEAR, NO_MATCH)
     said = family.say("nein")
-    assert "Unsere Freundin heißt …" in said and said.endswith("Unser Tier heißt emil")
-    assert "kenne ich nicht" not in family.say("spielt emil gern halma?", UNCLEAR, NO_MATCH, me=M2)
+    assert "Unsere Freundin heißt …" in said and said.endswith("Unser Tier heißt quimbel")
     # null controls: a word that only Anna's calendar has, and one that nobody can read anywhere, are asked about
     for word in ("schnurbel", "quimbel", "wuppdi", "zwackel"):
         family = make()

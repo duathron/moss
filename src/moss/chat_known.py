@@ -270,13 +270,10 @@ def is_shown(conn: sqlite3.Connection, member_id: int, typed: str) -> bool:
 
 
 def names_both_read(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> frozenset[str]:
-    """The words of this text that a parent has called a name and that stand in something both parents see: an
-    appointment, a plan or a thought. Nobody has to be asked about them again. Every other word goes through the
-    question as before: without it this parent could tell what the other one keeps private."""
-    called = {leakcheck.fold(word) for word in memory.called_names(conn)}
-    typed = {word for word in re.findall(r"[^\W\d_]+", text) if leakcheck.fold(word) in called}
-    if not typed:
-        return frozenset()
+    """The words of this text that stand in something both parents see: an appointment, a plan or a thought. Nobody is
+    asked about them. Whether the other parent has called one a name does not count: this parent could tell. Every other
+    word goes through the question as before."""
+    typed = {*re.findall(r"[^\W\d_]+", text)}
     today = datetime.fromtimestamp(now, TZ).date()
     span = timedelta(days=SEEN_DAYS)
     shared = [one.title for one in briefing.shared_appointments(conn, today - span, today + span)]

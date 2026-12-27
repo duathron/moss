@@ -196,6 +196,11 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
             "wir brauchen noch luftballons und girlanden",
         ),
         ("girlanden für mikas geburtstag besorgen", "girlanden besorgen"),
+        ("wir brauchen für mikas geburtstag noch pokemonkarten", "wir brauchen noch pokemonkarten"),
+        (
+            "wir brauchen für mikas geburtstag noch saft für alle, 8 kinder, sie kommen hungrig",
+            "wir brauchen noch saft für alle, 8 kinder, sie kommen hungrig",
+        ),
         ("wir brauchen noch ein geschenk für mikas geburtstag", "wir brauchen noch ein geschenk für mikas geburtstag"),
     ):
         h = two()
@@ -203,6 +208,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         assert proposals(h)[0].content.title == f"Ergänzung: {PARTY}"  # type: ignore[union-attr]
         assert proposals(h)[0].content.steps[0].due_on < day(3, 13)  # type: ignore[union-attr]
         assert after_yes(h) == [need], text
+    assert hears(h := two(), text := "geschenk für mika besorgen") and after_yes(h) == [text]
     h = two()  # a place is no plan
     assert "Ergänzung" not in hears(h, text := "ben braucht neue hausschuhe für die kita") and after_yes(h) == [text]
     said = hears(h := two(), "wir brauchen für mikas geburtstag nächstes jahr eine halle")
@@ -216,6 +222,16 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         "ich brauche noch eine kette für die party",
         "wir brauchen noch eine torte für das grillfest, das ist ja auch sein geburtstag",
         "wir brauchen noch eine torte für das grillfest, er hat ja geburtstag",
+        # the other parent without a name
+        "wir brauchen für mikas geburtstag noch blumen für annchen",
+        "wir brauchen für mikas geburtstag noch blumen für meine süße",
+        "wir brauchen für mikas geburtstag noch blumen für die königin",
+        "wir brauchen für mikas geburtstag noch einen ring, ich mache ihr einen antrag",
+        "wir brauchen für mikas geburtstag noch eine kette, sie liebt silber",
+        "wir brauchen für mikas geburtstag noch sekt, und sie bringen wir zum staunen",
+        "wir brauchen für mikas geburtstag noch sekt, wir kommen sie holen",
+        "wir brauchen für mikas geburtstag noch eine kette, schnecki liebt silber",
+        "wir brauchen noch ein geschenk für mika, sie bekommt eine kette",
     ):
         h = two()
         hears(h, text)
@@ -242,6 +258,12 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         ("Geburtstag", "geschenk fehlt noch", False),
         ("Geburtstag von Lina", "geschenk für jonas fehlt noch", False),
         ("Geburtstag von Lina", "geschenk für ihn fehlt noch", False),
+        (PARTY, "geschenk für mika ist da, 8 kinder, sie kommen um 15 uhr", True),
+        (PARTY, "überraschung für annchen: kette", False),
+        (PARTY, "meine süße kriegt auch ein geschenk", False),
+        (PARTY, "geschenk für die beste ist eine kette", False),
+        (PARTY, "geschenk für annchen ist eine kette", False),
+        (PARTY, "sie kriegt auch ein geschenk", False),
     ):
         h = home()
         said = Talk(h).say(f"antwort {h.plan(title, day(3, 21), step('Karte schreiben', day(3, 18)))}: {text}")
@@ -279,7 +301,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         ("paul kommt doch nicht, sind jetzt 7 kinder", (), True),
         ("oma hilde kommt am 20. auch", (other,), True),
         ("8 kinder, bei uns daheim, 15 bis 18 uhr", (), True),
-        ("paul kommt doch nicht, sind jetzt 7 kinder", (other,), False),  # it may be the zoo
+        ("paul kommt doch nicht, sind jetzt 7 kinder", (other,), True),  # a feast comes before the zoo
         ("oma hilde kommt am 27. auch", (), False),
         ("das paket kommt doch nicht", (), False),
         ("unsere 2 kinder schlafen endlich", (), False),
@@ -296,6 +318,38 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         assert (where in said) is is_asked and chat_plans._answers(ANNA) == {}, (text, said)
         if is_asked:
             assert "Notiert für „Feier von Mika“" in Talk(h).say("ja"), text
+
+    def feasts(*titles: str, first: int = 20) -> Home:
+        steps = (step("Ort klären", day(2, 10)),)
+        return party(*(Plan(title, "occasion", "Feier", day(2, first + n), None, True, "person", steps,
+                            questions=("Wer kommt?",)) for n, title in enumerate(titles, 1)))  # fmt: skip
+
+    news = "paul kommt doch nicht, sind jetzt 7 kinder"
+    for answer, noted in (
+        ("1", "„Feier von Mika“"), ("die zweite", "„Kitafest“"), ("2.", "„Kitafest“"),
+        ("keins", None), ("nein", None), ("ja", "which"), ("1 und 2", "which"), ("3", "which"),
+    ):  # fmt: skip
+        t = Talk(h := feasts("Kitafest", "Zoo"), UNCLEAR, new)
+        said, changed = t.heard(news)
+        assert said.endswith("Wozu gehört das?\n1 „Feier von Mika“, Sa 20.02.\n2 „Kitafest“, So 21.02.\n"
+                             "Antworte zum Beispiel 1 oder keins.") and changed == [], said  # fmt: skip
+        said = t.say(answer)
+        if noted == "which":
+            assert said == chat_plans.WHICH_ONE_TEXT and chat_plans._answers(ANNA) == {}, (answer, said)
+            said, noted = t.say("2"), "„Kitafest“"
+        if noted is None:
+            assert "Gut, dann nicht." in said and chat_plans._answers(ANNA) == {}, (answer, said)
+        else:
+            assert said.startswith(f"Notiert für {noted}: „{news[:30]}") and len(chat_plans._answers(ANNA)) == 1, said
+    t = Talk(feasts("Kitafest"), UNCLEAR, new)  # only the very next message answers it
+    assert "Wozu" in t.say(news) and t.say("danke") and "Notiert" not in t.say("1")
+    four = ("Kitafest", "Grillparty", "Omas Geburtstag")
+    assert "4 „Omas Geburtstag“" in hears(feasts(*four), news)
+    assert "Wozu" not in hears(h := feasts(*four, "Taufe"), news) and chat_plans._answers(ANNA) == {}
+    # what may be a surprise is not among them
+    assert where in hears(feasts("Party zum 40."), news)
+    (h := party(hidden=True)).put(other)  # no feast that both read: then the others
+    assert "„Zoo“? Antworte ja oder nein." in hears(h, news)
     round_one = Plan("Party zum 40.", "occasion", "Party", day(2, 20), None, True, "person",
                      (step("Ort klären", day(2, 10)),), questions=("Wie viele kommen?",))  # fmt: skip
     (h := home()).put(round_one)  # after the yes both would read what may be a surprise

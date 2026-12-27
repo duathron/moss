@@ -236,9 +236,8 @@ def test_what_is_only_about_today_is_no_thought(live: Live) -> None:
         *(
             "wir backen heute und am Freitag Kuchen",
             "heute Schornsteinfeger anrufen",
-            "Mika braucht heute neue Gummistiefel",
         ),
-        *("Milch, Brot, Butter", "Mika braucht neue Gummistiefel", "im Mai heiratet meine Schwester"),
+        *("Milch, Brot, Butter", "im Mai heiratet meine Schwester"),
         "heute hat Mika die Mütze in der Kita vergessen",
         "Elternbeitrag wird im März teurer",  # a noun of `extra.txt`
     ):

@@ -192,7 +192,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
     ),
     "done, reminder that has gone out": (
         ("Schuhe gekauft", ["Schuhe: done"], "Erledigt: „Schuhe für Mika kaufen“."),
-        ("Schuhe umgetauscht", [], "Antworte 1, 2 oder beide."),
+        ("Schuhe umgetauscht", [], "Antworte 1, 2, beide oder keins."),
     ),
     "done, rhythm": (
         ("Müll ist draußen", ["did: 02-03"], "Mi 03.02."),

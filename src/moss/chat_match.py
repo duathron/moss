@@ -76,6 +76,11 @@ ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
 THEN_ONCE_MORE_TEXT: Final = "Das schreib mir bitte danach noch einmal allein: {pieces}"  # below a question
 NOT_READ_TEXT: Final = "Einen Teil habe ich nicht verstanden. Schreib ihn mir bitte danach noch einmal allein."
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
+NOTHING_TEXT: Final = "Dazu steht bei mir nichts, also ist auch nichts offen."
+NOT_HERE_TEXT: Final = "Dazu steht bei mir nichts. Ich habe nichts geändert."
+NOT_SURE_TEXT: Final = (
+    "Das kann ich nicht zuordnen. Schreib bitte ein Wort mehr oder die Nummer dazu. Alle Nummern zeigt: zeig."
+)
 CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
 
 type Form = Literal["done", "got", "ordered", "there", "used", "asked", "later", "take", "give", "drop", "over"]
@@ -686,7 +691,7 @@ class _Desk:
         if any(len(one.hit.left) > 1 for one in found):
             return None  # too much of the sentence is about something else
         told = [one for one in found if one.hit.told]
-        if len(told) == 1:
+        if len(told) == 1 and (told[0].is_clean or not any(one.is_clean for one in found)):
             found = told
         if len(found) > 1:
             return self._several(piece, [one.things[0] for one in found])
@@ -1302,7 +1307,7 @@ def _list(heading: str, pairs: Sequence[tuple[_Thing, Option]], today: date) -> 
         elif thing.kind == "rhythm":
             beside = f" ({day_words(thing.day, today)})"
         lines.append(f"{n} {quote(thing.text)}{beside}")
-    how = "Antworte 1, 2 oder beide." if len(pairs) == 2 else "Antworte zum Beispiel 1, alle oder keins."
+    how = "Antworte 1, 2, beide oder keins." if len(pairs) == 2 else "Antworte zum Beispiel 1, alle oder keins."
     return "\n".join([heading, *lines, how])
 
 
@@ -1320,18 +1325,29 @@ _CUT: Final = re.compile(r"\s*(?:[,;+&]|(?<!\d)\.\s|\b(?:und|aber)\b)\s*", re.IG
 _MOST_PIECES: Final = 6
 
 
+def _is_amount(part: str) -> bool:
+    """Only a number and what is counted: "48 dosen", "noch 3 kg"."""
+    said = {*_keys(part)} - chat_facts._FILLERS
+    numbers = {word for word in said if word.isdecimal() or word in parse._NUMBER_OF}
+    return bool(numbers) and bool(said - numbers) and said - numbers <= chat_facts._UNITS | {"euro"}
+
+
 def _pieces(desk: _Desk, text: str) -> list[_Piece]:
-    """The matters of a message. "Hose und Jacke kaufen" is one if one stored thing is about both."""
+    """The matters of a message. "Hose und Jacke kaufen" is one if one stored thing is about both. An amount belongs to
+    the part before it and is never one of its own."""
     whole = _read(text, desk.now, desk.other_keys)
     cut = [part for part in _CUT.split(text.strip(" .!")) if part and _keys(part)]
     is_one = whole.no is None and any(one.is_clean for one in desk.look(whole, desk.open_things))
+    if cut and all(map(_is_amount, cut)):
+        return []
     if len(cut) < 2 or is_one:
         return [whole]
     if len(cut) > _MOST_PIECES:
         return []
     pieces: list[_Piece] = []
+    amounts = [n for n, part in enumerate(cut) if _is_amount(part)]
     for n, part in enumerate(cut):  # "Kostüm und Kuchen sind fertig": the first has its verb behind the second
-        if _names_only(desk, part):
+        if n not in amounts and _names_only(desk, part):
             around = [*cut[n + 1 :], *reversed(cut[:n])]
             part = f"{part} {next((_verbs(desk, one) for one in around if not _names_only(desk, one)), '')}"
         piece = _read(part, desk.now, desk.other_keys)
@@ -1341,7 +1357,13 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
     kept: list[_Piece] = []
     lost: list[_Piece] = []
     in_doubt = False
-    for piece in pieces:
+    for n, piece in enumerate(pieces):
+        if n in amounts:  # it may be only a part of it: then moss asks
+            if kept:
+                kept[-1] = replace(kept[-1], is_loose=True)
+            else:
+                in_doubt = True
+            continue
         said = matching.read(piece.rest, desk.people)
         is_own = bool(said.things or (said.people and (said.doings or said.done)))
         if is_own and kept and piece.no != "other" and not desk.look(piece, desk.open_things):
@@ -1624,6 +1646,23 @@ def _short(desk: _Desk, text: str) -> _Short | None:
     if words & {*desk.other_keys} and words - {*desk.other_keys} <= _AROUND_GIVE and desk.other is not None:
         return _Short("give")
     return None
+
+
+_BARE_HAVE: Final = re.compile(r"(?:(?:ja|ok|okay) )?(?:das )?(?:hab|habe|haben) (?:ich|wir)")
+
+
+def _have(desk: _Desk, text: str) -> _Short | None:
+    """ "hab ich", "haben wir": done, but only right after one reminder. After anything else it can mean much."""
+    if "?" in text or _BARE_HAVE.fullmatch(" ".join(_keys(_one_form(text)))) is None:
+        return None
+    last = receipt.last_text(desk.conn, desk.me, desk.now)
+    if last is None or not last.is_alarm:
+        return None
+    rang = [one for one in _waiting(desk, last) if one.kind == "alarm"]
+    it = [one for one in rang if one.number == last.number]
+    if not it or any(one.due_at == it[0].due_at for one in rang if one != it[0]):
+        return None  # settled already, or two of them came at once
+    return _Short("done")
 
 
 def _waiting(desk: _Desk, last: receipt.LastText | None) -> list[_Thing]:
@@ -2061,7 +2100,7 @@ def claim(
     if (said := _open_again(desk, text) or _remind_other(desk, text)) is not None:
         return said
     in_talk = chat_plans.in_talk(member_id, now)
-    if (short := _short(desk, text)) is not None:
+    if (short := _short(desk, text) or _have(desk, text)) is not None:
         if in_talk or chat_plans.takes_ok(member_id, now, lambda at: True) or chat_facts.asked_at(conn, member_id, now):
             return None
         last = receipt.last_text(conn, member_id, now)
@@ -2138,18 +2177,99 @@ def unclear(
     now: int,
     engine: brain.Engine | None,
     understood: brain.Understanding,
-) -> str | None:
+) -> str | Unfound | None:
     """After the run "verstehen": for one of the four intents that `handle` left alone, and for what nobody
     understood. Claude gets the message once more, beside what is open for this parent, and says what it is about.
 
-    None if that helps nothing: then the parent gets the same answer as without it. Nothing changes without a yes.
+    `Unfound` if Claude has answered and it is about nothing of that: then nobody searches by the words any more. None
+    if no second look was possible: then the parent gets the same answer as without it. Nothing changes without a yes.
     """
     looked = None if engine is None else look_again(conn, member_id, text, now, engine, understood)
     if looked is None:
         return None
     found, things = looked
     desk = _Desk(conn, member_id, int(found.now.timestamp()))
-    return _asked_about(desk, text, [(part, [things[place] for place in part.places]) for part in found.parts])
+    parts = [(part, [things[place] for place in part.places]) for part in found.parts]
+    parts = [(replace(part, art="neu"), ()) if _is_new(desk, part, some) else (part, some) for part, some in parts]
+    said = _asked_about(desk, text, parts)
+    if said is not None:
+        return said
+    new = tuple(part.text for part, _ in parts if part.art == "neu" and part.text)
+    is_small_talk = all(part.art == "nichts" for part, _ in parts)
+    return Unfound(_about(desk, text, understood.intent), new, is_small_talk)
+
+
+@dataclass(frozen=True, repr=False)
+class Unfound:
+    """Claude has answered, and nothing stored is meant. `about`: a report, a change, or neither. `new`: what Claude
+    takes for new, in the parent's own words; empty if Claude does not know."""
+
+    about: Literal["report", "change", "other"]
+    new: tuple[str, ...]
+    is_small_talk: bool = False
+
+
+def _about(desk: _Desk, text: str, intent: str | None) -> Literal["report", "change", "other"]:
+    piece = _read(text, desk.now, desk.other_keys)
+    is_said = piece.no is None and piece.form in _REPORTS and bool(matching.read(piece.rest, desk.people).things)
+    is_said = is_said and (_is_done(text) or bool({*_keys(text)} & _set("ist sind hab habe haben hat")))
+    if "?" in text or {*_keys(text)} & _DENIALS:
+        is_report = False
+    else:
+        is_report = intent == "erledigt" or (intent == "unklar" and is_said)
+    return "report" if is_report else "change" if intent in _BY_INTENT and intent != "erledigt" else "other"
+
+
+def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_new: bool) -> str:
+    """The honest answer to something done that moss does not know. A thought of the writer that it clearly ends may go
+    after a yes. The thoughts are compared here and nowhere else, and only the own ones."""
+    desk = _Desk(conn, member_id, now)
+    pieces = [piece for piece in _pieces(desk, text) if not piece.is_lost]
+    mine = [one for one in keep.thoughts(conn, member_id) if one.is_own]
+    found = {}
+    for piece in pieces:
+        said = matching.read(piece.rest, desk.people)
+        for hit in matching.pick(matching.look(said, [matching.Candidate(one.text) for one in mine])):
+            if hit.where == "text" and not hit.left and not hit.left_people and len(hit._literal) == len(said.things):
+                found[mine[hit.place].number] = mine[hit.place]
+    if len(found) == 1:
+        [one] = found.values()
+        gone = memory.Gone("thought", one.number, one.state, one.month)
+        if confirm.gather(conn, member_id, memory.Gathered("forget", gone), now):
+            chat_plans.end_talk(member_id)
+            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? Dann vergesse ich ihn. {YES_NO}"
+    if found:
+        numbers = " und ".join(f"{number} {quote(one.text)}" for number, one in found.items())
+        return f"Dazu passen deine Gedanken {numbers}. Ist einer davon erledigt, schreib Vergiss und seine Nummer."
+    hits = [one.hit for piece in pieces for one in desk.look(piece, desk.open_things)]
+    # it would be untrue: something stands there that may be meant, and Claude may not have seen it
+    is_doubtful = any((not one.left and not one.left_people) or not is_new for one in hits)
+    return NOT_SURE_TEXT if is_doubtful else NOTHING_TEXT
+
+
+_CLOCK: Final = re.compile(
+    r"\d{1,2}[:.]\d\d\b|\d{1,2}\s*(?:uhr|h)\b|\b(?:um|ab|gegen|bis) \d{1,2}(?![\d.])|\b(?:halb|viertel|dreiviertel)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_new(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> bool:
+    """ "ok ich nehm ben ab halb 11" is not about the step that moss has named last: it has a time and a person or a
+    thing of its own, and no word of that step. "ok, mach ich um 5" names nothing, so it is about that step."""
+    if part.art not in ("übernehmen", "abgeben") or not things or _CLOCK.search(part.when or "") is None:
+        return False
+    bare = _without(part.text, {*_keys(part.when or ""), *desk.other_keys} | _FORM_WORDS | _HARMLESS)
+    said = matching.read(bare, desk.people)
+    own = [word for word in said.things if not words.is_small_word(word) and not words.is_verb(word)]
+    if not own and not said.people:
+        return False
+    return not matching.look(said, [matching.Candidate(one.text, one.title) for one in things])
+
+
+def asks_again(text: str) -> bool:
+    """Does this answer ask to write something once more? Then no other question stands below it."""
+    asks = (ONCE_MORE_TEXT, THEN_ONCE_MORE_TEXT, NOT_READ_TEXT)
+    return any(one.partition("{")[0].strip() in text for one in asks)
 
 
 def look_again(

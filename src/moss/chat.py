@@ -643,8 +643,9 @@ def _new_text(
     now_ts = int(now.timestamp())
     text = one_form(typed)
     if answered.outcome == "none":
-        last = receipt.last_text(conn, member_id, now_ts, turn.knew)
-        turn.is_kept |= last is not None and last.is_kept and 0 <= now_ts - last.at <= confirm.TTL_SECONDS
+        if receipt.has_asked_about_private(member_id):
+            last = receipt.last_text(conn, member_id, now_ts, turn.knew)
+            turn.is_kept |= last is not None and last.is_kept and 0 <= now_ts - last.at <= confirm.TTL_SECONDS
         timed = _with_time(conn, member_id, text, now, turn.knew)
         if isinstance(timed, brain.Ask):
             turn.asks = True

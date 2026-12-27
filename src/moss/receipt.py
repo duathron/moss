@@ -309,6 +309,11 @@ def has_written_about(member_id: int, about: str) -> bool:
     return any(one.about == about for one in _texts.get(member_id, []))
 
 
+def has_asked_about_private(member_id: int) -> bool:
+    """Is one of the texts noted here `is_kept`? Without it `last_text` need not look into the store."""
+    return any(one.is_kept for one in _texts.get(member_id, []))
+
+
 def has_offered_to_keep(member_id: int) -> bool:
     """Was the last answer a message nobody understood, with the offer to keep it as a thought?"""
     replies = [one for one in _texts.get(member_id, []) if not one.is_unasked]

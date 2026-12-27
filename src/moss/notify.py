@@ -580,6 +580,9 @@ class Round:
             unread = briefing.calendar_text(self._conn, member, at)
             taken = len(briefing.connection_lines(connections))
             extra = more.weekly(self._conn, member, today, int(at.timestamp()), taken)
+            sums = ""
+            with _caught("figures of the week"):
+                sums = pilot.summary(self._conn, int(at.timestamp()), settling.sunday_of(today))
             text = briefing.weekly_text(
                 self._conn,
                 member,
@@ -592,7 +595,7 @@ class Round:
                 unread=unread,
                 extra=extra.blocks,
                 connections=connections,
-                sums=pilot.summary(self._conn, int(at.timestamp()), settling.sunday_of(today)),
+                sums=sums,
                 beside=self._beside(member),
                 usually=self._usually(member, today),
             )
@@ -645,10 +648,14 @@ class Round:
 
     def _week_items(self, member: int, today: date, asked: dict[int, str]) -> list[Item]:
         shown = {number: date.fromisoformat(day) for number, day in memory.marks(self._conn, member, "shown").items()}
+        most = agenda.MAX_NEW
+        with _caught("how many proposals in full"):
+            most = agenda.most_new(self._conn, member)
         items = agenda.weekly(
             self._conn,
             member,
             today,
+            most=most,
             shown={(member, number): day for number, day in shown.items()},
             asked={(member, number): date.fromisoformat(day) for number, day in asked.items()},
         )
@@ -706,7 +713,8 @@ class Round:
             return
         found = sundays.due(self._conn, member, int(at.timestamp()))
         if found is not None:
-            self.deliver(member, "sunday", 0, found.text, at, lambda sent: found.sent() if sent else None)
+            # also if it is given up: it may have arrived, and it must not begin anew
+            self.deliver(member, "sunday", 0, found.text, at, lambda _: found.sent())
 
     # ---- the messages of their own -------------------------------------------------------------------------------
 

@@ -29,7 +29,7 @@ from typing import Any, Final, Literal
 
 from moss import agenda, auth, claude, family, keep, last_time, leakcheck, memory, privacy, scheduler, store
 from moss.memory import Entry, Fact, Plan, Rhythm, Step, Viewer, Word
-from moss.parse import _MONTH_NUMBER
+from moss.parse import _MONTH_NUMBER, _NUMBER_OF
 from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, weitblick, wochenausblick
 from moss.store import CALENDAR_AHEAD, NO_TITLE, person_of
@@ -2219,24 +2219,67 @@ def _is_same(old: memory.Content, new: Plan) -> bool:
     return isinstance(old, Plan) and replace(old, steps=tuple(replace(step, id=None) for step in old.steps)) == new
 
 
-def led_day(due: date, occasion: date, today: date, by: int) -> date:
-    """Another day for a step that has no fixed one: never before today, never behind the occasion. What comes behind
-    the occasion anyway, or is over, stays where it is."""
+def led_day(due: date, occasion: date, today: date, by: int, fixed: Iterable[date] = ()) -> date:
+    """Another day for a step that has no fixed one. Earlier: not before today. Later: up to the day before the occasion
+    and before the next `fixed` day of the plan, for which the step may be there. Without room it stays, and so does
+    what comes behind the occasion anyway."""
     if not today <= due <= occasion:
         return due
     days = timedelta(days=3 if occasion - today <= SOON_AHEAD else 7)
-    return min(max(due - by * days, today), occasion)
+    if by > 0:
+        return max(due - days, today)
+    last = min(day for day in (occasion, *fixed) if day >= due) - timedelta(days=1)
+    return max(due, min(due + days, last))
 
 
-def _with_lead(conn: sqlite3.Connection, thought: Thought, today: date, known: Collection[int] = ()) -> Thought:
-    """`known`: the places of the steps that a plan has already. They have their day, and it moves only once."""
+# "eine Woche vorher", "drei Tage vor dem Fest": a day that a parent has given, although no calendar day stands there
+_AHEAD: Final = re.compile(
+    r"(?:(?P<n>\w+)\s+)?(?P<unit>tag|wochenende|woche|monat)(?:e|en|n)?\s+(?:vorher|davor|zuvor|vorab|fr(?:ü|ue)her|eher"
+    r"|im voraus|vorlauf|vor(?=\s))|\b(?P<eve>vortag|vorabend|tags\s+zuvor|abends?\s+(?:vorher|davor|zuvor))",
+    re.IGNORECASE,
+)
+_HOW_MANY: Final = {"am": 1, "ein": 1, "eine": 1, "einen": 1, "einem": 1, "einer": 1} | _NUMBER_OF
+_CLAUSE: Final = re.compile(r"[,.;!?\n]|\bund\b", re.IGNORECASE)
+
+
+def _given_ahead(texts: Iterable[str], steps: Sequence[Step], target: date) -> set[int] | None:
+    """The places of the steps whose distance to the occasion a parent has given, with all others on the same day: "eine
+    Woche vorher Kuchen und Getränke". None: there is a distance, and it is not sure which step it is for."""
+    found: set[int] = set()
+    for clause in (part for text in texts for part in _CLAUSE.split(text)):
+        for m in _AHEAD.finditer(clause):
+            number = 1 if m["eve"] else _HOW_MANY.get(m["n"].casefold()) if m["n"] else None
+            if number is None and m["n"] and m["n"].isdecimal():
+                number = int(m["n"][:3])
+            unit = "tag" if m["eve"] else m["unit"].casefold()
+            if number is None or unit in ("monat", "wochenende"):
+                return None
+            day, words = target - timedelta(days=number * (7 if unit == "woche" else 1)), _long_words(_fold(clause))
+            there = {i: _long_words(_fold(step.text)) for i, step in enumerate(steps) if step.due_on == day}
+            if not any(a.startswith(b) or b.startswith(a) for own in there.values() for a in own for b in words):
+                return None
+            found.update(there)
+    return found
+
+
+def _with_lead(
+    conn: sqlite3.Connection,
+    thought: Thought,
+    today: date,
+    said: Iterable[str] = (),
+    known: Collection[int] = (),
+    fixed: Collection[date] = (),
+) -> Thought:
+    """`said`: what a parent has written for this plan. `known`: the places of the steps that a plan has already. They
+    have their day, and it moves only once. `fixed`: the deadlines of the plans that this one belongs to."""
     by, occasion = keep.lead(conn), thought.plan.target_on
-    if by == 0:
+    if by == 0 or (given := _given_ahead(said, thought.plan.steps, occasion)) is None:
         return thought
+    fixed = {*fixed, *fixed_days(thought.plan)}
     steps = [
         step
-        if step.due_fixed or step.text == _OPEN_QUESTIONS or i in known
-        else replace(step, due_on=led_day(step.due_on, occasion, today, by))
+        if step.due_fixed or step.text == _OPEN_QUESTIONS or i in known or i in given
+        else replace(step, due_on=led_day(step.due_on, occasion, today, by, fixed))
         for i, step in enumerate(thought.plan.steps)
     ]
     marked = sorted(zip(steps, thought.step_gifts, thought.replaces, strict=True), key=lambda one: one[0].due_on)
@@ -2634,7 +2677,7 @@ def think(
     thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told)
     if thought is None:
         return Result("answer")
-    thought = _with_lead(conn, thought, today)
+    thought = _with_lead(conn, thought, today, [text])
     before = None if old is None else _entry(conn, asked_by, old)
     if before is not None and not memory.is_open(before, now):  # the parents can write while Claude thinks
         before = None
@@ -2902,11 +2945,13 @@ def refine(
             conn,
             thought,
             today,
-            [
+            answers,
+            known=[
                 i
                 for i, (step, n) in enumerate(zip(thought.plan.steps, thought.replaces, strict=True))
                 if _key_text(step.text) in there or isinstance(sheet.means(sent, n), int)
             ],
+            fixed=[day for one in whole for day in fixed_days(one)],
         )
     replaced = {i: old for i, n in enumerate(thought.replaces) if isinstance(old := sheet.means(sent, n), int)}
     public = {q for one in whole for q in one.questions}

@@ -682,7 +682,9 @@ def respond(
         settling.begin(conn, member_id, now_ts)
         turn.was = settling.before(conn, member_id, now_ts, knew)
         end = state.paused_until(conn, member_id, now_ts)
-        visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
+        # what was missing is for its writer alone: not for a visit, which both can read
+        is_missing = sundays.missed(msg.text) is not None
+        visit = None if is_missing else visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
         settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
         if settled is not None:

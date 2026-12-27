@@ -22,7 +22,7 @@ What = Literal[
     *("tokens_in", "tokens_out", "slow"),
 ]
 SECONDS: Final = 8 * 7 * 86400  # the end of the pilot, counted from the second yes
-LEAST: Final = 20  # messages in a week: with fewer of them a share would tell of a single one
+LEAST: Final = 100  # messages in a week: with fewer of them a share would tell of a single one
 # US dollars per million tokens of Claude Sonnet 5.6, with the 10 % for `inference_geo: us`: as `scripts/claude_call.py`
 USD_IN: Final = 2.2
 USD_OUT: Final = 11.0
@@ -63,21 +63,23 @@ def summary(conn: sqlite3.Connection, now: int, sunday: date) -> str:
     """The week that ends on this Sunday, in two lines that are the same for both. "" while nothing is counted.
 
     It never says how many messages there were: without their own ones a parent would know those of the other. For the
-    same reason the shares are in steps of five.
+    same reason the shares are in steps of ten and the cost in steps of 50 cents, and it is never nothing.
     """
     if state(conn, now) != "counts":
         return ""
     year, week, _ = sunday.isocalendar()
     n = Counter(dict(conn.execute("SELECT what, n FROM pilot_count WHERE week = ?", (f"{year:04}-{week:02}",))))
     usd = (n["tokens_in"] * USD_IN + n["tokens_out"] * USD_OUT) / 1_000_000
-    said = "nichts" if not usd else "weniger als einen Cent" if usd < 0.01 else f"{usd:.2f} US-Dollar".replace(".", ",")
+    halves = int(usd * 2 + 0.5)
+    said = f"rund {halves // 2}{',50' * (halves % 2)} US-Dollar" if halves > 1 else "rund 50 Cent"
+    said = "unter 50 Cent" if usd < 0.5 else said
     cost = f"Claude hat diese Woche {said} gekostet."
     messages = n["code"] + n["claude"] + n["nobody"] + n["down"]
     if messages < LEAST:
         return cost
 
     def share(count: int) -> str:
-        return f"{min(100, 5 * round(20 * count / messages))} %"
+        return f"{min(100, 10 * round(10 * count / messages))} %"
 
     return (
         f"Eure Nachrichten diese Woche, grob: {share(n['code'] + n['claude'])} verstanden, bei {share(n['asked'])} "

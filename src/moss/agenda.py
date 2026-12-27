@@ -406,7 +406,9 @@ def singles(conn: Connection, member_id: int, day: date) -> tuple[Item, ...]:
     return (*sorted(followups, key=_by_clock), *sorted(rhythms, key=_by_clock))
 
 
-def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: Marks) -> tuple[Item, ...]:
+def weekly(
+    conn: Connection, member_id: int, day: date, *, shown: Marks, asked: Marks, most: int = MAX_NEW
+) -> tuple[Item, ...]:
     """The weekly briefing: from tomorrow to the next Sunday, on a Sunday also what is still open today. What is due on
     the Monday after is told too: the next weekly briefing comes on the evening before it.
 
@@ -438,7 +440,7 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
             monday.append(replace(item, block="monday"))
     monday.sort(key=lambda item: (item.kind != "step", _by_day(item)))
     blocks = (sorted(open_now, key=_by_day), sorted(week, key=_by_day), monday, sorted(unowned, key=_by_day), stocks)
-    return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown, asked))
+    return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown, asked, most))
 
 
 def most_new(conn: Connection, member_id: int) -> int:
@@ -446,7 +448,7 @@ def most_new(conn: Connection, member_id: int) -> int:
     return keep.most_new(conn, member_id) or MAX_NEW
 
 
-def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked: Marks) -> list[Item]:
+def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked: Marks, most: int) -> list[Item]:
     """The open proposals this person may see, and only then the limit: what is private must not take a place that the
     other parent would notice."""
     now = int(datetime.combine(day, EVENING, TZ).timestamp())
@@ -455,6 +457,7 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
     again: list[Item] = []
     new: list[tuple[tuple[bool, date, date, int], Item]] = []
     told: list[tuple[tuple[bool, date, date, int], Item]] = []  # by the other parent, in the chat
+    pressing: set[int] = set()  # next Sunday it would be too late: always in full, and without taking a place
     kinds: tuple[Kind, ...] = ("plan", "rhythm", "stock", "fact")  # a word asks another question
     for head in (head for kind in kinds for head in _read(conn, member_id, kind, "proposed")):
         # a new version takes the marker of the second question along: that counts only for who has read this version
@@ -470,6 +473,9 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
                 continue
             item = replace(item, title=plan.title, on=plan.target_on, until=plan.end_on, fixed=plan.target_fixed)
             item = replace(item, checkup=checkup, child=plan.about if checkup else None)
+            days = [plan.target_on, *(step.due_on for step in plan.steps if step.due_fixed and step.status == "open")]
+            if min(days).toordinal() <= week_end(day):
+                pressing.add(head.id)
             urgent = checkup and latest.toordinal() - now_day <= URGENT_DAYS
             chat = plan.origin in ("person", "text")
             on = max(plan.target_on, day)
@@ -488,11 +494,13 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             (told if chat else new).append((rank, item))
     # two groups, each with its own places: what the other parent says never pushes out what moss found
     groups = [[item for _, item in sorted(group, key=lambda pair: pair[0])] for group in (new, told)]
-    most = most_new(conn, member_id)
+    full = {
+        item.number for group in groups for item in [i for i in group if i.number not in pressing][:most]
+    } | pressing
     return [
         *sorted(again, key=lambda item: item.number),
-        *(replace(item, block="new") for group in groups for item in group[:most]),
-        *(replace(item, block="more") for group in groups for item in group[most:]),
+        *(replace(item, block="new") for group in groups for item in group if item.number in full),
+        *(replace(item, block="more") for group in groups for item in group if item.number not in full),
     ]
 
 

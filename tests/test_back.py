@@ -17,7 +17,7 @@ from test_chat_family import Talk
 from test_keep import in_file, rows, steps_of, v12_store
 from test_notify import Live
 
-from moss import backup, chat, chat_choice, cli_text, confirm, keep, memory, receipt, scheduler, store
+from moss import audit, backup, chat, chat_choice, cli_text, confirm, keep, memory, receipt, scheduler, store
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.late import Knew
@@ -532,10 +532,11 @@ def test_no_backup_says_who_has_done_something(t: Talk) -> None:
     t.say(f"erledigt {first}")
     assert keep.report(t.conn, M1, first, "done", NOW)
     ask(t, Option("done", step_id=second))
+    audit.record(t.conn, "accepted", M1)
     with backup._opened(backup.image_of(t.w.path)) as copy:
-        assert [rows(copy, name) for name in ("undo", "report", "choice")] == [[]] * 3
+        assert [rows(copy, name) for name in ("undo", "report", "choice", "audit")] == [[]] * 4
         assert rows(copy, "step") == rows(t.conn, "step")
-    assert all(rows(t.conn, name) for name in ("undo", "report", "choice"))
+    assert all(rows(t.conn, name) for name in ("undo", "report", "choice", "audit"))
 
 
 def test_a_text_that_was_let_go_is_not_in_the_file_any_more(t: Talk) -> None:

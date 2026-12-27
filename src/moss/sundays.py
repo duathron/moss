@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
 
-from moss import agenda, auth, brain, chat_plans, family, keep, memory, scheduler, settling, thinking
+from moss import agenda, auth, brain, chat_plans, confirm, family, keep, memory, scheduler, settling, thinking
 from moss.agenda import Item
 from moss.cli_text import quote
 from moss.memory import Fact
@@ -26,7 +26,7 @@ from moss.scheduler import TZ
 from moss.settling import Before, Reply, Topic, Who
 
 ORDER: Final[tuple[Topic, ...]] = ("amount", "lead", "missing")
-OVERVIEW: Final = range(2, 6)  # the Sundays on which it may come: the second one, or a later one if that was missed
+SUNDAYS: Final = range(1, 6)  # the questions on the first one that is not missed, the overview on the next one
 WAIT: Final = timedelta(days=7)  # so long an answer waits for that of the other parent
 MOST_MISSING: Final = 500  # characters, as the store takes them
 MOST_RULES: Final = 5
@@ -45,6 +45,12 @@ LEAD_TEXT: Final = (
 MISSING_TEXT: Final = (
     "Danke, das hebe ich für dich auf: {said}. Von selbst ändere ich daran nichts. Du findest es unter: Einspielen"
 )
+NOT_SENT_TEXT: Final = (
+    "Das habe ich nicht an Claude geschickt. Hat es dir gefehlt? Dann schreib davor: Gefehlt: … "
+    "Meinst du etwas anderes, schreib es mir in zehn Minuten noch einmal."
+)
+ONE_BY_ONE_TEXT: Final = "Davon habe ich noch nichts übernommen. Schick es mir bitte einzeln: {parts}"
+MISSING_EMPTY_TEXT: Final = "Schreib es bitte gleich dahinter, zum Beispiel: Gefehlt: ein Hinweis auf die Ferien"
 MISSING_LONG_TEXT: Final = "Das ist mir zu lang. Schreib es bitte kürzer, bis 500 Zeichen, so: Gefehlt: …"
 NOTHING_MISSING_TEXT: Final = "Gut, dann fehlte nichts."
 AGAIN_TEXT: Final = (
@@ -98,11 +104,31 @@ _BEFORE: Final = frozenset(
 )
 _COUNTS: Final = {"1": 1, "einen": 1, "eins": 1, "3": 3, "drei": 3, "5": 5, "fuenf": 5}
 _MISSED: Final = re.compile(
-    r"\s*(?:bitte\s+)?gefehlt(?:\s+hat(?:\s+mir)?)?\s*:\s*(?P<said>.+)", re.IGNORECASE | re.DOTALL
+    r"\W*(?:bitte\s+)?(?:(?:es\s+)?hat\s+)?gefehlt\b(?:\s+(?:hat|haben)\b)?(?:\s+(?:mir|uns)\b)?[\s:,;–-]*(?P<said>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+_I_MISSED: Final = re.compile(
+    r"\W*(?:(?:was|es)\s+)?(?:(?:mir|uns)\s+(?:(?:hat|haben)\b.*)?|(?:hat|haben)\s+(?:mir|uns)\b.*)\bgefehlt\b.*",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOTHING: Final = frozenset(
+    "nichts nix noe nee ne nein passt gut super top perfekt prima bestens toll wunschlos".split()
+)
+_AROUND_NOTHING: Final = chat_plans._PARTICLES | frozenset(
+    """alles so mir uns faellt ein gerade eigentlich wirklich war ist es das hat gefehlt bisher im moment gar ganz schon
+    sonst und dir ich wuesste weiter fehlt gluecklich bin""".split()
+)
+# Behind the word of an answer: its end, a reason, or only these. "mehr Milch kaufen" is no answer
+_PIECE: Final = re.compile(r"\w+|[^\w\s]")
+_REASON: Final = frozenset("weil aber und denn ich da wegen".split())
+_AROUND_STEP: Final = frozenset(
+    """manchmal meistens meist leider oft immer eher etwas fuer mich mir uns auf einmal davon vorschlaege vorschlaegen
+    ideen schritte gewesen war waren es das so alles insgesamt diese woche wochen waere besser schoen bisher
+    ehrlich gesagt eigentlich noch""".split()
 )
 _OVERVIEW: Final = re.compile(
-    r"(?:bitte )?(?:zeig )?einspielen(?P<again> (?:bitte )?(?:neu(?: starten)?|noch einmal|nochmal|von vorne?))?"
-    r"(?: bitte)?"
+    r"(?:bitte )?einspielen(?P<again> (?:bitte )?neu(?: starten)?)(?: bitte)?"
+    r"|(?:bitte )?(?:zeige? )?(?:mir )?einspielen(?: (?:noch einmal|nochmal|zeigen?|von vorne?))?(?: bitte)?"
 )
 
 
@@ -121,17 +147,16 @@ def due(conn: sqlite3.Connection, member_id: int, now: int) -> Due | None:
     """What this parent gets below the weekly briefing that has just gone out."""
     today = datetime.fromtimestamp(now, TZ).date()
     number, asked = settling.sunday_number(conn, member_id, today), settling._asked(conn, member_id)
-    if number is None:
+    if number not in SUNDAYS or _overview_on(conn, member_id) is not None:
         return None
-    if number == 1:
-        topic = _next(conn, member_id)
+    topic, key = _next(conn, member_id), f"settling-sunday-{member_id}"
+    is_missed = memory.marker(conn, key) is None and topic is not None  # nobody has asked yet: it begins today
+    if number == 1 or settling.is_first_sunday(conn, member_id, today) or (is_missed and number < SUNDAYS[-1]):
         if topic is None:
             return None
         text = settling._text(conn, member_id, topic, now)
         text = FIRST_TEXT.format(question=text) if not any(one in asked for one in ORDER) else text
         return Due(text, lambda: settling._put(conn, member_id, topic, now))
-    if number not in OVERVIEW or _overview_on(conn, member_id) is not None:
-        return None
     # what was asked a week ago and has no answer comes this second time, and nothing new
     again = next((one for one in ORDER if one in asked and asked[one].state == "open"), None)
     again = again if again is not None and asked[again].tries < settling.MOST else None
@@ -167,27 +192,26 @@ def _overview_on(conn: sqlite3.Connection, member_id: int) -> date | None:
 def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> Reply | None:
     """`settling.take`, with the questions of a Sunday and the commands of this file before it."""
     text = " ".join(chat_plans._words(typed))
-    is_command = any((_OVERVIEW.fullmatch(text), _MISSED.fullmatch(typed), _TURNED.match(text), _SETTING.match(text)))
+    is_command = missed(typed) is not None or any(form.match(text) for form in (_OVERVIEW, _TURNED, _SETTING))
     if was.topic not in ORDER and not is_command:
         return settling.take(conn, member_id, typed, now, was)
     with memory._transaction(conn):
         said = _command(conn, member_id, typed, text, now)
-        if said is None and was.topic in _STEPS and (step := _step(was.topic, text)) is not None:
+        if said is None and was.topic in _STEPS and (step := _step(was.topic, typed)) is not None:
             said = _take(conn, member_id, was.topic, step, now)
-        if said is None and was.topic == "missing" and text in settling._NOTHING:
-            settling._settle(conn, member_id, "missing", now)
-            said = Reply(NOTHING_MISSING_TEXT)
+        if said is None and was.topic == "missing" and _is_nothing(typed):
+            said = _take_missing(conn, member_id, typed, now)
     return settling.take(conn, member_id, typed, now, was) if said is None else said
 
 
 def _command(conn: sqlite3.Connection, member_id: int, typed: str, text: str, now: int) -> Reply | None:
     """`Einspielen`, `Vorschläge: weniger`, `Vorlauf: später`, `Gefehlt: ...`: at any time, whatever is asked."""
+    if (said := missed(typed)) is not None:  # first of all, also as a question: it never goes to Claude
+        return _take_missing(conn, member_id, said, now)
     if "?" in typed:
         return None
     if (shown := _OVERVIEW.fullmatch(text)) is not None:
         return Reply(overview(conn, member_id, now)) if shown["again"] is None else _begin_again(conn, member_id, now)
-    if (missed := _MISSED.fullmatch(typed)) is not None:
-        return _take_missing(conn, member_id, missed["said"], now)
     found = _TURNED.fullmatch(text) or _SETTING.fullmatch(text)
     if found is None:
         return None
@@ -203,16 +227,44 @@ def _command(conn: sqlite3.Connection, member_id: int, typed: str, text: str, no
     return None
 
 
-def _step(topic: Topic, text: str) -> int | None:
-    """The answer to the open question: it begins with it, a reason may follow. "später" alone puts the question off."""
-    words = text.split()
-    if len(words) > MOST_WORDS or any(word.isdecimal() for word in words):
+def missed(typed: str) -> str | None:
+    """What stands behind "Gefehlt:", also mistyped or without a colon. None: the message does not begin like that."""
+    first, colon, rest = typed.partition(":")
+    words = chat_plans._words(first)
+    if colon and len(words) == 1 and words[0].startswith("ge") and settling._looks_like(words[0], ("gefehlt",)):
+        return rest
+    if (found := _MISSED.fullmatch(typed)) is not None:
+        return found["said"]
+    return typed if _I_MISSED.fullmatch(typed) else None
+
+
+def _is_nothing(said: str) -> bool:
+    words = {*chat_plans._words(said)}
+    return "?" not in said and bool(words & _NOTHING) and words <= _NOTHING | _AROUND_NOTHING
+
+
+def _step(topic: Topic, typed: str) -> int | None:
+    """The answer to the open question. Behind it stands nothing, a reason, or a word that belongs to it: whatever else
+    begins like that is another message. "später" alone puts the question off."""
+    pieces = [chat_plans.key(piece) or piece for piece in _PIECE.findall(typed)]
+    words = [piece for piece in pieces if piece[0].isalnum()]
+    if len(words) > MOST_WORDS or "?" in pieces or any(piece.isdecimal() for piece in pieces):
         return None
     if {*words} <= settling._LATER | settling._AROUND_LATER:
         return None
-    text = " ".join(itertools.dropwhile(lambda w: w in _BEFORE, (w for w in words if w not in chat_plans._PARTICLES)))
+    skipped = _BEFORE | chat_plans._PARTICLES
+    # what stands behind a full stop is a message of its own, unless it is the reason
+    sentences = [chat_plans._words(one) for one in re.split(r"[.;!\n]", typed)]
+    sentences = [*itertools.dropwhile(lambda one: {*one} <= skipped, sentences)]
+    if any(one and one[0] not in _REASON and not {*one} <= skipped | _AROUND_STEP for one in sentences[1:]):
+        return None
+    rest = itertools.dropwhile(lambda p: p in skipped or not p[0].isalnum(), pieces)
+    answer = itertools.takewhile(lambda p: p[0].isalnum() and p not in _REASON, rest)
+    text = " ".join(piece for piece in answer if piece not in chat_plans._PARTICLES)
     for step, form in _STEPS[topic].items():
-        if form.fullmatch(text) if step == 0 else form.match(text):
+        if step == 0 and form.fullmatch(" ".join(word for word in words if word not in chat_plans._PARTICLES)):
+            return step
+        if step and (found := form.match(text)) is not None and {*text[found.end() :].split()} <= _AROUND_STEP:
             return step
     return None
 
@@ -241,25 +293,46 @@ def _take_amount(conn: sqlite3.Connection, member_id: int, wanted: int, now: int
 def _note(conn: sqlite3.Connection, member_id: int, topic: Topic, step: int, now: int) -> None:
     settling._settle(conn, member_id, topic, now, answer=_ANSWERS[topic][step])
     memory.end_undo(conn, member_id)
+    chat_plans.forget_text(member_id)  # its reason is no order: not for `plane das`
 
 
 def _take_missing(conn: sqlite3.Connection, member_id: int, said: str, now: int) -> Reply:
-    said = " ".join(said.split())
+    """Whatever comes of it, the message stays here, and so does one that comes right after it."""
+    said = " ".join("".join(" " if ord(char) < 32 else char for char in said).split())
+    chat_plans.forget_text(member_id)
+    settling.guard(conn, member_id, now + confirm.TTL_SECONDS)
+    if not any(char.isalnum() for char in said):
+        return Reply(MISSING_EMPTY_TEXT)
     if len(said) > MOST_MISSING:
         return Reply(MISSING_LONG_TEXT)
-    settling._settle(conn, member_id, "missing", now, answer=said)
+    is_nothing = _is_nothing(said)
+    conn.execute("DELETE FROM settling_question WHERE member_id = ? AND topic = 'missing' AND sunday = 2", (member_id,))
+    settling._settle(conn, member_id, "missing", now, answer=None if is_nothing else said)
     memory.end_undo(conn, member_id)
+    if is_nothing:
+        return Reply(NOTHING_MISSING_TEXT)
     return Reply(MISSING_TEXT.format(said=quote(said)))
 
 
 def _begin_again(conn: sqlite3.Connection, member_id: int, now: int) -> Reply:
     """From today on it is the first day of this parent once more. What moss knows of the family, and whether it may
     count, is not asked again. The beginning is the start of the day: a lost answer takes back a beginning of now."""
+    # what was missing is kept until there is a new answer, but the question comes again
     conn.execute(
-        "DELETE FROM settling_question WHERE member_id = ? AND topic NOT IN ('family', 'head', 'counts')", (member_id,)
+        "UPDATE OR REPLACE settling_question SET sunday = 2 WHERE member_id = ? AND topic = 'missing' "
+        "AND answer IS NOT NULL",
+        (member_id,),
     )
+    conn.execute(
+        "DELETE FROM settling_question WHERE member_id = ? AND sunday < 2 "
+        "AND topic NOT IN ('family', 'head', 'counts')",
+        (member_id,),
+    )
+    asked = settling._asked(conn, member_id)
     for topic in ("family", "head", "counts"):
-        settling._settle(conn, member_id, topic, now)
+        if topic not in asked or asked[topic].state == "open":
+            settling._settle(conn, member_id, topic, now)
+    memory.clear_marker(conn, f"settling-sunday-{member_id}")
     conn.execute(
         "UPDATE settling SET begun_at = ?, summed_up_on = NULL WHERE member_id = ?",
         (settling._day_start(now), member_id),
@@ -270,10 +343,22 @@ def _begin_again(conn: sqlite3.Connection, member_id: int, now: int) -> Reply:
 
 def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int, was: Before) -> str | None:
     """`settling.not_understood`, but whatever no code knows is the answer to "Was hat dir gefehlt?"."""
-    if was.topic != "missing":
-        return settling.not_understood(conn, member_id, text, now, was)
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():
         return None
+    if was.topic in _STEPS and any(char.isdecimal() for char in text):  # "ja 4, zu viel"
+        parts = [part.strip() for part in re.split(r"[,.;\n]|\bund\b", text) if part.strip()]
+        if len(parts) > 1 and any(_step(was.topic, part) is not None for part in parts):
+            return ONE_BY_ONE_TEXT.format(parts=", ".join(map(quote, parts)))
+    if was.topic != "missing":
+        said = settling.not_understood(conn, member_id, text, now, was)
+        if said is not None or not was.has_missed or not settling._has_a_thing(conn, member_id, text):
+            return said
+        # it may be the answer of before: moss can only say that it has kept it here, and be quiet soon
+        with memory._transaction(conn):
+            until = int(memory.marker(conn, f"settling-missing-{member_id}") or now)
+            settling.guard(conn, member_id, min(until, now + confirm.TTL_SECONDS))
+        chat_plans.forget_text(member_id)
+        return NOT_SENT_TEXT
     is_wish = re.match(r"(?:mehr|weniger) \w", " ".join(chat_plans._words(text))) is not None  # "Mehr Ideen"
     if not is_wish and not settling._has_a_thing(conn, member_id, text):
         return settling._again(conn, member_id, "missing", now)
@@ -286,8 +371,9 @@ def go_on(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: B
     if was.topic not in ORDER:
         return settling.go_on(conn, member_id, typed, now, was, asks=asks)
     today, asked = datetime.fromtimestamp(now, TZ).date(), settling._asked(conn, member_id)
-    is_evening = asked[was.topic].at >= settling._day_start(now)  # on Monday the briefing asks again
-    if asks or not is_evening or settling.sunday_number(conn, member_id, today) != 1:
+    before = asked.get(was.topic)  # None: `Einspielen neu`
+    is_evening = before is not None and before.at >= settling._day_start(now)  # on Monday the briefing asks again
+    if asks or not is_evening or not settling.is_first_sunday(conn, member_id, today):
         return None
     topic = _next(conn, member_id)
     if topic is None:
@@ -339,7 +425,7 @@ def _together(conn: sqlite3.Connection, viewer: int, today: date) -> dict[Topic,
                 found[topic] = own
             else:
                 found[topic] = "apart" if {own, seen} == {"me", "other"} else "mixed"
-        elif own is not None and _is_out(conn, viewer, other, today):
+        elif own is not None and _overview_on(conn, viewer) is not None:  # nothing that the other one does hides it
             found[topic] = own
         elif others is not None and _is_out(conn, other, viewer, today):
             found[topic] = turned[others]
@@ -363,11 +449,17 @@ _AREA_OF: Final[dict[Topic, re.Pattern[str]]] = {
 }
 
 
+# with one of these words the line is about something else: "Klassentreffen", "Zeugnisse für Bewerbung kopieren"
+_NO_AREA: Final = re.compile(r"klassentreffen|bewerbung\w*|winterstreu|regentonnen?|kies|zaehne")
+
+
 def _area(item: Item, pets: frozenset[str]) -> Topic | None:
     """The fixed rule, by the words of the line and of its plan. In doubt none."""
     if item.checkup:
         return "dates"
     words = {*chat_plans._words(f"{item.text} {item.title or ''}")}
+    if any(map(_NO_AREA.fullmatch, words)):
+        return None
     found = [topic for topic, form in _AREA_OF.items() if any(map(form.fullmatch, words))]
     if words & pets and "animals" not in found:
         found.append("animals")
@@ -432,7 +524,8 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         f"{_LEAD_IS[lead]}. Ändern: Vorlauf: {'früher' if lead < 0 else 'später'}",
     ]
     missing = conn.execute(
-        "SELECT answer FROM settling_question WHERE member_id = ? AND topic = 'missing' AND answer IS NOT NULL",
+        "SELECT answer FROM settling_question WHERE member_id = ? AND topic = 'missing' AND answer IS NOT NULL "
+        "ORDER BY sunday",
         (member_id,),
     ).fetchone()
     if missing is not None:

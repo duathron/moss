@@ -197,7 +197,7 @@ def test_c15_add_reminder_is_called_once_with_the_stored_values(w: World, monkey
     offered(w)
     calls: list[tuple[object, ...]] = []
 
-    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None) -> int:
+    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None, *, private: bool) -> int:
         calls.append((conn is w.conn and by is None, member_id, text, at))
         return 1
 
@@ -314,7 +314,7 @@ def test_the_pending_row_is_deleted_before_add_reminder_runs(w: World, monkeypat
     offered(w)
     seen: list[int] = []
 
-    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None) -> int:
+    def spy(conn: sqlite3.Connection, member_id: int, text: str, at: object, by: int | None, *, private: bool) -> int:
         seen.append(conn.execute("SELECT count(*) FROM pending").fetchone()[0])
         return 1
 

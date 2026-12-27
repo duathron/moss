@@ -308,7 +308,8 @@ def test_something_regular_that_is_private_gets_no_command(
     before = dump(w.conn)
     assert say(w, command.format(number) + text) == (
         "Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. Es hat sich nichts geändert. "
-        "Nur für dich geht es nicht."
+        "Nur für dich geht es nicht. Was geht, ist eine Erinnerung für einen Tag: Erinnere mich am Montag um 9 Uhr "
+        "an …, nur für mich"
     )
     assert dump(w.conn) == before
     assert "schreib nur: jeden Montag Therapie" in say(w, "plane jeden Montag Therapie")  # null control
@@ -317,7 +318,7 @@ def test_something_regular_that_is_private_gets_no_command(
 def test_a_step_for_a_private_plan_that_is_regular_gets_no_command(w: World) -> None:
     say(w, "plane privat Kur am 12.2.")
     number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
-    assert say(w, f"dazu {number}: jeden Montag Therapie").endswith("Nur für dich geht es nicht.")
+    assert "Nur für dich geht es nicht." in say(w, f"dazu {number}: jeden Montag Therapie")
 
 
 # ---- a private step in a plan that moss itself has made private ----

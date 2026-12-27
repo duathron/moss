@@ -8,6 +8,7 @@ from datetime import date, datetime
 from typing import Any
 
 from test_chat_assign import Talk, home, parts  # noqa: F401
+from test_chat_load import calendar
 from test_chat_match import ANNA, JONAS, Home, day
 
 from moss import chat_match, chat_over, chat_plans, memory
@@ -391,3 +392,93 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
                  "in 3 tagen ist die wunde verheilt"):  # fmt: skip
         h = home()
         assert Talk(h).say(text) and proposals(h) == [], text
+
+
+# ---- part W9-9 ----
+
+
+def test_a_reminder_without_a_time_takes_the_one_day_and_the_one_time_of_its_sentence(home: Any) -> None:  # noqa: F811
+    for text, thing, when in (
+        ("ich muss morgen die werkstatt anrufen wegen der reifen, sag um 9 bescheid",
+         "die werkstatt anrufen wegen der reifen", "Mi, 03.02.2027 um 09:00"),
+        ("am freitag abend müssen 2 kisten raus, meld dich um halb 8", "2 kisten raus", "Fr, 05.02.2027 um 19:30"),
+        ("ich muss morgen die werkstatt anrufen, sag um 9 oder um 10 bescheid", "die werkstatt anrufen", None),
+        ("ich muss morgen oder am freitag die werkstatt anrufen, sag um 9 bescheid", "die werkstatt anrufen", None),
+        ("ich muss die werkstatt anrufen, sag um 9 bescheid", "die werkstatt anrufen", None),
+        ("ich muss morgen die werkstatt anrufen, sag bescheid", "die werkstatt anrufen", None),
+        ("morgen früh um 7 brotdosen machen, stups mich an", "brotdosen machen", "Mi, 03.02.2027 um 07:00"),
+        # the time is another one than that to be told at, or it is for the other parent
+        ("morgen um 14 uhr elterngespräch, sag mir vorher bescheid", "elterngespräch", None),
+        ("morgen 14 uhr elterngespräch, erinner mich rechtzeitig", "elterngespräch", None),
+        ("zug geht freitag 6:12, erinner mich früh genug", "zug", None),
+        ("der laden macht morgen um 18 uhr zu, erinner mich ans abholen", "abholen", None),
+        ("morgen um 9 hat jonas frei, erinner mich an brot", "brot", None),
+        ("sag jonas morgen um 9 bescheid dass die tonne raus muss", "die tonne raus", None),
+    ):  # fmt: skip
+        said = Talk(home(), Reading("erinnerung", None, thing)).say(text)
+        assert thing in said and ("Richtig?" in said) is (when is not None), said
+        assert when in said if when else said.startswith("Wann soll ich"), said
+
+
+def test_what_still_has_to_be_done_becomes_a_small_plan(home: Any) -> None:  # noqa: F811
+    for text, is_offered, hidden in (
+        ("geschenk ist da, muss noch eingepackt werden", True, True),
+        ("regal steht, die schrauben fehlen noch", True, False),
+        ("geschenk ist da, ist auch schon eingepackt", False, False),
+        ("jonas muss noch tanken", False, False),
+        ("ich muss noch die wäsche aufhängen", False, False),
+        ("muss noch was eingepackt werden?", False, False),
+        ("karte fehlt noch", True, False),
+        ("muss noch arbeiten, komme später", False, False),
+        ("sorry muss noch kurz weg", False, False),
+        ("muss noch bezahlen", False, False),
+        ("ben muss noch ins bett", False, False),
+        ("muss noch nichts gemacht werden", False, False),
+    ):
+        h = home()
+        said = hears(h, text)
+        assert [one.content.title for one in proposals(h)] == [text] * is_offered, said
+        assert proposals(h, JONAS) == []
+        if is_offered:
+            Talk(h).say(f"ja {proposals(h)[0].id}")
+            assert (text in Talk(h).say("zeig alle", JONAS)) is not hidden, text
+    h = home()  # the second look splits it
+    text = "geschenk ist da, muss noch eingepackt werden"
+    split = parts(("neu", None, [], "geschenk ist da", None, None), ("neu", None, [], text[17:], None, None))
+    Talk(h, UNCLEAR, split).say(text)
+    assert [one.content.title for one in proposals(h)] == [text]
+    h = home()  # Claude does not take it for new
+    Talk(h, UNCLEAR, parts(("unklar", None, [], text, None, None))).say(text)
+    assert proposals(h) == []
+
+
+def test_an_appointment_that_falls_away_still_stands_in_the_calendar(home: Any) -> None:  # noqa: F811
+    stays = "„Flohmarkt in der Kita“ am Sa 13.02. steht weiter im Kalender. Fällt er ganz aus, nimm ihn dort bitte "
+    stays += "selbst heraus."
+    for text, is_said in (
+        ("flohmarkt fällt aus wegen regen", True),
+        ("der flohmarkt findet leider nicht statt, die kita hat geschrieben", True),
+        ("die kita schreibt der flohmarkt findet nicht statt", False),
+        ("der kuchen für den flohmarkt fällt weg", False),
+        ("oma hat für den flohmarkt abgesagt", False),
+        ("turnen fällt aus wegen regen", False),  # on two days
+        ("turnen am 17.2. fällt aus wegen regen", False),  # said by another part, or not at all
+        ("flohmarkt fällt nicht aus wegen regen", False),
+        ("fällt der flohmarkt aus wegen regen?", False),
+        ("vielleicht fällt der flohmarkt aus", False),
+        ("schwimmen fällt aus wegen regen", False),
+        ("den flohmarkt find ich super", False),
+    ):
+        h = home()
+        days = (("02-10", None, "16:00", "Turnen Mika"), ("02-17", None, "16:00", "Turnen Mika"))
+        calendar(h.w, ("02-13", None, "10:00", "Flohmarkt in der Kita"), *days)
+        h.plan("Schließtag und Flohmarkt", day(2, 8), step("Kuchen für den Flohmarkt backen", day(2, 12)))
+        t = Talk(h, Reading("streichen", None, None))
+        t.claude.script.append(t.answer("streichen", "Kuchen für den Flohmarkt"))
+        said = t.say(text)
+        assert (stays in said) is is_said and said.count("im Kalender") == is_said, (text, said)
+    h = home()  # what only one parent has in the calendar is not told to the other
+    calendar(h.w, ("02-13", None, "10:00", "Flohmarkt in der Kita"), member=ANNA)
+    for who in (ANNA, JONAS):
+        said = Talk(h, Reading("streichen", None, None), new).say("flohmarkt fällt aus wegen regen", who)
+        assert ("im Kalender" in said) is (who == ANNA), said

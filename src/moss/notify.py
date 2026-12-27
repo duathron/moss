@@ -696,7 +696,19 @@ class Round:
             if not items:
                 continue
 
-            def note(counts: bool, kind: Literal["followup", "rhythm"] = kind, items: list[Item] = items) -> None:
+            notes: tuple[int, str] | None = None
+            if kind == "followup":
+                with _caught("question about notes"):  # the steps must never be missing
+                    notes = chat_plans.notes_question(self._conn, member, now)
+
+            def note(
+                counts: bool,
+                kind: Literal["followup", "rhythm"] = kind,
+                items: list[Item] = items,
+                notes: tuple[int, str] | None = notes,
+            ) -> None:
+                if counts and notes is not None:
+                    chat_plans.ask_about_notes(member, notes[0], now)
                 for n, item in enumerate(items):  # one message, so only its first line counts
                     first = counts and n == 0
                     memory.claim_notice(self._conn, member, kind, item.number, today, counts=first, now=now)
@@ -707,6 +719,7 @@ class Round:
                 continue
             if kind == "followup":
                 text = briefing.followup_text(self._conn, member, items, today)
+                text += "" if notes is None else f"\n{notes[1]}"
             else:
                 text = briefing.rhythm_text(items, at)
             self.deliver(member, kind, items[0].number, text, at, note)

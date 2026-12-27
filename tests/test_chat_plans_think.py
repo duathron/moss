@@ -4,7 +4,7 @@ import ast
 import logging
 import sqlite3
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
@@ -13,13 +13,17 @@ from confirm_world import M1, M2, NOW, NOW_DT, put_row
 from llm_world import FakeClock
 from memory_world import active, add, dump
 from test_chat_plans_printed import printed
-from thinking_store import DOOR, Fake, answer, content, family_store, link, plan, put_in_place, stored, tag
+from test_notify import OFF
+from thinking_store import DOOR, TODAY, Fake, answer, content, family_store, link, plan, put_in_place, stored, tag
 from thinking_world import question, step
 
 from moss import chat, chat_facts, chat_plans, confirm, memory, thinking
 from moss.brain import Engine, Health, Wish
-from moss.channel import Inbound
+from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
+from moss.memory import Step
+from moss.notify import Round
+from moss.scheduler import TZ
 
 GAP = "…"
 HEALTHY = "Mika hat Fieber und braucht Fiebersaft"
@@ -344,7 +348,7 @@ def test_a_long_list_of_steps_is_not_lost_when_claude_fails(say: Chat, claude: F
 
 
 def test_a_private_regular_order_is_asked_before_claude(say: Chat, claude: Fake) -> None:
-    assert say("plane privat jeden Montag Turnen").endswith("Nur für dich geht es nicht.") and claude.sent == []
+    assert "Nur für dich geht es nicht." in say("plane privat jeden Montag Turnen") and claude.sent == []
 
 
 # ---- after the Skeptic: a time of several days, one word, a letter that waits ----
@@ -1017,3 +1021,89 @@ def test_guessed_steps_that_come_too_late_are_spread_from_tomorrow_on(say: Chat,
     assert set(days("plane Zirkus am 20.2., Karten bis heute 15.1.", "2027-02-20", *late, due).values()) == {"01-15"}
     # no room: what should be done before tomorrow is for today
     assert set(days("plane Oper am 16.1.", "2027-01-16", *late).values()) == {"01-15"}
+
+
+# ---- what a parent has noted (part W9-9) ----
+
+
+def test_a_draft_has_a_drawn_gap_and_what_its_reader_has_noted(say: Chat, claude: Fake) -> None:
+    [number, other] = [active(say.conn, plan(name)) for name in ("Theater mit Mika", "Zoo")]
+    assert memory.keep_answers(say.conn, M2, number, [("Wer kommt?", "Oma Erna kommt mit")], NOW)
+    say(f"antwort {number}: 8 Kinder, bei uns daheim")
+    say(f"antwort {number}: 9 Brote für alle", me=M2)
+    say(f"antwort {other}: 7 Affen")
+    claude.answers += [
+        {"text": "Kommt! Bitte sagt bis ______ Bescheid (Tel. ____).", "luecken": ["Tag ___"]},
+        *({"text": f"Kommt ___, {bad}", "luecken": []} for bad in ("KIND___1", "____KIND_1", "KIND_", "_1")),
+        {"text": "Name:______ und __ Kinder", "luecken": []},
+    ]
+    said = say(f"vorbereiten {number}: Einladung")
+    assert "Bitte sagt bis … Bescheid (Tel. …)." in said and "„Tag …“" in said
+    assert claude.sent[-1].texts[-8:] == (
+        "Bisherige Frage:",
+        "Wer kommt?",
+        "Antwort der Eltern:",
+        "VERWANDTE_1 kommt mit",
+        "Antwort der Eltern:",
+        "8 Kinder, bei uns daheim",
+        "Auftrag der Eltern:",
+        "Einladung",
+    )
+    assert not any(word in claude.text for word in ("Brote", "Affen", "Erna"))
+    for _ in range(4):
+        assert say(f"vorbereiten {number}: Einladung").startswith("Dazu ist mir nichts Brauchbares eingefallen.")
+    assert "Name: … und … Kinder" in say(f"vorbereiten {number}: Einladung") and claude.answers == []
+    with pytest.MonkeyPatch.context() as patch:  # every note is asked for names once more, whatever plan it is for
+        patch.setattr(chat_facts, "hold", lambda _conn, _me, text, _now: "HELD" if "Affen" in text else None)
+        assert say(f"vorbereiten {number}: Einladung") == "HELD"
+    for text, is_taken in (("Kekse bis ___ holen", False), ("Kekse holen", True)):  # only a draft has gaps
+        claude.answers += [answer(step(text, "2027-01-20"))]
+        assert ("Kekse" in say(f"denk {number}")) is is_taken and claude.answers == []
+
+
+def test_in_the_evening_moss_asks_once_about_notes_that_wait(say: Chat, claude: Fake) -> None:
+    number = active(say.conn, plan())
+    work = (Step(f"Karte {n} holen", TODAY + timedelta(days=n), True, "member", M1) for n in range(5))
+    active(say.conn, plan("Zoo", steps=tuple(work)))
+    active(say.conn, plan("Kino", steps=(Step("Plätze holen", TODAY, True, "member", M2),)))
+    asks = "Zu „Theater“ hast du mir 2 Antworten gegeben, die noch nicht eingeplant sind."
+
+    def evening(days: int) -> dict[int, str]:
+        sent: list[Outbound] = []
+        moss = Round(say.conn, "cli", None, sent.append, chat_plans.end_talk, OFF)
+        moss.run(int((datetime.combine(TODAY, time(18, 5), TZ) + timedelta(days=days)).timestamp()))
+        return {{"local": M1, "other": M2}[out.recipient.id]: out.text for out in sent if "Heute noch" in out.text}
+
+    def at(clock: int) -> int:
+        return int((datetime.combine(TODAY, time(clock), TZ) - NOW_DT).total_seconds())
+
+    say(f"antwort {number}: 8 Kinder")
+    say(f"antwort {number}: bei uns daheim")
+    closed = active(say.conn, plan("Oper"))  # noted last, but over by the evening
+    say(f"antwort {closed}: 3 Karten")
+    say.conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (NOW, closed))
+    first = evening(0)
+    ask = f"\n{asks} Soll ich damit jetzt neu nachdenken? Danach lest ihr das beide. Antworte ja oder nein."
+    assert first[M1].endswith(ask)
+    wish, asked_at = "Erinnere mich morgen um 9 Uhr an Brot", int(NOW_DT.timestamp()) + at(19)
+    assert "Richtig?" in say(wish, delay=at(19)) and "Gespeichert" in say("ja", delay=at(19))  # another question
+    assert "nachdenken" not in say("ja", delay=at(19)) and claude.sent == []
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    chat_plans.end_visits_after(M1, "Welcher Tag?")  # any reply that asks something
+    assert "nachdenken" not in say("ja", delay=at(19)) and claude.sent == []
+    say(wish, delay=at(19))
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "Gespeichert" in say("ja", delay=at(19)) and claude.sent == []
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "nachdenken" not in say("ja", delay=at(8) + 86400) and claude.sent == []  # another day
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "Schreib: zurück" in say("programm ist gelesen", delay=at(19))  # that is no question
+    assert M2 in first and "Theater" not in first[M2]
+    claude.answers += ["net", {"schritte": [], "fragen": []}]
+    assert say("ok", delay=at(19)) and claude.sent == []  # it may mean the step above
+    assert "nachdenken" in say("ja", delay=at(19)) and "8 Kinder" in claude.text
+    assert "Deine Antworten" not in evening(1)[M1]  # nobody is asked twice
+    say(f"antwort {number}: um 15 Uhr", delay=at(20))
+    assert "3 Antworten" in evening(3)[M1]
+    assert say("nein", delay=at(19) + 3 * 86400).startswith("Gut, ich habe es weiter notiert.")
+    assert "nachdenken" not in evening(4)[M1] and len(claude.sent) == 1

@@ -412,7 +412,8 @@ def _is_ahead(said: str, words: set[str], when: _When | None, is_told: bool) -> 
 
 @dataclass(frozen=True, repr=False)
 class _Thing:
-    """`day`: when it is due. `is_sent`: a reminder that has gone out. The rest is for steps."""
+    """`day`: when it is due. `is_sent`: a reminder that has gone out. `is_kept`: one that is private. Its parent may
+    still hand it over, after a yes. `is_from_them`: the other parent has made it. The rest is for steps."""
 
     kind: Literal["step", "alarm", "stock", "rhythm"]
     number: int
@@ -422,6 +423,8 @@ class _Thing:
     plan: int | None = None
     due_at: int = 0
     is_sent: bool = False
+    is_kept: bool = False
+    is_from_them: bool = False
     owner: int | None = None
     is_open: bool = False
     is_private: bool = False
@@ -516,7 +519,11 @@ class _Desk:
         sent = {one.number: one.settled for one in receipt._said(self.conn, self.me, since, nothing_known)}
         open_now, done = [], []
         for one in memory.own_reminders(self.conn, self.me):
-            thing = _Thing("alarm", one.id, one.text, _day_of(one.due_at), due_at=one.due_at, is_sent=one.id in sent)
+            on, is_sent = _day_of(one.due_at), one.id in sent
+            by = one.from_member is not None
+            thing = _Thing(
+                "alarm", one.id, one.text, on, due_at=one.due_at, is_sent=is_sent, is_kept=one.private, is_from_them=by
+            )
             if not one.done or (one.id in sent and sent[one.id] is None):
                 open_now.append(thing)
             elif one.id in sent or one.due_at > self.now:
@@ -1040,13 +1047,20 @@ class _Desk:
         return ask
 
     def _offer(
-        self, text: str, day: date, said: str, for_member: int | None = None, clock: time = ASK_AT
+        self,
+        text: str,
+        day: date,
+        said: str,
+        for_member: int | None = None,
+        clock: time = ASK_AT,
+        about: _Thing | None = None,
     ) -> Callable[[], str]:
-        """A reminder that is stored only after the yes."""
+        """A reminder that is stored only after the yes. `about`: the one it comes from, and it is as private."""
 
         def ask() -> str:
-            at = datetime.combine(day, clock, TZ)
-            confirm.offer(self.conn, self.me, parse.Proposal(at, text), self.now, for_member)
+            proposal = parse.Proposal(datetime.combine(day, clock, TZ), text)
+            is_kept = about is not None and about.is_kept
+            confirm.offer(self.conn, self.me, proposal, self.now, for_member, private=is_kept)
             return said
 
         return ask
@@ -1067,10 +1081,11 @@ class _Desk:
         return _Result(piece.text, ask=self._choice([o for _, o in pairs], said))
 
     def _may_be_for_them(self, thing: _Thing) -> bool:
-        """A reminder that the other parent has not read yet, and that names them or a gift nobody else is named for."""
-        if thing.kind != "alarm":
+        """A reminder that the other parent has not read yet, and that is private, or names them or a gift nobody else
+        is named for."""
+        if thing.kind != "alarm" or thing.is_from_them:
             return False
-        if {*_keys(thing.text)} & {*self.other_keys}:
+        if thing.is_kept or {*_keys(thing.text)} & {*self.other_keys}:
             return True
         others = matching.read(thing.text, self.people).people
         return not others and _GIFT.search(" ".join(_keys(thing.text))) is not None
@@ -1165,7 +1180,7 @@ class _Desk:
         return _Result(
             piece.text,
             run=lambda: self._one(piece, alarm, option),
-            ask=self._offer(f"{_without_verb(alarm.text)}{_COME}", day, question),
+            ask=self._offer(f"{_without_verb(alarm.text)}{_COME}", day, question, about=alarm),
         )
 
     def _ask_stock(self, piece: _Piece, stock: _Thing) -> _Result | None:
@@ -1189,7 +1204,9 @@ class _Desk:
         text = f"{rhythm.name}:\n1 nur am {on} auslassen\n2 ganz vergessen\nAntworte 1 oder 2."
         return _Result(piece.text, ask=self._choice([only, Option("forget", entry_id=rhythm.number)], text))
 
-    def _ask_to_remind(self, piece: _Piece, text: str, usual: date | None, *, is_due: bool = False) -> _Result:
+    def _ask_to_remind(
+        self, piece: _Piece, text: str, usual: date | None, *, is_due: bool = False, about: _Thing | None = None
+    ) -> _Result:
         """On the day that was said, else on the usual one, else tomorrow. `is_due`: it has to be done on that day, so
         in the evening of it the reminder comes soon, and not when the bin lorry has gone."""
         day = piece.when.day if piece.when is not None and piece.when.day is not None else usual
@@ -1201,7 +1218,7 @@ class _Desk:
         whom = self.who("den") if is_other else "dich"
         on = "heute" if day == self.today and is_due else f"am {day_words(day, self.today)}"
         said = f"Soll ich {whom} {on} um {at:%H:%M} Uhr an {quote(text)} erinnern? {YES_NO}"
-        return _Result(piece.text, ask=self._offer(text, day, said, self.other if is_other else None, at))
+        return _Result(piece.text, ask=self._offer(text, day, said, self.other if is_other else None, at, about))
 
     # ---- the other rows ----
 
@@ -1921,7 +1938,7 @@ def _not_yet(desk: _Desk, text: str) -> str | None:
     thing = found[0].things[0]
     if thing.kind == "step":
         return _reopened(desk, thing.number)
-    return _say(desk, desk._ask_to_remind(piece, thing.text, None)) if thing.kind == "alarm" else None
+    return _say(desk, desk._ask_to_remind(piece, thing.text, None, about=thing)) if thing.kind == "alarm" else None
 
 
 def _reopened(desk: _Desk, number: int) -> str:
@@ -2513,7 +2530,7 @@ def _listed(
     conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing], names: Sequence[privacy.Name]
 ) -> list[tuple[_Thing, brain.Listed]]:
     """What Claude may read of these things, each beside it, before the filter: no amount, no reason for
-    waiting, no private plan, no age, and of a present not who takes care of it."""
+    waiting, no private plan or reminder, no age, and of a present not who takes care of it."""
     desk = _Desk(conn, member_id, now)
     last = receipt.last_text(conn, member_id, now, unasked=True)
     waiting = {(one.kind, one.number) for one in _waiting(desk, last)}
@@ -2543,7 +2560,7 @@ def _listed(
             state_of,
             named,
             who,
-            entry is not None and entry.private,
+            one.is_kept or (entry is not None and entry.private),
             entry is not None and entry.health,
         )
         found.append((one, told))

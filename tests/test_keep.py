@@ -134,7 +134,7 @@ def test_01_a_full_store_of_version_11_keeps_every_row(tmp_path: Path, monkeypat
         before = {name: rows(c, name) for name in tables}
         c.close()
     before["calendar"] = [(*row, None) for row in before["calendar"]]  # the new column: nobody knows how far
-    before |= {name: [(*row, None) for row in before[name]] for name in ("reminder", "pending")}
+    before |= {name: [(*row, None, 0) for row in before[name]] for name in ("reminder", "pending")}
     c = store.open_store(path)
     assert {name: rows(c, name) for name in tables} == before
     assert (
@@ -183,7 +183,8 @@ def test_a_full_store_of_version_12_keeps_every_row(tmp_path: Path, monkeypatch:
     other = tmp_path / "other"
     other.mkdir()
     before["thought"] = [(*row, None, 0) for row in before["thought"]]  # it waits for no word
-    before |= {name: [(*row, None) for row in before[name]] for name in ("reminder", "pending", "absence")}
+    before |= {name: [(*row, None, 0) for row in before[name]] for name in ("reminder", "pending")}
+    before["absence"] = [(*row, None) for row in before["absence"]]
     c, fresh = store.open_store(path), World(other)
     assert {name: rows(c, name) for name in before} == before
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []

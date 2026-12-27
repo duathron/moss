@@ -660,6 +660,15 @@ def test_what_is_private_or_a_gift_goes_to_the_other_only_after_a_clear_yes(home
         said, changed = h.changed_by(lambda h=h: h.say("ok"))
         assert (changed == []) == hint, said
         assert not hint or ("dann schreib ja" in said and h.changed_by(lambda h=h: h.say("ja"))[1] != [])
+    for text, change, hint in (  # he has made it himself, or she has said that it is private
+        ("Gutschein kaufen", f"from_member = {JONAS}", False),
+        ("Reifen wechseln", "private = 1", True),
+        ("Reifen wechseln", "private = 0", False),
+    ):
+        alarms(text)(h := home())
+        h.conn.execute(f"UPDATE reminder SET {change} WHERE id = 20")  # noqa: S608
+        asked = h.say(f"{text.split()[0]} macht Jonas")
+        assert "Soll ich Jonas" in asked and ("liest dann diesen Text." in asked) == hint, asked
 
 
 def test_two_matters_are_kept_together_or_not_at_all(home: Any, monkeypatch: pytest.MonkeyPatch) -> None:

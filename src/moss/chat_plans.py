@@ -24,7 +24,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from moss import auth, brain, chat_facts, confirm, family, keep, last_time, memory, parse, privacy, state, thinking
-from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
+from moss.cli_text import BACK_HINT, DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 from moss.store import asking, person_of
@@ -1190,6 +1190,14 @@ class About:
     parts: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _Notes:
+    """moss has asked at this time whether it shall think this plan through with what is noted for it."""
+
+    at: int
+    plan: int
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
@@ -1202,6 +1210,7 @@ class _State:
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
     `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
     `visits`: the question after an appointment about health, until moss asks something else.
+    `notes`: the same for the question in the evening about what waits for `fertig`. `told`: what it was about, ever.
     `moved`: the step of a proposal that was moved last, for `zurück`; a running plan has the table `undo` for it.
     `about`: for "mach ich morgen früh" right after it.
     `no_present`: the plans of which this parent has said that a present there is for none of the parents."""
@@ -1221,6 +1230,8 @@ class _State:
     letter: str = ""
     waits: list[_Waits] = field(default_factory=list)
     visits: Visits | None = None
+    notes: _Notes | None = None
+    told: list[thinking.Reply] = field(default_factory=list)
     moved: _MovedStep | None = None
     about: About | None = None
     no_present: set[int] = field(default_factory=set)
@@ -1333,10 +1344,11 @@ _ASKS_YES_OR_NO: Final = re.compile(r"\?|\bja oder nein\b|\b(?:ja|nein) \d")
 
 
 def end_visits_after(member_id: int, reply: str) -> None:
-    """The last question of moss counts: if this reply asks something, the one after a visit is over. Read from the text
-    and from memory only: after an answer that is stored nothing may fail."""
-    if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply)) is not None:
+    """The last question of moss counts: if this reply asks something, the one after a visit or about notes is over.
+    Read from the text and from memory only: after an answer that is stored nothing may fail."""
+    if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply).replace(BACK_HINT, "")) is not None:
         end_visits(member_id)
+        _state(member_id).notes = None
 
 
 def takes_ok(member_id: int, now: int, knew: Callable[[int], bool]) -> bool:
@@ -2416,15 +2428,18 @@ _REGULAR: Final = re.compile(
 )
 
 
+NOT_ONLY_FOR_YOU: Final = (
+    "Das klingt nach {what} könnt ihr immer beide lesen. " + NOTHING_CHANGED + " Nur für dich geht es "
+    "nicht. Was geht, ist eine Erinnerung für einen Tag: Erinnere mich am Montag um 9 Uhr an …, nur für mich"
+)
+
+
 def _not_regular(text: str, now: int, private: bool) -> None:
     """Something regular is no plan: read as one it would happen once. Part V9 keeps it, but always for both parents."""
     if _REGULAR.search(text) is None:
         return
-    if private:
-        raise _No(
-            f"Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. {NOTHING_CHANGED} "
-            "Nur für dich geht es nicht."
-        )
+    if private or is_to_keep(text):
+        raise _No(NOT_ONLY_FOR_YOU.format(what="etwas Regelmäßigem, und das"))
     said = " ".join(text.split())
     way = "schreib, was ansteht, und dahinter jeden und den Wochentag."
     found = chat_facts.sentence(said, _today(now))
@@ -2898,8 +2913,14 @@ _DAY_IN_WORDS: Final = re.compile(rf"\b(?:am|an dem|den) {_A_DAY}", re.IGNORECAS
 _FOR_A_DAY: Final = re.compile(rf"\b(?:für|zum) (?:den |diesen )?{_A_DAY}", re.IGNORECASE)
 
 
+def day_in(text: str, now: int) -> date | None:
+    """The one day this sentence names, beside whatever else it says. None: no day, more than one or an unclear one."""
+    found = _cut_day(text, now).day
+    return found.day if isinstance(found, Day) else None
+
+
 def names_day(text: str, now: int) -> bool:
-    return isinstance(_cut_day(text, now).day, Day)
+    return day_in(text, now) is not None
 
 
 def _one_step(title: str, target: date, is_fixed: bool, step: Step) -> Plan:
@@ -3138,7 +3159,14 @@ _QUIET: Final = re.compile(  # beside the words of `thinking._SECRET`
     r"|\b(?:kein(?:e[rnm]?)?|niemand\w*|nicht (?:jeder|alle)) (?:\S+ ){0,4}"
     r"(?:wissen|weiss|erfahren|erfaehrt|sehen|sieht|be?merk\w*|merk(?:en|t)|mitbek\w*|mitkrieg\w*|ahn(?:en|t)"
     r"|(?:weiter)?sagen|(?:weiter)?erzaehl\w*)\b"
+    r"|\bohne dass (?:\S+ ){1,4}(?:be?merk\w*|merk(?:en|t)|weiss|wissen|erfaehrt|erfahren|sieht|sehen|mitbek\w*"
+    r"|mitkrieg\w*)\b"
+    r"|\bgeht (?:\S+ ){0,2}nur mich\b|\bgeht (?:\S+ ){1,3}nichts an\b"
+    r"|\bnicht fuer (?:ihn|(?:den |meinen )?(?:mann|papa)|(?:die |meine )?(?:frau|mama))\b"
 )
+_ALSO_PRIVATE: Final = _set("private privates privater privaten")
+_COLON_OF_A_HEAD: Final = re.compile(r":(?!\d\d)")
+_MOST_IN_A_HEAD: Final = 4
 _ROUND_BIRTHDAY: Final = re.compile(  # no day of a month has such a number
     r"\b(?:zum|zu \w+em|fuer (?:den|\w+en)) "
     r"(?:(?:[4-9]0|100)\b(?! ?(?:mal|prozent|euro|cent|%|meter|km|kg|liter|cm|minuten))"
@@ -3155,9 +3183,34 @@ _SOMEBODY: Final = re.compile(  # whom the word can mean without being on the li
 )
 
 
+def _is_meant_private(text: str) -> bool:
+    """ "private Erinnerung: …", "…, privt": a form of "privat", or that word with one wrong letter, but only where such
+    a word is said about the message: in front, before a colon or at the end. "die private Krankenkasse" is a thing."""
+    words = _words(text)
+    head, *behind = _COLON_OF_A_HEAD.split(text, maxsplit=1)
+    front = _words(head) if behind else []
+    said = {*words[:1], *words[-1:], *(front if len(front) <= _MOST_IN_A_HEAD else ())}
+    slips = (one for one in said if privacy._is_near("privat", one, 1))
+    return bool(said & _ALSO_PRIVATE) or any(slips)
+
+
 def asks_for_silence(text: str) -> bool:
-    """ "bitte vertraulich", "das soll keiner wissen"."""
-    return _QUIET.search(thinking._fold(text)) is not None
+    """ "bitte vertraulich", "das soll keiner wissen", "private Erinnerung: …"."""
+    return _QUIET.search(thinking._fold(text)) is not None or _is_meant_private(text)
+
+
+def is_to_keep(text: str, others: Iterable[str] = ()) -> bool:
+    """Does the parent say that this is private: "nur für mich", "das soll keiner wissen", "sag jonas nichts"?
+    `others`: how the other parent is called, for "nicht für jonas"."""
+    folded = thinking._fold(text)
+    if _for_me(text)[1] or asks_for_silence(text) or thinking._SECRET.search(folded):
+        return True
+    return any(re.search(rf"\bnicht fuer {re.escape(thinking._fold(one))}\b", folded) for one in others)
+
+
+def called(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    """How the other parent is called."""
+    return [name for who, name in _names(conn, member_id).items() if who != member_id]
 
 
 def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged: str = "") -> bool:
@@ -4739,12 +4792,17 @@ def _note_answer(
     answers[entry.id] = noted = [*before, *kept]  # behind the others: `fertig` means the plan answered last
     said = f"Notiert für {quote(plan.title)}: {_quoted(map(_short_reply, noted))}."
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
-    # once for all that is noted together. A plan that Claude has not judged yet can become one for both
-    is_first = not before and (not entry.private or _is_unjudged(conn, entry.id))
+    is_first = not before and _will_be_for_both(conn, entry)  # once for all that is noted together
     return " ".join(filter(None, (refused, said, ways, BOTH_WILL_READ if is_first else "")))
 
 
 BOTH_WILL_READ: Final = "Nach fertig lest ihr das beide."
+BOTH_READ_THEN: Final = "Danach lest ihr das beide."
+
+
+def _will_be_for_both(conn: sqlite3.Connection, entry: memory.Entry) -> bool:
+    """A plan that Claude has not judged yet can become one for both."""
+    return not entry.private or _is_unjudged(conn, entry.id)
 
 
 def _about_health(entry: memory.Entry, plan: Plan) -> str:
@@ -4803,6 +4861,62 @@ def _think_again(
     return f"{shown}{waits}"
 
 
+def notes_question(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, str] | None:
+    """For the evening: the plan with notes of this parent that wait for `fertig` and that moss has not asked about yet,
+    and the question. Only the one that was answered last; another one has its turn on the next evening."""
+    told = _state(member_id).told
+    for number, replies in reversed(_answers(member_id).items()):
+        if all(reply in told for reply in replies):
+            continue
+        try:
+            entry, plan = _plan_for_claude(conn, member_id, "denk", number, now)
+        except _No:  # it is closed or over by now
+            continue
+        count = "eine Antwort" if len(replies) == 1 else f"{len(replies)} Antworten"
+        text = f"Zu {quote(plan.title)} hast du mir {count} gegeben, die noch nicht eingeplant "
+        text += "ist" if len(replies) == 1 else "sind"
+        both = f" {BOTH_READ_THEN}" if _will_be_for_both(conn, entry) else ""
+        return entry.id, f"{text}. Soll ich damit jetzt neu nachdenken?{both} Antworte ja oder nein."
+    return None
+
+
+def ask_about_notes(member_id: int, number: int, now: int) -> None:
+    """That question has reached the parent: about these notes it never comes again."""
+    state = _state(member_id)
+    state.notes, state.told = _Notes(now, number), [*state.told, *_answers(member_id).get(number, ())]
+
+
+def notes_answer(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+    knew: Callable[[int], bool] | None,
+) -> str | None:
+    """The reply to a yes or no to `notes_question`, on the same day. None: the message is something else. An "ok" may
+    be about the steps above the question, so only a "ja" sends something to Claude."""
+    asked, said = _state(member_id).notes, confirm.read_answer(text)
+    if asked is None or said is None or (said.yes and not said.is_plain) or (knew is not None and not knew(asked.at)):
+        return None
+    if _today(asked.at) != _today(now):
+        return None
+    if confirm.asked_at(conn, member_id, now) or chat_facts.asked_at(conn, member_id, now):
+        return None
+    _state(member_id).notes = None
+    number = _current(asked.plan)
+    replies = _answers(member_id).get(number)
+    if not replies:
+        return None
+    if not said.yes:
+        return f"Gut, ich habe es weiter notiert. Willst du es später doch, schreib: {_cmd('fertig')}"
+    try:
+        return _said(member_id, now, _think_again(conn, member_id, number, replies, now, engine, send_now))
+    except _No as no:
+        return _said(member_id, now, no.reply)
+
+
 def _not_thought(
     conn: sqlite3.Connection,
     member_id: int,
@@ -4848,6 +4962,11 @@ def _write(
     entry, plan = _plan_for_claude(conn, member_id, "vorbereiten", number, now)
     if GAP in text:
         raise _what_to_write(entry, plan)
+    waiting = _answers(member_id)
+    for reply in (one for replies in waiting.values() for one in replies):  # as in `_think_again`
+        held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
+        if held is not None:
+            return held
     held = chat_facts.hold(conn, member_id, text, now)
     if held is not None:
         return held
@@ -4860,6 +4979,7 @@ def _write(
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),
+            waiting=waiting,
         ),
         thinking.Prepared("store"),
     )
@@ -5178,5 +5298,5 @@ def end_talk(member_id: int) -> None:
     if state is None:
         return
     state.before = state.here = _Last()
-    state.was = state.kept = state.asked = state.visits = None
+    state.was = state.kept = state.asked = state.visits = state.notes = None
     _end_free_answers(member_id)

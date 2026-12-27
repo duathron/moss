@@ -209,13 +209,15 @@ class Name:
 
 @dataclass(frozen=True, repr=False)
 class OwnReminder:
-    """`done`: it has gone out, or it has its receipt already. `from_member`: the other parent has made it."""
+    """`done`: it has gone out, or it has its receipt already. `from_member`: the other parent has made it. `private`:
+    whoever made it wants to keep it."""
 
     id: int
     text: str
     due_at: int
     done: bool
     from_member: int | None = None
+    private: bool = False
 
 
 # ---- one yes for several things (part W6-0) ----
@@ -1954,10 +1956,10 @@ def _keep_marks(conn: sqlite3.Connection, old: int, new: int, content: Content) 
 def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder, ...]:
     rows = conn.execute(
         "SELECT id, text, due_at, done_at IS NOT NULL OR EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id), "
-        "from_member FROM reminder r WHERE member_id = ? ORDER BY id",
+        "from_member, private FROM reminder r WHERE member_id = ? ORDER BY id",
         (member_id,),
     )
-    return tuple(OwnReminder(number, text, due_at, bool(done), by) for number, text, due_at, done, by in rows)
+    return tuple(OwnReminder(n, text, due_at, bool(done), by, bool(own)) for n, text, due_at, done, by, own in rows)
 
 
 # ---- what moss sent on its own, and its markers ------------------------------------------------------------------

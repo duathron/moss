@@ -230,10 +230,12 @@ def settle(
             copy = None
             if kind == "later":
                 assert until is not None  # noqa: S101 - checked above
-                # the same reminder once more, so it still says who it is from
-                [(by,)] = conn.execute("SELECT from_member FROM reminder WHERE id = ?", (reminder_id,)).fetchall()
+                # the same reminder once more, so it still says who it is from, and stays private
+                of = conn.execute("SELECT from_member, private FROM reminder WHERE id = ?", (reminder_id,))
+                [(by, private)] = of.fetchall()
                 try:
-                    copy = scheduler.add_reminder(conn, member_id, text, datetime.fromtimestamp(until, TZ), by)
+                    at = datetime.fromtimestamp(until, TZ)
+                    copy = scheduler.add_reminder(conn, member_id, text, at, by, private=bool(private))
                 except ReminderError, ValueError, OverflowError, OSError:  # OSError: `fromtimestamp` of a huge value
                     raise _NotPossible from None
             was = memory.Undo("receipt" if kind == "done" else "later", reminder_id=reminder_id, copy_id=copy)
@@ -261,7 +263,9 @@ class LastText:
     (`time`; `about` is the message it is about and `thing` what it wants to be reminded of, if known),
     a question or a command about a plan (`plan`), one of the family round (`facts`), a change that `zurück` takes back
     (`changed`), the answer to `zurück` (`back`), or anything else (`info`; `thing` is the command that removes what
-    was stored, if there is one, or with `setting` in `about` the one that changes a setting again).
+    was stored, if there is one, or with `setting` in `about` the one that changes a setting again; `number` is the own
+    reminder that was saved).
+    `is_kept`: it asks for a missing piece of a message that is private, and so is what comes of the answer.
     """
 
     kind: Unasked | Reply
@@ -269,6 +273,7 @@ class LastText:
     number: int | None = None
     about: str = field(default="", repr=False)
     thing: str | None = field(default=None, repr=False)
+    is_kept: bool = False
 
     @property
     def is_unasked(self) -> bool:
@@ -280,12 +285,15 @@ class LastText:
 
 
 _texts: dict[int, list[LastText]] = {}  # only in memory, the latest last
+_private: dict[int, tuple[str, int]] = {}  # only in memory: the private offer that went last, and when
 _began: list[int] = [0]  # nothing is known of what was written before
+_JUST_NOW: Final = 600  # seconds, as long as an offer waits
 
 
 def begin(now: int) -> None:
     """moss has just started: a text from before may have had others behind it."""
     _texts.clear()
+    _private.clear()
     _began[0] = now
 
 
@@ -303,6 +311,31 @@ def has_asked_for_a_time(member_id: int) -> bool:
 def has_written_about(member_id: int, about: str) -> bool:
     """Is one of the texts noted here about this? Without it `last_text` need not look into the store."""
     return any(one.about == about for one in _texts.get(member_id, []))
+
+
+def has_asked_about_private(member_id: int) -> bool:
+    """Is one of the texts noted here `is_kept`? Without it `last_text` need not look into the store."""
+    return any(one.is_kept for one in _texts.get(member_id, []))
+
+
+def saved_last(member_id: int, now: int) -> int | None:
+    """The own reminder that was saved last, if nothing was asked or changed since and it is not ten minutes ago."""
+    replies = [one for one in _texts.get(member_id, []) if not one.is_unasked and 0 <= now - one.at <= _JUST_NOW]
+    for one in reversed(replies):
+        if one.kind != "info" or one.number is not None:
+            return one.number if one.kind == "info" else None
+    return None
+
+
+def note_private(member_id: int, text: str, now: int) -> None:
+    """A private offer about this has gone, saved or not."""
+    _private[member_id] = text, now
+
+
+def private_before(member_id: int, now: int) -> str | None:
+    """What the private offer of just now was about: the next one may correct it."""
+    text, went_at = _private.get(member_id, ("", 0))
+    return text if text and 0 <= now - went_at <= _JUST_NOW else None
 
 
 def has_offered_to_keep(member_id: int) -> bool:

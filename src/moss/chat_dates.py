@@ -579,6 +579,34 @@ def claim(
     return next((answer for answer in _answers(conn, member_id, bare, now) if answer is not None), None)
 
 
+_PARTS: Final = re.compile(r"[,;:!]\s+|\.\s+(?=\D)|\s+(?:und|aber|wegen|weil|da|denn)\s+", re.IGNORECASE)
+_STAYS_ON: Final = _form(
+    r"\bnicht (?:aus|weg|flach|ausgefallen|abgesagt)\b|\b(?:vielleicht|evtl|eventuell|wenn|falls|ob|sonst)\b"
+)
+
+
+def still_there(conn: sqlite3.Connection, member_id: int, text: str, now: int, reply: str) -> str | None:
+    """One sentence for a message in which an appointment falls away beside something else ("... wegen regen"), whoever
+    has answered it: it stays in the calendar. Only if the title is what falls away. None: there is none or not only
+    one, or the `reply` is about it already."""
+    typed = chat_plans._one_form(text)
+    if len(typed) > MOST_CHARS or chat_plans._is_question(typed) or reply.startswith("Welche"):
+        return None
+    if _STAYS_ON.search(typed) is not None:
+        return None
+    parts = [" ".join(one.split()).strip(" .!,") for one in _PARTS.split(typed)]
+    off = [_appointment_text(m) for part in parts for form in _OFF if (m := form.fullmatch(part)) is not None]
+    if len(off) != 1:
+        return None
+    words, days = _cut_day(off[0], now)
+    things = _find(conn, member_id, words, now, visit=False)
+    these = _on_these(things[0], days) if len(things) == 1 else []
+    if len(these) != 1 or quote(these[0].title) in reply:
+        return None
+    where = f"{quote(these[0].title)} {_span(these[0], _today(now))} steht weiter im Kalender."
+    return f"{where} Fällt er ganz aus, nimm ihn dort bitte selbst heraus."
+
+
 # ---- beside the appointment --------------------------------------------------------------------------------------
 
 

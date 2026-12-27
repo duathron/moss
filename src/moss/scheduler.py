@@ -229,10 +229,16 @@ def sender_words(conn: sqlite3.Connection, member_id: int, from_member: int | No
 
 
 def add_reminder(
-    conn: sqlite3.Connection, member_id: int, text: str, at: datetime, from_member: int | None = None
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    at: datetime,
+    from_member: int | None = None,
+    *,
+    private: bool = False,
 ) -> int:
     """The only write path for reminders (admin now, chat in 1c). Returns the new id. `from_member`: the other parent,
-    if they have made it."""
+    if they have made it. `private`: a parent wants to keep it, so Claude never reads it in a list."""
     if not 1 <= member_id <= MAX_MEMBER_ID:
         raise ReminderError from None
     if at.utcoffset() is None:
@@ -247,14 +253,23 @@ def add_reminder(
         if conn.execute("SELECT 1 FROM member WHERE id = ? AND active = 1", (member_id,)).fetchone() is None:
             raise ReminderError from None
         cur = conn.execute(  # a number is never given twice: what moss counts in memory (`notify`, `late`) goes by it
-            "INSERT INTO reminder (id, member_id, text, due_at, from_member) "
-            "SELECT 1 + max(ifnull(max(id), 0), ?), ?, ?, ?, ? FROM reminder",
-            (store.last_reminder(conn), member_id, text, due_at, from_member),
+            "INSERT INTO reminder (id, member_id, text, due_at, from_member, private) "
+            "SELECT 1 + max(ifnull(max(id), 0), ?), ?, ?, ?, ?, ? FROM reminder",
+            (store.last_reminder(conn), member_id, text, due_at, from_member, private),
         )
     except sqlite3.IntegrityError:
         raise ReminderError from None
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT that succeeded always has a rowid
     return cur.lastrowid
+
+
+def keep_private(conn: sqlite3.Connection, member_id: int, reminder_id: int) -> str | None:
+    """A parent says afterwards that an own reminder is private. Its text, or None if it is not there."""
+    row = conn.execute(
+        "UPDATE reminder SET private = 1 WHERE id = ? AND member_id = ? AND from_member IS NULL RETURNING text",
+        (reminder_id, member_id),
+    ).fetchall()
+    return row[0][0] if row else None
 
 
 def _sender(conn: sqlite3.Connection, reminder_id: int, by: int | None) -> str:

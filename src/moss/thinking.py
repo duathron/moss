@@ -25,6 +25,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from string import ascii_lowercase
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from moss import agenda, auth, claude, family, keep, last_time, leakcheck, memory, privacy, scheduler, store
@@ -307,6 +308,11 @@ def _iso_day(text: str) -> date | None:
         return None
 
 
+# "Bitte sagt bis ______ Bescheid": the filter takes a "_" for a piece of a placeholder. One that touches a letter, a
+# digit or a placeholder stays, and is refused there. "Name:…" would look like a link.
+_DRAWN_GAP: Final = re.compile(r"(?:(?<=\w)(:))?(?<!\w)_{2,}(?!\w)")
+
+
 def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
     """An answer in the schema of its run, cleaned and with the names back, each day as a date (None: not a day).
 
@@ -321,7 +327,11 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
         if field == _GIFT_FIELD:
             return
         if field not in _DAY_FIELDS:
-            sent.append(tidy(text))
+            sent.append(
+                _DRAWN_GAP.sub(lambda m: ": …" if m[1] else "…", tidy(text))
+                if filtered.run == "vorbereiten"
+                else tidy(text)
+            )
         elif _HIDDEN_DAY.fullmatch(text):
             sent.append(text)
 
@@ -2865,7 +2875,7 @@ def refine(
     A proposal that is private only until Claude has judged it is thought through like a shared one. It becomes one,
     unless it is about a present.
 
-    If it worked, the answers are stored beside the plan (`_keep_answers`). No request ever has them again.
+    If it worked, the answers are stored beside the plan (`_keep_answers`). Of all requests only a draft has them again.
     """
     today = _today(now)
     pairs = [(None, reply) if isinstance(reply, str) else reply for reply in replies]
@@ -4166,6 +4176,23 @@ class Prepared:
     gaps: tuple[str, ...] = ()
 
 
+def _add_answers(
+    sheet: _Sheet, conn: sqlite3.Connection, entry: Entry, waiting: Mapping[int, Sequence[Reply]], now: int
+) -> None:
+    """What the parents have said to this plan and to what extends it, each with its question. The filter looks at each
+    one alone: what may not leave is missing, and the draft is written without it."""
+    running = _running(conn, entry, memory.SHARED, now)
+    numbers = [e.id for e in running.entries] if running else [entry.id]
+    new = [(None, one) if isinstance(one, str) else one for n in numbers for one in waiting.get(n, ())]
+    again = {question for question, _ in new if question is not None}  # the later answer counts
+    stored = keep.answers(conn, memory.SHARED)
+    old = [(one.question, one.text) for n in numbers for one in stored.get(n, ()) if one.question not in again]
+    for question, text in (*old, *new):
+        sheet.hide_days_of(text)
+        asked = () if question is None else (QUESTION + ":", sheet.beside(numbers, question))
+        sheet.add_known(*asked, ANSWER + ":", sheet.beside(numbers, text))
+
+
 @_if_damaged(lambda *_, **__: Prepared("memory"))
 def prepare(
     conn: sqlite3.Connection,
@@ -4176,8 +4203,12 @@ def prepare(
     asked_by: int,
     now: int,
     announce: Announce = None,
+    waiting: Mapping[int, Sequence[Reply]] = MappingProxyType({}),
 ) -> Prepared:
     """Write what a parent has explicitly asked for, with the title, the day and the steps of a shared plan. One call.
+
+    With what the parents have answered to it, and with what still waits for `fertig` of the one who asks (`waiting`, by
+    the number of the plan). What waits of the other parent is not here, and nobody is told of it.
 
     Only the text is made: nothing is sent, ordered or stored. For a private plan or a check-up nothing leaves.
     """
@@ -4202,6 +4233,7 @@ def prepare(
     begins = _begin(calendar, plan.target_on, plan.title, plan.occasion)
     title = sheet.with_hidden_day(SUBJECT, plan.title, plan.target_on, plan.end_on, begins)
     sheet.add(sheet.written(number, plan.title, title), *_steps(sheet, number, plan))
+    _add_answers(sheet, conn, entry, waiting, now)
     sheet.add(ORDER + ":", sheet.beside([number], order))
     back = sheet.send(door, announce=announce)
     if isinstance(back, str):

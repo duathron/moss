@@ -29,7 +29,6 @@ from moss import (
     scheduler,
     state,
     store,
-    thinking,
     words,
 )
 from moss.briefing import Line, Part
@@ -457,6 +456,42 @@ def _wish(
     return None
 
 
+_STILL: Final = re.compile(  # a passive or a thing that is missing, not "muss noch arbeiten"
+    r"\b(?:muss|muessen) noch (?:\w+ ){0,5}?"
+    r"(?:\w*ge\w{2,}|(?:be|ver|ent|er|zer|ueber|unter)\w{2,}|\w{2,}ier)(?:t|en) werden\b"
+    r"|(?<!\bmir )(?<!\buns )(?<!\bdir )\b(?:fehlt|fehlen) noch\b"
+)
+
+
+def _still_to_do(parts: Sequence[str], new: Sequence[str], parents: Sequence[str]) -> str | None:
+    """ "geschenk ist da, muss noch eingepackt werden" in what Claude takes for new. Not what somebody
+    has to do: "jonas muss noch tanken" is told, and "ich muss noch die wäsche aufhängen" is done today."""
+    who = "|".join(
+        [
+            "ich",
+            "du",
+            "er",
+            "wir",
+            "man",
+            "mein mann",
+            "meine frau",
+            *_CALLED,
+            *(re.escape(key(name)) for name in parents),
+        ]
+    )
+    for part in parts:
+        typed = chat_plans._words(part)
+        plain = " ".join(typed)
+        if _STILL.search(plain) is None or "nichts" in typed or not any(part in one or one in part for one in new):
+            continue
+        if (
+            not _is_question(typed, part)
+            and re.search(rf"\b(?:{who}) (?:muss|muessen) noch\b|^(?:{who}) fehl(?:t|en) noch\b", plain) is None
+        ):
+            return part
+    return None
+
+
 def _is_thing(word: str) -> bool:
     """Beside a verb of getting "ring" and "reifen" are things, though they are forms of a verb too."""
     is_noun = word.capitalize() in words.load().known and len(word) > 2
@@ -568,6 +603,11 @@ def take_up(
         if planned is not None:
             rest = [one for one in wish.rest if not _is_only_a_wish(one, people)]
             return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+    if may_plan and found is not None and (left := _still_to_do(parts, found.new, names)) is not None:
+        left = next((one for one in _sentences(typed) if left in one), left)  # "muss noch eingepackt werden": what?
+        if (planned := chat_plans.small_plan(conn, member_id, left, now, message=typed)) is not None:
+            rest = [one for one in parts if one not in left and not _is_only_a_wish(one, people)]
+            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
     if reason == "health" and is_free and not is_letter and _is_ahead(typed, people):
         if (planned := chat_plans.in_a_while(conn, member_id, typed, now)) is not None:
             return Taken(planned)
@@ -613,12 +653,23 @@ def _is_ahead(text: str, people: Sequence[tuple[str, ...]]) -> bool:
 
 def _is_only_a_wish(text: str, people: Sequence[tuple[str, ...]]) -> bool:
     """ "sag jonas nichts", "das ist privat": moss has done so."""
-    is_wish = (
-        chat_plans._for_me(text)[1]
-        or chat_plans.asks_for_silence(text)
-        or thinking._SECRET.search(thinking._fold(text)) is not None
-    )
-    return is_wish and not _has_a_thing(text, matching.read(text, people))
+    return chat_plans.is_to_keep(text) and not _has_a_thing(text, matching.read(text, people))
+
+
+_MOST_IN_A_WISH: Final = 10
+
+
+def is_only_a_wish(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
+    """The same for a whole message, which then can only be about what was said before."""
+    is_short = len(text.split()) <= _MOST_IN_A_WISH and re.search(r"\d", text) is None
+    return is_short and _is_only_a_wish(chat_plans._one_form(text), _people(conn, member_id))
+
+
+def is_about_the_same(conn: sqlite3.Connection, member_id: int, text: str, before: str) -> bool:
+    """Can these two texts of reminders be about one thing? In doubt yes."""
+    people = _people(conn, member_id)
+    pairs = ((text, before), (before, text))
+    return any(matching.look(matching.read(a, people), [matching.Candidate(b)]) for a, b in pairs)
 
 
 def _may_be_an_answer(text: str, people: Sequence[tuple[str, ...]]) -> bool:

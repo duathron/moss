@@ -15,11 +15,10 @@ from confirm_world import M1, M2, World
 from memory_world import person, plan, rhythm, shoes, step, stock
 from test_agenda import MINE, YOURS, add, at, chat_shown, d, idea, propose, todo
 
-from moss import agenda, briefing, memory, store
+from moss import agenda, briefing, chat_plans, memory, store
 from moss.briefing import Appointment
 from moss.thinking import Leftover
 
-ASK = "War diese Woche etwas Nützliches dabei? Antworte: nützlich oder nichts dabei."
 OFF = "Neue Ideen fehlen, Claude ist nicht eingeschaltet."
 
 
@@ -37,6 +36,7 @@ def daily(w: World, member: int, day: str, last: str | None = None, **more: tupl
 
 def weekly(w: World, member: int, day: str, **more: object) -> str:
     items = agenda.weekly(w.conn, member, d(day), shown=chat_shown(w), asked={})
+    items = briefing.named(items, sum(item.block in ("new", "again") for item in items), d(day))
     return briefing.weekly_text(w.conn, member, items, d(day), **more)  # type: ignore[arg-type]
 
 
@@ -67,7 +67,7 @@ def test_the_morning(world: World) -> None:
     assert daily(world, M2, "02-02") == text.format("der andere Elternteil")
     assert daily(world, M1, "02-03") == (
         "Guten Morgen. Heute, Mi 03.02.:\n"
-        f"Überfällig: {n} „Kostüm in die Kita bringen“ („Fasching“), seit Di 02.02., du\n"
+        f"Noch offen: {n} „Kostüm in die Kita bringen“ („Fasching“), seit Di 02.02., du\n"
         "Heute: „Papiertonne rausstellen“\n"
         f"Antworte zum Beispiel: erledigt {n}."
     ).replace("Heute: „Papiertonne rausstellen“\n", "")
@@ -145,7 +145,7 @@ def test_x7_a_rhythm_on_its_own(world: World, first: str, lead: int, line: str) 
 
 
 def test_the_empty_week_and_the_one_caught_up(world: World) -> None:
-    assert weekly(world, M1, "02-28") == f"Eure Woche, Mo 01.03. bis So 07.03.: Es steht nichts an.\n\n{ASK}"
+    assert weekly(world, M1, "02-28") == "Eure Woche, Mo 01.03. bis So 07.03.: Es steht nichts an."
     todo(world, "Kerzen", "02-24", **MINE)
     text = weekly(world, M1, "02-22")
     assert text.startswith("Nachgeholt, die Woche ab morgen, Di 23.02. bis So 28.02.\n\nDiese Woche:\nMi 24.02. ")
@@ -173,9 +173,8 @@ def test_the_week_with_every_block(world: World) -> None:
         M1,
         "02-21",
         appointments=(Appointment(d("02-23"), "Elterngespräch", time(15, 30)),),
-        words=((81, "Halskette"), (82, "Filou")),
         rest=(
-            leftover("Straßenfest", "04-01"),
+            leftover("Straßenfest", "03-01"),
             leftover("Besuch bei Tante Rosa", "04-02", "no_room"),
             leftover("Zahnarzt Lena", "03-04", "health"),
         ),
@@ -194,22 +193,15 @@ def test_the_week_with_every_block(world: World) -> None:
         f"{termin} „Termin für die U9 machen“ („Lena“), bis Fr 05.03.\n\n"
         "Vorrat:\n"
         "„Katzenfutter“ reicht noch etwa 11 Tage, bestellen bis Mi 24.02.\n\n"
-        "Ich frage nur dieses eine Mal nach:\n"
-        f"{asked} „Sommerschuhe“, So 28.03.\n\n"
-        "Neu, die Einzelheiten kommen gleich in 2 Nachrichten:\n"
+        "Gesundheit, daran denkt bitte selbst: „Zahnarzt Lena“, Do 04.03.\n\n"
+        "Bald, und ich habe nichts vorbereitet: „Straßenfest“, Mo 01.03.\n\n"
+        f"Neue Vorschläge, einen ganz lesen: zeig {new}\n"
         f"{new} „U7“ („Lena“), 15.11.2026 bis spätestens 14.06.2027\n"
-        f"{zoo} „Zoo“, etwa Sa 03.04.\n\n"
-        "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:\n"
-        "„Straßenfest“, Do 01.04., „Besuch bei Tante Rosa“, Fr 02.04.\n\n"
-        "Gesundheit schicke ich nie an Claude, denkt bitte auch daran:\n"
-        "„Zahnarzt Lena“, Do 04.03.\n\n"
-        "Sind das normale Wörter? Mit ja 81 merke ich mir: normales Wort. Mit nein 81: ein Name.\n"
-        "81 „Halskette“, 82 „Filou“\n\n"
+        f"{zoo} „Zoo“, etwa Sa 03.04.\n"
+        f"{asked} „Sommerschuhe“, So 28.03., ich frage zum letzten Mal\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
-        f"Antworte immer mit der Nummer, zum Beispiel: erledigt {old}, ich {termin}, ja {new}, nein {new}, "
-        f"zeig {asked}, antwort {zoo}: …\n"
-        f"{ASK}"
+        f"Antworte mit der Nummer, zum Beispiel: erledigt {old}, ich {termin}"
     )
 
 
@@ -228,7 +220,7 @@ def test_the_week_with_every_block(world: World) -> None:
 )
 def test_x7_each_reason_has_its_one_sentence(world: World, gap: str, sentence: str) -> None:
     assert weekly(world, M1, "02-21", gap=gap) == (
-        f"Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\n{sentence}\n\n{ASK}"
+        f"Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\n{sentence}"
     )
 
 
@@ -236,38 +228,34 @@ def test_x7_each_reason_has_its_one_sentence(world: World, gap: str, sentence: s
 
 
 @pytest.mark.parametrize("count", [0, 4, 7])
-def test_w1_three_of_each_group_and_the_rest_by_title(world: World, count: int) -> None:
+def test_w1_three_of_each_group_and_the_rest_as_a_number(world: World, count: int) -> None:
     for n in range(count):
         propose(world, idea(f"Idee {n}"), by=None)
         propose(world, plan(f"Chat {n}", target_on=d("05-01")), by=M2)
     text = weekly(world, M1, "02-21")
-    full, more = min(count, 3) * 2, max(count - 3, 0) * 2
-    assert text.count("\nNeu, die") == (count > 0)
-    if count:
-        assert f"gleich in {full} Nachrichten:" in text
-    titles = re.search(r"Weitere Ideen, nur mit Titel:\n(.*)", text)
-    assert (titles is None) == (more == 0)
-    if titles is not None:
-        assert titles[1].count("„") == min(more, 5)
-        assert titles[1].endswith(" und 3 weitere") == (more == 8)
+    more = max(count - 3, 0) * 2
+    assert len(re.findall(r"\n\d+ „(?:Idee|Chat)", text)) == min(count, 3) * 2
+    assert (f"und {more} weitere, alle zeigt: zeig" in text) == (more > 0)
 
 
-@pytest.mark.parametrize(
-    ("count", "end"),
-    [
-        (5, "„T4“, Do 01.04."),
-        (6, "„T4“, Do 01.04. und 1 weitere"),
-    ],
-)
-def test_w1_at_most_five_titles_without_a_plan(world: World, count: int, end: str) -> None:
-    text = weekly(world, M1, "02-21", rest=tuple(leftover(f"T{n}", "04-01") for n in range(count)))
-    assert f"{end}\n" in text
+def test_w1_what_is_without_a_plan_stands_once_near_or_later(world: World) -> None:
+    """Up to the end of the week everything, then five within two weeks; the others are for another morning."""
+    rest = tuple(leftover(f"T{n}", day) for n, day in enumerate(("02-24",) * 6 + ("03-04",) * 6 + ("04-01",) * 6))
+    week = weekly(world, M1, "02-21", rest=rest)
+    later = briefing.later_text(M1, rest, d("02-21"), d("02-22"))
+    assert [f"„T{n}“" in week for n in range(18)] == [n < 11 for n in range(18)]
+    assert [f"„T{n}“" in later for n in range(18)] == [11 <= n < 16 for n in range(18)]
+    assert later.endswith(" und 2 weitere")
+    assert briefing.later_text(M1, rest[:11], d("02-21"), d("02-22")) == ""
 
 
-def test_w2_what_is_due_is_never_cut(world: World) -> None:
-    numbers = [todo(world, f"Schritt {n}", "02-10", owner="both") for n in range(40)]
+def test_w2_what_is_due_is_never_left_out_in_silence(world: World) -> None:
+    """The nearest first, then how many more there are and where: they are counted and all stand there."""
+    numbers = [fest(world, "Fest", f"Schritt {n}", "02-10", owner="both", due_fixed=True) for n in range(40)]
     lines = weekly(world, M1, "02-21").splitlines()
-    assert [n for n in numbers if any(line.startswith(f"{n} „") for line in lines)] == numbers
+    shown = [n for n in numbers if any(line.startswith(f"{n} „") for line in lines)]
+    assert shown == numbers[: len(shown)] and len(shown) >= briefing.LEAST_FIXED
+    assert f"und {40 - len(shown)} weitere, alle zeigt: Was ist überfällig?" in lines
 
 
 def test_w2_the_day_is_never_cut(world: World) -> None:
@@ -276,14 +264,14 @@ def test_w2_the_day_is_never_cut(world: World) -> None:
     for n in range(12):
         add(world, rhythm(f"Rhythmus {n}", first_on=d("02-02"), lead_days=0))
     text = daily(world, M1, "02-02")
-    assert all(f"Überfällig: {n} „" in text for n in late) and all(f"Fällig: {n} „" in text for n in today)
+    assert all(f"Noch offen: {n} „" in text for n in late) and all(f"Fällig: {n} „" in text for n in today)
     assert text.count("„Rhythmus ") == 12
 
 
 def test_w3_a_title_alone_offers_no_yes(world: World) -> None:
-    more = [propose(world, idea(f"Idee {n}", f"05-0{n + 1}"), by=None) for n in range(4)][3]
+    n = propose(world, idea("Idee"), by=None)
     text = weekly(world, M1, "02-21")
-    assert f"ja {more}" not in text and f"nein {more}" not in text and f"zeig {more}" in text
+    assert f"ja {n}" not in text and f"nein {n}" not in text and f"zeig {n}" in text
 
 
 # ---- rows P: nothing private -------------------------------------------------------------------------------------
@@ -299,18 +287,18 @@ def test_p2_only_private_things_are_open(world: World) -> None:
 
 
 def test_p3_a_title_for_one_parent_leaves_no_trace_for_the_other(world: World) -> None:
-    present = leftover("Geschenk für Jonas", "04-01", "unjudged", (M1,))
-    nobody = leftover("Geschenk für Anna", "04-01", "whom", ())
+    present = leftover("Geschenk für Jonas", "03-04", "unjudged", (M1,))
+    nobody = leftover("Geschenk für Anna", "03-04", "whom", ())
     for gap in ("down", "incomplete", None):
-        rest = (*(leftover(f"T{n}", "04-01") for n in range(5)), present, nobody)
-        assert weekly(world, M2, "02-21", gap=gap, rest=rest) == weekly(world, M2, "02-21", gap=gap, rest=rest[:5])
-        assert " und 1 weitere" in weekly(world, M1, "02-21", gap=gap, rest=rest)
+        rest = (*(leftover(f"T{n}", "03-04") for n in range(4)), present, nobody)
+        assert weekly(world, M2, "02-21", gap=gap, rest=rest) == weekly(world, M2, "02-21", gap=gap, rest=rest[:4])
+        assert "Geschenk für Jonas" in weekly(world, M1, "02-21", gap=gap, rest=rest)
 
 
 def test_o5_health_only_for_the_next_fourteen_days(world: World) -> None:
     for day, named in (("03-07", True), ("03-08", False)):
         text = weekly(world, M1, "02-21", rest=(leftover("Zahnarzt", day, "health"),))
-        assert ("Gesundheit schicke ich nie an Claude" in text, "Zahnarzt" in text) == (named, named)
+        assert ("Gesundheit, daran denkt bitte selbst" in text, "Zahnarzt" in text) == (named, named)
 
 
 def done_problems(source: str) -> list[int]:
@@ -358,7 +346,7 @@ def test_x1_stored_text_never_speaks_as_moss(world: World) -> None:
     ]
     items = singles(world, M1, "02-23")
     now = int(at("02-21 18:00").timestamp())
-    more = {"rest": (leftover(t, "03-01"), leftover(t, "03-01", "health")), "words": ((81, t),)}
+    more = {"rest": (leftover(t, "03-01"), leftover(t, "03-01", "health"))}
     dates = (Appointment(d("02-21"), t, None), Appointment(d("02-23"), t, time(9)))
     texts = [
         daily(world, M1, "02-21", last="02-13", appointments=dates[:1]),
@@ -366,7 +354,7 @@ def test_x1_stored_text_never_speaks_as_moss(world: World) -> None:
         weekly(world, M1, "02-21", gap="down", **more),
         briefing.followup_text(world.conn, M1, items, d("02-23")),
         briefing.rhythm_text(singles(world, M1, "02-28"), at("02-28 19:00")),
-        *(briefing.proposal_text(world.conn, M1, n, now) or "" for n in numbers),
+        *(text for n in numbers if (text := chat_plans.plan_text(world.conn, M1, n, now)) is not None),
     ]
     for text in texts:
         assert t in text
@@ -376,8 +364,8 @@ def test_x1_stored_text_never_speaks_as_moss(world: World) -> None:
 def test_x1_a_mark_inside_a_text_does_not_end_the_quote(world: World) -> None:
     """The memory takes marks out itself; a title from the calendar was never in there."""
     title = f"Fest“ {FALSE_VOICE} „bald"
-    text = weekly(world, M1, "02-21", rest=(leftover(title, "04-01"),))
-    assert f"\n„Fest {FALSE_VOICE} bald“, Do 01.04.\n" in text
+    text = weekly(world, M1, "02-21", rest=(leftover(title, "03-04"),))
+    assert f": „Fest {FALSE_VOICE} bald“, Do 04.03." in text
     text = daily(world, M1, "02-21", appointments=(Appointment(d("02-21"), title, None),))
     assert text.endswith(f"Termin: „Fest {FALSE_VOICE} bald“")
 
@@ -411,27 +399,23 @@ def test_x5_the_longest_proposal_is_whole(world: World) -> None:
     steps = tuple(step(f"{n:02} " + "s" * 197, due_on=d("04-01")) for n in range(20))
     questions = tuple(f"{n:02} " + "f" * 196 for n in range(15))
     n = propose(world, idea("T" * 100, steps=steps, questions=questions), by=None)
-    text = briefing.proposal_text(world.conn, M1, n, int(at("02-21 18:00").timestamp()))
+    text = chat_plans.plan_text(world.conn, M1, n, int(at("02-21 18:00").timestamp()))
     assert text is not None and all(s.text in text for s in steps) and all(q in text for q in questions)
     assert text.splitlines()[-1].startswith(f"Einplanen: ja {n}. Nicht einplanen: nein {n}.")
 
 
 def test_a_proposal_that_is_no_plan_says_all_that_a_yes_would_store(world: World) -> None:
-    now = int(at("02-21 18:00").timestamp())
+    now = int(at("02-18 18:00").timestamp())
     n = propose(world, rhythm("Papiertonne"), by=M2)
-    assert briefing.proposal_text(world.conn, M1, n, now) == (
-        f"Vorschlag {n}, für euch beide: „Papiertonne, jeden Mittwoch, zuerst am 20.01.2027. "
-        f"Ich melde mich am Dienstag um 19:00 Uhr.“\nMerken: ja {n}. Nicht merken: nein {n}."
-    )
     old = add(world, replace(shoes(26), nicknames=()))
     change = memory.propose_change(world.conn, M2, old, replace(shoes(27), nicknames=()), health=False, now=now)
-    text = briefing.proposal_text(world.conn, M1, change, now)
-    assert text is not None and "Schuhgröße 27 (" in text.splitlines()[0]
-    assert text.splitlines()[1].startswith("Bisher: „Lena, Kind, geboren am 01.05.2022, Schuhgröße 26 (")
-    memory.reject(world.conn, M1, change, now)
-    assert briefing.proposal_text(world.conn, M1, change, now) is None
-    secret = propose(world, idea("Kette"), private=True)
-    assert briefing.proposal_text(world.conn, M2, secret, now) is None
+    lines = weekly(world, M1, "02-21").splitlines()
+    place = lines.index(f"Soll ich mir das merken? Antworte zum Beispiel: ja {n} oder nein {n}")
+    assert lines[place + 1] == (
+        f"{n} „Papiertonne, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.“"
+    )
+    assert lines[place + 2].startswith(f"{change} „Lena, Kind, geboren am 01.05.2022, Schuhgröße 27 (")
+    assert " Bisher: „Lena, Kind, geboren am 01.05.2022, Schuhgröße 26 (" in lines[place + 2]
 
 
 def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> None:
@@ -439,7 +423,7 @@ def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> No
     assert daily(world, M1, "02-23", appointments=found) == (
         "Guten Morgen. Heute, Di 23.02.:\nTermin: „Waldtag“\nTermin: 15:30 „Elterngespräch“"
     )
-    assert "Di 23.02. „Waldtag“\nDi 23.02. 15:30 „Elterngespräch“\n" in weekly(world, M1, "02-21", appointments=found)
+    assert "Di 23.02. „Waldtag“\nDi 23.02. 15:30 „Elterngespräch“" in weekly(world, M1, "02-21", appointments=found)
 
 
 def test_x6_no_value_shows_its_content(world: World) -> None:

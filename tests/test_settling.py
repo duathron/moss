@@ -319,9 +319,9 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     home.say("Hilfe", "02-02 12:00")
     home.sent.clear()
     home.through("02-02 12:15", "02-16 12:00")
-    assert home.to(M2, DAY) == []
+    assert home.to(M2, DAY) == ["02-08 06:45", "02-15 06:45"]  # only whether the week was useful
     assert home.to(M1, DAY) == [f"{d('02-02') + timedelta(days=n):%m-%d} 06:45" for n in range(1, 14)]
-    assert home.sent[-1][2] == settling.NOTHING_DUE_TEXT
+    assert settling.NOTHING_DUE_TEXT in [text for who, _, text in home.sent if who == M1]
     home.w.close()
 
 
@@ -333,9 +333,10 @@ def test_one_question_a_day_each_twice_and_only_about_what_is_there(home: Home) 
     home.past_the_first_day(M1)
     home.through("02-02 06:45", "02-16 12:00")
     asked = [(when[:5], area) for _, when, text in home.sent for area in settling._AREAS.values() if area in text]
-    # no institution and no animal is known, so nobody is asked about them; none on a Sunday
+    # no institution and no animal is known, so nobody is asked about them; none on a Sunday, nor on the
+    # Monday after a weekly briefing, when moss asks whether it was useful
     names = [settling._AREAS[topic] for topic in ("birthdays", "shopping", "household", "dates")]
-    days = ("02-02", "02-03", "02-04", "02-05", "02-06", "02-08", "02-09", "02-10")
+    days = ("02-02", "02-03", "02-04", "02-05", "02-06", "02-09", "02-10", "02-11")
     assert asked == list(zip(days, [*names, *names], strict=True))
 
 

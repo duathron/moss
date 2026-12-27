@@ -578,8 +578,8 @@ def test_the_reason_of_an_idea_is_judged_like_a_connection(conn: sqlite3.Connect
         (present,) = thinking.judge(conn, DOOR, Block((), True), (), NOW).ideas
         assert present.gift is not None and present.why_now == kept, text
     left = thinking._leftover(conn, found, "no_room", ())
-    shown = briefing.weekly_text(conn, M1, (), date(2027, 1, 17), rest=(left,))
-    assert f"„Tisch reservieren“, Mi 10.02.: {why}" in shown
+    shown = briefing.later_text(M1, (left,), date(2027, 1, 17), date(2027, 1, 18))
+    assert f"„Tisch reservieren“, Mi 10.02. ({why.rstrip('.')})" in shown
 
 
 # ---- what comes first ----------------------------------------------------------------------------------------------

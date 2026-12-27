@@ -72,7 +72,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
         "Festgehalten: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
-        "Sonntags stehen höchstens 5 Gedanken im Wochenbriefing, alle zeigt: zeig Gedanken. "
+        "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken. "
         "Teilen: gemeinsam 1. Planen: plane 1 am Freitag."
     )
     assert texts(w) == ["Turnbeutel", "1,5 Liter Milch", "Geschenk für Ben"] and texts(w, M2) == []
@@ -580,29 +580,27 @@ def live(w: World) -> Live:
 
 
 SUNDAYS = ("01-17 18:00", "01-24 18:00", "01-31 18:00", "02-07 18:00")
-GONE = f"Losgelassen: „Turnbeutel“. {chat_head.LET_GO_ONE}"
+LAST = ". Ihn spreche ich danach nicht mehr an."
 
 
 def blocks(live: Live, member: int = M1) -> list[str]:
-    """What each weekly briefing of this parent says about the thought."""
+    """What each weekly briefing of this parent says about the thoughts."""
     found = [text for who, _, text in live.sent if who == member and text.startswith(("Eure Woche", "Nachgeholt"))]
-    return ["\n".join(line for line in text.splitlines() if "Turnbeutel" in line) for text in found]
+    said = ["\n".join(line for line in text.splitlines() if "Gedanke" in line) for text in found]
+    return [text.replace("1 Gedanke wartet, ansehen: zeig Gedanken", "1") for text in said]
 
 
-def test_1_6_two_briefings_then_let_go_once_then_silent(live: Live) -> None:
-    n = thought(live.w.conn)
-    [point] = keep.offer_points(live.w.conn, [("Turnbeutel?", None)], NOW)  # of the far view, nobody has kept it
-    live.go(*SUNDAYS, "02-14 18:00")
-    far = f"{point} „Turnbeutel?“"  # once in its own block, where the thoughts wait for a week; never among them
-    assert blocks(live) == [far, *[f"{n} „Turnbeutel“, nur für dich"] * 2, GONE, ""]
-    assert blocks(live, M2) == [far, *[""] * 4]
-    assert not any("Gedanken" in text for who, _, text in live.sent if who == M2)
+def test_1_6_two_briefings_then_the_last_word_then_silent(live: Live) -> None:
+    thought(live.w.conn)
+    keep.offer_points(live.w.conn, [("Turnbeutel?", None)], NOW)  # of the far view, nobody has kept it: not counted
+    live.go(*SUNDAYS)
+    assert blocks(live) == ["1", "1", f"1{LAST}", ""] and blocks(live, M2) == [""] * 4
     assert len(keep.thoughts(live.w.conn, M1)) == 2  # only silent
-    assert "Es steht nichts an" not in live.sent[0][2]
+    assert "Es steht nichts an" not in live.sent[0][2] and "Turnbeutel“, nur" in say(live.w, "zeig Gedanken")
 
 
 def test_1_6_a_briefing_that_did_not_get_out_does_not_count(live: Live) -> None:
-    n = thought(live.w.conn)
+    thought(live.w.conn)
 
     def fails(member: int, text: str) -> None:
         raise OSError
@@ -612,7 +610,7 @@ def test_1_6_a_briefing_that_did_not_get_out_does_not_count(live: Live) -> None:
     assert keep.thoughts(live.w.conn, M1)[0].told == 0
     live.before = lambda member, text: None
     live.go(*SUNDAYS[1:])
-    assert blocks(live) == [f"{n} „Turnbeutel“, nur für dich"] * 2 + [GONE]
+    assert blocks(live) == ["1", "1", f"1{LAST}"]
 
 
 def test_1_7_a_shared_thought_counts_for_each_parent(live: Live) -> None:
@@ -620,8 +618,8 @@ def test_1_7_a_shared_thought_counts_for_each_parent(live: Live) -> None:
     live.go(SUNDAYS[0])
     assert keep.share_thought(live.w.conn, M1, n)
     live.go(*SUNDAYS[1:])
-    assert blocks(live) == [f"{n} „Turnbeutel“, nur für dich", f"{n} „Turnbeutel“", GONE, ""]
-    assert blocks(live, M2) == ["", *[f"{n} „Turnbeutel“, vom anderen Elternteil"] * 2, GONE]
+    assert blocks(live) == ["1", "1", f"1{LAST}", ""]
+    assert blocks(live, M2) == ["", "1", "1", f"1{LAST}"]
 
 
 def test_1_8_silent_until_the_month_begins(live: Live) -> None:
@@ -629,8 +627,7 @@ def test_1_8_silent_until_the_month_begins(live: Live) -> None:
     live.go(SUNDAYS[0])
     assert say(live.w, f"behalte {n} bis Februar", delay=3 * 86400).endswith("im Februar wieder an.")
     live.go(*SUNDAYS[1:], "02-14 18:00", "02-21 18:00")
-    line = f"{n} „Turnbeutel“, nur für dich"
-    assert blocks(live) == [line, "", "", line, line, GONE]
+    assert blocks(live) == ["1", "", "", "1", "1", f"1{LAST}"]
 
 
 def test_1_8_over_the_turn_of_the_year(w: World) -> None:
@@ -642,17 +639,16 @@ def test_1_8_over_the_turn_of_the_year(w: World) -> None:
     assert chat_head.weekly(w.conn, M1, date(2028, 2, 6), NOW) is not None
 
 
-def test_the_block_has_at_most_seven_lines_and_lets_nobody_go_unnamed(live: Live) -> None:
+def test_many_thoughts_are_one_line_and_it_says_which_ones_are_let_go(live: Live) -> None:
     for n in range(4):
-        thought(live.w.conn, f"Altes {n} " + "x" * 60)
+        thought(live.w.conn, f"Altes {n}")
     live.go(*SUNDAYS[:2])
     for n in range(7):
-        thought(live.w.conn, f"Neues {n} " + "y" * 185)
-    live.go(SUNDAYS[2])
-    text = next(text for who, _, text in reversed(live.sent) if who == M1)
-    block = next(part for part in text.split("\n\n") if part.startswith("Gedanken.")).splitlines()
-    assert len(block) == 7 and block[5] == "und 3 weitere" and max(map(len, block)) < 200
-    assert block[6].startswith("Losgelassen: „Altes 0 x") and block[6].endswith(chat_head.LET_GO_MORE)
-    told = {one.text[:7]: one.told for one in keep.thoughts(live.w.conn, M1)}
-    assert [told[f"Altes {n}"] for n in range(4)] == [3, 3, 2, 2]  # the other two are named a week later
-    assert [told[f"Neues {n}"] for n in range(7)] == [1, 1, 1, 1, 0, 0, 0]
+        thought(live.w.conn, f"Neues {n}")
+    live.go(SUNDAYS[2], SUNDAYS[3])
+    assert blocks(live) == [
+        "4 Gedanken warten, ansehen: zeig Gedanken",
+        "4 Gedanken warten, ansehen: zeig Gedanken",
+        "11 Gedanken warten, ansehen: zeig Gedanken. Die 4 ältesten davon spreche ich danach nicht mehr an.",
+        "7 Gedanken warten, ansehen: zeig Gedanken",
+    ]

@@ -287,6 +287,19 @@ def _current(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | No
     return None if is_passed or memory.marker(conn, f"settling-later-{member_id}") is not None else asked
 
 
+def _passed_this_evening(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> Topic | None:
+    """A question of a Sunday that is over only because moss has written since, on the same evening. Not while anything
+    else waits for a word: then the answer is for that."""
+    asked = _last_open(conn, member_id)
+    if asked is None or asked.topic not in SUNDAY_TEXTS or _day(asked.at) != _day(now):
+        return None
+    if knew is not None and not knew.text(asked.at):
+        return None
+    is_later = memory.marker(conn, f"settling-later-{member_id}") is not None
+    waits = confirm.asked_at(conn, member_id, now) or receipt.waiting(conn, member_id, now)
+    return None if is_later or waits or _is_something_open(conn, member_id, now) else asked.topic
+
+
 def _is_in_time(conn: sqlite3.Connection, member_id: int, asked: _Asked, now: int) -> bool:
     """The second Sunday can lie behind the 14 days, where no briefing has to come: so its question ends by the clock,
     in the morning after it."""
@@ -495,6 +508,7 @@ class Before:
     thoughts: tuple[str, ...] = ()  # "Soll ich das Neue festhalten?"
     empties_head: bool = False  # what nobody understands may be a thought: it must not go to Claude
     has_missed: bool = False  # the same for what was missing, see `guard`
+    evening: Topic | None = None  # asked this Sunday evening, but moss has sent something else since
 
     @property
     def has_thoughts(self) -> bool:
@@ -520,7 +534,8 @@ def before(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None
     head = memory.marker(conn, f"settling-head-{member_id}")
     has_just = head is not None and 0 <= now - int(head) <= confirm.TTL_SECONDS
     is_in_round = asking is not None and asking.mode == "round"
-    return Before(topic, is_in_round, thoughts, topic == "head" or has_just, _guards(conn, member_id, now))
+    evening = _passed_this_evening(conn, member_id, now, knew) if topic is None else None
+    return Before(topic, is_in_round, thoughts, topic == "head" or has_just, _guards(conn, member_id, now), evening)
 
 
 def take(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> Reply | None:

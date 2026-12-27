@@ -4,12 +4,13 @@
 - Every text is written for one person, from the list of this person: also a number, a heading or an "und 3 weitere"
   must not tell the other parent that something private exists.
 - What is stored, or comes from a calendar, stands in „…“ and nowhere else.
-- What is due is never cut. Only ideas are, to five titles.
+- The week is one message of about `GOAL` characters, and `weekly_text` alone decides what stands in it and in which
+  order. What it leaves out is counted there, with the command that shows it: nothing is cut silently.
 """
 
 import sqlite3
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final, Literal
 from zlib import crc32
@@ -17,16 +18,23 @@ from zlib import crc32
 from moss import agenda, chat_facts, chat_plans, keep, memory, store
 from moss.agenda import Item
 from moss.cli_text import quote
-from moss.memory import Fact, Plan, Rhythm, Stock
+from moss.memory import Fact, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
 from moss.thinking import Connection, Leftover
 
+GOAL: Final = 1500  # characters of a weekly briefing. A deadline goes beyond it, a suggestion does not
+LEAST: Final = 2  # suggestions of moss that a block keeps, however long the week is
+LEAST_FIXED: Final = 8  # the same for deadlines and appointments
+MOST_NAMED: Final = 3  # proposals that cannot wait for a week are named up to here, whatever a parent has set
+_LONG_STEP: Final = 50  # characters of a step in the week, and of a title behind it
+_LONG_TITLE: Final = 40
 MAX_CONNECTIONS: Final = 3
 MAX_TITLES: Final = 5  # in a line that names only titles
-HEALTH_DAYS: Final = 14  # how far ahead the week names an appointment about health
+HEALTH_DAYS: Final = 14
+SOON_DAYS: Final = 14  # the same for one without a plan, all others are named on another morning
 UNREAD_SECONDS: Final = 24 * 3600  # that long a calendar may stay unread before the parents are told
 _EVENING_FROM: Final = time(17, 0)  # from here on a rhythm is "heute Abend"
-_GAP: Final = "…"  # in a command, for the words of the parent: nothing that could be sent as it is
+_HINT_ROOM: Final = 80  # for the line about what was cut
 
 # Why the ideas of this week are missing. "incomplete": a restart, no time left, or single calls that failed.
 Gap = Literal["off", "down", "quota", "incomplete"]
@@ -41,7 +49,7 @@ FAILED_TEXT: Final = (
     "Ich konnte dein Briefing nicht zusammenstellen, ein Eintrag lässt sich nicht lesen. "
     "Erinnerungen mit Uhrzeit kommen weiter. Schau heute bitte selbst in den Kalender."
 )
-USEFUL_TEXT: Final = "War diese Woche etwas Nützliches dabei? Antworte: nützlich oder nichts dabei."
+USEFUL_TEXT: Final = "War letzte Woche etwas Nützliches von mir dabei? Antworte: nützlich oder nichts dabei."
 
 
 @dataclass(frozen=True, repr=False)
@@ -307,7 +315,8 @@ def daily_text(
         if item.block == "overdue":
             since = _since(conn, member_id, item, today)
             whose = _whose(conn, member_id, item, today) + usually(item)
-            lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {whose}")
+            late = "Überfällig" if item.fixed else "Noch offen"  # a day that moss has guessed is no deadline
+            lines.append(f"{late}: {_step(conn, member_id, item)}, {since}, {whose}")
         elif item.block == "today":
             whose = _whose(conn, member_id, item, today) + usually(item)
             lines.append(f"Fällig: {_step(conn, member_id, item)}, {whose}")
@@ -360,20 +369,151 @@ def rhythm_text(items: Sequence[Item], now: datetime) -> str:
 # ---- the week ----------------------------------------------------------------------------------------------------
 
 
+def _short(text: str, most: int) -> str:
+    """Cut behind a whole word, and with "…" at its end."""
+    if len(text) <= most:
+        return text
+    return f"{text[:most].rpartition(' ')[0].rstrip(' ,;:.(') or text[: most - 1]}…"
+
+
+@dataclass(frozen=True, repr=False)
+class _Row:
+    """One line of a block. `plan` and `title`: of a step, so that a plan with several of them is named once."""
+
+    text: str
+    day: str = ""
+    after: str = ""
+    plan: int | None = None
+    title: str = ""
+    is_fixed: bool = True
+
+
+@dataclass(frozen=True, repr=False)
+class _Block:
+    """`rows`: the most urgent first, for the last ones go first. `rest`: the command that shows what was left out."""
+
+    heading: str
+    rows: tuple[_Row, ...]
+    rest: str = ""
+    left: int = 0
+
+    def without_last(self, *, fixed: bool) -> _Block | None:
+        """One row less, or None if it has to keep what it has."""
+        places = [n for n, row in enumerate(self.rows) if row.is_fixed == fixed]
+        if not self.rest or len(places) <= (LEAST_FIXED if fixed else LEAST):
+            return None
+        rows = (*self.rows[: places[-1]], *self.rows[places[-1] + 1 :])
+        return replace(self, rows=rows, left=self.left + 1)
+
+    def __str__(self) -> str:
+        several = {row.plan for row in self.rows if sum(row.plan == one.plan for one in self.rows) > 1} - {None}
+        lines = [
+            f"{row.day}{row.text}{f' ({row.title})' if row.title else ''}{row.after}"
+            for row in self.rows
+            if row.plan not in several
+        ]
+        for plan in dict.fromkeys(row.plan for row in self.rows if row.plan in several):
+            rows = [row for row in self.rows if row.plan == plan]
+            lines += [f"{rows[0].title}:", *(f"{row.day}{row.text}{row.after}" for row in rows)]
+        if self.left:
+            lines.append(f"und {self.left} weitere, alle zeigt: {self.rest}")
+        return "\n".join([*filter(None, (self.heading,)), *lines])
+
+
+def _fitted(blocks: Sequence[_Block], room: int) -> list[_Block]:
+    """The one place that decides what a long week leaves out: always the last suggestion of the block with the most of
+    them, and only when there is none left to spare a deadline."""
+    found = [block for block in blocks if block.rows]
+    for fixed in (False, True):
+        while sum(len(str(block)) + 2 for block in found) > room:
+            shorter = {n: less for n, block in enumerate(found) if (less := block.without_last(fixed=fixed))}
+            if not shorter:
+                break
+            n = max(shorter, key=lambda n: sum(row.is_fixed == fixed for row in found[n].rows))
+            found[n] = shorter[n]
+    return found
+
+
+def _step_row(conn: sqlite3.Connection, member_id: int, item: Item, after: str, day: str = "") -> _Row:
+    found = memory.find_step(conn, member_id, item.number)
+    title = _child(conn, member_id, item) if item.checkup else quote(_short(item.title or "", _LONG_TITLE))
+    text = f"{item.number} {quote(_short(item.text, _LONG_STEP))}"
+    return _Row(text, day, after, None if found is None else found[0].id, title, bool(item.fixed))
+
+
+def named(items: Sequence[Item], most: int, today: date) -> list[Item]:
+    """Which proposals the week names, in their order; all others get the block "more" and are only counted. First what
+    would be too late next Sunday, then what is new, then what moss asks about for the second and last time."""
+
+    def is_pressing(item: Item) -> bool:
+        in_time = item.on is not None and item.on.toordinal() <= agenda.week_end(today)
+        return item.block == "new" or (item.block == "again" and in_time)
+
+    offered = [i for i in items if i.block in ("new", "more", "again")]
+    pressing = [i for i in offered if is_pressing(i)]
+    others = [i for i in offered if not is_pressing(i)]
+    ranked = [*pressing, *sorted(others, key=lambda i: i.block == "again")]
+    count = max(most, min(len(pressing), MOST_NAMED))
+    return [
+        *(i for i in items if i not in offered),
+        *(replace(i, block="new") if i.block == "more" else i for i in ranked[:count]),
+        *(replace(i, block="more") for i in ranked[count:]),
+    ]
+
+
 def _proposal_line(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
-    line = f"{item.number} {quote(item.text)}"
+    line = f"{item.number} {quote(_short(item.text, _LONG_STEP))}"
     if item.checkup:
         line += f" ({_child(conn, member_id, item)})"
-    if item.on is None:
-        return line
-    if item.checkup and item.until is not None:
-        return f"{line}, {item.on:%d.%m.%Y} bis spätestens {item.until:%d.%m.%Y}"
-    guess = "" if item.fixed else "etwa "
-    until = "" if item.until in (None, item.on) else f" bis {chat_plans.day_words(item.until or item.on, today)}"
-    return f"{line}, {guess}{chat_plans.day_words(item.on, today)}{until}"
+    if item.checkup and item.on is not None and item.until is not None:
+        line += f", {item.on:%d.%m.%Y} bis spätestens {item.until:%d.%m.%Y}"
+    elif item.on is not None:
+        guess = "" if item.fixed else "etwa "
+        until = "" if item.until in (None, item.on) else f" bis {chat_plans.day_words(item.until or item.on, today)}"
+        line += f", {guess}{chat_plans.day_words(item.on, today)}{until}"
+    return line + (", ich frage zum letzten Mal" if item.block == "again" else "")
 
 
-def _week_lines(
+def _remember_line(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
+    """Whatever is no plan: a yes to it counts at once, so everything that it would store stands here."""
+    found = memory.entry(conn, member_id, item.number)
+    if found is None or not isinstance(found.content, Fact | Rhythm | Stock):
+        return f"{item.number} {quote(item.text)}"
+    own = store.member_of(conn, item.number) == member_id
+    line = f"{item.number} {quote(chat_facts.describe(found.content, health=found.health, today=today, own=own))}"
+    old = None if found.replaces is None else memory.entry(conn, member_id, found.replaces)
+    if old is not None and isinstance(old.content, Fact | Rhythm | Stock):
+        line += f" Bisher: {quote(chat_facts.describe(old.content, health=old.health, today=today, own=own))}"
+    line += ", nur für dich" if found.private else ""
+    return line + (", ich frage zum letzten Mal" if item.block == "again" else "")
+
+
+def _proposal_blocks(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date) -> list[str]:
+    """What moss offers. A plan has its title here and `zeig` for the rest, everything else is whole."""
+    blocks = []
+    for is_plan in (True, False):
+        offered = [i for i in items if (i.kind == "plan") == is_plan]
+        shown = [i for i in offered if i.block in ("new", "again")]
+        more = sum(i.block == "more" for i in offered)
+        rest = "zeig" if is_plan else "Was weißt du?"
+        if is_plan:
+            heading = f"Neue Vorschläge, einen ganz lesen: zeig {shown[0].number}" if shown else ""
+            lines = [_proposal_line(conn, member_id, i, today) for i in shown]
+        else:
+            n = shown[0].number if shown else 0
+            heading = f"Soll ich mir das merken? Antworte zum Beispiel: ja {n} oder nein {n}" if shown else ""
+            lines = [_remember_line(conn, member_id, i, today) for i in shown]
+        if more and shown:
+            lines.append(f"und {more} weitere, alle zeigt: {rest}")
+        elif more:
+            what = ("Vorschlag" if more == 1 else "Vorschläge") if is_plan else "zum Merken"
+            lines.append(f"{more} {what}, {'zu sehen mit' if more == 1 else 'alle zeigt'}: {rest}")
+        if lines:
+            blocks.append("\n".join([*filter(None, (heading,)), *lines]))
+    return blocks
+
+
+def _week_rows(
     conn: sqlite3.Connection,
     member_id: int,
     items: Sequence[Item],
@@ -381,16 +521,21 @@ def _week_lines(
     today: date,
     beside: Beside,
     usually: Usually,
-) -> list[str]:
-    lines: list[tuple[date, time, str]] = []
+) -> tuple[_Row, ...]:
+    rows: list[tuple[date, time, _Row]] = []
     for item in items:
+        on = item.on or today
+        day = f"{chat_plans.day_words(on, today)} "
         if item.block == "week" and item.kind == "step":
-            text = f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
-            lines.append((item.on or today, time.min, text + usually(item)))
+            after = f", {_whose(conn, member_id, item, today)}{usually(item)}"
+            rows.append((on, time.min, _step_row(conn, member_id, item, after, day)))
         elif item.block == "week":
-            lines.append((item.on or today, time.min, quote(item.text) + usually(item)))
-    lines += [(*_by_time(entry), _clock(entry, today, beside)) for entry in found]
-    return [f"{chat_plans.day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
+            rows.append((on, time.min, _Row(quote(item.text) + usually(item), day)))
+    for entry in found:
+        rows.append(
+            (*_by_time(entry), _Row(_clock(entry, today, beside), f"{chat_plans.day_words(entry.day, today)} "))
+        )
+    return tuple(row for _, _, row in sorted(rows, key=lambda one: one[:2]))
 
 
 def _monday_lines(
@@ -401,7 +546,7 @@ def _monday_lines(
         return []
     lines = [
         (
-            f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
+            str(_Block("", (_step_row(conn, member_id, item, f", {_whose(conn, member_id, item, today)}"),)))
             if item.kind == "step"
             else f"{quote(item.text)} bestellen"
         )
@@ -412,25 +557,53 @@ def _monday_lines(
     return [f"{heading} {lines[0]}"] if len(lines) == 1 else [heading, *lines]
 
 
-def _rest_blocks(member_id: int, rest: Sequence[Leftover], gap: Gap | None, today: date) -> tuple[list[str], str]:
-    """What got no plan, and the one sentence about what is missing. Nobody learns that a title was left out here."""
-    mine = [one for one in rest if one.only_for is None or member_id in one.only_for]
-    others = [one for one in mine if one.reason != "health"]
-    ill = [one for one in mine if one.reason == "health" and 0 <= (one.day - today).days <= HEALTH_DAYS]
-    blocks, why = [], "" if gap is None else GAP_TEXTS[gap]
-    if others and gap == "down":
-        dated = [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in others]
-        why += f" Bitte denkt selbst daran: {_titles(dated)}"
-    elif others:
-        heading = "Dazu habe ich nichts vorbereitet, bitte denkt selbst daran:"
-        on = {one: f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in others}
-        reasons = [f"{on[one]}: {one.why}" for one in others if one.why is not None]
-        bare = [on[one] for one in others if one.why is None]
-        blocks.append("\n".join([heading, *reasons[:MAX_TITLES], *([_titles(bare)] if bare else [])]))
+def _without_plan(member_id: int, rest: Sequence[Leftover], sunday: date) -> tuple[list[Leftover], list[Leftover]]:
+    """What got no plan and this person may read, without health: what is near stands in the week, the others wait for
+    another morning (`later_text`). Together they are all of it."""
+    mine = [one for one in rest if one.reason != "health" and (one.only_for is None or member_id in one.only_for)]
+    mine.sort(key=lambda one: one.day)
+    this_week = [one for one in mine if one.day.toordinal() <= agenda.week_end(sunday)]
+    after = [one for one in mine if one.day.toordinal() > agenda.week_end(sunday)]
+    soon = [one for one in after if (one.day - sunday).days <= SOON_DAYS][:MAX_TITLES]
+    return [*this_week, *soon], [one for one in after if one not in soon]
+
+
+def _dated(found: Sequence[Leftover], today: date) -> list[str]:
+    return [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in found]
+
+
+def later_text(member_id: int, rest: Sequence[Leftover], sunday: date, today: date) -> str:
+    """For a morning after the week, in one line. Empty if the week has named everything."""
+    later = [one for one in _without_plan(member_id, rest, sunday)[1] if one.day >= today]
+    if not later:
+        return ""
+    # the reason of an idea has its place here and not on Sunday
+    named = [
+        text + (f" ({one.why.rstrip('.')})" if one.why else "")
+        for one, text in zip(later, _dated(later, today), strict=True)
+    ]
+    return f"Für später habe ich nichts vorbereitet, denkt bitte selbst daran: {_titles(named)}"
+
+
+def _rest_lines(
+    member_id: int, rest: Sequence[Leftover], shown: Sequence[Appointment], today: date, sunday: date
+) -> list[str]:
+    """Appointments about health, and what is near and got no plan. What the week lists already is not named again.
+    Nobody learns that a title was left out here."""
+    listed = {(one.title.casefold(), one.day) for one in shown}
+    near = [one for one in _without_plan(member_id, rest, sunday)[0] if (one.title.casefold(), one.day) not in listed]
+    ill = [
+        one
+        for one in rest
+        if one.reason == "health" and (one.only_for is None or member_id in one.only_for)
+        if 0 <= (one.day - today).days <= HEALTH_DAYS  # each of them comes again in time
+    ]
+    lines = []
     if ill:
-        lines = [f"{quote(one.title)}, {chat_plans.day_words(one.day, today)}" for one in ill]
-        blocks.append("\n".join(["Gesundheit schicke ich nie an Claude, denkt bitte auch daran:", *lines]))
-    return blocks, why
+        lines.append(f"Gesundheit, daran denkt bitte selbst: {', '.join(_dated(ill, today))}")
+    if near:
+        lines.append(f"Bald, und ich habe nichts vorbereitet: {', '.join(_dated(near, today))}")
+    return lines
 
 
 def connection_lines(found: Sequence[Connection]) -> list[str]:
@@ -439,33 +612,12 @@ def connection_lines(found: Sequence[Connection]) -> list[str]:
     return ["Was diese Woche zusammenhängt:", *lines] if lines else []
 
 
-def _commands(
-    conn: sqlite3.Connection, member_id: int, items: Sequence[Item], words: Sequence[tuple[int, str]]
-) -> list[str]:
-    """One example for every kind of answer this briefing has room for, each as it can be typed."""
-    blocks: dict[str, list[Item]] = {}
-    for item in items:
-        blocks.setdefault(item.block, []).append(item)
-    said = []
-    step = _own_first([*blocks.get("overdue", ()), *blocks.get("today", ()), *blocks.get("week", ())], member_id)
-    if step is not None:
-        said.append(f"erledigt {step}")
-    free = [*blocks.get("unowned", ()), *(i for i in items if i.kind == "step" and i.owner == "open")]
-    if free:
-        said.append(f"ich {free[0].number}")
-    asked = [*blocks.get("new", ()), *blocks.get("again", ())]
-    if asked or words:
-        number = asked[0].number if asked else words[0][0]
-        said += [f"ja {number}", f"nein {number}"]
-    known = [i.number for i in (*blocks.get("more", ()), *blocks.get("again", ())) if i.kind == "plan"]
-    if known:
-        said.append(f"zeig {known[0]}")
-    for item in blocks.get("new", ()):
-        found = memory.entry(conn, member_id, item.number)
-        if found is not None and isinstance(found.content, Plan) and found.content.questions and not found.health:
-            said.append(f"antwort {item.number}: {_GAP}")
-            break
-    return said
+def _commands(conn: sqlite3.Connection, member_id: int, items: Sequence[Item]) -> list[str]:
+    """One example for every kind of answer to a step, each as it can be typed."""
+    steps = [i for i in items if i.kind == "step"]
+    due = _own_first([i for i in steps if i.block in ("overdue", "today", "week")], member_id)
+    free = [*(i for i in steps if i.block == "unowned"), *(i for i in steps if i.owner == "open")]
+    return [*([f"erledigt {due}"] if due is not None else []), *([f"ich {free[0].number}"] if free else [])]
 
 
 def weekly_text(
@@ -475,89 +627,60 @@ def weekly_text(
     today: date,
     *,
     appointments: Sequence[Appointment] = (),
-    words: Sequence[tuple[int, str]] = (),
     rest: Sequence[Leftover] = (),
     gap: Gap | None = None,
     unread: str = "",
     extra: Sequence[str] = (),
-    connections: Sequence[Connection] = (),
-    sums: str = "",
     beside: Beside = lambda found: "",
     usually: Usually = lambda item: "",
 ) -> str:
-    """The week from tomorrow to Sunday. `words`: number and word, for the question whether they are ordinary ones.
-    `extra`: the new blocks (`more.weekly`). `connections`: only what both parents may read. `sums`: of the
-    pilot."""
+    """The week from tomorrow to Sunday. The proposals of `items` were chosen by `named`. `extra`: the new blocks
+    (`more.weekly`)."""
     first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
-    head = "Eure Woche" if today.isoweekday() == 7 else "Nachgeholt, die Woche ab morgen"
+    is_sunday = today.isoweekday() == 7
+    head = "Eure Woche" if is_sunday else "Nachgeholt, die Woche ab morgen"
     head += f", {chat_plans.day_words(first, today)} bis {chat_plans.day_words(last, today)}"
 
     def of(block: str) -> list[Item]:
         return [item for item in items if item.block == block]
 
-    def step(item: Item) -> str:
-        return _step(conn, member_id, item)
+    def row(item: Item, when: str, whose: str) -> _Row:
+        return _step_row(conn, member_id, item, f", {when}{whose}{usually(item)}")
 
-    def proposal(item: Item) -> str:
-        return _proposal_line(conn, member_id, item, today)
-
-    still = [
-        f"{step(i)}, {_since(conn, member_id, i, today)}, {_whose(conn, member_id, i, today)}{usually(i)}"
-        for i in of("overdue")
-    ]
-    still += [f"{step(i)}, heute, {_whose(conn, member_id, i, today)}{usually(i)}" for i in of("today")]
+    late, still = [], []
+    for i in sorted((*of("overdue"), *of("today")), key=lambda i: not i.fixed):  # deadlines first, else by their days
+        when = _since(conn, member_id, i, today) if i.block == "overdue" else "heute"
+        is_late = i.block == "overdue" and i.fixed
+        (late if is_late else still).append(row(i, when, f", {_whose(conn, member_id, i, today)}"))
     unowned = [
-        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{chat_plans.wait_text(i.wait, today)}{usually(i)}"
+        row(i, f"bis {chat_plans.day_words(i.on or today, today)}", chat_plans.wait_text(i.wait, today))
         for i in of("unowned")
     ]
-    new = of("new")
-    parts = "einer Nachricht" if len(new) == 1 else f"{len(new)} Nachrichten"
-    more = [f"{i.number} {quote(i.text)}" for i in of("more")]
-    asks = ""
-    if words:
-        n = words[0][0]
-        asks = f"Sind das normale Wörter? Mit ja {n} merke ich mir: normales Wort. Mit nein {n}: ein Name."
-    named = [
-        ("Noch offen:", still),
-        ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today, beside, usually)),
-        ("", _monday_lines(conn, member_id, of("monday"), today, usually)),
-        ("Wer übernimmt das?", unowned),
-        ("Vorrat:", [_stock_line(i, today) + usually(i) for i in of("stock")]),
-        ("", connection_lines(connections)),
-        *(("", [block]) for block in extra),
-        ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),
-        (f"Neu, die Einzelheiten kommen gleich in {parts}:", [proposal(i) for i in new]),
-        ("Weitere Ideen, nur mit Titel:", [_titles(more)] if more else []),
+    week = _week_rows(conn, member_id, items, appointments, today, beside, usually)
+    due = [
+        _Block("Überfällig:", tuple(late), "Was ist überfällig?"),
+        _Block("Noch offen:", tuple(still), "Was ist offen?"),
+        _Block("Diese Woche:", week, f"Was steht {'nächste' if is_sunday else 'diese'} Woche an?"),
+        _Block("Wer übernimmt das?", tuple(unowned), "Was ist offen?"),
+        _Block("", tuple(map(_Row, _monday_lines(conn, member_id, of("monday"), today, usually)))),
+        _Block("Vorrat:", tuple(_Row(_stock_line(i, today) + usually(i)) for i in of("stock"))),
     ]
-    blocks = ["\n".join([*filter(None, (title,)), *lines]) for title, lines in named if lines]
-    left, why = _rest_blocks(member_id, rest, gap, today)
-    blocks += left
-    if words:
-        blocks.append(f"{asks}\n" + ", ".join(f"{number} {quote(word)}" for number, word in words))
-    if not blocks and not unread:
+    sunday = today - timedelta(days=today.isoweekday() % 7)
+    others = [
+        *_rest_lines(member_id, rest, appointments, today, sunday),
+        *extra,
+        *_proposal_blocks(conn, member_id, items, today),
+        "" if gap is None else GAP_TEXTS[gap],
+    ]
+    others = [one for one in others if one]
+    said = _commands(conn, member_id, items)
+    answers = f"Antworte mit der Nummer, zum Beispiel: {', '.join(said)}" if said else ""
+    around = [head, *filter(None, (unread, *others, answers))]
+    fitted = _fitted(due, GOAL - sum(len(one) + 2 for one in around) - _HINT_ROOM)
+    if not fitted and not unread and others == ([GAP_TEXTS[gap]] if gap is not None else []):
         head += ": Es steht nichts an."
-    said = _commands(conn, member_id, items, words)
-    answers = f"Antworte immer mit der Nummer, zum Beispiel: {', '.join(said)}\n" if said else ""
-    return "\n\n".join(part for part in (head, unread, *blocks, why, sums, answers + USEFUL_TEXT) if part)
-
-
-# ---- one whole proposal ------------------------------------------------------------------------------------------
-
-
-def proposal_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
-    """Everything a yes to this proposal would store. None if this person cannot answer it (any more)."""
-    text = chat_plans.plan_text(conn, member_id, number, now)
-    found = memory.entry(conn, member_id, number)
-    if text is not None or found is None or not memory.is_open(found, now):
-        return text
-    if not isinstance(found.content, Fact | Rhythm | Stock):
-        return None
-    today = datetime.fromtimestamp(now, TZ).date()
-    own = store.member_of(conn, number) == member_id
-    readers = "nur für dich" if found.private else "für euch beide"
-    told = quote(chat_facts.describe(found.content, health=found.health, today=today, own=own))
-    lines = [f"Vorschlag {number}, {readers}: {told}"]
-    old = None if found.replaces is None else memory.entry(conn, member_id, found.replaces)
-    if old is not None and isinstance(old.content, Fact | Rhythm | Stock):
-        lines.append(f"Bisher: {quote(chat_facts.describe(old.content, health=old.health, today=today, own=own))}")
-    return "\n".join([*lines, f"Merken: ja {number}. Nicht merken: nein {number}."])
+    if cut := next(
+        (row.plan for block in fitted for row in block.rows if row.plan and "…" in row.text + row.title), None
+    ):
+        answers += f"\nWas mit „…“ endet, zeigt das ganze Vorhaben, zum Beispiel: zeig {cut}"
+    return "\n\n".join(part for part in (head, unread, *map(str, fitted), *others, answers) if part)

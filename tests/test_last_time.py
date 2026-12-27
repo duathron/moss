@@ -16,7 +16,7 @@ from test_chat_plans_think import Chat, open_plans
 from thinking_store import DOOR, Fake, answer, content, family_store, link, plan, put_in_place, tag
 from thinking_world import step
 
-from moss import briefing, chat_plans, keep, memory, thinking
+from moss import chat_plans, keep, memory, thinking
 from moss.memory import Fact, Plan, Step
 from moss.thinking import Event, Order
 
@@ -212,7 +212,7 @@ def test_4_4_the_reply_and_the_message_of_sunday_say_what_the_last_time_changed(
     assert [line for line in reply.splitlines() if "letzten Mal" in line] == expected
     [number] = open_plans(say.conn)
     for member in (M1, M2):
-        assert "\n".join(expected) in (briefing.proposal_text(say.conn, member, number, NOW) or "")
+        assert "\n".join(expected) in (chat_plans.plan_text(say.conn, member, number, NOW) or "")
 
 
 def test_4_4_what_claude_proposes_all_the_same_is_not_called_left_out(say: Chat, fake: Fake) -> None:

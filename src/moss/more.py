@@ -3,6 +3,8 @@
 - `first` and `last` are called by `chat`: before `chat_plans.claim`, and after everything the code knows by itself.
 - `weekly` and `daily` gather the new blocks of a briefing. A block that fails is left out, and the briefing says so. A
   week never gets more than `MOST_LINES` new lines: what does not fit is not noted as shown and comes a week later.
+- A morning has one question at most: what else moss has asked, then those that belong to the week
+  (`sundays.after_week`, `sundays.about_words`), then the one of the first two weeks (`settling.daily`).
 """
 
 import logging
@@ -32,16 +34,18 @@ from moss import (
     far_view,
     memory,
     settling,
+    sundays,
 )
 from moss.brain import Engine
 from moss.briefing import Extra, Line, Part
 from moss.cli_text import GATHERED_TEXT, NOT_TOUCHED_TEXT, quote
 from moss.keep import Done
 from moss.scheduler import TZ
+from moss.sundays import Outlook
 
 log = logging.getLogger(__name__)
 
-MOST_LINES: Final = 14  # new ones in a weekly briefing, all blocks with their headings together
+MOST_LINES: Final = 10  # new ones in a weekly briefing, all blocks with their headings together
 MOST_CHARS: Final = 199  # in one of these lines
 FAILED_TEXT: Final = "Einen Teil konnte ich nicht lesen."
 
@@ -135,17 +139,17 @@ class _Blocks:
         return True
 
 
-def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int, taken: int = 0) -> Extra:
-    """`taken`: so many of the new lines another block has already."""
+def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Extra:
+    """In the order in which they get their room: first what cannot wait for a week."""
     blocks = _Blocks()
-    blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
     blocks.read(lambda: chat_care.weekly(conn, member_id, today, now))
     blocks.read(lambda: chat_moved.weekly(conn, member_id, today, now))
     blocks.read(lambda: chat_next.weekly(conn, member_id, today, now))
-    if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else these two wait for a week
-        blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
+    if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else the rule waits for a week
         blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now))
-    room = MOST_LINES - blocks.has_failed - taken
+    room = MOST_LINES - blocks.has_failed
     fitting = []
     for part in blocks.parts:
         around = (part.heading is not None) + (part.closing is not None)
@@ -166,9 +170,16 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int, take
 
 
 def daily(
-    conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int, *, is_asked: bool = False
+    conn: sqlite3.Connection,
+    member_id: int,
+    today: date,
+    last: date | None,
+    now: int,
+    *,
+    is_asked: bool = False,
+    outlook: Outlook = lambda: ((), None, ()),
 ) -> Extra:
-    """`is_asked`: the briefing has a question already, besides these blocks."""
+    """`is_asked`: the briefing has a question already, besides these blocks. `outlook`: see `sundays.after_week`."""
     blocks = _Blocks()
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
     is_asked |= blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
@@ -177,7 +188,12 @@ def daily(
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
-    n, is_last = len(blocks.parts), blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=is_asked))
+    n = len(blocks.parts)
+    is_last = not is_asked and (
+        blocks.read(lambda: sundays.after_week(conn, member_id, today, now, outlook))
+        or blocks.read(lambda: sundays.about_words(conn, member_id, today, now))
+        or blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=False))
+    )
     extra = _extra(conn, blocks.parts, blocks.has_failed)
     if not is_last:
         return extra

@@ -200,10 +200,9 @@ def test_5_what_is_for_one_parent_leaves_no_trace_for_the_other(family: Family, 
         assert MADE_UP in week[M2] and MADE_UP in morning[M2]
         return
     assert week[M2] == (
-        "Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\n"
-        "Neue Ideen fehlen, Claude ist nicht eingeschaltet.\n\n" + briefing.USEFUL_TEXT
+        "Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\nNeue Ideen fehlen, Claude ist nicht eingeschaltet."
     )
-    assert morning[M2] == ""
+    assert morning[M2] == f"Guten Morgen. {briefing.USEFUL_TEXT}"
 
 
 # ---- what both know of, and what goes to Claude ------------------------------------------------------------------
@@ -295,10 +294,10 @@ def test_8_and_9_several_days(family: Family, ask: Callable[[], str]) -> None:
     assert family.rows()[0] == ("2027-01-18", "2027-01-20", None, "Kita zu")
     assert ask().count("Termin: Kita zu, Montag, 18.01.2027 bis Mittwoch, 20.01.2027") >= 1
     week = family.briefing("2027-01-17 18:00")[M1]
-    assert "Mo 18.01. „Kita zu“, bis Mi 20.01.\nDi 19.01. „Waldtag“\n" in week
+    assert "Mo 18.01. „Kita zu“, bis Mi 20.01.\nDi 19.01. „Waldtag“" in week
     mornings = [family.briefing(f"2027-01-{day} 06:45")[M1] for day in (18, 19, 20)]
     assert mornings == [
-        "Guten Morgen. Heute, Mo 18.01.:\nTermin: „Kita zu“, bis Mi 20.01.",
+        f"Guten Morgen. Heute, Mo 18.01.:\nTermin: „Kita zu“, bis Mi 20.01.\n{briefing.USEFUL_TEXT}",
         "Guten Morgen. Heute, Di 19.01.:\nTermin: „Waldtag“",
         "",
     ]
@@ -310,8 +309,9 @@ def test_8_a_journey_of_every_week_stands_once_and_hides_nothing(family: Family)
     dates = [on("Taufe", "2027-04-10"), on("Einschulung", "2027-04-12")]
     family.have(familie=(None, [*trips, *dates]))
     text = family.briefing("2027-02-21 18:00")[M1]
-    left = "„Papa auf Dienstreise“, Di 23.02., „Taufe“, Sa 10.04., „Einschulung“, Mo 12.04."
-    assert f"bitte denkt selbst daran:\n{left}\n" in text
+    assert text.count("Papa auf Dienstreise") == 1 and "Taufe" not in text  # not near: named on Monday
+    text = family.briefing("2027-02-22 06:45")[M1]
+    assert "denkt bitte selbst daran: „Taufe“, Sa 10.04., „Einschulung“, Mo 12.04.\n" in text
 
 
 def test_8_a_morning_that_was_missed_is_made_up_for(family: Family) -> None:
@@ -383,7 +383,9 @@ def test_11_only_placeholders_leave_and_the_word_is_asked(family: Family, ask: C
     text = ask()
     assert "Ausflug mit" in text and "Mika" not in text and "Brömmelix" not in text
     [word] = memory.entries(family.conn, M1, "word", "proposed")
-    assert f"{word.id} „Brömmelix“" in family.briefing("2027-01-17 18:00")[M1]
+    assert "Brömmelix“ kenn" not in family.briefing("2027-01-17 18:00")[M1]
+    family.briefing("2027-01-18 06:45")  # the one question of that morning is another one
+    assert f"Kenne ich noch nicht: {word.id} „Brömmelix“" in family.briefing("2027-01-23 06:45")[M1]
 
 
 def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Callable[[], str]) -> None:
@@ -391,7 +393,7 @@ def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Call
     text = ask()
     assert "Laternenfest" in text and "arzt" not in text.casefold()
     week = family.briefing("2027-01-17 18:00")[M1]
-    assert "denkt bitte auch daran:\n„Kinderarzt Mika“, Di 19.01.\n" in week
+    assert "Gesundheit, daran denkt bitte selbst: „Kinderarzt Mika“, Di 19.01.\n" in week
 
 
 # ---- after an appointment about health ---------------------------------------------------------------------------

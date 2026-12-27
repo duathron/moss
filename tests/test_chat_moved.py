@@ -555,11 +555,9 @@ def test_a_full_week_has_the_gap_and_the_move_and_ordinary_thoughts_wait(home: H
         keep.note_thought(home.conn, M1, f"Heft {n}", "Turnen", now, is_always=False)
     home.then(familie=[*(on(name, NEW) for name in names), on("Turnen", "2027-02-17")])
     week = home.week()[M1]
-    assert "Betreuung" in week and week.count("Alles mitnehmen") == 3 and week.count("Zu „Turnen“") == 4
-    first = [f"„Gedanke {n}“" in week for n in range(9)]
-    assert not all(first)
-    later = "".join(home.week(f"2027-{day} 18:00")[M1] for day in ("02-21", "02-28", "03-07"))
-    assert all(seen or f"„Gedanke {n}“" in later for n, seen in enumerate(first))
+    assert "Betreuung" in week and week.count("Alles mitnehmen") == 3 and week.count("Zu „Turnen“") >= 1
+    assert "Gedanken warten" not in week  # for them there was no room
+    assert "9 Gedanken warten, ansehen: zeig Gedanken" in home.week("2027-02-21 18:00")[M1]
 
 
 def test_a_morning_with_a_question_and_a_thought_has_both_once(home: Home) -> None:

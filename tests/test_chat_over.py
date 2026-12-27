@@ -82,7 +82,7 @@ def test_what_nobody_understood_becomes_a_thought_of_its_writer(
 
     live.go("02-14 18:00")
     [mine] = [sent for who, _, sent in live.sent if who == M1]
-    assert text in mine
+    assert "1 Gedanke wartet, ansehen: zeig Gedanken" in mine and text in say(live, "zeig Gedanken", "02-14 18:01")
     assert not any(text in sent or "Gedanke" in sent for who, _, sent in live.sent if who == M2)
 
 
@@ -196,12 +196,12 @@ def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_o
     for member in (M1, M2):
         *_, text = [text for who, _, text in live.sent if who == member]
         assert text.count("Kuchen für Fasching backen") == 1 and text.count("Bastelgeld mitgeben") == 1
-        assert "Überfällig: " in text and text.count("Laterne holen") == 1  # its day is not over
+        assert "Noch offen: " in text and text.count("Laterne holen") == 1  # its day is not over
     asked = say(live, "Fasching ist erledigt", "02-10 07:00")
     assert all(one.text in asked for one in steps) and "Laterne" not in asked
     assert not conn.execute("SELECT 1 FROM step WHERE status = 'done'").fetchall()
     live.go("02-11 06:45")
-    assert "Überfällig: " in live.sent[-1][2] and "Kuchen für Fasching backen" in live.sent[-1][2]  # asked only once
+    assert "Noch offen: " in live.sent[-1][2] and "Kuchen für Fasching backen" in live.sent[-1][2]  # asked only once
 
 
 def test_a_plan_that_was_called_off_is_not_asked_about_and_the_named_sentence_works(live: Live) -> None:

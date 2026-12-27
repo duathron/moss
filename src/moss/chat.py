@@ -35,10 +35,13 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from moss import (
     brain,
+    chat_ask,
     chat_back,
     chat_choice,
     chat_facts,
     chat_forms,
+    chat_kind,
+    chat_known,
     chat_match,
     chat_over,
     chat_plans,
@@ -188,6 +191,7 @@ class _Turn:
     was: settling.Before = settling.Before()  # of the first two weeks
     reply: str | None = None  # for the protocol
     is_protocol: bool = False  # the message was about the protocol itself: no entry
+    is_kind: bool = False  # only a kind word: whatever moss has asked is still asked
 
 
 def when_text(at: datetime) -> str:
@@ -400,7 +404,13 @@ def _understood_text(
     def about_a_word() -> str | None:
         if turn.first or words is None or chat_plans.in_talk(member_id, fresh) or chat_match.asks_again(core):
             return None
-        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh, text)
+        is_open = asks or confirm.waiting(conn, member_id)
+        known = chat_known.names_both_read(conn, member_id, text, fresh)
+        if not known:
+            return chat_facts.ask_word(conn, member_id, words, is_open, fresh, text)
+        left = [word for word in words if word not in known]
+        rest = " ".join(word for word in re.findall(r"[^\W\d_]+", text) if word not in known)
+        return chat_facts.ask_word(conn, member_id, left, is_open, fresh, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
 
@@ -628,6 +638,19 @@ def _new_text(
             chat_plans.forget_text(member_id)
             turn.said = receipt.LastText("back", now_ts)
             return back, None, True
+        with confirm.undone_on_error(conn, member_id):
+            # before a plan takes one of these for an answer. An open question about the family comes first
+            is_asked = bool(chat_facts.asked_at(conn, member_id, now_ts))
+            stays = chat_kind.while_asked(conn, member_id, text, now_ts) if is_asked else None
+            kind = None if is_asked else chat_kind.claim(conn, member_id, text, now_ts)
+            asked = None if kind or stays else chat_ask.at_once(conn, member_id, text, now_ts)
+        if stays is not None:
+            return stays, None, True
+        if kind is not None:
+            turn.is_kind = True
+            return kind, None, False  # what was asked before is still told to be open
+        if asked is not None:
+            return asked, None, True
         if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
             turn.said = receipt.LastText("plan", now_ts)  # a second one is about the plan too
     if later is None and (command is None or is_ok):
@@ -655,8 +678,12 @@ def _new_text(
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
             if known is None and command is None:
                 known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
+            kind = chat_kind.claim(conn, member_id, text, now_ts) if known is None and command is None else None
         if known is not None:
             return known, None, True
+        if kind is not None:
+            turn.is_kind = True
+            return kind, None, False  # as above: nothing is stored
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
     engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
@@ -665,15 +692,22 @@ def _new_text(
 def _where_it_belongs(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn
 ) -> tuple[str, str | None] | None:
-    """The yes or no to "Gehört das zu 32?", if that was the answer right before. After a no it may be a thought."""
+    """The yes or no to "Gehört das zu 32?", or the number out of several, if that was the answer right before. After a
+    no it may be a thought."""
     asked, said = chat_plans.asked_where(member_id, now), confirm.read_answer(text)
-    if asked is None or said is None:
+    if asked is None:
         return None
-    number, message, at = asked
+    numbers, message, at = asked
+    picked = chat_choice.one_of(text, len(numbers)) if len(numbers) > 1 else None
+    if said is None and picked is None:
+        return None
     last = receipt.last_text(conn, member_id, now, turn.knew, unasked=True)
-    if said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
+    if said is not None and said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
         return None  # an "ok" right after a reminder is for that one
-    if said.yes:
+    if picked == "which":
+        return chat_plans.ask_which_one(member_id, numbers, message, now), None
+    if picked or (picked is None and said is not None and said.yes):
+        number = numbers[picked[0] - 1 if picked else 0]
         with confirm.undone_on_error(conn, member_id):
             return chat_plans.answer_to(conn, member_id, number, message, now), None
     offered = _safely(conn, member_id, partial(chat_over.offer, conn, member_id, message, now, "asked"), None)
@@ -968,6 +1002,9 @@ def respond(
         go_on = partial(sundays.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
+        elif turn.is_kind and not asks and now_ts not in chat_facts.asked_at(conn, member_id, now_ts):
+            again = _safely(conn, member_id, partial(settling.still_open, conn, member_id, now_ts, turn.was), None)
+            reply += "" if again is None else f"\n{again}"
         if has_asked and not turn.is_protocol:
             reply = f"{protocol.PASSED_TEXT}\n{reply}"
         turn.reply = reply

@@ -173,7 +173,7 @@ def test_what_was_missing_stays_here_and_other_things_go_out(home: Home) -> None
     said = home.say("Warum kam eigentlich kein Hinweis auf den Elternabend in der Schule?", claude=claude)
     assert claude.calls == [], said
     ask(home, "missing")
-    assert "noch offen" in home.say("Gute Nacht") and "„Mehr Ideen“" in home.say("Mehr Ideen")
+    assert "noch offen" in home.say("Ach so") and "„Mehr Ideen“" in home.say("Mehr Ideen")
     says(home, M1, missing=long)
     assert long in home.say("Einspielen") and long not in home.say("Einspielen", member=M2)
     assert home.say("Gefehlt: " + "x" * 501) == sundays.MISSING_LONG_TEXT

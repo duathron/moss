@@ -220,7 +220,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
     ),
     "ordered, step to buy": (
         ("Kostüm ist bestellt", ["Kostüm: 02-04"], "Am Do 04.02. frage ich nach."),
-        ("Turnhalle ist bestellt", [], "ja oder nein"),
+        ("Turnhalle ist bestellt", [], "bleibt offen"),
     ),
     "ordered, with the day it comes": (
         ("Kostüm ist bestellt, kommt Freitag", ["Kostüm: 02-05"], "Am Fr 05.02. frage ich nach."),
@@ -386,7 +386,7 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
     ),
     "it is there, but is it done": (
         ("Mika hat neue Schuhe", [], ""),
-        ("Einladungen sind da", [], "erledigt? ja oder nein"),
+        ("Einladungen sind da", [], "bleibt offen"),
         ("Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
     ),
     "a story": (

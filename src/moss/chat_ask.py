@@ -246,7 +246,14 @@ class _Thing:
     is_current: bool = False
     is_fixed: bool = False
     is_appointment: bool = False
+    is_reminder: bool = False
     note: str | None = None
+    is_proposed: bool = False  # a plan that waits for its yes
+    number: int = 0  # of a step or a plan
+    owner: str = ""  # of an open step: "me", "both", "open", or else the name of the other parent
+    is_private: bool = False
+    is_waiting: bool = False
+    until: date | None = None  # of a step: the last day of its plan
 
     def place(self, first: date, last: date) -> date | None:
         """The day of these under which it stands."""
@@ -305,7 +312,7 @@ class _Reader:
             due = datetime.fromtimestamp(min(one.due_at, agenda.LATEST), TZ)
             found[one.text, due.date()] = due
         for (text, day), due in found.items():
-            yield _Thing(f"Erinnerung {quote(text)}", day, day, text, at=due.time())
+            yield _Thing(f"Erinnerung {quote(text)}", day, day, text, at=due.time(), is_reminder=True)
 
     def absences(self, first: date, last: date) -> Iterator[_Thing]:
         for one in keep.absences(self.conn, self.me, first, last):
@@ -379,6 +386,8 @@ class _Reader:
                 extra=", ".join(extra),
                 also=also,
                 is_plan=True,
+                is_proposed=head.status == "proposed",
+                number=head.id,
                 note=plan.note,
             )
 
@@ -411,7 +420,17 @@ class _Reader:
                 is_step=True,
                 is_current=is_open,
                 is_fixed=step.due_fixed,
+                number=step.id,
+                owner=self._whose(step) if is_open else "",
+                is_private=head.private,
+                is_waiting=wait is not None and wait.until >= self.today,
+                until=memory.last_day(plan),
             )
+
+    def _whose(self, step: Step) -> str:
+        if step.owner != "member":
+            return "both" if step.owner == "both" else "open"
+        return "me" if step.member_id == self.me else briefing._name(self.conn, self.me, step.member_id)
 
     def _owners(self, step: Step) -> str:
         """All names of who does it, to search in: for an open step only, nothing here tells who has finished one."""
@@ -464,6 +483,10 @@ class _Reader:
             *self.plans(),
             *self.steps(),
         ]
+
+    def is_other_parent(self, word: str) -> bool:
+        others = [one for (one,) in self.conn.execute("SELECT id FROM member WHERE id <> ?", (self.me,))]
+        return any(word in chat_plans._words(self._names_of(store.person_of(self.conn, one))) for one in others)
 
     # ---- the calendar ----
 
@@ -587,12 +610,17 @@ def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
     return text + (f", {thing.extra}" if thing.extra else "")
 
 
-def _days_text(reader: _Reader, days: Days, query: _Query | None, *, is_whole: bool = False) -> str:
-    """Appointments and the like in the line of their day, every step in a line of its own. `is_whole`: uncut."""
+def _days_text(
+    reader: _Reader, days: Days, query: _Query | None, *, is_whole: bool = False, has_old: bool = True
+) -> str:
+    """Appointments and the like in the line of their day, every step in a line of its own. `is_whole`: uncut.
+    `has_old`: also the open steps from before these days."""
     first, last = days
     placed: dict[date, list[_Thing]] = {}
     for thing in reader.on_days(first, last):
         day = thing.place(first, last)
+        if thing.is_step and thing.first < first and not has_old:
+            continue
         if day is not None and (query is None or _is_about(query, thing.about, thing.beside)):
             placed.setdefault(day, []).append(thing)
     lines: list[tuple[int, str]] = []  # how many things, and the line
@@ -869,6 +897,288 @@ def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool)
     return "\n".join([*_cut(lines), *([unread] if unread else [])])
 
 
+# ---- is it prepared? ----------------------------------------------------------------------------------------------
+
+_PEOPLE: Final = chat_facts._RELATIVES | chat_facts._OTHERS | chat_facts._PARENTS | chat_facts._CHILDREN
+_OCCASION: Final = re.compile(r"\w*(?:geburtstag|feier|party|fest|termin)s?", re.IGNORECASE)
+
+
+def _ready_text(
+    reader: _Reader,
+    said: str,
+    whom: str,
+    days: Sequence[Days] = (),
+    *,
+    thing: str | None = None,
+    when: str | None = None,
+    has_asked_when: bool = False,
+) -> str | None:
+    """What there is for somebody or something: its appointment, the steps, the reminders and the thoughts.
+
+    Also for a name that moss does not know: it is only looked for here. `said`: the whole question. `thing`: "Geschenk"
+    of "Geschenk für Emil". A finished step counts only while its plan still runs: the present of last year is not the
+    one of this year. moss never says that there is nothing while a sentence or a proposal here is about it."""
+    if chat_plans._is_health(reader.conn, reader.me, said):
+        return None  # it goes the way of every message about health
+    if when is not None:
+        beside, more = _without_days(when, reader.now, False)
+        if not more or _query(beside, reader) is not None:
+            return None
+        days = [*days, *more]
+    unread = [*filter(None, [briefing.calendar_text(reader.conn, reader.me, reader.here)])]
+    typed = f"{thing} für {whom}" if thing else whom
+    query, wanted = _query(whom, reader), None if thing is None else _query(thing, reader)
+    if query is None or (thing is not None and not _is_understood(thing)) or _is_several(typed):
+        return None
+    if thing is not None and not _PEOPLE.isdisjoint(chat_plans._words(thing)):
+        return None  # "Ist Oma für Mika da?" is about where somebody is
+    if wanted is not None and wanted.names:
+        return None
+    rest = " ".join(word for word in whom.split() if _OCCASION.fullmatch(word) is None)
+    subject = _query(rest, reader) or query  # "Geschenk für Lina" does not name the birthday
+    everything = reader.always()
+    events = [one for one in everything if not one.is_step and not one.is_plan and not one.is_reminder]
+    events = [one for one in events if _is_about(query, one.about, one.beside)] or [
+        one for one in events if _is_about(subject, one.about, one.beside)
+    ]
+    events = [one for one in events if any(one.place(*span) is not None for span in days)] or events
+    ahead, over = _one_each(events, reader.here)
+    plans = [one for one in everything if one.is_plan and _is_about(subject, one.about, one.beside)]
+    plans = [one for one in plans if not one.is_over(reader.here)]
+    steps = [one for one in everything if one.is_step or (one.is_reminder and not one.is_over(reader.here))]
+    steps = [one for one in steps if one.is_current or one.until is None or one.until >= reader.today]
+    steps = [one for one in steps if _is_about(subject, one.about, one.beside)]
+    thoughts = [one for one in keep.thoughts(reader.conn, reader.me) if _is_about(subject, one.text)]
+    told = [e for e in reader.facts if isinstance(e.content, Fact) and e.content.kind == "circumstance"]
+    told = [e for e in told if _is_about(subject, reader._names_of(e.id))]
+    answers = _answered(reader, subject)
+    if not (events or plans or steps or thoughts or told or answers):
+        if _is_odd(reader, subject, strict=True):
+            return None  # "Ist der Termin für Mika bestätigt?": a word that nothing here is about
+        name = query if wanted is None else _query(typed, reader) or query
+        is_dated = days or has_asked_when or any(map(_OCCASION.fullmatch, typed.split()))
+        return "\n".join([NOTHING_ABOUT_TEXT.format(name=name.shown), *(reader.calendar() if is_dated else unread)])
+    empty = [] if any(one.place(*span) for one in (*events, *plans, *steps) for span in days) else list(days)
+    look = " oder ".join(f"zeig {one.number}" for one in plans if one.is_proposed)
+    missing = []
+    if wanted is not None:
+        exact = [one for one in steps if _is_about(wanted, one.about, one.beside)]
+        noted = [one for one in thoughts if _is_about(wanted, one.text)]
+        remembered = [one for one in told if _is_about(wanted, reader._names_of(one.id))]
+        if exact or noted or remembered:
+            steps, thoughts, told, answers, plans = exact, noted, remembered, [], []
+        else:
+            missing = [NOTHING_OF_IT_TEXT.format(name=wanted.shown)]
+    steps.sort(key=lambda one: (not one.is_current, _by_day(one)))
+    lines = _cut([_dated(reader, one) for one in (ahead or over[:1])], MOST_FIRST)
+    lines += [_dated(reader, one) for one in plans if not any(one.about in step.beside for step in steps)]
+    lines += [_dated(reader, one) for one in steps]
+    lines += [*(chat_known._line(reader.conn, reader.me, one, reader.now) for one in (*told, *thoughts)), *answers]
+    if not (steps or thoughts or told or answers):
+        missing = missing or [NOTHING_READY_TEXT]
+    if missing and look:
+        missing = [LOOK_TEXT.format(numbers=look)]
+    not_then = [_nothing_then(reader, span) for span in empty]
+    if empty:
+        unread = [*dict.fromkeys(line for span in empty for line in reader.calendar(span))]
+    return "\n".join([*not_then, *_cut(lines), *missing, *unread])
+
+
+def _nothing_then(reader: _Reader, days: Days) -> str:
+    first, last = map(reader.day, days)
+    return NOTHING_THEN_TEXT.format(day=first) if first == last else NOTHING_BETWEEN_TEXT.format(first=first, last=last)
+
+
+def _when_and_ready(reader: _Reader, said: str, first: str) -> str | None:
+    """Both halves, or none: half an answer would look like the whole one."""
+    m = _WHEN.fullmatch(first)
+    if m is None or m["was"] is not None or _IS_PAST.search(m["x"]) or _IS_END.search(m["x"]):
+        return None
+    if not _is_understood(m["x"]) or _query(m["x"], reader) is None or _without_days(m["x"], reader.now, False)[1]:
+        return None
+    return _ready_text(reader, said, m["x"], has_asked_when=True)
+
+
+# ---- four questions of a tired parent ----------------------------------------------------------------------------
+
+MOST_FIRST: Final = 3
+MOST_SHARED: Final = 2  # steps of each person
+DAYS_AHEAD: Final = 7  # an appointment or a deadline of this week is more urgent than any suggestion of moss
+NOTHING_READY_TEXT: Final = "Vorbereitet ist dafür bei mir noch nichts."
+NOTHING_OF_IT_TEXT: Final = "Zu {name} steht dabei bei mir nichts."
+LOOK_TEXT: Final = "Ansehen: {numbers}"
+NOTHING_THEN_TEXT: Final = "Am {day} steht dazu nichts."
+NOTHING_BETWEEN_TEXT: Final = "Von {first} bis {last} steht dazu nichts."
+FIRST_TEXT: Final = "Das drängt jetzt am meisten:"
+NOTHING_FIRST_TEXT: Final = "Bei mir drängt gerade nichts."
+MORE_TODAY_TEXTS: Final = (
+    "1 weitere Sache ist heute dran oder überfällig, alles zeigt: Was ist heute?",
+    "{n} weitere Sachen sind heute dran oder überfällig, alles zeigt: Was ist heute?",
+)
+MISSED_TEXT: Final = "Seit gestern noch offen:"
+NOTHING_MISSED_TEXT: Final = "Von gestern ist für dich nichts offen geblieben."
+NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist für euch beide nichts offen geblieben."
+FREE_TEXT: Final = "Das hat noch niemand übernommen:"
+NOTHING_FREE_TEXT: Final = "Gerade gibt es bei mir nichts zu übernehmen."
+TAKE_TEXT: Final = "Übernehmen: ich {number}"
+NO_COUNT_TEXT: Final = "Wer was gemacht hat, zähle ich nicht."
+NOTHING_TO_SHARE_TEXT: Final = "Zu verteilen ist gerade nichts."
+SHARED_OUT_TEXT: Final = "Ab jetzt ist es so verteilt:"
+SHARE_ANEW_TEXT: Final = "Anders verteilen: ich {number} oder beide {number}"
+
+# In the form of `chat_plans.key`. Only words that say nothing about a thing may stand in front.
+_SIGH: Final = (
+    r"(?:(?:puh|uff|oje|oh je|oh|ach|mann|mensch|hm|ok|okay|moss|hi|hallo|hey|so|also|und|sorry) "
+    r"|(?:das|es) (?:ist|wird) (?:(?:mir|ja|ganz|echt|so|aber|ziemlich|schon|alles|gerade|total|schoen|zu) )*viel "
+    r"(?:(?:gerade|auf einmal|heute) )*)*"
+)
+_ANY_TIME: Final = (
+    r"(?: (?:davon|denn|jetzt|heute|gerade|eigentlich|fuer mich|fuer uns|von allem|bei uns|da|hier|nun))*"
+)
+_FIRST: Final = re.compile(
+    rf"{_SIGH}(?:was (?:davon )?(?:ist|waere){_ANY_TIME} (?:am|das) (?:aller)?(?:wichtigste|dringendste)n?{_ANY_TIME}"
+    rf"|was (?:soll|muss) ich{_ANY_TIME} (?:zuerst|als erstes)(?: machen| tun| erledigen)?"
+    rf"|womit (?:soll|fang|fange) ich{_ANY_TIME}(?: am besten)? (?:an|anfangen))"
+)
+_NOT_DONE: Final = (
+    r"(?:(?:ich )?habe? )?gestern (?:habe? ich )?(?:(?:leider|echt|gar|ueberhaupt|einfach) )*(?:nix|nichts)"
+    r" (?:mehr )?(?:geschafft|gemacht|erledigt|mitbekommen)"
+)
+_MISSED: Final = re.compile(
+    rf"{_SIGH}(?:{_NOT_DONE}|(?:{_NOT_DONE} )?(?:und )?was (?:habe?|haben) (?:ich|wir)"
+    r"(?: (?:denn|alles|gestern|so))* verpasst)"
+)
+_FROM_HERE: Final = (
+    r"(?: (?:von hier aus|von hier|von unterwegs|hier|heute|gerade|jetzt|noch|mal|vielleicht|denn|eigentlich))*"
+)
+_US: Final = ("dir", "euch", "uns")  # or the name of the other parent, see `_relieve_text`
+_RELIEVE: Final = re.compile(
+    rf"{_SIGH}(?:(?:kann|koennte|soll) ich{_FROM_HERE}(?: (?P<a>\w+))?{_FROM_HERE} (?:et|irgend(?:et)?)?was"
+    rf"{_FROM_HERE} (?:abnehmen|uebernehmen|helfen)"
+    rf"|was (?:kann|koennte|soll) ich{_FROM_HERE}(?: (?P<b>\w+))?{_FROM_HERE} (?:abnehmen|uebernehmen)"
+    rf"|(?:wo|wobei|womit|wie) kann ich{_FROM_HERE}(?: (?P<c>\w+))?{_FROM_HERE} helfen)"
+)
+_OF_LATE: Final = (
+    r"(?: (?:eigentlich|denn|hier|bei uns|von uns|(?:diese|letzte|die) woche|diesen monat|heute|gestern|bisher|zuletzt"
+    r"|so|alles|immer))*"
+)
+_WHO_DID: Final = re.compile(
+    rf"{_SIGH}wer (?:hat{_OF_LATE} (?:was|wie ?viel|mehr|am meisten|das meiste){_OF_LATE}"
+    rf" (?:gemacht|erledigt|geschafft|getan)|macht{_OF_LATE} (?:mehr|am meisten|das meiste){_OF_LATE})"
+)
+
+
+def _still_of_use(reader: _Reader) -> list[_Thing]:
+    """The open steps, the first ones first, without those of a plan that is over: nobody buys that present now."""
+    steps = [one for one in reader.steps() if one.is_current and one.until is not None and one.until >= reader.today]
+    return sorted(steps, key=_by_day)
+
+
+def _first_text(reader: _Reader, _: re.Match[str]) -> str:
+    """What is due today or overdue comes first, a suggestion of moss for today behind it. Then the deadlines, the
+    appointments and the own reminders of the next days, then everything else."""
+    today, last = reader.today, reader.today + timedelta(days=DAYS_AHEAD)
+    dated = [one for one in reader.on_days(today, today) if not one.is_step and one.first == today]
+    titles = {one.about for one in dated if not one.is_plan}
+    dated = [one for one in dated if not one.is_plan or not (one.is_proposed or one.also or one.about in titles)]
+    tomorrow = today + timedelta(days=1)
+    dated += [one for one in (*reader.appointments(tomorrow, last), *reader.moved(tomorrow, last)) if one.first > today]
+    dated += [one for one in reader.reminders() if today < one.first <= last]
+    dated = [one for one in dated if not one.extra.startswith(("fällt aus", "jetzt")) and not one.is_over(reader.here)]
+    steps = [one for one in _still_of_use(reader) if one.owner in ("me", "both", "open")]
+    fixed = [one for one in steps if one.is_fixed or (one.owner != "open" and not one.is_waiting)]
+    due = [one for one in (*dated, *fixed) if one.first <= today]
+    due.sort(key=lambda one: (one.first < today, _by_day(one)))
+    due += [one for one in steps if one.first == today and one not in due]
+    coming = [one for one in (*dated, *steps) if today < one.first <= last and (one.is_fixed or not one.is_step)]
+    rest = [one for one in steps if one not in due and one not in coming and not one.is_waiting]
+    found = [*due, *sorted(coming, key=_by_day), *rest][:MOST_FIRST]
+    if not found:
+        return "\n".join([NOTHING_FIRST_TEXT, *reader.calendar((today, last))])
+    more = len(due) - MOST_FIRST
+    unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
+    lines = [FIRST_TEXT, *(_dated(reader, one) for one in found)]
+    lines += [MORE_TODAY_TEXTS[more > 1].format(n=more)] if more > 0 else []
+    return "\n".join([*lines, *([unread] if unread else [])])
+
+
+def _missed_text(reader: _Reader, asked: re.Match[str]) -> str:
+    """What was due since yesterday and is still open, then today. What the other parent has taken only for "wir"."""
+    before, is_both = reader.today - timedelta(days=1), " wir " in asked[0]
+    steps = [one for one in reader.steps() if one.is_current and one.first < reader.today]
+    steps = [one for one in steps if is_both or one.owner in ("me", "both", "open")]
+    open_since = [_dated(reader, one) for one in sorted(steps, key=_by_day) if one.first == before]
+    begin = int(datetime.combine(before, time.min, TZ).timestamp())
+    rang = reader.conn.execute(  # `OwnReminder.done` does not tell one that rang from one with a receipt
+        "SELECT text, due_at FROM reminder r WHERE member_id = ? AND due_at BETWEEN ? AND ? "
+        "AND NOT EXISTS (SELECT 1 FROM receipt x WHERE x.reminder_id = r.id) ORDER BY due_at, id",
+        (reader.me, begin, reader.now),
+    )
+    for text, due_at in rang:
+        due = datetime.fromtimestamp(due_at, TZ)
+        open_since.append(f"Erinnerung {quote(text)}: {reader.day(due.date())}, {due:%H:%M} Uhr")
+    for _, rhythm, day in agenda.next_terms(reader.conn, reader.me, reader.today):
+        if day == before:
+            open_since.append(f"{quote(rhythm.text)}: {reader.day(day)}")
+    nothing = NOTHING_MISSED_BOTH_TEXT if is_both else NOTHING_MISSED_TEXT
+    lines = [MISSED_TEXT, *_cut(open_since)] if open_since else [nothing]
+    if older := sum(one.first < before for one in steps):
+        lines.append(STILL_OPEN_TEXTS[older > 1].format(n=older))
+    return "\n".join([*lines, _days_text(reader, (reader.today, reader.today), None, has_old=False)])
+
+
+def _relieve_text(reader: _Reader, asked: re.Match[str]) -> str | None:
+    """The steps nobody has taken, the first ones first. Not a private one: there nobody is relieved. None: it is about
+    somebody else, "wie kann ich Mika helfen?"."""
+    whom = asked["a"] or asked["b"] or asked["c"]
+    if whom is not None and whom not in _US and not reader.is_other_parent(whom):
+        return None
+    free = [one for one in _still_of_use(reader) if one.owner == "open" and not (one.is_private or one.is_waiting)]
+    if not free:
+        return NOTHING_FREE_TEXT
+    lines = [_dated(reader, one).replace(f", {NOBODY_TEXT}", "") for one in free]
+    return "\n".join([FREE_TEXT, *_cut(lines, MOST_FIRST), TAKE_TEXT.format(number=free[0].number)])
+
+
+def _shared_out_text(reader: _Reader, _: re.Match[str]) -> str:
+    """Never how much somebody has done: only who has what from now on."""
+    taken: dict[str, list[_Thing]] = {}
+    for one in _still_of_use(reader):
+        if not one.is_private:
+            taken.setdefault(one.owner, []).append(one)
+    if not taken:
+        return f"{NO_COUNT_TEXT} {NOTHING_TO_SHARE_TEXT}"
+    heads = {"me": "Du", "both": "Ihr beide", "open": "Noch niemand"}
+    lines = []
+    for owner in sorted(taken, key=lambda one: (one == "open", one == "both", one != "me")):
+        steps = [one.label.partition(" (")[0] for one in taken[owner][:MOST_SHARED]]
+        left = len(taken[owner]) - MOST_SHARED
+        more = f" {MORE_TEXT.format(n=left)}" if left > 0 else ""
+        head = heads.get(owner, owner.strip("„“"))
+        lines.append(f"{head[0].upper()}{head[1:]}: {', '.join(steps)}{more}")
+    other = [one for owner, steps in taken.items() if owner != "me" for one in steps] or taken["me"]
+    return "\n".join([f"{NO_COUNT_TEXT} {SHARED_OUT_TEXT}", *lines, SHARE_ANEW_TEXT.format(number=other[0].number)])
+
+
+_AT_ONCE: Final[tuple[tuple[re.Pattern[str], Callable[[_Reader, re.Match[str]], str | None]], ...]] = (
+    (_FIRST, _first_text),
+    (_MISSED, _missed_text),
+    (_RELIEVE, _relieve_text),
+    (_WHO_DID, _shared_out_text),
+)
+
+
+def at_once(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """The answer to one of these four, also while a plan waits for an answer. None: not ours."""
+    said = " ".join(chat_plans._words(text))
+    if len(said) > MOST_CHARS:
+        return None
+    for form, answer in _AT_ONCE:
+        if (asked := form.fullmatch(said)) is not None:
+            return answer(_Reader(conn, member_id, now), asked)
+    return None
+
+
 # ---- the questions -----------------------------------------------------------------------------------------------
 
 _HELLO: Final = re.compile(r"(?:(?:hallo|hey|hi|moss|und)\b[\s,!]*)+", re.IGNORECASE)
@@ -926,10 +1236,30 @@ _MISSING: Final = _form(
     r"was (?:fehlt|brauchen wir|ist zu tun|ist noch zu tun|m(?:ü|ue)ssen wir)(?: (?:uns|noch|denn|alles|jetzt))*"
     r" (?:f(?:ü|ue)rs?|zum|zur|bei|beim) (?P<x>.+?)(?: (?:noch|machen|tun|erledigen))*"
 )
+_READY_WORDS: Final = (
+    r"(?: (?:schon|da|fertig|bereits|geplant|vorbereitet|besorgt|gekauft|bestellt|eingepackt|verpackt|erledigt|gemacht"
+    r"|organisiert|notiert|eingetragen))*"
+)
+_READY: Final = _form(  # "Haben wir schon was für Emil am Samstag?", "Ist das Geschenk für Emil da?"
+    r"(?:haben wir|habe? ich|brauchen wir|gibt es|gibts|ist|sind)(?: (?:da|denn|eigentlich|schon|noch|bereits|jetzt))*"
+    rf" (?:(?:(?P<days>.+?) )?(?:schon )?(?:et|irgend(?:et)?)?was(?= (?:f(?:ü|ue)r|zu[mr]?) )"
+    rf"|(?P<thing>.+?)(?= f(?:ü|ue)r )) \w+ (?P<x>.+?)"
+    rf"(?P<ready>{_READY_WORDS})"
+)
+_PLANNED: Final = _form(  # "Ist der Geburtstag von Emil schon geplant?"
+    r"(?:ist|sind) (?P<x>.+? (?:von|bei) .+?)(?: (?:schon|bereits|denn|eigentlich))*"
+    r" (?:geplant|vorbereitet|organisiert)"
+)
+_WHEN_AND: Final = _form(  # "Wann hat Lina Geburtstag und haben wir da schon was?"
+    r"(?P<when>.+?)[?,]? und (?:(?:haben wir|habe? ich|ist|gibt es|gibts|steht)"
+    r"(?: (?:da|daf(?:ü|ue)r|dazu|denn|eigentlich|schon|bereits|bei uns))* (?:et|irgend(?:et)?)?was"
+    rf"(?: daf(?:ü|ue)r| dazu)?{_READY_WORDS}"
+    r"|was (?:fehlt|brauchen wir|ist)(?: (?:da|daf(?:ü|ue)r|dazu|uns|noch|zu tun))*)"
+)
 # In this order: the first one that fits. _AHEAD and _OPEN have no words of their own.
 _FORMS: Final = (
     *(_AHEAD, _OPEN, _WITH, _AT, _MISSING, _DAY, _ANYTHING, _MUST, _WHEN, _WHO),
-    *(_HOW_LONG, _HOW_MUCH, _SHOE, _STILL_THERE),
+    *(_HOW_LONG, _HOW_MUCH, _SHOE, _STILL_THERE, _READY, _PLANNED),
 )
 _WEEKS: Final = re.compile(r"\bwochen?\b", re.IGNORECASE)
 _IS_PAST: Final = re.compile(r"\b(?:zuletzt|letzte[rnms]?)\b", re.IGNORECASE)
@@ -973,6 +1303,22 @@ def _is_understood(rest: str) -> bool:
     return True
 
 
+_WE_HAVE: Final = _form(r"(?:haben|habe?|brauchen|gibt|gibts)\b")
+_ONE_THING: Final = _form(
+    r"(?:(?P<this>de[rmn]|die|das)|eine?[rnms]?|(?:un[sf]e?re?|mein|dein|eure?|euer)[rnms]?) (?P<x>.+)"
+)
+_TOO_MUCH: Final = _form(rf"\bzu (?!{_NAMED_TIME})\w+\Z")
+
+
+def _is_a_thing(typed: str, *, is_ready: bool) -> bool:
+    """ "das Geschenk", but not "das normal", "es" or "die Jacke zu klein". `is_ready`: "da" or the like stands behind,
+    so that a word written small is a thing too."""
+    m = _ONE_THING.fullmatch(typed)
+    if m is None or _TOO_MUCH.search(typed):
+        return False
+    return m["this"] is None or is_ready or any(word[0].isupper() for word in m["x"].split())
+
+
 def _without_days(typed: str, now: int, is_past: bool) -> tuple[str, list[Days]]:
     """ "Mika nächste Woche Turnen": the words without the time in them, and its days. The longest time counts."""
     words = typed.split()
@@ -1005,8 +1351,18 @@ def _answer(reader: _Reader, text: str) -> str | None:
         # a briefing that has left something out says that the question about these weeks shows everything
         is_whole = query is None and _WEEKS.search(m["x"]) is not None
         return "\n".join(_days_text(reader, one, query, is_whole=is_whole) for one in days)
+    if form is _READY:
+        if rest.lower().endswith(" zu"):  # "Ist die Kita für Mika zu?"
+            return None
+        if m["thing"] and not _WE_HAVE.match(text) and not _is_a_thing(m["thing"], is_ready=bool(m["ready"])):
+            return None
+        return _ready_text(reader, text, rest, days, thing=m["thing"], when=m["days"])
+    if form is _PLANNED:
+        return _ready_text(reader, text, rest, days, has_asked_when=True)
     if query is None:
         return None
+    if form is _ANYTHING and re.match(r"(?:f(?:ü|ue)r|zu[mr]?)\s", rest, re.IGNORECASE):
+        return _ready_text(reader, text, rest, days)
     if form in (_WITH, _AT):
         return _about_text(reader, rest, query, ahead_only=form is _AT and m["ahead"] is not None)
     if form is _WHEN:
@@ -1043,6 +1399,11 @@ def claim(
         asked = asked[hello.end() :]
     asked = re.sub(r", (?=de[nm] |\d)", " ", asked)  # "am Samstag, den 13.11."
     asked = re.sub(r"(?<=[^\W\d])\.\Z", "", asked)
+    if (both := _WHEN_AND.fullmatch(asked)) is not None:
+        first = both["when"]
+        if _TWO_QUESTIONS.search(first) or _ORDER.search(first) or _WHEN.fullmatch(first) is None:
+            return None
+        return _when_and_ready(_Reader(conn, member_id, now), text, first)
     if _TWO_QUESTIONS.search(asked) or _ORDER.search(asked) or not any(form.fullmatch(asked) for form in _FORMS):
         return None
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():

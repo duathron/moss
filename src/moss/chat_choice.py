@@ -8,7 +8,7 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Final
+from typing import Final, Literal
 
 from moss import chat_plans, confirm, keep, matching, receipt
 from moss.chat_back import ended, name_of, thing
@@ -59,6 +59,19 @@ def places(text: str, options: Sequence[Option], size: int) -> tuple[int, ...] |
         return tuple(range(1, size + 1))
     numbers = _numbers(said)
     return numbers if numbers and 1 <= numbers[0] and numbers[-1] <= size else None
+
+
+def one_of(text: str, size: int) -> tuple[int, ...] | Literal["which"] | None:
+    """The answer to a choice of which only one can be picked: its number, () for none, "which" for a yes, several or
+    a number that is not there. None: it is no answer to it."""
+    if any(word in _DONE for word in _words(text)):
+        return None
+    picked, said = places(text, (), size), confirm.read_answer(text)
+    if picked is not None:
+        return picked if len(picked) <= 1 else "which"
+    if said is not None:
+        return "which" if said.yes else ()
+    return "which" if _ask_again(text, (), size) is not None else None
 
 
 def _words(text: str) -> list[str]:

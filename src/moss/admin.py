@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from moss import crash, protocol
+from moss import crash, protocol_file
 from moss.auth import AuthError, Role, add_member, disable_member, move_member, swap_members
 from moss.channels.signal import CHANNEL, is_identifier
 from moss.scheduler import MAX_TEXT, ReminderError, add_reminder
@@ -67,7 +67,7 @@ def _parse_at(value: str) -> datetime:
 
 def _run(args: argparse.Namespace) -> str:
     if args.command == "reported":
-        return f"{protocol.reported_text(Path(args.db))}\n"
+        return f"{protocol_file.reported_text(Path(args.db))}\n"
     adding = args.command == "add-member"
     swapping = args.command == "move-member" and args.swap_with is not None
     moving = args.command == "move-member" and not swapping

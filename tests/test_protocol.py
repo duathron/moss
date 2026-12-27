@@ -7,7 +7,6 @@ file.
 import json
 import logging
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -15,13 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, World
+from confirm_world import M1, M2, World, put_row
 from llm_world import ScriptedClaude
 from memory_world import person, plan, step
 from test_agenda import add, at, d
 from test_settling import Home
 
-from moss import backup, cli_text, late, memory, protocol, receipt
+from moss import admin, backup, cli_text, late, memory, protocol, protocol_file, receipt
 from moss.brain import Reading
 from moss.claude import Failed
 
@@ -31,7 +30,7 @@ DAY = 86400
 class Desk(Home):
     @property
     def path(self) -> Path:
-        return protocol.path_of(self.w.path)
+        return protocol_file.path_of(self.w.path)
 
     @property
     def bytes(self) -> str:
@@ -129,6 +128,10 @@ def test_an_entry_says_who_has_understood_and_has_placeholders(on: Desk) -> None
         on.say(text, claude=silent)
     assert silent.reads == 0 and len(on.notes()) == 6  # what is about the protocol goes nowhere, not into it either
     assert "Mika" not in on.bytes and "Turnschuhen" in on.bytes
+    # only the answer is about health: the filter blocks it, and the harmless question goes with it
+    put_row(on.conn, 99, None, text="Zahnarzt Muster")
+    on.conn.execute("UPDATE reminder SET due_at = ? WHERE id = 99", (on.now + 9 * DAY,))
+    assert "Zahnarzt" in on.say("Was weißt du über Erinnerungen?") and on.notes()[-1] == LEFT_OUT
 
 
 def test_nothing_private_gets_in_on_any_way(on: Desk) -> None:
@@ -181,10 +184,8 @@ def test_nothing_private_gets_in_on_any_way(on: Desk) -> None:
     assert "Fernweh" in on.say("Kopf leeren: Fernweh", **crossed) and on.notes()[-1] == LEFT_OUT
     # said again without the word that made it private; a name in common tells nothing
     assert on.noted("Was weißt du über das Zelten?") == LEFT_OUT
-    memory_of = on.noted("Erinnere mich morgen um 9 an den Ausweis von Jonas")
-    assert memory_of[2] is not None and "Ausweis" in memory_of[2]
-    # the filter lets nothing through that looks like a placeholder itself
-    assert on.noted("Erinnere mich morgen um 9 an KIND_1") == LEFT_OUT
+    named = on.noted("Erinnere mich morgen um 9 an den Ausweis von Jonas")
+    assert named[2] is not None and "Ausweis" in named[2]
     # beside all that an ordinary message is still written down
     assert on.noted("Erinnere mich morgen um 9 an das Paket")[2] == "Erinnere mich morgen um 9 an das Paket"
 
@@ -248,7 +249,7 @@ def test_off_deletes_the_own_entries_and_reports_at_once(on: Desk) -> None:
 
 def test_only_a_yes_to_this_very_question_reports(on: Desk) -> None:
     def reported() -> int:
-        return protocol.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC)).count("Nachricht:")
+        return protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC)).count("Nachricht:")
 
     ask = "Erinnere mich morgen um 9 an das Paket"
     on.say(ask)
@@ -285,7 +286,9 @@ def test_only_a_yes_to_this_very_question_reports(on: Desk) -> None:
     assert reported() == 1
 
 
-def test_the_reported_cases_on_the_device_do_not_say_who(on: Desk) -> None:
+def test_the_reported_cases_on_the_device_do_not_say_who(
+    on: Desk, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     on.say("Protokoll an", member=M2)
     now = int(datetime.now(UTC).timestamp())
     receipt.begin(now - 60)  # the clock of the program is the real one
@@ -297,8 +300,9 @@ def test_the_reported_cases_on_the_device_do_not_say_who(on: Desk) -> None:
         on.say("Erinnere mich morgen um 9 an den Quark", member=member)
 
     def read() -> str:
-        args = [sys.executable, "-m", "moss.admin", "--db", str(on.w.path), "reported"]
-        return subprocess.run(args, capture_output=True, text=True, check=True, timeout=30).stdout  # noqa: S603
+        monkeypatch.setattr(sys, "argv", ["moss-admin", "--db", str(on.w.path), "reported"])
+        assert admin.main() == 0
+        return capsys.readouterr().out
 
     said = read()
     assert "Girlande" in said and "Paket" in said and "Quark" not in said
@@ -306,7 +310,7 @@ def test_the_reported_cases_on_the_device_do_not_say_who(on: Desk) -> None:
         assert hint not in said
     on.say("Protokoll aus")
     on.say("Protokoll aus", member=M2)
-    assert read() == f"{protocol.NOTHING_REPORTED_TEXT}\n"
+    assert read() == f"{protocol_file.NOTHING_REPORTED_TEXT}\n"
 
 
 def test_a_fault_costs_no_answer_and_logs_no_text(

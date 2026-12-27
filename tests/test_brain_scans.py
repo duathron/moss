@@ -340,6 +340,7 @@ S3_HOMES: dict[str, set[tuple[str, str]]] = {
 }
 S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
 S3_HOMES["outgoing"] |= {("assign_probe.py", "_hiding")}  # of invented words, for a hash: nothing is sent
+S3_HOMES["outgoing"] |= {("protocol.py", "_filtered")}  # for a file on the device: nothing is sent (part W9-3)
 
 
 def s3_problems(files: dict[str, str]) -> list[str]:

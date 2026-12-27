@@ -12,14 +12,11 @@ Nothing here may cost an answer, and no log line carries a text: `before` and `n
 """
 
 import logging
-import os
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal, get_args
 
 from moss import (
@@ -31,8 +28,8 @@ from moss import (
     leakcheck,
     matching,
     memory,
-    pilot,
     privacy,
+    protocol_file,
     receipt,
     store,
     thinking,
@@ -47,8 +44,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-KEPT_SECONDS: Final = 7 * 86400
-REPORTED_SECONDS: Final = pilot.SECONDS
 MAX_TEXT: Final = 1000  # characters of a message in an entry
 MAX_REPLY: Final = 300
 LISTED: Final = 6  # entries in the answer to `Protokoll`
@@ -84,103 +79,6 @@ QUESTION_TEXT: Final = (
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
 NOT_REPORTED_TEXT: Final = "Gut, ich melde nichts."
-NOTHING_REPORTED_TEXT: Final = "Nichts gemeldet."
-LEFT_OUT: Final = "ausgelassen"
-
-By = Literal["code", "claude", "nobody", "down", "crossed"]
-_BY_TEXTS: Final[dict[By, str]] = {
-    "code": "verstanden",
-    "claude": "verstanden mit Claude",
-    "nobody": "nicht verstanden",
-    "down": "nicht verstanden, Claude war nicht erreichbar",
-    "crossed": "nicht aufgenommen, hat sich mit einer Nachricht von moss überschnitten",
-}
-_ASKED: Final = "nachgefragt"
-
-_SCHEMA: Final = (
-    "CREATE TABLE IF NOT EXISTS taking_part (member_id INTEGER PRIMARY KEY) STRICT",
-    "CREATE TABLE IF NOT EXISTS note (member_id INTEGER NOT NULL, number INTEGER NOT NULL, at INTEGER NOT NULL, "
-    "by TEXT NOT NULL, asked INTEGER NOT NULL, text TEXT, reply TEXT, reported_at INTEGER, "
-    "PRIMARY KEY (member_id, number)) STRICT",
-)
-_DAMAGED: Final = ("SQLITE_CORRUPT", "SQLITE_NOTADB")
-
-
-# ---- the file ----------------------------------------------------------------------------------------------------
-
-
-class _Missing(Exception):  # noqa: N818 - no error: nobody has switched it on
-    pass
-
-
-def path_of(database: Path) -> Path:
-    return database.with_name(f"{database.name}.protokoll")
-
-
-def _path(conn: sqlite3.Connection) -> Path:
-    return path_of(Path(next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")))
-
-
-@contextmanager
-def _opened(path: Path, *, create: bool = False) -> Iterator[sqlite3.Connection]:
-    """One transaction in the file. Raises `_Missing` without one, and `StoreError` or `sqlite3.Error`."""
-    if not create and not os.path.lexists(path):
-        raise _Missing
-    store._check_dir(path.parent)
-    os.close(store._open_file(path, create))
-    file = sqlite3.connect(path, autocommit=True, timeout=1.0)
-    try:
-        for name, value, _ in store.HARDENING:
-            file.execute(f"PRAGMA {name}={value}")
-        file.execute("PRAGMA temp_store=MEMORY")
-        file.execute("BEGIN IMMEDIATE")
-        try:
-            for table in _SCHEMA:
-                file.execute(table)
-            before = file.total_changes
-            yield file
-            file.execute("COMMIT")
-        finally:
-            if file.in_transaction:
-                file.execute("ROLLBACK")
-        if file.total_changes > before:
-            try:
-                file.execute("VACUUM")  # `secure_delete` alone leaves copies, see `store.scrub`
-            except sqlite3.Error as exc:
-                log.warning("protocol not cleaned, the next change repeats it: %s", type(exc).__name__)
-    finally:
-        file.close()
-
-
-def _is_on(file: sqlite3.Connection, member_id: int) -> bool:
-    return file.execute("SELECT 1 FROM taking_part WHERE member_id = ?", (member_id,)).fetchone() is not None
-
-
-def _forget_old(file: sqlite3.Connection, now: int) -> None:
-    """Also what lies in the future: the clock was wrong, and it would stay too long."""
-    file.execute(
-        "DELETE FROM note WHERE reported_at IS NULL AND at NOT BETWEEN :now - :kept AND :now "
-        "OR reported_at NOT BETWEEN :now - :reported AND :now",
-        {"now": now, "kept": KEPT_SECONDS, "reported": REPORTED_SECONDS},
-    )
-
-
-def forget_old(conn: sqlite3.Connection, now: int) -> None:
-    """In every round of moss, also when nobody writes. A damaged file is emptied: nobody can read it, and nothing in it
-    would ever be deleted."""
-    path = _path(conn)
-    try:
-        with _opened(path) as file:
-            _forget_old(file, now)
-    except _Missing:
-        return
-    except sqlite3.DatabaseError as exc:
-        if getattr(exc, "sqlite_errorname", "") not in _DAMAGED:
-            raise
-        os.truncate(path, 0)
-        log.warning("protocol damaged, emptied")
-
-
 # ---- what must not stand in it -----------------------------------------------------------------------------------
 
 # Words with which moss or a parent says that something is for one person only.
@@ -358,11 +256,7 @@ def _filtered(
     if isinstance(sent, privacy.NotSent):
         return None
     message, answer = sent.texts
-    return _cut(message, MAX_TEXT), _cut(answer, MAX_REPLY)
-
-
-def _cut(text: str, size: int) -> str:
-    return text if len(text) <= size else f"{text[: size - 1]}…"
+    return protocol_file.cut(message, MAX_TEXT), protocol_file.cut(answer, MAX_REPLY)
 
 
 # ---- one message -------------------------------------------------------------------------------------------------
@@ -371,11 +265,11 @@ def _cut(text: str, size: int) -> str:
 def before(conn: sqlite3.Connection, member_id: int, now: int) -> Private | None:
     """How it was before moss took up a message. None: this parent has no protocol, or it cannot be written."""
     try:
-        with _opened(_path(conn)) as file:
-            if not _is_on(file, member_id):
+        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
+            if not protocol_file.is_on(file, member_id):
                 return None
         return _private(conn, member_id, datetime.fromtimestamp(now, TZ).date())
-    except _Missing:
+    except protocol_file.Missing:
         return None
     except Exception as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
@@ -394,7 +288,7 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
             texts = None
         message, reply = texts or (None, None)
         by = "" if texts is None else heard.by or "crossed"
-        with _opened(_path(conn)) as file:
+        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
             if new := after.kept - was.kept:
                 _take_out(file, member_id, new, after.people)
             file.execute(
@@ -403,7 +297,7 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
                 "WHERE EXISTS (SELECT 1 FROM taking_part WHERE member_id = ?1)",
                 (member_id, now - now % 60, by, texts is not None and heard.asked, message, reply),
             )
-    except _Missing:
+    except protocol_file.Missing:
         return
     except Exception as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
@@ -412,7 +306,7 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
 def _take_out(file: sqlite3.Connection, member_id: int, new: frozenset[str], people: frozenset[str]) -> None:
     """Something private is new, perhaps out of a message that nobody had understood: the entries that tell of it go.
     Not a reported one: the parent has read exactly that text and has said yes."""
-    for entry in _entries(file, member_id):
+    for entry in protocol_file.entries(file, member_id):
         if entry.reported_at is None and _tells(f"{entry.text or ''}\n{entry.reply or ''}", new, people):
             file.execute(
                 "UPDATE note SET by = '', asked = 0, text = NULL, reply = NULL WHERE member_id = ? AND number = ?",
@@ -436,43 +330,6 @@ class Reply:
 
     text: str = field(repr=False)
     said: receipt.LastText
-
-
-@dataclass(frozen=True, repr=False)
-class _Entry:
-    number: int
-    at: int
-    by: str
-    asked: bool
-    text: str | None
-    reply: str | None
-    reported_at: int | None
-
-    @property
-    def is_left_out(self) -> bool:
-        return self.text is None
-
-    def lines(self, size: int | None = None, *, is_numbered: bool = True) -> str:
-        at = datetime.fromtimestamp(self.at, TZ)
-        what = [LEFT_OUT] if self.is_left_out else [_BY_TEXTS[self.by]]  # type: ignore[index]
-        what += [_ASKED] * self.asked + ["gemeldet"] * (is_numbered and self.reported_at is not None)
-        head = f"{chat_plans._WEEKDAYS[at.weekday()]}, {at:%d.%m. %H:%M}: {', '.join(what)}"
-        if is_numbered:
-            head = f"Nummer {self.number}, {head}"
-        if self.is_left_out:
-            return head
-        texts = (self.text or "", self.reply or "")
-        if size is not None:
-            texts = tuple(_cut(" ".join(text.split()), size) for text in texts)  # type: ignore[assignment]
-        return f"{head}\nNachricht: „{texts[0]}“\nAntwort: „{texts[1]}“"
-
-
-_COLUMNS: Final = "number, at, by, asked, text, reply, reported_at"
-
-
-def _entries(file: sqlite3.Connection, member_id: int) -> list[_Entry]:
-    rows = file.execute(f"SELECT {_COLUMNS} FROM note WHERE member_id = ? ORDER BY number DESC", (member_id,))  # noqa: S608
-    return [_Entry(*row) for row in rows]
 
 
 def claim(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Reply | None:
@@ -507,19 +364,19 @@ def claim(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Rep
     return Reply(QUESTION_TEXT.format(entry=entry.lines(), n=number), asked)
 
 
-def _own(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Entry] | None:
+def _own(conn: sqlite3.Connection, member_id: int, now: int) -> list[protocol_file.Entry] | None:
     """The latest first. None: it is off."""
     try:
-        with _opened(_path(conn)) as file:
-            if not _is_on(file, member_id):
+        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
+            if not protocol_file.is_on(file, member_id):
                 return None
-            _forget_old(file, now)
-            return _entries(file, member_id)
-    except _Missing:
+            protocol_file.delete_old(file, now)
+            return protocol_file.entries(file, member_id)
+    except protocol_file.Missing:
         return None
 
 
-def _listed(entries: list[_Entry]) -> str:
+def _listed(entries: list[protocol_file.Entry]) -> str:
     last = entries[:LISTED]
     head = "Dein Protokoll" if len(last) == len(entries) else f"Dein Protokoll, die letzten {len(last)}"
     end = "Falsch verstanden? Schreib: melden und die Nummer"
@@ -528,14 +385,14 @@ def _listed(entries: list[_Entry]) -> str:
 
 def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> Reply:
     try:
-        with _opened(_path(conn), create=on) as file:
+        with protocol_file.opened(protocol_file.path_beside(conn), create=on) as file:
             if on:
                 file.execute("INSERT OR IGNORE INTO taking_part VALUES (?)", (member_id,))
             else:
                 for table in ("taking_part", "note"):
                     file.execute(f"DELETE FROM {table} WHERE member_id = ?", (member_id,))  # noqa: S608
                 _left_out.pop(member_id, None)
-    except _Missing:
+    except protocol_file.Missing:
         pass
     except (sqlite3.Error, store.StoreError) as exc:
         log.warning("protocol not switched: %s", type(exc).__name__)
@@ -557,33 +414,12 @@ def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew:
     if not said.yes:
         return Reply(NOT_REPORTED_TEXT, info)
     try:
-        with _opened(_path(conn)) as file:
+        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
             changed = file.execute(
                 "UPDATE note SET reported_at = ? WHERE member_id = ? AND number = ? AND text IS NOT NULL",
                 (now, member_id, last.number),
             ).rowcount
-    except (_Missing, sqlite3.Error, store.StoreError) as exc:
+    except (protocol_file.Missing, sqlite3.Error, store.StoreError) as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
         return Reply(FAILED_TEXT, info)
     return Reply((REPORTED_TEXT if changed else NO_ENTRY_TEXT).format(n=last.number), info)
-
-
-# ---- on the device -----------------------------------------------------------------------------------------------
-
-
-def reported_text(database: Path, now: datetime | None = None) -> str:
-    """Only what was reported, the oldest message first, and not by whom: no number either, for each parent has their
-    own."""
-    at = int((now or datetime.now(UTC)).timestamp())
-    try:
-        with _opened(path_of(database)) as file:
-            rows = file.execute(
-                f"SELECT {_COLUMNS} FROM note WHERE text IS NOT NULL AND reported_at BETWEEN ? AND ? "  # noqa: S608
-                "ORDER BY at, reported_at",
-                (at - REPORTED_SECONDS, at),
-            ).fetchall()
-    except _Missing:
-        rows = []
-    except sqlite3.Error:
-        raise store.StoreError("protocol unreadable") from None
-    return "\n\n".join(_Entry(*row).lines(is_numbered=False) for row in rows) or NOTHING_REPORTED_TEXT

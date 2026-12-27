@@ -215,12 +215,17 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
         answers += f" Eigene Schritte: {_cmd('dazu', number, text=GAP)}"
     elif questions:
         answers += f" Fragen beantworten: {_cmd('antwort', number, text=GAP)}"
-    return "\n".join([*lines, answers, *_guessed(conn, found)])
+    return "\n".join([*lines, answers, *_guessed(conn, member_id, found)])
+
+
+# Of a proposal made from a need: both parents see it after the yes of its writer, or it stays private after that too.
+BY_YES: Final = "4"
+STAYS: Final = "5"
 
 
 def _is_guessed(conn: sqlite3.Connection, number: int) -> bool:
     """Has moss itself made this proposal private, and nobody has asked for it since ("0")?"""
-    return memory.marker(conn, f"guessed-{number}") == "1"
+    return memory.marker(conn, f"guessed-{number}") in ("1", BY_YES, STAYS)
 
 
 def _is_unjudged(conn: sqlite3.Connection, number: int) -> bool:
@@ -228,12 +233,16 @@ def _is_unjudged(conn: sqlite3.Connection, number: int) -> bool:
     return memory.marker(conn, f"guessed-{number}") == memory.WAITS
 
 
-def _guessed(conn: sqlite3.Connection, found: memory.Entry) -> list[str]:
+def _guessed(conn: sqlite3.Connection, member_id: int, found: memory.Entry) -> list[str]:
     """Why a proposal is private that nobody has asked to be, and the way out."""
     unjudged = _is_unjudged(conn, found.id)
     if not found.private or not (unjudged or _is_guessed(conn, found.id)):
         return []
+    if _goes_to_both(conn, member_id, found):
+        return ["Noch siehst nur du das. Nach deinem Ja seht ihr es beide."]
     why = "Nur für dich, " + ("bis ich nachgedacht habe." if unjudged else "weil es nach einem Geschenk klingt.")
+    if memory.marker(conn, f"guessed-{found.id}") in (BY_YES, STAYS):
+        why = "Nur für dich, auch nach deinem Ja."
     if found.health:
         return [why]
     return [f"{why} Soll der andere Elternteil das alles auch lesen, schreib: {_cmd('gemeinsam', found.id)}"]
@@ -1115,6 +1124,7 @@ class _Last:
 
     `named`: the commands it named together with the text of their steps. `note_for`: the plan it asked a note for.
     `visit_for`: the one after which it asked for the next appointment. `free`: the steps it asked who does them.
+    `belongs`: the plan and the message of "Gehört das zu 32?".
     """
 
     at: int = 0
@@ -1122,6 +1132,7 @@ class _Last:
     note_for: int | None = None
     visit_for: int | None = None
     free: tuple[int, ...] = ()
+    belongs: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1388,6 +1399,8 @@ WHO_WITH_NUMBER: Final = f"{NOTHING_CHANGED} Schreib ich, beide oder der andere 
 SHOW_ALL: Final = "Alle Vorhaben mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Laufende Vorhaben mit Nummer zeigt: zeig."  # a note is also for a finished one
 NO_MATCH_TEXT: Final = "Dazu finde ich keinen offenen Schritt."
+# True too if it is private, about health or a thing of the other parent, and it does not tell that there is one.
+NOTHING_TEXT: Final = "Dazu finde ich bei dir nichts, geändert habe ich nichts. Was offen ist, zeigt: zeig"
 NOT_ASSIGNED_TEXT: Final = "Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {}"
 ONLY_YOU_TWO: Final = "Übergeben kann ich nur an euch beide."
 ONLY_FOR_YOU: Final = "Dieser Schritt ist nur für dich."
@@ -1961,7 +1974,8 @@ def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
         if found is not None and isinstance(found.content, Plan) and confirm.can_answer(found, found.content, now):
             raise _No(f"Eine Notiz geht erst, wenn der Vorschlag eingeplant ist. Einplanen: {_cmd('ja', found.id)}.")
-        raise _No(f"Unter {number} finde ich kein Vorhaben für eine Notiz. {SHOW_RUNNING}")
+        step = _is_a_step(conn, member_id, number)
+        raise _No(step or f"Unter {number} finde ich kein Vorhaben für eine Notiz. {SHOW_RUNNING}")
     return found, found.content
 
 
@@ -2667,6 +2681,169 @@ def _plan_new(conn: sqlite3.Connection, member_id: int, got: Command, now: int, 
     return "\n".join([*made.hints, *([] if made.health else [first]), shown, *ask])
 
 
+NEED_DAYS: Final = timedelta(days=7)  # "etwa in einer Woche"
+
+
+UNREAD_DAY_TEXT: Final = "Den Tag konnte ich nicht lesen, darum etwa in einer Woche."
+STAYS_TEXT: Final = "Das bleibt auch nach deinem Ja nur für dich."
+_FOR_THE_DAY: Final = (  # "ein Kuchen für Samstag" is due then, as with "am"
+    (re.compile(r"\bfür (?=(?:über)?morgen\b|heute\b)", re.IGNORECASE), ""),
+    (re.compile(rf"\bfür (?:den |diesen )?(?=(?:{'|'.join(parse._WEEKDAYS)})\b|\d{{1,2}}\.)", re.IGNORECASE), "am "),
+    (re.compile(r"\b(?:bis )?(?:zum|fürs|für das|am|übers) wochenende\b", re.IGNORECASE), "am Samstag"),
+)
+_SEASON: Final = re.compile(r"\b(?:im|zum|für den|bis zum) (?:frühling|frühjahr|sommer|herbst|winter)\b", re.IGNORECASE)
+
+
+def small_plan(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, message: str) -> str | None:
+    """A need in the parent's own words ("mika braucht neue hausschuhe") as a proposal with them as its only step. Only
+    its writer sees it until the yes, and after that too if the whole `message` sounds like a present or a secret. None:
+    moss cannot plan it from that: it is about health, too long, or its day is over."""
+    words, today = _for_me(text)[0], _today(now)
+    is_mine = _for_me(message)[1]
+    dated = words
+    for form, instead in _FOR_THE_DAY:
+        dated = form.sub(instead, dated)
+    cut = _cut_day(dated, now)
+    day = cut.day if isinstance(cut.day, Day) else None
+    is_unread = cut.day is not None and day is None or _SEASON.search(words) is not None
+    written = cut.text if day is not None or cut.day is None else words.strip(" \t,.;:-–")
+    target = today + NEED_DAYS if day is None else day.day
+    if not written or len(written) > MAX_TITLE or GAP in written or target < today:
+        return None
+    if _is_health(conn, member_id, words, target):
+        return None
+    try:
+        _not_regular(words, now, is_mine)
+        title = _storable(written)
+        steps = (Step(title, target, day is not None, "open"),)
+        plan = Plan(title, "occasion", title, target, None, day is not None, "person", steps)
+        if not is_mine and (there := _is_there(conn, member_id, plan, now, private=False)) is not None:
+            raise _No(f"{quote(title)} gibt es schon genau so. {NOTHING_CHANGED} Ansehen: {_cmd('zeig', there)}")
+        number = _keep(conn, member_id, plan, now, private=True, health=False, gift=False)
+        if not is_mine:
+            memory.set_marker(conn, f"guessed-{number}", STAYS if stays_private(conn, member_id, message) else BY_YES)
+        shown = _show_proposal(conn, member_id, number, now)
+        if shown is None:
+            raise _No(ENTRY_FAILED_TEXT)
+        said = "\n".join([*([UNREAD_DAY_TEXT] if is_unread else []), shown, *([STAYS_TEXT] if is_mine else [])])
+    except _No as no:
+        said = no.reply
+    return _said(member_id, now, said)
+
+
+# Days with presents, whoever gets them.
+_PRESENT_DAYS: Final = re.compile(
+    r"geburtstag|weihnacht|heiligabend|bescherung|nikolaus|christkind|advent|hochzeitstag|jahrestag|kennenlerntag"
+    r"|valentin|muttertag|vatertag|namenstag|jubilaeum"
+)
+
+
+def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str) -> bool:
+    """Could the other parent learn of a present or a secret from this? In doubt yes: sharing it is one command, and
+    nothing takes it back. So one word for a present, its day or a secret is enough, or that a parent is named."""
+    if any(_for_me(text)[1] for text in texts):
+        return True
+    try:
+        names, _ = family.for_filter(conn, member_id)
+    except ValueError:  # nobody can say how the parents are called
+        return True
+    read = thinking.Reader(names).read(*texts)
+    if thinking.is_about_a_present(read) or _PRESENT_DAYS.search(read.folded) or any(map(thinking.is_birthday, texts)):
+        return True
+    mine = _first_name(conn, member_id, member_id)
+    return any(not who or any(one.name.split()[0] != mine for one in who) for who in read.parents())
+
+
+def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry) -> bool:
+    """Do both parents see this proposal after the yes of its writer? What was added since counts too, and an answer to
+    a question was only for the writer."""
+    plan = found.content
+    if memory.marker(conn, f"guessed-{found.id}") != BY_YES or found.health or not isinstance(plan, Plan):
+        return False
+    if found.id in _answers(member_id) or found.id in keep.answers(conn, member_id):
+        return False
+    texts = (plan.title, *(step.text for step in plan.steps), *plan.questions, plan.note or "")
+    return not stays_private(conn, member_id, *texts)
+
+
+def _to_both(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> int:
+    """The new number of a proposal that both may read from now on."""
+    with memory._transaction(conn):
+        if memory.marker(conn, f"guessed-{number}") in (BY_YES, STAYS):
+            memory.set_marker(conn, f"guessed-{number}", "1")  # what `memory.share` knows
+        return memory.share(conn, member_id, number, now)
+
+
+def before_yes(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:
+    """The message as `confirm.answer` shall read it. A `ja 15` to a need shows it to both parents first, and that gives
+    it a new number. Every other message stays as it is."""
+    number = confirm.yes_to(text)
+    found = None if number is None else memory.entry(conn, member_id, number)
+    if found is None or not isinstance(found.content, Plan) or not _goes_to_both(conn, member_id, found):
+        return text
+    is_read = found.id in memory.marks(conn, member_id, "shown")
+    if not is_read or not confirm.can_answer(found, found.content, now) or not memory.is_active_member(conn, member_id):
+        return text
+    new = _to_both(conn, member_id, found.id, now)
+    memory.set_marker(conn, f"shown-{member_id}-{new}", _today(now).isoformat())
+    return f"ja {new}"
+
+
+def ask_where_it_belongs(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """ "8 Kinder, bei uns daheim": is it an answer to the one plan whose questions moss has shown today, to whichever
+    parent? None: no such plan that this parent can read, or more than one. Nothing is stored."""
+    today = _today(now)
+    asked = {
+        number
+        for parent in _parents(conn, member_id)
+        for number, day in memory.marks(conn, parent.id, "shown").items()
+        if day == today.isoformat()
+    }
+    mine = memory.marks(conn, member_id, "shown")
+    found = []
+    for number in sorted(asked):
+        entry = memory.entry(conn, member_id, number)
+        if entry is None or entry.private or entry.health or not isinstance(entry.content, Plan):
+            continue
+        is_open = entry.status == "active" and bool(open_questions(conn, member_id, entry, today))
+        if entry.status == "proposed":  # nobody hears here of a proposal that moss has not shown to them yet
+            can_answer = confirm.can_answer(entry, entry.content, now)
+            is_open = number in mine and can_answer and bool(entry.content.questions)
+        if is_open:
+            found.append((number, entry.content.title))
+    if len(found) != 1:
+        return None
+    [(number, title)] = found
+    end_talk(member_id)
+    _state(member_id).here = _Last(now, belongs=(number, " ".join(text.split())))
+    _state(member_id).asked = _Asked("other", now)
+    return f"Gehört das zu {number} {quote(title)}? Antworte ja oder nein."
+
+
+def asked_where(member_id: int, now: int) -> tuple[int, str, int] | None:
+    """The plan, the message and the time of that question, if it was the answer right before this message."""
+    last = _state(member_id).before
+    return (*last.belongs, last.at) if last.belongs is not None and 0 <= now - last.at <= TALK_SECONDS else None
+
+
+def answer_to(conn: sqlite3.Connection, member_id: int, number: int, text: str, now: int) -> str:
+    """After the yes, as `antwort 32: ...`."""
+    try:
+        said = _note_answer(conn, member_id, _current(number), text, None, now, frozenset())
+    except _No as no:
+        said = no.reply
+    return _said(member_id, now, said)
+
+
+def _is_a_step(conn: sqlite3.Connection, member_id: int, number: int) -> str | None:
+    """The number of the plan, for a step where a plan was wanted. None too for a step this person may not see: it is
+    answered like a number that never existed."""
+    at = memory.find_step(conn, member_id, number)
+    if at is None:
+        return None
+    return f"{number} ist ein Schritt. Sein Vorhaben {quote(at[1].title)} hat die Nummer {at[0].id}."
+
+
 def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
     """The plan or open proposal that gets a new step."""
     found = memory.entry(conn, member_id, number)
@@ -2675,6 +2852,8 @@ def _plan_for(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
             return found, found.content
         if found.status == "done":
             raise _No(f"{quote(found.content.title)} ist schon fertig. Neu geht es mit: {_cmd('plane', text=GAP)}")
+    if (step := _is_a_step(conn, member_id, number)) is not None:
+        raise _No(step)
     newer = _newer_number(conn, member_id, number, now)
     raise _No(f"Unter {number} finde ich kein offenes Vorhaben. {newer or SHOW_ALL}")
 
@@ -2778,7 +2957,8 @@ def _visit_after(
         )
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan) or found.status not in ("active", "done"):
-        raise _No(f"Unter {number} finde ich kein Vorhaben für einen Folgetermin. {SHOW_RUNNING}")
+        step = _is_a_step(conn, member_id, number)
+        raise _No(step or f"Unter {number} finde ich kein Vorhaben für einen Folgetermin. {SHOW_RUNNING}")
     if not got.text:
         return found, found.content, None
     day = read_day(got.text, now)
@@ -2807,7 +2987,7 @@ def _plan_visit(conn: sqlite3.Connection, member_id: int, got: Command, now: int
 def _sharable(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> memory.Entry:
     found = memory.entry(conn, member_id, number)
     if found is None or not isinstance(found.content, Plan):
-        raise _No(NO_SUCH_PROPOSAL)
+        raise _No(_is_a_step(conn, member_id, number) or NO_SUCH_PROPOSAL)
     title = quote(found.content.title)
     if not found.private:
         raise _No(f"{title} könnt ihr schon beide lesen.")
@@ -2826,7 +3006,7 @@ def _share(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> s
     if number not in memory.marks(conn, member_id, "shown"):
         return f"{UNSEEN_TEXT}\n{_show_proposal(conn, member_id, number, now)}"
     is_answered = number in keep.answers(conn, member_id)
-    new = memory.share(conn, member_id, found.id, now)
+    new = _to_both(conn, member_id, found.id, now)
     # they were for a plan nobody else reads, and Claude would make steps of them for both
     dropped = _answers(member_id).pop(number, None) is not None or is_answered
     # not in `renumbered`: the other parent must not learn that the old number was one
@@ -2886,6 +3066,8 @@ def _nothing_to_show(
     if offered is not None:
         return offered
     if found is None or not isinstance(found.content, Plan):
+        if (step := _is_a_step(conn, member_id, number)) is not None:
+            return step
         newer = _newer_number(conn, member_id, number, now)
         return f"Unter {number} finde ich nichts." + (f" {newer}" if newer is not None else "")
     return f"{quote(found.content.title)} ist kein offener Vorschlag mehr."
@@ -3353,7 +3535,11 @@ def _plan_for_claude(
     now: int,
 ) -> tuple[memory.Entry, Plan]:
     """The plan for a command that ends at Claude. What `thinking` would refuse is refused here, before moss names the
-    command or notes anything for it, and with what works instead."""
+    command or notes anything for it, and with what works instead. `vorbereiten` takes the number of a step too: it
+    only shows a draft for its plan."""
+    at = memory.find_step(conn, member_id, number) if word == "vorbereiten" else None
+    if at is not None and at[0].id is not None:
+        number = at[0].id
     entry, plan = _open_plan(conn, member_id, number, now)
     if entry.health or (word == "vorbereiten" and plan.kind == "checkup"):
         raise _No(_about_health(entry, plan))
@@ -4260,7 +4446,8 @@ def handle(
     parents = _parents(conn, member_id)
     said = _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, parents)
     if said == NO_MATCH_TEXT:  # that nothing is open there would be untrue: Claude may not see everything
-        said = NOT_ASSIGNED_TEXT.format(_with_number(wish.intent))
+        is_open = any(memory.entries(conn, member_id, "plan", status) for status in ("active", "proposed"))
+        said = NOT_ASSIGNED_TEXT.format(_with_number(wish.intent)) if is_open else NOTHING_TEXT
     return _said(member_id, now, said)
 
 

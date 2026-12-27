@@ -370,7 +370,7 @@ def check_ok(f: Family, here: Any, reply: str) -> None:
     f.back(here)
     said = f.say("erledigt", delay=1)
     assert settled(f) == 0, reply
-    if not reply.endswith(("ja oder nein", "Antworte ja oder nein.", "Antworte 1, 2 oder beide.")):
+    if not reply.endswith(("ja oder nein", "Antworte ja oder nein.", "Antworte 1, 2, beide oder keins.")):
         assert said.startswith("Ist „") and said.endswith("erledigt? ja oder nein"), (reply, said)
         f.say("ja", delay=2)
         assert settled(f) == 1, reply

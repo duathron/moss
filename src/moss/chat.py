@@ -6,11 +6,11 @@ Nothing here saves anything new: only `confirm.answer` does, and only for a yes 
 No log line carries a text, an address or an id.
 
 Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits;
-`settling.answer`, the same for a question of the first two weeks; the answer to a choice; `erledigt` while something is
+`sundays.answer`, the same for a question of the first two weeks; the answer to a choice; `erledigt` while something is
 asked, which lets no question go; the yes or no; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a
 mistyped `Kopf leeren`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`;
-`settling.not_understood`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if
-they were not asked. Below the answer stands the next question of the first day (`settling.go_on`).
+`sundays.not_understood`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if
+they were not asked. Below the answer stands the next question of the first day (`sundays.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -49,6 +49,7 @@ from moss import (
     receipt,
     settling,
     state,
+    sundays,
     visits,
 )
 from moss import more as parts
@@ -507,11 +508,11 @@ def _new_text(
             if known is None:
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
             if known is None and command is None:
-                known = settling.not_understood(conn, member_id, text, now_ts, turn.was)
+                known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
         if known is not None:
             return known, None, True
-    # what is on their mind does not go to Claude, whatever the message looks like
-    engine = None if turn.was.empties_head else engine
+    # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
+    engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 
@@ -683,7 +684,7 @@ def respond(
         end = state.paused_until(conn, member_id, now_ts)
         visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
-        settled = settling.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
+        settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
         if settled is not None:
             done = settled.text
             if settled.way_out is not None:
@@ -738,7 +739,7 @@ def respond(
         asks = settled is None and not is_help_text and _asks(conn, member_id, now_ts, turn, f"{core}\n{more or ''}")
         if asks:
             _safely(conn, member_id, partial(settling.passed, conn, member_id, now_ts), None)
-        go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
+        go_on = partial(sundays.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
         return [Outbound(msg.sender, reply)]

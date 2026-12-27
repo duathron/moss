@@ -441,6 +441,11 @@ def weekly(conn: Connection, member_id: int, day: date, *, shown: Marks, asked: 
     return (*(item for block in blocks for item in block), *_proposals(conn, member_id, day, shown, asked))
 
 
+def most_new(conn: Connection, member_id: int) -> int:
+    """How many new proposals this parent reads in full."""
+    return keep.most_new(conn, member_id) or MAX_NEW
+
+
 def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked: Marks) -> list[Item]:
     """The open proposals this person may see, and only then the limit: what is private must not take a place that the
     other parent would notice."""
@@ -483,10 +488,11 @@ def _proposals(conn: Connection, member_id: int, day: date, shown: Marks, asked:
             (told if chat else new).append((rank, item))
     # two groups, each with its own places: what the other parent says never pushes out what moss found
     groups = [[item for _, item in sorted(group, key=lambda pair: pair[0])] for group in (new, told)]
+    most = most_new(conn, member_id)
     return [
         *sorted(again, key=lambda item: item.number),
-        *(replace(item, block="new") for group in groups for item in group[:MAX_NEW]),
-        *(replace(item, block="more") for group in groups for item in group[MAX_NEW:]),
+        *(replace(item, block="new") for group in groups for item in group[:most]),
+        *(replace(item, block="more") for group in groups for item in group[most:]),
     ]
 
 

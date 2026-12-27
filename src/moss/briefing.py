@@ -261,6 +261,7 @@ def _rhythm_line(conn: sqlite3.Connection, member_id: int, item: Item, today: da
 
 
 type Beside = Callable[[Appointment], str]  # what a parent has said of it, with its own blank before it, or ""
+type Usually = Callable[[Item], str]  # ", meist Jonas", or "": only in the briefings, never in a text for Claude
 
 
 def _clock(found: Appointment, today: date, beside: Beside = lambda found: "") -> str:
@@ -292,6 +293,7 @@ def daily_text(
     extra: Sequence[str] = (),
     last: str = "",
     beside: Beside = lambda found: "",
+    usually: Usually = lambda item: "",
 ) -> str:
     """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`.
 
@@ -304,18 +306,20 @@ def daily_text(
     for item in items:
         if item.block == "overdue":
             since = _since(conn, member_id, item, today)
-            lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {_whose(conn, member_id, item, today)}")
+            whose = _whose(conn, member_id, item, today) + usually(item)
+            lines.append(f"Überfällig: {_step(conn, member_id, item)}, {since}, {whose}")
         elif item.block == "today":
-            lines.append(f"Fällig: {_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}")
+            whose = _whose(conn, member_id, item, today) + usually(item)
+            lines.append(f"Fällig: {_step(conn, member_id, item)}, {whose}")
     lines += [f"Termin: {_of_the_morning(found, today, beside)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
-            lines.append(_rhythm_line(conn, member_id, item, today))
+            lines.append(_rhythm_line(conn, member_id, item, today) + usually(item))
         elif item.block == "missed":
             lines.append(f"Verpasst: {quote(item.text)}, war am {chat_plans.day_words(item.on or today, today)}")
         elif item.block == "stock":
             end = "" if item.ordered is not None else "."  # a command can be copied as it stands
-            lines.append(f"Vorrat: {_stock_line(item, today)}{end}")
+            lines.append(f"Vorrat: {_stock_line(item, today)}{usually(item)}{end}")
     lines += extra
     if unread:
         lines.append(unread)
@@ -376,26 +380,32 @@ def _week_lines(
     found: Sequence[Appointment],
     today: date,
     beside: Beside,
+    usually: Usually,
 ) -> list[str]:
     lines: list[tuple[date, time, str]] = []
     for item in items:
         if item.block == "week" and item.kind == "step":
             text = f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
-            lines.append((item.on or today, time.min, text))
+            lines.append((item.on or today, time.min, text + usually(item)))
         elif item.block == "week":
-            lines.append((item.on or today, time.min, quote(item.text)))
+            lines.append((item.on or today, time.min, quote(item.text) + usually(item)))
     lines += [(*_by_time(entry), _clock(entry, today, beside)) for entry in found]
     return [f"{chat_plans.day_words(on, today)} {text}" for on, _, text in sorted(lines, key=lambda line: line[:2])]
 
 
-def _monday_lines(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date) -> list[str]:
+def _monday_lines(
+    conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date, usually: Usually
+) -> list[str]:
     """What is due on the day after this week: one line, or one for each under a heading."""
     if not items:
         return []
     lines = [
-        f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
-        if item.kind == "step"
-        else f"{quote(item.text)} bestellen"
+        (
+            f"{_step(conn, member_id, item)}, {_whose(conn, member_id, item, today)}"
+            if item.kind == "step"
+            else f"{quote(item.text)} bestellen"
+        )
+        + usually(item)
         for item in items
     ]
     heading = f"Schon für Montag, {items[0].on:%d.%m.}:"
@@ -471,10 +481,13 @@ def weekly_text(
     unread: str = "",
     extra: Sequence[str] = (),
     connections: Sequence[Connection] = (),
+    sums: str = "",
     beside: Beside = lambda found: "",
+    usually: Usually = lambda item: "",
 ) -> str:
     """The week from tomorrow to Sunday. `words`: number and word, for the question whether they are ordinary ones.
-    `extra`: the new blocks (`more.weekly`). `connections`: only what both parents may read."""
+    `extra`: the new blocks (`more.weekly`). `connections`: only what both parents may read. `sums`: of the
+    pilot."""
     first, last = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
     head = "Eure Woche" if today.isoweekday() == 7 else "Nachgeholt, die Woche ab morgen"
     head += f", {chat_plans.day_words(first, today)} bis {chat_plans.day_words(last, today)}"
@@ -489,11 +502,12 @@ def weekly_text(
         return _proposal_line(conn, member_id, item, today)
 
     still = [
-        f"{step(i)}, {_since(conn, member_id, i, today)}, {_whose(conn, member_id, i, today)}" for i in of("overdue")
+        f"{step(i)}, {_since(conn, member_id, i, today)}, {_whose(conn, member_id, i, today)}{usually(i)}"
+        for i in of("overdue")
     ]
-    still += [f"{step(i)}, heute, {_whose(conn, member_id, i, today)}" for i in of("today")]
+    still += [f"{step(i)}, heute, {_whose(conn, member_id, i, today)}{usually(i)}" for i in of("today")]
     unowned = [
-        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{chat_plans.wait_text(i.wait, today)}"
+        f"{step(i)}, bis {chat_plans.day_words(i.on or today, today)}{chat_plans.wait_text(i.wait, today)}{usually(i)}"
         for i in of("unowned")
     ]
     new = of("new")
@@ -505,10 +519,10 @@ def weekly_text(
         asks = f"Sind das normale Wörter? Mit ja {n} merke ich mir: normales Wort. Mit nein {n}: ein Name."
     named = [
         ("Noch offen:", still),
-        ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today, beside)),
-        ("", _monday_lines(conn, member_id, of("monday"), today)),
+        ("Diese Woche:", _week_lines(conn, member_id, items, appointments, today, beside, usually)),
+        ("", _monday_lines(conn, member_id, of("monday"), today, usually)),
         ("Wer übernimmt das?", unowned),
-        ("Vorrat:", [_stock_line(i, today) for i in of("stock")]),
+        ("Vorrat:", [_stock_line(i, today) + usually(i) for i in of("stock")]),
         ("", connection_lines(connections)),
         *(("", [block]) for block in extra),
         ("Ich frage nur dieses eine Mal nach:", [proposal(i) for i in of("again")]),
@@ -524,7 +538,7 @@ def weekly_text(
         head += ": Es steht nichts an."
     said = _commands(conn, member_id, items, words)
     answers = f"Antworte immer mit der Nummer, zum Beispiel: {', '.join(said)}\n" if said else ""
-    return "\n\n".join(part for part in (head, unread, *blocks, why, answers + USEFUL_TEXT) if part)
+    return "\n\n".join(part for part in (head, unread, *blocks, why, sums, answers + USEFUL_TEXT) if part)
 
 
 # ---- one whole proposal ------------------------------------------------------------------------------------------

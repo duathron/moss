@@ -46,6 +46,7 @@ Why = Literal["claude", "title", "secret", "order", "letter"]  # what made a who
 UNCLEAR: Final = ()  # a present, and moss cannot say for which parent: never shown to both
 
 AHEAD: Final = timedelta(weeks=8)  # so far moss looks into the calendar
+SOON_AHEAD: Final = timedelta(weeks=4)  # up to here "earlier" is three days, behind it a week
 MAX_IDEAS: Final = 3
 LITTLE_ORDER: Final = 15  # an order or an answer with fewer words says little
 HALF_YEAR: Final = timedelta(days=183)
@@ -2218,6 +2219,35 @@ def _is_same(old: memory.Content, new: Plan) -> bool:
     return isinstance(old, Plan) and replace(old, steps=tuple(replace(step, id=None) for step in old.steps)) == new
 
 
+def led_day(due: date, occasion: date, today: date, by: int) -> date:
+    """Another day for a step that has no fixed one: never before today, never behind the occasion. What comes behind
+    the occasion anyway, or is over, stays where it is."""
+    if not today <= due <= occasion:
+        return due
+    days = timedelta(days=3 if occasion - today <= SOON_AHEAD else 7)
+    return min(max(due - by * days, today), occasion)
+
+
+def _with_lead(conn: sqlite3.Connection, thought: Thought, today: date, known: Collection[int] = ()) -> Thought:
+    """`known`: the places of the steps that a plan has already. They have their day, and it moves only once."""
+    by, occasion = keep.lead(conn), thought.plan.target_on
+    if by == 0:
+        return thought
+    steps = [
+        step
+        if step.due_fixed or step.text == _OPEN_QUESTIONS or i in known
+        else replace(step, due_on=led_day(step.due_on, occasion, today, by))
+        for i, step in enumerate(thought.plan.steps)
+    ]
+    marked = sorted(zip(steps, thought.step_gifts, thought.replaces, strict=True), key=lambda one: one[0].due_on)
+    return replace(
+        thought,
+        plan=replace(thought.plan, steps=tuple(step for step, _, _ in marked)),
+        step_gifts=tuple(gift for _, gift, _ in marked),
+        replaces=tuple(number for _, _, number in marked),
+    )
+
+
 class _Said:
     """What a parent wrote. Whom it names is not the one who wrote it: of oneself one says "ich"."""
 
@@ -2604,6 +2634,7 @@ def think(
     thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told)
     if thought is None:
         return Result("answer")
+    thought = _with_lead(conn, thought, today)
     before = None if old is None else _entry(conn, asked_by, old)
     if before is not None and not memory.is_open(before, now):  # the parents can write while Claude thinks
         before = None
@@ -2865,6 +2896,18 @@ def refine(
         plan = running.base(again.content, today)
         whole = running.plans
 
+    if not is_silent:
+        there = {_key_text(step.text) for one in whole for step in one.steps}
+        thought = _with_lead(
+            conn,
+            thought,
+            today,
+            [
+                i
+                for i, (step, n) in enumerate(zip(thought.plan.steps, thought.replaces, strict=True))
+                if _key_text(step.text) in there or isinstance(sheet.means(sent, n), int)
+            ],
+        )
     replaced = {i: old for i, n in enumerate(thought.replaces) if isinstance(old := sheet.means(sent, n), int)}
     public = {q for one in whole for q in one.questions}
     counts = Result("nothing", settled=len(settled), is_secret=thought.is_secret or entry.private)
@@ -3849,6 +3892,7 @@ def think_pick(
     thought = read_plan(raw, subject, names, today, is_told=is_shown or birthday is not None)
     if thought is None:
         return without("answer")
+    thought = _with_lead(conn, thought, today)
     if isinstance(pick, Idea):  # under its own title, so that next Sunday it is found again; a present stays one
         thought = replace(thought, plan=replace(thought.plan, title=pick.title))
         if pick.gift is not None:

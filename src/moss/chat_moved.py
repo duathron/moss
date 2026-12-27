@@ -117,11 +117,16 @@ def _on_new_days(conn: sqlite3.Connection, member_id: int, first: date, last: da
         Line(
             f"Verlegt auf {day_words(one.new_on, today)}{'' if one.new_at is None else f', {one.new_at:%H:%M} Uhr'}: "
             f"{_short(one.title, _TITLE)}, vorher {day_words(one.old_on, today)}, "
-            f"{chat_known.who_said(conn, member_id, one)}"
+            f"{chat_known.who_said(conn, member_id, one)}{_goes(conn, member_id, one, today)}"
         )
         for one in on_new_days(conn, member_id, first, last)
         if one.new_on is not None and not first <= one.old_on <= last
     ]
+
+
+def _goes(conn: sqlite3.Connection, member_id: int, one: keep.SaidDate, today: date) -> str:
+    says = chat_known.who_goes(conn, member_id, one.title, one.old_on, today, moved_to=one.new_on)
+    return f"; {says}" if says else ""
 
 
 def _news(conn: sqlite3.Connection, member_id: int, today: date, until: date | None) -> Part | None:

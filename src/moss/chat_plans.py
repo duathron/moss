@@ -2077,8 +2077,17 @@ def _is_for_somebody_else(conn: sqlite3.Connection, member_id: int, title: str, 
     whose = _WHOSE.search(folded)
     if whose is None:
         return False
+    if any(_is_invited(names, text) for text in new):
+        return True
     who = whose["of"] or whose["own"]  # a name that moss does not know may be a pet name of a parent
     return any(who in {one, f"{one}s"} for one in reader.others) or _SOMEBODY.fullmatch(who) is not None
+
+
+def _is_invited(names: Sequence[privacy.Name], text: str) -> bool:
+    """ "Mika ist eingeladen": a child of the family is a guest there, so it is not the day of a parent."""
+    children = {thinking._fold(n.name).split()[0] for n in names if n.rolle.casefold() == "kind"}
+    who = "|".join(map(re.escape, children))
+    return bool(who) and re.search(rf"\b(?:{who}) (?:ist|sind) (?:\w+ )?eingeladen\b", thinking._fold(text)) is not None
 
 
 _ONE_OF_US: Final = re.compile(  # "sie liebt silber", "ich mache ihr einen antrag", "meine süße"

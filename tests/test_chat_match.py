@@ -1028,3 +1028,25 @@ def test_a_report_about_something_else_leaves_the_question_open(home: Any) -> No
         assert ("noch offen" in h.say(text)) == bool(left)
         assert h.changed_by(lambda h=h: h.say("ja"))[1] == left
         h.say("zurück")
+
+
+def test_a_date_that_the_workshop_has_free_is_not_the_day_for_the_call(home: Callable[[], Home]) -> None:
+    for text, is_a_date in (
+        ("werkstatt hat erst am 7.4. um 8 was frei", True),
+        ("die werkstatt hat erst am 7.4. einen termin", True),
+        ("werkstatt erst am 7.4. um 8", False),  # this does move the call
+    ):
+        h = home()
+        h.alarm(77, ANNA, "die werkstatt anrufen wegen der reifen", ts(day(2, 2), 18))
+        said, changed = h.changed_by(lambda h=h, text=text: h.say(text))  # type: ignore[misc]
+        assert ("Ist „die werkstatt anrufen wegen der reifen“ erledigt? ja oder nein" in said) is is_a_date, said
+        if not is_a_date:
+            assert "07.04." in said and "erinnere ich dich" not in said, said
+            continue
+        assert changed == [] and "verschieben" not in said
+        way = said.split("wenn du schreibst: ")[1].splitlines()[0]
+        assert way.endswith("an Werkstatt") and "Richtig?" in h.say(way), said
+        h = home()
+        h.alarm(77, ANNA, "die werkstatt anrufen wegen der reifen", ts(day(2, 2), 18))
+        h.say(text)
+        assert h.changed_by(lambda h=h: h.say("ja"))[1] == ["die: done"]  # type: ignore[misc]

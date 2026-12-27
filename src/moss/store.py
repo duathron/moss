@@ -592,6 +592,66 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
         # an answer to a plan of both that only this parent reads; NULL: everybody who reads the plan
         "ALTER TABLE plan_answer ADD COLUMN only_member INTEGER REFERENCES member(id)",
     ),
+    (  # part W9-11: which parent goes to an appointment that both read, as one of them has said. Never for Claude
+        # `agreed_on`: the day it was said for; the calendar may have moved the appointment since. `who`: 'nobody' only
+        # as long as `for_member` has to read that it holds no more. `for_member`: has not read it yet. `stays`: the
+        # other one is with the children (1) or at home (2)
+        f"""CREATE TABLE who_goes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  agreed_on TEXT NOT NULL CHECK ({_is_day("agreed_on")}),
+  how TEXT NOT NULL CHECK (how IN ('go', 'bring', 'do')),
+  who TEXT NOT NULL CHECK (who IN ('one', 'both', 'nobody')),
+  member_id INTEGER REFERENCES member(id),
+  stays INTEGER NOT NULL CHECK (stays BETWEEN 0 AND 2),
+  by_member INTEGER NOT NULL REFERENCES member(id),
+  for_member INTEGER REFERENCES member(id),
+  UNIQUE (title, day),
+  CHECK ((who = 'one') = (member_id IS NOT NULL)),
+  CHECK (who = 'one' OR stays = 0),
+  CHECK (for_member <> by_member)
+) STRICT""",
+        # both as before, with one more kind each. A check cannot be changed in place
+        "ALTER TABLE undo RENAME TO undo_before",
+        f"""CREATE TABLE undo (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  place INTEGER NOT NULL CHECK (place BETWEEN 1 AND 99),
+  operation INTEGER NOT NULL CHECK (operation >= 1),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  action TEXT NOT NULL CHECK (action IN ('done', 'drop', 'move', 'assign', 'wait', 'receipt', 'later', 'remind',
+    'stock', 'did', 'said', 'goes')),
+  step_id INTEGER REFERENCES step(id) ON DELETE CASCADE,
+  reminder_id INTEGER REFERENCES reminder(id) ON DELETE CASCADE,
+  entry_id INTEGER REFERENCES entry(id) ON DELETE CASCADE,
+  said_id INTEGER REFERENCES said_date(id) ON DELETE CASCADE,
+  old_on TEXT CHECK (old_on IS NULL OR ({_is_day("old_on")})),
+  old_fixed INTEGER CHECK (old_fixed IN (0, 1)),
+  old_owner TEXT CHECK (old_owner IN ('open', 'both', 'member')),
+  old_member INTEGER REFERENCES member(id),
+  old_value TEXT CHECK (length(old_value) BETWEEN 1 AND 32 AND old_value NOT GLOB '*[^0-9-]*'),
+  old_until TEXT CHECK (old_until IS NULL OR ({_is_day("old_until")})),
+  copy_id INTEGER REFERENCES reminder(id) ON DELETE SET NULL,
+  event_id INTEGER REFERENCES step_event(id) ON DELETE SET NULL,
+  reported_to INTEGER REFERENCES member(id),
+  is_changed INTEGER NOT NULL CHECK (is_changed IN (0, 1)),
+  goes_id INTEGER REFERENCES who_goes(id) ON DELETE CASCADE,
+  PRIMARY KEY (member_id, place),
+  CHECK ((step_id IS NOT NULL) + (reminder_id IS NOT NULL) + (entry_id IS NOT NULL) + (said_id IS NOT NULL)
+    + (goes_id IS NOT NULL) = (action <> 'remind'))
+) STRICT""",
+        "INSERT INTO undo SELECT *, NULL FROM undo_before",
+        "DROP TABLE undo_before",
+        "ALTER TABLE gathered RENAME TO gathered_before",
+        """CREATE TABLE gathered (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('thoughts', 'later', 'away', 'care', 'forget', 'goes')),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  content TEXT CHECK (content IS NULL OR length(content) BETWEEN 1 AND 100000)
+) STRICT""",
+        "INSERT INTO gathered SELECT * FROM gathered_before",
+        "DROP TABLE gathered_before",
+    ),
 )
 
 
@@ -1038,12 +1098,19 @@ def allow_calendar(conn: sqlite3.Connection, number: int, source_id: str, member
         )
 
 
+_GOES_GONE: Final = (
+    "DELETE FROM who_goes WHERE NOT EXISTS "
+    "(SELECT 1 FROM appointment a WHERE a.title = who_goes.title AND a.day = who_goes.day)"
+)
+
+
 def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:
     """Delete it with all its appointments, also from the bytes of the file. False: there is none."""
     with _writing(conn):
         if conn.execute("DELETE FROM calendar WHERE id = ?", (number,)).rowcount == 0:
             return False
         conn.execute("DELETE FROM week_later")  # it may name an appointment of this calendar
+        conn.execute(_GOES_GONE)
         _forget_told(conn)
         _mark_scrub(conn)
     scrub(conn)
@@ -1085,6 +1152,7 @@ def replace_appointments(
             [(calendar.id, *row) for row in dict.fromkeys(found)],
         )
         has_caught_up = _drop_said(conn, calendar.id, now)
+        has_caught_up |= _follow_goes(conn, {row[::3] for row in found} - {row[::3] for row in before}, now)
         if compare is not None:
             conn.execute("SAVEPOINT compare")
             try:
@@ -1120,6 +1188,28 @@ def _drop_said(conn: sqlite3.Connection, calendar_id: int, now: int) -> bool:
     return gone.rowcount > 0
 
 
+def _follow_goes(conn: sqlite3.Connection, new: Collection[tuple[str, str]], now: int) -> bool:
+    """Who goes stays beside an appointment that has moved: to the one day on which its title is `new`. In a series it
+    has to come before the next date that was there already: the calendar shows a new last one every week. What is over
+    goes, and what stands in no calendar any more. True if a text is gone."""
+    today, has_gone = datetime.fromtimestamp(now, TZ).date().isoformat(), False
+    for number, title, day in conn.execute("SELECT id, title, day FROM who_goes").fetchall():
+        is_there = conn.execute("SELECT 1 FROM appointment WHERE title = ? AND day = ?", (title, day)).fetchone()
+        if day >= today and is_there is not None:
+            continue
+        there = conn.execute("SELECT DISTINCT day FROM appointment WHERE title = ? AND day >= ?", (title, today))
+        coming = {found for (found,) in there} if day >= today else set()
+        next_ = min((one for one in coming if one > day and (one, title) not in new), default="9999-12-31")
+        days = {one for one in coming if (one, title) in new and one < next_}
+        if len(days) == 1:
+            moved = conn.execute("UPDATE OR IGNORE who_goes SET day = ? WHERE id = ?", (*days, number))
+            if moved.rowcount:
+                continue
+        conn.execute("DELETE FROM who_goes WHERE id = ?", (number,))
+        has_gone = True
+    return has_gone
+
+
 def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
     """What is stored from the own calendar of a parent who is no longer active. The calendar itself stays allowed."""
     with _writing(conn):
@@ -1136,6 +1226,7 @@ def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
             "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
         ).rowcount
         if gone:
+            conn.execute(_GOES_GONE)
             _forget_told(conn)
             _mark_scrub(conn)
     if gone:

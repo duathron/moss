@@ -25,6 +25,7 @@ from moss.memory import (
     Gathered,
     GatheredKind,
     Give,
+    Goes,
     Gone,
     Journey,
     Option,
@@ -755,6 +756,10 @@ def carry_out(conn: sqlite3.Connection, member_id: int, gathered: Gathered, now:
             return _go_away(conn, member_id, content, now)
         if gathered.kind == "care":
             return _take_care(conn, content)
+        if gathered.kind == "goes":
+            if not set_goes(conn, member_id, content, now):
+                return Done("goes", left=((content.day, content.title),))
+            return Done("goes", texts=(content.title,), days=(content.day,))
         return _let_go(conn, member_id, content, now)
 
 
@@ -1188,6 +1193,110 @@ def forget_said(conn: sqlite3.Connection, actor: int, number: int) -> bool:
     return True
 
 
+# ---- who goes to an appointment ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, repr=False)
+class SaidGoes(Goes):
+    """`by`: who has said it. `for_member`: has still to read it."""
+
+    number: int = 0
+    by: int = 0
+    for_member: int | None = None
+
+
+def goes(conn: sqlite3.Connection, member_id: int) -> tuple[SaidGoes, ...]:
+    """Only beside appointments that both parents read, and only for one of them: never for a request to Claude."""
+    if not memory.is_active_member(conn, member_id):
+        return ()
+    rows = conn.execute(
+        "SELECT title, day, agreed_on, how, who, member_id, stays, id, by_member, for_member FROM who_goes "
+        "ORDER BY day, id"
+    ).fetchall()
+    found = [SaidGoes(title, date.fromisoformat(day), date.fromisoformat(on), *rest) for title, day, on, *rest in rows]
+    if not found:
+        return ()
+    there = {row[::3] for row in store.shared_appointments(conn, _iso(found[0].day) or "", _iso(found[-1].day) or "")}
+    return tuple(one for one in found if (_iso(one.day), one.title) in there)
+
+
+def set_goes(conn: sqlite3.Connection, actor: int, what: Goes, now: int) -> bool:
+    """In place of what was said before. The other parent has to read it once if it says something about them, or if
+    they have read something that holds no more. False if both do not read such an appointment."""
+    day, other = _iso(what.day) or "", other_parent(conn, actor)
+    with memory._transaction(conn):
+        if (day, what.title) not in {row[::3] for row in store.shared_appointments(conn, day, day)}:
+            return False
+        old = next((one for one in goes(conn, actor) if (one.title, one.day) == (what.title, what.day)), None)
+        # what they have never read needs no correction
+        has_read = old is not None and old.for_member != other and (what.who == "nobody" or _speaks_of(old, other))
+        reader = other if has_read or _speaks_of(what, other) else None
+        new = (_iso(what.agreed_on), what.how, what.who, what.member_id, what.stays, actor, reader)
+        [(number,)] = conn.execute(
+            "INSERT INTO who_goes (title, day, agreed_on, how, who, member_id, stays, by_member, for_member) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (title, day) DO UPDATE SET "
+            "agreed_on = excluded.agreed_on, how = excluded.how, who = excluded.who, member_id = excluded.member_id, "
+            "stays = excluded.stays, by_member = excluded.by_member, for_member = excluded.for_member RETURNING id",
+            (what.title, day, *new),
+        ).fetchall()
+        conn.execute("UPDATE undo SET is_changed = 1 WHERE goes_id = ? AND member_id <> ?", (number, actor))
+        memory.note_undo(conn, actor, _goes_before(number, old, reader), now)
+    return True
+
+
+def _speaks_of(what: Goes, member_id: int | None) -> bool:
+    return what.who == "both" or what.member_id == member_id or bool(what.stays)
+
+
+_HOW: Final = ("go", "bring", "do")
+_WHO: Final = ("one", "both", "nobody")
+
+
+def _goes_before(number: int, old: SaidGoes | None, reader: int | None) -> Undo:
+    """`old_value`: how, who, the one who goes, stays, by whom, and who had to read it; 0 for nobody."""
+    if old is None:
+        return Undo("goes", goes_id=number, reported_to=reader)
+    row = (_HOW.index(old.how), _WHO.index(old.who), old.member_id or 0, old.stays, old.by, old.for_member or 0)
+    return Undo("goes", goes_id=number, old_on=old.agreed_on, old_value="-".join(map(str, row)), reported_to=reader)
+
+
+def goes_told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int]) -> None:
+    """These stood in the briefing of this parent. What says only that nothing holds any more goes then."""
+    with memory._transaction(conn):
+        for number in numbers:
+            conn.execute("UPDATE who_goes SET for_member = NULL WHERE id = ? AND for_member = ?", (number, member_id))
+        if conn.execute("DELETE FROM who_goes WHERE who = 'nobody' AND for_member IS NULL").rowcount:
+            _mark_scrub(conn)
+    _scrub(conn)
+
+
+def _goes_back(conn: sqlite3.Connection, was: Undo, number: int) -> TakenBack:
+    [(title, reader, by)] = conn.execute(
+        "SELECT title, for_member, by_member FROM who_goes WHERE id = ?", (number,)
+    ).fetchall()
+    if was.is_changed:
+        return TakenBack(was, "changed", title)
+    has_read = was.reported_to is not None and reader is None  # so they have to read this too
+    if was.old_value is None and not has_read:
+        conn.execute("DELETE FROM who_goes WHERE id = ?", (number,))
+        _mark_scrub(conn)
+    elif was.old_value is None:
+        conn.execute(
+            "UPDATE who_goes SET who = 'nobody', member_id = NULL, stays = 0, for_member = ? WHERE id = ?",
+            (was.reported_to, number),
+        )
+    else:
+        how, who, member, stays, old_by, to_read = map(int, was.old_value.split("-"))
+        by_other = has_read and old_by == was.reported_to
+        reader = was.reported_to if has_read else to_read or None
+        conn.execute(
+            "UPDATE who_goes SET agreed_on = ?, how = ?, who = ?, member_id = ?, stays = ?, by_member = ?, "
+            "for_member = ? WHERE id = ?",
+            (_iso(was.old_on), _HOW[how], _WHO[who], member or None, stays, by if by_other else old_by, reader, number),
+        )
+    return TakenBack(was, "back", title)
+
+
 # ---- what one parent has told moss for the other -----------------------------------------------------------------
 
 
@@ -1251,6 +1360,8 @@ def _take_back(conn: sqlite3.Connection, member_id: int, was: Undo, now: int) ->
         return _receipt_back(conn, was, was.reminder_id)
     if was.said_id is not None:
         return _said_back(conn, was, was.said_id)
+    if was.goes_id is not None:
+        return _goes_back(conn, was, was.goes_id)
     if was.entry_id is not None:
         entry = memory.entry(conn, member_id, was.entry_id)
         text = None if entry is None else memory.label(entry.content)

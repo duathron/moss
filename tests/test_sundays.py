@@ -200,14 +200,12 @@ def test_no_way_leads_from_what_was_missing_to_claude(
         (None, ((f"Mir hat gefehlt, dass du merkst: {LOUD}", evening),)),
         (None, ((f"Es hat mir ein Hinweis gefehlt: {LOUD}", evening),)),
         (None, ((f"gefelt: {LOUD}", evening), (LOUD, "02-07 18:14"))),
-        ("visit", ((f"Gefehlt: {LOUD}", "02-07 20:00"),)),
+        ("missing", (("später", evening), ("ja", "02-07 18:30"))),  # too short to be held back with a word
     )
     for before, said in ways:
         home, claude = fresh(), Claude()
         begin(home, "02-01", M1, M2)
         home.now = int(at("02-07 18:00").timestamp())
-        if before == "visit":
-            todo(home.w, "Zahnarzt", "02-07", **MINE)
         if before in ("missing", "amount", "reminder"):
             settling._put(home.conn, M1, "missing" if before == "reminder" else before, home.now)  # type: ignore[arg-type]
         if before == "reminder":
@@ -386,6 +384,7 @@ def test_the_lead_moves_only_new_steps_without_a_day(conn: sqlite3.Connection, f
     assert days(1, -1, *far) == days(1, 0, *far) == ["02-01", "02-10", "01-18", "02-17"]
     assert days(None, 1, "2027-02-05", "2027-01-25") == ["01-22"]  # soon: three days
     assert days(None, -1, "2027-02-05", "2027-01-25") == ["01-28"]
+    assert thinking.led_day(d("02-20"), d("02-20"), d("01-15"), -1) == d("02-20")  # never the other way round
     conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
     assert days(None, 1, *far) == ["02-01", "02-10", "01-18", "02-17"]  # who is gone has no say
     # an idea of moss has it too
@@ -594,6 +593,8 @@ def test_an_answer_waits_a_week_for_the_other_parent(fresh: Callable[[], Home]) 
         days = [d("02-14") + timedelta(days=n) for n in range(12)]
         word = {day: sundays.usually(home.conn, M2, found, day) for day in days}
         assert word == {day: ", meist Anna" if day >= d(seen) else "" for day in days}
+        # her own answer stands beside it from her own overview on, whatever the other one does
+        assert {sundays.usually(home.conn, M1, found, day) for day in days} == {", meist du"}
 
 
 def test_begin_again_is_for_one_parent_alone(home: Home) -> None:
@@ -606,6 +607,7 @@ def test_begin_again_is_for_one_parent_alone(home: Home) -> None:
     settling._settle(home.conn, M1, "counts", home.now, "skipped")
     for text in ("Einspielen noch einmal", "Einspielen nochmal", "zeig Einspielen"):
         assert home.say(text).startswith(OVERVIEW), text
+    home.now = int(at("03-01 10:00").timestamp())
     settling._put(home.conn, M1, "lead", home.now)  # still open while it begins again
     other = home.states(M2), home.begun(M2)
     assert home.say("Einspielen neu", "03-01 10:00") == sundays.AGAIN_TEXT  # a Monday
@@ -619,7 +621,7 @@ def test_begin_again_is_for_one_parent_alone(home: Home) -> None:
     # what was missing is there until there is a new answer, and moss asks for it again
     assert "Ferien" in home.say("Einspielen") and "missing" not in settling._asked(home.conn, M1)
     home.say("Gefehlt: Müllkalender")
-    assert "Müllkalender" in home.say("Einspielen") and "Ferien" not in home.say("Einspielen")
+    assert "Müllkalender" in home.say("Einspielen") and "Ferien" not in repr(home.states())
 
 
 def test_the_first_sunday_was_missed(home: Home) -> None:
@@ -640,6 +642,7 @@ def test_an_error_costs_no_briefing_and_no_peace(fresh: Callable[[], Home], monk
         home = fresh()
         begin(home, "02-01")
         ideas(home, 4)
+        todo(home.w, "Kerzen kaufen", "02-10")
         with monkeypatch.context() as m:
             m.setattr(module, name, broken)
             home.go("02-07 18:00", "02-07 18:15")

@@ -4673,10 +4673,12 @@ def _hints(
 # ---- answers to a plan ----
 
 
-def _not_done(conn: sqlite3.Connection, answers: Mapping[int, list[thinking.Reply]]) -> dict[int, list[thinking.Reply]]:
+def _not_done(
+    conn: sqlite3.Connection, member_id: int, answers: Mapping[int, list[thinking.Reply]]
+) -> dict[int, list[thinking.Reply]]:
     """Without those to a plan that is done: they only wait there because `zurück` may open it again."""
-    status = "SELECT 1 FROM entry WHERE id = ? AND status = 'done'"
-    return {number: found for number, found in answers.items() if conn.execute(status, (number,)).fetchone() is None}
+    plans = {number: memory.entry(conn, member_id, number) for number in answers}
+    return {n: found for n, found in answers.items() if (plan := plans[n]) is None or plan.status != "done"}
 
 
 def _last_answers(
@@ -4684,7 +4686,7 @@ def _last_answers(
 ) -> tuple[int, tuple[thinking.Reply, ...]]:
     """The plan that was answered last, and all that waits for it. `to_think`: rather one that is not done."""
     answers = _answers(conn, member_id)
-    answers = (to_think and _not_done(conn, answers)) or answers
+    answers = (to_think and _not_done(conn, member_id, answers)) or answers
     if answers:
         number = [*answers][-1]
         return number, tuple(answers[number])
@@ -4873,7 +4875,7 @@ def _think_again(
     try:
         entry, plan = _plan_for_claude(conn, member_id, "denk", number, now)
     except _No:
-        if replies and number in _not_done(conn, _answers(conn, member_id)):  # they lead nowhere any more
+        if replies and number in _not_done(conn, member_id, _answers(conn, member_id)):  # they lead nowhere any more
             _drop_answers(conn, member_id, number)
         raise
     noted = memory.notes(conn, member_id).get(entry.id, ()) if replies else ()
@@ -4905,7 +4907,7 @@ def _think_again(
         shown = "\n".join(filter(None, (f"{NOTHING_NEW}{there} Ansehen: {_cmd('zeig', entry.id)}", shown)))
     if result.is_kept_alone:
         shown = f"{shown}\n{_kept_alone(conn, member_id, entry, plan, result, replies, now)}"
-    others = _not_done(conn, _answers(conn, member_id))
+    others = _not_done(conn, member_id, _answers(conn, member_id))
     waits = f"\nZu einem anderen Vorhaben hast du noch Antworten. Auch dafür: {_cmd('fertig')}" if others else ""
     return f"{shown}{waits}"
 

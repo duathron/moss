@@ -904,7 +904,30 @@ def test_the_line_for_later_ends_with_its_week_or_its_calendar(home: Home) -> No
     assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
     keep.set_later(home.conn, M1, d("02-14"), "Etwas")
     store.allow_calendar(home.conn, 1, "c", None)
+    assert keep.later(home.conn, M1, d("02-14")) == "Etwas"  # nobody reads it who did not before
+    store.allow_calendar(home.conn, 1, "c", M2)
+    assert keep.later(home.conn, M1, d("02-14")) == ""
+    keep.set_later(home.conn, M1, d("02-14"), "Etwas")
     assert store.forget_calendar(home.conn, 1) and keep.later(home.conn, M1, d("02-14")) == ""
+
+
+def test_a_proposal_that_was_only_counted_was_not_announced(
+    fresh: Callable[[], Home], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    links = tuple(Connection(f"Zusammenhang {n}.", "Wer?") for n in range(3))
+    monkeypatch.setattr(notify.Round, "_outlook", lambda self, today, now: ((), None, links))
+    for events, is_named in ((0, True), (120, False)):
+        home = fresh()
+        home.past_the_first_day(M1)
+        ideas(home, 1)
+        dates = tuple(briefing.Appointment(d("02-10"), f"Termin {n} im Kalender") for n in range(events))
+        with monkeypatch.context() as m:
+            m.setattr(briefing, "appointments", lambda *a, dates=dates: dates)
+            home.go("02-07 18:00")
+        [week] = [text for text in texts(home) if text.startswith(WEEK)]
+        assert ("„Idee 0“" in week) is is_named and bool(memory.marks(home.conn, M1, "announced")) is is_named
+        assert ("Zusammenhang 2. Wer?" in week) is is_named
+        assert ("Zusammenhang 1. Zusammenhang 2." in keep.later(home.conn, M1, d("02-07"))) is not is_named
 
 
 def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable[[], Home]) -> None:

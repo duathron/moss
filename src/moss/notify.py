@@ -582,7 +582,7 @@ class Round:
             later = briefing.later_text(self._conn, member, rest, settling.sunday_of(today))
             unread = briefing.calendar_text(self._conn, member, at)
             extra = more.weekly(self._conn, member, today, int(at.timestamp()))
-            text = briefing.weekly_text(
+            week = briefing.weekly_text(
                 self._conn,
                 member,
                 items,
@@ -596,6 +596,7 @@ class Round:
                 beside=self._beside(member),
                 usually=self._usually(member, today),
             )
+            later = "\n".join(filter(None, (later, week.for_later)))
         except Exception as exc:
             self._say_failed(member, at, exc, over)
             return
@@ -604,14 +605,14 @@ class Round:
             over()
             if not sent:  # nobody was asked anything: the questions come again next week
                 return
-            for item in items:
+            for item in (one for one in items if one.number in week.named):
                 if item.block == "again":
                     self._mark(f"asked-{member}-{item.number}", today)
                 elif item.block == "new":  # of a plan only its title was there: nobody has read it yet
                     self._mark(f"{'announced' if item.kind == 'plan' else 'shown'}-{member}-{item.number}", today)
             extra.sent()
 
-        self.deliver(member, "weekly", 0, text, at, done)
+        self.deliver(member, "weekly", 0, week.text, at, done)
 
     def _beside(self, member: int) -> Callable[[briefing.Appointment], str]:
         def beside(found: briefing.Appointment) -> str:

@@ -509,6 +509,7 @@ def _filtered(
     if was.kept and (reply.count("\n") >= _LIST_LINES or _COUNTS.search(folded[1])):
         return None
     today = datetime.fromtimestamp(now, TZ).date()
+    said = frozenset(chat_plans._words(heard.text))
 
     parts = [
         part
@@ -516,7 +517,7 @@ def _filtered(
         for part in (
             ((text, True),)
             if is_fixed and (text in _SHOWN or not_own.isdisjoint(chat_plans._words(text)))
-            else _own_and_others(text, not_own)
+            else _own_and_others(text, not_own | said)  # an address in it is not cut at a word of moss
         )
         if part[0]
     ]

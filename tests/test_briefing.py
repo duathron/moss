@@ -17,7 +17,7 @@ from test_agenda import MINE, YOURS, add, at, chat_shown, d, idea, propose, todo
 
 from moss import agenda, briefing, chat_plans, memory, store
 from moss.briefing import Appointment
-from moss.thinking import Leftover
+from moss.thinking import Connection, Leftover
 
 OFF = "Neue Ideen fehlen, Claude ist nicht eingeschaltet."
 
@@ -37,7 +37,7 @@ def daily(w: World, member: int, day: str, last: str | None = None, **more: tupl
 def weekly(w: World, member: int, day: str, **more: object) -> str:
     items = agenda.weekly(w.conn, member, d(day), shown=chat_shown(w), asked={})
     items = briefing.named(items, sum(item.block in ("new", "again") for item in items), d(day))
-    return briefing.weekly_text(w.conn, member, items, d(day), **more)  # type: ignore[arg-type]
+    return briefing.weekly_text(w.conn, member, items, d(day), **more).text  # type: ignore[arg-type]
 
 
 def fest(w: World, title: str, text: str, due: str, **who: object) -> int:
@@ -359,7 +359,7 @@ def test_health_of_the_week_stands_once_with_its_note(world: World) -> None:
     for n in range(40):
         todo(world, f"Frist {n}", "02-22", owner="both", due_fixed=True)
     full = weekly(world, M1, "02-21", rest=rest, appointments=dates)
-    assert "„Zahnarzt Mika“ (Gesundheit" in full and "„Turnen“" not in full  # only the other one is counted
+    assert "„Zahnarzt Mika“ (Gesundheit" in full and "„Turnen“" in full  # only deadlines are counted
 
 
 def test_what_belongs_to_a_running_plan_is_not_called_unprepared(world: World) -> None:
@@ -553,3 +553,70 @@ def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> No
 
 def test_x6_no_value_shows_its_content(world: World) -> None:
     assert "Quastenflosser" not in repr(Appointment(date(2027, 2, 1), "Quastenflosser", None))
+
+
+def test_a_week_beyond_the_most_gets_shorter_step_by_step(world: World) -> None:
+    """The titles of plans, the names of proposals, what comes later, deadlines down to three: only as far as needed."""
+    for n in range(20):
+        fest(
+            world,
+            f"Vorhaben Nummer {n}",
+            f"Frist {n} für ein Formular",
+            f"02-{22 + n % 7}",
+            owner="both",
+            due_fixed=True,
+        )
+    fest(world, "Alt", "Idee ohne Tag", "02-20", owner="both")
+    late = [fest(world, f"Spät {n}", f"Abgabe {n}", "02-19", owner="both", due_fixed=True) for n in range(9)]
+    propose(world, idea("Zirkus"))
+    near = [(f"Bald {n} mit einem Namen", "03-04") for n in range(5)]
+    calendar(world, *((title, day, None) for title, day in near))
+    rest = (
+        *(leftover(*one) for one in near),
+        leftover("Nur eine Idee", "03-05"),
+        leftover("Impfung", "03-03", "health"),
+    )
+    links = tuple(Connection(f"Zusammenhang {n}.", f"Wer {n}?") for n in range(3))
+
+    def week(events: int) -> briefing.Week:
+        items = agenda.weekly(world.conn, M1, d("02-21"), shown=chat_shown(world), asked={})
+        dates = tuple(Appointment(d("02-24"), f"Termin {n} mit einem Namen") for n in range(events))
+        items = briefing.named(items, 3, d("02-21"))
+        return briefing.weekly_text(world.conn, M1, items, d("02-21"), appointments=dates, rest=rest, connections=links)
+
+    seen = []
+    for events in range(0, 120):
+        found = week(events)
+        text = found.text
+        fixed = len(re.findall(r"„Frist \d+ für", text)), sum(f"{n} „Abgabe" in text for n in late)
+        steps = ("(„Vorhaben" not in text, "„Zirkus“" not in text, "„Bald 1" not in text, fixed == (3, 3))
+        assert steps == tuple(sorted(steps, reverse=True)), text  # in this order
+        assert (
+            text.count("„Termin ") == events and "„Impfung“" in text and "„Nur eine Idee“" in text and min(fixed) >= 3
+        )
+        assert bool(found.named) is ("„Zirkus“" in text)
+        assert found.for_later == (
+            "Was diese Woche noch zusammenhängt: Zusammenhang 1. Zusammenhang 2." if steps[2] else ""
+        )
+        assert len(text) <= briefing.MOST or all(steps), text
+        seen.append(sum(steps))
+        if steps[1]:
+            assert "\n1 Vorschlag, zu sehen mit: zeig" in text
+        if steps[2]:
+            assert "Zusammenhang 0. Wer 0?\nund 2 weitere, dazu mehr in einem der nächsten Morgenbriefings" in text
+            assert (
+                "„Nur eine Idee“, Fr 05.03. und 5 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in text
+            )
+    assert {*seen} >= {0, 1, 4} and len(text) > briefing.MOST
+
+
+def test_a_morning_beyond_the_most_keeps_three_of_each(world: World) -> None:
+    for n in range(30):
+        fest(world, f"Vorhaben Nummer {n}", f"Alte Frist {n} für ein Formular", "02-01", owner="both", due_fixed=True)
+        fest(world, f"Vorhaben Zahl {n}", f"Neue Frist {n} für ein Formular", "02-02", owner="both", due_fixed=True)
+    dates = tuple(Appointment(d("02-02"), f"Termin {n}") for n in range(140))
+    few, many = (daily(world, M1, "02-02", appointments=dates[:n]) for n in (3, 140))
+    assert briefing.MOST - 150 < len(few) <= briefing.MOST and few.count("„Termin ") == 3 and "(„" not in few
+    assert (many.count("Überfällig: "), many.count("Fällig: "), many.count("„Termin ")) == (3, 3, 140)
+    assert "\nund 27 weitere überfällig, alle zeigt: Was ist überfällig?\n" in many
+    assert "\nund 27 weitere fällig, alle zeigt: Was ist offen?\n" in many

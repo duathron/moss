@@ -1342,6 +1342,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.shared_calendar",
         "thinking.is_birthday",
         "thinking.is_about_a_present",
+        "thinking._fold",  # only the spelling of a text
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()

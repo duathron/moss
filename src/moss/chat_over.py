@@ -477,7 +477,11 @@ def take_up(
 
 def _is_only_a_wish(text: str, people: Sequence[tuple[str, ...]]) -> bool:
     """ "sag jonas nichts", "das ist privat": moss has done so."""
-    is_wish = chat_plans._for_me(text)[1] or thinking._SECRET.search(thinking._fold(text)) is not None
+    is_wish = (
+        chat_plans._for_me(text)[1]
+        or chat_plans.asks_for_silence(text)
+        or thinking._SECRET.search(thinking._fold(text)) is not None
+    )
     return is_wish and not _has_a_thing(text, matching.read(text, people))
 
 

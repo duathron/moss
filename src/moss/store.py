@@ -1008,11 +1008,15 @@ def calendars(conn: sqlite3.Connection) -> tuple[Calendar, ...]:
 
 def allow_calendar(conn: sqlite3.Connection, number: int, source_id: str, member_id: int | None) -> None:
     """From now on moss reads it. One that is allowed already keeps its number and changes only who sees it."""
-    conn.execute(
-        "INSERT INTO calendar (id, source_id, member_id) VALUES (?, ?, ?) "
-        "ON CONFLICT (source_id) DO UPDATE SET member_id = excluded.member_id",
-        (number, source_id, member_id),
-    )
+    with _writing(conn):
+        was = conn.execute("SELECT member_id FROM calendar WHERE source_id = ?", (source_id,)).fetchone()
+        if was is not None and was[0] != member_id and conn.execute("DELETE FROM week_later").rowcount:
+            _mark_scrub(conn)  # it may name an appointment that one of them does not see any more
+        conn.execute(
+            "INSERT INTO calendar (id, source_id, member_id) VALUES (?, ?, ?) "
+            "ON CONFLICT (source_id) DO UPDATE SET member_id = excluded.member_id",
+            (number, source_id, member_id),
+        )
 
 
 def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:

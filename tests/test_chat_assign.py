@@ -1294,6 +1294,12 @@ def test_a_supply_comes_before_a_project(home: Any) -> None:
             assert ("Wie viel Murmeln ist noch da" in said) is is_counted, reader
 
 
+QUIET = (
+    *("bitte vertraulich", "bitte diskret", "nur unter uns", "nur ich", "pssst", "pscht", "das soll keiner wissen"),
+    *("das soll niemand sehen", "das muss nicht jeder wissen", "behalte es bitte für dich", "sag es keinem weiter"),
+)
+
+
 def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: Any) -> None:
     def seen(h: Any) -> set[str]:
         return {
@@ -1311,6 +1317,15 @@ def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: An
         ("ich brauche noch ein Geschenk für Emil", False),
         ("ich brauche einen Anwalt. sag Jonas nichts", False),
         ("nur für mich. ich brauche Karten fürs Planetarium", False),
+        *((f"ich brauche ein Trikot. {quiet}", False) for quiet in QUIET),
+        ("ich brauche einen Ring unter vier Augen", False),
+        ("ich brauche ein Buch für ihn", False),
+        ("ich brauche ein Trikot, das wünscht er sich", False),
+        ("ich brauche eine Kiste Sekt zum 40.", False),
+        ("Ben braucht neue Stifte und ein Buch für ihn", True),
+        ("Ben liest gern. ich brauche ein Buch für ihn", True),
+        ("ich brauche für das Baby Windeln, die sind gut für sie", True),
+        ("ich brauche 40 Kerzen zum 20.", True),
     ):
         h = home()
         before = seen(h)
@@ -1327,6 +1342,13 @@ def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: An
         assert "Neu dabei" in Talk(h).say(f"dazu {proposed(h)[0].id}: {more}")
         Talk(h).say(f"ja {proposed(h)[0].id}")
         assert (seen(h) != before) is is_shared, more
+    h = home()  # an answer was only for its writer, and it is still open
+    before = seen(h)
+    Talk(h, UNCLEAR, quoted("neu")).say("Mika braucht neue Stifte")
+    Talk(h).say(f"antwort {proposed(h)[0].id}: ein Etui dazu")
+    assert keep.answers(h.conn, ANNA) or chat_plans._answers(ANNA)
+    Talk(h).say(f"ja {proposed(h)[0].id}")
+    assert seen(h) == before
     h = home()
     Talk(h, UNCLEAR, quoted("neu")).say("Jonas braucht neue Laufschuhe")
     Talk(h).say(f"gemeinsam {proposed(h)[0].id}")

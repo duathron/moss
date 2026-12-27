@@ -716,3 +716,11 @@ def test_a_word_of_moss_that_a_parent_calls_a_name_is_one_in_the_file(on: Desk, 
     assert f"Unser Tier heißt {word}" in said  # null control: moss itself says it
     reply = on.notes()[-1][3]
     assert reply is not None and "Unser Tier heißt PERSON_" in reply and word not in reply
+
+
+@pytest.mark.parametrize("place", ["An der Alten Post 3", "Unter den Linden 7", "Frau Morgen", "Herrn Sonntag"])
+def test_a_place_in_a_message_is_not_cut_at_a_word_of_moss_in_the_answer(on: Desk, place: str) -> None:
+    said = on.say(f"Erinnere mich morgen um 10 Uhr an Paket {place} und um 17:15 Uhr Ben abholen")
+    assert place in said  # moss itself says it
+    note = on.notes()[-1]
+    assert place not in f"{note[2]}{note[3]}"

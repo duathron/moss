@@ -2728,10 +2728,44 @@ def small_plan(conn: sqlite3.Connection, member_id: int, text: str, now: int, *,
     return _said(member_id, now, said)
 
 
-def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str) -> bool:
+_QUIET: Final = re.compile(  # beside the words of `thinking._SECRET`
+    r"vertraulich|diskret|anonym|stillschweig|\bpss+t|\bpsch+t|\bnur ich\b"
+    r"|\b(?:unter|zwischen) uns\b|\bunter (?:vier|4) augen\b"
+    r"|\b(?:sag|erzaehl)\w* (?:\S+ ){0,3}(?:keine[rm]|niemand\w*)\b|\bbehalt\w* (?:\S+ ){0,3}fuer (?:dich|mich|uns)\b"
+    r"|\b(?:kein(?:e[rnm]?)?|niemand\w*|nicht (?:jeder|alle)) (?:\S+ ){0,4}"
+    r"(?:wissen|weiss|erfahren|erfaehrt|sehen|sieht|be?merk\w*|merk(?:en|t)|mitbek\w*|mitkrieg\w*|ahn(?:en|t)"
+    r"|(?:weiter)?sagen|(?:weiter)?erzaehl\w*)\b"
+)
+_ROUND_BIRTHDAY: Final = re.compile(  # no day of a month has such a number
+    r"\b(?:zum|zu \w+em|fuer (?:den|\w+en)) "
+    r"(?:(?:[4-9]0|100)\b(?! ?(?:mal|prozent|euro|cent|%|meter|km|kg|liter|cm|minuten))"
+    r"|(?:vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig|hundert)sten\b(?! mal))"
+)
+_HIM_OR_HER: Final = re.compile(
+    r"\bfuer (?:ihn|sie)\b|\bwuensch\w* (?:\S+ )?(?:er|sie) sich\b"
+    r"|\b(?:er|sie) (?:\S+ ){0,2}sich (?:\S+ ){0,3}(?:ge)?wuensch"
+    r"|\b(?:hat|hatte) (?:er|sie) sich (?:\S+ ){0,3}gewuenscht\b"
+)
+_SOMEBODY: Final = re.compile(  # whom the word can mean without being on the list
+    r"\b(?:kind(?:er|ern|es)?|sohn\w*|toechter\w*|tochter\w*|baby\w*|junge[ns]?|maedchen|bruder\w*|schwester\w*"
+    r"|oma|opa|omi|opi|tante|onkel|nachbar\w*|freund\w*|lehrer\w*|erzieher\w*|hund\w*|katze\w*|kater\w*)\b"
+)
+
+
+def asks_for_silence(text: str) -> bool:
+    """ "bitte vertraulich", "das soll keiner wissen"."""
+    return _QUIET.search(thinking._fold(text)) is not None
+
+
+def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged: str = "") -> bool:
     """Could the other parent learn of a present or a secret from this? In doubt yes: sharing it is one command, and
-    nothing takes it back. So one word for a present, its day or a secret is enough, or that a parent is named."""
-    if any(_for_me(text)[1] for text in texts):
+    nothing takes it back. So one word for a present, its day or a secret is enough, or that a parent is named.
+
+    "für ihn" counts if nobody else is named whom it could mean. `judged`: a text that was read with its whole message
+    before, where somebody was."""
+    if any(
+        _for_me(text)[1] or asks_for_silence(text) or _ROUND_BIRTHDAY.search(thinking._fold(text)) for text in texts
+    ):
         return True
     try:
         names, _ = family.for_filter(conn, member_id)
@@ -2743,6 +2777,9 @@ def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str) -> bool
         or thinking.PRESENT_DAYS.search(read.folded)
         or any(map(thinking.is_birthday, texts))
     ):
+        return True
+    is_open = any(_HIM_OR_HER.search(thinking._fold(text)) for text in texts if text != judged)
+    if is_open and "N" not in read.kinds and not _SOMEBODY.search(read.folded):
         return True
     mine = _first_name(conn, member_id, member_id)
     return any(not who or any(one.name.split()[0] != mine for one in who) for who in read.parents())
@@ -2757,7 +2794,7 @@ def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry)
     if found.id in _answers(member_id) or found.id in keep.answers(conn, member_id):
         return False
     texts = (plan.title, *(step.text for step in plan.steps), *plan.questions, plan.note or "")
-    return not stays_private(conn, member_id, *texts)
+    return not stays_private(conn, member_id, *texts, judged=plan.title)
 
 
 def _to_both(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> int:

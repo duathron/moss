@@ -3,7 +3,9 @@
 - Only appointments that both parents read, and only a sentence of which every word is understood. Nothing about health
   or about something that shall stay private: such a message goes on as if this file did not exist.
 - It is stored after a yes (`keep.set_goes`), for one day: the next one if the appointment comes every week. "Ich geh
-  doch nicht" takes it away at once, and `zurück` takes that back.
+  doch nicht" takes it away after a yes too, and `zurück` takes that back.
+- moss names sentences that can be sent as they stand. Only `offer` makes them and only `_offered` reads them, before
+  everything else: with the whole title and its day no step can be meant. There a "nicht" counts at once.
 - The other parent reads it once in the morning if it says something about them, with the sentence that undoes it.
 - Who takes, brings or fetches a child without an appointment is nothing moss can keep. It says so (`cannot`).
 - Nothing here goes to Claude, neither what is stored nor a sentence that was read here.
@@ -26,12 +28,15 @@ from moss.keep import Done, SaidGoes
 from moss.memory import Fact, Gathered, Goes
 from moss.scheduler import TZ
 
-EVERY_TEXT: Final = "Für jede Woche kann ich mir das noch nicht merken, nur für einen Tag. Schreib zum Beispiel: "
+EVERY_TEXT: Final = "Für jede Woche kann ich mir das noch nicht merken, nur für einen Tag."
+EXAMPLE_TEXT: Final = " Schreib zum Beispiel: "
 CANNOT_TEXT: Final = (
     "Wer wann ein Kind nimmt, bringt oder holt, kann ich mir nicht merken. "
     "Als Erinnerung geht es: Erinnere mich am … um … Uhr an …"
 )
 TOO_LATE_TEXT: Final = "Das nächste Morgenbriefing kommt dafür zu spät, sag es {him} bitte selbst."
+
+NOBODY_TEXT: Final = "noch niemand eingetragen"
 
 type _Who = Literal["me", "other", "both", "?"]
 type _How = Literal["go", "bring", "do"]
@@ -138,10 +143,13 @@ def _read(text: str, family: _Family, now: int) -> _Said | None:
     if "?" in bare and not is_question:
         return None
     once = _EVERY.sub(" ", bare)
-    tokens, days = chat_dates._cut_day(_AT.sub(" ", once).rstrip(" ?!"), now)
+    timeless = _AT.sub(" ", once)
+    tokens, days = chat_dates._cut_day(timeless.rstrip(" ?!"), now)
     line = " ".join(word for word in map(key, tokens) if word)
     other = f"(?:{_any(family.other)})"
     line = re.sub(rf"\b(?:ich und {other}|{other} und ich)\b", "wir", line)
+    if key(bare.partition(" ")[0]) in _VERBS:
+        return None  # "geh ich zum Elternabend" is a question without its mark
     half = None if is_question else _who_stays(line, family)
     words = (line if half is None else half[0]).split()
     spots = [n for n, word in enumerate(words) if word in _VERBS]
@@ -154,8 +162,11 @@ def _read(text: str, family: _Family, now: int) -> _Said | None:
     who = subjects.get(words[place]) if place < len(words) else None
     if who is None or (who == "?") != is_question:
         return None
-    rest = [word for n, word in enumerate(words) if n not in (at, place) and word not in _SMALL]
+    rest = [word for n, word in enumerate(words) if n not in (at, place)]
     is_not, is_too = "nicht" in rest, "auch" in rest
+    if is_not and (timeless != bare or {*rest} & ((_SMALL - {"hin"}) | _TOGETHER | {"mit"})):
+        return None  # "nicht allein", "nicht um 8", "nicht jeden Dienstag": somebody goes all the same
+    rest = [word for word in rest if word not in _SMALL]
     rest = [word for word in rest if word not in ("nicht", "auch")]
     names: list[str] = []
     if "mit" in rest:
@@ -199,12 +210,7 @@ def _read(text: str, family: _Family, now: int) -> _Said | None:
 
 def _things(conn: sqlite3.Connection, member_id: int, said: _Said, family: _Family, now: int) -> list[_Thing]:
     """What the words can mean among the appointments that both read, with the dates that are not over."""
-    here, people = datetime.fromtimestamp(now, TZ), chat_dates._people(conn, member_id)
-    dates = [
-        one
-        for one in briefing.shared_appointments(conn, here.date(), date.max)
-        if one.day >= here.date() and not _is_over(one, here)
-    ]
+    dates, people = _dates(conn, member_id, now), chat_dates._people(conn, member_id)
     titles = list(dict.fromkeys(one.title for one in dates))
     words = [*said.words, *(name for name in said.names if name not in said.words)]
     found = chat_dates._meant(words, titles, people, visit=False)
@@ -215,10 +221,29 @@ def _things(conn: sqlite3.Connection, member_id: int, said: _Said, family: _Fami
         found = chat_dates._meant([w for w in words if w not in said.names], bare, people, visit=False)
     if not found and len(said.words) == 1 and re.fullmatch(r"\w{4,}en", said.words[0]):  # "Schwimmen macht Jonas"
         stem = said.words[0][:-2]
-        found = [title for title in titles if any(word.startswith(stem) for word in chat_plans._words(title))]
+        found = [title for title in titles if {stem, f"{stem}kurs"} & {*chat_plans._words(title)}]
         if mine := [title for title in found if {*said.names} & {*chat_plans._words(title)}]:
             found = mine
     return [_Thing(title, tuple(one for one in dates if one.title == title)) for title in found]
+
+
+def _dates(conn: sqlite3.Connection, member_id: int, now: int) -> list[Appointment]:
+    """All that both read and that is not over. One that a parent has said to be moved stands by its old day."""
+    here = datetime.fromtimestamp(now, TZ)
+    today = here.date()
+    found = [
+        one
+        for one in briefing.shared_appointments(conn, today, date.max)
+        if one.day >= today and (_now_on(conn, member_id, one) > today or not _is_over(one, here))
+    ]
+    there, both = {(one.title, one.day) for one in found}, store.goes_dates(conn)
+    late = dict.fromkeys(
+        Appointment(one.old_on, one.title)
+        for one in keep.said_dates(conn, member_id)
+        if one.new_on is not None and one.old_on < today <= one.new_on and (one.title, one.new_on) not in there
+        if (one.old_on.isoformat(), one.title) in both
+    )
+    return [*late, *found]
 
 
 def _is_over(one: Appointment, here: datetime) -> bool:
@@ -254,8 +279,57 @@ def _place(conn: sqlite3.Connection, member_id: int, found: Appointment, now: in
     return f"{quote(found.title)}, {day_words(found.day, today)}{clock}{moved}"
 
 
-def _example(title: str, day: date, end: str, now: int) -> str:
-    return f"{title} am {chat_plans._typed_day(day, now)} {end}"
+_OFFERED: Final = re.compile(
+    r"(?P<title>.+) am (?P<day>\d{1,2}\.\d{1,2}\.(?:\d{4})?) "
+    r"(?:mach (?P<me>ich)|macht (?P<name>.+?)|machen wir(?P<both> beide)?)(?P<no> nicht)?",
+    re.IGNORECASE,
+)
+
+
+def _offered(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> tuple[Appointment, _Who, bool] | None:
+    """The sentences of `offer`: the appointment, who, and "nicht"."""
+    m = _OFFERED.fullmatch(" ".join(chat_plans._one_form(text).split()).rstrip(" .!"))
+    if m is None or (m["me"] is None and m["name"] is None and (m["both"] is None) == (m["no"] is None)):
+        return None
+    who: _Who = "both"
+    if m["me"]:
+        who = "me"
+    elif m["name"]:
+        family, name = _family(conn, member_id), key(m["name"])
+        if name not in family.me | family.other:
+            return None
+        who = "me" if name in family.me else "other"
+    day, words = chat_plans.read_day(m["day"], now), chat_plans._words(m["title"])
+    found = [
+        (_now_on(conn, member_id, one) != day.day, one)
+        for one in (_dates(conn, member_id, now) if words and isinstance(day, chat_plans.Day) else ())
+        if chat_plans._words(chat_plans._one_form(one.title)) == words
+        if day.day in (one.day, _now_on(conn, member_id, one))
+    ]
+    if not found:
+        return None
+    one = min(found, key=lambda pair: pair[0])[1]
+    return None if chat_plans._is_health(conn, member_id, one.title) else (one, who, m["no"] is not None)
+
+
+def offer(conn: sqlite3.Connection, member_id: int, found: Appointment, end: str, now: int) -> str:
+    """A sentence that this parent can send as it stands. "" if moss would not read it back as this appointment."""
+    for day in (_now_on(conn, member_id, found), found.day):
+        text = f"{found.title} am {chat_plans._typed_day(day, now)} {end}"
+        read = _offered(conn, member_id, text, now)
+        if read is not None and (read[0].title, read[0].day) == (found.title, found.day):
+            return text
+    return ""
+
+
+def _which(conn: sqlite3.Connection, member_id: int, found: Sequence[Appointment], end: str, now: int) -> str:
+    today, titles = datetime.fromtimestamp(now, TZ).date(), list(dict.fromkeys(one.title for one in found))
+    names = [day_words(_now_on(conn, member_id, one), today) for one in found]
+    if len(titles) > 1:
+        names = list(map(quote, titles))
+    ask = f"Welcher {'Termin' if len(titles) > 1 else 'Tag'}: {', '.join(names[: briefing.MAX_TITLES])}?"
+    example = offer(conn, member_id, found[0], end, now)
+    return f"{ask} {chat_plans.NOTHING_CHANGED}{example and EXAMPLE_TEXT + example}"
 
 
 def _upper(text: str) -> str:
@@ -316,24 +390,54 @@ def claim_loose(
     return _claim(conn, member_id, text, now, loose=True)
 
 
-def _end(conn: sqlite3.Connection, member_id: int, who: _Who) -> str:
+def claim_offered(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str | None:
+    """Before everything else in `more.first`."""
+    if keep.other_parent(conn, member_id) is None or not memory.lists_intact(conn):
+        return None
+    read = _offered(conn, member_id, text, now)
+    if read is None:
+        return None
+    found, who, is_not = read
+    if not is_not:
+        return _ask_about(conn, member_id, found, _Said(who, "do", (), (), ()), now)
+    new = _without(conn, member_id, found, who)
+    if new is None:
+        says = chat_known.who_goes(conn, member_id, found.title, found.day, moved_to=_now_on(conn, member_id, found))
+        return f"Das steht nicht bei mir. {_ended(f'{_place(conn, member_id, found, now)}: {says or NOBODY_TEXT}')}"
+    if not keep.set_goes(conn, member_id, new, now):
+        raise RuntimeError("an appointment that was there is gone")
+    return _changed(conn, member_id, found, now)
+
+
+def _end(conn: sqlite3.Connection, member_id: int, who: _Who, *, is_not: bool = False) -> str:
     if who == "both":
-        return "machen wir beide"
+        return "machen wir nicht" if is_not else "machen wir beide"
     names = chat_plans.called(conn, member_id)
-    return f"macht {names[0]}" if who == "other" and names else "mach ich"
+    return (f"macht {names[0]}" if who == "other" and names else "mach ich") + (" nicht" if is_not else "")
 
 
 def _ask(conn: sqlite3.Connection, member_id: int, said: _Said, things: Sequence[_Thing], now: int) -> str:
-    end, today = _end(conn, member_id, said.who), datetime.fromtimestamp(now, TZ).date()
+    end = _end(conn, member_id, said.who)
     if said.is_every:
-        return EVERY_TEXT + _example(things[0].title, things[0].dates[0].day, end, now)
+        example = offer(conn, member_id, things[0].dates[0], end, now)
+        return EVERY_TEXT + (example and EXAMPLE_TEXT + example)
     there = [(thing, found) for thing in things if (found := _on(conn, member_id, thing, said.days))]
     if not there:
         return chat_dates._not_there(things, said.days, now)
     if len(there) > 1:
-        return chat_dates._which([_Thing(thing.title, tuple(found)) for thing, found in there], "", now, end)
-    [(thing, dates)] = there
-    found, old = dates[0], _of(conn, member_id, dates[0])
+        return _which(conn, member_id, [found[0] for _, found in there], end, now)
+    return _ask_about(conn, member_id, there[0][1][0], said, now)
+
+
+def _ask_about(conn: sqlite3.Connection, member_id: int, found: Appointment, said: _Said, now: int) -> str:
+    old, today = _of(conn, member_id, found), datetime.fromtimestamp(now, TZ).date()
     goer = {"me": member_id, "other": keep.other_parent(conn, member_id)}.get(said.who)
     if said.is_too and old is not None and old.member_id != goer:
         goer = None
@@ -346,8 +450,11 @@ def _ask(conn: sqlite3.Connection, member_id: int, said: _Said, things: Sequence
     if not confirm.gather(conn, member_id, Gathered("goes", what), now):
         raise RuntimeError("nothing to ask about")
     lines = [_ended(f"{place}: {says}")]
-    if len(thing.dates) > 1:
+    if sum(one.title == found.title for one in _dates(conn, member_id, now)) > 1:
         lines[0] += " Nur für diesen Tag."
+    said_of = (one for one in keep.said_dates(conn, member_id) if (one.title, one.old_on) == (found.title, found.day))
+    if (off := next(said_of, None)) is not None and off.new_on is None:
+        lines.append(f"Bei mir steht aber: fällt aus, {_ended(chat_known.who_said(conn, member_id, off))}")
     if before not in ("", says):
         was = chat_known.who_goes(conn, member_id, found.title, found.day, today, moved_to=day)
         lines.append(f"Bisher steht da: {_ended(was)}")
@@ -359,45 +466,58 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     """After the yes."""
     if not done.days:
         return ""
-    one = _of(conn, member_id, Appointment(done.days[0], done.texts[0]))
+    return _changed(conn, member_id, Appointment(done.days[0], done.texts[0]), now)
+
+
+def _changed(conn: sqlite3.Connection, member_id: int, found: Appointment, now: int) -> str:
+    """What stands there now, and who will read it."""
+    goes = (one for one in keep.goes(conn, member_id) if (one.title, one.day) == (found.title, found.day))
+    one = next(goes, None)
     if one is None:
         return GATHERED_TEXT
-    on = f"{quote(one.title)}, {day_words(one.day, datetime.fromtimestamp(now, TZ).date())}"
-    return _told(conn, member_id, f"Eingetragen: {on}: {chat_known.goes_text(conn, member_id, one)}", one, now)
-
-
-def _told(conn: sqlite3.Connection, member_id: int, text: str, one: SaidGoes | None, now: int) -> str:
-    """With what the other parent will read of it."""
-    lines, here = [_ended(text)], datetime.fromtimestamp(now, TZ)
-    if one is not None and one.for_member is not None:
+    says, here = chat_known.goes_text(conn, member_id, one), datetime.fromtimestamp(now, TZ)
+    word = "Eingetragen" if says else "Geändert"
+    lines = [_ended(f"{word}: {_place(conn, member_id, found, now)}: {says or NOBODY_TEXT}")]
+    if one.for_member is not None:
         he = chat_known._parent(conn, member_id, one.for_member)
-        if one.day == here.date() and here.time() >= scheduler.EARLIEST_MORNING:
+        if _now_on(conn, member_id, found) == here.date() and here.time() >= scheduler.EARLIEST_MORNING:
             lines.append(TOO_LATE_TEXT.format(him=he.replace("der andere", "dem anderen")))
         else:
             lines.append(f"{_upper(he)} liest es im nächsten Briefing.")
     return "\n".join([*lines, BACK_HINT])
 
 
+def _without(conn: sqlite3.Connection, member_id: int, found: Appointment, who: _Who) -> Goes | None:
+    """What is left if `who` does not go. None: they are not entered there."""
+    old, both = _of(conn, member_id, found), {member_id, keep.other_parent(conn, member_id)}
+    gone = {"me": {member_id}, "other": both - {member_id}}.get(who, both)
+    if old is None or not (old.who == "both" or old.member_id in gone):
+        return None
+    left = both - gone if old.who == "both" else set()
+    goer = left.pop() if left else None
+    day = _now_on(conn, member_id, found)
+    return Goes(found.title, found.day, day, old.how, "nobody" if goer is None else "one", goer)
+
+
 def _not_any_more(
     conn: sqlite3.Connection, member_id: int, said: _Said, things: Sequence[_Thing], now: int
 ) -> str | None:
     """ "Zum Elternabend geh ich doch nicht". None: that was never entered, so it tells moss nothing."""
-    both = {member_id, keep.other_parent(conn, member_id)}
-    gone = {"me": {member_id}, "other": both - {member_id}}.get(said.who, both)
-    for one in (one for thing in things for one in _on(conn, member_id, thing, said.days)):
-        old = _of(conn, member_id, one)
-        if old is None or not (gone & both if old.who == "both" else old.member_id in gone):
-            continue
-        left = both - gone if old.who == "both" else set()
-        goer = left.pop() if left else None
-        day = _now_on(conn, member_id, one)
-        new = Goes(one.title, one.day, day, old.how, "nobody" if goer is None else "one", goer)
-        if not keep.set_goes(conn, member_id, new, now):
-            raise RuntimeError("an appointment that was there is gone")
-        says = chat_known.goes_text(conn, member_id, new) or "noch niemand eingetragen"
-        stored = next((s for s in keep.goes(conn, member_id) if (s.title, s.day) == (one.title, one.day)), None)
-        return _told(conn, member_id, f"Geändert: {_place(conn, member_id, one, now)}: {says}", stored, now)
-    return None
+    dates = [one for thing in things for one in _on(conn, member_id, thing, said.days)]
+    fitting = [(one, new) for one in dates if (new := _without(conn, member_id, one, said.who)) is not None]
+    if not fitting:
+        return None
+    if len(fitting) > 1:
+        return _which(conn, member_id, [one for one, _ in fitting], _end(conn, member_id, said.who, is_not=True), now)
+    [(found, new)] = fitting
+    if not confirm.gather(conn, member_id, Gathered("goes", new), now):
+        raise RuntimeError("nothing to ask about")
+    today, day = datetime.fromtimestamp(now, TZ).date(), _now_on(conn, member_id, found)
+    was = chat_known.who_goes(conn, member_id, found.title, found.day, today, moved_to=day)
+    left = chat_known.goes_text(conn, member_id, new)
+    then = f" Dann steht da: {_ended(left)}" if left else ""
+    place = _place(conn, member_id, found, now)
+    return f"Bei mir steht: {_ended(f'{place}: {was}')}\nSoll ich das wegnehmen?{then} {YES_NO_TEXT}"
 
 
 def _who_text(conn: sqlite3.Connection, member_id: int, said: _Said, things: Sequence[_Thing], now: int) -> str | None:
@@ -412,10 +532,10 @@ def _who_text(conn: sqlite3.Connection, member_id: int, said: _Said, things: Seq
         return chat_dates._not_there(things, said.days, now)
     lines = []
     for one, who, is_there in zip(found, says, is_said, strict=True):
-        nobody = "" if is_there else "noch niemand eingetragen"
+        nobody = "" if is_there else NOBODY_TEXT
         lines.append(_ended(f"{_place(conn, member_id, one, now)}: {'; '.join(filter(None, (who, nobody)))}"))
-    if not is_said[0]:
-        lines.append(f"Eintragen: {_example(found[0].title, found[0].day, 'mach ich', now)}")
+    if not is_said[0] and (how := offer(conn, member_id, found[0], "mach ich", now)):
+        lines.append(f"Eintragen: {how}")
     return "\n".join(lines)
 
 
@@ -467,21 +587,24 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
     """What the other one has said about this parent, once, with the sentence that undoes it."""
     lines = []
     for one in keep.goes(conn, member_id):
-        if one.for_member != member_id or one.day < today:
+        found = Appointment(one.day, one.title)
+        day = _now_on(conn, member_id, found)
+        if one.for_member != member_id or day < today:
             continue
-        by, on = chat_known._parent(conn, member_id, one.by), f"{quote(one.title)}, {day_words(one.day, today)}"
+        by, on = chat_known._parent(conn, member_id, one.by), _place(conn, member_id, found, now)
         if one.who == "nobody":
-            how = _example(one.title, one.day, "mach ich", now)
-            lines.append(Line(f"{on}: Niemand ist mehr eingetragen, sagt {by}. Gehst du, schreib: {how}", one.number))
+            how = offer(conn, member_id, found, "mach ich", now)
+            how = how and f" Gehst du, schreib: {how}"
+            lines.append(Line(f"{on}: Niemand ist mehr eingetragen, sagt {by}.{how}", one.number))
             continue
-        if one.who == "both" or one.member_id == member_id:
-            how = _example(one.title, one.day, "mach ich nicht", now)
-        elif one.stays:
-            how = f"Vergiss Termin {one.title} am {one.day:%d.%m.%Y}"
+        if one.stays and one.member_id != member_id:
+            how = chat_known.forget_goes(conn, member_id, one)
         else:
-            how = _example(one.title, one.day, "mach ich", now)
-        says = chat_known.goes_text(conn, member_id, one)
-        lines.append(Line(f"{_upper(by)} hat eingetragen: {on}: {says}. Passt das nicht, schreib: {how}", one.number))
+            is_in = one.who == "both" or one.member_id == member_id
+            how = offer(conn, member_id, found, "mach ich nicht" if is_in else "mach ich", now)
+        way = f"schreib: {how}" if how else f"sag es {by.replace('der andere', 'dem anderen')} bitte selbst"
+        says = chat_known.goes_text(conn, member_id, one) + chat_known.agreed_on(one, day, today)
+        lines.append(Line(f"{_upper(by)} hat eingetragen: {on}: {_ended(says)} Passt das nicht, {way}", one.number))
     if not lines:
         return None
     return Part(None, tuple(lines), sends=True, sent=lambda shown: keep.goes_told(conn, member_id, shown))

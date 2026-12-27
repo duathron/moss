@@ -213,6 +213,11 @@ def goes_text(conn: sqlite3.Connection, member_id: int, one: Goes) -> str:
     return says
 
 
+def agreed_on(one: Goes, day: date, today: date) -> str:
+    """`day`: where the appointment is now. Did the parent speak of another one?"""
+    return "" if one.agreed_on == day else f", ausgemacht für {chat_plans.day_words(one.agreed_on, today)}"
+
+
 def who_goes(
     conn: sqlite3.Connection,
     member_id: int,
@@ -228,8 +233,7 @@ def who_goes(
     says = "" if one is None else goes_text(conn, member_id, one)
     if one is None or not says:
         return ""
-    if one.agreed_on != (moved_to or day):
-        says += f", ausgemacht für {chat_plans.day_words(one.agreed_on, today or day)}"
+    says += agreed_on(one, moved_to or day, today or day)
     is_about_me = one.who == "both" or one.member_id == member_id or one.stays
     return f"{says}, sagt {_parent(conn, member_id, one.by)}" if is_about_me and one.by != member_id else says
 
@@ -258,6 +262,15 @@ def _dates_called(conn: sqlite3.Connection, member_id: int, name: str) -> list[_
 
 def _forget_command(one: _Date) -> str:
     return f"Vergiss Termin {one.title} am {one.day:%d.%m.%Y}"
+
+
+def forget_goes(conn: sqlite3.Connection, member_id: int, goes: Goes) -> str:
+    """The command that takes this away, or "" if it would not be understood for this title."""
+    one = _Date(goes.title, goes.day)
+    command = _forget_command(one)
+    wish = chat_facts.forget_wish(command)
+    name = wish.name if isinstance(wish, chat_facts.ForgetWish) else None
+    return command if name and _dates_called(conn, member_id, name) == [one] else ""
 
 
 def _forget_date(conn: sqlite3.Connection, member_id: int, name: str, now: int) -> str | None:

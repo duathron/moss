@@ -1098,19 +1098,13 @@ def allow_calendar(conn: sqlite3.Connection, number: int, source_id: str, member
         )
 
 
-_GOES_GONE: Final = (
-    "DELETE FROM who_goes WHERE NOT EXISTS "
-    "(SELECT 1 FROM appointment a WHERE a.title = who_goes.title AND a.day = who_goes.day)"
-)
-
-
 def forget_calendar(conn: sqlite3.Connection, number: int) -> bool:
     """Delete it with all its appointments, also from the bytes of the file. False: there is none."""
     with _writing(conn):
         if conn.execute("DELETE FROM calendar WHERE id = ?", (number,)).rowcount == 0:
             return False
         conn.execute("DELETE FROM week_later")  # it may name an appointment of this calendar
-        conn.execute(_GOES_GONE)
+        _drop_goes(conn)
         _forget_told(conn)
         _mark_scrub(conn)
     scrub(conn)
@@ -1145,14 +1139,14 @@ def replace_appointments(
             return
         old = conn.execute("SELECT day, last_day, at, title FROM appointment WHERE calendar_id = ?", (calendar.id,))
         before = old.fetchall()
-        gone = set(before) - set(found)
+        gone, both_knew = set(before) - set(found), goes_dates(conn)
         conn.execute("DELETE FROM appointment WHERE calendar_id = ?", (calendar.id,))
         conn.executemany(
             "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)",
             [(calendar.id, *row) for row in dict.fromkeys(found)],
         )
         has_caught_up = _drop_said(conn, calendar.id, now)
-        has_caught_up |= _follow_goes(conn, {row[::3] for row in found} - {row[::3] for row in before}, now)
+        has_caught_up |= _follow_goes(conn, calendar, both_knew, now)
         if compare is not None:
             conn.execute("SAVEPOINT compare")
             try:
@@ -1188,23 +1182,58 @@ def _drop_said(conn: sqlite3.Connection, calendar_id: int, now: int) -> bool:
     return gone.rowcount > 0
 
 
-def _follow_goes(conn: sqlite3.Connection, new: Collection[tuple[str, str]], now: int) -> bool:
-    """Who goes stays beside an appointment that has moved: to the one day on which its title is `new`. In a series it
-    has to come before the next date that was there already: the calendar shows a new last one every week. What is over
-    goes, and what stands in no calendar any more. True if a text is gone."""
+def goes_dates(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """(day, title) of all appointments beside which `who_goes` may stand: both parents read them. One that a parent has
+    said to be moved counts by its old day, also when the calendar does not show that day any more."""
+    moved = conn.execute(
+        "SELECT d.old_on, d.title FROM said_date d JOIN calendar c ON c.id = d.calendar_id "
+        "WHERE c.member_id IS NULL AND d.new_on IS NOT NULL"
+    )
+    return {row[::3] for row in shared_appointments(conn, "", "9999-12-31")} | set(moved.fetchall())
+
+
+def _drop_goes(conn: sqlite3.Connection) -> None:
+    """After a calendar has gone: also beside a copy that only one parent reads."""
+    there = goes_dates(conn)
+    for number, *one in conn.execute("SELECT id, day, title FROM who_goes").fetchall():
+        if tuple(one) not in there:
+            conn.execute("DELETE FROM who_goes WHERE id = ?", (number,))
+
+
+def _follow_goes(conn: sqlite3.Connection, calendar: Calendar, before: Collection[tuple[str, str]], now: int) -> bool:
+    """Who goes stays beside an appointment that has moved: to the one day on which both parents read its title since
+    this reading. In a series it has to come before the next date that was there `before`: the calendar shows a new last
+    one every week. What is over goes, and what they do not both read any more. True if a text is gone."""
     today, has_gone = datetime.fromtimestamp(now, TZ).date().isoformat(), False
+    there = {row[::3] for row in shared_appointments(conn, today, "9999-12-31")}
+    said = {
+        (day, title): new_on
+        for day, title, new_on in conn.execute(
+            "SELECT d.old_on, d.title, d.new_on FROM said_date d JOIN calendar c ON c.id = d.calendar_id "
+            "WHERE c.member_id IS NULL AND d.new_on >= ?",
+            (today,),
+        )
+    }
     for number, title, day in conn.execute("SELECT id, title, day FROM who_goes").fetchall():
-        is_there = conn.execute("SELECT 1 FROM appointment WHERE title = ? AND day = ?", (title, day)).fetchone()
-        if day >= today and is_there is not None:
-            continue
-        there = conn.execute("SELECT DISTINCT day FROM appointment WHERE title = ? AND day >= ?", (title, today))
-        coming = {found for (found,) in there} if day >= today else set()
-        next_ = min((one for one in coming if one > day and (one, title) not in new), default="9999-12-31")
-        days = {one for one in coming if (one, title) in new and one < next_}
+        new_on = said.get((day, title))
+        if day >= today:
+            if (day, title) in there:
+                continue
+            coming = {one for one, name in there if name == title}
+            next_ = min((one for one in coming if one > day and (one, title) in before), default="9999-12-31")
+            days = {one for one in coming if (one, title) not in before and one < next_}
+        elif new_on is not None and (new_on, title) not in there:
+            continue  # the calendar has only the old day, and that is over
+        else:
+            days = set() if new_on is None else {new_on}
         if len(days) == 1:
             moved = conn.execute("UPDATE OR IGNORE who_goes SET day = ? WHERE id = ?", (*days, number))
             if moved.rowcount:
                 continue
+        if day >= today and calendar.member_id is not None:
+            copy = conn.execute("SELECT 1 FROM appointment WHERE title = ? AND day = ?", (title, day)).fetchone()
+            if copy is not None:
+                continue  # each parent has it in a calendar of their own, and the other one is read next
         conn.execute("DELETE FROM who_goes WHERE id = ?", (number,))
         has_gone = True
     return has_gone
@@ -1226,7 +1255,7 @@ def drop_appointments_of_inactive(conn: sqlite3.Connection) -> None:
             "(SELECT c.id FROM calendar c JOIN member m ON m.id = c.member_id WHERE m.active = 0)"
         ).rowcount
         if gone:
-            conn.execute(_GOES_GONE)
+            _drop_goes(conn)
             _forget_told(conn)
             _mark_scrub(conn)
     if gone:

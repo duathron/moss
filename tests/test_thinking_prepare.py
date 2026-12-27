@@ -92,6 +92,8 @@ def test_a_draft_has_only_the_newest_number_of_guests(conn: sqlite3.Connection, 
         ([first, "2 Kinder kommen später"], [first, "2 Kinder kommen später"]),
         ([first, "noch 2 Kinder"], [first, "noch 2 Kinder"]),
         ([first, "3 Erwachsene"], [first, "3 Erwachsene"]),
+        ([first, "2 Kinder, vegetarisch"], [first, "2 Kinder, vegetarisch"]),
+        ([asked, ("Wie viele Kinder essen kein Fleisch?", "2 Kinder")], ["8", "2 Kinder"]),
     ):  # fmt: skip
         fake.answers = [written()]
         assert thinking.prepare(conn, DOOR, number, "Schreib", asked_by=M1, now=NOW, waiting={number: waits}).text

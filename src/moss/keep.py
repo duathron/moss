@@ -1213,11 +1213,12 @@ def goes(conn: sqlite3.Connection, member_id: int) -> tuple[SaidGoes, ...]:
         "SELECT title, day, agreed_on, how, who, member_id, stays, id, by_member, for_member FROM who_goes "
         "ORDER BY day, id"
     ).fetchall()
-    found = [SaidGoes(title, date.fromisoformat(day), date.fromisoformat(on), *rest) for title, day, on, *rest in rows]
-    if not found:
-        return ()
-    there = {row[::3] for row in store.shared_appointments(conn, _iso(found[0].day) or "", _iso(found[-1].day) or "")}
-    return tuple(one for one in found if (_iso(one.day), one.title) in there)
+    there = store.goes_dates(conn) if rows else set()
+    return tuple(
+        SaidGoes(title, date.fromisoformat(day), date.fromisoformat(on), *rest)
+        for title, day, on, *rest in rows
+        if (day, title) in there
+    )
 
 
 def set_goes(conn: sqlite3.Connection, actor: int, what: Goes, now: int) -> bool:
@@ -1225,7 +1226,7 @@ def set_goes(conn: sqlite3.Connection, actor: int, what: Goes, now: int) -> bool
     they have read something that holds no more. False if both do not read such an appointment."""
     day, other = _iso(what.day) or "", other_parent(conn, actor)
     with memory._transaction(conn):
-        if (day, what.title) not in {row[::3] for row in store.shared_appointments(conn, day, day)}:
+        if (day, what.title) not in store.goes_dates(conn):
             return False
         old = next((one for one in goes(conn, actor) if (one.title, one.day) == (what.title, what.day)), None)
         # what they have never read needs no correction

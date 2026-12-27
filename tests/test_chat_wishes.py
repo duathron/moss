@@ -256,6 +256,8 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         ("Geburtstag von Bärchen", "geschenk fehlt noch", False),
         ("Geburtstag von Lina", "mika ist eingeladen, ben bleibt daheim. geschenk fehlt noch", True),
         ("Geburtstag von Bärchen", "oma ist eingeladen. geschenk fehlt noch", False),
+        ("Geburtstag von Bärchen", "mika ist nicht eingeladen. geschenk fehlt noch", False),
+        ("Geburtstag von Bärchen", "mika ist woanders eingeladen. geschenk fehlt noch", False),
         ("Geburtstag von Jonas", "mika ist eingeladen. geschenk fehlt noch", False),
         ("Geburtstag von Oma und Vatertag", "geschenk fehlt noch", False),
         ("Geburtstag von Jonas", "geschenk fehlt noch", False),

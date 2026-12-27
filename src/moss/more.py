@@ -75,7 +75,7 @@ def first(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     """Before `chat_plans.claim`, with the same meaning."""
-    for claim in (*(part.claim for part in _FRONT), chat_goes.claim_loose):
+    for claim in (chat_goes.claim_offered, *(part.claim for part in _FRONT), chat_goes.claim_loose):
         reply = claim(conn, member_id, text, now, engine, send_now)
         if reply is not None:
             if confirm.gathers(conn, member_id):  # else "lieber nicht" would be an answer to a plan

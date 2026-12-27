@@ -972,8 +972,8 @@ def test_guessed_steps_that_come_too_late_are_spread_from_tomorrow_on(say: Chat,
         claude.answers.append(answer(*(step(text, day) for text, day in steps), zieltag=target, fragen=[]))
         before = set(open_plans(say.conn))
         say(order)
-        [number] = set(open_plans(say.conn)) - before
-        return {one.text: f"{one.due_on:%m-%d}" for one in content(say.conn, number).steps}
+        new = min(set(open_plans(say.conn)) - before)  # a present is a plan of its own, behind it
+        return {one.text: f"{one.due_on:%m-%d}" for one in content(say.conn, new).steps}
 
     ahead = [("Ort", 42), ("Raum", 40), ("Gäste", 21), ("Hilfe", 14), ("Spiele", 10), ("Kuchen", 1)]
     counted = [(text, f"Zieltag minus {n}") for text, n in ahead]
@@ -989,5 +989,13 @@ def test_guessed_steps_that_come_too_late_are_spread_from_tomorrow_on(say: Chat,
     late = [(f"Schritt {n}", f"Zieltag minus {60 - n}") for n in range(4)]
     assert list(days(order, "2027-02-20", *late, named).values()) == ["01-16", "01-16", "01-17", "01-17", "01-18"]
     assert list(days("plane Zoo am 20.2.", "2027-02-20", *late).values()) == ["01-16", "01-17", "01-19", "01-21"]
+    # the other parent could read a present from a gap: it takes no day from the steps for both
+    present = ("Geschenk für Jonas kaufen", "Zieltag minus 34")  # Sunday, 17 January
+    assert list(days("plane Kino am 20.2.", "2027-02-20", *late, present).values()) == [
+        *("01-16", "01-17", "01-19", "01-21")
+    ]
+    # nothing guessed is put behind a deadline of today
+    due = ("Karten", "2027-01-15")
+    assert set(days("plane Zirkus am 20.2., Karten bis heute 15.1.", "2027-02-20", *late, due).values()) == {"01-15"}
     # no room: what should be done before tomorrow is for today
     assert set(days("plane Oper am 16.1.", "2027-01-16", *late).values()) == {"01-15"}

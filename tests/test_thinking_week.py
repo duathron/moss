@@ -730,7 +730,9 @@ def test_an_event_of_a_running_plan_is_not_proposed_again(conn: sqlite3.Connecti
         on("Schwimmkurs Mika", second),  # another thing on the same day
         on("Flohmarkt am Rathaus", date(2027, 2, 13)),  # another day
         on("Geburtstag Lina", second),
+        on("Flohmarktfest", second),  # only a part of the word is the same
     ]
+    health = on("Zahnarzt nach der Kita", first)
     everything = titles(calendar)
 
     def left() -> list[str]:
@@ -744,3 +746,9 @@ def test_an_event_of_a_running_plan_is_not_proposed_again(conn: sqlite3.Connecti
     assert left() == everything  # neither the name nor another birthday makes it the same
     active(conn, plan(title, occasion="Brief", target_on=first))
     assert left() == everything[2:]
+    # it may be another one: both parents still hear of it, and what is about health still says so
+    assert reasons(week(conn, *calendar, health).rest) == [
+        (everything[0], "running"),
+        (health.title, "health"),
+        (everything[1], "running"),
+    ]

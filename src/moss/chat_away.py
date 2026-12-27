@@ -328,7 +328,7 @@ def _days_of_a_week(when: str, today: date) -> tuple[date, date] | None:
         return None
     monday = today + timedelta(weeks=0 if week["this"] else 2 if week["after"] else 1, days=-today.weekday())
     first = monday + timedelta(days=begin)
-    last = first + timedelta(days=(end - begin) % 7)
+    last = first + timedelta(days=(end - begin) % 7 or (7 if m["last"] else 0))  # "Mo bis Mo" is eight days
     if last < today and today.weekday() == 6:
         first, last = first + timedelta(weeks=1), last + timedelta(weeks=1)
     return (max(first, today) if last >= today else first), last

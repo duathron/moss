@@ -244,6 +244,8 @@ def test_p10_a_yes_after_six_reaches_the_other_at_once(due: str, clock: str) -> 
     assert place(due, due=due, yes=yes).followup == time.fromisoformat(clock)
     assert place(due, due=due, yes=yes, own_yes=True).followup is None
     assert place(due, due=due, yes=yes, responsible=False).followup is None
+    # a yes of the same day, before six: who said it keeps the message of that evening
+    assert place(due, due=due, yes=f"{due} 09:00", own_yes=True, can_wait=True).followup == EVENING
     assert place(d(due) + timedelta(days=1), due=due, yes=yes, own_yes=True).daily is True
 
 

@@ -110,6 +110,10 @@ def test_2_1_nothing_known_and_nothing_to_move(w: World) -> None:
     [
         ("land unter hier. ben daheim und zwei calls, schieb alles was nicht brennt", True, True),
         ("Landunter heute!", True, False),
+        ("land unter bei uns, total", True, False),
+        ("land unter, ben abholen", True, True),
+        ("land unter ist vorbei", False, False),
+        ("land unter war gestern", False, False),
         ("Land unter?", False, False),
         ("land unter was heißt das", False, False),
         ("hier ist land unter", False, False),

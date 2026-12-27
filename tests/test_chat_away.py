@@ -150,6 +150,7 @@ def test_2_7_the_days_are_read(w: World, text: str, first: str, last: str) -> No
         ("01-15", "bin di-do nächste woche in kassel", "01-19", "01-21"),
         ("01-15", "Ich bin nächste Woche Mittwoch weg", "01-20", "01-20"),
         ("01-15", "bin übernächste woche do bis mo in berlin", "01-28", "02-01"),
+        ("01-15", "bin nächste woche mo bis mo weg", "01-18", "01-25"),
         ("01-13", "bin diese woche di bis do in kassel", "01-13", "01-14"),  # it runs since yesterday
         ("01-17", "bin nächste woche di bis do in kassel", "01-19", "01-21"),  # a Sunday
         ("01-17", "bin diese woche di bis do in kassel", "01-19", "01-21"),

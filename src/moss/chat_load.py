@@ -34,7 +34,20 @@ CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
 REST_TEXT: Final = (
     "Den Rest deiner Nachricht habe ich nicht ausgewertet. Soll ich an etwas denken, schreib es bitte einzeln."
 )
-FEW_WORDS: Final = 3  # "Land unter hier", "Land unter bei uns heute"
+# "Land unter hier", "Land unter bei uns heute": nothing else is said, so nothing was left unread
+_FILLERS: Final = frozenset(
+    map(
+        chat_plans.key,
+        """hier heute jetzt gerade grad grade bei uns mir im moment total voll echt wirklich komplett absolut so mal
+        wieder schon leider mega ganz daheim zuhause zu hause ist und puh hilfe bitte""".split(),
+    )
+)
+# "Land unter vorbei", "Land unter war gestern"
+_IS_OVER: Final = re.compile(
+    r"\W*(?:(?:war|waren)\b|(?:(?:ist|jetzt|nun|endlich|schon|zum\s+gl(?:ü|ue)ck|gott\s+sei\s+dank)\s+)*"
+    r"(?:vorbei|vor(?:ü|ue)ber|(?:ü|ue)berstanden|geschafft|erledigt|rum|zu\s+ende|nicht\s+mehr)\b)",
+    re.IGNORECASE,
+)
 # not "Land unter was heißt das"
 _LAND_UNTER: Final = re.compile(
     r"land\s*unter\b(?!\W+(?:was|wie|wer|wann|wo|warum|wieso|welche[rs]?|kannst|hei(?:ß|ss)t|bedeutet)\b)(?P<rest>.*)",
@@ -53,7 +66,7 @@ def claim(
     """The answer to a message that begins with "Land unter" and asks nothing. None: not ours. What stands behind it
     never goes to Claude, and the reply says that it was not read."""
     m = _LAND_UNTER.match(text.strip())
-    if m is None or chat_plans._is_question(text):
+    if m is None or chat_plans._is_question(text) or _IS_OVER.match(m["rest"]):
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
@@ -89,7 +102,7 @@ def claim(
     if unread := briefing.calendar_text(conn, member_id, here):
         lines.append(unread)
     lines += overdue(late)
-    if len(chat_plans._words(m["rest"])) > FEW_WORDS:
+    if any(word not in _FILLERS for word in chat_plans._words(m["rest"])):
         lines.append(REST_TEXT)
     if moves:
         if not confirm.gather(conn, member_id, Gathered("later", tuple(moves)), now):

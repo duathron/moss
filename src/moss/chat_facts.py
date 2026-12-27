@@ -70,6 +70,16 @@ class Hint:
 
     text: str
     topic: Topic
+    part: Part | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Part:
+    """What was told of a supply so far: "6 Dosen" and "2", as they were written. None: moss has to ask, or knows it."""
+
+    thing: str
+    amount: str | None
+    use: str | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -1042,7 +1052,7 @@ _CADENCES: Final = tuple(
         + ")?",
         rf"(?:immer\s+)?jede[nr]?\s+(?:(?P<nth2>zweite|dritte|vierte|[234]\.)n?\s+)?(?P<day4>{_WEEKDAY})",
         rf"(?:immer\s+)?(?P<day5>{_WEEKDAY})s",
-        rf"immer\s+(?:am\s+)?(?P<day6>{_WEEKDAY})",
+        rf"immer\s+(?:am\s+(?P<day6>{_WEEKDAY})|(?P<day7>{_WEEKDAY})(?!\s*abend))",
         r"(?:jeden\s+monat|monatlich)(?:\s+am\s+(?P<of1>\d{1,2})\b\.?)?",
         r"(?:immer\s+)?(?:am|jeden)\s+(?P<of2>\d{1,2})\.\s+(?:im|jeden|des)\s+monats?",
         rf"alle\s+(?P<months>{_COUNT})\s+monate(?:\s+am\s+(?P<of3>\d{{1,2}})\b\.?)?",
@@ -1199,11 +1209,8 @@ def _title(before: str, after: str) -> str | None:
 def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | None:
     """ "Papiermüll alle 2 Wochen mittwochs ab 27.1., Meldung um 18 Uhr". With a `title` the text is only the rhythm."""
     rest = _IN_ONE_WORD.sub(_in_words, text)
-    is_evening = False
     if title is None:
         rest = _TELL_ME.sub("", rest)
-        is_evening = _IN_THE_EVENING.search(rest) is not None and _FETCHED.search(rest) is None
-        rest = _IN_THE_EVENING.sub(lambda m: m["day"] + ("s" if m["s"] or m["one"] == "abends" else ""), rest)
     start_text = report = None
     m = _FROM.search(rest)
     if m is not None:
@@ -1211,6 +1218,12 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
     m = _REPORT.search(rest)
     if m is not None:
         report, rest = m["at"], rest[: m.start()]
+    # only for what has to be put out: a course in the evening is told on the day before, like every rhythm
+    is_out = title is None and _PUT_OUT.search(_trim(_AT_THAT_TIME.sub("", rest))) is not None
+    is_fetched = _FETCHED.search(rest) is not None
+    is_evening = is_out and not is_fetched and _IN_THE_EVENING.search(rest) is not None
+    if is_out or (title is None and is_fetched):
+        rest = _IN_THE_EVENING.sub(lambda m: m["day"] + ("s" if m["s"] or m["one"] == "abends" else ""), rest)
     if is_evening and report is None and (m := _AT_THAT_TIME.search(rest)) is not None:  # "um 7" is 19:00 then
         report = f"{int(m['h']) + 12 * (int(m['h']) < 12)}{m['m'] or ''}"
         rest = rest[: m.start()] + rest[m.end() :]
@@ -1263,7 +1276,8 @@ def _rhythm(text: str, today: date, title: str | None = None) -> Found | Hint | 
         content = Rhythm(title, first, every, unit, MONTHLY_LEAD, at)
     if _is_quiet(content):
         since = f" ab {first:%d.%m.%Y}" if start is not None else ""
-        better = f"{title} {_cadence_text(content)}{since}, Meldung um {WEEKLY_AT.hour} Uhr"
+        out = " abend raus" if is_evening and every == 1 else ""
+        better = f"{title} {_cadence_text(content)}{out}{since}, Meldung um {WEEKLY_AT.hour} Uhr"
         return Hint(cli_text.QUIET_HINT.format(text=better), "paper")
     return Found((content,))
 
@@ -1401,7 +1415,7 @@ _CLAUSES: Final = re.compile(r"[.!;\n]+(?!\d)\s*|,(?!\d)\s*|\s+(?:und|aber)\s+|\
 _LOW: Final = re.compile(
     r"(?P<thing>.+?)\s+(?:wird|werden|ist|sind|geht|gehen)\s+"
     r"(?:(?:langsam|bald|fast|auch|schon|wieder|jetzt|gleich|so|echt|ziemlich|mal)\s+)*"
-    r"(?:knapp|alle|leer|aus|zu\s*ende|zur\s+neige)(?:\s+(?P<rest>.+))?",
+    r"(?P<how>knapp|alle|leer|aus|zu\s*ende|zur\s+neige)(?:\s+(?P<rest>.+))?",
     re.IGNORECASE,
 )
 _LEFT: Final = re.compile(
@@ -1419,7 +1433,24 @@ _USES: Final = _set(
     """frisst fressen braucht brauchen brauche trinkt trinken verbraucht verbrauchen nimmt nehmen isst essen geht gehen
     weg drauf wir ich sie er es davon"""
 )
-_ARTICLE: Final = re.compile(r"(?:das|die|der|den|unser[en]?|auch)\s+", re.IGNORECASE)
+_BARE_NUMBER: Final = re.compile(  # the whole answer to "Wie viel ist noch da?"
+    r"(?:(?:so|etwa|ca\.?|circa|ungef(?:ä|ae)hr|rund|nur|noch|genau|es\s+sind|wir\s+haben)\s+)*"
+    r"(?P<n>\d{1,5}(?:[.,]\d{1,2})?)(?:\s*(?P<u>[^\W\d_]+))??(?:\s+(?:da|(?:ü|ue)brig))?",
+    re.IGNORECASE,
+)
+_DOES_NOT_KNOW: Final = re.compile(
+    r"(?:(?:das\s+)?wei(?:ß|ss)\s+(?:ich\s+)?(?:(?:gerade|grad|auch|es)\s+)*nicht(?:\s+genau)?"
+    r"|keine\s+ahnung|kommt\s+drauf\s+an|(?:ganz\s+)?(?:unterschiedlich|verschieden))",
+    re.IGNORECASE,
+)
+_ARTICLE: Final = re.compile(r"\A(?:das|die|der|den|unser[en]?|auch)\s+", re.IGNORECASE)
+# what is done with things that are counted; the word list calls "Bohnen" and "Linsen" verbs too
+_CHORES: Final = tuple(
+    _set(
+        """packen kaufen holen bringen besorgen waschen spuelen streichen kleben fuellen tragen raeumen putzen trinken
+        essen backen leeren falten stellen machen schneiden"""
+    )
+)
 _NO_STOCK: Final = _set(  # it can run short, and nobody counts it
     "zeit geld budget platz akku batterie handy tank auto schlaf geduld kraft nerven urlaub schule film spiel"
 )
@@ -1440,7 +1471,9 @@ def _thing(raw: str) -> str | None:
     """What a supply is of, or None: a person, an animal or something nobody counts."""
     name = _label(_ARTICLE.sub("", _trim(raw), count=1))
     keys = [] if name is None else [_key(w) for w in name.split()]
-    return None if any(k in _NO_STOCK or _group(k) for k in keys) else name
+    if any(k in _NO_STOCK for k in keys) or (keys and _group(keys[-1])):  # "Kinder Shampoo" is no child
+        return None
+    return name
 
 
 def _running_low(text: str, today: date) -> Found | Hint | None:
@@ -1448,7 +1481,7 @@ def _running_low(text: str, today: date) -> Found | Hint | None:
     if "?" in text:
         return None
     thing = amount = use = None
-    is_low = False
+    is_low = is_gone = False
     clauses = [clause for clause in _CLAUSES.split(_trim(text)) if clause.strip()]
     while clauses:
         clause = clauses.pop(0).strip()
@@ -1456,17 +1489,14 @@ def _running_low(text: str, today: date) -> Found | Hint | None:
         if low is not None:
             if thing is not None or (thing := _thing(low["thing"])) is None:
                 return None
-            is_low = True
+            is_low, is_gone = True, low["how"].lower() == "alle"
             clauses[:0] = [low["rest"]] if low["rest"] else []
             continue
-        clause = _USE_BEHIND.sub(r"\1 am Tag", _COUNT_WORD.sub(_as_digits, clause))
-        per = _PER_DAY.search(clause)
-        if per is not None:
-            beside = [_key(w) for w in re.findall(r"\w+", clause[: per.start()] + clause[per.end() :])]
-            who = [k for k in beside if k not in _USES | _FILLERS]
-            if use is not None or len(who) > 2 or any(k in _NO_NAME for k in who) or (who and len(who) == len(beside)):
+        clause = _COUNT_WORD.sub(_as_digits, clause)
+        if (per_day := _use_per_day(clause)) is not None:
+            if use is not None:
                 return None
-            use = f"{per['n']} {per['u'] or ''}".strip()
+            use = per_day
             continue
         left = _LEFT.fullmatch(clause)
         if left is None or amount is not None:
@@ -1478,15 +1508,60 @@ def _running_low(text: str, today: date) -> Found | Hint | None:
             return None
         amount = f"{left['n']} {_shown_unit(unit) if unit else ''}".strip()
         is_low |= bool(left["only"] or left["only2"])
-        if named and not unit and use is None and not clauses:  # "nur noch 3 Tage Schule"
-            return None
-    if thing is None or (amount is None and use is None):
+        if named and use is None and not clauses:
+            if not unit:  # "nur noch 3 Tage Schule"
+                return None
+            if _key(named[-1]).endswith(_CHORES):  # "2 Kisten packen"
+                return None
+    if thing is None:
         return None
-    if amount is None:
-        return Hint(_HOW_MUCH_LEFT_TEXT.format(name=thing, per=f"{use} am Tag"), "food") if is_low else None
-    if use is None:
-        return Hint(cli_text.DAILY_USE_HINT.format(text=f"{thing}: {amount}"), "food") if is_low else None
+    if amount is None or use is None:
+        part = Part(thing, amount, use)
+        if amount is None and use is None:
+            return Hint(short_hint(thing, is_stored=False).text, "food", part) if is_gone else None
+        if amount is None:
+            text = _HOW_MUCH_LEFT_TEXT.format(name=thing, per=f"{use} am Tag")
+        else:
+            text = cli_text.DAILY_USE_HINT.format(text=f"{thing}: {amount}")
+        return Hint(text, "food", part) if is_low else None
     return _stock(f"{thing}: {amount}, {use} am Tag", today)
+
+
+def _use_per_day(clause: str) -> str | None:
+    """ "Krümel frisst 2 am Tag", "am Tag gehen 2 weg", or None: it says something else too."""
+    clause = _USE_BEHIND.sub(r"\1 am Tag", clause)
+    per = _PER_DAY.search(clause)
+    if per is None:
+        return None
+    beside = [_key(w) for w in re.findall(r"\w+", clause[: per.start()] + clause[per.end() :])]
+    who = [k for k in beside if k not in _USES | _FILLERS]
+    if len(who) > 2 or any(k in _NO_NAME for k in who) or (who and len(who) == len(beside)):
+        return None
+    return f"{per['n']} {per['u'] or ''}".strip()
+
+
+def completed(part: Part, answer: str, today: date) -> Found | None:
+    """The supply with the answer to the question of moss: "2 am Tag", or only "2"."""
+    if "?" in answer:
+        return None
+    said = _COUNT_WORD.sub(_as_digits, _trim(answer))
+    bare = _BARE_NUMBER.fullmatch(said)
+    number = None
+    if bare is not None and (bare["u"] is None or _key(bare["u"]) in _UNITS):
+        number = f"{bare['n']} {_shown_unit(bare['u']) if bare['u'] else ''}".strip()
+    amount, use = part.amount or number, part.use or _use_per_day(said) or number
+    if amount is None or use is None:
+        return None
+    found = _stock(f"{part.thing}: {amount}, {use} am Tag", today)
+    return found if isinstance(found, Found) else None
+
+
+def with_known_use(part: Part, stored: Stock, today: date) -> Found | None:
+    """The supply with the use per day that moss knows already. None: it is counted in something else."""
+    unit = stored.label.rpartition(" (")[2].removesuffix(")") if stored.label.endswith(")") else ""
+    amount = f"{part.amount} {unit}" if (part.amount or "").replace(",", "").replace(".", "").isdigit() else part.amount
+    found = _stock(f"{part.thing}: {amount}, {_shown_number(stored.per_day)} {unit} am Tag", today)
+    return found if isinstance(found, Found) and found.contents[0].label == stored.label else None
 
 
 def _as_digits(m: re.Match[str]) -> str:
@@ -1497,6 +1572,10 @@ def runs_short(text: str) -> str | None:
     """What a parent says is running out, whatever else stands in the message. None: nothing, or a question."""
     found = (_LOW.fullmatch(clause.strip()) for clause in ([] if "?" in text else _CLAUSES.split(_trim(text))))
     return next((name for m in found if m is not None and (name := _thing(m["thing"]))), None)
+
+
+def does_not_know(answer: str) -> bool:
+    return _DOES_NOT_KNOW.fullmatch(_trim(answer)) is not None
 
 
 def short_hint(name: str, *, is_stored: bool) -> Hint:

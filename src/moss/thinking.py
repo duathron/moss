@@ -989,7 +989,7 @@ def _with_room(
 ) -> list[date | None]:
     """The day of every step. A guessed one that should have been done before tomorrow gets a new day: in their order
     from tomorrow on, over a week at most and before the first step that still fits. If the plan is for tomorrow or for
-    today there is no room, and all of them are for today."""
+    today, or a named day is today, there is no room, and all of them are for today."""
     days = [target - raw["tag"] if isinstance(raw["tag"], timedelta) else raw["tag"] for raw in raws]
     late = {i for i, raw in enumerate(raws) if isinstance(raw["tag"], timedelta) and days[i] <= today}
     tomorrow = today + timedelta(days=1)
@@ -998,12 +998,13 @@ def _with_room(
     found = list(days)
     for shared in (True, False):  # apart: a gap between the shared steps would tell of a present
         seen = [i for i, mark in enumerate(marks) if mark is None or not shared]
-        fits = [day for i in seen if i not in late and (day := days[i]) is not None and day >= tomorrow]
-        room = (min([target, today + timedelta(days=8), *fits]) - tomorrow).days or 1
+        fits = [day for i in seen if i not in late and (day := days[i]) is not None and day >= today]
+        start = min([tomorrow, *fits])  # never behind what has to be done today
+        room = (min([target, today + timedelta(days=8), *fits]) - start).days or 1
         ours = [i for i in seen if i in late and (marks[i] is None) == shared]
         order = list(dict.fromkeys(_key_text(raws[i]["text"]) for i in sorted(ours, key=lambda i: days[i])))
         for i in ours:  # the same step twice stays one
-            found[i] = tomorrow + timedelta(days=order.index(_key_text(raws[i]["text"])) * room // len(order))
+            found[i] = start + timedelta(days=order.index(_key_text(raws[i]["text"])) * room // len(order))
     return found
 
 
@@ -1454,6 +1455,7 @@ Reason = Literal[
     "no_room",
     "health",
     "whom",  # a present or a birthday of a parent, and moss does not know who prepares it
+    "running",  # a running plan has its day and a word of it: probably the same, and only the parents know
 ]
 
 
@@ -3561,7 +3563,7 @@ def _is_running(event: Event, known: Mapping[int, Known], names: Sequence[Name])
         both = is_birthday(event.title) and is_birthday(f"{k.title} {k.occasion}")
         ours = _content_words(event.title, names, with_people=both)
         theirs = _content_words(f"{k.title} {k.occasion}", names, with_people=both)
-        if any(one.startswith(other) or other.startswith(one) for one in ours for other in theirs):
+        if ours & theirs:  # whole words: a car repair shop is not the car
             return True
     return False
 
@@ -3571,10 +3573,6 @@ def _is_there(
 ) -> bool:
     """Is it planned already, for those who would read the proposal? A private plan never silences a shared one."""
     readers: Sequence[Viewer] = _leftover(conn, pick, "unjudged", names).only_for or (memory.SHARED,)
-    if readers == (memory.SHARED,) and isinstance(pick, Event):
-        # only what both can read counts here: a private plan would show by the proposal that is missing
-        if _is_running(pick, views[memory.SHARED], names):
-            return True
     return all(_is_planned(pick, views[reader], names) for reader in readers)
 
 
@@ -3596,6 +3594,9 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
             rest.append(_leftover(conn, event, "health", names))
         elif not _key(event.title):  # nothing but a sign the store refuses: no plan could have this title
             rest.append(_leftover(conn, event, "unjudged", names))
+        # only what both can read counts here: a private plan would show by the proposal that is missing
+        elif gift_for([event.title], names) is None and _is_running(event, views[memory.SHARED], names):
+            rest.append(_leftover(conn, event, "running", names))
         else:
             events.append(event)
     room = MAX_EVENTS * MAX_BLOCKS

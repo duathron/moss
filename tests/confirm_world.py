@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from moss import chat_plans
+from moss import chat_family, chat_plans
 from moss.parse import Proposal
 from moss.scheduler import TZ
 from moss.store import open_store
@@ -28,6 +28,7 @@ class World:
     def __init__(self, tmp_path: Path, *, greeted: bool = True) -> None:
         chat_plans._states.clear()  # what moss knows only in memory belongs to one store
         chat_plans._newer.clear()
+        chat_family._halves.clear()
         d = tmp_path / "d"
         d.mkdir(mode=0o700, exist_ok=True)
         self.path = d / "m.db"

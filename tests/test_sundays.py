@@ -597,7 +597,7 @@ def test_an_answer_waits_a_week_for_the_other_parent(fresh: Callable[[], Home]) 
         assert {sundays.usually(home.conn, M1, found, day) for day in days} == {", meist du"}
 
 
-def test_begin_again_is_for_one_parent_alone(home: Home) -> None:
+def test_begin_again_is_for_one_parent_alone(home: Home, caplog: pytest.LogCaptureFixture) -> None:
     begin(home, "02-01", M1, M2)
     says(home, M1, shopping="me")
     says(home, M2, shopping="other")
@@ -611,6 +611,7 @@ def test_begin_again_is_for_one_parent_alone(home: Home) -> None:
     settling._put(home.conn, M1, "lead", home.now)  # still open while it begins again
     other = home.states(M2), home.begun(M2)
     assert home.say("Einspielen neu", "03-01 10:00") == sundays.AGAIN_TEXT  # a Monday
+    assert "KeyError" not in caplog.text
     assert (home.states(M2), home.begun(M2)) == other
     assert setting(home) == (1, None) and "shopping" not in home.states()
     assert home.conn.execute("SELECT count(*) FROM settling WHERE agreed_at IS NOT NULL").fetchone() == (2,)

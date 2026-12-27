@@ -8,20 +8,31 @@ It has a file of its own beside the database: not in the backup, not in the sche
 also holds who has switched it on, so without the file it is off. Each parent has numbers of their own: a gap would tell
 that the other one uses it too. Entries go after 7 days, reported ones 8 weeks after the report.
 
-Nothing here may cost an answer, and no log line carries a text: `before` and `note` never raise.
+Nothing here may cost an answer, and no log line carries a text: `before`, `note` and `claim` never raise.
 """
 
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import cache
 from typing import TYPE_CHECKING, Final, Literal, get_args
 
 from moss import (
     brain,
+    chat_ask,
+    chat_care,
+    chat_choice,
+    chat_dates,
+    chat_match,
+    chat_moved,
+    chat_next,
+    chat_over,
     chat_plans,
+    chat_wait,
+    cli_text,
     confirm,
     family,
     keep,
@@ -31,10 +42,11 @@ from moss import (
     privacy,
     protocol_file,
     receipt,
+    settling,
     store,
     thinking,
 )
-from moss.cli_text import CLAUDE_NOTICE, HELP_TEXT, NO_TEXT_TEXT, NO_TIME_TEXT
+from moss.cli_text import CLAUDE_NOTICE, HELP_TEXT, quote
 from moss.memory import Plan, Word
 from moss.scheduler import TZ
 from moss.visible import one_form
@@ -53,7 +65,8 @@ ON_TEXT: Final = (
     "Dein Protokoll ist an. Ich notiere jede Nachricht von dir mit Uhrzeit, ob ich sie verstanden habe und den Anfang "
     "meiner Antwort, 7 Tage lang. Namen ersetze ich. Gesundheit, Privates und Geschenke für einen von euch lasse ich "
     "aus.\n"
-    "Wer den Pi verwaltet, kann es technisch lesen. Umschriebene Gesundheit erkennt der Filter nicht immer.\n"
+    "Wer den Pi verwaltet, kann es technisch lesen. Umschriebene Gesundheit und Geschenke erkennt der "
+    "Filter nicht immer.\n"
     "Ansehen: Protokoll. Falsch verstanden: melden. Ausschalten und sofort löschen: Protokoll aus"
 )
 OFF_TEXT: Final = "Dein Protokoll ist aus. Einträge und Meldungen von dir sind gelöscht."
@@ -79,12 +92,160 @@ QUESTION_TEXT: Final = (
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
 NOT_REPORTED_TEXT: Final = "Gut, ich melde nichts."
+NO_YES_OR_NO_TEXT: Final = "Das war kein ja oder nein, also habe ich nichts gemeldet."
+ONCE_MORE_TEXT: Final = "Noch offen: Soll ich mir {thoughts} als Gedanken merken? Antworte ja oder nein."
+
+# ---- what moss says in fixed words -------------------------------------------------------------------------------
+
+# Not one that is about health, a present or something private: such an answer has to be recognised.
+_SPOKEN: Final = (
+    cli_text.HELP_TEXT,
+    cli_text.CLAUDE_NOTICE,
+    cli_text.FIRST_CONTACT_TEXT,
+    cli_text.WELCOME_TEXT,
+    cli_text.HELLO_TEXT,
+    cli_text.PAUSED_TEXT,
+    cli_text.PAUSE_NOTE,
+    cli_text.RESUMED_TEXT,
+    cli_text.NOT_PAUSED_TEXT,
+    cli_text.UNKNOWN_TEXT,
+    cli_text.NOT_YET_TEXT,
+    cli_text.HOUR_OR_HOUSE_TEXT,
+    cli_text.DOWN_TEXT,
+    cli_text.QUOTA_TEXT,
+    cli_text.DAMAGED_TEXT,
+    cli_text.ASK_TEXT,
+    cli_text.BACK_HINT,
+    cli_text.NOTHING_BACK_TEXT,
+    cli_text.NOT_BACK_TEXT,
+    cli_text.BEFORE_QUESTION_TEXT,
+    cli_text.CROSSED_QUESTION_TEXT,
+    cli_text.CROSSED_TEXT,
+    cli_text.STILL_ASKED_TEXT,
+    cli_text.ASKED_ABOVE_TEXT,
+    cli_text.UNSURE_FORGET_TEXT,
+    cli_text.BEFORE_ANSWER_TEXT,
+    cli_text.UNCLEAR_ALARM_TEXT,
+    cli_text.QUOTED_SEVERAL_TEXT,
+    cli_text.QUOTED_GONE_TEXT,
+    cli_text.DISCARDED_TEXT,
+    cli_text.EXPIRED_TEXT,
+    cli_text.PAST_TEXT,
+    cli_text.FAILED_TEXT,
+    cli_text.DROPPED_PREFIX,
+    cli_text.NO_TIME_TEXT,
+    cli_text.NO_TEXT_TEXT,
+    cli_text.FORGOTTEN_TEXT,
+    cli_text.NOT_OPEN_TEXT,
+    cli_text.UNSEEN_TEXT,
+    cli_text.ENTRY_PAST_TEXT,
+    cli_text.STEP_PAST_TEXT,
+    cli_text.ENTRY_FAILED_TEXT,
+    cli_text.ENTRY_EXPIRED_PREFIX,
+    cli_text.UNDONE_TEXTS,
+    cli_text.GATHERED_TEXT,
+    cli_text.LAPSED_TEXT,
+    cli_text.SNOOZE_UNCLEAR_TEXT,
+    cli_text.NOTHING_OPEN_TEXT,
+    cli_text.LATER_FAILED_TEXT,
+    cli_text.ANSWER_HINTS,
+    cli_text.SENTENCE_HINTS,
+    cli_text.FORGET_HINT,
+    cli_text.QUESTION_TEXTS,
+    cli_text.RETURN_TEXTS,
+    cli_text.LEFT_OUT_TEXTS,
+    cli_text.NO_QUESTION_TEXT,
+    cli_text.ENDED_TEXT,
+    cli_text.NOT_KEPT_TEXT,
+    cli_text.STOPPED_TEXT,
+    cli_text.RIGHT_TEXT,
+    cli_text.RULE_HINT_TEXT,
+    cli_text.HOW_TO_TELL_TEXT,
+    cli_text.NOTHING_KNOWN_TEXT,
+    cli_text.YES_NO_TEXT,
+    chat_ask.NOTHING_OPEN_TEXT,
+    chat_ask.NOTHING_OVERDUE_TEXT,
+    chat_ask.NO_MORE_TEXT,
+    chat_ask.NO_CALENDAR_TEXT,
+    chat_care.ASK_TEXT,
+    chat_care.WHEN_TEXT,
+    chat_care.WHO_TEXT,
+    chat_choice.WHICH_TEXT,
+    chat_choice.ONLY_ONE_TEXT,
+    chat_dates.CALENDAR_TEXT,
+    chat_match.ONLY_YES_TEXT,
+    chat_match.TOO_MANY_TEXT,
+    chat_match.NOT_READ_TEXT,
+    chat_moved.HOW_TEXT,
+    chat_next.WHICH_TEXT,
+    chat_over.KEEP_TEXT,
+    chat_over.OCCASION_TEXT,
+    chat_over.OCCASION_ALONE_TEXT,
+    chat_over.AGAIN_TEXT,
+    chat_plans.NOTHING_CHANGED,
+    chat_plans.SHOW_ALL,
+    chat_plans.NO_MATCH_TEXT,
+    chat_plans.NOT_ASSIGNED_TEXT,
+    chat_plans.UNSURE_TEXT,
+    chat_plans.WAITING,
+    chat_plans.CANNOT_THINK,
+    chat_wait.HOW_TEXT,
+    chat_wait.UNREAD_DAY_TEXT,
+    settling.FAMILY_TEXT,
+    settling.HEAD_TEXT,
+    settling.TIME_TEXT,
+    settling.COUNTS_TEXT,
+    settling.SKIPPED_TEXT,
+    settling.LATER_TEXT,
+)
+_SHOWN: Final = {HELP_TEXT: "(die Hilfe)", CLAUDE_NOTICE: ""}  # too long for an entry
+_SENTENCES: Final = re.compile(r"\n|(?<=[^\W\d][.?!])\s+")  # not behind the number in "am 5. Juli"
+
+
+def _texts_in(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from (text for one in value.values() for text in _texts_in(one))
+    elif isinstance(value, tuple):
+        yield from (text for one in value for text in _texts_in(one))
+
+
+@cache
+def _fixed() -> re.Pattern[str]:
+    """Every whole sentence without a gap out of these constants, the longest first. In front of them something in
+    quotes: that is never of moss, whatever stands in it."""
+    texts = [text.strip() for text in _texts_in(_SPOKEN)]
+    found = {one.strip() for text in texts for one in (text, *_SENTENCES.split(text)) if "{" not in one}
+    whole = {one for one in found if one.endswith("?") or (one.endswith((".", "!")) and " " in one)}
+    listed = "|".join(map(re.escape, sorted(whole, key=len, reverse=True)))
+    return re.compile(rf"„[^“]*“|(?<!\S)(?P<fixed>{listed})(?!\S)")
+
+
+def _parted(reply: str) -> list[tuple[str, bool]]:
+    """The answer in pieces: is this one a fixed sentence of moss? Such a sentence tells nothing, so it is neither
+    compared with what is private nor filtered."""
+    pieces, at = [], 0
+    for found in _fixed().finditer(reply):
+        if found["fixed"] is not None:
+            pieces += [(reply[at : found.start()], False), (found[0], True)]
+            at = found.end()
+    return [(text, is_fixed) for text, is_fixed in (*pieces, (reply[at:], False)) if text]
+
+
+def _own_words(reply: str) -> str:
+    """The answer without the fixed sentences."""
+    return "\n".join(text for text, is_fixed in _parted(reply) if not is_fixed)
+
+
 # ---- what must not stand in it -----------------------------------------------------------------------------------
 
 # Words with which moss or a parent says that something is for one person only.
 _FOR_ONE: Final = re.compile(
-    r"\b(?:privat|geheim|heimlich|ueberrasch|verrat)\w*|\bnur (?:fuer (?:mich|dich)|du|ich|dir|mir)\b"
+    r"\b(?:privat|geheim|heimlich|ueberrasch|verrat|vertraulich)\w*|\bnur (?:fuer (?:mich|dich)|du|ich|dir|mir)\b"
+    r"|\bbleib\w* (?:\w+ )?unter uns\b|\bunter uns (?:\w+ )?bleib"
 )
+_FOR_BOTH: Final = re.compile(r"\bfür euch(?: beide)?\b")  # so moss says that something is shared
 _HEAD: Final = re.compile(r"kopf\b")
 _THOUGHTS: Final = re.compile(r"\bgedanken?\b")
 _COUNTS: Final = re.compile(
@@ -102,13 +263,6 @@ _NO_TOPIC: Final = frozenset(
 )
 _LIST_LINES: Final = 3  # so many line breaks: a list, and what is private can be one of its lines
 _BESIDE: Final = timedelta(days=400)  # so far a parent asks for appointments
-
-# Fixed sentences of moss whose example the filter takes for a doctor or a present.
-_FIXED: Final = (
-    (CLAUDE_NOTICE, ""),
-    (HELP_TEXT, "(die Hilfe)"),
-    *((text, text.replace("an den Zahnarzt.", "an …")) for text in (NO_TIME_TEXT, NO_TEXT_TEXT)),
-)
 
 
 @dataclass(frozen=True, repr=False)
@@ -160,24 +314,40 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
     )
 
 
-def _tells(text: str, private: Iterable[str], people: frozenset[str]) -> bool:
-    """Does this text name one of these things? One word in common is enough: when in doubt it is left out."""
+class _Topics:
+    """Things of which a text may tell nothing. One word in common is enough: when in doubt it is left out. Words are
+    alike as in `chat_plans._alike`, but looked up: every message goes through all entries."""
 
-    def words_of(one: str) -> str:
-        return " ".join(word for word in chat_plans._words(one) if word not in people)
+    def __init__(self, things: Iterable[str], people: frozenset[str]) -> None:
+        self._people = people
+        self._whole = {words for words in map(self._words, things) if words}
+        self._stems = {stem for words in self._whole for stem in self._stems_of(words)}
+        self._parts = {part for stem in self._stems for part in self._ends(stem)}
 
-    def stems(words: str) -> list[str]:
+    def _words(self, text: str) -> str:
+        return " ".join(word for word in chat_plans._words(text) if word not in self._people)
+
+    @staticmethod
+    def _stems_of(words: str) -> list[str]:
         found = chat_plans._stems(words)
         return [stem for stem in found if len(stem) > 2 and stem not in chat_plans._COMMON and stem not in _NO_TOPIC]
 
-    whole = words_of(text)
-    said = stems(whole)
-    for words in map(words_of, private):
-        if words and re.search(rf"\b{re.escape(words)}\b", whole):
+    @staticmethod
+    def _ends(stem: str) -> set[str]:
+        return {part for n in range(4, len(stem)) for part in (stem[:n], stem[-n:])}
+
+    def are_in(self, text: str) -> bool:
+        said = self._words(text)
+        if any(words in said and re.search(rf"\b{re.escape(words)}\b", said) for words in self._whole):
             return True
-        if any(chat_plans._alike(a, b) for a in stems(words) for b in said):
-            return True
-    return False
+        stems = self._stems_of(said)
+        return any(
+            stem in self._stems or stem in self._parts or not self._stems.isdisjoint(self._ends(stem)) for stem in stems
+        )
+
+
+def _tells(text: str, things: Iterable[str], people: frozenset[str]) -> bool:
+    return _Topics(things, people).are_in(text)
 
 
 # What the messages of the last day were about that were left out for their own words. Only in memory: the next one is
@@ -211,22 +381,35 @@ class Heard:
     empties_head: bool
 
 
+def _begins_with(text: str, words: Iterable[str]) -> bool:
+    """Does a word of the text begin with one of these? "Ute" is not in "heute"."""
+    return any(re.search(rf"(?<!\w){re.escape(word)}", text) for word in words)
+
+
+def _in_place(text: str, filtered: str) -> str:
+    """The filter takes the space around a piece away."""
+    begin = text[: len(text) - len(text.lstrip())]
+    return f"{begin}{filtered.strip()}{text[len(text.rstrip()) :]}" if text.strip() else text
+
+
 def _filtered(
     conn: sqlite3.Connection, member_id: int, now: int, heard: Heard, was: Private, after: Private
 ) -> tuple[str, str] | None:
     """The message and the answer as they may stand in the file. None: it is left out."""
-    reply = heard.reply
-    for fixed, instead in _FIXED:
-        reply = reply.replace(fixed, instead)
-    texts = (heard.text, reply)
     if heard.empties_head or was.kept != after.kept or len(heard.text) > brain.MAX_INPUT_CHARS:
         return None
-    both = "\n".join(texts)
-    folded = [" ".join(chat_plans._words(text)) for text in texts]
+    pieces = _parted(heard.reply)
+    reply = "".join(_SHOWN.get(text, text) for text, _ in pieces)
+    rest = "\n".join(text for text, is_fixed in pieces if not is_fixed)
+    both = f"{heard.text}\n{rest}"
+    folded = [" ".join(chat_plans._words(text)) for text in (heard.text, reply)]
     names, plain_words = family.for_filter(conn, member_id)
+    reader = thinking.Reader(names)
     is_for_one = [
-        _FOR_ONE.search(words) or thinking.gift_for([text], names) is not None
-        for words, text in zip(folded, texts, strict=True)
+        _FOR_ONE.search(words)
+        or thinking.gift_for([text], names) is not None
+        or reader.read(text).receivers()  # "für Jonas" can be a present without the word
+        for words, text in zip(folded, (heard.text, _FOR_BOTH.sub("", rest)), strict=True)
     ]
     if is_for_one[0] or _HEAD.match(folded[0]) or privacy.is_health(heard.text, names):
         _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
@@ -238,7 +421,7 @@ def _filtered(
         return None
     if not heard.is_unread and _THOUGHTS.search(folded[1]):
         return None
-    if _tells(both, was.kept, people) or any(word in leakcheck.fold(both) for word in after.hidden):
+    if _tells(both, was.kept, people) or _begins_with(leakcheck.fold(both), after.hidden):
         return None
     if not heard.is_unread and _tells(both, after.gathered, people):
         return None
@@ -246,7 +429,10 @@ def _filtered(
         return None
     sent = privacy.outgoing(
         "verstehen",
-        [privacy.Piece(text=text, private=False, health=False, creator=0) for text in texts],
+        [
+            privacy.Piece(text=text, private=False, health=False, creator=0)
+            for text in (heard.text, rest, *(text for text, is_fixed in pieces if not is_fixed))
+        ],
         names=names,
         plain_words=plain_words,
         asked_by=None,
@@ -255,7 +441,9 @@ def _filtered(
     )
     if isinstance(sent, privacy.NotSent):
         return None
-    message, answer = sent.texts
+    message, _, *filtered = sent.texts
+    parts = iter(filtered)
+    answer = "".join(_SHOWN.get(text, text) if is_fixed else _in_place(text, next(parts)) for text, is_fixed in pieces)
     return protocol_file.cut(message, MAX_TEXT), protocol_file.cut(answer, MAX_REPLY)
 
 
@@ -282,32 +470,44 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
         return
     try:
         after = _private(conn, member_id, datetime.fromtimestamp(now, TZ).date())
+        # forgotten just now: the next message can name it once more
+        _left_out.setdefault(member_id, []).extend((now, thing) for thing in was.kept - after.kept)
         try:
             texts = _filtered(conn, member_id, now, heard, was, after)
         except ValueError:  # the names of the family cannot be read
             texts = None
         message, reply = texts or (None, None)
         by = "" if texts is None else heard.by or "crossed"
-        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
-            if new := after.kept - was.kept:
-                _take_out(file, member_id, new, after.people)
+        path = protocol_file.path_beside(conn)
+        with protocol_file.opened(path) as file:
+            _take_out(file, (str(path), member_id), after)
             file.execute(
                 "INSERT INTO note (member_id, number, at, by, asked, text, reply) "
                 "SELECT ?1, (SELECT ifnull(max(number), 0) + 1 FROM note WHERE member_id = ?1), ?2, ?3, ?4, ?5, ?6 "
                 "WHERE EXISTS (SELECT 1 FROM taking_part WHERE member_id = ?1)",
                 (member_id, now - now % 60, by, texts is not None and heard.asked, message, reply),
             )
+        _compared[str(path), member_id] = after
     except protocol_file.Missing:
         return
     except Exception as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
 
 
-def _take_out(file: sqlite3.Connection, member_id: int, new: frozenset[str], people: frozenset[str]) -> None:
-    """Something private is new, perhaps out of a message that nobody had understood: the entries that tell of it go.
-    Not a reported one: the parent has read exactly that text and has said yes."""
-    for entry in protocol_file.entries(file, member_id):
-        if entry.reported_at is None and _tells(f"{entry.text or ''}\n{entry.reply or ''}", new, people):
+# What the entries of a parent have been compared with, per file. Only in memory: after a restart once with everything.
+_compared: dict[tuple[str, int], Private] = {}
+
+
+def _take_out(file: sqlite3.Connection, key: tuple[str, int], after: Private) -> None:
+    """Something has become private later, out of a message that nobody had understood or in the calendar: the entries
+    that tell of it go. Not a reported one: the parent has read exactly that text and has said yes."""
+    before, member_id = _compared.get(key), key[1]
+    new = after.kept if before is None or before.people != after.people else after.kept - before.kept
+    topics = _Topics(new, after.people)
+    for entry in protocol_file.entries(file, member_id) if new else ():
+        if entry.reported_at is not None or entry.is_left_out:
+            continue
+        if topics.are_in(f"{entry.text}\n{_own_words(entry.reply or '')}"):
             file.execute(
                 "UPDATE note SET by = '', asked = 0, text = NULL, reply = NULL WHERE member_id = ? AND number = ?",
                 (member_id, entry.number),
@@ -332,8 +532,30 @@ class Reply:
     said: receipt.LastText
 
 
-def claim(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Reply | None:
-    """`Protokoll`, `Protokoll an`, `Protokoll aus`, `melden` and `melden 3`. None: it is something else."""
+# Thoughts moss had offered to keep when `melden` came. Only in memory, like the question about the report.
+_waiting: dict[int, tuple[str, ...]] = {}
+
+
+def claim(
+    conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None, thoughts: tuple[str, ...]
+) -> Reply | None:
+    """`Protokoll`, `Protokoll an`, `Protokoll aus`, `melden` and `melden 3`. None: it is something else. `thoughts`:
+    this message has passed over the offer to keep them; `ask_again` brings it back."""
+    reply = _claimed(conn, member_id, typed, now)
+    if reply is not None and (thoughts or not has_asked(conn, member_id, now, knew)):
+        _waiting[member_id] = thoughts
+    return reply
+
+
+def ask_again(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """The offer to keep these thoughts once more, now as the last question of moss."""
+    thoughts = _waiting.pop(member_id, ())
+    if not thoughts or not confirm.gather(conn, member_id, memory.Gathered("thoughts", thoughts), now):
+        return None
+    return ONCE_MORE_TEXT.format(thoughts=", ".join(map(quote, thoughts)))
+
+
+def _claimed(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Reply | None:
     said = " ".join(w for w in chat_plans._words(one_form(typed)) if w not in chat_plans._PARTICLES)
     switch, report = _SWITCH.fullmatch(said), _REPORT.fullmatch(said)
     info = receipt.LastText("info", now)
@@ -342,10 +564,15 @@ def claim(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Rep
     if switch is None and report is None and _SHOW.fullmatch(said) is None:
         return None
     try:
-        entries = _own(conn, member_id, now)
-    except (sqlite3.Error, store.StoreError) as exc:
+        return _shown(conn, member_id, report, now)
+    except Exception as exc:  # also for a value in the file that no version of moss has written
         log.warning("protocol not read: %s", type(exc).__name__)
         return Reply(UNREADABLE_TEXT, info)
+
+
+def _shown(conn: sqlite3.Connection, member_id: int, report: re.Match[str] | None, now: int) -> Reply:
+    """The last entries, or with `report` the one that can be reported."""
+    entries, info = _own(conn, member_id, now), receipt.LastText("info", now)
     if entries is None:
         return Reply(IS_OFF_TEXT if report is None else REPORT_OFF_TEXT, info)
     if not entries:
@@ -392,6 +619,7 @@ def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> R
                 for table in ("taking_part", "note"):
                     file.execute(f"DELETE FROM {table} WHERE member_id = ?", (member_id,))  # noqa: S608
                 _left_out.pop(member_id, None)
+        memory.end_undo(conn, member_id)  # `zurück` must not take back what was before
     except protocol_file.Missing:
         pass
     except (sqlite3.Error, store.StoreError) as exc:
@@ -401,25 +629,42 @@ def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> R
     return Reply(ON_TEXT if on else OFF_TEXT, back)
 
 
-def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> Reply | None:
-    """The yes or no to "Soll ich Nummer 3 melden?". Only if that is the last thing moss has written that its writer
-    could know: so it means nothing else, and a yes to anything else reports nothing."""
-    said = confirm.read_answer(typed)
-    if said is None:
-        return None
+def _asked_about(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> int | None:
+    """The number in "Soll ich Nummer 3 melden?", if that is the last thing moss has written that its writer could
+    know."""
     last = receipt.last_text(conn, member_id, now, knew)
     if last is None or last.about != "report" or not 0 <= now - last.at <= confirm.TTL_SECONDS:
         return None
+    return last.number
+
+
+def has_asked(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
+    return _asked_about(conn, member_id, now, knew) is not None
+
+
+def answer(
+    conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None, *, is_later: bool
+) -> Reply | None:
+    """The yes or no to "Soll ich Nummer 3 melden?", also as `ja 3`; with another number it is about something else. A
+    yes to anything else reports nothing. `is_later`: `später` is no answer to it and postpones nothing."""
+    said, numbered = confirm.read_answer(typed), confirm._NUMBERED.fullmatch(typed.strip())
+    if said is None and numbered is None and not is_later:
+        return None
+    number = _asked_about(conn, member_id, now, knew)
+    if number is None or (numbered is not None and int(numbered[2]) != number):
+        return None
     info = receipt.LastText("info", now)
-    if not said.yes:
+    if is_later:
+        return Reply(NO_YES_OR_NO_TEXT, info)
+    if not (numbered[1] in confirm.YES if numbered is not None else said is not None and said.yes):
         return Reply(NOT_REPORTED_TEXT, info)
     try:
         with protocol_file.opened(protocol_file.path_beside(conn)) as file:
             changed = file.execute(
                 "UPDATE note SET reported_at = ? WHERE member_id = ? AND number = ? AND text IS NOT NULL",
-                (now, member_id, last.number),
+                (now, member_id, number),
             ).rowcount
     except (protocol_file.Missing, sqlite3.Error, store.StoreError) as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
         return Reply(FAILED_TEXT, info)
-    return Reply((REPORTED_TEXT if changed else NO_ENTRY_TEXT).format(n=last.number), info)
+    return Reply((REPORTED_TEXT if changed else NO_ENTRY_TEXT).format(n=number), info)

@@ -469,9 +469,9 @@ def _new_text(
         text = _with_time(conn, member_id, text, now, turn.knew)
     command, later = state.command(text), snooze(text, now)
     dropped = answered.outcome == "dropped"
-    if (about := protocol.claim(conn, member_id, typed, now_ts)) is not None:
-        turn.said, turn.is_protocol = about.said, True
-        return about.text, None, True
+    thoughts = turn.was.thoughts if answered.lost == "thoughts" else ()
+    if (about := protocol.claim(conn, member_id, typed, now_ts, turn.knew, thoughts)) is not None:
+        return _protocol_text(conn, member_id, about, now_ts, turn), None, True
     if command == "pause":
         return PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts))), None, False
     if command == "weiter":
@@ -666,6 +666,18 @@ def _write_down(
     return None
 
 
+def _protocol_text(conn: sqlite3.Connection, member_id: int, about: protocol.Reply, now: int, turn: _Turn) -> str:
+    """The answer about the protocol. Below it an offer it has passed over, unless it asks something itself."""
+    turn.said, turn.is_protocol = about.said, True
+    if about.said.about == "report":
+        return about.text
+    again = _safely(conn, member_id, partial(protocol.ask_again, conn, member_id, now), None)
+    if again is None:
+        return about.text
+    turn.said = receipt.LastText("question", now, about="?")
+    return f"{about.text}\n{again}"
+
+
 def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> bool:
     """Does this reply want an answer? Then no other question is the last one of moss."""
     choice = confirm.asked_choice(conn, member_id)
@@ -698,9 +710,9 @@ def respond(
     now_ts = int(now.timestamp())
     was_offered = receipt.has_offered_to_keep(member_id)
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
-        if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew)) is not None:
-            turn.said, turn.is_protocol = about.said, True
-            return [Outbound(msg.sender, about.text)]
+        is_later = snooze(one_form(msg.text), now) is not None
+        if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew, is_later=is_later)) is not None:
+            return [Outbound(msg.sender, _protocol_text(conn, member_id, about, now_ts, turn))]
         if (
             knew is not None
             and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None

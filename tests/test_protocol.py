@@ -20,9 +20,10 @@ from memory_world import person, plan, step
 from test_agenda import add, at, d
 from test_settling import Home
 
-from moss import admin, backup, cli_text, late, memory, protocol, protocol_file, receipt
+from moss import admin, backup, cli_text, confirm, keep, late, memory, protocol, protocol_file, receipt
 from moss.brain import Reading
 from moss.claude import Failed
+from moss.memory import Gathered
 
 DAY = 86400
 
@@ -77,7 +78,8 @@ def on(desk: Desk) -> Desk:
 
 def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) -> None:
     desk.say("Quark und Pfannkuchen")
-    assert desk.say("Protokoll").endswith(protocol.IS_OFF_TEXT) and desk.say("melden") == protocol.REPORT_OFF_TEXT
+    assert desk.say("Protokoll").startswith(protocol.IS_OFF_TEXT)
+    assert desk.say("melden").startswith(protocol.REPORT_OFF_TEXT) and desk.say("nein")
     assert desk.say("Protokoll aus") == protocol.OFF_TEXT and not desk.path.exists()
     said = desk.say("protokoll an, bitte!")
     for word in (
@@ -86,7 +88,7 @@ def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) 
         "7 Tage",
         "Gesundheit, Privates und Geschenke",
         "technisch lesen",
-        "umschrieben",
+        "Umschriebene Gesundheit und Geschenke",
     ):
         assert word.casefold() in said.casefold()
     assert desk.path.stat().st_mode & 0o777 == 0o600
@@ -99,8 +101,12 @@ def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) 
     desk.say("Protokoll an", member=M2)
     desk.say("Erinnere mich morgen um 9 an das Paket", member=M2)
     assert "Nummer 1," in desk.say("Protokoll", member=M2) and "Post" not in desk.say("Protokoll", member=M2)
+    number = add(desk.w, plan("Sommerfest", steps=(step("Girlande suchen"), step("Salat machen"))))
+    for n, command, back in ((1, "Protokoll an", "Protokoll aus"), (2, "Protokoll aus", "Protokoll an")):
+        assert "Erledigt" in desk.say(f"erledigt {number + n}")
+        desk.say(command)
+        assert desk.say("zurück").endswith(f"so: {back}")  # not the step from before
     desk.say("Protokoll an")
-    assert "Protokoll aus" in desk.say("zurück")
     path = desk.path
     path.rename(path.with_name("weg"))
     assert desk.say("Protokoll").endswith(protocol.IS_OFF_TEXT)  # who has it on stands only there
@@ -211,6 +217,7 @@ def test_a_name_that_only_the_other_parent_has_given_leaves_no_placeholder(on: D
     assert number is not None
     memory.reject(on.conn, M2, number, on.now)
     assert on.noted(text) == LEFT_OUT
+    assert on.noted("Erinnere mich morgen um 9 an die Kinderlaterne")[2] is not None  # not inside a word
 
 
 def test_after_seven_days_it_is_gone_also_if_nobody_writes(on: Desk) -> None:
@@ -252,6 +259,9 @@ def test_only_a_yes_to_this_very_question_reports(on: Desk) -> None:
         return protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC)).count("Nachricht:")
 
     ask = "Erinnere mich morgen um 9 an das Paket"
+    on.say("Protokoll an", member=M2)
+    on.say("Erinnere mich morgen um 9 an die Post", member=M2)  # number 1 of the other parent
+    on.say("nein", member=M2)
     on.say(ask)
     # the open question about the reminder is over, and the yes does not save it
     shown = on.say("melden")
@@ -271,7 +281,7 @@ def test_only_a_yes_to_this_very_question_reports(on: Desk) -> None:
     assert reported() == 1 and len(on.w.reminders()) == 1
     # moss has written by itself in between, or has started anew, or the yes was written before the question
     on.say("melden 2")
-    receipt.note_text(M1, receipt.LastText("daily", on.now + 1))
+    receipt.note_text(M1, receipt.LastText("daily", on.now + 1, 2))  # also with a number
     on.now += 2
     on.say("ja")
     on.say("melden 2")
@@ -327,9 +337,10 @@ def test_a_fault_costs_no_answer_and_logs_no_text(
     def broken(*_: object, **__: object) -> None:
         raise RuntimeError(f"Fehler bei {ask}")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(protocol.thinking, "gift_for", broken)
-        assert on.say(ask).endswith(good)
+    for place, name in ((protocol.thinking, "gift_for"), (protocol, "_private")):
+        with monkeypatch.context() as patch:
+            patch.setattr(place, name, broken)
+            assert on.say(ask).endswith(good)
     on.path.write_bytes(b"Girlande" * 999)
     assert on.say(ask).endswith(good)
     on.round.run(on.now)  # nobody could delete anything in it any more
@@ -371,3 +382,145 @@ def test_only_the_commands_are_taken(on: Desk) -> None:
         assert "Soll ich Nummer 4 melden?" in on.say(text), text
     assert on.say("Hilfe").endswith(cli_text.HELP_TEXT) and "Protokoll an" in cli_text.HELP_TEXT
     assert on.say("Protokoll löschen") == protocol.OFF_TEXT
+
+
+def appointment(on: Desk, title: str, day: str = "2027-03-20") -> None:
+    """In the own calendar of Anna."""
+    on.conn.execute(
+        "INSERT OR IGNORE INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'own', ?, ?)", (M1, on.now)
+    )
+    on.conn.execute("INSERT INTO appointment (calendar_id, day, at, title) VALUES (1, ?, '10:00', ?)", (day, title))
+
+
+def waiting(on: Desk, text: str) -> None:
+    """A reminder of Anna that comes in nine days."""
+    put_row(on.conn, 99, None, text=text)
+    on.conn.execute("UPDATE reminder SET due_at = ? WHERE id = 99", (on.now + 9 * DAY,))
+
+
+def test_a_present_without_a_word_for_it(on: Desk) -> None:
+    for text in ("die Armbanduhr für Jonas zum Geburtstag", "Konzertkarten für Papa", "die Karten für Mika und Jonas"):
+        assert on.noted(f"Erinnere mich morgen um 9 an {text}") == LEFT_OUT, text
+    assert on.noted("Erinnere mich morgen um 9 an die Armbanduhr") == LEFT_OUT
+    # only the answer tells it
+    waiting(on, "Blumen für Jonas")
+    assert "Blumen" in on.say("Was weißt du über Erinnerungen?") and on.notes()[-1] == LEFT_OUT
+    # what moss offers to both parents is no present
+    assert "für euch beide" in on.noted("plane Sommerfest am 5. Juli")[3]
+
+
+def test_a_private_word_in_a_sentence_of_moss_locks_nothing(on: Desk) -> None:
+    for title in ("Nachhilfe", "Übersicht Finanzen", "Antwort Vermieter", "Sprechstunde", "Merkblatt Steuer"):
+        appointment(on, title)
+    for text in (
+        "Mika braucht irgendwas mit Turnschuhen glaub ich",
+        "Der Bus kommt jetzt 10 Minuten früher",
+        "Die Regenjacke muss ich noch umtauschen",
+        "Wer bringt morgen Mika?",
+    ):
+        noted = on.noted(text)
+        assert noted[0] == "nobody" and cli_text.UNKNOWN_TEXT in noted[3], text
+    assert on.noted("Erinnere mich morgen um 9 an das Paket")[3].endswith("Richtig? Antworte ja oder nein.")
+    # the word of the parent counts, and so does what moss quotes
+    assert on.noted("Erinnere mich morgen um 9 an die Nachhilfe") == LEFT_OUT
+    protocol._left_out.clear()
+    waiting(on, "Schreibe Hilfe für eine Übersicht.")
+    assert "Schreibe Hilfe" in on.say("Was weißt du über Erinnerungen?") and on.notes()[-1] == LEFT_OUT
+
+
+def test_an_answer_with_the_number_and_a_later_mean_the_report(on: Desk) -> None:
+    def ask(word: str) -> str:
+        on.now += 3600
+        on.say("Wer bringt morgen Mika?")
+        number = len(on.notes())
+        assert f"Soll ich Nummer {number} melden?" in on.say("melden")
+        return on.say(word.format(n=number, other=number + 1)).replace(f"Nummer {number}", "Nummer N")
+
+    put_row(on.conn, 99, on.now + 3000, text="die Mülltonne")
+    assert ask("später") == protocol.NO_YES_OR_NO_TEXT and on.conn.execute("SELECT * FROM receipt").fetchall() == []
+    assert ask("nein {n}") == protocol.NOT_REPORTED_TEXT
+    assert ask("ja {n}") == protocol.REPORTED_TEXT.format(n="N")
+    assert ask("ja {other}") == cli_text.NOT_OPEN_TEXT
+
+
+def test_the_offer_to_keep_a_thought_comes_back(on: Desk) -> None:
+    odd = "Irgendwas mit dem Keller und dem Regal"
+    once_more = protocol.ONCE_MORE_TEXT.format(thoughts=f"„{odd}“")
+    for word, said in (
+        ("nein", protocol.NOT_REPORTED_TEXT),
+        ("später", protocol.NO_YES_OR_NO_TEXT),
+        ("ja", protocol.REPORTED_TEXT.format(n=3)),
+    ):
+        assert "als Gedanken merken?" in on.say(odd)
+        for command in ("melden", "melden 1", "melden"):  # looked at another one in between
+            assert "Soll ich Nummer" in on.say(command)
+        assert on.say(word) == f"{said}\n{once_more}"
+        assert keep.thoughts(on.conn, M1) == ()
+    on.say("ja")
+    assert [one.text for one in keep.thoughts(on.conn, M1)] == [odd]
+    assert on.say("melden 3") == protocol.ALREADY_TEXT.format(n=3)  # an old offer does not come up again
+
+
+def test_what_was_forgotten_or_becomes_private_later(on: Desk) -> None:
+    secret = add(on.w, plan("Segelkurs", steps=(step("Segelschuhe bestellen"),)), private=True)
+    on.say(f"Vergiss {secret}")
+    assert "ergessen" in on.say("ja")
+    assert on.noted("Erinnere mich morgen um 9 an die Segelschuhe") == LEFT_OUT
+    for text in ("das ist vertraulich", "das bleibt unter uns"):
+        assert on.noted(f"Erinnere mich morgen um 9 an die Bohrmaschine, {text}") == LEFT_OUT
+        protocol._left_out.clear()
+    for thing in ("Töpfern", "Paket"):
+        on.say(f"Erinnere mich morgen um 9 an das {thing}")
+    on.say("melden")
+    on.say("ja")
+    on.say("Wer bringt morgen Mika?")
+    assert "Töpfern" in on.bytes
+    appointment(on, "Nachhilfe")  # moss offers help in its answer, that is no reason
+    appointment(on, "Töpfern")
+    appointment(on, "Paket")
+    on.say("Danke")
+    assert on.notes()[-2][2] == "Wer bringt morgen KIND_1?"
+    assert "Töpfern" not in on.bytes and "Paket" in on.bytes  # reported: the parent has said yes to exactly that
+
+
+def test_the_file_after_a_wrong_clock_a_wrong_value_and_a_wrong_hand(on: Desk) -> None:
+    on.say("Erinnere mich morgen um 9 an die Girlande")
+    on.say("melden")
+    on.say("ja")
+    on.round.run(on.now - DAY + 60)
+    device = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now - 60, UTC))
+    assert "Girlande" in on.bytes and "Girlande" in device
+
+    def change(statement: str) -> None:
+        with sqlite3.connect(on.path) as file:
+            file.execute(statement)
+        file.close()
+
+    change("UPDATE note SET by = 'x'")
+    assert "unbekannt" in on.say("Protokoll")
+    change("UPDATE note SET at = 99999999999999999")
+    assert on.say("Protokoll") == protocol.UNREADABLE_TEXT
+    on.path.chmod(0o640)
+    on.round.run(on.now)
+    assert on.path.stat().st_mode & 0o777 == 0o600 and "Girlande" in on.bytes
+    change("CREATE TABLE more (x)")
+    on.round.run(on.now)
+    assert on.path.read_bytes() == b"" and on.say("Protokoll") == protocol.IS_OFF_TEXT
+
+
+def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
+    def entry(text: str, reply: str, is_unread: bool = False) -> tuple[Any, ...]:
+        was = protocol.before(on.conn, M1, on.now)
+        protocol.note(on.conn, M1, on.now, was, protocol.Heard(text, reply, "code", False, is_unread, False))
+        return on.notes()[-1]
+
+    listed, counted, asked = "Kuchen\nSalat\nLampions\nBecher", "Zu 3 Vorhaben steht etwas da.", "Wo ist der Schimmel?"
+    assert LEFT_OUT not in (entry("Was fehlt?", listed), entry("Was fehlt?", counted), entry(asked, "Nichts."))
+    confirm.gather(on.conn, M1, Gathered("thoughts", ("Schimmel im Keller",)), on.now)
+    assert entry(asked, "Nichts.") == LEFT_OUT != entry(asked, "Nichts.", is_unread=True)
+    secret = add(on.w, plan("Segelkurs", steps=(step("Boot putzen"),)), private=True)
+    assert entry("Was fehlt?", listed) == entry("Was fehlt?", counted) == LEFT_OUT != entry("Was fehlt?", "Nichts.")
+    assert "Neopren" in entry("Das Neopren", "Nichts.")[2]
+    word = memory.Word("Neopren", source_entry=secret)
+    assert memory.propose(on.conn, word, created_by=M1, private=True, health=False, now=on.now) is not None
+    assert entry("Das Neopren", "Nichts.") == LEFT_OUT

@@ -7,6 +7,7 @@ those modules leaves byte code behind, which a start with Claude must not find (
 import logging
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ _BY_TEXTS: Final[dict[By, str]] = {
     "crossed": "nicht aufgenommen, hat sich mit einer Nachricht von moss überschnitten",
 }
 _ASKED: Final = "nachgefragt"
+_CLOCK_SECONDS: Final = 86400  # so far a clock may be behind without costing a report
 
 _SCHEMA: Final = (
     "CREATE TABLE IF NOT EXISTS taking_part (member_id INTEGER PRIMARY KEY) STRICT",
@@ -97,25 +99,48 @@ def delete_old(file: sqlite3.Connection, now: int) -> None:
     """Also what lies in the future: the clock was wrong, and it would stay too long."""
     file.execute(
         "DELETE FROM note WHERE reported_at IS NULL AND at NOT BETWEEN :now - :kept AND :now "
-        "OR reported_at NOT BETWEEN :now - :reported AND :now",
-        {"now": now, "kept": KEPT_SECONDS, "reported": REPORTED_SECONDS},
+        "OR reported_at NOT BETWEEN :now - :reported AND :now + :clock",
+        {"now": now, "kept": KEPT_SECONDS, "reported": REPORTED_SECONDS, "clock": _CLOCK_SECONDS},
     )
 
 
 def forget_old(conn: sqlite3.Connection, now: int) -> None:
-    """In every round of moss, also when nobody writes. A damaged file is emptied: nobody can read it, and nothing in it
-    would ever be deleted."""
+    """In every round of moss, also when nobody writes. A file that is damaged or has other tables is emptied: nobody
+    can read it, and nothing in it would ever be deleted. For the same reason too open rights are set back."""
     path = path_beside(conn)
+    _shut(path)
     try:
         with opened(path) as file:
-            delete_old(file, now)
+            is_ours = _is_ours(file)
+            if is_ours:
+                delete_old(file, now)
     except Missing:
         return
     except sqlite3.DatabaseError as exc:
         if getattr(exc, "sqlite_errorname", "") not in _DAMAGED:
             raise
+        is_ours = False
+    if not is_ours:
         os.truncate(path, 0)
         log.warning("protocol damaged, emptied")
+
+
+def _shut(path: Path) -> None:
+    """Only a plain file of moss itself; anything else is refused in `opened`."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return
+    is_own = stat.S_ISREG(found.st_mode) and found.st_uid == os.getuid() and found.st_nlink == 1
+    if is_own and stat.S_IMODE(found.st_mode) != 0o600:
+        os.chmod(path, 0o600)
+        log.warning("rights of the protocol were wrong, set back")
+
+
+def _is_ours(file: sqlite3.Connection) -> bool:
+    """Has it these tables, as written here, and no others?"""
+    found = {sql for (sql,) in file.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")}
+    return found == {sql.replace("IF NOT EXISTS ", "") for sql in _SCHEMA}
 
 
 # ---- its entries ---
@@ -143,7 +168,7 @@ class Entry:
 
     def lines(self, size: int | None = None, *, is_numbered: bool = True) -> str:
         at = datetime.fromtimestamp(self.at, TZ)
-        what = [LEFT_OUT] if self.is_left_out else [_BY_TEXTS[self.by]]  # type: ignore[index]
+        what = [LEFT_OUT] if self.is_left_out else [_BY_TEXTS.get(self.by, "unbekannt")]  # type: ignore[call-overload]
         what += [_ASKED] * self.asked + ["gemeldet"] * (is_numbered and self.reported_at is not None)
         head = f"{_WEEKDAYS[at.weekday()]}, {at:%d.%m. %H:%M}: {', '.join(what)}"
         if is_numbered:
@@ -173,7 +198,7 @@ def reported_text(database: Path, now: datetime | None = None) -> str:
             rows = file.execute(
                 f"SELECT {_COLUMNS} FROM note WHERE text IS NOT NULL AND reported_at BETWEEN ? AND ? "  # noqa: S608
                 "ORDER BY at, reported_at",
-                (at - REPORTED_SECONDS, at),
+                (at - REPORTED_SECONDS, at + _CLOCK_SECONDS),
             ).fetchall()
     except Missing:
         rows = []

@@ -21,7 +21,7 @@ from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hi
 from moss import leakcheck, privacy, scheduler
 from moss.store import LAST_REMINDER, _mark_scrub, last_reminder
 from moss.store import scrub as scrub
-from moss.visible import plain
+from moss.visible import has_base, is_visible, plain
 
 SHARED: Final = "shared"  # the viewer of everything both parents read together: never sees a private entry
 OPEN_AFTER_ASKING: Final = timedelta(days=7)  # how long a proposal can still be answered after the second question
@@ -1446,7 +1446,8 @@ def keep_answers(
     alone: bool = False,
 ) -> bool:
     """What this parent has answered, as (question, answer), beside a plan that is open, runs or is done. A new answer
-    to the same question takes the place of the old one. False if there is no such plan for them.
+    to the same question takes the place of the old one, and the same text is not there twice. False if there is no
+    such plan for them.
 
     `alone`: only this parent reads it, also beside a plan of both. It never takes the place of one that both read."""
     with _transaction(conn):
@@ -1455,22 +1456,33 @@ def keep_answers(
             return False
         for question, answer in answers:
             asked = None if question is None else _text(question, 3000)
+            text = _text(answer, 500)
+            what = {"entry": entry_id, "question": asked, "answer": text, "actor": actor, "alone": alone}
             old = (
-                "DELETE FROM plan_answer WHERE entry_id = :entry AND question = :question "
+                "DELETE FROM plan_answer WHERE entry_id = :entry "
+                "AND (question = :question OR question IS :question AND answer = :answer) "
                 "AND (only_member = :actor OR only_member IS NULL AND NOT :alone)"
             )
-            if conn.execute(old, {"entry": entry_id, "question": asked, "actor": actor, "alone": alone}).rowcount:
+            if conn.execute(old, what).rowcount:
                 _mark_scrub(conn)
             day = _day(datetime.fromtimestamp(now, scheduler.TZ).date())
             conn.execute(
                 "INSERT INTO plan_answer (entry_id, question, answer, day, only_member) VALUES (?, ?, ?, ?, ?)",
-                (entry_id, asked, _text(answer, 500), day, actor if alone else None),
+                (entry_id, asked, text, day, actor if alone else None),
             )
         end_undo(conn, actor)
         return True
 
 
 MAX_NOTE: Final = 5000
+
+
+def _note_text(value: str) -> str:
+    """As `_text`, only that a note may be longer than any other stored text."""
+    kept = plain(value)
+    if not kept or len(kept) > MAX_NOTE or kept != kept.strip() or not all(map(is_visible, kept)) or not has_base(kept):
+        raise EntryError from None
+    return kept
 
 
 @dataclass(frozen=True, repr=False)
@@ -1508,7 +1520,7 @@ def add_notes(
         for question, text in new:
             conn.execute(
                 "INSERT INTO plan_note (entry_id, member_id, question, answer, at) VALUES (?, ?, ?, ?, ?)",
-                (entry_id, member_id, None if question is None else _text(question, 3000), _text(text, MAX_NOTE), now),
+                (entry_id, member_id, None if question is None else _text(question, 3000), _note_text(text), now),
             )
 
 

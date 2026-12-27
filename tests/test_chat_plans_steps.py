@@ -1327,6 +1327,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "memory.share",
         "memory.let_wait",
         "memory.add_notes",
+        "memory.keep_answers",
         "memory.drop_notes",
         "memory.strike_note",
     } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls

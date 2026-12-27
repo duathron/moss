@@ -154,9 +154,9 @@ def test_a_silent_claude_and_an_unknown_word_keep_the_answer_out_of_a_shared_pla
     number = running(say.conn, questions=("Wer geht mit?", "Wer kocht?"))
     say(f"antwort {number}: Eine Swarovskikette")
     reply = finish(say, claude, schritte=[])
-    assert reply.endswith(chat_plans.KEPT_ALONE) and "Dazu gesagt: Eine Swarovskikette (nur für dich)" in say(
-        f"zeig {number}"
-    )
+    assert reply.endswith(
+        "Sollt ihr sie beide lesen, schreib: antwort 8: Eine Swarovskikette"
+    ) and "Dazu gesagt: Eine Swarovskikette (nur für dich)" in say(f"zeig {number}")
     assert keep.answers(say.conn, M2) == {} and "Swarovski" not in say(f"zeig {number}", me=M2)
     say(f"antwort {number}: Zu dritt")
     assert "nicht aufgehoben" not in finish(say, claude, schritte=[])
@@ -759,7 +759,19 @@ def test_a_harmless_note_is_kept_for_both_and_a_doubtful_one_for_its_writer(say:
     paul = "Paul kommt doch nicht, sind jetzt 7 Kinder"
     for title, text, claims, is_shared in (
         ("Kindergeburtstag von Mika", paul, {"geschenk_fuer": "jemand anderes"}, True),
-        ("Kindergeburtstag von Mika", "Am 10.2. holen wir die Getränke", {}, True),
+        ("Kindergeburtstag von Mika", "8 Kinder am 10.2., bei uns", {}, True),
+        (
+            "Kindergeburtstag von Mika",
+            f"Am {plan().target_on:%d.%m.} holen wir die Getränke",
+            {},
+            True,
+        ),  # the day of the plan
+        ("Kindergeburtstag von Mika", "Am 10.2. holen wir die Getränke", {}, False),
+        ("Kindergeburtstag von Mika", "Am 10.2. hole ich den Ring ab", {}, False),
+        ("Kindergeburtstag von Mika", "Swarovski kommt doch nicht mehr rechtzeitig", {}, False),
+        ("Kindergeburtstag von Mika", "Dyson kommt doch erst später", {}, False),
+        ("Kindergeburtstag von Mika", "Sandra kommt mit das weiß noch keiner", {}, False),
+        ("Kindergeburtstag von Mika", "Sandra kommt mit, wir haben uns getrennt", {}, False),
         ("Kindergeburtstag von Mika", paul, {"geschenk_fuer": "unklar"}, False),
         ("Kindergeburtstag von Mika", paul, {"warum_fuer": "beide"}, False),
         ("Kindergeburtstag von Mika", "Die Swarovskikette kommt doch nicht", {}, False),
@@ -771,7 +783,7 @@ def test_a_harmless_note_is_kept_for_both_and_a_doubtful_one_for_its_writer(say:
         memory.add_notes(say.conn, M1, number, [(None, text)], NOW)  # past the first check, which may ask
         claude.answers.append(answer(schritte=[], fragen=[], **claims))
         reply = say("fertig")
-        assert (chat_plans.KEPT_ALONE in reply) is not is_shared, (text, reply)
+        assert ("nur für dich aufgehoben" in reply) is not is_shared, (text, reply)
         assert ("Deine Antwort steht jetzt dabei." in reply) is is_shared, (text, reply)
         assert told(say.conn, number) == [(None, text)] and notes_in_file(say.conn) == 0
         assert (text in say(f"zeig {number}", me=M2)) is is_shared, text
@@ -792,3 +804,76 @@ def test_what_is_kept_for_one_parent_never_shows_to_the_other(say: Chat, claude:
     assert "Swarovski Laden" in protocol._private(say.conn, M1, TODAY).kept
     memory.keep_answers(say.conn, M1, number, [("Wo?", "Im Garten")], NOW)
     assert told(say.conn, number) == told(say.conn, number, M2) == [("Wo?", "Im Garten")]
+
+
+def silent(say: Chat, claude: Fake, **more: Any) -> str:
+    claude.answers.append(answer(schritte=[], fragen=[]))
+    return say("fertig", **more)
+
+
+def test_a_long_note_is_kept_and_one_too_long_is_named_so(say: Chat, claude: Fake) -> None:
+    number, text = running(say.conn, "Turnfest"), ("Kinder und Kuchen, " * 300)
+    for length in (500, 501, memory.MAX_NOTE):
+        assert "Notiert" in say(f"antwort {number}: {text[: length - 1]}.")
+        [[note]] = memory.notes(say.conn, M1).values()
+        assert len(note.text) == length
+        assert "Gestrichen" in say("zurück")
+    said = say(f"antwort {number}: {text[: memory.MAX_NOTE]}.")
+    assert "Das ist zu lang: 5001 Zeichen, höchstens 5000 gehen." in said and notes_in_file(say.conn) == 0
+    say(f"antwort {number}: {text[:599]}.")
+    said = silent(say, claude)
+    assert "Deine Antwort steht jetzt dabei. Von einer langen Antwort sind es nur die ersten 500 Zeichen." in said
+    assert f"{text[:599]}." in claude.text
+
+
+def test_a_parent_can_share_what_moss_has_kept_for_one(say: Chat, claude: Fake) -> None:
+    number, text = running(say.conn, "Turnfest"), "Lina bringt Muffins mit"
+    say(f"antwort {number}: 8 Kinder")
+    say(f"antwort {number}: {text}")
+    said = silent(say, claude)
+    assert "Deine Antworten habe ich nur für dich aufgehoben" in said and "Deine Antwort " not in said
+    assert f"schreib zum Beispiel: antwort {number}: 8 Kinder" in said and told(say.conn, number, M2) == []
+    claude.answers.append({"text": "Kommt!", "luecken": []})
+    assert "Was ich dazu nur für dich aufgehoben habe, steht nicht darin." in say(f"vorbereiten {number}: Einladung")
+    claude.answers.append({"text": "Kommt!", "luecken": []})
+    assert "aufgehoben" not in say(f"vorbereiten {number}: Einladung", me=M2)
+    say(f"antwort {number}: 8 Kinder")  # that command was named too long ago
+    assert told(say.conn, number, M2) == []
+    assert "Ihr könnt es beide lesen." in say(f"antwort {number}: 8 Kinder")
+    assert told(say.conn, number, M2) == [(None, "8 Kinder")] and notes_in_file(say.conn) == 0
+    assert told(say.conn, number) == [(None, text), (None, "8 Kinder")]
+    claude.answers.append({"text": "Kommt!", "luecken": []})
+    assert "aufgehoben" not in say(f"vorbereiten {number}: Einladung", me=M2)
+    assert f"schreib: antwort {number}: {text}" in say(f"antwort {number}: {text}") and len(claude.sent) == 4
+    memory.add_notes(say.conn, M1, number, [(None, text)], NOW)
+    silent(say, claude)
+    assert told(say.conn, number) == [(None, "8 Kinder"), (None, text)]  # not twice
+
+
+def test_a_note_goes_with_the_result_it_led_to(say: Chat, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the answer cannot be stored the note stays, and the other way round nothing is there twice."""
+    number = running(say.conn, "Turnfest")
+    say(f"antwort {number}: 8 Kinder")
+    with monkeypatch.context() as m:
+        m.setattr(memory, "keep_answers", lambda *_, **__: 1 / 0)
+        assert "Was du geantwortet hast, habe ich noch." in silent(say, claude)
+    assert notes_in_file(say.conn) == 1 and told(say.conn, number) == []
+    with monkeypatch.context() as m:
+        m.setattr(chat_plans, "_after_a_run", lambda *_, **__: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            silent(say, claude)
+    assert notes_in_file(say.conn) == 0 and told(say.conn, number) == [(None, "8 Kinder")]
+
+
+def test_a_plan_that_is_done_keeps_its_notes_for_a_reopening(say: Chat, claude: Fake) -> None:
+    other = running(say.conn, "Zeltlager")
+    number = running(say.conn, "Turnfest")
+    say(f"antwort {other}: 7 Zelte")
+    say(f"antwort {number}: 8 Kinder")
+    for one in stored(say.conn, number).content.steps:
+        memory.change_step(say.conn, M1, one.id, "done", NOW)
+    assert stored(say.conn, number).status == "done"
+    assert "anderen Vorhaben" not in silent(say, claude, delay=30)  # it does not stand before the other one
+    assert told(say.conn, other) == [(None, "7 Zelte")]
+    assert "„Turnfest“ ist schon fertig." in say("fertig", delay=40) and notes_in_file(say.conn) == 1
+    assert "8 Kinder" not in say(f"zeig {number}", me=M2)

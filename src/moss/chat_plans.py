@@ -4167,7 +4167,7 @@ def _with_claude(
     if got.word == "zurück":
         return _take_back(conn, member_id, now)
     if got.word == "fertig":
-        number, replies = _last_answers(conn, member_id, now)
+        number, replies = _last_answers(conn, member_id, now, to_think=True)
         return _think_again(conn, member_id, number, replies, now, engine, send_now)
     [number] = got.numbers
     if got.word == "denk":
@@ -4673,9 +4673,18 @@ def _hints(
 # ---- answers to a plan ----
 
 
-def _last_answers(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, tuple[thinking.Reply, ...]]:
-    """The plan that was answered last, and all that waits for it."""
+def _not_done(conn: sqlite3.Connection, answers: Mapping[int, list[thinking.Reply]]) -> dict[int, list[thinking.Reply]]:
+    """Without those to a plan that is done: they only wait there because `zurück` may open it again."""
+    status = "SELECT 1 FROM entry WHERE id = ? AND status = 'done'"
+    return {number: found for number, found in answers.items() if conn.execute(status, (number,)).fetchone() is None}
+
+
+def _last_answers(
+    conn: sqlite3.Connection, member_id: int, now: int, *, to_think: bool = False
+) -> tuple[int, tuple[thinking.Reply, ...]]:
+    """The plan that was answered last, and all that waits for it. `to_think`: rather one that is not done."""
     answers = _answers(conn, member_id)
+    answers = (to_think and _not_done(conn, answers)) or answers
     if answers:
         number = [*answers][-1]
         return number, tuple(answers[number])
@@ -4779,6 +4788,13 @@ def _note_answer(
                 f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "
                 f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}"
             )
+        if (said := _for_both_now(conn, member_id, entry, plan, parts, again, now, named)) is not None:
+            return said
+    if (length := max(len(thinking._storable(part.text, len(text))) for part in parts)) > memory.MAX_NOTE:
+        raise _No(
+            f"Das ist zu lang: {length} Zeichen, höchstens {memory.MAX_NOTE} gehen. Ich habe es nicht notiert. "
+            "Schick es mir bitte in Teilen."
+        )
     kept = [
         (None if part.letter is None else questions[part.letter], thinking._storable(part.text, memory.MAX_NOTE))
         for part in parts
@@ -4802,6 +4818,29 @@ def _note_answer(
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
     is_first = not before and _will_be_for_both(conn, entry)  # once for all that is noted together
     return " ".join(filter(None, (refused, said, ways, BOTH_WILL_READ if is_first else "")))
+
+
+def _for_both_now(
+    conn: sqlite3.Connection,
+    member_id: int,
+    entry: memory.Entry,
+    plan: Plan,
+    parts: Sequence[Part],
+    again: str,
+    now: int,
+    named: frozenset[str],
+) -> str | None:
+    """The same answer once more that moss has kept for this parent alone. If moss has just named this command, both may
+    read it from now on. Claude has had it already. None: it is a new answer."""
+    own = {one.text: one.question for one in keep.answers(conn, member_id).get(entry.id, ()) if one.is_own}
+    texts = [thinking._storable(part.text, 500) for part in parts]
+    if not all(text in own for text in texts):
+        return None
+    if again not in named:
+        _note_named(member_id, now, [again])
+        raise _No(f"Das habe ich schon für dich allein aufgehoben. Sollt ihr es beide lesen, schreib: {again}")
+    memory.keep_answers(conn, member_id, entry.id, [(own[text], text) for text in texts], now)
+    return f"Das steht jetzt bei {quote(plan.title)}. Ihr könnt es beide lesen."
 
 
 BOTH_WILL_READ: Final = "Nach fertig lest ihr das beide."
@@ -4834,7 +4873,7 @@ def _think_again(
     try:
         entry, plan = _plan_for_claude(conn, member_id, "denk", number, now)
     except _No:
-        if replies:  # they lead nowhere any more, and must not stand before those to another plan
+        if replies and number in _not_done(conn, _answers(conn, member_id)):  # they lead nowhere any more
             _drop_answers(conn, member_id, number)
         raise
     noted = memory.notes(conn, member_id).get(entry.id, ()) if replies else ()
@@ -4853,20 +4892,20 @@ def _think_again(
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),
-            is_harmless=not entry.private and _are_harmless(conn, member_id, entry, plan, replies),
+            is_harmless=not entry.private and _are_harmless(conn, member_id, entry, plan, replies, _today(now)),
+            used=[note.id for note in noted],
         ),
         thinking.Result("store"),
     )
     if result.cause not in (None, "nothing"):
         raise _No(_not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))
-    memory.drop_notes(conn, member_id, [note.id for note in noted])  # by then they may be at the next version
     shown = _after_a_run(conn, member_id, result, now, entry.private and not unjudged, entry, had_answers)
     if shown is None or (result.cause == "nothing" and not result.settled):
         there = "" if result.is_kept_alone else _stand_there(conn, member_id, entry.id, replies)
         shown = "\n".join(filter(None, (f"{NOTHING_NEW}{there} Ansehen: {_cmd('zeig', entry.id)}", shown)))
     if result.is_kept_alone:
-        shown = f"{shown}\n{KEPT_ALONE}"
-    others = _answers(conn, member_id)
+        shown = f"{shown}\n{_kept_alone(conn, member_id, entry, plan, result, replies, now)}"
+    others = _not_done(conn, _answers(conn, member_id))
     waits = f"\nZu einem anderen Vorhaben hast du noch Antworten. Auch dafür: {_cmd('fertig')}" if others else ""
     return f"{shown}{waits}"
 
@@ -4875,14 +4914,68 @@ def _stand_there(conn: sqlite3.Connection, member_id: int, number: int, replies:
     there = {one.text for one in keep.answers(conn, member_id).get(number, ())}
     if not replies or not all(thinking._storable(_answer_of(reply), 500) in there for reply in replies):
         return ""
-    return " Deine Antwort steht jetzt dabei." if len(replies) == 1 else " Deine Antworten stehen jetzt dabei."
+    said = " Deine Antwort steht jetzt dabei." if len(replies) == 1 else " Deine Antworten stehen jetzt dabei."
+    return said + _what_was_cut(replies)
+
+
+def _what_was_cut(replies: Sequence[thinking.Reply]) -> str:
+    is_cut = any(len(thinking._storable(_answer_of(reply), memory.MAX_NOTE)) > 500 for reply in replies)
+    return " Von einer langen Antwort sind es nur die ersten 500 Zeichen." if is_cut else ""
+
+
+def _plans_of(conn: sqlite3.Connection, entry: memory.Entry) -> set[int]:
+    """Where the answers to this plan stand: beside it, or beside the plan that it extends."""
+    link = memory.marker(conn, f"extends-{entry.id}")
+    return {entry.id} if link is None else {entry.id, int(link)}
+
+
+def _kept_alone(
+    conn: sqlite3.Connection,
+    member_id: int,
+    entry: memory.Entry,
+    plan: Plan,
+    result: thinking.Result,
+    replies: Sequence[thinking.Reply],
+    now: int,
+) -> str:
+    """What became of the answers that only their writer reads, and how both can read them after all."""
+    places = _plans_of(conn, entry) | ({result.number} if result.number else set())
+    texts = {thinking._storable(_answer_of(reply), 500) for reply in replies}
+    beside = keep.answers(conn, member_id).items()
+    own = [(number, one.text) for number, all_ in beside for one in all_ if number in places and one.is_own]
+    own = [(number, text) for number, text in own if text in texts]
+    if not own:  # both read them already
+        return ""
+    which = "" if len(own) == len(replies) else f" {_quoted(_short(text) for _, text in own)}"
+    is_one = len(own) == 1
+    said = (KEPT_ALONE if is_one else ALL_KEPT_ALONE).format(which) + _what_was_cut(replies)
+    number, text = own[0]
+    if asks_for_silence(text) or _for_me(text)[1] or _gift_in(conn, member_id, entry, plan, [(text, None)]) == "named":
+        return said
+    again = _cmd("antwort", number, text=text)
+    _note_named(member_id, now, [again])
+    more = "Sollt ihr sie beide lesen, schreib" if is_one else "Sollt ihr eine davon beide lesen, schreib zum Beispiel"
+    return f"{said} {more}: {again}"
+
+
+_IN_DOUBT: Final = re.compile(  # beside "kommt nicht": a delivery, or something that is not told
+    r"\b(?:rechtzeitig|puenktlich|spaeter|verspaetet)\b|paket|paeckchen|liefer|bestell|versand|verschickt"
+    r"|\bweiss (?:\S+ ){0,3}(?:keine[rnm]?|niemand\w*)\b|\b(?:weiss|wissen) (?:\S+ ){0,3}noch (?:nicht|nichts)\b"
+)
 
 
 def _are_harmless(
-    conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan, replies: Sequence[thinking.Reply]
+    conn: sqlite3.Connection,
+    member_id: int,
+    entry: memory.Entry,
+    plan: Plan,
+    replies: Sequence[thinking.Reply],
+    today: date,
 ) -> bool:
     """May both read these answers although Claude has said nothing to them? In doubt no: a word that nobody knows can
-    be a present ("Eine Swarovskikette"). It is none only as a guest who comes or not: "Paul kommt doch nicht"."""
+    be a present ("Eine Swarovskikette"), and so can a day ("Am 10.2. hole ich den Ring
+    ab"). They are none only if all of the answer is about the guests, or time and place of the feast: "Paul kommt doch
+    nicht, sind jetzt 7 Kinder"."""
     try:
         names, _ = family.for_filter(conn, member_id)
     except ValueError:
@@ -4890,10 +4983,14 @@ def _are_harmless(
     reader = thinking.Reader(names)
 
     def is_open(text: str) -> bool:
-        for clause in _clauses(text):
-            unknown = _unknown_words(reader, clause)
-            if unknown and (any(map(_is_a_thing, unknown)) or not _is_about_a_guest(conn, member_id, clause)):
+        unknown = _unknown_words(reader, text)
+        if unknown or any(day > today for day in thinking.days_in(text, today)):
+            if any(map(_is_a_thing, unknown)) or _IN_DOUBT.search(thinking._fold(text)):
                 return False
+            for clause in filter(str.strip, _clauses(text)):
+                is_feast = is_beside_guests(clause) and not _unknown_words(reader, clause)
+                if not is_feast and not _is_about_a_guest(conn, member_id, clause):
+                    return False
         return _is_open_talk(conn, member_id, entry, plan, text, is_news=True)
 
     return all(is_open(_answer_of(reply)) for reply in replies)
@@ -4980,7 +5077,10 @@ def _not_thought(
 
 
 KEPT_ALONE: Final = (
-    "Deine Antwort habe ich nur für dich aufgehoben: Ich bin nicht sicher, ob ihr sie beide lesen sollt."
+    "Deine Antwort{} habe ich nur für dich aufgehoben: Ich bin nicht sicher, ob ihr sie beide lesen sollt."
+)
+ALL_KEPT_ALONE: Final = (
+    "Deine Antworten{} habe ich nur für dich aufgehoben: Ich bin nicht sicher, ob ihr sie beide lesen sollt."
 )
 
 
@@ -5032,6 +5132,9 @@ def _write(
     lines = [f"Entwurf: {quote(_said_once(made.text))}"]
     if made.gaps:
         lines.append(f"Hier fehlt noch: {_quoted(map(_said_once, made.gaps))}.")
+    beside = keep.answers(conn, member_id)
+    if any(one.is_own for number in _plans_of(conn, entry) for one in beside.get(number, ())):
+        lines.append("Was ich dazu nur für dich aufgehoben habe, steht nicht darin.")
     return "\n".join([*lines, "Ich speichere und verschicke nichts."])
 
 

@@ -981,6 +981,24 @@ def _reminder_option(conn: sqlite3.Connection, member_id: int, one: Option, numb
     return Chosen(one, "done" if settled.outcome == "done" else "changed", mine.text, due_at=until)
 
 
+def lead(conn: sqlite3.Connection) -> int:
+    """How moss shall lay new steps: 1 earlier, -1 later, 0 as Claude says. A step has one day for both, so it counts
+    only if both parents say the same, or only one has said anything."""
+    said = {
+        row[0]
+        for row in conn.execute(
+            "SELECT lead FROM settling JOIN member ON member.id = member_id WHERE active = 1 AND lead IS NOT NULL"
+        )
+    }
+    return said.pop() if len(said) == 1 else 0
+
+
+def most_new(conn: sqlite3.Connection, member_id: int) -> int | None:
+    """How many new proposals this parent wants to read in full. None: they have not said it."""
+    row = conn.execute("SELECT most_new FROM settling WHERE member_id = ?", (member_id,)).fetchone()
+    return None if row is None else row[0]
+
+
 def other_parent(conn: sqlite3.Connection, member_id: int) -> int | None:
     """The one other active parent, None if there is none or more than one."""
     rows = conn.execute("SELECT id FROM member WHERE active = 1 AND id <> ?", (member_id,)).fetchall()

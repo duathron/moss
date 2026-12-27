@@ -1733,31 +1733,56 @@ def assign(runner: ModuleType, tmp: Path, fake: Any, *extra: str, **over: Any) -
     return runner.main(argv, deps(runner, tmp, open_door=fake_door, clock=clock)), new
 
 
+WRONG = json.dumps(
+    {"teile": [{"art": "erledigt", "ziel": 2, "auswahl": [], "stelle": "der", "zeit": None, "wer": None}]}
+)
+ASKED = WRONG.replace("der", "es")  # "es hat endlich geklappt": moss may ask whether a thing is done
+DROPPED = ASKED.replace("erledigt", "f\\u00e4llt weg")
+
+
+@pytest.mark.parametrize(
+    ("odd", "right", "bound", "rows"),
+    [
+        pytest.param({}, 20, True, [], id="good"),
+        pytest.param({20: WRONG}, 20, False, ["row 21: offer_other asked"], id="one of the last ten has a target"),
+        pytest.param(
+            {21: Failed("net")}, 20, False, ["row 22: no_reminder aborted"], id="one of the last ten was lost"
+        ),
+        pytest.param({22: ASKED}, 20, True, ["row 23: ask_text asked"], id="the one that may be asked about"),
+        pytest.param({22: DROPPED}, 20, False, ["row 23: offer_other asked"], id="the same one with another kind"),
+        pytest.param(
+            {13: WRONG.replace("der", "beim")},
+            19,
+            True,
+            ["row 14: offer_other asked"],
+            id="one of the others has another target",
+        ),
+    ],
+)
 def test_the_second_look_is_measured_and_only_its_new_artifact_releases_it(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    runner: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    odd: dict[int, Any],
+    right: int,
+    bound: bool,
+    rows: list[str],
 ) -> None:
     monkeypatch.setattr(claude, "MAX_REQUESTS", 100)
-    wrong = json.dumps(
-        {"teile": [{"art": "erledigt", "ziel": 2, "auswahl": [], "stelle": "der", "zeit": None, "wer": None}]}
-    )
     monkeypatch.setattr(release, "SET_SHA256", deps(runner, tmp_path).set_sha256)
-    for name, odd, right, bound in (
-        ("good", {}, 20, True),
-        ("one of the last ten has a target", {20: wrong}, 20, False),
-        ("one of the last ten was lost", {21: Failed("net")}, 20, False),
-        ("one of the others has another target", {13: wrong.replace("der", "beim")}, 19, True),
-    ):
-        folder = tmp_path / name.replace(" ", "-")
-        fake = SecondLook(odd=odd)
-        code, new = assign(runner, folder, fake)
-        said = capsys.readouterr().out
-        assert code == 0 and said.startswith("eval: assign costs at most usd=5.05\n"), said
-        art = json.loads(new.read_bytes())
-        assert (art["zuordnen"]["right"], fake.reads) == (right, 60), (name, art["zuordnen"], said)
-        got = release.check(new.read_bytes(), claude.MODEL, request_hash(), "b" * 64)
-        assert isinstance(got, release.Release) and (got.household == assign_probe.request_hash()) is bound, name
-        assert "Schrank" not in said and ("verdict pass" in said) is bound
-        assert assign(runner, folder, SecondLook())[0] == 0 and "nobody was asked" in capsys.readouterr().out
+    folder = tmp_path / "run"
+    fake = SecondLook(odd=odd)
+    code, new = assign(runner, folder, fake)
+    said = capsys.readouterr().out
+    assert code == 0 and said.startswith("eval: assign costs at most usd=5.05\n"), said
+    art = json.loads(new.read_bytes())
+    assert (art["zuordnen"]["right"], fake.reads) == (right, 60), (art["zuordnen"], said)
+    got = release.check(new.read_bytes(), claude.MODEL, request_hash(), "b" * 64)
+    assert isinstance(got, release.Release) and (got.household == assign_probe.request_hash()) is bound
+    assert "Schrank" not in said and ("verdict pass" in said) is bound
+    assert [line for line in said.splitlines() if line.startswith("row ")] == rows
+    assert assign(runner, folder, SecondLook())[0] == 0 and "nobody was asked" in capsys.readouterr().out
 
 
 def test_the_second_look_goes_on_after_the_limit_of_a_day_and_counts_what_took_too_long(

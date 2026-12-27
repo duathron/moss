@@ -67,6 +67,8 @@ WITHOUT_PERSON = {
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}
 # and what the run that reads the calendars writes down
 KEEP_WITHOUT_PERSON |= {"moved_in", "set_moved", "drop_moved"}
+# and how early both want new steps: one answer for the family, it says nothing of a parent
+KEEP_WITHOUT_PERSON |= {"lead"}
 
 
 def real_sources() -> dict[str, str]:

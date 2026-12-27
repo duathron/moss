@@ -433,6 +433,7 @@ COMMANDS = {
     "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage:",
     "Pause": "Pause bis 11:00 Uhr.",
     "Weiter": "Pause beendet.",
+    "Einspielen": "So habe ich euch verstanden.",
 }
 
 
@@ -468,7 +469,7 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Voller Tag: . Verreist: \n"
         "Nachfragen:  \n"
         "Betreuung: \n"
-        "Ruhe:  (2 Stunden),  beendet sie\n"
+        "Ruhe:  (2 Stunden),  beendet sie. Einstellen: \n"
         "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     )
 

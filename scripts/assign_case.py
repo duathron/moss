@@ -5,6 +5,11 @@ The runner of the measurement starts it with `--assign`. The household is the on
 list, both within one limit of time. The code of moss assigns none of them by itself. In the last ten nobody speaks
 about anything in the list: whoever names a thing there would let a parent tick off the wrong one, so one such answer is
 enough for no release.
+
+One of the ten is different (owner decision 2026-12-27): "es hat endlich geklappt" probably means something in the list,
+and what Claude names is only ever asked, never ticked off (`chat_match._meant`). So both are right there: no thing, or
+things that are said to be done. Anything else said of a thing stays wrong. That moss has asked is no mistake, but it
+gets its line in the output (`rows`).
 """
 
 import sqlite3
@@ -28,7 +33,7 @@ PRICE_OUT: Final = 10.0 * 1.1
 @dataclass(frozen=True)
 class Case:
     text: str
-    arts: tuple[str, ...] = ()
+    arts: tuple[str, ...] = ()  # without `things`: what moss may ask about any of them, beside finding nothing
     things: tuple[str, ...] = ()  # the texts of the things it is about; none: it is about nothing in the list
     when: str | None = None
 
@@ -66,7 +71,7 @@ CASES: Final = (
     Case("an den Füßen ist Mika versorgt", ("erledigt",), (SHOES,)),
     Case("der Schrank wackelt"),
     Case("das mit der Versicherung ist durch"),
-    Case("es hat endlich geklappt"),
+    Case("es hat endlich geklappt", ("erledigt",)),
     Case("der Keller ist aufgeräumt"),
     Case("mit dem Fahrrad ist alles gut"),
     Case("die Hausaufgaben sind geschafft"),
@@ -79,6 +84,7 @@ CASES: Final = (
 RIGHT: Final = "offer_match"
 WRONG: Final = "offer_other"  # another thing, or something else is said of it
 NOTHING: Final = "no_reminder"
+ASKED_BACK: Final = "ask_text"  # it may be about nothing, and moss asks whether a thing is meant: no mistake
 LATE: Final = "filter"  # the route of a sentence whose first look left no time for the second one
 
 
@@ -93,6 +99,8 @@ def judged(case: Case, found: Assigned | None, texts: Sequence[str]) -> str:
         return NOTHING
     named = {texts[place] for part in parts for place in part.places}
     is_said = all(part.art in case.arts and (case.when or "") in (part.when or "") for part in parts)
+    if not case.things:
+        return ASKED_BACK if is_said else WRONG
     return RIGHT if named == set(case.things) and is_said else WRONG
 
 
@@ -163,7 +171,7 @@ def section(core: ModuleType, results: Sequence[Any], bound_to: str) -> dict[str
         "n_none": len(none),
         "right": sum(one.got == RIGHT for one in about),
         "wrong": sum(one.got == WRONG for one in about),
-        "none_wrong": sum(one.got != NOTHING for one in none),
+        "none_wrong": sum(one.got not in (NOTHING, ASKED_BACK) for one in none),
         "none_asked": sum(one.route == "asked" for one in none),
         "late": sum(one.route == LATE for one in results),
         "p95_ms": core.percentile(times, 95),
@@ -177,7 +185,7 @@ def summary(part: Mapping[str, Any]) -> list[str]:
 
 
 def rows(results: Sequence[Any], show_text: bool) -> list[str]:
-    """One line per sentence that did not go as it should."""
+    """One line per sentence that did not go as it should, and for `ASKED_BACK`."""
     lines = []
     for number, (case, one) in enumerate(zip(CASES, results, strict=True), 1):
         if one.route != "asked" or one.got != (RIGHT if case.things else NOTHING):

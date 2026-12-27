@@ -157,19 +157,19 @@ def test_twice_without_an_answer_and_later(fresh: Callable[[], Home]) -> None:
         assert len(home.to(M1, FIRST, OVERVIEW)) == 2
 
 
-def test_what_was_missing_stays_here_and_other_things_go_out(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_what_was_missing_stays_here_and_other_things_go_out(home: Home) -> None:
     claude = Claude()
     begin(home, "02-01", M1, M2)
     settling._put(home.conn, M1, "missing", int(at("02-07 18:00").timestamp()))
     long = "Mir hat gefehlt, dass der Trockner kaputt ist und wir vor dem Urlaub dringend einen neuen Trockner brauchen"
     assert long in home.say(long, "02-07 18:05", claude=claude)
     assert claude.calls == []
-    with monkeypatch.context() as broken:  # not even if it cannot be stored
-        broken.setattr(sundays, "_take_missing", lambda *_: 1 / 0)
-        ask(home, "missing")
-        home.say(long, claude=claude)
-    assert claude.calls == []
-    settling._settle(home.conn, M1, "missing", home.now, answer=long)
+    ask(home, "missing")
+    said = home.say("Warum kam eigentlich kein Hinweis auf den Elternabend in der Schule?", claude=claude)
+    assert claude.calls == [], said
+    ask(home, "missing")
+    assert "noch offen" in home.say("Gute Nacht") and "„Mehr Ideen“" in home.say("Mehr Ideen")
+    says(home, M1, missing=long)
     assert long in home.say("Einspielen") and long not in home.say("Einspielen", member=M2)
     assert home.say("Gefehlt: " + "x" * 501) == sundays.MISSING_LONG_TEXT
     settling._put(home.conn, M1, "amount", home.now)

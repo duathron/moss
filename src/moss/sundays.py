@@ -274,7 +274,8 @@ def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int
         return settling.not_understood(conn, member_id, text, now, was)
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():
         return None
-    if not settling._has_a_thing(conn, member_id, text):
+    is_wish = re.match(r"(?:mehr|weniger) \w", " ".join(chat_plans._words(text))) is not None  # "Mehr Ideen"
+    if not is_wish and not settling._has_a_thing(conn, member_id, text):
         return settling._again(conn, member_id, "missing", now)
     with memory._transaction(conn):
         return _take_missing(conn, member_id, text, now).text

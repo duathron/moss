@@ -502,6 +502,8 @@ def _new_text(
     if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
         # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
+    # what is on their mind, or what they missed, does not go to Claude: a question neither, only an order like "plane"
+    engine = None if turn.was.stays_here else engine
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
@@ -511,8 +513,6 @@ def _new_text(
                 known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
         if known is not None:
             return known, None, True
-    # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
-    engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 

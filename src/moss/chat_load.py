@@ -9,7 +9,7 @@ moss never asks why.
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
@@ -71,10 +71,10 @@ def claim(
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
     stays, waits, moves = [], [], []
-    late = 0
+    late: list[Item] = []
     for item, plan, put_off in open_steps(conn, member_id, today, tomorrow):
         if item.on is None or item.on < today:
-            late += 1
+            late.append(item)
             continue
         when = _when(item.on, today)
         whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, put_off.due_on)
@@ -192,12 +192,14 @@ def day_at_home(conn: sqlite3.Connection, member_id: int, day: date, due: date, 
     return day if day <= latest else None
 
 
-def overdue(count: int) -> list[str]:
-    if not count:
-        return []
-    if count == 1:
-        return ["Dazu ist 1 Schritt überfällig, den habe ich nicht angefasst."]
-    return [f"Dazu sind {count} überfällig, die habe ich nicht angefasst."]
+def overdue(late: Sequence[Item]) -> list[str]:
+    """Only a deadline is overdue. With a day that moss has guessed it is still open, as in the briefings."""
+    fixed = sum(item.fixed for item in late)
+    counts = ((fixed, "überfällig"), (len(late) - fixed, "noch offen"))
+    said = " und ".join(f"{count} {word}" for count, word in counts if count)
+    if len(late) == 1:
+        return [f"Dazu ist {said.replace(' ', ' Schritt ', 1)}, den habe ich nicht angefasst."]
+    return [f"Dazu sind {said}, die habe ich nicht angefasst."] if late else []
 
 
 def called(conn: sqlite3.Connection, member_id: int, other: int, article: Literal["der", "dem", "den"] = "der") -> str:

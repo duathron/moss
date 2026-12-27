@@ -142,11 +142,13 @@ def test_2_2_a_step_of_the_other_parent_stands_in_no_line_and_no_number(w: World
 
 
 def test_2_2_what_is_overdue_is_only_counted(w: World) -> None:
-    old = one(w, "Alt", "01-10", **MINE)
-    assert say(w, "Land unter") == f"{NOTHING}\nDazu ist 1 Schritt überfällig, den habe ich nicht angefasst."
-    one(w, "Älter", "01-09", owner="both")
+    old = one(w, "Alt", "01-10", **MINE)  # moss has guessed that day
+    assert say(w, "Land unter") == f"{NOTHING}\nDazu ist 1 Schritt noch offen, den habe ich nicht angefasst."
+    one(w, "Älter", "01-09", owner="both", due_fixed=True)
+    assert "\nDazu sind 1 überfällig und 1 noch offen, die habe ich nicht angefasst." in say(w, "Land unter")
+    one(w, "Am ältesten", "01-08", owner="both", due_fixed=True)
     one(w, "Kuchenform suchen", "01-15", **MINE)
-    assert f"\nDazu sind 2 überfällig, die habe ich nicht angefasst.\n{ASKS}" in say(w, "Land unter")
+    assert f"\nDazu sind 2 überfällig und 1 noch offen, die habe ich nicht angefasst.\n{ASKS}" in say(w, "Land unter")
     say(w, "ja")
     assert stored(w, old).due_on == d("01-10")
 
@@ -212,7 +214,7 @@ def test_2_6_a_private_step_only_for_its_owner(w: World) -> None:
     one(w, "Gravur abholen", "01-10", private=True, owner="open")
     assert say(w, "Land unter", member=M2) == NOTHING
     mine = say(w, "Land unter")
-    assert f"{number} „Kette kaufen“" in mine and "„Geheimtreff“" in mine and "1 Schritt überfällig" in mine
+    assert f"{number} „Kette kaufen“" in mine and "„Geheimtreff“" in mine and "1 Schritt noch offen" in mine
 
 
 def test_a_step_changed_before_the_yes_is_left_alone(w: World) -> None:

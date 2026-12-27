@@ -24,6 +24,7 @@ KEPT_SECONDS: Final = 7 * 86400
 REPORTED_SECONDS: Final = pilot.SECONDS
 NOTHING_REPORTED_TEXT: Final = "Nichts gemeldet."
 LEFT_OUT: Final = "ausgelassen"
+WITHOUT_TEXT: Final = "nicht verstanden, ohne Text"
 
 By = Literal["code", "claude", "nobody", "down", "crossed"]
 _BY_TEXTS: Final[dict[By, str]] = {
@@ -33,6 +34,7 @@ _BY_TEXTS: Final[dict[By, str]] = {
     "down": "nicht verstanden, Claude war nicht erreichbar",
     "crossed": "nicht aufgenommen, hat sich mit einer Nachricht von moss überschnitten",
 }
+NOT_UNDERSTOOD: Final = ("nobody", "down")
 _ASKED: Final = "nachgefragt"
 _CLOCK_SECONDS: Final = 86400  # so far a clock may be behind without costing a report
 
@@ -168,7 +170,10 @@ class Entry:
 
     def lines(self, size: int | None = None, *, is_numbered: bool = True) -> str:
         at = datetime.fromtimestamp(self.at, TZ)
-        what = [LEFT_OUT] if self.is_left_out else [_BY_TEXTS.get(self.by, "unbekannt")]  # type: ignore[call-overload]
+        if self.is_left_out:
+            what = [WITHOUT_TEXT if self.by in NOT_UNDERSTOOD else LEFT_OUT]
+        else:
+            what = [_BY_TEXTS.get(self.by, "unbekannt")]  # type: ignore[call-overload]
         what += [_ASKED] * self.asked + ["gemeldet"] * (is_numbered and self.reported_at is not None)
         head = f"{_WEEKDAYS[at.weekday()]}, {at:%d.%m. %H:%M}: {', '.join(what)}"
         if is_numbered:

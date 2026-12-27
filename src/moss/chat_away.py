@@ -416,7 +416,7 @@ class _Sorted:
     shared: list[str]  # of both or of nobody
     moves: list[PutOff]
     offers: list[Give]
-    late: int  # overdue when the journey begins today
+    late: list[Item]  # from before, when the journey begins today
 
 
 def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now: int) -> str:
@@ -467,17 +467,17 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
 
 def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: date, last: date, now: int) -> _Sorted:
     today = _today(now)
-    found = _Sorted({}, [], [], [], [], [], [], [], [], [], 0)
+    found = _Sorted({}, [], [], [], [], [], [], [], [], [], [])
     away = [one for one in keep.absences(conn, member_id, first, last) if one.member_id == other]
     reads = None if other is None else _reads_on(first, last, now)
-    late = 0
     for item, plan, put_off in open_steps(conn, member_id, today, last):
         due, name = item.on or put_off.due_on, briefing._step(conn, member_id, item)
         dated = _dated(name, item, today)
         is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
         is_own = other is None or item.owner == "member" or is_private
         if due < first:
-            late += is_own and first == today
+            if is_own and first == today:
+                found.late.append(item)
             continue
         if not is_own:
             found.shared.append(dated)
@@ -497,7 +497,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
         else:
             (found.deadlines if item.fixed else found.too_late).append(dated)
             found.offers.append(Give(item.number, put_off.due_on, bool(item.fixed), put_off.target_on, other))
-    return replace(found, late=late)
+    return found
 
 
 def _offered_to(

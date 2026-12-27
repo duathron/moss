@@ -246,7 +246,7 @@ def settle(
 
 # ---- the last text of moss ---------------------------------------------------------------------------------------
 
-Unasked = Literal["reminder", "nudge", "daily", "weekly", "followup", "rhythm", "proposal", "other"]
+Unasked = Literal["reminder", "nudge", "daily", "weekly", "followup", "rhythm", "other"]
 Reply = Literal["question", "choice", "time", "plan", "facts", "changed", "back", "info"]
 _UNASKED: Final = frozenset(get_args(Unasked))
 _KEPT: Final = 6  # texts of one parent

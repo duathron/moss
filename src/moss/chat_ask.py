@@ -50,6 +50,10 @@ NOTHING_ABOUT_TEXT: Final = "Zu {name} steht bei mir nichts."
 NOTHING_AHEAD_TEXT: Final = "Zu {name} steht bei mir nichts an."
 NOTHING_OPEN_TEXT: Final = "Bei mir steht kein offener Schritt."
 NOTHING_OVERDUE_TEXT: Final = "Bei mir steht kein überfälliger Schritt."
+STILL_OPEN_TEXTS: Final = (
+    "1 Schritt ist von früher noch offen, alle offenen zeigt: Was ist offen?",
+    "{n} Schritte sind von früher noch offen, alle offenen zeigt: Was ist offen?",
+)
 NO_OPEN_STEP_TEXT: Final = "Zu {name} steht bei mir kein offener Schritt."
 SIMILAR_TEXT: Final = "Ähnlich klingt:"
 NO_MORE_TEXT: Final = "Mehr steht nicht bei mir."
@@ -226,7 +230,7 @@ class _Thing:
     """`label` names it, `extra` stands behind it. `also`: another day on which it is told.
 
     `about` are the words it is found by, `beside` those of what it belongs to. `is_current`: an open step whose day has
-    passed is not over.
+    passed is not over. `is_fixed`: a step with a deadline, not with a day that moss has guessed.
     """
 
     label: str
@@ -240,6 +244,7 @@ class _Thing:
     is_plan: bool = False
     is_step: bool = False
     is_current: bool = False
+    is_fixed: bool = False
     is_appointment: bool = False
     note: str | None = None
 
@@ -405,6 +410,7 @@ class _Reader:
                 also=self.today if is_open and step.due_on < self.today else done_on,
                 is_step=True,
                 is_current=is_open,
+                is_fixed=step.due_fixed,
             )
 
     def _owners(self, step: Step) -> str:
@@ -719,10 +725,15 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
 
 
 def _open_text(reader: _Reader, *, overdue: bool) -> str:
-    """All of them: a briefing that has left some out says so."""
+    """All of them: a briefing that has left some out says so. Only a deadline is overdue, as in the briefings."""
     steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
-    steps = [one for one in steps if not overdue or one.first < reader.today]
-    return "\n".join([_dated(reader, one) for one in steps] or [NOTHING_OVERDUE_TEXT if overdue else NOTHING_OPEN_TEXT])
+    if not overdue:
+        return "\n".join([_dated(reader, one) for one in steps] or [NOTHING_OPEN_TEXT])
+    old = [one for one in steps if one.first < reader.today]
+    lines = [_dated(reader, one) for one in old if one.is_fixed]
+    if still := len(old) - len(lines):
+        return "\n".join([*(lines or [NOTHING_OVERDUE_TEXT]), STILL_OPEN_TEXTS[still > 1].format(n=still)])
+    return "\n".join(lines or [NOTHING_OVERDUE_TEXT])
 
 
 def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:

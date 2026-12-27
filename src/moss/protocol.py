@@ -90,7 +90,6 @@ NO_TEXT_LEFT_TEXT: Final = (
     "Nummer {n} habe ich nicht verstanden, den Text aber gelöscht, weil er jetzt zu deinen privaten Sachen gehört. Zum "
     "Melden ist nichts mehr da."
 )
-WITHOUT_TEXT: Final = "nicht verstanden, ohne Text"
 ALREADY_TEXT: Final = "Nummer {n} ist schon gemeldet."
 QUESTION_TEXT: Final = (
     "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du den Satz später als "
@@ -580,7 +579,6 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
         log.warning("protocol not written: %s", type(exc).__name__)
 
 
-_NOT_UNDERSTOOD: Final = ("nobody", "down")
 # What the entries of a parent have been compared with, per file. Only in memory: after a restart once with everything.
 _compared: dict[tuple[str, int], Private] = {}
 
@@ -598,7 +596,7 @@ def _take_out(file: sqlite3.Connection, key: tuple[str, int], after: Private) ->
         if topics.are_in(f"{entry.text}\n{_own_words(entry.reply or '')}"):
             file.execute(
                 "UPDATE note SET by = ?, asked = 0, text = NULL, reply = NULL WHERE member_id = ? AND number = ?",
-                (entry.by if entry.by in _NOT_UNDERSTOOD else "", member_id, entry.number),
+                (entry.by if entry.by in protocol_file.NOT_UNDERSTOOD else "", member_id, entry.number),
             )
 
 
@@ -674,7 +672,8 @@ def _shown(conn: sqlite3.Connection, member_id: int, report: re.Match[str] | Non
     if entry.reported_at is not None:
         return Reply(ALREADY_TEXT.format(n=number), info)
     if entry.is_left_out:
-        return Reply((NO_TEXT_LEFT_TEXT if entry.by in _NOT_UNDERSTOOD else OMITTED_TEXT).format(n=number), info)
+        is_misread = entry.by in protocol_file.NOT_UNDERSTOOD
+        return Reply((NO_TEXT_LEFT_TEXT if is_misread else OMITTED_TEXT).format(n=number), info)
     asked = receipt.LastText("info", now, number=number, about="report")
     return Reply(QUESTION_TEXT.format(entry=entry.lines(), n=number), asked)
 
@@ -695,14 +694,7 @@ def _listed(entries: list[protocol_file.Entry]) -> str:
     last = entries[:LISTED]
     head = "Dein Protokoll" if len(last) == len(entries) else f"Dein Protokoll, die letzten {len(last)}"
     end = "Falsch verstanden? Schreib: melden und die Nummer"
-    return "\n".join([f"{head}. Namen sind ersetzt.", *(_line(one) for one in reversed(last)), end])
-
-
-def _line(entry: protocol_file.Entry) -> str:
-    text = entry.lines(_SHORT)
-    if not entry.is_left_out or entry.by not in _NOT_UNDERSTOOD:
-        return text
-    return f"{text.removesuffix(protocol_file.LEFT_OUT)}{WITHOUT_TEXT}"
+    return "\n".join([f"{head}. Namen sind ersetzt.", *(one.lines(_SHORT) for one in reversed(last)), end])
 
 
 def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> Reply:

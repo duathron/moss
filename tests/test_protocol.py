@@ -399,7 +399,12 @@ def waiting(on: Desk, text: str) -> None:
 
 
 def test_a_present_without_a_word_for_it(on: Desk) -> None:
-    for text in ("die Armbanduhr für Jonas zum Geburtstag", "Konzertkarten für Papa", "die Karten für Mika und Jonas"):
+    for text in (
+        "die Armbanduhr für Jonas zum Geburtstag",
+        "Konzertkarten für Papa",
+        "die Karten für Mika und Jonas",
+        "Mikas Geschenk",
+    ):
         assert on.noted(f"Erinnere mich morgen um 9 an {text}") == LEFT_OUT, text
     assert on.noted("Erinnere mich morgen um 9 an die Armbanduhr") == LEFT_OUT
     # only the answer tells it

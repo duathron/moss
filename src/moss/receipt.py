@@ -300,6 +300,11 @@ def has_asked_for_a_time(member_id: int) -> bool:
     return bool(texts) and texts[-1].kind == "time"
 
 
+def has_written_about(member_id: int, about: str) -> bool:
+    """Is one of the texts noted here about this? Without it `last_text` need not look into the store."""
+    return any(one.about == about for one in _texts.get(member_id, []))
+
+
 def has_offered_to_keep(member_id: int) -> bool:
     """Was the last answer a message nobody understood, with the offer to keep it as a thought?"""
     replies = [one for one in _texts.get(member_id, []) if not one.is_unasked]

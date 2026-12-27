@@ -632,6 +632,8 @@ def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> R
 def _asked_about(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> int | None:
     """The number in "Soll ich Nummer 3 melden?", if that is the last thing moss has written that its writer could
     know."""
+    if not receipt.has_written_about(member_id, "report"):
+        return None
     last = receipt.last_text(conn, member_id, now, knew)
     if last is None or last.about != "report" or not 0 <= now - last.at <= confirm.TTL_SECONDS:
         return None

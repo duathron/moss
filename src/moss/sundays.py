@@ -120,7 +120,7 @@ _AROUND_NOTHING: Final = chat_plans._PARTICLES | frozenset(
 )
 # Behind the word of an answer: its end, a reason, or only these. "mehr Milch kaufen" is no answer
 _PIECE: Final = re.compile(r"\w+|[^\w\s]")
-_REASON: Final = frozenset("weil aber und denn ich da wegen".split())
+_REASON: Final = frozenset("weil aber und denn ich da wegen als".split())
 _AROUND_STEP: Final = frozenset(
     """manchmal meistens meist leider oft immer eher etwas fuer mich mir uns auf einmal davon vorschlaege vorschlaegen
     ideen schritte gewesen war waren es das so alles insgesamt diese woche wochen waere besser schoen bisher
@@ -258,11 +258,12 @@ def _step(topic: Topic, typed: str) -> int | None:
     sentences = [*itertools.dropwhile(lambda one: {*one} <= skipped, sentences)]
     if any(one and one[0] not in _REASON and not {*one} <= skipped | _AROUND_STEP for one in sentences[1:]):
         return None
-    rest = itertools.dropwhile(lambda p: p in skipped or not p[0].isalnum(), pieces)
+    rest = [*itertools.dropwhile(lambda p: p in skipped or not p[0].isalnum(), pieces)]
+    whole = " ".join(p for p in rest if p[0].isalnum() and p not in chat_plans._PARTICLES)
     answer = itertools.takewhile(lambda p: p[0].isalnum() and p not in _REASON, rest)
     text = " ".join(piece for piece in answer if piece not in chat_plans._PARTICLES)
     for step, form in _STEPS[topic].items():
-        if step == 0 and form.fullmatch(" ".join(word for word in words if word not in chat_plans._PARTICLES)):
+        if step == 0 and form.fullmatch(whole):  # with a reason it may mean the opposite: "passt nicht"
             return step
         if step and (found := form.match(text)) is not None and {*text[found.end() :].split()} <= _AROUND_STEP:
             return step

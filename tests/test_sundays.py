@@ -257,6 +257,8 @@ def test_how_much_and_how_early_are_read_from_short_answers(home: Home) -> None:
             "weniger bitte": (1, None),
             "zu wenig": (5, None),
             "passt so": (3, None),
+            "nein, passt": (3, None),
+            "eher zu viel als zu wenig": (1, None),
         },
         # the trap: what came too early shall come later
         "lead": {"zu früh": (None, -1), "eher zu spät": (None, 1), "passt": (None, 0), "etwas später": (None, -1)},

@@ -76,8 +76,8 @@ ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
 THEN_ONCE_MORE_TEXT: Final = "Das schreib mir bitte danach noch einmal allein: {pieces}"  # below a question
 NOT_READ_TEXT: Final = "Einen Teil habe ich nicht verstanden. Schreib ihn mir bitte danach noch einmal allein."
 _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
-NOTHING_TEXT: Final = "Dazu steht bei mir nichts, also ist auch nichts offen."
-NOT_HERE_TEXT: Final = "Dazu steht bei mir nichts. Ich habe nichts geändert."
+NOTHING_TEXT: Final = chat_plans.NOTHING_TEXT
+NOT_HERE_TEXT: Final = "Dazu finde ich bei dir nichts, geändert habe ich nichts."
 NOT_SURE_TEXT: Final = (
     "Das kann ich nicht zuordnen. Schreib bitte ein Wort mehr oder die Nummer dazu. Alle Nummern zeigt: zeig."
 )
@@ -2196,17 +2196,23 @@ def unclear(
         return said
     new = tuple(part.text for part, _ in parts if part.art == "neu" and part.text)
     is_small_talk = all(part.art == "nichts" for part, _ in parts)
-    return Unfound(_about(desk, text, understood.intent), new, is_small_talk)
+    left_out = _left_out(desk, text, [said for part, _ in parts for said in (part.text, part.when)])
+    left = [*(part.text for part, _ in parts if part.art != "nichts" and part.text), *left_out]
+    idle = tuple(part.text for part, _ in parts if part.art == "nichts" and part.text)
+    return Unfound(_about(desk, text, understood.intent), new, is_small_talk, tuple(left), idle)
 
 
 @dataclass(frozen=True, repr=False)
 class Unfound:
     """Claude has answered, and nothing stored is meant. `about`: a report, a change, or neither. `new`: what Claude
-    takes for new, in the parent's own words; empty if Claude does not know."""
+    takes for new, in the parent's own words; empty if Claude does not know. `left`: all that nobody has dealt with,
+    also what Claude did not understand or has left out. `idle`: what Claude takes for small talk."""
 
     about: Literal["report", "change", "other"]
     new: tuple[str, ...]
     is_small_talk: bool = False
+    left: tuple[str, ...] = ()
+    idle: tuple[str, ...] = ()
 
 
 def _about(desk: _Desk, text: str, intent: str | None) -> Literal["report", "change", "other"]:
@@ -2226,18 +2232,24 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
     desk = _Desk(conn, member_id, now)
     pieces = [piece for piece in _pieces(desk, text) if not piece.is_lost]
     mine = [one for one in keep.thoughts(conn, member_id) if one.is_own]
-    found = {}
+    found, ended = {}, set[int]()
     for piece in pieces:
         said = matching.read(piece.rest, desk.people)
         for hit in matching.pick(matching.look(said, [matching.Candidate(one.text) for one in mine])):
-            if hit.where == "text" and not hit.left and not hit.left_people and len(hit._literal) == len(said.things):
+            others = len(said.things) - len(hit._literal)  # "aufgebaut" of "Regal aufbauen" may be one
+            if hit.where == "text" and not hit.left and not hit.left_people and others <= hit.told:
                 found[mine[hit.place].number] = mine[hit.place]
-    if len(found) == 1:
+                if _ends(said, hit, mine[hit.place].text, desk.people):
+                    ended.add(mine[hit.place].number)
+    if len(found) == 1 and ended:
         [one] = found.values()
         gone = memory.Gone("thought", one.number, one.state, one.month)
         if confirm.gather(conn, member_id, memory.Gathered("forget", gone), now):
             chat_plans.end_talk(member_id)
-            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? Dann vergesse ich ihn. {YES_NO}"
+            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? {GONE_TEXT} {YES_NO}"
+    if len(found) == 1:
+        [one] = found.values()
+        return f"Dazu passt dein Gedanke {one.number} {quote(one.text)}. Ist er erledigt, schreib: Vergiss {one.number}"
     if found:
         numbers = " und ".join(f"{number} {quote(one.text)}" for number, one in found.items())
         return f"Dazu passen deine Gedanken {numbers}. Ist einer davon erledigt, schreib Vergiss und seine Nummer."
@@ -2245,6 +2257,17 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
     # it would be untrue: something stands there that may be meant, and Claude may not have seen it
     is_doubtful = any((not one.left and not one.left_people) or not is_new for one in hits)
     return NOT_SURE_TEXT if is_doubtful else NOTHING_TEXT
+
+
+GONE_TEXT: Final = "Dann vergesse ich ihn, das geht nicht zurück."
+
+
+def _ends(said: matching.Said, hit: matching.Hit, thought: str, people: Sequence[tuple[str, ...]]) -> bool:
+    """Does the report say what the thought wants, and all of it? "Sofa ist geliefert" does not end "Sofa verkaufen",
+    and "Milch ist gekauft" not "Milch und Brot"."""
+    verb = None if hit.doing is None else key(hit.doing.typed)
+    things = [word for word in matching.read(thought, people).things if key(word) != verb]
+    return len(things) == len(hit._literal) and (said.done or verb is None or hit.fit in ("same", "alike"))
 
 
 _CLOCK: Final = re.compile(

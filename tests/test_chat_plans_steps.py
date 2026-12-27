@@ -1174,7 +1174,7 @@ def test_g9_nothing_found_says_nothing_about_the_other_parent(w: World, secret: 
         active(w.conn, party(step("Geschenk kaufen")), by=M2, private=True)
     assert say(w, "Schieb das Geschenk auf Freitag") == "Dazu finde ich keinen offenen Schritt."
     said = say(w, "Das Geschenk ist da", Reading("erledigt", None, None))  # not "nothing is open": that may be untrue
-    assert said == "Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: erledigt 7"
+    assert said == chat_plans.NOTHING_TEXT
 
 
 def test_g9_words_find_a_step_of_a_proposal_too(w: World) -> None:
@@ -1340,6 +1340,8 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.day_text",
         "thinking.spans_in",
         "thinking.shared_calendar",
+        "thinking.is_birthday",
+        "thinking.is_about_a_present",
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
@@ -1431,6 +1433,7 @@ NO_MESSAGE = [
     *["_written: text"] * 2,
     "_has_health: title",
     "_has_health: text",
+    "before_yes: ja ",  # a message to moss
     "_addition: text",
     "_plan_visit: title",
 ]

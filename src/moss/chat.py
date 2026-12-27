@@ -456,11 +456,9 @@ def _taken_up(
     keeps: bool = True,
 ) -> chat_over.Taken | None:
     """What `chat_over` makes of something new, with its question put."""
-    new = () if found is None else found.new
-    looked = found is not None and found.about == "other" and not found.is_small_talk
 
     def take() -> chat_over.Taken | None:
-        taken = chat_over.take_up(conn, member_id, text, new, now, reason, looked=looked, keeps=keeps)
+        taken = chat_over.take_up(conn, member_id, text, now, reason, found, keeps=keeps)
         if taken is None or taken.proposal is None:
             return taken
         asked = _offered(conn, member_id, taken.proposal, now)
@@ -480,12 +478,13 @@ def _not_found(
 ) -> tuple[str, str | None]:
     """Claude has understood what is wanted, and that it is about nothing stored."""
     keeps = found.about != "report" and understood.intent != "streichen"
-    taken = _taken_up(conn, member_id, text, now, understood.reason, found, keeps=keeps) if found.new else None
+    taken = _taken_up(conn, member_id, text, now, understood.reason, found, keeps=keeps) if found.left else None
     if taken is not None and not taken.is_kept:
         return taken.said, None
     if found.about == "report":
         with confirm.undone_on_error(conn, member_id):
-            return chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new)), None
+            said = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
+            return "\n".join(filter(None, (said, chat_over.beside_a_report(conn, member_id, text, now, found)))), None
     if taken is None:
         return chat_match.NOT_HERE_TEXT if found.new else chat_match.NOT_SURE_TEXT, None
     turn.is_unread = True  # so that nobody hears of this question when it lapses
@@ -507,6 +506,16 @@ def _unclear(
 _BARE_HOUR: Final = re.compile(r"^(?:so )?(?:gegen |ab )?(\d{1,2}(?::\d\d)?)$", re.IGNORECASE)  # "9", "gegen 9"
 
 _PART_OF_A_DAY: Final = re.compile(r"(?:am )?(?:heute )?(?:früh|(?:vor|nach)?mittags?|morgens|abends?|nachts?)", re.I)
+# Noted beside the day, so that "abends" and then "7" is 19:00. The place is stored, so the first one means none.
+_PARTS_OF_A_DAY: Final = ("", "früh", "morgens", "vormittags", "mittags", "nachmittags", "abends", "nachts")
+
+
+def _part_in(text: str) -> int:
+    found = re.search(r"\b(?:früh|(?:vor|nach)?mittag|morgens|abend|nacht)s?\b", text, re.IGNORECASE)
+    if found is None:
+        return 0
+    word = found[0].lower()
+    return _PARTS_OF_A_DAY.index(word if word == "früh" or word.endswith("s") else f"{word}s")
 
 
 def _with_time(
@@ -522,16 +531,24 @@ def _with_time(
     if last is None or last.kind != "time" or not 0 <= now_ts - last.at <= confirm.TTL_SECONDS:
         return text
     bare = _BARE_HOUR.sub(r"um \1", text.strip(" .!,"))
-    if last.number is not None and (said := f"am {date.fromordinal(last.number):%d.%m.%Y} {bare}"):
-        bare = bare if chat_over.reminder_at(said, now) is None else said
+    day, part = divmod(last.number or 0, len(_PARTS_OF_A_DAY))
+    on = f"am {date.fromordinal(day):%d.%m.%Y} " if day else ""
+    if part and not _part_in(bare) and re.search(r"\d", bare) is not None:
+        named = (_PARTS_OF_A_DAY[part], *(("nachmittags",) if _PARTS_OF_A_DAY[part] == "mittags" else ()))
+        ways = [f"{front}{bare} {one}" for front in dict.fromkeys((on, "")) for one in named]
+        bare = next((way for way in ways if chat_over.reminder_at(way, now) is not None), bare)
+    part = _part_in(bare) or part
+    if on and chat_over.reminder_at(f"{on}{bare}", now) is not None:
+        bare = f"{on}{bare}"
     if (whole := brain.with_time(bare, last.about, last.thing, now)) is not None:
         return whole
     if chat_over.reminder_at(bare, now) is not None:
         return brain.Ask("text")
     if _PART_OF_A_DAY.fullmatch(bare) is not None:
-        return replace(last, at=now_ts)
-    if isinstance(day := chat_plans.read_day(bare, now_ts), chat_plans.Day):
-        return receipt.LastText("time", now_ts, about=last.about, thing=last.thing, number=day.day.toordinal())
+        return replace(last, at=now_ts, number=day * len(_PARTS_OF_A_DAY) + part)
+    if isinstance(read := chat_plans.read_day(bare, now_ts), chat_plans.Day):
+        number = read.day.toordinal() * len(_PARTS_OF_A_DAY) + part
+        return receipt.LastText("time", now_ts, about=last.about, thing=last.thing, number=number)
     return text
 
 
@@ -655,7 +672,10 @@ def _where_it_belongs(
     asked, said = chat_plans.asked_where(member_id, now), confirm.read_answer(text)
     if asked is None or said is None:
         return None
-    number, message = asked
+    number, message, at = asked
+    last = receipt.last_text(conn, member_id, now, turn.knew, unasked=True)
+    if said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
+        return None  # an "ok" right after a reminder is for that one
     if said.yes:
         with confirm.undone_on_error(conn, member_id):
             return chat_plans.answer_to(conn, member_id, number, message, now), None
@@ -895,9 +915,11 @@ def respond(
             done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             done = _done_while_asked(conn, member_id, msg.text, now_ts, knew)
-        answered = (
-            confirm.Answer("none", None) if done is not None else confirm.answer(conn, member_id, msg.text, now_ts)
-        )
+        if done is None:
+            read = partial(chat_plans.before_yes, conn, member_id, msg.text, now_ts)
+            answered = confirm.answer(conn, member_id, _safely(conn, member_id, read, None) or msg.text, now_ts)
+        else:
+            answered = confirm.Answer("none", None)
         core, more, claimed = done or "", None, False
         if done is not None:
             pass  # nothing else reads it

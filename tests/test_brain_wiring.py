@@ -24,7 +24,7 @@ from wiring_world import SCENARIOS, SENTENCES, golden, replay
 
 import moss.app
 from moss import __main__ as entry
-from moss import brain, chat, cli_text, confirm, family, memory, scheduler, state
+from moss import brain, chat, chat_plans, cli_text, confirm, family, memory, scheduler, state
 from moss.auth import Member
 from moss.brain import Reading
 from moss.channel import Inbound, Outbound
@@ -34,7 +34,7 @@ from moss.cli_text import (
     DROPPED_PREFIX,
     UNKNOWN_TEXT,
 )
-from moss.memory import Fact
+from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
@@ -242,7 +242,12 @@ def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch
     assert read == [w.conn] * 2  # anew for each of the two requests
 
 
-def test_d6_another_intent_changes_nothing(w: World) -> None:
+@pytest.mark.parametrize("is_open", [False, True])
+def test_d6_another_intent_changes_nothing(w: World, is_open: bool) -> None:
+    if is_open:  # only then there is a number to name
+        day = (NOW_DT + timedelta(days=9)).date()
+        steps = (Step("Laternen basteln", day, False, "open"),)
+        active(w.conn, Plan("Lichterfest", "occasion", "Lichterfest", day, None, True, "person", steps))
     before = w.reminders()
     for intent, example in (
         ("verschieben", "verschiebe 7 auf Freitag"),
@@ -251,7 +256,8 @@ def test_d6_another_intent_changes_nothing(w: World) -> None:
     ):
         when = "morgen um 15 Uhr" if intent == "verschieben" else None
         reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, when, "den Kuchen"))))
-        assert reply == f"Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {example}"
+        numbered = f"Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {example}"
+        assert reply == (numbered if is_open else chat_plans.NOTHING_TEXT)
         assert w.pending() == [] and w.reminders() == before
 
 

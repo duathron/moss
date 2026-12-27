@@ -31,6 +31,7 @@ from moss import (
     confirm,
     far_view,
     memory,
+    settling,
 )
 from moss.brain import Engine
 from moss.briefing import Extra, Line, Part
@@ -164,16 +165,23 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int, take
     return _extra(conn, fitting, blocks.has_failed)
 
 
-def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int) -> Extra:
+def daily(
+    conn: sqlite3.Connection, member_id: int, today: date, last: date | None, now: int, *, is_asked: bool = False
+) -> Extra:
+    """`is_asked`: the briefing has a question already, besides these blocks."""
     blocks = _Blocks()
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
-    blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
-    blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
+    is_asked |= blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
+    is_asked |= blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_moved.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
-    return _extra(conn, blocks.parts, blocks.has_failed)
+    n, is_last = len(blocks.parts), blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=is_asked))
+    extra = _extra(conn, blocks.parts, blocks.has_failed)
+    if not is_last:
+        return extra
+    return replace(extra, blocks=(*extra.blocks[:n], *extra.blocks[n + 1 :]), last=extra.blocks[n])
 
 
 def _short(text: str) -> str:

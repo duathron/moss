@@ -516,6 +516,56 @@ WHEN NOT ((OLD.status = 'proposed' AND NEW.status IN ('active', 'rejected'))
   OR (OLD.status = 'done' AND NEW.status = 'active' AND OLD.kind = 'plan'))
 BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
     ),
+    (  # part W9-0: the first two weeks with moss, the time of the morning briefing, and the sums of the pilot
+        # A row is there from the first message of a parent on: `begun_at` is that message. `agreed_at`: the yes to
+        # counting. `most_new` and `lead`: how much and how early moss proposes, NULL as long as nobody has said it;
+        # `lead` 1 is earlier, -1 later. `summed_up_on`: the day on which this parent got the summary of both weeks
+        f"""CREATE TABLE settling (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  begun_at INTEGER NOT NULL CHECK (begun_at BETWEEN 0 AND 253402300799),
+  agreed_at INTEGER CHECK (agreed_at BETWEEN 0 AND 253402300799),
+  most_new INTEGER CHECK (most_new IN (1, 3, 5)),
+  lead INTEGER CHECK (lead IN (-1, 0, 1)),
+  summed_up_on TEXT CHECK (summed_up_on IS NULL OR ({_is_day("summed_up_on")}))
+) STRICT""",
+        # The last question of moss about this. `sunday`: 0 for the first day and the mornings, else which Sunday.
+        # `answer` of an area: who takes care of it most of the time, "turns" for now one, now the other
+        """CREATE TABLE settling_question (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  topic TEXT NOT NULL CHECK (topic IN ('family', 'head', 'time', 'counts', 'school', 'birthdays', 'shopping',
+    'household', 'animals', 'dates', 'amount', 'lead', 'missing')),
+  sunday INTEGER NOT NULL DEFAULT 0 CHECK (sunday BETWEEN 0 AND 2),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  tries INTEGER NOT NULL CHECK (tries BETWEEN 1 AND 2),
+  state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'skipped')),
+  answer TEXT,
+  PRIMARY KEY (member_id, topic, sunday),
+  CHECK ((topic IN ('amount', 'lead', 'missing')) = (sunday > 0)),
+  CHECK (answer IS NULL OR state = 'answered'),
+  CHECK (answer IS NULL OR CASE
+    WHEN topic IN ('school', 'birthdays', 'shopping', 'household', 'animals', 'dates')
+      THEN answer IN ('me', 'other', 'both', 'turns')
+    WHEN topic = 'amount' THEN answer IN ('less', 'right', 'more')
+    WHEN topic = 'lead' THEN answer IN ('earlier', 'right', 'later')
+    WHEN topic = 'missing' THEN length(answer) BETWEEN 1 AND 500
+    ELSE 0 END)
+) STRICT""",
+        # From `from_on` on, until the next row. What a parent said yes to on a day before is judged by its time
+        f"""CREATE TABLE briefing_time (
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  from_on TEXT NOT NULL CHECK ({_is_day("from_on")}),
+  at TEXT NOT NULL CHECK (octet_length(at) = 5 AND at GLOB '[01][0-9]:[0-5][0-9]' AND at BETWEEN '06:00' AND '11:00'),
+  PRIMARY KEY (member_id, from_on)
+) STRICT""",
+        # Sums of a week for both parents together. No row may ever tell of a person, a day or a message
+        """CREATE TABLE pilot_count (
+  week TEXT NOT NULL CHECK (octet_length(week) = 7 AND week GLOB '[0-9][0-9][0-9][0-9]-[0-5][0-9]'),
+  what TEXT NOT NULL CHECK (what IN ('code', 'claude', 'nobody', 'down', 'asked', 'asked_needless', 'taken_back',
+    'tokens_in', 'tokens_out', 'slow')),
+  n INTEGER NOT NULL CHECK (n >= 1),
+  PRIMARY KEY (week, what)
+) STRICT""",
+    ),
 )
 
 

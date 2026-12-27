@@ -65,8 +65,10 @@ def test_texts_are_exact() -> None:
     assert cli_text.NO_TIME_TEXT == NO_TIME
     assert cli_text.NO_TEXT_TEXT == NO_TEXT
     assert cli_text.FIRST_CONTACT_TEXT == (
-        "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
-        "Mit Fragen lerne ich eure Familie kennen.\n"
+        "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
+        "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+        "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+        "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
     )
     assert cli_text.PAUSED_TEXT == (
         "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."

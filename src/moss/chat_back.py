@@ -8,8 +8,8 @@ import sqlite3
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
-from moss import chat_facts, chat_plans, confirm, keep, memory, receipt, state, store
-from moss.cli_text import CROSSED_TEXT, NOT_BACK_TEXT, NOTHING_BACK_TEXT, WAY_OUT_TEXT, quote
+from moss import chat_facts, chat_plans, confirm, keep, memory, pilot, receipt, state, store
+from moss.cli_text import CHANGE_TEXT, CROSSED_TEXT, NOT_BACK_TEXT, NOTHING_BACK_TEXT, WAY_OUT_TEXT, quote
 from moss.scheduler import TZ
 
 if TYPE_CHECKING:
@@ -36,7 +36,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
             if chat_plans.has_plan(member_id) and (last is None or last.kind in ("plan", "proposal")):
                 return None
             way_out = None if last is None or last.kind != "info" else last.thing
-            return NOT_BACK_TEXT + ("" if way_out is None else WAY_OUT_TEXT.format(how=way_out))
+            text = CHANGE_TEXT if last is not None and last.about == "setting" else WAY_OUT_TEXT
+            return NOT_BACK_TEXT + ("" if way_out is None else text.format(how=way_out))
         if noted is not None and noted > changed:
             return None
     elif changed is None or _WRONG.fullmatch(state.normalize(text)) is None:
@@ -59,6 +60,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                 )
                 lines[n] = f"Die Erinnerung für {other} entfällt, falls sie noch nicht draußen war."
         lines.insert(0, "Zurückgenommen.")
+        pilot.add(conn, now, "taken_back")
     return " ".join([*lines, *_still_off(conn, member_id, done)])
 
 

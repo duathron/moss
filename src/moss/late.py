@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Final, Literal
 
-from moss import chat_facts, chat_plans, confirm, memory, receipt
+from moss import chat_facts, chat_plans, confirm, memory, receipt, settling
 from moss.auth import parents
 from moss.channels.signal import SEND_SECONDS
 from moss.scheduler import AWAITING_SECONDS, TZ
@@ -28,9 +28,12 @@ LOOK_FIRST: Final = (
     "Was du wolltest, ist vielleicht schon gemacht. Schau erst nach, bevor du es noch einmal schickst: "
     "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
-# lines of a dump that say nothing about the family: the audit, the two times of `begin`, and the mark that the file
-# must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
-_BESIDE: Final = re.compile(r"""\S+ \S+ "(?:audit(?:_drop)?"|app_meta" VALUES\('(?:(?:last|owed)-|scrub_due'))""")
+# lines of a dump that say nothing about the family: the audit, the sums of the pilot, the two times of `begin`, and the
+# mark that the file must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
+_BESIDE: Final = re.compile(
+    r"""\S+ \S+ "(?:audit(?:_drop)?"|pilot_count"|"""
+    r"""app_meta" VALUES\('(?:(?:last|owed|settling-(?:passed|head))-|scrub_due'))"""
+)
 
 
 def _when(sent: datetime, now: datetime) -> str:
@@ -204,6 +207,7 @@ class Spoken:
         before = self._before[member]
         chat_plans.unsaid(member, begun)
         receipt.unsaid(member, begun)
+        settling.unsaid(self._conn, member, begun)
         told = self._receipts(member, begun) - before.receipts
         self._lost[member] = self._lost.get(member, set()) | {number for number, _ in told}
         self._conn.execute(

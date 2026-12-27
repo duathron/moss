@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Final, Literal
 
-from moss import keep, memory, receipt, scheduler
+from moss import keep, memory, pilot, receipt, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
 from moss.store import _mark_scrub
@@ -392,6 +392,18 @@ def asks_about_a_word(conn: sqlite3.Connection, member_id: int) -> bool:
     return question is not None and _subject(conn, member_id, question)[0] == "word"
 
 
+def thoughts_asked_about(conn: sqlite3.Connection, member_id: int) -> tuple[str, ...]:
+    """What was on their mind, if the short question is whether moss shall keep it. Changes nothing."""
+    question = _open(conn, member_id)[1]
+    if question is None or question.gathered is None or question.gathered.kind != "thoughts":
+        return ()
+    return tuple(map(str, question.gathered.content or ()))
+
+
+def asks_about_thoughts(conn: sqlite3.Connection, member_id: int) -> bool:
+    return bool(thoughts_asked_about(conn, member_id))
+
+
 def choice(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[tuple[memory.Option, ...], int] | None:
     """What waits to be chosen from, and how many things were shown: one that was deleted since is missing. Changes
     nothing. None: nothing, or not any more."""
@@ -419,6 +431,8 @@ def choose(
         if not places:
             return Answer("kept", None, "choice", about="gathered")
         picked = [one for one in waiting[0] if one.place in places]
+        if picked == [waiting[0][0]]:  # the first guess of moss was right
+            pilot.add(conn, now, "asked_needless")
         chosen = tuple(keep.carry_out_options(conn, member_id, picked, now))
         if then is not None:
             then(chosen)

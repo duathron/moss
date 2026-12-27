@@ -34,7 +34,9 @@ AWAITING_SECONDS: Final = (
 )
 QUIET_START: Final = time(23, 0)  # decision E5: nothing is sent unasked from QUIET_START (included) to QUIET_END
 QUIET_END: Final = time(6, 0)
-MORNING: Final = time(6, 45)  # the daily briefing: whoever says yes before it finds the entry in it
+MORNING: Final = time(6, 45)  # the daily briefing of a parent who has chosen no other time, see `morning_on`
+EARLIEST_MORNING: Final = time(6, 0)
+LATEST_MORNING: Final = time(11, 0)
 EVENING: Final = time(18, 0)  # the follow-up, and on Sundays the weekly briefing
 BEFORE_WEEK: Final = time(17, 0)  # on the day of a weekly briefing: new check-ups, and the outlook begins
 LAST_CALL: Final = time(17, 55)  # no call to Claude begins later, so the briefing is never late
@@ -145,15 +147,44 @@ def in_quiet_hours(at: int) -> bool:
     return wall >= QUIET_START or wall < QUIET_END
 
 
-def briefing_due(kind: Literal["daily", "weekly"], at: datetime, last: date | None) -> bool:
-    """Is a briefing due at this Berlin time? `last` is the day of the last one, from its marker.
+def morning_on(conn: sqlite3.Connection, member_id: int, day: date) -> time:
+    """When the daily briefing of this parent comes on this day. The one answer for everybody who asks: whoever says yes
+    before it finds the entry in it."""
+    row = conn.execute(
+        "SELECT at FROM briefing_time WHERE member_id = ? AND from_on <= ? ORDER BY from_on DESC LIMIT 1",
+        (member_id, day.isoformat()),
+    ).fetchone()
+    return MORNING if row is None else time.fromisoformat(row[0])
+
+
+def set_morning(conn: sqlite3.Connection, member_id: int, at: time, now: datetime, last: date | None) -> date:
+    """From now on the daily briefing comes at `at`. The first day of that: today, if the briefing of today is still
+    ahead at both times, else tomorrow. So none comes twice, and no yes of today is judged by a time that was not its
+    own. `last` as in `briefing_due`."""
+    if not EARLIEST_MORNING <= at <= LATEST_MORNING:
+        raise ValueError("no time for a morning briefing")
+    today = now.date()
+    is_ahead = last != today and now.time() < min(at, morning_on(conn, member_id, today))
+    first = today if is_ahead else today + timedelta(days=1)
+    conn.execute("DELETE FROM briefing_time WHERE member_id = ? AND from_on > ?", (member_id, first.isoformat()))
+    conn.execute(
+        "INSERT INTO briefing_time (member_id, from_on, at) VALUES (?, ?, ?) "
+        "ON CONFLICT (member_id, from_on) DO UPDATE SET at = excluded.at",
+        (member_id, first.isoformat(), f"{at:%H:%M}"),
+    )
+    return first
+
+
+def briefing_due(kind: Literal["daily", "weekly"], at: datetime, last: date | None, morning: time = MORNING) -> bool:
+    """Is a briefing due at this Berlin time? `last` is the day of the last one, from its marker. `morning`: when the
+    daily one of this parent comes (`morning_on`).
 
     A missed day is not caught up. A missed Sunday is, on Monday to Wednesday evening. A day after today comes from a
     clock that ran ahead and must not hold anything back.
     """
     today, evening = at.date(), at.time() >= EVENING
     if kind == "daily":
-        return MORNING <= at.time() and not evening and last != today
+        return morning <= at.time() and not evening and last != today
     if not evening:
         return False
     if today.isoweekday() == 7:

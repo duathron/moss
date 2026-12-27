@@ -20,8 +20,10 @@ ASK = f"Erinnerung am {WHEN}: „{TEXT}“\nRichtig? Antworte ja oder nein."
 SAVED = f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
 DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
 FIRST = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
-    "Mit Fragen lerne ich eure Familie kennen.\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
 )
 RESUMED = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
 NOT_PAUSED = "Es läuft gerade keine Pause."

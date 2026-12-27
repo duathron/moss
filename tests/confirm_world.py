@@ -22,7 +22,8 @@ NO_LITERALS = ("nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein
 
 
 class World:
-    """`greeted=True` (the default) marks both members as already greeted, so the 1c-2 reply texts stay bare."""
+    """`greeted=True` (the default) marks both members as already greeted, so the 1c-2 reply texts stay bare, and their
+    first two weeks as long over."""
 
     def __init__(self, tmp_path: Path, *, greeted: bool = True) -> None:
         chat_plans._states.clear()  # what moss knows only in memory belongs to one store
@@ -37,6 +38,7 @@ class World:
         if greeted:
             self.conn.execute("INSERT INTO member_state (member_id, greeted_at) VALUES (7351, 0)")
             self.conn.execute("INSERT INTO member_state (member_id, greeted_at) VALUES (7352, 0)")
+            self.conn.execute("INSERT INTO settling (member_id, begun_at) VALUES (7351, 0), (7352, 0)")
         self.reader = sqlite3.connect(self.path, autocommit=True)
 
     def reminders(self) -> list[tuple[int, str, int]]:

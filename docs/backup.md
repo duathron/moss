@@ -115,6 +115,10 @@ database stays beside the new one as `moss.db.alt-…`, not encrypted. When you 
 files that belong to it: `rm "$D"/moss.db.alt-*`. Everything since the backup is missing, what you had moss forget
 since then is back, and a reminder may come a second time.
 
+Going back to a version of moss before schema 15 works only with a backup from before it: an older version does not open
+a newer database. Once the restored database runs, delete the old one as above: it also holds what moss itself would have
+deleted by now.
+
 ### If the swap was interrupted
 
 After a power cut in that moment moss says `database missing` or `database file unusable`, or `restored.db` is still

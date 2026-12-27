@@ -28,8 +28,10 @@ from moss.scheduler import TZ, tick
 SRC = Path(moss.__file__).parent
 DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
 FIRST = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja. "
-    "Mit Fragen lerne ich eure Familie kennen.\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
 )
 BACK = "\nStimmt das nicht? Schreib: zurück"
 RECEIPT = f"Erledigt: „{MUSTER}“.{BACK}"

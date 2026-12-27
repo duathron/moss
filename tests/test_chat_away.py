@@ -331,7 +331,7 @@ def test_2_12_after_a_missed_morning_and_never_after_the_journey(live: Live) -> 
 def test_2_12_told_after_the_briefing_of_the_day(live: Live) -> None:
     w = live.w
     early = say(w, "Ich bin heute weg", when=at("01-15 05:00"))
-    assert "„Jonas“ liest ab Fr 15.01. im Morgenbriefing" in early
+    assert "„Jonas“ liest im nächsten Morgenbriefing, dass du weg bist." in early
     live.go("01-15 07:00")
     assert "„Jonas“ liest ab Sa 16.01. im Morgenbriefing" in say(w, "Ich bin morgen weg")
     late, there = (one(w, text, day, due_fixed=True, **MINE) for text, day in (("Heute", "01-15"), ("Morgen", "01-16")))
@@ -340,7 +340,7 @@ def test_2_12_told_after_the_briefing_of_the_day(live: Live) -> None:
         f"Bleibt bei dir, „Jonas“ liest es zu spät, sag es bitte selbst: {late} „Heute“ („Fest“), Fr 15.01.\n" in said
     )
     assert f"an, es hat eine Frist: {there} „Morgen“" in said
-    assert "„Jonas“ liest ab Sa 16.01. im Morgenbriefing, dass du weg bist." in said
+    assert "„Jonas“ liest im nächsten Morgenbriefing, dass du weg bist." in said
     say(w, "ja")
     live.go("01-15 10:00", "01-16 07:00")
     assert len(mornings(live, M2)) == 1
@@ -363,7 +363,7 @@ def test_2_12_a_new_note_is_told_the_next_morning(live: Live) -> None:
     live.go("01-19 07:00")
     mornings(live, M2)
     said = say(live.w, f"Notiz {number}: Oma kommt", when=at("01-19 12:00"))
-    assert said == "Gemerkt: „Oma kommt“. „Jonas“ liest es am Mi 20.01. im Morgenbriefing."
+    assert said == "Gemerkt: „Oma kommt“. „Jonas“ liest es im nächsten Morgenbriefing."
     live.go("01-20 07:00")
     assert mornings(live, M2) == ["Guten Morgen. „Anna“ ist bis Do 21.01. weg. Dazu die Notiz: „Oma kommt“."]
 

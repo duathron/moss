@@ -256,8 +256,10 @@ def _lapsed_text(conn: sqlite3.Connection, member_id: int, now: int) -> str | No
 def expired(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """A message of its own while `confirm.lapsed` has an offer. Once it is out, the offer is deleted.
 
-    Not between the quiet hours and the morning: then it stands in the briefing (`daily`)."""
-    if datetime.fromtimestamp(now, TZ).time() < scheduler.MORNING:
+    Not between the quiet hours and the morning: then it stands in the briefing (`daily`). It does not wait for a late
+    briefing, the time of the offer could be over by then."""
+    at = datetime.fromtimestamp(now, TZ)
+    if at.time() < min(scheduler.morning_on(conn, member_id, at.date()), scheduler.MORNING):
         return None
     return _lapsed_text(conn, member_id, now)
 
